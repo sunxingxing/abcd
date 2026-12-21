@@ -15,6 +15,7 @@
 #include "../../../src/source/evaluation_failure_json.h"
 #include "../../../src/source/phase_corridor.h"
 #include "../../../src/source/for_in_events.h"
+#include "../../../src/source/execution_index.h"
 #include "../../../src/source/exception_forwarding.h"
 #include "../../../src/source/caller_exit.h"
 #include "../../../src/analysis/phased_value_import.h"
@@ -1024,7 +1025,34 @@ void File(const char* path, unsigned target) {
   Check(found != 0);
 }
 }
+static void CommitSites() {
+  source::detail::ExecutionCommits sites;
+  using Missing = source::detail::ExecutionCommits::MissingOperation;
+  ValueProgram g;
+  g.ops.resize(2);
+  g.blocks.resize(2);
+  g.phases.resize(2);
+  g.phases[0].phase = ExceptionPhase::kBefore;
+  g.phases[1].phase = ExceptionPhase::kCommit;
+  g.phases[0].operation = g.phases[1].operation = OpId{0};
+  {
+    MethodAnalysisContext owner(g);
+    Check(sites.Index(g, Missing::kReject) && sites[0] == WorkBlockId{1} && !sites[1]);
+  }
+  Check(sites.Index(g, Missing::kReject) && sites[0] == WorkBlockId{1});
+  g.phases[0].phase = ExceptionPhase::kCommit;
+  Check(!sites.Index(g, Missing::kIgnore));
+  g.phases[0].operation.reset();
+  Check(!sites.Index(g, Missing::kReject));
+  Check(sites.Index(g, Missing::kIgnore) && sites[0] == WorkBlockId{1});
+  g.phases[0].operation = OpId{2};
+  Check(!sites.Index(g, Missing::kIgnore));
+  g.blocks.pop_back();
+  Check(!sites.Index(g, Missing::kReject));
+}
+
 int main(int argc, char** argv) {
+  CommitSites();
   if (argc > 2 && std::string_view(argv[1]) == "--emission-file") { emission_checks = true; File(argv[2], argc > 3 ? static_cast<unsigned>(std::stoul(argv[3])) : 0); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--emission") {
     emission_checks = true;

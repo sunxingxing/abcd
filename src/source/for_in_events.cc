@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "execution_index.h"
 #include <memory_resource>
 #include "for_in_events.h"
 #include "for_in_checks.h"
@@ -10,7 +11,7 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 using Error = ForInError;
-// Dense indexes are allocated through the quota before use. Each original
+// Borrow the method commit map and index exceptional exits. Each original
 // phase and arc is visited once after the shared protocol proof. No source
 // expression is assigned to either the advance result or the key commit.
 class Events {
@@ -19,19 +20,13 @@ class Events {
       : g(graph), q(quota), exits(&q.memory), commits(&q.memory) {
     q.Require(g.exceptional_exits.size() <= UINT32_MAX && g.phases.size() <= UINT32_MAX, Error::kResourceLimit);
 
-    exits.resize(g.ops.size()); commits.resize(g.ops.size());
+    exits.resize(g.ops.size());
     for (std::uint32_t i = 0; i < g.exceptional_exits.size(); ++i) {
       const auto op = g.exceptional_exits[i].op;
       q.Require(op.value < exits.size() && !exits[op.value], Error::kExceptionCorrespondence);
       exits[op.value] = i;
     }
-    q.Require(g.phases.empty() || g.phases.size() == g.blocks.size());
-    for (std::uint32_t b = 0; b < g.phases.size(); ++b) {
-      const auto& site = g.phases[b];
-      if (site.phase != ExceptionPhase::kCommit || !site.operation) continue;
-      q.Require(site.operation->value < commits.size() && !commits[site.operation->value]);
-      commits[site.operation->value] = WorkBlockId{b};
-    }
+    q.Require(commits.Index(g, detail::ExecutionCommits::MissingOperation::kIgnore));
   }
   ForInEvent Event(OpId id, EnumerationAction action) {
     q.witness.operation = id;
@@ -48,11 +43,12 @@ class Events {
         op.exceptional == ExceptionalCompletion::kMayThrow, Error::kExceptionCorrespondence);
     auto commit = op.block;
     if (!g.phases.empty()) {
-      q.Require(op.block.value < g.phases.size() && commits[id.value]);
+      const auto site = commits[id.value];
+      q.Require(op.block.value < g.phases.size() && site);
       const auto& before = g.phases[op.block.value];
       q.Require(before.phase == ExceptionPhase::kBefore && before.operation == id &&
-          result->commit == commits[id.value]);
-      commit = *commits[id.value];
+          result->commit == site);
+      commit = *site;
       const auto& block = g.blocks[op.block.value];
       bool normal = false, raised = false;
       for (std::uint32_t n = 0; n < block.edge_count; ++n) {
@@ -93,7 +89,7 @@ class Events {
   const ValueProgram& g;
   detail::ForInChecks& q;
   std::pmr::vector<std::optional<std::uint32_t>> exits;
-  std::pmr::vector<std::optional<WorkBlockId>> commits;
+  detail::ExecutionCommits commits;
 };
 void Protocol(const ValueProgram& graph, const ForInPlan& plan) {
   if (ScopedForInPlan::Checked(graph) == &plan) {

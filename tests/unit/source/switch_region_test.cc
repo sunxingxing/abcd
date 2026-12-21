@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/switch_region.h"
+#include "../../../src/source/execution_index.h"
 #include "../../../src/analysis/method_analysis_context.h"
 
 #include <iostream>
@@ -378,6 +379,11 @@ void SharedDispatchFacts() {
   Check(!analysis::CheckNormalValueFlow(graph));
   const auto tree = analysis::MethodAnalysisContext::ShareNormalDominators(graph);
   Check(tree != nullptr);
+  source::detail::ExecutionDominance order;
+  Check(!order.Index(graph) && &order.Tree() == tree.get());
+  source::detail::ExecutionCommits commits;
+  using Missing = source::detail::ExecutionCommits::MissingOperation;
+  Check(commits.Index(graph, Missing::kReject) && !commits[0]);
   analysis::EdgeDominance local;
   const auto ingress = [&](const analysis::ValueProgram& input) {
     return std::get<const analysis::EdgeDominance*>(
@@ -399,8 +405,11 @@ void SharedDispatchFacts() {
   const auto other = graph;
   Check(ingress(other) == &local && shared->entry_edges == local.entry_edges);
   Check(!analysis::MethodAnalysisContext::ShareNormalDominators(other));
+  source::detail::ExecutionDominance independent;
+  Check(!independent.Index(other) && &independent.Tree() != tree.get());
   check_plan(other);
   owner.ReleaseFlow();
+  Check(&order.Tree() == tree.get());
   Check(ingress(graph) == &local);
   Check(!analysis::MethodAnalysisContext::ShareNormalDominators(graph));
   check_plan(graph);

@@ -4,7 +4,7 @@
 #include "../analysis/value_operation.h"
 #include "cell_evaluation.h"
 #include "cell_assembly.h"
-#include "../analysis/method_analysis_context.h"
+#include "execution_index.h"
 
 #include <algorithm>
 #include <bit>
@@ -79,8 +79,8 @@ std::optional<analysis::ValueId> InitializedCellGuardInput(const analysis::Value
 }
 namespace {
 struct DeferredActivation {
-  std::optional<analysis::DominatorTree> flow;
-  std::vector<std::optional<analysis::WorkBlockId>> commits;
+  std::optional<analysis::MethodOrder> flow;
+  detail::ExecutionCommits commits;
   Error failure = Error::kInitialization;
   bool Fail(Error error) { failure = error; return false; }
   template<class T> bool FlowFailure(const T& checked) {
@@ -91,30 +91,20 @@ struct DeferredActivation {
   bool Before(const analysis::ValueProgram& graph, analysis::OpId allocation,
       analysis::OpId store) {
     if (!flow) {
-      if (graph.phases.empty()) {
-        auto checked = analysis::VerifyValueFlow(graph);
-        auto* proof = std::get_if<analysis::ValueFlowProof>(&checked);
-        if (!proof) return FlowFailure(checked);
-        flow.emplace(std::move(proof->dominators));
-      } else {
-        commits.resize(graph.ops.size());
-        auto checked = analysis::VerifyPhasedValueFlow(graph);
-        auto* proof = std::get_if<analysis::PhasedValueFlowProof>(&checked);
-        if (!proof) return FlowFailure(checked);
-        for (std::size_t b = 0; b < graph.phases.size(); ++b) {
-          const auto& phase = graph.phases[b];
-          if (phase.phase != analysis::ExceptionPhase::kCommit) continue;
-          if (!phase.operation || commits[phase.operation->value]) return false;
-          commits[phase.operation->value] = analysis::WorkBlockId{static_cast<std::uint32_t>(b)};
-        }
-        flow.emplace(std::move(proof->dominators));
-      }
+      auto checked = analysis::VerifyMethodOrder(graph);
+      auto* proof = std::get_if<analysis::MethodOrder>(&checked);
+      if (!proof) return FlowFailure(checked);
+      if (!commits.Index(graph, detail::ExecutionCommits::MissingOperation::kReject)) return false;
+      flow.emplace(std::move(*proof));
     }
-    const auto& a = graph.ops[allocation.value]; const auto& s = graph.ops[store.value];
-    if (!commits.empty()) return commits[allocation.value] &&
-        flow->Dominates({commits[allocation.value]->value}, {s.block.value});
+    const auto& a = graph.ops[allocation.value];
+    const auto& s = graph.ops[store.value];
+    if (!graph.phases.empty()) {
+      const auto commit = commits[allocation.value];
+      return commit && flow->Tree().Dominates({commit->value}, {s.block.value});
+    }
     return a.block == s.block ? a.order < s.order :
-        flow->Dominates({a.block.value}, {s.block.value});
+        flow->Tree().Dominates({a.block.value}, {s.block.value});
   }
 };
 // One deferred entry: allocated storage and a live first store that is either

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "execution_index.h"
 #include <memory_resource>
 #include "for_of_identity.h"
 #include "completion_ports.h"
@@ -44,7 +45,7 @@ class Proof {
       q.Fail(*e==ValueSimplifyError::kResourceLimit?ForOfIdentityError::kResourceLimit:
           *e==ValueSimplifyError::kWorkLimit?ForOfIdentityError::kWorkLimit:ForOfIdentityError::kIdentity);
     ids=std::get<ValueIdentities>(std::move(canonical));
-    commits.resize(g.ops.size());keys.resize(g.ops.size());close.resize(g.ops.size());
+    keys.resize(g.ops.size());close.resize(g.ops.size());
     original_ops.resize(in.flow.nodes.size());instruction_ops.resize(in.flow.instructions.size());
     for(std::uint32_t o=0;o<g.ops.size();++o) {
       const auto& op=g.ops[o];
@@ -54,10 +55,7 @@ class Proof {
       if(op.life==ValueLife::kLive){q.Require(!original_ops[n.value]);original_ops[n.value]=OpId{o};
         const auto site=g.origins[op.origin.value].site.value;q.Require(site<instruction_ops.size() && !instruction_ops[site]);instruction_ops[site]=OpId{o};}
     }
-    for(std::uint32_t b=0;b<g.phases.size();++b) {
-      const auto& p=g.phases[b];
-      if(p.phase==ExceptionPhase::kCommit && p.operation){q.Require(p.operation->value<commits.size() && !commits[p.operation->value]);commits[p.operation->value]=WorkBlockId{b};}
-    }
+    q.Require(commits.Index(g, detail::ExecutionCommits::MissingOperation::kIgnore));
     for(const auto& key:names.uses){q.Require(key.operation.value<keys.size() && key.origin<names.origins.size());keys[key.operation.value]=names.origins[key.origin].key;}
     for(const auto& r:summary.regions)for(const auto& member:r.members) {
       q.Require(member.node.value<original_ops.size());
@@ -69,9 +67,10 @@ class Proof {
         } else close[op->value]=r.protocol;
       }
     }
-    auto dominated=BuildValueDominators(g, {});
-    if(const auto* e=std::get_if<DominatorError>(&dominated))q.Fail(*e==DominatorError::kResourceLimit?ForOfIdentityError::kResourceLimit:*e==DominatorError::kWorkLimit?ForOfIdentityError::kWorkLimit:ForOfIdentityError::kCorrespondence);
-    dom=std::get<DominatorTree>(std::move(dominated));
+    if (const auto error = dom.Index(g))
+      q.Fail(*error == DominatorError::kResourceLimit ? ForOfIdentityError::kResourceLimit :
+          *error == DominatorError::kWorkLimit ? ForOfIdentityError::kWorkLimit :
+          ForOfIdentityError::kCorrespondence);
   }
   ValueId Canon(ValueId v) {q.Require(v.value<ids.canonical.size());return ids.canonical[v.value];}
   std::optional<ValueId> ReadOperand(OpId o,OperandRole role) {
@@ -93,8 +92,13 @@ class Proof {
     q.Require(instruction.value<instruction_ops.size() && instruction_ops[instruction.value]);
     return *instruction_ops[instruction.value];
   }
-  WorkBlockId Commit(OpId o) {q.witness.operation=o;q.Require(commits[o.value].has_value(),ForOfIdentityError::kExceptionCorrespondence);return *commits[o.value];}
-  bool Dominates(WorkBlockId a,WorkBlockId b) {return dom.Dominates({a.value},{b.value});}
+  WorkBlockId Commit(OpId o) {
+    q.witness.operation = o;
+    const auto commit = commits[o.value];
+    q.Require(commit.has_value(), ForOfIdentityError::kExceptionCorrespondence);
+    return *commit;
+  }
+  bool Dominates(WorkBlockId a,WorkBlockId b) {return dom.Tree().Dominates({a.value},{b.value});}
   bool Before(OpId a,OpId b) {return Dominates(Commit(a),g.ops[b.value].block);}
   void Mark(ForOfIdentityIndex& plan,OpId o,IteratorProtocolId p,ForOfRole role) {
     auto& m=plan.operations[o.value];q.Require(!m || *m==ForOfMember{p,role},ForOfIdentityError::kIdentity);m=ForOfMember{p,role};
@@ -340,8 +344,8 @@ class Proof {
   }
   const ValueProgram& g;const PhasedValueInput& in;IdentityChecks& q;
   const CompletionPorts* ports=nullptr;
-  ValueIdentities ids;DominatorTree dom;
-  std::pmr::vector<std::optional<WorkBlockId>> commits;
+  ValueIdentities ids;detail::ExecutionDominance dom;
+  detail::ExecutionCommits commits;
   std::pmr::vector<std::optional<IteratorKey>> keys;
   std::pmr::vector<std::optional<OpId>> original_ops, instruction_ops;
   std::pmr::vector<std::optional<IteratorProtocolId>> close;

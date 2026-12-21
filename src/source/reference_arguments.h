@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_REFERENCE_ARGUMENTS_H_
 #define ABCD_SOURCE_REFERENCE_ARGUMENTS_H_
 #include "../phase_arena.h"
+#include "execution_index.h"
 #include "call_plan.h"
 #include "evaluation_aliases.h"
 #include "logical_evaluation.h"
@@ -30,9 +31,9 @@ class ReferenceCompletionOrder {
     const auto& read = graph_.ops[property->value];
     const auto* result = std::get_if<OpResult>(&graph_.values[invoke.result->value].origin);
     if (!result || result->op != call) return false;
-    if ((result->commit || invoke.block != read.block) && !borrowed_ && dominance_.nodes.empty())
+    if ((result->commit || invoke.block != read.block) && dominance_.Tree().nodes.empty())
       IndexDominators();
-    return ValueAvailableAt(graph_, borrowed_ ? *borrowed_ : dominance_, *invoke.result, read.block, read.order);
+    return ValueAvailableAt(graph_, dominance_.Tree(), *invoke.result, read.block, read.order);
   }
 
   // Normal evaluation reaches a dominated operation only after the preceding
@@ -43,30 +44,22 @@ class ReferenceCompletionOrder {
     const auto& before = graph_.ops[operation.value];
     const auto& read = graph_.ops[property.value];
     if (before.block == read.block) return before.order < read.order;
-    if (!borrowed_ && dominance_.nodes.empty()) IndexDominators();
-    return (borrowed_ ? *borrowed_ : dominance_).Dominates({before.block.value}, {read.block.value});
+    if (dominance_.Tree().nodes.empty()) IndexDominators();
+    return dominance_.Tree().Dominates({before.block.value}, {read.block.value});
   }
 
  private:
   void IndexDominators() {
     using namespace analysis;
-    if (const auto* borrowed = PhasedAvailabilityScope::Dominators(graph_)) {
-      borrowed_ = borrowed;
-      return;
-    }
-
-    auto built = BuildValueDominators(graph_, {});
-    if (const auto* error = std::get_if<DominatorError>(&built))
+    if (const auto error = dominance_.Index(graph_))
       throw *error == DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
-          *error == DominatorError::kResourceLimit ? TreeStructureError::kResourceLimit : TreeStructureError::kOwnership;
-    dominance_ = std::get<DominatorTree>(std::move(built));
-    const auto nodes = dominance_.nodes.capacity() * sizeof(DominatorNode);
+          *error == DominatorError::kResourceLimit ? TreeStructureError::kResourceLimit :
+          TreeStructureError::kOwnership;
   }
 
   const analysis::ValueProgram& graph_;
   const EvaluationPlan& plan_;
-  analysis::DominatorTree dominance_;
-  const analysis::DominatorTree* borrowed_ = nullptr;
+  detail::ExecutionDominance dominance_;
 };
 
 enum class ReferenceArgumentCalls : std::uint8_t { kUnplaced, kAllMembers };
