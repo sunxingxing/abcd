@@ -561,6 +561,35 @@ void DecisionCutOwnership() {
   }
 }
 
+// Both graphs used to fail the region ownership check. The first
+// join belongs to a separate decision. A later duplicate must reopen
+// only the affected cursor, including a consumed predicate in case B.
+void ReopenBoundedChoice() {
+  const auto check = [](const std::vector<Targets>& edges, unsigned head, unsigned stop,
+                        bool decision) {
+    const auto graph = Graph(edges);
+    const ControlGraphView base(graph);
+    std::vector<ControlVertex> nodes;
+    std::vector<ControlLink> arcs;
+    for (unsigned i=0; i<base.NodeCount(); ++i) nodes.push_back(base.Node({i}));
+    for (unsigned i=0; i<base.ArcCount(); ++i) arcs.push_back(base.Arc({i}));
+    const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,nodes,arcs});
+    const ControlId entry{0};
+    const auto plan = BuildControlSkeleton(view,{&entry,1});
+    VerifyControlSkeleton(view,{&entry,1},plan);
+    Require(plan.nodes[head].next == ControlId{stop});
+    const auto& branch = plan.nodes[head+2];
+    Require(branch.decision.has_value() == decision);
+    if (decision) Require(branch.decision->join == ControlId{stop});
+    else Require(branch.arms && branch.arms->taken == ControlId{8} &&
+                 branch.arms->fallthrough == ControlId{9});
+  };
+  check({{1,4},{2,5},{5,3},{4,5},{},{6,12},{7,{}},{8,9},{12,{}},
+         {10,11},{11,12},{},{}},5,12,false);
+  check({{1,3},{4,2},{3,4},{},{5,13},{6,{}},{7,9},{8,9},{13,{}},
+         {10,13},{11,12},{12,13},{},{}},4,13,true);
+}
+
 // Enumerate all forward graphs on five vertices with distinct ordered
 // branches. The oracle enumerates paths, without borrowing DFS summaries.
 void CheckReachingPaths() {
@@ -1027,6 +1056,7 @@ int main() {
   ConditionalContinuation();
   IndirectContributors();
   DecisionCutOwnership();
+  ReopenBoundedChoice();
   CheckReachingPaths();
   CaptureBoundaries();
   NestedDecisionSlots();
