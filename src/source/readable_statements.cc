@@ -3766,6 +3766,18 @@ struct Continuations {
     }
     return true;
   }
+  // Resolve the same physical successor during discovery and retirement.
+  // Binding boundaries retain their positions in the original list.
+  std::optional<StmtId> ForwardingSite(StmtId id) const {
+    const auto parent = facts[id.value].parent;
+    const auto* list = Get<BlockStmt>(parent);
+    if (!list || !Simple(parent)) return {};
+    const auto end = BeforeBoundaries(*list,list->child_count);
+    if (end < 2) return {};
+    const auto prior = BeforeBoundaries(*list,end-1);
+    if (!prior || At(*list,prior-1) != id) return {};
+    return At(*list,end-1);
+  }
   // inner: { ... break inner ... } break outer;
   // The second edge is the only successor of the first. Reuse the label
   // index, threading only to an already live lexical destination.
@@ -3796,12 +3808,9 @@ struct Continuations {
       if (!block || !block->label || !block->child_count || !ForwardingBlock(id) || Row(id).omit_label ||
           uses[block->label->value] <= removed[block->label->value]) continue;
       found |= TailLabels(id,uses,removed,destinations,duplicates);
-      const auto parent = facts[id.value].parent;
-      const auto* list = Get<BlockStmt>(parent);
-      if (!list || list->child_count < 2 || !Simple(parent)) continue;
-      const auto n = list->child_count;
-      if (At(*list,n-2) != id) continue;
-      const auto end = At(*list,n-1);
+      const auto site = ForwardingSite(id);
+      if (!site) continue;
+      const auto end = *site;
       const auto* br = Get<BreakStmt>(end);
       if (!br || !br->label || !Simple(end) || Row(end).plain_break || Row(end).omit_break ||
           !Get<BlockStmt>(br->target) || !ForwardingBlock(br->target) || Row(br->target).omit_label ||
@@ -3821,7 +3830,8 @@ struct Continuations {
       if (destinations[key] == tree.body) continue;
       const bool detached = Row(id).branch == Style::kDetached;
       if (!removed[key] && !detached) {
-        if (facts[At(*block,block->child_count-1).value].closed) duplicates.push_back(id);
+        if (auto tail = CompletionSite(*block); tail && facts[tail->value].closed)
+          duplicates.push_back(id);
         continue;
       }
       const auto edges = IndexedEdges(key,uses.size(),incoming);
@@ -3883,14 +3893,15 @@ struct Continuations {
       const auto key = block->label->value;
       if (uses[key] != removed[key]) continue;
       // A shared lexical tail has no forwarding instruction to remove.
-      const auto* list = Get<BlockStmt>(facts[id.value].parent);
-      if (!list || list->child_count < 2 || At(*list,list->child_count-2) != id) continue;
-      const auto end = At(*list,list->child_count-1);
+      const auto site = ForwardingSite(id);
+      const auto tail = CompletionSite(*block);
+      if (!site || !tail) continue;
+      const auto end = *site;
       const auto* transfer = Get<BreakStmt>(end);
       if (!transfer || !transfer->label || Row(end).omit_break || Row(end).plain_break ||
           !(Row(end).branch == Style::kForwardExit ? out.continuation[end.value] == destinations[key]
               : Simple(end) && transfer->target == destinations[key]) ||
-          !ForwardTailClosed(At(*block,block->child_count-1),pending)) continue;
+          !ForwardTailClosed(*tail,pending)) continue;
       Row(end).omit_break = true;
       ++removed[Get<BlockStmt>(destinations[key])->label->value];
     }
