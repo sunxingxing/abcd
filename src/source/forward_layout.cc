@@ -57,11 +57,13 @@ class NestedExitIndex {
 // edge. Its summed indegree minus outdegree then counts all side entries.
 class SplitArmIndex {
  public:
-  explicit SplitArmIndex(std::size_t size) : rank_(size,0,&arena_), closed_(size,0,&arena_) {}
+  explicit SplitArmIndex(std::size_t size) : rank_(size,0,&arena_), height_(size,0,&arena_) {}
 
-  bool Closed(ControlGraphView graph, ControlNodeId root,
-              std::span<const ForwardScopeId> incoming, const auto& blocked) {
-    if (rank_[root.value]) return closed_[root.value];
+  // Zero means there is no closure proof. Positive heights count
+  // independent decision levels, with a crossing subgraph as one leaf.
+  std::uint8_t Height(ControlGraphView graph, ControlNodeId root,
+                      std::span<const ForwardScopeId> incoming, const auto& blocked) {
+    if (rank_[root.value]) return height_[root.value];
     const auto enter = [&](ControlNodeId id) {
       const auto site = graph.Node(id);
       const auto rank = rank_[id.value] = ++serial_;
@@ -83,25 +85,40 @@ class SplitArmIndex {
       const auto done = frame;
       stack_.pop_back();
       const auto id = done.id.value;
-      closed_[id] = done.low == rank_[id] && incoming[id].value == 1 && done.balance == 1;
+      if (done.low == rank_[id] && incoming[id].value == 1 && done.balance == 1)
+        height_[id] = done.height ? done.height : 1;
       if (!stack_.empty()) {
         auto& parent = stack_.back();
         parent.low = std::min(parent.low,done.low);
         parent.balance += done.balance;
+        // Only independent children participate. A shared destination
+        // belongs to the enclosing crossing, never to both branches.
+        if (const auto child = height_[id]) {
+          if (!parent.height) parent.height = child;
+          else {
+            const auto nested = std::min(parent.height,child);
+            parent.height = static_cast<std::uint8_t>(
+                ChooseTerminalLayout(parent.height,child,nested).height);
+          }
+        }
       }
     }
-    return closed_[root.value];
+    return height_[root.value];
   }
 
  private:
   struct Frame {
     std::int64_t balance;
     ControlNodeId id;
-    std::uint32_t low, next, remaining;
+    std::uint32_t low, next;
+    std::uint8_t remaining;
+    // Height grows only at equal-height disjoint children. Height h
+    // requires at least 2^(h-1) leaves in this 32-bit vertex domain.
+    std::uint8_t height = 0;
   };
   PhaseArena arena_;
   std::pmr::vector<std::uint32_t> rank_;
-  std::pmr::vector<std::uint8_t> closed_;
+  std::pmr::vector<std::uint8_t> height_;
   std::pmr::vector<Frame> stack_{&arena_};
   std::uint32_t serial_ = 0;
 };
@@ -504,9 +521,9 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             if (!drain && ((traits(a) | traits(b)) & multiple_landings)) {
               // A split has no single join to reserve. Suspend its
               // sibling and retain the ordinary ready policy inside.
-              const auto closed = [&](ControlNodeId arm) {
+              const auto height = [&](ControlNodeId arm) {
                 if (!split) split.emplace(size);
-                return split->Closed(graph,arm,pending,blocked);
+                return split->Height(graph,arm,pending,blocked);
               };
               const auto completes = [&](ForwardScope part) {
                 const auto stop = part.target;
@@ -517,14 +534,19 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               };
               const bool split_a = traits(a) & multiple_landings;
               const bool split_b = traits(b) & multiple_landings;
-              if (!open_joins && split_a && split_b && closed(a) && closed(b)) {
-                hold = b;
+              if (!open_joins && split_a && split_b) {
+                // Keep the deeper independently closed suffix at the
+                // current level. An equal height retains edge order.
+                if (const auto first_height = height(a)) {
+                  if (const auto second_height = height(b))
+                    hold = first_height > second_height ? a : b;
+                }
               } else if (open_joins && paired_decisions(a,b)) {
                 // Only the continuing arm may complete an outside
                 // landing. Its entry is private even when its exit
                 // is not. Keep all earlier sources and the cut live.
-                if (split_a && completes(landing(b)) && closed(a)) hold = b;
-                if (split_b && completes(left) && closed(b)) hold = a;
+                if (split_a && completes(landing(b)) && height(a)) hold = b;
+                if (split_b && completes(left) && height(b)) hold = a;
               }
               if (hold) result.guards.push_back({position[id.value],0});
             }
