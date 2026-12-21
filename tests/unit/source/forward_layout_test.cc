@@ -1073,6 +1073,39 @@ void SplitBeforeSharedContinuation() {
   }
 }
 
+void SplitWithOutsideArrivals() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    // Both arms have two distinct destinations. An earlier path
+    // enters 10 in the suffix of 3, leaving 2 entirely independent.
+    std::vector<Targets> edges{{1,10},{2,3},{4,5},{6,7},{8,9},{9,8},
+                               {10,11},{11,10},{},{},{},{}};
+    for (unsigned i = 0; i < 4; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.guards == std::vector<ForwardGuard>{{1,7}});
+    Check(layout.order[2].value == 2 && layout.order[7].value == 3);
+    Check(!layout.targets[3] && layout.targets[10] && plan.nodes[1].next);
+    Check(plan.nodes[plan.nodes[1].next->value].block.value == 3);
+    if (mask < 4) Verify(edges);
+
+    // Exchange destinations between the two regions while retaining
+    // every indegree. Neither direction is now a private guard body.
+    std::swap(edges[4][0],edges[6][0]);
+    const auto cross = Graph(edges);
+    const ControlGraphView side(cross);
+    const auto retained = BuildForwardControlView(side,roots);
+    VerifyForwardControlView(side,roots,retained);
+    ExecutePlan(cross,retained);
+    Check(retained.forward_regions->layout.guards.empty());
+  }
+}
+
 void SplitGuardDepth() {
   const std::array roots{ControlNodeId{0}};
   // Each leaf contains two destinations that cannot share a
@@ -2574,6 +2607,7 @@ int main() {
   SplitGuardEvaluationRegion();
   SplitGuardChain();
   SplitBeforeSharedContinuation();
+  SplitWithOutsideArrivals();
   SplitGuardDepth();
   IndependentSplitRegions();
   SplitFrontierGuard();

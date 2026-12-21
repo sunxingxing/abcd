@@ -57,13 +57,21 @@ class NestedExitIndex {
 // edge. Its summed indegree minus outdegree then counts all side entries.
 class SplitArmIndex {
  public:
-  explicit SplitArmIndex(std::size_t size) : rank_(size,0,&arena_), height_(size,0,&arena_) {}
+  struct Summary {
+    // Positive heights prove single entry and count independent
+    // decision levels, with a crossing subgraph as one leaf.
+    std::uint8_t height : 7 = 0;
+    // No escaping edges or barriers, but additional arrivals inside
+    // the interval. Only a continuation may own those arrivals.
+    std::uint8_t outside : 1 = 0;
+  };
+  static_assert(sizeof(Summary) == 1);
 
-  // Zero means there is no closure proof. Positive heights count
-  // independent decision levels, with a crossing subgraph as one leaf.
-  std::uint8_t Height(ControlGraphView graph, ControlNodeId root,
-                      std::span<const ForwardScopeId> incoming, const auto& blocked) {
-    if (rank_[root.value]) return height_[root.value];
+  explicit SplitArmIndex(std::size_t size) : rank_(size,0,&arena_), summaries_(size,&arena_) {}
+
+  Summary Inspect(ControlGraphView graph, ControlNodeId root,
+                  std::span<const ForwardScopeId> incoming, const auto& blocked) {
+    if (rank_[root.value]) return summaries_[root.value];
     const auto enter = [&](ControlNodeId id) {
       const auto site = graph.Node(id);
       const auto rank = rank_[id.value] = ++serial_;
@@ -85,15 +93,18 @@ class SplitArmIndex {
       const auto done = frame;
       stack_.pop_back();
       const auto id = done.id.value;
-      if (done.low == rank_[id] && incoming[id].value == 1 && done.balance == 1)
-        height_[id] = done.height ? done.height : 1;
+      auto& summary = summaries_[id];
+      if (done.low == rank_[id] && incoming[id].value == 1) {
+        if (done.balance == 1) summary.height = done.height ? done.height : 1;
+        else if (done.balance > 1) summary.outside = 1;
+      }
       if (!stack_.empty()) {
         auto& parent = stack_.back();
         parent.low = std::min(parent.low,done.low);
         parent.balance += done.balance;
         // Only independent children participate. A shared destination
         // belongs to the enclosing crossing, never to both branches.
-        if (const auto child = height_[id]) {
+        if (const auto child = summary.height) {
           if (!parent.height) parent.height = child;
           else {
             const auto nested = std::min(parent.height,child);
@@ -103,7 +114,7 @@ class SplitArmIndex {
         }
       }
     }
-    return height_[root.value];
+    return summaries_[root.value];
   }
 
  private:
@@ -118,7 +129,7 @@ class SplitArmIndex {
   };
   PhaseArena arena_;
   std::pmr::vector<std::uint32_t> rank_;
-  std::pmr::vector<std::uint8_t> height_;
+  std::pmr::vector<Summary> summaries_;
   std::pmr::vector<Frame> stack_{&arena_};
   std::uint32_t serial_ = 0;
 };
@@ -481,7 +492,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
                 const auto site = graph.Node(cut);
                 if (ControlCompletions(site).AllowsLinearRegion(site)) {
                   if (!split) split.emplace(size);
-                  if (split->Height(graph,arm,pending,blocked)) hold = cut;
+                  if (split->Inspect(graph,arm,pending,blocked).height) hold = cut;
                 }
               }
             }
@@ -530,9 +541,9 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             if (!drain && ((traits(a) | traits(b)) & multiple_landings)) {
               // A split has no single join to reserve. Suspend its
               // sibling and retain the ordinary ready policy inside.
-              const auto height = [&](ControlNodeId arm) {
+              const auto inspect = [&](ControlNodeId arm) {
                 if (!split) split.emplace(size);
-                return split->Height(graph,arm,pending,blocked);
+                return split->Inspect(graph,arm,pending,blocked);
               };
               const auto completes = [&](ForwardScope part) {
                 const auto stop = part.target;
@@ -543,19 +554,27 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               };
               const bool split_a = traits(a) & multiple_landings;
               const bool split_b = traits(b) & multiple_landings;
-              if (!open_joins && split_a && split_b) {
-                // Keep the deeper independently closed suffix at the
-                // current level. An equal height retains edge order.
-                if (const auto first_height = height(a)) {
-                  if (const auto second_height = height(b))
-                    hold = first_height > second_height ? a : b;
+              if (split_a && split_b) {
+                const auto first_arm = inspect(a);
+                if (first_arm.height || (open_joins && first_arm.outside)) {
+                  const auto second_arm = inspect(b);
+                  if (first_arm.height && second_arm.height) {
+                    // Keep the deeper suffix at the current level.
+                    hold = first_arm.height > second_arm.height ? a : b;
+                  } else if (open_joins) {
+                    // A shared interior is allowed only in the follow.
+                    // The opposite arm must close independently. Edges
+                    // between arms would invalidate at least one proof.
+                    if (first_arm.height && second_arm.outside) hold = b;
+                    if (second_arm.height && first_arm.outside) hold = a;
+                  }
                 }
               } else if (open_joins && paired_decisions(a,b)) {
                 // Only the continuing arm may complete an outside
                 // landing. Its entry is private even when its exit
                 // is not. Keep all earlier sources and the cut live.
-                if (split_a && completes(landing(b)) && height(a)) hold = b;
-                if (split_b && completes(left) && height(b)) hold = a;
+                if (split_a && completes(landing(b)) && inspect(a).height) hold = b;
+                if (split_b && completes(left) && inspect(b).height) hold = a;
               }
             }
           }
