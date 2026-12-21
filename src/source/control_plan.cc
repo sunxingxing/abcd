@@ -966,12 +966,10 @@ class MethodAnalysisContext::StructuralRecovery final {
     }
     // With no follow, both arm tasks have the virtual exit as stop.
     // With a follow, only the nested sibling acquires a concrete stop.
-    depth = bounded = 1 + std::max(first,second);
-    if (first == second) return;
-    const auto nested = owners_[first > second ? b : a].pending;
-    const auto proposed = std::max(1 + nested,std::max(first,second));
-    if (proposed >= depth) return;
-    depth = proposed;
+    bounded = 1 + std::max(first,second);
+    const auto choice = ChooseTerminalLayout(first,second,owners_[first > second ? b : a].pending);
+    depth = choice.height;
+    if (!choice.use_follow) return;
     using Follow = PredicateGraph::Slot::Follow;
     predicates_.slots[id].terminal_follow = first > second ? Follow::kFirst : Follow::kSecond;
   }

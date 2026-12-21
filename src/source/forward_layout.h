@@ -11,9 +11,16 @@ struct ForwardScope {
   ControlNodeId target;
   bool operator==(const ForwardScope&) const = default;
 };
+// A contiguous, closed subtree in layout order. Only its root belongs
+// to the enclosing sequence. Interior arcs become original control arms.
+struct ForwardTerminalTree {
+  std::uint32_t first, end;
+  bool operator==(const ForwardTerminalTree&) const = default;
+};
 struct ForwardLayout {
   std::vector<ControlNodeId> order;
   std::vector<ForwardScope> scopes;
+  std::vector<ForwardTerminalTree> terminal_trees;
   std::vector<std::optional<ForwardScopeId>> targets;
   // Indexed by order position; linked lists open outer scopes first.
   std::vector<std::optional<ForwardScopeId>> openings, next_opening;

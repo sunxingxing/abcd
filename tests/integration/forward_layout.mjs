@@ -3,10 +3,48 @@
 
 import assert from 'node:assert/strict';import {execFileSync} from 'node:child_process';
 const rows=execFileSync(process.argv[2],{encoding:'utf8',maxBuffer:16*1024*1024}).trim().split('\n').filter(x=>x.startsWith('{')).map(JSON.parse);
-let cases=0,mutations=0,peakDepth=0;
+let cases=0,mutations=0,peakDepth=0,trees=0,guards=0;
 for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit: {\n',depth=0;
+ const ends = new Map(row.trees ?? []), follows = new Map(row.guards ?? []);
  for(let i=0;i<row.order.length;++i){const n=row.order[i];if(row.targets[n]!==null){source+='}\n';--depth;}
   for(const scope of row.openings[i]){source+=`L${row.scopes[scope][1]}: {\n`;++depth;peakDepth=Math.max(peakDepth,depth);}
+  if (ends.has(i)) {
+    const end = ends.get(i);
+    const pending = [n], remaining = new Set(row.order.slice(i,end));
+    ++trees;
+    for (let j = i + 1; j < end; ++j) assert.deepEqual(row.openings[j], []);
+    // Reconstruct the arms from original edge identities. Assert that
+    // no interior vertex was duplicated, skipped or labelled.
+    while (pending.length) {
+      const item = pending.pop();
+      if (typeof item === 'string') { source += item; continue; }
+      assert(remaining.delete(item));
+      if (item !== n) {
+        assert.equal(row.targets[item], null);
+      }
+      source += `node(${item});`;
+      const arcs = row.edges[item];
+      if (!arcs.length) source += 'break exit;';
+      else if (arcs.length === 1) pending.push(arcs[0][1], `edge(${arcs[0][0]});`);
+      else {
+        assert.equal(arcs.length, 2);
+        if (follows.has(item)) {
+          ++guards;
+          const after = arcs[0][1] === follows.get(item) ? 0 : 1;
+          assert.equal(arcs[after][1], follows.get(item));
+          const arm = arcs[1-after];
+          pending.push(arcs[after][1], `}edge(${arcs[after][0]});`, arm[1],
+                       `if(${after ? '' : '!'}choose(${item})){edge(${arm[0]});`);
+        } else {
+          pending.push('}', arcs[1][1], `}else{edge(${arcs[1][0]});`,
+                       arcs[0][1], `if(choose(${item})){edge(${arcs[0][0]});`);
+        }
+      }
+    }
+    assert.equal(remaining.size, 0);
+    i = end - 1;
+    continue;
+  }
   source+=`node(${n});\n`;const arcs=row.edges[n];
   if(!arcs.length){source+='break exit;\n';continue;}
   const emit=([e,t])=>`edge(${e});`+(t===row.order[i+1]?'':`break L${t};`);
@@ -23,6 +61,7 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
  }
 }
 assert(mutations>0);
+assert(trees>0 && guards>0);
 
 let nestedCases = 0;
 for (const {order, anchor, openings, ends, continuations} of rows.filter(row => row.nested)) {
@@ -103,4 +142,4 @@ for (const {order, anchor, openings, ends, continuations} of rows.filter(row => 
   }
 }
 assert(nestedCases > 0);
-console.log(JSON.stringify({graphs:rows.length,cases,nestedCases,mutations,peakDepth,scope:'forward layout and original edge events; not decompiler integration'}));
+console.log(JSON.stringify({graphs:rows.length,cases,nestedCases,trees,guards,mutations,peakDepth,scope:'forward layout and original edge events; not decompiler integration'}));

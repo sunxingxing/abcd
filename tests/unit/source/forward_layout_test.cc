@@ -73,7 +73,11 @@ void ExecutePlan(const analysis::ValueProgram& graph,const ControlPlan& plan,
         const auto& block=graph.blocks[node.block.value];
         if(!block.edge_count) {
           const auto& terminal=graph.ops[block.first_op.value].operation;
-          if(std::holds_alternative<analysis::ValueReturn>(terminal) || std::holds_alternative<analysis::ValueThrow>(terminal))break;
+          if(std::holds_alternative<analysis::ValueReturn>(terminal) || std::holds_alternative<analysis::ValueThrow>(terminal)) {
+            // Abrupt completion bypasses every enclosing guard follow.
+            joins.clear();
+            break;
+          }
           cursor=node.next;continue;
         }
         const auto successor=choose(node.block.value,block.edge_count);
@@ -255,6 +259,20 @@ std::uint64_t Verify(const std::vector<Targets>& targets) {
       {"targets",nlohmann::json::array()},{"openings",nlohmann::json::array()},
       {"edges",nlohmann::json::array()}};
   for(const auto id:layout.order)output["order"].push_back(id.value);
+  if (!layout.terminal_trees.empty()) {
+    const std::array roots{ControlNodeId{0}};
+    const auto direct = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,direct);
+    Check(direct.forward_regions->layout == layout);
+    for (const auto& tree : layout.terminal_trees) {
+      output["trees"].push_back({tree.first,tree.end});
+      for (auto i = tree.first; i < tree.end; ++i) {
+        const auto id = layout.order[i].value;
+        const auto& node = direct.nodes[id];
+        if (node.arms && node.next) output["guards"].push_back({id,node.next->value});
+      }
+    }
+  }
   for(const auto& scope:layout.scopes)output["scopes"].push_back({scope.first,scope.target.value});
   for(const auto target:layout.targets)output["targets"].push_back(target?nlohmann::json(target->value):nlohmann::json{});
   for(const auto head:layout.openings){auto list=nlohmann::json::array();for(auto id=head;id;id=layout.next_opening[id->value])list.push_back(id->value);output["openings"].push_back(list);}
@@ -485,7 +503,26 @@ void PrivateTerminalTrees() {
     const auto& layout = plan.forward_regions->layout;
     Check(layout.order[2].value == 3 && !layout.targets[3]);
     Check(layout.order[7].value == 2 && layout.order[8].value == 4);
-    Check(layout.scopes.size() == 4);
+    Check(layout.scopes.size() == 2 && layout.terminal_trees.size() == 1);
+    Check(layout.terminal_trees.front() == ForwardTerminalTree{2,7});
+    for (unsigned id : {3U,5U}) {
+      const auto& row = plan.nodes[id];
+      Check(row.arms && row.next == (id == 3 ? std::optional{ControlId{5}} : std::nullopt));
+      Check((row.arms->taken ? row.arms->taken : row.next) == ControlId{*edges[id][0]} &&
+            (row.arms->fallthrough ? row.arms->fallthrough : row.next) == ControlId{*edges[id][1]});
+      auto bad = plan;
+      std::swap(bad.nodes[id].arms->taken,bad.nodes[id].arms->fallthrough);
+      Refuses([&]{VerifyForwardControlView(view,roots,bad);},ControlError::kInvalidGraph);
+      bad = plan;
+      bad.nodes[id].next = ControlId{2};
+      Refuses([&]{VerifyForwardControlView(view,roots,bad);},ControlError::kInvalidGraph);
+    }
+    for (const auto invalid : {ForwardTerminalTree{1,7},ForwardTerminalTree{2,6},
+                               ForwardTerminalTree{2,8},ForwardTerminalTree{2,10}}) {
+      auto bad = layout;
+      bad.terminal_trees.front() = invalid;
+      Refuses([&]{VerifyForwardLayout(view,{0},bad);},ControlError::kInvalidGraph);
+    }
     std::vector<ControlVertex> nodes;
     std::vector<ControlLink> arcs;
     for (unsigned i = 0; i < view.NodeCount(); ++i) nodes.push_back(view.Node({i}));
@@ -1080,6 +1117,8 @@ int main() {
   PrivateCompletionPlacement();
   PrivateCompletionCorridors();
   PrivateTerminalTrees();
+  Verify({{1,2},{4,3},{4,{}},{5,6},{},{7,8},{},{},{}});
+  Verify({{1,2},{3,{}},{},{4,5},{},{}});
   ReadyCorridors();
   NestedLoopForward();
   SharedLoopContinuation();
