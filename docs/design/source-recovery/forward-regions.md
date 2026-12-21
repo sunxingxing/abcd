@@ -167,6 +167,20 @@ when the normal contribution is the first physical edge. Original
 incoming counts must account for the open cut. No outside edge is
 consumed by the private join.
 
+Two distinct physical landings invalidate a single-cut summary. Preserve
+that reason in the existing summary bits instead of treating it like a
+pinned vertex. A split frontier can remain as the entire continuation
+while the opposite arm closes independently, regardless of edge polarity.
+Both entries must be private. The closed arm must contain a decision and
+end only in proved source returns or throws. It cannot borrow a landing
+from the split arm. The split indication never grants ownership of a node.
+
+A single-entry projection can use this proof as well. A straight
+projected terminal, a close boundary or a synthetic completion cannot
+serve as the closed decision. Multi-entry projections keep the original
+component policy. The verifier still checks the original arc directions,
+local joins, outside inputs and the continuation at the split entry.
+
 During the reverse census, a composed terminal arm has two possible
 layouts. Retain the maximal interval for its enclosing decision and
 save the rank of its private sibling in the unused target slot. The

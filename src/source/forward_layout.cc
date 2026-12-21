@@ -214,7 +214,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // survive later ready-queue updates. A shared child becomes private
   // only after its entire incoming cut is accounted for. The idle target
   // column carries summary bits until each vertex is placed.
-  constexpr std::uint32_t has_abrupt = 1, has_decision = 2;
+  constexpr std::uint32_t has_abrupt = 1, has_decision = 2, multiple_landings = 4;
   const auto traits = [&](ControlNodeId id) {
     return result.targets[id.value].value_or(ForwardScopeId{0}).value;
   };
@@ -255,6 +255,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               break;
             }
             if (part.target == rejected.target || (merged.first && merged.target != part.target)) {
+              // Distinguish a split frontier from a barrier. Neither
+              // is a valid cut, but a split can remain intact after
+              // an independently closed sibling in either polarity.
+              if (part.target != rejected.target) flags |= multiple_landings;
               merged = rejected;
               break;
             }
@@ -349,7 +353,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         // outer joins are independent: an earlier arrival cannot be
         // inside either arm because landing uses original indegrees.
         // Only the cut itself can consume earlier arrivals.
-        if (terminal_regions && !projected && !selected && !store && !drain &&
+        if (terminal_regions && !separate_completions && !selected && !store && !drain &&
             head == tail && local == size && !blocked(id) &&
             node.arc_count == analysis::kMaxNormalSuccessors &&
             ControlCompletions(node).AllowsLinearRegion(node)) {
@@ -357,7 +361,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           const auto b = graph.Arc({node.first_arc.value+1}).target;
           const bool private_a = pending[a.value].value == 1;
           const bool private_b = pending[b.value].value == 1;
-          if (private_a != private_b) {
+          if (!projected && private_a != private_b) {
             // A direct edge can complete a previously opened join
             // while its opposite arm still has pending abrupt leaves.
             // Count the direct contribution exactly once. Only the
@@ -371,16 +375,28 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
                 drain = true;
               }
             }
-          } else if (private_a && graph.Successors(a).arc_count) {
+          } else if (private_a && private_b && graph.Successors(a).arc_count &&
+                     (!projected || (graph.Successors(b).arc_count && !blocked(a) && !blocked(b)))) {
             const auto left = landing(a);
-            if (!left.first && (traits(a) & has_decision) && !blocked(b)) {
+            const bool closed_left = !left.first && (traits(a) & has_decision);
+            if ((traits(a) & multiple_landings) || (projected && closed_left)) {
+              // Leave the split arm as a single continuation. Only
+              // the opposite decision changes placement. Neither a
+              // straight projected tail nor a synthetic transfer can
+              // prove that decision closed.
+              const auto right = landing(b);
+              if (closed_left && (traits(b) & multiple_landings)) finish = b;
+              if (!right.first && (traits(b) & has_decision) &&
+                  (traits(a) & multiple_landings)) finish = a;
+              drain = finish.has_value();
+            } else if (closed_left && !blocked(b)) {
               // A closed decision arm can contain private joins or
               // terminate separately at every leaf. In either case no
               // normal edge reaches the sibling. Drain the whole arm
               // before the sibling, also behind a linear prefix.
               finish = b;
               drain = true;
-            } else if (left.target.value < size && !blocked(left.target)) {
+            } else if (!projected && left.target.value < size && !blocked(left.target)) {
               const auto right = landing(b);
               // The summary used immutable entry counts for every
               // interior proof. Only the exclusive stop may have seen
