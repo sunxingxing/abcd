@@ -731,3 +731,17 @@ the staged identity, even when the head and leaf have opposite polarities.
 The same parent walk commits direct exits and multi-exit predicates. The
 leaf owns the disjunction, the head owns the enclosing negation, and each
 intermediate operand uses its own physical edge.
+
+A guard list may target the common continuation even when its last
+statement leaves by a different completion. Structural recovery checks the
+retained tail after projection. A normal path from that tail would still
+enter the outer fallback and disqualifies the rewrite. Otherwise, stage
+the guards together with the outer alternative. Hits fall through to the
+common continuation, misses execute the retained tail, and only the outer
+miss enters the fallback. The existing label census must account for every
+edge before either change becomes visible.
+
+Adjacent guards test the conjunction of their miss conditions. Record
+each physical hit direction independently and preserve prefix effects
+inside the original arm. Exception handlers, iterator cleanup, moved
+tails and nonempty opposite arms cannot be assumed transparent.

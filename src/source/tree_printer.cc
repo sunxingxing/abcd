@@ -4681,8 +4681,9 @@ class TreePrinter {
     if (rewrite == ReadableBranch::kGuardSuffix && (row.join_previous || row.join_next)) {
       Append(row.join_previous ? " && (" : "if ((");
       Push(ElideStatement{node.consequent});
+      if (node.alternate) Push(ElideStatement{*node.alternate});
       Push(std::string_view(row.join_next ? ")" : ")) {"));
-      predicate(true);
+      predicate(!row.exit_in_alternate);
       return;
     }
     if (rewrite == ReadableBranch::kNegatedChain && !row.join_next) {

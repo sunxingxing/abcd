@@ -2092,6 +2092,52 @@ void CheckJoinedExitPredicates() {
       gates.statements[14].statement = BlockStmt{{8},8,1};
       Check(Plan(gates).statements[2].branch != ReadableBranch::kGuardGroup);
     }
+    // A hit skips the closed tail AND the fallback. Keep the effect
+    // before the guards in the taken arm. Only a miss of the outer
+    // condition reaches the fallback. Check a joined outer gate too.
+    for (bool joined_head : {false,true}) {
+      auto closed = joined_head ? prefix : group;
+      const auto first = static_cast<unsigned>(closed.statements.size());
+      const auto value = static_cast<unsigned>(closed.expressions.size());
+      closed.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+      closed.statements.push_back({DebuggerStmt{},{0}});
+      closed.statements.push_back({ThrowStmt{{value}},{0}});
+      closed.children = {{1},{joined_head ? 11U : 2U},{3},{first},{5},{7},{first+1},{8},{10}};
+      closed.statements[4].statement = BlockStmt{{3},3,4};
+      closed.statements[6].statement = BlockStmt{{4},7,1};
+      closed.statements[9].statement = BlockStmt{{5},8,1};
+      if (joined_head) {
+        closed.children.push_back({2});
+        closed.statements[12].statement = BlockStmt{{6},9,1};
+      }
+      const auto head = joined_head ? 11U : 2U;
+      const auto result = Plan(closed);
+      Check(result.statements[1].omit_label && result.statements[head].branch == ReadableBranch::kElseSuffix &&
+            result.statements[5].join_next && result.statements[7].join_previous);
+      const auto output = Print(closed);
+      Check(output.find("exit") == std::string::npos &&
+            output.find("debugger;") < output.rfind(" && ") &&
+            output.rfind(" && ") < output.find("throw ") &&
+            output.find("throw ") < output.find("} else {") &&
+            output.find("} else {") < output.rfind("debugger;"));
+      auto mixed = closed;
+      const auto empty = static_cast<unsigned>(mixed.statements.size());
+      const auto scope = static_cast<unsigned>(mixed.scopes.size());
+      mixed.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+      mixed.statements.push_back({BlockStmt{{scope},0,0},{0}});
+      mixed.statements[7].statement = IfStmt{{2},{empty},StmtId{9}};
+      const auto reversed = Plan(mixed);
+      Check(reversed.statements[1].omit_label && reversed.statements[5].join_next &&
+            !reversed.statements[5].exit_in_alternate && reversed.statements[7].join_previous &&
+            reversed.statements[7].exit_in_alternate);
+      const auto condition = Print(mixed);
+      Check(condition.find("exit") == std::string::npos &&
+            condition.find(" && (true)) {") != std::string::npos);
+      closed.statements[first+1].statement = DebuggerStmt{};
+      const auto open = Plan(closed);
+      Check(!open.statements[1].omit_label && !open.statements[5].join_next &&
+            !open.statements[7].join_previous);
+    }
     // An OR of ANDs can itself contain an OR. The right sibling remains
     // reachable both on a false gate and on two failed inner tests.
     auto nested = group;
