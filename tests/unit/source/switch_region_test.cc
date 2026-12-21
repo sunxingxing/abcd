@@ -41,7 +41,8 @@ enum class OperandOrder { kLeft, kRight, kMixed };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
                              bool split = false, unsigned width = 2,
                              bool nonadjacent = false, Targets targets = Targets::kDistinct,
-                             OperandOrder order = OperandOrder::kLeft) {
+                             OperandOrder order = OperandOrder::kLeft,
+                             bool crossed_alias = false) {
   std::vector<std::uint8_t> code;
   const auto byte = [&](unsigned n) {
     Check(n <= 255);
@@ -103,10 +104,24 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       Check(width == 3);
       if (targets == Targets::kRejectFirst || targets == Targets::kRejectMiddle ||
           targets == Targets::kRejectLast) {
-        // One dispatch is A, follow, A (ordinary short circuit). The
-        // other is A, A, follow, with the last key owning a match break.
+        // Retained groups are A, A, follow. The rejected group either
+        // has backward falls in key order or a separated alias.
         const bool reject = i == (targets == Targets::kRejectFirst ? 0U :
                                   targets == Targets::kRejectMiddle ? count / 2 : count - 1);
+        if (reject && !crossed_alias) {
+          // The miss executes all three actions. Keys 2, 1, 0 skip
+          // respectively one, two, or all actions. Nested guards can
+          // express these suffixes without reversing key evaluation.
+          bind(miss, code.size());
+          for (unsigned b = 0; b < width; ++b) {
+            op(abc::Opcode::kDEBUGGER);
+            number(b + 4);
+            op(abc::Opcode::kSTA_V8);
+            byte(2);
+            bind(matches[width - 1 - b], code.size());
+          }
+          continue;
+        }
         bind(matches[0], code.size());
         bind(matches[reject ? 2 : 1], code.size());
         op(abc::Opcode::kDEBUGGER);
@@ -316,6 +331,13 @@ void IndependentLayouts() {
     auto bad = control;
     bad.switches = stale;
     Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph, bad)));
+
+    // A, follow, A can still have an ownership conflict after local
+    // rejection. The public planner must produce a verified fallback.
+    const auto crossed = Graph(3, false, false, 3, false, shape, OperandOrder::kLeft, true);
+    const auto fallback = Take<ControlPlan>(BuildControlPlan(crossed));
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(crossed, fallback)));
+    VerifiedTree(crossed, fallback, Take<EvaluationPlan>(BuildEvaluationPlan(crossed)));
   }
 }
 
