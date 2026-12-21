@@ -39,7 +39,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
-  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue,
+  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue, kOuterBreak,
   kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
@@ -77,7 +77,9 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     code[back + 1] = distance & 255;
     code[back + 2] = distance >> 8;
   };
-  const bool enclosing = targets == Targets::kOuterContinue;
+  const bool breaking = targets == Targets::kOuterBreak;
+  const bool enclosing = targets == Targets::kOuterContinue || breaking;
+  std::vector<std::size_t> outer_breaks;
   const bool repeated = targets == Targets::kRepeatedLoopExit;
   if (enclosing) op(abc::Opcode::kDEBUGGER);
   const auto outer = code.size();
@@ -92,7 +94,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       op(abc::Opcode::kSTRICTNOTEQ_IMM8_V8);
       byte(0);
       byte(3);
-      backward(abc::Opcode::kJEQZ_IMM16,outer);
+      if (breaking) outer_breaks.push_back(jump(abc::Opcode::kJEQZ_IMM16));
+      else backward(abc::Opcode::kJEQZ_IMM16,outer);
     }
     std::optional<std::size_t> alternate;
     if (repeated) {
@@ -203,12 +206,17 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         completions.push_back(jump(abc::Opcode::kJMP_IMM16));
       }
       if (outside && !crossed_alias) bind(*outside,code.size());
+      if (breaking) {
+        bind(miss,code.size());
+        op(abc::Opcode::kDEBUGGER);
+      }
       for (auto edge : completions) bind(edge,code.size());
-      bind(miss,code.size());
+      if (!breaking) bind(miss,code.size());
       if (enclosing) {
         op(abc::Opcode::kLDA_V8);
         byte(3);
         backward(abc::Opcode::kJEQZ_IMM16,outer);
+        for (auto edge : outer_breaks) bind(edge,code.size());
       }
       continue;
     }
@@ -587,6 +595,35 @@ void MultipleCompletions() {
       Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(chain,control)));
       VerifiedTree(chain,control,Take<EvaluationPlan>(BuildEvaluationPlan(chain)));
     }
+  }
+}
+void EnclosingLoopBreaks() {
+  for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,9,false,Targets::kOuterBreak);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 1 && plan.loops.size() == 3);
+    const auto& region = proof.regions.front();
+    Check(region.enclosing_exit && region.follow && region.enclosing_exit != region.follow);
+    Check(region.tails.size() == 3 && !proof.blocks[region.enclosing_exit->value]);
+    unsigned early = 0;
+    for (const auto& node : plan.nodes) {
+      const auto* jump = std::get_if<LoopTransfer>(&node.synthetic);
+      if (!jump || jump->kind != LoopTransferKind::kBreak) continue;
+      const auto* edge = std::get_if<analysis::EdgeId>(&jump->source);
+      if (!edge || graph.edges[edge->value].target != region.enclosing_exit) continue;
+      const auto& loop = plan.loops[jump->loop.value];
+      Check(!loop.parent && loop.exit == region.enclosing_exit);
+      if (proof.blocks[graph.edges[edge->value].source.value]) ++early;
+    }
+    Check(early == 2);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    auto stale = std::make_shared<SwitchRegions>(proof);
+    stale->regions.front().enclosing_exit = region.follow;
+    auto bad = plan;
+    bad.switches = stale;
+    Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,bad)));
   }
 }
 void ClosedSwitchLoops() {
@@ -1097,6 +1134,7 @@ int main() {
   GroupedMatchBreaks();
   KeyedContinuationChain();
   MultipleCompletions();
+  EnclosingLoopBreaks();
   ClosedSwitchLoops();
   SharedOuterContinuation();
   NativeBreakPlacement();

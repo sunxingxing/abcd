@@ -40,6 +40,9 @@ struct SwitchRegion {
   std::vector<analysis::WorkBlockId> tails{};
   std::uint32_t first_wrapper = 0;
   std::optional<SwitchPort> miss_break{};
+  // A shared break out of the containing loop is never the normal
+  // switch continuation. Loop control retains its original edges.
+  std::optional<analysis::WorkBlockId> enclosing_exit{};
   bool operator==(const SwitchRegion&) const = default;
 };
 inline std::optional<ControlId> SwitchContinuation(const ControlPlan& plan,

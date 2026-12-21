@@ -109,6 +109,16 @@ the silent port. The verifier reconstructs the projection and checks
 all source arcs, including the nonrepresentatives. Port compaction
 updates later direct case, grouped case and miss references together.
 
+A shared exit to the parent scope of the loop containing the dispatch
+is a separate completion. It can be the immediate postdominator even
+when normal paths take another iteration first. Do not claim it as a
+switch follow or allow a conflict hint to reintroduce it. Retain the
+original arcs from cases and shared bodies, including exits from inner
+loops. Loop planning assigns the actual break owner. Verification checks
+the enclosing header and exit against the original forest and projected
+plan. Competing destinations, a direct case entry at that exit, or an
+entry into the middle of another dispatch cannot use this proof.
+
 ### Shared continuations with their own case keys
 
 The same body may be selected by nonadjacent keys, or reached from a

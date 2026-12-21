@@ -370,7 +370,8 @@ bool EnclosingContinue(const LoopForest& forest, const DominatorTree& dom,
 // same pass, including arbitrarily deep nesting.
 bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
                      const DominatorTree& dom, const SwitchRegions& proof, std::uint32_t root,
-                     std::optional<WorkBlockId> follow, std::span<const std::uint32_t> claimed) {
+                     std::optional<WorkBlockId> follow, std::optional<WorkBlockId> enclosing_exit,
+                     std::span<const std::uint32_t> claimed) {
   if (forest.loops.empty()) return true;
   const auto scope = forest.owners[root];
   for (const auto id : claimed) {
@@ -391,7 +392,8 @@ bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
       const auto edge = block.first_edge.value+k;
       const auto target = graph.edges[edge].target;
       const auto& next = proof.blocks[target.value];
-      if (next == owner || EnclosingContinue(forest,dom,root,edge)) continue;
+      if (next == owner || target == enclosing_exit ||
+          EnclosingContinue(forest,dom,root,edge)) continue;
       if (forest.owners[target.value] != scope) return false;
       if (target == follow) continue;
       // The port pass checks the exact landing after keyed lifting.
@@ -464,7 +466,7 @@ void LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
             !EnclosingContinue(forest,dom,root,edge)) return;
         continue;
       }
-      if (target == region.follow) continue;
+      if (target == region.follow || target == region.enclosing_exit) continue;
       const auto& next = proof.blocks[target.value];
       if (!next || next->region != index) return;
       if (next->tail || next->clause == c) continue;
@@ -818,6 +820,15 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     Require(head.shared_operands && head.successor);
     const auto disc = selector(head);
     const auto follow = post.nodes[root].parent;
+    // A common loop break may postdominate the dispatch even though
+    // some paths execute another iteration before reaching it. Keep
+    // this completion separate from the normal switch continuation.
+    const auto scope = forest.owners[root];
+    const auto outside_loop = [&](std::uint32_t target) {
+      return scope && forest.owners[target] == forest.loops[scope->value].parent &&
+             corridors[target].incoming > 1 && !dom.Dominates({target},{root});
+    };
+    std::optional<WorkBlockId> enclosing_exit;
     // A branch outside the dispatch may bypass it altogether. Its
     // common postdominator belongs to enclosing control, never to an
     // individual case. Only a forward, same-activation join qualifies.
@@ -826,7 +837,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         forest.owners[root] == forest.owners[follow->value] &&
         closes_before_backedge(root, *follow);
     std::optional<WorkBlockId> exit =
-        follow && follow->value < n && (outer_join || dom.Dominates({root}, *follow))
+        follow && follow->value < n && !outside_loop(follow->value) &&
+        (outer_join || dom.Dominates({root}, *follow))
             ? std::optional<WorkBlockId>{{follow->value}}
             : std::nullopt;
     const bool owns_conflict = seed.control.node.origin == ControlOriginKind::kBlock &&
@@ -844,14 +856,16 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     if (exit && selection_join(*exit)) continue;
     if (!exit && owns_conflict) {
       const auto stop = seed.control.current.stop;
-      if (stop && stop->origin == ControlOriginKind::kBlock && stop->source < n)
+      if (stop && stop->origin == ControlOriginKind::kBlock && stop->source < n &&
+          !outside_loop(stop->source))
         exit = WorkBlockId{stop->source};
     }
     // An ownership conflict can identify a shared continuation, but
     // never override a case entry. Resolve it on the actual discriminant
     // chain while emitting clauses, before interpreting the final miss.
     std::optional<WorkBlockId> conflict_follow;
-    if (!outer_join && owns_conflict && (!exit || !dom.Dominates({exit->value}, {seed.control.node.source})))
+    if (!outer_join && owns_conflict && !outside_loop(seed.control.node.source) &&
+        (!exit || !dom.Dominates({exit->value}, {seed.control.node.source})))
       conflict_follow = WorkBlockId{seed.control.node.source};
     const auto region = static_cast<std::uint32_t>(v.proof.regions.size()),
                first = static_cast<std::uint32_t>(v.proof.clauses.size());
@@ -1042,6 +1056,14 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           const auto target = g.edges[edge].target.value;
           if (exit && target == exit->value) continue;
           if (EnclosingContinue(forest,dom,root,edge)) continue;
+          if (outside_loop(target) && forest.owners[b] != forest.owners[target]) {
+            // The loop planner checks the actual exit owner. Do not
+            // manufacture a switch port or cut any of the incoming arcs.
+            if (case_stamp[target] == root+1 ||
+                (enclosing_exit && enclosing_exit->value != target)) withdraw = true;
+            else enclosing_exit = WorkBlockId{target};
+            continue;
+          }
           if (case_stamp[target] == root + 1) {
             if (owner.tail) { withdraw = true; break; }
             const auto c = *owner.clause;
@@ -1117,9 +1139,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       walk({id},{region,{},ordinal});
     }
     const auto owned = std::span(work).first(claimed);
-    const bool closed = !withdraw && ((tails.empty() && keyed_conflicts.empty()) ||
-        ClosedBodyLoops(g,forest,dom,v.proof,root,exit,owned));
-    if (!tails.empty() && !closed) withdraw = true;
+    const bool closed = !withdraw && ((!enclosing_exit && tails.empty() && keyed_conflicts.empty()) ||
+        ClosedBodyLoops(g,forest,dom,v.proof,root,exit,enclosing_exit,owned));
+    if ((!tails.empty() || enclosing_exit) && !closed) withdraw = true;
     if (withdraw) {
       // A side entry or unproved activation boundary invalidates just
       // this region. Restore ordinary planning before port discovery.
@@ -1142,6 +1164,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const bool shared_follow = exit && !dom.Dominates({root}, {exit->value}) &&
         !dom.Dominates({exit->value}, {root}) && forest.owners[root] == forest.owners[exit->value];
     v.proof.regions.push_back({{root}, exit, disc, first, count, shared_follow, std::move(tails)});
+    v.proof.regions.back().enclosing_exit = enclosing_exit;
     // A diagnostic outer stop cannot prove that all lifted case
     // actions stay inside the branch. A real outer join can.
     if (!closed || (shared_follow && !outer_join)) continue;
@@ -1207,8 +1230,13 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     } else {
       if (to == from) continue;
       const auto& r = v.proof.regions[from->region];
-      if (EnclosingContinue(forest,dom,r.entry.value,e))
+      if (r.enclosing_exit == edge.target) {
+        // The enclosing continuation may start a later dispatch but
+        // cannot enter its comparisons or an already claimed case.
+        Require(!to || (to->Dispatch() && v.proof.regions[to->region].entry == edge.target));
         continue;
+      }
+      if (EnclosingContinue(forest,dom,r.entry.value,e)) continue;
       const bool tail = to && to->region == from->region && to->tail;
       if (r.follow == edge.target || tail) {
         const auto ordinal = tail ? *to->tail : r.tails.size();
@@ -1460,6 +1488,13 @@ void VerifySwitchControl(const ValueProgram& g, const ControlPlan& p) {
   for (std::size_t i = 0; i < a.entries.size(); ++i)
     Require(a.entries[i].node == b.entries[i].node &&
             a.entries[i].scope == b.entries[i].scope);
+  for (const auto& region : a.regions) {
+    if (!region.enclosing_exit) continue;
+    const auto owner = view.loops.owners[region.entry.value];
+    Require(owner && owner->value < p.loops.size() &&
+            p.loops[owner->value].header.value == view.loops.loops[owner->value].header.value &&
+            p.loops[owner->value].exit == region.enclosing_exit);
+  }
   ControlPlan shadow;
   shadow.nodes.resize(p.nodes.size());
   shadow.edges.resize(view.arcs.size());
