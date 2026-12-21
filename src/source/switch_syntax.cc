@@ -31,16 +31,17 @@ SwitchSyntax VerifySwitchSyntax(const FunctionTree& tree,
         std::get_if<SwitchCaseStmt>(&tree.statements[s.value].statement);
     RequireTree(c, TreeStructureError::kUnsupportedSyntax);
     if (!c->condition) {
-      RequireTree(!seen_default && !c->matched && !c->missed,
+      RequireTree(!seen_default && !c->matched && !c->missed && c->discriminant_on_left,
                   TreeStructureError::kUnsupportedSyntax);
       seen_default = true;
       continue;
     }
-    predicate_cases |= c->matched.has_value() || c->missed.has_value();
+    predicate_cases |= !c->discriminant_on_left || c->matched || c->missed;
     const auto& cmp = SwitchComparison(tree, *c);
-    RequireTree(cmp.left.value < tree.expressions.size(),
+    const auto discriminant = c->discriminant_on_left ? cmp.left : cmp.right;
+    RequireTree(discriminant.value < tree.expressions.size(),
                 TreeStructureError::kRange);
-    const auto& expression = tree.expressions[cmp.left.value].expression;
+    const auto& expression = tree.expressions[discriminant.value].expression;
     std::optional<SymbolId> cache;
     if (const auto* ref = std::get_if<SymbolExpr>(&expression))
       cache = ref->symbol;
@@ -55,7 +56,7 @@ SwitchSyntax VerifySwitchSyntax(const FunctionTree& tree,
                     binding.kind == BindingKind::kParameter,
                 TreeStructureError::kBinding);
     if (!syntax)
-      syntax = SwitchSyntax{cmp.left, *cache};
+      syntax = SwitchSyntax{discriminant, *cache};
     else
       RequireTree(syntax->cache == *cache, TreeStructureError::kBinding);
   }

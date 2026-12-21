@@ -432,7 +432,8 @@ struct IfStmt {
 };
 // Canonical comparisons retain the original predicate ExprIds. The verified
 // switch projection normally prints a shared discriminant and lazy case keys.
-// Cases with edge programs instead print their full Boolean predicates.
+// Edge programs or a discriminant on the right require full predicates.
+// Keep the operand order even when strict equality itself is symmetric.
 struct SwitchStmt {
   StmtId body;
   std::optional<LabelId> label;
@@ -443,6 +444,7 @@ struct SwitchCaseStmt {
   StmtId body;
   // Edge programs belong to dispatch. Falling through to the body skips them.
   std::optional<ExprId> matched{}, missed{};
+  bool discriminant_on_left = true;
 };
 // A constructor's bare return reads the receiver at function completion.
 // Retain the original result expression for operand and position validation.

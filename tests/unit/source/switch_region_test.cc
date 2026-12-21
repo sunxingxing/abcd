@@ -37,9 +37,11 @@ enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kCompetingExits
 };
+enum class OperandOrder { kLeft, kRight, kMixed };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
                              bool split = false, unsigned width = 2,
-                             bool nonadjacent = false, Targets targets = Targets::kDistinct) {
+                             bool nonadjacent = false, Targets targets = Targets::kDistinct,
+                             OperandOrder order = OperandOrder::kLeft) {
   std::vector<std::uint8_t> code;
   const auto byte = [&](unsigned n) {
     Check(n <= 255);
@@ -79,9 +81,17 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     std::vector<std::size_t> matches;
     for (unsigned c = 0; c < width; ++c) {
       number(c);
+      const bool right = order == OperandOrder::kRight ||
+                         (order == OperandOrder::kMixed && c % 2);
+      if (right) {
+        op(abc::Opcode::kSTA_V8);
+        byte(1);
+        op(abc::Opcode::kLDA_V8);
+        byte(0);
+      }
       op(abc::Opcode::kSTRICTNOTEQ_IMM8_V8);
       byte(0);
-      byte(0);
+      byte(right ? 1 : 0);
       matches.push_back(jump(abc::Opcode::kJEQZ_IMM16));
       if (split) {
         const auto edge = jump(abc::Opcode::kJMP_IMM16);
@@ -266,6 +276,35 @@ void MultipleCompletions() {
   catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
   Check(refused);
 }
+void OrderedComparisons() {
+  for (auto order : {OperandOrder::kRight, OperandOrder::kMixed}) {
+    const auto graph = Graph(1, false, false, 3, false, Targets::kDistinct, order);
+    const auto control = BuildSwitchControl(graph, UnrelatedConflict());
+    const auto plan = Take<EvaluationPlan>(BuildEvaluationPlan(graph));
+    auto built = VerifiedTree(graph, control, plan);
+    SwitchStmt* dispatch = nullptr;
+    SwitchCaseStmt* reversed = nullptr;
+    unsigned keys = 0;
+    for (auto& statement : built.tree.statements) {
+      if (auto* sw = std::get_if<SwitchStmt>(&statement.statement)) dispatch = sw;
+      auto* clause = std::get_if<SwitchCaseStmt>(&statement.statement);
+      if (!clause || !clause->condition) continue;
+      const bool left = order == OperandOrder::kMixed && keys % 2 == 0;
+      Check(clause->discriminant_on_left == left);
+      if (!left) reversed = clause;
+      ++keys;
+    }
+    Check(keys == 3 && dispatch && dispatch->predicate_cases && reversed);
+    dispatch->predicate_cases = false;
+    Check(std::holds_alternative<TreeFlowError>(
+        VerifyTreeFlow(graph, control, plan, built.tree)));
+    dispatch->predicate_cases = true;
+    reversed->discriminant_on_left = true;
+    Check(std::holds_alternative<TreeFlowError>(
+        VerifyTreeFlow(graph, control, plan, built.tree)));
+  }
+}
+
 void SharedDispatchFacts() {
   const auto graph = Graph(2, false, false, 4);
   const auto cold = Take<ControlPlan>(BuildControlPlan(graph));
@@ -374,6 +413,7 @@ int main() {
   Labels();
   SharedCaseEntries();
   MultipleCompletions();
+  OrderedComparisons();
   SharedDispatchFacts();
   Tree(1);
   for (auto n : {1U, 200U, 201U, 400U, 800U}) {
