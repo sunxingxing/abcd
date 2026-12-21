@@ -2019,6 +2019,38 @@ void CheckJoinedExitPredicates() {
     Check(text.find("if (!((true) && ((false) || (true)))) {") != std::string::npos);
     Check(text.find("exit") == std::string::npos && text.find("debugger;") != std::string::npos &&
           text.find("debugger;") == text.rfind("debugger;"));
+    {
+      // Three source positions survive on the cursor but only the
+      // original decisions can introduce a disjunction separator.
+      auto projected = group;
+      projected.children = {{1},{2},{3},{11},{5},{12},{7},{13},{8},{10}};
+      projected.statements[4].statement = BlockStmt{{3},3,5};
+      projected.statements[6].statement = BlockStmt{{4},8,1};
+      projected.statements[9].statement = BlockStmt{{5},9,1};
+      for (unsigned i = 0; i < 3; ++i) {
+        const ExprId literal{static_cast<unsigned>(projected.expressions.size())};
+        projected.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+        projected.statements.push_back({ExpressionStmt{literal},{0}});
+      }
+      Inputs view(projected);
+      view.b.omitted[11] = view.b.omitted[12] = view.b.omitted[13] = true;
+      const auto recover = [&] {
+        return BuildReadableStatements(projected,view.b,view.n,view.l,nullptr);
+      };
+      const auto result = recover();
+      Check(result.statements[1].omit_label &&
+            result.statements[2].branch == ReadableBranch::kGuardGroup &&
+            !result.statements[5].join_previous && result.statements[7].join_previous &&
+            result.statements[8].omit_break && result.statements[10].omit_break);
+      for (auto site : {11U,12U,13U}) {
+        view.l.initializer_owners[site] = StmtId{1};
+        Check(recover().statements[2].branch != ReadableBranch::kGuardGroup);
+        view.l.initializer_owners[site].reset();
+        view.b.omitted[site] = false;
+        Check(recover().statements[2].branch != ReadableBranch::kGuardGroup);
+        view.b.omitted[site] = true;
+      }
+    }
     auto prefix = group;
     prefix.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
     prefix.scopes[3].parent = ScopeId{6};

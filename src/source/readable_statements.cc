@@ -1286,7 +1286,7 @@ struct Continuations {
     if (!body || body->label || !body->child_count || !Simple(arm) ||
         !facts[arm.value].plain_scope) return false;
     for (unsigned i=0; i+1<body->child_count; ++i)
-      if (!Hidden(At(*body,i))) return false;
+      if (!BindingBoundary(At(*body,i))) return false;
     return ExitTo(At(*body,body->child_count-1),target);
   }
   // A projected decision can have one executable arm even when the
@@ -1382,9 +1382,16 @@ struct Continuations {
       const auto& body = *Get<BlockStmt>(blocks[cursor]);
       const auto terms = cursor == start && !roots.empty() ? roots :
           std::span<const StmtId>(tree.children).subspan(body.first_child,body.child_count);
+      // Joined operands must be the only visible decision in their
+      // wrapper. Source boundaries stay on the cursor and own no edge.
+      const bool joined = cursor != start && Row(facts[blocks[cursor].value].parent).join_next;
+      bool seen = false;
       for (const auto id : terms) {
         const auto* test = Get<IfStmt>(id);
-        if (!test || !Clear(id)) return reject();
+        if (!test && BindingBoundary(id)) continue;
+        if (!test || !Clear(id) || Row(id).join_previous != joined || (joined && seen))
+          return reject();
+        seen = true;
         const auto style = Row(id).branch;
         // A provisional suffix guard still has its original transfer.
         // Consume it only in an exhaustive terminal candidate for this
@@ -1398,10 +1405,6 @@ struct Continuations {
         }
         const auto action = SingleArm(*test,style);
         if (!action) return reject();
-        // Internal single-child chains may already be joined. Never
-        // consume one half of a join crossing the region boundary.
-        if (Row(id).join_previous && (cursor == start || body.child_count != 1))
-          return reject();
         const auto arm = action->body;
         if (OnlyExit(arm,owner)) {
           if (Row(id).join_next) return reject();
@@ -1410,13 +1413,12 @@ struct Continuations {
         }
         const auto* next = Get<BlockStmt>(arm);
         if (!next || next->label || !next->child_count || !Simple(arm) ||
-            !facts[arm.value].plain_scope ||
-            (Row(id).join_next && next->child_count != 1) ||
-            Row(At(*next,0)).join_previous != Row(id).join_next) return reject();
+            !facts[arm.value].plain_scope) return reject();
         blocks.push_back(arm);
       }
+      if (!seen) return reject();
     }
-    return folded_guard ? reject() : exits;
+    return folded_guard || exits < 2 ? reject() : exits;
   }
   void CommitPredicates(const std::pmr::vector<StmtId>& blocks,
                         std::span<const StmtId> roots = {}) {
@@ -1425,12 +1427,16 @@ struct Continuations {
       const bool terminal = !roots.empty() && block == blocks.front();
       const auto terms = terminal ? roots :
           std::span<const StmtId>(tree.children).subspan(body.first_child,body.child_count);
+      bool seen = false;
       for (const auto id : terms) {
-        const auto& test = *Get<IfStmt>(id);
+        const auto* branch = Get<IfStmt>(id);
+        if (!branch) continue;  // Proven binding boundary.
+        const auto& test = *branch;
         auto& row = Row(id);
         row.exit_in_alternate = row.branch == Style::kInvert;
         const auto& arm = *Get<BlockStmt>(row.exit_in_alternate ? *test.alternate : test.consequent);
-        row.join_previous = id != terms.front();
+        row.join_previous = seen;
+        seen = true;
         row.join_next = terminal && id != terms.back();
         const auto tail = At(arm,arm.child_count-1);
         if (Get<BreakStmt>(tail)) {
@@ -1735,7 +1741,7 @@ struct Continuations {
         } else if (facts[arm.value].plain_scope || retained_scope(arm,*body)) {
           // A terminal decision retains its enclosing lexical block.
           // A predicate group removes that block and needs transparency.
-          const auto exits = nested && body->child_count <= uses[key]-removed[key]
+          const auto exits = nested && uses[key]-removed[key] >= 2
               ? PredicateRegion(arm,id,predicates) : 0U;
           if (exits) stage({Style::kGuardGroup,exits,child});
           else if (auto choice = TerminalChoice(arm,id,tails)) stage(*choice);
@@ -2504,13 +2510,12 @@ struct Continuations {
   }
   // Read the original list backwards without materializing another view.
   // Only binding-owned boundary entries have no residual evaluation.
+  bool BindingBoundary(StmtId id) const {
+    return Hidden(id) && BoundaryOnlyExpression(tree,bindings,nullish,loops,id) &&
+        Row(id).branch == Style::kKeep && !Row(id).join_previous && !Row(id).join_next;
+  }
   std::uint32_t BeforeBoundaries(const BlockStmt& list, std::uint32_t end) const {
-    while (end) {
-      const auto id = At(list,end-1);
-      if (!Hidden(id) || !BoundaryOnlyExpression(tree,bindings,nullish,loops,id) ||
-          Row(id).branch != Style::kKeep || Row(id).join_previous || Row(id).join_next) break;
-      --end;
-    }
+    while (end && BindingBoundary(At(list,end-1))) --end;
     return end;
   }
 
