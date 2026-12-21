@@ -21,6 +21,9 @@ this loop. Leaving the private block reaches the body. Falling through
 the decision reaches the loop exit. The projected flow retains both target
 identities. Only rendering consumes the redundant final break and reverses
 the decision polarity. A continue or a break to another owner is ineligible.
+When the update closure covers the entire residual body of this gate, keep
+it in the body. Moving every effect to a for clause would leave an empty
+loop without simplifying any body transfer.
 
 The normal successor of a labelled block may be the first statement of a
 verified update. In that case a local continue reaches the same iteration
