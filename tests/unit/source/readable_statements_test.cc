@@ -2035,6 +2035,31 @@ void CheckProtectedGuardLists() {
       std::swap(std::get<BreakStmt>(paired.statements[10].statement).label,
                 std::get<BreakStmt>(paired.statements[11].statement).label);
     }
+    {
+      // A third label shares the lexical end but has no tests in
+      // this list. Its overriding completion cannot invalidate the
+      // two independent guards inside the protected body.
+      auto partial = paired;
+      partial.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+      partial.scopes[2].parent = ScopeId{9};
+      partial.scopes.push_back({ScopeKind::kBlock,ScopeId{7}});
+      partial.labels.push_back({15});
+      partial.children[0] = {15};
+      partial.children.insert(partial.children.end(),{{1},{17}});
+      partial.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+      partial.statements[13].statement = IfStmt{{2},{16},{}};
+      partial.statements.insert(partial.statements.end(),{
+          {BlockStmt{{9},9,1,LabelId{2}},{0}}, {BlockStmt{{10},10,1},{0}},
+          {BreakStmt{{15},LabelId{2}},{0}}});
+      const auto selected = Plan(partial);
+      Check(selected.statements[1].omit_label && selected.statements[14].omit_label &&
+            selected.statements[5].join_next && selected.statements[6].join_previous);
+      Check(!selected.statements[15].omit_label && !selected.statements[17].omit_break);
+      const auto source = Print(partial);
+      Check(source.find(" && ") < source.find("finally") &&
+            source.find("finally") < source.find("break exit") &&
+            source.find("break exit") != std::string::npos);
+    }
     // A finalizer exit invalidates the union. Retain the independent
     // plan for the inner guard and the overriding outer transfer.
     paired.statements[13].statement = BreakStmt{{1},LabelId{0}};

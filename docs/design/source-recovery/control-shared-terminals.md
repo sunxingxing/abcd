@@ -535,9 +535,17 @@ worklist. Visit each connected component once from its outermost owner
 and associate its reachable labels with the same continuation. Tests
 may short-circuit across label identities only within their original
 statement list. Each proposed transfer keeps its original label for
-accounting. Publish the joint plan only when the staged edges exactly
-exhaust every member's outstanding references. On rejection roll back
-all counts and publish the independent candidates. No condition moves
+accounting. When the staged edges exhaust every member's outstanding
+references, publish the joint plan directly.
+
+On a partial match, reuse the same owner slots for disjoint sets. Union
+all labels participating in the same sibling list. A label appearing in
+two lists connects both layouts. Individual tail jumps count against
+their own targets without connecting unrelated lists. A missing source
+invalidates its entire set, including all short-circuit and else links.
+Withdraw only those counts and compact the accepted steps in their
+original order. Independent plans remain available for rejected sets.
+This needs no new traversal of the statement tree. No condition moves
 between the protected body, handler and cleanup.
 
 ## Nested continuation proofs and layout selection
