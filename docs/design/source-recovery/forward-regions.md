@@ -40,6 +40,13 @@ uses the remaining count. A path reaching a different pending vertex
 exposes a second destination and prevents the contraction. This also
 keeps an earlier physical edge into either arm visible.
 
+If one physical edge directly enters an open cut, count that edge plus
+the opposite arm's normal contribution. The arm must be private, and
+it may either terminate on all paths or reach only that cut. Equality
+with the remaining indegree lets the existing local stack drain the
+arm before the landing, even when the direct edge makes it ready first.
+This does not alter the original taken and fallthrough identities.
+
 If the first arm owns a private join and all its paths then return or
 throw, its normal edge count is zero. Keep that arm contiguous and use
 the original opposite edge as the enclosing guard continuation. The

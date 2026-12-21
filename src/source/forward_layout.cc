@@ -369,8 +369,23 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             ControlCompletions(node).AllowsLinearRegion(node)) {
           const auto a = graph.Arc(node.first_arc).target;
           const auto b = graph.Arc({node.first_arc.value+1}).target;
-          if (pending[a.value].value == 1 && pending[b.value].value == 1 &&
-              graph.Successors(a).arc_count) {
+          const bool private_a = pending[a.value].value == 1;
+          const bool private_b = pending[b.value].value == 1;
+          if (private_a != private_b) {
+            // A direct edge can complete a previously opened join
+            // while its opposite arm still has pending abrupt leaves.
+            // Count the direct contribution exactly once. Only the
+            // exclusive cut may have seen predecessors outside the arm.
+            const auto cut = private_a ? b : a;
+            const auto arm = private_a ? a : b;
+            if (first[cut.value] && !blocked(cut)) {
+              const auto part = landing(arm);
+              if ((!part.first || part.target == cut) && part.first + 1 == incoming[cut.value]) {
+                finish = cut;
+                drain = true;
+              }
+            }
+          } else if (private_a && graph.Successors(a).arc_count) {
             const auto left = landing(a);
             if (!left.first && (traits(a) & has_decision) && !blocked(b)) {
               // A closed decision arm can contain private joins or
