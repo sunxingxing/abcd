@@ -33,7 +33,10 @@ T Take(V v, std::source_location at = std::source_location::current()) {
   }
   return std::get<T>(std::move(v));
 }
-enum class Targets { kDistinct, kAdjacent, kSeparated, kSharedDefault, kDefaultBeforeGroup };
+enum class Targets {
+  kDistinct, kAdjacent, kSeparated, kSharedDefault, kDefaultBeforeGroup,
+  kAbruptCase, kAbruptDefault, kCompetingExits
+};
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
                              bool split = false, unsigned width = 2,
                              bool nonadjacent = false, Targets targets = Targets::kDistinct) {
@@ -92,15 +95,17 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       // leaves the switch except for an explicit default fall-through.
       const bool shared_default = targets == Targets::kSharedDefault;
       const bool before = targets == Targets::kDefaultBeforeGroup;
+      const bool competing = targets == Targets::kCompetingExits;
+      const bool separate = shared_default || targets == Targets::kAbruptCase || competing;
       std::vector<std::size_t> exits;
       if (before) {
         bind(miss, code.size());
         op(abc::Opcode::kDEBUGGER);
       }
-      for (unsigned b=0; b<(shared_default ? 3U : 2U); ++b) {
+      for (unsigned b=0; b<(separate ? 3U : 2U); ++b) {
         if (!b && shared_default) bind(miss, code.size());
         for (unsigned c=0; c<width; ++c) {
-          const auto target = shared_default ? c :
+          const auto target = separate ? c :
               targets == Targets::kSeparated ? unsigned(c == 1) : unsigned(c == 2);
           if (target == b) bind(matches[c], code.size());
         }
@@ -108,9 +113,26 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         number(b+3);
         op(abc::Opcode::kSTA_V8);
         byte(2);
-        exits.push_back(jump(abc::Opcode::kJMP_IMM16));
+        if (b == 2 && targets == Targets::kAbruptCase) {
+          op(abc::Opcode::kLDUNDEFINED);
+          op(abc::Opcode::kRETURN);
+        } else {
+          exits.push_back(jump(abc::Opcode::kJMP_IMM16));
+        }
       }
       if (!shared_default && !before) bind(miss,code.size());
+      if (targets == Targets::kAbruptDefault) {
+        op(abc::Opcode::kLDUNDEFINED);
+        op(abc::Opcode::kRETURN);
+      }
+      if (competing) {
+        // The default and C reach a different suffix from A and B.
+        op(abc::Opcode::kDEBUGGER);
+        bind(exits.back(),code.size());
+        exits.pop_back();
+        op(abc::Opcode::kLDUNDEFINED);
+        op(abc::Opcode::kRETURN);
+      }
       for (auto edge : exits) bind(edge,code.size());
       continue;
     }
@@ -137,12 +159,40 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       identity, {100}, {200}, body, frame, InputCaptureMode::kClosed));
   return Take<FunctionValues>(BuildFunctionValues(input, body, frame)).graph;
 }
+ConstructedFunction VerifiedTree(const analysis::ValueProgram& graph,
+                                 const ControlPlan& control,
+                                 const EvaluationPlan& plan) {
+  FunctionSyntax syntax{};
+  syntax.identity.profile = abc::ProfileId::kDynamic1206;
+  syntax.method = {100};
+  syntax.strictness = Strictness::kStrict;
+  syntax.callable = CallableKind::kFunction;
+  syntax.names = {u"kind"};
+  syntax.parameters = {{NameId{0}, NameEvidence::kDebugRange}};
+  std::vector<ExpressionConstant> entries(graph.ops.size());
+  ExpressionConstants constants{entries, 1, 0};
+  auto built = Take<ConstructedFunction>(
+      BuildFunctionTree(graph, control, plan, syntax, constants));
+  Take<TreeSemantics>(
+      VerifyTreeSemantics(graph, control, plan, built.tree, constants));
+  Take<TreeFlow>(VerifyTreeFlow(graph, control, plan, built.tree));
+  return built;
+}
+
+ControlFailure UnrelatedConflict() {
+  // A refusal elsewhere in the method supplies no usable join here.
+  ControlFailure seed{ControlError::kCrossEntry,ControlOwnershipError::kDuplicate,{}};
+  seed.control.node.origin = ControlOriginKind::kPhase;
+  return seed;
+}
+
 void SharedCaseEntries() {
-  const ControlFailure seed{ControlError::kCrossEntry,ControlOwnershipError::kDuplicate,{}};
+  const auto seed = UnrelatedConflict();
   for (auto shape : {Targets::kAdjacent,Targets::kSharedDefault,Targets::kDefaultBeforeGroup}) {
     const auto graph = Graph(1,false,false,3,false,shape);
     const auto plan = BuildSwitchControl(graph,seed);
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph, plan, Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
     const auto& clauses = plan.switches->clauses;
     Check(clauses.size() == (shape == Targets::kAdjacent ? 3U : 4U));
     if (shape == Targets::kSharedDefault) Check(!clauses[1].test && clauses[1].body);
@@ -163,6 +213,37 @@ void SharedCaseEntries() {
   const auto separated = Graph(1,false,false,3,false,Targets::kSeparated);
   bool refused = false;
   try { (void)BuildSwitchControl(separated,seed); }
+  catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
+  Check(refused);
+}
+void MultipleCompletions() {
+  const auto seed = UnrelatedConflict();
+  for (auto shape : {Targets::kAbruptCase,Targets::kAbruptDefault}) {
+    const auto graph = Graph(1,false,false,3,false,shape);
+    const auto plan = BuildSwitchControl(graph,seed);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph, plan, Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 1);
+    const auto& region = proof.regions.front();
+    Check(region.follow && !region.shared_follow && !proof.blocks[region.follow->value]);
+    Check(region.clause_count == (shape == Targets::kAbruptCase ? 3U : 4U));
+    unsigned breaks = 0;
+    for (const auto& port : proof.ports) {
+      if (port.kind != SwitchPortKind::kBreak) continue;
+      ++breaks;
+      Check(graph.edges[port.edge.value].target == *region.follow);
+    }
+    Check(breaks == 2);
+    auto stale = std::make_shared<SwitchRegions>(proof);
+    stale->regions.front().follow.reset();
+    auto bad = plan;
+    bad.switches = stale;
+    Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,bad)));
+  }
+  const auto competing = Graph(1,false,false,3,false,Targets::kCompetingExits);
+  bool refused = false;
+  try { (void)BuildSwitchControl(competing,seed); }
   catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
   Check(refused);
 }
@@ -219,21 +300,7 @@ void Tree(unsigned count, unsigned width = 2) {
   const auto graph = Graph(count, false, false, width);
   const auto control = Take<ControlPlan>(BuildControlPlan(graph));
   const auto plan = Take<EvaluationPlan>(BuildEvaluationPlan(graph));
-  FunctionSyntax syntax{};
-  syntax.identity.profile = abc::ProfileId::kDynamic1206;
-  syntax.method = {100};
-  syntax.strictness = Strictness::kStrict;
-  syntax.callable = CallableKind::kFunction;
-  syntax.names = {u"kind"};
-  syntax.parameters = {{NameId{0}, NameEvidence::kDebugRange}};
-  std::vector<ExpressionConstant> entries(graph.ops.size());
-  ExpressionConstants constants{entries, 1, 0};
-  const auto built = Take<ConstructedFunction>(
-      BuildFunctionTree(graph, control, plan, syntax, constants));
-  Take<TreeSemantics>(
-      VerifyTreeSemantics(graph, control, plan, built.tree, constants));
-  const auto flow =
-      Take<TreeFlow>(VerifyTreeFlow(graph, control, plan, built.tree));
+  const auto built = VerifiedTree(graph, control, plan);
   std::optional<StmtId> first;
   for (std::uint32_t i = 0; i < built.tree.statements.size(); ++i)
     if (std::holds_alternative<SwitchStmt>(
@@ -287,6 +354,7 @@ void Labels() {
 int main() {
   Labels();
   SharedCaseEntries();
+  MultipleCompletions();
   SharedDispatchFacts();
   Tree(1);
   for (auto n : {1U, 200U, 201U, 400U, 800U}) {
