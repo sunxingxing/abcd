@@ -350,9 +350,9 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         // change placement. The incoming census still checks readiness.
         if (const auto deferred = result.openings[id.value]) {
           result.openings[id.value].reset();
-          if (finish) {
+          if (drain && terminal_regions) {
             const ControlNodeId join{deferred->value};
-            Require(join != *finish && tail < local && !owner[join.value] &&
+            Require(finish != join && tail < local && !owner[join.value] &&
                     position[join.value] != kDeferred);
             position[join.value] = kDeferred;
             ready[--local] = join;
@@ -427,7 +427,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         // one label and one jump, has no external outgoing arc, and removing
         // it from the later queue cannot break any fallthrough.
         std::optional<ControlNodeId> adjacent;
-        if (!selected && !finish && terminal_regions && !store && (head < tail || open_joins) &&
+        if (!selected && !drain && terminal_regions && !store && (head < tail || open_joins) &&
             local == size && !blocked(id) &&
             node.arc_count == analysis::kMaxNormalSuccessors && ControlCompletions(node).AllowsLinearRegion(node)) {
           const auto a = graph.Arc(node.first_arc).target;
@@ -449,6 +449,13 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               const auto right = terminal(b);
               if (right == kLinear || (left == kBlocked && right == kTree)) adjacent = b;
               else if (left == kTree) adjacent = a;
+              else if (!projected && pending[a.value].value == 1 && pending[b.value].value == 1 &&
+                       !landing(a).first && !landing(b).first) {
+                // Both arms own all their joins and terminate internally.
+                // They cannot release any outside work. Drain in arc order
+                // with no normal finish, then resume the untouched FIFO.
+                drain = true;
+              }
             }
           }
         }
@@ -496,7 +503,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           // The last normal edge can precede a pending return or throw.
           // Keep the landing behind every private arm on the local stack.
           if (finish == target) enqueue(target);
-          else if (finish && position[target.value] == kDeferred) return;
+          else if (drain && terminal_regions && position[target.value] == kDeferred) return;
           else if (continuation && (!store || inside)) next = target;
           else if (inside || (drain && !store)) {
             Require(tail < local);
