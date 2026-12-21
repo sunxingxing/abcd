@@ -634,6 +634,71 @@ void NestedExitDecisionBoundaries() {
   }
 }
 
+void SequentialGuardCuts() {
+  const std::array roots{ControlNodeId{0}};
+  // Each guard has a private effect and an abrupt completion. The
+  // final test has a real join. All three decisions stay siblings.
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    std::vector<Targets> edges{{1,3},{2,{}},{},{4,5},{},{6,7},{7,{}},{}};
+    if (mask & 1) std::swap(edges[5][0],edges[5][1]);
+    auto graph = Graph(edges);
+    if (mask & 2) graph.ops[2].operation = analysis::ValueThrow{};
+    if (mask & 4) graph.ops[4].operation = analysis::ValueThrow{};
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.scopes.empty() && layout.decisions.size() == 3);
+    Check(layout.decisions[0] == ForwardDecisionRegion{0,3,true});
+    Check(layout.decisions[1] == ForwardDecisionRegion{3,5,true});
+    Check(layout.decisions[2] == ForwardDecisionRegion{5,7,true});
+    Check(plan.nodes[0].next == ControlId{3} && plan.nodes[3].next == ControlId{5} &&
+          plan.nodes[5].next == ControlId{7});
+    auto bad = plan;
+    bad.nodes[0].next = ControlId{5};
+    Refuses([&]{VerifyForwardControlView(view,roots,bad);},ControlError::kInvalidGraph);
+  }
+}
+
+void OpenSiblingGuard() {
+  // Predicates 3 and 4 both enter 5 and 6. Neither arm at 2 can
+  // absorb the other, but the preceding private return is independent.
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    std::vector<Targets> edges{{1,2},{},{3,4},{5,6},{5,6},{},{}};
+    for (unsigned i = 0; i < 3; ++i)
+      if (mask & (1U << i)) std::swap(edges[i+2][0],edges[i+2][1]);
+    auto graph = Graph(edges);
+    if (mask & 8) graph.ops[1].operation = analysis::ValueThrow{};
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(!layout.decisions.empty() && layout.decisions.front() == ForwardDecisionRegion{0,2,true});
+    Check(layout.order[2] == ControlNodeId{2} && !layout.targets[2]);
+    Check(plan.nodes[0].arms && plan.nodes[0].arms->taken == ControlId{1} &&
+          !plan.nodes[0].arms->fallthrough);
+    // Do not retire the edge if the continuation is a pinned boundary.
+    std::array<std::uint8_t,7> pinned{};
+    pinned[2] = 1;
+    const auto constrained = BuildForwardControlView(view,roots,{},{},{},pinned);
+    VerifyForwardControlView(view,roots,constrained);
+    ExecutePlan(graph,constrained);
+    Check(constrained.forward_regions->layout.targets[2].has_value());
+    // Redirecting the abrupt arm into the open sibling is not a
+    // terminal completion. It would skip its decision at 2.
+    edges[1] = {5,{}};
+    const auto open = Graph(edges);
+    const ControlGraphView changed(open);
+    const auto retained = BuildForwardControlView(changed,roots);
+    VerifyForwardControlView(changed,roots,retained);
+    ExecutePlan(open,retained);
+    Check(retained.forward_regions->layout.targets[2].has_value());
+  }
+}
+
 void MixedDecisionBoundaries() {
   for (unsigned mask = 0; mask < 8; ++mask) {
     std::vector<Targets> edges{{1,4},{2,3},{},{4,{}},{}};
@@ -1298,6 +1363,8 @@ int main() {
   SharedDecisionBoundaries();
   ProjectedCompletionPreference();
   NestedExitDecisionBoundaries();
+  SequentialGuardCuts();
+  OpenSiblingGuard();
   MixedDecisionBoundaries();
   Verify({{1,7},{2,3},{},{4,5},{7,{}},{6,{}},{7,{}},{}});
   Verify({{4,1},{3,2},{},{4,{}},{}});

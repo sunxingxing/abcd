@@ -428,13 +428,15 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         ++body.transfers;
         if (body.exit != other) {
           const auto sibling = slice(body.end);
-          if (pending[other.value].value != 1) {
-            // The second arm is already a shared continuation. Only
-            // the direct edge reaches it when the first arm terminates.
+          if (pending[other.value].value != 1 || !sibling.end) {
+            // A shared entry or an open sibling cannot be absorbed.
+            // Cut before it if the first arm never falls through. The
+            // original direct edge is then the only normal completion
+            // of this interval. The sibling keeps its entire layout.
             if (body.exit == terminal_exit) body.exit = other;
             else body.end = 0;
-          } else if (!sibling.end || (body.exit != terminal_exit &&
-                     sibling.exit != terminal_exit && sibling.exit != body.exit)) {
+          } else if (body.exit != terminal_exit &&
+                     sibling.exit != terminal_exit && sibling.exit != body.exit) {
             body.end = 0;
           } else {
             if (body.exit == terminal_exit) body.exit = sibling.exit;
@@ -476,9 +478,24 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       const bool resumes = candidate.exit != terminal_exit;
       if (!resumes || (!blocked(candidate.exit) && position[candidate.exit.value] == candidate.end &&
                        (!separate_completions || !linear_completion[candidate.exit.value]))) {
+        // A terminal first arm and a separately closed following
+        // decision can form a sequence of guards. Keep the maximal
+        // summary for enclosing regions, but split at publication so
+        // the following test does not become nested under an else.
         tree_end = candidate.end;
-        Require(candidate.transfers <= forest.transfer_count);
-        forest.transfer_count -= candidate.transfers;
+        auto transfers = candidate.transfers;
+        if (resumes) {
+          const auto arm = slice(stop+1);
+          if (arm.exit == terminal_exit && arm.end < tree_end &&
+              graph.Node(result.order[arm.end]).arc_count == analysis::kMaxNormalSuccessors) {
+            // Only the root's direct edge enters the next interval.
+            // Its own nonadjacent edges are retired on the next turn.
+            tree_end = arm.end;
+            transfers = arm.transfers + 1;
+          }
+        }
+        Require(transfers <= forest.transfer_count);
+        forest.transfer_count -= transfers;
         result.decisions.push_back({stop,tree_end,resumes});
         // Only earlier sources can still require a label at the join.
         if (resumes && first[tree_end] && *first[tree_end] >= stop) first[tree_end].reset();

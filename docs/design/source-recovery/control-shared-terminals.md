@@ -124,6 +124,24 @@ continuation. The chosen cut must be exactly the next rank. A different
 landing, competing interior entry or protected site disqualifies the
 combination without losing the independent child candidates.
 
+### Cutting a guard before an independent decision
+
+The reverse pass can stop at the second arm even when that arm has no
+closed summary. This is legal only when the adjacent private first arm
+terminates on every path. The original edge into the second arm is the
+sole normal completion of the guard. A bypass to another target rules
+out that cut. Pinned continuations and projected completion preferences
+still participate in the same selection check.
+
+When both arms compose, retain the maximal summary for outer decisions.
+At publication, if the first arm is entirely abrupt and the second arm
+itself starts a decision with a real continuation, expose the latter as
+the next sibling. Its entry was proved private during composition, and
+the earlier arm cannot reach it. Only the first arm's internal transfers
+and the root's direct edge are retired at this cut. The next iteration
+owns the remaining transfers. Each rank is visited at most once per
+pass. No new edges, control nodes or evaluation sites are introduced.
+
 ### Preserving earlier exits
 
 In a projection, a linear chain can consist of phases of a single
