@@ -37,7 +37,8 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
-  kLoopInSuffix, kCompetingExits, kCrossedExits, kJoinForest, kRejectFirst, kRejectMiddle, kRejectLast
+  kLoopInSuffix, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs,
+  kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
@@ -133,6 +134,25 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
     }
     const auto miss = jump(abc::Opcode::kJMP_IMM16);
+    if (targets == Targets::kIndependentPairs) {
+      Check(count == 1 && width % 2 == 1);
+      matches.push_back(miss);
+      std::vector<std::size_t> transfers;
+      for (auto edge : matches) {
+        bind(edge,code.size());
+        op(abc::Opcode::kDEBUGGER);
+        transfers.push_back(jump(abc::Opcode::kJMP_IMM16));
+      }
+      if (crossed_alias) std::swap(transfers[width-2],transfers[width-1]);
+      for (unsigned k = 0; k < width; k += 2) {
+        bind(transfers[k],code.size());
+        bind(transfers[k+1],code.size());
+        if (k+1 == width) break;  // Use the function's final return.
+        op(abc::Opcode::kLDUNDEFINED);
+        op(abc::Opcode::kRETURN);
+      }
+      continue;
+    }
     if (targets == Targets::kJoinForest) {
       // Nonadjacent pairs converge repeatedly. The miss skips every
       // tail and has to reach the real follow even through inert jumps.
@@ -479,6 +499,26 @@ void MultipleCompletions() {
       Check(breaks == 2);
       Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(chain,control)));
       VerifiedTree(chain,control,Take<EvaluationPlan>(BuildEvaluationPlan(chain)));
+    }
+  }
+}
+void IndependentPairs() {
+  for (const auto width : {5U,7U,11U}) for (bool split : {false,true}) {
+    for (bool crossed : {false,true}) {
+      const auto graph = Graph(1,false,split,width,false,Targets::kIndependentPairs,
+                               OperandOrder::kLeft,crossed);
+      const auto control = BuildSwitchControl(graph,UnrelatedConflict());
+      const auto& proof = *control.switches;
+      Check(proof.regions.size() == 1);
+      const auto& region = proof.regions.front();
+      // A private final pair stays inside default. A side entry from
+      // the preceding pair requires both original destinations.
+      Check(region.clause_count == width + crossed);
+      Check(region.follow && !region.miss_break && region.tails.size() == width/2-1 + crossed);
+      const auto& last = proof.clauses.back();
+      Check(!last.test && last.body && proof.wrapper_count == region.tails.size());
+      Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
+      VerifiedTree(graph,control,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
     }
   }
 }
@@ -833,6 +873,7 @@ int main() {
   GroupedMatchBreaks();
   KeyedContinuationChain();
   MultipleCompletions();
+  IndependentPairs();
   SharedJoinForest();
   PrivateDispatchSuffix();
   IndependentSideEntry();
