@@ -332,6 +332,22 @@ Nested transfers and order groups retain their separate protocols.
 An incomplete boundary proof disables the new proposals for that view.
 No projected index is reused as an original block identity.
 
+## Projected optional-call continuations
+
+The nullish projection owns the original branch transfers and selects one
+representative after the optional call. Before counting label uses, the
+readability pass checks the actual list tail against that representative.
+A transparent list can retire the transfer only when its owner is in the
+same list, every following sibling belongs to that projection or contributes
+only a source boundary, and normal completion reaches the very same labeled
+block. This does not authorize crossing a cleanup frame, skipping a statement,
+or replacing a loop or switch transfer.
+
+Only original edges with the same owner, target and label participate in
+the removal count. Any independent use keeps the label alive. The printer
+consumes the decision and records a zero-width source range for the omitted
+transfer. The call retains its original receiver and exception context.
+
 ## Committing projected guard chains
 
 After binding and cleanup projection, direct alternatives and protected
