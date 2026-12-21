@@ -111,6 +111,7 @@ struct Completion {
   bool tail_scanned : 1 = false;
   bool at_tail : 1 = false;
   bool loop_breakable : 1 = false;  // nearest lexical break owner is a loop
+  bool retired_boundary : 1 = false;  // frozen for the nested guard census
 };
 struct Continuations {
   using Style = ReadableBranch;
@@ -1981,7 +1982,7 @@ struct Continuations {
           const auto tail = At(inner,end-1);
           if (Get<TryStmt>(tail) || Get<BlockStmt>(tail) || Get<IfStmt>(tail)) {
             const auto old = guards.size();
-            CollectTailGuards(tail,id,pending,guards,true);
+            CollectTailGuards(tail,id,pending,guards);
             extra_exits += guards.size()-old;
           }
         }
@@ -2494,17 +2495,19 @@ struct Continuations {
   // A proven common successor may be the label boundary itself or an
   // unconditional exit just after this subtree. Do not cross a sibling.
   void CollectTailGuards(StmtId root, StmtId target, std::pmr::vector<StmtId>& pending,
-                         GuardList& tests, bool explicit_successor) {
+                         GuardList& tests) {
     pending.clear();
     pending.push_back(root);
     while (!pending.empty()) {
       const auto id = pending.back();
       pending.pop_back();
       if (!Simple(id)) continue;
-      if (explicit_successor && ExitTo(id,target)) {
+      if (ExitTo(id,target)) {
+        // A bare tail and a guarded exit share the same proof. Retire
+        // them together only when the whole incoming census agrees.
         tests.push_back({id,Style::kKeep});
       } else if (const auto* list = Get<BlockStmt>(id)) {
-        if (list->label || !list->child_count) continue;
+        if ((list->label && !facts[id.value].retired_boundary) || !list->child_count) continue;
         const auto start = tests.size();
         if (list->child_count > 1 && !CollectGuards(id,list,target,tests))
           tests.resize(start);
@@ -2529,6 +2532,17 @@ struct Continuations {
                     std::pmr::vector<std::uint32_t>& removed,
                     std::pmr::vector<StmtId>& pending, GuardList& tests) {
     if (!protected_transfers) return;
+    // Only labels retired before this pass are transparent. A live
+    // label remains a separate worklist root even if its own guards
+    // succeed, so nested walks stay disjoint in either label order.
+    for (const auto id : tree.labels) {
+      const auto* block = Get<BlockStmt>(id);
+      if (!block || !block->label) continue;
+      const auto key = block->label->value;
+      auto& site = facts[id.value];
+      site.retired_boundary = removed[key] && removed[key] == uses[key] &&
+          site.plain_scope && site.suffix_completion == Style::kKeep;
+    }
     pending.clear();
     for (const auto target : tree.labels) {
       const auto* block = Get<BlockStmt>(target);
@@ -2538,7 +2552,7 @@ struct Continuations {
       tests.clear();
       const auto tail = CompletionSite(*block);
       if (!tail) continue;
-      CollectTailGuards(*tail,target,pending,tests,false);
+      CollectTailGuards(*tail,target,pending,tests);
       // An earlier guard can skip the protected region altogether. Keep
       // its condition outside the try and join only siblings in one list.
       if (!tests.empty() && tests.size() < uses[key]-removed[key] &&

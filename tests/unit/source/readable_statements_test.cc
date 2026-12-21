@@ -1989,6 +1989,53 @@ void CheckProtectedGuardLists() {
   Check(guarded.find("exit") == std::string::npos && guarded.find("try {") < guarded.find(" && ") &&
         guarded.find(" && ") < guarded.find("debugger;") && guarded.find("debugger;") < guarded.find("catch") &&
         guarded.find("catch") < guarded.find("finally") && guarded.find("finally") < guarded.rfind("debugger;"));
+  {
+    // The handler exits directly. Both conditional exits and the
+    // handler must be retired together without bypassing cleanup.
+    auto direct = cleanup;
+    direct.children.push_back({14});
+    direct.statements[4].statement = BlockStmt{{4},8,1};
+    direct.statements.push_back({BreakStmt{{1},LabelId{0}},{0}});
+    const auto selected = Plan(direct);
+    Check(selected.statements[1].omit_label && selected.statements[14].omit_break &&
+          selected.statements[5].join_next && selected.statements[6].join_previous);
+    const auto output = Print(direct);
+    Check(output.find("exit") == std::string::npos && output.find(" && ") < output.find("catch") &&
+          output.find("catch") < output.find("finally") && output.find("finally") < output.rfind("debugger;"));
+
+    // A separate live edge in finally must veto the complete proposal.
+    direct.statements[13].statement = BreakStmt{{1},LabelId{0}};
+    const auto retained = Plan(direct);
+    Check(!retained.statements[1].omit_label && !retained.statements[14].omit_break &&
+          !retained.statements[13].omit_break && !retained.statements[5].join_next);
+  }
+  {
+    // The guard at 15 already consumed its own label. Its protected
+    // suffix still completes at the outer target in either label order.
+    auto nested = cleanup;
+    nested.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+    nested.scopes.push_back({ScopeKind::kBlock,ScopeId{8}});
+    for (unsigned i : {3U,4U,7U}) nested.scopes[i].parent = ScopeId{8};
+    nested.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+    nested.labels.push_back({14});
+    nested.children[1] = {14};
+    nested.children.insert(nested.children.end(),{{15},{2},{17}});
+    nested.statements.insert(nested.statements.end(),{
+        {BlockStmt{{8},8,2,LabelId{1}},{0}}, {IfStmt{{2},{16},{}},{0}},
+        {BlockStmt{{9},10,1},{0}}, {BreakStmt{{14},LabelId{1}},{0}}});
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto joined = Plan(nested);
+      Check(joined.statements[1].omit_label && joined.statements[14].omit_label &&
+            joined.statements[5].join_next && joined.statements[6].join_previous);
+      std::swap(nested.labels[0],nested.labels[1]);
+      std::swap(std::get<BlockStmt>(nested.statements[1].statement).label,
+                std::get<BlockStmt>(nested.statements[14].statement).label);
+      for (unsigned edge : {10U,11U,17U}) {
+        auto& jump = std::get<BreakStmt>(nested.statements[edge].statement);
+        jump.label = std::get<BlockStmt>(nested.statements[jump.target.value].statement).label;
+      }
+    }
+  }
   // A break *inside* finally overrides a pending exception. Do not
   // replace the jump with normal completion or partially join the rest.
   cleanup.statements[13].statement = BreakStmt{{1},LabelId{0}};
