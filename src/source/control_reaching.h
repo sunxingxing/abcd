@@ -193,8 +193,7 @@ class ReachingConditions final {
     const auto node = graph_.Node(id);
     if (header && node.arc_count != analysis::kMaxNormalSuccessors) return false;
     const ControlCompletions local(node);
-    if (local.Protected() || node.prefix != ControlPrefixPlacement::kLinear ||
-        node.lexical_store || node.yield_return_test) return false;
+    if (!local.AllowsLinearRegion(node)) return false;
     Frame frame{id, node.first_arc, node.arc_count};
     if (!node.arc_count) {
       if (!local.AllAbrupt() || local.Contains(AbruptKind::kOpaque)) return false;

@@ -1,5 +1,32 @@
 # Shared abrupt tails and control ownership
 
+## Closed terminal trees in forward layout
+
+A method which still requires forward scopes can contain independent
+terminal regions. At a binary branch with an unrelated ready sibling,
+neither newly ready arm would otherwise be adjacent. Prefer an existing
+straight return or throw. If neither qualifies, a closed terminal tree
+can occupy the same slot. All entries in that tree must be physically
+private. A remaining predecessor count of one is insufficient when an
+earlier predecessor has already visited a join.
+
+The forward planner queries the original control view before consuming
+either edge. It uses the same linear-site and terminal predicates as
+structural recovery. Nested exits, activation groups and explicit capture
+constraints retain their own layout. An ordinary projected site can
+participate, but a normal port, loop transfer, handler, lexical store or
+iterator cleanup cannot serve as a terminal proof.
+
+The interval buffer holds an iterative postorder stack before interval
+construction. Unassigned positions cache both accepted and rejected
+subtrees. Once selected, the first child follows directly and the other
+uses the local stack. All edges still consume their original incoming
+counts. The remaining ready queue retains its relative order. A binary
+node in the selected tree needs just one nonadjacent transfer. Its entry
+becomes adjacent and no successor escapes the tree. This affects block
+layout within a method only. The independent forest verifier checks
+physical targets and lexical ownership after layout.
+
 ## Nested continuation proofs and layout selection
 
 The control domain owns one immutable view, one root bitmap and its
