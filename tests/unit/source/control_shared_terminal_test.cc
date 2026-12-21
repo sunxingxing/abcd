@@ -1004,6 +1004,47 @@ void ContractedCutOwnership() {
   }
 }
 
+void SealedInterior() {
+  std::vector<Targets> edges(8);
+  edges[0] = {1,2};
+  edges[1] = {3,4};
+  edges[3] = edges[4] = Targets{5,{}};
+  edges[2] = {7,{}};
+  edges[5] = {7,6};
+  const std::array<std::uint8_t,8> roots{1};
+  const std::array<std::uint32_t,8> depths{1,2,2,3,3,3,4,2};
+  auto* memory = std::pmr::get_default_resource();
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    auto variant = edges;
+    for (unsigned i : {0U,1U,5U})
+      if (mask & (1U << (i == 5 ? 2 : i))) std::swap(variant[i][0],variant[i][1]);
+    const auto graph = Graph(variant);
+    std::array<std::uint32_t,8> counts{};
+    for (const auto& arc : graph.edges) ++counts[arc.target.value];
+    CheckCutOwnership(variant,7,graph,counts);
+    const ControlAnalysisDomain domain(ControlGraphView{graph}, roots, counts, depths);
+    const auto physical = ReachingConditions::Analyze(domain,{0},{7},memory);
+    struct Sealed {
+      mutable bool visited = false;
+      std::optional<std::uint32_t> LinearJoin(std::uint32_t id) const {
+        Require(id != 3 && id != 4);
+        if (id != 1) return {};
+        visited = true;
+        return 5;
+      }
+    } sealed;
+    ReachingConditions compact(domain,memory);
+    Require(physical && compact.ExtendDominated({0},{7},sealed) && sealed.visited);
+    Require(std::ranges::equal(physical->Affected(),compact.Affected()));
+    for (unsigned i = 0; i < edges.size(); ++i) {
+      Require(physical->Follow(i,7) == compact.Follow(i,7));
+      Require(physical->PrivateJoin(i,7) == compact.PrivateJoin(i,7));
+    }
+    compact.Reset();
+    Require(compact.Extend({0},{7}));
+  }
+}
+
 void SharedTailScope() {
   // The disputed follow 16 has two sources under 3. Beyond it the
   // terminal at 19 also receives an edge from outside this region.
@@ -1252,6 +1293,7 @@ int main() {
   NestedDecisionSlots();
   BoundedContinuations();
   ContractedCutOwnership();
+  SealedInterior();
   SharedTailScope();
   MultipleContinuations();
   IndependentEntryOrder();

@@ -288,6 +288,17 @@ previous incoming-edge census. The continuation itself must still be
 visited up to the new cut. Its minimum depth can disprove arm ownership
 even when the contracted region has no external entry.
 
+A strict single-entry, single-exit region can also shorten the proof walk.
+The reverse completion sweep propagates barriers through the enclosing
+region chain, excluding each region's stop. The planner queries from the
+immediate dominator of the cut, so a nested region cannot contain the cut.
+For an unowned linear region the walk credits every incoming edge of its
+real stop and resumes there. Unlike a committed reaching region, this
+summary contributes no abrupt alternative. Neither arm can claim a private
+path through the interior because both reconverge before the cut. The
+physical layout and verifier still consume every original edge. Queries
+without this dominance contract retain the full walk.
+
 Only the continuation identity survives a cut change. The minimum is
 scratch for the current DFS generation, initialized on entry, available
 to cached predecessors only after resolution. A guard cannot stand in for
