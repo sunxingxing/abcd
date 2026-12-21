@@ -626,8 +626,11 @@ void SiblingDecisionJoins() {
 
     // Lexical activation keeps the first arm contiguous. Both sides now
     // own local joins, with a prefix before the first predicate.
-    std::vector<Targets> both{{1,5},{2,{}},{3,4},{4,{}},{8,{}},{6,7},{7,{}},{8,{}},{}};
-    if (reverse) for (auto i : {2,5}) std::swap(both[i][0],both[i][1]);
+    // Store 1 remains outside the decision. Its private ready stack
+    // takes the second successor of 2 first, regardless of node IDs.
+    std::vector<Targets> both{{1,10},{2,{}},{6,3},{4,5},{5,{}},{9,{}},
+                              {7,8},{8,{}},{9,{}},{},{}};
+    if (reverse) for (auto i : {3,6}) std::swap(both[i][0],both[i][1]);
     const auto source = Graph(both);
     const ControlGraphView physical(source);
     std::vector<ControlVertex> vertices;
@@ -640,20 +643,21 @@ void SiblingDecisionJoins() {
     VerifyForwardControlView(projected,roots,joined);
     ExecutePlan(source,joined);
     const auto& selected = joined.forward_regions->layout;
-    Check(selected.scopes.empty() && selected.decisions == std::vector<ForwardDecisionRegion>{{0,8,true}});
-    Check(selected.local_joins == std::vector<ForwardLocalJoin>{{2,4},{5,7}});
+    Check(selected.scopes.size() == 1 && selected.targets[10]);
+    Check(selected.decisions == std::vector<ForwardDecisionRegion>{{2,9,true}});
+    Check(selected.local_joins == std::vector<ForwardLocalJoin>{{3,5},{6,8}});
     auto crossed = selected;
-    crossed.local_joins.front().end = 6;
+    crossed.local_joins.front().end = 7;
     Refuses([&] { VerifyForwardLayout(projected,{0},crossed); },ControlError::kInvalidGraph);
 
     // A blocked second landing must roll back the first arm as well.
-    std::array<std::uint8_t,9> pinned{};
-    pinned[7] = 1;
+    std::array<std::uint8_t,11> pinned{};
+    pinned[8] = 1;
     const auto blocked = BuildForwardControlView(projected,roots,{},{},{},pinned);
     VerifyForwardControlView(projected,roots,blocked);
     ExecutePlan(source,blocked);
     Check(blocked.forward_regions->layout.local_joins.empty());
-    Check(blocked.forward_regions->layout.targets[8].has_value());
+    Check(blocked.forward_regions->layout.targets[9].has_value());
   }
 }
 
