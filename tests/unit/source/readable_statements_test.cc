@@ -2133,6 +2133,30 @@ void CheckJoinedExitPredicates() {
       const auto condition = Print(mixed);
       Check(condition.find("exit") == std::string::npos &&
             condition.find(" && (true)) {") != std::string::npos);
+      if (joined_head) {
+        // Both gates are projected, with the final action on a false
+        // edge. The partition must not retire its unrelated throw.
+        mixed.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+        mixed.scopes.push_back({ScopeKind::kBlock,ScopeId{6}});
+        mixed.statements.push_back({BlockStmt{{scope+1},0,0},{0}});
+        mixed.statements.push_back({BlockStmt{{scope+2},0,0},{0}});
+        mixed.statements[11].statement = IfStmt{{3},{12},StmtId{empty+1}};
+        mixed.statements[2].statement = IfStmt{{0},{empty+2},StmtId{4}};
+        const auto staged = Plan(mixed);
+        Check(staged.statements[1].omit_label && staged.statements[11].join_next &&
+              !staged.statements[11].exit_in_alternate && staged.statements[2].join_previous &&
+              staged.statements[2].exit_in_alternate && !staged.statements[first+1].omit_break);
+        const auto emitted = Print(mixed);
+        Check(emitted.find("exit") == std::string::npos &&
+              emitted.find(" && ") < emitted.find("debugger;") &&
+              emitted.find("debugger;") < emitted.rfind(" && ") &&
+              emitted.rfind(" && ") < emitted.find("throw ") &&
+              emitted.find("throw ") < emitted.find("} else {"));
+        mixed.statements[first+1].statement = DebuggerStmt{};
+        const auto rejected = Plan(mixed);
+        Check(!rejected.statements[1].omit_label && !rejected.statements[11].join_next &&
+              !rejected.statements[2].join_previous && !rejected.statements[5].join_next);
+      }
       closed.statements[first+1].statement = DebuggerStmt{};
       const auto open = Plan(closed);
       Check(!open.statements[1].omit_label && !open.statements[5].join_next &&
