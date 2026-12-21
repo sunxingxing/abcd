@@ -4434,8 +4434,11 @@ struct StructuredBranches {
   void Dispatch(const BlockStmt& block, std::uint32_t first, StmtId head) const {
     auto& run = candidates;
     const auto* branch = Branch(head);
+    // A terminal guard can precede an entire else-if ladder. Only
+    // reject a missing successor here. Count semantic cases after
+    // following the nested miss edges, not siblings in this block.
     if (!branch || plan[head.value].dispatch_rejected ||
-        (!branch->alternate && block.child_count - first < 3)) return;
+        (!branch->alternate && first + 1 == block.child_count)) return;
     bool reversed = ReversedCase(*branch);
     const auto key = CaseSequence(branch->condition, true, reversed);
     if (!key) return;
