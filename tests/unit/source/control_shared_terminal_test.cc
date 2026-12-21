@@ -328,6 +328,34 @@ void NestedPrefix() {
   auto invalid = plan;
   invalid.nodes[0].decision->predicate = ControlId{6};
   Rejected(graph, invalid);
+  // Topology is shared, but prefix placement belongs to the current
+  // projection. Reuse the same physical IDs across distinct views and
+  // ensure neither a closed prefix nor its declaration leaks across them.
+  const ControlGraphView normal(graph);
+  std::vector<ControlVertex> nodes;
+  std::vector<ControlLink> arcs;
+  for (std::uint32_t i = 0; i < normal.NodeCount(); ++i) nodes.push_back(normal.Node({i}));
+  for (std::uint32_t i = 0; i < normal.ArcCount(); ++i) arcs.push_back(normal.Arc({i}));
+  for (auto placement : {ControlPrefixPlacement::kLinearDeclaration,
+                         ControlPrefixPlacement::kExcluded, ControlPrefixPlacement::kLinear}) {
+    nodes[1].prefix = placement;
+    const ControlGraphView projected(ControlProjection{graph.revision,graph.cfg_revision,nodes,arcs});
+    for (std::uint32_t i = 0; i < nodes.size(); ++i) {
+      const auto raw = normal.Successors({i});
+      const auto range = projected.Successors({i});
+      Require(raw.first_arc == nodes[i].first_arc && raw.arc_count == nodes[i].arc_count);
+      Require(range.first_arc == raw.first_arc && range.arc_count == raw.arc_count);
+    }
+    const auto candidate = BuildControlSkeleton(projected, {&root,1});
+    VerifyControlSkeleton(projected, {&root,1}, candidate);
+    const auto& head = candidate.nodes[0].decision;
+    if (placement == ControlPrefixPlacement::kExcluded) {
+      Require(!head);
+    } else {
+      Require(head && head->predicate == ControlId{8} && head->prefix == DecisionPrefix::kRegion);
+      Require(head->declaration == (placement == ControlPrefixPlacement::kLinearDeclaration));
+    }
+  }
   // An independent branch entering the nested arm breaks its SESE proof.
   targets[3] = {4, {}};
   Rejected(Graph(targets), plan);
