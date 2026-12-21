@@ -953,6 +953,52 @@ void ClosedDecisionArm() {
   }
 }
 
+void SplitGuardEvaluationRegion() {
+  // Conditions 0 and 4 share a skip to 10. Evaluation of 4 includes
+  // a diamond and its edge operations, all still owned by the body.
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    std::vector<Targets> edges{{1,10},{2,3},{4,{}},{4,{}},{5,10},{6,7},
+                               {8,9},{9,8},{},{},{}};
+    if (mask & 1) std::swap(edges[0][0],edges[0][1]);
+    if (mask & 2) std::swap(edges[1][0],edges[1][1]);
+    if (mask & 4) std::swap(edges[4][0],edges[4][1]);
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.guards == std::vector<ForwardGuard>{{0,10},{4,10}});
+    Check(!layout.targets[10] && !plan.nodes[4].next && plan.nodes[0].next == ControlId{10});
+    Check(GuardBody(plan.nodes[0]) == ControlId{1} && plan.nodes[1].next == ControlId{4});
+    Verify(edges);
+
+    // A pinned evaluation keeps the earlier skip and the inner
+    // guard. The protected statement cannot move into a new scope.
+    std::array<std::uint8_t,11> pins{};
+    pins[2] = 1;
+    const auto pinned = BuildForwardControlView(view,roots,{},{},{},pins);
+    VerifyForwardControlView(view,roots,pinned);
+    ExecutePlan(graph,pinned);
+    Check(pinned.forward_regions->layout.guards == std::vector<ForwardGuard>{{4,10}});
+    Check(pinned.forward_regions->layout.targets[10].has_value());
+
+    // An external arrival inside the diamond invalidates the prefix
+    // even though both of its paths still meet at the same predicate.
+    edges.push_back({0,2});
+    const auto shared = Graph(edges);
+    const ControlGraphView side(shared);
+    const std::array outside{ControlNodeId{11}};
+    const auto retained = BuildForwardControlView(side,outside);
+    VerifyForwardControlView(side,outside,retained);
+    ExecutePlan(shared,retained,11);
+    const auto& result = retained.forward_regions->layout;
+    Check(result.guards.size() == 1 && result.order[result.guards[0].first].value == 4);
+    Check(result.targets[10].has_value());
+  }
+}
+
 void SplitGuardChain() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 8; ++mask) {
@@ -2525,6 +2571,7 @@ int main() {
   NestedOpenCuts();
   ClosedArmBeforeOpenCut();
   ClosedDecisionArm();
+  SplitGuardEvaluationRegion();
   SplitGuardChain();
   SplitBeforeSharedContinuation();
   SplitGuardDepth();

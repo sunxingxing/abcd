@@ -782,19 +782,20 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     }
     return arm.end == stop;
   };
+  // Number of outside edges into the interval ending at the next
+  // guard header, including that header but excluding its outgoing
+  // edges. Zero means no live proof. Extend in the existing edge walk.
+  std::size_t prefix_inputs = 0;
   for (auto at = static_cast<std::uint32_t>(size); at-- > 0;) {
     local_fork[at] = {0};
     const auto id=result.order[at];const auto node=graph.Node(id);
     // A closed arm can contain ordinary labels and nested decisions.
     // Keep those intact. Only the header's skip edge is implicit.
     const bool marked = result.targets[id.value].has_value();
-    // Extend a closed arm through its unique adjacent predicate
-    // predecessor only if that predecessor skips to the very same
-    // continuation. No intervening statements or extra entries.
-    const bool prefix = !result.guards.empty() && result.guards.back().first == at+1 &&
-        node.arc_count == analysis::kMaxNormalSuccessors && !blocked(id) &&
-        pending[result.order[at+1].value].value == 1 &&
-        ControlCompletions(node).AllowsLinearRegion(node);
+    // A single remaining input must be this predicate's adjacent
+    // body edge. Leave all intervening evaluations in the body.
+    const bool prefix = prefix_inputs == 1 && node.arc_count == analysis::kMaxNormalSuccessors &&
+        !blocked(id) && ControlCompletions(node).AllowsLinearRegion(node);
     if (marked || prefix) {
       const auto a = position[graph.Arc(node.first_arc).target.value];
       const auto b = position[graph.Arc({node.first_arc.value+1}).target.value];
@@ -803,6 +804,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         Require(stop > at+1 && std::min(a,b) == at+1);
         result.targets[id.value].reset();
         result.guards.push_back({at,stop});
+        prefix_inputs = pending[id.value].value;
         ends[at] = 0;
         continue;
       }
@@ -824,6 +826,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       const auto child=graph.Arc({node.first_arc.value+i}).target;
       const auto target=position[child.value];
       Require(target>at);
+      if (prefix_inputs && target > result.guards.back().first) prefix_inputs = 0;
       if (separate_completions && node.arc_count == 1)
         linear_completion[id.value] = linear_completion[child.value];
       if(target!=at+1){require_label(target);++forest.transfer_count;}
@@ -838,6 +841,15 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       if (target == at + 1 && pending[child.value].value == 1 && ends[target])
         body = slice(target);
       else other = child;
+    }
+    if (prefix_inputs) {
+      // Every outgoing edge now cancels one previously external
+      // arrival. A barrier invalidates the entire prefix, even when
+      // the guard itself remains legal. Never hide normal exit ports.
+      if (eligible && (node.arc_count || node.IsSourceTerminal())) {
+        Require(prefix_inputs >= node.arc_count);
+        prefix_inputs = prefix_inputs - node.arc_count + pending[id.value].value;
+      } else prefix_inputs = 0;
     }
     if (eligible) {
       if (node.arc_count == analysis::kMaxNormalSuccessors && body.end > at + 1 &&
@@ -1043,7 +1055,10 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
       Require(i+1 < stop && stop < size);
       if (parent) {
         const auto outer = layout.guards[parent-1];
-        Require(stop < outer.end || (stop == outer.end && i == outer.first+1));
+        // An inherited end belongs to the immediately enclosing
+        // guard. A prefix may have internal joins, but no other
+        // intervening guard. Edge ownership is checked below.
+        Require(stop < outer.end || (stop == outer.end && parent == next_guard));
       }
       parent = ++next_guard;
     }
