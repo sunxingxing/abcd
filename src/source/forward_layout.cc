@@ -407,7 +407,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     const auto inspect = [&](ControlNodeId arm) {
       if (!split) split.emplace(size);
       return split->Inspect(graph,arm,pending,[&](ControlNodeId site) {
-        return blocked(site) || nested.IsAnchor(site);
+        // Only unplaced descendants are inspected. The capture marker
+        // therefore still identifies every synthetic outgoing dependency.
+        return blocked(site) || nested.IsAnchor(site) ||
+            (scope && (site.value == scope->declaration.value || position[site.value] == queued_capture));
       },same_activation);
     };
     const auto split_follow = [&](ControlNodeId a, ControlNodeId b, bool allow_outside)
@@ -490,7 +493,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         // outer joins are independent: an earlier arrival cannot be
         // inside either arm because landing uses original indegrees.
         // Only the cut itself can consume earlier arrivals.
-        if (!scope && !selected && !store && !drain &&
+        if (!captures_declaration && (!scope || id.value != scope->declaration.value) &&
+            !selected && !store && !drain &&
             head == tail && local == size && !blocked(id) && !nested.IsAnchor(id) &&
             node.arc_count == analysis::kMaxNormalSuccessors &&
             ControlCompletions(node).AllowsLinearRegion(node)) {
@@ -837,7 +841,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     const bool marked = result.targets[id.value].has_value();
     // A single remaining input must be this predicate's adjacent
     // body edge. Leave all intervening evaluations in the body.
-    const bool prefix = head_guard && prefix_inputs == 1 &&
+    const bool scope_free = !scope || owner[id.value].has_value();
+    const bool prefix = head_guard && prefix_inputs == 1 && scope_free &&
         node.arc_count == analysis::kMaxNormalSuccessors && !blocked(id) && !nested.IsAnchor(id) &&
         ControlCompletions(node).AllowsLinearRegion(node);
     if (marked || prefix) {
@@ -857,7 +862,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         retire();
       }
       if (accept) {
-        Require(stop > at+1 && std::min(a,b) == at+1);
+        Require(scope_free && stop > at+1 && std::min(a,b) == at+1);
         result.targets[id.value].reset();
         result.guards.push_back({at,stop});
         if (separate_completions) linear_completion[id.value].reset();
@@ -876,7 +881,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     // Anchors own their original labels. A nested landing already
     // contributes to the physical entry census, so an interior with
     // both a local arc and a nested entry cannot be absorbed.
-    bool eligible = (!scope || owner[id.value].has_value()) &&
+    bool eligible = scope_free &&
         !blocked(id) && !nested.IsAnchor(id) &&
         node.arc_count <= analysis::kMaxNormalSuccessors && ControlCompletions(node).AllowsLinearRegion(node);
     if (separate_completions) {

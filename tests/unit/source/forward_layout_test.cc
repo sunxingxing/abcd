@@ -1073,6 +1073,32 @@ void SplitBeforeSharedContinuation() {
   }
 }
 
+void ScopedSplitRegions() {
+  const auto graph = Graph({{1,{}},{2,{}},{3,4},{5,6},{7,8},{9,10},{10,9},
+                            {11,12},{12,11},{},{},{},{}});
+  const ControlGraphView view(graph);
+  const std::array roots{ControlNodeId{0}};
+  const auto check = [&](unsigned capture, unsigned declaration, bool isolated) {
+    const analysis::WorkBlockId sites[]{{capture}};
+    const auto plan = BuildForwardControlView(view,roots,{},ForwardCaptureScopeDemand{{declaration},sites});
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    const auto label = layout.targets[declaration];
+    const auto site = std::ranges::find(layout.order,ControlNodeId{capture});
+    Check(label && layout.scopes[label->value].first <= site - layout.order.begin());
+    if (isolated) {
+      Check(layout.guards == std::vector<ForwardGuard>{{2,8}} && !layout.targets[4]);
+    } else Check(layout.guards.empty());
+  };
+  // An already completed scope is independent of both terminal arms.
+  check(0,1,true);
+  // Neither the header nor either arm can bury a capture or its declaration.
+  check(0,2,false);
+  check(2,9,false);
+  check(5,9,false);
+  check(7,11,false);
+}
 void ProjectedSplitComponents() {
   // 0 owns two independent crossing arms. A separate activation
   // at 11 has a nested exit to 13, executed by the port at 14.
@@ -2738,6 +2764,7 @@ int main() {
   SplitGuardEvaluationRegion();
   SplitGuardChain();
   SplitBeforeSharedContinuation();
+  ScopedSplitRegions();
   ProjectedSplitComponents();
   SplitWithOutsideArrivals();
   SplitAcrossIndependentGuards();

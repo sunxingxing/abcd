@@ -238,8 +238,12 @@ view need not prevent isolation of two independent split arms. Require
 an empty ready queue, no open join, two private entries and two complete
 closure proofs. Normal ports, opaque leaves, loop transfers, close sites,
 pinned vertices and nested anchors cannot establish closure. Both arms
-must end in source returns or throws. A pending capture demand still
-disables this placement.
+must end in source returns or throws. A deferred capture demand blocks placement
+at its declaration and every capture site, including inside either arm
+or a preceding predicate. The ready walk checks unplaced endpoints and
+counts the synthetic dependencies as incoming edges. The reverse census
+checks the same endpoints before consuming each ownership slot. A scope
+completed before the split leaves both closure proofs available.
 
 Activation membership is an ordered path. Compare both header edges
 and every internal edge, including arcs to already visited joins.
