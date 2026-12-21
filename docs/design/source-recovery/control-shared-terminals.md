@@ -470,6 +470,22 @@ can use an ordinary switch break. If a suffix remains outside the switch,
 keep the explicit label and its reference count. Detached continuations
 cannot supply this proof for nested exits.
 
+A strict comparison chain can contain a smaller decision region that
+joins before the outer switch follow. In the acyclic normal view,
+consider the remaining miss suffix after at least two keys. Require
+the real immediate postdominator of its header to have that header as
+its immediate dominator. Exclude the outer follow, existing dispatch
+vertices and declared case entries. Both arms would otherwise claim
+an unlabelled join inside different clauses.
+
+Keep the preceding keys in order and make the original miss destination
+the default entry. Undo dispatch ownership through that destination and
+clear the suffix case stamps before claiming bodies. This retains the
+whole miss corridor and every subsequent comparison in ordinary control.
+The clause index of a discarded test is not consulted without dispatch
+ownership. A second entry to a body interior cannot become fallthrough.
+When the follow is already fixed, withdraw the candidate locally.
+
 In physical switch discovery a case entry and each newly reached body
 vertex must be dominated by the dispatch root before entering its
 ownership log. A side entry, including one into a proposed normal
