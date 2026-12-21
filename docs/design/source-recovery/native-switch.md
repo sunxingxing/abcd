@@ -65,7 +65,16 @@ retain their original ordered fall-through proof.
   implicit successor, miss and body ownership. Cell lifetime planning sees
   the same nesting. The discriminant prelude stays outside the wrappers.
   The normal control verifier rederives the projection on the original CFG.
-* External entries, incompatible activation boundaries and unproved
+* A branch bypassing the entire dispatch can share its real immediate
+  postdominator. Keep that join in enclosing control only when it is
+  forward, in the same activation, and reached before any backedge.
+  The enclosing projection sees the same continuation for every dispatch
+  outcome, including an explicit default transfer past multiple tails.
+  Its synthetic arcs carry no runtime edge copies. Original case and miss
+  edges retain their programs, and internal tails still require dispatch
+  dominance. A diagnostic conflict cannot move a proved outer join.
+* External entries into case or tail interiors, incompatible activation
+  boundaries and unproved
   fall-through orders still prevent recovery. A branch into the middle
   of a shared body cannot stand in for an edge to its entry.
 

@@ -763,9 +763,16 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const auto& head = *tests[root];
     Require(head.shared_operands && head.successor);
     const auto disc = selector(head);
-    auto follow = post.nodes[root].parent;
+    const auto follow = post.nodes[root].parent;
+    // A branch outside the dispatch may bypass it altogether. Its
+    // common postdominator belongs to enclosing control, never to an
+    // individual case. Only a forward, same-activation join qualifies.
+    const bool outer_join = follow && follow->value < n &&
+        !dom.Dominates({root}, *follow) && !dom.Dominates(*follow, {root}) &&
+        forest.owners[root] == forest.owners[follow->value] &&
+        closes_before_backedge(root, *follow);
     std::optional<WorkBlockId> exit =
-        follow && follow->value < n && dom.Dominates({root}, *follow)
+        follow && follow->value < n && (outer_join || dom.Dominates({root}, *follow))
             ? std::optional<WorkBlockId>{{follow->value}}
             : std::nullopt;
     const bool owns_conflict = seed.control.node.origin == ControlOriginKind::kBlock &&
@@ -790,7 +797,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // never override a case entry. Resolve it on the actual discriminant
     // chain while emitting clauses, before interpreting the final miss.
     std::optional<WorkBlockId> conflict_follow;
-    if (owns_conflict && (!exit || !dom.Dominates({exit->value}, {seed.control.node.source})))
+    if (!outer_join && owns_conflict && (!exit || !dom.Dominates({exit->value}, {seed.control.node.source})))
       conflict_follow = WorkBlockId{seed.control.node.source};
     const auto region = static_cast<std::uint32_t>(v.proof.regions.size()),
                first = static_cast<std::uint32_t>(v.proof.clauses.size());
@@ -943,9 +950,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         exit = WorkBlockId{target};
         return;
       }
-      // An aliased default and an externally owned lexical follow
-      // cannot be repurposed as interior landing sites.
-      if (exit && (!dom.Dominates({root},{exit->value}) ||
+      // A proved outer join stays fixed while local tails are queued.
+      // A diagnostic stop alone cannot authorize the same projection.
+      if (!outer_join && exit && (!dom.Dominates({root},{exit->value}) ||
                    forest.owners[root] != forest.owners[exit->value])) {
         withdraw = true;
         return;
@@ -1207,7 +1214,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   const auto joins_outer = [&](const SwitchPortEvidence& port) {
     return v.proof.regions[port.region].shared_follow &&
         (port.kind == SwitchPortKind::kMatch || port.kind == SwitchPortKind::kMiss ||
-         port.kind == SwitchPortKind::kMatchBreak || port.kind == SwitchPortKind::kGroupBreak);
+         port.kind == SwitchPortKind::kMatchBreak || port.kind == SwitchPortKind::kGroupBreak ||
+         port.kind == SwitchPortKind::kMissBreak);
   };
   std::size_t continuation_count = 0;
   for (const auto& port : v.proof.ports) {
