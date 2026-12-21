@@ -81,14 +81,23 @@ retain their original ordered fall-through proof.
 ### Loops inside a multi-join dispatch
 
 A case or shared body can contain a natural loop. Check its header,
-immediate parent, internal edges and ordinary exits against the original
-body owner. The header cannot be a separate case entry. Checking the
-immediate parent at each header proves nesting without walking ancestor
-chains. An edge returning to an enclosing loop header that dominates
-the dispatch stays with loop control. Discovery, tail ordering and port
+immediate parent and internal edges against the original body owner.
+The header cannot be a separate case entry. Checking the immediate
+parent at each header proves nesting without walking ancestor chains.
+An edge returning to an enclosing loop header that dominates the
+dispatch stays with loop control. Discovery, tail ordering and port
 construction use the same test for that edge. It never supplies a case
-fall-through. A loop that exits directly into a different shared body
-still requires separate completion evidence.
+fall-through.
+
+An ordinary loop exit may directly reach a verified case or tail entry
+in the dispatch scope. Keep explicit switch transfers at the original
+source. A silent fall-through must instead be reached **after** the
+loop. Place its projected port in the dispatch scope so loop recovery
+emits a break on the original edge, retaining that edge's copies. Check
+the exact port ID and parent against the loop exit before verifying
+the projected control graph. Missing or duplicate loop exits cannot
+authorize an implicit transfer. A potentially spinning loop still
+blocks private suffix folding even when its normal exit is adjacent.
 
 ### Shared continuations with their own case keys
 

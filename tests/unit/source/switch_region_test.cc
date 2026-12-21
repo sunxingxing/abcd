@@ -716,14 +716,29 @@ void PrivateDispatchSuffix() {
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
     VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
   }
-  // The same loop *inside* the default can spin before the private
-  // join. A real postdominator is insufficient to seal that suffix.
+  // A potentially spinning default cannot be folded into a private
+  // suffix. Keep the last key and its shared landing, with an explicit
+  // loop break before default can fall through into that landing.
   for (bool split : {false,true}) {
     const auto graph = Graph(1,false,split,3,false,Targets::kLoopInSuffix);
-    bool refused = false;
-    try { (void)BuildSwitchControl(graph,UnrelatedConflict()); }
-    catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
-    Check(refused);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 1 && proof.clauses.size() == 4);
+    Check(proof.clauses[2].test && !proof.clauses[3].test);
+    const auto& region = proof.regions.front();
+    Check(region.tails.size() == 1 && plan.loops.size() == 1);
+    const auto exit = plan.loops.front().exit;
+    Check(exit && exit->value >= graph.blocks.size());
+    const auto slot = exit->value - graph.blocks.size();
+    Check(slot < proof.ports.size());
+    const auto& landing = proof.ports[slot];
+    Check(landing.kind == SwitchPortKind::kFallThrough && landing.clause == 3 &&
+          graph.edges[landing.edge.value].target == region.tails.front());
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    auto invalid = plan;
+    invalid.loops.front().exit.reset();
+    Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,invalid)));
   }
 }
 void IndependentSideEntry() {
