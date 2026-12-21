@@ -15,6 +15,24 @@ e31 enters B23 directly and e32 enters B22, whose e33 enters B23 after the send.
 B23 PC297 contains the actual close-case reads/call. It now has exactly one
 case owner; e31/e33 are explicit fall-through ports, not copied effects.
 
+## Independent dispatch frontiers
+
+A switch with abrupt exits can have no concrete postdominator. During
+normal frontier discovery two different destinations can then compete
+for the same switch break. The planner withdraws that candidate before
+creating ports. The original branches, including their edge programs,
+remain available to the surrounding structural recovery. Disjoint
+dispatches keep their clause and region indices.
+
+The block worklist doubles as an ownership log. Each clause traverses
+only its own appended suffix. Withdrawal clears exactly the candidate's
+claimed blocks and truncates its provisional clauses. The completed
+root-discovery bitmap marks discarded interiors so nested walks cannot
+reclaim the same work. Case identity uses the unique physical dispatch
+root because a later candidate can reuse the discarded region number.
+Full edge ownership, fall-through adjacency, projection and tree checks
+still apply. A method with no surviving switch uses the existing fallback.
+
 ## Proof and source representation
 
 `switch_region.{h,cc}` is entered only after the ordinary builder's duplicate

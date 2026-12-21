@@ -549,8 +549,11 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   std::size_t port_count = 0;
   // A discovery vertex is visited by at most one disjoint region. Nested
   // unrepresented switches keep their ordinary typed ownership refusal.
+  // Root discovery no longer needs the child bitmap. Keep rejected
+  // interiors out of later nested walks, just as for committed owners.
+  constexpr std::uint8_t retired = 2;
   for (const auto root : roots) {
-    if (v.proof.blocks[root]) continue;
+    if (v.proof.blocks[root] || state[root] == retired) continue;
     const auto disc = tests[root]->shared_operand;
     Require(disc.has_value());
     auto follow = post.nodes[root].parent;
@@ -584,6 +587,14 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       conflict_follow = WorkBlockId{seed.control.node.source};
     const auto region = static_cast<std::uint32_t>(v.proof.regions.size()),
                first = static_cast<std::uint32_t>(v.proof.clauses.size());
+    // Append disjoint ownership runs to the existing traversal buffer.
+    // The prefix is an undo log until the normal frontier is unique.
+    std::size_t claimed = 0;
+    const auto claim = [&](std::uint32_t id, std::optional<std::uint32_t> clause) {
+      Require(claimed < work.size() && !v.proof.blocks[id] && state[id] != retired);
+      work[claimed++] = id;
+      v.proof.blocks[id] = SwitchBlockOwner{region, clause};
+    };
     auto at = root;
     while (true) {
       Require(tests[at] && !v.proof.blocks[at]);
@@ -599,7 +610,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
               {at}, t.branch, t.comparison, *disc, t.match, t.miss, left},
           g.edges[t.match.value].target});
       if (conflict_follow == v.proof.clauses.back().body) conflict_follow.reset();
-      v.proof.blocks[at] = SwitchBlockOwner{region, {}};
+      claim(at, {});
       auto miss = g.edges[t.miss.value].target.value;
       const auto candidate = next_test(t, *disc);
       if (!candidate) {
@@ -609,8 +620,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         // Claim as we walk so a cycle fails the same ownership check.
         while ((!exit || miss != exit->value) && inert[miss] &&
                corridors[miss].incoming == 1) {
-          Require(!v.proof.blocks[miss]);
-          v.proof.blocks[miss] = SwitchBlockOwner{region, {}};
+          claim(miss, {});
           miss = g.edges[g.blocks[miss].first_edge.value].target.value;
         }
         if (!exit || miss != exit->value) {
@@ -621,8 +631,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         break;
       }
       while (miss != *candidate) {
-        Require(!v.proof.blocks[miss]);
-        v.proof.blocks[miss] = SwitchBlockOwner{region, {}};
+        claim(miss, {});
         miss = g.edges[g.blocks[miss].first_edge.value].target.value;
       }
       at = *candidate;
@@ -641,20 +650,27 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         continue;
       }
       const auto b = clause.body->value;
-      if (case_stamp[b] == region + 1)
+      // A rejected candidate releases its region number, not its root.
+      Require(!v.proof.blocks[b]);
+      if (case_stamp[b] == root + 1)
         v.proof.clauses[dispatch_clause[b]].body.reset();
       else if (!clause.test && !exit)
         miss_body = b;
       dispatch_clause[b] = c;
-      case_stamp[b] = region + 1;
+      case_stamp[b] = root + 1;
     }
     // A return or throw can hide a join from the switch root's
     // postdominator tree. Each case is still a single-entry region up
     // to its first non-dominated successor. Claim only a unique normal
     // frontier, never equate different loop completions or handlers.
     const bool discover = !exit;
+    bool competing = false;
     const auto claim_follow = [&](std::uint32_t target) {
-      Require(!exit && !v.proof.blocks[target] &&
+      if (exit) {
+        competing = true;
+        return;
+      }
+      Require(!v.proof.blocks[target] &&
               forest.owners[root] == forest.owners[target] &&
               dom.Dominates({root}, {target}) && target != root &&
               !selection_join(WorkBlockId{target}));
@@ -672,11 +688,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         --count;
         break;
       }
-      std::size_t read = 0, size = 1;
-      work[0] = body->value;
-      Require(!v.proof.blocks[body->value]);
-      v.proof.blocks[body->value] = SwitchBlockOwner{region, c};
-      while (read < size) {
+      auto read = claimed;
+      claim(body->value, c);
+      while (read < claimed && !competing) {
         const auto b = work[read++];
         const auto& block = g.blocks[b];
         Require(dom.Dominates({root}, {b}));
@@ -686,7 +700,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           if (forest.backedges[block.first_edge.value + e] &&
               dom.Dominates({target}, {root}))
             continue;
-          if (case_stamp[target] == region + 1) {
+          if (case_stamp[target] == root + 1) {
             // Two distinct cases cannot both immediately precede a
             // default. Several edges from one case need no new follow.
             if (miss_body == target && body->value != target) {
@@ -705,11 +719,22 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
                     std::optional{SwitchBlockOwner{region, c}});
             continue;
           }
-          Require(size < work.size());
-          work[size++] = target;
-          v.proof.blocks[target] = SwitchBlockOwner{region, c};
+          claim(target, c);
         }
       }
+      if (competing) break;
+    }
+    if (competing) {
+      // Two normal destinations cannot share a switch break. Restore
+      // every original edge to ordinary planning before port discovery.
+      // No committed region or clause number changes.
+      while (claimed) {
+        const auto id = work[--claimed];
+        v.proof.blocks[id].reset();
+        state[id] = retired;
+      }
+      v.proof.clauses.resize(first);
+      continue;
     }
     // The continuation may be owned by surrounding control or start another
     // switch, but it cannot belong to the tests or bodies being emitted here.

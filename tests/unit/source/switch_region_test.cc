@@ -138,7 +138,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       const bool shared_default = targets == Targets::kSharedDefault ||
                                   targets == Targets::kSharedJump;
       const bool before = targets == Targets::kDefaultBeforeGroup;
-      const bool competing = targets == Targets::kCompetingExits;
+      // For a sequence only the middle dispatch has competing exits.
+      const bool competing = targets == Targets::kCompetingExits && i == count / 2;
       const bool separate = shared_default || targets == Targets::kAbruptCase || competing;
       std::vector<std::size_t> exits;
       if (before) {
@@ -307,6 +308,24 @@ void MultipleCompletions() {
   try { (void)BuildSwitchControl(competing,seed); }
   catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
   Check(refused);
+
+  // The middle dispatch cannot own both normal frontiers. Its original
+  // branches remain in the graph between two independently proved switches.
+  for (bool split : {false,true}) {
+    const auto chain = Graph(3,false,split,3,false,Targets::kCompetingExits);
+    const auto control = BuildSwitchControl(chain,seed);
+    const auto& proof = *control.switches;
+    Check(proof.regions.size() == 2 && proof.clauses.size() == 6);
+    Check(proof.regions[0].first_clause == 0 && proof.regions[1].first_clause == 3);
+    Check(proof.regions[0].follow && !proof.blocks[proof.regions[0].follow->value]);
+    for (const auto& port : proof.ports) {
+      const auto source = chain.edges[port.edge.value].source;
+      Check(proof.blocks[source.value] && proof.blocks[source.value]->region == port.region);
+      Check(port.region < 2 && port.clause / 3 == port.region);
+    }
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(chain,control)));
+    VerifiedTree(chain,control,Take<EvaluationPlan>(BuildEvaluationPlan(chain)));
+  }
 }
 void IndependentLayouts() {
   for (auto shape : {Targets::kRejectFirst, Targets::kRejectMiddle, Targets::kRejectLast}) {
