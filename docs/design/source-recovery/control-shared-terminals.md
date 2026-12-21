@@ -1,5 +1,24 @@
 # Shared abrupt tails and control ownership
 
+## Predicate dependencies during layout changes
+
+The initial downstream-first reduction links the queries whose inputs may
+change on a later lexical proposal. The link occupies the space recovered
+from the optional predicate ID. It is independent of the regional lookup
+queue, which can be active while the retry list is being traversed.
+Both lists are scoped to one graph view.
+
+A missing follow predicate is stable only when its lookup ancestry is
+immutable. A closed prefix remains sensitive to refinement mode. A linear
+prefix leading to a single physical sink has no mutable follow rows in its
+suffix. The prefix reaches the same predicate on every path. A user stays
+in the list if its nested reduction can change, or if the selected join
+requires a task-specific proof. This retains transitive dependencies without
+a second reverse graph. During retry, changed ancestry and changed child
+decisions select the reductions to recompute. An identical reduction stops
+further propagation. Layout claims are checked separately from predicate
+identity.
+
 ## Reusing the first disputed continuation
 
 StructuralRecovery owns one ReachingProposals instance for the duration of

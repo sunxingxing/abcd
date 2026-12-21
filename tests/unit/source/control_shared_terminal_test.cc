@@ -277,6 +277,17 @@ void MixedPredicateQueries() {
 
   // A separate component forces follow refinement. Swap the conflicting
   // component across both a linear declaration and a regional predicate.
+  // A chain of immutable single-sink reductions shares the same
+  // workspace. Compare its original nodes against a cold construction
+  // without any conflict, including the nested decision tails.
+  targets.resize(23);
+  targets[16] = {17,21};
+  targets[17] = {21,18};
+  targets[18] = {19,21};
+  targets[19] = {21,20};
+  targets[20] = {22,{}};
+  targets[21] = {22,{}};
+  const std::array<ControlId,3> clean_entries{entries[0],entries[1],ControlId{16}};
   const auto shared = Shared(1);
   const auto base = static_cast<std::uint32_t>(targets.size());
   targets.resize(base + shared.blocks.size());
@@ -289,15 +300,21 @@ void MixedPredicateQueries() {
   for (std::uint32_t i = 0; i < raw.NodeCount(); ++i) vertices.push_back(raw.Node({i}));
   for (std::uint32_t i = 0; i < raw.ArcCount(); ++i) links.push_back(raw.Arc({i}));
   const ControlGraphView projected(ControlProjection{combined.revision, combined.cfg_revision, vertices, links});
-  std::array<ControlId, 3> roots{entries[0], entries[1], ControlId{base}};
+  std::array<ControlId, 4> roots{entries[0], entries[1], ControlId{16}, ControlId{base}};
   for (const bool declare : {true, false}) {
     vertices[2].prefix = declare ? ControlPrefixPlacement::kLinearDeclaration : ControlPrefixPlacement::kLinear;
+    const ControlGraphView original(ControlProjection{combined.revision, combined.cfg_revision,
+        std::span(vertices).first(base), std::span(links).first(vertices[base].first_arc.value)});
+    const auto cold = BuildControlSkeleton(original,clean_entries);
+    VerifyControlSkeleton(original,clean_entries,cold);
+    Require(cold.nodes[16].decision && cold.nodes[17].decision && cold.nodes[18].decision);
     const auto before = BuildControlSkeleton(projected, roots);
     VerifyControlSkeleton(projected, roots, before);
     std::swap(roots.front(), roots.back());
     const auto after = BuildControlSkeleton(projected, roots);
     VerifyControlSkeleton(projected, roots, after);
     Require(before.nodes == after.nodes && before.edges == after.edges);
+    for (unsigned id = 16; id < base; ++id) Require(after.nodes[id] == cold.nodes[id]);
     Require(after.nodes[0].decision && after.nodes[0].decision->declaration == declare);
     Require(after.nodes[7].decision && after.nodes[7].decision->prefix == DecisionPrefix::kRegion);
   }
