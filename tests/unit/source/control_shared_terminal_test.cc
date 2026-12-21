@@ -502,6 +502,25 @@ void NestedDecisionSlots() {
       Require(decision->join == ControlId{join} && decision->prefix == DecisionPrefix::kLinear);
     }
     Require(!plan.nodes[count-1].decision);
+
+    // A sibling requiring shared-tail recovery changes the proposal
+    // mode. Compare all operand placements against the isolated decision
+    // both before its claims are visited and after they have been made.
+    const auto sibling = Shared(1);
+    const auto base = join + 1;
+    edges.resize(base + sibling.blocks.size());
+    for (const auto& edge : sibling.edges)
+      edges[base + edge.source.value][edge.successor] = base + edge.target.value;
+    const auto combined = Graph(edges);
+    const ControlGraphView view(combined);
+    std::array entries{root, ControlId{base}};
+    for (unsigned order = 0; order < 2; ++order) {
+      const auto recovered = BuildControlSkeleton(view, entries);
+      VerifyControlSkeleton(view, entries, recovered);
+      Require(std::ranges::equal(plan.nodes, std::span(recovered.nodes).first(plan.nodes.size())));
+      Require(std::ranges::equal(plan.edges, std::span(recovered.edges).first(plan.edges.size())));
+      std::swap(entries.front(), entries.back());
+    }
     auto& middle = *plan.nodes[2].decision;
     middle.shared_on_taken = !middle.shared_on_taken;
     Rejected(graph, plan);
