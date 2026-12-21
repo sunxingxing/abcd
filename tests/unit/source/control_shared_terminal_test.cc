@@ -1063,6 +1063,59 @@ void SealedBypass() {
   }
 }
 
+void IncrementalBypassOwnership() {
+  // Both 3 and 8 are closed abrupt suffixes before the cut at 9.
+  // Only 3 dominates the inner contribution at 4. A second independent
+  // component can seed a different proposal after rollback.
+  const std::vector<Targets> edges{{1,2},{3,9},{8,9},{4,{}},{5,7},{6,7},{},{},
+                                   {10,{}},{},{},{12,14},{13,14},{},{}};
+  const auto graph = Graph(edges);
+  const ControlGraphView view(graph);
+  std::array<std::uint8_t,15> roots{};
+  roots[0] = roots[11] = 1;
+  std::array<std::uint32_t,15> counts{};
+  for (const auto& edge : graph.edges) ++counts[edge.target.value];
+  const std::array<std::uint32_t,15> depths{1,2,2,3,4,5,6,5,3,2,4,1,2,3,2};
+  const std::array<std::uint32_t,15> parents{15,0,0,1,3,4,5,4,2,0,8,15,11,12,11};
+  std::array<std::uint32_t,30> lifting{};
+  for (unsigned i = 0; i < parents.size(); ++i) lifting[2*i] = parents[i];
+  const ControlAnalysisDomain indexed(view,roots,counts,depths,{lifting,2});
+  const ControlAnalysisDomain physical(view,roots,counts,depths);
+  Require(indexed.Current() && !ControlAnalysisDomain(view,roots,counts,depths,{lifting,3}).Current());
+  struct Summary {
+    mutable bool walked_left = false, walked_right = false;
+    bool ClosedBypass(std::uint32_t id) const { return id == 3 || id == 8; }
+    std::optional<std::uint32_t> LinearJoin(std::uint32_t id) const {
+      walked_left |= id == 3;
+      walked_right |= id == 8;
+      return {};
+    }
+  };
+  auto* memory = std::pmr::get_default_resource();
+  ReachingConditions compact(indexed,memory), full(physical,memory);
+  for (bool inside : {true,false,true}) {
+    const ControlNodeId header{inside ? 4U : 11U}, target{inside ? 7U : 14U};
+    Require(compact.Extend(header,target) && full.Extend(header,target));
+    // A rejected cut must leave the old contribution and its
+    // outstanding ancestor work intact. Only one arc enters 8.
+    const auto published = compact.Affected().size();
+    Require(!compact.Extend({2},{8}) && compact.Affected().size() == published);
+    Require(compact.Follow(header.value,target.value) == target.value);
+    Summary local, conservative;
+    Require(compact.ExtendDominated({0},{9},local));
+    Require(full.ExtendDominated({0},{9},conservative));
+    Require(local.walked_left == inside && !local.walked_right);
+    Require(conservative.walked_left && conservative.walked_right);
+    Require(std::ranges::equal(compact.Affected(),full.Affected()));
+    for (unsigned id = 0; id < edges.size(); ++id) {
+      Require(compact.Follow(id,9) == full.Follow(id,9));
+      Require(compact.PrivateJoin(id,9) == full.PrivateJoin(id,9));
+    }
+    compact.Reset();
+    full.Reset();
+  }
+}
+
 void SealedInterior() {
   std::vector<Targets> edges(8);
   edges[0] = {1,2};
@@ -1354,6 +1407,7 @@ int main() {
   BoundedContinuations();
   ContractedCutOwnership();
   SealedBypass();
+  IncrementalBypassOwnership();
   SealedInterior();
   SharedTailScope();
   MultipleContinuations();

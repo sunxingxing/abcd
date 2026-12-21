@@ -16,6 +16,18 @@
 
 namespace abcd::source {
 
+// Borrow the first column of the existing binary lifting table. Parents
+// use the same vertex identities as depths, with node_count as virtual root.
+struct DominatorParents {
+  std::span<const std::uint32_t> table;
+  std::size_t stride = 1;
+
+  bool Covers(std::size_t count) const {
+    return stride && table.size() / stride >= count;
+  }
+  std::uint32_t operator[](std::uint32_t id) const { return table[id * stride]; }
+};
+
 // One immutable normal or projected graph and one set of virtual entries.
 // The scope owns the namespace for all derived vertex ids. Rebuild it for
 // any change to projection storage, phase boundaries, entries or reachability.
@@ -26,8 +38,8 @@ class ControlAnalysisDomain final {
   // checked adjacency. Standalone predicate queries need no region proof.
   ControlAnalysisDomain(ControlGraphView graph, std::span<const std::uint8_t> roots,
                         std::span<const std::uint32_t> incoming = {},
-                        std::span<const std::uint32_t> depths = {})
-      : graph_(graph), roots_(roots), incoming_(incoming), depths_(depths),
+                        std::span<const std::uint32_t> depths = {}, DominatorParents parents = {})
+      : graph_(graph), roots_(roots), incoming_(incoming), depths_(depths), parents_(parents),
         revision_(graph.Revision()), cfg_(graph.CfgRevision()) {}
   ControlAnalysisDomain(const ControlAnalysisDomain&) = delete;
   ControlAnalysisDomain& operator=(const ControlAnalysisDomain&) = delete;
@@ -35,11 +47,13 @@ class ControlAnalysisDomain final {
     return graph_.Revision() == revision_ && graph_.CfgRevision() == cfg_ &&
         graph_.NodeCount() == roots_.size() &&
         (incoming_.empty() || incoming_.size() == roots_.size()) &&
-        (depths_.empty() || (Indexed() && depths_.size() == roots_.size()));
+        (depths_.empty() || (Indexed() && depths_.size() == roots_.size())) &&
+        (parents_.table.empty() || (!depths_.empty() && parents_.Covers(roots_.size())));
   }
   bool Indexed() const { return !incoming_.empty(); }
   std::uint32_t Incoming(ControlNodeId id) const { return incoming_[id.value]; }
   std::span<const std::uint32_t> Depths() const { return depths_; }
+  DominatorParents Parents() const { return parents_; }
   bool Entry(ControlNodeId id) const { return roots_[id.value] != 0; }
   const ControlGraphView& Graph() const { return graph_; }
 
@@ -47,6 +61,7 @@ class ControlAnalysisDomain final {
   ControlGraphView graph_;
   std::span<const std::uint8_t> roots_;
   std::span<const std::uint32_t> incoming_, depths_;
+  DominatorParents parents_;
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_;
 };
@@ -65,6 +80,8 @@ class ReachingConditions final {
   // Drop every committed contribution, including earlier extensions.
   // Keep the DFS stamps monotonic and reuse storage only in this domain.
   void Reset() {
+    for (std::size_t i = 0; i < indexed_; ++i) MarkAncestors(affected_[i],false);
+    indexed_ = committed_ = 0;
     for (const auto id : affected_) rows_[id.value].role = Role::kNone;
     regions_.clear();
     affected_.clear();
@@ -116,6 +133,7 @@ class ReachingConditions final {
     const auto region = static_cast<std::uint32_t>(regions_.size());
     regions_.push_back({target, 0});
     first_affected_ = start;
+    committed_ = affected_.size();
     for (const auto id : Affected()) {
       auto& row = rows_[id.value];
       row.slot = id == header ? region : target.value;
@@ -153,10 +171,33 @@ class ReachingConditions final {
     // Scratch depth for an unowned vertex, target for a guard, region
     // index for a published header. Keep the per-vertex row compact.
     std::uint32_t slot = 0;
-    Role role = Role::kNone;
+    Role role : 2 = Role::kNone;
+    std::uint8_t contains_claim : 1 = false;
     std::uint8_t outcome = 0;
     std::uint16_t query = 0;
   };
+  static_assert(sizeof(Row) == 8);
+  // A closed suffix contains only dominance descendants. Mark the
+  // ancestors of each accepted guard/header once, stopping at shared
+  // paths. Reset walks the same paths in reverse state. The open DFS
+  // can append speculative guards, so never index past committed_.
+  void MarkAncestors(ControlNodeId id, bool value) {
+    const auto parents = domain_.Parents();
+    for (auto at = id.value; at < rows_.size(); at = parents[at]) {
+      auto& row = rows_[at];
+      if (row.contains_claim == value) break;
+      row.contains_claim = value;
+    }
+  }
+  bool UnclaimedSuffix(ControlNodeId id) {
+    if (!committed_) return true;
+    if (domain_.Parents().table.empty()) return false;
+    // The caller already checked this vertex's role. An abrupt leaf
+    // has no descendants and cannot justify materializing the index.
+    if (indexed_ < committed_ && !graph_.Successors(id).arc_count) return true;
+    while (indexed_ < committed_) MarkAncestors(affected_[indexed_++],true);
+    return !rows_[id.value].contains_claim;
+  }
   struct Region {
     ControlNodeId continuation;
     // Query-local, just like Row::outcome. The continuation can reach
@@ -205,7 +246,7 @@ class ReachingConditions final {
         // including when another predecessor reuses this outcome.
         // Previously committed guards carry query-specific depth
         // barriers, so never hide them on a later extension.
-        if (regions_.empty() && boundaries.ClosedBypass(id.value)) {
+        if (boundaries.ClosedBypass(id.value) && UnclaimedSuffix(id)) {
           row.query = query_;
           row.outcome = kBypass;
           row.slot = domain_.Depths()[id.value];
@@ -358,7 +399,7 @@ class ReachingConditions final {
   std::pmr::vector<ControlNodeId> affected_;
   std::uint16_t query_ = 0;
   std::pmr::vector<Frame> stack_;
-  std::size_t first_affected_ = 0;
+  std::size_t first_affected_ = 0, committed_ = 0, indexed_ = 0;
 };
 }  // namespace abcd::source
 #endif

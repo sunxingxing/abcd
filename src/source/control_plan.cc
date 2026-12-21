@@ -86,6 +86,7 @@ class AncestorIndex {
   }
   std::uint32_t Depth(std::uint32_t node) const { return depth_[node]; }
   std::span<const std::uint32_t> Depths() const { return depth_; }
+  DominatorParents Parents() const { return {up_,levels_}; }
   std::uint32_t Parent(std::uint32_t node) const { return Ancestor(node, 0); }
   std::uint32_t Common(std::uint32_t a, std::uint32_t b) const {
     return CommonAncestor(*this, levels_, a, b);
@@ -727,7 +728,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     Require(count == exit_, Error::kCycle);
     // Preserve cycle-before-entry diagnostic precedence.
     for (const auto entry : entries_) Require(entry.value < exit_, Error::kInvalidGraph);
-    domain_.emplace(graph_, roots_, indegree_, dominance_.Depths().first(exit_));
+    domain_.emplace(graph_, roots_, indegree_, dominance_.Depths().first(exit_), dominance_.Parents());
   }
   void TerminalRegions() {
     // ReachMeet is the LCA of every vertex reachable from a candidate.

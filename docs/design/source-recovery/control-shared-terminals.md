@@ -368,10 +368,20 @@ The first indexed query can therefore resolve V as a bypass without
 descending. Its entry still charges the full physical indegree once,
 including incoming edges from outside the proposed region. All hidden
 edges cancel against internal indegrees. The minimum dominance depth is
-V's own depth. Later contributions keep their original traversal because
-an earlier guard can carry a separate depth constraint. This changes
-only the proof walk. Recovery still claims and verifies the original
-vertices and transfers.
+V's own depth.
+
+An earlier guard can carry a separate depth constraint. A later query
+can still consume a closed suffix when it contains no committed guard
+or header. Closure guarantees that V dominates every hidden vertex.
+The first query needing this check marks the dominator ancestors of
+published contributions, using the existing lifting table and one bit
+in each eight-byte reaching row. An abrupt leaf needs only its own
+role. Each update stops at an already marked ancestor, and subsequent
+queries index only newly published contributions. Speculative DFS
+entries never enter the index. Rollback clears the marked paths before
+discarding their ownership list. Without the parent column, subsequent
+queries retain the physical walk. Recovery independently claims and
+verifies the original vertices and transfers.
 
 ## Exit ownership and layout
 
