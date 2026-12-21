@@ -50,7 +50,7 @@ struct Fixture {
     tree.statements = {{BlockStmt{{1}, 0, 0, {}}, {0}}, {LoopStmt{{0}, {}}, {0}}};
     const auto protected_scope = Scope({1}), scope = Scope(protected_scope);
     std::vector<StmtId> body{Stmt(IfStmt{Expr(UnaryExpr{TreeUnary::kNot, Read(5)}), Block(Scope(scope), {Stmt(BreakStmt{loop, {}})}), {}})};
-    if (form == 15 || form == 16 || form == 17) {
+    if (form >= 15 && form <= 18) {
       // The original !state guard leaves the private gate. The other
       // arm breaks the loop. Form 16 swaps the transfer polarity.
       const auto gate_scope = Scope(scope);
@@ -84,7 +84,7 @@ struct Fixture {
       }
       std::get<IfStmt>(tree.statements[body.front().value].statement).alternate=retained;
     }
-    for (unsigned i = 0; i <= count; ++i) body.push_back(Stmt(ExpressionStmt{Call(2, true)}));
+    if (form != 18) for (unsigned i = 0; i <= count; ++i) body.push_back(Stmt(ExpressionStmt{Call(2, true)}));
     if (form == 13 || form == 14) {
       const auto region = Scope(scope);
       const auto jump = Stmt(BreakStmt{{}, LabelId{0}});
@@ -418,7 +418,7 @@ int main(int argc, char** argv) {
     if(!reverse){if(members>=400)test::Check(work<previous*3);previous=work;if(phase_scopes)std::cout<<"native initialization members "<<members<<" work "<<work<<'\n';}
   }
   if(phase_scopes)return 0;
-  for (bool reverse : {false,true}) for (unsigned form : {15U,16U,17U}) {
+  for (bool reverse : {false,true}) for (unsigned form : {15U,16U,17U,18U}) {
     Fixture fixture(form, 1, reverse);
     const auto& tree = fixture.tree;
     const auto plan = std::get<LoopSyntax>(PlanLoopSyntax(tree));
@@ -427,13 +427,14 @@ int main(int argc, char** argv) {
     test::Check(plan.Header(gate).local_gate == (form != 17));
     test::Check(bool(plan.conditions[loop]) == (form != 17));
     if (form == 17) continue;
-    test::Check(plan.transitions[loop].has_value());
+    test::Check(plan.transitions[loop].has_value() == (form != 18));
     std::ostringstream output;
     const auto printed = PrintFunctionTree(tree,output);
     test::Check(std::holds_alternative<PrintedFunction>(printed));
     const auto code = output.str();
     test::Check(code.find("exit0") == std::string::npos);
-    test::Check(code.find(form == 15 ? "; !state;" : "; state;") != std::string::npos);
+    if (form == 18) test::Check(code.find("while (!state)") != std::string::npos);
+    else test::Check(code.find(form == 15 ? "; !state;" : "; state;") != std::string::npos);
     for (auto anchor : std::get<PrintedFunction>(printed).anchors) test::Check(anchor <= code.size());
   }
   for (bool reverse : {false,true}) for (unsigned form : {13U,14U}) {

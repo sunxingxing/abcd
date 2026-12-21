@@ -154,6 +154,11 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, std::span<c
         if (position < positions[child.value].end) selected = std::min(selected, begin - 1);
       }
     }
+    // A private gate already supplies a natural loop test. If the entire
+    // remaining body would move into the update clause there is no body
+    // transfer to simplify. Keep those effects as ordinary statements.
+    if (container == condition.header && selected == lower && condition.header_count &&
+        plan.Header(tree.children[header.first_child + condition.header_count - 1]).local_gate) continue;
     std::uint32_t owned = 0;
     for (auto i = selected; i < block.child_count; ++i)
       statement_walk(tree.children[block.first_child + i], {}, [&](StmtId id) {
