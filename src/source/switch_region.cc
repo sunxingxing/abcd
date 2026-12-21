@@ -358,12 +358,13 @@ bool EnclosingContinue(const LoopForest& forest, const DominatorTree& dom,
 }
 
 // An internal loop is opaque to the ordering of switch bodies. Its
-// header, local backedges and ordinary exits must remain in one ownership
-// run. Check only immediate parents: their headers are checked in the
+// header and local backedges stay in one ownership run. Ordinary exits
+// can also land at a verified body boundary in the dispatch scope.
+// Check only immediate parents: their headers are checked in the
 // same pass, including arbitrarily deep nesting.
 bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
                      const DominatorTree& dom, const SwitchRegions& proof, std::uint32_t root,
-                     std::span<const std::uint32_t> claimed) {
+                     std::optional<WorkBlockId> follow, std::span<const std::uint32_t> claimed) {
   if (forest.loops.empty()) return true;
   const auto scope = forest.owners[root];
   for (const auto id : claimed) {
@@ -383,8 +384,12 @@ bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
     for (std::uint32_t k = 0; k < block.edge_count; ++k) {
       const auto edge = block.first_edge.value+k;
       const auto target = graph.edges[edge].target;
-      if (proof.blocks[target.value] != owner && !EnclosingContinue(forest,dom,root,edge))
-        return false;
+      const auto& next = proof.blocks[target.value];
+      if (next == owner || EnclosingContinue(forest,dom,root,edge)) continue;
+      if (forest.owners[target.value] != scope) return false;
+      if (target == follow) continue;
+      // The port pass checks the exact landing after keyed lifting.
+      if (!next || next->region != owner->region || next->Dispatch()) return false;
     }
   }
   return true;
@@ -1107,7 +1112,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     }
     const auto owned = std::span(work).first(claimed);
     const bool closed = !withdraw && ((tails.empty() && keyed_conflicts.empty()) ||
-        ClosedBodyLoops(g,forest,dom,v.proof,root,owned));
+        ClosedBodyLoops(g,forest,dom,v.proof,root,exit,owned));
     if (!tails.empty() && !closed) withdraw = true;
     if (withdraw) {
       // A side entry or unproved activation boundary invalidates just
@@ -1293,7 +1298,19 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const auto& port = v.proof.ports[p];
     auto& arc = v.arcs[port.edge.value];
     const auto id = n + p;
-    v.loops.owners[id] = v.loops.owners[arc.source.value];
+    auto scope = v.loops.owners[arc.source.value];
+    if (port.kind == SwitchPortKind::kFallThrough) {
+      // A silent landing inside a loop would repeat the loop instead
+      // of continuing into the adjacent body. Put the port outside so
+      // loop planning must emit a break on the original edge first.
+      const auto outer = v.loops.owners[v.proof.regions[port.region].entry.value];
+      if (scope != outer) {
+        Require(scope && v.proof.blocks[v.loops.loops[scope->value].header.value] ==
+                             v.proof.blocks[arc.source.value]);
+        scope = outer;
+      }
+    }
+    v.loops.owners[id] = scope;
     arc.target = {id};
     if (joins_outer(port)) {
       const auto follow = *v.proof.regions[port.region].follow;
@@ -1407,11 +1424,28 @@ void VerifySwitchControl(const ValueProgram& g, const ControlPlan& p) {
   std::copy(p.edges.begin(), p.edges.end(), shadow.edges.begin());
   std::copy(p.loops.begin(), p.loops.end(), shadow.loops.begin());
   Require(shadow.nodes.size() >= view.nodes.size());
+  // Consume each projected loop exit exactly once. The private
+  // ownership column is dead after projection. Restoring its port
+  // slot to the original source scope records the matching exit,
+  // checked below while restoring the original vertices.
+  for (const auto& loop : shadow.loops) {
+    if (!loop.exit || loop.exit->value < g.blocks.size()) continue;
+    const auto id = loop.exit->value;
+    Require(id < view.nodes.size());
+    const auto& port = a.ports[id-g.blocks.size()];
+    auto& scope = view.loops.owners[id];
+    const auto outer = view.loops.owners[a.regions[port.region].entry.value];
+    const auto source = view.loops.owners[g.edges[port.edge.value].source.value];
+    Require(port.kind == SwitchPortKind::kFallThrough && scope == outer &&
+            loop.parent == outer && source != outer);
+    scope = source;
+  }
   for (std::uint32_t i = 0; i < a.ports.size(); ++i) {
     auto& node = shadow.nodes[g.blocks.size() + i];
     const auto* port = std::get_if<SwitchPort>(&node.synthetic);
     Require(port && port->port == i &&
-            node.block == g.edges[a.ports[i].edge.value].source);
+            node.block == g.edges[a.ports[i].edge.value].source &&
+            view.loops.owners[g.blocks.size()+i] == view.loops.owners[node.block.value]);
     node.synthetic = {};
     node.block = {static_cast<std::uint32_t>(g.blocks.size() + i)};
     const auto& vertex = view.nodes[node.block.value];
