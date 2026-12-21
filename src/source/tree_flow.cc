@@ -763,7 +763,9 @@ class FlowCheck {
               Error::kPlacement);
       if (expected.test) {
         const auto& t = *expected.test;
-        Require(t.discriminant_on_left, Error::kControl);
+        Require(t.discriminant_on_left == clause->discriminant_on_left &&
+                    (t.discriminant_on_left || syntax->predicate_cases),
+                Error::kControl);
         const auto target = graph_.edges[t.match.value].target;
         if (expected.entry_break) {
           Require(!pending_match && !expected.body && region.follow == target,
@@ -797,7 +799,8 @@ class FlowCheck {
         const auto& cmp = SwitchComparison(tree_, *clause);
         (void)cmp;
       } else {
-        Require(!clause->matched && !clause->missed, Error::kPlacement);
+        Require(!clause->matched && !clause->missed && clause->discriminant_on_left,
+                Error::kPlacement);
         Require(!default_body && expected.body && !expected.entry_break,
                 Error::kControl);
         default_body = expected.body;
@@ -855,7 +858,8 @@ class FlowCheck {
       const auto id = sequences_.Child(clauses.first_child + region.clause_count);
       const auto& statement = tree_.statements[id.value];
       const auto* clause = std::get_if<SwitchCaseStmt>(&statement.statement);
-      Require(clause && !clause->condition && !clause->matched && !clause->missed &&
+      Require(clause && !clause->condition && clause->discriminant_on_left &&
+              !clause->matched && !clause->missed &&
               statement.origin == tree_.statements[syntax->body.value].origin, Error::kPlacement);
       const auto& body = sequences_.Block(clause->body);
       Require(tree_.scopes[body.scope.value].parent == clauses.scope &&

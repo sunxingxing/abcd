@@ -2734,7 +2734,9 @@ class TreeBuilder {
       std::optional<ExprId> condition, matched, missed;
       if (clause.test) {
         const auto& test = *clause.test;
-        Require(test.discriminant_on_left, Error::kControl);
+        // Factoring the right operand into a switch header would move it
+        // before the first key. Keep the complete comparison at its site.
+        predicate_cases |= !test.discriminant_on_left;
         condition = forest_.operations[test.branch.value];
         Require(condition.has_value(), Error::kOwnership);
         // A case expression runs during dispatch only. Its match program
@@ -2747,7 +2749,8 @@ class TreeBuilder {
       }
       Append(
           body,
-          Statement(SwitchCaseStmt{condition, drafts_[child].statement, matched, missed}, here));
+          Statement(SwitchCaseStmt{condition, drafts_[child].statement, matched, missed,
+                                   !clause.test || clause.test->discriminant_on_left}, here));
       if (const auto entry = SwitchClauseEntry(clause, graph_.blocks.size()))
         PushSyntax(tasks_, {*entry, child});
     }
