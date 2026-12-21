@@ -788,6 +788,27 @@ void DirectOpenCut() {
   }
 }
 
+void LocalJoinEntryOwnership() {
+  // The sibling of fork 1 can remain pending across its private join.
+  ForwardLayout layout;
+  layout.order = {{0},{1},{3},{4},{5},{2}};
+  layout.targets.resize(6);
+  layout.openings.resize(6);
+  layout.decisions = {{0,6,false}};
+  layout.local_joins = {{1,4}};
+  const auto valid = Graph({{1,2},{3,4},{},{5,{}},{5,{}},{}});
+  VerifyForwardLayout(ControlGraphView(valid),{0},layout);
+
+  // The sibling now bypasses fork 1 and enters its join via 2.
+  // Every interior node still has one predecessor and 5 has two.
+  // Treating 2 as a private arm would omit its continuation to 5.
+  layout.order = {{0},{1},{2},{3},{4},{5}};
+  layout.local_joins = {{1,5}};
+  const auto crossed = Graph({{1,2},{3,4},{5,{}},{5,{}},{},{}});
+  Refuses([&]{VerifyForwardLayout(ControlGraphView(crossed),{0},layout);},
+          ControlError::kInvalidGraph);
+}
+
 void NestedOpenCuts() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 32; ++mask) {
@@ -2177,6 +2198,7 @@ int main() {
   DeferredPrivateLanding();
   SharedLandingWithEarlierEntry();
   DirectOpenCut();
+  LocalJoinEntryOwnership();
   NestedOpenCuts();
   ClosedArmBeforeOpenCut();
   ClosedDecisionArm();

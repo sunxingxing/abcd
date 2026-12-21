@@ -43,6 +43,16 @@ at the root just as for an interior fork, so a pending throw or return
 stays ahead of the continuation. Resume the FIFO after the local stack
 empties. The reverse census can publish successive decisions separately.
 
+The independent verifier counts distinct interior children discovered
+but not yet visited, excluding explicit landings. It saves this count
+after consuming each local fork entry and before following its edges.
+No interior edge can cross the landing, so the count at the landing
+must match the saved count. A deficit means a pending outside edge
+entered the interval below the fork. Unique child indegrees and multiple
+landing inputs alone cannot exclude this case. Consecutive forks may
+reuse a landing as the next entry without consuming a child twice.
+This adds one integer per active local boundary and no extra CFG walk.
+
 Outer joins can wait for inputs while an inner region is reduced. Their
 number is irrelevant to the local proof. A pending vertex has at least
 one predecessor outside the unplaced subtree, so its full indegree
