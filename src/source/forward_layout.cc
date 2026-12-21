@@ -371,7 +371,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           if (pending[a.value].value == 1 && pending[b.value].value == 1 &&
               graph.Successors(a).arc_count) {
             const auto left = landing(a);
-            if (!open_joins && !left.first && (traits(a) & has_decision) && !blocked(b)) {
+            if (!left.first && (traits(a) & has_decision) && !blocked(b)) {
               // A closed decision arm can contain private joins or
               // terminate separately at every leaf. In either case no
               // normal edge reaches the sibling. Drain the whole arm
@@ -387,7 +387,13 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               // One edge per arm can still hide a decision: every
               // other path may return or throw before the shared cut.
               // Preserve straight corridors and either branch polarity.
-              if (left.target == right.target && ((traits(a) | traits(b)) & has_decision) &&
+              if (!right.first && (traits(b) & has_decision) &&
+                  first[stop] && left.first == incoming[stop]) {
+                // Only the left arm can reach the already open cut.
+                // Keep it pending until the closed right arm drains.
+                finish = a;
+                drain = true;
+              } else if (left.target == right.target && ((traits(a) | traits(b)) & has_decision) &&
                   (!open_joins || first[stop]) &&
                   left.first + right.first == incoming[stop]) {
                 finish = left.target;
@@ -614,7 +620,17 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         if (!compose(body,at+1,position[other.value]) &&
             (pending[other.value].value < 2 || blocked(other) ||
              (body.exit != terminal_exit && body.exit != other))) body.end = 0;
-        else if (body.exit == terminal_exit) body.exit = other;
+        else if (body.exit == terminal_exit) {
+          // A composed arm ends abruptly after its last private join.
+          // Keep the direct sibling cut for standalone publication, but
+          // let a parent absorb the sibling through to its own landing.
+          // The target column is idle until the forward scope sweep.
+          if (body.end == position[other.value] && pending[other.value].value == 1 &&
+              ends[body.end] && !blocked(other) &&
+              (!separate_completions || !linear_completion[other.value]))
+            result.targets[id.value] = ForwardScopeId{body.end};
+          else body.exit = other;
+        }
       }
       if (!node.arc_count) {
         if (!node.IsSourceTerminal()) body.end = 0;
@@ -690,9 +706,19 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // monotone stack. Every interval is pushed/popped once: O(V+E), no per-edge
   // ancestry walk. Crossing intervals widen; contained scopes remain intact.
   for(std::uint32_t stop=0;stop<size;++stop) {
+    const auto id_at_stop = result.order[stop];
+    const auto guard = result.targets[id_at_stop.value];
+    if (guard) result.targets[id_at_stop.value].reset();
     if (stop < tree_end) continue;
-    if (ends[stop] > stop + 1 && graph.Node(result.order[stop]).arc_count == analysis::kMaxNormalSuccessors) {
+    if (ends[stop] > stop + 1 && graph.Node(id_at_stop).arc_count == analysis::kMaxNormalSuccessors) {
       auto candidate = slice(stop);
+      if (guard) {
+        // An enclosing region did not claim this decision. Publish the
+        // original early exit, leaving every sibling transfer live.
+        const auto sibling = slice(guard->value);
+        Require(sibling.end == candidate.end && sibling.transfers < candidate.transfers);
+        candidate = {guard->value, candidate.transfers - sibling.transfers, result.order[guard->value]};
+      }
       const bool resumes = candidate.exit != terminal_exit;
       const auto can_resume = [&](ControlNodeId next, std::uint32_t end) {
         return position[next.value] == end && !blocked(next) &&
@@ -700,7 +726,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             (!separate_completions || !linear_completion[next.value]);
       };
       bool publish = !resumes || can_resume(candidate.exit, candidate.end);
-      if (resumes) {
+      if (resumes && !guard) {
         // A private terminal arm closes independently of the sibling's
         // eventual exit. Even if that exit is pinned or nonadjacent, the
         // root's other physical edge can resume at the sibling itself.

@@ -758,6 +758,38 @@ void SharedLandingWithEarlierEntry() {
   }
 }
 
+void ClosedArmBeforeOpenCut() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    // 0 already contributes to 8. The arm through 2 rejoins at 6
+    // before terminating. Only the opposite edge through 3 reaches 8.
+    std::vector<Targets> edges{{1,8},{2,3},{4,5},{7,{}},{6,{}},{6,{}},{},{8,{}},{}};
+    for (unsigned i = 0; i < 3; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    auto graph = Graph(edges);
+    if (mask & 8) graph.ops[6].operation = analysis::ValueThrow{};
+    const ControlGraphView view(graph);
+    for (bool pin : {false,true}) {
+      std::array<std::uint8_t,9> pinned{};
+      pinned[0] = pin;
+      const auto plan = BuildForwardControlView(view,roots,{},{},{},pinned);
+      VerifyForwardControlView(view,roots,plan);
+      ExecutePlan(graph,plan);
+      const auto& layout = plan.forward_regions->layout;
+      Check(layout.local_joins == std::vector<ForwardLocalJoin>{{2,5}});
+      Check(layout.order[5] == ControlNodeId{6} && layout.order[6] == ControlNodeId{3});
+      Check(!plan.nodes[6].next && plan.nodes[2].next == ControlId{6});
+      if (pin) {
+        Check(layout.decisions == std::vector<ForwardDecisionRegion>{{1,6,true}});
+        Check(layout.scopes == std::vector<ForwardScope>{{0,{8}}} && plan.nodes[1].next == ControlId{3});
+      } else {
+        Check(layout.decisions == std::vector<ForwardDecisionRegion>{{0,8,true}});
+        Check(layout.scopes.empty() && plan.nodes[0].next == ControlId{8});
+      }
+    }
+  }
+}
+
 void ClosedDecisionArm() {
   const std::array roots{ControlNodeId{0}};
   // Neither child of 3 has a normal exit. A linear prefix separates
@@ -2015,6 +2047,7 @@ int main() {
   NestedPrivateLandings();
   DeferredPrivateLanding();
   SharedLandingWithEarlierEntry();
+  ClosedArmBeforeOpenCut();
   ClosedDecisionArm();
   ClosedArmWithPrivateJoin();
   MixedCorridorLanding();
