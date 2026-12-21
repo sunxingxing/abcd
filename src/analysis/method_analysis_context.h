@@ -53,6 +53,7 @@ class MethodAnalysisContext final {
   // End the analysis phase as soon as its consumers have finished. The
   // checked use topology remains valid until the method scope ends.
   void ReleaseFlow() {
+    ingress_.reset();
     phased_.reset();
     commits_.reset();
     normal_.reset();
@@ -71,6 +72,11 @@ class MethodAnalysisContext final {
   // cannot use this tree. A caller outside this scope owns standalone.
   [[nodiscard]] static std::variant<const DominatorTree*, DominatorError>
   NormalPostdominators(const ValueProgram&, DominatorTree& standalone);
+  // Only the verified execution tree at entry zero can publish an index.
+  // Every other tree uses caller storage, including different projections
+  // of the same graph. Borrowed entries expire with ReleaseFlow.
+  [[nodiscard]] static std::variant<const EdgeDominance*, DominatorError>
+  ExecutionIngress(const ValueProgram&, const DominatorTree&, EdgeDominance& standalone);
   // Promote only when a consumer needs a stable tree across other queries.
   [[nodiscard]] static std::shared_ptr<const DominatorTree> ShareNormalDominators(
       const ValueProgram& program);
@@ -102,6 +108,7 @@ class MethodAnalysisContext final {
   mutable std::optional<CommitIndex> commits_;
   mutable std::optional<ValueUseTopology> checked_;
   mutable std::optional<NormalFlowAnalysis> normal_;
+  std::optional<EdgeDominance> ingress_;
   std::optional<DominatorTree> postdominators_;
   std::optional<ValueIdentities> components_;
 };

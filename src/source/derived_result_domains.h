@@ -5,7 +5,7 @@
 #define ABCD_SOURCE_DERIVED_RESULT_DOMAINS_H_
 
 #include "../analysis/defined_return.h"
-#include "../analysis/phased_availability_scope.h"
+#include "../analysis/method_analysis_context.h"
 #include "../analysis/phased_value_import.h"
 #include "derived_value_states.h"
 #include "tree_checks.h"
@@ -29,13 +29,14 @@ class DerivedResultDomains {
     using namespace analysis;
     if (!dom_) return;
 
-    auto indexed = BuildValueEdgeDominance(graph, *dom_, {});
+    EdgeDominance standalone;
+    auto indexed = MethodAnalysisContext::ExecutionIngress(graph, *dom_, standalone);
     if (const auto* error = std::get_if<DominatorError>(&indexed)) {
       if (*error == DominatorError::kWorkLimit) throw DerivedProjectionError::kWorkLimit;
       if (*error == DominatorError::kResourceLimit) throw DerivedProjectionError::kResourceLimit;
       throw DerivedProjectionError::kOrigin;
     }
-    const auto& ingress = std::get<EdgeDominance>(indexed);
+    const auto& ingress = *std::get<const EdgeDominance*>(indexed);
     const auto reads = [&](std::size_t site) {
       return input.ssa.Reads(*before[site]);
     };

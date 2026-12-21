@@ -35,6 +35,7 @@ class PhasedAvailabilityScope {
       const ValueProgram& graph);
 
  private:
+  friend class MethodAnalysisContext;
   friend std::variant<PhasedValueFlowProof, ValueAvailabilityError>
   VerifyPhasedValueFlow(const ValueProgram&);
   static const PhasedAvailabilityScope* Find(const ValueProgram&);

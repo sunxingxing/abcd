@@ -3,6 +3,7 @@
 
 #include "object_rest_plan.h"
 #include "effect_order.h"
+#include "../analysis/method_analysis_context.h"
 #include "../analysis/value_edits.h"
 #include <algorithm>
 #include <bit>
@@ -54,9 +55,10 @@ std::vector<std::uint8_t> NonNull(const ValueProgram& g, const EvaluationPlan& p
     throw error == DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
         error == DominatorError::kResourceLimit ? TreeStructureError::kResourceLimit : kProof;
   };
-  auto indexed=BuildValueEdgeDominance(g, dom, {});
+  EdgeDominance standalone;
+  auto indexed = MethodAnalysisContext::ExecutionIngress(g, dom, standalone);
   if(const auto* error=std::get_if<DominatorError>(&indexed)) require(*error);
-  const auto& edge_order=std::get<EdgeDominance>(indexed);
+  const auto& edge_order = *std::get<const EdgeDominance*>(indexed);
   std::vector<Fact> facts; facts.resize(e);
   for(std::uint32_t i=0;i<e;++i){const auto& edge=g.edges[i];const auto& block=g.blocks[edge.source.value];if((g.phases.empty()&&!block.op_count)||(edge.kind!=FlowEdgeKind::kTaken&&edge.kind!=FlowEdgeKind::kFallthrough))continue;
     OpId id{};

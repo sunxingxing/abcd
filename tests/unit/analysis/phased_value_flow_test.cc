@@ -119,6 +119,16 @@ int main() {
         MethodAnalysisContext::NormalPostdominators(graph, standalone_post)));
     const auto proof = std::get<MethodOrder>(VerifyMethodOrder(graph));
     Check(proof.shared && &proof.Tree() == PhasedAvailabilityScope::Dominators(graph));
+    EdgeDominance local_edges;
+    const auto edges = [&](const DominatorTree& tree) {
+      return std::get<const EdgeDominance*>(
+          MethodAnalysisContext::ExecutionIngress(graph, tree, local_edges));
+    };
+    const auto* ingress = edges(proof.Tree());
+    Check(ingress != &local_edges && edges(proof.Tree()) == ingress);
+    const auto independent = proof.Tree();
+    Check(edges(independent) == &local_edges &&
+          local_edges.entry_edges == ingress->entry_edges);
     const auto* commits = MethodAnalysisContext::Commits(graph);
     Check(commits && commits->size() == 3 && (*commits)[0] == WorkBlockId{1} &&
           (*commits)[1] == WorkBlockId{3} && (*commits)[2] == WorkBlockId{5});
@@ -136,6 +146,7 @@ int main() {
     Check(components(graph) == &local);
     --graph.revision.value;
     ++graph.cfg_revision.value;
+    Check(edges(proof.Tree()) == &local_edges);
     Check(components(graph) == &local);
     --graph.cfg_revision.value;
     Check(!proof.Matches(other) && !MethodAnalysisContext::Commits(other));
@@ -148,7 +159,9 @@ int main() {
     }
     Check(MethodAnalysisContext::Commits(graph) == commits);
     Check(components(graph) == shared);
+    Check(edges(proof.Tree()) == ingress);
     method.ReleaseFlow();
+    Check(edges(proof.Tree()) == &local_edges);
     Check(!PhasedAvailabilityScope::Verified(graph));
     Check(proof.Tree().nodes.size() == graph.blocks.size());
     Check(!MethodAnalysisContext::ShareNormalDominators(graph));
