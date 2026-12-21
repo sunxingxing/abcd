@@ -287,7 +287,7 @@ void SelectLayouts(const ValueProgram& graph, SwitchRegions& proof,
   std::uint32_t kept = 0, written = 0;
   bool changed = false;
   for (std::uint32_t r = 0; r < proof.regions.size(); ++r) {
-    auto region = proof.regions[r];
+    auto& region = proof.regions[r];
     const auto insertion = ClauseLayout(graph, proof, region, falls);
     const auto first = region.first_clause, end = first + region.clause_count;
     const auto last = end - 1;
@@ -316,9 +316,9 @@ void SelectLayouts(const ValueProgram& graph, SwitchRegions& proof,
     if (written != first) {
       std::move(clauses.begin() + first, clauses.begin() + end, clauses.begin() + written);
       region.first_clause = written;
-      proof.regions[kept] = region;
+      proof.regions[kept] = std::move(region);
     }
-    written += region.clause_count;
+    written += end - first;
     ++kept;
   }
   Require(kept != 0);
@@ -339,7 +339,7 @@ void SelectLayouts(const ValueProgram& graph, SwitchRegions& proof,
   for (auto port : proof.ports) {
     port.region = regions[port.region];
     if (port.region == kRejected) continue;
-    port.clause = positions[port.clause];
+    if (port.clause != SwitchPortEvidence::kNoClause) port.clause = positions[port.clause];
     if (port.kind == SwitchPortKind::kMatchBreak)
       clauses[port.clause].entry_break = SwitchPort{ports};
     proof.ports[ports++] = port;
@@ -599,6 +599,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   // Root discovery no longer needs the child bitmap. Keep rejected
   // interiors out of later nested walks, just as for committed owners.
   constexpr std::uint8_t retired = 2;
+  // Only multi-frontier regions need the inverse of the forest's DAG order.
+  // Reuse the queue and its membership stamps across disjoint switches.
+  std::vector<std::uint32_t> rank, queued, frontier;
   for (const auto root : roots) {
     if (v.proof.blocks[root] || state[root] == retired) continue;
     const auto& head = *tests[root];
@@ -636,7 +639,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const auto region = static_cast<std::uint32_t>(v.proof.regions.size()),
                first = static_cast<std::uint32_t>(v.proof.clauses.size());
     // Append disjoint ownership runs to the existing traversal buffer.
-    // The prefix is an undo log until the normal frontier is unique.
+    // The prefix is an undo log until every continuation has an owner.
     std::size_t claimed = 0;
     const auto claim = [&](std::uint32_t id, std::optional<std::uint32_t> clause) {
       Require(claimed < work.size() && !v.proof.blocks[id] && state[id] != retired);
@@ -711,66 +714,142 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // before the switch follow. A join without a case key cannot be
     // entered by two different clauses. Keep the entire SESE suffix
     // in default instead, including evaluation on the incoming miss.
-    // The real follow and physical dominance, not a proposed lexical
-    // exit, must prove the boundary. No new case comparisons are made.
-    if (exit && follow && exit->value == follow->value &&
-        count > 3 && !v.proof.clauses.back().test) {
-      for (auto c = first + 2; c + 1 < first + count; ++c) {
-        const auto header = v.proof.clauses[c].test->block.value;
-        const auto join = post.nodes[header].parent;
-        if (!join || join->value >= n || join == follow ||
-            dom.nodes[join->value].parent != BlockId{header} ||
-            case_stamp[join->value] == root + 1 || v.proof.blocks[join->value] ||
-            forest.owners[root] != forest.owners[header] ||
-            forest.owners[header] != forest.owners[join->value] ||
-            !closes_before_backedge(header, *join)) continue;
-        const auto miss = v.proof.clauses[c-1].test->miss;
-        const auto entry = g.edges[miss.value].target;
-        // Undo only the suffix of the contiguous dispatch log. The
-        // ordinary body walk below must still prove every edge, even
-        // for a split miss corridor or an aliased suffix destination.
-        while (claimed && work[claimed-1] != entry.value)
-          v.proof.blocks[work[--claimed]].reset();
-        Require(claimed);
-        v.proof.blocks[work[--claimed]].reset();
-        for (auto k = c; k < first + count; ++k)
-          if (const auto body = v.proof.clauses[k].body) case_stamp[body->value] = 0;
-        v.proof.clauses.resize(c);
-        v.proof.clauses.push_back({{}, entry});
-        case_stamp[entry.value] = root + 1;
-        dispatch_clause[entry.value] = c;
-        count = c - first + 1;
-        break;
-      }
-    }
-    // A return or throw can hide a join from the switch root's
-    // postdominator tree. Each case is still a single-entry region up
-    // to its first non-dominated successor. Claim only a unique normal
-    // frontier, never equate different loop completions or handlers.
+    // Keep the dispatch boundary separate from the body claims. An
+    // earlier case may establish the normal follow during discovery.
+    const auto dispatch_end = claimed;
+    const auto reduce_suffix = [&](std::uint32_t c) {
+      const auto header = v.proof.clauses[c].test->block.value;
+      const auto join = post.nodes[header].parent;
+      if (!join || join->value >= n || join == follow || join->value == exit->value ||
+          dom.nodes[join->value].parent != BlockId{header} ||
+          case_stamp[join->value] == root + 1 || v.proof.blocks[join->value] ||
+          forest.owners[root] != forest.owners[header] ||
+          forest.owners[header] != forest.owners[join->value] ||
+          !closes_before_backedge(header, *join)) return;
+      const auto miss = v.proof.clauses[c-1].test->miss;
+      const auto entry = g.edges[miss.value].target;
+      // Preserve all earlier claims. Compact the log at most once:
+      // after this reduction the current clause is the final default.
+      auto keep = dispatch_end;
+      while (keep && work[keep-1] != entry.value) --keep;
+      Require(keep != 0);
+      --keep;
+      for (auto i = keep; i < dispatch_end; ++i) v.proof.blocks[work[i]].reset();
+      for (auto i = dispatch_end; i < claimed; ++i) work[keep++] = work[i];
+      claimed = keep;
+      for (auto k = c; k < first + count; ++k)
+        if (const auto body = v.proof.clauses[k].body) case_stamp[body->value] = 0;
+      v.proof.clauses.resize(c);
+      v.proof.clauses.push_back({{}, entry});
+      case_stamp[entry.value] = root + 1;
+      dispatch_clause[entry.value] = c;
+      count = c - first + 1;
+      miss_body.reset();
+    };
+    // Cut only at a real ownership change. Each case and each shared
+    // tail owns its dominated interior up to the next such frontier.
     const bool discover = !exit;
+    // A diagnostic stop is not necessarily the last destination. A
+    // genuine outer follow, direct miss or test target stays fixed.
+    const bool movable = discover || ((!follow || follow->value != exit->value) &&
+        !v.proof.clauses.back().test && std::ranges::none_of(
+            std::span(v.proof.clauses).subspan(first,count),[&](const auto& clause) {
+              return clause.test && g.edges[clause.test->match.value].target == *exit;
+            }));
     bool withdraw = false;
-    // A case with a side entry cannot be detached from ordinary flow.
-    // Test before taking ownership: the outside vertex can itself head
-    // a later independent dispatch and must not enter the undo log.
-    const auto claim_body = [&](std::uint32_t id, std::uint32_t clause) {
-      if (!dom.Dominates({root}, {id})) {
-        withdraw = true;
-        return;
+    std::vector<WorkBlockId> tails;
+    frontier.clear();
+    const auto later = [&](auto a, auto b) { return rank[a] > rank[b]; };
+    const auto enqueue = [&](std::uint32_t id) {
+      if (rank.empty()) {
+        rank.resize(n);
+        queued.resize(n);
+        for (std::uint32_t i = 0; i < n; ++i) rank[forest.forward_order[i].value] = i;
       }
-      claim(id, clause);
+      if (queued[id] == root+1) return;
+      queued[id] = root+1;
+      frontier.push_back(id);
+      std::push_heap(frontier.begin(),frontier.end(),later);
     };
     const auto claim_follow = [&](std::uint32_t target) {
-      if (exit || !dom.Dominates({root}, {target})) {
+      if (!queued.empty() && queued[target] == root+1) return;
+      if (!dom.Dominates({root},{target}) || v.proof.blocks[target] ||
+          forest.owners[root] != forest.owners[target] || target == root ||
+          selection_join(WorkBlockId{target})) {
         withdraw = true;
         return;
       }
-      Require(!v.proof.blocks[target] &&
-              forest.owners[root] == forest.owners[target] &&
-              target != root &&
-              !selection_join(WorkBlockId{target}));
-      exit = WorkBlockId{target};
+      if (!exit && frontier.empty()) {
+        exit = WorkBlockId{target};
+        return;
+      }
+      // An aliased default and an externally owned lexical follow
+      // cannot be repurposed as interior landing sites.
+      if (exit && (!dom.Dominates({root},{exit->value}) ||
+                   forest.owners[root] != forest.owners[exit->value])) {
+        withdraw = true;
+        return;
+      }
+      if (movable && exit && miss_body != exit->value) {
+        enqueue(exit->value);
+        exit.reset();
+      }
+      if (miss_body == target) {
+        // The final unaliased default also has a direct miss. Keep
+        // that target outside and prove all other tails precede it.
+        if (exit) withdraw = true;
+        else exit = WorkBlockId{target};
+      } else enqueue(target);
+    };
+    const auto walk = [&](WorkBlockId body, SwitchBlockOwner owner) {
+      auto read = claimed;
+      const auto take = [&](std::uint32_t id) {
+        if (!dom.Dominates({root},{id}) || v.proof.blocks[id] || state[id] == retired ||
+            (owner.tail && forest.owners[root] != forest.owners[id])) {
+          withdraw = true;
+          return;
+        }
+        claim(id,owner.clause);
+        v.proof.blocks[id]->tail = owner.tail;
+      };
+      take(body.value);
+      while (read < claimed && !withdraw) {
+        const auto b = work[read++];
+        const auto& block = g.blocks[b];
+        for (std::uint8_t e = 0; e < block.edge_count && !withdraw; ++e) {
+          const auto edge = block.first_edge.value + e;
+          const auto target = g.edges[edge].target.value;
+          if (exit && target == exit->value) continue;
+          if (forest.backedges[edge] && dom.Dominates({target}, {root})) continue;
+          if (case_stamp[target] == root + 1) {
+            if (owner.tail) { withdraw = true; break; }
+            if (miss_body == target && body.value != target) {
+              if (miss_predecessor && miss_predecessor != owner.clause) claim_follow(target);
+              miss_predecessor = owner.clause;
+            }
+            continue;
+          }
+          if (corridors[target].incoming > 1 && !dom.Dominates({body.value},{target})) {
+            claim_follow(target);
+            continue;
+          }
+          if (v.proof.blocks[target]) {
+            if (*v.proof.blocks[target] != owner) withdraw = true;
+            continue;
+          }
+          take(target);
+        }
+      }
     };
     for (std::uint32_t c = first; c < first + count; ++c) {
+      // An abrupt default may hide the switch follow from the root's
+      // postdominator tree. Only a frontier proved by earlier bodies
+      // can substitute for it. Never use an inferred conflict stop,
+      // redirect an earlier fall-through or consume a promoted default.
+      if (exit && c >= first + 2 && c + 1 < first + count && !v.proof.clauses.back().test &&
+          ((follow && exit->value == follow->value) ||
+           (discover && !miss_predecessor && miss_body != exit->value)))
+        reduce_suffix(c);
       const auto body = v.proof.clauses[c].body;
       if (!body) continue;
       if (exit == body) {
@@ -782,46 +861,33 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         --count;
         break;
       }
-      auto read = claimed;
-      claim_body(body->value, c);
-      while (read < claimed && !withdraw) {
-        const auto b = work[read++];
-        const auto& block = g.blocks[b];
-        for (std::uint8_t e = 0; e < block.edge_count && !withdraw; ++e) {
-          const auto target = g.edges[block.first_edge.value + e].target.value;
-          if (exit && target == exit->value) continue;
-          if (forest.backedges[block.first_edge.value + e] &&
-              dom.Dominates({target}, {root}))
-            continue;
-          if (case_stamp[target] == root + 1) {
-            // Two distinct cases cannot both immediately precede a
-            // default. Several edges from one case need no new follow.
-            if (miss_body == target && body->value != target) {
-              if (miss_predecessor && *miss_predecessor != c) claim_follow(target);
-              miss_predecessor = c;
-            }
-            continue;
-          }
-          if (corridors[target].incoming > 1 &&
-              !dom.Dominates({body->value}, {target})) {
-            // A known follow has already been handled above. A second
-            // join inside a clause needs ordinary structural recovery.
-            if (discover) claim_follow(target);
-            else withdraw = true;
-            continue;
-          }
-          if (v.proof.blocks[target]) {
-            Require(v.proof.blocks[target] ==
-                    std::optional{SwitchBlockOwner{region, c}});
-            continue;
-          }
-          claim_body(target, c);
-        }
-      }
+      walk(*body,{region,c});
       if (withdraw) break;
     }
+    // A backedge cannot supply forward case order. Preserve a loop
+    // crossing by leaving this candidate in ordinary control.
+    if (!frontier.empty()) {
+      for (std::size_t i = 0; i < claimed; ++i)
+        if (forest.owners[work[i]] != forest.owners[root]) withdraw = true;
+    }
+    while (!frontier.empty() && !withdraw) {
+      std::pop_heap(frontier.begin(),frontier.end(),later);
+      const auto id = frontier.back();
+      frontier.pop_back();
+      if (!exit && frontier.empty()) {
+        exit = WorkBlockId{id};
+        break;
+      }
+      if (exit && rank[id] >= rank[exit->value]) {
+        withdraw = true;
+        break;
+      }
+      const auto ordinal = static_cast<std::uint32_t>(tails.size());
+      tails.push_back({id});
+      walk({id},{region,{},ordinal});
+    }
     if (withdraw) {
-      // A side entry or competing normal destinations invalidate just
+      // A side entry or unproved activation boundary invalidates just
       // this region. Restore ordinary planning before port discovery.
       // No committed region or clause number changes.
       while (claimed) {
@@ -841,7 +907,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // assigns the surrounding arms and their continuation.
     const bool shared_follow = exit && !dom.Dominates({root}, {exit->value}) &&
         !dom.Dominates({exit->value}, {root}) && forest.owners[root] == forest.owners[exit->value];
-    v.proof.regions.push_back({{root}, exit, disc, first, count, shared_follow});
+    v.proof.regions.push_back({{root}, exit, disc, first, count, shared_follow, std::move(tails)});
   }
   Require(!v.proof.regions.empty());
   const auto clause_count = v.proof.clauses.size();
@@ -854,12 +920,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const auto from = v.proof.blocks[edge.source.value],
                to = v.proof.blocks[edge.target.value];
     if (!from) {
-      Require(!to || (!to->clause &&
+      Require(!to || (to->Dispatch() &&
                       v.proof.regions[to->region].entry == edge.target));
       continue;
     }
-    if (!from->clause) {
-      if (to && to->region == from->region && !to->clause) continue;
+    if (from->Dispatch()) {
+      if (to && to->region == from->region && to->Dispatch()) continue;
       bool match = false;
       const auto& region = v.proof.regions[from->region];
       std::uint32_t c = region.first_clause;
@@ -879,8 +945,13 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         }
       } else if (to && to->clause)
         c = *to->clause;
-      else
-        Require(v.proof.regions[from->region].follow == edge.target);
+      else {
+        Require(region.follow == edge.target);
+        if (!region.tails.empty()) {
+          v.proof.ports[port_count++] = {from->region,SwitchPortEvidence::kNoClause,{e},SwitchPortKind::kMissBreak};
+          continue;
+        }
+      }
       v.proof.ports[port_count++] = {
           from->region,
           c,
@@ -894,11 +965,19 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       if (forest.backedges[e] &&
           dom.Dominates({edge.target.value}, {r.entry.value}))
         continue;
-      if (r.follow == edge.target)
+      const bool tail = to && to->region == from->region && to->tail;
+      if (r.follow == edge.target || tail) {
+        const auto ordinal = tail ? *to->tail : r.tails.size();
+        Require(!tail || r.tails[ordinal] == edge.target);
+        Require(!from->tail || *from->tail < ordinal);
+        // Only a tail can flow implicitly into the next tail. Case
+        // fallthrough still has to satisfy the ordered clause proof.
+        const bool adjacent = from->tail && *from->tail + 1 == ordinal;
         v.proof.ports[port_count++] = {
-            from->region, *from->clause, {e}, SwitchPortKind::kBreak};
-      else {
-        Require(to && to->region == from->region && to->clause &&
+            from->region, from->clause.value_or(SwitchPortEvidence::kNoClause), {e},
+            adjacent ? SwitchPortKind::kFallThrough : SwitchPortKind::kBreak};
+      } else {
+        Require(from->clause && to && to->region == from->region && to->clause &&
                 v.proof.clauses[*to->clause].body == edge.target);
         auto& next = next_clause[*from->clause];
         // More than one physical fall-through destination cannot be
@@ -912,6 +991,15 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   v.proof.ports.resize(port_count);
   SelectLayouts(g, v.proof, next_clause, work, case_stamp);
   port_count = v.proof.ports.size();
+  for (auto& region : v.proof.regions) {
+    region.first_wrapper = v.proof.wrapper_count;
+    v.proof.wrapper_count += static_cast<std::uint32_t>(region.tails.size());
+  }
+  for (std::uint32_t i = 0; i < port_count; ++i) {
+    const auto& port = v.proof.ports[i];
+    if (port.kind == SwitchPortKind::kMissBreak)
+      v.proof.regions[port.region].miss_break = SwitchPort{i};
+  }
   const auto joins_outer = [&](const SwitchPortEvidence& port) {
     return v.proof.regions[port.region].shared_follow &&
         (port.kind == SwitchPortKind::kMatch || port.kind == SwitchPortKind::kMiss ||
@@ -931,7 +1019,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   for (std::uint32_t b = 0; b < n; ++b) {
     v.nodes[b] = normal.Node({b});
     auto scope = forest.owners[b];
-    if (const auto owner = v.proof.blocks[b]; owner && !owner->clause) {
+    if (const auto owner = v.proof.blocks[b]; owner && owner->Dispatch()) {
       const auto entry = v.proof.regions[owner->region].entry;
       if (b != entry.value) {
         // Dispatch executes inside the switch entry's lexical loop. A miss
@@ -999,6 +1087,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     for (std::uint32_t c = r.first_clause; c < r.first_clause + r.clause_count;
          ++c)
       if (v.proof.clauses[c].body) enter(v.proof.clauses[c].body->value);
+    for (auto tail : r.tails) enter(tail.value);
     if (r.follow) enter(r.follow->value);
   }
   for (auto x : reached) {
@@ -1046,7 +1135,7 @@ void VerifySwitchControl(const ValueProgram& g, const ControlPlan& p) {
   auto view = Derive(g, p.switches->seed);
   const auto& a = *p.switches;
   const auto& b = view.proof;
-  Require(a.regions == b.regions && a.clauses == b.clauses &&
+  Require(a.wrapper_count == b.wrapper_count && a.regions == b.regions && a.clauses == b.clauses &&
           a.ports == b.ports && a.blocks == b.blocks &&
           a.entries.size() == b.entries.size());
   for (std::size_t i = 0; i < a.entries.size(); ++i)

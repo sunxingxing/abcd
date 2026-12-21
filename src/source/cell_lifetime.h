@@ -19,11 +19,12 @@ struct CellForwardScope { ForwardScopeId scope; };
 struct CellIteratorScope { IteratorProtocolId protocol; };
 enum class CellTryPart : std::uint8_t { kBody, kHandler };
 struct CellTryScope { analysis::TryId region; CellTryPart part; };
+struct CellSwitchTailScope { analysis::WorkBlockId entry; };
 struct CellSwitchScope { analysis::WorkBlockId entry; };
 struct CellSwitchCaseScope { analysis::WorkBlockId entry; std::uint32_t clause; };
 struct CellScope {
   std::optional<CellScopeId> parent;
-  std::variant<CellBodyScope, CellArmScope, CellLoopScope, CellTryScope, CellSwitchScope, CellSwitchCaseScope, CellIteratorScope, CellForwardScope> origin;
+  std::variant<CellBodyScope, CellArmScope, CellLoopScope, CellTryScope, CellSwitchScope, CellSwitchCaseScope, CellIteratorScope, CellForwardScope, CellSwitchTailScope> origin;
 };
 struct IncomingLifetime {};
 struct CellLifetimes {

@@ -37,7 +37,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
-  kLoopInSuffix, kCompetingExits, kRejectFirst, kRejectMiddle, kRejectLast
+  kLoopInSuffix, kCompetingExits, kCrossedExits, kJoinForest, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
@@ -130,6 +130,29 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
     }
     const auto miss = jump(abc::Opcode::kJMP_IMM16);
+    if (targets == Targets::kJoinForest) {
+      // Nonadjacent pairs converge repeatedly. The miss skips every
+      // tail and has to reach the real follow even through inert jumps.
+      std::vector<std::size_t> jumps;
+      for (auto match : matches) {
+        bind(match,code.size());
+        op(abc::Opcode::kDEBUGGER);
+        jumps.push_back(jump(abc::Opcode::kJMP_IMM16));
+      }
+      while (jumps.size() > 1) {
+        const auto half = jumps.size()/2;
+        for (std::size_t c = 0; c < half; ++c) {
+          bind(jumps[c],code.size());
+          bind(jumps[c+half],code.size());
+          op(abc::Opcode::kDEBUGGER);
+          jumps[c] = jump(abc::Opcode::kJMP_IMM16);
+        }
+        jumps.resize(half);
+      }
+      bind(jumps.front(),code.size());
+      bind(miss,code.size());
+      continue;
+    }
     if (targets != Targets::kDistinct) {
       Check(width == 3);
       if (targets == Targets::kRejectFirst || targets == Targets::kRejectMiddle ||
@@ -168,7 +191,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
                                   targets == Targets::kSharedJump;
       const bool before = targets == Targets::kDefaultBeforeGroup;
       // For a sequence only the middle dispatch has competing exits.
-      const bool competing = targets == Targets::kCompetingExits && i == count / 2;
+      const bool competing = (targets == Targets::kCompetingExits ||
+                              targets == Targets::kCrossedExits) && i == count / 2;
       const bool separate = shared_default || targets == Targets::kAbruptCase || competing;
       std::vector<std::size_t> exits;
       if (before) {
@@ -214,10 +238,11 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         op(abc::Opcode::kRETURN);
       }
       if (competing) {
-        // The default and C reach a different suffix from A and B.
+        // Pair the default with C (private suffix) or B (side entry).
         op(abc::Opcode::kDEBUGGER);
-        bind(exits.back(),code.size());
-        exits.pop_back();
+        const auto returning = targets == Targets::kCrossedExits ? 1U : 2U;
+        bind(exits[returning],code.size());
+        exits.erase(exits.begin()+returning);
         op(abc::Opcode::kLDUNDEFINED);
         op(abc::Opcode::kRETURN);
       }
@@ -347,30 +372,92 @@ void MultipleCompletions() {
     bad.switches = stale;
     Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,bad)));
   }
-  const auto competing = Graph(1,false,false,3,false,Targets::kCompetingExits);
-  bool refused = false;
-  try { (void)BuildSwitchControl(competing,seed); }
-  catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
-  Check(refused);
-
-  // The middle dispatch cannot own both normal frontiers. Its original
-  // branches remain in the graph between two independently proved switches.
   for (bool split : {false,true}) {
-    const auto chain = Graph(3,false,split,3,false,Targets::kCompetingExits);
-    const auto control = BuildSwitchControl(chain,seed);
-    const auto& proof = *control.switches;
-    Check(proof.regions.size() == 2 && proof.clauses.size() == 6);
-    Check(proof.regions[0].first_clause == 0 && proof.regions[1].first_clause == 3);
-    Check(proof.regions[0].follow && !proof.blocks[proof.regions[0].follow->value]);
-    for (const auto& port : proof.ports) {
-      const auto source = chain.edges[port.edge.value].source;
-      Check(proof.blocks[source.value] && proof.blocks[source.value]->region == port.region);
-      Check(port.region < 2 && port.clause / 3 == port.region);
+    // B enters the C/default suffix from outside that suffix, but
+    // not from outside the dispatch. Keep both independent destinations.
+    const auto crossed = Graph(1,false,split,3,false,Targets::kCrossedExits);
+    const auto separated = BuildSwitchControl(crossed,seed);
+    const auto& group = separated.switches->regions.front();
+    Check(group.tails.size() == 1 && group.follow && group.follow != group.tails.front());
+    Check(group.clause_count == 4 && !group.miss_break);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(crossed,separated)));
+    VerifiedTree(crossed,separated,Take<EvaluationPlan>(BuildEvaluationPlan(crossed)));
+
+    for (const auto count : {1U,3U}) {
+      const auto chain = Graph(count,false,split,3,false,Targets::kCompetingExits);
+      const auto control = BuildSwitchControl(chain,seed);
+      const auto& proof = *control.switches;
+      Check(proof.regions.size() == count && proof.clauses.size() == 3*count);
+      const auto middle = count/2;
+      const auto& region = proof.regions[middle];
+      Check(region.first_clause == 3*middle && region.clause_count == 3 && region.follow);
+      const auto& second = proof.clauses[region.first_clause+1];
+      const auto& tail = proof.clauses[region.first_clause+2];
+      Check(second.test && !tail.test && tail.body == chain.edges[second.test->miss.value].target);
+      unsigned breaks = 0;
+      for (const auto& port : proof.ports) {
+        const auto& edge = chain.edges[port.edge.value];
+        Check(proof.blocks[edge.source.value] && proof.blocks[edge.source.value]->region == port.region);
+        Check(port.region < count && port.clause / 3 == port.region);
+        if (port.region == middle && port.kind == SwitchPortKind::kBreak) {
+          Check(edge.target == *region.follow);
+          ++breaks;
+        }
+      }
+      Check(breaks == 2);
+      Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(chain,control)));
+      VerifiedTree(chain,control,Take<EvaluationPlan>(BuildEvaluationPlan(chain)));
     }
-    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(chain,control)));
-    VerifiedTree(chain,control,Take<EvaluationPlan>(BuildEvaluationPlan(chain)));
   }
 }
+void SharedJoinForest() {
+  for (const auto width : {4U,8U,16U}) for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,width,false,Targets::kJoinForest);
+    const auto control = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *control.switches;
+    Check(proof.regions.size() == 1);
+    const auto& region = proof.regions.front();
+    Check(region.tails.size() == width-1 && region.clause_count == width);
+    Check(region.follow && region.miss_break && proof.wrapper_count == region.tails.size());
+    const auto& miss = proof.ports[region.miss_break->port];
+    Check(miss.kind == SwitchPortKind::kMissBreak && graph.edges[miss.edge.value].target == region.follow);
+    std::vector<unsigned> arrivals(region.tails.size());
+    for (const auto& port : proof.ports) {
+      const auto& edge = graph.edges[port.edge.value];
+      const auto from = proof.blocks[edge.source.value], to = proof.blocks[edge.target.value];
+      if (!to || !to->tail || from == to) continue;
+      Check(from && (from->clause || (from->tail && *from->tail < *to->tail)));
+      Check(region.tails[*to->tail] == edge.target);
+      ++arrivals[*to->tail];
+    }
+    for (auto count : arrivals) Check(count == 2);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
+    auto built = VerifiedTree(graph,control,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    auto stale = std::make_shared<SwitchRegions>(proof);
+    std::swap(stale->regions.front().tails[0],stale->regions.front().tails[1]);
+    auto bad = control;
+    bad.switches = stale;
+    Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,bad)));
+    // The independent tree verifier must also reject jumping to a
+    // different valid wrapper without changing any original edge.
+    std::optional<StmtId> earlier;
+    bool mutated = false;
+    for (auto& statement : built.tree.statements) {
+      auto* jump = std::get_if<BreakStmt>(&statement.statement);
+      if (!jump || !std::holds_alternative<BlockStmt>(built.tree.statements[jump->target.value].statement)) continue;
+      if (!earlier) earlier = jump->target;
+      else if (*earlier != jump->target) {
+        jump->target = *earlier;
+        mutated = true;
+        break;
+      }
+    }
+    Check(mutated);
+    const auto evaluation = Take<EvaluationPlan>(BuildEvaluationPlan(graph));
+    Check(!std::holds_alternative<TreeFlow>(VerifyTreeFlow(graph,control,evaluation,built.tree)));
+  }
+}
+
 void PrivateDispatchSuffix() {
   for (bool split : {false,true}) for (auto shape : {Targets::kPrivateSuffix, Targets::kLoopBeforeSuffix}) {
     const auto graph = Graph(1,false,split,3,false,shape);
@@ -611,6 +698,7 @@ int main() {
   Labels();
   SharedCaseEntries();
   MultipleCompletions();
+  SharedJoinForest();
   PrivateDispatchSuffix();
   IndependentSideEntry();
   IndependentLayouts();

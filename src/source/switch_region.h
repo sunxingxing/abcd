@@ -4,6 +4,8 @@
 #ifndef ABCD_SOURCE_SWITCH_REGION_H_
 #define ABCD_SOURCE_SWITCH_REGION_H_
 #include "control_skeleton.h"
+
+#include <limits>
 namespace abcd::source {
 struct SwitchTest {
   analysis::WorkBlockId block;
@@ -33,6 +35,11 @@ struct SwitchRegion {
   analysis::ValueId discriminant;
   std::uint32_t first_clause, clause_count;
   bool shared_follow = false;
+  // In forward order. The first tail is reached by a native break.
+  // Later tails and finally follow are reached by leaving a lexical block.
+  std::vector<analysis::WorkBlockId> tails{};
+  std::uint32_t first_wrapper = 0;
+  std::optional<SwitchPort> miss_break{};
   bool operator==(const SwitchRegion&) const = default;
 };
 inline std::optional<ControlId> SwitchContinuation(const ControlPlan& plan,
@@ -45,10 +52,14 @@ enum class SwitchPortKind : std::uint8_t {
   kMatch,
   kMiss,
   kMatchBreak,
+  kMissBreak,
   kBreak,
   kFallThrough
 };
 struct SwitchPortEvidence {
+  // A shared tail belongs to the dispatch, never to an arbitrary case.
+  // Its exact owner is indexed by the original edge source.
+  static constexpr auto kNoClause = std::numeric_limits<std::uint32_t>::max();
   std::uint32_t region, clause;
   analysis::EdgeId edge;
   SwitchPortKind kind;
@@ -56,17 +67,34 @@ struct SwitchPortEvidence {
 };
 struct SwitchBlockOwner {
   std::uint32_t region;
-  // Absence denotes test/discriminant evaluation, not a case body.
   std::optional<std::uint32_t> clause;
+  std::optional<std::uint32_t> tail{};
+  bool Dispatch() const { return !clause && !tail; }
   bool operator==(const SwitchBlockOwner&) const = default;
 };
 struct SwitchRegions {
   ControlFailure seed;
+  std::uint32_t wrapper_count = 0;
   std::vector<SwitchRegion> regions;
   std::vector<SwitchClause> clauses;
   std::vector<SwitchPortEvidence> ports;
   std::vector<std::optional<SwitchBlockOwner>> blocks;
   std::vector<ScopedControlEntry> entries;
+  std::size_t WrapperSlot(std::uint32_t index, std::size_t tail) const {
+    return regions.size() + regions[index].first_wrapper + tail;
+  }
+  std::optional<std::size_t> BreakSlot(std::uint32_t index, analysis::WorkBlockId target) const {
+    if (index >= regions.size() || target.value >= blocks.size()) return {};
+    const auto& region = regions[index];
+    auto ordinal = region.tails.size();
+    if (region.follow != target) {
+      const auto& owner = blocks[target.value];
+      if (!owner || owner->region != index || !owner->tail || *owner->tail >= ordinal ||
+          region.tails[*owner->tail] != target) return {};
+      ordinal = *owner->tail;
+    }
+    return ordinal ? WrapperSlot(index,ordinal-1) : index;
+  }
 };
 [[nodiscard]] ControlPlan BuildSwitchControl(const analysis::ValueProgram&,
                                              const ControlFailure&);

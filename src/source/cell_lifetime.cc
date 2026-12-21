@@ -117,9 +117,18 @@ class Planner {
       const auto& node = control_.nodes[task.control.value];
       if(control_.switches && task.control.value<switch_entries.size() && switch_entries[task.control.value]) {
         const auto& proof=*control_.switches;const auto r=*switch_entries[task.control.value];const auto& region=proof.regions[r];
-        const CellScopeId scope{static_cast<std::uint32_t>(result.scopes.size())};
-        Require(result.scopes.size()<result.scopes.capacity(),Error::kResourceLimit);
-        result.scopes.push_back({task.scope,CellSwitchScope{region.entry}});
+        auto enclosing = task.scope;
+        for (auto i = region.tails.size(); i-- > 0;) {
+          enclosing = add_scope(enclosing,CellSwitchTailScope{region.tails[i]});
+          Require(tasks.size() < tasks.capacity(),Error::kResourceLimit);
+          tasks.push_back({ControlId{region.tails[i].value},enclosing});
+        }
+        const auto scope = add_scope(enclosing,CellSwitchScope{region.entry});
+        if (region.miss_break) {
+          const auto port = region.miss_break->port;
+          child(scope,CellSwitchCaseScope{region.entry,region.first_clause+region.clause_count},
+                ControlId{static_cast<std::uint32_t>(graph_.blocks.size()+port)});
+        }
         if (const auto follow = SwitchContinuation(control_, region)) {
           Require(tasks.size() < tasks.capacity(), Error::kResourceLimit);
           tasks.push_back({*follow, task.scope, task.stop});
@@ -129,7 +138,7 @@ class Planner {
           result.blocks[at.value]=at==region.entry?task.scope:scope;
           const auto t=switch_tests[at.value];const auto edge=t?proof.clauses[*t].test->miss:graph_.blocks[at.value].first_edge;
           const auto next=graph_.edges[edge.value].target;
-          if(!proof.blocks[next.value]||proof.blocks[next.value]->region!=r||proof.blocks[next.value]->clause)break;at=next;
+          if(!proof.blocks[next.value]||proof.blocks[next.value]->region!=r||!proof.blocks[next.value]->Dispatch())break;at=next;
         }
         for(std::uint32_t c=region.first_clause;c<region.first_clause+region.clause_count;++c){
           if (const auto entry = SwitchClauseEntry(proof.clauses[c], graph_.blocks.size()))
