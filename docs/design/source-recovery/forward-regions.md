@@ -231,6 +231,24 @@ transfers. The ordinary reverse interval census and independent verifier
 still decide which labels and transfers are required. No synthetic join
 is introduced.
 
+### Split arms in projected components
+
+A separate handler activation or a nested transfer elsewhere in the
+view need not prevent isolation of two independent split arms. Require
+an empty ready queue, no open join, two private entries and two complete
+closure proofs. Normal ports, opaque leaves, loop transfers, close sites,
+pinned vertices and nested anchors cannot establish closure. Both arms
+must end in source returns or throws. Lexical ordering groups and capture
+demands still disable the placement.
+
+The original incoming census counts nested arrivals. An external transfer
+into either arm therefore invalidates its closure even if absent from
+ordinary adjacency. The independent verifier checks every nested anchor
+and target against the reconstructed guard owners. The enclosing label
+and transfer source retain their identities across component permutations.
+A speculative landing query cannot reserve a join on the nested transfer
+stack.
+
 ### Closed arms containing internal labels
 
 ForwardGuard records the rank of a fork and the first rank after its
@@ -322,8 +340,8 @@ from the split arm. The split indication never grants ownership of a node.
 
 A single-entry projection can use this proof as well. A straight
 projected terminal, a close boundary or a synthetic completion cannot
-serve as the closed decision. Multi-entry projections keep the original
-component policy. The verifier still checks the original arc directions,
+serve as the closed decision. Multi-entry projections retain the original
+component policy for a single closed arm opposite an open split. The verifier still checks the original arc directions,
 local joins, outside inputs and the continuation at the split entry.
 
 During the reverse census, a composed terminal arm has two possible

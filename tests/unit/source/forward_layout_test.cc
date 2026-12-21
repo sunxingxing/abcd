@@ -1073,6 +1073,61 @@ void SplitBeforeSharedContinuation() {
   }
 }
 
+void ProjectedSplitComponents() {
+  // 0 owns two independent crossing arms. A separate activation
+  // at 11 has a nested exit to 13, executed by the port at 14.
+  auto graph = Graph({{1,2},{3,4},{5,6},{7,8},{8,7},{9,10},{10,9},
+                      {},{},{},{},{12,{}},{13,{}},{},{}});
+  graph.ops[14].operation = analysis::ValueNop{};
+  const ControlGraphView physical(graph);
+  std::vector<ControlVertex> nodes;
+  std::vector<ControlLink> arcs;
+  for (unsigned i = 0; i < physical.NodeCount(); ++i) nodes.push_back(physical.Node({i}));
+  for (unsigned i = 0; i < physical.ArcCount(); ++i) arcs.push_back(physical.Arc({i}));
+  const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,nodes,arcs});
+  std::array roots{ControlNodeId{0},ControlNodeId{11},ControlNodeId{14}};
+  for (unsigned pass = 0; pass < 3; ++pass) {
+    const auto index = std::ranges::find(roots,ControlNodeId{0}) - roots.begin();
+    for (bool replace : {false,true}) {
+      const std::array exits{NestedForwardTransfer{{14},{{11},{13}},replace}};
+      const auto plan = BuildForwardControlView(view,roots,exits);
+      VerifyForwardControlView(view,roots,plan,exits);
+      const auto& regions = *plan.forward_regions;
+      ExecutePlan(graph,plan,0,regions.entries[index]);
+      const auto rank = regions.components[index].first;
+      Check(regions.layout.guards == std::vector<ForwardGuard>{{rank,rank+6}});
+      Check(regions.layout.targets[13] && !regions.layout.targets[2]);
+      const auto port = replace ? ControlId{14} : plan.nodes[14].next.value();
+      const auto* transfer = std::get_if<RegionTransfer>(&plan.nodes[port.value].synthetic);
+      Check(transfer && transfer->scope == *regions.layout.targets[13]);
+      const auto& target = regions.regions[transfer->scope.value];
+      Check(plan.nodes[target.wrapper.value].next == ControlId{13});
+      const std::array forged{exits[0].exit,NestedForwardExit{{3},{7}}};
+      Refuses([&]{VerifyForwardComponents(view,roots,regions.layout,regions.components,forged);},
+              ControlError::kInvalidGraph);
+
+      // Moving the anchor inside the arm invalidates isolation.
+      const std::array inner{NestedForwardTransfer{{14},{{3},{7}},replace}};
+      const auto retained = BuildForwardControlView(view,roots,inner);
+      VerifyForwardControlView(view,roots,retained,inner);
+      Check(retained.forward_regions->layout.guards.empty());
+    }
+    const auto independent = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,independent);
+    Check(independent.forward_regions->layout.guards.size() == 1);
+    for (bool close : {false,true}) {
+      auto changed = nodes;
+      if (close) changed[8].completion = ControlCompletion::kAfterClose;
+      else changed[8].MarkAbrupt(AbruptKind::kContinue);
+      const ControlGraphView protected_view(ControlProjection{graph.revision,graph.cfg_revision,changed,arcs});
+      const auto retained = BuildForwardControlView(protected_view,roots);
+      VerifyForwardControlView(protected_view,roots,retained);
+      Check(retained.forward_regions->layout.guards.empty());
+    }
+    std::rotate(roots.begin(),roots.begin()+1,roots.end());
+  }
+}
+
 void SplitWithOutsideArrivals() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 16; ++mask) {
@@ -2662,6 +2717,7 @@ int main() {
   SplitGuardEvaluationRegion();
   SplitGuardChain();
   SplitBeforeSharedContinuation();
+  ProjectedSplitComponents();
   SplitWithOutsideArrivals();
   SplitAcrossIndependentGuards();
   SplitGuardDepth();
