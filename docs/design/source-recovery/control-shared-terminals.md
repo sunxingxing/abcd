@@ -44,6 +44,14 @@ walk can still locate the first inconsistent predicate for diagnostics.
 The proof bit is part of the reduction's equality check. Its loss marks
 the claim dirty even if the lexical join does not move.
 
+During a retry the task stop and shared-arm ancestry still invalidate
+existing layout claims independently of predicate reduction. When
+the mode and prefix are stable, an unchanged certified nested decision
+already supplies the join. A leaf depends instead on the ancestries of
+the shared target and fallback. An unchanged follow tree with no mode
+transition or pending queries requires no predicate pass. The initial
+discovery and the independent verification are never skipped.
+
 This certificate answers only the structural prefix question. Checking
 the proposed cut still requires the current control domain, dominance,
 normal completion and declaration rules. The independent verifier

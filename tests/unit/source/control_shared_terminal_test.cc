@@ -872,6 +872,29 @@ void NestedDecisionSlots() {
       Require(std::ranges::equal(plan.edges, std::span(recovered.edges).first(plan.edges.size())));
       std::swap(entries.front(), entries.back());
     }
+    // The same prefix is also independent of a sibling that needs a
+    // normal-completion proposal. Compare with a cold, isolated layout
+    // rather than comparing just the two orders of the retry itself.
+    edges.resize(base + 6);
+    edges[base] = {base+2, base+1};
+    edges[base+1] = {base+2, base+3};
+    edges[base+2] = {base+4, base+5};
+    edges[base+3] = edges[base+4] = edges[base+5] = {};
+    const auto mixed = Graph(edges);
+    const ControlGraphView raw(mixed);
+    std::vector<ControlVertex> vertices;
+    std::vector<ControlLink> links;
+    for (unsigned i=0; i<raw.NodeCount(); ++i) vertices.push_back(raw.Node({i}));
+    for (unsigned i=0; i<raw.ArcCount(); ++i) links.push_back(raw.Arc({i}));
+    vertices[base+4].termination = ControlTermination::kNormal;
+    const ControlGraphView projected(ControlProjection{mixed.revision,mixed.cfg_revision,vertices,links});
+    for (unsigned order = 0; order < 2; ++order) {
+      const auto recovered = BuildControlSkeleton(projected,entries);
+      VerifyControlSkeleton(projected,entries,recovered);
+      Require(std::ranges::equal(plan.nodes,std::span(recovered.nodes).first(plan.nodes.size())));
+      Require(std::ranges::equal(plan.edges,std::span(recovered.edges).first(plan.edges.size())));
+      std::swap(entries.front(),entries.back());
+    }
     auto& middle = *plan.nodes[2].decision;
     middle.shared_on_taken = !middle.shared_on_taken;
     Rejected(graph, plan);

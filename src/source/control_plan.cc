@@ -1198,7 +1198,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     return {query.predicate, query.declaration};
   }
   bool DecisionDirty(const PredicateGraph::Query& query, const RegionalPredicate& candidate,
-                     std::uint32_t entry, std::uint32_t shared) const {
+                     const PredicateGraph::Reduction& current, std::uint32_t entry) const {
     const bool mode_changed = refined_ != previous_refinement_;
     // A linear prefix always reaches its final predicate. Only a
     // regional query can choose another predicate as follows change.
@@ -1209,12 +1209,20 @@ class MethodAnalysisContext::StructuralRecovery final {
     // The ending test may have a new nested tail, or either of its
     // successors may have changed ancestry while the test kept its join.
     if (changes_[predicate->value] & kDecisionChanged) return true;
+    if (!mode_changed && current.decision && current.tail.proven) {
+      // A matching nested decision supplies the entire join. Its immutable
+      // entry and the refinement veto cannot change in this mode. Stop at
+      // the first unchanged reduction, even if a deeper arm was dirty.
+      // A leaf instead depends on its two physical successor ancestries.
+      if (current.tail.predicate != *predicate) return false;
+      return (changes_[query.shared] | changes_[current.tail.fallback.value]) & kAncestryChanged;
+    }
     const auto test = graph_.Successors({predicate->value});
     for (std::uint8_t c = 0; c < test.arc_count; ++c) {
       const auto arm = graph_.Arc({test.first_arc.value + c}).target.value;
       if (changes_[arm] & kAncestryChanged) return true;
       // This is the only refinement veto left for a linear query.
-      if (mode_changed && arm != shared && suffix_[arm].private_terminal && !suffix_[shared].closed)
+      if (mode_changed && arm != query.shared && suffix_[arm].private_terminal && !suffix_[query.shared].closed)
         return true;
     }
     return false;
@@ -1224,6 +1232,11 @@ class MethodAnalysisContext::StructuralRecovery final {
     // linear evaluation without a suffix walk per branch. Independent roots
     // and shared predecessors stop ownership, even in a projected view.
     if (predicates_.queries.empty()) return;
+    // A retry with identical published ancestry and no mode transition
+    // cannot change any prefix or task stop. Initial discovery still
+    // evaluates the full set, including purely linear queries.
+    if (!changes_.empty() && !changed_follow_ && refined_ == previous_refinement_ &&
+        !predicates_.pending) return;
     if (refined_ && !previous_refinement_ && predicates_.crosses_region) {
       for (auto& query : predicates_.queries)
         if (query.resolution == PredicateGraph::Resolution::kClosed)
@@ -1252,7 +1265,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         if (current.decision && claims_[id] &&
             ((changes_[shared] | changes_[tasks_[owners_[id].task].stop]) & kAncestryChanged))
           InvalidateClaim(id);
-        if (!DecisionDirty(query, candidate, edge.target.value, shared)) continue;
+        if (!DecisionDirty(query, candidate, current, edge.target.value)) continue;
       }
       const auto proposal = ReduceDecision(query, candidate, edge, shared);
       if (changes_.empty()) {
