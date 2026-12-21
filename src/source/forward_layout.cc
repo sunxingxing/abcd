@@ -160,11 +160,12 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   const bool terminal_regions = !scope && groups.offsets.empty() && exits.empty();
   const bool projected = graph.Kind() == ControlViewKind::kProjection;
   const bool separate_completions = projected && entries.size() > 1;
-  enum Terminal : std::uint32_t { kUnknown, kBlocked, kTree, kLinear, kSelected };
+  enum Terminal : std::uint32_t { kUnknown, kBlocked, kTree, kLinear, kSelected, kSecond };
+  std::size_t ordered = 0;
   // Before assignment position is scratch. A unique unvisited predecessor
   // chain from a ready branch cannot enter a cycle. Cache both acceptance
   // and refusal so nested queries never rescan the same descendants. The
-  // interval column is idle until all positions have been published.
+  // unplaced order suffix holds at most one frame per unplaced vertex.
   const auto terminal = [&](ControlNodeId root) -> Terminal {
     const auto private_entry = [&](ControlNodeId id) {
       return !owner[id.value] && incoming[id.value] == 1 && !blocked(id);
@@ -183,20 +184,19 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           const auto child = graph.Arc(node.first_arc).target;
           if (!private_entry(child)) state = kBlocked;
           else {
-            result.scopes[depth++] = {0,at};
+            result.order[ordered + depth++] = at;
             at = child;
             continue;
           }
         }
       }
       if (!depth) return static_cast<Terminal>(state);
-      auto& frame = result.scopes[depth-1];
-      const auto parent = frame.target;
+      const auto parent = result.order[ordered + depth-1];
       const auto node = graph.Node(parent);
-      if (state != kBlocked && node.arc_count == 2 && !frame.first) {
+      if (state != kBlocked && node.arc_count == 2 && position[parent.value] != kSecond) {
         const auto other = graph.Arc({node.first_arc.value + 1}).target;
         if (private_entry(other)) {
-          frame.first = 1;
+          position[parent.value] = kSecond;
           at = other;
           continue;
         }
@@ -208,7 +208,51 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       at = parent;
     }
   };
-  std::size_t ordered = 0;
+  // Summarize private trees up to their first shared landing. An idle
+  // scope row stores the edge count and landing, or an invalid landing
+  // for a failed proof. Original indegrees never change, so both answers
+  // survive later ready-queue updates. Only descend through unique inputs.
+  const auto landing = [&](ControlNodeId root) {
+    const ForwardScope rejected{1,{static_cast<std::uint32_t>(size)}};
+    std::size_t depth = 0;
+    auto id = root;
+    for (;;) {
+      auto& memo = result.scopes[id.value];
+      if (!memo.first) {
+        const auto node = graph.Node(id);
+        ForwardScope merged{};
+        bool descend = false;
+        if (!blocked(id) && ControlCompletions(node).AllowsLinearRegion(node) &&
+            node.arc_count && node.arc_count <= analysis::kMaxNormalSuccessors) {
+          for (std::uint32_t i = 0; i < node.arc_count; ++i) {
+            const auto child = graph.Arc({node.first_arc.value+i}).target;
+            if (i && child == graph.Arc(node.first_arc).target) {
+              merged = rejected;
+              break;
+            }
+            const auto part = pending[child.value].value == 1 ?
+                result.scopes[child.value] : ForwardScope{1,child};
+            if (!part.first) {
+              result.order[ordered + depth++] = id;
+              id = child;
+              descend = true;
+              break;
+            }
+            if (part.target == rejected.target || (merged.first && merged.target != part.target)) {
+              merged = rejected;
+              break;
+            }
+            merged.first += part.first;
+            merged.target = part.target;
+          }
+        }
+        if (descend) continue;
+        memo = merged.first ? merged : rejected;
+      }
+      if (!depth) return memo;
+      id = result.order[ordered + --depth];
+    }
+  };
   std::vector<ControlNodeId> ready(size);
   {
     // The ordinary FIFO and lexical stack share one slot per ready node.
@@ -231,6 +275,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       std::optional<std::uint32_t> store;
       std::size_t open_joins = 0;
       bool drain = false;
+      std::optional<ControlNodeId> finish;
       while (true) {
         while (head < tail && grouped.Taken(ready[head])) ++head;
         while (head < tail && grouped.Taken(ready[tail - 1])) --tail;
@@ -262,6 +307,33 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         position[id.value] = static_cast<std::uint32_t>(ordered);
         result.order[ordered++] = id;
         const auto node = graph.Node(id);
+        if (finish == id) {
+          finish.reset();
+          drain = false;
+        }
+        // When FIFO would interleave the first fork with its sibling,
+        // drain the two private arms in source-edge order. The landing
+        // must be reached by exactly their physical edges. Do not change
+        // ordering across a projection, activation, pin or pending join.
+        if (terminal_regions && !projected && !selected && !store && !drain &&
+            head == tail && local == size && !open_joins && !blocked(id) &&
+            node.arc_count == analysis::kMaxNormalSuccessors &&
+            ControlCompletions(node).AllowsLinearRegion(node)) {
+          const auto a = graph.Arc(node.first_arc).target;
+          const auto b = graph.Arc({node.first_arc.value+1}).target;
+          if (pending[a.value].value == 1 && pending[b.value].value == 1 &&
+              graph.Successors(a).arc_count == analysis::kMaxNormalSuccessors) {
+            const auto left = landing(a);
+            if (left.target.value < size && !blocked(left.target)) {
+              const auto right = landing(b);
+              if (left.target == right.target &&
+                  left.first + right.first == pending[left.target.value].value) {
+                finish = left.target;
+                drain = true;
+              }
+            }
+          }
+        }
         // With no pending siblings or partial joins every continuation
         // already passes through the store. Preserve ordinary queue order.
         if (node.lexical_store && !store && (head < tail || open_joins))
@@ -272,7 +344,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         // one label and one jump, has no external outgoing arc, and removing
         // it from the later queue cannot break any fallthrough.
         std::optional<ControlNodeId> adjacent;
-        if (!selected && terminal_regions && !store && (head < tail || open_joins) &&
+        if (!selected && !finish && terminal_regions && !store && (head < tail || open_joins) &&
             local == size && !blocked(id) &&
             node.arc_count == analysis::kMaxNormalSuccessors && ControlCompletions(node).AllowsLinearRegion(node)) {
           const auto a = graph.Arc(node.first_arc).target;
