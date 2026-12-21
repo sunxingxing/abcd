@@ -3298,6 +3298,36 @@ void CheckGuardedDispatch() {
   Check(text.find("switch (") != std::string::npos);
   Check(text.find("case 2:") != std::string::npos);
   Check(text.find("exit") == std::string::npos);
+  {
+    // An early hit bypasses the effect in case zero. Its physical
+    // target agrees with switch completion only for the full suffix.
+    auto early = t;
+    early.expressions.push_back({SymbolExpr{{0}},{0}});
+    early.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+    early.children.insert(early.children.begin()+5,StmtId{20});
+    early.children.push_back({22});
+    early.statements.insert(early.statements.end(),{
+        {IfStmt{{9},{21},{}},{0}}, {BlockStmt{{9},17,1},{0}},
+        {BreakStmt{{1},LabelId{0}},{0}}});
+    std::get<BlockStmt>(early.statements[2].statement).child_count++;
+    for (auto id : {4U,8U,10U,14U,16U})
+      ++std::get<BlockStmt>(early.statements[id].statement).first_child;
+    const auto source = Print(early);
+    const auto first = source.find("case 0:");
+    const auto effect = source.find("debugger;",first);
+    Check(source.find("exit") == std::string::npos && first < source.find("break;",first) &&
+          source.find("break;",first) < effect && effect < source.find("case 1:") &&
+          source.find("case 1:") != std::string::npos);
+    early.children.insert(early.children.begin()+4,StmtId{23});
+    early.statements.push_back({DebuggerStmt{},{0}});
+    ++std::get<BlockStmt>(early.statements[1].statement).child_count;
+    for (auto id : {2U,4U,8U,10U,14U,16U,21U})
+      ++std::get<BlockStmt>(early.statements[id].statement).first_child;
+    Inputs evidence(early);
+    evidence.b.literals.resize(1);
+    const auto kept = BuildReadableStatements(early,evidence.b,evidence.n,evidence.l,nullptr);
+    Check(kept.statements[22].branch != ReadableBranch::kSwitchExit);
+  }
   // Case 0 has a private effect before the common Boolean write.
   // Case 1 must enter at the write, not at case 0's debugger.
   auto shared = t;

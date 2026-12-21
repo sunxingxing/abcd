@@ -4451,9 +4451,11 @@ struct StructuredBranches {
     // Child zero of a detached region is printed elsewhere. It can never
     // share a lexical switch with the rest of this list.
     const bool detached = plan[owner.value].branch == Style::kDetached;
+    std::pmr::vector<StmtId> exits(run.get_allocator());
     for (unsigned i = detached ? 1U : 0U; i + 2 < list.child_count; ++i) {
       std::optional<SymbolId> key;
       run.clear();
+      exits.clear();
       auto j = i;
       for (; j < list.child_count; ++j) {
         const auto id = control.At(list,j);
@@ -4472,13 +4474,23 @@ struct StructuredBranches {
         const auto* edge = control.Get<BreakStmt>(jump);
         if (!Transfer(jump) && !(j + 1 == list.child_count && edge &&
             edge->target == owner && control.Simple(jump) && plan[jump.value].omit_break)) break;
+        // Share the fallthrough proof for nested transfers. An arm may
+        // fail after staging some edges, so keep only the proven prefix.
+        const auto checkpoint = exits.size();
         bool safe = true;
         for (unsigned k = 1; k + 1 < b->child_count; ++k) {
           const auto child = control.At(*b,k);
-          if (control.facts[child.value].captures_break ||
-              (!control.Hidden(child) && !control.Simple(child))) { safe = false; break; }
+          if (control.facts[child.value].captures_break) {
+            safe = !detached && CaseAction(child,owner,exits);
+          } else {
+            safe = control.Hidden(child) || control.Simple(child);
+          }
+          if (!safe) break;
         }
-        if (!safe) break;
+        if (!safe) {
+          exits.resize(checkpoint);
+          break;
+        }
         key = current;
         run.push_back(id);
       }
@@ -4527,7 +4539,14 @@ struct StructuredBranches {
           break;
         --first;
       }
+      const bool closes_owner = tail || j == list.child_count;
       if (j - first + tail < 3) continue;
+      // An intervening suffix still needs the explicit outer label.
+      // CaseAction proved that no unlabelled break will be captured.
+      if (!closes_owner) exits.clear();
+      // Group equality hits before publishing any transfer rewrites.
+      // A break targeting this block can become a switch break only
+      // when the entire remaining list belongs to the dispatch.
       const auto guard_start = j - static_cast<unsigned>(run.size());
       for (auto pos = first; pos < guard_start; ++pos) {
         const auto before = control.At(list,pos);
@@ -4535,12 +4554,18 @@ struct StructuredBranches {
         row.branch = pos == first ? Style::kDispatch : Style::kCase;
         row.selector_on_right = CaseSelectorOnRight(tree,Branch(before)->condition);
         row.next_case = true;
+        if (closes_owner && !detached) {
+          const auto jump = *JumpOnly(Branch(before)->consequent);
+          if (control.ExitTo(jump,owner)) exits.push_back(jump);
+        }
         if (pos + 1 < guard_start) {
           const auto lhs = *JumpOnly(Branch(before)->consequent);
           const auto rhs = *JumpOnly(Branch(control.At(list,pos+1))->consequent);
           row.grouped_case = Transfer(lhs)->target == Transfer(rhs)->target;
         }
       }
+      for (auto jump : exits) plan[jump.value].branch = Style::kSwitchExit;
+      removed[list.label->value] += static_cast<std::uint32_t>(exits.size());
       if (tail) {
         const auto last = control.At(list,j);
         plan[last.value].branch = Style::kCaseTail;
@@ -4560,7 +4585,7 @@ struct StructuredBranches {
         plan[guard.value].join_previous = item != run.front() || first != guard_start;
         const auto jump = control.At(b,b.child_count-1);
         const auto* edge = control.Get<BreakStmt>(jump);
-        if ((tail || j == list.child_count) && edge->target == owner && !plan[jump.value].omit_break) {
+        if (closes_owner && edge->target == owner && !plan[jump.value].omit_break) {
           plan[jump.value].plain_break = true;
           ++removed[list.label->value];
         }

@@ -332,6 +332,22 @@ Nested transfers and order groups retain their separate protocols.
 An incomplete boundary proof disables the new proposals for that view.
 No projected index is reused as an original block identity.
 
+## Exit ownership and layout
+
+A closed decision may have several terminal edges but occupy one arm in
+a flat miss chain. Count every edge for label ownership. Check adjacency,
+scope and fallback depth per list for layout, including nested lists.
+Protected guards need their own layout proof.
+
+Guarded dispatches and fallthrough dispatches share the same action
+walk. Only descend through branches that can capture a break. Stage
+each explicit edge to the enclosing block and discard the current arm's
+edges on rejection. Finish grouping equal destinations before changing
+edge styles. If the switch ends at the block's continuation, these edges
+can use an ordinary switch break. If a suffix remains outside the switch,
+keep the explicit label and its reference count. Detached continuations
+cannot supply this proof for nested exits.
+
 ## Projected optional-call continuations
 
 The nullish projection owns the original branch transfers and selects one
