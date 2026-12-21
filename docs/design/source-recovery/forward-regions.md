@@ -116,6 +116,12 @@ checks edge ownership and chooses the published interval. No condition
 is re-evaluated and each terminal retains its original payload. Straight
 arms already follow their sole successor and need no special scheduling.
 
+A shared cut with one incoming edge per arm can also hide a decision.
+Use the decision bit from either arm, including behind a linear prefix.
+The two summaries must name the same physical landing and account for
+every outstanding entry there. Swapping the root edges changes which
+arm is laid out first without changing the coverage requirement.
+
 ### Nested normal continuations
 
 A forward decision can contain a fork whose two paths meet before the

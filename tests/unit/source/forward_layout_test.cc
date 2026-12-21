@@ -825,6 +825,38 @@ void ClosedArmWithPrivateJoin() {
   }
 }
 
+void MixedCorridorLanding() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    // Both arms contribute exactly one normal edge to 6. The private
+    // test after 1 can instead execute 4 and terminate at 5.
+    std::vector<Targets> edges{{1,2},{3,{}},{6,{}},{6,4},{5,{}},{},{}};
+    if (mask & 1) std::swap(edges[0][0],edges[0][1]);
+    if (mask & 2) std::swap(edges[3][0],edges[3][1]);
+    auto graph = Graph(edges);
+    if (mask & 4) graph.ops[5].operation = analysis::ValueThrow{};
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.scopes.empty() && layout.order[6] == ControlNodeId{6});
+    Check(layout.decisions == std::vector<ForwardDecisionRegion>{{0,6,true}});
+    Check(layout.order[1].value == *edges[0][0] && !plan.nodes[5].next);
+    Check(plan.nodes[0].next == ControlId{6});
+
+    // An excluded terminal breaks the proof even though the normal
+    // frontier and both original indegrees are unchanged.
+    std::array<std::uint8_t,7> pinned{};
+    pinned[5] = 1;
+    const auto blocked = BuildForwardControlView(view,roots,{},{},{},pinned);
+    VerifyForwardControlView(view,roots,blocked);
+    ExecutePlan(graph,blocked);
+    for (auto region : blocked.forward_regions->layout.decisions)
+      Check(region.first || region.end <= 2);
+  }
+}
+
 void MixedPrivateLanding() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 32; ++mask) {
@@ -1985,6 +2017,7 @@ int main() {
   SharedLandingWithEarlierEntry();
   ClosedDecisionArm();
   ClosedArmWithPrivateJoin();
+  MixedCorridorLanding();
   MixedPrivateLanding();
   SiblingDecisionJoins();
   SequentialDecisionJoins();
