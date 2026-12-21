@@ -797,3 +797,18 @@ physical edge ID in the existing slot. Its decision is the parent of the
 edge's block. Commit therefore retires the proven transfer without a
 second scan or a new per-statement index. Forwarding uses the same
 boundary check before treating an elided guard as consumed.
+
+### Loop completion through nested regions
+
+The existing lexical walk marks labelled transfers whose nearest break
+owner is a loop in a spare completion bit. When the direct tail proof
+misses, the local transfer walk stops at the first loop inside the target
+block. A switch, a rewritten owner or reaching the target first prevents
+shortening. Compare the loop's projected normal successor with the
+target's successor. Statements remaining inside the loop are skipped on
+both paths. A sibling after the loop must still block the rewrite.
+
+The loop-to-target path accepts ordinary blocks, decisions and simple
+try/catch without finally. Cleanup inside the loop stays on the original
+abrupt path, including iterator close. This proof never moves a result
+write across cleanup and does not allocate a second successor table.
