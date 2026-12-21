@@ -155,10 +155,9 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // Explicit lexical and cleanup orders always take precedence.
   // A nested transfer fixes the ready order, but does not forbid
   // contracting a disjoint interval in that already established order.
-  const bool direct_regions = !scope && groups.offsets.empty();
-  const bool terminal_regions = direct_regions && exits.empty();
+  const bool terminal_regions = !scope && groups.offsets.empty() && exits.empty();
   const bool projected = graph.Kind() == ControlViewKind::kProjection;
-  const bool separate_completions = projected && entries.size() > 1 && direct_regions;
+  const bool separate_completions = projected && entries.size() > 1;
   enum Terminal : std::uint32_t { kUnknown, kBlocked, kTree, kLinear, kSelected };
   // Before assignment position is scratch. A unique unvisited predecessor
   // chain from a ready branch cannot enter a cycle. Cache both acceptance
@@ -375,6 +374,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // its storage for the first completion reached without another test.
   // A normal leaf may be an implicit transfer to a different component.
   // Keep those corridors available for early return/break/continue.
+  // Capture ordering links every capture to its declaration within one
+  // checked component. Save that identity before owner becomes scratch.
+  // Other activations cannot enter or leave the constrained component.
+  const auto capture_owner = scope ? owner[scope->declaration.value] : std::nullopt;
   auto& linear_completion = owner;
   const ControlNodeId terminal_exit{static_cast<std::uint32_t>(size)};
   struct Slice {
@@ -391,7 +394,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     // Anchors own their original labels. A nested landing already
     // contributes to the physical entry census, so an interior with
     // both a local arc and a nested entry cannot be absorbed.
-    const bool eligible = direct_regions && !blocked(id) && !nested.IsAnchor(id) &&
+    bool eligible = (!capture_owner || owner[id.value] != capture_owner) &&
+        !blocked(id) && !nested.IsAnchor(id) &&
         node.arc_count <= analysis::kMaxNormalSuccessors && ControlCompletions(node).AllowsLinearRegion(node);
     if (separate_completions) {
       if (!node.arc_count) linear_completion[id.value] = id.value;
@@ -407,6 +411,13 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         linear_completion[id.value] = linear_completion[child.value];
       if(target!=at+1){require_label(target);++forest.transfer_count;}
       if (!eligible) continue;
+      // Group membership is an ordered activation path. Check the
+      // landing as well as interior nodes. Each accepted child has
+      // already established the same invariant for its own edges.
+      if (!groups.offsets.empty() && !std::ranges::equal(groups.At(id), groups.At(child))) {
+        eligible = false;
+        continue;
+      }
       if (target == at + 1 && pending[child.value].value == 1 && ends[target])
         body = slice(target);
       else other = child;
@@ -490,8 +501,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         const auto arm = slice(stop + 1);
         if (arm.exit == terminal_exit && arm.end < candidate.end) {
           const auto sibling = result.order[arm.end];
-          if ((!publish || graph.Successors(sibling).arc_count == analysis::kMaxNormalSuccessors) &&
-              can_resume(sibling, arm.end)) {
+          // With an adjacent final landing, a straight sibling has no
+          // nonadjacent edges. A transfer in that slice witnesses a
+          // decision even behind a prefix of linear evaluation sites.
+          if ((!publish || slice(arm.end).transfers != 0) && can_resume(sibling, arm.end)) {
             candidate = {arm.end, arm.transfers + 1, sibling};
             publish = true;
           }

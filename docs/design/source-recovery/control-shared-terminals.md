@@ -186,6 +186,22 @@ Loop projection replay preserves the same interval identities. The
 execution oracle emits the selected guard directions and compares node,
 edge and fault traces against the original graph.
 
+## Lexical boundaries in a forward forest
+
+The ready walk retains all capture and activation ordering constraints.
+Each deferred capture adds a placement dependency to its declaration.
+Cross-component dependencies are rejected during that walk. Before
+reusing the component column for projected completion facts, save the
+declaration's component by value. Leave that component to the lexical
+planner. In the reverse census each remaining site reads its original
+component before writing its own completion fact.
+
+A grouped interval is eligible only when the ordered activation groups
+agree on every physical edge, including the edge to the landing. A failed
+comparison invalidates that site's summary without destroying its child
+summaries. The census compares at most two outgoing paths per eligible
+site and stores no additional per-vertex memberships.
+
 ## Independent guard cuts
 
 A maximal decision can end at a pinned landing or have a nonadjacent
@@ -224,8 +240,9 @@ still participate in the same selection check.
 
 When both arms compose, retain the maximal summary for outer decisions.
 At publication, if the first arm is entirely abrupt and the second arm
-itself starts a decision with a real continuation, expose the latter as
-the next sibling. Its entry was proved private during composition, and
+contains a decision with a real continuation, expose the latter as
+the next sibling. With an adjacent final landing, a nonadjacent transfer
+in the second arm proves there is a branch even after a linear prefix. Its entry was proved private during composition, and
 the earlier arm cannot reach it. Only the first arm's internal transfers
 and the root's direct edge are retired at this cut. The next iteration
 owns the remaining transfers. Each rank is visited at most once per

@@ -634,6 +634,86 @@ void NestedExitDecisionBoundaries() {
   }
 }
 
+void LocalActivationBoundaries() {
+  // A deferred declaration must keep its enclosing scope. The other
+  // component has no path to that declaration, in either root order.
+  const auto forest = Graph({{1,2},{4,{}},{3,{}},{4,{}},{},{6,7},{8,{}},{8,{}},{}});
+  const ControlGraphView view(forest);
+  const analysis::WorkBlockId captures[]{{2},{3}};
+  for (bool reverse : {false,true}) {
+    std::array roots{ControlNodeId{0},ControlNodeId{5}};
+    if (reverse) std::swap(roots[0],roots[1]);
+    const auto plan = BuildForwardControlView(view,roots,{},ForwardCaptureScopeDemand{{1},captures});
+    VerifyForwardControlView(view,roots,plan);
+    const auto& regions = *plan.forward_regions;
+    const auto& layout = regions.layout;
+    Check(layout.targets[1] && !layout.targets[7] && !layout.targets[8]);
+    Check(layout.decisions.size() == 1);
+    const auto start = reverse ? 0U : 5U;
+    Check(layout.decisions.front() == ForwardDecisionRegion{start,start + 3,true});
+    for (unsigned i = 0; i < roots.size(); ++i)
+      ExecutePlan(forest,plan,roots[i].value,regions.entries[i]);
+  }
+
+  // In a projected view the component column becomes completion
+  // scratch. The declaration is visited before the earlier activation
+  // in reverse order, and its old component must still be protected.
+  const auto phased = Graph({{1,2},{4,{}},{3,{}},{4,{}},{},{6,7},{8,{}},{8,{}},{9,10},{},{}});
+  const ControlGraphView physical(phased);
+  std::vector<ControlVertex> nodes;
+  std::vector<ControlLink> links;
+  for (unsigned i = 0; i < physical.NodeCount(); ++i) nodes.push_back(physical.Node({i}));
+  for (unsigned i = 0; i < physical.ArcCount(); ++i) links.push_back(physical.Arc({i}));
+  const ControlGraphView projected(ControlProjection{phased.revision,phased.cfg_revision,nodes,links});
+  const std::array entries{ControlNodeId{5},ControlNodeId{0}};
+  const auto mixed = BuildForwardControlView(projected,entries,{},ForwardCaptureScopeDemand{{1},captures});
+  VerifyForwardControlView(projected,entries,mixed);
+  const auto& recovered = mixed.forward_regions->layout;
+  Check(recovered.targets[1] && recovered.decisions.size() == 2);
+  Check(recovered.decisions[0] == ForwardDecisionRegion{0,3,true});
+  Check(recovered.decisions[1] == ForwardDecisionRegion{3,6,false});
+  for (unsigned i = 0; i < entries.size(); ++i)
+    ExecutePlan(phased,mixed,entries[i].value,mixed.forward_regions->entries[i]);
+
+  // Equal membership sets in a different priority order do not prove
+  // identical activations. Check both an interior and the landing.
+  const auto diamond = Graph({{1,2},{3,{}},{3,{}},{}});
+  const ControlGraphView normal(diamond);
+  const std::array root{ControlNodeId{0}};
+  for (auto changed : {1U,3U,4U}) {
+    ForwardOrderGroupIndex groups;
+    groups.count = 2;
+    groups.offsets = {0,2,4,6,8};
+    groups.groups = {{0},{1},{0},{1},{0},{1},{0},{1}};
+    if (changed < 4) std::swap(groups.groups[changed*2],groups.groups[changed*2+1]);
+    const auto plan = BuildForwardControlView(normal,root,{},{},groups.View());
+    VerifyForwardControlView(normal,root,plan);
+    ExecutePlan(diamond,plan);
+    const auto& layout = plan.forward_regions->layout;
+    if (changed == 4) {
+      Check(layout.scopes.empty() && layout.decisions.size() == 1);
+      Check(layout.decisions.front() == ForwardDecisionRegion{0,3,true});
+    } else {
+      Check(layout.decisions.empty() && layout.targets[2]);
+    }
+  }
+}
+
+void GuardBeforeLinearPrefix() {
+  // Keep the prefix after the early return, outside the decision arms.
+  const auto graph = Graph({{1,2},{},{3,{}},{4,5},{6,{}},{6,{}},{}});
+  const ControlGraphView view(graph);
+  const std::array roots{ControlNodeId{0}};
+  const auto plan = BuildForwardControlView(view,roots);
+  VerifyForwardControlView(view,roots,plan);
+  ExecutePlan(graph,plan);
+  const auto& layout = plan.forward_regions->layout;
+  Check(layout.scopes.empty() && layout.decisions.size() == 2);
+  Check(layout.decisions[0] == ForwardDecisionRegion{0,2,true});
+  Check(layout.decisions[1] == ForwardDecisionRegion{3,6,true});
+  Check(plan.nodes[0].next == ControlId{2} && plan.nodes[2].next == ControlId{3});
+}
+
 void SequentialGuardCuts() {
   const std::array roots{ControlNodeId{0}};
   // Each guard has a private effect and an abrupt completion. The
@@ -1382,6 +1462,8 @@ int main() {
   SharedDecisionBoundaries();
   ProjectedCompletionPreference();
   NestedExitDecisionBoundaries();
+  LocalActivationBoundaries();
+  GuardBeforeLinearPrefix();
   SequentialGuardCuts();
   OpenSiblingGuard();
   MixedDecisionBoundaries();
