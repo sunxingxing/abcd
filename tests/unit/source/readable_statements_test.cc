@@ -3368,6 +3368,30 @@ void CheckExitLadder() {
   Check(text.find("exit") == std::string::npos);
   Check(text.find("} else if (false)") != std::string::npos);
   Check(text.find("} else {") == text.rfind("} else {") && text.find("} else {") != std::string::npos);
+  // A single hit can have multiple outgoing edges without making the
+  // enclosing miss path any deeper. Keep both effects inside the hit.
+  auto multi = t;
+  const auto leaf = static_cast<unsigned>(multi.statements.size());
+  const auto leaf_scope = static_cast<unsigned>(multi.scopes.size());
+  const auto multi_offset = static_cast<unsigned>(multi.children.size());
+  multi.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+  multi.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+  multi.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+  multi.statements[3].statement = BlockStmt{{3},multi_offset,1};
+  multi.children.insert(multi.children.end(),{{leaf},{leaf+3},{leaf+4}});
+  multi.statements.push_back({IfStmt{{count},{leaf+1},StmtId{leaf+2}},{0}});
+  multi.statements.push_back({BlockStmt{{leaf_scope},count+2,2},{0}});
+  multi.statements.push_back({BlockStmt{{leaf_scope+1},multi_offset+1,2},{0}});
+  multi.statements.push_back({DebuggerStmt{},{0}});
+  multi.statements.push_back({BreakStmt{{1},LabelId{0}},{0}});
+  const auto closed = Plan(multi);
+  Check(closed.statements[1].omit_label && closed.statements[2].branch == ReadableBranch::kElseLink &&
+        closed.statements[5].omit_break && closed.statements[leaf+4].omit_break);
+  const auto chained = Print(multi);
+  Check(chained.find("exit") == std::string::npos && chained.find("} else if (false)") != std::string::npos);
+  // A normally completing leaf must still reach the later predicates.
+  multi.statements[leaf+4].statement = DebuggerStmt{};
+  Check(!Plan(multi).statements[1].omit_label);
   // A try body can own the same ladder without moving the fallback
   // or duplicating cleanup. Chain length alone must not veto this form.
   auto guarded = t;

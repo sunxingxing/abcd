@@ -1660,7 +1660,12 @@ struct Continuations {
         const auto count = tests.size()-start;
         if (!FlatMissPath(parent,list,end,count,[&](unsigned i, StmtId item) {
           const auto& [test, choice] = tests[start+i];
-          if (item != test || choice.terminal || choice.exits != 1) return false;
+          if (item != test) return false;
+          // TerminalChoice already proved every leaf bypasses this
+          // miss path. The decision remains inside its original arm,
+          // regardless of the number of edges it contributes.
+          if (choice.terminal) return choice.branch == Style::kElseSuffix;
+          if (choice.exits != 1) return false;
           if (choice.branch == Style::kElseSuffix && Row(test).join_next) return true;
           const auto* branch = Get<IfStmt>(test);
           return branch && choice.branch == Style::kKeep && !OnlyExit(choice.Arm(*branch),id);
@@ -1782,7 +1787,9 @@ struct Continuations {
         }
       }
       if (!safe || tests.empty() || tests.size() + extra_exits + removed[key] != uses[key]) continue;
-      const bool flat = !extra_exits && linked_children && ladder && tests.size() > 1;
+      // Count edges for ownership, lists for layout. Local choices must
+      // also form flat lists. Separate protected guards have no such proof.
+      const bool flat = guards.empty() && linked_children && ladder && tests.size() > 1;
       if (!flat && tests.size() + retained_guards + facts[id.value].depth > 10) continue;
       if (keep_scope && tests.front().first == At(*block,0)) {
         const auto& [head,choice] = tests.front();
