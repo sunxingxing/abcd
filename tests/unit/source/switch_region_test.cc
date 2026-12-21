@@ -36,7 +36,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 }
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
-  kAbruptCase, kAbruptDefault, kSideEntry, kCompetingExits, kRejectFirst, kRejectMiddle, kRejectLast
+  kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kCompetingExits, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
@@ -182,6 +182,14 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         }
       }
       if (!shared_default && !before) bind(miss,code.size());
+      if (targets == Targets::kPrivateSuffix) {
+        // The final key and default each have an effect before their
+        // shared action. Earlier keys skip the action entirely.
+        op(abc::Opcode::kDEBUGGER);
+        bind(exits.back(), code.size());
+        exits.pop_back();
+        op(abc::Opcode::kDEBUGGER);
+      }
       if (targets == Targets::kAbruptDefault) {
         op(abc::Opcode::kLDUNDEFINED);
         op(abc::Opcode::kRETURN);
@@ -342,6 +350,19 @@ void MultipleCompletions() {
     }
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(chain,control)));
     VerifiedTree(chain,control,Take<EvaluationPlan>(BuildEvaluationPlan(chain)));
+  }
+}
+void PrivateDispatchSuffix() {
+  for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,3,false,Targets::kPrivateSuffix);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 1 && proof.clauses.size() == 3);
+    Check(proof.clauses[0].test && proof.clauses[1].test && !proof.clauses[2].test);
+    const auto miss = proof.clauses[1].test->miss;
+    Check(proof.clauses[2].body == graph.edges[miss.value].target);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
   }
 }
 void IndependentSideEntry() {
@@ -562,6 +583,7 @@ int main() {
   Labels();
   SharedCaseEntries();
   MultipleCompletions();
+  PrivateDispatchSuffix();
   IndependentSideEntry();
   IndependentLayouts();
   OrderedComparisons();

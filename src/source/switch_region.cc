@@ -672,6 +672,39 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       dispatch_clause[b] = c;
       case_stamp[b] = root + 1;
     }
+    // A suffix of the comparisons may close over a private join
+    // before the switch follow. A join without a case key cannot be
+    // entered by two different clauses. Keep the entire SESE suffix
+    // in default instead, including evaluation on the incoming miss.
+    // The real follow and physical dominance, not a proposed lexical
+    // exit, must prove the boundary. No new case comparisons are made.
+    if (exit && follow && exit->value == follow->value && !dom.entry_reaches_cycle &&
+        count > 3 && !v.proof.clauses.back().test) {
+      for (auto c = first + 2; c + 1 < first + count; ++c) {
+        const auto header = v.proof.clauses[c].test->block.value;
+        const auto join = post.nodes[header].parent;
+        if (!join || join->value >= n || join == follow ||
+            dom.nodes[join->value].parent != BlockId{header} ||
+            case_stamp[join->value] == root + 1 || v.proof.blocks[join->value]) continue;
+        const auto miss = v.proof.clauses[c-1].test->miss;
+        const auto entry = g.edges[miss.value].target;
+        // Undo only the suffix of the contiguous dispatch log. The
+        // ordinary body walk below must still prove every edge, even
+        // for a split miss corridor or an aliased suffix destination.
+        while (claimed && work[claimed-1] != entry.value)
+          v.proof.blocks[work[--claimed]].reset();
+        Require(claimed);
+        v.proof.blocks[work[--claimed]].reset();
+        for (auto k = c; k < first + count; ++k)
+          if (const auto body = v.proof.clauses[k].body) case_stamp[body->value] = 0;
+        v.proof.clauses.resize(c);
+        v.proof.clauses.push_back({{}, entry});
+        case_stamp[entry.value] = root + 1;
+        dispatch_clause[entry.value] = c;
+        count = c - first + 1;
+        break;
+      }
+    }
     // A return or throw can hide a join from the switch root's
     // postdominator tree. Each case is still a single-entry region up
     // to its first non-dominated successor. Claim only a unique normal
@@ -731,9 +764,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
             }
             continue;
           }
-          if (discover && corridors[target].incoming > 1 &&
+          if (corridors[target].incoming > 1 &&
               !dom.Dominates({body->value}, {target})) {
-            claim_follow(target);
+            // A known follow has already been handled above. A second
+            // join inside a clause needs ordinary structural recovery.
+            if (discover) claim_follow(target);
+            else withdraw = true;
             continue;
           }
           if (v.proof.blocks[target]) {
