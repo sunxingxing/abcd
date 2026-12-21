@@ -464,6 +464,103 @@ void IndirectContributors() {
   }
 }
 
+// Small acyclic graphs only. Compute depth by deleting each vertex
+// and testing reachability. Check arm ownership independently by
+// counting physical entries into the slice before the disputed cut.
+template <std::size_t N>
+void CheckCutOwnership(const std::vector<Targets>& edges, unsigned target,
+                       const analysis::ValueProgram& graph,
+                       const std::array<std::uint32_t,N>& counts) {
+  std::array<std::uint8_t,N> roots{};
+  std::array<std::uint32_t,N> depths{};
+  for (unsigned id = 0; id < N; ++id) roots[id] = counts[id] == 0;
+  for (unsigned omit = 0; omit < N; ++omit) {
+    std::array<bool,N> reachable{};
+    const auto visit = [&](auto&& self, unsigned id) -> void {
+      if (id == omit) return;
+      reachable[id] = true;
+      for (auto to : edges[id]) if (to) self(self,*to);
+    };
+    for (unsigned id = 0; id < N; ++id) if (roots[id]) visit(visit,id);
+    for (unsigned id = 0; id < N; ++id) if (!reachable[id]) ++depths[id];
+  }
+  const ControlAnalysisDomain domain(ControlGraphView{graph}, roots, counts, depths);
+  const auto proof = ReachingConditions::Analyze(domain, {0}, {target}, std::pmr::get_default_resource());
+  Require(proof);
+  const auto slice = [&](unsigned start) {
+    std::array<bool,N> seen{};
+    const auto visit = [&](auto&& self, unsigned id) -> void {
+      seen[id] = true;
+      if (id != target) for (auto to : edges[id]) if (to) self(self,*to);
+    };
+    visit(visit,start);
+    return seen;
+  };
+  const auto inside = slice(0);
+  for (unsigned id = 1; id < N; ++id) {
+    bool eligible = inside[id] && id != target && counts[id] == 1 && edges[id][1];
+    bool bypass = false, separate = false;
+    if (eligible) for (auto arm : edges[id]) {
+      const auto seen = slice(*arm);
+      eligible &= *arm != target && seen[target];
+      unsigned entries = 0;
+      for (unsigned from = 0; from < N; ++from) {
+        if (seen[from] && from != target) {
+          bypass |= !edges[from][0];
+          continue;
+        }
+        for (auto to : edges[from]) if (to && *to != target && seen[*to]) ++entries;
+      }
+      separate |= entries == 1;
+    }
+    Require(proof->PrivateJoin(id,target) == (eligible && bypass && separate));
+  }
+}
+
+// The last predicate of (0 || 1) reaches a shared arm at 2 and a
+// fallback diamond at 3. Its internal merge at 6 is harmless unless
+// the other arm also enters 6. Mirror the predicates and diamond to
+// exercise both discovery orders for cached successors.
+void DecisionCutOwnership() {
+  std::vector<Targets> edges(10);
+  edges[0] = {1,2};
+  edges[1] = {2,3};
+  edges[2] = {7,8};
+  edges[3] = {4,5};
+  edges[4] = edges[5] = {6,{}};
+  edges[6] = {7,{}};
+  const std::array<std::uint8_t,10> roots{1};
+  auto* memory = std::pmr::get_default_resource();
+  for (const bool cross : {false,true}) {
+    edges[8] = cross ? Targets{6,9} : Targets{9,{}};
+    const std::array<std::uint32_t,10> depths{1,2,2,3,4,4,cross ? 2U : 4U,2,3,4};
+    for (unsigned mask = 0; mask < 16; ++mask) {
+      auto variant = edges;
+      for (unsigned id = 0; id < 4; ++id)
+        if (mask & (1U << id)) std::swap(variant[id][0],variant[id][1]);
+      const auto graph = Graph(variant);
+      std::array<std::uint32_t,10> counts{};
+      for (const auto& edge : graph.edges) ++counts[edge.target.value];
+      CheckCutOwnership(variant,7,graph,counts);
+      const ControlAnalysisDomain domain(ControlGraphView{graph}, roots, counts, depths);
+      const ControlAnalysisDomain unindexed_depth(ControlGraphView{graph}, roots, counts);
+      auto proof = ReachingConditions::Analyze(domain, {0}, {7}, memory);
+      const auto conservative = ReachingConditions::Analyze(unindexed_depth, {0}, {7}, memory);
+      Require(proof && proof->PrivateJoin(1,7) == !cross);
+      Require(conservative && !conservative->PrivateJoin(1,7));
+      Require(!proof->AppliesTo(unindexed_depth) && !proof->PrivateJoin(1,6));
+      proof->Reset();
+      Require(proof->Extend({0},{7}) && proof->PrivateJoin(1,7) == !cross);
+      if (!cross) {
+        const ControlId entry{0};
+        const auto plan = BuildControlSkeleton(graph, {&entry,1});
+        VerifyControlSkeleton(ControlGraphView{graph}, {&entry,1}, plan);
+        Require(plan.nodes[0].decision && plan.nodes[0].decision->join == ControlId{7});
+      }
+    }
+  }
+}
+
 // Enumerate all forward graphs on five vertices with distinct ordered
 // branches. The oracle enumerates paths, without borrowing DFS summaries.
 void CheckReachingPaths() {
@@ -530,6 +627,7 @@ void CheckReachingPaths() {
       }
       const auto region = ReachingConditions::Analyze(indexed, {0}, {target}, std::pmr::get_default_resource());
       Require(region.has_value() == (reachable && closed));
+      if (region) CheckCutOwnership(edges,target,graph,indegree);
       if (!plan) continue;
       has_candidate = true;
       for (unsigned id = 0; id < n; ++id) {
@@ -928,6 +1026,7 @@ void Check(std::uint32_t count) {
 int main() {
   ConditionalContinuation();
   IndirectContributors();
+  DecisionCutOwnership();
   CheckReachingPaths();
   CaptureBoundaries();
   NestedDecisionSlots();

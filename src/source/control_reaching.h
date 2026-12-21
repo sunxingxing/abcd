@@ -4,6 +4,8 @@
 #ifndef ABCD_SOURCE_CONTROL_REACHING_H_
 #define ABCD_SOURCE_CONTROL_REACHING_H_
 
+#include <algorithm>
+#include <limits>
 #include <memory_resource>
 #include <optional>
 #include <span>
@@ -23,25 +25,28 @@ class ControlAnalysisDomain final {
   // StructuralRecovery also lends the physical indegrees from the same
   // checked adjacency. Standalone predicate queries need no region proof.
   ControlAnalysisDomain(ControlGraphView graph, std::span<const std::uint8_t> roots,
-                        std::span<const std::uint32_t> incoming = {})
-      : graph_(graph), roots_(roots), incoming_(incoming),
+                        std::span<const std::uint32_t> incoming = {},
+                        std::span<const std::uint32_t> depths = {})
+      : graph_(graph), roots_(roots), incoming_(incoming), depths_(depths),
         revision_(graph.Revision()), cfg_(graph.CfgRevision()) {}
   ControlAnalysisDomain(const ControlAnalysisDomain&) = delete;
   ControlAnalysisDomain& operator=(const ControlAnalysisDomain&) = delete;
   bool Current() const {
     return graph_.Revision() == revision_ && graph_.CfgRevision() == cfg_ &&
         graph_.NodeCount() == roots_.size() &&
-        (incoming_.empty() || incoming_.size() == roots_.size());
+        (incoming_.empty() || incoming_.size() == roots_.size()) &&
+        (depths_.empty() || (Indexed() && depths_.size() == roots_.size()));
   }
   bool Indexed() const { return !incoming_.empty(); }
   std::uint32_t Incoming(ControlNodeId id) const { return incoming_[id.value]; }
+  std::span<const std::uint32_t> Depths() const { return depths_; }
   bool Entry(ControlNodeId id) const { return roots_[id.value] != 0; }
   const ControlGraphView& Graph() const { return graph_; }
 
  private:
   ControlGraphView graph_;
   std::span<const std::uint8_t> roots_;
-  std::span<const std::uint32_t> incoming_;
+  std::span<const std::uint32_t> incoming_, depths_;
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_;
 };
@@ -131,6 +136,8 @@ class ReachingConditions final {
  private:
   enum class Role : std::uint8_t { kNone, kHeader, kGuard, kIndirectGuard };
   struct Row {
+    // Before publication this slot holds the minimum dominator depth
+    // below the cut. An accepted binding always owns its target instead.
     std::uint32_t target = 0;
     Role role = Role::kNone;
     std::uint8_t outcome = 0;
@@ -144,7 +151,7 @@ class ReachingConditions final {
     std::uint8_t result = 0;
     bool direct : 1 = false;
     bool all_arms_hit : 1 = true;
-    bool private_tree : 1 = false;
+    bool single_entry : 1 = false;
     bool private_branch : 1 = false;
     bool private_hit : 1 = false;
 
@@ -181,13 +188,20 @@ class ReachingConditions final {
     }
     if (domain_.Indexed()) {
       balance += node.arc_count;
-      frame.private_tree = !header && domain_.Incoming(id) == 1;
-      frame.private_branch = frame.private_tree && node.arc_count == analysis::kMaxNormalSuccessors;
+      frame.single_entry = !header && domain_.Incoming(id) == 1;
+      frame.private_branch = frame.single_entry && node.arc_count == analysis::kMaxNormalSuccessors;
     }
     row.query = query_;
     row.outcome = kPending;
+    if (row.role == Role::kNone) row.target = std::numeric_limits<std::uint32_t>::max();
     stack_.push_back(frame);
     return true;
+  }
+
+  void MergeDepth(ControlNodeId parent, const Row& child) {
+    auto& row = rows_[parent.value];
+    if (row.role == Role::kNone)
+      row.target = child.role == Role::kNone ? std::min(row.target, child.target) : 0;
   }
 
   // A header arm contributes to the target's reaching disjunction iff
@@ -226,7 +240,7 @@ class ReachingConditions final {
           if (!Enter(child, false, balance)) return false;
         } else {
           if (row.outcome == kPending) return false;
-          frame.private_tree = false;
+          MergeDepth(frame.id, row);
           frame.Include(row.outcome);
         }
         continue;
@@ -249,10 +263,26 @@ class ReachingConditions final {
       // nearer join. Count actual arcs once, including cached children.
       if (frame.id == header)
         return balance == 0 && frame.all_arms_hit && result == (kHit | kBypass) && incoming > 1;
-      const bool private_tree = frame.private_tree;
+      // At the first edge leaving v's dominance subtree, the child's
+      // immediate dominator is a strict ancestor of v. Its depth is
+      // therefore <= depth(v). The minimum over proper descendants
+      // detects that escape even when both arms merge inside the cut.
+      // Without dominance data only single-predecessor trees qualify.
+      bool closed = false;
+      if (row.role == Role::kNone) {
+        const auto depths = domain_.Depths();
+        if (!depths.empty()) {
+          const auto depth = depths[frame.id.value];
+          closed = frame.single_entry && row.target > depth;
+          row.target = std::min(row.target, depth);
+        } else {
+          if (!frame.single_entry) row.target = 0;
+          closed = row.target != 0;
+        }
+      }
       stack_.pop_back();
-      stack_.back().private_hit |= private_tree && (result & kHit);
-      stack_.back().private_tree &= private_tree;
+      stack_.back().private_hit |= closed && (result & kHit);
+      MergeDepth(stack_.back().id, row);
       stack_.back().Include(result);
     }
     return false;
