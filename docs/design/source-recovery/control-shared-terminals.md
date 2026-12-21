@@ -32,10 +32,12 @@ serve a hit.
 Layout failure is never memoized. Each retry rechecks the current task
 stops, scope, predicate decisions and physical ownership. Only the initial
 affected list is a stable input to the new placement. Drop any later
-extensions, including their guard roles, before reporting that list. If
-discarded guards have contributed to the shared dominance-ancestor marks,
-clear the union and rebuild it lazily from retained claims. No additional
-per-node storage or graph traversal is needed to replay a single cut.
+extensions, including their guard roles, before reporting that list.
+Index contributions in commit order. The first contribution to reach a
+dominator marks it as initial or extended. A retry clears only indexed
+extension paths, stopping at an initial mark or a previously cleared
+ancestor. The retained prefix stays indexed. Changing the physical cut
+clears both classes before the next query.
 
 ## Normal completions after relocation
 
@@ -416,7 +418,7 @@ An earlier guard can carry a separate depth constraint. A later query
 can still consume a closed suffix when it contains no committed guard
 or header. Closure guarantees that V dominates every hidden vertex.
 The first query needing this check marks the dominator ancestors of
-published contributions, using the existing lifting table and one bit
+published contributions, using the existing lifting table and two bits
 in each eight-byte reaching row. An abrupt leaf needs only its own
 role. Each update stops at an already marked ancestor, and subsequent
 queries index only newly published contributions. Speculative DFS
