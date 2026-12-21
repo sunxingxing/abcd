@@ -460,7 +460,8 @@ void PrivateCompletionPlacement() {
     const ControlGraphView view(graph);
     const auto layout = BuildForwardLayout(view, {0});
     Check(layout.order[2].value == 3 && !layout.targets[3]);
-    Check(layout.scopes.size() + 1 == baseline.scopes.size());
+    Check(layout.scopes.empty() && layout.decisions == std::vector<ForwardDecisionRegion>{{0,4,true}});
+    Check(layout.order[4] == ControlNodeId{4});
     VerifyForwardLayout(view, {0}, layout);
     const ControlNodeId root{0};
     const auto plan = BuildForwardControlView(view, {&root, 1});
@@ -486,8 +487,17 @@ void PrivateCompletionCorridors() {
     ExecutePlan(graph, plan);
   };
   check(Graph({{1, 2}, {4, 3}, {4, {}}, {5, {}}, {}, {6, {}}, {}}), true);
-  // Both candidate corridors have a second predecessor at their common tail.
-  check(Graph({{1, 2}, {4, 3}, {5, {}}, {5, {}}, {5, {}}, {}}), false);
+  // Neither corridor is private in isolation. The enclosing region
+  // nevertheless owns all three entries to the common tail.
+  const auto joined = Graph({{1, 2}, {4, 3}, {5, {}}, {5, {}}, {5, {}}, {}});
+  const ControlGraphView view(joined);
+  const std::array roots{ControlNodeId{0}};
+  const auto plan = BuildForwardControlView(view,roots);
+  VerifyForwardControlView(view,roots,plan);
+  ExecutePlan(joined,plan);
+  const auto& layout = plan.forward_regions->layout;
+  Check(layout.scopes.empty() && layout.decisions == std::vector<ForwardDecisionRegion>{{0,5,true}});
+  Check(plan.nodes[0].next == ControlId{5} && !plan.nodes[1].next);
   // Node 5 already saw the entry edge. Its one outstanding edge from 3
   // cannot make it a private completion. Node 2 waits behind node 1.
   check(Graph({{5, 6}, {4, 3}, {4, {}}, {5, {}}, {}, {}, {1, 2}}), false, 3);
@@ -509,8 +519,9 @@ void PrivateTerminalTrees() {
     const auto& layout = plan.forward_regions->layout;
     Check(layout.order[2].value == 3 && !layout.targets[3]);
     Check(layout.order[7].value == 2 && layout.order[8].value == 4);
-    Check(layout.scopes.size() == 2 && layout.decisions.size() == 1);
-    Check(layout.decisions.front() == ForwardDecisionRegion{2,7});
+    Check(layout.scopes.empty() && layout.decisions.size() == 1);
+    Check(layout.decisions.front() == ForwardDecisionRegion{0,8,true});
+    Check(plan.nodes[0].next == ControlId{4} && plan.nodes[2].next == std::nullopt);
     for (unsigned id : {3U,5U}) {
       const auto& row = plan.nodes[id];
       Check(row.arms && row.next == (id == 3 ? std::optional{ControlId{5}} : std::nullopt));
@@ -710,6 +721,41 @@ void DeferredPrivateLanding() {
     ExecutePlan(shared,retained);
     const auto& original = retained.forward_regions->layout;
     Check(original.order[2].value == *edges[0][1]);
+  }
+}
+
+void ClosedArmWithPrivateJoin() {
+  // The first arm has its own shared tail and an early abrupt exit.
+  // Nothing in it can resume at the sibling or any of its descendants.
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    std::vector<Targets> edges{{1,2},{3,4},{8,9},{6,{}},{5,7},{6,{}},
+                               {},{},{10,{}},{10,{}},{}};
+    if (mask & 1) std::swap(edges[1][0],edges[1][1]);
+    if (mask & 2) std::swap(edges[4][0],edges[4][1]);
+    auto graph = Graph(edges);
+    if (mask & 4) graph.ops[6].operation = analysis::ValueThrow{};
+    if (mask & 8) graph.ops[7].operation = analysis::ValueThrow{};
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.scopes.empty() && layout.local_joins == std::vector<ForwardLocalJoin>{{1,6}});
+    Check(layout.decisions == std::vector<ForwardDecisionRegion>{{0,7,true},{7,10,true}});
+    Check(plan.nodes[0].next == ControlId{2} && plan.nodes[1].next == ControlId{6});
+    Check(!plan.nodes[6].next && !plan.nodes[7].next);
+    auto invalid = plan;
+    invalid.nodes[6].next = ControlId{2};
+    Refuses([&]{VerifyForwardControlView(view,roots,invalid);},ControlError::kInvalidGraph);
+
+    // A pinned join prevents the arm from claiming the whole prefix.
+    std::array<std::uint8_t,11> pinned{};
+    pinned[6] = 1;
+    const auto blocked = BuildForwardControlView(view,roots,{},{},{},pinned);
+    VerifyForwardControlView(view,roots,blocked);
+    ExecutePlan(graph,blocked);
+    Check(blocked.forward_regions->layout.order[2] == ControlNodeId{2});
   }
 }
 
@@ -1870,6 +1916,7 @@ int main() {
   PrivateFanIn();
   NestedPrivateLandings();
   DeferredPrivateLanding();
+  ClosedArmWithPrivateJoin();
   MixedPrivateLanding();
   SiblingDecisionJoins();
   SequentialDecisionJoins();
