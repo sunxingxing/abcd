@@ -34,8 +34,8 @@ away, including repeated comparisons with reversed operands.
 
 A dispatch can own multiple shared continuations. The ordinary follow
 is still the code after the entire region. Each additional landing owns
-a separate body up to its next dominance frontier. An edge into a case
-entry remains subject to the original ordered fall-through proof.
+a separate body up to its next dominance frontier. Adjacent case entries
+retain their original ordered fall-through proof.
 
 * Try a closed comparison suffix first. A private join reached before any
   backedge can stay in the default body when the preceding cases have
@@ -60,6 +60,23 @@ entry remains subject to the original ordered fall-through proof.
 * External entries, incompatible activation boundaries and unproved
   fall-through orders still prevent recovery. A branch into the middle
   of a shared body cannot stand in for an edge to its entry.
+
+### Shared continuations with their own case keys
+
+The same body may be selected by nonadjacent keys, or reached from a
+nonadjacent case and from dispatch. Native fall-through would execute
+intervening actions. Keep each test in place and lift the shared body
+to the continuation list. The matching port retains its own edge program
+even when two keys now break to the same destination. A case arriving
+through a body edge still executes only that edge's program.
+
+The ownership log groups the bodies in clause order. Propagate the move
+to later keyed entries in one pass, stopping at existing shared tails or
+the outer follow. Require an exact landing and compatible loop owner.
+Reject the move before changing ownership if it would enter a body interior,
+cross a backedge, traverse a default, or leave no keyed action in the
+switch. After lifting, recheck the remaining ordered case layout and
+validate every jump against its physical match or transfer edge.
 
 The block worklist doubles as an ownership log. Each clause traverses
 only its own appended suffix. Withdrawal clears exactly the candidate's
