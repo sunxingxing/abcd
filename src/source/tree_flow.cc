@@ -746,6 +746,9 @@ class FlowCheck {
     const auto& clauses = sequences_.Block(syntax->body);
     Require(clauses.child_count >= region.clause_count, Error::kSequence);
     std::optional<analysis::EdgeId> default_exit;
+    // Check the emitted order independently of the planner's reverse
+    // layout pass. Empty labels must all reach the same physical body.
+    std::optional<analysis::WorkBlockId> pending_match, default_body;
     switch_statements_[index] = statement;
     for (std::uint32_t c = 0; c < region.clause_count; ++c) {
       const auto& expected = proof.clauses[region.first_clause + c];
@@ -761,6 +764,14 @@ class FlowCheck {
       if (expected.test) {
         const auto& t = *expected.test;
         Require(t.discriminant_on_left, Error::kControl);
+        const auto target = graph_.edges[t.match.value].target;
+        if (expected.entry_break) {
+          Require(!pending_match && !expected.body && region.follow == target,
+                  Error::kControl);
+        } else {
+          Require(!pending_match || *pending_match == target, Error::kControl);
+          pending_match = target;
+        }
         const auto* placed = std::get_if<ExprId>(
             &tree_.operations[*placements_[t.branch.value]].node);
         Require(placed && *placed == *clause->condition, Error::kPlacement);
@@ -785,17 +796,34 @@ class FlowCheck {
         else edges_->Consume(t.miss, BlockStmt{}, empty);
         const auto& cmp = SwitchComparison(tree_, *clause);
         (void)cmp;
-      } else Require(!clause->matched && !clause->missed, Error::kPlacement);
+      } else {
+        Require(!clause->matched && !clause->missed, Error::kPlacement);
+        Require(!default_body && expected.body && !expected.entry_break,
+                Error::kControl);
+        default_body = expected.body;
+      }
+      if (expected.body) {
+        Require(!pending_match || pending_match == expected.body, Error::kControl);
+        pending_match.reset();
+      }
       if (const auto entry = SwitchClauseEntry(expected, graph_.blocks.size())) {
         Require(pending < tasks_.size(), Error::kResourceLimit);
         tasks_[pending++] = {*entry, clause->body, 0};
       } else
         Require(body.child_count == 0, Error::kSequence);
     }
+    Require(!pending_match && !(default_body && default_exit), Error::kControl);
     auto at = region.entry;
+    auto cursor = region.first_clause;
+    const auto end = cursor + region.clause_count;
     while (true) {
       const auto& block = graph_.blocks[at.value];
       const auto test = switch_tests_[at.value];
+      if (cursor < end && !proof.clauses[cursor].test) ++cursor;
+      if (test) {
+        Require(cursor < end && *test == cursor, Error::kControl);
+        ++cursor;
+      }
       if (at != region.entry)
         for (std::uint32_t o = 0; o < block.op_count; ++o) {
           const analysis::OpId op{block.first_op.value + o};
@@ -811,8 +839,12 @@ class FlowCheck {
       const auto next = graph_.edges[edge.value].target;
       if (!proof.blocks[next.value] ||
           proof.blocks[next.value]->region != index ||
-          proof.blocks[next.value]->clause)
+          proof.blocks[next.value]->clause) {
+        if (cursor < end && !proof.clauses[cursor].test) ++cursor;
+        Require(cursor == end && (default_body ? default_body : region.follow) == next,
+                Error::kControl);
         break;
+      }
       at = next;
     }
     // Matched arms still terminate or fall through only to their proved
