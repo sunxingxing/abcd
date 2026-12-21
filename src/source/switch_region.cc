@@ -403,9 +403,14 @@ bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
         if (next == owner) continue;
         // Private prefixes may share an abrupt suffix. The suffix
         // itself must close under this same check, in forward order.
-        if (!next || next->region != owner->region || !next->tail ||
-            (owner->tail && *owner->tail >= *next->tail) ||
-            tails[*next->tail].value != target) return false;
+        if (!next || next->region != owner->region) return false;
+        if (next->clause) {
+          // A keyed landing has not yet been assigned its tail slot.
+          // Lifting or ordered fall-through must prove the final order.
+          const auto& clause = proof.clauses[*next->clause];
+          if (!clause.test || clause.body != WorkBlockId{target}) return false;
+        } else if (!next->tail || (owner->tail && *owner->tail >= *next->tail) ||
+                   tails[*next->tail].value != target) return false;
       }
       continue;
     }
@@ -443,42 +448,61 @@ struct KeyedBody {
   std::uint8_t edge = 0;
   bool active = false;
 };
-void LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
+bool LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
                             const DominatorTree& dom, SwitchRegions& proof, SwitchRegion& region,
                             std::span<const std::uint32_t> claimed,
-                            std::span<const WorkBlockId> conflicts,
+                            std::span<const WorkBlockId> conflicts, bool mixed,
                             std::vector<std::uint32_t>& stack,
                             std::vector<KeyedBody>& bodies) {
   const auto first = region.first_clause;
   const auto end = first + region.clause_count;
   const auto root = region.entry.value;
   const auto index = proof.blocks[root]->region;
-  bodies.assign(region.clause_count,{});
+  // Existing tails need scheduling only if one enters a keyed body.
+  // Give them the slots immediately after the clause range.
+  const auto existing = mixed ? static_cast<std::uint32_t>(region.tails.size()) : 0U;
+  bodies.assign(region.clause_count+existing,{});
+  const auto entry_of = [&](std::uint32_t c) -> std::optional<WorkBlockId> {
+    if (c >= end) return region.tails[c-end];
+    return proof.clauses[c].body;
+  };
   const auto body = [&](std::uint32_t c) -> KeyedBody& { return bodies[c-first]; };
   for (std::uint32_t i = 0; i < claimed.size(); ++i) {
     const auto id = claimed[i];
-    const auto c = proof.blocks[id]->clause;
-    if (c && proof.clauses[*c].body == WorkBlockId{id}) body(*c).cursor = i;
+    const auto& owner = *proof.blocks[id];
+    if (owner.clause && proof.clauses[*owner.clause].body == WorkBlockId{id})
+      body(*owner.clause).cursor = i;
+    if (mixed && owner.tail && region.tails[*owner.tail] == WorkBlockId{id})
+      body(end+*owner.tail).cursor = i;
   }
   // Reuse the drained frontier heap. Only the dependency closure of
   // conflicting landings needs a traversal. No second CFG is allocated.
   stack.clear();
   std::uint32_t count = 0;
-  for (auto seed = conflicts.size(); seed-- > 0;) {
-    const auto entry = conflicts[seed];
-    const auto& owner = proof.blocks[entry.value];
-    // A contracted default may have reclaimed a formerly keyed suffix.
-    if (!owner || owner->region != index || !owner->clause) continue;
-    const auto start = *owner->clause;
-    if (!proof.clauses[start].test || proof.clauses[start].body != entry ||
-        body(start).finish != kRejected) continue;
+  for (auto seed = conflicts.size()+existing; seed-- > 0;) {
+    std::uint32_t start;
+    if (seed >= conflicts.size()) {
+      start = end + static_cast<std::uint32_t>(seed-conflicts.size());
+    } else {
+      const auto entry = conflicts[seed];
+      const auto& owner = proof.blocks[entry.value];
+      // A contracted default may have reclaimed a formerly keyed suffix.
+      if (!owner || owner->region != index || !owner->clause) continue;
+      start = *owner->clause;
+      if (!proof.clauses[start].test || entry_of(start) != entry) continue;
+    }
+    if (body(start).finish != kRejected) continue;
     stack.push_back(start);
     body(start).active = true;
     while (!stack.empty()) {
       const auto c = stack.back();
       auto& row = body(c);
-      if (row.cursor == kRejected) return;
-      if (row.cursor == claimed.size() || proof.blocks[claimed[row.cursor]]->clause != c) {
+      if (row.cursor == kRejected) return false;
+      const auto in_body = [&](std::uint32_t id) {
+        const auto& owner = *proof.blocks[id];
+        return c < end ? owner.clause == c : owner.tail == c-end;
+      };
+      if (row.cursor == claimed.size() || !in_body(claimed[row.cursor])) {
         row.finish = count++;
         row.active = false;
         stack.pop_back();
@@ -494,17 +518,18 @@ void LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
       const auto target = graph.edges[edge].target;
       if (forest.backedges[edge]) {
         if (proof.blocks[target.value] != proof.blocks[claimed[row.cursor]] &&
-            !EnclosingContinue(forest,dom,root,edge)) return;
+            !EnclosingContinue(forest,dom,root,edge)) return false;
         continue;
       }
       if (target == region.follow || target == region.enclosing_exit) continue;
       const auto& next = proof.blocks[target.value];
-      if (!next || next->region != index) return;
-      if (next->tail || next->clause == c) continue;
-      if (!next->clause) return;
-      const auto child = *next->clause;
-      const auto& clause = proof.clauses[child];
-      if (!clause.test || clause.body != target || body(child).active) return;
+      if (!next || next->region != index) return false;
+      if (next->tail && !mixed) continue;
+      if (next->Dispatch()) return false;
+      const auto child = next->tail ? end+*next->tail : *next->clause;
+      if (child == c) continue;
+      if ((child < end && !proof.clauses[child].test) ||
+          entry_of(child) != target || body(child).active) return false;
       if (body(child).finish != kRejected) continue;
       body(child).active = true;
       stack.push_back(child);
@@ -513,29 +538,36 @@ void LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
   // Reverse finishing order places every lifted predecessor before its
   // successors. Leave comparisons and their edge programs in place.
   bool retained = false;
-  for (auto c = first; c < end; ++c) {
-    auto& slot = body(c).finish;
-    if (slot != kRejected) slot = count-1-slot;
-    else retained |= proof.clauses[c].test && proof.clauses[c].body;
-  }
+  for (auto c = first; c < end; ++c)
+    retained |= body(c).finish == kRejected && proof.clauses[c].test && proof.clauses[c].body;
   // A switch reduced to nothing but transfers loses the source grouping.
-  if (!count || !retained) return;
-  region.tails.insert(region.tails.begin(),count,WorkBlockId{});
-  for (auto c = first; c < end; ++c) {
-    const auto slot = body(c).finish;
+  if (count == existing || !retained) return false;
+  // Save old entries only for an interleaved layout. The ordinary
+  // keyed-only path still writes its lifted prefix in place.
+  if (mixed) {
+    stack.resize(existing);
+    for (std::uint32_t i = 0; i < existing; ++i) stack[i] = region.tails[i].value;
+    region.tails.resize(count);
+  } else region.tails.insert(region.tails.begin(),count,WorkBlockId{});
+  for (auto c = first; c < end+existing; ++c) {
+    auto& slot = body(c).finish;
     if (slot == kRejected) continue;
-    auto& clause = proof.clauses[c];
-    region.tails[slot] = *clause.body;
-    clause.body.reset();
+    slot = count-1-slot;
+    if (c < end) {
+      region.tails[slot] = *proof.clauses[c].body;
+      proof.clauses[c].body.reset();
+    } else region.tails[slot] = {stack[c-end]};
   }
   for (const auto id : claimed) {
     auto& owner = *proof.blocks[id];
-    if (owner.tail) *owner.tail += count;
-    else if (owner.clause && body(*owner.clause).finish != kRejected) {
+    if (owner.tail) {
+      owner.tail = mixed ? body(end+*owner.tail).finish : *owner.tail+count;
+    } else if (owner.clause && body(*owner.clause).finish != kRejected) {
       owner.tail = body(*owner.clause).finish;
       owner.clause.reset();
     }
   }
+  return true;
 }
 
 // Independent landing sites can exchange lexical positions without
@@ -1022,7 +1054,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
             std::span(v.proof.clauses).subspan(first,count),[&](const auto& clause) {
               return clause.test && g.edges[clause.test->match.value].target == *exit;
             }));
-    bool withdraw = false, terminal_scope = false;
+    bool withdraw = false, terminal_scope = false, mixed = false;
     std::vector<WorkBlockId> tails;
     frontier.clear();
     // An abrupt suffix cannot supply a normal follow. Drain its DAG
@@ -1119,9 +1151,17 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
             continue;
           }
           if (case_stamp[target] == root + 1) {
-            if (owner.tail) { withdraw = true; break; }
-            const auto c = *owner.clause;
             const auto destination = dispatch_clause[target];
+            if (owner.tail) {
+              if (!v.proof.clauses[destination].test || forest.backedges[edge]) {
+                withdraw = true;
+                break;
+              }
+              mixed = true;
+              keyed_conflicts.push_back({target});
+              continue;
+            }
+            const auto c = *owner.clause;
             if (destination < c && v.proof.clauses[c].test && v.proof.clauses[destination].test) {
               // A default can move to its successor. A keyed source
               // cannot move before another test to obtain fall-through.
@@ -1208,6 +1248,27 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const bool closed = !withdraw && (!needs_closure ||
         ClosedBodyLoops(g,forest,dom,v.proof,root,exit,enclosing_exit,tails,owned));
     if ((!tails.empty() || enclosing_exit) && !closed) withdraw = true;
+    // The continuation may be owned by surrounding control or start another
+    // switch, but it cannot belong to the tests or bodies being emitted here.
+    Require(withdraw || !exit || !v.proof.blocks[exit->value] ||
+            v.proof.blocks[exit->value]->region != region);
+    // A forward join reached outside the switch belongs to the surrounding
+    // region. Expose its normal completion to the same control planner that
+    // assigns the surrounding arms and their continuation.
+    const bool shared_follow = exit && !dom.Dominates({root}, {exit->value}) &&
+        !dom.Dominates({exit->value}, {root}) && forest.owners[root] == forest.owners[exit->value];
+    SwitchRegion candidate{{root},exit,disc,first,count,shared_follow,std::move(tails)};
+    candidate.enclosing_exit = enclosing_exit;
+    // A diagnostic outer stop cannot prove that all lifted case
+    // actions stay inside the branch. A real outer join can.
+    const bool can_lift = closed && (!shared_follow || outer_join);
+    if (can_lift && keyed_conflicts.empty())
+      PreferNativeBreak(g,v.proof,candidate,owned,frontier);
+    else if (can_lift) {
+      const bool lifted = LiftKeyedContinuations(g,forest,dom,v.proof,candidate,
+          owned,keyed_conflicts,mixed,frontier,keyed_bodies);
+      if (mixed && !lifted) withdraw = true;
+    } else if (mixed) withdraw = true;
     if (withdraw) {
       // A side entry or unproved activation boundary invalidates just
       // this region. Restore ordinary planning before port discovery.
@@ -1220,26 +1281,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       v.proof.clauses.resize(first);
       continue;
     }
-    // The continuation may be owned by surrounding control or start another
-    // switch, but it cannot belong to the tests or bodies being emitted here.
-    Require(!exit || !v.proof.blocks[exit->value] ||
-            v.proof.blocks[exit->value]->region != region);
-    // A forward join reached outside the switch belongs to the surrounding
-    // region. Expose its normal completion to the same control planner that
-    // assigns the surrounding arms and their continuation.
-    const bool shared_follow = exit && !dom.Dominates({root}, {exit->value}) &&
-        !dom.Dominates({exit->value}, {root}) && forest.owners[root] == forest.owners[exit->value];
-    v.proof.regions.push_back({{root}, exit, disc, first, count, shared_follow, std::move(tails)});
-    v.proof.regions.back().enclosing_exit = enclosing_exit;
     corridors[root].terminal_scope = terminal_scope && closed;
-    // A diagnostic outer stop cannot prove that all lifted case
-    // actions stay inside the branch. A real outer join can.
-    if (!closed || (shared_follow && !outer_join)) continue;
-    if (keyed_conflicts.empty())
-      PreferNativeBreak(g,v.proof,v.proof.regions.back(),owned,frontier);
-    else
-      LiftKeyedContinuations(g,forest,dom,v.proof,v.proof.regions.back(),
-                             owned,keyed_conflicts,frontier,keyed_bodies);
+    v.proof.regions.push_back(std::move(candidate));
   }
   Require(!v.proof.regions.empty());
   const auto clause_count = v.proof.clauses.size();
