@@ -1133,6 +1133,20 @@ void IncrementalBypassOwnership() {
     Require(proposals.Begin({11},{14}) && proposals.Proof().Follow(11,15) == 14);
     Require(!proposals.Proof().Follow(4,15) && !proposals.Proof().Follow(0,15));
     Require(proposals.Extend({0},{9}) && !summary.walked_left && !summary.walked_right);
+    // Reverse the ownership. The retained header must still prevent
+    // sealing 3 after rolling back both indexed and unindexed extensions.
+    Require(proposals.Begin({4},{7}));
+    for (unsigned retry = 0; retry < 3; ++retry) {
+      summary = {};
+      Require(proposals.Extend({11},{14}));
+      Require(proposals.Extend({0},{9}) && summary.walked_left && !summary.walked_right);
+      Require(proposals.Begin({4},{7}) && proposals.Proof().Follow(4,15) == 7);
+      Require(!proposals.Proof().Follow(11,15) && !proposals.Proof().Follow(0,15));
+    }
+    // A full change of seed releases the previously retained ancestors.
+    summary = {};
+    Require(proposals.Begin({11},{14}) && proposals.Extend({0},{9}));
+    Require(!summary.walked_left && !summary.walked_right);
     // An outside contribution to the cut at 9 invalidates header 1.
     // Count the physical bypass query, not just its final outcome.
     struct Physical {

@@ -160,12 +160,13 @@ class ReachingConditions final {
 
  private:
   enum class Role : std::uint8_t { kNone, kHeader, kGuard, kIndirectGuard };
+  enum class Claim : std::uint8_t { kNone, kInitial, kExtension };
   struct Row {
     // Scratch depth for an unowned vertex, target for a guard, region
     // index for a published header. Keep the per-vertex row compact.
     std::uint32_t slot = 0;
     Role role : 2 = Role::kNone;
-    std::uint8_t contains_claim : 1 = false;
+    Claim claim : 2 = Claim::kNone;
     std::uint8_t outcome = 0;
     std::uint16_t query = 0;
   };
@@ -175,27 +176,28 @@ class ReachingConditions final {
   // ownership conflict discovered while placing a particular layout.
   void RestoreInitial(std::size_t keep) {
     if (indexed_ > keep) {
-      // Later claims can share ancestors with retained guards. Clear
-      // the union and let UnclaimedSuffix lazily rebuild the prefix.
-      for (std::size_t i = 0; i < indexed_; ++i) MarkAncestors(affected_[i],false);
-      indexed_ = 0;
+      // Contributions are indexed in commit order. The first owner of
+      // a shared ancestor survives every rollback to the initial cut.
+      while (indexed_ > keep) MarkAncestors(affected_[--indexed_],Claim::kNone,keep != 0);
     }
     for (auto id : std::span{affected_}.subspan(keep)) rows_[id.value].role = Role::kNone;
     regions_.resize(keep ? 1 : 0);
     affected_.resize(keep);
-    committed_ = keep;
+    committed_ = initial_ = keep;
     first_affected_ = 0;
   }
   // A closed suffix contains only dominance descendants. Mark the
   // ancestors of each accepted guard/header once, stopping at shared
   // paths. Reset walks the same paths in reverse state. The open DFS
   // can append speculative guards, so never index past committed_.
-  void MarkAncestors(ControlNodeId id, bool value) {
+  void MarkAncestors(ControlNodeId id, Claim claim, bool retain_initial = false) {
     const auto parents = domain_.Parents();
     for (auto at = id.value; at < rows_.size(); at = parents[at]) {
       auto& row = rows_[at];
-      if (row.contains_claim == value) break;
-      row.contains_claim = value;
+      if (claim == Claim::kNone) {
+        if (row.claim == Claim::kNone || (retain_initial && row.claim == Claim::kInitial)) break;
+      } else if (row.claim != Claim::kNone) break;
+      row.claim = claim;
     }
   }
   bool UnclaimedSuffix(ControlNodeId id) {
@@ -204,8 +206,11 @@ class ReachingConditions final {
     // The caller already checked this vertex's role. An abrupt leaf
     // has no descendants and cannot justify materializing the index.
     if (indexed_ < committed_ && !graph_.Successors(id).arc_count) return true;
-    while (indexed_ < committed_) MarkAncestors(affected_[indexed_++],true);
-    return !rows_[id.value].contains_claim;
+    while (indexed_ < committed_) {
+      const auto owner = indexed_ < initial_ ? Claim::kInitial : Claim::kExtension;
+      MarkAncestors(affected_[indexed_++],owner);
+    }
+    return rows_[id.value].claim == Claim::kNone;
   }
   struct Region {
     ControlNodeId continuation;
@@ -408,7 +413,7 @@ class ReachingConditions final {
   std::pmr::vector<ControlNodeId> affected_;
   std::uint16_t query_ = 0;
   std::pmr::vector<Frame> stack_;
-  std::size_t first_affected_ = 0, committed_ = 0, indexed_ = 0;
+  std::size_t first_affected_ = 0, committed_ = 0, indexed_ = 0, initial_ = 0;
 };
 // Bound to a single immutable region tree and its exact analysis view.
 // Lexical follow choices do not enter the first physical cut proof. Reuse
@@ -424,19 +429,18 @@ class ReachingProposals final {
   bool Begin(ControlNodeId header, ControlNodeId target) {
     if (!proof_.domain_.Current()) return false;
     if (header_ == header && target_ == target) {
-      proof_.RestoreInitial(initial_);
-      return initial_ != 0;
+      proof_.RestoreInitial(proof_.initial_);
+      return proof_.initial_ != 0;
     }
     proof_.Reset();
     header_ = header;
     target_ = target;
-    initial_ = 0;
     if (!proof_.ExtendDominated(header,target,boundaries_)) return false;
-    initial_ = proof_.Affected().size();
+    proof_.initial_ = proof_.Affected().size();
     return true;
   }
   bool Extend(ControlNodeId header, ControlNodeId target) {
-    return initial_ && proof_.ExtendDominated(header,target,boundaries_);
+    return proof_.initial_ && proof_.ExtendDominated(header,target,boundaries_);
   }
   const ReachingConditions& Proof() const { return proof_; }
 
@@ -445,7 +449,6 @@ class ReachingProposals final {
   const Boundaries& boundaries_;
   std::optional<ControlNodeId> header_;
   ControlNodeId target_{};
-  std::size_t initial_ = 0;
 };
 }  // namespace abcd::source
 #endif
