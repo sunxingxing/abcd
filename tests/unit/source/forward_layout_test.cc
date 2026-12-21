@@ -270,7 +270,7 @@ std::uint64_t Verify(const std::vector<Targets>& targets) {
       for (auto i = tree.first; i < tree.end; ++i) {
         const auto id = layout.order[i].value;
         const auto& node = direct.nodes[id];
-        if (!tree.resumes && node.arms && node.next) output["guards"].push_back({id,node.next->value});
+        if ((!tree.resumes || i != tree.first) && node.arms && node.next) output["guards"].push_back({id,node.next->value});
       }
     }
   }
@@ -555,6 +555,35 @@ void PrivateTerminalTrees() {
     VerifyForwardControlView(shared_view,roots,retained);
     ExecutePlan(shared,retained);
     Check(retained.forward_regions->layout.order[2].value == 2);
+  }
+}
+
+void MixedDecisionBoundaries() {
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    std::vector<Targets> edges{{1,4},{2,3},{},{4,{}},{}};
+    for (unsigned i = 0; i < 2; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    auto graph = Graph(edges);
+    if (mask & 4) graph.ops[graph.blocks[2].first_op.value].operation = analysis::ValueThrow{};
+    const ControlGraphView view(graph);
+    const std::array roots{ControlNodeId{0}};
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.decisions.size() == 1 && layout.decisions[0] == ForwardDecisionRegion{0,4,true});
+    Check(layout.scopes.empty() && plan.nodes[0].next == ControlId{4});
+    Check(plan.nodes[1].arms && !plan.nodes[1].next);
+    // All physical targets still match, but the normal path would
+    // execute the opposite return/throw before the common continuation.
+    auto bad = plan;
+    auto& branch = bad.nodes[1];
+    branch.next = ControlId{2};
+    (edges[1][0] == 2 ? branch.arms->taken : branch.arms->fallthrough).reset();
+    Refuses([&]{VerifyForwardControlView(view,roots,bad);},ControlError::kInvalidGraph);
+    bad = plan;
+    bad.nodes[2].next = ControlId{4};
+    Refuses([&]{VerifyForwardControlView(view,roots,bad);},ControlError::kInvalidGraph);
   }
 }
 
@@ -1191,6 +1220,9 @@ int main() {
   PrivateCompletionCorridors();
   PrivateTerminalTrees();
   SharedDecisionBoundaries();
+  MixedDecisionBoundaries();
+  Verify({{1,7},{2,3},{},{4,5},{7,{}},{6,{}},{7,{}},{}});
+  Verify({{4,1},{3,2},{},{4,{}},{}});
   Verify({{1,4},{2,3},{4,{}},{4,{}},{5,{}},{}});
   Verify({{4,1},{3,2},{4,{}},{4,{}},{5,{}},{}});
   Verify({{1,2},{4,3},{4,{}},{5,6},{},{7,8},{},{},{}});

@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';import {execFileSync} from 'node:child_process';
 const rows=execFileSync(process.argv[2],{encoding:'utf8',maxBuffer:16*1024*1024}).trim().split('\n').filter(x=>x.startsWith('{')).map(JSON.parse);
-let cases=0,mutations=0,peakDepth=0,trees=0,guards=0,joins=0;
+let cases=0,mutations=0,peakDepth=0,trees=0,guards=0,joins=0,mixed=0;
 for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit: {\n',depth=0;
  const ends = new Map(row.trees ?? []), follows = new Map(row.guards ?? []), cuts = new Map(row.joins ?? []);
  for(let i=0;i<row.order.length;++i){const n=row.order[i];if(row.targets[n]!==null){source+='}\n';--depth;}
@@ -13,6 +13,7 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
     if (cut !== undefined) {
       assert.equal(row.order[end], cut);
       ++joins;
+      if (row.order.slice(i,end).some(id => !row.edges[id].length)) ++mixed;
     }
     const pending = [n], remaining = new Set(row.order.slice(i,end));
     ++trees;
@@ -68,7 +69,7 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
  }
 }
 assert(mutations>0);
-assert(trees>0 && guards>0 && joins>0);
+assert(trees>0 && guards>0 && joins>0 && mixed>0);
 
 let nestedCases = 0;
 for (const {order, anchor, openings, ends, continuations} of rows.filter(row => row.nested)) {
@@ -149,4 +150,4 @@ for (const {order, anchor, openings, ends, continuations} of rows.filter(row => 
   }
 }
 assert(nestedCases > 0);
-console.log(JSON.stringify({graphs:rows.length,cases,nestedCases,trees,guards,joins,mutations,peakDepth,scope:'forward layout and original edge events; not decompiler integration'}));
+console.log(JSON.stringify({graphs:rows.length,cases,nestedCases,trees,guards,joins,mixed,mutations,peakDepth,scope:'forward layout and original edge events; not decompiler integration'}));

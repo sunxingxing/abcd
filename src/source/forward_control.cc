@@ -90,7 +90,8 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
   // Scope ends are forward branch destinations. Close before emitting the
   // target, so its operations remain owned once outside the labelled block.
   PhaseArena scratch;
-  std::pmr::vector<std::uint32_t> heights(&scratch);
+  struct Arm { std::uint32_t height; bool resumes; };
+  std::pmr::vector<Arm> arms(&scratch);
   std::size_t component=0,tree=0;
   for(std::uint32_t at=0;at<size;++at) {
     if(at==regions.components[component].first+regions.components[component].count) {
@@ -104,59 +105,57 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
     if (tree < regions.layout.decisions.size() && regions.layout.decisions[tree].first == at) {
       const auto region = regions.layout.decisions[tree++];
       const auto end = region.end;
-      // A shared continuation stays in the enclosing sequence. Its
-      // edge events still belong to the original branch or arm tail.
-      // Normal fallthrough leaves the arm, even when a wrapper closes
-      // at the same position. Only append() may link the root's next.
-      if (region.resumes) {
-        const auto join = regions.layout.order[end];
-        for (auto i = at; i < end; ++i) {
-          const auto part = regions.layout.order[i];
-          const auto site = view.Node(part);
-          auto& row = plan.nodes[part.value];
-          const auto child = [&](std::uint32_t e) -> std::optional<ControlId> {
-            const auto target = view.Arc({site.first_arc.value + e}).target;
-            if (target == join) return {};
-            return ControlId{target.value};
-          };
-          if (site.arc_count == 1) row.next = child(0);
-          else row.arms = ControlArms{child(0),child(1)};
-        }
-        at = end - 1;
-        continue;
-      }
-      // The root terminates the current sequence. All inner children
-      // are already original nodes. Keep both edge identities for phi
-      // copies instead of allocating wrappers and transfer ports.
-      // Reverse preorder reduces whole subtrees without a node index.
-      // Both arms terminate, so neither needs a bounded continuation.
+      // The normal continuation stays outside this interval and may
+      // close a wrapper. Only append() can install the root's successor.
+      // Reverse preorder consumes each child once, including mixed arms
+      // with a terminal branch and a path to the continuation.
+      const auto join = region.resumes ? regions.layout.order[end] : ControlNodeId{static_cast<std::uint32_t>(size)};
       for (auto i = end; i-- > at;) {
         const auto part = regions.layout.order[i];
         const auto site = view.Node(part);
-        const auto target = [&](std::uint32_t edge) {
-          return ControlId{view.Arc({site.first_arc.value + edge}).target.value};
-        };
         auto& row = plan.nodes[part.value];
-        if (!site.arc_count) heights.push_back(1);
-        else if (site.arc_count == 1) row.next = target(0);
-        else {
-          Require(heights.size() >= 2);
-          auto left = heights.back();
-          heights.pop_back();
-          auto right = heights.back();
-          if (target(0).value != regions.layout.order[i+1].value) std::swap(left,right);
-          const auto choice = ChooseTerminalLayout(left,right,std::min(left,right));
-          heights.back() = choice.height;
+        const auto target = [&](std::uint32_t e) -> std::optional<ControlId> {
+          const auto id = view.Arc({site.first_arc.value + e}).target;
+          if (id == join) return {};
+          return ControlId{id.value};
+        };
+        if (!site.arc_count) {
+          arms.push_back({1,false});
+        } else if (site.arc_count == 1) {
+          row.next = target(0);
+          if (!row.next) arms.push_back({1,true});
+        } else {
           row.arms = ControlArms{target(0),target(1)};
-          if (choice.use_follow) {
-            auto& follow = left > right ? row.arms->taken : row.arms->fallthrough;
-            row.next = follow;
-            follow.reset();
+          const auto consume = [&](std::optional<ControlId> child) -> Arm {
+            if (!child) return {0,true};
+            Require(!arms.empty());
+            const auto result = arms.back();
+            arms.pop_back();
+            return result;
+          };
+          // The ready order need not match the branch polarity.
+          const bool reversed = row.arms->fallthrough && i + 1 < end &&
+              row.arms->fallthrough->value == regions.layout.order[i+1].value;
+          auto left = consume(reversed ? row.arms->fallthrough : row.arms->taken);
+          auto right = consume(reversed ? row.arms->taken : row.arms->fallthrough);
+          if (reversed) std::swap(left,right);
+          const bool deeper_left = left.height > right.height;
+          const auto nested = deeper_left ? right : left;
+          const auto choice = ChooseTerminalLayout(left.height,right.height,nested.height);
+          // A guard's body must terminate on every path. Otherwise it
+          // could run the opposite arm before reaching the outer join.
+          const bool follow = choice.use_follow && !nested.resumes && !(i == at && region.resumes);
+          if (follow) {
+            auto& child = deeper_left ? row.arms->taken : row.arms->fallthrough;
+            row.next = child;
+            child.reset();
           }
+          arms.push_back({follow ? choice.height : 1U + std::max(left.height,right.height),
+                          left.resumes || right.resumes});
         }
       }
-      Require(heights.size() == 1);
-      heights.clear();
+      Require(arms.size() == 1 && arms.back().resumes == region.resumes);
+      arms.clear();
       at = end - 1;
       continue;
     }
@@ -245,42 +244,41 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
       if (tree < layout.decisions.size() && layout.decisions[tree].first == rank) {
         const auto region = layout.decisions[tree++];
         const auto end = region.end;
-        // The interval checker proves that these physical edges form
-        // a single tree. Compare every mapped child and placed edge
-        // against the input. A lexical follow can replace exactly
-        // one arm, and must reach that arm's original destination.
-        for (auto i = rank; i < end; ++i) {
+        // Reconstruct normal reachability from physical arcs in reverse
+        // order. Reuse the visitation byte: 1 is abrupt, 2 can resume.
+        // A lexical follow is safe only after an entirely abrupt arm.
+        for (auto i = end; i-- > rank;) {
           const auto part = layout.order[i];
           const ControlId owner{part.value};
-          if (i != rank) {
-            Require(!seen[part.value]);
-            seen[part.value] = 1;
-          }
+          if (i != rank) Require(!seen[part.value]);
           const auto& row = plan.nodes[part.value];
           const auto site = view.Node(part);
           Require(row.block.value == part.value && !row.decision &&
                   std::holds_alternative<std::monostate>(row.synthetic) &&
                   row.arms.has_value() == (site.arc_count == 2));
-          if (region.resumes) {
-            if (row.arms && i != rank) Require(!row.next);
-          } else if (row.arms) {
-            const auto children = unsigned(row.arms->taken.has_value()) +
-                unsigned(row.arms->fallthrough.has_value()) + unsigned(row.next.has_value());
-            Require(children == 2);
-          } else Require(row.next.has_value() == (site.arc_count == 1));
+          if (!site.arc_count) Require(!row.next);
+          const bool outer = i == rank && region.resumes;
+          const bool follow = row.arms && row.next && !outer;
+          if (follow) Require(row.arms->taken.has_value() != row.arms->fallthrough.has_value());
+          bool resumes = false;
           for (std::uint32_t e = 0; e < site.arc_count; ++e) {
             const analysis::EdgeId edge{site.first_arc.value + e};
             const auto arc = view.Arc({edge.value});
             const auto arm = row.arms ? (e ? row.arms->fallthrough : row.arms->taken) : std::nullopt;
-            const auto child = row.arms && region.resumes ? arm : (arm ? arm : row.next);
+            const auto child = !row.arms || (follow && !arm) ? row.next : arm;
             const bool joins = region.resumes && arc.target == layout.order[end];
             if (joins) Require(!child);
-            else Require(child == ControlId{arc.target.value});
+            else Require(child == ControlId{arc.target.value} && seen[arc.target.value]);
+            const bool reaches = joins || seen[arc.target.value] == 2;
+            if (follow && arm) Require(!reaches);
+            resumes |= reaches;
             const auto placement = row.arms ? (e ? EdgePlacement::kFallthrough : EdgePlacement::kTaken) :
                 (joins ? EdgePlacement::kJoin : EdgePlacement::kNext);
             Require(plan.edges[edge.value] == PlacedEdge{edge,owner,placement});
           }
+          seen[part.value] = resumes ? 2 : 1;
         }
+        Require((seen[id.value] == 2) == region.resumes);
         rank = end;
         if (!region.resumes) break;
         cursor = node.next;

@@ -263,17 +263,29 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         // one label and one jump, has no external outgoing arc, and removing
         // it from the later queue cannot break any fallthrough.
         std::optional<ControlNodeId> adjacent;
-        if (!selected && terminal_regions && !store && head < tail && local == size && !blocked(id) &&
+        if (!selected && terminal_regions && !store && (head < tail || open_joins) &&
+            local == size && !blocked(id) &&
             node.arc_count == analysis::kMaxNormalSuccessors && ControlCompletions(node).AllowsLinearRegion(node)) {
           const auto a = graph.Arc(node.first_arc).target;
           const auto b = graph.Arc({node.first_arc.value + 1}).target;
-          const auto left = terminal(a);
-          // Preserve the original first eligible straight return.
-          if (left == kLinear) adjacent = a;
-          else {
-            const auto right = terminal(b);
-            if (right == kLinear || (left == kBlocked && right == kTree)) adjacent = b;
-            else if (left == kTree) adjacent = a;
+          if (head == tail) {
+            // A ready linear continuation can otherwise drain an open
+            // join before the opposite terminal arm. Keep that arm
+            // private and contiguous regardless of branch polarity.
+            if (pending[a.value].value == 1 && pending[b.value].value == 1 &&
+                !blocked(a) && !blocked(b)) {
+              if (terminal(a) != kBlocked) adjacent = a;
+              else if (terminal(b) != kBlocked) adjacent = b;
+            }
+          } else {
+            const auto left = terminal(a);
+            // Preserve the original first eligible straight return.
+            if (left == kLinear) adjacent = a;
+            else {
+              const auto right = terminal(b);
+              if (right == kLinear || (left == kBlocked && right == kTree)) adjacent = b;
+              else if (left == kTree) adjacent = a;
+            }
           }
         }
         const auto visit = [&](ControlNodeId target, bool continuation) {
@@ -383,14 +395,21 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       } else if (body.end == at + 1 || position[other.value] != body.end) {
         body.end = 0;
       } else {
-        // A guard can target the exclusive continuation directly.
-        // Otherwise both disjoint arms must prove the same exit.
+        // Unify only normal completions. A return or throw contributes
+        // no normal target and retains its own vertex and payload.
         ++body.transfers;
         if (body.exit != other) {
           const auto sibling = slice(body.end);
-          if (pending[other.value].value != 1 || !sibling.end || sibling.exit != body.exit)
+          if (pending[other.value].value != 1) {
+            // The second arm is already a shared continuation. Only
+            // the direct edge reaches it when the first arm terminates.
+            if (body.exit == terminal_exit) body.exit = other;
+            else body.end = 0;
+          } else if (!sibling.end || (body.exit != terminal_exit &&
+                     sibling.exit != terminal_exit && sibling.exit != body.exit)) {
             body.end = 0;
-          else {
+          } else {
+            if (body.exit == terminal_exit) body.exit = sibling.exit;
             body.end = sibling.end;
             body.transfers += sibling.transfers;
           }
@@ -480,7 +499,7 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
   std::size_t component=0;
   std::size_t depth=0,arcs=0,transfers=0,tree=0;
   std::uint32_t tree_end = 0;
-  bool resumes = false;
+  bool resumes = false, reached_exit = false;
   Require(exits.empty() || layout.decisions.empty());
   for(std::uint32_t i=0;i<size;++i) {
     const auto id=layout.order[i];
@@ -497,6 +516,7 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
       const auto region = layout.decisions[tree++];
       tree_end = region.end;
       resumes = region.resumes;
+      reached_exit = false;
       Require(!interior && i + 1 < tree_end && tree_end <= end &&
               graph.Node(id).arc_count == analysis::kMaxNormalSuccessors);
       if (resumes) Require(tree_end < end);
@@ -521,7 +541,7 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
     if (i < tree_end) {
       Require(node.arc_count <= analysis::kMaxNormalSuccessors &&
               ControlCompletions(node).AllowsLinearRegion(node) &&
-              (node.arc_count || (!resumes && node.IsSourceTerminal())));
+              (node.arc_count || node.IsSourceTerminal()));
     }
     if (!node.arc_count && node.termination == ControlTermination::kNormal) ++transfers;
     const auto verify_target = [&](ControlNodeId target, bool nested_exit) {
@@ -529,6 +549,7 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
       if (i < tree_end) {
         Require(!nested_exit);
         if (resumes && position[target.value] == tree_end) {
+          reached_exit = true;
           seen[target.value] = 1;
           return;
         }
@@ -549,6 +570,7 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
       verify_target(edge.target, false);
     }
     nested.Targets(id, [&](ControlNodeId target) { verify_target(target, true); });
+    if (i + 1 == tree_end) Require(reached_exit == resumes);
   }
   Require(!depth && arcs==graph.ArcCount() && tree == layout.decisions.size());
   for(const auto used:opened){Require(used);}
