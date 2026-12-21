@@ -1118,7 +1118,10 @@ struct Continuations {
         const auto site = sites[block->label->value];
         return site == tree.body ? item : site;
       }
-      if (!Simple(parent) && style != Style::kFlat) return item;
+      if (!Simple(parent) && style != Style::kFlat && style != Style::kExitTail) return item;
+      // GuardTransfer owns every following sibling. The miss path of
+      // its enclosing list now continues after the whole original list.
+      if (Row(item).branch == Style::kExitTail) return parent;
       if (Row(item).branch == Style::kGuardTail && out.continuation[item.value] == parent)
         return parent;
       // Classify the projected tail once per queried list. Its last
@@ -1136,7 +1139,8 @@ struct Continuations {
       }
       if (facts[item.value].at_tail) return parent;
     } else if (const auto* test = Get<IfStmt>(parent)) {
-      if (Simple(parent) || (style == Style::kEndThen && test->alternate == item) ||
+      if (Simple(parent) || style == Style::kRelocatedElseIf ||
+          (style == Style::kEndThen && test->alternate == item) ||
           (style == Style::kEndElse && test->consequent == item) ||
           (style == Style::kDropElse && test->consequent == item) ||
           (style == Style::kInvert && test->alternate == item) ||
@@ -1146,6 +1150,40 @@ struct Continuations {
       return parent;
     }
     return item;
+  }
+
+  // A single moved decision has no prefix, implicit join or trailing
+  // action. Before guard layout its wrapper is plain, after lifting flat.
+  bool DecisionSuffix(StmtId arm) const {
+    const auto* list = Get<BlockStmt>(arm);
+    if (!list || list->label || list->child_count != 1 || !facts[arm.value].plain_scope ||
+        !Clear(arm)) return false;
+    const auto site = At(*list,0);
+    if (Row(site).branch != Style::kRelocate || !Clear(site)) return false;
+    const auto target = out.continuation[site.value];
+    const auto* suffix = Get<BlockStmt>(target);
+    if (!suffix || suffix->child_count != 2 || Row(target).branch != Style::kDetached ||
+        facts[target.value].suffix_completion != Style::kKeep) return false;
+    const auto decision = At(*suffix,1);
+    const auto* branch = Get<IfStmt>(decision);
+    return branch && branch->alternate && Simple(decision);
+  }
+
+  // An abrupt guard may have lifted a single following decision out of
+  // its else arm. Restore that arm only if it is still a single decision
+  // at its insertion point. This keeps the chain flat and never moves an
+  // intervening effect or declaration into the alternative.
+  bool RestoreDecision(StmtId arm, StmtId owner) {
+    if (!protected_transfers || !AbruptArm(owner,arm) || !Clear(owner) ||
+        Row(owner).join_previous || Row(owner).join_next || !Simple(arm)) return false;
+    const auto& test = *Get<IfStmt>(owner);
+    const bool inverse = test.consequent != arm;
+    const auto other = inverse ? test.consequent : *test.alternate;
+    if (Row(other).branch != Style::kFlat || !DecisionSuffix(other)) return false;
+    Row(other).branch = Style::kKeep;
+    Row(owner).branch = Style::kRelocatedElseIf;
+    Row(owner).exit_in_alternate = inverse;
+    return true;
   }
 
   // Reuse the now dead successor and label columns. Resolve the affected
@@ -1166,8 +1204,11 @@ struct Continuations {
     }
     const auto resolve = [&](StmtId at) -> std::optional<StmtId> {
       path.clear();
-      while (!facts[at.value].tail_known) {
-        const auto next = TailParent(at,sites);
+      for (;;) {
+        // A restored decision links its formerly abrupt arm to a new
+        // representative. Follow cached links too, so previously visited
+        // predecessors see that union without invalidating the whole map.
+        const auto next = facts[at.value].tail_known ? ends[at.value] : TailParent(at,sites);
         if (next == at) break;
         if (facts[at.value].tail_pending) {
           for (auto item : path) facts[item.value].tail_pending = false;
@@ -1177,7 +1218,7 @@ struct Continuations {
         path.push_back(at);
         at = next;
       }
-      const auto end = facts[at.value].tail_known ? ends[at.value] : at;
+      const auto end = at;
       for (auto item : path) {
         ends[item.value] = end;
         facts[item.value].tail_known = true;
@@ -1194,24 +1235,35 @@ struct Continuations {
       const auto* label = Get<BlockStmt>(target);
       if (!label || !label->label || (synthetic &&
           facts[target.value].suffix_completion != Style::kDetached)) continue;
+      const auto arm = facts[edge.value].parent;
+      const auto* body = Get<BlockStmt>(arm);
+      const bool single = !synthetic && body && body->child_count == 1;
+      const auto owner = facts[arm.value].parent;
+      if (!synthetic && !body) continue;
+      if (single) {
+        const auto* test = Get<IfStmt>(owner);
+        if (!test || !test->alternate || !Simple(owner) || body->label ||
+            !facts[arm.value].plain_scope) continue;
+      }
       const auto end = resolve(edge);
-      if (!end || *end == edge || resolve(target) != end) continue;
+      if (!end || *end == edge) continue;
+      const auto destination = resolve(target);
+      if (!destination) continue;
+      if (destination != end) {
+        const auto guard = facts[end->value].parent;
+        if (!AbruptArm(guard,*end) || resolve(guard) != destination ||
+            !RestoreDecision(*end,guard)) continue;
+        ends[end->value] = *destination;
+        facts[end->value].tail_known = true;
+      }
       if (synthetic) {
         Row(edge).branch = Style::kRelocate;
         facts[target.value].suffix_completion = Style::kKeep;
         ++removed[label->label->value];
         continue;
       }
-      const auto arm = facts[edge.value].parent;
-      const auto* body = Get<BlockStmt>(arm);
-      if (!body) continue;
-      if (body->child_count == 1) {
-        const auto owner = facts[arm.value].parent;
-        const auto* test = Get<IfStmt>(owner);
-        if (!test || !test->alternate || !Simple(owner) || body->label ||
-            !facts[arm.value].plain_scope) continue;
-        Row(owner).branch = test->consequent == arm ? Style::kInvert : Style::kDropElse;
-      }
+      if (single)
+        Row(owner).branch = Get<IfStmt>(owner)->consequent == arm ? Style::kInvert : Style::kDropElse;
       Row(edge).omit_break = true;
       ++removed[jump->label->value];
     }
@@ -2101,20 +2153,33 @@ struct Continuations {
       const auto id = facts[guard.value].parent;
       const auto& block = *Get<BlockStmt>(id);
       if (id == tree.body || !Simple(id) || !facts[id.value].plain_scope ||
-          uses[block.label->value] != 1 || facts[id.value].depth < 2 ||
-          !facts[At(block,block.child_count-1).value].closed) continue;
+          uses[block.label->value] != 1 || !block.child_count) continue;
+      const auto last = At(block,block.child_count-1);
+      if (!facts[last.value].closed) continue;
+      // Physical depth excludes transferred decisions. Count the
+      // decision in the chosen continuation, without rescanning its CFG.
+      const auto* split = Get<IfStmt>(last);
+      const auto moved = [&](StmtId arm) {
+        return Simple(arm) && DecisionSuffix(arm);
+      };
+      const bool nested = protected_transfers && split && split->alternate && Simple(last) &&
+          (moved(split->consequent) || moved(*split->alternate));
+      if (facts[id.value].depth < 2 && !nested) continue;
       const auto parent = facts[id.value].parent;
       const auto* list = Get<BlockStmt>(parent);
       if (!list || !Simple(parent) || parent == tree.body || !facts[parent.value].depth ||
           !tree.native_capture_slots.empty()) continue;
       const auto tail = At(*list,list->child_count-1);
-      if (!facts[tail.value].terminal || !Simple(tail)) continue;
+      const bool iteration = nested && Get<ContinueStmt>(tail) && facts[tail.value].closed &&
+          !Row(tail).omit_continue && !Row(tail).plain_break;
+      if ((!facts[tail.value].terminal && !iteration) || !Simple(tail)) continue;
       auto j = list->child_count;
       while (j) {
         const auto c = At(*list,--j);
         if (c == id) break;
-        if (!Hidden(c) && (!Simple(c) || !(Get<ReturnStmt>(c) || Get<ThrowStmt>(c) ||
-            Get<ExpressionStmt>(c)))) break;
+        if (!Hidden(c) && (!Simple(c) || (nested && !GuardDeclaration(c,list->scope)) ||
+            !(Get<ReturnStmt>(c) || Get<ThrowStmt>(c) || (iteration && c == tail) ||
+              Get<ExpressionStmt>(c)))) break;
       }
       if (At(*list,j) != id) continue;
       Row(guard).branch = Style::kGuardTransfer;

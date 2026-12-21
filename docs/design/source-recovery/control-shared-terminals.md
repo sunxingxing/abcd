@@ -1,5 +1,27 @@
 # Shared abrupt tails and control ownership
 
+## Normal completions after relocation
+
+The recovery projection owns the selected layout for one verified tree.
+A relocated suffix can end in an explicit jump or in a synthetic edge
+created when the suffix moved. Both query the same normal successor
+index. The physical parent alone cannot establish that successor.
+
+A terminal guard can own a return, throw or a retained loop continuation.
+Its miss path then ends after the guard's original suffix. A lifted
+decision may rejoin that path when its enclosing guard and the jump
+destination have the same representative. The lifted arm must contain
+only a transfer to one complete conditional with no prefix, trailing
+effect or synthetic join. Binding and cleanup checks still apply.
+The plan records the predicate polarity and the printer emits the
+selected arm and decision through their existing source boundaries.
+
+Restoring the alternative links the former abrupt arm to the common
+successor. Queries follow and compress these links in the existing
+scratch columns. A cycle or an intervening effect prevents the fold.
+This index expires with the projection. It provides no proof for a
+different binding plan or CFG revision.
+
 ## One regional proof per physical control site
 
 StructuralRecovery owns a 16-byte row per vertex in its phase arena.
