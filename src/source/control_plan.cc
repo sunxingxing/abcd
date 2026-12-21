@@ -43,6 +43,9 @@ struct RegionalPredicate { std::optional<ControlId> id; bool declaration = false
 struct DecisionTail {
   ControlId predicate, fallback;
   bool declaration;
+  // Every prefix in this reduction owns its evaluation entry, shares
+  // the same physical successor and ends at this exact fallback.
+  bool proven = false;
   bool operator==(const DecisionTail&) const = default;
 };
 std::uint32_t CommonAncestor(const auto& index, std::size_t levels, std::uint32_t a, std::uint32_t b) {
@@ -321,13 +324,21 @@ struct PredicateGraph {
   enum class Resolution : std::uint8_t { kLinear, kClosed, kFollow };
   struct Query {
     static constexpr auto kIdle = std::numeric_limits<std::uint32_t>::max();
+    // The physical edge pair never changes across lexical proposals.
     ControlArcId incoming;
+    std::uint32_t shared;
+    std::optional<ControlId> predicate;
+    bool declaration;
     Resolution resolution;
-    RegionalPredicate result;
-    // One-based prefix entry. The incoming arc and its slot stay
-    // immutable while the same query participates in successive layouts.
+    // One-based prefix entry in the regional worklist.
     std::uint32_t next = kIdle;
+
+    void Resolve(RegionalPredicate result) {
+      predicate = result.id;
+      declaration = result.declaration;
+    }
   };
+  static_assert(sizeof(Query) <= 6 * sizeof(std::uint32_t));
   // Transient links are confined to one recovery domain. The virtual
   // root is not a real child or predicate. Depth zero means no barrier.
   struct Frame {
@@ -339,9 +350,9 @@ struct PredicateGraph {
   PredicateGraph(std::pmr::vector<ControlSite>& sites, std::pmr::memory_resource* memory)
       : slots(sites), queries(memory), reductions(memory),
         first_child(memory), next_child(memory), nearest(memory), stack(memory) {}
-  void Add(std::uint32_t source, std::uint32_t entry, ControlArcId edge, Resolution resolution,
-           RegionalPredicate result = {}) {
-    queries.push_back({edge, resolution, result});
+  void Add(std::uint32_t source, std::uint32_t entry, ControlArcId edge, std::uint32_t shared,
+           Resolution resolution, RegionalPredicate result = {}) {
+    queries.push_back({edge, shared, result.id, result.declaration, resolution});
     slots[source].reduction = static_cast<std::uint32_t>(queries.size());
     slots[entry].index = slots[source].reduction - 1;
     slots[entry].kind = Slot::Kind::kQuery;
@@ -1033,7 +1044,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         };
         const auto& prefix = predicates_.slots[target];
         if (prefix.HasPrefix() && matches(graph_.Successors({prefix.index}))) {
-          predicates_.Add(id, target, arc, Resolution::kLinear,
+          predicates_.Add(id, target, arc, shared, Resolution::kLinear,
               {ControlId{prefix.index}, prefix.kind == Kind::kDeclaration});
           continue;
         }
@@ -1041,10 +1052,10 @@ class MethodAnalysisContext::StructuralRecovery final {
         // region. Its interior cannot transfer to the sibling directly.
         const auto stop = boundaries_.Join(target);
         if (stop && sites_[target].placement != ControlPrefixPlacement::kExcluded && matches(graph_.Successors({*stop}))) {
-          predicates_.Add(id, target, arc, Resolution::kClosed,
+          predicates_.Add(id, target, arc, shared, Resolution::kClosed,
               {ControlId{*stop}, sites_[target].placement == ControlPrefixPlacement::kLinearDeclaration});
         } else {
-          predicates_.Add(id, target, arc, Resolution::kFollow);
+          predicates_.Add(id, target, arc, shared, Resolution::kFollow);
         }
       }
     }
@@ -1117,17 +1128,14 @@ class MethodAnalysisContext::StructuralRecovery final {
             auto* query = predicates_.At(id);
             // An earlier proposal may have found a different predicate.
             // Rejecting this prefix must not leak its stale decision.
-            query->result = {};
-            const auto edge = graph_.Arc(query->incoming);
-            const auto source = graph_.Successors(edge.source);
-            const auto shared = graph_.Arc({source.first_arc.value + (1U - edge.successor)}).target.value;
-            const auto predicate = nearest[shared];
+            query->Resolve({});
+            const auto predicate = nearest[query->shared];
             if (predicate != none && (!abrupt || predicate == id)) {
               // All ancestors to the root are linked, so the existing
               // follow depth equals the predicate's DFS level.
               const auto level = regions_.Depth(predicate);
               if (statement_level <= level)
-                query->result = {ControlId{predicate}, declaration_level > level};
+                query->Resolve({ControlId{predicate}, declaration_level > level});
             }
           }
           if (abrupt) statement_level = depth - 1;
@@ -1187,7 +1195,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     if (query.resolution == PredicateGraph::Resolution::kClosed && !refined_)
       return {ControlId{post_.Parent(entry)},
               sites_[entry].placement == ControlPrefixPlacement::kLinearDeclaration};
-    return query.result;
+    return {query.predicate, query.declaration};
   }
   bool DecisionDirty(const PredicateGraph::Query& query, const RegionalPredicate& candidate,
                      std::uint32_t entry, std::uint32_t shared) const {
@@ -1231,8 +1239,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto& query = predicates_.queries[i];
       const auto edge = graph_.Arc(query.incoming);
       const auto id = edge.source.value;
-      const auto node = graph_.Successors(edge.source);
-      const auto shared = graph_.Arc({node.first_arc.value + (1U - edge.successor)}).target.value;
+      const auto shared = query.shared;
       const auto candidate = ResolveCandidate(query, edge.target.value);
       auto& current = predicates_.reductions[i];
       if (!changes_.empty()) {
@@ -1270,7 +1277,8 @@ class MethodAnalysisContext::StructuralRecovery final {
     // that a regional decision prefix reaches its final predicate.
     if (refined_ && post_.Common(predicate.value, evaluate) != predicate.value)
       return {};
-    const auto& child = graph_.Successors({predicate.value});
+    const auto child = graph_.Successors({predicate.value});
+    if (child.arc_count != analysis::kMaxNormalSuccessors) return {};
     for (std::uint8_t c = 0; c < child.arc_count; ++c) {
       if (graph_.Arc({child.first_arc.value + c}).target.value != shared) continue;
       const auto other = graph_.Arc({child.first_arc.value + (1 - c)}).target.value;
@@ -1285,18 +1293,23 @@ class MethodAnalysisContext::StructuralRecovery final {
       // ordinary if/else; the inner shared terminal decision remains one
       // region. This changes factoring, never the original arcs.
       if (refined_ && suffix_[other].private_terminal && !suffix_[shared].closed) continue;
-      const auto common = regions_.Common(shared, other);
-      // With no common follow, the other arm serves as the lexical
-      // continuation only if the shared arm cannot fall through. A path
-      // ending at a normal port must not execute the fallback, even when
-      // the fallback itself returns/throws. With no common follow, retain
-      // both arms as an if/else rather than inventing an early completion.
-      const bool open = common == exit_ && exits_[shared].HasNormal();
-      const auto join = tail && tail->evaluate.value == other &&
-          tail->evaluate_on_taken == (c != 0) ? tail->join :
-          ControlId{static_cast<std::uint32_t>(common != exit_ ? common : open ? exit_ : other)};
+      // The child shares this exact arc iff it evaluates the opposite
+      // edge. Its join already incorporates all downstream preferences.
+      const bool chained = tail && tail->evaluate.value == other &&
+          tail->evaluate_on_taken == (c != 0);
+      const auto join = [&]() -> ControlId {
+        if (chained) return tail->join;
+        const auto common = regions_.Common(shared, other);
+        // A normally completing shared arm cannot fall into the fallback.
+        if (common == exit_ && !exits_[shared].HasNormal()) return {other};
+        return {static_cast<std::uint32_t>(common)};
+      }();
       if (join.value == shared) continue; // This arm is an unconditional follow, not a decision body.
       auto end = tail ? nested.tail : DecisionTail{predicate, {other}, false};
+      // The leaf records the two actual targets above. At an interior
+      // predicate, extend only the matching downstream proof. This bit
+      // participates in reduction equality and dirty propagation.
+      end.proven = indegree_[evaluate] == 1 && (!tail || (chained && nested.tail.proven));
       end.declaration |= candidate.declaration;
       return {ControlDecision{{evaluate}, e == 0, c == 0, join,
           predicate.value == evaluate ? std::nullopt : std::optional<ControlId>{predicate},
@@ -1344,9 +1357,11 @@ class MethodAnalysisContext::StructuralRecovery final {
   }
   std::optional<std::uint32_t> InvalidPrefix(std::uint32_t id, std::uint32_t shared,
                                               const DecisionTail& tail) const {
-    // Recheck each discovered condition's shared edge and the chain's final
-    // fallback before committing this maximal decision. Prefix ownership is
-    // certified independently by VerifyControlRegions before publication.
+    // Discovery established the head's physical shared target. A
+    // certified tail needs no second chain walk. On a mismatch recover
+    // the original precise diagnostic witness from the physical edges.
+    // VerifyControlRegions still checks ownership independently.
+    if (tail.proven) return {};
     auto part = id;
     while (predicates_.Decision(part)) {
       const auto& d = *predicates_.Decision(part); const auto b = graph_.Successors({part});
@@ -1381,12 +1396,9 @@ class MethodAnalysisContext::StructuralRecovery final {
   }
 
   std::uint32_t DecisionJoin(std::uint32_t id, const RegionTask& task,
-                             const PredicateGraph::Reduction& reduction) {
-    const auto& candidate = *reduction.decision;
-    const auto old = candidate.join.value;
+                             const PredicateGraph::Reduction& reduction, std::uint32_t shared) {
+    const auto old = reduction.decision->join.value;
     const auto& tail = reduction.tail;
-    const auto node = graph_.Successors({id});
-    const auto shared = graph_.Arc({node.first_arc.value + (candidate.evaluate_on_taken ? 1U : 0U)}).target.value;
     // The early-exit preference exposes the last fallback as a sibling of
     // all predicates. Keep a private fallback under its declaration when the
     // other arm is abrupt and the decision is already bounded by region exit.
@@ -1490,7 +1502,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         const bool bounded = candidate && reaching &&
             ReachingDecision(*reaching, cursor, cut, reduction, shared_target);
         const bool consider = candidate && (bounded || !forced || candidate->join.value == *forced);
-        const auto decision_join = bounded ? cut : consider ? DecisionJoin(cursor, task, reduction) : 0;
+        const auto decision_join = bounded ? cut : consider ? DecisionJoin(cursor, task, reduction, shared_target) : 0;
         // A continuation join equal to the shared target leaves the decision
         // with an empty shared arm, which the decision form cannot express.
         // Plan it as an ordinary conditional: an arm reaching the join is
