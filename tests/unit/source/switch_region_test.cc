@@ -34,7 +34,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
   return std::get<T>(std::move(v));
 }
 enum class Targets {
-  kDistinct, kAdjacent, kSeparated, kSharedDefault, kDefaultBeforeGroup,
+  kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kCompetingExits
 };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
@@ -93,7 +93,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       Check(width == 3);
       // A, A, B and A, B, A differ only in dispatch order. Each body
       // leaves the switch except for an explicit default fall-through.
-      const bool shared_default = targets == Targets::kSharedDefault;
+      const bool shared_default = targets == Targets::kSharedDefault ||
+                                  targets == Targets::kSharedJump;
       const bool before = targets == Targets::kDefaultBeforeGroup;
       const bool competing = targets == Targets::kCompetingExits;
       const bool separate = shared_default || targets == Targets::kAbruptCase || competing;
@@ -108,6 +109,10 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
           const auto target = separate ? c :
               targets == Targets::kSeparated ? unsigned(c == 1) : unsigned(c == 2);
           if (target == b) bind(matches[c], code.size());
+        }
+        if (!b && targets == Targets::kSharedJump) {
+          const auto shared = jump(abc::Opcode::kJMP_IMM16);
+          bind(shared, code.size());
         }
         op(abc::Opcode::kDEBUGGER);
         number(b+3);
@@ -188,14 +193,28 @@ ControlFailure UnrelatedConflict() {
 
 void SharedCaseEntries() {
   const auto seed = UnrelatedConflict();
-  for (auto shape : {Targets::kAdjacent,Targets::kSharedDefault,Targets::kDefaultBeforeGroup}) {
+  for (auto shape : {Targets::kAdjacent, Targets::kSharedDefault, Targets::kSharedJump,
+                     Targets::kDefaultBeforeGroup}) {
     const auto graph = Graph(1,false,false,3,false,shape);
     const auto plan = BuildSwitchControl(graph,seed);
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
-    VerifiedTree(graph, plan, Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    const auto evaluation = Take<EvaluationPlan>(BuildEvaluationPlan(graph));
+    const auto built = VerifiedTree(graph, plan, evaluation);
     const auto& clauses = plan.switches->clauses;
+    if (shape == Targets::kAdjacent) {
+      // Exercise the tree verifier without rerunning layout discovery.
+      // The first empty label now claims a non-adjacent destination.
+      auto stale = std::make_shared<SwitchRegions>(*plan.switches);
+      stale->clauses.front().test->match = clauses.back().test->match;
+      auto bad = plan;
+      bad.switches = stale;
+      Check(std::holds_alternative<TreeFlowError>(VerifyTreeFlow(
+          graph, bad, evaluation, built.tree, nullptr, nullptr, nullptr,
+          TreeControlCheck::kReuseInBuild)));
+    }
     Check(clauses.size() == (shape == Targets::kAdjacent ? 3U : 4U));
-    if (shape == Targets::kSharedDefault) Check(!clauses[1].test && clauses[1].body);
+    if (shape == Targets::kSharedDefault || shape == Targets::kSharedJump)
+      Check(!clauses[1].test && clauses[1].body);
     if (shape == Targets::kDefaultBeforeGroup) Check(!clauses[0].test && clauses[0].body);
     // Interpret the emitted empty labels independently of the layout pass.
     unsigned tests = 0;

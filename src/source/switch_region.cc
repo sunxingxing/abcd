@@ -542,18 +542,16 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       const auto candidate = next_test(t, *disc);
       if (!candidate) {
         if (conflict_follow) exit = conflict_follow;
-        // A no-match inert corridor leading to the follow has no default body.
-        auto end = miss;
-        std::size_t steps = 0;
-        while ((!exit || end != exit->value) && inert[end] && steps++ < n)
-          end = g.edges[g.blocks[end].first_edge.value].target.value;
-        Require(steps <= n);
-        while (miss != end) {
+        // Only private inert blocks belong to dispatch. A shared jump
+        // can itself be a matched entry or the normal continuation.
+        // Claim as we walk so a cycle fails the same ownership check.
+        while ((!exit || miss != exit->value) && inert[miss] &&
+               corridors[miss].incoming == 1) {
           Require(!v.proof.blocks[miss]);
           v.proof.blocks[miss] = SwitchBlockOwner{region, {}};
           miss = g.edges[g.blocks[miss].first_edge.value].target.value;
         }
-        if (!exit || end != exit->value) {
+        if (!exit || miss != exit->value) {
           // A default owns a non-test block. No other region can own it.
           Require(v.proof.clauses.size() < n);
           v.proof.clauses.push_back({{}, WorkBlockId{miss}});
@@ -788,14 +786,14 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   }
   // Forest entries are selected by reachability once. An already reachable
   // follow is never emitted a second time as an independent root.
-  std::vector<std::uint8_t> reached;
-  reached.resize(v.nodes.size());
+  auto& reached = state;
+  reached.assign(v.nodes.size(), 0);
   work.resize(v.nodes.size());
-  v.proof.entries.resize(n);
-  std::size_t entries = 0;
+  v.proof.entries.reserve(std::min<std::size_t>(
+      n, 1 + v.proof.clauses.size() + v.proof.regions.size()));
   const auto enter = [&](std::uint32_t b) {
     if (reached[b]) return;
-    v.proof.entries[entries++] = {{b}, forest.owners[b]};
+    v.proof.entries.push_back({{b}, forest.owners[b]});
     std::size_t size = 1;
     work[0] = b;
     reached[b] = 1;
@@ -821,7 +819,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   for (auto x : reached) {
     Require(x);
   }
-  v.proof.entries.resize(entries);
   return v;
 }
 ControlGraphView Graph(const ValueProgram& g, const View& v) {
