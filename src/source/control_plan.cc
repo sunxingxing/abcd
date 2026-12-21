@@ -82,6 +82,7 @@ class AncestorIndex {
     for (std::size_t i = 1; i < levels_; ++i) row[i] = Ancestor(row[i - 1], i - 1);
   }
   std::uint32_t Depth(std::uint32_t node) const { return depth_[node]; }
+  std::span<const std::uint32_t> Depths() const { return depth_; }
   std::uint32_t Parent(std::uint32_t node) const { return Ancestor(node, 0); }
   std::uint32_t Common(std::uint32_t a, std::uint32_t b) const {
     return CommonAncestor(*this, levels_, a, b);
@@ -557,7 +558,13 @@ class MethodAnalysisContext::StructuralRecovery final {
     // scanning the unaffected prefix. Each affected vertex occurs once.
     std::size_t remaining = 0;
     for (const auto id : reaching.Affected()) {
-      if (owned_[id.value] && ReachingFollow(reaching, id.value, tasks_[owners_[id.value].task].stop)) {
+      if (!owned_[id.value]) continue;
+      const auto& owner = owners_[id.value];
+      const auto stop = tasks_[owner.task].stop;
+      // A decision consumes its final predicate without a separate
+      // cursor. Its new cut proof can change the enclosing head's join.
+      if ((!owner.Cursor() && reaching.PrivateJoin(id.value, stop)) ||
+          ReachingFollow(reaching, id.value, stop)) {
         owned_[id.value] = kDirtyClaim;
         ++remaining;
       }
@@ -680,7 +687,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     Require(count == exit_, Error::kCycle);
     // Preserve cycle-before-entry diagnostic precedence.
     for (const auto entry : entries_) Require(entry.value < exit_, Error::kInvalidGraph);
-    domain_.emplace(graph_, roots_, indegree_);
+    domain_.emplace(graph_, roots_, indegree_, dominance_.Depths().first(exit_));
   }
   void TerminalRegions() {
     // ReachMeet is the LCA of every vertex reachable from a candidate.
@@ -1263,6 +1270,44 @@ class MethodAnalysisContext::StructuralRecovery final {
     IndexNormalCompletions();
     return completion_.Common(start, stop) == stop;
   }
+  std::optional<std::uint32_t> InvalidPrefix(std::uint32_t id, std::uint32_t shared,
+                                              const DecisionTail& tail) const {
+    // Recheck each discovered condition's shared edge and the chain's final
+    // fallback before committing this maximal decision. Prefix ownership is
+    // certified independently by VerifyControlRegions before publication.
+    auto part = id;
+    while (predicates_.Decision(part)) {
+      const auto& d = *predicates_.Decision(part); const auto b = graph_.Node({part});
+      if (graph_.Arc({b.first_arc.value + (d.evaluate_on_taken ? 1U : 0U)}).target.value != shared)
+        return part;
+      const auto predicate = d.predicate.value_or(d.evaluate).value;
+      const auto p = graph_.Node({predicate});
+      if (p.arc_count != analysis::kMaxNormalSuccessors || indegree_[d.evaluate.value] != 1 ||
+          graph_.Arc({p.first_arc.value + (d.shared_on_taken ? 0U : 1U)}).target.value != shared)
+        return predicate;
+      if (!predicates_.Decision(predicate) && (predicate != tail.predicate.value ||
+          graph_.Arc({p.first_arc.value + (d.shared_on_taken ? 1U : 0U)}).target.value != tail.fallback.value))
+        return predicate;
+      part = predicate;
+    }
+    return {};
+  }
+
+  // The final predicate has two contributing arms and one is private.
+  // Its shared successor has at least two physical entries, so only
+  // the fallback can be private. Keep the original short circuit and
+  // its evaluation sites when both arms can end at the regional cut.
+  bool ReachingDecision(const ReachingConditions& reaching, std::uint32_t id,
+                        std::uint32_t stop, const PredicateGraph::Reduction& reduction,
+                        std::uint32_t shared) const {
+    const auto old = reduction.decision->join.value;
+    const auto& tail = reduction.tail;
+    if (stop == exit_ || tail.declaration || (old != exit_ && old != tail.fallback.value) ||
+        !reaching.PrivateJoin(tail.predicate.value, stop)) return false;
+    return indegree_[shared] > 1 && dominance_.Common(id, shared) == id &&
+        !InvalidPrefix(id, shared, tail);
+  }
+
   std::uint32_t DecisionJoin(std::uint32_t id, const RegionTask& task,
                              const PredicateGraph::Reduction& reduction) {
     const auto& candidate = *reduction.decision;
@@ -1296,24 +1341,8 @@ class MethodAnalysisContext::StructuralRecovery final {
     const bool completes = !reaches && regions_.Common(shared, task.stop) == task.stop &&
         NormalCompletionReaches(shared, task.stop);
     if (reaches || completes) {
-      // Recheck each discovered condition's shared edge and the chain's final
-      // fallback before committing this maximal decision. Prefix ownership is
-      // certified independently by VerifyControlRegions before publication.
-      auto part = id;
-      while (predicates_.Decision(part)) {
-        const auto& d = *predicates_.Decision(part); const auto b = graph_.Node({part});
-        if (graph_.Arc({b.first_arc.value + (d.evaluate_on_taken ? 1U : 0U)}).target.value != shared)
-          refuse(DecisionContinuationError::kPrefix, part);
-        const auto predicate = d.predicate.value_or(d.evaluate).value;
-        const auto p = graph_.Node({predicate});
-        if (p.arc_count != analysis::kMaxNormalSuccessors || indegree_[d.evaluate.value] != 1 ||
-            graph_.Arc({p.first_arc.value + (d.shared_on_taken ? 0U : 1U)}).target.value != shared)
-          refuse(DecisionContinuationError::kPrefix, predicate);
-        if (!predicates_.Decision(predicate) && (predicate != tail.predicate.value ||
-            graph_.Arc({p.first_arc.value + (d.shared_on_taken ? 1U : 0U)}).target.value != tail.fallback.value))
-          refuse(DecisionContinuationError::kPrefix, predicate);
-        part = predicate;
-      }
+      if (const auto bad = InvalidPrefix(id, shared, tail))
+        refuse(DecisionContinuationError::kPrefix, *bad);
       return task.stop;
     }
     // Follow ancestry supplies a concrete reachable-stop witness, but does not
@@ -1380,14 +1409,15 @@ class MethodAnalysisContext::StructuralRecovery final {
       while (cursor != task.stop && cursor != exit_) {
         const auto forced = reaching ? ReachingFollow(*reaching, cursor, task.stop) : std::nullopt;
         const auto scoped_follow = forced ? forced : ScopedFollow(cursor, task);
-        // A shared predicate may already be factored (e.g. the inner
-        // disjunction of a guard). Retain it if its original join agrees
-        // with the disputed continuation. Never rewrite a decision's
-        // fallback to force a different outcome.
         const auto& reduction = predicates_.Reduced(cursor);
         const auto& candidate = reduction.decision;
-        const bool consider = candidate && (!forced || candidate->join.value == *forced);
-        const auto decision_join = consider ? DecisionJoin(cursor, task, reduction) : 0;
+        const auto shared_target = candidate ? graph_.Arc({graph_.Node({cursor}).first_arc.value +
+            (candidate->evaluate_on_taken ? 1U : 0U)}).target.value : 0;
+        const auto cut = forced.value_or(task.stop);
+        const bool bounded = candidate && reaching &&
+            ReachingDecision(*reaching, cursor, cut, reduction, shared_target);
+        const bool consider = candidate && (bounded || !forced || candidate->join.value == *forced);
+        const auto decision_join = bounded ? cut : consider ? DecisionJoin(cursor, task, reduction) : 0;
         // A continuation join equal to the shared target leaves the decision
         // with an empty shared arm, which the decision form cannot express.
         // Plan it as an ordinary conditional: an arm reaching the join is
@@ -1397,8 +1427,6 @@ class MethodAnalysisContext::StructuralRecovery final {
         // could only end inside a bounded arm, which is never a valid region.
         // Only when the shared target is the lexical follow does the ordinary
         // conditional own it exactly once, as its continuation.
-        const auto shared_target = candidate ? graph_.Arc({graph_.Node({cursor}).first_arc.value +
-            (candidate->evaluate_on_taken ? 1U : 0U)}).target.value : 0;
         const bool decision = consider && (!scoped_follow || decision_join == *scoped_follow) &&
             decision_join != shared_target &&
             !(graph_.Kind() == ControlViewKind::kProjection && shared_target == regions_.Published(cursor) &&
@@ -1412,7 +1440,7 @@ class MethodAnalysisContext::StructuralRecovery final {
             join = decision_join;
             auto part = cursor;
             const auto& first = *candidate;
-            const auto shared = graph_.Arc({block.first_arc.value + (first.evaluate_on_taken ? 1U : 0U)}).target.value;
+            const auto shared = shared_target;
             while (true) {
               auto& planned = plan_.nodes[part];
               const auto& original = graph_.Node({part});
