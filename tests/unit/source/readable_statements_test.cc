@@ -2038,6 +2038,35 @@ void CheckSharedSearchResult() {
         text.find("if (matched") == std::string::npos &&
         store == text.rfind(" = null;") && store < text.find("return "));
   {
+    // Two hits share one destination. Exhaustion and success must both
+    // read/write their result after the iterator closes.
+    auto one = t;
+    one.labels = {{2},{4}};
+    one.scopes.resize(7);
+    one.scopes[6].parent = ScopeId{4};
+    one.expressions.erase(one.expressions.begin()+7,one.expressions.begin()+9);
+    one.children = {{1},{2},{3},{4},{5},{6},{7},{8},{10},{11},{14},{15}};
+    one.statements = {t.statements[0],t.statements[1],t.statements[2],{ReturnStmt{ExprId{7}},{0}},
+        t.statements[4],t.statements[7],{ForOfStmt{{0},{0},{9},ForOfBinding::kAssignment,{}},{0}},
+        t.statements[10],t.statements[11],{BlockStmt{{4},8,2},{0}},
+        {IfStmt{{1},{12},{}},{0}},{IfStmt{{2},{13},{}},{0}},
+        {BlockStmt{{5},10,1},{0}},{BlockStmt{{6},11,1},{0}},t.statements[18],t.statements[18]};
+    const auto p = Plan(one);
+    Check(p.statements[2].omit_label && p.statements[4].omit_label &&
+          p.statements[6].branch == ReadableBranch::kSearchMiss &&
+          p.statements[14].branch == ReadableBranch::kMatchBreak &&
+          p.statements[15].branch == ReadableBranch::kMatchBreak);
+    const auto printed = Print(one);
+    Check(printed.find("exit") == std::string::npos && printed.find(" || ") < printed.find("break;") &&
+          printed.find("break;") < printed.find("if (!matched") &&
+          printed.find("if (!matched") < printed.rfind(" = true;") &&
+          printed.rfind(" = true;") < printed.find("} else {") &&
+          printed.find("} else {") < printed.find(" = null;") && printed.find(" = null;") < printed.find("return "));
+    // A transfer to the outer continuation must not become a hit.
+    one.statements[15] = t.statements[11];
+    Check(Plan(one).statements[15].branch != ReadableBranch::kMatchBreak);
+  }
+  {
     // Required reads remain after iterator close, including paths on
     // which close mutates the item. Neither hit can use a lexical item
     // or a different value projection as a substitute.

@@ -458,6 +458,20 @@ struct Continuations {
     return std::span<const StmtId>(index.edges).subspan(index.offsets[key],
         index.offsets[key+1]-index.offsets[key]);
   }
+  // Check the entire incoming slice before publishing any transfer.
+  // Only sibling tests in a common innermost loop can be joined.
+  std::optional<StmtId> SearchLeaf(StmtId target, StmtId loop,
+                                   std::span<const StmtId> edges, std::uint32_t expected) const {
+    if (edges.empty() || edges.size() != expected) return {};
+    auto leaf = loop;
+    for (auto edge : edges) {
+      StmtId inner{};
+      if (!ExitTo(edge,target) || !LocalLoop(edge,loop,LoopTransfer::kPropagate,&inner)) return {};
+      if (edge == edges.front()) leaf = inner;
+      else if (leaf != inner) leaf = loop;
+    }
+    return leaf;
+  }
   // L1: { L0: { for (...) { ... } miss; return x; }
   //       x = v; return x; } x = v; return x;
   // All hits close the same iterators before reaching one identical
@@ -518,9 +532,7 @@ struct Continuations {
     for (auto label : labels) {
       const auto key = Get<BlockStmt>(label)->label->value;
       const auto edges = HitEdges(key,source,uses,incoming);
-      if (!uses[key] || edges.size() != uses[key]) return false;
-      for (auto edge : edges)
-        if (!ExitTo(edge,label) || !LocalLoop(edge,loop,LoopTransfer::kPropagate)) return false;
+      if (!SearchLeaf(label,loop,edges,uses[key])) return false;
     }
     for (auto label : labels) {
       const auto& list = *Get<BlockStmt>(label);
@@ -547,7 +559,7 @@ struct Continuations {
     },true);
     return true;
   }
-  // Each label in the chain owns one hit. Its parent owns the store
+  // Each label owns one or more hit edges. Its parent owns the store
   // reached on that hit. The innermost list owns the exhaustion store.
   bool SharedSearchResult(StmtId owner, const BlockStmt& outer, StmtId id,
                           const std::pmr::vector<StmtId>& source,
@@ -555,7 +567,7 @@ struct Continuations {
                           std::pmr::vector<std::uint32_t>& removed,
                           std::pmr::vector<StmtId>& labels, IncomingExits& incoming) {
     if (!outer.label || outer.child_count != 2 || !protected_transfers ||
-        uses[outer.label->value] < 2 || removed[outer.label->value] ||
+        !uses[outer.label->value] || removed[outer.label->value] ||
         facts[owner.value].writes_outer_match || !facts[owner.value].plain_scope) return false;
     const auto count = uses[outer.label->value];
     labels.clear();
@@ -575,15 +587,18 @@ struct Continuations {
       return At(*Get<BlockStmt>(facts[label.value].parent),1);
     };
     const auto retained = At(outer,1);
+    // A single destination may still have multiple incoming hits. Claim
+    // the pair before return folding splits its exhaustion continuation.
+    // Leave single-edge pairs to LoopPair.
+    if (count == 1 && (uses[Get<BlockStmt>(id)->label->value] < 2 ||
+                       !Simple(retained) || !Get<ExpressionStmt>(retained))) return false;
     bool shared = true;
     std::size_t repeated = 0;
     for (auto label : labels) {
       const auto key = Get<BlockStmt>(label)->label->value;
       const auto edges = HitEdges(key,source,uses,incoming);
-      if (edges.size() != uses[key]) return false;
+      if (!SearchLeaf(label,loop,edges,uses[key])) return false;
       repeated += edges.size()-1;
-      for (auto edge : edges)
-        if (!ExitTo(edge,label) || !LocalLoop(edge,loop,LoopTransfer::kPropagate)) return false;
       if (label != id && shared) shared = SameStore(hit_store(label),retained,loop);
     }
     if (!shared) {
@@ -1717,19 +1732,8 @@ struct Continuations {
       const auto loop = SearchLoop(head);
       if (!loop || (Get<LoopStmt>(*loop) && !protected_transfers)) continue;
       const auto edges = HitEdges(key,source,uses,incoming);
-      if (edges.size() != uses[key]) continue;
-      auto leaf = *loop;
-      bool valid = true;
-      for (auto edge : edges) {
-        StmtId inner{};
-        if (!ExitTo(edge,id) || !LocalLoop(edge,*loop,LoopTransfer::kPropagate,&inner)) {
-          valid = false;
-          break;
-        }
-        if (edge == edges.front()) leaf = inner;
-        else if (leaf != inner) leaf = *loop;
-      }
-      if (!valid) continue;
+      const auto leaf = SearchLeaf(id,*loop,edges,uses[key]);
+      if (!leaf) continue;
       // Multiple hits may bypass an explicit miss transfer. In that
       // layout the enclosing block owns the shared success continuation.
       const auto end = At(*block,block->child_count-1);
@@ -1753,7 +1757,7 @@ struct Continuations {
       }
       if (!safe || (!fallback && !paired)) continue;
       if (edges.size() > 1) {
-        SearchTestPairs(leaf,[&](StmtId edge) -> std::optional<StmtId> {
+        SearchTestPairs(*leaf,[&](StmtId edge) -> std::optional<StmtId> {
           if (ExitTo(edge,id)) return id;
           return {};
         },true);
