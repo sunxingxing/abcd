@@ -2177,9 +2177,21 @@ struct Continuations {
       while (j) {
         const auto c = At(*list,--j);
         if (c == id) break;
-        if (!Hidden(c) && (!Simple(c) || (nested && !GuardDeclaration(c,list->scope)) ||
-            !(Get<ReturnStmt>(c) || Get<ThrowStmt>(c) || (iteration && c == tail) ||
-              Get<ExpressionStmt>(c)))) break;
+        if (Hidden(c)) continue;
+        if (const auto& init = bindings.statements[c.value]; init && nested) {
+          // A projected temporary moves with its complete live interval.
+          // The suffix is a flat list ending in an abrupt completion.
+          // First use at this store and last use in the same list exclude
+          // every earlier sibling and every read beyond the new braces.
+          if (!Get<ExpressionStmt>(c) || Row(c).branch != Style::kKeep ||
+              ReplacedStatement(c,bindings,nullish,loops) || !LocalDeclaration(c)) break;
+          const auto& use = bindings.scope_uses[init->symbol.value];
+          if (!use.closed_storage || use.retired || !use.last ||
+              facts[use.last->value].parent != parent) break;
+          continue;
+        }
+        if (!Simple(c) || !(Get<ReturnStmt>(c) || Get<ThrowStmt>(c) ||
+            (iteration && c == tail) || Get<ExpressionStmt>(c))) break;
       }
       if (At(*list,j) != id) continue;
       Row(guard).branch = Style::kGuardTransfer;
