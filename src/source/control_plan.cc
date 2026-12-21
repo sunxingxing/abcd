@@ -103,7 +103,8 @@ class AncestorIndex {
 // suffix with one physical sink. No private straight arm can end before
 // its sibling joins it, and a closed shared terminal dominates that
 // sink, so the sibling must reach it too. This holds for every successor
-// of the suffix. Only nodes with multiple reachable sinks need overrides.
+// of the suffix. A normal-only suffix also keeps its physical parents:
+// neither abrupt preference can fire and filtering removes no path.
 //
 // Rows are installed in reverse topological order. The virtual root and
 // every unindexed node borrow immutable lifting rows from the same view.
@@ -118,8 +119,8 @@ class FollowIndex {
     rows_.reserve(count);
     up_.resize(count * levels);
   }
-  void Index(std::uint32_t id, bool multiple) {
-    if (!multiple) {
+  void Index(std::uint32_t id, bool override_parent) {
+    if (!override_parent) {
       positions_[id] = kBase;
       return;
     }
@@ -451,8 +452,8 @@ class MethodAnalysisContext::StructuralRecovery final {
     plan_.nodes.resize(exit_);
     plan_.edges.resize(graph_.ArcCount());
     OrderAndDominance();
-    const auto overrides = NormalPostdominators();
-    TerminalRegions();
+    NormalPostdominators();
+    const auto overrides = TerminalRegions();
     // Kahn counts and reachability meets are dead. Reuse that storage
     // for the block-to-override mapping for the remainder of recovery.
     regions_.Initialize(positions_, overrides, levels_);
@@ -484,7 +485,10 @@ class MethodAnalysisContext::StructuralRecovery final {
       // The follow and predicate walks normally borrow the ownership
       // bitmap. On a retry retain the previous claims until their inputs
       // have been compared. Both walks clear all their temporary marks.
-      changes_.resize(exit_ + 1);
+      // An extension visits only mixed rows. Clear prior proposal
+      // marks outside that subset too, including abrupt-only operands.
+      if (extend_normal && !changes_.empty()) std::ranges::fill(changes_, 0);
+      else changes_.resize(exit_ + 1);
       changed_decision_ = changed_follow_ = false;
       invalidated_ = 0;
       owned_.swap(claims_);
@@ -745,7 +749,11 @@ class MethodAnalysisContext::StructuralRecovery final {
     for (const auto entry : entries_) Require(entry.value < exit_, Error::kInvalidGraph);
     domain_.emplace(graph_, roots_, indegree_, dominance_.Depths().first(exit_), dominance_.Parents());
   }
-  void TerminalRegions() {
+  bool MutableFollow(std::uint32_t id) const {
+    return suffix_[id].multiple_sinks && !exits_[id].OnlyNormal();
+  }
+  std::size_t TerminalRegions() {
+    std::size_t overrides = 0;
     // ReachMeet is the LCA of every vertex reachable from a candidate.
     // The reverse sweep overwrites Kahn counts before lexical follows
     // take ownership of this storage. AllAbrupt excludes normal ports
@@ -779,6 +787,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         meet[id] = dominance_.Common(meet[id], meet[target]);
       }
       exits_[id] = exits;
+      overrides += MutableFollow(id);
       has_normal_successor_ |= block.arc_count && exits.HasNormal();
       suffix_[id].closed = meet[id] == id;
       boundaries_.SealSuffix(id, linear, suffix_[id].closed, exits);
@@ -829,6 +838,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         else if (suffix_[b].private_terminal && dominance_.Common(id, meet[a]) != id) suffix_[id].follow_first = true;
       }
     }
+    return overrides;
   }
   bool RefineSharedTerminals(std::uint32_t continuation) {
     // Closure is proved in TerminalRegions. The only candidates that
@@ -893,6 +903,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     // chosen join postdominates paths which have already left the region.
     // The virtual exit is a real additional tree node, not an absent-ID sentinel.
     affected_.clear();
+    normal_seed_ = false;
     for (const auto& row : regions_.Overrides()) {
       const auto id = row.node;
       // Inside a strict region every normal path reaches the same real
@@ -926,6 +937,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       // parent chain can change the lifting row, never the other arm.
       // A virtual choice needs another meet only if a child can change.
       // Otherwise only an independent completion proof can refine it.
+      normal_seed_ |= join == exit_ && exits_[id].HasNormal();
       const bool affected = join != exit_ ? owned_[join] :
           (exits_[id].AllAbrupt() && (owned_[a] || owned_[b] ||
               suffix_[id].follow_first || suffix_[id].follow_second)) ||
@@ -934,10 +946,9 @@ class MethodAnalysisContext::StructuralRecovery final {
     }
   }
   std::uint32_t NormalFollow(std::uint32_t id) {
-    // Without other terminal kinds the filtered relation is exactly
-    // the existing all-path postdominator relation.
-    if (!exits_[id].OnlyNormal()) IndexNormalCompletions();
-    const auto join = exits_[id].OnlyNormal() ? post_.Parent(id) : completion_.Parent(id);
+    // Only mixed rows can acquire a different normal follow.
+    IndexNormalCompletions();
+    const auto join = completion_.Parent(id);
     selected_normal_follow_ |= join != exit_;
     return join;
   }
@@ -946,11 +957,14 @@ class MethodAnalysisContext::StructuralRecovery final {
     // suffixes cannot depend on any normal port. In reverse topological
     // order, only a virtual normal follow or a changed parent chain needs
     // work. No provisional ancestry or second edge census is necessary.
-    for (const auto& row : regions_.Overrides()) {
+    if (!normal_seed_) return;
+    IndexNormalCompletions();
+    // The filtered rows already form the reverse-topological worklist.
+    // Every predecessor of a changed mixed suffix is itself mixed.
+    for (const auto& row : completion_.Overrides()) {
       const auto id = row.node;
-      changes_[id] = 0;
-      const auto previous = row.published;
-      const auto join = previous == exit_ && exits_[id].HasNormal() ? NormalFollow(id) : previous;
+      const auto previous = regions_.Published(id);
+      const auto join = previous == exit_ ? NormalFollow(id) : previous;
       if (previous == join && !(changes_[join] & kAncestryChanged)) continue;
       regions_.Attach(id,join);
       PublishFollow(id,join);
@@ -1095,7 +1109,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     using Kind = PredicateGraph::Slot::Kind;
     for (std::size_t i = exit_; i-- > 0;) {
       const auto id = order_[i];
-      regions_.Index(id, suffix_[id].multiple_sinks);
+      regions_.Index(id, MutableFollow(id));
       const auto node = graph_.Successors({id});
       // Read each physical successor once for the depth and prefix queries.
       const auto a = node.arc_count ? graph_.Arc(node.first_arc).target.value : 0U;
@@ -1257,13 +1271,12 @@ class MethodAnalysisContext::StructuralRecovery final {
       }
     }
   }
-  std::size_t NormalPostdominators() {
+  void NormalPostdominators() {
     // Real all-normal-path postdominance, separate from both entry dominance
     // and the frozen lexical follow preference. Every sink reaches the virtual
     // exit; no abrupt arm is omitted. A normal/unknown port remains a port,
     // never an invented return. Standard DAG successor-LCA recurrence.
     post_.Initialize(exit_, levels_);
-    std::size_t overrides = 0;
     for (std::size_t i = exit_; i-- > 0;) {
       const auto id = order_[i]; const auto node = graph_.Successors({id});
       auto parent = static_cast<std::uint32_t>(exit_);
@@ -1279,9 +1292,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       // sink set. A nonterminal with only a virtual join reaches at
       // least two distinct sinks, irrespective of completion kind.
       suffix_[id].multiple_sinks = parent == exit_ ? node.arc_count != 0 : suffix_[parent].multiple_sinks;
-      overrides += suffix_[id].multiple_sinks;
     }
-    return overrides;
   }
   RegionalPredicate ResolveCandidate(const PredicateGraph::Query& query, std::uint32_t entry) const {
     if (query.resolution == PredicateGraph::Resolution::kClosed && !refined_)
@@ -1330,8 +1341,8 @@ class MethodAnalysisContext::StructuralRecovery final {
     if (query.resolution == Resolution::kClosed) return true;
     // A failed follow lookup can acquire a predicate only through a
     // changed ancestry. Closed queries above can also change by mode.
-    if (!candidate.id) return suffix_[edge.target.value].multiple_sinks;
-    if (query.resolution != Resolution::kLinear || suffix_[edge.source.value].multiple_sinks)
+    if (!candidate.id) return MutableFollow(edge.target.value);
+    if (query.resolution != Resolution::kLinear || MutableFollow(edge.source.value))
       return true;
     const auto child = sites_[candidate.id->value].reduction;
     if (child && predicates_.queries[child-1].retry) return true;
@@ -1794,6 +1805,7 @@ class MethodAnalysisContext::StructuralRecovery final {
   RegionTree boundaries_{dominance_, post_, sites_};
   PredicateGraph predicates_{sites_, &scratch_};
   bool completion_ready_ = false;
+  bool normal_seed_ = false;
   std::pmr::vector<SuffixFacts> suffix_{&scratch_};
   // Single-sink candidates only. The later multi-exit proposal is
   // independent and never reopens the initial refinement.

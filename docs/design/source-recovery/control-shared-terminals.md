@@ -410,6 +410,24 @@ Nested transfers and order groups retain their separate protocols.
 An incomplete boundary proof disables the new proposals for that view.
 No projected index is reused as an original block identity.
 
+## Immutable normal suffixes and mixed completion retries
+
+The terminal sweep counts mutable follow rows after collecting completion
+kinds. A suffix with several physical sinks but only normal ports borrows
+the postdominator table, just like a single-sink suffix. Every descendant
+is normal-only, so no abrupt preference applies and normal filtering
+removes no path. The physical sink count remains available for terminal
+discovery. Protection, close and lexical facts still guard placement.
+
+A frozen proposal records whether any mixed branch has a virtual follow.
+Without one, extending it with normal follows changes nothing. Otherwise
+reuse the normal completion index's mixed rows in reverse topological
+order. Any predecessor depending on a changed mixed suffix also reaches
+both kinds of completion. Clear old change marks before this extension,
+including those for abrupt operands outside the mixed index. Rebuild a
+lifting row only if its parent or the parent's ancestry changed. A change
+of abrupt preference still requires recomputing the mutable overlay.
+
 ## Straight corridors in reaching conditions
 
 An indexed query keeps one DFS frame for a run of linear vertices.

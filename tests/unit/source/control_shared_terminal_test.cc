@@ -947,6 +947,39 @@ void NestedDecisionSlots() {
   }
 }
 
+// A normal-only decision has a real join before two distinct normal
+// ports. Neither that join nor its operands can gain an abrupt follow
+// when a separate mixed component changes the lexical proposal.
+void NormalPortIsolation() {
+  std::vector<Targets> edges{{1,2},{2,3},{4,{}},{4,{}},{5,6},{},{}};
+  const auto build = [&](const std::vector<Targets>& input, std::span<const ControlId> roots) {
+    const auto graph = Graph(input);
+    const ControlGraphView source(graph);
+    std::vector<ControlVertex> nodes;
+    std::vector<ControlLink> links;
+    for (unsigned i = 0; i < input.size(); ++i) nodes.push_back(source.Node({i}));
+    for (unsigned i = 0; i < source.ArcCount(); ++i) links.push_back(source.Arc({i}));
+    nodes[5].termination = nodes[6].termination = ControlTermination::kNormal;
+    nodes[6].completion = ControlCompletion::kAfterClose;
+    if (input.size() > 7) nodes[11].termination = ControlTermination::kNormal;
+    const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,nodes,links});
+    auto plan = BuildControlSkeleton(view,roots);
+    VerifyControlSkeleton(view,roots,plan);
+    return plan;
+  };
+  std::array entries{ControlId{0},ControlId{7}};
+  const auto isolated = build(edges,std::span(entries).first(1));
+  Require(isolated.nodes[0].decision && isolated.nodes[0].decision->join == ControlId{4});
+  Require(!isolated.nodes[4].next);
+  edges.insert(edges.end(),{{9,8},{9,10},{11,12},{},{},{}});
+  for (unsigned order = 0; order < 2; ++order) {
+    const auto mixed = build(edges,entries);
+    Require(std::ranges::equal(isolated.nodes,std::span(mixed.nodes).first(isolated.nodes.size())));
+    Require(std::ranges::equal(isolated.edges,std::span(mixed.edges).first(isolated.edges.size())));
+    std::swap(entries[0],entries[1]);
+  }
+}
+
 void CaptureBoundaries() {
   const auto graph = Graph({{1, 2}, {}, {}});
   const ControlGraphView view(graph);
@@ -1534,6 +1567,7 @@ int main() {
   MixedDecisionCuts();
   ReopenBoundedChoice();
   CheckReachingPaths();
+  NormalPortIsolation();
   CaptureBoundaries();
   NestedDecisionSlots();
   BoundedContinuations();
