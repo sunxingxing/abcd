@@ -4557,9 +4557,9 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
     }
     cells = AnalyzeSourceCells(tree);
   };
-  std::pmr::vector<std::uint8_t> guarded{&scratch}, empty{&scratch};
+  std::pmr::vector<std::uint8_t> guarded{&scratch};
   std::pmr::vector<std::uint32_t> label_uses{&scratch}, removed_uses{&scratch};
-  empty.resize(count);label_uses.resize(tree.labels.size());
+  label_uses.resize(tree.labels.size());
   removed_uses.resize(tree.labels.size());
   // Build the guard index only when an adjacent read and write have
   // already passed the storage, projection and loading checks.
@@ -4595,57 +4595,65 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
     }
     return guarded[expression.value] != 0;
   };
+  const bool plain_frame = !tree.script_scope &&
+      bindings.frame_markers.empty() && bindings.frame_resets_before.empty() &&
+      bindings.frame_transfers_before.empty() && bindings.frame_resets_after.empty() &&
+      bindings.frame_predicate_resets.empty();
+  const bool structured = plain_frame && !tree.generator_invocation_end;
+  // Only an executable position inherits the enclosing completion.
+  // A boundary-only suffix still owns its source spans, but emits no
+  // action on either path. Preserve physical tails for frame protocols.
+  const bool transparent = structured && bindings.frame_capture_handlers.empty() &&
+      bindings.frame_resets_return.empty() && bindings.frame_transfers_return.empty() &&
+      tree.native_capture_slots.empty() && !(original && original->iterations &&
+          !original->iterations->retained_returns.empty());
+  const auto completion_site = [&](const BlockStmt& block) -> std::optional<StmtId> {
+    auto end = block.child_count;
+    while (end) {
+      const auto id = tree.children[block.first_child + --end];
+      if (!transparent || !BoundaryOnlyExpression(tree,bindings,nullish,loops,id)) return id;
+    }
+    return {};
+  };
   // Tail continues: walk each loop body's tail through blocks and unprojected
   // if-branches only (never into try/switch/labels of other statements).
   // Iterative; each statement is visited from at most one loop tail.
   std::pmr::vector<StmtId> tails{&scratch};
   std::size_t decisions = 0;
   bool inline_close = false;
-  for(std::size_t i=0;i<count;++i){
-    const auto& node=tree.statements[i].statement;
+  bool has_loop = false;
+  const auto index_tail = [&](StmtId loop, StmtId body) {
+    has_loop = true;
+    tails.push_back(body);
+    while (!tails.empty()) {
+      const auto at = tails.back();
+      tails.pop_back();
+      if (Projected(at,bindings,nullish,loops)) continue;
+      const auto& tail = tree.statements[at.value].statement;
+      if (const auto* c = std::get_if<ContinueStmt>(&tail)) {
+        if (c->target != loop || std::ranges::binary_search(bindings.frame_resets_before,at)) continue;
+        out.statements[at.value].omit_continue = true;
+      } else if (const auto* block = std::get_if<BlockStmt>(&tail)) {
+        if (auto site = completion_site(*block)) tails.push_back(*site);
+      } else if (const auto* branch = std::get_if<IfStmt>(&tail)) {
+        tails.push_back(branch->consequent);
+        if (branch->alternate) {
+          RequireTree(tails.size() < count, TreeStructureError::kOwnership);
+          tails.push_back(*branch->alternate);
+        }
+      }
+    }
+  };
+  for (std::size_t i = 0; i < count; ++i) {
+    const StmtId id{static_cast<std::uint32_t>(i)};
+    const auto& node = tree.statements[i].statement;
     if (const auto* branch = std::get_if<IfStmt>(&node))
       decisions += 1 + branch->folded_guards;
-    std::optional<StmtId> body;
-    if(const auto* l=std::get_if<LoopStmt>(&node))body=l->body;
-    else if(const auto* f=std::get_if<ForInStmt>(&node))body=f->body;
-    else if(const auto* f=std::get_if<ForOfStmt>(&node)) {
-      body=f->body;
+    else if (const auto* l = std::get_if<LoopStmt>(&node)) index_tail(id,l->body);
+    else if (const auto* f = std::get_if<ForInStmt>(&node)) index_tail(id,f->body);
+    else if (const auto* f = std::get_if<ForOfStmt>(&node)) {
       inline_close |= f->lowering == ForOfLowering::kArkInlineClose;
-    }
-    if(!body)continue;
-    if (tails.empty()) tails.resize(count);
-    const StmtId loop{static_cast<std::uint32_t>(i)};
-    std::size_t size=0;tails[size++]=*body;
-    while(size){const auto at=tails[--size];
-      if(Projected(at,bindings,nullish,loops))continue;
-      const auto& tail=tree.statements[at.value].statement;
-      if(const auto* c=std::get_if<ContinueStmt>(&tail)){
-        if(c->target!=loop)continue;
-        if(!bindings.frame_resets_before.empty()) {
-          if(std::ranges::binary_search(bindings.frame_resets_before,at))continue;
-        }
-        out.statements[at.value].omit_continue=1;
-      }
-      else if(const auto* block=std::get_if<BlockStmt>(&tail)){
-        if(block->child_count)tails[size++]=tree.children[block->first_child+block->child_count-1];
-      } else if(const auto* branch=std::get_if<IfStmt>(&tail)){
-        tails[size++]=branch->consequent;
-        if(branch->alternate){RequireTree(size<tails.size(),TreeStructureError::kOwnership);tails[size++]=*branch->alternate;}
-      }
-    }
-  }
-  for(std::size_t i=0;i<count;++i){
-    const auto id=StmtId{static_cast<std::uint32_t>(i)};
-    const auto* b=std::get_if<BlockStmt>(&tree.statements[i].statement);
-    if(b&&!b->label&&!bound[b->scope.value] &&
-        tree.scopes[b->scope.value].kind==ScopeKind::kBlock && !Projected(id,bindings,nullish,loops)) {
-      bool clear=true;
-      for(std::uint32_t j=0;j<b->child_count;++j){
-        const auto child=tree.children[b->first_child+j];
-        clear &= bindings.omitted[child.value] || out.statements[child.value].omit_continue ||
-            DiscardedInvocationRead(tree,child).has_value();
-      }
-      empty[i]=clear;
+      index_tail(id,f->body);
     }
     const auto* block=std::get_if<BlockStmt>(&tree.statements[i].statement);
     if(!block)continue;
@@ -4751,14 +4759,25 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
       out.statements[child.value].guard=ReadableGuard::kRemove;
     }
   }
-  // The iteration walk allocates its stack only after finding a loop.
-  // Record that fact before reusing the buffer for unrelated projections.
-  const bool has_loop = !tails.empty();
-  const bool plain_frame = !tree.script_scope &&
-      bindings.frame_markers.empty() && bindings.frame_resets_before.empty() &&
-      bindings.frame_transfers_before.empty() && bindings.frame_resets_after.empty() &&
-      bindings.frame_predicate_resets.empty();
-  const bool structured = plain_frame && !tree.generator_invocation_end;
+  // Only an eligible two-arm decision consumes this proof. Arm blocks
+  // have one owner, and the two planning routes are mutually exclusive.
+  // Query after indexing all loop tails, regardless of statement ID order.
+  const auto empty_arm = [&](StmtId id) {
+    const auto* block = std::get_if<BlockStmt>(&tree.statements[id.value].statement);
+    if (!block || block->label || bound[block->scope.value] ||
+        tree.scopes[block->scope.value].kind != ScopeKind::kBlock ||
+        Projected(id,bindings,nullish,loops)) return false;
+    for (std::uint32_t i = 0; i < block->child_count; ++i) {
+      const auto child = tree.children[block->first_child+i];
+      if (!bindings.omitted[child.value] && !out.statements[child.value].omit_continue &&
+          !DiscardedInvocationRead(tree,child)) return false;
+    }
+    return true;
+  };
+  const auto plan_arms = [&](StmtId id, const IfStmt& branch) {
+    if (empty_arm(*branch.alternate)) out.statements[id.value].branch = ReadableBranch::kDropElse;
+    else if (empty_arm(branch.consequent)) out.statements[id.value].branch = ReadableBranch::kInvert;
+  };
   const bool generator_dispatch = plain_frame && tree.generator_invocation_end &&
       IsGeneratorCallable(tree.callable) && decisions >= 3;
   const bool ark_retained_cleanup = original && original->iterations && !original->iterations->retained_returns.empty();
@@ -4783,7 +4802,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
   stack.reserve(count);
   if(count) {
     if (ark_retained_cleanup) {
-      if (tails.empty()) tails.resize(count);
+      tails.resize(count);
       tails[0] = no_iteration;
     }
     stack.push_back({tree.body,{},no_iteration});
@@ -4808,8 +4827,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
     const auto tail_iteration = ark_retained_cleanup && tails[stack.size()] != no_iteration
         ? std::optional{tails[stack.size()]} : std::nullopt;
     if(const auto* b=std::get_if<IfStmt>(&node);!regions&&b&&b->alternate&&out.statements[at.id.value].branch==ReadableBranch::kKeep&&!Projected(at.id,bindings,nullish,loops)){
-      if(empty[b->alternate->value])out.statements[at.id.value].branch=ReadableBranch::kDropElse;
-      else if(empty[b->consequent.value])out.statements[at.id.value].branch=ReadableBranch::kInvert;
+      plan_arms(at.id,*b);
     }
     if(const auto* exit=std::get_if<BreakStmt>(&node);exit&&exit->label){
       if (regions) control.transfers.push_back(at.id);
@@ -4871,12 +4889,13 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
           !std::ranges::binary_search(bindings.frame_capture_handlers,at.id)))
         successor = candidate;
     }
+    const auto site = successor != no_iteration && list ? completion_site(*list) : std::nullopt;
     StatementChildren(tree, at.id, [&](StmtId child) {
       RequireTree(stack.size() < count, TreeStructureError::kOwnership);
       if (ark_retained_cleanup)
         tails[stack.size()] = !last || last == child ? tail.value_or(no_iteration) : no_iteration;
       auto fallthrough = no_iteration;
-      if (successor != no_iteration && (!list || child == control.At(*list,list->child_count-1)) &&
+      if (successor != no_iteration && (!list || child == site) &&
           (structured || (!std::ranges::binary_search(bindings.frame_markers,child) &&
            !std::ranges::binary_search(bindings.frame_resets_before,child) &&
            !std::ranges::binary_search(bindings.frame_transfers_before,child) &&
@@ -4929,8 +4948,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
     for (const auto id : control.order) {
       const auto* b = control.Get<IfStmt>(id);
       if (!b || !b->alternate || !control.Simple(id)) continue;
-      if (empty[b->alternate->value]) control.Row(id).branch = ReadableBranch::kDropElse;
-      else if (empty[b->consequent.value]) control.Row(id).branch = ReadableBranch::kInvert;
+      plan_arms(id,*b);
     }
     if (!label_uses.empty()) {
       Continuations::AlternativeList alternatives(run.get_allocator());

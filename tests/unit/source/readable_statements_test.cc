@@ -56,6 +56,50 @@ FunctionTree NativeLoopTail() {
   tree.labels = {{1}};
   return tree;
 }
+// A loop placed after its arms in the statement table must still
+// supply their completion before either arm is classified.
+void CheckProjectedCompletionSite() {
+  for (auto count : {1U, 3U}) {
+    auto t = Branch(count);
+    const auto jump = static_cast<std::uint32_t>(t.statements.size());
+    const StmtId loop{jump + 2}, body{jump + 3};
+    t.children[0] = loop;
+    t.children.insert(t.children.end(), {StmtId{jump}, StmtId{1}, StmtId{jump + 1}});
+    auto& arm = std::get<BlockStmt>(t.statements[3].statement);
+    arm.first_child = count;
+    arm.child_count = 1;
+    const ScopeId scope{static_cast<std::uint32_t>(t.scopes.size())};
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+    t.scopes[2].parent = scope;
+    t.scopes[3].parent = scope;
+    t.statements.push_back({ContinueStmt{loop,{}},{0}});
+    t.statements.push_back({ExpressionStmt{{0}},{0}});
+    t.statements.push_back({LoopStmt{body,{}},{0}});
+    t.statements.push_back({BlockStmt{scope,count+1,2},{0}});
+    // An emitted operation after the decision is a real successor.
+    Check(!Plan(t).statements[jump].omit_continue);
+    Inputs in(t);
+    in.b.omitted[jump+1] = true;
+    const auto plan = [&] { return BuildReadableStatements(t,in.b,in.n,in.l,nullptr); };
+    const auto folded = plan();
+    Check(folded.statements[jump].omit_continue);
+    Check(folded.statements[1].branch == ReadableBranch::kDropElse);
+    in.b.frame_resets_before.push_back({jump+1});
+    Check(!plan().statements[jump].omit_continue);
+    in.b.frame_resets_before.clear();
+    in.b.statement_values[jump+1] = ExprId{0};
+    Check(!plan().statements[jump].omit_continue);
+    in.b.statement_values[jump+1].reset();
+    std::get<ContinueStmt>(t.statements[jump].statement).target = StmtId{0};
+    Check(!plan().statements[jump].omit_continue);
+    t.statements[jump].statement = BreakStmt{body,LabelId{0}};
+    std::get<BlockStmt>(t.statements[body.value].statement).label = LabelId{0};
+    t.labels = {body};
+    Check(plan().statements[jump].omit_break);
+    in.b.omitted[jump+1] = false;
+    Check(!plan().statements[jump].omit_break);
+  }
+}
 void CheckNativeLoopTail() {
   OriginalFlow original;
   original.iterations.Emplace();
@@ -3988,6 +4032,7 @@ int main(int argc,char**){
  CheckJoinedExits();
  CheckContinuations();
  CheckMemberReceiver();
+ CheckProjectedCompletionSite();
  CheckNativeLoopTail();
  auto branch=Branch();Check(Plan(branch).statements[1].branch==ReadableBranch::kDropElse);
  if(argc>1){std::cout<<Print(branch);return 0;}
