@@ -2557,6 +2557,29 @@ struct Continuations {
       ++removed[b->label->value];
     }
   }
+  // Entering the verified update program is equivalent to continuing
+  // its loop, including the iteration environment copy. Require the
+  // exact first root. An interior entry would replay earlier effects.
+  bool UpdateEntry(StmtId after) const {
+    if (!protected_transfers || after == tree.body || loops.transitions.empty() ||
+        loops.conditions.empty() || loops.tail_starts.empty()) return false;
+    const auto container = facts[after.value].parent;
+    const auto first = loops.tail_starts[container.value];
+    if (!first) return false;
+    const auto* block = Get<BlockStmt>(container);
+    if (!block || *first >= block->child_count || At(*block,*first) != after ||
+        Row(container).branch != Style::kKeep || bindings.omitted[container.value] ||
+        bindings.statements[container.value] || loops.initializer_owners[container.value] ||
+        HasStatementProjection(container,bindings,nullish)) return false;
+    auto owner = facts[container.value].parent;
+    while (owner != tree.body && Get<BlockStmt>(owner) && Simple(owner))
+      owner = facts[owner.value].parent;
+    if (!Get<LoopStmt>(owner) || !Simple(owner) || !loops.conditions[owner.value]) return false;
+    const auto& update = loops.transitions[owner.value];
+    return update && update->block == container && update->first == *first &&
+        update->end > *first && update->end <= block->child_count;
+  }
+
   // A loop transfer has no operand. Check for owners that would
   // intercept it, retaining the same abrupt path through cleanup.
   // Detached suffixes are relocated only along OpenPath, which also
@@ -2568,20 +2591,21 @@ struct Continuations {
     // A following sibling loop has the same representation. Only accept
     // the former by walking all the way to that exact lexical owner.
     const bool implicit = !stop && !advance && Loop(after);
-    if ((!stop && !advance && !implicit) || !tree.native_capture_slots.empty() || !Clear(after))
+    const bool update = !stop && !advance && !implicit && UpdateEntry(after);
+    if ((!stop && !advance && !implicit && !update) || !tree.native_capture_slots.empty() || !Clear(after))
       return Style::kKeep;
     const auto& row = Row(after);
     if (row.omit_break || row.plain_break) return Style::kKeep;
     if ((implicit || (advance && row.omit_continue)) && (!protected_transfers || !Simple(after)))
       return Style::kKeep;
-    Style result = implicit ? Style::kContinue : Style::kKeep;
+    Style result = implicit || update ? Style::kContinue : Style::kKeep;
     if (stop && (row.branch == Style::kLoopExit || row.branch == Style::kBreakAtJoin ||
                  (Simple(after) && !stop->label && Loop(stop->target)))) result = Style::kBreakAtJoin;
     if ((stop && row.branch == Style::kContinue) ||
         (advance && Simple(after) && !advance->label && Loop(advance->target))) result = Style::kContinue;
     if (result == Style::kKeep) return result;
     const auto parent = implicit ? after : facts[after.value].parent;
-    if (!implicit && (!Get<BlockStmt>(parent) || !Simple(parent))) return Style::kKeep;
+    if (!implicit && !update && (!Get<BlockStmt>(parent) || !Simple(parent))) return Style::kKeep;
     for (auto p = facts[jump.value].parent; p != parent; p = facts[p.value].parent) {
       if (p == tree.body || !Clear(p)) return Style::kKeep;
       const auto style = Row(p).branch;
@@ -3635,7 +3659,7 @@ struct Continuations {
         // only the exact printed body between header and update.
         const auto* syntax = loops.conditions.empty() || !loops.conditions[id.value]
             ? nullptr : &*loops.conditions[id.value];
-        const auto body = syntax && syntax->body ? *syntax->body : loop->body;
+        const auto body = syntax ? syntax->body.value_or(syntax->header) : loop->body;
         const auto first = syntax && !syntax->body ? syntax->header_count : 0U;
         std::optional<std::uint32_t> update;
         if (!loops.transitions.empty() && loops.transitions[id.value]) {

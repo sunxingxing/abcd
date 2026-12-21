@@ -287,7 +287,7 @@ void CheckControlSurface() {
   Inputs update(tail);
   update.l.conditions.resize(tail.statements.size());
   update.l.transitions.resize(tail.statements.size());
-  update.l.conditions[17] = LoopConditionSyntax{0,{}};
+  update.l.conditions[17] = LoopConditionSyntax{0,{},{18}};
   update.l.transitions[17] = LoopTransitionSyntax{{18},1,2};
   const auto next_iteration = [&] {
     return BuildReadableStatements(tail,update.b,update.n,update.l,nullptr)
@@ -2652,6 +2652,29 @@ void CheckProtectedLoopCompletion() {
   for (unsigned id : {3U,6U,7U,10U}) ++std::get<BlockStmt>(t.statements[id].statement).first_child;
   std::get<BlockStmt>(t.statements[2].statement).child_count = 2;
   t.statements.push_back({ContinueStmt{{1},{}},{0}});
+  {
+    auto projected = t;
+    projected.statements[12].statement = ExpressionStmt{{1}};
+    projected.expressions.push_back({TreeLiteral{IntegerLiteral{1}},{0}});
+    Inputs input(projected);
+    auto& loops = input.l;
+    loops.conditions.resize(projected.statements.size());
+    loops.transitions.resize(projected.statements.size());
+    loops.conditions[1] = LoopConditionSyntax{0,{},{2}};
+    loops.transitions[1] = LoopTransitionSyntax{{2},1,2};
+    const auto continued = [&] {
+      const auto plan = BuildReadableStatements(projected,input.b,input.n,loops,nullptr);
+      return plan.statements[11].branch == ReadableBranch::kContinue;
+    };
+    Check(!continued());
+    loops.tail_starts[2] = 1;
+    Check(continued());
+    loops.transitions[1]->block = StmtId{3};
+    Check(!continued());
+    loops.transitions[1]->block = StmtId{2};
+    loops.transitions[1]->first = 0;
+    Check(!continued());
+  }
   const auto explicit_tail = Plan(t);
   Check(explicit_tail.statements[12].omit_continue &&
         explicit_tail.statements[11].branch == ReadableBranch::kContinue);

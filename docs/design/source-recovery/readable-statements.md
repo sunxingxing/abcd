@@ -4,6 +4,30 @@ Baseline: `40ed813b`. PrinterPolicy::kReadableV1; no language-contract change.
 This plan changes source text after recovery has verified the unchanged tree.
 It grants no engine ownership, capture, initialization or exception permission.
 
+## Loop continuation ownership
+
+The loop plan records the original header block and its prefix length together.
+A chain of single-child blocks can separate that block from the loop body.
+Only unlabelled blocks without bindings or competing projections can be
+transparent. A branch, handler, or extra sibling ends the descent. The flow
+builder keeps the original body entry and projects the prefix at the selected
+block. Binding, initializer, transition and rendering passes use the same
+block identity. Rendering retains both boundary anchors of each wrapper.
+
+The normal successor of a labelled block may be the first statement of a
+verified update. In that case a local continue reaches the same iteration
+copy and executes the update once. The completion proof checks the exact
+container, first statement and loop owner against the transition and tail
+indexes. It also checks the transfer path for intervening loop owners and
+cleanup barriers. A jump into the middle of the update cannot use this
+proof. An existing continue bypassing the update prevents the transition
+planner from promoting it in the first place.
+
+The loop and statement plans belong to one tree and projection. Changes
+to block membership, lexical bindings, transfer targets or nullish statement
+ownership invalidate the plan. No extra method graph or replay of the
+update expression is needed.
+
 ## Certificate and emission
 
 `readable_statements.{h,cc}` builds statement-indexed decisions after the

@@ -81,8 +81,7 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, std::span<c
     if (!plan.conditions[l]) continue;
     const StmtId loop{static_cast<std::uint32_t>(l)};
     const auto& condition = *plan.conditions[l];
-    const auto& body = std::get<LoopStmt>(tree.statements[l].statement);
-    const auto& header = std::get<BlockStmt>(tree.statements[body.body.value].statement);
+    const auto& header = std::get<BlockStmt>(tree.statements[condition.header.value].statement);
     const auto observation = static_cast<std::uint32_t>(l + 1);
     for (std::uint32_t i = 0; i < condition.header_count; ++i)
       statement_walk(tree.children[header.first_child + i], condition.body, [&](StmtId id) {
@@ -91,7 +90,7 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, std::span<c
           else if (const auto* read = std::get_if<UpdateExpr>(&expression)) observed[read->symbol.value] = observation;
         });
       });
-    StmtId container = body.body;
+    StmtId container = condition.header;
     std::uint32_t lower = condition.header_count;
     if (lower == header.child_count) {
       if (!condition.body || !std::holds_alternative<BlockStmt>(tree.statements[condition.body->value].statement)) continue;

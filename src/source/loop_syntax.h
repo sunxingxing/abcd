@@ -24,6 +24,10 @@ struct LoopConditionSyntax {
   // A branch's continuing arm remains an original block in the loop body.
   // Its complementary arm must complete only with the owned loop break.
   std::optional<StmtId> body;
+  // Header and residual statements share this original block. Only
+  // singleton, unlabelled, binding-free wrappers may separate it from
+  // the loop body. The flow graph retains those scope entries.
+  StmtId header;
 };
 struct LoopTransitionSyntax { StmtId block; std::uint32_t first; std::uint32_t end; };
 struct LoopInitializerRoot { StmtId statement; BlockBoundary boundary; };

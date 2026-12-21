@@ -71,8 +71,7 @@ void PlanLoopInitializers(const FunctionTree& tree, LoopSyntax& plan, std::span<
     if (!plan.conditions[loop.value] || first == end) return;
     const auto epoch = loop.value + 1;
     const auto& condition = *plan.conditions[loop.value];
-    const auto& body = std::get<LoopStmt>(tree.statements[loop.value].statement);
-    const auto& block = std::get<BlockStmt>(tree.statements[body.body.value].statement);
+    const auto& block = std::get<BlockStmt>(tree.statements[condition.header.value].statement);
     for (std::uint32_t i = 0; i < condition.header_count; ++i)
       walk(tree.children[block.first_child + i], condition.body, [&](const TreeExpression& expression) {
         reads(expression, [&](SymbolId symbol) { if (last_write[symbol.value] >= write_begin) observed[symbol.value] = epoch; });

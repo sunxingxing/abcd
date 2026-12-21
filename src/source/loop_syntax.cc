@@ -110,14 +110,30 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
                 yes.exit ? yes.transfer : no.transfer};
           } else if constexpr (std::is_same_v<T, LoopStmt>) {
             const auto* loop = &syntax;
-            const auto& body = std::get<BlockStmt>(tree.statements[loop->body.value].statement);
-            if (body.label || bound[body.scope.value]) return;
+            auto root = loop->body;
+            for (;;) {
+              const auto& wrapper = std::get<BlockStmt>(tree.statements[root.value].statement);
+              if (wrapper.label || bound[wrapper.scope.value]) return;
+              if (wrapper.child_count != 1) break;
+              const auto inner = tree.children[wrapper.first_child];
+              // Preserve an already expressible header. Never descend into
+              // an owned projection, handler, branch or multiple-entry block.
+              if (meanings[inner.value].expressible ||
+                  !std::holds_alternative<BlockStmt>(tree.statements[inner.value].statement)) break;
+              if (nullish && !nullish->statement_forms.empty()) {
+                const auto owner = nullish->statement_omitted_by[inner.value].value_or(inner);
+                if (owner != inner || nullish->statement_forms[owner.value] !=
+                    NullishStatementForm::kExpression) return;
+              }
+              root = inner;
+            }
+            const auto& body = std::get<BlockStmt>(tree.statements[root.value].statement);
             for (std::uint32_t i = 0; i < body.child_count; ++i) {
               const auto child = tree.children[body.first_child + i];
               const auto& header = meanings[child.value];
               if (header.expressible) {
                 if (!header.exit) continue;
-                if (header.exit == id && header.transfer == LoopCompletionTransfer::kBreak) result.conditions[id.value] = LoopConditionSyntax{i + 1, {}};
+                if (header.exit == id && header.transfer == LoopCompletionTransfer::kBreak) result.conditions[id.value] = LoopConditionSyntax{i + 1, {}, root};
                 break;
               }
               if (const auto* branch = std::get_if<IfStmt>(&tree.statements[child.value].statement); branch &&
@@ -127,8 +143,8 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
                 const auto exits = [&](const LoopCompletionMeaning& arm) {
                   return arm.expressible && !arm.normal && arm.exit == id && arm.transfer == LoopCompletionTransfer::kBreak;
                 };
-                if (exits(yes)) result.conditions[id.value] = LoopConditionSyntax{i + 1, branch->alternate};
-                else if (exits(no)) result.conditions[id.value] = LoopConditionSyntax{i + 1, branch->consequent};
+                if (exits(yes)) result.conditions[id.value] = LoopConditionSyntax{i + 1, branch->alternate, root};
+                else if (exits(no)) result.conditions[id.value] = LoopConditionSyntax{i + 1, branch->consequent, root};
               }
               break;
             }

@@ -2879,7 +2879,7 @@ class FlowBuilder {
             loop_bodies_.resize(tree_.statements.size());
             Resize(result_.loops, tree_.statements.size());
           }
-          loop_bodies_[node.body.value]=LoopBodyProgram{program->header_count,program->body};
+          loop_bodies_[program->header.value]=LoopBodyProgram{program->header_count,program->body};
           auto update=context.Child(condition,at.id);
           update.header = &headers_.emplace_front(HeaderProgram{at.id, LoopCompletionTransfer::kContinue, {}, condition, enclosing});
           if(const auto& transition=projection_.loops->transitions[at.id.value])
@@ -2888,7 +2888,7 @@ class FlowBuilder {
           const auto body=Stmt(node.body,context.Child(repeat,at.id,FlowStatementRetention::kRequired));
           auto predicate=context.Child(body,at.id);
           predicate.header = &headers_.emplace_front(HeaderProgram{at.id, LoopCompletionTransfer::kBreak, program->body, exit, enclosing});
-          Link(condition,Sequence(node.body,0,program->header_count,predicate,at.id));Link(start,entry_copy?entry_copy->start:condition);
+          Link(condition,Sequence(program->header,0,program->header_count,predicate,at.id));Link(start,entry_copy?entry_copy->start:condition);
           result_.loops[at.id.value]=FlowLoop{condition,body,increment,exit,
               entry_copy?std::optional{entry_copy->start}:std::nullopt,repeat_copy?std::optional{repeat_copy->start}:std::nullopt,
               entry_copy?std::optional{entry_copy->allocation}:std::nullopt,repeat_copy?std::optional{repeat_copy->allocation}:std::nullopt};return;
