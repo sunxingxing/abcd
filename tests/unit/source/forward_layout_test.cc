@@ -758,6 +758,36 @@ void SharedLandingWithEarlierEntry() {
   }
 }
 
+void DirectOpenCut() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 32; ++mask) {
+    // The direct edge from 1 may make 5 ready before either leaf.
+    // A normal edge through 3 is another contribution to the same cut.
+    std::vector<Targets> edges{{1,5},{2,5},{3,4},{},{},{}};
+    if (mask & 8) edges[3] = {5,{}};
+    for (unsigned i = 0; i < 3; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    auto graph = Graph(edges);
+    if (mask & 16) graph.ops[4].operation = analysis::ValueThrow{};
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.order.back() == ControlNodeId{5} && layout.scopes.empty());
+    Check(layout.decisions == std::vector<ForwardDecisionRegion>{{0,5,true}});
+    Check(plan.nodes[0].next == ControlId{5} && !plan.nodes[4].next);
+
+    // An outside entry to the opposite arm prevents local ownership.
+    edges[0][mask & 1 ? 0 : 1] = 4;
+    const auto shared = Graph(edges);
+    const ControlGraphView changed(shared);
+    const auto retained = BuildForwardControlView(changed,roots);
+    VerifyForwardControlView(changed,roots,retained);
+    ExecutePlan(shared,retained);
+  }
+}
+
 void NestedOpenCuts() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 32; ++mask) {
@@ -2080,6 +2110,7 @@ int main() {
   NestedPrivateLandings();
   DeferredPrivateLanding();
   SharedLandingWithEarlierEntry();
+  DirectOpenCut();
   NestedOpenCuts();
   ClosedArmBeforeOpenCut();
   ClosedDecisionArm();
