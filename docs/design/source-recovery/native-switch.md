@@ -121,8 +121,13 @@ entry into the middle of another dispatch cannot use this proof.
 
 Natural membership alone omits a case that always returns or throws.
 For an unowned or parent-owned arm, check that every successor stays
-in the same body and natural scope, no edge is a backedge, and every
-leaf is a source return or throw. This local edge check covers diamonds
+in the same body or enters a later shared suffix at its exact entry.
+All these bodies must be in the same natural scope, with no backedge
+and only source returns or throws at the leaves. A shared suffix must
+be dominated by the dispatch. The frontier processes these terminal
+joins before normal landings, preserving dependency order within each
+class. A terminal join never replaces the normal follow or the exit
+of the enclosing loop. This local edge check covers diamonds
 without enumerating paths. Only a closed arm inherits the dispatch
 scope in the projection and its entry list. The original forest stays
 unchanged. When these abrupt outcomes remove a common postdominator,
