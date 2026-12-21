@@ -223,61 +223,119 @@ DispatchPredicates FindDispatchPredicates(const ValueProgram& g, std::uint32_t n
 // In source order an empty label instead enters the first following body.
 // Prove both that implicit transfer and explicit case fall-through against
 // the same successor. Only default can move without reordering evaluations.
-void OrderClauses(const ValueProgram& graph, SwitchRegions& proof,
-                  std::span<const std::optional<std::uint32_t>> falls,
-                  std::vector<std::uint32_t>& positions) {
+// Return the only required permutation (the default insertion point).
+// A refusal is local to this region; no proof has been published yet.
+constexpr auto kRejected = std::numeric_limits<std::uint32_t>::max();
+std::optional<std::uint32_t> ClauseLayout(
+    const ValueProgram& graph, const SwitchRegions& proof, const SwitchRegion& region,
+    std::span<const std::optional<std::uint32_t>> falls) {
+  const auto& clauses = proof.clauses;
+  const auto first = region.first_clause, end = first + region.clause_count;
+  const auto last = end - 1;
+  auto insertion = last;
+  if (!clauses[last].test) {
+    const auto body = clauses[last].body;
+    Require(body.has_value());
+    std::optional<std::uint32_t> alias, predecessor;
+    for (auto c = first; c < last; ++c) {
+      if (graph.edges[clauses[c].test->match.value].target == *body) alias = c;
+      if (falls[c] == last) predecessor = c;
+    }
+    if (alias) insertion = *alias + 1;
+    else if (predecessor) insertion = *predecessor + 1;
+    else if (falls[last]) {
+      if (falls[last] == kRejected) return {};
+      // Never divert matches through a default inside an empty group.
+      insertion = *falls[last];
+      while (insertion > first && !clauses[insertion-1].body &&
+             !clauses[insertion-1].entry_break) --insertion;
+    }
+  }
+
+  auto next = end;
+  for (auto pos = end; pos-- > first;) {
+    const auto c = pos == insertion ? last : pos > insertion ? pos - 1 : pos;
+    const auto& clause = clauses[c];
+    if (falls[c] && (next == end || *falls[c] != next)) return {};
+    if (clause.body || clause.entry_break) {
+      next = c;
+    } else {
+      Require(clause.test.has_value());
+      if (next == end || clauses[next].body != graph.edges[clause.test->match.value].target)
+        return {};
+    }
+  }
+  return insertion;
+}
+
+// Keep disjoint, proven layouts even when another dispatch has no valid
+// source order. Dropped vertices and edges remain in the original CFG for
+// ordinary structural recovery. The projection is built only once.
+void SelectLayouts(const ValueProgram& graph, SwitchRegions& proof,
+                   std::span<const std::optional<std::uint32_t>> falls,
+                   std::span<std::uint32_t> positions, std::span<std::uint32_t> regions) {
   auto& clauses = proof.clauses;
-  positions.clear();
-  for (const auto& region : proof.regions) {
+  std::uint32_t kept = 0, written = 0;
+  bool changed = false;
+  for (std::uint32_t r = 0; r < proof.regions.size(); ++r) {
+    auto region = proof.regions[r];
+    const auto insertion = ClauseLayout(graph, proof, region, falls);
     const auto first = region.first_clause, end = first + region.clause_count;
     const auto last = end - 1;
-    auto insertion = last;
-    if (!clauses[last].test) {
-      const auto body = clauses[last].body;
-      Require(body.has_value());
-      // If default shares its body, keep it immediately after the last
-      // matching test. Otherwise a predecessor can pin it after its body.
-      std::optional<std::uint32_t> alias, predecessor;
-      for (auto c = first; c < last; ++c) {
-        if (graph.edges[clauses[c].test->match.value].target == *body) alias = c;
-        if (falls[c] == last) predecessor = c;
+    if (!changed) {
+      if (insertion == last) {
+        ++kept;
+        written = end;
+        continue;
       }
-      if (alias) insertion = *alias + 1;
-      else if (predecessor) insertion = *predecessor + 1;
-      else if (falls[last]) {
-        // Insert before the entire group of empty labels. Inserting
-        // inside the group would divert their matches through default.
-        insertion = *falls[last];
-        while (insertion > first && !clauses[insertion-1].body &&
-               !clauses[insertion-1].entry_break) --insertion;
-      }
+      // Materialize maps only on the first non-identity layout. Both
+      // scratch columns are block-sized and all test entries are disjoint.
+      std::iota(positions.begin(), positions.begin() + first, 0U);
+      std::iota(regions.begin(), regions.begin() + r, 0U);
+      changed = true;
     }
-
-    auto next = end;
-    for (auto pos = end; pos-- > first;) {
-      const auto c = pos == insertion ? last : pos > insertion ? pos - 1 : pos;
-      const auto& clause = clauses[c];
-      if (falls[c]) Require(*falls[c] == next);
-      if (clause.body || clause.entry_break) {
-        next = c;
-      } else {
-        Require(clause.test && next != end &&
-                clauses[next].body == graph.edges[clause.test->match.value].target);
-      }
+    if (!insertion) {
+      regions[r] = kRejected;
+      continue;
     }
-    if (insertion == last) continue;
-    if (positions.empty()) {
-      positions.resize(clauses.size());
-      std::iota(positions.begin(), positions.end(), 0U);
+    regions[r] = kept;
+    for (auto c = first; c < last; ++c)
+      positions[c] = written + (c - first) + (c >= *insertion);
+    positions[last] = written + (*insertion - first);
+    if (*insertion != last)
+      std::rotate(clauses.begin() + *insertion, clauses.begin() + last, clauses.begin() + end);
+    if (written != first) {
+      std::move(clauses.begin() + first, clauses.begin() + end, clauses.begin() + written);
+      region.first_clause = written;
+      proof.regions[kept] = region;
     }
-    positions[last] = insertion;
-    for (auto c = insertion; c < last; ++c) positions[c] = c + 1;
-    std::rotate(clauses.begin() + insertion, clauses.begin() + last, clauses.begin() + end);
+    written += region.clause_count;
+    ++kept;
   }
-  if (positions.empty()) return;
-  for (auto& owner : proof.blocks)
-    if (owner && owner->clause) owner->clause = positions[*owner->clause];
-  for (auto& port : proof.ports) port.clause = positions[port.clause];
+  Require(kept != 0);
+  if (!changed) return;
+  proof.regions.resize(kept);
+  clauses.resize(written);
+  for (auto& owner : proof.blocks) {
+    if (!owner) continue;
+    const auto region = regions[owner->region];
+    if (region == kRejected) {
+      owner.reset();
+      continue;
+    }
+    owner->region = region;
+    if (owner->clause) owner->clause = positions[*owner->clause];
+  }
+  std::uint32_t ports = 0;
+  for (auto port : proof.ports) {
+    port.region = regions[port.region];
+    if (port.region == kRejected) continue;
+    port.clause = positions[port.clause];
+    if (port.kind == SwitchPortKind::kMatchBreak)
+      clauses[port.clause].entry_break = SwitchPort{ports};
+    proof.ports[ports++] = port;
+  }
+  proof.ports.resize(ports);
 }
 
 View Derive(const ValueProgram& g, const ControlFailure& seed) {
@@ -722,15 +780,17 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         Require(to && to->region == from->region && to->clause &&
                 v.proof.clauses[*to->clause].body == edge.target);
         auto& next = next_clause[*from->clause];
-        Require(!next || *next == *to->clause);
-        next = *to->clause;
+        // More than one physical fall-through destination cannot be
+        // expressed by this case. Other regions can still be structured.
+        next = next && *next != *to->clause ? kRejected : *to->clause;
         v.proof.ports[port_count++] = {
             from->region, *from->clause, {e}, SwitchPortKind::kFallThrough};
       }
     }
   }
   v.proof.ports.resize(port_count);
-  OrderClauses(g, v.proof, next_clause, work);
+  SelectLayouts(g, v.proof, next_clause, work, case_stamp);
+  port_count = v.proof.ports.size();
   const auto joins_outer = [&](const SwitchPortEvidence& port) {
     return v.proof.regions[port.region].shared_follow &&
         (port.kind == SwitchPortKind::kMatch || port.kind == SwitchPortKind::kMiss ||

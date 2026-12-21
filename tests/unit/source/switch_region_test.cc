@@ -35,7 +35,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 }
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
-  kAbruptCase, kAbruptDefault, kCompetingExits
+  kAbruptCase, kAbruptDefault, kCompetingExits, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
@@ -101,6 +101,22 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     const auto miss = jump(abc::Opcode::kJMP_IMM16);
     if (targets != Targets::kDistinct) {
       Check(width == 3);
+      if (targets == Targets::kRejectFirst || targets == Targets::kRejectMiddle ||
+          targets == Targets::kRejectLast) {
+        // One dispatch is A, follow, A (ordinary short circuit). The
+        // other is A, A, follow, with the last key owning a match break.
+        const bool reject = i == (targets == Targets::kRejectFirst ? 0U :
+                                  targets == Targets::kRejectMiddle ? count / 2 : count - 1);
+        bind(matches[0], code.size());
+        bind(matches[reject ? 2 : 1], code.size());
+        op(abc::Opcode::kDEBUGGER);
+        number(i + 3);
+        op(abc::Opcode::kSTA_V8);
+        byte(2);
+        bind(matches[reject ? 1 : 2], code.size());
+        bind(miss, code.size());
+        continue;
+      }
       // A, A, B and A, B, A differ only in dispatch order. Each body
       // leaves the switch except for an explicit default fall-through.
       const bool shared_default = targets == Targets::kSharedDefault ||
@@ -276,6 +292,33 @@ void MultipleCompletions() {
   catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
   Check(refused);
 }
+void IndependentLayouts() {
+  for (auto shape : {Targets::kRejectFirst, Targets::kRejectMiddle, Targets::kRejectLast}) {
+    const auto graph = Graph(3, false, false, 3, false, shape);
+    const auto control = BuildSwitchControl(graph, UnrelatedConflict());
+    const auto& proof = *control.switches;
+    Check(proof.regions.size() == 2 && proof.clauses.size() == 6);
+    Check(proof.blocks.front().has_value() == (shape != Targets::kRejectFirst));
+    for (std::uint32_t i = 0; i < proof.regions.size(); ++i) {
+      const auto& region = proof.regions[i];
+      Check(region.first_clause == 3 * i && region.clause_count == 3);
+      const auto& last = proof.clauses[region.first_clause + 2];
+      Check(last.entry_break && last.entry_break->port < proof.ports.size());
+      const auto& port = proof.ports[last.entry_break->port];
+      Check(port.kind == SwitchPortKind::kMatchBreak && port.region == i &&
+            port.clause == region.first_clause + 2 && last.test &&
+            port.edge == last.test->match && graph.edges[port.edge.value].target == region.follow);
+    }
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, control)));
+    VerifiedTree(graph, control, Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    auto stale = std::make_shared<SwitchRegions>(proof);
+    stale->clauses.back().entry_break = stale->clauses[2].entry_break;
+    auto bad = control;
+    bad.switches = stale;
+    Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph, bad)));
+  }
+}
+
 void OrderedComparisons() {
   for (auto order : {OperandOrder::kRight, OperandOrder::kMixed}) {
     const auto graph = Graph(1, false, false, 3, false, Targets::kDistinct, order);
@@ -422,6 +465,7 @@ int main() {
   Labels();
   SharedCaseEntries();
   MultipleCompletions();
+  IndependentLayouts();
   OrderedComparisons();
   SharedDispatchFacts();
   Tree(1);
