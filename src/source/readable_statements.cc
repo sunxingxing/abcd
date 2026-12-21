@@ -110,6 +110,7 @@ struct Completion {
   bool tail_pending : 1 = false;
   bool tail_scanned : 1 = false;
   bool at_tail : 1 = false;
+  bool loop_breakable : 1 = false;  // nearest lexical break owner is a loop
 };
 struct Continuations {
   using Style = ReadableBranch;
@@ -412,14 +413,23 @@ struct Continuations {
   }
   // A break out of the last loop and its enclosing block has the same
   // iterator-close boundary. Never shorten across a second break target.
-  enum class LoopTransfer { kBreak, kRecordMatch, kPropagate };
+  enum class LoopTransfer { kBreak, kEnclosingBreak, kRecordMatch, kPropagate };
   bool LocalLoop(StmtId jump, StmtId loop, LoopTransfer transfer, StmtId* leaf = nullptr) const {
-    if (!Loop(loop) || !Simple(loop) || !Simple(jump) || Row(jump).omit_break) return false;
+    // For discovery, loop denotes the outer label boundary. Stop before
+    // that boundary even if a more distant loop has the same successor.
+    const bool discover = transfer == LoopTransfer::kEnclosingBreak;
+    if ((!discover && !Loop(loop)) || !Simple(loop) || !Simple(jump) || Row(jump).omit_break)
+      return false;
     bool crossed = false;
     if (leaf) *leaf = loop;
     for (auto item = jump; facts[item.value].parent != loop;) {
       const auto p = facts[item.value].parent;
       if (p == tree.body) return false;
+      if (discover && Loop(p)) {
+        if (!leaf || !Simple(p)) return false;
+        *leaf = p;
+        return true;
+      }
       const auto* branch = Get<IfStmt>(p);
       if (transfer == LoopTransfer::kPropagate && EnumerationBody(p)) {
         // Insert the propagation check at the inner loop's own list
@@ -436,7 +446,7 @@ struct Continuations {
         // overrides the transfer (for instance by continuing the loop).
         const auto* protection = Get<TryStmt>(p);
         if (!protection || !protected_transfers || crossed ||
-            (protection->finalizer && transfer != LoopTransfer::kBreak)) return false;
+            (protection->finalizer && !discover && transfer != LoopTransfer::kBreak)) return false;
       }
       if (!Simple(p)) {
         // Dropping an empty arm preserves the break target of the retained
@@ -447,6 +457,24 @@ struct Continuations {
               (row.branch == Style::kDropElse && branch->consequent == item))) return false;
       }
       item = p;
+    }
+    return !discover;
+  }
+  // Compare the loop's exhaustion edge, not the successor of the jump.
+  // The latter can be an arbitrary effect in the rest of the loop body.
+  bool SameLoopCompletion(StmtId jump, StmtId target, std::span<const StmtId> next) const {
+    if (!protected_transfers || !facts[jump.value].loop_breakable) return false;
+    StmtId loop{};
+    if (!LocalLoop(jump,target,LoopTransfer::kEnclosingBreak,&loop) ||
+        next[loop.value] != next[target.value])
+      return false;
+    // Both paths must leave the same scopes. Do not infer equivalence
+    // from a shared sentinel inside a relocated or protected region.
+    for (auto p = facts[loop.value].parent; p != target; p = facts[p.value].parent) {
+      if (p == tree.body || !Simple(p)) return false;
+      if (Get<BlockStmt>(p) || Get<IfStmt>(p)) continue;
+      const auto* protect = Get<TryStmt>(p);
+      if (!protect || protect->finalizer) return false;
     }
     return true;
   }
@@ -3549,9 +3577,10 @@ struct Continuations {
         const auto after=next[br->target.value];
         const auto tail = tail_loop[br->label->value];
         const auto loop = tail == tree.body ? next[id.value] : tail;
-        if (Loop(loop) && (next[loop.value] == after ||
-            (tail != tree.body && protected_transfers && ExitTo(next[loop.value],br->target))) &&
-            Simple(br->target) && LocalLoop(id,loop,LoopTransfer::kBreak)) {
+        const bool known_loop = Loop(loop) && (next[loop.value] == after ||
+            (tail != tree.body && protected_transfers && ExitTo(next[loop.value],br->target)));
+        if (Simple(br->target) && ((known_loop && LocalLoop(id,loop,LoopTransfer::kBreak)) ||
+            SameLoopCompletion(id,br->target,next))) {
           // A final iteration transfer can cross several transparent
           // labels. LocalLoop excludes intervening loops and switches.
           Row(id).branch = Style::kLoopExit;
@@ -5405,7 +5434,10 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
       plan_arms(at.id,*b);
     }
     if(const auto* exit=std::get_if<BreakStmt>(&node);exit&&exit->label){
-      if (regions) control.transfers.push_back(at.id);
+      if (regions) {
+        control.transfers.push_back(at.id);
+        control.facts[at.id.value].loop_breakable = at.breakable && control.Loop(*at.breakable);
+      }
       ++label_uses.at(exit->label->value);
       if ((exit->target == at.fallthrough && branches.Clear(at.id)) ||
           control.RetiredProgramEdge(at.id,*exit)) {

@@ -3024,6 +3024,30 @@ void CheckSharedLoopExit() {
   t.statements[9].statement = BlockStmt{{5},8,1};
   Check(Plan(t).statements[10].branch != ReadableBranch::kLoopExit);
 }
+void CheckNestedLoopCompletion() {
+  auto t = Branch(0);
+  for (unsigned parent : {1U,2U,3U,4U})
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
+  t.labels = {{1}};
+  t.children = {{1},{2},{3},{5},{7},{8},{10}};
+  t.expressions = {{TreeLiteral{BooleanLiteral{true}},{0}},
+                   {TreeLiteral{BooleanLiteral{false}},{0}}};
+  t.statements = {{BlockStmt{{1},0,2},{0}}, {BlockStmt{{2},2,1,LabelId{0}},{0}},
+      {DebuggerStmt{},{0}}, {IfStmt{{0},{4},{}},{0}}, {BlockStmt{{3},3,1},{0}},
+      {LoopStmt{{6},{}},{0}}, {BlockStmt{{4},4,2},{0}}, {IfStmt{{1},{9},{}},{0}},
+      {DebuggerStmt{},{0}}, {BlockStmt{{5},6,1},{0}}, {BreakStmt{{1},LabelId{0}},{0}}};
+  const auto plan = Plan(t);
+  Check(plan.statements[10].branch == ReadableBranch::kLoopExit && plan.statements[1].omit_label);
+  const auto output = Print(t);
+  Check(output.find("exit") == std::string::npos && output.find("break;") < output.find("debugger;"));
+  // The inner jump must still skip a sibling on loop exhaustion.
+  t.children.insert(t.children.begin()+4,StmtId{11});
+  t.statements.push_back({DebuggerStmt{},{0}});
+  t.statements[4].statement = BlockStmt{{3},3,2};
+  t.statements[6].statement = BlockStmt{{4},5,2};
+  t.statements[9].statement = BlockStmt{{5},7,1};
+  Check(Plan(t).statements[10].branch != ReadableBranch::kLoopExit);
+}
 void CheckProtectedLoopCompletion() {
   auto t = Branch(0);
   for (unsigned parent : {1U,2U,3U,3U,4U})
@@ -4878,6 +4902,7 @@ int main(int argc,char**){
  CheckForwardedExits();
  CheckLoopJoin();
  CheckSharedLoopExit();
+ CheckNestedLoopCompletion();
  CheckProtectedLoopCompletion();
  CheckSearchCompletion();
  CheckFallthroughCases();
