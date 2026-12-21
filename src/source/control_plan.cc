@@ -940,12 +940,9 @@ class MethodAnalysisContext::StructuralRecovery final {
     auto& depth = owners_[id].extent;
     auto& bounded = owners_[id].pending;
     depth = bounded = 0;
-    if (suffix_[id].reaches_scope || exits_[id].Protected() ||
-        node.prefix != ControlPrefixPlacement::kLinear || node.lexical_store ||
-        node.yield_return_test) return;
+    if (suffix_[id].reaches_scope || !exits_[id].AllowsLinearRegion(node)) return;
     if (!node.arc_count) {
-      if (node.abrupt == AbruptKind::kReturn || node.abrupt == AbruptKind::kThrow)
-        depth = bounded = 1;
+      if (node.IsSourceTerminal()) depth = bounded = 1;
       return;
     }
     const auto rank = [&](std::uint32_t child) {

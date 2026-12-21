@@ -469,6 +469,57 @@ void PrivateCompletionCorridors() {
   check(Graph({{5, 6}, {4, 3}, {4, {}}, {5, {}}, {}, {}, {1, 2}}), false, 3);
 }
 
+void PrivateTerminalTrees() {
+  // 2 waits while 1 selects a complete conditional subtree at 3.
+  // Neither 4 nor its other predecessor 2 may move into that subtree.
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    std::vector<Targets> edges{{1,2},{4,3},{4,{}},{5,6},{},{7,8},{},{},{}};
+    for (unsigned i = 0; i < 3; ++i)
+      if (mask & (1U << i)) std::swap(edges[2*i+1][0],edges[2*i+1][1]);
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const std::array roots{ControlNodeId{0}};
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.order[2].value == 3 && !layout.targets[3]);
+    Check(layout.order[7].value == 2 && layout.order[8].value == 4);
+    Check(layout.scopes.size() == 4);
+    std::vector<ControlVertex> nodes;
+    std::vector<ControlLink> arcs;
+    for (unsigned i = 0; i < view.NodeCount(); ++i) nodes.push_back(view.Node({i}));
+    for (unsigned i = 0; i < view.ArcCount(); ++i) arcs.push_back(view.Arc({i}));
+    for (unsigned barrier = 0; barrier < 8; ++barrier) {
+      nodes[8] = view.Node({8});
+      switch (barrier) {
+        case 0: nodes[8].MarkAbrupt(AbruptKind::kThrow); break;
+        case 1: nodes[8].MarkAbrupt(AbruptKind::kBreak); break;
+        case 2: nodes[8].termination = ControlTermination::kNormal; break;
+        case 3: nodes[8].completion = ControlCompletion::kPreserving; break;
+        case 4: nodes[8].acquires_iterator = true; break;
+        case 5: nodes[8].lexical_store = true; break;
+        case 6: nodes[8].try_transfer = true; break;
+        case 7: nodes[8].prefix = ControlPrefixPlacement::kExcluded; break;
+      }
+      const ControlGraphView projection(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
+      const auto actual = BuildForwardForestLayout(projection, roots);
+      VerifyForwardForestLayout(projection,roots,actual);
+      Check(actual.layout.order[2].value == (barrier ? 2U : 3U));
+      Check(actual.layout.targets[3].has_value() == bool(barrier));
+    }
+    // A physical entry through a different path invalidates the
+    // enclosing proof even if the other arm is an ordinary return.
+    edges[2] = {4,8};
+    const auto shared = Graph(edges);
+    const ControlGraphView shared_view(shared);
+    const auto retained = BuildForwardControlView(shared_view,roots);
+    VerifyForwardControlView(shared_view,roots,retained);
+    ExecutePlan(shared,retained);
+    Check(retained.forward_regions->layout.order[2].value == 2);
+  }
+}
+
 void ReadyCorridors() {
   // Two arms become ready together. Interleaving them would put a forward
   // label between independent statements on one uninterrupted path.
@@ -1028,6 +1079,7 @@ int main() {
   CaptureScopeOrdering();
   PrivateCompletionPlacement();
   PrivateCompletionCorridors();
+  PrivateTerminalTrees();
   ReadyCorridors();
   NestedLoopForward();
   SharedLoopContinuation();

@@ -46,6 +46,10 @@ struct ControlVertex {
   bool yield_return_test : 1 = false;
   AbruptKind abrupt : 3 = AbruptKind::kOpaque;
 
+  bool IsSourceTerminal() const {
+    return !arc_count && termination == ControlTermination::kAbrupt &&
+        (abrupt == AbruptKind::kReturn || abrupt == AbruptKind::kThrow);
+  }
   void MarkAbrupt(AbruptKind kind) {
     termination = ControlTermination::kAbrupt;
     abrupt = kind;
@@ -88,6 +92,12 @@ class ControlCompletions {
     return !(bits_ & (kNormal | kExitless)) && (bits_ & kAbruptMask);
   }
   bool Protected() const { return bits_ & kProtected; }
+  // Use the local completion for a single site, or the accumulated
+  // suffix to exclude cleanup anywhere below the proposed region.
+  bool AllowsLinearRegion(const ControlVertex& site) const {
+    return !Protected() && site.prefix == ControlPrefixPlacement::kLinear &&
+        !site.lexical_store && !site.yield_return_test;
+  }
  private:
   static constexpr std::uint8_t Bit(AbruptKind kind) {
     return static_cast<std::uint8_t>(1U << static_cast<unsigned>(kind));

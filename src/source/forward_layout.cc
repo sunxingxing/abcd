@@ -140,24 +140,56 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   for(std::uint32_t n=0;n<size;++n) {
     if(!owner[n] && !incoming[n])throw ControlError::kCrossEntry;
   }
-  // Only real, ordinary blocks have an unconditional source return/throw.
-  // Projected ports, cleanup transfers and capture/group constraints retain
-  // their own lexical placement protocol.
-  const bool private_returns = graph.Kind() == ControlViewKind::kNormal &&
-      exits.empty() && !scope && groups.offsets.empty();
-  // Each lookahead starts on a distinct private branch arm. Stop before
-  // any join, including one whose other predecessors already ran. The
-  // remaining single-entry corridors cannot intersect or enter a cycle.
-  // Their internal edges are already adjacent under the sole-successor rule.
-  const auto private_completion = [&](ControlNodeId at) {
-    while (true) {
-      const auto node = graph.Node(at);
-      if (!node.arc_count)
-        return node.termination == ControlTermination::kAbrupt &&
-            (node.abrupt == AbruptKind::kReturn || node.abrupt == AbruptKind::kThrow);
-      if (node.arc_count != 1) return false;
-      at = graph.Arc(node.first_arc).target;
-      if (owner[at.value] || incoming[at.value] != 1) return false;
+  // A closed terminal tree can be emitted contiguously without moving
+  // a join or changing the relative order of any outside predecessor.
+  // Explicit lexical and cleanup orders always take precedence.
+  const bool terminal_regions = exits.empty() && !scope && groups.offsets.empty();
+  enum Terminal : std::uint32_t { kUnknown, kBlocked, kTree, kLinear, kSelected };
+  // Before assignment position is scratch. A unique unvisited predecessor
+  // chain from a ready branch cannot enter a cycle. Cache both acceptance
+  // and refusal so nested queries never rescan the same descendants. The
+  // interval column is idle until all positions have been published.
+  const auto terminal = [&](ControlNodeId root) -> Terminal {
+    const auto private_entry = [&](ControlNodeId id) {
+      return !owner[id.value] && incoming[id.value] == 1;
+    };
+    if (!private_entry(root)) return kBlocked;
+    std::size_t depth = 0;
+    auto at = root;
+    for (;;) {
+      auto& state = position[at.value];
+      if (state == kUnknown) {
+        const auto node = graph.Node(at);
+        if (!ControlCompletions(node).AllowsLinearRegion(node) || node.arc_count > analysis::kMaxNormalSuccessors) state = kBlocked;
+        else if (!node.arc_count) {
+          state = node.IsSourceTerminal() ? kLinear : kBlocked;
+        } else {
+          const auto child = graph.Arc(node.first_arc).target;
+          if (!private_entry(child)) state = kBlocked;
+          else {
+            result.scopes[depth++] = {0,at};
+            at = child;
+            continue;
+          }
+        }
+      }
+      if (!depth) return static_cast<Terminal>(state);
+      auto& frame = result.scopes[depth-1];
+      const auto parent = frame.target;
+      const auto node = graph.Node(parent);
+      if (state != kBlocked && node.arc_count == 2 && !frame.first) {
+        const auto other = graph.Arc({node.first_arc.value + 1}).target;
+        if (private_entry(other)) {
+          frame.first = 1;
+          at = other;
+          continue;
+        }
+        position[parent.value] = kBlocked;
+      } else {
+        position[parent.value] = node.arc_count == 2 && state != kBlocked ? kTree : state;
+      }
+      --depth;
+      at = parent;
     }
   };
   std::size_t ordered = 0;
@@ -211,6 +243,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         next.reset();
         Require(ordered < size);
         const bool captures_declaration = scope && position[id.value] == queued_capture;
+        const bool selected = terminal_regions && position[id.value] == kSelected;
         position[id.value] = static_cast<std::uint32_t>(ordered);
         result.order[ordered++] = id;
         const auto node = graph.Node(id);
@@ -223,8 +256,20 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         // adjacent. A private abrupt path can take that slot. It loses
         // one label and one jump, has no external outgoing arc, and removing
         // it from the later queue cannot break any fallthrough.
-        const bool queued_sibling = private_returns && head < tail &&
-            node.arc_count == analysis::kMaxNormalSuccessors;
+        std::optional<ControlNodeId> adjacent;
+        if (!selected && terminal_regions && !store && head < tail && local == size &&
+            node.arc_count == analysis::kMaxNormalSuccessors && ControlCompletions(node).AllowsLinearRegion(node)) {
+          const auto a = graph.Arc(node.first_arc).target;
+          const auto b = graph.Arc({node.first_arc.value + 1}).target;
+          const auto left = terminal(a);
+          // Preserve the original first eligible straight return.
+          if (left == kLinear) adjacent = a;
+          else {
+            const auto right = terminal(b);
+            if (right == kLinear || (left == kBlocked && right == kTree)) adjacent = b;
+            else if (left == kTree) adjacent = a;
+          }
+        }
         const auto visit = [&](ControlNodeId target, bool continuation) {
           auto& assigned = owner[target.value];
           if (assigned && *assigned != c) throw ControlError::kCrossEntry;
@@ -240,8 +285,17 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             }
             return;
           }
-          if (queued_sibling && !next && !predecessor && private_completion(target)) {
-            next = target;
+          if (selected || adjacent == target) {
+            // All physical predecessors are still accounted for above.
+            // The second arm stays on the local stack until the first
+            // finishes. No tree member competes with outside FIFO work.
+            Require(!predecessor && !store);
+            position[target.value] = kSelected;
+            if (!next) next = target;
+            else {
+              Require(tail < local);
+              ready[--local] = target;
+            }
             return;
           }
           const bool inside = store && (!predecessor || *predecessor >= *store);
