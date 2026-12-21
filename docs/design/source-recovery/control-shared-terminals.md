@@ -708,3 +708,11 @@ alternatives. A populated action stages its physical jump ID in the existing
 choice slot. Predicate choices retain the original decision ID. A closed
 partition validates every leaf before changing any branch layout. No
 additional statement index or copy of the projected list is needed.
+
+Predicate partitions use the same binding boundary proof. Raw list length
+cannot lower-bound the number of outgoing transfers when binding recovery
+elides expressions. Check the visible operands, requiring exactly one for a
+joined wrapper and at least one for every nested disjunction. The owner still
+has to account for all physical exits. At commit only visible predicates
+introduce separators. Boundary positions remain available to the printer,
+and a competing statement or loop projection rejects the partition.
