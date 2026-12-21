@@ -473,15 +473,6 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               if (!right.first && (traits(b) & has_decision) &&
                   (traits(a) & multiple_landings)) finish = a;
               drain = finish.has_value();
-              if ((traits(a) & traits(b) & multiple_landings) && !open_joins) {
-                // Keep the ready policy inside each component. A split
-                // has no single join to reserve on the local DFS stack.
-                if (!split) split.emplace(size);
-                if (split->Closed(graph,a,pending,blocked) && split->Closed(graph,b,pending,blocked)) {
-                  hold = b;
-                  result.guards.push_back({position[id.value],0});
-                }
-              }
             } else if (closed_left && !blocked(b)) {
               // A closed decision arm can contain private joins or
               // terminate separately at every leaf. In either case no
@@ -510,6 +501,33 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
                 drain = true;
               }
             }
+            if (!drain && ((traits(a) | traits(b)) & multiple_landings)) {
+              // A split has no single join to reserve. Suspend its
+              // sibling and retain the ordinary ready policy inside.
+              const auto closed = [&](ControlNodeId arm) {
+                if (!split) split.emplace(size);
+                return split->Closed(graph,arm,pending,blocked);
+              };
+              const auto completes = [&](ForwardScope part) {
+                const auto stop = part.target;
+                if (stop.value >= size || !first[stop.value] || blocked(stop) ||
+                    part.first != incoming[stop.value]) return false;
+                const auto site = graph.Node(stop);
+                return ControlCompletions(site).AllowsLinearRegion(site);
+              };
+              const bool split_a = traits(a) & multiple_landings;
+              const bool split_b = traits(b) & multiple_landings;
+              if (!open_joins && split_a && split_b && closed(a) && closed(b)) {
+                hold = b;
+              } else if (open_joins && paired_decisions(a,b)) {
+                // Only the continuing arm may complete an outside
+                // landing. Its entry is private even when its exit
+                // is not. Keep all earlier sources and the cut live.
+                if (split_a && completes(landing(b)) && closed(a)) hold = b;
+                if (split_b && completes(left) && closed(b)) hold = a;
+              }
+              if (hold) result.guards.push_back({position[id.value],0});
+            }
           }
         }
         // With no pending siblings or partial joins every continuation
@@ -522,7 +540,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         // one label and one jump, has no external outgoing arc, and removing
         // it from the later queue cannot break any fallthrough.
         std::optional<ControlNodeId> adjacent;
-        if (!selected && !drain && terminal_regions && !store && (head < tail || open_joins) &&
+        if (!selected && !drain && !hold && terminal_regions && !store && (head < tail || open_joins) &&
             local == size && !blocked(id) &&
             node.arc_count == analysis::kMaxNormalSuccessors && ControlCompletions(node).AllowsLinearRegion(node)) {
           const auto a = graph.Arc(node.first_arc).target;
@@ -740,8 +758,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     // Keep those intact. Only the header's skip edge is implicit.
     if (remaining_guards && result.guards[remaining_guards-1].first == at) {
       auto& guard = result.guards[--remaining_guards];
-      guard.end = position[graph.Arc({node.first_arc.value+1}).target.value];
-      Require(guard.end > at+1 && position[graph.Arc(node.first_arc).target.value] == at+1);
+      const auto a = position[graph.Arc(node.first_arc).target.value];
+      const auto b = position[graph.Arc({node.first_arc.value+1}).target.value];
+      guard.end = std::max(a,b);
+      Require(guard.end > at+1 && std::min(a,b) == at+1);
       ends[at] = 0;
       continue;
     }
@@ -1122,7 +1142,8 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
       const auto edge=graph.Arc({node.first_arc.value+e});
       Require(edge.source == id && edge.successor == e);
       if (guard) {
-        Require(edge.target.value < size && position[edge.target.value] == (e ? guard->end : i+1));
+        Require(edge.target.value < size && !seen[edge.target.value] &&
+                (position[edge.target.value] == i+1 || position[edge.target.value] == guard->end));
         seen[edge.target.value] = 1;
       } else {
         if (!arm.empty()) Require(edge.target.value < size && arm[i] == arm[position[edge.target.value]]);

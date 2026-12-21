@@ -953,6 +953,44 @@ void ClosedDecisionArm() {
   }
 }
 
+void SplitBeforeSharedContinuation() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    // 0 has already supplied one of the three inputs to 9. Only 3
+    // supplies the remaining two. The crossing arms of 2 are closed.
+    std::vector<Targets> edges{{1,9},{2,3},{4,5},{8,9},{6,7},{7,6},{},{},{9,{}},{}};
+    for (unsigned i = 0; i < 4; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.guards == std::vector<ForwardGuard>{{1,7}});
+    Check(layout.targets[9] && !layout.targets[3] && layout.order[7].value == 3);
+    const auto& head = plan.nodes[1];
+    Check(head.next && plan.nodes[head.next->value].block.value == 3 && head.arms);
+    Check(head.arms->taken.has_value() == !(mask & 2));
+    Check(head.arms->fallthrough.has_value() == !!(mask & 2));
+    auto inverted = plan;
+    std::swap(inverted.nodes[1].arms->taken,inverted.nodes[1].arms->fallthrough);
+    Refuses([&]{VerifyForwardControlView(view,roots,inverted);},ControlError::kInvalidGraph);
+    if (mask < 4) Verify(edges);
+
+    // Supply one outside edge to 6 without changing the other
+    // arm's exact contribution to 9. Only the closure proof fails.
+    edges.push_back({0,6});
+    const auto shared = Graph(edges);
+    const ControlGraphView side(shared);
+    const std::array outer{ControlNodeId{10}};
+    const auto retained = BuildForwardControlView(side,outer);
+    VerifyForwardControlView(side,outer,retained);
+    ExecutePlan(shared,retained,10);
+    Check(retained.forward_regions->layout.guards.empty());
+  }
+}
+
 void IndependentSplitRegions() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 16; ++mask) {
@@ -2411,6 +2449,7 @@ int main() {
   NestedOpenCuts();
   ClosedArmBeforeOpenCut();
   ClosedDecisionArm();
+  SplitBeforeSharedContinuation();
   IndependentSplitRegions();
   SplitFrontierGuard();
   ClosedArmWithPrivateJoin();
