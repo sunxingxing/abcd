@@ -346,15 +346,22 @@ void NestedPrefix() {
       Require(raw.first_arc == nodes[i].first_arc && raw.arc_count == nodes[i].arc_count);
       Require(range.first_arc == raw.first_arc && range.arc_count == raw.arc_count);
     }
+    if (placement == ControlPrefixPlacement::kExcluded) {
+      // Without a legal prefix, both paths claim 7. The skeleton must
+      // report that conflict to the enclosing forward-layout fallback.
+      try { (void)BuildControlSkeleton(projected, {&root,1}); }
+      catch (const ControlFailure& failure) {
+        Require(failure.kind == ControlError::kCrossEntry && failure.control.node.node == 7);
+        Require(std::get<ControlOwnershipError>(failure.cause) == ControlOwnershipError::kDuplicate);
+        continue;
+      }
+      Require(false);
+    }
     const auto candidate = BuildControlSkeleton(projected, {&root,1});
     VerifyControlSkeleton(projected, {&root,1}, candidate);
     const auto& head = candidate.nodes[0].decision;
-    if (placement == ControlPrefixPlacement::kExcluded) {
-      Require(!head);
-    } else {
-      Require(head && head->predicate == ControlId{8} && head->prefix == DecisionPrefix::kRegion);
-      Require(head->declaration == (placement == ControlPrefixPlacement::kLinearDeclaration));
-    }
+    Require(head && head->predicate == ControlId{8} && head->prefix == DecisionPrefix::kRegion);
+    Require(head->declaration == (placement == ControlPrefixPlacement::kLinearDeclaration));
   }
   // An independent branch entering the nested arm breaks its SESE proof.
   targets[3] = {4, {}};

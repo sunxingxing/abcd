@@ -828,8 +828,10 @@ void SequentialGuardCuts() {
     VerifyForwardControlView(view,roots,bounded);
     ExecutePlan(graph,bounded);
     const auto& outside = bounded.forward_regions->layout;
-    Check(outside.targets[3] && !outside.targets[5] && outside.targets[7]);
-    Check(outside.decisions.size() == 1 && outside.decisions.front() == layout.decisions[1]);
+    // Site 3 is both the first landing and the second guard's header.
+    // A pinned header cannot be folded into a decision either.
+    Check(outside.targets[3] && outside.targets[5] && outside.targets[7]);
+    Check(outside.decisions.empty());
   }
 }
 
