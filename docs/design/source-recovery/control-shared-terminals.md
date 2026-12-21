@@ -51,6 +51,25 @@ the fallback out of paths that bypassed it. Both worklists stop as
 soon as the owner has accounted for every transfer. They publish no
 partial edits on a failed scope or coverage check.
 
+### Keeping the previous layout until all transfers are known
+
+An empty alternate can be useful in a flat else-if chain. Eagerly
+dropping it increased nesting in 63 functions in the paired corpus.
+The alternative planner now queries the same empty-arm proof locally
+and retains the old orientation until it can remove the owner label.
+Failure leaves the chain untouched.
+
+A restored return, throw or iteration transfer keeps its own target and
+payload. The joint completion check recognizes that it bypasses the
+current suffix without charging the original break to a second owner.
+A loop exit that may reach the successor is excluded. For detached
+lists, only the retained child can supply the enclosing choices. The
+relocation must still lead from that child to the same owner, and its
+suffix must be a direct executable return, throw or continue. A moved
+normal expression, a separate continuation, a hidden transfer or a
+different scope fails this proof. No statement crosses the relocation
+site or a cleanup boundary.
+
 ## Closed terminal trees in forward layout
 
 A method which still requires forward scopes can contain independent
