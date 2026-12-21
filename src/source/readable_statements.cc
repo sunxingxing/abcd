@@ -17,6 +17,13 @@
 
 namespace abcd::source {
 namespace {
+// The nearest physical owner of an unlabelled break is unchanged when
+// the entire statement is nested inside a recovered switch case.
+bool OwnsBreak(const TreeStatement& node) {
+  return std::holds_alternative<LoopStmt>(node) || std::holds_alternative<ForOfStmt>(node) ||
+      std::holds_alternative<ForInStmt>(node) || std::holds_alternative<SwitchStmt>(node);
+}
+
 // The base is evaluated before any key or stored value. Follow
 // only eager base edges, never a conditional arm or a deferred body.
 std::optional<ExprId> ReceiverAssignment(const FunctionTree& tree,
@@ -4699,7 +4706,11 @@ struct StructuredBranches {
     if (control.Hidden(action)) return true;
     if (!control.Simple(action) || plan[action.value].omit_continue) return false;
     if (!control.facts[action.value].captures_break) {
-      return control.Get<ExpressionStmt>(action) || control.Get<DebuggerStmt>(action) ||
+      // Treat a nested loop or switch as an opaque action. Never claim
+      // its breaks as case exits. A labelled edge into a retired suffix
+      // still fails the complete reference census in the caller.
+      return OwnsBreak(tree.statements[action.value].statement) ||
+          control.Get<ExpressionStmt>(action) || control.Get<DebuggerStmt>(action) ||
           control.Get<ReturnStmt>(action) || control.Get<ThrowStmt>(action) ||
           control.Get<ContinueStmt>(action) || control.Get<IfStmt>(action) ||
           control.Get<BlockStmt>(action) || control.Get<TryStmt>(action);
@@ -5640,9 +5651,8 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
     }
     const auto* ordinary_loop = std::get_if<LoopStmt>(&node);
     const auto* iterator = std::get_if<ForOfStmt>(&node);
-    const bool other_breakable = std::holds_alternative<SwitchStmt>(node) ||
-        std::holds_alternative<ForInStmt>(node);
-    const auto owner = ordinary_loop || iterator || other_breakable ? std::optional{at.id} : at.breakable;
+    const bool breakable = OwnsBreak(node);
+    const auto owner = breakable ? std::optional{at.id} : at.breakable;
     auto tail = tail_iteration;
     std::optional<StmtId> last;
     // Ark can inline an iterator close on a labelled continue across an
@@ -5654,7 +5664,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
     } else if (tail) {
       const bool awaiting_loop = at.breakable == tail;
       const auto* protection = std::get_if<TryStmt>(&node);
-      if (other_breakable || (ordinary_loop && !awaiting_loop) ||
+      if ((breakable && (!ordinary_loop || !awaiting_loop)) ||
           (protection && protection->finalizer) || Projected(at.id, bindings, nullish, loops)) {
         tail.reset();
       } else if (awaiting_loop && !ordinary_loop && !std::holds_alternative<IfStmt>(node) && !protection) {

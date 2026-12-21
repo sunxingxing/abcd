@@ -470,6 +470,14 @@ can use an ordinary switch break. If a suffix remains outside the switch,
 keep the explicit label and its reference count. Detached continuations
 cannot supply this proof for nested exits.
 
+The transfer census and the action proof use the same break owners.
+An intact loop or nested switch can occupy a case directly. Its local
+breaks still bind to that inner construct, so the enclosing candidate
+does not descend through it to collect switch exits. A labelled jump
+through the construct to a proposed case boundary still contributes to
+the original reference count and prevents retiring the boundary. A
+bare break targeting a surrounding loop remains a barrier.
+
 Fallthrough dispatch uses the binding projection for both region entries
 and key order. An omitted expression with no competing projection owns
 a source boundary but no executable edge. Materialize the executable

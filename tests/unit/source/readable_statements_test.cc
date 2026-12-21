@@ -3645,6 +3645,31 @@ void CheckFallthroughCases() {
           code.find("case 1:") != std::string::npos);
   }
   {
+    // A nested loop owns its break even when the loop is itself the
+    // first action in a fallthrough case. Do not retarget the break.
+    auto nested = t;
+    nested.scopes.push_back({ScopeKind::kBlock,ScopeId{4}});
+    nested.children.push_back({17});
+    nested.statements[7].statement = LoopStmt{{16},{}};
+    nested.statements.push_back({BlockStmt{{8},12,1},{0}});
+    nested.statements.push_back({BreakStmt{{7},{}},{0}});
+    Inputs inputs(nested);
+    inputs.b.literals.resize(1);
+    const auto recover = [&] {
+      return BuildReadableStatements(nested,inputs.b,inputs.n,inputs.l,nullptr);
+    };
+    const auto selected = recover();
+    Check(selected.statements[1].branch == ReadableBranch::kFallthroughCases &&
+          selected.statements[17].branch != ReadableBranch::kSwitchExit);
+    const auto code = Print(nested);
+    Check(code.find("exit") == std::string::npos && code.find("case 0:") < code.find("break;") &&
+          code.find("break;") < code.find("case 1:") && code.find("case 1:") != std::string::npos);
+    // An edge escaping the nested loop to a later case is still a
+    // physical input. Its target cannot be retired by the dispatch.
+    nested.statements[17].statement = BreakStmt{{2},LabelId{1}};
+    Check(recover().statements[1].branch != ReadableBranch::kFallthroughCases);
+  }
+  {
     // A switch cannot capture continue. It would capture the unlabelled
     // loop break at the exact same site, even under an additional if.
     auto loop = t;
