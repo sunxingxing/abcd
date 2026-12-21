@@ -103,12 +103,12 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
   for(std::uint32_t c=0;c<roots;++c){regions.entries[c]=regions.regions[scopes+c].wrapper;}
   plan.entry=regions.entries.front();
   std::size_t depth=1,count=size+scopes+roots;active[0]=regions.outer;
-  std::optional<ControlId> arm_owner;
+  std::optional<ControlId>* arm_entry = nullptr;
   const auto append=[&](ControlId id) {
     const auto scope=active[depth-1].value;
-    if (arm_owner) {
-      plan.nodes[arm_owner->value].arms->taken = id;
-      arm_owner.reset();
+    if (arm_entry) {
+      *arm_entry = id;
+      arm_entry = nullptr;
     } else if(tails[scope])plan.nodes[tails[scope]->value].next=id;
     else regions.regions[scope].body=id;
     tails[scope]=id;
@@ -142,8 +142,11 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
     append({id.value});
     if (guard_index < regions.layout.guards.size() && regions.layout.guards[guard_index].first == at) {
       guards.push_back(regions.layout.guards[guard_index++]);
-      plan.nodes[id.value].arms = ControlArms{};
-      arm_owner = ControlId{id.value};
+      // The nodes array was sized before placement. The next append
+      // may be a wrapper, so bind the slot, not the raw CFG successor.
+      auto& branch = plan.nodes[id.value].arms.emplace();
+      const auto taken = view.Arc(view.Node(id).first_arc).target;
+      arm_entry = taken == regions.layout.order[at+1] ? &branch.taken : &branch.fallthrough;
       continue;
     }
     if (tree < regions.layout.decisions.size() && regions.layout.decisions[tree].first == at) {
@@ -233,7 +236,7 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
       else append(transfer(scope,analysis::WorkBlockId{id.value},{id.value}));
     }
   }
-  Require(depth==1 && count==capacity && guards.empty() && !arm_owner);
+  Require(depth==1 && count==capacity && guards.empty() && !arm_entry);
   for(std::uint32_t e=0;e<view.ArcCount();++e) {
     const auto edge=view.Arc({e});const auto& owner=plan.nodes[edge.source.value];
     const auto placement=owner.arms?(edge.successor?EdgePlacement::kFallthrough:EdgePlacement::kTaken):
@@ -301,21 +304,25 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
       if (guard_index < layout.guards.size() && layout.guards[guard_index].first == rank) {
         const auto guard = layout.guards[guard_index++];
         Require(std::holds_alternative<std::monostate>(node.synthetic) && node.arms &&
-                node.arms->taken && !node.arms->fallthrough && node.next && count < pending.size());
+                node.next && count < pending.size());
         const auto original = view.Node({id.value});
+        const bool taken = view.Arc(original.first_arc).target == layout.order[rank+1];
+        const auto body = taken ? node.arms->taken : node.arms->fallthrough;
+        Require(body && !(taken ? node.arms->fallthrough : node.arms->taken));
         for (unsigned e = 0; e < 2; ++e) {
           const analysis::EdgeId edge{original.first_arc.value + e};
           const auto& placed = plan.edges[edge.value];
           Require(placed.edge == edge && placed.owner == id &&
                   placed.placement == (e ? EdgePlacement::kFallthrough : EdgePlacement::kTaken));
-          const auto entry = e ? *node.next : *node.arms->taken;
-          const auto at = e ? guard.end : rank + 1;
+          const auto in_body = (e == 0) == taken;
+          const auto entry = in_body ? *body : *node.next;
+          const auto at = in_body ? rank + 1 : guard.end;
           const auto opening = layout.openings[at];
           Require(entry == (opening ? regions.regions[opening->value].wrapper :
                             ControlId{layout.order[at].value}));
         }
         pending[count++] = {node.next,{}};
-        cursor = node.arms->taken;
+        cursor = body;
         ++rank;
         continue;
       }

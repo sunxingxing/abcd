@@ -25,7 +25,7 @@ struct ForwardLocalJoin {
   std::uint32_t first, end;
   bool operator==(const ForwardLocalJoin&) const = default;
 };
-// A closed taken arm may itself contain labelled regions. The other
+// A closed branch arm may itself contain labelled regions. The other
 // edge proceeds directly to end, outside the arm's lexical scope.
 struct ForwardGuard {
   std::uint32_t first, end;

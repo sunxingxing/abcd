@@ -17,13 +17,15 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
   for(const scope of row.openings[i]){source+=`L${row.scopes[scope][1]}: {\n`;++depth;peakDepth=Math.max(peakDepth,depth);}
   if (bodies.has(i)) {
     const stop = bodies.get(i);
-    const [taken, other] = row.edges[n];
-    assert.equal(taken[1], row.order[i+1]);
+    const inverted = row.edges[n][1][1] === row.order[i+1];
+    const body = row.edges[n][inverted ? 1 : 0];
+    const other = row.edges[n][inverted ? 0 : 1];
+    assert.equal(body[1], row.order[i+1]);
     assert.equal(other[1], row.order[stop]);
     assert.equal(row.targets[other[1]], null);
     assert(!resume.has(stop));
     resume.set(stop, other[0]);
-    source += `node(${n});if(choose(${n})){edge(${taken[0]});`;
+    source += `node(${n});if(${inverted ? '!' : ''}choose(${n})){edge(${body[0]});`;
     ++closedArms;
     continue;
   }

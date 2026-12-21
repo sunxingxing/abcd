@@ -212,16 +212,28 @@ which labels and transfers are required. No synthetic join is introduced.
 ### Closed arms containing internal labels
 
 ForwardGuard records the rank of a fork and the first rank after its
-closed taken arm. Only the direct skip edge loses its transfer and
+closed arm. Only the direct skip edge loses its transfer and
 label. The arm retains its own internal scopes, decisions and guards.
 A guard boundary stops the ordinary decision-tree census. It cannot
 be absorbed as a plain subtree with no internal labels.
 
 The control builder attaches the first emitted body node (possibly a
-scope wrapper) to the taken arm. At the exclusive end it restores the
+scope wrapper) to the original branch slot. At the exclusive end it restores the
 header as the sequence tail, so the other edge enters the next wrapper
 or executable node. Both branch edge identities stay on the original
 header for edge copies. Loop projection preserves the rank intervals.
+
+A previously opened continuation can belong to the other arm. Require
+both entries to be private and the continuing decision to supply exactly
+the remaining incoming edges of the open destination. The split arm
+still needs an independent closure proof. A side entry into any of its
+sinks invalidates that proof even when the continuing arm is unchanged.
+The earlier arrivals and their label remain outside the new guard.
+
+The adjacent original successor determines whether the body runs on
+the taken or fallthrough edge. Derive this from the verified ordering
+instead of storing a second polarity bit. The verifier checks two
+distinct destinations and rejects any exchange of the body and follow.
 
 The independent verifier reconstructs innermost body owners during the
 rank census, borrowing arena storage only for layouts with guards.
