@@ -3400,6 +3400,41 @@ void CheckFallthroughCases() {
   };
   Check(folded());
   {
+    // Physical binding boundaries can precede a region or the selector,
+    // separate two tests, and follow the final miss.
+    auto projected = t;
+    for (unsigned i = 0; i < 4; ++i) {
+      projected.expressions.push_back({TreeLiteral{IntegerLiteral{7}},{0}});
+      projected.statements.push_back({ExpressionStmt{{9+i}},{0}});
+    }
+    projected.children = {{1},{16},{2},{4},{3},{5},{17},{6},{7},
+                          {9},{18},{10},{11},{19},{13},{15}};
+    projected.statements[1].statement = BlockStmt{{2},1,3,LabelId{0}};
+    projected.statements[2].statement = BlockStmt{{3},4,2,LabelId{1}};
+    projected.statements[3].statement = BlockStmt{{4},6,3,LabelId{2}};
+    projected.statements[8].statement = BlockStmt{{5},9,5};
+    projected.statements[12].statement = BlockStmt{{6},14,1};
+    projected.statements[14].statement = BlockStmt{{7},15,1};
+    Inputs proof(projected);
+    proof.b.literals.resize(1);
+    for (unsigned i = 16; i < 20; ++i) proof.b.omitted[i] = true;
+    const auto recover = [&] {
+      return BuildReadableStatements(projected,proof.b,proof.n,proof.l,nullptr);
+    };
+    const auto selected = recover();
+    Check(selected.statements[1].branch == ReadableBranch::kFallthroughCases);
+    Check(selected.continuation[2] == StmtId{9} && selected.continuation[1] == StmtId{10});
+    Check(selected.statements[11].omit_break);
+    for (unsigned i = 16; i < 20; ++i) {
+      proof.b.omitted[i] = false;
+      Check(recover().statements[1].branch != ReadableBranch::kFallthroughCases);
+      proof.b.omitted[i] = true;
+      proof.l.initializer_owners[i] = StmtId{1};
+      Check(recover().statements[1].branch != ReadableBranch::kFallthroughCases);
+      proof.l.initializer_owners[i].reset();
+    }
+  }
+  {
     // A strict literal test can place its selector on either side.
     // The three comparisons need not use the same source orientation.
     auto reversed = t;

@@ -455,6 +455,16 @@ can use an ordinary switch break. If a suffix remains outside the switch,
 keep the explicit label and its reference count. Detached continuations
 cannot supply this proof for nested exits.
 
+Fallthrough dispatch uses the binding projection for both region entries
+and key order. An omitted expression with no competing projection owns
+a source boundary but no executable edge. Materialize the executable
+key IDs and closing region IDs in the same reusable scratch vector.
+Group keys by physical destination and verify all incoming counts before
+publishing any links. The original block cursors retain the boundaries
+and the suffixes. The printer marks the elided origins and preserves the
+forwarded expression at its single destination. Neither an executable
+sibling nor an expression claimed by a loop may disappear between tests.
+
 A sequence of already joined guards can also supply one side of a
 nested decision. Each hit must leave the same private block and the
 final miss test must leave the outer block. Verify every physical edge,
