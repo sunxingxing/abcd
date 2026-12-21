@@ -234,7 +234,9 @@ is introduced.
 ### Split arms in projected components
 
 A separate handler activation or a nested transfer elsewhere in the
-view need not prevent isolation of two independent split arms. Require
+view need not prevent isolation of independent decisions. At least one
+arm must have a split frontier. Its sibling may also split or may close
+through private joins. A straight corridor does not qualify. Require
 an empty ready queue, no open join, two private entries and two complete
 closure proofs. Normal ports, opaque leaves, loop transfers, close sites,
 pinned vertices and nested anchors cannot establish closure. Both arms

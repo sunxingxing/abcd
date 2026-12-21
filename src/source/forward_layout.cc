@@ -504,15 +504,21 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           const bool private_b = pending[b.value].value == 1;
           if (!terminal_regions || separate_completions) {
             // Other activations may own normal completion ports. Only
-            // isolate two fully closed split arms. The physical census
+            // isolate two fully closed decisions. The physical census
             // includes nested arrivals. Check both activation paths
             // here and every interior edge in the closure proof.
             if (!open_joins && private_a && private_b && graph.Successors(a).arc_count &&
                 graph.Successors(b).arc_count && same_activation(id,a) && same_activation(id,b)) {
-              landing(a);
-              if (traits(a) & multiple_landings) {
-                landing(b);
-                if (traits(b) & multiple_landings) hold = split_follow(a,b,false);
+              // The landing summary identifies the competing frontiers.
+              // One arm may already converge privately. Both arms still
+              // need the same independent edge and completion proof.
+              const auto left = landing(a);
+              const bool split_left = traits(a) & multiple_landings;
+              if (split_left || (!left.first && (traits(a) & has_decision))) {
+                const auto right = landing(b);
+                const bool split_right = traits(b) & multiple_landings;
+                if (split_right || (split_left && !right.first && (traits(b) & has_decision)))
+                  hold = split_follow(a,b,false);
               }
             }
           } else if (private_a != private_b) {

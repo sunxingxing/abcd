@@ -1399,6 +1399,26 @@ void SplitFrontierGuard() {
       Check(layout.order[1] == ControlNodeId{2} && layout.order[5] == ControlNodeId{1});
       Check(!layout.decisions.empty() && layout.decisions.front() == ForwardDecisionRegion{0,5,true});
       Check(plan.nodes[0].next == ControlId{1} && plan.nodes[2].next == ControlId{9});
+      // A shared activation can contain a private diamond opposite
+      // a crossing arm. A change at the private join blocks isolation.
+      for (const bool barrier : {false,true}) {
+        ForwardOrderGroupIndex groups;
+        groups.count = 2;
+        for (unsigned i = 0; i < 10; ++i) {
+          groups.offsets.push_back(i);
+          groups.groups.push_back({barrier && i == 9 ? 1U : 0U});
+        }
+        groups.offsets.push_back(10);
+        const auto grouped = BuildForwardControlView(view,roots,{},{},groups.View());
+        VerifyForwardControlView(view,roots,grouped);
+        ExecutePlan(graph,grouped);
+        const auto& placed = grouped.forward_regions->layout;
+        if (barrier) Check(placed.guards.empty());
+        else {
+          Check(placed.guards == std::vector<ForwardGuard>{{0,5}});
+          Check(!placed.targets[placed.order[5].value]);
+        }
+      }
       std::array<std::uint8_t,10> pinned{};
       pinned[9] = 1;
       const auto blocked = BuildForwardControlView(view,roots,{},{},{},pinned);
