@@ -3821,7 +3821,7 @@ struct Continuations {
       decision = owner;
     }
   }
-  void Guards() {
+  void Guards(const auto& empty_arm) {
     for (const auto id : order) {
       const auto* block = Get<BlockStmt>(id);
       if (!block || !block->child_count || (!Simple(id) && Row(id).branch != Style::kFlat &&
@@ -3868,7 +3868,9 @@ struct Continuations {
                    facts[no.value].depth >= 2 && !SingleIf(no)) {
           Row(c).branch = Style::kEndThen;
           if (facts[no.value].plain_scope) Row(no).branch = Style::kFlat;
-        } else if (SingleIf(yes) && (!SingleIf(no) || LongerThen(yes,no)))
+        // A projected empty alternate belongs to single-arm recovery.
+        // Flipping it first would hide that edge behind an empty then.
+        } else if (SingleIf(yes) && !empty_arm(no) && (!SingleIf(no) || LongerThen(yes,no)))
           Row(c).branch = Style::kFlipChain;
         else if (block->child_count > 1 && facts[yes.value].terminal && !facts[no.value].terminal && !SingleIf(no) && n->child_count)
           Row(c).branch = Style::kEndThen;
@@ -5130,7 +5132,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
       control.SharedJoins(label_uses,removed_uses,run);
     }
     if (!ark_retained_cleanup) control.TailResults();
-    control.Guards();
+    control.Guards(empty_arm);
     for (const auto id : control.order) {
       const auto* b = control.Get<IfStmt>(id);
       if (!b || !b->alternate || !control.Simple(id)) continue;
