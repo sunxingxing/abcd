@@ -367,6 +367,14 @@ can use an ordinary switch break. If a suffix remains outside the switch,
 keep the explicit label and its reference count. Detached continuations
 cannot supply this proof for nested exits.
 
+A sequence of already joined guards can also supply one side of a
+nested decision. Each hit must leave the same private block and the
+final miss test must leave the outer block. Verify every physical edge,
+operand order and join flag before consuming the sequence. For guards
+A and B and a final skip C, the outer suffix executes on A || B || !C.
+The final test still runs only on the miss of all earlier tests. An
+extra effect, alternate arm or different transfer invalidates the fold.
+
 ## Projected optional-call continuations
 
 The nullish projection owns the original branch transfers and selects one
