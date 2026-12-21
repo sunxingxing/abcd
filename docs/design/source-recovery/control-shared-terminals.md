@@ -19,7 +19,7 @@ decisions select the reductions to recompute. An identical reduction stops
 further propagation. Layout claims are checked separately from predicate
 identity.
 
-## Reusing the first disputed continuation
+## Reusing an ordered prefix of disputed continuations
 
 StructuralRecovery owns one ReachingProposals instance for the duration of
 conflict resolution. Its analysis domain fixes graph identity, revisions,
@@ -31,8 +31,18 @@ serve a hit.
 
 Layout failure is never memoized. Each retry rechecks the current task
 stops, scope, predicate decisions and physical ownership. Only the initial
-affected list is a stable input to the new placement. Drop any later
-extensions, including their guard roles, before reporting that list.
+affected list is visible when placement resumes. Suspend every later
+extension, including its guard roles, before reporting that list.
+
+Each subsequent conflict must match both the next physical header and
+its continuation in the previous sequence. The resolver appends a header
+after all its guards. During suspension its inactive DFS minimum stores
+that final position and two spare bits per row retain the original role.
+Reactivation restores only that slice and schedules its affected sites
+normally. A partial retry can restart without exposing the unused tail.
+At the first mismatch truncate the suspended suffix before a fresh walk
+can overwrite any slot. No path, expression, or lexical layout is cached.
+
 Index contributions in commit order. The first contribution to reach a
 dominator marks it as initial or extended. A retry clears only indexed
 extension paths, stopping at an initial mark or a previously cleared

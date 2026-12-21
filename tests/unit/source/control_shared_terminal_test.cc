@@ -1194,7 +1194,8 @@ void IncrementalBypassOwnership() {
     for (unsigned retry = 0; retry < 3; ++retry) {
       summary = {};
       Require(proposals.Extend({11},{14}));
-      Require(proposals.Extend({0},{9}) && summary.walked_left && !summary.walked_right);
+      Require(proposals.Extend({0},{9}) && !summary.walked_right);
+      Require(summary.walked_left == (retry == 0));
       Require(proposals.Begin({4},{7}) && proposals.Proof().Follow(4,15) == 7);
       Require(!proposals.Proof().Follow(11,15) && !proposals.Proof().Follow(0,15));
     }
@@ -1218,6 +1219,38 @@ void IncrementalBypassOwnership() {
     const auto accepted = counted.visits;
     Require(retried.Begin({0},{9}) && counted.visits == accepted);
     Require(!retried.Begin({1},{9}) && retried.Proof().Affected().empty());
+    // Two extensions, one nested inside the last cut. Compare each
+    // exposed slice with a separate cold traversal. Interrupt replay
+    // after one contribution, then consume the original tail again.
+    Require(retried.Begin({4},{7}) && retried.Extend({11},{14}) && retried.Extend({0},{9}));
+    const auto visits = counted.visits;
+    for (bool partial : {true,false,false}) {
+      ReachingConditions cold(indexed,memory);
+      const auto compare = [&] {
+        const auto& warm = retried.Proof();
+        Require(std::ranges::equal(warm.Affected(),cold.Affected()));
+        for (unsigned id = 0; id < edges.size(); ++id) {
+          for (unsigned stop : {7U,9U,14U,15U}) {
+            Require(warm.Follow(id,stop) == cold.Follow(id,stop));
+            Require(warm.PrivateJoin(id,stop) == cold.PrivateJoin(id,stop));
+          }
+        }
+        Require(counted.visits == visits);
+      };
+      Require(retried.Begin({4},{7}) && cold.Extend({4},{7}));
+      compare();
+      Require(retried.Extend({11},{14}) && cold.Extend({11},{14}));
+      compare();
+      if (partial) continue;
+      Require(retried.Extend({0},{9}) && cold.Extend({0},{9}));
+      compare();
+    }
+    // The same targets in a different order require a fresh proof.
+    Require(retried.Begin({4},{7}) && retried.Extend({0},{9}));
+    Require(counted.visits > visits && !retried.Proof().Follow(11,15));
+    const auto reordered = counted.visits;
+    Require(retried.Begin({4},{7}) && retried.Extend({0},{9}) && counted.visits == reordered);
+    Require(retried.Extend({11},{14}) && counted.visits > reordered);
   }
   for (bool inside : {true,false,true}) {
     const ControlNodeId header{inside ? 4U : 11U}, target{inside ? 7U : 14U};
