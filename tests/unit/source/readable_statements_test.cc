@@ -2950,6 +2950,17 @@ void CheckForwardedExits() {
   std::get<BlockStmt>(t.statements[2].statement).child_count = 3;
   for (unsigned i : {3U,8U,9U,13U,16U}) ++std::get<BlockStmt>(t.statements[i].statement).first_child;
   Check(Plan(t).statements[15].branch != ReadableBranch::kForwardExit);
+  t.statements[17].statement = ExpressionStmt{{0}};
+  Inputs gap(t);
+  gap.b.omitted[17] = true;
+  const auto projected = [&] { return BuildReadableStatements(t,gap.b,gap.n,gap.l,nullptr); };
+  const auto redirected = projected();
+  Check(redirected.statements[15].branch == ReadableBranch::kForwardExit &&
+        redirected.continuation[15] == StmtId{1});
+  t.statements[7].statement = ReturnStmt{};
+  Check(projected().statements[5].omit_break);
+  gap.l.initializer_owners[17] = StmtId{1};
+  Check(projected().statements[15].branch != ReadableBranch::kForwardExit);
 }
 void CheckLoopJoin() {
   auto t = Branch(0);
