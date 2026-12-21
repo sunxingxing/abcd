@@ -39,7 +39,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
-  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue, kOuterBreak, kTerminalArm,
+  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
   kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
@@ -78,7 +78,14 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     code[back + 2] = distance >> 8;
   };
   const bool breaking = targets == Targets::kOuterBreak;
-  const bool terminal = targets == Targets::kTerminalArm;
+  const bool shared_terminal = targets == Targets::kSharedTerminal;
+  const bool terminal = targets == Targets::kTerminalArm || shared_terminal;
+  std::optional<std::size_t> bypass;
+  if (shared_terminal && external_entry) {
+    op(abc::Opcode::kLDA_V8);
+    byte(3);
+    bypass = jump(abc::Opcode::kJEQZ_IMM16);
+  }
   const bool enclosing = targets == Targets::kOuterContinue || breaking || terminal;
   std::vector<std::size_t> outer_breaks;
   const bool repeated = targets == Targets::kRepeatedLoopExit;
@@ -184,12 +191,31 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       continue;
     }
     if (targets == Targets::kWeightedJoins || targets == Targets::kBodyLoops || enclosing) {
-      Check(count == 1 && width == (terminal ? 10U : 9U));
+      const bool single = shared_terminal && width == 6;
+      Check(count == 1 && (single || width == (shared_terminal ? 13U : terminal ? 10U : 9U)));
       if (terminal) {
-        // A final key has a private decision with two abrupt outcomes.
-        // Only the miss and earlier cases can reach the next iteration.
-        bind(matches.back(),code.size());
-        matches.pop_back();
+        // Four private prefixes feed two intermediate joins and then
+        // one return/throw decision. No path returns to the dispatch.
+        if (shared_terminal) {
+          std::array<std::size_t,2> joins{};
+          for (auto& join : joins) {
+            bind(matches.back(),code.size());
+            matches.pop_back();
+            op(abc::Opcode::kDEBUGGER);
+            const auto edge = jump(abc::Opcode::kJMP_IMM16);
+            bind(matches.back(),code.size());
+            matches.pop_back();
+            op(abc::Opcode::kDEBUGGER);
+            bind(edge,code.size());
+            op(abc::Opcode::kDEBUGGER);
+            join = jump(abc::Opcode::kJMP_IMM16);
+          }
+          for (auto edge : joins) bind(edge,code.size());
+          if (bypass) bind(*bypass,code.size());
+        } else {
+          bind(matches.back(),code.size());
+          matches.pop_back();
+        }
         op(abc::Opcode::kLDA_V8);
         byte(3);
         const auto fail = jump(abc::Opcode::kJEQZ_IMM16);
@@ -213,6 +239,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
       unsigned cursor = 0;
       for (unsigned size : {2U,4U,3U}) {
+        if (single && cursor) break;
         if (outside && crossed_alias && size == 4) bind(*outside,code.size());
         for (unsigned j = 0; j < size; ++j) bind(transfers[cursor++],code.size());
         op(abc::Opcode::kDEBUGGER);
@@ -615,19 +642,39 @@ void MultipleCompletions() {
   }
 }
 void TerminalCaseScope() {
-  for (bool split : {false,true}) {
-    const auto graph = Graph(1,false,split,10,false,Targets::kTerminalArm);
+  for (bool split : {false,true}) for (auto width : {6U,10U,13U}) {
+    const bool shared = width != 10;
+    const auto shape = shared ? Targets::kSharedTerminal : Targets::kTerminalArm;
+    const auto graph = Graph(1,false,split,width,false,shape);
     const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
     const auto& proof = *plan.switches;
     Check(proof.regions.size() == 1);
     const auto& region = proof.regions.front();
-    Check(region.clause_count == 10 && region.tails.size() == 3);
+    const auto normal = width == 6 ? 1U : 3U;
+    Check(region.clause_count == width && region.tails.size() == normal + (shared ? 3U : 0U));
     Check(region.miss_break && region.follow && !region.enclosing_exit);
     const auto& last = proof.clauses.back();
     Check(last.test && last.body);
     const auto forest = Take<LoopForest>(BuildLoopForest(graph));
     const auto scope = forest.owners[region.entry.value];
     Check(scope && !forest.owners[last.body->value]);
+    unsigned abrupt = 0;
+    for (auto tail : region.tails) {
+      if (forest.owners[tail.value]) continue;
+      ++abrupt;
+      unsigned incoming = 0;
+      for (const auto& port : proof.ports)
+        if (graph.edges[port.edge.value].target == tail) ++incoming;
+      Check(incoming == 2);
+    }
+    Check(abrupt == (shared ? 3U : 0U));
+    if (shared) {
+      const auto crossed = Graph(1,false,split,width,false,shape,OperandOrder::kLeft,false,true);
+      bool refused = false;
+      try { (void)BuildSwitchControl(crossed,UnrelatedConflict()); }
+      catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
+      Check(refused);
+    }
     auto stale = std::make_shared<SwitchRegions>(proof);
     bool found = false;
     for (auto& entry : stale->entries) {

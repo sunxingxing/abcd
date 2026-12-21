@@ -380,7 +380,7 @@ bool TerminalScope(const LoopForest& forest, std::optional<LoopId> dispatch,
 bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
                      const DominatorTree& dom, const SwitchRegions& proof, std::uint32_t root,
                      std::optional<WorkBlockId> follow, std::optional<WorkBlockId> enclosing_exit,
-                     std::span<const std::uint32_t> claimed) {
+                     std::span<const WorkBlockId> tails, std::span<const std::uint32_t> claimed) {
   if (forest.loops.empty()) return true;
   const auto scope = forest.owners[root];
   for (const auto id : claimed) {
@@ -398,8 +398,14 @@ bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
       for (std::uint32_t k = 0; k < vertex.arc_count; ++k) {
         const auto edge = vertex.first_arc.value+k;
         const auto target = graph.edges[edge].target.value;
-        if (forest.backedges[edge] || forest.owners[target] != inner ||
-            proof.blocks[target] != owner) return false;
+        if (forest.backedges[edge] || forest.owners[target] != inner) return false;
+        const auto& next = proof.blocks[target];
+        if (next == owner) continue;
+        // Private prefixes may share an abrupt suffix. The suffix
+        // itself must close under this same check, in forward order.
+        if (!next || next->region != owner->region || !next->tail ||
+            (owner->tail && *owner->tail >= *next->tail) ||
+            tails[*next->tail].value != target) return false;
       }
       continue;
     }
@@ -1019,7 +1025,17 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     bool withdraw = false, terminal_scope = false;
     std::vector<WorkBlockId> tails;
     frontier.clear();
-    const auto later = [&](auto a, auto b) { return rank[a] > rank[b]; };
+    // An abrupt suffix cannot supply a normal follow. Drain its DAG
+    // first so it never displaces the last normal landing. Closure
+    // below proves that no suffix edge returns to normal control.
+    const auto later = [&](auto a, auto b) {
+      if (scope) {
+        const bool normal_a = forest.owners[a] == scope;
+        const bool normal_b = forest.owners[b] == scope;
+        if (normal_a != normal_b) return normal_a;
+      }
+      return rank[a] > rank[b];
+    };
     const auto enqueue = [&](std::uint32_t id) {
       if (rank.empty()) {
         rank.resize(n);
@@ -1031,12 +1047,22 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       frontier.push_back(id);
       std::push_heap(frontier.begin(),frontier.end(),later);
     };
-    const auto claim_follow = [&](std::uint32_t target) {
+    const auto claim_follow = [&](std::uint32_t target, std::optional<LoopId> source) {
+      const auto destination = forest.owners[target];
+      const bool terminal = TerminalScope(forest,scope,destination);
+      if (destination != scope && (!terminal || source != destination ||
+          enclosing_exit == WorkBlockId{target})) {
+        withdraw = true;
+        return;
+      }
       if (!queued.empty() && queued[target] == root+1) return;
       if (!dom.Dominates({root},{target}) || v.proof.blocks[target] ||
-          forest.owners[root] != forest.owners[target] || target == root ||
-          selection_join(WorkBlockId{target})) {
+          target == root || selection_join(WorkBlockId{target})) {
         withdraw = true;
+        return;
+      }
+      if (terminal) {
+        enqueue(target);
         return;
       }
       if (!exit && frontier.empty()) {
@@ -1065,7 +1091,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       auto read = claimed;
       const auto take = [&](std::uint32_t id) {
         if (!dom.Dominates({root},{id}) || v.proof.blocks[id] || state[id] == retired ||
-            (owner.tail && id == body.value && forest.owners[root] != forest.owners[id])) {
+            (owner.tail && id == body.value && scope != forest.owners[id] &&
+             !TerminalScope(forest,scope,forest.owners[id]))) {
           withdraw = true;
           return;
         }
@@ -1086,7 +1113,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
               !dom.Dominates({body.value},{target})) {
             // The loop planner checks the actual exit owner. Do not
             // manufacture a switch port or cut any of the incoming arcs.
-            if (case_stamp[target] == root+1 ||
+            if (case_stamp[target] == root+1 || (!queued.empty() && queued[target] == root+1) ||
                 (enclosing_exit && enclosing_exit->value != target)) withdraw = true;
             else enclosing_exit = WorkBlockId{target};
             continue;
@@ -1106,13 +1133,13 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
                 keyed_conflicts.push_back({target});
             }
             if (miss_body == target && body.value != target) {
-              if (miss_predecessor && miss_predecessor != owner.clause) claim_follow(target);
+              if (miss_predecessor && miss_predecessor != owner.clause) claim_follow(target,forest.owners[b]);
               miss_predecessor = owner.clause;
             }
             continue;
           }
           if (corridors[target].incoming > 1 && !dom.Dominates({body.value},{target})) {
-            claim_follow(target);
+            claim_follow(target,forest.owners[b]);
             continue;
           }
           if (v.proof.blocks[target]) {
@@ -1139,12 +1166,14 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       if (!body) continue;
       // With abrupt cases there may be no common postdominator.
       // A direct miss can still name the normal continuation of
-      // multiple pending tails. Reserve it before claiming default.
+      // pending tails. A single tentative landing can also precede
+      // the miss when no case has already claimed direct fall-through.
       if (discover && !v.proof.clauses[c].test && miss_body == body->value &&
-          !frontier.empty() && !exit && corridors[body->value].incoming > 1 &&
+          ((!exit && !frontier.empty()) || (exit && exit != body && !miss_predecessor)) &&
+          corridors[body->value].incoming > 1 &&
           forest.owners[body->value] == scope && dom.Dominates({root},{body->value}) &&
           !selection_join(*body) && !v.proof.blocks[body->value])
-        claim_follow(body->value);
+        claim_follow(body->value,scope);
       if (exit == body) {
         // Only an unaliased final default can be promoted after test
         // indexing. Match labels and edge programs remain untouched.
@@ -1161,11 +1190,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       std::pop_heap(frontier.begin(),frontier.end(),later);
       const auto id = frontier.back();
       frontier.pop_back();
-      if (!exit && frontier.empty()) {
+      const bool normal = forest.owners[id] == scope;
+      if (normal && !exit && frontier.empty()) {
         exit = WorkBlockId{id};
         break;
       }
-      if (exit && rank[id] >= rank[exit->value]) {
+      if (normal && exit && rank[id] >= rank[exit->value]) {
         withdraw = true;
         break;
       }
@@ -1176,7 +1206,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const auto owned = std::span(work).first(claimed);
     const bool needs_closure = terminal_scope || enclosing_exit || !tails.empty() || !keyed_conflicts.empty();
     const bool closed = !withdraw && (!needs_closure ||
-        ClosedBodyLoops(g,forest,dom,v.proof,root,exit,enclosing_exit,owned));
+        ClosedBodyLoops(g,forest,dom,v.proof,root,exit,enclosing_exit,tails,owned));
     if ((!tails.empty() || enclosing_exit) && !closed) withdraw = true;
     if (withdraw) {
       // A side entry or unproved activation boundary invalidates just
