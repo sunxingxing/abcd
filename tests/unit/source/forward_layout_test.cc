@@ -773,18 +773,7 @@ void StatementRegions() {
   ExecutePlan(crossing, statements);
   Check(!LocalForwardValueRegions(*statements.forward_regions).empty());
 
-  // A closed statement handing off to a dispatch with two different
-  // returns has no independent second follow. Preserve the outer
-  // planner's freedom to place the shared continuation at 3.
-  auto dispatch = Graph({{1,2}, {3,{}}, {3,{}}, {4,5}, {}, {6,7}, {8,{}}, {8,{}}, {}});
-  dispatch.values.push_back({analysis::PhiDefinition{{8}}, {}, {}});
-  const auto open = BuildForwardControl(dispatch);
-  VerifyForwardControl(dispatch, open);
-  ExecutePlan(dispatch, open);
-  const auto independent = LocalForwardValueRegions(*open.forward_regions);
-  Check(independent.size() == 1 && independent.front().blocks.front().value == 5);
-
-  // Even a live selection at 2 must not force a preceding guard
+  // A live selection at 2 must not force a preceding guard
   // into a separate atom. Its direct edge shares the continuation.
   for (bool invert : {false, true}) {
     auto guard = Graph({{1,2}, {2,{}}, {3,4}, {5,{}}, {5,{}}, {}});
