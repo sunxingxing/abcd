@@ -213,8 +213,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // for a failed proof. Original indegrees never change, so both answers
   // survive later ready-queue updates. A shared child becomes private
   // only after its entire incoming cut is accounted for. The idle target
-  // column carries two summary bits until each vertex is placed.
-  constexpr std::uint32_t has_abrupt = 1, has_private_join = 2;
+  // column carries summary bits until each vertex is placed.
+  constexpr std::uint32_t has_abrupt = 1, has_private_join = 2, has_decision = 4;
   const auto traits = [&](ControlNodeId id) {
     return result.targets[id.value].value_or(ForwardScopeId{0}).value;
   };
@@ -237,6 +237,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             node.arc_count <= analysis::kMaxNormalSuccessors) {
           merged = abrupt;
           if (!node.arc_count) flags |= has_abrupt;
+          if (node.arc_count == analysis::kMaxNormalSuccessors) flags |= has_decision;
           for (std::uint32_t i = 0; i < node.arc_count; ++i) {
             const auto child = graph.Arc({node.first_arc.value+i}).target;
             if (i && child == graph.Arc(node.first_arc).target) {
@@ -372,11 +373,11 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             const auto left = landing(a);
             // Multiple incoming edges from this subtree prove there is
             // a fork even behind a prefix of linear evaluation sites.
-            if (!open_joins && !left.first && (traits(a) & has_private_join) && !blocked(b)) {
-              // Every normal path rejoins inside the first arm, and
-              // every leaf then returns or throws. The only remaining
-              // continuation is the original opposite edge. Keep it
-              // outside all local joins, even if it owns an open region.
+            if (!open_joins && !left.first && (traits(a) & has_decision) && !blocked(b)) {
+              // A closed decision arm can contain private joins or
+              // terminate separately at every leaf. In either case no
+              // normal edge reaches the sibling. Drain the whole arm
+              // before the sibling, also behind a linear prefix.
               finish = b;
               drain = true;
             } else if (left.target.value < size && !blocked(left.target) &&

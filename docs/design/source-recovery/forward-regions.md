@@ -105,6 +105,17 @@ closings independently; it does not repeat sorting or interval discovery.
 Non-adjacent edges outside structured decisions must have an active lexical
 target. Cycles and extra entry roots have typed refusals.
 
+### Closed decision arms
+
+The incoming-edge summary carries a decision bit through linear prefixes.
+An empty normal frontier proves that all leaves return or throw, whether
+or not the arm contains an internal join. With both entries private and
+no competing ready path or partial join, keep the opposite edge pending
+until the first decision arm drains. The ordinary reverse census still
+checks edge ownership and chooses the published interval. No condition
+is re-evaluated and each terminal retains its original payload. Straight
+arms already follow their sole successor and need no special scheduling.
+
 ### Nested normal continuations
 
 A forward decision can contain a fork whose two paths meet before the
