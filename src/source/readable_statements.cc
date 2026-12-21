@@ -1235,7 +1235,8 @@ struct Continuations {
   // blocks double as a worklist; no recursion or duplicated condition nodes.
   unsigned PredicateRegion(StmtId root, StmtId owner,
                            std::pmr::vector<StmtId>& blocks,
-                           std::span<const StmtId> roots = {}) const {
+                           std::span<const StmtId> roots = {},
+                           bool folded_guard = false) const {
     const auto& first = *Get<BlockStmt>(root);
     if (roots.empty() && (first.child_count < 2 || !facts[root.value].plain_scope)) return 0;
     const auto start = blocks.size();
@@ -1250,6 +1251,16 @@ struct Continuations {
         const auto* test = Get<IfStmt>(id);
         if (!test || !Clear(id)) return reject();
         const auto style = Row(id).branch;
+        // A provisional suffix guard still has its original transfer.
+        // Consume it only in an exhaustive terminal candidate for this
+        // same owner. Failure leaves the earlier layout untouched.
+        if (folded_guard && style == Style::kGuardSuffix && cursor == start &&
+            blocks[cursor] == owner && !test->alternate && !Row(id).join_previous &&
+            !Row(id).join_next && OnlyExit(test->consequent,owner)) {
+          folded_guard = false;
+          ++exits;
+          continue;
+        }
         const bool inverted = style == Style::kInvert;
         if (test->alternate ? (!inverted && style != Style::kDropElse)
                             : style != Style::kKeep) return reject();
@@ -1271,7 +1282,7 @@ struct Continuations {
         blocks.push_back(arm);
       }
     }
-    return exits;
+    return folded_guard ? reject() : exits;
   }
   void CommitPredicates(const std::pmr::vector<StmtId>& blocks,
                         std::span<const StmtId> roots = {}) {
@@ -2694,7 +2705,7 @@ struct Continuations {
   // publishing. Neither a synthetic edge nor another effect may disappear.
   bool TerminalPredicates(StmtId target, StmtId end, ExprId value,
                           std::span<const StmtId> entries, unsigned count,
-                          std::pmr::vector<StmtId>& scratch) {
+                          std::pmr::vector<StmtId>& scratch, bool folded_guard = false) {
     if (entries.size() != count || count < 2) return false;
     scratch.clear();
     const auto path = [&](StmtId item) {
@@ -2725,7 +2736,7 @@ struct Continuations {
     if (last == items.end()) return false;
     const std::span<const StmtId> roots(first,last+1);
     scratch.clear();
-    if (PredicateRegion(owner,target,scratch,roots) != count ||
+    if (PredicateRegion(owner,target,scratch,roots,folded_guard) != count ||
         !TerminalPath(roots.back(),target,value)) return false;
     Link(roots.back(),end);
     CommitPredicates(scratch,roots);
@@ -2742,7 +2753,7 @@ struct Continuations {
       if (!block || !block->label || !block->child_count ||
           (!Simple(id) && Row(id).branch != Style::kDetached)) continue;
       const auto key = block->label->value;
-      if (!uses[key] || removed[key]) continue;
+      if (uses[key] <= removed[key] || removed[key] > 1) continue;
       const auto parent = facts[id.value].parent;
       const auto* list = Get<BlockStmt>(parent);
       if (!list || list->child_count < 2 || !Simple(parent) ||
@@ -2771,7 +2782,10 @@ struct Continuations {
       const auto last = At(*block,block->child_count-1);
       if (jump == tree.body || !ExitTo(jump,id) || !facts[last.value].closed ||
           !Simple(last) || Row(last).omit_break || Row(last).omit_continue) continue;
-      if (uses[key] == 1) {
+      if (removed[key]) {
+        if (!TerminalPredicates(id,end,value,IndexedEdges(key,uses.size(),incoming),
+                                uses[key],edges,true)) continue;
+      } else if (uses[key] == 1) {
         if (!TerminalPath(jump,id,value)) continue;
         Link(jump,end);
         Row(jump).branch = Style::kTerminalAtExit;
