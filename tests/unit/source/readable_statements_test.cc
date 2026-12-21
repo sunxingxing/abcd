@@ -1270,6 +1270,30 @@ void CheckNestedChoice() {
   Check(direct_text.find("if (!true)") < direct_text.find("debugger;"));
   Check(direct_text.find("debugger;") < direct_text.find("} else {"));
   Check(direct_text.find("} else {") < direct_text.rfind("debugger;"));
+  {
+    // The second guard already owns the tail of the outer block.
+    // Keep its predicate and effect together in the first miss arm.
+    auto guarded = t;
+    guarded.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+    guarded.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+    guarded.children = {{1},{2},{3},{10},{4},{5},{6},{7},{9},{12}};
+    guarded.statements[1].statement = BlockStmt{{2},1,4,LabelId{0}};
+    guarded.statements[3].statement = BlockStmt{{3},5,3,LabelId{1}};
+    guarded.statements[8].statement = BlockStmt{{4},8,1};
+    guarded.statements.push_back({IfStmt{{1},{11},{}},{0}});
+    guarded.statements.push_back({BlockStmt{{5},9,1},{0}});
+    guarded.statements.push_back({BreakStmt{{1},LabelId{0}},{0}});
+    const auto plan = Plan(guarded);
+    Check(plan.statements[3].branch == ReadableBranch::kChoiceElse &&
+          plan.statements[10].branch == ReadableBranch::kGuardSuffix);
+    const auto output = Print(guarded);
+    Check(output.find("exit") == std::string::npos &&
+          output.find("if (!true)") < output.find("} else {") &&
+          output.find("} else {") < output.find("if (!false)") &&
+          output.find("if (!false)") < output.rfind("debugger;"));
+    guarded.capture_scope = ScopeId{2};
+    Check(Plan(guarded).statements[3].branch != ReadableBranch::kChoiceElse);
+  }
   // Two paths skip the same outer suffix. The early one also skips a
   // local effect, which must stay guarded inside the first alternative.
   auto shared_exit = t;
