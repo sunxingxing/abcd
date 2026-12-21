@@ -36,7 +36,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 }
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
-  kAbruptCase, kAbruptDefault, kCompetingExits, kRejectFirst, kRejectMiddle, kRejectLast
+  kAbruptCase, kAbruptDefault, kSideEntry, kCompetingExits, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
@@ -79,6 +79,12 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       op(abc::Opcode::kMOV_V8_V8);
       byte(0);
       byte(1);
+    }
+    std::optional<std::size_t> outside;
+    if (targets == Targets::kSideEntry && i == count / 2) {
+      op(abc::Opcode::kLDA_V8);
+      byte(3);
+      outside = jump(abc::Opcode::kJEQZ_IMM16);
     }
     std::vector<std::size_t> matches;
     for (unsigned c = 0; c < width; ++c) {
@@ -153,6 +159,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         op(abc::Opcode::kDEBUGGER);
       }
       for (unsigned b=0; b<(separate ? 3U : 2U); ++b) {
+        if (!b && outside) bind(*outside, code.size());
         if (!b && shared_default) bind(miss, code.size());
         for (unsigned c=0; c<width; ++c) {
           const auto target = separate ? c :
@@ -335,6 +342,21 @@ void MultipleCompletions() {
     }
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(chain,control)));
     VerifiedTree(chain,control,Take<EvaluationPlan>(BuildEvaluationPlan(chain)));
+  }
+}
+void IndependentSideEntry() {
+  for (bool split : {false,true}) {
+    // The middle dispatch shares its first action with an earlier
+    // guard. Only that dispatch must stay in the ordinary graph.
+    const auto graph = Graph(3,false,split,3,false,Targets::kSideEntry);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 2 && proof.clauses.size() == 6);
+    Check(proof.blocks.front() && proof.regions[0].follow &&
+          !proof.blocks[proof.regions[0].follow->value]);
+    Check(proof.regions[1].first_clause == 3);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
   }
 }
 void IndependentLayouts() {
@@ -540,6 +562,7 @@ int main() {
   Labels();
   SharedCaseEntries();
   MultipleCompletions();
+  IndependentSideEntry();
   IndependentLayouts();
   OrderedComparisons();
   SharedOperandPrefix();
