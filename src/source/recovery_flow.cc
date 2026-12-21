@@ -2898,8 +2898,11 @@ class FlowBuilder {
       else if constexpr(std::is_same_v<T,BreakStmt>) {
         semantics.completion=FlowStatementCompletion::kJump;
         if(context.header) {
-          RequireTree(context.header->loop==node.target && context.header->transfer==LoopCompletionTransfer::kBreak,Error::kOwnership);
-          Abrupt(start,context.header->exit,context,FlowCompletion::kJump,analysis::PendingCompletionKind::kBreak,node.target);
+          const bool local = projection_.loops && projection_.loops->Header(node.target).local_gate;
+          RequireTree((local || context.header->loop==node.target) &&
+                      context.header->transfer==LoopCompletionTransfer::kBreak,Error::kOwnership);
+          Abrupt(start,local ? exits_[node.target.value] : context.header->exit,context,
+                 FlowCompletion::kJump,analysis::PendingCompletionKind::kBreak,node.target);
         } else Abrupt(start,exits_[node.target.value],context,FlowCompletion::kJump,analysis::PendingCompletionKind::kBreak,node.target);
       }
       else if constexpr(std::is_same_v<T,ContinueStmt>) {

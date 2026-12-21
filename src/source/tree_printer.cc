@@ -5103,7 +5103,12 @@ class TreePrinter {
     } else if (std::holds_alternative<BreakStmt>(node) || std::holds_alternative<ContinueStmt>(node)) Append("false");
     else if (const auto* block = std::get_if<BlockStmt>(&node)) {
       if (!at.top) { Append("("); Push(std::string_view(")")); }
-      Push(LoopHeaderCursor{at.id, 0, block->child_count, at.retained, at.discarded, at.top});
+      auto count = block->child_count;
+      if (Loops().Header(at.id).local_gate) {
+        Push(BlockBoundary{at.id,count});
+        Push(ElideStatement{Tree().children[block->first_child + --count]});
+      }
+      Push(LoopHeaderCursor{at.id, 0, count, at.retained, at.discarded, at.top});
     } else {
       const auto& branch = std::get<IfStmt>(node);
       const auto literal = [&](std::optional<StmtId> arm) -> std::optional<bool> {
@@ -5116,7 +5121,8 @@ class TreePrinter {
         if (branch.alternate && branch.alternate != at.retained) Push(ElideStatement{*branch.alternate});
         if (*yes != *no) {
           if (!at.top) { Append("("); Push(std::string_view(")")); }
-          Push(BooleanOperand{{branch.condition, {ExpressionGrammar::kExpression}, {}, ExpressionObservation::kTruthiness}, !*yes});
+          const bool invert = *yes == Loops().Header(at.id).invert_completion;
+          Push(BooleanOperand{{branch.condition, {ExpressionGrammar::kExpression}, {}, ExpressionObservation::kTruthiness}, invert});
         }
         else {
           Append("("); Push(std::string_view(*yes ? ", true)" : ", false)"));

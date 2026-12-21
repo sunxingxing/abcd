@@ -50,6 +50,28 @@ struct Fixture {
     tree.statements = {{BlockStmt{{1}, 0, 0, {}}, {0}}, {LoopStmt{{0}, {}}, {0}}};
     const auto protected_scope = Scope({1}), scope = Scope(protected_scope);
     std::vector<StmtId> body{Stmt(IfStmt{Expr(UnaryExpr{TreeUnary::kNot, Read(5)}), Block(Scope(scope), {Stmt(BreakStmt{loop, {}})}), {}})};
+    if (form == 15 || form == 16 || form == 17) {
+      // The original !state guard leaves the private gate. The other
+      // arm breaks the loop. Form 16 swaps the transfer polarity.
+      const auto gate_scope = Scope(scope);
+      const auto test = body.front();
+      const auto yes = std::get<IfStmt>(tree.statements[test.value].statement).consequent;
+      const auto arm = std::get<BlockStmt>(tree.statements[yes.value].statement);
+      tree.scopes[arm.scope.value].parent = gate_scope;
+      const auto jump = tree.children[arm.first_child];
+      if (form == 16) {
+        const auto empty = Block(Scope(gate_scope), {});
+        auto& decision = std::get<IfStmt>(tree.statements[test.value].statement);
+        decision.consequent = empty;
+        decision.alternate = yes;
+      }
+      const auto miss = form == 17 ? Stmt(ContinueStmt{loop,{}}) : Stmt(BreakStmt{loop,{}});
+      const auto gate = Block(gate_scope, {test,miss});
+      tree.labels.push_back(gate);
+      std::get<BlockStmt>(tree.statements[gate.value].statement).label = LabelId{0};
+      tree.statements[jump.value].statement = BreakStmt{gate,LabelId{0}};
+      body.front() = gate;
+    }
     if(form>=9 && form<=11) {
       StmtId retained;
       if(form==11)retained=Stmt(ReturnStmt{Read(5)});
@@ -396,6 +418,24 @@ int main(int argc, char** argv) {
     if(!reverse){if(members>=400)test::Check(work<previous*3);previous=work;if(phase_scopes)std::cout<<"native initialization members "<<members<<" work "<<work<<'\n';}
   }
   if(phase_scopes)return 0;
+  for (bool reverse : {false,true}) for (unsigned form : {15U,16U,17U}) {
+    Fixture fixture(form, 1, reverse);
+    const auto& tree = fixture.tree;
+    const auto plan = std::get<LoopSyntax>(PlanLoopSyntax(tree));
+    const auto loop = fixture.loop.value;
+    const auto gate = tree.labels.front();
+    test::Check(plan.Header(gate).local_gate == (form != 17));
+    test::Check(bool(plan.conditions[loop]) == (form != 17));
+    if (form == 17) continue;
+    test::Check(plan.transitions[loop].has_value());
+    std::ostringstream output;
+    const auto printed = PrintFunctionTree(tree,output);
+    test::Check(std::holds_alternative<PrintedFunction>(printed));
+    const auto code = output.str();
+    test::Check(code.find("exit0") == std::string::npos);
+    test::Check(code.find(form == 15 ? "; !state;" : "; state;") != std::string::npos);
+    for (auto anchor : std::get<PrintedFunction>(printed).anchors) test::Check(anchor <= code.size());
+  }
   for (bool reverse : {false,true}) for (unsigned form : {13U,14U}) {
     Fixture fixture(form, 1, reverse);
     const auto& tree = fixture.tree;

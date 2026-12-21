@@ -136,6 +136,40 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
                 if (header.exit == id && header.transfer == LoopCompletionTransfer::kBreak) result.conditions[id.value] = LoopConditionSyntax{i + 1, {}, root};
                 break;
               }
+              // A private gate has two completions. Leaving its own label
+              // enters the body, normal fallthrough breaks this loop.
+              // Both transfer identities stay in the verification graph.
+              if (const auto* gate = std::get_if<BlockStmt>(&tree.statements[child.value].statement);
+                  gate && gate->label && gate->child_count >= 2 && !bound[gate->scope.value]) {
+                if (nullish && !nullish->statement_forms.empty() &&
+                    (nullish->statement_omitted_by[child.value] ||
+                     nullish->statement_forms[child.value] != NullishStatementForm::kExpression)) break;
+                const auto last = gate->first_child + gate->child_count - 1;
+                const auto test = tree.children[last-1], stop = tree.children[last];
+                const auto& hit = meanings[test.value];
+                const auto& miss = meanings[stop.value];
+                if (!std::holds_alternative<BreakStmt>(tree.statements[stop.value].statement) ||
+                    !miss.expressible || miss.exit != id || miss.transfer != LoopCompletionTransfer::kBreak ||
+                    !hit.expressible || hit.exit != child || !hit.normal ||
+                    hit.transfer != LoopCompletionTransfer::kBreak) break;
+                const auto* predicate = std::get_if<IfStmt>(&tree.statements[test.value].statement);
+                if (!predicate) break;
+                const auto yes = meanings[predicate->consequent.value].literal;
+                const auto no = predicate->alternate ? meanings[predicate->alternate->value].literal
+                                                     : std::optional<bool>{true};
+                if (!yes || !no || yes == no) break;
+                bool linear = true;
+                for (auto j = gate->first_child; j < last-1; ++j) {
+                  const auto& prefix = meanings[tree.children[j].value];
+                  if (!prefix.expressible || !prefix.normal || prefix.exit) { linear = false; break; }
+                }
+                if (!linear) break;
+                result.headers[child.value].exits = true;
+                result.headers[child.value].local_gate = true;
+                result.headers[test.value].invert_completion = true;
+                result.conditions[id.value] = LoopConditionSyntax{i + 1, {}, root};
+                break;
+              }
               if (const auto* branch = std::get_if<IfStmt>(&tree.statements[child.value].statement); branch &&
                   !(nullish && !nullish->statement_forms.empty() && nullish->statement_forms[child.value]!=NullishStatementForm::kExpression)) {
                 const auto& yes = meanings[branch->consequent.value];
