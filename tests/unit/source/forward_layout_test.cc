@@ -264,13 +264,18 @@ std::uint64_t Verify(const std::vector<Targets>& targets) {
     const auto direct = BuildForwardControlView(view,roots);
     VerifyForwardControlView(view,roots,direct);
     Check(direct.forward_regions->layout == layout);
+    std::vector<bool> local(layout.order.size());
+    for (const auto& join : layout.local_joins) {
+      local[join.first] = true;
+      output["local"].push_back({layout.order[join.first].value,layout.order[join.end].value});
+    }
     for (const auto& tree : layout.decisions) {
       output["trees"].push_back({tree.first,tree.end});
       if (tree.resumes) output["joins"].push_back({tree.first,layout.order[tree.end].value});
       for (auto i = tree.first; i < tree.end; ++i) {
         const auto id = layout.order[i].value;
         const auto& node = direct.nodes[id];
-        if ((!tree.resumes || i != tree.first) && node.arms && node.next) output["guards"].push_back({id,node.next->value});
+        if (!local[i] && (!tree.resumes || i != tree.first) && node.arms && node.next) output["guards"].push_back({id,node.next->value});
       }
     }
   }
@@ -598,6 +603,70 @@ void ProjectedCompletionPreference() {
         std::array{ControlNodeId{0},ControlNodeId{6}},false);
   check(Graph({{1,4},{2,3},{4,{}},{4,{}},{5,{}},{6,7},{},{},{}}),
         std::array{ControlNodeId{0},ControlNodeId{8}},true);
+}
+
+void NestedDecisionJoins() {
+  // A linear prefix is evaluated only on entry into the outer arm.
+  // Its final predicate owns the join, independent of block numbering.
+  for (bool reverse : {false,true}) {
+    const auto id = [&](unsigned i) { return reverse && i ? 7U-i : i; };
+    std::vector<Targets> edges(7);
+    edges[0] = {id(6),id(1)};
+    edges[id(1)] = {id(2),{}};
+    edges[id(2)] = {id(3),{}};
+    edges[id(3)] = {id(4),id(5)};
+    edges[id(4)] = {id(5),{}};
+    edges[id(5)] = {id(6),{}};
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const std::array roots{ControlNodeId{0}};
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.local_joins.size() == 1 && layout.local_joins.front() == ForwardLocalJoin{3,5});
+    Check(plan.nodes[id(3)].next == ControlId{id(5)} && plan.nodes[id(1)].next == ControlId{id(2)});
+    // Pinning the landing forbids enclosing it, even if the fork is free.
+    std::array<std::uint8_t,7> pins{};
+    pins[id(5)] = 1;
+    const auto pinned = BuildForwardControlView(view,roots,{}, {}, {},pins);
+    VerifyForwardControlView(view,roots,pinned);
+    ExecutePlan(graph,pinned);
+    Check(pinned.forward_regions->layout.local_joins.empty());
+    Verify(edges);
+  }
+  // Each skip rejoins one level earlier than its enclosing decision.
+  for (unsigned forks : {2U,3U,7U}) for (unsigned mask = 0; mask < 8; ++mask) {
+    std::vector<Targets> edges(2*forks+1);
+    for (unsigned i = 0; i < forks; ++i) {
+      edges[i] = {i+1,2*forks-i};
+      if (mask & (1U << (i%3))) std::swap(edges[i][0],edges[i][1]);
+    }
+    for (unsigned i = forks; i < 2*forks; ++i) edges[i] = {i+1,{}};
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const std::array roots{ControlNodeId{0}};
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.scopes.empty() && layout.local_joins.size() == forks-1 &&
+          layout.decisions.size() == 1 && layout.decisions[0] == ForwardDecisionRegion{0,2*forks,true});
+    for (unsigned i = 1; i < forks; ++i) {
+      Check(layout.local_joins[forks-1-i] == ForwardLocalJoin{i,2*forks-i});
+      Check(plan.nodes[i].next == ControlId{2*forks-i});
+    }
+    auto wrong = plan;
+    wrong.nodes[1].next = ControlId{2*forks};
+    Refuses([&]{VerifyForwardControlView(view,roots,wrong);},ControlError::kInvalidGraph);
+    auto missing = layout;
+    missing.local_joins.pop_back();
+    Refuses([&]{VerifyForwardLayout(view,{0},missing);},ControlError::kInvalidGraph);
+    auto crossing = layout;
+    crossing.local_joins.front().end = 2*forks;
+    Refuses([&]{VerifyForwardLayout(view,{0},crossing);},ControlError::kInvalidGraph);
+    if (!mask) Verify(edges);
+  }
 }
 
 void NestedExitDecisionBoundaries() {
@@ -1536,6 +1605,7 @@ int main() {
   PrivateTerminalTrees();
   SharedDecisionBoundaries();
   ProjectedCompletionPreference();
+  NestedDecisionJoins();
   NestedExitDecisionBoundaries();
   IndependentValueBoundaries();
   CaptureEndpointCuts();

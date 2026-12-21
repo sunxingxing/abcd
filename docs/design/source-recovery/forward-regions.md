@@ -47,9 +47,34 @@ still have to prove initialization, visibility and capture identity.
 Discovery uses O(V + E) work and O(V) auxiliary storage. Verification scans
 coverage, reachability, original adjacency, forward ranks and scope openings/
 closings independently; it does not repeat sorting or interval discovery.
-Non-adjacent edges must have an active lexical target. All allocations and
-iteration are charged to the existing ControlQuota. Cycles and extra entry
-roots have typed refusals; they are not silently rewritten.
+Non-adjacent edges outside structured decisions must have an active lexical
+target. Cycles and extra entry roots have typed refusals.
+
+### Nested normal continuations
+
+A forward decision can contain a fork whose two paths meet before the
+outer join. For example, the inner test can skip an effect and resume at
+a call that only the outer hit executes. The call belongs after the inner
+test, inside the outer arm. Neither branch duplicates it.
+
+The ready walk saves the earliest incoming source rank of each join in
+the unused opening list storage. The reverse census can compose a private
+arm with a continuation when all entries originate within the arm and the
+continuation reaches the enclosing join. A linear evaluation prefix remains
+before the fork. Pinned landings, outside predecessors, activation changes
+and excluded evaluation sites retain the existing layout. The drained
+ready array records the fork at the landing rank. Only selected intervals
+publish sparse pairs of ranks in ForwardLayout, in increasing closing order.
+These ranks are valid only for this projection and order. Loop translation
+copies them with the order.
+
+The verifier independently opens intervals in forward order. It checks
+strict nesting, no earlier entry at the landing, at least two physical
+incoming arcs and no escaping normal edge. The reverse builder installs
+the continuation once as the fork's next node. The plan verifier checks
+that identity, every physical edge placement and normal reachability
+relative to the innermost active join. The execution oracle compares node
+and edge traces including injected exceptions.
 
 ## Provenance, tradeoffs and maintenance
 

@@ -19,10 +19,17 @@ struct ForwardDecisionRegion {
   bool resumes = false;
   bool operator==(const ForwardDecisionRegion&) const = default;
 };
+// A nested fork owns the half-open interval [first,end). All its
+// normal paths resume at end, still inside the outer decision.
+struct ForwardLocalJoin {
+  std::uint32_t first, end;
+  bool operator==(const ForwardLocalJoin&) const = default;
+};
 struct ForwardLayout {
   std::vector<ControlNodeId> order;
   std::vector<ForwardScope> scopes;
   std::vector<ForwardDecisionRegion> decisions;
+  std::vector<ForwardLocalJoin> local_joins;  // Increasing end rank.
   std::vector<std::optional<ForwardScopeId>> targets;
   // Indexed by order position; linked lists open outer scopes first.
   std::vector<std::optional<ForwardScopeId>> openings, next_opening;

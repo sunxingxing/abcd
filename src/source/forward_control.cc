@@ -46,6 +46,32 @@ class ForwardTransfers {
  private:
   std::vector<const NestedForwardTransfer*> targets_;
 };
+
+// The layout verifier checks nesting and edge ownership in forward
+// order. Consume its sparse closing ranks backwards alongside each
+// decision tree, without a per-vertex join table.
+class ReverseJoins {
+ public:
+  explicit ReverseJoins(const ForwardLayout& layout,
+                        std::pmr::memory_resource* memory = std::pmr::get_default_resource())
+      : layout_(layout), stack_(memory) {}
+  void Begin(std::uint32_t end) {
+    next_ = consumed_;
+    while (consumed_ < layout_.local_joins.size() && layout_.local_joins[consumed_].end < end)
+      ++consumed_;
+    limit_ = consumed_;
+  }
+  const ForwardLocalJoin* At(std::uint32_t rank) {
+    if (!stack_.empty() && stack_.back().first > rank) stack_.pop_back();
+    if (limit_ > next_ && layout_.local_joins[limit_-1].end == rank + 1)
+      stack_.push_back(layout_.local_joins[--limit_]);
+    return stack_.empty() ? nullptr : &stack_.back();
+  }
+ private:
+  const ForwardLayout& layout_;
+  std::size_t next_ = 0, limit_ = 0, consumed_ = 0;
+  std::pmr::vector<ForwardLocalJoin> stack_;
+};
 }
 ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers,
@@ -92,6 +118,7 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
   PhaseArena scratch;
   struct Arm { std::uint32_t height; bool resumes; };
   std::pmr::vector<Arm> arms(&scratch);
+  ReverseJoins joins(regions.layout,&scratch);
   std::size_t component=0,tree=0;
   for(std::uint32_t at=0;at<size;++at) {
     if(at==regions.components[component].first+regions.components[component].count) {
@@ -109,8 +136,11 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
       // close a wrapper. Only append() can install the root's successor.
       // Reverse preorder consumes each child once, including mixed arms
       // with a terminal branch and a path to the continuation.
-      const auto join = region.resumes ? regions.layout.order[end] : ControlNodeId{static_cast<std::uint32_t>(size)};
+      const auto outer_join = region.resumes ? regions.layout.order[end] : ControlNodeId{static_cast<std::uint32_t>(size)};
+      joins.Begin(end);
       for (auto i = end; i-- > at;) {
+        const auto* local = joins.At(i);
+        const auto join = local ? regions.layout.order[local->end] : outer_join;
         const auto part = regions.layout.order[i];
         const auto site = view.Node(part);
         auto& row = plan.nodes[part.value];
@@ -144,6 +174,15 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
           const auto choice = ChooseTerminalLayout(left.height,right.height,nested.height);
           // A guard's body must terminate on every path. Otherwise it
           // could run the opposite arm before reaching the outer join.
+          if (local && i == local->first) {
+            // Both inputs bypass the join in their own rows. Consume
+            // the continuation once, as a sibling of the entire fork.
+            Require(!arms.empty() && (left.resumes || right.resumes));
+            row.next = ControlId{join.value};
+            auto& tail = arms.back();
+            tail.height = std::max(tail.height, 1U + std::max(left.height,right.height));
+            continue;
+          }
           const bool follow = choice.use_follow && !nested.resumes && !(i == at && region.resumes);
           if (follow) {
             auto& child = deeper_left ? row.arms->taken : row.arms->fallthrough;
@@ -203,6 +242,7 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
   for(std::uint32_t i=0;i<size;++i){position[layout.order[i].value]=i;}
   struct Visit {std::optional<ControlId> cursor;std::optional<ForwardScopeId> leaving;};
   std::vector<Visit> pending;pending.resize(plan.nodes.size()+scopes+roots);
+  ReverseJoins local_joins(layout);
   std::size_t count=0,rank=0,tree=0;
   for(std::size_t c=roots;c-- >0;) {
     Require(regions.entries[c]==regions.regions[scopes+c].wrapper);
@@ -247,7 +287,10 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
         // Reconstruct normal reachability from physical arcs in reverse
         // order. Reuse the visitation byte: 1 is abrupt, 2 can resume.
         // A lexical follow is safe only after an entirely abrupt arm.
+        local_joins.Begin(end);
         for (auto i = end; i-- > rank;) {
+          const auto* local = local_joins.At(i);
+          const bool fork = local && i == local->first;
           const auto part = layout.order[i];
           const ControlId owner{part.value};
           if (i != rank) Require(!seen[part.value]);
@@ -258,7 +301,8 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
                   row.arms.has_value() == (site.arc_count == 2));
           if (!site.arc_count) Require(!row.next);
           const bool outer = i == rank && region.resumes;
-          const bool follow = row.arms && row.next && !outer;
+          if (fork) Require(row.arms && row.next == ControlId{layout.order[local->end].value});
+          const bool follow = row.arms && row.next && !outer && !fork;
           if (follow) Require(row.arms->taken.has_value() != row.arms->fallthrough.has_value());
           bool resumes = false;
           for (std::uint32_t e = 0; e < site.arc_count; ++e) {
@@ -266,7 +310,8 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
             const auto arc = view.Arc({edge.value});
             const auto arm = row.arms ? (e ? row.arms->fallthrough : row.arms->taken) : std::nullopt;
             const auto child = !row.arms || (follow && !arm) ? row.next : arm;
-            const bool joins = region.resumes && arc.target == layout.order[end];
+            const bool joins = local ? arc.target == layout.order[local->end] :
+                region.resumes && arc.target == layout.order[end];
             if (joins) Require(!child);
             else Require(child == ControlId{arc.target.value} && seen[arc.target.value]);
             const bool reaches = joins || seen[arc.target.value] == 2;
@@ -276,7 +321,10 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
                 (joins ? EdgePlacement::kJoin : EdgePlacement::kNext);
             Require(plan.edges[edge.value] == PlacedEdge{edge,owner,placement});
           }
-          seen[part.value] = resumes ? 2 : 1;
+          if (fork) {
+            Require(resumes && seen[row.next->value]);
+            seen[part.value] = seen[row.next->value];
+          } else seen[part.value] = resumes ? 2 : 1;
         }
         Require((seen[id.value] == 2) == region.resumes);
         rank = end;
