@@ -37,7 +37,9 @@ struct Test {
 };
 enum class JoinUse : std::uint8_t { kNone, kValue, kPredicate };
 struct DispatchCorridor {
-  std::optional<std::uint32_t> next_test;
+  // After test linking, this column is available for the forward
+  // convergence proof in methods containing natural loops.
+  std::optional<std::uint32_t> endpoint;
   // First block across an inert corridor. Absent for an inert cycle.
   std::optional<std::uint32_t> destination;
   // The first boundary after a private straight-line arm. Phi transports
@@ -429,11 +431,11 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       at = next;
     }
     const auto end = tests[at] ? std::optional{at} :
-        state[at] == 2 ? corridors[at].next_test : std::nullopt;
+        state[at] == 2 ? corridors[at].endpoint : std::nullopt;
     while (size) {
       const auto x = work[--size];
       auto& corridor = corridors[x];
-      corridor.next_test = end;
+      corridor.endpoint = end;
       const auto& block = g.blocks[x];
       if (block.edge_count == 1) {
         const auto& next = corridors[g.edges[block.first_edge.value].target.value];
@@ -452,7 +454,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   has_parent.assign(n, 0);
   for (const auto b : tests.Blocks()) {
     auto& test = *tests[b];
-    const auto next = corridors[g.edges[test.miss.value].target.value].next_test;
+    const auto next = corridors[g.edges[test.miss.value].target.value].endpoint;
     if (!next || !edge_dominates(test.miss, {*next})) continue;
     const auto& successor = *tests[*next];
     for (unsigned i = 0; i < test.operands.size(); ++i)
@@ -471,6 +473,39 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   std::sort(roots.begin(), roots.end(), [&](auto a, auto b) {
     return dom.nodes[a].begin < dom.nodes[b].begin;
   });
+  // A real postdominator alone says nothing about paths that can
+  // spin forever. On the backedge-free DAG, mark each sink, backedge
+  // source and divergent fork with itself. Otherwise inherit the
+  // common endpoint. A nontrivial endpoint is reached on every path
+  // before any backedge. Compute once, only for a disputed suffix.
+  bool endpoints_ready = false;
+  const auto closes_before_backedge = [&](std::uint32_t header, BlockId join) {
+    if (forest.loops.empty()) return true;
+    if (!endpoints_ready) {
+      for (auto it = forest.forward_order.rbegin(); it != forest.forward_order.rend(); ++it) {
+        const auto id = it->value;
+        const auto& block = g.blocks[id];
+        auto end = id;
+        for (std::uint32_t k = 0; k < block.edge_count; ++k) {
+          const auto edge = block.first_edge.value + k;
+          if (forest.backedges[edge]) {
+            end = id;
+            break;
+          }
+          const auto child = *corridors[g.edges[edge].target.value].endpoint;
+          if (k && child != end) {
+            end = id;
+            break;
+          }
+          end = child;
+        }
+        corridors[id].endpoint = end;
+      }
+      endpoints_ready = true;
+    }
+    const auto end = *corridors[header].endpoint;
+    return end != header && post.Dominates({end},join);
+  };
   const auto next_test = [&](const Test& test, ValueId discriminant) -> std::optional<std::uint32_t> {
     const auto next = test.successor;
     if (!next) return {};
@@ -678,14 +713,17 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // in default instead, including evaluation on the incoming miss.
     // The real follow and physical dominance, not a proposed lexical
     // exit, must prove the boundary. No new case comparisons are made.
-    if (exit && follow && exit->value == follow->value && !dom.entry_reaches_cycle &&
+    if (exit && follow && exit->value == follow->value &&
         count > 3 && !v.proof.clauses.back().test) {
       for (auto c = first + 2; c + 1 < first + count; ++c) {
         const auto header = v.proof.clauses[c].test->block.value;
         const auto join = post.nodes[header].parent;
         if (!join || join->value >= n || join == follow ||
             dom.nodes[join->value].parent != BlockId{header} ||
-            case_stamp[join->value] == root + 1 || v.proof.blocks[join->value]) continue;
+            case_stamp[join->value] == root + 1 || v.proof.blocks[join->value] ||
+            forest.owners[root] != forest.owners[header] ||
+            forest.owners[header] != forest.owners[join->value] ||
+            !closes_before_backedge(header, *join)) continue;
         const auto miss = v.proof.clauses[c-1].test->miss;
         const auto entry = g.edges[miss.value].target;
         // Undo only the suffix of the contiguous dispatch log. The
