@@ -21,6 +21,18 @@ predicates and the count of physical jumps still apply. Refusal leaves
 the earlier choice unchanged. This is a projection of existing facts,
 not another condition walk or a printer-side control-flow decision.
 
+When a final split closes an arm, preceding choices in that arm may
+also target the same continuation. The pending terminal IDs form a
+second worklist alongside the pending choices. Each final split owns
+its containing list and each abrupt leaf owns its prefix. A nested
+split processes its own list. The enclosing choice still owns the
+outer fallback. A prefix miss retains the terminal decision or abrupt
+transfer in place, except for a break already proved redundant at the
+end of the arm. This preserves the order of prefix effects and keeps
+the fallback out of paths that bypassed it. Both worklists stop as
+soon as the owner has accounted for every transfer. They publish no
+partial edits on a failed scope or coverage check.
+
 ## Closed terminal trees in forward layout
 
 A method which still requires forward scopes can contain independent
