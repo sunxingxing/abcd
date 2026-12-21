@@ -422,7 +422,16 @@ class MethodAnalysisContext::StructuralRecovery final {
  private:
   void ResolveConflict(ControlFailure initial) {
     std::optional<ControlFailure> conflict{initial};
-    const auto retry = [&] {
+    enum class Proposal { kAbrupt, kNormal, kCombined };
+    const auto retry = [&](Proposal proposal) {
+      const bool intact = proposal != Proposal::kCombined;
+      const bool next_refined = proposal != Proposal::kNormal;
+      completion_follows_ = proposal != Proposal::kAbrupt;
+      // Adding only normal ports preserves every earlier concrete choice.
+      // An abrupt proposal may change which arms participate in the meet,
+      // even if the last proposal also used abrupt preferences.
+      const bool extend_normal = completion_follows_ && refined_ == next_refined;
+      refined_ = next_refined;
       claims_.resize(exit_);
       // The follow and predicate walks normally borrow the ownership
       // bitmap. On a retry retain the previous claims until their inputs
@@ -431,22 +440,30 @@ class MethodAnalysisContext::StructuralRecovery final {
       changed_decision_ = changed_follow_ = false;
       invalidated_ = 0;
       owned_.swap(claims_);
-      Postdominators(); CompleteFollows(); Decisions();
+      if (extend_normal) ExtendNormalFollows();
+      else {
+        Postdominators();
+        CompleteFollows();
+      }
+      Decisions();
       owned_.swap(claims_);
       // Identical inputs reproduce the original typed refusal.
       if (!changed_decision_ && !changed_follow_) return conflict;
+      // A different queued component may have changed without touching
+      // any cursor, operand or stop consulted before this duplicate.
+      // Keep the original witness only while all those claims survive.
+      if (intact && !invalidated_) return conflict;
       if (const auto restart = RewindDirty(invalidated_)) return Regions(nullptr, restart);
       ResetLayout();
       return Regions();
     };
     bool abrupt_candidate = RefineSharedTerminals(conflict->control.node.node);
-    if (abrupt_candidate) conflict = retry();
+    if (abrupt_candidate) conflict = retry(Proposal::kAbrupt);
     if (!conflict) return;
-    completion_follows_ = has_normal_successor_;
-    if (completion_follows_) {
+    if (has_normal_successor_) {
       // Preserve both successful old passes. Completion follows are a
       // separate proposal, not mixed with shared-abrupt layout preferences.
-      refined_ = false; conflict = retry();
+      conflict = retry(Proposal::kNormal);
     }
     if (!conflict) return;
     // Keep the established diagnostic and query priority. A later
@@ -464,10 +481,8 @@ class MethodAnalysisContext::StructuralRecovery final {
         changed = true;
       }
       if (changed) {
-        completion_follows_ = false;
-        refined_ = true;
         abrupt_candidate = true;
-        const auto remaining = retry();
+        const auto remaining = retry(Proposal::kAbrupt);
         if (!remaining) return;
         active = remaining->control.node.node;
       }
@@ -484,9 +499,10 @@ class MethodAnalysisContext::StructuralRecovery final {
     // still-virtual joins with proven normal completions. Do not try
     // this combination if the normal pass supplied no concrete follow.
     if (combine) {
-      refined_ = completion_follows_ = true;
       try {
-        const auto remaining = retry();
+        // A failed reaching proposal can leave only a prefix of the
+        // original claims and the active duplicate may have moved.
+        const auto remaining = retry(Proposal::kCombined);
         if (!remaining) return;
         if ((changed_decision_ || changed_follow_) &&
             RecoverContinuation(remaining->control.node.node, reaching, false)) return;
@@ -806,35 +822,54 @@ class MethodAnalysisContext::StructuralRecovery final {
         SetFollow(id, *boundary, owned_[*boundary]);
         continue;
       }
-      std::uint8_t continuing = 0;
-      for (std::uint8_t e = 0; e < block.arc_count; ++e) {
-        const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
-        // A refined shared terminal is an early arm only when the sibling arm
-        // does not itself fall into it; otherwise it is simply the join.
-        const auto sibling = block.arc_count == analysis::kMaxNormalSuccessors ?
-            graph_.Arc({block.first_arc.value + (1U - e)}).target.value : target;
-        if (block.arc_count == analysis::kMaxNormalSuccessors &&
-            (suffix_[target].straight_terminal || (refined_ && suffix_[target].shared_terminal &&
-             post_.Common(sibling, target) != target))) continue;
-        join = continuing++ == 0 ? target : regions_.Common(join, target);
+      if (block.arc_count != analysis::kMaxNormalSuccessors) {
+        // Linear rows have exactly one ancestry dependency. A physical
+        // sink only appears here in the dense reference implementation.
+        if (block.arc_count) join = graph_.Arc(block.first_arc).target.value;
+        SetFollow(id, join, join != exit_ && owned_[join]);
+        continue;
       }
-      // When both arms are abrupt, retain their real common ancestry. They
-      // still belong to this branch, rather than becoming fake continuations.
-      if (continuing == 0 && block.arc_count != 0) {
-        for (std::uint8_t e = 0; e < block.arc_count; ++e) {
-          const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
-          join = e == 0 ? target : regions_.Common(join, target);
-        }
-      }
-      // Seed virtual joins, then close over their predecessors in the
-      // existing reverse order. A concrete parent is a reachable successor,
-      // so a vertex outside this closure cannot acquire new ancestry.
-      bool affected = join == exit_ &&
-          ((exits_[id].AllAbrupt() && block.arc_count == analysis::kMaxNormalSuccessors) ||
-           (completion_follows_ && exits_[id].HasNormal() && block.arc_count));
-      for (std::uint8_t e = 0; !affected && e < block.arc_count; ++e)
-        affected = owned_[graph_.Arc({block.first_arc.value + e}).target.value];
+      const auto a = graph_.Arc(block.first_arc).target.value;
+      const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
+      const auto early = [&](std::uint32_t arm, std::uint32_t sibling) {
+        return suffix_[arm].straight_terminal || (refined_ && suffix_[arm].shared_terminal &&
+               post_.Common(sibling, arm) != arm);
+      };
+      const bool left = early(a, b), right = early(b, a);
+      // Two early arms still meet at their real common ancestor.
+      join = left == right ? regions_.Common(a, b) : (left ? b : a);
+      // A concrete choice is frozen for this proposal. Only its own
+      // parent chain can change the lifting row, never the other arm.
+      // A virtual choice needs another meet only if a child can change.
+      // Otherwise only an independent completion proof can refine it.
+      const bool affected = join != exit_ ? owned_[join] :
+          (exits_[id].AllAbrupt() && (owned_[a] || owned_[b] ||
+              suffix_[id].follow_first || suffix_[id].follow_second)) ||
+          (completion_follows_ && exits_[id].HasNormal());
       SetFollow(id, join, affected);
+    }
+  }
+  std::uint32_t NormalFollow(std::uint32_t id) {
+    // Without other terminal kinds the filtered relation is exactly
+    // the existing all-path postdominator relation.
+    if (!exits_[id].OnlyNormal()) IndexNormalCompletions();
+    const auto join = exits_[id].OnlyNormal() ? post_.Parent(id) : completion_.Parent(id);
+    selected_normal_follow_ |= join != exit_;
+    return join;
+  }
+  void ExtendNormalFollows() {
+    // The previous proposal has already frozen concrete follows. Abrupt
+    // suffixes cannot depend on any normal port. In reverse topological
+    // order, only a virtual normal follow or a changed parent chain needs
+    // work. No provisional ancestry or second edge census is necessary.
+    for (const auto& row : regions_.Overrides()) {
+      const auto id = row.node;
+      changes_[id] = 0;
+      const auto previous = row.published;
+      const auto join = previous == exit_ && exits_[id].HasNormal() ? NormalFollow(id) : previous;
+      if (previous == join && !(changes_[join] & kAncestryChanged)) continue;
+      regions_.Attach(id,join);
+      PublishFollow(id,join);
     }
   }
   void CompleteFollows() {
@@ -847,13 +882,13 @@ class MethodAnalysisContext::StructuralRecovery final {
     // across its enclosing branch using an abrupt-region proof.
     for (const auto id : affected_) {
       owned_[id] = 0;
-      const auto block = graph_.Node({id});
       const auto provisional = regions_.Parent(id);
       auto join = provisional;
-      if (join == exit_ && exits_[id].AllAbrupt() && block.arc_count == analysis::kMaxNormalSuccessors) {
+      if (join == exit_ && exits_[id].AllAbrupt()) {
+        const auto block = graph_.Node({id});
         const auto a = graph_.Arc(block.first_arc).target.value;
         const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
-        join = regions_.Common(a, b);
+        if (owned_[a] || owned_[b]) join = regions_.Common(a, b);
         if (join == exit_) {
           if (suffix_[id].follow_first) join = a;
           else if (suffix_[id].follow_second) join = b;
@@ -861,16 +896,8 @@ class MethodAnalysisContext::StructuralRecovery final {
       }
       // A normal completion follow is also valid when other paths return or
       // throw. Keep existing concrete preferences; refine only a virtual exit.
-      if (completion_follows_ && join == exit_ && exits_[id].HasNormal() && block.arc_count) {
-        // Without other terminal kinds the filtered relation is exactly
-        // the existing all-path postdominator relation.
-        if (exits_[id].OnlyNormal()) join = post_.Parent(id);
-        else {
-          IndexNormalCompletions();
-          join = completion_.Parent(id);
-        }
-        selected_normal_follow_ |= join != exit_;
-      }
+      if (completion_follows_ && join == exit_ && exits_[id].HasNormal())
+        join = NormalFollow(id);
       // Successors are final in reverse topological order. A stable
       // parent with stable ancestry needs no jump-table updates. Borrow
       // ownership marks until the region census starts.
