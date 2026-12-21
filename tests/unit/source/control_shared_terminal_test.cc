@@ -156,6 +156,54 @@ void ConditionalContinuation() {
   Require(query());
 }
 
+// The suffix has one physical terminal even with many independent
+// diamonds. Its isolated layout supplies the reference for the same
+// nodes beneath an outer guard whose other path terminates elsewhere.
+void SharedPostdominatorRows() {
+  for (const unsigned count : {1U, 3U, 16U, 129U}) {
+    const unsigned sink = 3 * count;
+    std::vector<Targets> edges(sink + 1);
+    for (unsigned h = 0; h < sink; h += 3) {
+      edges[h] = {h+1, h+2};
+      edges[h+1] = edges[h+2] = {h+3, {}};
+    }
+    const auto isolated = Graph(edges);
+    const ControlId root{0};
+    const auto reference = BuildControlSkeleton(isolated, {&root, 1});
+    VerifyControlSkeleton(ControlGraphView{isolated}, {&root, 1}, reference);
+    for (unsigned h = 0; h < sink; h += 3)
+      Require(reference.nodes[h].next == ControlId{h + 3});
+
+    const ControlId entry{sink + 1};
+    edges.push_back({0, sink + 2});
+    edges.push_back({});
+    for (unsigned direction = 0; direction < 2; ++direction) {
+      const auto graph = Graph(edges);
+      const ControlGraphView original(graph);
+      std::vector<ControlVertex> nodes;
+      std::vector<ControlLink> arcs;
+      for (unsigned i = 0; i < original.NodeCount(); ++i) nodes.push_back(original.Node({i}));
+      for (unsigned i = 0; i < original.ArcCount(); ++i) arcs.push_back(original.Arc({i}));
+      for (bool port : {false, true}) {
+        if (port) nodes[sink].termination = ControlTermination::kNormal;
+        const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
+        const auto plan = BuildControlSkeleton(view, {&entry, 1});
+        VerifyControlSkeleton(view, {&entry, 1}, plan);
+        Require(plan.nodes[entry.value].next == root);
+        Require(std::ranges::equal(reference.nodes, std::span(plan.nodes).first(reference.nodes.size())));
+        Require(std::ranges::equal(reference.edges, std::span(plan.edges).first(reference.edges.size())));
+        auto wrong = plan;
+        wrong.nodes[0].next = ControlId{sink + 2};
+        bool refused = false;
+        try { VerifyControlSkeleton(view, {&entry, 1}, wrong); }
+        catch (ControlError) { refused = true; }
+        Require(refused);
+      }
+      std::swap(edges[entry.value][0], edges[entry.value][1]);
+    }
+  }
+}
+
 void CompletionKinds() {
   ControlVertex normal{};
   ControlCompletions kinds(normal);
@@ -803,6 +851,7 @@ int main() {
   IndependentEntryOrder();
   QueuedSiblingContinuations();
   CompletionKinds();
+  SharedPostdominatorRows();
   MixedPredicateQueries();
   ReversedSharedTail();
   MultiExit();
