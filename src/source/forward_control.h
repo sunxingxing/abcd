@@ -32,7 +32,7 @@ struct ForwardRegions {
 inline bool SupportsGuardChains(const ControlPlan& plan) {
   return !plan.switches && plan.loops.empty() && plan.forwarding.empty() &&
       (!plan.forward_regions || plan.forward_regions->value_regions ||
-       !plan.forward_regions->layout.decisions.empty());
+       !plan.forward_regions->layout.decisions.empty() || !plan.forward_regions->layout.guards.empty());
 }
 
 // The plan remains qualified by the borrowed view. Projected block/arc
