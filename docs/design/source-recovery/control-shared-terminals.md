@@ -506,6 +506,20 @@ jumps and publishes links without rescanning the original sibling lists.
 Try and catch lists have independent worklist slices. Cleanup stays on
 the original try statement and the walk never enters the finalizer.
 
+A direct transfer at the end of a protected arm participates in the
+same incoming-edge census as conditional transfers. Replacing that
+transfer with normal completion is valid only along the proven tail
+to the same target. Both paths execute the same cleanup once. A live
+jump inside finally can suppress an exception or an earlier return and
+therefore prevents the all-edges commit.
+
+Before collecting nested guards, freeze which simple lexical boundaries
+have already lost every reference and own no synthetic continuation.
+Their tails can participate in the enclosing proof without moving any
+condition or declaration. A label live at the start remains a separate
+walk root, even if it is subsequently retired. This keeps the walks
+disjoint independently of label numbering.
+
 ## Nested continuation proofs and layout selection
 
 The control domain owns one immutable view, one root bitmap and its
