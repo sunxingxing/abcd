@@ -3481,6 +3481,39 @@ void CheckProjectedTerminalTail() {
   Check(text.find("return 11;") != std::string::npos &&
         text.find("return 22;") != std::string::npos &&
         text.find("debugger;") != std::string::npos);
+  // The same edge can be the original true or false arm. The empty
+  // arm runs the suffix, while the inner break must bypass it. Keep
+  // the following debugger outside both arms.
+  for (bool inverted : {false,true}) {
+    auto variant = t;
+    variant.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+    variant.statements.push_back({BlockStmt{{6},7,0},{0}});
+    auto& outer = std::get<IfStmt>(variant.statements[2].statement);
+    outer.alternate = StmtId{11};
+    if (inverted) std::swap(outer.consequent,*outer.alternate);
+    variant.statements[9].statement = ExpressionStmt{{3}};
+    const auto folded = Plan(variant);
+    Check(folded.statements[1].omit_label && folded.statements[8].omit_break);
+    Check(folded.statements[2].branch == ReadableBranch::kElseSuffix &&
+          folded.statements[2].exit_in_alternate == inverted);
+    const auto printed = Print(variant);
+    const auto predicate = printed.find(inverted ? "if (!true)" : "if (true)");
+    const auto action = printed.find("return 11;");
+    const auto split = printed.find("else {",action);
+    const auto suffix = printed.find("22;",split);
+    Check(printed.find("exit") == std::string::npos && predicate < action && action < split &&
+          split < suffix && suffix < printed.find("debugger;") &&
+          printed.find("22;",suffix+1) == std::string::npos);
+    // Without an empty miss edge there are two live alternatives.
+    // The existing arm must not be discarded to host the suffix.
+    variant.children.push_back({12});
+    variant.statements.push_back({DebuggerStmt{},{0}});
+    std::get<BlockStmt>(variant.statements[11].statement).child_count = 1;
+    const auto retained = Plan(variant);
+    Check(retained.statements[2].branch != ReadableBranch::kElseSuffix);
+    const auto both = Print(variant);
+    Check(both.find("debugger;") != both.rfind("debugger;"));
+  }
   // Removing the opposite completion invalidates the same-tail proof.
   // The debugger in the suffix must still be skipped on the jump edge.
   t.statements[9].statement = DebuggerStmt{};
