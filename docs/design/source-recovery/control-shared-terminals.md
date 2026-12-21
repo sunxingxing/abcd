@@ -488,6 +488,18 @@ is eligible. A handler transfer, close, opaque exit, loop transfer, lexical
 store, scope demand or non-linear prefix cannot supply the proof.
 Independent skeleton verification retains all physical edge checks.
 
+A private arm may contain nested single-entry diamonds. Before claims begin,
+the predecessor slot also holds the height up to the enclosing region's
+exclusive stop. A straight line ending at the stop has height one. A full
+diamond contributes one plus the greater interior arm height. Compose it
+with the continuation by taking the maximum separately for the enclosing
+interior, open layout and bounded layout. This keeps a shared suffix at
+its original level regardless of its incoming edge count. The summary is
+computed in the existing reverse predicate walk. There is no second graph
+or traversal. A missing proof at either arm, a direct edge to the stop
+(possible short-circuit operand), or a protected boundary prevents this
+composition. Only the original private-arm comparison selects a follow.
+
 
 2026-10-20. Baseline: `aa545dd4`, including the independently built wtbase.
 No source-language premise is added. This round changes control factoring only;
