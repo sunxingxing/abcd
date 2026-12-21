@@ -4,6 +4,24 @@
 No source-language premise is added. This round changes control factoring only;
 no original operation, value, edge or exception destination is erased or copied.
 
+## Layout of independent terminal trees
+
+During predicate indexing, the normal graph can supply two private terminal
+trees with different depths. Each must have a unique entry at every child
+and only return or throw leaves. A shared descendant, projection, scope
+demand or protected completion disqualifies this preference. The layout
+uses it only for a virtual follow in an unbounded task with no stronger
+decision or existing straight-arm choice.
+
+The reverse traversal computes one-based heights. A straight continuation
+does not add a level. For two branching children of heights a and b, keeping
+both under the test costs 1 + max(a,b). Making the deeper arm the continuation
+costs at most max(1 + min(a,b), max(a,b)). Keep ties unchanged. Heights are
+temporary and occupy the owner extent field before the first ownership claim.
+Predicate slots retain only the preferred direction. Rollback and replanning
+therefore never read an overwritten height. The original edge verifier still
+checks the selected layout.
+
 ## Diagnosis before the change
 
 `ControlError(3)` is `kCrossEntry`; `ControlOwnershipError(0)` is `kDuplicate`.

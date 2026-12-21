@@ -301,6 +301,8 @@ struct PredicateGraph {
     enum class Kind : std::uint8_t { kEmpty, kPrefix, kDeclaration, kQuery };
     std::uint32_t index = 0;
     Kind kind = Kind::kEmpty;
+    enum class Follow : std::uint8_t { kKeep, kFirst, kSecond };
+    Follow terminal_follow = Follow::kKeep;
     // An entry may itself head a nested decision. A later predecessor
     // consumes its prefix, never the reduction of that decision.
     std::uint32_t reduction = 0;
@@ -924,6 +926,47 @@ class MethodAnalysisContext::StructuralRecovery final {
     }
     for (const auto id : affected_) owned_[id] = 0;
   }
+  // For disjoint terminal trees the depth with both arms nested is
+  // 1 + max(a,b). Placing the deeper arm after the test gives at most
+  // max(1 + min(a,b), max(a,b)). Ties retain the original alternative.
+  // Reject shared vertices, projections, scope demands and non-local exits.
+  // Before the first claim, the unused owner extents hold one-based
+  // depths (zero means unproved). Own replaces the entire row. Only the
+  // direction survives into layout, in the predicate slot's padding.
+  void IndexTerminalDepth(std::uint32_t id, const ControlVertex& node,
+                          std::uint32_t a, std::uint32_t b) {
+    auto& depth = owners_[id].extent;
+    depth = 0;
+    if (suffix_[id].reaches_scope || exits_[id].Protected() ||
+        node.prefix != ControlPrefixPlacement::kLinear || node.lexical_store ||
+        node.yield_return_test) return;
+    if (!node.arc_count) {
+      if (node.abrupt == AbruptKind::kReturn || node.abrupt == AbruptKind::kThrow)
+        depth = 1;
+      return;
+    }
+    const auto rank = [&](std::uint32_t child) {
+      return suffix_[child].private_terminal ? owners_[child].extent : 0U;
+    };
+    const auto first = rank(a);
+    if (!first) return;
+    if (node.arc_count == 1) {
+      depth = first;
+      return;
+    }
+    const auto second = rank(b);
+    if (!second) return;
+    // Account for the existing straight-arm follow even inside bounded
+    // tasks. A ladder of simple guards is already flat in that layout.
+    if (first == 1 || second == 1) {
+      depth = std::max(2U,std::max(first,second));
+      return;
+    }
+    depth = 1 + std::max(first,second);
+    using Follow = PredicateGraph::Slot::Follow;
+    if (first != second)
+      predicates_.slots[id].terminal_follow = first > second ? Follow::kFirst : Follow::kSecond;
+  }
   void IndexPredicates() {
     using Kind = PredicateGraph::Slot::Kind;
     predicates_.slots.resize(exit_);
@@ -931,8 +974,14 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto id = order_[i];
       regions_.Index(id, suffix_[id].multiple_sinks);
       const auto node = graph_.Node({id});
+      // Read each physical successor once for the depth and prefix queries.
+      const auto a = node.arc_count ? graph_.Arc(node.first_arc).target.value : 0U;
+      const auto b = node.arc_count == analysis::kMaxNormalSuccessors
+          ? graph_.Arc({node.first_arc.value + 1}).target.value : 0U;
+      if (graph_.Kind() == ControlViewKind::kNormal && exits_[id].AllAbrupt())
+        IndexTerminalDepth(id,node,a,b);
       if (node.arc_count == 1 && IsLinearPrefix(node.prefix)) {
-        const auto target = graph_.Arc(node.first_arc).target.value;
+        const auto target = a;
         if (indegree_[target] == 1 && !roots_[target]) {
           auto& prefix = predicates_.slots[id];
           const auto& child = predicates_.slots[target];
@@ -943,11 +992,12 @@ class MethodAnalysisContext::StructuralRecovery final {
         }
       }
       if (node.arc_count != analysis::kMaxNormalSuccessors) continue;
-      predicates_.slots[id] = {id, Kind::kPrefix};
+      predicates_.slots[id].index = id;
+      predicates_.slots[id].kind = Kind::kPrefix;
       for (std::uint8_t e = 0; e < node.arc_count; ++e) {
         const ControlArcId arc{node.first_arc.value + e};
-        const auto target = graph_.Arc(arc).target.value;
-        const auto shared = graph_.Arc({node.first_arc.value + (1 - e)}).target.value;
+        const auto target = e ? b : a;
+        const auto shared = e ? a : b;
         // The original branch and the ending predicate supply distinct
         // incoming arcs. A single-input sibling cannot be their shared arm.
         if (indegree_[target] != 1 || roots_[target] || indegree_[shared] < 2) continue;
@@ -1499,12 +1549,18 @@ class MethodAnalysisContext::StructuralRecovery final {
           // Early-exit structuring: a private terminal region does not
           // force the continuing arm under another if. Compute this summary
           // once in reverse order, not with a graph walk at each guard. Keep
-          // bounded-region joins and two terminal arms unchanged.
+          // bounded-region joins and equal-depth terminal arms unchanged.
           if (join == exit_ && task.stop == exit_) {
             const auto a = graph_.Arc(block.first_arc).target.value;
             const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
             if (suffix_[a].straight_terminal != suffix_[b].straight_terminal)
               join = suffix_[a].straight_terminal ? b : a;
+            else {
+              using Follow = PredicateGraph::Slot::Follow;
+              const auto preference = predicates_.slots[cursor].terminal_follow;
+              if (preference == Follow::kFirst) join = a;
+              if (preference == Follow::kSecond) join = b;
+            }
           }
           ControlArms arms;
           for (std::uint8_t e = 0; e < block.arc_count; ++e) {

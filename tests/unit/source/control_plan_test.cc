@@ -129,6 +129,23 @@ void Shapes() {
   auto built = BuildControlPlan(Graph(early_return));
   auto* plan = std::get_if<ControlPlan>(&built);
   Check(plan && plan->nodes[0].arms && !plan->nodes[0].next);
+  // Independent terminal subtrees. The balanced subtree is deeper
+  // than the sibling decision, regardless of the edge orientation.
+  std::array<Targets, 11> asymmetric{{{1,4},{2,3},{},{},{5,8},{6,7},{},{},{9,10},{},{}}};
+  for (unsigned direction = 0; direction != 2; ++direction) {
+    const auto graph = Graph(asymmetric);
+    const auto layout = std::get<ControlPlan>(BuildControlPlan(graph));
+    Check(layout.nodes[0].next == ControlId{4});
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,layout)));
+    std::swap(asymmetric[0].taken,asymmetric[0].fallthrough);
+  }
+  // A straight guard already leaves its deeper sibling at the same
+  // lexical level. Equal effective heights must keep both arms.
+  const std::array<Targets, 9> tied{{{1,4},{2,3},{},{},{5,6},{},{7,8},{},{}}};
+  const auto balanced = Graph(tied);
+  const auto tied_layout = std::get<ControlPlan>(BuildControlPlan(balanced));
+  Check(!tied_layout.nodes[0].next);
+  Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(balanced,tied_layout)));
   const std::array<Targets, 3> skip{{{2, 1}, {{}, 2}, {}}};
   built = BuildControlPlan(Graph(skip));
   plan = std::get_if<ControlPlan>(&built);
