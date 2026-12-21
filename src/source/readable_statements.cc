@@ -2705,37 +2705,42 @@ struct Continuations {
   // adds a handler to the write, so prove both operands nonthrowing.
   // The verified function prologue initializes private let temporaries
   // and the unique Hole constant before any user statements.
+  // Locate the normal successor in the selected projection. Source
+  // boundaries remain owned by their original lists, including when
+  // the success assignment itself is emitted at the end of the try.
   void TrySuccessStores(const std::pmr::vector<std::uint32_t>& uses,
-                        std::pmr::vector<std::uint32_t>& removed) {
+                        std::pmr::vector<std::uint32_t>& removed,
+                        std::span<const StmtId> next) {
     if (!protected_transfers || bindings.scope_uses.empty()) return;
+    std::pmr::vector<StmtId> decisions{order.get_allocator()};
     for (auto id : tree.labels) {
       const auto* list = Get<BlockStmt>(id);
       if (!list || !list->label || list->child_count < 2 || !Simple(id)) continue;
       const auto key = list->label->value;
-      if (uses[key] != 1 || removed[key]) continue;
-      auto region = At(*list,list->child_count-2);
+      if (!uses[key] || removed[key]) continue;
+      const auto end = BeforeBoundaries(*list,list->child_count);
+      if (end < 2) continue;
+      const auto before = BeforeBoundaries(*list,end-1);
+      if (!before) continue;
+      const auto store = At(*list,end-1);
+      auto region = At(*list,before-1);
       // A retired success label may still wrap the try in the original
       // tree. Only cross a transparent single-child list after all its
       // transfers have been consumed. A live break would skip the store
       // at its new location, and a sibling could change its ordering.
       while (const auto* wrapper = Get<BlockStmt>(region)) {
-        if (wrapper->child_count != 1 || !Simple(region) || !facts[region.value].plain_scope ||
+        if (!Simple(region) || !facts[region.value].plain_scope ||
             tree.capture_scope == wrapper->scope || facts[region.value].projected_declaration ||
             (wrapper->label && uses[wrapper->label->value] != removed[wrapper->label->value])) break;
-        region = At(*wrapper,0);
+        const auto last = BeforeBoundaries(*wrapper,wrapper->child_count);
+        if (!last || BeforeBoundaries(*wrapper,last-1)) break;
+        region = At(*wrapper,last-1);
       }
       const auto* handler = Get<TryStmt>(region);
       if (!handler || !handler->handler || handler->finalizer || !Simple(region) ||
-          !Simple(handler->body)) continue;
+          !Simple(handler->body) || next[region.value] != store) continue;
       const auto* body = Get<BlockStmt>(handler->body);
       if (!body || body->label || !body->child_count) continue;
-      auto tail = handler->handler->body;
-      while (const auto* block = Get<BlockStmt>(tail)) {
-        if (block->label || !block->child_count || !Simple(tail)) break;
-        tail = At(*block,block->child_count-1);
-      }
-      if (!ExitTo(tail,id)) continue;
-      const auto store = At(*list,list->child_count-1);
       const auto* write = LocalStore(store);
       if (!write || bindings.omitted[store.value]) continue;
       const auto slot = std::get<SymbolTarget>(write->target).symbol;
@@ -2749,14 +2754,35 @@ struct Continuations {
       if (!std::holds_alternative<TreeLiteral>(rhs) &&
           !(tree.hole && ReadsStoredResult(value,*tree.hole))) continue;
       if (bindings.evaluations[value.value] != ExpressionEvaluation::kInert) continue;
+      // A normal catch completion must still execute the success store.
+      // Require a complete partition into exits to this label and other
+      // abrupt paths. Keep every handler effect in its original scope.
+      decisions.clear();
+      auto tail = handler->handler->body;
+      while (const auto* block = Get<BlockStmt>(tail)) {
+        if (block->label || !Simple(tail)) break;
+        const auto last = BeforeBoundaries(*block,block->child_count);
+        if (!last) break;
+        const auto child = At(*block,last-1);
+        if (Get<IfStmt>(child)) {
+          if (next[child.value] != store) break;
+          const auto choice = TerminalChoice(tail,id,decisions);
+          if (!choice || choice->exits != uses[key]) decisions.clear();
+          break;
+        }
+        tail = child;
+      }
+      if (decisions.empty() && (uses[key] != 1 || !ExitTo(tail,id) ||
+                                next[tail.value] != store)) continue;
       Link(region,store);
       Row(region).branch = Style::kTrySuccess;
       const auto& scope = facts[handler->body.value];
       if (scope.plain_scope && !scope.projected_declaration && tree.capture_scope != body->scope)
         Row(handler->body).branch = Style::kFlat;
       Row(store).branch = Style::kMoved;
-      Row(tail).omit_break = true;
-      ++removed[key];
+      if (decisions.empty()) Row(tail).omit_break = true;
+      else for (auto decision : decisions) CommitTerminalChoice(decision,id);
+      removed[key] = uses[key];
     }
   }
   // outer: { inner: { ... x = v; break outer; } x = v; }
@@ -3364,6 +3390,7 @@ struct Continuations {
     // The iteration walk has finished. Its storage is dead even for
     // retained cleanup, so reuse it for the per-statement successor map.
     next.assign(tree.statements.size(),tree.body);
+    bool has_catch = false;
     for (auto id:order) {
       const auto style=Row(id).branch;
       if (const auto* block=Get<BlockStmt>(id)) {
@@ -3481,6 +3508,7 @@ struct Continuations {
         ++removed[br->label->value];
       } else if (Get<TryStmt>(id) || Loop(id) || Get<SwitchStmt>(id) || Get<SwitchCaseStmt>(id)) {
         const auto* protect=Get<TryStmt>(id);
+        if (protect && protect->handler && !protect->finalizer) has_catch = true;
         // A normal completion is not caught. Without finally, a tail
         // jump in either arm has exactly the try statement's successor.
         const auto after=protect && !protect->finalizer && Clear(id) ? next[id.value] : id;
@@ -3489,7 +3517,7 @@ struct Continuations {
     }
     // Preserve the original success/failure split before introducing
     // any match flag for the catch transfer.
-    TrySuccessStores(uses,removed);
+    if (has_catch) TrySuccessStores(uses,removed,next);
     // Prefer an ordinary else over introducing a synthetic match flag.
     Alternatives(uses, removed, tests, false);
     if (!tree.native_capture_slots.empty()) return;

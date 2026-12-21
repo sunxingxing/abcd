@@ -1686,6 +1686,65 @@ void CheckTrySuccessStore() {
     wrapped.statements[3].statement = BlockStmt{{3},9,2};
     Check(check().statements[2].branch != ReadableBranch::kTrySuccess);
   }
+  {
+    // Projected boundaries can separate the try, handler exit and
+    // success store. A competing loop projection still owns its site.
+    auto projected = t;
+    projected.children = {{9},{10},{1},{2},{11},{8},{12},{5},{6},{7},{13}};
+    projected.statements[1].statement = BlockStmt{{2},3,4,LabelId{0}};
+    projected.statements[3].statement = BlockStmt{{3},7,1};
+    projected.statements[4].statement = BlockStmt{{4},8,3};
+    for (unsigned i = 0; i < 3; ++i) {
+      const ExprId literal{static_cast<unsigned>(projected.expressions.size())};
+      projected.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+      projected.statements.push_back({ExpressionStmt{literal},{0}});
+    }
+    Inputs input(projected);
+    input.b.scope_uses = in.b.scope_uses;
+    const auto transfer = [&] {
+      return BuildReadableStatements(projected,input.b,input.n,input.l,nullptr);
+    };
+    input.b.omitted[11] = input.b.omitted[12] = input.b.omitted[13] = true;
+    const auto moved = transfer();
+    Check(moved.statements[2].branch == ReadableBranch::kTrySuccess &&
+          moved.statements[1].omit_label && moved.statements[7].omit_break);
+    for (auto i : {11U,12U,13U}) {
+      input.l.initializer_owners[i] = StmtId{1};
+      Check(transfer().statements[2].branch != ReadableBranch::kTrySuccess);
+      input.l.initializer_owners[i].reset();
+      input.b.omitted[i] = false;
+      Check(transfer().statements[2].branch != ReadableBranch::kTrySuccess);
+      input.b.omitted[i] = true;
+    }
+  }
+  {
+    // Both handler arms skip the normal store. Each must retain its
+    // prefix. Replacing one jump with a throw preserves the partition,
+    // whereas falling through makes the store observable in the catch.
+    auto split = t;
+    for (unsigned i = 0; i < 2; ++i) split.scopes.push_back({ScopeKind::kBlock,ScopeId{4}});
+    split.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+    split.expressions.push_back({SymbolExpr{{1}},{0}});
+    split.children = {{9},{10},{1},{2},{8},{5},{11},{6},{7},{14},{15}};
+    split.statements[4].statement = BlockStmt{{4},6,1};
+    split.statements.insert(split.statements.end(),{
+        {IfStmt{{3},{12},StmtId{13}},{0}}, {BlockStmt{{5},7,2},{0}},
+        {BlockStmt{{6},9,2},{0}}, {DebuggerStmt{},{0}}, {BreakStmt{{1},LabelId{0}},{0}}});
+    Inputs input(split);
+    input.b.scope_uses = in.b.scope_uses;
+    const auto transfer = [&] {
+      return BuildReadableStatements(split,input.b,input.n,input.l,nullptr);
+    };
+    const auto both = transfer();
+    Check(both.statements[2].branch == ReadableBranch::kTrySuccess && both.statements[1].omit_label &&
+          both.statements[7].omit_break && both.statements[15].omit_break);
+    split.statements[15].statement = ThrowStmt{{4}};
+    const auto abrupt = transfer();
+    Check(abrupt.statements[2].branch == ReadableBranch::kTrySuccess &&
+          abrupt.statements[7].omit_break && !abrupt.statements[15].omit_break);
+    split.statements[15].statement = DebuggerStmt{};
+    Check(transfer().statements[2].branch != ReadableBranch::kTrySuccess);
+  }
   use.closed_storage = false;
   Check(plan().statements[2].branch != ReadableBranch::kTrySuccess);
   use.closed_storage = true;
