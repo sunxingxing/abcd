@@ -19,6 +19,21 @@ decisions select the reductions to recompute. An identical reduction stops
 further propagation. Layout claims are checked separately from predicate
 identity.
 
+## Lexical ownership at a disputed cut
+
+A reaching proposal changes placement before its continuation. A reachable
+capture or declaration blocks the proposal unless the continuation dominates
+both endpoints of every reachable pair. This includes pairs with only one
+endpoint visible from the header. A bypass, a sibling or a separate entry
+cannot lend its declaration to the new prefix.
+
+For one pair the existing dominance index answers the query directly.
+For multiple pairs the first disputed scoped cut builds a method-local
+summary. Seed both endpoints with their nearest common dominator and merge
+over physical successors in reverse topological order. The summary stays
+valid across lexical retries in that view. The continuation retains its own
+scope planning. Independent entries contribute only where their paths intersect.
+
 ## Reusing an ordered prefix of disputed continuations
 
 StructuralRecovery owns one ReachingProposals instance for the duration of

@@ -196,7 +196,7 @@ struct ControlDependenceIndex {
 // at that vertex or at any of its ancestors. Both facts fit in one word.
 class ScopeDemandIndex {
  public:
-  explicit ScopeDemandIndex(std::pmr::memory_resource* memory) : depth_(memory) {}
+  explicit ScopeDemandIndex(std::pmr::memory_resource* memory) : depth_(memory), reachable_(memory) {}
   void Initialize(std::span<const ControlScopeDemand> demands, std::uint32_t root,
                   const AncestorIndex& dom) {
     if (demands.empty()) return;
@@ -216,12 +216,46 @@ class ScopeDemandIndex {
   bool NeedsParent(std::uint32_t id, const AncestorIndex& dom) const {
     return Intersects(id) && depth_[id] < dom.Depth(id);
   }
+  // Called only for a disputed cut with a reachable lexical endpoint.
+  // Attach the *pair* to both endpoints. A path reaching only the capture
+  // must still account for a declaration outside this activation.
+  bool ConfinedTo(std::uint32_t header, std::uint32_t stop, ControlGraphView graph,
+                  std::span<const std::uint32_t> order, std::span<const ControlScopeDemand> demands,
+                  const AncestorIndex& dom) {
+    const auto pair = [&](const ControlScopeDemand& demand) {
+      return dom.Common(demand.declaration.value,demand.capture.value);
+    };
+    if (demands.size() == 1) return dom.Common(stop,pair(demands.front())) == stop;
+    if (reachable_.empty()) {
+      reachable_.resize(order.size(),kAbsent);
+      const auto merge = [&](std::uint32_t id, std::uint32_t incoming) {
+        auto& current = reachable_[id];
+        if (incoming == kAbsent || incoming == current) return;
+        current = current == kAbsent ? incoming : dom.Common(current,incoming);
+      };
+      for (const auto& demand : demands) {
+        const auto common = pair(demand);
+        merge(demand.declaration.value,common);
+        merge(demand.capture.value,common);
+      }
+      // A shared suffix can escape the dominator subtree. Accumulate
+      // over actual successors, independently of lexical follow choices.
+      for (auto i = order.size(); i-- > 0;) {
+        const auto id = order[i];
+        const auto node = graph.Successors({id});
+        for (unsigned e = 0; e < node.arc_count; ++e)
+          merge(id,reachable_[graph.Arc({node.first_arc.value+e}).target.value]);
+      }
+    }
+    const auto common = reachable_[header];
+    return common != kAbsent && dom.Common(stop,common) == stop;
+  }
  private:
   static constexpr auto kAbsent = std::numeric_limits<std::uint32_t>::max();
   void Include(std::uint32_t id, std::uint32_t depth) {
     depth_[id] = std::min(depth_[id], depth);
   }
-  std::pmr::vector<std::uint32_t> depth_;
+  std::pmr::vector<std::uint32_t> depth_, reachable_;
 };
 
 // Dominator closure and lexical reachability answer different questions.
@@ -659,10 +693,12 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto header = dominance_.Parent(node);
       // ReachingConditions verifies incoming edges up to the actual
       // continuation. Later joins may have unrelated outside predecessors.
-      // A capture reachable on any completion path is still a barrier,
-      // including one beyond the join in a different dominator subtree.
-      if (header == exit_ || post_.Common(header, node) == node ||
-          suffix_[header].reaches_scope) return {};
+      if (header == exit_ || post_.Common(header, node) == node) return {};
+      // Only the prefix changes owners. Keep all lexical pairs inside
+      // the unchanged continuation, including those on bypass paths.
+      if (suffix_[header].reaches_scope &&
+          !scopes_.ConfinedTo(header,node,graph_,std::span(order_).first(exit_),
+                              scope_demands_,dominance_)) return {};
       return ControlNodeId{header};
     };
     auto header = candidate(target);
