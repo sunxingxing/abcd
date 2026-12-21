@@ -410,6 +410,21 @@ Nested transfers and order groups retain their separate protocols.
 An incomplete boundary proof disables the new proposals for that view.
 No projected index is reused as an original block identity.
 
+## Straight corridors in reaching conditions
+
+An indexed query keeps one DFS frame for a run of linear vertices.
+After the first vertex each step needs one physical predecessor, one
+successor, no entry or committed role, and a linear completion proof.
+Its incoming and outgoing contributions cancel in the cut census.
+Every such child is immediately dominated by its predecessor, so it
+cannot lower the depth minimum below the first vertex. The last edge
+still belongs to the corridor, never to the predicate that entered it.
+
+A query stamp detects a second visit to a folded step. It expires on
+the next query. A merge, branch, entry or existing proof resumes ordinary
+resolution. A lexical store or protected step rejects the proposal.
+Physical operations and edges remain in the source graph.
+
 ## Closed abrupt suffixes in reaching conditions
 
 For a disputed continuation T, the query header is its immediate
