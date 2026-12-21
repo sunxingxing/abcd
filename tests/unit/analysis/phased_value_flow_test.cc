@@ -114,6 +114,9 @@ int main() {
   {
     MethodAnalysisContext method(graph);
     method.EnsurePhased();
+    DominatorTree standalone_post;
+    Check(std::holds_alternative<DominatorError>(
+        MethodAnalysisContext::NormalPostdominators(graph, standalone_post)));
     const auto proof = std::get<MethodOrder>(VerifyMethodOrder(graph));
     Check(proof.shared && &proof.Tree() == PhasedAvailabilityScope::Dominators(graph));
     const auto* commits = MethodAnalysisContext::Commits(graph);

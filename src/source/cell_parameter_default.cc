@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "cell_parameter_default.h"
+#include "../analysis/method_analysis_context.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
 #include "../analysis/value_phi_equations.h"
@@ -93,10 +94,10 @@ class Analysis {
     const auto cells=VerifyCellPlan(g_,e_,c_);
     if(const auto* error=std::get_if<CellError>(&cells))
       Require(false,*error==CellError::kResourceLimit?Error::kResourceLimit:*error==CellError::kWorkLimit?Error::kWorkLimit:Error::kCorrespondence);
-    auto flow=VerifyValueFlow(g_);
+    auto flow=VerifyMethodOrder(g_);
     if(const auto* error=std::get_if<ValueAvailabilityError>(&flow))
       Require(false,*error==ValueAvailabilityError::kResourceLimit?Error::kResourceLimit:*error==ValueAvailabilityError::kWorkLimit?Error::kWorkLimit:Error::kCorrespondence);
-    auto& f=std::get<ValueFlowProof>(flow);dom_=std::move(f.dominators);
+    order_ = std::get<MethodOrder>(std::move(flow));
     Size(canonical_,g_.values.size());Size(colors_,g_.values.size());Reserve(path_,g_.values.size());
     // Copy identity is computed once even for reverse-numbered definitions.
     for(std::uint32_t i=0;i<g_.values.size();++i) {
@@ -141,9 +142,9 @@ class Analysis {
     for (const auto& edge : g_.edges) {
       Require(edge.kind != FlowEdgeKind::kException, Error::kCatchState);
     }
-    auto post = BuildValuePostdominators(g_);
+    auto post = MethodAnalysisContext::NormalPostdominators(g_, standalone_post_);
     if(const auto* error=std::get_if<DominatorError>(&post))Require(false,*error==DominatorError::kResourceLimit?Error::kResourceLimit:*error==DominatorError::kWorkLimit?Error::kWorkLimit:Error::kCorrespondence);
-    post_=std::get<DominatorTree>(std::move(post));
+    post_ = std::get<const DominatorTree*>(post);
     failure_={};
   }
   std::vector<CellParameterDefault> Discover(std::uint32_t length) {
@@ -174,7 +175,7 @@ class Analysis {
       d.comparison = *comparison;
       d.branch = *decision;
       At(d.branch);
-      const auto join=post_.nodes[g_.ops[d.branch.value].block.value].parent;
+      const auto join=post_->nodes[g_.ops[d.branch.value].block.value].parent;
       if (!join || join->value >= g_.blocks.size()) {
         Require(!first_default, Error::kBodyState);
         continue;
@@ -192,7 +193,7 @@ class Analysis {
         ((g_.edges[edge.value].kind==FlowEdgeKind::kTaken)==missing_taken?d.missing:d.provided)=edge;}
       std::optional<OpId> fallback;
       for(std::uint32_t j=2;j<cell.count;++j){const auto a=c_.accesses[cell.first+j];
-        if(a.kind==CellAccessKind::kStore&&!dom_.Dominates({d.join.value},{g_.ops[a.operation.value].block.value})) {
+        if(a.kind==CellAccessKind::kStore&&!order_.Tree().Dominates({d.join.value},{g_.ops[a.operation.value].block.value})) {
           Require(!fallback,Error::kBodyState);fallback=a.operation;
         }}
       if (!fallback) {
@@ -239,11 +240,11 @@ class Analysis {
     for (std::uint32_t i = 2; i < local.count; ++i) {
       const auto& access = c_.accesses[local.first + i];
       if (access.kind != CellAccessKind::kStore || access.operation == d.fallback_store) continue;
-      Require(dom_.Dominates({d.join.value}, {Op(access.operation).block.value}), Error::kBodyState);
+      Require(order_.Tree().Dominates({d.join.value}, {Op(access.operation).block.value}), Error::kBodyState);
     }
     const auto store_block = Op(d.fallback_store).block;
     const auto missing = g_.edges[d.missing.value].target;
-    Require(store_block != d.join && post_.Dominates({store_block.value}, {missing.value}),
+    Require(store_block != d.join && post_->Dominates({store_block.value}, {missing.value}),
         Error::kBodyState);
     bool initialized = false;
     Walk(missing, d.join, [&](WorkBlockId block) { initialized |= block == store_block; });
@@ -269,7 +270,7 @@ class Analysis {
         const auto* outer=std::get_if<IncomingCell>(&c_.cells[capture->cell.value].storage);
         Require(outer&&outer->depth==capture->identity.depth&&outer->slot.value==capture->identity.slot.value,Error::kOuterBinding);
       }
-      if(i)Require(defaults[i-1].parameter<d.parameter&&dom_.Dominates({defaults[i-1].join.value},{Op(d.branch).block.value}),Error::kParameterOrder);
+      if(i)Require(defaults[i-1].parameter<d.parameter&&order_.Tree().Dominates({defaults[i-1].join.value},{Op(d.branch).block.value}),Error::kParameterOrder);
       const auto& read = Op(d.Initializer());
       const auto& store = Op(d.fallback_store);
       if(d.Initializer()!=d.fallback_store)
@@ -319,8 +320,8 @@ class Analysis {
         });
       }
       for(const auto id:{d.Initializer(),d.fallback_store})Require(region_[Op(id).block.value]==2*i+1,Error::kBodyState);
-      Require(post_.Dominates({Op(d.Initializer()).block.value},{g_.edges[d.missing.value].target.value})&&
-          post_.Dominates({store.block.value},{g_.edges[d.missing.value].target.value}),Error::kBodyState);
+      Require(post_->Dominates({Op(d.Initializer()).block.value},{g_.edges[d.missing.value].target.value})&&
+          post_->Dominates({store.block.value},{g_.edges[d.missing.value].target.value}),Error::kBodyState);
       if(capture) {
         Require(region_[Op(capture->guard).block.value]==2*i+1&&!role_[capture->guard.value],Error::kBodyState);
         role_[capture->guard.value]=static_cast<std::uint32_t>(i+1);
@@ -401,7 +402,7 @@ class Analysis {
       const auto& local=c_.cells[d.local.value];
       for(std::uint32_t i=0;i<local.count;++i){const auto a=c_.accesses[local.first+i];
         if(prefix_[Op(a.operation).block.value])Require(a.operation==d.initial_store||a.operation==d.test||a.operation==d.fallback_store,Error::kBodyState);
-        else Require(dom_.Dominates({body.value},{Op(a.operation).block.value}),Error::kBodyState);
+        else Require(order_.Tree().Dominates({body.value},{Op(a.operation).block.value}),Error::kBodyState);
       }
     }
   }
@@ -419,8 +420,8 @@ class Analysis {
     Require(local && local->allocation == d.destination.allocation &&
         local->slot.value == d.destination.slot.value, Error::kLocalCell);
     const auto& branch = Op(d.branch);
-    Require(d.join.value < g_.blocks.size() && post_.nodes[branch.block.value].parent == BlockId{d.join.value} &&
-        dom_.Dominates({branch.block.value}, {d.join.value}), Error::kBodyState);
+    Require(d.join.value < g_.blocks.size() && post_->nodes[branch.block.value].parent == BlockId{d.join.value} &&
+        order_.Tree().Dominates({branch.block.value}, {d.join.value}), Error::kBodyState);
     const auto& init = Op(d.initial_store);
     const auto& test = Op(d.test);
     const auto& store = Op(d.fallback_store);
@@ -463,7 +464,7 @@ class Analysis {
   }
   const ValueOp& Op(OpId id){Require(id.value<g_.ops.size(),Error::kCorrespondence);return g_.ops[id.value];}
   static bool Pure(const ValueOp& op){return op.normal==LanguageEffect::kNone&&op.before_throw==LanguageEffect::kNone&&op.exceptional==ExceptionalCompletion::kImpossible;}
-  bool Before(OpId a,OpId b){const auto& x=Op(a);const auto& y=Op(b);return x.block==y.block?x.order<y.order:dom_.Dominates({x.block.value},{y.block.value});}
+  bool Before(OpId a,OpId b){const auto& x=Op(a);const auto& y=Op(b);return x.block==y.block?x.order<y.order:order_.Tree().Dominates({x.block.value},{y.block.value});}
   bool RetainedCreation(OpId id, std::optional<WorkBlockId> last_effectful_default) {
     const auto& op = Op(id);
     const auto* creation = std::get_if<ValueFunctionCreation>(&op.operation);
@@ -475,7 +476,7 @@ class Analysis {
     if (!creation || creation->home_object != HomeObjectInput::kCurrentFunction ||
         role_[id.value] || region_[op.block.value] || !op.result || op.use_count || op.normal != effects ||
         (last_effectful_default &&
-         !dom_.Dominates({last_effectful_default->value}, {op.block.value}))) return false;
+         !order_.Tree().Dominates({last_effectful_default->value}, {op.block.value}))) return false;
     if (op.exceptional == ExceptionalCompletion::kImpossible)
       return !exit_[id.value] && op.before_throw == LanguageEffect::kNone;
     if (op.exceptional != ExceptionalCompletion::kMayThrow || !exit_[id.value]) return false;
@@ -613,7 +614,7 @@ class Analysis {
     if(start==stop)return;stack_.push_back({start,0});walk_color_[start.value]=generation_;
     while(!stack_.empty()) {
       auto& item=stack_.back();const auto& block=g_.blocks[item.first.value];
-      Require(post_.Dominates({stop.value},{item.first.value}),Error::kBodyState);
+      Require(post_->Dominates({stop.value},{item.first.value}),Error::kBodyState);
       if(item.second==0)visit(item.first);
       if(item.second==block.edge_count){walk_color_[item.first.value]=generation_+1;stack_.pop_back();continue;}
       const auto target=g_.edges[block.first_edge.value+item.second++].target;if(target==stop)continue;
@@ -624,7 +625,9 @@ class Analysis {
   }
   const ValueProgram& g_;const ValueEnvironments& e_;const CellPlan& c_;const ParameterPlan& p_;
   CellParameterDefaultFailure failure_;
-  DominatorTree dom_,post_;
+  MethodOrder order_{};
+  DominatorTree standalone_post_;
+  const DominatorTree* post_ = nullptr;
   struct FoldedValue { std::uint32_t generation = 0; std::optional<ValueOperand> value; };
   struct FoldedArrival { std::uint32_t generation = 0; EdgeId edge; };
   std::optional<PhiEquationInputs> phi_inputs_;

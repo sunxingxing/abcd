@@ -404,7 +404,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   }
   std::erase_if(roots, [&](auto b) { return has_parent[b] != 0; });
   Require(!roots.empty());
-  const auto post = CheckedDominance(BuildValuePostdominators(g));
+  DominatorTree standalone_post;
+  const auto& post = *CheckedDominance(
+      MethodAnalysisContext::NormalPostdominators(g, standalone_post));
   std::sort(roots.begin(), roots.end(), [&](auto a, auto b) {
     return dom.nodes[a].begin < dom.nodes[b].begin;
   });
