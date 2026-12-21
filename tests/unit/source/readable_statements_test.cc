@@ -3508,6 +3508,22 @@ void CheckRestoredTerminalArm() {
   const auto miss = text.find("else {",next);
   Check(text.find("exit") == std::string::npos && next < miss &&
         miss < text.find("debugger;") && text.find("debugger;") < text.rfind("debugger;"));
+  // A suffix as deep as the retained choice must stay at its current
+  // nesting level. Its debugger is still conditional on both tests.
+  t.scopes.push_back({ScopeKind::kBlock,ScopeId{4}});
+  t.scopes.push_back({ScopeKind::kBlock,ScopeId{8}});
+  t.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+  t.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+  t.statements[7].statement = IfStmt{{2},{14},{}};
+  t.statements.push_back({BlockStmt{{8},9,1},{0}});
+  t.statements.push_back({IfStmt{{3},{16},{}},{0}});
+  t.statements.push_back({BlockStmt{{9},10,1},{0}});
+  t.statements.push_back({DebuggerStmt{},{0}});
+  t.children.push_back({15});
+  t.children.push_back({17});
+  Check(Plan(t).statements[6].branch != ReadableBranch::kElseSuffix);
+  const auto deep = Print(t);
+  Check(deep.find("debugger;") < deep.rfind("debugger;"));
 }
 void CheckProjectedTerminalTail() {
   auto t = Branch(0);

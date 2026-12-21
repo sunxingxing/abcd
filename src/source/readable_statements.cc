@@ -1228,6 +1228,7 @@ struct Continuations {
     bool link = false;
     // Preserve the chosen edge through later style changes on commit.
     bool inverted = false;
+    bool restored_completion = false;
     StmtId Arm(const IfStmt& test) const {
       return inverted ? *test.alternate : test.consequent;
     }
@@ -1372,6 +1373,7 @@ struct Continuations {
     const auto start = tails.size();
     tails.push_back(last);
     unsigned exits = 0;
+    bool restored = false;
     const auto inspect = [&](StmtId id) {
       const auto& test = *Get<IfStmt>(id);
       const auto& row = Row(id);
@@ -1400,12 +1402,16 @@ struct Continuations {
         // bypasses this suffix. It has its own owner and is already
         // counted there. Never claim its original break a second time.
         if (Get<BreakStmt>(end) && Clear(end) && !completion.join_previous &&
-            !completion.join_next && BypassesJoin(completion.branch)) continue;
+            !completion.join_next && BypassesJoin(completion.branch)) {
+          restored = true;
+          continue;
+        }
         if (completion.branch == Style::kRelocate && Clear(end) &&
             out.continuation[end.value] == owner) {
           const auto retained = RetainedList(owner);
           const auto* jump = Get<BreakStmt>(end);
           if (!retained || !jump || jump->target != *retained) return false;
+          restored = true;
           continue;
         }
         if (!Simple(end)) return false;
@@ -1426,7 +1432,11 @@ struct Continuations {
       tails.resize(start);
       return {};
     }
-    if (exits) return Choice{output,exits,last,true};
+    if (exits) {
+      Choice result{output,exits,last,true};
+      result.restored_completion = restored;
+      return result;
+    }
     tails.resize(start);
     return {};
   }
@@ -1616,6 +1626,11 @@ struct Continuations {
           const auto child = At(list,i);
           const auto style = Row(child).branch;
           const bool moved = tests.size() != start;
+          // A restored completion leaves the original decision in
+          // place. Moving an equally deep suffix into its miss arm
+          // would add nesting without shortening the existing path.
+          if (moved && tests.back().second.restored_completion &&
+              facts[child.value].depth >= facts[tests.back().first.value].depth) return false;
           if (style == Style::kExitTail || style == Style::kGuardTail ||
               style == Style::kMatchLoop || style == Style::kMatchBody ||
               style == Style::kSearchMiss || style == Style::kSearchElse ||
