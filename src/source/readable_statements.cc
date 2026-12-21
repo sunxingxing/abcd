@@ -1320,8 +1320,8 @@ struct Continuations {
   struct Choice {
     Style branch;
     unsigned exits = 1;
-    // Physical jump for a populated action, decision for a predicate
-    // or closed partition. Never rediscover the jump during commit.
+    // Physical jump for an action, selected block for a predicate
+    // group, decision for a closed partition. Preserve the leaf polarity.
     StmtId site{};
     bool terminal = false;
     bool link = false;
@@ -1361,9 +1361,9 @@ struct Continuations {
       const auto* block = Get<BlockStmt>(arm);
       if (!block || block->label || !Simple(arm) || !block->child_count) return {};
       if (!row.join_next && id != head) {
-        if (!extended) {
+        if (tree.capture_scope != block->scope && !facts[arm.value].projected_declaration) {
           if (const auto exits = PredicateRegion(arm,owner,predicates))
-            return Choice{Style::kGuardGroup,exits,id};
+            return Choice{Style::kGuardGroup,exits,arm};
         }
         const auto site = CompletionSite(*block);
         if (!site) return {};
@@ -1386,7 +1386,8 @@ struct Continuations {
     }
   }
   void CommitConjunction(StmtId head, const Choice& choice) {
-    auto arm = facts[choice.site.value].parent;
+    const bool group = choice.branch == Style::kGuardGroup;
+    auto arm = group ? choice.site : facts[choice.site.value].parent;
     bool leaf = true;
     for (;;) {
       const auto id = facts[arm.value].parent;
@@ -1394,8 +1395,11 @@ struct Continuations {
       row.join_previous = id != head;
       row.join_next = !leaf;
       row.exit_in_alternate = Get<IfStmt>(id)->alternate == arm;
-      row.branch = id == head ? (choice.link ? Style::kElseLink : choice.branch) :
-          leaf && choice.branch == Style::kNegatedChain ? Style::kNegatedChain : Style::kKeep;
+      if (leaf && group) row.branch = Style::kGuardGroup;
+      else if (id == head) row.branch = group ? Style::kNegatedChain :
+          choice.link ? Style::kElseLink : choice.branch;
+      else row.branch = leaf && choice.branch == Style::kNegatedChain ?
+          Style::kNegatedChain : Style::kKeep;
       if (id == head) break;
       arm = facts[id.value].parent;
       leaf = false;
@@ -1781,7 +1785,7 @@ struct Continuations {
           // A predicate group removes that block and needs transparency.
           const auto exits = nested && uses[key]-removed[key] >= 2
               ? PredicateRegion(arm,id,predicates) : 0U;
-          if (exits) stage({Style::kGuardGroup,exits,child});
+          if (exits) stage({Style::kGuardGroup,exits,arm});
           else if (auto choice = TerminalChoice(arm,id,tails)) stage(*choice);
           else if (nested && Get<IfStmt>(*site)) {
             if (auto chain = JoinedExit(child,id,tails,predicates)) stage(*chain);
@@ -1969,17 +1973,9 @@ struct Continuations {
         }
         const auto& branch = *Get<IfStmt>(test);
         auto& row = Row(test);
-        if (choice.branch == Style::kGuardGroup) {
-          // A joined prefix already owns its && links. Only its head
-          // opens the guard and only its last decision prints the group.
-          if (choice.site != test) row.branch = Style::kNegatedChain;
-          auto& last = Row(choice.site);
-          last.exit_in_alternate = choice.inverted;
-          last.branch = Style::kGuardGroup;
-          continue;
-        }
         row.exit_in_alternate = choice.inverted;
-        if (choice.branch == Style::kElseSuffix || choice.branch == Style::kNegatedChain) {
+        if (choice.branch == Style::kGuardGroup || choice.branch == Style::kElseSuffix ||
+            choice.branch == Style::kNegatedChain) {
           if (choice.terminal) row.branch = choice.link ? Style::kElseLink : choice.branch;
           else CommitConjunction(test,choice);
           continue;

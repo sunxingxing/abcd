@@ -725,3 +725,9 @@ polarity after the owner census succeeds. No temporary expression tree or
 condition replay is needed. The printer consumes those polarities and keeps
 both original arm positions, including the elided one. A failed suffix or
 miss proof leaves all provisional links untouched.
+
+For a conjunction ending in a disjunction, the selected leaf block is
+the staged identity, even when the head and leaf have opposite polarities.
+The same parent walk commits direct exits and multi-exit predicates. The
+leaf owns the disjunction, the head owns the enclosing negation, and each
+intermediate operand uses its own physical edge.
