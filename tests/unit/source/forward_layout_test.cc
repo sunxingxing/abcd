@@ -634,6 +634,50 @@ void NestedExitDecisionBoundaries() {
   }
 }
 
+void IndependentValueBoundaries() {
+  // Two consecutive diamonds. The middle vertex is both an exclusive
+  // join and the next header. Hiding an endpoint must not invalidate
+  // the independent proposal on the other side of that vertex.
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 4; ++mask) {
+    auto graph = Graph({{1,2},{3,{}},{3,{}},{4,5},{6,{}},{6,{}},{7,{}},{}});
+    for (const auto h : {0U,3U}) {
+      if (!(mask & (h ? 2U : 1U))) continue;
+      const auto e = graph.blocks[h].first_edge.value;
+      std::swap(graph.edges[e].target,graph.edges[e+1].target);
+    }
+    const ControlGraphView view(graph);
+    const auto check = [&](const ForwardRegionInput& input, bool first, bool second) {
+      const auto plan = BuildScopedForwardControl(view,roots,{},input);
+      VerifyScopedForwardControl(view,roots,{},plan);
+      ExecutePlan(graph,plan);
+      const auto local = LocalForwardValueRegions(*plan.forward_regions);
+      Check(local.size() == unsigned(first) + unsigned(second));
+      for (const auto& region : local) {
+        const auto h = region.blocks.front().value;
+        Check((first && h == 0) || (second && h == 3));
+        Check(region.blocks.back().value == h + 3);
+      }
+    };
+    for (const auto site : {1U,3U,4U}) {
+      const analysis::WorkBlockId captures[]{{site}};
+      check({.capture = ForwardCaptureScopeDemand{{7},captures}},site != 1,site != 4);
+    }
+    for (const auto change : {1U,3U,4U}) {
+      ForwardOrderGroupIndex groups;
+      groups.count = 2;
+      for (unsigned i = 0; i < graph.blocks.size(); ++i) {
+        groups.offsets.push_back(2*i);
+        const bool swapped = change == 3 ? i >= 3 : i == change;
+        groups.groups.push_back({swapped ? 1U : 0U});
+        groups.groups.push_back({swapped ? 0U : 1U});
+      }
+      groups.offsets.push_back(2*graph.blocks.size());
+      check({.groups = groups.View()},change != 1,change != 4);
+    }
+  }
+}
+
 void CaptureEndpointCuts() {
   // Decisions before, inside and after one deferred lexical scope.
   // The first join is also the earliest capture and opens the scope.
@@ -1491,6 +1535,7 @@ int main() {
   SharedDecisionBoundaries();
   ProjectedCompletionPreference();
   NestedExitDecisionBoundaries();
+  IndependentValueBoundaries();
   CaptureEndpointCuts();
   LocalActivationBoundaries();
   GuardBeforeLinearPrefix();
