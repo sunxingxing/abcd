@@ -85,6 +85,7 @@ class ReachingConditions final {
   // without an iteration limit. The original graph and entry set are fixed.
   bool Extend(ControlNodeId header, ControlNodeId target) {
     struct Physical {
+      bool ClosedBypass(std::uint32_t) const { return false; }
       std::optional<std::uint32_t> LinearJoin(std::uint32_t) const { return {}; }
     };
     return ExtendDominated(header, target, Physical{});
@@ -197,6 +198,19 @@ class ReachingConditions final {
         // All paths through a linear SESE interior meet again before
         // the cut. No arm can be private there, and no abrupt outcome
         // is introduced. Leave the physical cut arcs visible.
+        // A proper descendant dominating its entire suffix cannot
+        // reach target: the header is target's immediate dominator.
+        // Every hidden arc cancels against an interior incoming edge.
+        // Keep the entry's full indegree and minimum depth visible,
+        // including when another predecessor reuses this outcome.
+        // Previously committed guards carry query-specific depth
+        // barriers, so never hide them on a later extension.
+        if (regions_.empty() && boundaries.ClosedBypass(id.value)) {
+          row.query = query_;
+          row.outcome = kBypass;
+          row.slot = domain_.Depths()[id.value];
+          return true;
+        }
         stop = boundaries.LinearJoin(id.value);
         if (stop == target.value) stop.reset();
       }
@@ -280,11 +294,14 @@ class ReachingConditions final {
         auto& row = rows_[child.value];
         if (row.query != query_) {
           if (!Enter(child, false, target, balance, boundaries)) return false;
-        } else {
-          if (row.outcome == kPending) return false;
-          MergeDepth(frame.id, row);
-          frame.Include(row.outcome);
+          // A pending child pushed a frame and may have relocated the
+          // stack. A sealed bypass completed inline without pushing.
+          if (row.outcome == kPending) continue;
+        } else if (row.outcome == kPending) {
+          return false;
         }
+        MergeDepth(frame.id, row);
+        frame.Include(row.outcome);
         continue;
       }
       const auto result = frame.result;

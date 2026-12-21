@@ -1011,6 +1011,58 @@ void ContractedCutOwnership() {
   }
 }
 
+// Two guards share both a continuation and an abrupt diamond. The
+// latter contributes no hit, but an outside edge into its entry must
+// still invalidate the cut. Compare every role with the physical DFS.
+void SealedBypass() {
+  auto* memory = std::pmr::get_default_resource();
+  for (unsigned mask = 0; mask < 32; ++mask) {
+    const bool outside = (mask & 16) != 0;
+    std::vector<Targets> edges(outside ? 9 : 8);
+    edges[0] = {1,2};
+    edges[1] = edges[2] = Targets{3,7};
+    edges[3] = {4,5};
+    edges[4] = edges[5] = Targets{6,{}};
+    if (outside) edges[8] = {3,{}};
+    for (unsigned id = 0; id != 4; ++id)
+      if (mask & (1U << id)) std::swap(edges[id][0],edges[id][1]);
+    const auto graph = Graph(edges);
+    std::vector<std::uint8_t> roots(edges.size());
+    roots[0] = 1;
+    if (outside) roots[8] = 1;
+    std::vector<std::uint32_t> counts(edges.size());
+    for (const auto& edge : graph.edges) ++counts[edge.target.value];
+    std::vector<std::uint32_t> depths{1,2,2,2,3,3,3,2};
+    if (outside) {
+      depths.push_back(1);
+      for (unsigned id = 3; id <= 6; ++id) --depths[id];
+    }
+    const ControlAnalysisDomain domain(ControlGraphView{graph},roots,counts,depths);
+    const auto physical = ReachingConditions::Analyze(domain,{0},{7},memory);
+    struct Summary {
+      mutable unsigned visits = 0;
+      bool ClosedBypass(std::uint32_t id) const {
+        Require(id < 4);
+        if (id == 3) ++visits;
+        return id == 3;
+      }
+      std::optional<std::uint32_t> LinearJoin(std::uint32_t) const { return {}; }
+    } summary;
+    ReachingConditions compact(domain,memory);
+    const bool accepted = compact.ExtendDominated({0},{7},summary);
+    Require(summary.visits == 1 && accepted == !outside && accepted == physical.has_value());
+    if (!accepted) {
+      Require(compact.Affected().empty());
+      continue;
+    }
+    Require(std::ranges::equal(physical->Affected(),compact.Affected()));
+    for (unsigned i = 0; i < edges.size(); ++i) {
+      Require(physical->Follow(i,7) == compact.Follow(i,7));
+      Require(physical->PrivateJoin(i,7) == compact.PrivateJoin(i,7));
+    }
+  }
+}
+
 void SealedInterior() {
   std::vector<Targets> edges(8);
   edges[0] = {1,2};
@@ -1032,6 +1084,7 @@ void SealedInterior() {
     const ControlAnalysisDomain domain(ControlGraphView{graph}, roots, counts, depths);
     const auto physical = ReachingConditions::Analyze(domain,{0},{7},memory);
     struct Sealed {
+      bool ClosedBypass(std::uint32_t) const { return false; }
       mutable bool visited = false;
       std::optional<std::uint32_t> LinearJoin(std::uint32_t id) const {
         Require(id != 3 && id != 4);
@@ -1300,6 +1353,7 @@ int main() {
   NestedDecisionSlots();
   BoundedContinuations();
   ContractedCutOwnership();
+  SealedBypass();
   SealedInterior();
   SharedTailScope();
   MultipleContinuations();
