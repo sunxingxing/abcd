@@ -224,6 +224,13 @@ struct SuffixFacts {
   bool closed : 1 = false;
   bool reaches_scope : 1 = false;
   bool multiple_sinks : 1 = false;
+  bool straight_terminal : 1 = false;
+  bool private_terminal : 1 = false;
+  bool shared_terminal : 1 = false;
+  // A shared continuation is always one of the two original arcs.
+  // Store its direction, never a second copy of its target ID.
+  bool follow_first : 1 = false;
+  bool follow_second : 1 = false;
 };
 static_assert(sizeof(SuffixFacts) == 1);
 
@@ -386,11 +393,7 @@ class MethodAnalysisContext::StructuralRecovery final {
             Error::kResourceLimit);
     owned_.resize(exit_);
     owners_.resize(exit_);
-    private_terminal_.resize(exit_);
-    straight_terminal_.resize(exit_);
     exits_.resize(exit_);
-    shared_continuations_.resize(exit_);
-    shared_terminal_.resize(exit_);
     suffix_.resize(exit_);
     plan_.view = graph_.Kind();
     plan_.revision = graph_.Revision();
@@ -457,7 +460,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       bool changed = false;
       for (auto id : multiple_exits_) {
         if (dominance_.Common(id, preferred) == id) continue;
-        shared_terminal_[id] = 1;
+        suffix_[id].shared_terminal = true;
         changed = true;
       }
       if (changed) {
@@ -701,7 +704,8 @@ class MethodAnalysisContext::StructuralRecovery final {
           // All paths end at the same terminal iff the highest actual
           // postdominator is a sink. No per-node terminal-set propagation.
           if (!suffix_[id].multiple_sinks) {
-            shared_terminal_[id] = 1;
+            suffix_[id].shared_terminal = true;
+            ++shared_candidates_;
             break;
           }
           if (control_.Controls(edge, id)) {
@@ -710,10 +714,10 @@ class MethodAnalysisContext::StructuralRecovery final {
           }
         }
       }
-      straight_terminal_[id] = indegree_[id] == 1 &&
+      suffix_[id].straight_terminal = indegree_[id] == 1 &&
           ((block.arc_count == 0 && block.termination == ControlTermination::kAbrupt) ||
-           (block.arc_count == 1 && straight_terminal_[graph_.Arc(block.first_arc).target.value]));
-      private_terminal_[id] = !roots[id] && indegree_[id] == 1 && exits_[id].AllAbrupt() && meet[id] == id;
+           (block.arc_count == 1 && suffix_[graph_.Arc(block.first_arc).target.value].straight_terminal));
+      suffix_[id].private_terminal = !roots[id] && indegree_[id] == 1 && exits_[id].AllAbrupt() && meet[id] == id;
       if (block.arc_count == analysis::kMaxNormalSuccessors && exits_[id].AllAbrupt()) {
         const auto a = graph_.Arc(block.first_arc).target.value;
         const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
@@ -721,24 +725,23 @@ class MethodAnalysisContext::StructuralRecovery final {
         // successor also reachable from outside this branch. Every node in t
         // is dominated by t, so t cannot reach that shared successor. Two
         // privately terminal arms cannot satisfy this predicate.
-        if (private_terminal_[a] && dominance_.Common(id, meet[b]) != id) shared_continuations_[id] = ControlId{b};
-        else if (private_terminal_[b] && dominance_.Common(id, meet[a]) != id) shared_continuations_[id] = ControlId{a};
+        if (suffix_[a].private_terminal && dominance_.Common(id, meet[b]) != id) suffix_[id].follow_second = true;
+        else if (suffix_[b].private_terminal && dominance_.Common(id, meet[a]) != id) suffix_[id].follow_first = true;
       }
     }
   }
   bool RefineSharedTerminals(std::uint32_t continuation) {
-    bool found = false;
-    for (std::uint32_t id = 0; id < exit_; ++id) {
-      // The disputed continuation must remain ordinary control. A terminal
-      // suffix containing it cannot be reclassified as an early abrupt arm.
-      // ReachMeet already proves suffix closure under dominance, so one LCA
-      // query suffices; no per-candidate graph walks or effect duplication.
-      if (shared_terminal_[id] && dominance_.Common(id, continuation) == id)
-        shared_terminal_[id] = 0;
-      found = found || shared_terminal_[id];
+    // Closure is proved in TerminalRegions. The only candidates that
+    // contain the disputed node are on its immediate-dominator chain,
+    // including the node itself. The physical dominators never change
+    // when lexical follows are retried.
+    for (auto id = continuation; shared_candidates_ && id != exit_; id = dominance_.Parent(id)) {
+      if (!suffix_[id].shared_terminal) continue;
+      suffix_[id].shared_terminal = false;
+      --shared_candidates_;
     }
-    refined_ = found;
-    return found;
+    refined_ = shared_candidates_ != 0;
+    return refined_;
   }
   static constexpr std::uint8_t kAncestryChanged = 1;
   static constexpr std::uint8_t kDecisionChanged = 2;
@@ -811,7 +814,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         const auto sibling = block.arc_count == analysis::kMaxNormalSuccessors ?
             graph_.Arc({block.first_arc.value + (1U - e)}).target.value : target;
         if (block.arc_count == analysis::kMaxNormalSuccessors &&
-            (straight_terminal_[target] || (refined_ && shared_terminal_[target] &&
+            (suffix_[target].straight_terminal || (refined_ && suffix_[target].shared_terminal &&
              post_.Common(sibling, target) != target))) continue;
         join = continuing++ == 0 ? target : regions_.Common(join, target);
       }
@@ -851,7 +854,10 @@ class MethodAnalysisContext::StructuralRecovery final {
         const auto a = graph_.Arc(block.first_arc).target.value;
         const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
         join = regions_.Common(a, b);
-        if (join == exit_ && shared_continuations_[id]) join = shared_continuations_[id]->value;
+        if (join == exit_) {
+          if (suffix_[id].follow_first) join = a;
+          else if (suffix_[id].follow_second) join = b;
+        }
       }
       // A normal completion follow is also valid when other paths return or
       // throw. Keep existing concrete preferences; refine only a virtual exit.
@@ -989,7 +995,7 @@ class MethodAnalysisContext::StructuralRecovery final {
             for (std::uint8_t e = 0; e < node.arc_count; ++e) {
               const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
               frame.previous[e] = nearest[target]; nearest[target] = id;
-              abrupt |= private_terminal_[target] != 0;
+              abrupt |= suffix_[target].private_terminal;
             }
           }
           // A branch with a private abrupt arm (`if (b) return x;`) is a
@@ -1086,7 +1092,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto arm = graph_.Arc({test.first_arc.value + c}).target.value;
       if (changes_[arm] & kAncestryChanged) return true;
       // This is the only refinement veto left for a linear query.
-      if (mode_changed && arm != shared && private_terminal_[arm] && !suffix_[shared].closed)
+      if (mode_changed && arm != shared && suffix_[arm].private_terminal && !suffix_[shared].closed)
         return true;
     }
     return false;
@@ -1164,7 +1170,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       // continuing arm with an outside entry. Keep this outer guard as
       // ordinary if/else; the inner shared terminal decision remains one
       // region. This changes factoring, never the original arcs.
-      if (refined_ && private_terminal_[other] && !suffix_[shared].closed) continue;
+      if (refined_ && suffix_[other].private_terminal && !suffix_[shared].closed) continue;
       const auto common = regions_.Common(shared, other);
       // With no common follow, the other arm serves as the lexical
       // continuation only if the shared arm cannot fall through. A path
@@ -1234,13 +1240,13 @@ class MethodAnalysisContext::StructuralRecovery final {
     // other arm is abrupt and the decision is already bounded by region exit.
     // Region ownership and tree flow still check all actual predecessors.
     if (task.stop == exit_ && tail.declaration && old == tail.fallback.value &&
-        exits_[shared].AllAbrupt() && private_terminal_[old]) return task.stop;
+        exits_[shared].AllAbrupt() && suffix_[old].private_terminal) return task.stop;
     // Only a proven incompatible preference is replaced, before any ownership
     // is committed. All other decisions retain their exact old choice. Prefix
     // entry/edge evidence comes from discovery; the independent region checker
     // rechecks every edge, scope and completion, not these summary flags.
     if (task.stop == exit_ || (old != exit_ &&
-        (old != tail.fallback.value || !private_terminal_[old] ||
+        (old != tail.fallback.value || !suffix_[old].private_terminal ||
          dominance_.Common(old, task.stop) == old))) return old;
     if (old == exit_ && !NormalCompletionReaches(tail.fallback.value, task.stop)) return old;
     const auto refuse = [&](DecisionContinuationError reason, std::uint32_t witness) {
@@ -1434,8 +1440,8 @@ class MethodAnalysisContext::StructuralRecovery final {
           if (join == exit_ && task.stop == exit_) {
             const auto a = graph_.Arc(block.first_arc).target.value;
             const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
-            if (straight_terminal_[a] != straight_terminal_[b])
-              join = straight_terminal_[a] ? b : a;
+            if (suffix_[a].straight_terminal != suffix_[b].straight_terminal)
+              join = suffix_[a].straight_terminal ? b : a;
           }
           ControlArms arms;
           for (std::uint8_t e = 0; e < block.arc_count; ++e) {
@@ -1494,7 +1500,10 @@ class MethodAnalysisContext::StructuralRecovery final {
   PredicateGraph predicates_{&scratch_};
   bool completion_ready_ = false;
   std::pmr::vector<SuffixFacts> suffix_{&scratch_};
-  std::pmr::vector<std::uint8_t> owned_{&scratch_}, shared_terminal_{&scratch_}, private_terminal_{&scratch_}, straight_terminal_{&scratch_};
+  // Single-sink candidates only. The later multi-exit proposal is
+  // independent and never reopens the initial refinement.
+  std::uint32_t shared_candidates_ = 0;
+  std::pmr::vector<std::uint8_t> owned_{&scratch_};
   // Only kinds propagate. Actual transfer destinations stay in the
   // borrowed view and the original loop/exception projection mapping.
   std::pmr::vector<ControlCompletions> exits_{&scratch_};
@@ -1504,7 +1513,6 @@ class MethodAnalysisContext::StructuralRecovery final {
   std::size_t covered_ = 0;
   std::uint32_t pending_ = 0, active_ = 0;
   std::uint32_t last_owned_ = std::numeric_limits<std::uint32_t>::max();
-  std::pmr::vector<std::optional<ControlId>> shared_continuations_{&scratch_};
 };
 }  // namespace abcd::analysis
 

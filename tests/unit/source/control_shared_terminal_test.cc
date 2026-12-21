@@ -359,12 +359,21 @@ void ReversedSharedTail() {
   std::vector<Targets> targets(n);
   for (const auto& edge : original.edges)
     targets[reverse(edge.source.value)][edge.successor] = reverse(edge.target.value);
-  const auto reversed = Graph(targets);
+  // The retained continuation is a physical successor, not a fixed
+  // taken/fallthrough preference. Mirror each fork independently.
+  std::vector<unsigned> forks;
+  for (unsigned i = 0; i < n; ++i) if (targets[i][1]) forks.push_back(i);
   const ControlId entry{reverse(0U)};
-  const auto plan = BuildControlSkeleton(reversed, {&entry, 1});
-  VerifyControlSkeleton(ControlGraphView{reversed}, {&entry, 1}, plan);
-  Require(plan.nodes[entry.value].next == ControlId{reverse(8U)});
-  Require(plan.nodes[reverse(9U)].next == ControlId{reverse(12U)});
+  for (unsigned mask = 0; mask < (1U << forks.size()); ++mask) {
+    auto variant = targets;
+    for (unsigned i = 0; i < forks.size(); ++i) if (mask & (1U << i))
+      std::swap(variant[forks[i]][0],variant[forks[i]][1]);
+    const auto reversed = Graph(variant);
+    const auto plan = BuildControlSkeleton(reversed, {&entry, 1});
+    VerifyControlSkeleton(ControlGraphView{reversed}, {&entry, 1}, plan);
+    Require(plan.nodes[entry.value].next == ControlId{reverse(8U)});
+    Require(plan.nodes[reverse(9U)].next == ControlId{reverse(12U)});
+  }
 }
 
 void MultiExit() {
