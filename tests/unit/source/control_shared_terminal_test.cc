@@ -633,6 +633,53 @@ void DecisionCutOwnership() {
   }
 }
 
+// A disputed continuation through four tests. The second operand
+// crosses a closed diamond. The first and last cross linear prefixes.
+// The final fallback has an independent merge before the shared cut.
+// Compare physical entry counts, the chosen operands, and the verifier
+// independently for both directions of every predicate.
+void MixedDecisionCuts() {
+  constexpr unsigned shared = 4, stop = 9;
+  const std::array<unsigned,3> prefixes{12,13,16};
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    std::vector<Targets> edges(17);
+    for (unsigned i = 0; i < 4; ++i) {
+      edges[i] = {shared, i == 3 ? 5U : prefixes[i]};
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    }
+    edges[4] = {stop,10};
+    edges[5] = {6,7};
+    edges[6] = edges[7] = {8,{}};
+    edges[8] = {stop,{}};
+    edges[10] = {11,{}};
+    edges[12] = {1,{}};
+    edges[13] = {14,15};
+    edges[14] = edges[15] = {2,{}};
+    edges[16] = {3,{}};
+    const auto graph = Graph(edges);
+    std::array<std::uint32_t,17> counts{};
+    for (const auto& arc : graph.edges) ++counts[arc.target.value];
+    CheckCutOwnership(edges,stop,graph,counts);
+    const ControlId entry{0};
+    const auto plan = BuildControlSkeleton(graph,{&entry,1});
+    VerifyControlSkeleton(ControlGraphView{graph},{&entry,1},plan);
+    for (unsigned i = 0; i < prefixes.size(); ++i) {
+      const auto& decision = plan.nodes[i].decision;
+      Require(decision && decision->evaluate == ControlId{prefixes[i]} &&
+              decision->predicate == ControlId{i+1} && decision->join == ControlId{stop});
+      Require(decision->prefix == (i == 1 ? DecisionPrefix::kRegion : DecisionPrefix::kLinear));
+      Require(decision->evaluate_on_taken == bool(mask & (1U << i)));
+      Require(decision->shared_on_taken == !(mask & (1U << (i+1))));
+    }
+    auto bad = plan;
+    bad.nodes[1].decision->prefix = DecisionPrefix::kLinear;
+    Rejected(graph,bad);
+    bad = plan;
+    bad.nodes[2].decision->shared_on_taken = !bad.nodes[2].decision->shared_on_taken;
+    Rejected(graph,bad);
+  }
+}
+
 // Both graphs used to fail the region ownership check. The first
 // join belongs to a separate decision. A later duplicate must reopen
 // only the affected cursor, including a consumed predicate in case B.
@@ -1175,6 +1222,7 @@ int main() {
   IndirectContributors();
   JoinAsPredicate();
   DecisionCutOwnership();
+  MixedDecisionCuts();
   ReopenBoundedChoice();
   CheckReachingPaths();
   CaptureBoundaries();

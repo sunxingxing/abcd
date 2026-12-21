@@ -27,6 +27,29 @@ Topology-only walks use the original successor range. Completion
 analysis still reads the full operation and projection metadata.
 The independent verifier continues to check physical ownership.
 
+## Composing a prefix proof
+
+A predicate query keeps its physical evaluation arc and opposite
+target for one immutable control view. A new lexical proposal can
+change the ending predicate and its declaration requirements. It
+cannot change those two physical inputs. The regional worklist clears
+only the former when looking up a new match.
+
+The reverse reduction checks that the evaluation entry has one incoming
+edge and the ending test has two distinct destinations, one of them the
+shared arm. A leaf records the other destination as the fallback. A
+parent inherits the child's proof and join only when the child evaluates
+that other edge with the matching polarity. Otherwise the old physical
+walk can still locate the first inconsistent predicate for diagnostics.
+The proof bit is part of the reduction's equality check. Its loss marks
+the claim dirty even if the lexical join does not move.
+
+This certificate answers only the structural prefix question. Checking
+the proposed cut still requires the current control domain, dominance,
+normal completion and declaration rules. The independent verifier
+checks the original arcs, evaluation prefixes and owner scopes. The
+certificate never authorizes moving or replaying an expression.
+
 ## A merge can also be a predicate
 
 Before tree construction, reaching conditions distinguish the edges
