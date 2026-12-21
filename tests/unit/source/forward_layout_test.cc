@@ -1071,16 +1071,40 @@ void QueuedClosedRegions() {
     Check(projected(view,graph,false) == order);
     Check(projected(view,graph,true)[2] == ControlNodeId{2});
 
-    // One input from outside makes the join non-private. Neither
-    // child may displace the queued sibling as a closed region.
-    edges[2][0] = 9;
-    const auto shared = Graph(edges);
-    const ControlGraphView external(shared);
-    const auto open = BuildForwardControlView(external,roots,{},{},{},pinned);
-    VerifyForwardControlView(external,roots,open);
-    ExecutePlan(shared,open);
-    Check(projected(external,shared,false)[2] == ControlNodeId{2});
-    Check(open.forward_regions->layout.order[2] == ControlNodeId{2});
+    // A side entry invalidates only the arm that owns its target.
+    // Keep that arm behind 2. Its sibling can still drain through a
+    // private join, including a pending throw before the normal cut.
+    for (bool left_open : {false,true}) {
+      auto changed = edges;
+      changed[2][0] = left_open ? 9U : 11U;
+      auto shared = Graph(changed);
+      shared.ops[10].operation = analysis::ValueThrow{};
+      const ControlGraphView external(shared);
+      const auto open = BuildForwardControlView(external,roots,{},{},{},pinned);
+      VerifyForwardControlView(external,roots,open);
+      ExecutePlan(shared,open);
+      const auto& layout = open.forward_regions->layout;
+      const auto& placed = layout.order;
+      const auto closed = left_open ? 4U : 3U;
+      const auto queued = left_open ? 3U : 4U;
+      const auto boundary = left_open ? 6U : 7U;
+      Check(placed[2].value == closed && !layout.targets[closed]);
+      Check(placed[boundary-1].value == (left_open ? 11U : 9U));
+      Check(placed[boundary].value == 2 && placed[boundary+1].value == queued);
+      Check(layout.targets[queued].has_value());
+      Check(projected(external,shared,false) == placed);
+    }
+
+    // Neither side has an exclusive suffix. No local drain may
+    // displace the older queued source of both outside inputs.
+    edges[2] = {9,11};
+    const auto both = Graph(edges);
+    const ControlGraphView outside(both);
+    const auto retained = BuildForwardControlView(outside,roots,{},{},{},pinned);
+    VerifyForwardControlView(outside,roots,retained);
+    ExecutePlan(both,retained);
+    Check(retained.forward_regions->layout.order[2].value == 2);
+    Check(projected(outside,both,false)[2].value == 2);
   }
 }
 

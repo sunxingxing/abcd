@@ -169,11 +169,20 @@ using its remaining count. The projection also requires a linear-eligible
 stop. Straight phase corridors and separate completion entries retain
 their existing placement. The stop stays outside the two arms.
 
-When a sibling is already queued, owning the cut alone is insufficient.
-The fork must own its entire suffix through the final abrupt leaves.
-Both projected arm entries must be private. Read the two decision bits
-from the completed cut proof before consuming any of its scratch slots.
-An outside arrival or cleanup anywhere in the suffix keeps FIFO order.
+When a sibling is already queued, draining the entire fork requires
+ownership through its final abrupt leaves. Both projected arm entries
+must be private. Read the two decision bits from the completed cut proof
+before consuming any of its scratch slots.
+
+A fork with a single outstanding normal destination can still have
+one independently closed decision arm. Both private entries and both
+decision summaries must be present. Place only the arm contributing
+zero normal edges next to the fork. Its sibling remains in the FIFO
+behind earlier sources, including outside predecessors of the open
+landing. Clear the local placement boundary as soon as the stack drains.
+A rejected summary, cleanup barrier or two contributing arms cannot
+authorize this partial placement. The reverse census still decides
+which transfers can be retired.
 
 ### Early exits inside an open region
 
