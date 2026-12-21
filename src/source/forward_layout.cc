@@ -214,7 +214,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // survive later ready-queue updates. A shared child becomes private
   // only after its entire incoming cut is accounted for. The idle target
   // column carries summary bits until each vertex is placed.
-  constexpr std::uint32_t has_abrupt = 1, has_private_join = 2, has_decision = 4;
+  constexpr std::uint32_t has_abrupt = 1, has_decision = 2;
   const auto traits = [&](ControlNodeId id) {
     return result.targets[id.value].value_or(ForwardScopeId{0}).value;
   };
@@ -276,7 +276,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           }
           if (flags & has_abrupt) result.openings[id.value] = ForwardScopeId{join.value};
           merged = suffix;
-          flags |= has_private_join | traits(join);
+          flags |= traits(join);
         }
         if (flags) result.targets[id.value] = ForwardScopeId{flags};
         memo = merged;
@@ -371,8 +371,6 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           if (pending[a.value].value == 1 && pending[b.value].value == 1 &&
               graph.Successors(a).arc_count) {
             const auto left = landing(a);
-            // Multiple incoming edges from this subtree prove there is
-            // a fork even behind a prefix of linear evaluation sites.
             if (!open_joins && !left.first && (traits(a) & has_decision) && !blocked(b)) {
               // A closed decision arm can contain private joins or
               // terminate separately at every leaf. In either case no
@@ -380,15 +378,17 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               // before the sibling, also behind a linear prefix.
               finish = b;
               drain = true;
-            } else if (left.target.value < size && !blocked(left.target) &&
-                (left.first > 1 || (traits(a) & has_private_join) ||
-                 graph.Successors(a).arc_count == analysis::kMaxNormalSuccessors)) {
+            } else if (left.target.value < size && !blocked(left.target)) {
               const auto right = landing(b);
               // The summary used immutable entry counts for every
               // interior proof. Only the exclusive stop may have seen
               // external arrivals. Account for all remaining edges.
               const auto stop = left.target.value;
-              if (left.target == right.target && (!open_joins || first[stop]) &&
+              // One edge per arm can still hide a decision: every
+              // other path may return or throw before the shared cut.
+              // Preserve straight corridors and either branch polarity.
+              if (left.target == right.target && ((traits(a) | traits(b)) & has_decision) &&
+                  (!open_joins || first[stop]) &&
                   left.first + right.first == incoming[stop]) {
                 finish = left.target;
                 drain = true;
