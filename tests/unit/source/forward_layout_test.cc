@@ -644,6 +644,41 @@ void PrivateFanIn() {
   }
 }
 
+void MixedPrivateLanding() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 32; ++mask) {
+    // One edge goes straight to 6, across the sibling subtree. The
+    // last incoming edge can be ready while 5 is still pending.
+    std::vector<Targets> edges{{1,2},{3,6},{4,5},{6,{}},{6,{}},{},{}};
+    if (mask & 8) edges[3] = {};
+    for (unsigned i = 0; i < 3; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    auto graph = Graph(edges);
+    if (mask & 16) graph.ops[5].operation = analysis::ValueThrow{};
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.order.back() == ControlNodeId{6} && layout.scopes.empty());
+    Check(layout.decisions == std::vector<ForwardDecisionRegion>{{0,6,true}});
+    Check(plan.nodes[0].next == ControlId{6} && !plan.nodes[5].next);
+    auto invalid = plan;
+    invalid.nodes[5].next = ControlId{6};
+    Refuses([&]{VerifyForwardControlView(view,roots,invalid);},ControlError::kInvalidGraph);
+  }
+
+  // The first private fork is behind two linear evaluation sites.
+  const auto graph = Graph({{1,2},{3,{}},{8,{}},{4,{}},{5,6},{8,{}},{7,{}},{8,{}},{}});
+  const ControlGraphView view(graph);
+  const auto plan = BuildForwardControlView(view,roots);
+  VerifyForwardControlView(view,roots,plan);
+  ExecutePlan(graph,plan);
+  const auto& layout = plan.forward_regions->layout;
+  Check(layout.order[7] == ControlNodeId{2} && layout.scopes.empty() &&
+        layout.decisions == std::vector<ForwardDecisionRegion>{{0,8,true}});
+}
+
 void SiblingDecisionJoins() {
   const std::array roots{ControlNodeId{0}};
   for (bool reverse : {false,true}) {
@@ -1764,6 +1799,7 @@ int main() {
   SharedDecisionBoundaries();
   ProjectedCompletionPreference();
   PrivateFanIn();
+  MixedPrivateLanding();
   SiblingDecisionJoins();
   SequentialDecisionJoins();
   NestedDecisionJoins();
