@@ -828,7 +828,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const auto reduce_suffix = [&](std::uint32_t c) {
       const auto header = v.proof.clauses[c].test->block.value;
       const auto join = post.nodes[header].parent;
-      if (!join || join->value >= n || join == follow || join->value == exit->value ||
+      if (!join || join->value >= n || join == follow ||
+          (exit && join->value == exit->value) ||
+          (!queued.empty() && queued[join->value] == root+1) ||
           dom.nodes[join->value].parent != BlockId{header} ||
           case_stamp[join->value] == root + 1 || v.proof.blocks[join->value] ||
           forest.owners[root] != forest.owners[header] ||
@@ -966,9 +968,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       // postdominator tree. Only a frontier proved by earlier bodies
       // can substitute for it. Never use an inferred conflict stop,
       // redirect an earlier fall-through or consume a promoted default.
-      if (exit && c >= first + 2 && c + 1 < first + count && !v.proof.clauses.back().test &&
-          ((follow && exit->value == follow->value) ||
-           (discover && !miss_predecessor && miss_body != exit->value)))
+      // On the second distinct landing, claim_follow moves the first
+      // into the queue. Its evidence survives until all cases are owned.
+      const bool prior_landing = discover && !miss_predecessor &&
+          (exit ? miss_body != exit->value : !frontier.empty());
+      if (c >= first + 2 && c + 1 < first + count && !v.proof.clauses.back().test &&
+          (prior_landing || (exit && follow && exit->value == follow->value)))
         reduce_suffix(c);
       const auto body = v.proof.clauses[c].body;
       if (!body) continue;

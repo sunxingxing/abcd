@@ -39,7 +39,10 @@ retain their original ordered fall-through proof.
 
 * Try a closed comparison suffix first. A private join reached before any
   backedge can stay in the default body when the preceding cases have
-  already proved their own continuation. Retain the incoming miss program.
+  already proved one or more continuations. Moving the first landing
+  into the frontier queue preserves this evidence. Neither a queued
+  landing nor a join reachable around the suffix header is private.
+  Retain the incoming miss program.
 * Otherwise collect distinct non-dominated successors of case bodies.
   Use the loop forest's forward order to process a landing only after
   every possible predecessor. A landing can itself expose further joins.
