@@ -364,7 +364,6 @@ void LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
                             std::span<const WorkBlockId> conflicts,
                             std::vector<std::uint32_t>& stack,
                             std::vector<KeyedBody>& bodies) {
-  if (conflicts.empty() || region.shared_follow) return;
   const auto first = region.first_clause;
   const auto end = first + region.clause_count;
   const auto root = region.entry.value;
@@ -459,7 +458,7 @@ void PreferNativeBreak(const ValueProgram& graph, SwitchRegions& proof,
                        SwitchRegion& region, std::span<const std::uint32_t> claimed,
                        std::vector<std::uint32_t>& arrivals) {
   auto& tails = region.tails;
-  if (tails.size() < 2 || region.shared_follow) return;
+  if (tails.size() < 2) return;
   const auto index = proof.blocks[region.entry.value]->region;
   const auto last = region.first_clause + region.clause_count - 1;
   const bool explicit_default = !proof.clauses[last].test;
@@ -1090,6 +1089,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const bool shared_follow = exit && !dom.Dominates({root}, {exit->value}) &&
         !dom.Dominates({exit->value}, {root}) && forest.owners[root] == forest.owners[exit->value];
     v.proof.regions.push_back({{root}, exit, disc, first, count, shared_follow, std::move(tails)});
+    // A diagnostic outer stop cannot prove that all lifted case
+    // actions stay inside the branch. A real outer join can.
+    if (shared_follow && !outer_join) continue;
     const auto owned = std::span(work).first(claimed);
     if (keyed_conflicts.empty())
       PreferNativeBreak(g,v.proof,v.proof.regions.back(),owned,frontier);
