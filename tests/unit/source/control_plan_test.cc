@@ -167,6 +167,32 @@ void Shapes() {
   const auto reduced = std::get<ControlPlan>(BuildControlPlan(nested_graph));
   Check(!reduced.nodes[0].next && reduced.nodes[1].next == ControlId{5});
   Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(nested_graph,reduced)));
+  // The nested diamond at 5 joins at 8, inside the diamond at 4.
+  // Its arms add depth, while the shared suffix at 10 stays at level 4.
+  std::array<Targets,11> diamonds{{{1,4},{2,3},{},{},{5,9},{6,7},
+      {8,{}},{8,{}},{10,{}},{10,{}},{}}};
+  for (unsigned direction = 0; direction < 2; ++direction) {
+    const auto graph = Graph(diamonds);
+    const auto layout = std::get<ControlPlan>(BuildControlPlan(graph));
+    Check(layout.nodes[0].next == ControlId{4} && layout.nodes[4].next == ControlId{10} &&
+          layout.nodes[5].next == ControlId{8});
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,layout)));
+    const ControlGraphView original(graph);
+    std::vector<ControlVertex> vertices;
+    std::vector<ControlLink> links;
+    for (unsigned i = 0; i < original.NodeCount(); ++i) vertices.push_back(original.Node({i}));
+    for (unsigned i = 0; i < original.ArcCount(); ++i) links.push_back(original.Arc({i}));
+    const std::array entries{ControlId{0}};
+    for (auto barrier : {6U,8U,10U}) {
+      vertices[barrier].lexical_store = true;
+      const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,vertices,links});
+      const auto kept = BuildControlSkeleton(view,entries);
+      VerifyControlSkeleton(view,entries,kept);
+      Check(!kept.nodes[0].next);
+      vertices[barrier] = original.Node({barrier});
+    }
+    std::swap(diamonds[0].taken,diamonds[0].fallthrough);
+  }
   // A straight guard already leaves its deeper sibling at the same
   // lexical level. Equal effective heights must keep both arms.
   const std::array<Targets, 9> tied{{{1,4},{2,3},{},{},{5,6},{},{7,8},{},{}}};

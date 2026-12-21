@@ -978,6 +978,37 @@ class MethodAnalysisContext::StructuralRecovery final {
     }
     for (const auto id : affected_) owned_[id] = 0;
   }
+  // Height within the enclosing SESE region, excluding its stop. Reuse
+  // the claim predecessor before Own initializes it. Only compose full
+  // diamonds: a direct edge to the join can be a short-circuit operand,
+  // whose printed height depends on later predicate selection.
+  void IndexRegionDepth(std::uint32_t id, const ControlVertex& node,
+                        std::uint32_t a, std::uint32_t b) {
+    const auto owner = sites_[id].enclosing;
+    auto& local = owners_[id].previous;
+    if (node.arc_count == 1) {
+      if (owner == exit_) return;
+      if (post_.Parent(owner) == a) local = 1;
+      else if (sites_[a].enclosing == owner) local = owners_[a].previous;
+      return;
+    }
+    const auto stop = boundaries_.LinearJoin(id);
+    if (!stop || sites_[a].enclosing != id || sites_[b].enclosing != id ||
+        sites_[*stop].enclosing != owner) return;
+    const auto first = owners_[a].previous, second = owners_[b].previous;
+    if (!first || !second) return;
+    const auto arms = 1U + std::max(first,second);
+    const auto& continuation = owners_[*stop];
+    if (owner != exit_ && continuation.previous)
+      local = std::max(arms,continuation.previous);
+    // The common continuation runs at the level of the header. It can
+    // have multiple predecessors even when this whole arm is private.
+    if (continuation.extent && continuation.pending) {
+      owners_[id].extent = std::max(arms,continuation.extent);
+      owners_[id].pending = std::max(arms,continuation.pending);
+    }
+  }
+
   // A nested arm ending at a sibling's entry has a concrete stop.
   // Its own optional terminal follow cannot be assumed there. Compute
   // both heights bottom-up and keep the original alternative on ties.
@@ -991,11 +1022,15 @@ class MethodAnalysisContext::StructuralRecovery final {
                           std::uint32_t a, std::uint32_t b) {
     auto& depth = owners_[id].extent;
     auto& bounded = owners_[id].pending;
-    depth = bounded = 0;
+    owners_[id].previous = depth = bounded = 0;
     if (suffix_[id].reaches_scope || !exits_[id].AllowsLinearRegion(node)) return;
     if (!node.arc_count) {
       if (node.IsSourceTerminal()) depth = bounded = 1;
       return;
+    }
+    if (sites_[id].opens_region || sites_[id].enclosing != exit_) {
+      IndexRegionDepth(id,node,a,b);
+      if (depth) return;
     }
     const auto rank = [&](std::uint32_t child) {
       return suffix_[child].private_terminal ? owners_[child].extent : 0U;
