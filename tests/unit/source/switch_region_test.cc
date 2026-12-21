@@ -44,7 +44,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
                              bool split = false, unsigned width = 2,
                              bool nonadjacent = false, Targets targets = Targets::kDistinct,
                              OperandOrder order = OperandOrder::kLeft,
-                             bool crossed_alias = false) {
+                             bool crossed_alias = false, bool external_entry = false) {
   std::vector<std::uint8_t> code;
   const auto byte = [&](unsigned n) {
     Check(n <= 255);
@@ -97,8 +97,11 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       byte(0);
       byte(1);
     }
+    const bool special = (targets == Targets::kRejectFirst && i == 0) ||
+        (targets == Targets::kRejectMiddle && i == count/2) ||
+        (targets == Targets::kRejectLast && i+1 == count);
     std::optional<std::size_t> outside;
-    if (targets == Targets::kSideEntry && i == count / 2) {
+    if ((targets == Targets::kSideEntry && i == count / 2) || (special && external_entry)) {
       op(abc::Opcode::kLDA_V8);
       byte(3);
       outside = jump(abc::Opcode::kJEQZ_IMM16);
@@ -154,17 +157,13 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       continue;
     }
     if (targets != Targets::kDistinct) {
-      Check(width == 3);
       if (targets == Targets::kRejectFirst || targets == Targets::kRejectMiddle ||
           targets == Targets::kRejectLast) {
-        // Retained groups are A, A, follow. The rejected group either
-        // has backward falls in key order or a separated alias.
-        const bool reject = i == (targets == Targets::kRejectFirst ? 0U :
-                                  targets == Targets::kRejectMiddle ? count / 2 : count - 1);
-        if (reject && !crossed_alias) {
-          // The miss executes all three actions. Keys 2, 1, 0 skip
-          // respectively one, two, or all actions. Nested guards can
-          // express these suffixes without reversing key evaluation.
+        // The selected dispatch has reverse-order actions, an external
+        // predecessor, or a separated alias. Others are A, A, follow.
+        if (special && !crossed_alias && !external_entry) {
+          // The miss executes every action. Key k executes the last
+          // k actions, with no subsequent key evaluation.
           bind(miss, code.size());
           for (unsigned b = 0; b < width; ++b) {
             op(abc::Opcode::kDEBUGGER);
@@ -175,6 +174,9 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
           }
           continue;
         }
+        Check(width == 3);
+        if (outside) bind(*outside,code.size());
+        const bool reject = special && crossed_alias;
         bind(matches[0], code.size());
         bind(matches[reject ? 2 : 1], code.size());
         op(abc::Opcode::kDEBUGGER);
@@ -185,6 +187,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         bind(miss, code.size());
         continue;
       }
+      Check(width == 3);
       // A, A, B and A, B, A differ only in dispatch order. Each body
       // leaves the switch except for an explicit default fall-through.
       const bool shared_default = targets == Targets::kSharedDefault ||
@@ -533,9 +536,56 @@ void IndependentSideEntry() {
     VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
   }
 }
+void ReverseCaseActions() {
+  for (auto shape : {Targets::kRejectFirst, Targets::kRejectMiddle, Targets::kRejectLast}) {
+    const auto selected = shape == Targets::kRejectFirst ? 0U : shape == Targets::kRejectMiddle ? 1U : 2U;
+    for (const auto width : {3U,5U,12U}) for (bool split : {false,true}) {
+      if (width != 3 && selected != 0) continue;
+      const auto count = width == 3 ? 3U : 1U;
+      const auto graph = Graph(count,false,split,width,false,shape);
+      const auto control = BuildSwitchControl(graph,UnrelatedConflict());
+      const auto& proof = *control.switches;
+      Check(proof.regions.size() == count);
+      const auto& region = proof.regions[count == 1 ? 0 : selected];
+      Check(region.clause_count == width+1 && region.tails.size() == width-2);
+      // Tests retain their source order. The default runs the first
+      // action and falls into the last key. Shared suffixes execute
+      // in reverse key order, each exactly once.
+      unsigned key = 0;
+      for (unsigned i = 0; i < region.clause_count; ++i) {
+        const auto& clause = proof.clauses[region.first_clause+i];
+        if (!clause.test) {
+          Check(i == width-1 && clause.body);
+          continue;
+        }
+        const auto target = graph.edges[clause.test->match.value].target;
+        if (!key) Check(clause.entry_break && target == region.follow);
+        else if (key+1 == width) Check(clause.body == target);
+        else Check(clause.entry_break && target == region.tails[width-2-key]);
+        ++key;
+      }
+      Check(key == width);
+      // Independently follow the original action edges. Each tail
+      // ends at its immediate successor without a new labelled jump.
+      unsigned implicit = 0;
+      for (const auto& port : proof.ports) {
+        const auto& edge = graph.edges[port.edge.value];
+        const auto& owner = proof.blocks[edge.source.value];
+        if (!owner || owner->region != selected || !owner->tail) continue;
+        const auto next = *owner->tail+1;
+        Check(port.kind == SwitchPortKind::kFallThrough &&
+              edge.target == (next == region.tails.size() ? region.follow : region.tails[next]));
+        ++implicit;
+      }
+      Check(implicit == region.tails.size());
+      Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
+      VerifiedTree(graph,control,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    }
+  }
+}
 void IndependentLayouts() {
   for (auto shape : {Targets::kRejectFirst, Targets::kRejectMiddle, Targets::kRejectLast}) {
-    const auto graph = Graph(3, false, false, 3, false, shape);
+    const auto graph = Graph(3, false, false, 3, false, shape, OperandOrder::kLeft, false, true);
     const auto control = BuildSwitchControl(graph, UnrelatedConflict());
     const auto& proof = *control.switches;
     Check(proof.regions.size() == 2 && proof.clauses.size() == 6);
@@ -740,6 +790,7 @@ int main() {
   SharedJoinForest();
   PrivateDispatchSuffix();
   IndependentSideEntry();
+  ReverseCaseActions();
   IndependentLayouts();
   OrderedComparisons();
   SharedOperandPrefix();

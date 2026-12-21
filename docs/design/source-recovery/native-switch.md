@@ -70,13 +70,22 @@ to the continuation list. The matching port retains its own edge program
 even when two keys now break to the same destination. A case arriving
 through a body edge still executes only that edge's program.
 
-The ownership log groups the bodies in clause order. Propagate the move
-to later keyed entries in one pass, stopping at existing shared tails or
-the outer follow. Require an exact landing and compatible loop owner.
-Reject the move before changing ownership if it would enter a body interior,
-cross a backedge, traverse a default, or leave no keyed action in the
-switch. After lifting, recheck the remaining ordered case layout and
-validate every jump against its physical match or transfer edge.
+Key order only constrains comparison evaluation. A body may flow into
+an earlier key without traversing a loop backedge. Index the start of
+each body in the existing ownership log. Walk the dependency closure of
+disputed entries using the drained frontier stack. A suspended body
+retains its block and edge cursor. A finished body is shared by all
+later arrivals. Reversing the finish order puts each lifted predecessor
+before its successors, without constructing another CFG or changing
+the comparison list.
+
+Stop at pre-existing tails or the outer follow. An active dependency,
+physical backedge, different loop activation, interior landing or move
+through default invalidates the proposal before publication. Keep at
+least one keyed action in the switch. Then recheck the remaining ordered
+layout and every match and transfer port. The reverse-action fixture
+covers dispatches at the beginning, middle and end of a chain, with
+external entry tested separately.
 
 The block worklist doubles as an ownership log. Each clause traverses
 only its own appended suffix. Withdrawal clears exactly the candidate's
