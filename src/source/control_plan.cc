@@ -926,23 +926,26 @@ class MethodAnalysisContext::StructuralRecovery final {
     }
     for (const auto id : affected_) owned_[id] = 0;
   }
-  // For disjoint terminal trees the depth with both arms nested is
-  // 1 + max(a,b). Placing the deeper arm after the test gives at most
-  // max(1 + min(a,b), max(a,b)). Ties retain the original alternative.
-  // Reject shared vertices, projections, scope demands and non-local exits.
-  // Before the first claim, the unused owner extents hold one-based
-  // depths (zero means unproved). Own replaces the entire row. Only the
+  // A nested arm ending at a sibling's entry has a concrete stop.
+  // Its own optional terminal follow cannot be assumed there. Compute
+  // both heights bottom-up and keep the original alternative on ties.
+  // Apply the same proof to normal and projected subtrees. Require
+  // private arms with only ordinary return/throw leaves, no scope demands
+  // and no cleanup, protocol or non-linear projection boundary.
+  // Before the first claim, extent and pending hold open and bounded
+  // heights (zero means unproved). Own replaces the entire row. Only the
   // direction survives into layout, in the predicate slot's padding.
   void IndexTerminalDepth(std::uint32_t id, const ControlVertex& node,
                           std::uint32_t a, std::uint32_t b) {
     auto& depth = owners_[id].extent;
-    depth = 0;
+    auto& bounded = owners_[id].pending;
+    depth = bounded = 0;
     if (suffix_[id].reaches_scope || exits_[id].Protected() ||
         node.prefix != ControlPrefixPlacement::kLinear || node.lexical_store ||
         node.yield_return_test) return;
     if (!node.arc_count) {
       if (node.abrupt == AbruptKind::kReturn || node.abrupt == AbruptKind::kThrow)
-        depth = 1;
+        depth = bounded = 1;
       return;
     }
     const auto rank = [&](std::uint32_t child) {
@@ -952,6 +955,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     if (!first) return;
     if (node.arc_count == 1) {
       depth = first;
+      bounded = owners_[a].pending;
       return;
     }
     const auto second = rank(b);
@@ -960,12 +964,19 @@ class MethodAnalysisContext::StructuralRecovery final {
     // tasks. A ladder of simple guards is already flat in that layout.
     if (first == 1 || second == 1) {
       depth = std::max(2U,std::max(first,second));
+      bounded = std::max(2U,std::max(owners_[a].pending,owners_[b].pending));
       return;
     }
-    depth = 1 + std::max(first,second);
+    // With no follow, both arm tasks have the virtual exit as stop.
+    // With a follow, only the nested sibling acquires a concrete stop.
+    depth = bounded = 1 + std::max(first,second);
+    if (first == second) return;
+    const auto nested = owners_[first > second ? b : a].pending;
+    const auto proposed = std::max(1 + nested,std::max(first,second));
+    if (proposed >= depth) return;
+    depth = proposed;
     using Follow = PredicateGraph::Slot::Follow;
-    if (first != second)
-      predicates_.slots[id].terminal_follow = first > second ? Follow::kFirst : Follow::kSecond;
+    predicates_.slots[id].terminal_follow = first > second ? Follow::kFirst : Follow::kSecond;
   }
   void IndexPredicates() {
     using Kind = PredicateGraph::Slot::Kind;
@@ -978,7 +989,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto a = node.arc_count ? graph_.Arc(node.first_arc).target.value : 0U;
       const auto b = node.arc_count == analysis::kMaxNormalSuccessors
           ? graph_.Arc({node.first_arc.value + 1}).target.value : 0U;
-      if (graph_.Kind() == ControlViewKind::kNormal && exits_[id].AllAbrupt())
+      if (exits_[id].AllAbrupt())
         IndexTerminalDepth(id,node,a,b);
       if (node.arc_count == 1 && IsLinearPrefix(node.prefix)) {
         const auto target = a;

@@ -59,13 +59,14 @@ class ControlAnalysisDomain final {
 class ReachingConditions final {
  public:
   ReachingConditions(const ControlAnalysisDomain& domain, std::pmr::memory_resource* memory)
-      : domain_(domain), graph_(domain.Graph()), rows_(memory), affected_(memory),
+      : domain_(domain), graph_(domain.Graph()), rows_(memory), regions_(memory), affected_(memory),
         stack_(memory) {}
 
   // Drop every committed contribution, including earlier extensions.
   // Keep the DFS stamps monotonic and reuse storage only in this domain.
   void Reset() {
     for (const auto id : affected_) rows_[id.value].role = Role::kNone;
+    regions_.clear();
     affected_.clear();
     first_affected_ = 0;
   }
@@ -101,10 +102,13 @@ class ReachingConditions final {
       affected_.resize(start);
       return false;
     }
+    // Each committed header is unique and consumes a graph vertex.
+    const auto region = static_cast<std::uint32_t>(regions_.size());
+    regions_.push_back({target, 0});
     first_affected_ = start;
     for (const auto id : Affected()) {
       auto& row = rows_[id.value];
-      row.target = target.value;
+      row.slot = id == header ? region : target.value;
       row.role = id == header ? Role::kHeader :
           (row.outcome & kIndirect) ? Role::kIndirectGuard : Role::kGuard;
     }
@@ -122,26 +126,32 @@ class ReachingConditions final {
   }
 
   bool PrivateJoin(std::uint32_t id, std::uint32_t stop) const {
-    return !rows_.empty() && rows_[id].role == Role::kIndirectGuard && rows_[id].target == stop;
+    return !rows_.empty() && rows_[id].role == Role::kIndirectGuard && rows_[id].slot == stop;
   }
 
   std::optional<std::uint32_t> Follow(std::uint32_t id, std::uint32_t stop) const {
     if (rows_.empty()) return {};
     const auto& binding = rows_[id];
-    if (binding.role == Role::kHeader) return binding.target;
-    if (binding.role == Role::kGuard && stop == binding.target) return binding.target;
+    if (binding.role == Role::kHeader) return regions_[binding.slot].continuation.value;
+    if (binding.role == Role::kGuard && stop == binding.slot) return binding.slot;
     return {};
   }
 
  private:
   enum class Role : std::uint8_t { kNone, kHeader, kGuard, kIndirectGuard };
   struct Row {
-    // Before publication this slot holds the minimum dominator depth
-    // below the cut. An accepted binding always owns its target instead.
-    std::uint32_t target = 0;
+    // Scratch depth for an unowned vertex, target for a guard, region
+    // index for a published header. Keep the per-vertex row compact.
+    std::uint32_t slot = 0;
     Role role = Role::kNone;
     std::uint8_t outcome = 0;
     std::uint16_t query = 0;
+  };
+  struct Region {
+    ControlNodeId continuation;
+    // Query-local, just like Row::outcome. The continuation can reach
+    // outside this arm before one cut but not before another.
+    std::uint32_t minimum;
   };
   static constexpr std::uint8_t kHit = 1, kBypass = 2, kPending = 4, kIndirect = 8;
   struct Frame {
@@ -169,10 +179,14 @@ class ReachingConditions final {
       // continuation. Its other completions are abrupt. Replace just the
       // proof walk, not the original edges or their evaluation sites.
       if (row.role == Role::kHeader) {
-        balance += domain_.Incoming({row.target});
+        auto& region = regions_[row.slot];
+        balance += domain_.Incoming(region.continuation);
+        region.minimum = std::numeric_limits<std::uint32_t>::max();
         row.query = query_;
         row.outcome = kPending;
-        stack_.push_back({id, {}, 1, kBypass});
+        Frame summary{id, {}, 1, kBypass};
+        summary.single_entry = domain_.Incoming(id) == 1 && !domain_.Depths().empty();
+        stack_.push_back(summary);
         return true;
       }
     }
@@ -193,15 +207,20 @@ class ReachingConditions final {
     }
     row.query = query_;
     row.outcome = kPending;
-    if (row.role == Role::kNone) row.target = std::numeric_limits<std::uint32_t>::max();
+    if (row.role == Role::kNone) row.slot = std::numeric_limits<std::uint32_t>::max();
     stack_.push_back(frame);
     return true;
   }
 
-  void MergeDepth(ControlNodeId parent, const Row& child) {
+  std::uint32_t& Minimum(Row& row) {
+    return row.role == Role::kHeader ? regions_[row.slot].minimum : row.slot;
+  }
+  void MergeDepth(ControlNodeId parent, Row& child) {
     auto& row = rows_[parent.value];
-    if (row.role == Role::kNone)
-      row.target = child.role == Role::kNone ? std::min(row.target, child.target) : 0;
+    if (row.role != Role::kNone && row.role != Role::kHeader) return;
+    auto& minimum = Minimum(row);
+    minimum = child.role == Role::kNone || child.role == Role::kHeader
+        ? std::min(minimum, Minimum(child)) : 0;
   }
 
   // A header arm contributes to the target's reaching disjunction iff
@@ -223,7 +242,7 @@ class ReachingConditions final {
       if (frame.remaining) {
         const auto& owner = rows_[frame.id.value];
         const bool contracted = domain_.Indexed() && owner.role == Role::kHeader;
-        const auto child = contracted ? ControlNodeId{owner.target} : graph_.Arc(frame.next).target;
+        const auto child = contracted ? regions_[owner.slot].continuation : graph_.Arc(frame.next).target;
         --frame.remaining;
         ++frame.next.value;
         if (child == target) {
@@ -235,7 +254,7 @@ class ReachingConditions final {
           frame.Include(kHit);
           continue;
         }
-        const auto& row = rows_[child.value];
+        auto& row = rows_[child.value];
         if (row.query != query_) {
           if (!Enter(child, false, balance)) return false;
         } else {
@@ -249,8 +268,7 @@ class ReachingConditions final {
       auto& row = rows_[frame.id.value];
       // One independent arm suffices: no vertex before the cut in
       // that arm can be shared with its sibling. The sibling retains
-      // its own private joins. Contracted and cached paths cannot
-      // supply this witness. Both arms must actually reach the cut.
+      // its own private joins. Both arms must actually reach the cut.
       const bool indirect = frame.private_branch && frame.private_hit && !frame.direct &&
           frame.all_arms_hit && (result & kBypass);
       row.outcome = result;
@@ -269,15 +287,20 @@ class ReachingConditions final {
       // detects that escape even when both arms merge inside the cut.
       // Without dominance data only single-predecessor trees qualify.
       bool closed = false;
-      if (row.role == Role::kNone) {
+      if (row.role == Role::kNone || (domain_.Indexed() && row.role == Role::kHeader)) {
+        // The inner census proved that every hidden vertex is strictly
+        // dominated by the contracted header. Only its continuation can
+        // lower the minimum below the header depth. Include that suffix
+        // up to this query's cut before publishing a private-arm witness.
+        auto& minimum = Minimum(row);
         const auto depths = domain_.Depths();
         if (!depths.empty()) {
           const auto depth = depths[frame.id.value];
-          closed = frame.single_entry && row.target > depth;
-          row.target = std::min(row.target, depth);
+          closed = frame.single_entry && minimum > depth;
+          minimum = std::min(minimum, depth);
         } else {
-          if (!frame.single_entry) row.target = 0;
-          closed = row.target != 0;
+          if (!frame.single_entry) minimum = 0;
+          closed = minimum != 0;
         }
       }
       stack_.pop_back();
@@ -291,6 +314,7 @@ class ReachingConditions final {
   const ControlAnalysisDomain& domain_;
   const ControlGraphView& graph_;
   std::pmr::vector<Row> rows_;
+  std::pmr::vector<Region> regions_;
   std::pmr::vector<ControlNodeId> affected_;
   std::uint16_t query_ = 0;
   std::pmr::vector<Frame> stack_;

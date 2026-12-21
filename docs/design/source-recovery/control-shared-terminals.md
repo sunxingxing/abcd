@@ -1,5 +1,38 @@
 # Shared abrupt tails and control ownership
 
+## Nested continuation proofs and layout selection
+
+The control domain owns one immutable view, one root bitmap and its
+matching incoming counts and dominator depths. Each committed reaching
+region owns a continuation identity. On a later query, a contracted header
+counts its original boundary edges and keeps its abrupt alternative. All
+hidden interior nodes are strictly dominated by that header, by the
+previous incoming-edge census. The continuation itself must still be
+visited up to the new cut. Its minimum depth can disprove arm ownership
+even when the contracted region has no external entry.
+
+Only the continuation identity survives a cut change. The minimum is
+scratch for the current DFS generation, initialized on entry, available
+to cached predecessors only after resolution. A guard cannot stand in for
+a header. Without depth data a contracted arm supplies no private witness.
+A failed extension publishes no new region. Reset drops all committed
+regions and roles together. Storage adds two words per accepted header
+in the existing scratch arena, with no new per-vertex column.
+
+For a private terminal tree, StructuralRecovery compares open and bounded
+heights during the predicate pass. Both are one at a plain return or
+throw. A linear predecessor inherits both. A straight terminal guard has
+an existing fixed follow. Otherwise, nesting both arms gives one plus
+the larger open height. Choosing a follow leaves it at its open height
+and places the sibling under a concrete stop at its bounded height plus
+one. Only a strict improvement changes the layout. The two scratch values
+borrow the pending and extent slots before the first ownership claim.
+The same proof applies inside a projection only when every descendant
+is eligible. A handler transfer, close, opaque exit, loop transfer, lexical
+store, scope demand or non-linear prefix cannot supply the proof.
+Independent skeleton verification retains all physical edge checks.
+
+
 2026-10-20. Baseline: `aa545dd4`, including the independently built wtbase.
 No source-language premise is added. This round changes control factoring only;
 no original operation, value, edge or exception destination is erased or copied.

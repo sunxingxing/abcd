@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/control_plan.h"
+#include "../../../src/source/control_skeleton.h"
 #include "../../../src/source/normal_plan_checks.h"
 #include "abcd/source/source_tree.h"
 
@@ -137,8 +138,35 @@ void Shapes() {
     const auto layout = std::get<ControlPlan>(BuildControlPlan(graph));
     Check(layout.nodes[0].next == ControlId{4});
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,layout)));
+    const ControlGraphView original(graph);
+    std::vector<ControlVertex> nodes;
+    std::vector<ControlLink> arcs;
+    for (unsigned i = 0; i < original.NodeCount(); ++i) nodes.push_back(original.Node({i}));
+    for (unsigned i = 0; i < original.ArcCount(); ++i) arcs.push_back(original.Arc({i}));
+    const std::array entries{ControlId{0}};
+    for (unsigned barrier = 0; barrier < 6; ++barrier) {
+      nodes[6] = original.Node({6});
+      if (barrier == 1) nodes[6].completion = ControlCompletion::kAfterClose;
+      if (barrier == 2) nodes[6].try_transfer = true;
+      if (barrier == 3) nodes[6].lexical_store = true;
+      if (barrier == 4) nodes[6].MarkAbrupt(AbruptKind::kContinue);
+      if (barrier == 5) nodes[6].prefix = ControlPrefixPlacement::kRegion;
+      const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
+      const auto projected = BuildControlSkeleton(view,entries);
+      VerifyControlSkeleton(view,entries,projected);
+      if (!barrier) Check(projected.nodes[0].next == ControlId{4});
+      else Check(!projected.nodes[0].next);
+    }
     std::swap(asymmetric[0].taken,asymmetric[0].fallthrough);
   }
+  // The asymmetric subtree at 1 becomes just as shallow as the
+  // balanced sibling at 12 after choosing 5 as its continuation.
+  const std::array<Targets,19> asymmetric_pair{{{1,12},{2,5},{3,4},{},{},{6,9},{7,8},{},{},
+      {10,11},{},{},{13,16},{14,15},{},{},{17,18},{},{}}};
+  const auto nested_graph = Graph(asymmetric_pair);
+  const auto reduced = std::get<ControlPlan>(BuildControlPlan(nested_graph));
+  Check(!reduced.nodes[0].next && reduced.nodes[1].next == ControlId{5});
+  Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(nested_graph,reduced)));
   // A straight guard already leaves its deeper sibling at the same
   // lexical level. Equal effective heights must keep both arms.
   const std::array<Targets, 9> tied{{{1,4},{2,3},{},{},{5,6},{},{7,8},{},{}}};
