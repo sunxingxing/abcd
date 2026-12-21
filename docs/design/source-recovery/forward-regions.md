@@ -158,6 +158,17 @@ The two summaries must name the same physical landing and account for
 every outstanding entry there. Swapping the root edges changes which
 arm is laid out first without changing the coverage requirement.
 
+### Shared decisions in a single-entry projection
+
+Two private arms that each contain a decision may drain together up to
+their common normal continuation. Abrupt leaves contribute no normal
+edges. The cut must account for the original incoming count in the
+projection, even when an earlier arrival has already reduced the ready
+counter. Ordinary layouts can still finish an open enclosing guard
+using its remaining count. The projection also requires a linear-eligible
+stop. Straight phase corridors and separate completion entries retain
+their existing placement. The stop stays outside the two arms.
+
 ### Early exits inside an open region
 
 A closed arm may rejoin internally and then return or throw. The other
