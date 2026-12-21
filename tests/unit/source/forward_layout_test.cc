@@ -857,6 +857,47 @@ void StatementRegions() {
   }
 }
 
+// The crossing at 7/8 rejects the outer skeleton. It is outside the
+// complete 1 -> 7 child (including 2 -> 5), even though 7 can be
+// encountered first in dominator preorder. The 11 -> 14 sibling is
+// already committed before any child recovery.
+void NestedSiblingRecovery() {
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    std::vector<Targets> edges{{1,8}, {2,6}, {3,4}, {5,{}}, {5,{}}, {7,{}}, {7,{}},
+        {9,10}, {10,9}, {11,{}}, {11,{}}, {12,13}, {14,{}}, {14,{}}, {}};
+    for (unsigned h = 0; h < 3; ++h)
+      if (mask & (1U << h)) std::swap(edges[h][0], edges[h][1]);
+    auto graph = Graph(edges);
+    for (const auto join : {5U, 7U, 11U, 14U})
+      graph.values.push_back({analysis::PhiDefinition{{join}}, {}, {}});
+    const ControlGraphView view(graph);
+    const std::array roots{ControlNodeId{0}};
+    const auto check = [&](const ControlPlan& plan, bool split) {
+      VerifyScopedForwardControl(view, roots, {}, plan);
+      ExecutePlan(graph, plan);
+      const auto regions = LocalForwardValueRegions(*plan.forward_regions);
+      Check(regions.size() == 2);
+      const auto sibling = regions.front().blocks.front().value == 11 ? 0U : 1U;
+      Check(regions[sibling].blocks.front().value == 11 && regions[sibling].blocks.back().value == 14);
+      const auto& recovered = regions[1 - sibling].blocks;
+      Check(recovered.front().value == (split ? 2U : 1U));
+      Check(recovered.back().value == (split ? 5U : 7U));
+    };
+    check(BuildForwardControl(graph), false);
+    // Membership at 6 splits the middle candidate but not its child.
+    // Rejecting that second proposal must not lose either valid sibling.
+    ForwardOrderGroupIndex groups;
+    groups.count = 1;
+    for (unsigned n = 0; n < edges.size(); ++n) {
+      groups.offsets.push_back(static_cast<std::uint32_t>(groups.groups.size()));
+      if (n == 6) groups.groups.push_back({0});
+    }
+    groups.offsets.push_back(static_cast<std::uint32_t>(groups.groups.size()));
+    check(BuildScopedForwardControl(view, roots, {},
+        {.phased_values = graph.values, .groups = groups.View()}), true);
+  }
+}
+
 enum class NestedBranch { kCrossing, kStructured, kBarrier };
 
 void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
@@ -961,6 +1002,7 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
 }
 int main() {
   StatementRegions();
+  NestedSiblingRecovery();
   DeferredStoreJoin();
   for (const bool reverse : {false, true}) {
     NestedValueRegions(1, reverse, NestedBranch::kCrossing);

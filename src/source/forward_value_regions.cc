@@ -652,6 +652,11 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     barriers[i + 1] = barriers[i] + (blocked[order[i].value] != Boundary::kNone);
   }
   if (!prefix.back()) return {};
+  const auto interior = [&](const auto& counts, std::uint32_t h) {
+    const auto& first = dom[h];
+    const auto& stop = dom[end[h]->value];
+    return counts[first.end] - counts[first.begin] - (counts[stop.end] - counts[stop.begin]);
+  };
   auto proof = std::make_shared<ForwardValueRegions>();
   const auto propose = [&](std::uint32_t h, bool allow_enclosing) {
     const auto j = *end[h];
@@ -662,20 +667,17 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     // A selection can need its enclosing interval to own a live join
     // value and its nested predicates. Visit the enclosing candidate first;
     // its blocks are assigned once and exclude the continuation.
-    const auto interior = [&](const auto& counts) {
-      return counts[first.end] - counts[first.begin] - (counts[stop.end] - counts[stop.begin]);
-    };
     // Preserve the established value layout. A statement envelope cannot
     // absorb a live selection, and a rejected value envelope must still
     // be able to recover its innermost value children before statements.
     const bool value = !values.empty() && joins[j.value];
-    const auto live = values.empty() ? 0U : interior(values);
+    const auto live = values.empty() ? 0U : interior(values, h);
     if (!value && live) return;
-    const auto nested = value ? live : interior(prefix);
+    const auto nested = value ? live : interior(prefix, h);
     if ((!input.scopes.empty() || !value || nested > 1) &&
-        !protected_prefix.empty() && interior(protected_prefix)) return;
+        !protected_prefix.empty() && interior(protected_prefix, h)) return;
     const auto blocks = first.end - first.begin - (stop.end - stop.begin);
-    const auto outside = interior(barriers);
+    const auto outside = interior(barriers, h);
     // A nested forward transfer can enter the atom at its original header.
     // Sources, anchors, interior landings and independent join entries still
     // belong to the outer projection.
@@ -728,8 +730,40 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   // proposal releases exactly its own cells before children are tried.
   // Verification constructs its own table from the published certificate.
   std::pmr::vector<Membership> members(size, &scratch);
-  std::pmr::vector<ControlNodeId> inner{&scratch};
-  const auto validate = [&](std::size_t begin, bool retain_children) {
+  // A failed outer skeleton need not flatten an independent nested
+  // decision. Prefer a complete subtree when all of its forks have
+  // real, exclusively owned joins. Otherwise preserve the innermost
+  // selection policy. The skeleton still verifies every proposed edge.
+  struct Retry { ControlNodeId header; bool closed; };
+  std::pmr::vector<Retry> pending{&scratch};
+  std::pmr::vector<std::uint32_t> open{&scratch};
+  const auto release = [&](const ForwardValueRegion& region, bool inspect) {
+    const auto body = std::span(region.blocks).subspan(1, region.blocks.size() - 2);
+    const auto start = pending.size();
+    for (const auto id : body) {
+      blocked[id.value] = Boundary::kNone;
+      if (end[id.value]) pending.push_back({id, false});
+    }
+    const auto children = std::span(pending).subspan(start);
+    if (!inspect || children.size() < 2 || std::ranges::none_of(children,
+        [&](Retry child) { return interior(prefix, child.header.value) > 1; })) return;
+    // The rejected interval is in dominance preorder, minus the entire
+    // subtree of its exclusive follow. That follow is a direct child of
+    // the rejected header, so no retained child can straddle the gap.
+    if (open.empty()) open.resize(size + 3);
+    const auto* program = view.NormalSource();
+    std::uint32_t previous = 0;
+    for (const auto id : body) {
+      const auto pos = dom[id.value].begin;
+      if (pos != previous + 1 || !previous) open[pos] = 0;
+      const auto count = program ? program->blocks[id.value].edge_count : view.Node(id).arc_count;
+      open[pos + 1] = open[pos] + (count == analysis::kMaxNormalSuccessors && !end[id.value]);
+      previous = pos;
+    }
+    for (auto& child : children) child.closed = !interior(open, child.header.value);
+  };
+  enum class Selection { kOuter, kClosed, kLeaf };
+  const auto validate = [&](std::size_t begin, Selection selection) {
     const auto proposals = std::span(proof->regions).subspan(begin);
     std::size_t kept = begin;
     for (std::size_t i = 0; i < proposals.size(); ++i) {
@@ -742,24 +776,24 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
       }
       for (const auto id : std::span(region.blocks).first(region.blocks.size() - 1))
         members[id.value].reset();
-      if (retain_children) {
-        // The rejected envelope excluded every interior barrier and landing.
-        // Return its strict interior to the same interval proof. Only disjoint
-        // innermost intervals can be retried, never the failed header itself.
-        for (const auto node : std::span(region.blocks).subspan(1, region.blocks.size() - 2)) {
-          blocked[node.value] = Boundary::kNone;
-          if (end[node.value]) inner.push_back(node);
-        }
-      }
+      if (selection != Selection::kLeaf) release(region, selection == Selection::kOuter);
     }
     proof->regions.resize(kept);
   };
-  validate(0, enclosing);
-  if (!inner.empty()) {
+  validate(0, enclosing ? Selection::kOuter : Selection::kLeaf);
+  // Only rejected memberships contribute new work. A closed proposal
+  // that fails a separate check (for example activation membership)
+  // releases its children to the original leaf policy. Each selection
+  // class handles disjoint intervals and never rebuilds accepted siblings.
+  for (const auto selection : {Selection::kClosed, Selection::kLeaf}) {
+    if (pending.empty()) break;
     const auto accepted = proof->regions.size();
-    for (const auto node : inner)
-      if (blocked[node.value] != Boundary::kOwned) propose(node.value, false);
-    if (proof->regions.size() != accepted) validate(accepted, false);
+    for (const auto& candidate : pending) {
+      const auto id = candidate.header.value;
+      if (blocked[id] != Boundary::kOwned) propose(id, candidate.closed);
+    }
+    pending.clear();
+    if (proof->regions.size() != accepted) validate(accepted, selection);
   }
   if (proof->regions.empty()) return {};
   auto outer = OuterProjection(view, proof->regions, members, entries, transfers, scope);
