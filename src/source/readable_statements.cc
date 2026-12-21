@@ -1195,6 +1195,18 @@ struct Continuations {
   // A projected decision can have one executable arm even when the
   // original IfStmt has two blocks. Only use an already proved empty
   // edge. Join ownership and lexical boundaries belong to the caller.
+  bool EmptyArm(StmtId id) const {
+    const auto* block = std::get_if<BlockStmt>(&tree.statements[id.value].statement);
+    if (!block || block->label || bound[block->scope.value] ||
+        tree.scopes[block->scope.value].kind != ScopeKind::kBlock ||
+        Projected(id,bindings,nullish,loops)) return false;
+    for (std::uint32_t i = 0; i < block->child_count; ++i) {
+      const auto child = tree.children[block->first_child+i];
+      if (!bindings.omitted[child.value] && !out.statements[child.value].omit_continue &&
+          !DiscardedInvocationRead(tree,child)) return false;
+    }
+    return true;
+  }
   struct GuardArm {
     StmtId body;
     bool inverted;
@@ -1328,6 +1340,24 @@ struct Continuations {
       }
     }
   }
+  // A detached list retains child zero at its original site. Its
+  // remaining completion is emitted at a transfer inside that child.
+  // Accept a direct, still executable abrupt completion only. A moved
+  // list with its own continuation belongs to a different proposal.
+  std::optional<StmtId> RetainedList(StmtId owner) const {
+    const auto* list = Get<BlockStmt>(owner);
+    if (!list || list->child_count != 2 || !Clear(owner) ||
+        Row(owner).branch != Style::kDetached || !facts[owner.value].plain_scope ||
+        facts[owner.value].suffix_completion != Style::kKeep) return {};
+    const auto end = At(*list,1);
+    if (!Simple(end) || Row(end).omit_continue || bindings.omitted[end.value] ||
+        (!Get<ContinueStmt>(end) && !Get<ReturnStmt>(end) && !Get<ThrowStmt>(end))) return {};
+    const auto retained = At(*list,0);
+    const auto* body = Get<BlockStmt>(retained);
+    if (!body || !body->label || !Row(retained).omit_label ||
+        !Simple(retained) || !facts[retained.value].plain_scope) return {};
+    return retained;
+  }
   // Every leaf must either leave the owner or transfer elsewhere.
   // Keep the decisions in their lexical blocks. Stage only their IDs so
   // a failed leaf or an unaccounted incoming edge rolls back the whole proof.
@@ -1364,7 +1394,21 @@ struct Continuations {
           tails.push_back(end);
           continue;
         }
-        if (!Simple(end) || Row(end).omit_break || Row(end).omit_continue) return false;
+        const auto& completion = Row(end);
+        if (completion.omit_break || completion.omit_continue) return false;
+        // An already restored return, throw or iteration transfer still
+        // bypasses this suffix. It has its own owner and is already
+        // counted there. Never claim its original break a second time.
+        if (Get<BreakStmt>(end) && Clear(end) && !completion.join_previous &&
+            !completion.join_next && BypassesJoin(completion.branch)) continue;
+        if (completion.branch == Style::kRelocate && Clear(end) &&
+            out.continuation[end.value] == owner) {
+          const auto retained = RetainedList(owner);
+          const auto* jump = Get<BreakStmt>(end);
+          if (!retained || !jump || jump->target != *retained) return false;
+          continue;
+        }
+        if (!Simple(end)) return false;
         if (const auto* jump = Get<BreakStmt>(end)) {
           if (jump->target == container) return false;
           if (jump->target == owner) {
@@ -1463,9 +1507,20 @@ struct Continuations {
     };
     for (auto id : tree.labels) {
       const auto* block = Get<BlockStmt>(id);
-      if (!block || !block->label || !Simple(id) || block->child_count < 2) continue;
+      if (!block || !block->label || block->child_count < 2) continue;
       const auto key = block->label->value;
       if (removed[key] >= uses[key]) continue;
+      auto list_owner = id;
+      if (!Simple(id)) {
+        if (!nested) continue;
+        const auto retained = RetainedList(id);
+        if (!retained) continue;
+        // Scan only the original path. The removed label of the inner
+        // list and the moved transfer retain their existing ownership.
+        list_owner = *retained;
+        block = Get<BlockStmt>(list_owner);
+        if (block->child_count < 2) continue;
+      }
       // Declarations before a choice keep their original scope even if
       // effects precede them. GuardDeclaration checks the moved suffix.
       // Preserve the braces by excluding a leading inline guard below.
@@ -1498,7 +1553,12 @@ struct Continuations {
         // Leave both original edges available to switch recovery until
         // the final proposal. Never consume part of a joined predicate.
         if ((!nested && branch->alternate) || row.join_previous || row.join_next || !Clear(child)) return;
-        const auto action = SingleArm(*branch,row.branch);
+        // Keep the existing flat else-if layout unless this proposal
+        // proves the complete set of exits. The flip changes presentation
+        // only. An empty original alternate still owns the miss edge.
+        const auto style = row.branch == Style::kFlipChain && branch->alternate &&
+            EmptyArm(*branch->alternate) ? Style::kDropElse : row.branch;
+        const auto action = SingleArm(*branch,style);
         if (!action) return;
         const auto arm = action->body;
         const auto stage = [&](Choice choice) {
@@ -1578,7 +1638,7 @@ struct Continuations {
         return true;
       };
       bool safe = scan(*block,0,block->child_count,true);
-      const bool ladder = safe && link_list(id,*block,block->child_count,0);
+      const bool ladder = safe && link_list(list_owner,*block,block->child_count,0);
       // A choice ending in a direct exit bypasses the owner's suffix.
       // Earlier exits in that same arm therefore skip only its local tail.
       // Use the pending choices as a worklist and commit all levels together.
@@ -3561,10 +3621,13 @@ struct Continuations {
     }
     Row(edge).omit_break = true;
   }
-  // Once label accounting is final, reuse its counts to distinguish
-  // copied transfers from guards and other rewrites that still fall through.
   // A kLoopExit inside a final loop can still reach the common successor.
   // A kBreakAtJoin bypasses it entirely.
+  static bool BypassesJoin(Style style) {
+    return style != Style::kLoopExit && ReplacedTransfer(style);
+  }
+  // Once label accounting is final, reuse its counts to distinguish
+  // copied transfers from guards and other rewrites that still fall through.
   void RetireAbruptJoins(std::pmr::vector<std::uint32_t>& uses,
                          const std::pmr::vector<std::uint32_t>& removed,
                          std::pmr::vector<StmtId>& pending, bool has_loop) {
@@ -3579,9 +3642,7 @@ struct Continuations {
         if (protected_transfers) ShareLoopTail(edge,style);
         continue;
       }
-      if (style != Style::kReturn && style != Style::kReturnTrue &&
-          style != Style::kReturnFalse && style != Style::kReturnNull &&
-          style != Style::kReturnLocal && style != Style::kThrowLocal && style != Style::kBreakAtJoin && style != Style::kContinue) continue;
+      if (!BypassesJoin(style)) continue;
       const auto& jump = *Get<BreakStmt>(edge);
       if (jump.label) --uses[jump.label->value];
     }
@@ -3821,7 +3882,7 @@ struct Continuations {
       decision = owner;
     }
   }
-  void Guards(const auto& empty_arm) {
+  void Guards() {
     for (const auto id : order) {
       const auto* block = Get<BlockStmt>(id);
       if (!block || !block->child_count || (!Simple(id) && Row(id).branch != Style::kFlat &&
@@ -3868,9 +3929,7 @@ struct Continuations {
                    facts[no.value].depth >= 2 && !SingleIf(no)) {
           Row(c).branch = Style::kEndThen;
           if (facts[no.value].plain_scope) Row(no).branch = Style::kFlat;
-        // A projected empty alternate belongs to single-arm recovery.
-        // Flipping it first would hide that edge behind an empty then.
-        } else if (SingleIf(yes) && !empty_arm(no) && (!SingleIf(no) || LongerThen(yes,no)))
+        } else if (SingleIf(yes) && (!SingleIf(no) || LongerThen(yes,no)))
           Row(c).branch = Style::kFlipChain;
         else if (block->child_count > 1 && facts[yes.value].terminal && !facts[no.value].terminal && !SingleIf(no) && n->child_count)
           Row(c).branch = Style::kEndThen;
@@ -4950,22 +5009,6 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
   // Only an eligible two-arm decision consumes this proof. Arm blocks
   // have one owner, and the two planning routes are mutually exclusive.
   // Query after indexing all loop tails, regardless of statement ID order.
-  const auto empty_arm = [&](StmtId id) {
-    const auto* block = std::get_if<BlockStmt>(&tree.statements[id.value].statement);
-    if (!block || block->label || bound[block->scope.value] ||
-        tree.scopes[block->scope.value].kind != ScopeKind::kBlock ||
-        Projected(id,bindings,nullish,loops)) return false;
-    for (std::uint32_t i = 0; i < block->child_count; ++i) {
-      const auto child = tree.children[block->first_child+i];
-      if (!bindings.omitted[child.value] && !out.statements[child.value].omit_continue &&
-          !DiscardedInvocationRead(tree,child)) return false;
-    }
-    return true;
-  };
-  const auto plan_arms = [&](StmtId id, const IfStmt& branch) {
-    if (empty_arm(*branch.alternate)) out.statements[id.value].branch = ReadableBranch::kDropElse;
-    else if (empty_arm(branch.consequent)) out.statements[id.value].branch = ReadableBranch::kInvert;
-  };
   const bool generator_dispatch = plain_frame && tree.generator_invocation_end &&
       IsGeneratorCallable(tree.callable) && decisions >= 3;
   const bool ark_retained_cleanup = original && original->iterations && !original->iterations->retained_returns.empty();
@@ -4973,6 +5016,10 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
       std::pmr::vector<Completion>{&scratch}, std::pmr::vector<StmtId>{&scratch},
       std::pmr::vector<StmtId>{&scratch},
       !inline_close && !ark_retained_cleanup && tree.native_capture_slots.empty()};
+  const auto plan_arms = [&](StmtId id, const IfStmt& branch) {
+    if (control.EmptyArm(*branch.alternate)) out.statements[id.value].branch = ReadableBranch::kDropElse;
+    else if (control.EmptyArm(branch.consequent)) out.statements[id.value].branch = ReadableBranch::kInvert;
+  };
   const bool regions = structured && (decisions >= 3 || !tree.labels.empty());
   if (regions) {
     control.facts.resize(count);
@@ -5132,7 +5179,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
       control.SharedJoins(label_uses,removed_uses,run);
     }
     if (!ark_retained_cleanup) control.TailResults();
-    control.Guards(empty_arm);
+    control.Guards();
     for (const auto id : control.order) {
       const auto* b = control.Get<IfStmt>(id);
       if (!b || !b->alternate || !control.Simple(id)) continue;

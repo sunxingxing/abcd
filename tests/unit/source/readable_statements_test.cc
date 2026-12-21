@@ -3458,6 +3458,57 @@ void CheckLiftedAlternative() {
   for (unsigned n : {3U,4U,9U,11U}) ++std::get<BlockStmt>(t.statements[n].statement).first_child;
   Check(!Plan(t).statements[6].omit_break);
 }
+void CheckDetachedTerminalArm() {
+  auto t = Branch(0);
+  for (unsigned parent : {1U,2U,3U,4U,5U,5U,5U})
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
+  t.labels = {{3},{5},{7}};
+  t.children = {{1},{3},{4},{5},{6},{7},{8},{9},{10},{12},{15},{16}};
+  t.expressions = {{TreeLiteral{BooleanLiteral{true}},{0}},
+                   {TreeLiteral{BooleanLiteral{false}},{0}}};
+  t.statements = {{BlockStmt{{1},0,1},{0}}, {LoopStmt{{2},{}},{0}},
+      {BlockStmt{{2},1,2},{0}}, {BlockStmt{{3},3,2,LabelId{0}},{0}},
+      {DebuggerStmt{},{0}}, {BlockStmt{{4},5,2,LabelId{1}},{0}},
+      {ContinueStmt{{1},{}},{0}}, {BlockStmt{{5},7,2,LabelId{2}},{0}},
+      {ReturnStmt{},{0}}, {IfStmt{{0},{11},{}},{0}},
+      {IfStmt{{1},{13},StmtId{14}},{0}}, {BlockStmt{{6},9,1},{0}},
+      {BreakStmt{{7},LabelId{2}},{0}}, {BlockStmt{{7},10,1},{0}},
+      {BlockStmt{{8},11,1},{0}}, {BreakStmt{{5},LabelId{1}},{0}},
+      {BreakStmt{{3},LabelId{0}},{0}}};
+  const auto text = Print(t);
+  Check(text.find("exit") == std::string::npos);
+  Check(text.find("continue;") != std::string::npos && text.find("return;") != std::string::npos &&
+        text.find("debugger;") == text.rfind("debugger;") && text.find("debugger;") != std::string::npos);
+  // A normal effect in place of the relocated continue may fall
+  // through. It must never be used as proof of an abrupt arm.
+  t.statements[6].statement = DebuggerStmt{};
+  const auto open = Print(t);
+  Check(open.find("debugger;") < open.rfind("debugger;"));
+}
+void CheckRestoredTerminalArm() {
+  auto t = Branch(0);
+  for (unsigned parent : {1U,2U,3U,4U,5U,5U})
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
+  t.labels = {{3},{4}};
+  t.children = {{1},{3},{4},{5},{6},{7},{9},{12},{13}};
+  t.expressions = {{TreeLiteral{BooleanLiteral{true}},{0}},
+                   {TreeLiteral{BooleanLiteral{false}},{0}}};
+  t.statements = {{BlockStmt{{1},0,1},{0}}, {LoopStmt{{2},{}},{0}},
+      {BlockStmt{{2},1,1},{0}}, {BlockStmt{{3},2,2,LabelId{0}},{0}},
+      {BlockStmt{{4},4,2,LabelId{1}},{0}}, {DebuggerStmt{},{0}},
+      {IfStmt{{0},{8},{}},{0}}, {DebuggerStmt{},{0}},
+      {BlockStmt{{5},6,1},{0}}, {IfStmt{{1},{10},StmtId{11}},{0}},
+      {BlockStmt{{6},7,1},{0}}, {BlockStmt{{7},8,1},{0}},
+      {BreakStmt{{3},LabelId{0}},{0}}, {BreakStmt{{4},LabelId{1}},{0}}};
+  const auto plan = Plan(t);
+  Check(plan.statements[12].branch == ReadableBranch::kContinue);
+  Check(plan.statements[4].omit_label && plan.statements[13].omit_break);
+  const auto text = Print(t);
+  const auto next = text.find("continue;");
+  const auto miss = text.find("else {",next);
+  Check(text.find("exit") == std::string::npos && next < miss &&
+        miss < text.find("debugger;") && text.find("debugger;") < text.rfind("debugger;"));
+}
 void CheckProjectedTerminalTail() {
   auto t = Branch(0);
   for (unsigned parent : {1U,2U,3U,3U})
@@ -3513,6 +3564,17 @@ void CheckProjectedTerminalTail() {
     Check(printed.find("exit") == std::string::npos && predicate < action && action < split &&
           split < suffix && suffix < printed.find("debugger;") &&
           printed.find("fallback();",suffix+1) == std::string::npos);
+    if (!inverted) {
+      // With no shared jump, preserve the flat chain. The alternative
+      // must remain provisional until its owner actually loses a label.
+      auto chain = variant;
+      chain.statements[8].statement = DebuggerStmt{};
+      // Keep the wrapper so the same region planner runs.
+      chain.statements[9].statement = BreakStmt{{1},LabelId{0}};
+      chain.expressions.resize(3);
+      Check(Plan(chain).statements[2].branch == ReadableBranch::kFlipChain);
+      Check(Print(chain).find("else if (") != std::string::npos);
+    }
     // Without an empty miss edge there are two live alternatives.
     // The existing arm must not be discarded to host the suffix.
     variant.children.push_back({12});
@@ -4274,6 +4336,8 @@ int main(int argc,char**){
  CheckExitLadder();
  CheckGuardAlternatives();
  CheckLiftedAlternative();
+ CheckDetachedTerminalArm();
+ CheckRestoredTerminalArm();
  CheckProjectedTerminalTail();
  CheckMovedAlternative();
  CheckSharedArmContinuation();
