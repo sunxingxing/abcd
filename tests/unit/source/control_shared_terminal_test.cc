@@ -432,6 +432,38 @@ void MixedExitComponents() {
   }
 }
 
+// Both arms of 1 contribute through private prefixes. The abrupt
+// bypass at 5 prevents a true postdominator at 7. Sharing prefix 4
+// instead must leave its ownership to the nearer merge.
+void IndirectContributors() {
+  std::vector<Targets> edges(8);
+  edges[1] = {2,3};
+  edges[2] = {4,5};
+  edges[3] = {6,{}};
+  edges[4] = {7,{}};
+  // A third layout has an independent arm through 2 and an extra
+  // predecessor of 6. Only the arm through 2 supplies the proof.
+  for (const auto layout : {0U,1U,2U}) {
+    const bool shared = layout == 1;
+    edges[0] = {1,layout == 2 ? 6U : 7U};
+    edges[6] = {shared ? 4U : 7U,{}};
+    const auto graph = Graph(edges);
+    std::array<std::uint8_t,8> roots{1};
+    std::array<std::uint32_t,8> counts{};
+    for (const auto& edge : graph.edges) ++counts[edge.target.value];
+    const ControlAnalysisDomain domain(ControlGraphView{graph}, roots, counts);
+    auto proof = ReachingConditions::Analyze(domain, {0}, {7}, std::pmr::get_default_resource());
+    Require(proof && proof->Follow(0,8) == 7);
+    Require(proof->PrivateJoin(1,7) == !shared);
+    Require(!proof->PrivateJoin(1,4) && !proof->PrivateJoin(2,7));
+    Require(!proof->Follow(1,7) && !proof->PrivateJoin(3,7));
+    Require(proof->Affected().size() == (shared ? 1U : 2U));
+    proof->Reset();
+    Require(!proof->PrivateJoin(1,7) && proof->Affected().empty());
+    Require(proof->Extend({0},{7}) && proof->PrivateJoin(1,7) == !shared);
+  }
+}
+
 // Enumerate all forward graphs on five vertices with distinct ordered
 // branches. The oracle enumerates paths, without borrowing DFS summaries.
 void CheckReachingPaths() {
@@ -503,7 +535,23 @@ void CheckReachingPaths() {
       for (unsigned id = 0; id < n; ++id) {
         Require((plan->Follow(id, target) == target) == (!id || (direct[id] && bypass[id])));
         Require((plan->Follow(id, n) == target) == !id);
-        if (region) Require(region->Follow(id,target) == plan->Follow(id,target));
+        Require(!plan->PrivateJoin(id,target));
+        if (!region) continue;
+        Require(region->Follow(id,target) == plan->Follow(id,target));
+        // Independently enumerate paths up to the cut. At least one
+        // contributing arm must be disjoint from every other path.
+        const auto private_hit = [&](auto&& self, unsigned at, bool& unique) -> bool {
+          if (at == target) return true;
+          unique &= indegree[at] == 1;
+          bool reached = false;
+          for (auto to : edges[at]) if (to) reached |= self(self,*to,unique);
+          return reached;
+        };
+        bool left = true, right = true;
+        const bool indirect = id && inside[id] && indegree[id] == 1 && !direct[id] && bypass[id] &&
+            edges[id][1] && private_hit(private_hit,*edges[id][0],left) &&
+            private_hit(private_hit,*edges[id][1],right) && (left || right);
+        Require(region->PrivateJoin(id,target) == indirect);
       }
     }
     if (!has_candidate) continue;
@@ -879,6 +927,7 @@ void Check(std::uint32_t count) {
 }  // namespace
 int main() {
   ConditionalContinuation();
+  IndirectContributors();
   CheckReachingPaths();
   CaptureBoundaries();
   NestedDecisionSlots();
