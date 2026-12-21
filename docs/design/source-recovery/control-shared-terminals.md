@@ -671,3 +671,17 @@ check correctly rejects a source-control rewrite. No normalization/allowance was
 added to hide it. Original-edge TreeFlow/recovery, the independent verifier and
 the Node differentials supply the semantic correspondence for the two changed
 method layouts. The SDK and Node do not execute these fixtures on Ark runtime.
+
+## Catch completion and the projected success edge
+
+NormalExits owns the successor map for the current statement projection.
+For a try without finally, the success store must be its actual normal
+successor. A retired wrapper must have one visible child, no live transfers
+and no scope obligations. Only inert stores into closed private temporaries
+can move inside the protected body.
+
+A catch must bypass that store on every path. A direct exit or a complete
+terminal choice must account for all uses of the owner label. Stage the
+choice IDs and commit only after checking the entire partition. A fallthrough
+arm, competing projection, or different successor preserves the original
+layout. Methods without an eligible handler skip this label scan.
