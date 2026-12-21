@@ -53,6 +53,18 @@ class ControlAnalysisDomain final {
 // and never licenses replaying a predicate or removing its evaluation.
 class ReachingConditions final {
  public:
+  ReachingConditions(const ControlAnalysisDomain& domain, std::pmr::memory_resource* memory)
+      : domain_(domain), graph_(domain.Graph()), rows_(memory), affected_(memory),
+        stack_(memory) {}
+
+  // Drop every committed contribution, including earlier extensions.
+  // Keep the DFS stamps monotonic and reuse storage only in this domain.
+  void Reset() {
+    for (const auto id : affected_) rows_[id.value].role = Role::kNone;
+    affected_.clear();
+    first_affected_ = 0;
+  }
+
   // The caller separately proves single entry, closure under dominance,
   // and lexical ownership. Never expose a partially resolved candidate.
   static std::optional<ReachingConditions> Analyze(const ControlAnalysisDomain& domain,
@@ -104,6 +116,7 @@ class ReachingConditions final {
   }
 
   std::optional<std::uint32_t> Follow(std::uint32_t id, std::uint32_t stop) const {
+    if (rows_.empty()) return {};
     const auto& binding = rows_[id];
     if (binding.role == Role::kHeader) return binding.target;
     // Earlier private joins keep their owners. Only direct, conditional
@@ -134,10 +147,6 @@ class ReachingConditions final {
       all_arms_hit &= (child & kHit) != 0;
     }
   };
-  ReachingConditions(const ControlAnalysisDomain& domain, std::pmr::memory_resource* memory)
-      : domain_(domain), graph_(domain.Graph()), rows_(memory), affected_(memory),
-        stack_(memory) {}
-
   bool Enter(ControlNodeId id, bool header, std::int64_t& balance) {
     if (!header && domain_.Entry(id)) return false;
     auto& row = rows_[id.value];
