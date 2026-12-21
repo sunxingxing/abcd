@@ -73,6 +73,26 @@ continuation. The chosen cut must be exactly the next rank. A different
 landing, competing interior entry or protected site disqualifies the
 combination without losing the independent child candidates.
 
+### Preserving earlier exits
+
+In a projection, a linear chain can consist of phases of a single
+statement. Promoting such a chain ahead of a sibling can separate an
+existing guard from its continuation without closing another decision.
+Only complete branching arms are promoted in projected views.
+
+For a projection with multiple entries, the reverse census also tracks
+whether a candidate continuation follows a straight corridor to a
+completion. These tails may already have a natural early transfer in
+the enclosing loop, handler or function. Leave them with that owner
+instead of nesting the rest of the body under each skipping test.
+Encountering a new branch stops this preference. A terminal arm in a
+decision with a different, continuing sibling is still eligible.
+
+The drained component ownership column stores the terminal ID or absence
+until interval selection. This costs no extra allocation, graph walk or
+edge lookup. It is a choice between layouts, never a proof that a
+return value can move or a cleanup can be elided.
+
 When a join is waiting and both arms are private, the ready walk can
 place a closed terminal arm first. This keeps the other arm from draining
 the join before the terminal arm is placed. It changes only the proposed
