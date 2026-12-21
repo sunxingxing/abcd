@@ -605,6 +605,58 @@ void ProjectedCompletionPreference() {
         std::array{ControlNodeId{0},ControlNodeId{8}},true);
 }
 
+void SiblingDecisionJoins() {
+  const std::array roots{ControlNodeId{0}};
+  for (bool reverse : {false,true}) {
+    // The first arm supplies the outer landing. The second arm must
+    // finish its private sequence before entering that same landing.
+    std::vector<Targets> right{{1,2},{7,{}},{3,4},{4,{}},{5,6},{6,{}},{7,{}},{}};
+    if (reverse) for (auto i : {2,4}) std::swap(right[i][0],right[i][1]);
+    const auto graph = Graph(right);
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.scopes.empty() && layout.decisions == std::vector<ForwardDecisionRegion>{{0,7,true}});
+    Check(layout.local_joins == std::vector<ForwardLocalJoin>{{2,4},{4,6}});
+    Check(plan.nodes[0].next == ControlId{7} && plan.nodes[2].next == ControlId{4} &&
+          plan.nodes[4].next == ControlId{6});
+    Verify(right);
+
+    // Lexical activation keeps the first arm contiguous. Both sides now
+    // own local joins, with a prefix before the first predicate.
+    std::vector<Targets> both{{1,5},{2,{}},{3,4},{4,{}},{8,{}},{6,7},{7,{}},{8,{}},{}};
+    if (reverse) for (auto i : {2,5}) std::swap(both[i][0],both[i][1]);
+    const auto source = Graph(both);
+    const ControlGraphView physical(source);
+    std::vector<ControlVertex> vertices;
+    std::vector<ControlLink> arcs;
+    for (unsigned i = 0; i < physical.NodeCount(); ++i) vertices.push_back(physical.Node({i}));
+    for (unsigned i = 0; i < physical.ArcCount(); ++i) arcs.push_back(physical.Arc({i}));
+    vertices[1].lexical_store = true;
+    const ControlGraphView projected(ControlProjection{source.revision,source.cfg_revision,vertices,arcs});
+    const auto joined = BuildForwardControlView(projected,roots);
+    VerifyForwardControlView(projected,roots,joined);
+    ExecutePlan(source,joined);
+    const auto& selected = joined.forward_regions->layout;
+    Check(selected.scopes.empty() && selected.decisions == std::vector<ForwardDecisionRegion>{{0,8,true}});
+    Check(selected.local_joins == std::vector<ForwardLocalJoin>{{2,4},{5,7}});
+    auto crossed = selected;
+    crossed.local_joins.front().end = 6;
+    Refuses([&] { VerifyForwardLayout(projected,{0},crossed); },ControlError::kInvalidGraph);
+
+    // A blocked second landing must roll back the first arm as well.
+    std::array<std::uint8_t,9> pinned{};
+    pinned[7] = 1;
+    const auto blocked = BuildForwardControlView(projected,roots,{},{},{},pinned);
+    VerifyForwardControlView(projected,roots,blocked);
+    ExecutePlan(source,blocked);
+    Check(blocked.forward_regions->layout.local_joins.empty());
+    Check(blocked.forward_regions->layout.targets[8].has_value());
+  }
+}
+
 void SequentialDecisionJoins() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned count : {2U,5U,32U}) for (bool reverse : {false,true}) {
@@ -1668,6 +1720,7 @@ int main() {
   PrivateTerminalTrees();
   SharedDecisionBoundaries();
   ProjectedCompletionPreference();
+  SiblingDecisionJoins();
   SequentialDecisionJoins();
   NestedDecisionJoins();
   NestedExitDecisionBoundaries();

@@ -77,6 +77,17 @@ A final return or throw also closes the arm. In that case the original
 miss edge alone reaches the sibling. Continuation ownership does not
 depend on the polarity of a test or the numbering of its vertices.
 
+Both arms can have private joins. The first arm is bounded by the
+sibling entry in layout order. If its final edge skips the sibling,
+that edge identifies a possible normal continuation for the second
+arm. The second arm can then consume a sequence of private slices up
+to that continuation. The outer landing remains outside both arms.
+A terminal completion retains its own vertex and supplies no new
+normal destination. Both sets of local joins are staged together
+until the exits agree. An incompatible exit or blocked interior
+discards the candidate without changing the ready order, the
+physical edges or the transfer census.
+
 The verifier independently opens intervals in forward order. It checks
 strict nesting, no earlier entry at the landing, at least two physical
 incoming arcs and no escaping normal edge. The reverse builder installs
