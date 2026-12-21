@@ -758,6 +758,38 @@ void SharedLandingWithEarlierEntry() {
   }
 }
 
+void ClosedDecisionArm() {
+  const std::array roots{ControlNodeId{0}};
+  // Neither child of 3 has a normal exit. A linear prefix separates
+  // the closed decision tree from its owner. The opposite arm owns 12.
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    std::vector<Targets> edges{{1,2},{3,{}},{10,11},{4,5},{6,7},{8,9},
+                               {},{},{},{},{12,{}},{12,{}},{}};
+    for (unsigned i = 0; i < 3; ++i)
+      if (mask & (1U << i)) std::swap(edges[3+i][0],edges[3+i][1]);
+    auto graph = Graph(edges);
+    if (mask & 8) graph.ops[7].operation = analysis::ValueThrow{};
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.order[9] == ControlNodeId{2} && layout.scopes.empty());
+    Check(layout.decisions == std::vector<ForwardDecisionRegion>{{0,9,true},{9,12,true}});
+    for (unsigned i = 6; i <= 9; ++i) Check(!plan.nodes[i].next);
+
+    // An outside entry turns a leaf into a shared completion.
+    edges[10][0] = 7;
+    const auto shared = Graph(edges);
+    const ControlGraphView outside(shared);
+    const auto retained = BuildForwardControlView(outside,roots);
+    VerifyForwardControlView(outside,roots,retained);
+    ExecutePlan(shared,retained);
+    const auto& order = retained.forward_regions->layout.order;
+    Check(std::ranges::find(order,ControlNodeId{2}) < std::ranges::find(order,ControlNodeId{7}));
+  }
+}
+
 void ClosedArmWithPrivateJoin() {
   // The first arm has its own shared tail and an early abrupt exit.
   // Nothing in it can resume at the sibling or any of its descendants.
@@ -1951,6 +1983,7 @@ int main() {
   NestedPrivateLandings();
   DeferredPrivateLanding();
   SharedLandingWithEarlierEntry();
+  ClosedDecisionArm();
   ClosedArmWithPrivateJoin();
   MixedPrivateLanding();
   SiblingDecisionJoins();
