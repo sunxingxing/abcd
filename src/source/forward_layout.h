@@ -11,8 +11,8 @@ struct ForwardScope {
   ControlNodeId target;
   bool operator==(const ForwardScope&) const = default;
 };
-// A contiguous decision tree. All paths terminate or all resume at
-// the exclusive end. Only the root belongs to the enclosing sequence.
+// A contiguous decision tree. All non-abrupt paths resume at one
+// exclusive end. Only the root belongs to the enclosing sequence.
 // Incoming edges from outside to the continuation retain their owner.
 struct ForwardDecisionRegion {
   std::uint32_t first, end;

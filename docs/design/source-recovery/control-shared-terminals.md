@@ -66,19 +66,31 @@ The reverse census tracks each candidate's exclusive end rank, one
 physical continuation identity (or all-terminal completion), and the
 number of internal nonadjacent transfers. It uses drained indegrees
 and scope rows which have not yet been published. A linear site stops
-at a nonprivate successor. Two adjacent arms compose only if they
-agree on the continuation. One arm may be the direct edge to that
+at a nonprivate successor. Adjacent arms compose when all their normal
+paths agree on the continuation. A return or throw contributes no normal
+target. Its original operation and payload stay at the physical site. One arm may be the direct edge to that
 continuation. The chosen cut must be exactly the next rank. A different
 landing, competing interior entry or protected site disqualifies the
 combination without losing the independent child candidates.
+
+When a join is waiting and both arms are private, the ready walk can
+place a closed terminal arm first. This keeps the other arm from draining
+the join before the terminal arm is placed. It changes only the proposed
+lexical order. Taken and fallthrough retain their physical identities.
 
 The enclosing sequence owns the continuation. Its label is retained if
 an earlier source still jumps there. Original branch edges keep their
 taken and fallthrough placements. An arm tail jumping to the cut has
 a join placement and keeps the original edge event, including its copy
 schedule. The plan verifier checks every omitted child against this
-exact destination. In a resuming region, every path must reach the
-cut. A true return or throw is allowed only in an all-terminal region.
+exact destination. A resuming region has at least one physical edge to
+the cut. Every other path ends in a source return or throw. The builder
+propagates both height and normal reachability on a reverse preorder
+stack. The verifier independently follows original arcs in reverse rank
+order using its visitation bytes. An inner guard can move one child to
+lexical follow only if the explicit arm cannot resume. Otherwise even a
+correct mapping of both targets would let the first arm execute the second.
+The resuming root reserves its own follow for the enclosing sequence.
 The ordinary guard-chain pass can consume a verified direct body only
 after checking its physical skip destination, lexical activation,
 expression ownership, evaluation order and edge assignments.
