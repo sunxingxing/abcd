@@ -4389,7 +4389,11 @@ class TreePrinter {
       if(program) {
         Append("{\n");Run(Indent{at.depth+1});Push(std::string_view("}"));Push(Indent{at.depth});
         if(const auto transfer=Nullish().statement_transfers[at.id.value]) {
-          Push(std::string_view("\n"));Push(Statement{*transfer,at.depth+1});Push(Indent{at.depth+1});
+          if (Variables().readable.statements[transfer->value].omit_break) {
+            Push(ElideStatement{*transfer});
+          } else {
+            Push(std::string_view("\n"));Push(Statement{*transfer,at.depth+1});Push(Indent{at.depth+1});
+          }
         }
       }
       Push(std::string_view(program ? ";\n" : ";"));

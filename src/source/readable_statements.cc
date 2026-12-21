@@ -129,6 +129,44 @@ struct Continuations {
   }
   bool Clear(StmtId id) const { return !Projected(id, bindings, nullish, loops); }
   ReadableStatement& Row(StmtId id) const { return out.statements[id.value]; }
+  // A projected optional call can own a contiguous suffix of its
+  // enclosing list as well as both raw branches. Its retained transfer
+  // runs after the call on every normal path. Only the unprojected
+  // lexical successor can prove that this transfer is redundant.
+  void ProgramTail(const BlockStmt& list, StmtId last, StmtId successor) {
+    if (nullish.statement_transfers.empty() || nullish.statement_omitted_by.empty()) return;
+    const auto root = nullish.statement_omitted_by[last.value].value_or(last);
+    const auto transfer = nullish.statement_transfers[root.value];
+    if (!transfer || nullish.statement_omitted_by[root.value] ||
+        nullish.statement_omitted_by[transfer->value] != root ||
+        nullish.statement_forms[root.value] != NullishStatementForm::kProgram ||
+        !nullish.statement_projections[root.value] ||
+        (!nullish.guarded_call_completions.empty() && nullish.guarded_call_completions[root.value])) return;
+    const auto* jump = Get<BreakStmt>(*transfer);
+    if (!jump || !jump->label || jump->target != successor || !Get<BlockStmt>(successor)) return;
+    // Require the owner in this list. A projected descendant of a
+    // different block cannot inherit its surrounding program's exit.
+    for (auto i = list.child_count; i; --i) {
+      const auto child = At(list,i-1);
+      if (child == root) {
+        Row(*transfer).omit_break = true;
+        return;
+      }
+      if (nullish.statement_omitted_by[child.value] != root &&
+          !BoundaryOnlyExpression(tree,bindings,nullish,loops,child)) return;
+    }
+  }
+
+  bool RetiredProgramEdge(StmtId edge, const BreakStmt& jump) const {
+    if (nullish.statement_omitted_by.empty() || nullish.statement_transfers.empty()) return false;
+    const auto owner = nullish.statement_omitted_by[edge.value];
+    if (!owner) return false;
+    const auto selected = nullish.statement_transfers[owner->value];
+    if (!selected || !Row(*selected).omit_break) return false;
+    const auto* representative = Get<BreakStmt>(*selected);
+    return representative && representative->target == jump.target && representative->label == jump.label;
+  }
+
   bool Hidden(StmtId id) const {
     return BindingElidesExpression(tree, bindings, id);
   }
@@ -5087,7 +5125,8 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
     if(const auto* exit=std::get_if<BreakStmt>(&node);exit&&exit->label){
       if (regions) control.transfers.push_back(at.id);
       ++label_uses.at(exit->label->value);
-      if (exit->target == at.fallthrough && branches.Clear(at.id)) {
+      if ((exit->target == at.fallthrough && branches.Clear(at.id)) ||
+          control.RetiredProgramEdge(at.id,*exit)) {
         out.statements[at.id.value].omit_break = true;
         ++removed_uses.at(exit->label->value);
       }
@@ -5145,6 +5184,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
         successor = candidate;
     }
     const auto site = successor != no_iteration && list ? completion_site(*list) : std::nullopt;
+    if (site && transparent) control.ProgramTail(*list,*site,successor);
     StatementChildren(tree, at.id, [&](StmtId child) {
       RequireTree(stack.size() < count, TreeStructureError::kOwnership);
       if (ark_retained_cleanup)

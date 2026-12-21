@@ -15,7 +15,7 @@ namespace {
 void Check(bool value,const std::source_location at=std::source_location::current()){if(!value){std::cerr<<at.line()<<": check failed\n";std::abort();}}
 enum class Adverse { kNone,kDifferentExit,kExtraEffect,kLaterRead,kSharedEntry };
 enum class CopyTail { kNone, kEquivalent, kSharedNullRoutes, kDifferentValue, kEscapingRead };
-enum class TransferScope { kLoop, kSwitch, kSwitchFallthrough, kFunction };
+enum class TransferScope { kLoop, kSwitch, kSwitchFallthrough, kFunction, kBlock, kBlockSkip };
 enum class ArgumentSetup { kInline, kSaved, kOverwriteCallee };
 enum class Completion { kLoopOrSwitch, kReturn, kThrow, kSavedReturn };
 struct Syntax {
@@ -44,14 +44,15 @@ struct Syntax {
     tree.body=S(BlockStmt{{1},0,0});if (!function) loop=S(LoopStmt{{}});
     const auto declaration=S(DeclarationStmt{{3},{}});
     const bool selection = flow == TransferScope::kSwitch || flow == TransferScope::kSwitchFallthrough;
-    if (selection) tree.labels.push_back(loop);
+    const bool labeled_block = flow == TransferScope::kBlock || flow == TransferScope::kBlockSkip;
+    if (selection || labeled_block) tree.labels.push_back(loop);
     const auto transfer = [&](bool different = false) {
       if (completion != Completion::kLoopOrSwitch) {
         const auto value = E(SymbolExpr{{different ? 1u : 2u}});
         return completion == Completion::kReturn ? S(ReturnStmt{value}) : S(ThrowStmt{value});
       }
       if (different) return selection ? S(ReturnStmt{}) : S(BreakStmt{loop,{}});
-      return selection ? S(BreakStmt{loop,LabelId{0}}) : S(ContinueStmt{loop,{}});
+      return selection || labeled_block ? S(BreakStmt{loop,LabelId{0}}) : S(ContinueStmt{loop,{}});
     };
     std::vector<StmtId> declarations{declaration};
     std::optional<SymbolId> state, escaping;
@@ -159,7 +160,15 @@ struct Syntax {
       if(adverse==Adverse::kSharedEntry)body[0]=S(IfStmt{Invoke(2),B({body[0]}),{}});
       if(split)body.push_back(B(suffix));else body.insert(body.end(),suffix.begin(),suffix.end());
     }
-    if (selection) {
+    if (labeled_block) {
+      if (flow == TransferScope::kBlockSkip)
+        body = {S(IfStmt{Invoke(2),B(body),{}}),S(DebuggerStmt{})};
+      const ScopeId scope{static_cast<std::uint32_t>(tree.scopes.size())};
+      tree.scopes.push_back({ScopeKind::kBlock,{}});
+      tree.statements[loop.value].statement = BlockStmt{scope,static_cast<std::uint32_t>(tree.children.size()),
+          static_cast<std::uint32_t>(body.size()),LabelId{0}};
+      tree.children.insert(tree.children.end(),body.begin(),body.end());
+    } else if (selection) {
       const auto matches = E(BinaryExpr{analysis::BinaryOperator::kStrictEqual,
           E(SymbolExpr{{2}}),E(TreeLiteral{BooleanLiteral{true}})});
       const auto first = S(SwitchCaseStmt{matches,B(body)});
@@ -171,6 +180,7 @@ struct Syntax {
     }
     if (function) declarations.insert(declarations.end(), body.begin(), body.end());
     else declarations.push_back(loop);
+    if (labeled_block) declarations.push_back(S(ReturnStmt{}));
     if (state) declarations.push_back(S(ReturnStmt{E(SymbolExpr{escaping.value_or(*state)})}));
     auto& root_block=std::get<BlockStmt>(tree.statements[tree.body.value].statement);
     root_block.first_child=static_cast<std::uint32_t>(tree.children.size());root_block.child_count=static_cast<std::uint32_t>(declarations.size());
@@ -199,6 +209,31 @@ struct Syntax {
 };
 }
 int main(int argc,char**) {
+  // A projected optional call owns several original breaks. Only
+  // remove its representative when the list has the same normal exit.
+  for (bool reverse : {false,true}) for (bool skip : {false,true}) {
+    Syntax syntax(1,false,false,reverse,Adverse::kNone,CopyTail::kNone,0,
+                  skip ? TransferScope::kBlockSkip : TransferScope::kBlock);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+    const auto transfer = plan.statement_transfers[syntax.root.value];
+    Check(transfer.has_value());
+    std::ostringstream text;
+    auto printed = PrintFunctionTree(syntax.tree,text);
+    Check(std::holds_alternative<PrintedFunction>(printed));
+    const auto& positions = std::get<PrintedFunction>(printed);
+    const auto range = positions.statements[transfer->value];
+    const auto source = text.str();
+    Check(source.find("?.(") != std::string::npos);
+    Check((source.find("exit0:") != std::string::npos) == skip);
+    if (skip) {
+      Check(source.substr(range.begin,range.end-range.begin) == "break exit0;");
+      Check(range.end < source.find("debugger;"));
+    } else {
+      Check(range.begin == range.end && positions.statement_extents[transfer->value] == GeneratedExtent::kBoundary);
+      Check(positions.expressions[syntax.call.value].end <= range.begin);
+    }
+  }
   // The nullish and invocation paths use distinct private return slots.
   // A changed completion or observable operation must defeat coalescing.
   for (const auto adverse : {Adverse::kNone, Adverse::kDifferentExit, Adverse::kExtraEffect}) {
