@@ -207,7 +207,7 @@ struct PostfixSpine {
   bool statement_start = false;
 };
 struct StagedMemberReference { ExprId expression; };
-enum class BlockForm : std::uint8_t { kBraced, kList, kElseIf, kSuffix };
+enum class BlockForm : std::uint8_t { kBraced, kList, kElseIf, kSuffix, kDecisionArm, kDecisionSuffix };
 struct Statement {
   StmtId id;
   std::size_t depth;
@@ -4609,13 +4609,15 @@ class TreePrinter {
       predicate(inverse);
       return;
     }
-    if (rewrite == ReadableBranch::kFlipChain) {
+    if (rewrite == ReadableBranch::kFlipChain || rewrite == ReadableBranch::kRelocatedElseIf) {
+      const bool inverse = rewrite == ReadableBranch::kFlipChain || row.exit_in_alternate;
       Append("if (");
-      Push(Statement{node.consequent, at.depth, BlockForm::kElseIf});
+      const auto form = rewrite == ReadableBranch::kFlipChain ? BlockForm::kElseIf : BlockForm::kDecisionArm;
+      Push(Statement{inverse ? node.consequent : *node.alternate, at.depth, form});
       Push(std::string_view(" else "));
-      Push(Statement{*node.alternate, at.depth});
+      Push(Statement{inverse ? *node.alternate : node.consequent, at.depth});
       Push(std::string_view(") "));
-      predicate(true);
+      predicate(inverse);
       return;
     }
     if (rewrite == ReadableBranch::kMatchTest || rewrite == ReadableBranch::kMatchNext ||
@@ -5517,7 +5519,8 @@ class TreePrinter {
     }
     const auto tail = Loops().tail_starts[at.id.value];
     const auto end = Variables().readable.statements[at.id.value].Detached() &&
-        at.form != BlockForm::kSuffix ? 1U : tail.value_or(block.child_count);
+        at.form != BlockForm::kSuffix && at.form != BlockForm::kDecisionSuffix
+        ? 1U : tail.value_or(block.child_count);
     const bool elements = StaticBody() && !static_sequences_.empty() && static_sequences_[at.id.value];
     const bool root = elements || (ProgramBody() && at.id == Tree().body) || at.form!=BlockForm::kBraced;
     if (at.index) {
@@ -5711,7 +5714,13 @@ class TreePrinter {
       }
       return;
     }
-    if (at.form==BlockForm::kElseIf) {
+    if (at.form == BlockForm::kDecisionArm) {
+      Result().statements[child.value].begin = written_;
+      Push(EndStatement{child});
+      Push(BlockCursor{Variables().readable.continuation[child.value],1,at.depth,BlockForm::kDecisionSuffix});
+      return;
+    }
+    if (at.form == BlockForm::kElseIf || at.form == BlockForm::kDecisionSuffix) {
       if (Variables().readable.statements[at.id.value].branch == ReadableBranch::kCaseList &&
           at.index + 1 < end && Variables().readable.statements[child.value].next_case &&
           !std::get<IfStmt>(Tree().statements[child.value].statement).alternate)
