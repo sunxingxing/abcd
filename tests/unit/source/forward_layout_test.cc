@@ -605,6 +605,69 @@ void ProjectedCompletionPreference() {
         std::array{ControlNodeId{0},ControlNodeId{8}},true);
 }
 
+void SequentialDecisionJoins() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned count : {2U,5U,32U}) for (bool reverse : {false,true}) {
+    const auto end = 2*count+2;
+    std::vector<Targets> edges(end+1);
+    edges[0] = {1,end};
+    for (unsigned i = 1; i < end-1; i += 2) {
+      edges[i] = {i+1,i+2};
+      if (reverse) std::swap(edges[i][0],edges[i][1]);
+      edges[i+1] = {i+2,{}};
+    }
+    edges[end-1] = {end,{}};
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.scopes.empty() && layout.decisions.size() == 1 &&
+          layout.decisions.front() == ForwardDecisionRegion{0,end,true} &&
+          layout.local_joins.size() == count);
+    for (unsigned i = 0; i < count; ++i) {
+      Check(layout.local_joins[i] == ForwardLocalJoin{2*i+1,2*i+3});
+      Check(plan.nodes[2*i+1].next == ControlId{2*i+3});
+    }
+    // A late barrier must not publish any speculative local join.
+    std::vector<std::uint8_t> pinned(edges.size());
+    pinned[end-1] = 1;
+    const auto blocked = BuildForwardControlView(view,roots,{},{},{},pinned);
+    VerifyForwardControlView(view,roots,blocked);
+    ExecutePlan(graph,blocked);
+    Check(blocked.forward_regions->layout.local_joins.empty() &&
+          blocked.forward_regions->layout.targets[end].has_value());
+    if (count <= 5) Verify(edges);
+  }
+  // One path returns before the first join. The others reach the
+  // second test exactly once and then the outer continuation.
+  const std::vector<Targets> mixed{{1,7},{2,4},{3,4},{},{5,6},{6,{}},{7,{}},{}};
+  const auto graph = Graph(mixed);
+  const ControlGraphView view(graph);
+  const auto plan = BuildForwardControlView(view,roots);
+  VerifyForwardControlView(view,roots,plan);
+  ExecutePlan(graph,plan);
+  Check(plan.forward_regions->layout.local_joins ==
+        std::vector<ForwardLocalJoin>{{1,4},{4,6}});
+  Verify(mixed);
+  // A lexical store drains its private work before the queued sibling.
+  // The join at 5 returns, so 6 is reached only by the miss at 2.
+  const auto terminal = Graph({{1,7},{2,{}},{6,3},{4,5},{5,{}},{},{},{}});
+  const ControlGraphView physical(terminal);
+  std::vector<ControlVertex> vertices;
+  std::vector<ControlLink> arcs;
+  for (unsigned i = 0; i < physical.NodeCount(); ++i) vertices.push_back(physical.Node({i}));
+  for (unsigned i = 0; i < physical.ArcCount(); ++i) arcs.push_back(physical.Arc({i}));
+  vertices[1].lexical_store = true;
+  const ControlGraphView projected(ControlProjection{terminal.revision,terminal.cfg_revision,vertices,arcs});
+  const auto guarded = BuildForwardControlView(projected,roots);
+  VerifyForwardControlView(projected,roots,guarded);
+  ExecutePlan(terminal,guarded);
+  Check(guarded.forward_regions->layout.local_joins == std::vector<ForwardLocalJoin>{{3,5}});
+  Check(guarded.nodes[2].next == ControlId{6} && guarded.nodes[3].next == ControlId{5});
+}
+
 void NestedDecisionJoins() {
   // A linear prefix is evaluated only on entry into the outer arm.
   // Its final predicate owns the join, independent of block numbering.
@@ -1605,6 +1668,7 @@ int main() {
   PrivateTerminalTrees();
   SharedDecisionBoundaries();
   ProjectedCompletionPreference();
+  SequentialDecisionJoins();
   NestedDecisionJoins();
   NestedExitDecisionBoundaries();
   IndependentValueBoundaries();

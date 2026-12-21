@@ -443,29 +443,43 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       else other = child;
     }
     if (eligible) {
-      // Compose a closed arm with its own continuation before the
-      // enclosing fork rejoins. Every earlier source must be inside
-      // the arm. Topological order excludes any later outside entry.
-      // A capture, pinned vertex or nested anchor cannot own a slice.
+      // Compose a sequence of private decisions up to the outer miss.
+      // Every step consumes a nonempty slice in increasing rank order.
+      // Only a fully closed sequence may publish its nested joins.
       if (node.arc_count == analysis::kMaxNormalSuccessors && body.end > at + 1 &&
-          body.end < position[other.value] && body.exit == result.order[body.end]) {
-        const auto earliest = result.next_opening[body.exit.value];
-        const auto tail = slice(body.end);
-        if (earliest && earliest->value > at && tail.end == position[other.value] &&
-            tail.exit == other && (!separate_completions || !linear_completion[body.exit.value])) {
-          // A straight prefix belongs to the hit arm, before its
-          // decision. These runs are disjoint: each starts immediately
-          // after a fork and every prefix node has one predecessor.
-          auto fork = at + 1;
+          body.end < position[other.value]) {
+        const auto stop = position[other.value];
+        auto start = at + 1;
+        // The result column is idle until interval selection. Reuse
+        // its capacity to stage a whole candidate, including rollback.
+        auto& staged = result.local_joins;
+        while (body.end < stop && body.exit == result.order[body.end]) {
+          const auto earliest = result.next_opening[body.exit.value];
+          if (!earliest || earliest->value < start ||
+              (separate_completions && linear_completion[body.exit.value])) break;
+          const auto tail = slice(body.end);
+          if (!tail.end || tail.end > stop) break;
+          // A linear prefix remains before the decision. The next
+          // segment begins at the landing, never at a skipped effect.
+          auto fork = start;
           while (fork < body.end && graph.Successors(result.order[fork]).arc_count == 1) ++fork;
-          if (fork < body.end && earliest->value >= fork) {
-            local_fork[body.end] = {fork};
-            has_local_forks = true;
-            body.end = tail.end;
-            body.exit = other;
-            body.transfers += tail.transfers;
-          }
+          if (fork == body.end || earliest->value < fork) break;
+          staged.push_back({fork,body.end});
+          start = body.end;
+          body.end = tail.end;
+          body.exit = tail.exit;
+          body.transfers += tail.transfers;
         }
+        if (body.end == stop && (body.exit == other || body.exit == terminal_exit)) {
+          // An entirely abrupt hit cannot execute the sibling. Retain
+          // it as a guard and leave the sibling in the outer sequence.
+          body.exit = other;
+          for (auto join : staged) local_fork[join.end] = {join.first};
+          has_local_forks = true;
+        } else {
+          body.end = 0;
+        }
+        staged.clear();
       }
       if (!node.arc_count) {
         if (!node.IsSourceTerminal()) body.end = 0;

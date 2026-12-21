@@ -68,6 +68,15 @@ publish sparse pairs of ranks in ForwardLayout, in increasing closing order.
 These ranks are valid only for this projection and order. Loop translation
 copies them with the order.
 
+An arm can contain several consecutive forks. Each landing starts the
+next slice, so the preceding decision closes before any test there. The
+reverse census stages the pairs in the unused output vector and advances
+by a full slice on every step. If an outside edge or barrier prevents the
+chain from reaching the outer boundary, no staged pair is published.
+A final return or throw also closes the arm. In that case the original
+miss edge alone reaches the sibling. Continuation ownership does not
+depend on the polarity of a test or the numbering of its vertices.
+
 The verifier independently opens intervals in forward order. It checks
 strict nesting, no earlier entry at the landing, at least two physical
 incoming arcs and no escaping normal edge. The reverse builder installs
