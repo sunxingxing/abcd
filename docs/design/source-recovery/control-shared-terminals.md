@@ -548,6 +548,32 @@ original order. Independent plans remain available for rejected sets.
 This needs no new traversal of the statement tree. No condition moves
 between the protected body, handler and cleanup.
 
+### Diagnostic evidence for retained labels
+
+Configure a separate build with `-DABCD_TRACE_EXIT_RECOVERY=ON`. The
+default build excludes both the evidence vector and the emission hook.
+Use the ordinary build for measurements. The diagnostic build writes
+one `abcd.exit` line to stderr when rendering a labelled block. It
+does not change the generated source. Keep each ABC's trace separate.
+
+* `method`, `owner`, `stmt` and `label` identify the method offset,
+  function owner, block and numeric label. `offset` is the byte position
+  in this printer invocation, which may be a fragment or counting sink.
+  Repeated rendering is possible. Count actual declarations in exported
+  files and match them to evidence, never count trace lines as labels.
+* `guard` records the independent nested-guard proposal. An inactive
+  pass, protected transfer restriction, incompatible layout, absent tail
+  and incomplete edge census are separate outcomes. `required` is the
+  number of outstanding references on entry. `staged` counts steps
+  before the independent proposal is committed or discarded.
+* `group` is the outer block ID of the joint candidate or -1 if none
+  was staged. `joint` counts contributions for this physical label
+  before dependency rollback. `remaining` is the final signed difference
+  after later forwarding and retirement. A negative count indicates
+  an accounting defect. A new forwarded reference can appear after
+  the guard pass. These fields establish local proof outcomes, not
+  irreducibility or a unique cause in earlier CFG analysis.
+
 ## Nested continuation proofs and layout selection
 
 The control domain owns one immutable view, one root bitmap and its

@@ -2606,6 +2606,19 @@ struct Continuations {
                     std::pmr::vector<std::uint32_t>& removed,
                     std::pmr::vector<StmtId>& pending, GuardList& tests,
                     std::span<StmtId> links, std::pmr::vector<StmtId>& members) {
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+    using Guard = ReadableStatements::ExitEvidence::Guard;
+    for (const auto id : tree.labels) {
+      const auto* block = Get<BlockStmt>(id);
+      if (!block || !block->label) continue;
+      const auto key = block->label->value;
+      auto& evidence = out.exit_evidence[key];
+      if (removed[key] >= uses[key]) continue;
+      evidence.required = uses[key] - removed[key];
+      evidence.guard = !protected_transfers ? Guard::kProtected :
+          !Simple(id) ? Guard::kLayout : Guard::kNoTail;
+    }
+#endif
     if (!protected_transfers) return;
     // Only labels retired before this pass are transparent. A live
     // label remains a separate worklist root even if its own guards
@@ -2634,9 +2647,15 @@ struct Continuations {
       // its condition outside the try and join only siblings in one list.
       const auto required = uses[key] - removed[key];
       const auto found = tests.size() - start;
-      if ((found && found < required && block->child_count > 1 &&
-           !CollectGuards(target,block,target,tests,true)) || tests.size()-start != required)
-        tests.resize(start);
+      const bool eligible = !found || found >= required || block->child_count <= 1 ||
+          CollectGuards(target,block,target,tests,true);
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+      auto& evidence = out.exit_evidence[key];
+      evidence.staged = static_cast<std::uint32_t>(tests.size() - start);
+      evidence.guard = !eligible ? Guard::kLayout :
+          evidence.staged == required ? Guard::kComplete : Guard::kIncomplete;
+#endif
+      if (!eligible || tests.size()-start != required) tests.resize(start);
     }
 
     // Preserve complete independent plans in the scratch prefix. Do
@@ -2667,6 +2686,14 @@ struct Continuations {
         const auto label = Get<BlockStmt>(id)->label->value;
         return removed[label] == uses[label];
       });
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+      for (const auto id : members) {
+        const auto label = Get<BlockStmt>(id)->label->value;
+        auto& evidence = out.exit_evidence[label];
+        evidence.group = target;
+      }
+      for (const auto& step : joint) ++out.exit_evidence[Get<BreakStmt>(step.edge)->label->value].joint;
+#endif
       if (complete) CommitGuards(joint);
       else CommitPartialGuards(joint,members,links,uses,removed);
     }
@@ -5288,6 +5315,9 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
   ReadableStatements out;
   const auto count = tree.statements.size();
   out.statements.resize(count);
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+  out.exit_evidence.resize(tree.labels.size());
+#endif
   PhaseArena scratch;
   std::pmr::vector<std::uint32_t> reads{&scratch}, writes{&scratch};
   std::pmr::vector<std::uint8_t> captured{&scratch};
@@ -5776,6 +5806,10 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
   }
   if (regions && !label_uses.empty() && !ark_retained_cleanup)
     control.RetireAbruptJoins(label_uses,removed_uses,tails,has_loop);
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+  for (std::size_t i = 0; i < label_uses.size(); ++i)
+    out.exit_evidence[i].remaining = static_cast<long long>(label_uses[i]) - removed_uses[i];
+#endif
   CollectReceiverInitializers(tree, bindings, nullish, loops, out);
   return out;
 }

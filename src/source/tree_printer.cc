@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "predicate_projection.h"
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+#include <cstdio>
+#endif
 #include "../phase_arena.h"
 #include "static_elements.h"
 #include "record_close_frames.h"
@@ -3691,6 +3694,25 @@ class TreePrinter {
     }
     if(at.block!=BlockForm::kBraced){Push(BlockCursor{at.id,0,at.depth,at.block});return;}
     if (node.label && !Variables().readable.statements[at.id.value].omit_label) {
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+      const auto& evidence = Variables().readable.exit_evidence.at(node.label->value);
+      using Guard = ReadableStatements::ExitEvidence::Guard;
+      const char* reason = "inactive";
+      switch (evidence.guard) {
+        case Guard::kInactive: break;
+        case Guard::kProtected: reason = "protected"; break;
+        case Guard::kLayout: reason = "layout"; break;
+        case Guard::kNoTail: reason = "no_tail"; break;
+        case Guard::kIncomplete: reason = "incomplete"; break;
+        case Guard::kComplete: reason = "complete"; break;
+      }
+      std::fprintf(stderr, "abcd.exit method=%u owner=%u stmt=%u label=%u offset=%zu "
+          "guard=%s required=%u staged=%u group=%lld joint=%u remaining=%lld\n",
+          Tree().method.value, Tree().owner.value, at.id.value, node.label->value, written_,
+          reason, evidence.required, evidence.staged,
+          evidence.group ? static_cast<long long>(evidence.group->value) : -1LL,
+          evidence.joint, evidence.remaining);
+#endif
       Label(*node.label); Append(": ");
     }
     if (node.label && at.list_item && Variables().readable.statements[at.id.value].omit_label &&

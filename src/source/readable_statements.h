@@ -69,6 +69,19 @@ struct ReadableStatement {
   bool operator==(const ReadableStatement&) const = default;
 };
 struct ReadableStatements {
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+  // Indexed by the physical label, never by its temporary group owner.
+  struct ExitEvidence {
+    enum class Guard { kInactive, kProtected, kLayout, kNoTail, kIncomplete, kComplete };
+    Guard guard = Guard::kInactive;
+    std::uint32_t required = 0, staged = 0;
+    std::optional<StmtId> group;
+    std::uint32_t joint = 0;
+    long long remaining = 0;
+    bool operator==(const ExitEvidence&) const = default;
+  };
+  std::vector<ExitEvidence> exit_evidence;
+#endif
   std::vector<ReceiverInitializer> receivers;
   std::vector<StmtId> receiver_declarations;
   std::vector<ReadableStatement> statements;
