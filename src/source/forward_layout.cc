@@ -28,6 +28,10 @@ class NestedExitIndex {
     }
   }
 
+  bool IsAnchor(ControlNodeId id) const {
+    return !first_.empty() && first_[id.value] != 0;
+  }
+
   template <typename Visit>
   void Targets(ControlNodeId anchor, Visit visit) const {
     if (first_.empty()) return;
@@ -149,7 +153,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // A closed terminal tree can be emitted contiguously without moving
   // a join or changing the relative order of any outside predecessor.
   // Explicit lexical and cleanup orders always take precedence.
-  const bool terminal_regions = exits.empty() && !scope && groups.offsets.empty();
+  // A nested transfer fixes the ready order, but does not forbid
+  // contracting a disjoint interval in that already established order.
+  const bool direct_regions = !scope && groups.offsets.empty();
+  const bool terminal_regions = direct_regions && exits.empty();
   enum Terminal : std::uint32_t { kUnknown, kBlocked, kTree, kLinear, kSelected };
   // Before assignment position is scratch. A unique unvisited predecessor
   // chain from a ready branch cannot enter a cycle. Cache both acceptance
@@ -369,8 +376,11 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   for (auto at = static_cast<std::uint32_t>(size); at-- > 0;) {
     const auto id=result.order[at];const auto node=graph.Node(id);
     const auto require_label = [&](std::uint32_t target) { first[target] = at; };
-    const bool eligible = terminal_regions && !blocked(id) && node.arc_count <= analysis::kMaxNormalSuccessors &&
-        ControlCompletions(node).AllowsLinearRegion(node);
+    // Anchors own their original labels. A nested landing already
+    // contributes to the physical entry census, so an interior with
+    // both a local arc and a nested entry cannot be absorbed.
+    const bool eligible = direct_regions && !blocked(id) && !nested.IsAnchor(id) &&
+        node.arc_count <= analysis::kMaxNormalSuccessors && ControlCompletions(node).AllowsLinearRegion(node);
     Slice body{at + 1,0,terminal_exit};
     ControlNodeId other{};
     for(std::uint32_t i=0;i<node.arc_count;++i) {
@@ -500,7 +510,6 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
   std::size_t depth=0,arcs=0,transfers=0,tree=0;
   std::uint32_t tree_end = 0;
   bool resumes = false, reached_exit = false;
-  Require(exits.empty() || layout.decisions.empty());
   for(std::uint32_t i=0;i<size;++i) {
     const auto id=layout.order[i];
     if(i==components[component].first+components[component].count){Require(!depth);++component;}
