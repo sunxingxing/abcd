@@ -758,6 +758,39 @@ void SharedLandingWithEarlierEntry() {
   }
 }
 
+void NestedOpenCuts() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 32; ++mask) {
+    // 10 and 11 already have one incoming edge when 2 becomes ready.
+    // Neither owns any part of the inner diamond or its landing at 9.
+    std::vector<Targets> edges{{1,11},{2,10},{3,4},{5,6},{7,8},{9,{}},{9,{}},
+                               {9,{}},{9,{}},{10,{}},{11,{}},{}};
+    for (unsigned i = 0; i < 5; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.scopes.empty() && layout.decisions == std::vector<ForwardDecisionRegion>{{0,11,true}});
+    Check(layout.local_joins == std::vector<ForwardLocalJoin>{{2,9},{1,10}});
+    Check(layout.order[3].value == *edges[2][0] && layout.order[6].value == *edges[2][1]);
+    for (unsigned i = 0; i < 3; ++i) Check(plan.nodes[i].next == ControlId{11-i});
+
+    // Move an outer input inside one private arm. It is no longer
+    // legal to absorb that arm on the strength of the remaining edges.
+    edges[0][mask & 1 ? 0 : 1] = 5;
+    const auto crossed = Graph(edges);
+    const ControlGraphView physical(crossed);
+    const auto retained = BuildForwardControlView(physical,roots);
+    VerifyForwardControlView(physical,roots,retained);
+    ExecutePlan(crossed,retained);
+    const auto& changed = retained.forward_regions->layout;
+    Check(changed.order[3].value == *edges[2][0] && changed.order[4].value == *edges[2][1]);
+  }
+}
+
 void ClosedArmBeforeOpenCut() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 16; ++mask) {
@@ -2047,6 +2080,7 @@ int main() {
   NestedPrivateLandings();
   DeferredPrivateLanding();
   SharedLandingWithEarlierEntry();
+  NestedOpenCuts();
   ClosedArmBeforeOpenCut();
   ClosedDecisionArm();
   ClosedArmWithPrivateJoin();

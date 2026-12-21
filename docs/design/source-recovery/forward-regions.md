@@ -7,7 +7,7 @@ structured, forwarding and switch recovery.
 
 Before building a statement tree, the normal layout checks whether the
 ready queue would interleave the first fork with its sibling. With no
-unrelated ready work or unrelated pending joins, summarize each private subtree by
+unrelated ready work, summarize each private subtree by
 its first shared destination and the number of physical edges entering it.
 At a vertex with multiple inputs the summary normally stops. When a
 private prefix accounts for every incoming edge, compose the cached
@@ -31,6 +31,14 @@ earlier arrival is allowed only at that exclusive boundary. It may keep
 an outer label if its source cannot join the decision. Interior summaries
 always use the immutable indegree, even when only one input remains.
 More than one landing edge proves a fork behind a linear evaluation prefix.
+
+Outer joins can wait for inputs while an inner region is reduced. Their
+number is irrelevant to the local proof. A pending vertex has at least
+one predecessor outside the unplaced subtree, so its full indegree
+cannot be supplied by a private interior. Only the exclusive landing
+uses the remaining count. A path reaching a different pending vertex
+exposes a second destination and prevents the contraction. This also
+keeps an earlier physical edge into either arm visible.
 
 If the first arm owns a private join and all its paths then return or
 throw, its normal edge count is zero. Keep that arm contiguous and use
