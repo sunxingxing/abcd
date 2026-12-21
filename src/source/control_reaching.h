@@ -202,7 +202,11 @@ class ReachingConditions final {
     if (domain_.Indexed()) {
       balance += node.arc_count;
       frame.single_entry = !header && domain_.Incoming(id) == 1;
-      frame.private_branch = frame.single_entry && node.arc_count == analysis::kMaxNormalSuccessors;
+      // The predicate may itself be a join. The enclosing census owns
+      // every path into it. Only its outgoing arm needs an exclusive
+      // entry to witness separation up to this cut. Keep single_entry
+      // strict when exporting this subtree to an enclosing predicate.
+      frame.private_branch = !header && node.arc_count == analysis::kMaxNormalSuccessors;
     }
     row.query = query_;
     row.outcome = kPending;

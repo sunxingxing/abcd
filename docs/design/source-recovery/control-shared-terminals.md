@@ -1,5 +1,23 @@
 # Shared abrupt tails and control ownership
 
+## A merge can also be a predicate
+
+Before tree construction, reaching conditions distinguish the edges
+entering a test from those entering its arms. A diamond may converge
+on a test with several predecessors. The enclosing region must account
+for every incoming edge and reject additional entries. The test can
+then use the enclosing stop when both arms reach it, an abrupt bypass
+exists, and at least one arm has no other entry before the stop. This
+proof applies only at that stop and cannot replace a nearer join.
+The merged test remains a single evaluation. Its multiple predecessors
+still prevent it from serving as a private arm of the earlier diamond.
+
+The existing bottom-up traversal carries both facts. No new graph or
+predecessor walk is required. The independent small-graph oracle counts
+external edges into each arm, including edges from the opposite arm.
+The fixture mirrors both diamonds and distinguishes a shared prefix
+before the stop from a shared predicate at the start.
+
 ## Consuming the chosen edge after projection
 
 The control plan owns the original decision and both physical edges.
