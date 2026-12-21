@@ -616,6 +616,50 @@ void ProjectedCompletionPreference() {
         std::array{ControlNodeId{0},ControlNodeId{8}},true);
 }
 
+void ProjectedSharedCut() {
+  for (unsigned mask = 0; mask < 32; ++mask) {
+    // Both tests follow a private evaluation prefix. Each contributes
+    // either two normal paths or one path and one abrupt completion.
+    std::vector<Targets> edges{{1,2},{3,{}},{4,{}},{5,6},{7,8},
+                               {9,{}},{9,{}},{9,{}},{9,{}},{}};
+    if (mask & 1) std::swap(edges[0][0],edges[0][1]);
+    if (mask & 2) std::swap(edges[3][0],edges[3][1]);
+    if (mask & 4) std::swap(edges[4][0],edges[4][1]);
+    if (mask & 8) edges[6] = {};
+    if (mask & 16) edges[8] = {};
+    const auto project = [&](const auto& graph, unsigned root, bool barrier) {
+      const ControlGraphView source(graph);
+      std::vector<ControlVertex> nodes;
+      std::vector<ControlLink> links;
+      for (unsigned i = 0; i < source.NodeCount(); ++i) nodes.push_back(source.Node({i}));
+      for (unsigned i = 0; i < source.ArcCount(); ++i) links.push_back(source.Arc({i}));
+      if (barrier) nodes[9].completion = ControlCompletion::kAfterClose;
+      const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,nodes,links});
+      const std::array roots{ControlNodeId{root}};
+      const auto plan = BuildForwardControlView(view,roots);
+      VerifyForwardControlView(view,roots,plan);
+      ExecutePlan(graph,plan,root);
+      const auto& layout = plan.forward_regions->layout;
+      if (barrier || root) {
+        // A prior arrival is still part of the original census.
+        // Neither it nor a cleanup boundary may be consumed locally.
+        Check(layout.order[root ? 4 : 3].value == *edges[0][1]);
+      } else {
+        Check(layout.scopes.empty() && layout.order[5].value == *edges[0][1]);
+        Check(layout.decisions == std::vector<ForwardDecisionRegion>{{0,9,true}});
+        Check(plan.nodes[0].next == ControlId{9});
+      }
+    };
+    const auto graph = Graph(edges);
+    project(graph,0,false);
+    if (mask < 8) {
+      project(graph,0,true);
+      edges.push_back({0,9});
+      project(Graph(edges),10,false);
+    }
+  }
+}
+
 void PrivateFanIn() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 8; ++mask) {
@@ -2240,6 +2284,7 @@ int main() {
   PrivateTerminalTrees();
   SharedDecisionBoundaries();
   ProjectedCompletionPreference();
+  ProjectedSharedCut();
   PrivateFanIn();
   NestedPrivateLandings();
   DeferredPrivateLanding();

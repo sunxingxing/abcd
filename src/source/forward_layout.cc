@@ -289,6 +289,20 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       id = result.order[ordered + --depth];
     }
   };
+  // Both summaries name an exclusive stop. Normal layouts may
+  // preserve an earlier contribution from an enclosing guard. For a
+  // projection require a complete physical cut and two decision arms:
+  // a straight phase corridor already has its own placement policy.
+  const auto shared_cut = [&](ControlNodeId a, ForwardScope left,
+                              ControlNodeId b, ForwardScope right) {
+    const auto stop = left.target;
+    if (stop != right.target || left.first + right.first != incoming[stop.value]) return false;
+    if (!projected) return ((traits(a) | traits(b)) & has_decision) != 0;
+    if (!(traits(a) & traits(b) & has_decision) ||
+        incoming[stop.value] != pending[stop.value].value) return false;
+    const auto site = graph.Node(stop);
+    return ControlCompletions(site).AllowsLinearRegion(site);
+  };
   std::vector<ControlNodeId> ready(size);
   {
     // The ordinary FIFO and lexical stack share one slot per ready node.
@@ -396,7 +410,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               // before the sibling, also behind a linear prefix.
               finish = b;
               drain = true;
-            } else if (!projected && left.target.value < size && !blocked(left.target)) {
+            } else if (left.target.value < size && !blocked(left.target) &&
+                       (!projected || (traits(a) & has_decision))) {
               const auto right = landing(b);
               // The summary used immutable entry counts for every
               // interior proof. Only the exclusive stop may have seen
@@ -405,14 +420,13 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               // One edge per arm can still hide a decision: every
               // other path may return or throw before the shared cut.
               // Preserve straight corridors and either branch polarity.
-              if (!right.first && (traits(b) & has_decision) &&
+              if (!projected && !right.first && (traits(b) & has_decision) &&
                   first[stop] && left.first == incoming[stop]) {
                 // Only the left arm can reach the already open cut.
                 // Keep it pending until the closed right arm drains.
                 finish = a;
                 drain = true;
-              } else if (left.target == right.target && ((traits(a) | traits(b)) & has_decision) &&
-                  left.first + right.first == incoming[stop]) {
+              } else if (shared_cut(a,left,b,right)) {
                 finish = left.target;
                 drain = true;
               }
