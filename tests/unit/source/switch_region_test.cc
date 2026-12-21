@@ -40,7 +40,7 @@ enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
   kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
-  kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
+  kMixedJoins, kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
@@ -143,7 +143,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         (targets == Targets::kRejectLast && i+1 == count);
     std::optional<std::size_t> outside;
     if ((targets == Targets::kSideEntry && i == count / 2) || (special && external_entry) ||
-        (targets == Targets::kWeightedJoins && external_entry) || targets == Targets::kBypassReverse) {
+        ((targets == Targets::kWeightedJoins || targets == Targets::kMixedJoins) && external_entry) || targets == Targets::kBypassReverse) {
       op(abc::Opcode::kLDA_V8);
       byte(3);
       outside = jump(abc::Opcode::kJEQZ_IMM16);
@@ -175,6 +175,29 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
     }
     const auto miss = jump(abc::Opcode::kJMP_IMM16);
+    if (targets == Targets::kMixedJoins) {
+      // Keys 0 and 1 join before key 2. Its action and key 3 join
+      // before key 4, and so on. A miss skips every action.
+      Check(count == 1 && width >= 3 && width % 2 == 1);
+      const auto prefix = [&](unsigned key) {
+        bind(matches[key],code.size());
+        op(abc::Opcode::kDEBUGGER);
+        return jump(abc::Opcode::kJMP_IMM16);
+      };
+      const auto initial = prefix(0);
+      std::vector<std::size_t> arrivals;
+      for (unsigned key = 1; key < width; key += 2) arrivals.push_back(prefix(key));
+      bind(initial,code.size());
+      for (unsigned key = 2; key < width; key += 2) {
+        bind(arrivals[key/2-1],code.size());
+        op(abc::Opcode::kDEBUGGER);
+        if (outside && key == 2) bind(*outside,code.size());
+        bind(matches[key],code.size());
+        op(abc::Opcode::kDEBUGGER);
+      }
+      bind(miss,code.size());
+      continue;
+    }
     if (repeated && i != 0) {
       // A later independent dispatch has both a direct matching exit
       // and a miss bypassing the body shared by its other two keys.
@@ -192,11 +215,14 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     }
     if (targets == Targets::kWeightedJoins || targets == Targets::kBodyLoops || enclosing) {
       const bool single = shared_terminal && width == 6;
-      Check(count == 1 && (single || width == (shared_terminal ? 13U : terminal ? 10U : 9U)));
+      const bool keyed = shared_terminal && width == 14;
+      Check(count == 1 && (single || keyed || width == (shared_terminal ? 13U : terminal ? 10U : 9U)));
       if (terminal) {
         // Four private prefixes feed two intermediate joins and then
         // one return/throw decision. No path returns to the dispatch.
         if (shared_terminal) {
+          const auto decision = matches.back();
+          if (keyed) matches.pop_back();
           std::array<std::size_t,2> joins{};
           for (auto& join : joins) {
             bind(matches.back(),code.size());
@@ -211,6 +237,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
             join = jump(abc::Opcode::kJMP_IMM16);
           }
           for (auto edge : joins) bind(edge,code.size());
+          if (keyed) bind(decision,code.size());
           if (bypass) bind(*bypass,code.size());
         } else {
           bind(matches.back(),code.size());
@@ -642,7 +669,7 @@ void MultipleCompletions() {
   }
 }
 void TerminalCaseScope() {
-  for (bool split : {false,true}) for (auto width : {6U,10U,13U}) {
+  for (bool split : {false,true}) for (auto width : {6U,10U,13U,14U}) {
     const bool shared = width != 10;
     const auto shape = shared ? Targets::kSharedTerminal : Targets::kTerminalArm;
     const auto graph = Graph(1,false,split,width,false,shape);
@@ -653,11 +680,14 @@ void TerminalCaseScope() {
     const auto normal = width == 6 ? 1U : 3U;
     Check(region.clause_count == width && region.tails.size() == normal + (shared ? 3U : 0U));
     Check(region.miss_break && region.follow && !region.enclosing_exit);
+    const auto& arm = proof.clauses[width == 6 ? 2 : 9];
+    Check(arm.test && arm.body);
     const auto& last = proof.clauses.back();
-    Check(last.test && last.body);
+    const bool keyed = width == 14;
+    Check(last.test && last.entry_break.has_value() == keyed);
     const auto forest = Take<LoopForest>(BuildLoopForest(graph));
     const auto scope = forest.owners[region.entry.value];
-    Check(scope && !forest.owners[last.body->value]);
+    Check(scope && !forest.owners[arm.body->value]);
     unsigned abrupt = 0;
     for (auto tail : region.tails) {
       if (forest.owners[tail.value]) continue;
@@ -665,7 +695,8 @@ void TerminalCaseScope() {
       unsigned incoming = 0;
       for (const auto& port : proof.ports)
         if (graph.edges[port.edge.value].target == tail) ++incoming;
-      Check(incoming == 2);
+      const bool direct = keyed && graph.edges[last.test->match.value].target == tail;
+      Check(incoming == (direct ? 3U : 2U));
     }
     Check(abrupt == (shared ? 3U : 0U));
     if (shared) {
@@ -678,7 +709,7 @@ void TerminalCaseScope() {
     auto stale = std::make_shared<SwitchRegions>(proof);
     bool found = false;
     for (auto& entry : stale->entries) {
-      if (entry.node.value != last.body->value) continue;
+      if (entry.node.value != arm.body->value) continue;
       Check(entry.scope == scope);
       entry.scope.reset();
       found = true;
@@ -820,6 +851,46 @@ void IndependentPairs() {
       Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
       VerifiedTree(graph,control,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
     }
+  }
+}
+void MixedJoinOrder() {
+  for (auto width : {3U,7U,17U}) for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,width,false,Targets::kMixedJoins);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 1);
+    const auto& region = proof.regions.front();
+    Check(region.tails.size() == width-1 && region.clause_count == width);
+    Check(region.miss_break && region.follow);
+    for (unsigned key = 0; key < width; ++key) {
+      const auto& clause = proof.clauses[key];
+      Check(clause.test.has_value());
+      if (key && key % 2 == 0) {
+        Check(clause.entry_break && !clause.body);
+        const auto& port = proof.ports[clause.entry_break->port];
+        Check(port.kind == SwitchPortKind::kMatchBreak && port.edge == clause.test->match);
+        Check(graph.edges[port.edge.value].target == region.tails[key-1]);
+      } else Check(clause.body && !clause.entry_break);
+    }
+    unsigned implicit = 0;
+    for (const auto& port : proof.ports) {
+      const auto& edge = graph.edges[port.edge.value];
+      const auto& owner = proof.blocks[edge.source.value];
+      if (!owner || !owner->tail) continue;
+      const auto next = *owner->tail+1;
+      Check(port.kind == SwitchPortKind::kFallThrough);
+      Check(edge.target == (next == region.tails.size() ? region.follow : region.tails[next]));
+      ++implicit;
+    }
+    Check(implicit == region.tails.size());
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    const auto external = Graph(1,false,split,width,false,Targets::kMixedJoins,
+                                OperandOrder::kLeft,false,true);
+    bool refused = false;
+    try { (void)BuildSwitchControl(external,UnrelatedConflict()); }
+    catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
+    Check(refused);
   }
 }
 void SharedJoinForest() {
@@ -1233,6 +1304,7 @@ int main() {
   SharedOuterContinuation();
   NativeBreakPlacement();
   IndependentPairs();
+  MixedJoinOrder();
   SharedJoinForest();
   PrivateDispatchSuffix();
   RemappedLandings();

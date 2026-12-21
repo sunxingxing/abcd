@@ -153,9 +153,16 @@ later arrivals. Reversing the finish order puts each lifted predecessor
 before its successors, without constructing another CFG or changing
 the comparison list.
 
-Stop at pre-existing tails or the outer follow. An active dependency,
-physical backedge, different loop activation, interior landing or move
-through default invalidates the proposal before publication. Keep at
+When no existing tail enters a keyed body, stop at pre-existing tails
+or the outer follow. Otherwise include the existing tails in the same
+dependency walk, using IDs after the clause range. This handles chains
+that alternate between unkeyed joins and keyed entries. A terminal
+suffix must still prove its original scope and exact entry before the
+walk. Keep all bodies in their original slots until the dependency
+walk succeeds. Then reuse its empty stack for the old tail entries,
+remap every owner and discard the candidate on a failed mixed layout.
+An active dependency, cross-body backedge, incompatible activation,
+interior landing or move through default invalidates the proposal. Keep at
 least one keyed action in the switch. Then recheck the remaining ordered
 layout and every match and transfer port. The reverse-action fixture
 covers dispatches at the beginning, middle and end of a chain, with
