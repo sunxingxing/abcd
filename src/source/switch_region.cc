@@ -47,6 +47,8 @@ struct DispatchCorridor {
   std::optional<std::uint32_t> private_end;
   std::uint8_t incoming = 0;
   JoinUse join_use = JoinUse::kNone;
+  // Set at a dispatch root only after every private terminal arm closes.
+  bool terminal_scope = false;
   std::optional<OpId> pending_read;
 };
 struct View {
@@ -363,6 +365,13 @@ bool EnclosingContinue(const LoopForest& forest, const DominatorTree& dom,
   return loop && dom.Dominates({forest.loops[loop->value].header.value},{root});
 }
 
+// A return or throw may leave every enclosing natural loop. Do not
+// import blocks from a sibling loop or a child with its own activation.
+bool TerminalScope(const LoopForest& forest, std::optional<LoopId> dispatch,
+                   std::optional<LoopId> block) {
+  return dispatch && (!block || block == forest.loops[dispatch->value].parent);
+}
+
 // An internal loop is opaque to the ordering of switch bodies. Its
 // header and local backedges stay in one ownership run. Ordinary exits
 // can also land at a verified body boundary in the dispatch scope.
@@ -378,6 +387,22 @@ bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
     const auto inner = forest.owners[id];
     if (inner == scope) continue;
     const auto& owner = proof.blocks[id];
+    if (TerminalScope(forest,scope,inner)) {
+      // Natural membership ends at the last path to a backedge. A
+      // private return/throw DAG has no such path. Prove closure by
+      // checking every owned edge once, including both sides of joins.
+      if (inner && forest.loops[inner->value].header.value == id) return false;
+      if (owner->Dispatch()) continue;
+      const auto vertex = ControlGraphView{graph}.Node({id});
+      if (!vertex.arc_count && !vertex.IsSourceTerminal()) return false;
+      for (std::uint32_t k = 0; k < vertex.arc_count; ++k) {
+        const auto edge = vertex.first_arc.value+k;
+        const auto target = graph.edges[edge].target.value;
+        if (forest.backedges[edge] || forest.owners[target] != inner ||
+            proof.blocks[target] != owner) return false;
+      }
+      continue;
+    }
     if (!inner || owner->Dispatch()) return false;
     const auto& loop = forest.loops[inner->value];
     if (proof.blocks[loop.header.value] != owner) return false;
@@ -991,7 +1016,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
             std::span(v.proof.clauses).subspan(first,count),[&](const auto& clause) {
               return clause.test && g.edges[clause.test->match.value].target == *exit;
             }));
-    bool withdraw = false;
+    bool withdraw = false, terminal_scope = false;
     std::vector<WorkBlockId> tails;
     frontier.clear();
     const auto later = [&](auto a, auto b) { return rank[a] > rank[b]; };
@@ -1044,6 +1069,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           withdraw = true;
           return;
         }
+        terminal_scope |= TerminalScope(forest,scope,forest.owners[id]);
         claim(id,owner.clause);
         v.proof.blocks[id]->tail = owner.tail;
       };
@@ -1056,7 +1082,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           const auto target = g.edges[edge].target.value;
           if (exit && target == exit->value) continue;
           if (EnclosingContinue(forest,dom,root,edge)) continue;
-          if (outside_loop(target) && forest.owners[b] != forest.owners[target]) {
+          if (outside_loop(target) && forest.owners[b] != forest.owners[target] &&
+              !dom.Dominates({body.value},{target})) {
             // The loop planner checks the actual exit owner. Do not
             // manufacture a switch port or cut any of the incoming arcs.
             if (case_stamp[target] == root+1 ||
@@ -1110,6 +1137,14 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         reduce_suffix(c);
       const auto body = v.proof.clauses[c].body;
       if (!body) continue;
+      // With abrupt cases there may be no common postdominator.
+      // A direct miss can still name the normal continuation of
+      // multiple pending tails. Reserve it before claiming default.
+      if (discover && !v.proof.clauses[c].test && miss_body == body->value &&
+          !frontier.empty() && !exit && corridors[body->value].incoming > 1 &&
+          forest.owners[body->value] == scope && dom.Dominates({root},{body->value}) &&
+          !selection_join(*body) && !v.proof.blocks[body->value])
+        claim_follow(body->value);
       if (exit == body) {
         // Only an unaliased final default can be promoted after test
         // indexing. Match labels and edge programs remain untouched.
@@ -1139,7 +1174,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       walk({id},{region,{},ordinal});
     }
     const auto owned = std::span(work).first(claimed);
-    const bool closed = !withdraw && ((!enclosing_exit && tails.empty() && keyed_conflicts.empty()) ||
+    const bool needs_closure = terminal_scope || enclosing_exit || !tails.empty() || !keyed_conflicts.empty();
+    const bool closed = !withdraw && (!needs_closure ||
         ClosedBodyLoops(g,forest,dom,v.proof,root,exit,enclosing_exit,owned));
     if ((!tails.empty() || enclosing_exit) && !closed) withdraw = true;
     if (withdraw) {
@@ -1165,6 +1201,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         !dom.Dominates({exit->value}, {root}) && forest.owners[root] == forest.owners[exit->value];
     v.proof.regions.push_back({{root}, exit, disc, first, count, shared_follow, std::move(tails)});
     v.proof.regions.back().enclosing_exit = enclosing_exit;
+    corridors[root].terminal_scope = terminal_scope && closed;
     // A diagnostic outer stop cannot prove that all lifted case
     // actions stay inside the branch. A real outer join can.
     if (!closed || (shared_follow && !outer_join)) continue;
@@ -1308,18 +1345,20 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   v.arcs.resize(g.edges.size() + continuation_count);
   const ControlGraphView normal(g);
   v.loops.owners.resize(n + port_count);
-  v.loops.loops = std::move(forest.loops);
   for (std::uint32_t b = 0; b < n; ++b) {
     v.nodes[b] = normal.Node({b});
     auto scope = forest.owners[b];
-    if (const auto owner = v.proof.blocks[b]; owner && owner->Dispatch()) {
+    if (const auto owner = v.proof.blocks[b]) {
       const auto entry = v.proof.regions[owner->region].entry;
-      if (b != entry.value) {
+      const auto dispatch_scope = forest.owners[entry.value];
+      const bool terminal = corridors[entry.value].terminal_scope &&
+          TerminalScope(forest,dispatch_scope,scope);
+      if (b != entry.value && (owner->Dispatch() || terminal)) {
         // Dispatch executes inside the switch entry's lexical loop. A miss
         // leading only to a throw or return need not reach a natural backedge.
         // Cutting its case edge must not expose the dispatch port as a loop exit.
-        Require(!scope || v.loops.loops[scope->value].header.value != b);
-        scope = forest.owners[entry.value];
+        Require(!scope || forest.loops[scope->value].header.value != b);
+        scope = dispatch_scope;
       }
     }
     v.loops.owners[b] = scope;
@@ -1330,6 +1369,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   // Each physical edge still owns its copies and its loop transfer.
   // Only the silent destination after the outermost exited loop is
   // shared. Reuse the two dead layout columns for loop and port IDs.
+  v.loops.loops = std::move(forest.loops);
   const auto& loops = v.loops.loops;
   std::fill_n(work.begin(),loops.size(),kRejected);
   std::fill_n(case_stamp.begin(),loops.size(),kRejected);
@@ -1413,7 +1453,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       n, 1 + v.proof.clauses.size() + v.proof.regions.size()));
   const auto enter = [&](std::uint32_t b) {
     if (reached[b]) return;
-    v.proof.entries.push_back({{b}, forest.owners[b]});
+    v.proof.entries.push_back({{b}, v.loops.owners[b]});
     std::size_t size = 1;
     work[0] = b;
     reached[b] = 1;

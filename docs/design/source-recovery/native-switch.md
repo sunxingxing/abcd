@@ -119,6 +119,17 @@ the enclosing header and exit against the original forest and projected
 plan. Competing destinations, a direct case entry at that exit, or an
 entry into the middle of another dispatch cannot use this proof.
 
+Natural membership alone omits a case that always returns or throws.
+For an unowned or parent-owned arm, check that every successor stays
+in the same body and natural scope, no edge is a backedge, and every
+leaf is a source return or throw. This local edge check covers diamonds
+without enumerating paths. Only a closed arm inherits the dispatch
+scope in the projection and its entry list. The original forest stays
+unchanged. When these abrupt outcomes remove a common postdominator,
+reserve an unaliased miss reached by pending tails as a possible normal
+continuation before claiming a default body. Forward order, ownership
+and selector-use checks still apply.
+
 ### Shared continuations with their own case keys
 
 The same body may be selected by nonadjacent keys, or reached from a

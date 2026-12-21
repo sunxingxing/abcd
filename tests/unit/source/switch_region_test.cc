@@ -39,7 +39,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
-  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue, kOuterBreak,
+  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue, kOuterBreak, kTerminalArm,
   kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
@@ -78,7 +78,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     code[back + 2] = distance >> 8;
   };
   const bool breaking = targets == Targets::kOuterBreak;
-  const bool enclosing = targets == Targets::kOuterContinue || breaking;
+  const bool terminal = targets == Targets::kTerminalArm;
+  const bool enclosing = targets == Targets::kOuterContinue || breaking || terminal;
   std::vector<std::size_t> outer_breaks;
   const bool repeated = targets == Targets::kRepeatedLoopExit;
   if (enclosing) op(abc::Opcode::kDEBUGGER);
@@ -183,7 +184,23 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       continue;
     }
     if (targets == Targets::kWeightedJoins || targets == Targets::kBodyLoops || enclosing) {
-      Check(count == 1 && width == 9);
+      Check(count == 1 && width == (terminal ? 10U : 9U));
+      if (terminal) {
+        // A final key has a private decision with two abrupt outcomes.
+        // Only the miss and earlier cases can reach the next iteration.
+        bind(matches.back(),code.size());
+        matches.pop_back();
+        op(abc::Opcode::kLDA_V8);
+        byte(3);
+        const auto fail = jump(abc::Opcode::kJEQZ_IMM16);
+        number(41);
+        op(abc::Opcode::kRETURN);
+        bind(fail,code.size());
+        number(42);
+        constexpr auto raise = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
+        byte(raise & 255);
+        byte(raise >> 8);
+      }
       std::vector<std::size_t> transfers, completions;
       for (auto match : matches) {
         bind(match,code.size());
@@ -595,6 +612,35 @@ void MultipleCompletions() {
       Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(chain,control)));
       VerifiedTree(chain,control,Take<EvaluationPlan>(BuildEvaluationPlan(chain)));
     }
+  }
+}
+void TerminalCaseScope() {
+  for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,10,false,Targets::kTerminalArm);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 1);
+    const auto& region = proof.regions.front();
+    Check(region.clause_count == 10 && region.tails.size() == 3);
+    Check(region.miss_break && region.follow && !region.enclosing_exit);
+    const auto& last = proof.clauses.back();
+    Check(last.test && last.body);
+    const auto forest = Take<LoopForest>(BuildLoopForest(graph));
+    const auto scope = forest.owners[region.entry.value];
+    Check(scope && !forest.owners[last.body->value]);
+    auto stale = std::make_shared<SwitchRegions>(proof);
+    bool found = false;
+    for (auto& entry : stale->entries) {
+      if (entry.node.value != last.body->value) continue;
+      Check(entry.scope == scope);
+      entry.scope.reset();
+      found = true;
+    }
+    Check(found && std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    auto bad = plan;
+    bad.switches = stale;
+    Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,bad)));
   }
 }
 void EnclosingLoopBreaks() {
@@ -1134,6 +1180,7 @@ int main() {
   GroupedMatchBreaks();
   KeyedContinuationChain();
   MultipleCompletions();
+  TerminalCaseScope();
   EnclosingLoopBreaks();
   ClosedSwitchLoops();
   SharedOuterContinuation();
