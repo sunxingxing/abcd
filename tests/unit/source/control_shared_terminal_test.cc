@@ -498,7 +498,7 @@ void CheckCutOwnership(const std::vector<Targets>& edges, unsigned target,
   };
   const auto inside = slice(0);
   for (unsigned id = 1; id < N; ++id) {
-    bool eligible = inside[id] && id != target && counts[id] == 1 && edges[id][1];
+    bool eligible = inside[id] && id != target && edges[id][1];
     bool bypass = false, separate = false;
     if (eligible) for (auto arm : edges[id]) {
       const auto seen = slice(*arm);
@@ -514,6 +514,50 @@ void CheckCutOwnership(const std::vector<Targets>& edges, unsigned target,
       separate |= entries == 1;
     }
     Require(proof->PrivateJoin(id,target) == (eligible && bypass && separate));
+  }
+}
+
+// The first diamond merges at a second predicate. Its incoming paths
+// share the test, but neither may enter an arm behind the test.
+void JoinAsPredicate() {
+  std::vector<Targets> edges(10);
+  edges[0] = {1,8};
+  edges[1] = {2,3};
+  edges[2] = edges[3] = {4,{}};
+  edges[4] = {5,6};
+  edges[5] = {7,9};
+  edges[7] = {8,{}};
+  const std::array<std::uint8_t,10> roots{1};
+  for (const bool shared : {false,true}) {
+    edges[6] = {shared ? 7U : 8U,{}};
+    for (unsigned mask = 0; mask < 16; ++mask) {
+      auto variant = edges;
+      unsigned bit = 1;
+      for (auto id : {0U,1U,4U,5U}) {
+        if (mask & bit) std::swap(variant[id][0],variant[id][1]);
+        bit <<= 1;
+      }
+      const auto graph = Graph(variant);
+      std::array<std::uint32_t,10> counts{};
+      for (const auto& edge : graph.edges) ++counts[edge.target.value];
+      CheckCutOwnership(variant,8,graph,counts);
+      const ControlGraphView view{graph};
+      const ControlAnalysisDomain domain(view,roots,counts);
+      auto proof = ReachingConditions::Analyze(domain,{0},{8},std::pmr::get_default_resource());
+      Require(proof && proof->PrivateJoin(4,8) == !shared);
+      Require(!proof->PrivateJoin(1,8) && !proof->PrivateJoin(4,7));
+      proof->Reset();
+      Require(!proof->PrivateJoin(4,8));
+      auto entries = roots;
+      entries[4] = 1;
+      const ControlAnalysisDomain handler(view,entries,counts);
+      Require(!ReachingConditions::Analyze(handler,{0},{8},std::pmr::get_default_resource()));
+      if (!shared) {
+        const ControlId entry{0};
+        const auto plan = BuildControlSkeleton(view,{&entry,1});
+        VerifyControlSkeleton(view,{&entry,1},plan);
+      }
+    }
   }
 }
 
@@ -675,7 +719,7 @@ void CheckReachingPaths() {
           return reached;
         };
         bool left = true, right = true;
-        const bool indirect = id && inside[id] && indegree[id] == 1 && !direct[id] && bypass[id] &&
+        const bool indirect = id && inside[id] && !direct[id] && bypass[id] &&
             edges[id][1] && private_hit(private_hit,*edges[id][0],left) &&
             private_hit(private_hit,*edges[id][1],right) && (left || right);
         Require(region->PrivateJoin(id,target) == indirect);
@@ -1101,6 +1145,7 @@ void Check(std::uint32_t count) {
 int main() {
   ConditionalContinuation();
   IndirectContributors();
+  JoinAsPredicate();
   DecisionCutOwnership();
   ReopenBoundedChoice();
   CheckReachingPaths();
