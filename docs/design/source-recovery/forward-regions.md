@@ -251,10 +251,21 @@ distinct destinations and rejects any exchange of the body and follow.
 
 A direct skip can be the final incoming edge to a previously opened
 destination. Record the first physical arrival before suspending this
-ready destination. The reverse census extends the guard through adjacent
-predicates only when each body entry is private and each skip names the
-same destination. A pinned predicate or a non-linear prefix ends the chain.
-Only adjacent parent and child guards may share an exclusive end.
+ready destination. The reverse census extends the guard through a
+private evaluation region only when both predicates skip to the same
+destination. Start with the inner header's physical indegree. Each
+preceding eligible vertex cancels its outgoing edges against arrivals
+in the interval and adds its own indegree. A branch beyond the inner
+header, a pinned site, a normal completion port or a protected operation
+invalidates the prefix. The inner guard remains available independently.
+
+With exactly one remaining input, the adjacent body edge of the outer
+predicate accounts for the entire boundary. The prefix can therefore
+contain private joins, linear statements and abrupt leaves. All their
+operations and original edges stay inside the body. Sharing a continuation
+does not authorize combining expressions. Only successive parent and
+child guards may share an exclusive end. The independent owner census
+rejects any side entry or escape through a different guard.
 
 Restore the outermost guard as sequence owner at the common end. If an
 earlier unabsorbed edge still requires a label, closing that wrapper
