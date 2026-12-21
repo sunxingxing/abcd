@@ -289,6 +289,9 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       id = result.order[ordered + --depth];
     }
   };
+  const auto paired_decisions = [&](ControlNodeId a, ControlNodeId b) {
+    return (traits(a) & traits(b) & has_decision) != 0;
+  };
   // Both summaries name an exclusive stop. Normal layouts may
   // preserve an earlier contribution from an enclosing guard. For a
   // projection require a complete physical cut and two decision arms:
@@ -298,7 +301,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     const auto stop = left.target;
     if (stop != right.target || left.first + right.first != incoming[stop.value]) return false;
     if (!projected) return ((traits(a) | traits(b)) & has_decision) != 0;
-    if (!(traits(a) & traits(b) & has_decision) ||
+    if (!paired_decisions(a,b) ||
         incoming[stop.value] != pending[stop.value].value) return false;
     const auto site = graph.Node(stop);
     return ControlCompletions(site).AllowsLinearRegion(site);
@@ -465,11 +468,14 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               const auto right = terminal(b);
               if (right == kLinear || (left == kBlocked && right == kTree)) adjacent = b;
               else if (left == kTree) adjacent = a;
-              else if (!projected) {
+              else if (!separate_completions && (!projected ||
+                       (pending[a.value].value == 1 && pending[b.value].value == 1))) {
                 // Neither child is a terminal tree. The complete fork
                 // can still own its shared continuation, including
                 // successive joins. No edge may escape to queued work.
-                drain = !landing(id).first;
+                // The summary visits both private arms before it can
+                // close. Read their cached traits only after that proof.
+                drain = !landing(id).first && (!projected || paired_decisions(a,b));
               }
             }
           }
