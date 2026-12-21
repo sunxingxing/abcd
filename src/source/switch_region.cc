@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 
 #include "../analysis/method_analysis_context.h"
 #include "abcd/analysis/dominators.h"
@@ -218,6 +219,67 @@ DispatchPredicates FindDispatchPredicates(const ValueProgram& g, std::uint32_t n
   return tests;
 }
 
+// A match jumps to its original body, even when several tests share it.
+// In source order an empty label instead enters the first following body.
+// Prove both that implicit transfer and explicit case fall-through against
+// the same successor. Only default can move without reordering evaluations.
+void OrderClauses(const ValueProgram& graph, SwitchRegions& proof,
+                  std::span<const std::optional<std::uint32_t>> falls,
+                  std::vector<std::uint32_t>& positions) {
+  auto& clauses = proof.clauses;
+  positions.clear();
+  for (const auto& region : proof.regions) {
+    const auto first = region.first_clause, end = first + region.clause_count;
+    const auto last = end - 1;
+    auto insertion = last;
+    if (!clauses[last].test) {
+      const auto body = clauses[last].body;
+      Require(body.has_value());
+      // If default shares its body, keep it immediately after the last
+      // matching test. Otherwise a predecessor can pin it after its body.
+      std::optional<std::uint32_t> alias, predecessor;
+      for (auto c = first; c < last; ++c) {
+        if (graph.edges[clauses[c].test->match.value].target == *body) alias = c;
+        if (falls[c] == last) predecessor = c;
+      }
+      if (alias) insertion = *alias + 1;
+      else if (predecessor) insertion = *predecessor + 1;
+      else if (falls[last]) {
+        // Insert before the entire group of empty labels. Inserting
+        // inside the group would divert their matches through default.
+        insertion = *falls[last];
+        while (insertion > first && !clauses[insertion-1].body &&
+               !clauses[insertion-1].entry_break) --insertion;
+      }
+    }
+
+    auto next = end;
+    for (auto pos = end; pos-- > first;) {
+      const auto c = pos == insertion ? last : pos > insertion ? pos - 1 : pos;
+      const auto& clause = clauses[c];
+      if (falls[c]) Require(*falls[c] == next);
+      if (clause.body || clause.entry_break) {
+        next = c;
+      } else {
+        Require(clause.test && next != end &&
+                clauses[next].body == graph.edges[clause.test->match.value].target);
+      }
+    }
+    if (insertion == last) continue;
+    if (positions.empty()) {
+      positions.resize(clauses.size());
+      std::iota(positions.begin(), positions.end(), 0U);
+    }
+    positions[last] = insertion;
+    for (auto c = insertion; c < last; ++c) positions[c] = c + 1;
+    std::rotate(clauses.begin() + insertion, clauses.begin() + last, clauses.begin() + end);
+  }
+  if (positions.empty()) return;
+  for (auto& owner : proof.blocks)
+    if (owner && owner->clause) owner->clause = positions[*owner->clause];
+  for (auto& port : proof.ports) port.clause = positions[port.clause];
+}
+
 View Derive(const ValueProgram& g, const ControlFailure& seed) {
   Require(g.phases.empty() && !g.blocks.empty());
   const auto n = static_cast<std::uint32_t>(g.blocks.size());
@@ -275,15 +337,16 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     inert[loop.header.value] = 0;
   }
   std::vector<std::uint8_t> state;
-  std::vector<std::uint32_t> stack, roots, case_root, case_stamp, queue;
-  std::vector<std::optional<std::uint32_t>> test_clause;
+  // Evaluation corridors, case ownership, default remapping and
+  // coverage are sequential phases sharing one block worklist.
+  std::vector<std::uint32_t> work, roots, dispatch_clause, case_stamp;
   state.resize(n);
-  stack.resize(n);
+  work.resize(n);
   roots.reserve(tests.Blocks().size());
-  case_root.resize(n);
+  // Test blocks and body entries have disjoint ownership. Only
+  // entries carry the current region stamp, including shared labels.
+  dispatch_clause.resize(n);
   case_stamp.resize(n);
-  queue.resize(n);
-  test_clause.resize(n);
   // Memoized linear evaluation corridors. Branching case expressions remain
   // ordinary until their expression-region proof can supply a complete view.
   for (std::uint32_t b = 0; b < n; ++b) {
@@ -292,7 +355,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     auto at = b;
     while (!state[at]) {
       state[at] = 1;
-      stack[size++] = at;
+      work[size++] = at;
       if (tests[at] || g.blocks[at].edge_count != 1) break;
       const auto next = g.edges[g.blocks[at].first_edge.value].target.value;
       if (state[next] == 1) break;
@@ -301,7 +364,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const auto end = tests[at] ? std::optional{at} :
         state[at] == 2 ? corridors[at].next_test : std::nullopt;
     while (size) {
-      const auto x = stack[--size];
+      const auto x = work[--size];
       auto& corridor = corridors[x];
       corridor.next_test = end;
       const auto& block = g.blocks[x];
@@ -418,10 +481,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   View v;
   v.proof.seed = seed;
   v.proof.blocks.resize(n);
-  v.proof.regions.resize(n);
-  v.proof.clauses.resize(n + 1);
+  v.proof.regions.reserve(roots.size());
+  v.proof.clauses.reserve(tests.Blocks().size());
   v.proof.ports.resize(g.edges.size());
-  std::size_t region_count = 0, clause_count = 0, port_count = 0;
+  std::size_t port_count = 0;
   // A discovery vertex is visited by at most one disjoint region. Nested
   // unrepresented switches keep their ordinary typed ownership refusal.
   for (const auto root : roots) {
@@ -457,13 +520,16 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       while (true) {
         case_entry |= g.edges[tests[test]->match.value].target.value ==
                       seed.control.node.source;
-        if (!tests[test]->successor) break;
-        test = *tests[test]->successor;
+        // Pairwise equality links may change discriminants. Stop at
+        // the same boundary that the clause builder will actually emit.
+        const auto next = next_test(*tests[test], *disc);
+        if (!next) break;
+        test = *next;
       }
       if (!case_entry) exit = WorkBlockId{seed.control.node.source};
     }
-    const auto region = static_cast<std::uint32_t>(region_count),
-               first = static_cast<std::uint32_t>(clause_count);
+    const auto region = static_cast<std::uint32_t>(v.proof.regions.size()),
+               first = static_cast<std::uint32_t>(v.proof.clauses.size());
     auto at = root;
     while (true) {
       Require(tests[at] && !v.proof.blocks[at]);
@@ -472,12 +538,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
                         std::get<ValueId>(t.operands[0]) == *disc;
       Require(left || (std::get_if<ValueId>(&t.operands[1]) &&
                        std::get<ValueId>(t.operands[1]) == *disc));
-      Require(clause_count < v.proof.clauses.size());
-      test_clause[at] = static_cast<std::uint32_t>(clause_count);
-      v.proof.clauses[clause_count++] = {
+      Require(v.proof.clauses.size() < n);
+      dispatch_clause[at] = static_cast<std::uint32_t>(v.proof.clauses.size());
+      v.proof.clauses.push_back({
           SwitchTest{
               {at}, t.branch, t.comparison, *disc, t.match, t.miss, left},
-          g.edges[t.match.value].target};
+          g.edges[t.match.value].target});
       v.proof.blocks[at] = SwitchBlockOwner{region, {}};
       auto miss = g.edges[t.miss.value].target.value;
       const auto candidate = next_test(t, *disc);
@@ -494,8 +560,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           miss = g.edges[g.blocks[miss].first_edge.value].target.value;
         }
         if (!exit || end != exit->value) {
-          Require(clause_count < v.proof.clauses.size());
-          v.proof.clauses[clause_count++] = {{}, WorkBlockId{miss}};
+          // A default owns a non-test block. No other region can own it.
+          Require(v.proof.clauses.size() < n);
+          v.proof.clauses.push_back({{}, WorkBlockId{miss}});
         }
         break;
       }
@@ -506,7 +573,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       }
       at = *candidate;
     }
-    const auto count = static_cast<std::uint32_t>(clause_count - first);
+    const auto count = static_cast<std::uint32_t>(v.proof.clauses.size() - first);
     Require(count >= 2);
     // Empty labels share an entry. The last label alone owns that body.
     for (std::uint32_t c = first; c < first + count; ++c) {
@@ -517,19 +584,19 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       }
       const auto b = clause.body->value;
       if (case_stamp[b] == region + 1)
-        v.proof.clauses[case_root[b]].body.reset();
-      case_root[b] = c;
+        v.proof.clauses[dispatch_clause[b]].body.reset();
+      dispatch_clause[b] = c;
       case_stamp[b] = region + 1;
     }
     for (std::uint32_t c = first; c < first + count; ++c) {
       const auto body = v.proof.clauses[c].body;
       if (!body) continue;
       std::size_t read = 0, size = 1;
-      queue[0] = body->value;
+      work[0] = body->value;
       Require(!v.proof.blocks[body->value]);
       v.proof.blocks[body->value] = SwitchBlockOwner{region, c};
       while (read < size) {
-        const auto b = queue[read++];
+        const auto b = work[read++];
         const auto& block = g.blocks[b];
         Require(dom.Dominates({root}, {b}));
         for (std::uint8_t e = 0; e < block.edge_count; ++e) {
@@ -545,8 +612,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
                     std::optional{SwitchBlockOwner{region, c}});
             continue;
           }
-          Require(size < queue.size());
-          queue[size++] = target;
+          Require(size < work.size());
+          work[size++] = target;
           v.proof.blocks[target] = SwitchBlockOwner{region, c};
         }
       }
@@ -560,18 +627,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // assigns the surrounding arms and their continuation.
     const bool shared_follow = exit && !dom.Dominates({root}, {exit->value}) &&
         !dom.Dominates({exit->value}, {root}) && forest.owners[root] == forest.owners[exit->value];
-    v.proof.regions[region_count++] = {{root}, exit, *disc, first, count, shared_follow};
+    v.proof.regions.push_back({{root}, exit, *disc, first, count, shared_follow});
   }
-  Require(region_count != 0);
-  v.proof.regions.resize(region_count);
-  v.proof.clauses.resize(clause_count);
+  Require(!v.proof.regions.empty());
+  const auto clause_count = v.proof.clauses.size();
   // Per-entry ownership and all cross-case ports are checked against the
   // ORIGINAL edges. No PC/body ordering or opcode-template permission.
-  std::vector<std::optional<std::uint32_t>> entry_clause;
-  entry_clause.resize(n);
-  for (std::uint32_t c = 0; c < clause_count; ++c)
-    if (v.proof.clauses[c].body)
-      entry_clause[v.proof.clauses[c].body->value] = c;
   std::vector<std::optional<std::uint32_t>> next_clause;
   next_clause.resize(clause_count);
   for (std::uint32_t e = 0; e < g.edges.size(); ++e) {
@@ -592,8 +653,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       if (tests[edge.source.value] &&
           tests[edge.source.value]->match.value == e) {
         match = true;
-        Require(test_clause[edge.source.value].has_value());
-        c = *test_clause[edge.source.value];
+        c = dispatch_clause[edge.source.value];
+        Require(c >= region.first_clause && c - region.first_clause < region.clause_count &&
+                v.proof.clauses[c].test && v.proof.clauses[c].test->match.value == e);
         if (region.follow == edge.target) {
           auto& clause = v.proof.clauses[c];
           Require(!clause.body && !clause.entry_break);
@@ -622,9 +684,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         v.proof.ports[port_count++] = {
             from->region, *from->clause, {e}, SwitchPortKind::kBreak};
       else {
-        Require(to && to->region == from->region &&
-                entry_clause[edge.target.value] &&
-                to->clause == entry_clause[edge.target.value]);
+        Require(to && to->region == from->region && to->clause &&
+                v.proof.clauses[*to->clause].body == edge.target);
         auto& next = next_clause[*from->clause];
         Require(!next || *next == *to->clause);
         next = *to->clause;
@@ -633,51 +694,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       }
     }
   }
-  // Default may occur between ordered tests. Its physical place is constrained
-  // only by actual fall-through. Otherwise canonical last is equivalent.
-  std::vector<std::uint32_t> position, next_body;
-  position.resize(clause_count);
-  next_body.resize(clause_count + 1);
-  std::vector<SwitchClause> ordered;
-  ordered.resize(clause_count);
-  for (auto& r : v.proof.regions) {
-    const auto first = r.first_clause, end = first + r.clause_count;
-    std::optional<std::uint32_t> def;
-    if (!v.proof.clauses[end - 1].test) def = end - 1;
-    auto insertion = end - 1;
-    if (def) {
-      std::optional<std::uint32_t> place;
-      if (next_clause[*def]) place = *next_clause[*def];
-      for (std::uint32_t c = first; c < end - 1; ++c)
-        if (next_clause[c] == def) {
-          Require(!place || *place == c + 1);
-          place = c + 1;
-        }
-      if (place) insertion = *place;
-    }
-    for (std::uint32_t c = first; c < end; ++c) {
-      position[c] = def && c == *def
-                        ? insertion
-                        : c + (def && c >= insertion && c < *def ? 1U : 0U);
-      ordered[position[c]] = v.proof.clauses[c];
-    }
-    next_body[end] = end;
-    for (auto c = end; c-- > first;) {
-      next_body[c] = ordered[c].body || ordered[c].entry_break ? c : next_body[c + 1];
-    }
-    for (std::uint32_t c = first; c < end; ++c)
-      if (next_clause[c]) {
-        Require(position[*next_clause[c]] == next_body[position[c] + 1]);
-      }
-  }
-  v.proof.clauses = std::move(ordered);
-  for (auto& owner : v.proof.blocks) {
-    if (owner && owner->clause) owner->clause = position[*owner->clause];
-  }
   v.proof.ports.resize(port_count);
-  for (auto& port : v.proof.ports) {
-    port.clause = position[port.clause];
-  }
+  OrderClauses(g, v.proof, next_clause, work);
   const auto joins_outer = [&](const SwitchPortEvidence& port) {
     return v.proof.regions[port.region].shared_follow &&
         (port.kind == SwitchPortKind::kMatch || port.kind == SwitchPortKind::kMiss ||
@@ -739,24 +757,23 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   // follow is never emitted a second time as an independent root.
   std::vector<std::uint8_t> reached;
   reached.resize(v.nodes.size());
-  std::vector<std::uint32_t> reach_stack;
-  reach_stack.resize(v.nodes.size());
+  work.resize(v.nodes.size());
   v.proof.entries.resize(n);
   std::size_t entries = 0;
   const auto enter = [&](std::uint32_t b) {
     if (reached[b]) return;
     v.proof.entries[entries++] = {{b}, forest.owners[b]};
     std::size_t size = 1;
-    reach_stack[0] = b;
+    work[0] = b;
     reached[b] = 1;
     while (size) {
-      const auto x = reach_stack[--size];
+      const auto x = work[--size];
       const auto& node = v.nodes[x];
       for (std::uint8_t e = 0; e < node.arc_count; ++e) {
         const auto to = v.arcs[node.first_arc.value + e].target.value;
         if (!reached[to]) {
           reached[to] = 1;
-          reach_stack[size++] = to;
+          work[size++] = to;
         }
       }
     }

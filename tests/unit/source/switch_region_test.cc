@@ -33,9 +33,10 @@ T Take(V v, std::source_location at = std::source_location::current()) {
   }
   return std::get<T>(std::move(v));
 }
+enum class Targets { kDistinct, kAdjacent, kSeparated, kSharedDefault, kDefaultBeforeGroup };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
                              bool split = false, unsigned width = 2,
-                             bool nonadjacent = false) {
+                             bool nonadjacent = false, Targets targets = Targets::kDistinct) {
   std::vector<std::uint8_t> code;
   const auto byte = [&](unsigned n) {
     Check(n <= 255);
@@ -85,6 +86,34 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
     }
     const auto miss = jump(abc::Opcode::kJMP_IMM16);
+    if (targets != Targets::kDistinct) {
+      Check(width == 3);
+      // A, A, B and A, B, A differ only in dispatch order. Each body
+      // leaves the switch except for an explicit default fall-through.
+      const bool shared_default = targets == Targets::kSharedDefault;
+      const bool before = targets == Targets::kDefaultBeforeGroup;
+      std::vector<std::size_t> exits;
+      if (before) {
+        bind(miss, code.size());
+        op(abc::Opcode::kDEBUGGER);
+      }
+      for (unsigned b=0; b<(shared_default ? 3U : 2U); ++b) {
+        if (!b && shared_default) bind(miss, code.size());
+        for (unsigned c=0; c<width; ++c) {
+          const auto target = shared_default ? c :
+              targets == Targets::kSeparated ? unsigned(c == 1) : unsigned(c == 2);
+          if (target == b) bind(matches[c], code.size());
+        }
+        op(abc::Opcode::kDEBUGGER);
+        number(b+3);
+        op(abc::Opcode::kSTA_V8);
+        byte(2);
+        exits.push_back(jump(abc::Opcode::kJMP_IMM16));
+      }
+      if (!shared_default && !before) bind(miss,code.size());
+      for (auto edge : exits) bind(edge,code.size());
+      continue;
+    }
     std::optional<std::size_t> skipped;
     for (unsigned c = 0; c < width; ++c) {
       bind(matches[c], code.size());
@@ -107,6 +136,35 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
   const auto input = Take<FunctionInput>(FunctionInput::Build(
       identity, {100}, {200}, body, frame, InputCaptureMode::kClosed));
   return Take<FunctionValues>(BuildFunctionValues(input, body, frame)).graph;
+}
+void SharedCaseEntries() {
+  const ControlFailure seed{ControlError::kCrossEntry,ControlOwnershipError::kDuplicate,{}};
+  for (auto shape : {Targets::kAdjacent,Targets::kSharedDefault,Targets::kDefaultBeforeGroup}) {
+    const auto graph = Graph(1,false,false,3,false,shape);
+    const auto plan = BuildSwitchControl(graph,seed);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    const auto& clauses = plan.switches->clauses;
+    Check(clauses.size() == (shape == Targets::kAdjacent ? 3U : 4U));
+    if (shape == Targets::kSharedDefault) Check(!clauses[1].test && clauses[1].body);
+    if (shape == Targets::kDefaultBeforeGroup) Check(!clauses[0].test && clauses[0].body);
+    // Interpret the emitted empty labels independently of the layout pass.
+    unsigned tests = 0;
+    for (std::size_t i=0; i<clauses.size(); ++i) {
+      if (!clauses[i].test) continue;
+      ++tests;
+      auto next = i;
+      while (next < clauses.size() && !SwitchClauseEntry(clauses[next],graph.blocks.size())) ++next;
+      Check(next < clauses.size() &&
+            clauses[next].body == graph.edges[clauses[i].test->match.value].target);
+    }
+    Check(tests == 3);
+  }
+  // A separated alias cannot flow through the intervening debugger.
+  const auto separated = Graph(1,false,false,3,false,Targets::kSeparated);
+  bool refused = false;
+  try { (void)BuildSwitchControl(separated,seed); }
+  catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
+  Check(refused);
 }
 void SharedDispatchFacts() {
   const auto graph = Graph(2, false, false, 4);
@@ -228,6 +286,7 @@ void Labels() {
 }  // namespace
 int main() {
   Labels();
+  SharedCaseEntries();
   SharedDispatchFacts();
   Tree(1);
   for (auto n : {1U, 200U, 201U, 400U, 800U}) {
