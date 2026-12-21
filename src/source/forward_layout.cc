@@ -462,7 +462,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           const auto b = graph.Arc({node.first_arc.value+1}).target;
           const bool private_a = pending[a.value].value == 1;
           const bool private_b = pending[b.value].value == 1;
-          if (!projected && private_a != private_b) {
+          if (private_a != private_b) {
             // A direct edge can complete a previously opened join
             // while its opposite arm still has pending abrupt leaves.
             // Count the direct contribution exactly once. Only the
@@ -471,9 +471,18 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             const auto arm = private_a ? a : b;
             if (first[cut.value] && !blocked(cut)) {
               const auto part = landing(arm);
-              if ((!part.first || part.target == cut) && part.first + 1 == incoming[cut.value]) {
+              if (!projected && (!part.first || part.target == cut) &&
+                  part.first + 1 == incoming[cut.value]) {
                 finish = cut;
                 drain = true;
+              } else if ((traits(arm) & multiple_landings) && incoming[cut.value] == 1) {
+                // The direct edge is the last contribution to a cut
+                // already opened by an enclosing condition.
+                const auto site = graph.Node(cut);
+                if (ControlCompletions(site).AllowsLinearRegion(site)) {
+                  if (!split) split.emplace(size);
+                  if (split->Height(graph,arm,pending,blocked)) hold = cut;
+                }
               }
             }
           } else if (private_a && private_b && graph.Successors(a).arc_count &&
@@ -548,7 +557,6 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
                 if (split_a && completes(landing(b)) && height(a)) hold = b;
                 if (split_b && completes(left) && height(b)) hold = a;
               }
-              if (hold) result.guards.push_back({position[id.value],0});
             }
           }
         }
@@ -611,7 +619,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             }
           }
         }
-        result.targets[id.value].reset();
+        // The trait slot is dead once its vertex has been placed.
+        // Mark a closed arm for the reverse boundary census.
+        if (hold) result.targets[id.value] = ForwardScopeId{0};
+        else result.targets[id.value].reset();
         // An accepted outer region owns every vertex to its cut. Reserve
         // the mixed inner join below the fork's children, never ahead of
         // a pending abrupt sibling. A speculative summary alone cannot
@@ -646,14 +657,6 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             }
             return;
           }
-          if (hold == target) {
-            // A unique entry never needs the first-arrival column.
-            // Use it to link the pending siblings of nested splits.
-            Require(!predecessor && pending[target.value].value == 1);
-            predecessor = suspended;
-            suspended = target.value;
-            return;
-          }
           if (selected || adjacent == target) {
             // All physical predecessors are still accounted for above.
             // The second arm stays on the local stack until the first
@@ -674,6 +677,13 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             // The first arrival is the earliest physical source rank.
             result.next_opening[target.value] = ForwardScopeId{*predecessor};
             predecessor.reset();
+          }
+          if (hold == target) {
+            // The last arrival releases the predecessor slot, even
+            // for a shared cut. The original rank remains indexed.
+            predecessor = suspended;
+            suspended = target.value;
+            return;
           }
           // The last normal edge can precede a pending return or throw.
           // Keep the landing behind every private arm on the local stack.
@@ -772,20 +782,30 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     }
     return arm.end == stop;
   };
-  auto remaining_guards = result.guards.size();
   for (auto at = static_cast<std::uint32_t>(size); at-- > 0;) {
     local_fork[at] = {0};
     const auto id=result.order[at];const auto node=graph.Node(id);
     // A closed arm can contain ordinary labels and nested decisions.
     // Keep those intact. Only the header's skip edge is implicit.
-    if (remaining_guards && result.guards[remaining_guards-1].first == at) {
-      auto& guard = result.guards[--remaining_guards];
+    const bool marked = result.targets[id.value].has_value();
+    // Extend a closed arm through its unique adjacent predicate
+    // predecessor only if that predecessor skips to the very same
+    // continuation. No intervening statements or extra entries.
+    const bool prefix = !result.guards.empty() && result.guards.back().first == at+1 &&
+        node.arc_count == analysis::kMaxNormalSuccessors && !blocked(id) &&
+        pending[result.order[at+1].value].value == 1 &&
+        ControlCompletions(node).AllowsLinearRegion(node);
+    if (marked || prefix) {
       const auto a = position[graph.Arc(node.first_arc).target.value];
       const auto b = position[graph.Arc({node.first_arc.value+1}).target.value];
-      guard.end = std::max(a,b);
-      Require(guard.end > at+1 && std::min(a,b) == at+1);
-      ends[at] = 0;
-      continue;
+      const auto stop = std::max(a,b);
+      if (marked || (std::min(a,b) == at+1 && stop == result.guards.back().end)) {
+        Require(stop > at+1 && std::min(a,b) == at+1);
+        result.targets[id.value].reset();
+        result.guards.push_back({at,stop});
+        ends[at] = 0;
+        continue;
+      }
     }
     const auto require_label = [&](std::uint32_t target) { first[target] = at; };
     // Anchors own their original labels. A nested landing already
@@ -902,6 +922,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       require_label(position[target.value]);
     });
   }
+  std::reverse(result.guards.begin(),result.guards.end());
   if (scope) {
     const auto target = position[scope->declaration.value];
     // This lexical opening is independent of physical jump retirement.
@@ -1014,12 +1035,16 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
     const auto node=layout.order[i];Require(node.value<size && !seen[node.value]);
     seen[node.value]=1;position[node.value]=i;
     if (layout.guards.empty()) continue;
-    if (parent && layout.guards[parent-1].end == i)
+    while (parent && layout.guards[parent-1].end == i)
       parent = owners[layout.guards[parent-1].first];
     owners.push_back(parent);
     if (next_guard < layout.guards.size() && layout.guards[next_guard].first == i) {
       const auto stop = layout.guards[next_guard].end;
-      Require(i+1 < stop && stop < (parent ? layout.guards[parent-1].end : size));
+      Require(i+1 < stop && stop < size);
+      if (parent) {
+        const auto outer = layout.guards[parent-1];
+        Require(stop < outer.end || (stop == outer.end && i == outer.first+1));
+      }
       parent = ++next_guard;
     }
   }
@@ -1070,8 +1095,10 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
         ? &layout.guards[guard_index++] : nullptr;
     const bool interior = i < tree_end;
     if (guard) {
-      Require(!interior && guard->end < end && !layout.targets[layout.order[guard->end].value] &&
-              !seen[layout.order[guard->end].value] && !seen[layout.order[i+1].value]);
+      Require(!interior && guard->end < end && !seen[layout.order[i+1].value]);
+      const auto stop = layout.order[guard->end].value;
+      const bool inherited = arm[i] && layout.guards[arm[i]-1].end == guard->end;
+      Require(bool(seen[stop]) == (inherited || layout.targets[stop].has_value()));
     }
     if (interior) Require(!layout.targets[id.value] && !layout.openings[i]);
     if (tree < layout.decisions.size() && layout.decisions[tree].first == i) {
@@ -1164,8 +1191,9 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
       const auto edge=graph.Arc({node.first_arc.value+e});
       Require(edge.source == id && edge.successor == e);
       if (guard) {
-        Require(edge.target.value < size && !seen[edge.target.value] &&
+        Require(edge.target.value < size &&
                 (position[edge.target.value] == i+1 || position[edge.target.value] == guard->end));
+        if (e) Require(graph.Arc(node.first_arc).target != edge.target);
         seen[edge.target.value] = 1;
       } else {
         if (!arm.empty()) Require(edge.target.value < size && arm[i] == arm[position[edge.target.value]]);

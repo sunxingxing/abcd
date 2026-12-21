@@ -129,7 +129,7 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
     if(at==regions.components[component].first+regions.components[component].count) {
       Require(depth==1);++component;Require(component<roots);active[0]={static_cast<std::uint32_t>(scopes+component)};
     }const auto id=regions.layout.order[at];
-    if (!guards.empty() && guards.back().end == at) {
+    while (!guards.empty() && guards.back().end == at) {
       // The body cannot fall through. Link the next wrapper or
       // executable node from the guard, never from the final arm node.
       tails[active[depth-1].value] = ControlId{regions.layout.order[guards.back().first].value};
@@ -303,8 +303,13 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
           node.block.value==id.value && !node.decision);
       if (guard_index < layout.guards.size() && layout.guards[guard_index].first == rank) {
         const auto guard = layout.guards[guard_index++];
+        // The outer predicate or a closing label supplies the
+        // continuation. Only its owner may have an explicit next.
+        const bool inherited = guard_index > 1 &&
+            layout.guards[guard_index-2].end == guard.end;
+        const bool implicit = inherited || layout.targets[layout.order[guard.end].value].has_value();
         Require(std::holds_alternative<std::monostate>(node.synthetic) && node.arms &&
-                node.next && count < pending.size());
+                node.next.has_value() == !implicit && count < pending.size());
         const auto original = view.Node({id.value});
         const bool taken = view.Arc(original.first_arc).target == layout.order[rank+1];
         const auto body = taken ? node.arms->taken : node.arms->fallthrough;
@@ -315,13 +320,14 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
           Require(placed.edge == edge && placed.owner == id &&
                   placed.placement == (e ? EdgePlacement::kFallthrough : EdgePlacement::kTaken));
           const auto in_body = (e == 0) == taken;
+          if (!in_body && implicit) continue;
           const auto entry = in_body ? *body : *node.next;
           const auto at = in_body ? rank + 1 : guard.end;
           const auto opening = layout.openings[at];
           Require(entry == (opening ? regions.regions[opening->value].wrapper :
                             ControlId{layout.order[at].value}));
         }
-        pending[count++] = {node.next,{}};
+        if (node.next) pending[count++] = {node.next,{}};
         cursor = body;
         ++rank;
         continue;

@@ -249,9 +249,23 @@ the taken or fallthrough edge. Derive this from the verified ordering
 instead of storing a second polarity bit. The verifier checks two
 distinct destinations and rejects any exchange of the body and follow.
 
+A direct skip can be the final incoming edge to a previously opened
+destination. Record the first physical arrival before suspending this
+ready destination. The reverse census extends the guard through adjacent
+predicates only when each body entry is private and each skip names the
+same destination. A pinned predicate or a non-linear prefix ends the chain.
+Only adjacent parent and child guards may share an exclusive end.
+
+Restore the outermost guard as sequence owner at the common end. If an
+earlier unabsorbed edge still requires a label, closing that wrapper
+provides the continuation instead. In either case inner predicates have
+no explicit next node. The usual guard-chain emitter and tree-flow
+verifier can now consider the operands subject to their existing effect,
+edge-copy, scope, synthetic-node and receiver checks.
+
 The independent verifier reconstructs innermost body owners during the
 rank census, borrowing arena storage only for layouts with guards.
-Intervals nest strictly. Only a header may enter its body, and every
+Only a header may enter its body, and every
 other edge and label interval must stay within its owner. Every leaf
 in the body must terminate abruptly. Check the plan against the exact
 two entry points and original edge placements, including when an entry

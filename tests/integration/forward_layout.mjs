@@ -6,12 +6,11 @@ const rows=execFileSync(process.argv[2],{encoding:'utf8',maxBuffer:16*1024*1024}
 let closedArms=0,cases=0,mutations=0,peakDepth=0,trees=0,guards=0,joins=0,mixed=0,localJoins=0;
 for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit: {\n',depth=0;
  const local = new Map(row.local ?? []), deferred = new Set();
- const bodies = new Map(row.closedArms ?? []), resume = new Map();
+ const bodies = new Map(row.closedArms ?? []), resume = [];
  const ends = new Map(row.trees ?? []), follows = new Map(row.guards ?? []), cuts = new Map(row.joins ?? []);
  for(let i=0;i<row.order.length;++i){const n=row.order[i];
-  if (resume.has(i)) {
-    source += ` }edge(${resume.get(i)});`;
-    resume.delete(i);
+  while (resume.length && resume.at(-1).stop === i) {
+    source += `}else{edge(${resume.pop().edge});}`;
   }
   if(row.targets[n]!==null){source+='}\n';--depth;}
   for(const scope of row.openings[i]){source+=`L${row.scopes[scope][1]}: {\n`;++depth;peakDepth=Math.max(peakDepth,depth);}
@@ -22,9 +21,8 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
     const other = row.edges[n][inverted ? 0 : 1];
     assert.equal(body[1], row.order[i+1]);
     assert.equal(other[1], row.order[stop]);
-    assert.equal(row.targets[other[1]], null);
-    assert(!resume.has(stop));
-    resume.set(stop, other[0]);
+    assert(!resume.length || stop <= resume.at(-1).stop);
+    resume.push({stop,edge:other[0]});
     source += `node(${n});if(${inverted ? '!' : ''}choose(${n})){edge(${body[0]});`;
     ++closedArms;
     continue;
@@ -90,7 +88,7 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
   if(!arcs.length){source+='break exit;\n';continue;}
   const emit=([e,t])=>`edge(${e});`+(t===row.order[i+1]?'':`break L${t};`);
   if(arcs.length===1)source+=emit(arcs[0])+'\n';else{assert.equal(arcs.length,2);source+=`if(choose(${n})){${emit(arcs[0])}}else{${emit(arcs[1])}}\n`;}
- }assert.equal(resume.size,0);assert.equal(depth,0);source+='}';const compiled=Function('node','edge','choose',source),mutantSource=source.replace(/break L\d+;/,'');
+ }assert.equal(resume.length,0);assert.equal(depth,0);source+='}';const compiled=Function('node','edge','choose',source),mutantSource=source.replace(/break L\d+;/,'');
  const mutant=mutantSource!==source?Function('node','edge','choose',mutantSource):null;let caught=false;
  for(let seed=0;seed<32;++seed)for(let point=0;point<8;++point)for(const undef of [false,true]){
   const choose=n=>Boolean(((Math.imul(n+1,1103515245)+Math.imul(seed+1,12345))>>>((n+seed)%16))&1);

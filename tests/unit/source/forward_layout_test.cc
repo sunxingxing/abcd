@@ -953,6 +953,42 @@ void ClosedDecisionArm() {
   }
 }
 
+void SplitGuardChain() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    // Three physical evaluation sites skip the same crossing body.
+    // The two inner misses resume through the first predicate.
+    std::vector<Targets> edges{{1,8},{2,8},{3,8},{4,5},{6,7},{7,6},{},{},{}};
+    for (unsigned i = 0; i < 3; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    Verify(edges);
+    for (unsigned pin = 0; pin < 3; ++pin) {
+      std::array<std::uint8_t,9> pinned{};
+      if (pin) pinned[pin-1] = 1;
+      const auto plan = BuildForwardControlView(view,roots,{},{},{},pinned);
+      VerifyForwardControlView(view,roots,plan);
+      ExecutePlan(graph,plan);
+      const auto& layout = plan.forward_regions->layout;
+      if (!pin) {
+        Check(SupportsGuardChains(plan) && GuardBody(plan.nodes[0]) == ControlId{1});
+        Check(GuardBody(plan.nodes[1]) == ControlId{2} && plan.nodes[0].next == ControlId{8});
+      }
+      Check(layout.guards.size() == 3-pin && layout.targets[8].has_value() == (pin != 0));
+      for (unsigned i = pin; i < 3; ++i) {
+        Check(layout.guards[i-pin] == ForwardGuard{i,8});
+        const auto& row = plan.nodes[i];
+        Check(row.arms && row.arms->fallthrough.has_value() == bool(mask & (1U << i)));
+        Check(row.next.has_value() == (i == 0));
+      }
+      auto replay = plan;
+      replay.nodes[2].next = ControlId{8};
+      Refuses([&]{VerifyForwardControlView(view,roots,replay);},ControlError::kInvalidGraph);
+    }
+  }
+}
+
 void SplitBeforeSharedContinuation() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 16; ++mask) {
@@ -2489,6 +2525,7 @@ int main() {
   NestedOpenCuts();
   ClosedArmBeforeOpenCut();
   ClosedDecisionArm();
+  SplitGuardChain();
   SplitBeforeSharedContinuation();
   SplitGuardDepth();
   IndependentSplitRegions();
