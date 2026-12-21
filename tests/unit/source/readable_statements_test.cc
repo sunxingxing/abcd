@@ -1738,6 +1738,37 @@ void CheckTrySuccessStore() {
     const auto both = transfer();
     Check(both.statements[2].branch == ReadableBranch::kTrySuccess && both.statements[1].omit_label &&
           both.statements[7].omit_break && both.statements[15].omit_break);
+    {
+      // The decision and both transfers have distinct binding boundaries.
+      // The transaction owns the jumps, never the trailing expressions.
+      auto projected = split;
+      projected.children = {{9},{10},{1},{2},{8},{5},{11},{16},{6},{7},{17},{14},{15},{18}};
+      projected.statements[4].statement = BlockStmt{{4},6,2};
+      projected.statements[12].statement = BlockStmt{{5},8,3};
+      projected.statements[13].statement = BlockStmt{{6},11,3};
+      for (unsigned i = 0; i < 3; ++i) {
+        const ExprId literal{static_cast<unsigned>(projected.expressions.size())};
+        projected.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+        projected.statements.push_back({ExpressionStmt{literal},{0}});
+      }
+      Inputs view(projected);
+      view.b.scope_uses = in.b.scope_uses;
+      view.b.omitted[16] = view.b.omitted[17] = view.b.omitted[18] = true;
+      const auto recover = [&] {
+        return BuildReadableStatements(projected,view.b,view.n,view.l,nullptr);
+      };
+      const auto closed = recover();
+      Check(closed.statements[2].branch == ReadableBranch::kTrySuccess &&
+            closed.statements[7].omit_break && closed.statements[15].omit_break &&
+            !closed.statements[17].omit_break && !closed.statements[18].omit_break);
+      for (auto site : {16U,17U,18U}) {
+        view.l.initializer_owners[site] = StmtId{1};
+        const auto open = recover();
+        Check(open.statements[2].branch != ReadableBranch::kTrySuccess &&
+              !open.statements[7].omit_break && !open.statements[15].omit_break);
+        view.l.initializer_owners[site].reset();
+      }
+    }
     split.statements[15].statement = ThrowStmt{{4}};
     const auto abrupt = transfer();
     Check(abrupt.statements[2].branch == ReadableBranch::kTrySuccess &&

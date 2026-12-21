@@ -1274,6 +1274,13 @@ struct Continuations {
     return edge && edge->target == target && edge->label == Get<BlockStmt>(target)->label &&
         Simple(jump) && !Row(jump).omit_break && !Row(jump).plain_break;
   }
+  // Proof and retirement must name the same physical edge. A binding
+  // boundary still has a printer position but no outgoing completion.
+  std::optional<StmtId> CompletionSite(const BlockStmt& list) const {
+    const auto end = BeforeBoundaries(list,list.child_count);
+    if (!end) return {};
+    return At(list,end-1);
+  }
   bool OnlyExit(StmtId arm, StmtId target) const {
     const auto* body = Get<BlockStmt>(arm);
     if (!body || body->label || !body->child_count || !Simple(arm) ||
@@ -1313,7 +1320,9 @@ struct Continuations {
   struct Choice {
     Style branch;
     unsigned exits = 1;
-    StmtId decision{};
+    // Physical jump for a populated action, decision for a predicate
+    // or closed partition. Never rediscover the jump during commit.
+    StmtId site{};
     bool terminal = false;
     bool link = false;
     // Preserve the chosen edge through later style changes on commit.
@@ -1341,9 +1350,11 @@ struct Continuations {
         if (id == head) return {};
         if (const auto exits = PredicateRegion(arm,owner,predicates))
           return Choice{Style::kGuardGroup,exits,id};
-        if (!ExitTo(At(*block, block->child_count - 1), owner)) return TerminalChoice(arm, owner, tails);
-        return Choice{OnlyExit(arm, owner) ? Style::kNegatedChain : Style::kElseSuffix,
-                      1, id};
+        const auto site = CompletionSite(*block);
+        if (!site) return {};
+        if (!ExitTo(*site,owner)) return TerminalChoice(arm,owner,tails);
+        if (OnlyExit(arm,owner)) return Choice{Style::kNegatedChain,1,id};
+        return Choice{Style::kElseSuffix,1,*site};
       }
       if (!facts[arm.value].plain_scope) return {};
       unsigned i = 0;
@@ -1458,8 +1469,9 @@ struct Continuations {
     const auto* block = Get<BlockStmt>(container);
     if (!block || !Simple(container) || !block->child_count ||
         block->label.has_value() != (output == Style::kChoiceElse)) return {};
-    const auto last = At(*block,block->child_count-1);
-    if (!Get<IfStmt>(last) || facts[last.value].terminal) return {};
+    const auto site = CompletionSite(*block);
+    if (!site || !Get<IfStmt>(*site) || facts[site->value].terminal) return {};
+    const auto last = *site;
     const auto start = tails.size();
     tails.push_back(last);
     unsigned exits = 0;
@@ -1481,7 +1493,9 @@ struct Continuations {
         if (!Simple(arm) && !(lifted && Row(arm).branch == Style::kFlat &&
                               facts[arm.value].plain_scope)) return false;
         if (facts[arm.value].terminal && !facts[arm.value].captures_break) continue;
-        const auto end = At(*body,body->child_count-1);
+        const auto leaf = CompletionSite(*body);
+        if (!leaf) return false;
+        const auto end = *leaf;
         if (Get<IfStmt>(end)) {
           tails.push_back(end);
           continue;
@@ -1541,8 +1555,8 @@ struct Continuations {
         OnlyExit(*test.alternate,owner) ? Style::kDropElse : layout;
     for (auto arm : {test.consequent,*test.alternate}) {
       const auto& body = *Get<BlockStmt>(arm);
-      const auto end = At(body,body.child_count-1);
-      if (ExitTo(end,owner)) Row(end).omit_break = true;
+      const auto end = CompletionSite(body);
+      if (end && ExitTo(*end,owner)) Row(*end).omit_break = true;
     }
   }
   // A nested decision may enter the enclosing suffix by leaving its
@@ -1711,11 +1725,13 @@ struct Continuations {
         };
         const auto* body = Get<BlockStmt>(arm);
         if (!body || body->label || !Simple(arm) || !body->child_count) return;
-        if (ExitTo(At(*body,body->child_count-1),id)) {
+        const auto site = CompletionSite(*body);
+        if (!site) return;
+        if (ExitTo(*site,id)) {
           // A populated arm stays braced at its original position. Local
           // declarations before the exit need not leave their scope.
           if (!facts[arm.value].plain_scope && !retained_scope(arm,*body)) return;
-          stage({Style::kKeep});
+          stage({Style::kKeep,1,*site});
         } else if (facts[arm.value].plain_scope || retained_scope(arm,*body)) {
           // A terminal decision retains its enclosing lexical block.
           // A predicate group removes that block and needs transparency.
@@ -1811,7 +1827,8 @@ struct Continuations {
             const auto* body = Get<BlockStmt>(arm);
             if (!body || body->label || body->child_count < 2 || !Simple(arm) ||
                 (!facts[arm.value].plain_scope && !retained_scope(arm,*body))) continue;
-            auto end = body->child_count;
+            auto end = BeforeBoundaries(*body,body->child_count);
+            if (!end) continue;
             const auto last = At(*body,end-1);
             if (last != tail) {
               // A nested terminal decision owns its own list. Other
@@ -1837,12 +1854,13 @@ struct Continuations {
           // JoinedExit proved every intermediate wrapper transparent.
           // The last true edge owns the entire action, including any
           // local choices that bypass its tail to the same continuation.
-          arm = Get<IfStmt>(choice.decision)->consequent;
+          arm = facts[choice.site.value].parent;
           first = 0;
         } else if (choice.branch != Style::kChoiceElse) continue;
         const auto& inner = *Get<BlockStmt>(arm);
-        if (!ExitTo(At(inner,inner.child_count-1),id)) continue;
-        auto end = inner.child_count-1;
+        auto end = BeforeBoundaries(inner,inner.child_count);
+        if (end <= first || !ExitTo(At(inner,end-1),id)) continue;
+        --end;
         while (end>first && Hidden(At(inner,end-1))) --end;
         scan_local(arm,inner,first,end);
         // if (P) { try {...} catch { if (Q) { act(); break L; }
@@ -1907,8 +1925,8 @@ struct Continuations {
         if (choice.branch == Style::kGuardGroup) {
           // A joined prefix already owns its && links. Only its head
           // opens the guard and only its last decision prints the group.
-          if (choice.decision != test) row.branch = Style::kNegatedChain;
-          auto& last = Row(choice.decision);
+          if (choice.site != test) row.branch = Style::kNegatedChain;
+          auto& last = Row(choice.site);
           last.exit_in_alternate = choice.inverted;
           last.branch = Style::kGuardGroup;
           continue;
@@ -1918,20 +1936,17 @@ struct Continuations {
           row.branch = choice.link ? Style::kElseLink : choice.branch;
           if (choice.terminal) continue;
           if (choice.branch == Style::kNegatedChain) {
-            Row(choice.decision).branch = Style::kNegatedChain;
+            Row(choice.site).branch = Style::kNegatedChain;
           } else {
-            const auto arm = Get<IfStmt>(choice.decision)->consequent;
-            const auto& body = *Get<BlockStmt>(arm);
-            Row(At(body, body.child_count - 1)).omit_break = true;
+            Row(choice.site).omit_break = true;
           }
           continue;
         }
         const auto arm = choice.Arm(branch);
         if (OnlyExit(arm,id)) row.branch = Style::kGuardSuffix;
         else {
-          const auto& body = *Get<BlockStmt>(arm);
           row.branch = choice.link ? Style::kElseLink : Style::kElseSuffix;
-          Row(At(body,body.child_count-1)).omit_break = true;
+          Row(choice.site).omit_break = true;
         }
       }
       removed[key] = uses[key];
