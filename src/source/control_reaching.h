@@ -143,7 +143,7 @@ class ReachingConditions final {
   // Only the latest accepted contribution changes the layout. Task
   // bounds still decide whether a conditional contribution is active.
   std::span<const ControlNodeId> Affected() const {
-    return std::span{affected_}.subspan(first_affected_);
+    return std::span{affected_}.first(committed_).subspan(first_affected_);
   }
 
   bool IndirectGuard(std::uint32_t id) const {
@@ -169,25 +169,50 @@ class ReachingConditions final {
     // index for a published header. Keep the per-vertex row compact.
     std::uint32_t slot = 0;
     Role role : 2 = Role::kNone;
+    Role suspended : 2 = Role::kNone;
     Claim claim : 2 = Claim::kNone;
     std::uint8_t outcome = 0;
     std::uint16_t query = 0;
   };
   static_assert(sizeof(Row) == 8);
   template<class> friend class ReachingProposals;
-  // A lexical retry may keep the first physical cut, never a later
-  // ownership conflict discovered while placing a particular layout.
+  // Only the seed remains visible on a lexical retry. Leave the
+  // unpublished tail in place until the next conflict is known.
   void RestoreInitial(std::size_t keep) {
     if (indexed_ > keep) {
       // Contributions are indexed in commit order. The first owner of
       // a shared ancestor survives every rollback to the initial cut.
       while (indexed_ > keep) MarkAncestors(affected_[--indexed_],Claim::kNone,keep != 0);
     }
-    for (auto id : std::span{affected_}.subspan(keep)) rows_[id.value].role = Role::kNone;
-    regions_.resize(keep ? 1 : 0);
-    affected_.resize(keep);
+    for (auto i = keep; i < committed_; ++i) {
+      auto& row = rows_[affected_[i].value];
+      if (keep) {
+        row.suspended = row.role;
+        if (row.role == Role::kHeader)
+          regions_[row.slot].minimum = static_cast<std::uint32_t>(i);
+      }
+      row.role = Role::kNone;
+    }
+    if (!keep) {
+      regions_.clear();
+      affected_.clear();
+    }
     committed_ = initial_ = keep;
     first_affected_ = 0;
+  }
+  // Resolve records the header last. While the region is suspended
+  // its query-local depth slot holds that final rank. Only the next
+  // region can match, even if later regions use independent components.
+  bool Replay(std::size_t next, ControlNodeId header, ControlNodeId target) {
+    const auto& region = regions_[next];
+    const auto last = region.minimum;
+    if (region.continuation != target || affected_[last] != header) return false;
+    first_affected_ = committed_;
+    for (; committed_ <= last; ++committed_) {
+      auto& row = rows_[affected_[committed_].value];
+      row.role = row.suspended;
+    }
+    return true;
   }
   // A closed suffix contains only dominance descendants. Mark the
   // ancestors of each accepted guard/header once, stopping at shared
@@ -440,7 +465,8 @@ class ReachingConditions final {
 // Bound to a single immutable region tree and its exact analysis view.
 // Lexical follow choices do not enter the first physical cut proof. Reuse
 // its positive or negative answer only for the same header and target.
-// Subsequent extensions depend on the active proposal and never seed it.
+// Extensions can replay only in the identical physical conflict order.
+// Lexical placement is recomputed even for a replayed contribution.
 template<class Boundaries>
 class ReachingProposals final {
  public:
@@ -450,6 +476,7 @@ class ReachingProposals final {
 
   bool Begin(ControlNodeId header, ControlNodeId target) {
     if (!proof_.domain_.Current()) return false;
+    next_ = 1;
     if (header_ == header && target_ == target) {
       proof_.RestoreInitial(proof_.initial_);
       return proof_.initial_ != 0;
@@ -462,12 +489,25 @@ class ReachingProposals final {
     return true;
   }
   bool Extend(ControlNodeId header, ControlNodeId target) {
-    return proof_.initial_ && proof_.ExtendDominated(header,target,boundaries_);
+    if (!proof_.initial_ || !proof_.domain_.Current()) return false;
+    if (next_ < proof_.regions_.size()) {
+      if (proof_.Replay(next_,header,target)) {
+        ++next_;
+        return true;
+      }
+      // A different cut can assign new meanings to any scratch slot.
+      proof_.regions_.resize(next_);
+      proof_.affected_.resize(proof_.committed_);
+    }
+    if (!proof_.ExtendDominated(header,target,boundaries_)) return false;
+    ++next_;
+    return true;
   }
   const ReachingConditions& Proof() const { return proof_; }
 
  private:
   ReachingConditions proof_;
+  std::size_t next_ = 1;
   const Boundaries& boundaries_;
   std::optional<ControlNodeId> header_;
   ControlNodeId target_{};

@@ -689,7 +689,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       if (error != Error::kUncoveredBlock) throw;
     }
     // Only Regions invoked with an active proof can see its follows.
-    // Begin discards proposal-specific extensions before the next use.
+    // Begin hides extensions until the same conflicts recur in order.
     if (rollback) {
       // Only earlier claims can be reused. The next proposal must
       // rewind to a surviving cursor (which restores its task handles)
