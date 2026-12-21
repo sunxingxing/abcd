@@ -991,6 +991,46 @@ void SplitBeforeSharedContinuation() {
   }
 }
 
+void SplitGuardDepth() {
+  const std::array roots{ControlNodeId{0}};
+  // Each leaf contains two destinations that cannot share a
+  // single landing. Keep all independent guards at one level.
+  for (const auto count : {2U,7U,257U}) for (unsigned mode = 0; mode < 3; ++mode) {
+    std::vector<Targets> edges(count);
+    for (unsigned i = 0; i <= count; ++i) {
+      const auto leaf = count + 5*i;
+      edges.push_back({leaf+1,leaf+2});
+      edges.push_back({leaf+3,leaf+4});
+      edges.push_back({leaf+4,leaf+3});
+      edges.push_back({});
+      edges.push_back({});
+      if (i == count) break;
+      edges[i] = {i+1 < count ? i+1 : leaf+5,leaf};
+      if (mode == 1 || (mode == 2 && (i & 1))) std::swap(edges[i][0],edges[i][1]);
+    }
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.guards.size() == count);
+    for (unsigned i = 0; i < count; ++i) {
+      const auto guard = layout.guards[i];
+      Check(guard == ForwardGuard{6*i,6*i+6} && layout.order[guard.first].value == i);
+      const auto& head = plan.nodes[i];
+      Check(head.arms && head.next && !layout.targets[layout.order[guard.end].value]);
+      if (i+1 < count) {
+        Check(layout.order[guard.end].value == i+1);
+        Check(head.arms->fallthrough.has_value() == (*edges[i][0] == i+1));
+      } else {
+        Check(head.arms->taken && !head.arms->fallthrough);
+      }
+    }
+    if (count == 7) Verify(edges);
+  }
+}
+
 void IndependentSplitRegions() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 16; ++mask) {
@@ -2450,6 +2490,7 @@ int main() {
   ClosedArmBeforeOpenCut();
   ClosedDecisionArm();
   SplitBeforeSharedContinuation();
+  SplitGuardDepth();
   IndependentSplitRegions();
   SplitFrontierGuard();
   ClosedArmWithPrivateJoin();

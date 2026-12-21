@@ -202,12 +202,26 @@ of edges between two arms. A previously visited component outside the
 current DFS interval conservatively prevents closure.
 
 Store ranks and closure answers in phase scratch. Each queried vertex
-is discovered once, including in nested forks. Suspend the second ready
-entry using the idle first-arrival slot of its unique predecessor edge.
-Resume it only when the first arm exhausts its ready work. Each arm
-retains its internal queue policy and all unresolved transfers. The
-ordinary reverse interval census and independent verifier still decide
-which labels and transfers are required. No synthetic join is introduced.
+is discovered once, including in nested forks. The closure byte is zero
+for an unproved region. A positive value gives the height of the tree
+of independent decisions, treating an unresolved crossing as a leaf.
+This measures candidate nesting only. It cannot predict the final depth
+of expressions or statements inside a crossing.
+
+Compute the height when the DFS frame returns. A single independent
+child passes its height to its parent. For two independent children,
+reuse the terminal layout comparison with the smaller child nested.
+Unequal heights keep the deeper suffix at the current level. Equal
+heights preserve original edge order and add one level. Height h needs
+at least 2^(h-1) disjoint leaves, so one byte suffices for this vertex
+domain without a depth cutoff.
+
+Suspend the continuing entry using the idle first-arrival slot of its
+unique predecessor edge. Resume it only when the body exhausts its
+ready work. Each arm retains its internal queue policy and all unresolved
+transfers. The ordinary reverse interval census and independent verifier
+still decide which labels and transfers are required. No synthetic join
+is introduced.
 
 ### Closed arms containing internal labels
 
