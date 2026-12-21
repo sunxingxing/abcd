@@ -229,6 +229,7 @@ class ReachingConditions final {
     std::uint8_t remaining;
     std::uint8_t result = 0;
     bool contracted : 1 = false;
+    bool corridor : 1 = false;
     bool direct : 1 = false;
     bool all_arms_hit : 1 = true;
     bool single_entry : 1 = false;
@@ -297,6 +298,7 @@ class ReachingConditions final {
     if (domain_.Indexed()) {
       balance += node.arc_count;
       frame.single_entry = !header && domain_.Incoming(id) == 1;
+      frame.corridor = node.arc_count == 1;
       // The predicate may itself be a join. The enclosing census owns
       // every path into it. Only its outgoing arm needs an exclusive
       // entry to witness separation up to this cut. Keep single_entry
@@ -351,6 +353,23 @@ class ReachingConditions final {
         }
         auto& row = rows_[child.value];
         if (row.query != query_) {
+          // Continue a straight corridor in its first physical frame.
+          // Each private step cancels one incoming and one outgoing
+          // contribution. It strictly increases dominance depth, so
+          // only the entry and the eventual suffix can lower the minimum.
+          // Keep the original last arc: a hit here is not a direct edge
+          // from the enclosing predicate. A second visit to an elided
+          // single-entry vertex would contradict the physical census.
+          if (frame.corridor && row.role == Role::kNone && domain_.Incoming(child) == 1 &&
+              !domain_.Entry(child) && graph_.Successors(child).arc_count == 1) {
+            const auto site = graph_.Node(child);
+            if (!ControlCompletions(site).AllowsLinearRegion(site)) return false;
+            row.query = query_;
+            row.outcome = kPending;
+            frame.next = site.first_arc.value;
+            frame.remaining = 1;
+            continue;
+          }
           if (!Enter(child, false, target, balance, boundaries)) return false;
           // A pending child pushed a frame and may have relocated the
           // stack. A sealed bypass completed inline without pushing.
