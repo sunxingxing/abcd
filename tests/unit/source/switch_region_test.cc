@@ -39,7 +39,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
-  kLoopInSuffix, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue,
+  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue,
   kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
@@ -78,6 +78,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     code[back + 2] = distance >> 8;
   };
   const bool enclosing = targets == Targets::kOuterContinue;
+  const bool repeated = targets == Targets::kRepeatedLoopExit;
   if (enclosing) op(abc::Opcode::kDEBUGGER);
   const auto outer = code.size();
   const auto loop = [&] {
@@ -93,7 +94,19 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       byte(3);
       backward(abc::Opcode::kJEQZ_IMM16,outer);
     }
+    std::optional<std::size_t> alternate;
+    if (repeated) {
+      number(9);
+      op(abc::Opcode::kSTA_V8);
+      byte(2);
+      number(1);
+      op(abc::Opcode::kSTRICTNOTEQ_IMM8_V8);
+      byte(0);
+      byte(3);
+      alternate = jump(abc::Opcode::kJEQZ_IMM16);
+    }
     backward(abc::Opcode::kJMP_IMM16,header);
+    if (alternate) bind(*alternate,code.size());
     bind(leave,code.size());
   };
   if (targets == Targets::kLoopBeforeSuffix) {
@@ -151,6 +164,21 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
     }
     const auto miss = jump(abc::Opcode::kJMP_IMM16);
+    if (repeated && i != 0) {
+      // A later independent dispatch has both a direct matching exit
+      // and a miss bypassing the body shared by its other two keys.
+      Check(width == 3);
+      bind(matches[1],code.size());
+      op(abc::Opcode::kDEBUGGER);
+      const auto first = jump(abc::Opcode::kJMP_IMM16);
+      bind(matches[2],code.size());
+      op(abc::Opcode::kDEBUGGER);
+      bind(first,code.size());
+      op(abc::Opcode::kDEBUGGER);
+      bind(matches[0],code.size());
+      bind(miss,code.size());
+      continue;
+    }
     if (targets == Targets::kWeightedJoins || targets == Targets::kBodyLoops || enclosing) {
       Check(count == 1 && width == 9);
       std::vector<std::size_t> transfers, completions;
@@ -298,11 +326,16 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
       if (!shared_default && !before) bind(miss,code.size());
       if (targets == Targets::kPrivateSuffix || targets == Targets::kLoopBeforeSuffix ||
-          targets == Targets::kLoopInSuffix) {
+          targets == Targets::kLoopInSuffix || repeated) {
         // The final key and default each have an effect before their
         // shared action. Earlier keys skip the action entirely.
         op(abc::Opcode::kDEBUGGER);
-        if (targets == Targets::kLoopInSuffix) loop();
+        if (repeated) {
+          number(7);
+          op(abc::Opcode::kSTA_V8);
+          byte(2);
+        }
+        if (targets == Targets::kLoopInSuffix || repeated) loop();
         bind(exits.back(), code.size());
         exits.pop_back();
         op(abc::Opcode::kDEBUGGER);
@@ -335,7 +368,10 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     }
     bind(miss, code.size());
   }
-  op(abc::Opcode::kLDUNDEFINED);
+  if (repeated) {
+    op(abc::Opcode::kLDA_V8);
+    byte(2);
+  } else op(abc::Opcode::kLDUNDEFINED);
   op(abc::Opcode::kRETURN);
   const auto body = test::Body(code);
   const auto frame =
@@ -719,8 +755,8 @@ void PrivateDispatchSuffix() {
   // A potentially spinning default cannot be folded into a private
   // suffix. Keep the last key and its shared landing, with an explicit
   // loop break before default can fall through into that landing.
-  for (bool split : {false,true}) {
-    const auto graph = Graph(1,false,split,3,false,Targets::kLoopInSuffix);
+  for (bool split : {false,true}) for (auto shape : {Targets::kLoopInSuffix,Targets::kRepeatedLoopExit}) {
+    const auto graph = Graph(1,false,split,3,false,shape);
     const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
     const auto& proof = *plan.switches;
     Check(proof.regions.size() == 1 && proof.clauses.size() == 4);
@@ -736,9 +772,48 @@ void PrivateDispatchSuffix() {
           graph.edges[landing.edge.value].target == region.tails.front());
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
     VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    // Two loop exits can carry distinct values into the same phi.
+    // Only the silent landing is shared, never their transfer origins.
+    std::optional<analysis::EdgeId> first;
     auto invalid = plan;
+    unsigned transfers = 0;
+    for (auto& node : invalid.nodes) {
+      auto* jump = std::get_if<LoopTransfer>(&node.synthetic);
+      if (!jump || jump->kind != LoopTransferKind::kBreak) continue;
+      const auto edge = std::get<analysis::EdgeId>(jump->source);
+      Check(graph.edges[edge.value].target == region.tails.front());
+      if (!first) first = edge;
+      else {
+        Check(edge != *first);
+        jump->source = *first;
+      }
+      ++transfers;
+    }
+    Check(transfers == (shape == Targets::kRepeatedLoopExit ? 2U : 1U));
+    if (transfers > 1) Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,invalid)));
+    invalid = plan;
     invalid.loops.front().exit.reset();
     Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,invalid)));
+  }
+}
+void RemappedLandings() {
+  for (bool split : {false,true}) {
+    const auto graph = Graph(2,false,split,3,false,Targets::kRepeatedLoopExit);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 2);
+    const auto& region = proof.regions.back();
+    const auto& clause = proof.clauses[region.first_clause];
+    Check(region.miss_break && clause.entry_break && region.tails.size() == 1);
+    Check(region.miss_break->port < proof.ports.size() && clause.entry_break->port < proof.ports.size());
+    const auto& miss = proof.ports[region.miss_break->port];
+    const auto& match = proof.ports[clause.entry_break->port];
+    Check(miss.kind == SwitchPortKind::kMissBreak && match.kind == SwitchPortKind::kMatchBreak);
+    Check(clause.test && clause.test->match == match.edge);
+    Check(graph.edges[miss.edge.value].target == region.follow &&
+          graph.edges[match.edge.value].target == region.follow);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
   }
 }
 void IndependentSideEntry() {
@@ -1028,6 +1103,7 @@ int main() {
   IndependentPairs();
   SharedJoinForest();
   PrivateDispatchSuffix();
+  RemappedLandings();
   IndependentSideEntry();
   ReverseCaseActions();
   IndependentLayouts();

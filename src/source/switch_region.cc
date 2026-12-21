@@ -277,6 +277,15 @@ std::optional<std::uint32_t> ClauseLayout(
   return insertion;
 }
 
+// The same reverse references survive both rejected region removal
+// and the later coalescing of silent loop destinations.
+void BindPort(SwitchRegions& proof, const SwitchPortEvidence& port, std::uint32_t slot) {
+  if (port.kind == SwitchPortKind::kMatchBreak || port.kind == SwitchPortKind::kGroupBreak)
+    proof.clauses[port.clause].entry_break = SwitchPort{slot};
+  if (port.kind == SwitchPortKind::kMissBreak)
+    proof.regions[port.region].miss_break = SwitchPort{slot};
+}
+
 // Keep disjoint, proven layouts even when another dispatch has no valid
 // source order. Dropped vertices and edges remain in the original CFG for
 // ordinary structural recovery. The projection is built only once.
@@ -340,10 +349,7 @@ void SelectLayouts(const ValueProgram& graph, SwitchRegions& proof,
     port.region = regions[port.region];
     if (port.region == kRejected) continue;
     if (port.clause != SwitchPortEvidence::kNoClause) port.clause = positions[port.clause];
-    if (port.kind == SwitchPortKind::kMatchBreak)
-      clauses[port.clause].entry_break = SwitchPort{ports};
-    if (port.kind == SwitchPortKind::kMissBreak)
-      proof.regions[port.region].miss_break = SwitchPort{ports};
+    BindPort(proof,port,ports);
     proof.ports[ports++] = port;
   }
   proof.ports.resize(ports);
@@ -1293,23 +1299,62 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   for (std::uint32_t e = 0; e < g.edges.size(); ++e) {
     v.arcs[e] = normal.Arc({e});
   }
+  // Each physical edge still owns its copies and its loop transfer.
+  // Only the silent destination after the outermost exited loop is
+  // shared. Reuse the two dead layout columns for loop and port IDs.
+  const auto& loops = v.loops.loops;
+  std::fill_n(work.begin(),loops.size(),kRejected);
+  std::fill_n(case_stamp.begin(),loops.size(),kRejected);
+  const auto exited_loop = [&](LoopId inner, std::optional<LoopId> outer,
+                               const SwitchBlockOwner& body) {
+    auto at = inner.value;
+    while (work[at] == kRejected) {
+      const auto& loop = loops[at];
+      Require(v.proof.blocks[loop.header.value] == body);
+      if (loop.parent == outer) {
+        work[at] = at;
+        break;
+      }
+      Require(loop.parent.has_value());
+      at = loop.parent->value;
+    }
+    const auto top = work[at];
+    for (at = inner.value; work[at] == kRejected; at = loops[at].parent->value)
+      work[at] = top;
+    return top;
+  };
   auto continuation = static_cast<std::uint32_t>(g.edges.size());
+  std::uint32_t written = 0;
   for (std::uint32_t p = 0; p < port_count; ++p) {
-    const auto& port = v.proof.ports[p];
+    const auto port = v.proof.ports[p];
     auto& arc = v.arcs[port.edge.value];
-    const auto id = n + p;
     auto scope = v.loops.owners[arc.source.value];
+    const auto& region = v.proof.regions[port.region];
     if (port.kind == SwitchPortKind::kFallThrough) {
       // A silent landing inside a loop would repeat the loop instead
       // of continuing into the adjacent body. Put the port outside so
       // loop planning must emit a break on the original edge first.
-      const auto outer = v.loops.owners[v.proof.regions[port.region].entry.value];
+      const auto outer = v.loops.owners[region.entry.value];
       if (scope != outer) {
-        Require(scope && v.proof.blocks[v.loops.loops[scope->value].header.value] ==
-                             v.proof.blocks[arc.source.value]);
+        Require(scope.has_value());
+        const auto& body = *v.proof.blocks[arc.source.value];
+        auto& first = case_stamp[exited_loop(*scope,outer,body)];
+        if (first != kRejected) {
+          const auto& prior = g.edges[v.proof.ports[first].edge.value];
+          Require(prior.target == g.edges[port.edge.value].target &&
+                  v.proof.blocks[prior.source.value] == body);
+          arc.target = {n+first};
+          continue;
+        }
+        first = written;
         scope = outer;
       }
     }
+    if (written != p) {
+      v.proof.ports[written] = port;
+      BindPort(v.proof,port,written);
+    }
+    const auto id = n + written++;
     v.loops.owners[id] = scope;
     arc.target = {id};
     if (joins_outer(port)) {
@@ -1328,6 +1373,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       v.nodes[id] = {{continuation}, 0, completion};
     }
   }
+  v.proof.ports.resize(written);
+  v.nodes.resize(n+written);
+  v.loops.owners.resize(n+written);
   // Forest entries are selected by reachability once. An already reachable
   // follow is never emitted a second time as an independent root.
   auto& reached = state;

@@ -99,6 +99,16 @@ the projected control graph. Missing or duplicate loop exits cannot
 authorize an implicit transfer. A potentially spinning loop still
 blocks private suffix folding even when its normal exit is adjacent.
 
+When several physical edges leave the same outermost body loop for
+the same adjacent entry, project one silent destination. Cache the
+outermost loop along the parent path in the released layout workspace.
+A destination is reusable only for the same body owner and exact
+original target. Every original arc still has a distinct ID, source,
+edge program and loop transfer. Only one representative edge names
+the silent port. The verifier reconstructs the projection and checks
+all source arcs, including the nonrepresentatives. Port compaction
+updates later direct case, grouped case and miss references together.
+
 ### Shared continuations with their own case keys
 
 The same body may be selected by nonadjacent keys, or reached from a
