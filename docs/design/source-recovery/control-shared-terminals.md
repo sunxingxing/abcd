@@ -496,9 +496,13 @@ with the continuation by taking the maximum separately for the enclosing
 interior, open layout and bounded layout. This keeps a shared suffix at
 its original level regardless of its incoming edge count. The summary is
 computed in the existing reverse predicate walk. There is no second graph
-or traversal. A missing proof at either arm, a direct edge to the stop
-(possible short-circuit operand), or a protected boundary prevents this
-composition. Only the original private-arm comparison selects a follow.
+or traversal. Interior branches with the same immediate postdominator
+as their enclosing header contribute only the arm height. The header
+alone accounts for the continuation. Each interior step must have a
+private entry except at a proved join. A direct arm to the stop requires
+a straight sibling up to the cut, so a possible short-circuit operand
+cannot inflate the estimate. A protected boundary prevents composition.
+Only the original private-arm comparison selects a follow.
 
 
 2026-10-20. Baseline: `aa545dd4`, including the independently built wtbase.
