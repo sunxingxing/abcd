@@ -1504,11 +1504,33 @@ struct Continuations {
   // make the rest its alternative. Only split a lexical scope if the
   // binding projection proves the moved declarations private to the suffix.
   using AlternativeList = std::pmr::vector<std::pair<StmtId, Choice>>;
+  struct GuardStep {
+    StmtId test;
+    Style style;
+    bool join_previous = false;
+  };
+  using GuardList = std::pmr::vector<GuardStep>;
+
+  // A flat miss path owns a contiguous suffix of tests and one fallback.
+  // No omitted sibling, declaration or cleanup may be crossed by an
+  // else link. The final miss must not increase the original height.
+  bool FlatMissPath(StmtId parent, const BlockStmt& list, unsigned end,
+                    std::size_t count, const auto& accepts) const {
+    if (!count || count >= end || !protected_transfers ||
+        !facts[parent.value].plain_scope) return false;
+    const auto last = At(list,end-1);
+    if (!Simple(last) || facts[last.value].depth >= facts[parent.value].depth) return false;
+    const auto first = end - 1U - static_cast<unsigned>(count);
+    for (unsigned i = 0; i < count; ++i)
+      if (!accepts(i, At(list,first+i))) return false;
+    return true;
+  }
   void Alternatives(const std::pmr::vector<std::uint32_t>& uses,
                     std::pmr::vector<std::uint32_t>& removed,
                     AlternativeList& tests, bool nested) {
     std::pmr::vector<StmtId> tails(order.get_allocator());
-    std::pmr::vector<StmtId> pending(order.get_allocator()), guards(order.get_allocator());
+    std::pmr::vector<StmtId> pending(order.get_allocator());
+    GuardList guards(order.get_allocator());
     std::pmr::vector<StmtId> predicates(order.get_allocator());
     const auto retained_scope = [&](StmtId id, const BlockStmt& block) {
       return nested && block.child_count >= 2 && tree.capture_scope != block.scope &&
@@ -1598,19 +1620,13 @@ struct Continuations {
       const auto link_list = [&](StmtId parent, const BlockStmt& list, unsigned end,
                                  std::size_t start) {
         const auto count = tests.size()-start;
-        if (!count || count >= end || !protected_transfers ||
-            !facts[parent.value].plain_scope) return false;
-        const auto last = At(list,end-1);
-        if (!Simple(last) || facts[last.value].depth >= facts[parent.value].depth) return false;
-        auto offset = end - 1U - static_cast<unsigned>(count);
-        for (auto i=start; i<tests.size(); ++i) {
-          const auto& [test, choice] = tests[i];
-          if (At(list,offset++) != test || choice.terminal || choice.exits != 1) return false;
-          if (choice.branch == Style::kElseSuffix && Row(test).join_next) continue;
+        if (!FlatMissPath(parent,list,end,count,[&](unsigned i, StmtId item) {
+          const auto& [test, choice] = tests[start+i];
+          if (item != test || choice.terminal || choice.exits != 1) return false;
+          if (choice.branch == Style::kElseSuffix && Row(test).join_next) return true;
           const auto* branch = Get<IfStmt>(test);
-          if (!branch || choice.branch != Style::kKeep) return false;
-          if (OnlyExit(choice.Arm(*branch),id)) return false;
-        }
+          return branch && choice.branch == Style::kKeep && !OnlyExit(choice.Arm(*branch),id);
+        })) return false;
         for (auto i=start; i+1<tests.size(); ++i) tests[i].second.link = true;
         return true;
       };
@@ -2109,7 +2125,7 @@ struct Continuations {
         !use.read_at_first && !use.capture_at_or_before_first_use;
   }
   bool CollectGuards(StmtId list, const BlockStmt* b, StmtId target,
-                     std::pmr::vector<StmtId>& tests, bool shared_tail = false) {
+                     GuardList& tests, bool shared_tail = false) {
     // Bindings before the first guard stay in the original block. Keep
     // its braces and reject any subsequent declaration that cannot move.
     const auto scope = tree.scopes[b->scope.value].kind;
@@ -2152,55 +2168,44 @@ struct Continuations {
         for (unsigned j=0; j+1<arm->child_count; ++j)
           if (!Simple(At(*arm,j))) return false;
       }
-      if (!bare || !previous_guard || previous_guard + 1 != visible) ++groups;
+      const bool linked = bare && previous_guard && previous_guard + 1 == visible;
+      if (!linked) ++groups;
       previous_guard = bare ? visible : 0;
-      tests.push_back(c);
+      tests.push_back({c,bare ? Style::kGuardSuffix : Style::kElseSuffix,linked});
     }
-    // A contiguous run emits one condition regardless of its length.
-    return !split && (groups <= 1 || groups + facts[list.value].depth <= 6);
+    if (split) return false;
+    if (groups > 1 && FlatMissPath(list,*b,b->child_count,tests.size()-start,
+        [&](unsigned i, StmtId item) {
+          const auto& step = tests[start+i];
+          return step.test == item && step.style == Style::kElseSuffix;
+        })) {
+      for (auto i=start; i+1<tests.size(); ++i) tests[i].style = Style::kElseLink;
+      return true;
+    }
+    return groups <= 1 || groups + facts[list.value].depth <= 6;
   }
-  void CommitGuards(const std::pmr::vector<StmtId>& tests) {
-    // Consecutive guards share one short-circuit predicate. Only
-    // omitted expression origins may occur between the actual tests.
-    auto parent = tree.body;
-    std::uint32_t cursor = 0;
-    std::optional<StmtId> previous;
-    for (auto test : tests) {
-      if (Get<BreakStmt>(test)) {
+  void CommitGuards(const GuardList& tests) {
+    // Collection owns adjacency. Publish only after all uses of the
+    // target have been accounted for, without scanning sibling lists again.
+    for (std::size_t i = 0; i < tests.size(); ++i) {
+      const auto [test,style,linked] = tests[i];
+      if (style == Style::kKeep) {
         Row(test).omit_break = true;
-        previous.reset();
         continue;
       }
-      const auto owner = facts[test.value].parent;
-      if (parent != owner) {
-        previous.reset();
-        parent = owner;
-        cursor = 0;
-      }
-      const auto& list = *Get<BlockStmt>(owner);
-      while (cursor < list.child_count && At(list,cursor) != test) {
-        if (!Hidden(At(list,cursor))) previous.reset();
-        ++cursor;
-      }
-      ++cursor;
-      const auto& arm = *Get<BlockStmt>(Get<IfStmt>(test)->consequent);
-      if (arm.child_count > 1) {
-        Row(test).branch = Style::kElseSuffix;
+      Row(test).branch = style;
+      if (style == Style::kElseSuffix || style == Style::kElseLink) {
+        const auto& arm = *Get<BlockStmt>(Get<IfStmt>(test)->consequent);
         Row(At(arm,arm.child_count-1)).omit_break = true;
-        previous.reset();
-        continue;
-      }
-      Row(test).branch = Style::kGuardSuffix;
-      if (previous) {
-        Row(*previous).join_next = true;
+      } else if (linked) {
+        Row(tests[i-1].test).join_next = true;
         Row(test).join_previous = true;
       }
-      previous = test;
     }
   }
   void JoinGuards(const std::pmr::vector<std::uint32_t>& uses,
                   std::pmr::vector<std::uint32_t>& removed,
-                  std::pmr::vector<StmtId>& tests) {
+                  GuardList& tests) {
     for (const auto id : tree.labels) {
       const auto* b = Get<BlockStmt>(id);
       if (!b || !b->label || !b->child_count || !Simple(id)) continue;
@@ -2216,7 +2221,7 @@ struct Continuations {
   // A proven common successor may be the label boundary itself or an
   // unconditional exit just after this subtree. Do not cross a sibling.
   void CollectTailGuards(StmtId root, StmtId target, std::pmr::vector<StmtId>& pending,
-                         std::pmr::vector<StmtId>& tests, bool explicit_successor) {
+                         GuardList& tests, bool explicit_successor) {
     pending.clear();
     pending.push_back(root);
     while (!pending.empty()) {
@@ -2224,7 +2229,7 @@ struct Continuations {
       pending.pop_back();
       if (!Simple(id)) continue;
       if (explicit_successor && ExitTo(id,target)) {
-        tests.push_back(id);
+        tests.push_back({id,Style::kKeep});
       } else if (const auto* list = Get<BlockStmt>(id)) {
         if (list->label || !list->child_count) continue;
         const auto start = tests.size();
@@ -2249,7 +2254,7 @@ struct Continuations {
   // arms of a try/catch can have independent guards for the same exit.
   void NestedGuards(const std::pmr::vector<std::uint32_t>& uses,
                     std::pmr::vector<std::uint32_t>& removed,
-                    std::pmr::vector<StmtId>& pending, std::pmr::vector<StmtId>& tests) {
+                    std::pmr::vector<StmtId>& pending, GuardList& tests) {
     if (!protected_transfers) return;
     pending.clear();
     for (const auto target : tree.labels) {
@@ -5183,6 +5188,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
     std::pmr::vector<StmtId> label_sites(label_uses.size(),tree.body,&scratch);
     Continuations::IncomingExits incoming{std::pmr::vector<std::size_t>(&scratch),
                                           std::pmr::vector<StmtId>(&scratch)};
+    Continuations::GuardList guard_steps{&scratch};
     control.Exits(label_uses,removed_uses,run,label_sites,incoming);
     if (!label_uses.empty()) {
       control.MoveTerminalExpressions(label_uses,removed_uses,label_sites,run,incoming);
@@ -5190,7 +5196,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
     }
     if (!label_uses.empty()) control.TerminalGuards(label_uses);
     if (!label_uses.empty()) {
-      control.JoinGuards(label_uses,removed_uses,run);
+      control.JoinGuards(label_uses,removed_uses,guard_steps);
       control.SharedJoins(label_uses,removed_uses,run);
     }
     if (!ark_retained_cleanup) control.TailResults();
@@ -5223,7 +5229,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
       }
       // Leave dispatch chains intact until GuardCases has selected switches.
       control.Alternatives(label_uses,removed_uses,alternatives,true);
-      control.NestedGuards(label_uses,removed_uses,label_sites,run);
+      control.NestedGuards(label_uses,removed_uses,label_sites,guard_steps);
       if (has_loop) control.SearchLoops(label_uses,removed_uses,label_sites,incoming);
       control.ProjectedTails(removed_uses,tails,label_sites,run);
     }
