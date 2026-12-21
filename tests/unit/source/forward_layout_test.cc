@@ -724,6 +724,40 @@ void DeferredPrivateLanding() {
   }
 }
 
+void SharedLandingWithEarlierEntry() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 32; ++mask) {
+    // One earlier edge already reaches 8. The two forks at 2 and 3
+    // own all remaining normal contributions, but never the first one.
+    std::vector<Targets> edges{{1,8},{2,3},{4,5},{6,7},{8,{}},{8,{}},{8,{}},{8,{}},{}};
+    for (unsigned i = 0; i < 4; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    if (mask & 16) edges[7] = {};
+    auto graph = Graph(edges);
+    if (mask & 16) graph.ops[7].operation = analysis::ValueThrow{};
+    const ControlGraphView view(graph);
+    for (bool pin : {false,true}) {
+      std::array<std::uint8_t,9> pinned{};
+      pinned[0] = pin;
+      const auto plan = BuildForwardControlView(view,roots,{},{},{},pinned);
+      VerifyForwardControlView(view,roots,plan);
+      ExecutePlan(graph,plan);
+      const auto& layout = plan.forward_regions->layout;
+      Check(layout.decisions == std::vector<ForwardDecisionRegion>{{pin ? 1U : 0U,8,true}});
+      Check(layout.order[2].value == *edges[1][0] && layout.order[5].value == *edges[1][1]);
+      if (pin) {
+        Check(layout.scopes == std::vector<ForwardScope>{{0,{8}}} && layout.targets[8]);
+        Check(!plan.nodes[1].next);
+        auto forged = plan;
+        forged.nodes[1].next = ControlId{8};
+        Refuses([&]{VerifyForwardControlView(view,roots,forged);},ControlError::kInvalidGraph);
+      } else {
+        Check(layout.scopes.empty() && plan.nodes[0].next == ControlId{8});
+      }
+    }
+  }
+}
+
 void ClosedArmWithPrivateJoin() {
   // The first arm has its own shared tail and an early abrupt exit.
   // Nothing in it can resume at the sibling or any of its descendants.
@@ -1916,6 +1950,7 @@ int main() {
   PrivateFanIn();
   NestedPrivateLandings();
   DeferredPrivateLanding();
+  SharedLandingWithEarlierEntry();
   ClosedArmWithPrivateJoin();
   MixedPrivateLanding();
   SiblingDecisionJoins();

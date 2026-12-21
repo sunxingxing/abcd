@@ -7,7 +7,7 @@ structured, forwarding and switch recovery.
 
 Before building a statement tree, the normal layout checks whether the
 ready queue would interleave the first fork with its sibling. With no
-unrelated ready work or pending joins, summarize each private subtree by
+unrelated ready work or unrelated pending joins, summarize each private subtree by
 its first shared destination and the number of physical edges entering it.
 At a vertex with multiple inputs the summary normally stops. When a
 private prefix accounts for every incoming edge, compose the cached
@@ -26,8 +26,11 @@ each local join and its exact interval independently. A return or
 throw contributes zero normal edges and retains its payload. An unknown
 sink, repeated target, pinned site, lexical store, incompatible completion
 or different landing rejects the summary. For a shared destination both
-arms must name it and jointly account for its entire indegree. More than
-one landing edge proves a fork even behind a linear evaluation prefix.
+arms must name it and account for every remaining incoming edge. An
+earlier arrival is allowed only at that exclusive boundary. It may keep
+an outer label if its source cannot join the decision. Interior summaries
+always use the immutable indegree, even when only one input remains.
+More than one landing edge proves a fork behind a linear evaluation prefix.
 
 If the first arm owns a private join and all its paths then return or
 throw, its normal edge count is zero. Keep that arm contiguous and use
