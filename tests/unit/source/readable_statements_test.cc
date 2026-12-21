@@ -2038,6 +2038,42 @@ void CheckSharedSearchResult() {
         text.find("if (matched") == std::string::npos &&
         store == text.rfind(" = null;") && store < text.find("return "));
   {
+    // Required reads remain after iterator close, including paths on
+    // which close mutates the item. Neither hit can use a lexical item
+    // or a different value projection as a substitute.
+    auto assigned = t;
+    assigned.names.push_back(u"item");
+    assigned.symbols.push_back({{1},{2},BindingKind::kCompilerTemporary,
+        DeclarationKind::kLet,NameEvidence::kSynthesized,{}});
+    auto& loop = std::get<ForOfStmt>(assigned.statements[9].statement);
+    loop.target = SymbolId{2};
+    for (auto id : {5,7}) assigned.expressions[id].expression = SymbolExpr{{2}};
+    Inputs input(assigned);
+    input.b.literals.resize(3);
+    for (auto id : {5,7}) input.b.evaluations[id] = ExpressionEvaluation::kRequired;
+    const auto shares = [&] {
+      const auto p = BuildReadableStatements(assigned,input.b,input.n,input.l,nullptr);
+      return p.statements[7].branch == ReadableBranch::kSharedStore &&
+          p.statements[5].branch == ReadableBranch::kKeep &&
+          p.statements[17].branch == ReadableBranch::kMatchBreak;
+    };
+    Check(shares());
+    loop.binding = ForOfBinding::kPerIterationLet;
+    Check(!shares());
+    loop.binding = ForOfBinding::kAssignment;
+    loop.target = SymbolId{0};
+    Check(!shares());
+    loop.target = SymbolId{2};
+    input.b.read_sources.resize(assigned.expressions.size());
+    input.b.read_sources[5] = SymbolId{0};
+    Check(!shares());
+    input.b.read_sources[5].reset();
+    assigned.statements[9].statement = ForInStmt{{0},{2},{12}};
+    Check(shares());
+    std::get<ForInStmt>(assigned.statements[9].statement).binding = ForInBinding::kPerIterationLet;
+    Check(!shares());
+  }
+  {
     // A failed predicate exits to one of two identical store/return
     // sequences. Exhaustion still returns a different value.
     auto completed = t;

@@ -584,7 +584,7 @@ struct Continuations {
       repeated += edges.size()-1;
       for (auto edge : edges)
         if (!ExitTo(edge,label) || !LocalLoop(edge,loop,LoopTransfer::kPropagate)) return false;
-      if (label != id && shared) shared = SameStore(hit_store(label),retained);
+      if (label != id && shared) shared = SameStore(hit_store(label),retained,loop);
     }
     if (!shared) {
       const auto* fallback = LocalStore(miss);
@@ -2366,7 +2366,12 @@ struct Continuations {
     if (!relocated && !StructuralScope(tree,region)) Row(region).branch = Style::kFlat;
   }
 
-  bool SameStore(StmtId left, StmtId right) const {
+  // A search hit reads the assigned item only after the iterator has
+  // closed. A required read cannot move into the loop or disappear, but
+  // mutually exclusive paths can share one occurrence at that same point.
+  // SharedSearchResult checks all incoming paths and every intervening
+  // scope before publication. Other consumers still require inert reads.
+  bool SameStore(StmtId left, StmtId right, std::optional<StmtId> completed_loop = {}) const {
     const auto* a = LocalStore(left);
     const auto* b = LocalStore(right);
     if (!SameDestination(a,b)) return false;
@@ -2377,11 +2382,20 @@ struct Continuations {
       return other && *literal == *other;
     }
     const auto* first = std::get_if<SymbolExpr>(&lhs);
-    return first && !bindings.literals.empty() &&
-        bindings.evaluations[a->value.value] == ExpressionEvaluation::kInert &&
-        bindings.evaluations[b->value.value] == ExpressionEvaluation::kInert &&
-        ReadsStoredResult(a->value,first->symbol) &&
-        ReadsStoredResult(b->value,first->symbol);
+    if (!first || bindings.literals.empty() || !ReadsStoredResult(a->value,first->symbol) ||
+        !ReadsStoredResult(b->value,first->symbol)) return false;
+    if (bindings.evaluations[a->value.value] == ExpressionEvaluation::kInert &&
+        bindings.evaluations[b->value.value] == ExpressionEvaluation::kInert) return true;
+    if (!completed_loop || !Simple(*completed_loop)) return false;
+    const auto slot = first->symbol;
+    const auto& symbol = tree.symbols[slot.value];
+    if (symbol.scope != tree.body_scope || symbol.kind != BindingKind::kCompilerTemporary ||
+        symbol.declaration != DeclarationKind::kLet || bindings.Storage(slot) != slot) return false;
+    if (const auto* of = Get<ForOfStmt>(*completed_loop))
+      return of->binding == ForOfBinding::kAssignment && of->target == slot &&
+          of->lowering == ForOfLowering::kLanguage;
+    const auto* in = Get<ForInStmt>(*completed_loop);
+    return in && in->binding == ForInBinding::kAssignment && in->key == slot;
   }
   // L: { try { work } catch (e) { recover; break L; } x = success; }
   // Only normal completion reaches the write. Moving it inside the try
