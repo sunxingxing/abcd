@@ -1106,6 +1106,61 @@ void SplitWithOutsideArrivals() {
   }
 }
 
+void SplitAcrossIndependentGuards() {
+  // 0 and 7 skip to 13. Between them, 1 owns a different closed arm
+  // and resumes at 7. Its internal crossings still need their labels.
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    std::vector<Targets> edges{{1,13},{2,7},{3,4},{5,6},{6,5},{},{},
+                               {8,13},{9,10},{11,12},{12,11},{},{},{}};
+    if (mask & 1) std::swap(edges[0][0],edges[0][1]);
+    if (mask & 2) std::swap(edges[1][0],edges[1][1]);
+    if (mask & 4) std::swap(edges[7][0],edges[7][1]);
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    Verify(edges);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.guards == std::vector<ForwardGuard>{{0,13},{1,7},{7,13}});
+    Check(!layout.targets[7] && !layout.targets[13]);
+    Check(plan.nodes[0].next == ControlId{13} && plan.nodes[1].next == ControlId{7});
+    Check(!plan.nodes[7].next);
+    auto wrong = plan;
+    wrong.nodes[7].next = ControlId{13};
+    Refuses([&]{VerifyForwardControlView(view,roots,wrong);},ControlError::kInvalidGraph);
+
+    std::array<std::uint8_t,14> pins{};
+    pins[0] = 1;
+    const auto pinned = BuildForwardControlView(view,roots,{},{},{},pins);
+    VerifyForwardControlView(view,roots,pinned);
+    ExecutePlan(graph,pinned);
+    const auto& retained = pinned.forward_regions->layout;
+    Check(retained.guards == std::vector<ForwardGuard>{{1,7},{7,13}});
+    Check(retained.targets[13] && !retained.targets[7]);
+
+    // 14 enters the later guard without passing through 0 or 1.
+    // The proof for 1 still has one input. Restoring the prefix for
+    // 7 must recover the extra arrival and refuse the outer guard.
+    edges.push_back({0,7});
+    const auto shared = Graph(edges);
+    const ControlGraphView side(shared);
+    const std::array external{ControlNodeId{14}};
+    const auto crossed = BuildForwardControlView(side,external);
+    VerifyForwardControlView(side,external,crossed);
+    ExecutePlan(shared,crossed,14);
+    const auto& outside = crossed.forward_regions->layout;
+    Check(outside.guards == std::vector<ForwardGuard>{{2,8},{8,14}});
+    Check(outside.targets[7] && outside.targets[13]);
+    auto forged = outside;
+    forged.guards.insert(forged.guards.begin(),ForwardGuard{1,14});
+    const ForwardComponent component{{14},0,15};
+    Refuses([&]{VerifyForwardComponents(side,external,forged,{&component,1},{});},
+            ControlError::kInvalidGraph);
+  }
+}
+
 void SplitGuardDepth() {
   const std::array roots{ControlNodeId{0}};
   // Each leaf contains two destinations that cannot share a
@@ -2608,6 +2663,7 @@ int main() {
   SplitGuardChain();
   SplitBeforeSharedContinuation();
   SplitWithOutsideArrivals();
+  SplitAcrossIndependentGuards();
   SplitGuardDepth();
   IndependentSplitRegions();
   SplitFrontierGuard();

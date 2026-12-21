@@ -271,9 +271,21 @@ With exactly one remaining input, the adjacent body edge of the outer
 predicate accounts for the entire boundary. The prefix can therefore
 contain private joins, linear statements and abrupt leaves. All their
 operations and original edges stay inside the body. Sharing a continuation
-does not authorize combining expressions. Only successive parent and
-child guards may share an exclusive end. The independent owner census
-rejects any side entry or escape through a different guard.
+does not authorize combining expressions. A parent and a child can
+share an exclusive end even if an independent guard closes between
+their headers. The independent owner census rejects side entries and
+escapes. The plan verifier tracks active ends separately so a closed
+sibling cannot supply a continuation.
+
+Keep candidate headers on a stack in the reverse census. When both
+edges of a new guard enter the older interval, subtract those two
+arrivals before saving the older count. Its remaining excess over the
+new count is constant while walking their common prefix. Store the
+difference and the prior stack link in the unused slice of the guard.
+An edge crossing a candidate header retires that candidate and restores
+the enclosing count. A barrier discards the outstanding prefixes.
+Each candidate is pushed once and retired at most once. No predecessor
+list, path expansion or second graph traversal is needed.
 
 Restore the outermost guard as sequence owner at the common end. If an
 earlier unabsorbed edge still requires a label, closing that wrapper

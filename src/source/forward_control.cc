@@ -262,7 +262,9 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
   for(std::uint32_t i=0;i<size;++i){position[layout.order[i].value]=i;}
   struct Visit {std::optional<ControlId> cursor;std::optional<ForwardScopeId> leaving;};
   std::vector<Visit> pending;pending.resize(plan.nodes.size()+scopes+roots);
-  ReverseJoins local_joins(layout);
+  PhaseArena scratch;
+  ReverseJoins local_joins(layout,&scratch);
+  std::pmr::vector<std::uint32_t> guard_ends(&scratch);
   std::size_t count=0,rank=0,tree=0,guard_index=0;
   for(std::size_t c=roots;c-- >0;) {
     Require(regions.entries[c]==regions.regions[scopes+c].wrapper);
@@ -305,8 +307,9 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
         const auto guard = layout.guards[guard_index++];
         // The outer predicate or a closing label supplies the
         // continuation. Only its owner may have an explicit next.
-        const bool inherited = guard_index > 1 &&
-            layout.guards[guard_index-2].end == guard.end;
+        while (!guard_ends.empty() && guard_ends.back() <= rank) guard_ends.pop_back();
+        const bool inherited = !guard_ends.empty() && guard_ends.back() == guard.end;
+        if (!inherited) guard_ends.push_back(guard.end);
         const bool implicit = inherited || layout.targets[layout.order[guard.end].value].has_value();
         Require(std::holds_alternative<std::monostate>(node.synthetic) && node.arms &&
                 node.next.has_value() == !implicit && count < pending.size());
