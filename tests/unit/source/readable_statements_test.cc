@@ -2055,6 +2055,14 @@ void CheckProtectedGuardLists() {
       Check(selected.statements[1].omit_label && selected.statements[14].omit_label &&
             selected.statements[5].join_next && selected.statements[6].join_previous);
       Check(!selected.statements[15].omit_label && !selected.statements[17].omit_break);
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+      Check(selected.exit_evidence.size() == 3);
+      const auto& retained = selected.exit_evidence[2];
+      Check(retained.group == StmtId{15} && retained.required == 1 &&
+            retained.joint == 0 && retained.remaining == 1);
+      for (unsigned i : {0U,1U})
+        Check(selected.exit_evidence[i].joint == 1 && !selected.exit_evidence[i].remaining);
+#endif
       const auto source = Print(partial);
       Check(source.find(" && ") < source.find("finally") &&
             source.find("finally") < source.find("break exit") &&
