@@ -752,3 +752,11 @@ each level from the partition site, even for opposite gate polarities.
 The partition owns its outgoing edges. The chain only owns the operand
 links and the outer miss. In particular its final physical statement is
 not an additional jump to retire.
+
+Guard collection excludes the final visible decision from sibling
+ownership. The tail walk enters exactly that decision, including when
+nonexecuting binding boundaries trail it. A staged guard stores the
+physical edge ID in the existing slot. Its decision is the parent of the
+edge's block. Commit therefore retires the proven transfer without a
+second scan or a new per-statement index. Forwarding uses the same
+boundary check before treating an elided guard as consumed.

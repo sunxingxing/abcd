@@ -1848,6 +1848,38 @@ void CheckProtectedGuardLists() {
     Check(action.statements[1].omit_label && !action.statements[12].join_next &&
           action.statements[13].branch == ReadableBranch::kElseSuffix && action.statements[17].omit_break);
   }
+  {
+    // Projected boundaries after the try and after the hit cannot
+    // acquire the guard's transfer. A retained effect before the hit
+    // stays in its arm and only the actual jump is retired.
+    auto projected = t;
+    projected.children = {{1},{2},{12},{5},{6},{7},{13},{10},{14},{11},{15}};
+    projected.statements[1].statement = BlockStmt{{2},1,2,LabelId{0}};
+    projected.statements[3].statement = BlockStmt{{3},3,3};
+    projected.statements[4].statement = BlockStmt{{4},6,0};
+    projected.statements[8].statement = BlockStmt{{5},6,3};
+    projected.statements[9].statement = BlockStmt{{6},9,2};
+    for (unsigned i = 0; i < 4; ++i) {
+      const ExprId literal{static_cast<unsigned>(projected.expressions.size())};
+      projected.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+      projected.statements.push_back({ExpressionStmt{literal},{0}});
+    }
+    Inputs view(projected);
+    for (unsigned i = 12; i <= 15; ++i) view.b.omitted[i] = true;
+    const auto recover = [&] {
+      return BuildReadableStatements(projected,view.b,view.n,view.l,nullptr);
+    };
+    const auto linked = recover();
+    Check(linked.statements[1].omit_label && linked.statements[5].join_next &&
+          linked.statements[6].join_previous);
+    view.b.omitted[13] = false;
+    const auto populated = recover();
+    Check(populated.statements[1].omit_label && populated.statements[10].omit_break &&
+          !populated.statements[14].omit_break && !populated.statements[5].join_next);
+    view.l.initializer_owners[14] = StmtId{1};
+    const auto owned = recover();
+    Check(!owned.statements[1].omit_label && !owned.statements[10].omit_break);
+  }
   auto handler = t;
   handler.statements[3].statement = BlockStmt{{3},2,0};
   handler.statements[4].statement = BlockStmt{{4},2,3};

@@ -1684,12 +1684,15 @@ struct Continuations {
   // binding projection proves the moved declarations private to the suffix.
   using AlternativeList = std::pmr::vector<std::pair<StmtId, Choice>>;
   struct GuardStep {
-    StmtId test;
+    StmtId edge;
     Style style;
     bool join_previous = false;
     bool inverted = false;
   };
   using GuardList = std::pmr::vector<GuardStep>;
+  StmtId GuardTest(StmtId edge) const {
+    return facts[facts[edge.value].parent.value].parent;
+  }
 
   // A flat miss path owns a contiguous suffix of tests and one fallback.
   // No omitted sibling, declaration or cleanup may be crossed by an
@@ -2363,14 +2366,18 @@ struct Continuations {
       return false;
     const auto start = tests.size();
     bool split = false;
+    // A final decision belongs to the tail walk, never also to this
+    // sibling list. Binding boundaries after it do not create a suffix.
+    const auto end = BeforeBoundaries(*b,b->child_count);
     std::uint32_t groups = 0, visible = 0, previous_guard = 0;
-    for (std::uint32_t i=0; i<b->child_count; ++i) {
+    for (std::uint32_t i=0; i<end; ++i) {
       const auto c = At(*b,i);
       if (Row(c).branch == Style::kGuardSuffix && Get<BlockStmt>(c)) { split=true; break; }
       if (tests.size()!=start && !GuardDeclaration(c,b->scope)) {
         split=true; break;
       }
-      if (Hidden(c)) continue;
+      if (BindingBoundary(c)) continue;
+      if (Hidden(c)) return false;
       // A leading guard may already own the rest of this list. Its
       // transfer was counted earlier, and cannot join the new group.
       if (shared_tail && tests.size() == start && Row(c).branch == Style::kGuardSuffix &&
@@ -2384,30 +2391,34 @@ struct Continuations {
       ++visible;
       if (!action) continue;
       const auto* arm = Get<BlockStmt>(action->body);
-      if (!arm || arm->label || !arm->child_count || !facts[action->body.value].plain_scope ||
-          i+1 == b->child_count || !ExitTo(At(*arm,arm->child_count-1),target)) continue;
-      const bool bare = arm->child_count == 1;
+      if (!arm || arm->label || !Simple(action->body) || !facts[action->body.value].plain_scope ||
+          i+1 == end || tree.capture_scope == arm->scope) continue;
+      const auto limit = BeforeBoundaries(*arm,arm->child_count);
+      if (!limit) continue;
+      const auto edge = At(*arm,limit-1);
+      if (!ExitTo(edge,target)) continue;
+      const bool bare = !BeforeBoundaries(*arm,limit-1);
       if (!bare) {
         // Leave direct choices to Alternatives unless the final subtree
         // shares this exit. Effects stay in the positive arm in either case.
-        if ((list == target && !shared_tail) || !Simple(action->body)) continue;
+        if (list == target && !shared_tail) continue;
         // The whole positive arm stays in its original block. Its nested
         // decisions, loop targets and handlers still complete before the
         // removed jump. Only the following siblings move into the else.
         // A rewrite owning the arm's suffix would invalidate this split.
-        for (unsigned j=0; j+1<arm->child_count; ++j)
-          if (!Simple(At(*arm,j))) return false;
+        for (unsigned j=0; j+1<limit; ++j)
+          if (!Simple(At(*arm,j)) && !BindingBoundary(At(*arm,j))) return false;
       }
       const bool linked = bare && previous_guard && previous_guard + 1 == visible;
       if (!linked) ++groups;
       previous_guard = bare ? visible : 0;
-      tests.push_back({c,bare ? Style::kGuardSuffix : Style::kElseSuffix,linked,action->inverted});
+      tests.push_back({edge,bare ? Style::kGuardSuffix : Style::kElseSuffix,linked,action->inverted});
     }
     if (split) return false;
     if (groups > 1 && FlatMissPath(list,*b,b->child_count,tests.size()-start,
         [&](unsigned i, StmtId item) {
           const auto& step = tests[start+i];
-          return step.test == item && step.style == Style::kElseSuffix;
+          return step.style == Style::kElseSuffix && GuardTest(step.edge) == item;
         })) {
       for (auto i=start; i+1<tests.size(); ++i) tests[i].style = Style::kElseLink;
       return true;
@@ -2418,19 +2429,18 @@ struct Continuations {
     // Collection owns adjacency. Publish only after all uses of the
     // target have been accounted for, without scanning sibling lists again.
     for (std::size_t i = 0; i < tests.size(); ++i) {
-      const auto [test,style,linked,inverted] = tests[i];
+      const auto [edge,style,linked,inverted] = tests[i];
       if (style == Style::kKeep) {
-        Row(test).omit_break = true;
+        Row(edge).omit_break = true;
         continue;
       }
+      const auto test = GuardTest(edge);
       Row(test).branch = style;
       Row(test).exit_in_alternate = inverted;
       if (style == Style::kElseSuffix || style == Style::kElseLink) {
-        const auto& branch = *Get<IfStmt>(test);
-        const auto& arm = *Get<BlockStmt>(inverted ? *branch.alternate : branch.consequent);
-        Row(At(arm,arm.child_count-1)).omit_break = true;
+        Row(edge).omit_break = true;
       } else if (linked) {
-        Row(tests[i-1].test).join_next = true;
+        Row(GuardTest(tests[i-1].edge)).join_next = true;
         Row(test).join_previous = true;
       }
     }
@@ -2467,7 +2477,7 @@ struct Continuations {
         const auto start = tests.size();
         if (list->child_count > 1 && !CollectGuards(id,list,target,tests))
           tests.resize(start);
-        pending.push_back(At(*list,list->child_count-1));
+        if (auto tail = CompletionSite(*list)) pending.push_back(*tail);
       } else if (const auto* branch = Get<IfStmt>(id)) {
         pending.push_back(branch->consequent);
         if (branch->alternate) pending.push_back(*branch->alternate);
@@ -2495,7 +2505,9 @@ struct Continuations {
       const auto key = block->label->value;
       if (removed[key] >= uses[key]) continue;
       tests.clear();
-      CollectTailGuards(At(*block,block->child_count-1),target,pending,tests,false);
+      const auto tail = CompletionSite(*block);
+      if (!tail) continue;
+      CollectTailGuards(*tail,target,pending,tests,false);
       // An earlier guard can skip the protected region altogether. Keep
       // its condition outside the try and join only siblings in one list.
       if (!tests.empty() && tests.size() < uses[key]-removed[key] &&
@@ -3705,8 +3717,12 @@ struct Continuations {
     if (arm == tree.body) return false;
     const auto owner = facts[arm.value].parent;
     const auto* test = Get<IfStmt>(owner);
-    return test && Row(owner).branch == Style::kGuardSuffix &&
-        (test->consequent == arm || test->alternate == arm) && OnlyExit(arm,label);
+    if (!test || Row(owner).branch != Style::kGuardSuffix ||
+        (test->consequent != arm && test->alternate != arm) || !ExitTo(edge,label)) return false;
+    const auto* body = Get<BlockStmt>(arm);
+    if (!body || body->label || !Simple(arm) || !facts[arm.value].plain_scope) return false;
+    const auto end = BeforeBoundaries(*body,body->child_count);
+    return end && At(*body,end-1) == edge && !BeforeBoundaries(*body,end-1);
   }
   // Only forward when each original reference has an explicit disposition.
   bool ForwardableSources(StmtId label, std::span<const StmtId> edges, unsigned retired) const {
@@ -3738,8 +3754,10 @@ struct Continuations {
       }
       if (!Simple(id)) return false;
       if (const auto* list = Get<BlockStmt>(id)) {
-        if (list->label || !list->child_count) return false;
-        pending.push_back(At(*list,list->child_count-1));
+        if (list->label) return false;
+        const auto completion = CompletionSite(*list);
+        if (!completion) return false;
+        pending.push_back(*completion);
       } else if (const auto* test = Get<IfStmt>(id)) {
         if (!test->alternate) return false;
         pending.push_back(test->consequent);
