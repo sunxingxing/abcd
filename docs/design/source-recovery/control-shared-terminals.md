@@ -332,6 +332,23 @@ Nested transfers and order groups retain their separate protocols.
 An incomplete boundary proof disables the new proposals for that view.
 No projected index is reused as an original block identity.
 
+## Committing projected guard chains
+
+After binding and cleanup projection, direct alternatives and protected
+tail guards use the same flat miss-path check. Each action owns its
+original block, a single exit to the common target and a physically
+adjacent successor. Only the final miss opens a suffix block. The
+fallback must be shallower than the original decision list. A statement
+between tests, a nontransparent owner or another use of the target
+prevents this candidate from absorbing the intervening control flow.
+
+The guard worklist records the selected form and short-circuit adjacency
+during discovery. A failed ownership check discards those steps without
+writing printer rows. On acceptance a single pass retires the proved
+jumps and publishes links without rescanning the original sibling lists.
+Try and catch lists have independent worklist slices. Cleanup stays on
+the original try statement and the walk never enters the finalizer.
+
 ## Nested continuation proofs and layout selection
 
 The control domain owns one immutable view, one root bitmap and its

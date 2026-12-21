@@ -1763,6 +1763,29 @@ void CheckProtectedGuardLists() {
   const auto branches = Print(both);
   Check(branches.find("exit") == std::string::npos && branches.find("if (") < branches.find("catch") &&
         branches.find("catch") < branches.rfind("if (") && branches.find(" && ") == std::string::npos);
+  // Two effectful taken arms and one common fallback in a protected
+  // list form an else-if ladder. A statement between the tests must
+  // still execute on the first miss and cannot be crossed by a link.
+  auto actions = t;
+  actions.children = {{1},{2},{5},{6},{7},{12},{10},{13},{11}};
+  actions.statements.push_back({DebuggerStmt{},{0}});
+  actions.statements.push_back({DebuggerStmt{},{0}});
+  actions.statements[8].statement = BlockStmt{{5},5,2};
+  actions.statements[9].statement = BlockStmt{{6},7,2};
+  const auto ladder = Plan(actions);
+  Check(ladder.statements[1].omit_label && ladder.statements[5].branch == ReadableBranch::kElseLink &&
+        ladder.statements[6].branch == ReadableBranch::kElseSuffix);
+  const auto linked = Print(actions);
+  Check(linked.find("exit") == std::string::npos && linked.find("try {") < linked.find("} else if (") &&
+        linked.find("} else if (") < linked.find("} else {") && linked.find("} else {") < linked.find("catch"));
+  actions.children.insert(actions.children.begin()+3,StmtId{14});
+  actions.statements.push_back({DebuggerStmt{},{0}});
+  actions.statements[3].statement = BlockStmt{{3},2,4};
+  actions.statements[4].statement = BlockStmt{{4},6,0};
+  actions.statements[8].statement = BlockStmt{{5},6,2};
+  actions.statements[9].statement = BlockStmt{{6},8,2};
+  Check(Plan(actions).statements[5].branch != ReadableBranch::kElseLink);
+  Check(Print(actions).find("} else if (") == std::string::npos);
   auto effect = t;
   effect.children.insert(effect.children.begin()+6,StmtId{12});
   effect.statements.push_back({DebuggerStmt{},{0}});
@@ -3345,6 +3368,34 @@ void CheckExitLadder() {
   Check(text.find("exit") == std::string::npos);
   Check(text.find("} else if (false)") != std::string::npos);
   Check(text.find("} else {") == text.rfind("} else {") && text.find("} else {") != std::string::npos);
+  // A try body can own the same ladder without moving the fallback
+  // or duplicating cleanup. Chain length alone must not veto this form.
+  auto guarded = t;
+  const auto body_scope = static_cast<unsigned>(guarded.scopes.size());
+  guarded.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+  guarded.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+  for (unsigned i=0; i<count; ++i) guarded.scopes[3+i].parent = ScopeId{body_scope};
+  const auto owner = static_cast<unsigned>(guarded.statements.size());
+  const auto guarded_offset = static_cast<unsigned>(guarded.children.size());
+  guarded.statements[1].statement = BlockStmt{{2},guarded_offset,1,LabelId{0}};
+  guarded.children.push_back({owner});
+  guarded.children.push_back({owner+3});
+  guarded.statements.push_back({TryStmt{{owner+1},{},StmtId{owner+2}},{0}});
+  guarded.statements.push_back({BlockStmt{{body_scope},1,count+1},{0}});
+  guarded.statements.push_back({BlockStmt{{body_scope+1},guarded_offset+1,1},{0}});
+  guarded.statements.push_back({DebuggerStmt{},{0}});
+  const auto protected_plan = Plan(guarded);
+  Check(protected_plan.statements[1].omit_label);
+  for (unsigned i=0; i<count; ++i) {
+    Check(protected_plan.statements[2+4*i].branch ==
+          (i+1<count ? ReadableBranch::kElseLink : ReadableBranch::kElseSuffix));
+    Check(protected_plan.statements[5+4*i].omit_break);
+  }
+  const auto source = Print(guarded);
+  const auto cleanup = source.find("finally");
+  Check(source.find("exit") == std::string::npos && cleanup != std::string::npos &&
+        source.rfind("finally") == cleanup && source.rfind("} else if (") < cleanup &&
+        source.find("} else {") < cleanup && source.find("debugger;",cleanup) != std::string::npos);
   // The predicate head owns the link, the leaf owns the transfer.
   auto joined = t;
   const auto head = static_cast<unsigned>(joined.statements.size());
