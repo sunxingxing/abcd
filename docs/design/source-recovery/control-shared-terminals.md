@@ -13,6 +13,11 @@ decision may rejoin that path when its enclosing guard and the jump
 destination have the same representative. The lifted arm must contain
 only a transfer to one complete conditional with no prefix, trailing
 effect or synthetic join. Binding and cleanup checks still apply.
+A projected declaration inside a terminal suffix requires a private
+temporary with closed storage. Its initializer must be its first use
+without a read or capture at entry. Its last use must belong to that
+same straight statement list. A competing projection, loop owner,
+escaping read or uncertain binding retains the original layout.
 The plan records the predicate polarity and the printer emits the
 selected arm and decision through their existing source boundaries.
 

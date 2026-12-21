@@ -3810,6 +3810,41 @@ void CheckProjectedDecisionJoin() {
     const auto text = Print(t);
     Check(text.find("exit") == std::string::npos && text.find("else if (true)") != std::string::npos);
     Check(effects(text) == 6);
+    // A declaration belonging entirely to the moved suffix stays in the
+    // guard. A read after the guard, alias or competing projection forbids it.
+    auto local = t;
+    local.names = {u"temporary"};
+    local.symbols = {{{1},{0},BindingKind::kCompilerTemporary,DeclarationKind::kLet,
+                      NameEvidence::kSynthesized,{}}};
+    local.expressions.push_back({AssignmentExpr{SymbolTarget{{0}},{0}},{0}});
+    local.expressions.push_back({SymbolExpr{{0}},{0}});
+    local.statements[11].statement = ReturnStmt{ExprId{5}};
+    local.statements.push_back({ExpressionStmt{{4}},{0}});
+    for (auto& stmt : local.statements)
+      if (auto* list = std::get_if<BlockStmt>(&stmt.statement); list && list->first_child > 10)
+        ++list->first_child;
+    local.children.insert(local.children.begin()+10,StmtId{33});
+    local.statements[4].statement = BlockStmt{{5},9,3,LabelId{3}};
+    Inputs input(local);
+    input.b.statements[33] = BindingInitializer{{0},{4},DeclarationKind::kConst};
+    input.b.scope_uses.resize(1);
+    auto& use = input.b.scope_uses[0];
+    use.first = StmtId{33};
+    use.last = StmtId{11};
+    use.private_temporary = use.closed_storage = true;
+    const auto moved = [&] {
+      return BuildReadableStatements(local,input.b,input.n,input.l,nullptr)
+          .statements[12].branch == ReadableBranch::kGuardTransfer;
+    };
+    Check(moved());
+    use.last = StmtId{6};
+    Check(!moved());
+    use.last = StmtId{11};
+    use.closed_storage = false;
+    Check(!moved());
+    use.closed_storage = true;
+    input.l.initializer_owners[33] = StmtId{1};
+    Check(!moved());
     // A prefix effect is not part of the next test. It must never
     // disappear into an unbraced else-if or execute on the other arm.
     auto prefix = t;
