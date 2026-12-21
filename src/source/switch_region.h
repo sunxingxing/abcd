@@ -52,6 +52,9 @@ enum class SwitchPortKind : std::uint8_t {
   kMatch,
   kMiss,
   kMatchBreak,
+  // Multiple adjacent tests reach this break. Edge copies belong to
+  // the individual match predicates, including the last one.
+  kGroupBreak,
   kMissBreak,
   kBreak,
   kFallThrough

@@ -476,9 +476,14 @@ class FlowCheck {
         if(const auto* port=std::get_if<SwitchPort>(&node.synthetic)) {
           Require(control_.switches && port->port<control_.switches->ports.size(),Error::kControl);
           const auto& evidence=control_.switches->ports[port->port];
+          Require(evidence.edge.value < graph_.edges.size() &&
+                  graph_.edges[evidence.edge.value].source == node.block &&
+                  evidence.region < control_.switches->regions.size(),Error::kControl);
           const auto offset=cursor->value-flow_.first_control.value;
-          const bool entry_break = evidence.kind == SwitchPortKind::kMatchBreak || evidence.kind == SwitchPortKind::kMissBreak;
-          if (entry_break) edges_->Consume(evidence.edge, block, child);
+          const bool edge_in_body = evidence.kind == SwitchPortKind::kMatchBreak ||
+                                    evidence.kind == SwitchPortKind::kMissBreak;
+          const bool entry_break = edge_in_body || evidence.kind == SwitchPortKind::kGroupBreak;
+          if (edge_in_body) edges_->Consume(evidence.edge, block, child);
           if(evidence.kind==SwitchPortKind::kBreak || entry_break) {
             const auto slot = control_.switches->BreakSlot(evidence.region,graph_.edges[evidence.edge.value].target);
             Require(slot && *slot < switch_statements_.size() && switch_statements_[*slot] &&
@@ -494,13 +499,29 @@ class FlowCheck {
             const auto& proof = *control_.switches;
             const auto& arc = graph_.edges[evidence.edge.value];
             const auto& owner = proof.blocks[arc.source.value];
-            Require(owner && owner->region == evidence.region,Error::kControl);
+            Require(owner && owner->region == evidence.region && !owner->Dispatch() &&
+                    evidence.clause == owner->clause.value_or(SwitchPortEvidence::kNoClause),Error::kControl);
+            const auto& group = proof.regions[evidence.region];
             if (owner->tail) {
-              const auto& group = proof.regions[evidence.region];
               const auto next = *owner->tail + 1;
               Require(next <= group.tails.size() &&
                       (next == group.tails.size() ? group.follow : group.tails[next]) == arc.target,
                       Error::kControl);
+            } else {
+              // Replay the lexical successor independently. An empty
+              // group starts at its first key, not its owning body.
+              const auto next = *owner->clause + 1;
+              const auto end = group.first_clause + group.clause_count;
+              Require(next > group.first_clause && next <= end,Error::kControl);
+              if (next == end) {
+                Require(!group.miss_break && !group.tails.empty() &&
+                        group.tails.front() == arc.target,Error::kControl);
+              } else {
+                const auto& clause = proof.clauses[next];
+                Require(!clause.entry_break &&
+                        (clause.test ? graph_.edges[clause.test->match.value].target : clause.body) == arc.target,
+                        Error::kControl);
+              }
             }
             flow_.switch_controls[offset] = 1;
           }
@@ -810,12 +831,16 @@ class FlowCheck {
                     (t.discriminant_on_left || syntax->predicate_cases),
                 Error::kControl);
         const auto target = graph_.edges[t.match.value].target;
+        const bool grouped = expected.entry_break && pending_match;
         if (expected.entry_break) {
-          Require(!pending_match && !expected.body && proof.BreakSlot(index,target) &&
+          Require((!pending_match || *pending_match == target) && !expected.body && proof.BreakSlot(index,target) &&
                   expected.entry_break->port < proof.ports.size(),Error::kControl);
           const auto& port = proof.ports[expected.entry_break->port];
           Require(port.region == index && port.clause == region.first_clause+c &&
-                  port.edge == t.match && port.kind == SwitchPortKind::kMatchBreak,Error::kControl);
+                  port.edge == t.match &&
+                  port.kind == (grouped ? SwitchPortKind::kGroupBreak : SwitchPortKind::kMatchBreak),
+                  Error::kControl);
+          pending_match.reset();
         } else {
           Require(!pending_match || *pending_match == target, Error::kControl);
           pending_match = target;
@@ -828,16 +853,18 @@ class FlowCheck {
             t.match == graph_.blocks[t.block.value].first_edge
                 ? BranchPolarity::kTaken
                 : BranchPolarity::kFallthrough;
-        // Direct exits execute the matched edge program in their case body.
+        // A shared break is reachable without evaluating its own key.
+        // Only an exclusive exit may execute its copies in the body.
         std::uint32_t empty = 0;
-        const bool match_in_test = !expected.entry_break && edges_->HasCopies(t.match);
+        const bool predicate_edge = !expected.entry_break || grouped;
+        const bool match_in_test = predicate_edge && edges_->HasCopies(t.match);
         const bool miss_in_default = region.follow == graph_.edges[t.miss.value].target &&
                                      edges_->HasCopies(t.miss);
         Require(clause->matched.has_value() == match_in_test &&
                     clause->missed.has_value() == (!miss_in_default && edges_->HasCopies(t.miss)),
                 Error::kPlacement);
         if (clause->matched) edges_->Decision(t.match, *clause->matched, true);
-        else if (!expected.entry_break) edges_->Consume(t.match, BlockStmt{}, empty);
+        else if (predicate_edge) edges_->Consume(t.match, BlockStmt{}, empty);
         if (miss_in_default)
           default_exit = t.miss;
         else if (clause->missed) edges_->Decision(t.miss, *clause->missed, false);
