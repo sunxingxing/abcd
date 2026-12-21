@@ -3,6 +3,30 @@
 Status: normal DAG and natural-loop forward fallbacks **enabled** after existing
 structured, forwarding and switch recovery.
 
+## Private branches with one shared continuation
+
+Before building a statement tree, the normal layout checks whether the
+ready queue would interleave the first fork with its sibling. With no
+unrelated ready work or pending joins, summarize each private subtree by
+its first shared destination and the number of physical edges entering it.
+A subtree stops at the first vertex with multiple inputs. A sink, repeated
+target, pinned site, lexical store, incompatible completion or different
+landing rejects the summary. Both arms must name the same destination
+and jointly account for its entire indegree.
+
+For an accepted fork the existing local stack drains the private arms in
+physical successor order up to the common landing. The landing itself
+returns to ordinary scheduling. The reverse interval census still decides
+which transfers can be removed, and the independent verifier still checks
+every physical edge. Projections, activation groups, nested transfers and
+deferred capture order retain their original scheduling.
+
+The unplaced order suffix is the iterative traversal stack. Pending
+indegrees retain the immutable entry census. Before interval construction,
+the scope rows cache both successes and refusals per vertex. No extra
+graph or per-vertex allocation is needed. Each private vertex examines at
+most two children and is finalized once per summary.
+
 ## Problem and representation
 
 A normal acyclic CFG may have a shared suffix that only some paths reach. An

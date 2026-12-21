@@ -605,6 +605,45 @@ void ProjectedCompletionPreference() {
         std::array{ControlNodeId{0},ControlNodeId{8}},true);
 }
 
+void PrivateFanIn() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    // FIFO would visit both forks before either fork's leaves. There
+    // are four original landing edges but only one continuation.
+    std::vector<Targets> edges{{1,2},{3,4},{5,6},{7,{}},{7,{}},{7,{}},{7,{}},{}};
+    for (unsigned i = 0; i < 3; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.scopes.empty() && layout.decisions == std::vector<ForwardDecisionRegion>{{0,7,true}});
+    Check(layout.order[1].value == *edges[0][0] && layout.order[4].value == *edges[0][1]);
+    Check(plan.nodes[0].next == ControlId{7});
+    for (unsigned pin : {3U,7U}) {
+      std::array<std::uint8_t,8> pinned{};
+      pinned[pin] = 1;
+      const auto constrained = BuildForwardControlView(view,roots,{},{},{},pinned);
+      VerifyForwardControlView(view,roots,constrained);
+      ExecutePlan(graph,constrained);
+      Check(constrained.forward_regions->layout.order[2].value == *edges[0][1]);
+    }
+
+    // A second destination prevents grouping even when it is also
+    // shared. The original physical edges must still be visited once.
+    edges.push_back({});
+    edges[4][0] = edges[6][0] = 8;
+    const auto split = Graph(edges);
+    const ControlGraphView other(split);
+    const auto retained = BuildForwardControlView(other,roots);
+    VerifyForwardControlView(other,roots,retained);
+    ExecutePlan(split,retained);
+    Check(retained.forward_regions->layout.order[2].value == *edges[0][1]);
+  }
+}
+
 void SiblingDecisionJoins() {
   const std::array roots{ControlNodeId{0}};
   for (bool reverse : {false,true}) {
@@ -1724,6 +1763,7 @@ int main() {
   PrivateTerminalTrees();
   SharedDecisionBoundaries();
   ProjectedCompletionPreference();
+  PrivateFanIn();
   SiblingDecisionJoins();
   SequentialDecisionJoins();
   NestedDecisionJoins();
