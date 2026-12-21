@@ -349,6 +349,47 @@ void SelectLayouts(const ValueProgram& graph, SwitchRegions& proof,
   proof.ports.resize(ports);
 }
 
+// A continue to an enclosing loop remains an original loop transfer.
+// It supplies neither a switch landing nor a case-order dependency.
+bool EnclosingContinue(const LoopForest& forest, const DominatorTree& dom,
+                       std::uint32_t root, std::uint32_t edge) {
+  const auto loop = forest.backedges[edge];
+  return loop && dom.Dominates({forest.loops[loop->value].header.value},{root});
+}
+
+// An internal loop is opaque to the ordering of switch bodies. Its
+// header, local backedges and ordinary exits must remain in one ownership
+// run. Check only immediate parents: their headers are checked in the
+// same pass, including arbitrarily deep nesting.
+bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
+                     const DominatorTree& dom, const SwitchRegions& proof, std::uint32_t root,
+                     std::span<const std::uint32_t> claimed) {
+  if (forest.loops.empty()) return true;
+  const auto scope = forest.owners[root];
+  for (const auto id : claimed) {
+    const auto inner = forest.owners[id];
+    if (inner == scope) continue;
+    const auto& owner = proof.blocks[id];
+    if (!inner || owner->Dispatch()) return false;
+    const auto& loop = forest.loops[inner->value];
+    if (proof.blocks[loop.header.value] != owner) return false;
+    if (loop.header.value == id) {
+      if (owner->clause && proof.clauses[*owner->clause].body == WorkBlockId{id}) return false;
+      if (loop.parent != scope &&
+          (!loop.parent || proof.blocks[forest.loops[loop.parent->value].header.value] != owner))
+        return false;
+    }
+    const auto& block = graph.blocks[id];
+    for (std::uint32_t k = 0; k < block.edge_count; ++k) {
+      const auto edge = block.first_edge.value+k;
+      const auto target = graph.edges[edge].target;
+      if (proof.blocks[target.value] != owner && !EnclosingContinue(forest,dom,root,edge))
+        return false;
+    }
+  }
+  return true;
+}
+
 // The order of the comparisons does not constrain the order of shared
 // bodies. Traverse their actual edges in the grouped ownership log.
 // Every unfinished body resumes at its next physical edge.
@@ -359,7 +400,7 @@ struct KeyedBody {
   bool active = false;
 };
 void LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
-                            SwitchRegions& proof, SwitchRegion& region,
+                            const DominatorTree& dom, SwitchRegions& proof, SwitchRegion& region,
                             std::span<const std::uint32_t> claimed,
                             std::span<const WorkBlockId> conflicts,
                             std::vector<std::uint32_t>& stack,
@@ -372,7 +413,6 @@ void LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
   const auto body = [&](std::uint32_t c) -> KeyedBody& { return bodies[c-first]; };
   for (std::uint32_t i = 0; i < claimed.size(); ++i) {
     const auto id = claimed[i];
-    if (forest.owners[id] != forest.owners[root]) return;
     const auto c = proof.blocks[id]->clause;
     if (c && proof.clauses[*c].body == WorkBlockId{id}) body(*c).cursor = i;
   }
@@ -407,8 +447,12 @@ void LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
         continue;
       }
       const auto edge = site.first_edge.value + row.edge++;
-      if (forest.backedges[edge]) return;
       const auto target = graph.edges[edge].target;
+      if (forest.backedges[edge]) {
+        if (proof.blocks[target.value] != proof.blocks[claimed[row.cursor]] &&
+            !EnclosingContinue(forest,dom,root,edge)) return;
+        continue;
+      }
       if (target == region.follow) continue;
       const auto& next = proof.blocks[target.value];
       if (!next || next->region != index) return;
@@ -971,7 +1015,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       auto read = claimed;
       const auto take = [&](std::uint32_t id) {
         if (!dom.Dominates({root},{id}) || v.proof.blocks[id] || state[id] == retired ||
-            (owner.tail && forest.owners[root] != forest.owners[id])) {
+            (owner.tail && id == body.value && forest.owners[root] != forest.owners[id])) {
           withdraw = true;
           return;
         }
@@ -986,7 +1030,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           const auto edge = block.first_edge.value + e;
           const auto target = g.edges[edge].target.value;
           if (exit && target == exit->value) continue;
-          if (forest.backedges[edge] && dom.Dominates({target}, {root})) continue;
+          if (EnclosingContinue(forest,dom,root,edge)) continue;
           if (case_stamp[target] == root + 1) {
             if (owner.tail) { withdraw = true; break; }
             const auto c = *owner.clause;
@@ -1045,12 +1089,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       walk(*body,{region,c});
       if (withdraw) break;
     }
-    // A backedge cannot supply forward case order. Preserve a loop
-    // crossing by leaving this candidate in ordinary control.
-    if (!frontier.empty()) {
-      for (std::size_t i = 0; i < claimed; ++i)
-        if (forest.owners[work[i]] != forest.owners[root]) withdraw = true;
-    }
     while (!frontier.empty() && !withdraw) {
       std::pop_heap(frontier.begin(),frontier.end(),later);
       const auto id = frontier.back();
@@ -1067,6 +1105,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       tails.push_back({id});
       walk({id},{region,{},ordinal});
     }
+    const auto owned = std::span(work).first(claimed);
+    const bool closed = !withdraw && ((tails.empty() && keyed_conflicts.empty()) ||
+        ClosedBodyLoops(g,forest,dom,v.proof,root,owned));
+    if (!tails.empty() && !closed) withdraw = true;
     if (withdraw) {
       // A side entry or unproved activation boundary invalidates just
       // this region. Restore ordinary planning before port discovery.
@@ -1091,12 +1133,11 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     v.proof.regions.push_back({{root}, exit, disc, first, count, shared_follow, std::move(tails)});
     // A diagnostic outer stop cannot prove that all lifted case
     // actions stay inside the branch. A real outer join can.
-    if (shared_follow && !outer_join) continue;
-    const auto owned = std::span(work).first(claimed);
+    if (!closed || (shared_follow && !outer_join)) continue;
     if (keyed_conflicts.empty())
       PreferNativeBreak(g,v.proof,v.proof.regions.back(),owned,frontier);
     else
-      LiftKeyedContinuations(g,forest,v.proof,v.proof.regions.back(),
+      LiftKeyedContinuations(g,forest,dom,v.proof,v.proof.regions.back(),
                              owned,keyed_conflicts,frontier,keyed_bodies);
   }
   Require(!v.proof.regions.empty());
@@ -1155,8 +1196,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     } else {
       if (to == from) continue;
       const auto& r = v.proof.regions[from->region];
-      if (forest.backedges[e] &&
-          dom.Dominates({edge.target.value}, {r.entry.value}))
+      if (EnclosingContinue(forest,dom,r.entry.value,e))
         continue;
       const bool tail = to && to->region == from->region && to->tail;
       if (r.follow == edge.target || tail) {

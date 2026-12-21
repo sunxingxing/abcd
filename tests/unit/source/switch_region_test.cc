@@ -3,6 +3,7 @@
 
 #include <array>
 #include "../../../src/source/switch_region.h"
+#include "../../../src/source/loop_forest.h"
 #include "../../../src/source/execution_index.h"
 #include "../../../src/analysis/method_analysis_context.h"
 
@@ -38,7 +39,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
-  kLoopInSuffix, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins,
+  kLoopInSuffix, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue,
   kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
@@ -70,16 +71,29 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     op(abc::Opcode::kLDAI_IMM32);
     for (unsigned b = 0; b < 4; ++b) byte((n >> (8 * b)) & 255);
   };
+  const auto backward = [&](abc::Opcode opcode, std::size_t header) {
+    const auto back = jump(opcode);
+    const auto distance = static_cast<std::uint16_t>(header - back);
+    code[back + 1] = distance & 255;
+    code[back + 2] = distance >> 8;
+  };
+  const bool enclosing = targets == Targets::kOuterContinue;
+  if (enclosing) op(abc::Opcode::kDEBUGGER);
+  const auto outer = code.size();
   const auto loop = [&] {
     const auto header = code.size();
     op(abc::Opcode::kLDA_V8);
     byte(3);
     const auto leave = jump(abc::Opcode::kJEQZ_IMM16);
     op(abc::Opcode::kDEBUGGER);
-    const auto back = jump(abc::Opcode::kJMP_IMM16);
-    const auto distance = static_cast<std::uint16_t>(header - back);
-    code[back + 1] = distance & 255;
-    code[back + 2] = distance >> 8;
+    if (enclosing) {
+      number(1);
+      op(abc::Opcode::kSTRICTNOTEQ_IMM8_V8);
+      byte(0);
+      byte(3);
+      backward(abc::Opcode::kJEQZ_IMM16,outer);
+    }
+    backward(abc::Opcode::kJMP_IMM16,header);
     bind(leave,code.size());
   };
   if (targets == Targets::kLoopBeforeSuffix) {
@@ -137,12 +151,16 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
     }
     const auto miss = jump(abc::Opcode::kJMP_IMM16);
-    if (targets == Targets::kWeightedJoins) {
+    if (targets == Targets::kWeightedJoins || targets == Targets::kBodyLoops || enclosing) {
       Check(count == 1 && width == 9);
       std::vector<std::size_t> transfers, completions;
       for (auto match : matches) {
         bind(match,code.size());
         op(abc::Opcode::kDEBUGGER);
+        if ((targets == Targets::kBodyLoops || enclosing) && transfers.empty()) {
+          loop();
+          op(abc::Opcode::kDEBUGGER);
+        }
         transfers.push_back(jump(abc::Opcode::kJMP_IMM16));
       }
       unsigned cursor = 0;
@@ -150,11 +168,20 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         if (outside && crossed_alias && size == 4) bind(*outside,code.size());
         for (unsigned j = 0; j < size; ++j) bind(transfers[cursor++],code.size());
         op(abc::Opcode::kDEBUGGER);
+        if ((targets == Targets::kBodyLoops || enclosing) && size == 4) {
+          loop();
+          op(abc::Opcode::kDEBUGGER);
+        }
         completions.push_back(jump(abc::Opcode::kJMP_IMM16));
       }
       if (outside && !crossed_alias) bind(*outside,code.size());
       for (auto edge : completions) bind(edge,code.size());
       bind(miss,code.size());
+      if (enclosing) {
+        op(abc::Opcode::kLDA_V8);
+        byte(3);
+        backward(abc::Opcode::kJEQZ_IMM16,outer);
+      }
       continue;
     }
     if (targets == Targets::kIndependentPairs) {
@@ -524,6 +551,27 @@ void MultipleCompletions() {
       Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(chain,control)));
       VerifiedTree(chain,control,Take<EvaluationPlan>(BuildEvaluationPlan(chain)));
     }
+  }
+}
+void ClosedSwitchLoops() {
+  for (bool split : {false,true}) for (auto shape : {Targets::kBodyLoops,Targets::kOuterContinue}) {
+    const auto graph = Graph(1,false,split,9,false,shape);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(plan.loops.size() == (shape == Targets::kOuterContinue ? 3U : 2U) && proof.regions.size() == 1);
+    Check(proof.regions.front().tails.size() == 3);
+    const auto forest = Take<LoopForest>(BuildLoopForest(graph));
+    unsigned cases = 0, tails = 0;
+    for (const auto& loop : forest.loops) {
+      if (shape == Targets::kOuterContinue && !loop.parent) continue;
+      const auto& owner = proof.blocks[loop.header.value];
+      Check(owner && !owner->Dispatch());
+      cases += owner->clause.has_value();
+      tails += owner->tail.has_value();
+    }
+    Check(cases == 1 && tails == 1);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
   }
 }
 void SharedOuterContinuation() {
@@ -959,6 +1007,7 @@ int main() {
   GroupedMatchBreaks();
   KeyedContinuationChain();
   MultipleCompletions();
+  ClosedSwitchLoops();
   SharedOuterContinuation();
   NativeBreakPlacement();
   IndependentPairs();
