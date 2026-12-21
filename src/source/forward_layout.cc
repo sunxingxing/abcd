@@ -359,11 +359,12 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           }
         }
         // When FIFO would interleave the first fork with its sibling,
-        // drain the two private arms in source-edge order. A pending
-        // join can only be the region's own exclusive continuation.
-        // Earlier arrivals retain their original lexical owner.
+        // drain the two private arms in source-edge order. Pending
+        // outer joins are independent: an earlier arrival cannot be
+        // inside either arm because landing uses original indegrees.
+        // Only the cut itself can consume earlier arrivals.
         if (terminal_regions && !projected && !selected && !store && !drain &&
-            head == tail && local == size && open_joins <= 1 && !blocked(id) &&
+            head == tail && local == size && !blocked(id) &&
             node.arc_count == analysis::kMaxNormalSuccessors &&
             ControlCompletions(node).AllowsLinearRegion(node)) {
           const auto a = graph.Arc(node.first_arc).target;
@@ -394,7 +395,6 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
                 finish = a;
                 drain = true;
               } else if (left.target == right.target && ((traits(a) | traits(b)) & has_decision) &&
-                  (!open_joins || first[stop]) &&
                   left.first + right.first == incoming[stop]) {
                 finish = left.target;
                 drain = true;
