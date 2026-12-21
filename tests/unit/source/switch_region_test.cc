@@ -103,7 +103,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         (targets == Targets::kRejectMiddle && i == count/2) ||
         (targets == Targets::kRejectLast && i+1 == count);
     std::optional<std::size_t> outside;
-    if ((targets == Targets::kSideEntry && i == count / 2) || (special && external_entry)) {
+    if ((targets == Targets::kSideEntry && i == count / 2) || (special && external_entry) ||
+        (targets == Targets::kWeightedJoins && external_entry)) {
       op(abc::Opcode::kLDA_V8);
       byte(3);
       outside = jump(abc::Opcode::kJEQZ_IMM16);
@@ -145,10 +146,12 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
       unsigned cursor = 0;
       for (unsigned size : {2U,4U,3U}) {
+        if (outside && crossed_alias && size == 4) bind(*outside,code.size());
         for (unsigned j = 0; j < size; ++j) bind(transfers[cursor++],code.size());
         op(abc::Opcode::kDEBUGGER);
         completions.push_back(jump(abc::Opcode::kJMP_IMM16));
       }
+      if (outside && !crossed_alias) bind(*outside,code.size());
       for (auto edge : completions) bind(edge,code.size());
       bind(miss,code.size());
       continue;
@@ -519,6 +522,32 @@ void MultipleCompletions() {
       Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(chain,control)));
       VerifiedTree(chain,control,Take<EvaluationPlan>(BuildEvaluationPlan(chain)));
     }
+  }
+}
+void SharedOuterContinuation() {
+  for (bool split : {false,true}) {
+    const auto bypass = Graph(1,false,split,9,false,Targets::kWeightedJoins,
+                              OperandOrder::kLeft,false,true);
+    const auto plan = BuildSwitchControl(bypass,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 1);
+    const auto& region = proof.regions.front();
+    Check(region.shared_follow && region.follow && !proof.blocks[region.follow->value]);
+    Check(region.tails.size() == 3 && region.miss_break);
+    const auto& miss = proof.ports[region.miss_break->port];
+    Check(miss.kind == SwitchPortKind::kMissBreak &&
+          bypass.edges[miss.edge.value].target == region.follow);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(bypass,plan)));
+    VerifiedTree(bypass,plan,Take<EvaluationPlan>(BuildEvaluationPlan(bypass)));
+
+    // Redirect the same bypass into one of the three shared actions.
+    // No dispatch may claim a tail that runs without evaluating its keys.
+    const auto crossed = Graph(1,false,split,9,false,Targets::kWeightedJoins,
+                               OperandOrder::kLeft,true,true);
+    bool refused = false;
+    try { (void)BuildSwitchControl(crossed,UnrelatedConflict()); }
+    catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
+    Check(refused);
   }
 }
 void NativeBreakPlacement() {
@@ -919,6 +948,7 @@ int main() {
   GroupedMatchBreaks();
   KeyedContinuationChain();
   MultipleCompletions();
+  SharedOuterContinuation();
   NativeBreakPlacement();
   IndependentPairs();
   SharedJoinForest();
