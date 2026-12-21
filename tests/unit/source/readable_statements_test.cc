@@ -2062,6 +2062,36 @@ void CheckJoinedExitPredicates() {
     const auto longer = Print(prefix);
     Check(longer.find("if (!((false) && (true) && ((false) || (true)))) {") != std::string::npos);
     Check(longer.find("exit") == std::string::npos && longer.find("debugger;") != std::string::npos);
+    // The head and the last gate can independently select their false
+    // arms. Only the selected leaf owns the disjunction, even when the
+    // outer action was projected from the opposite edge.
+    for (unsigned mask = 0; mask < 4; ++mask) {
+      auto gates = prefix;
+      gates.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+      gates.scopes.push_back({ScopeKind::kBlock,ScopeId{6}});
+      gates.statements.push_back({BlockStmt{{7},0,0},{0}});
+      gates.statements.push_back({BlockStmt{{8},0,0},{0}});
+      gates.statements[11].statement = (mask & 1) ? IfStmt{{3},{13},StmtId{12}} :
+          IfStmt{{3},{12},StmtId{13}};
+      gates.statements[2].statement = (mask & 2) ? IfStmt{{0},{14},StmtId{4}} :
+          IfStmt{{0},{4},StmtId{14}};
+      const auto plan = Plan(gates);
+      Check(plan.statements[1].omit_label &&
+            plan.statements[11].branch == ReadableBranch::kNegatedChain &&
+            plan.statements[2].branch == ReadableBranch::kGuardGroup &&
+            plan.statements[11].exit_in_alternate == bool(mask & 1) &&
+            plan.statements[2].exit_in_alternate == bool(mask & 2) &&
+            plan.statements[8].omit_break && plan.statements[10].omit_break);
+      const auto rendered = Print(gates);
+      Check(rendered.find("exit") == std::string::npos &&
+            rendered.find(" && ((false) || (true))") != std::string::npos &&
+            rendered.find("debugger;") != std::string::npos &&
+            rendered.find("debugger;") == rendered.rfind("debugger;"));
+      gates.children.push_back({15});
+      gates.statements.push_back({DebuggerStmt{},{0}});
+      gates.statements[14].statement = BlockStmt{{8},8,1};
+      Check(Plan(gates).statements[2].branch != ReadableBranch::kGuardGroup);
+    }
     // An OR of ANDs can itself contain an OR. The right sibling remains
     // reachable both on a false gate and on two failed inner tests.
     auto nested = group;
