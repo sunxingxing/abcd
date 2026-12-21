@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "forward_layout.h"
+#include "../phase_arena.h"
 #include "abcd/analysis/normal_flow.h"
 #include <algorithm>
 #include <limits>
@@ -48,6 +49,61 @@ class NestedExitIndex {
  private:
   std::span<const NestedForwardExit> exits_;
   std::vector<std::size_t> first_, next_;
+};
+
+// A split frontier may still enclose a complete subgraph. Discover
+// each vertex once, only when the one-landing summary was insufficient.
+// A subtree with no edge to an earlier preorder rank has no outgoing
+// edge. Its summed indegree minus outdegree then counts all side entries.
+class SplitArmIndex {
+ public:
+  explicit SplitArmIndex(std::size_t size) : rank_(size,0,&arena_), closed_(size,0,&arena_) {}
+
+  bool Closed(ControlGraphView graph, ControlNodeId root,
+              std::span<const ForwardScopeId> incoming, const auto& blocked) {
+    if (rank_[root.value]) return closed_[root.value];
+    const auto enter = [&](ControlNodeId id) {
+      const auto site = graph.Node(id);
+      const auto rank = rank_[id.value] = ++serial_;
+      const bool eligible = !blocked(id) && ControlCompletions(site).AllowsLinearRegion(site) &&
+          (site.arc_count || site.IsSourceTerminal()) && site.arc_count <= analysis::kMaxNormalSuccessors;
+      stack_.push_back({static_cast<std::int64_t>(incoming[id.value].value) - site.arc_count,
+                        id, eligible ? rank : 0, site.first_arc.value, site.arc_count});
+    };
+    enter(root);
+    while (!stack_.empty()) {
+      auto& frame = stack_.back();
+      if (frame.remaining) {
+        --frame.remaining;
+        const auto child = graph.Arc({frame.next++}).target;
+        if (const auto seen = rank_[child.value]) frame.low = std::min(frame.low,seen);
+        else enter(child);
+        continue;
+      }
+      const auto done = frame;
+      stack_.pop_back();
+      const auto id = done.id.value;
+      closed_[id] = done.low == rank_[id] && incoming[id].value == 1 && done.balance == 1;
+      if (!stack_.empty()) {
+        auto& parent = stack_.back();
+        parent.low = std::min(parent.low,done.low);
+        parent.balance += done.balance;
+      }
+    }
+    return closed_[root.value];
+  }
+
+ private:
+  struct Frame {
+    std::int64_t balance;
+    ControlNodeId id;
+    std::uint32_t low, next, remaining;
+  };
+  PhaseArena arena_;
+  std::pmr::vector<std::uint32_t> rank_;
+  std::pmr::vector<std::uint8_t> closed_;
+  std::pmr::vector<Frame> stack_{&arena_};
+  std::uint32_t serial_ = 0;
 };
 
 class GroupReady {
@@ -312,6 +368,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     // Queue order only proposes a layout. Cell lifetimes remain checked.
     std::size_t local = size;
     GroupReady grouped(size, groups);
+    std::optional<SplitArmIndex> split;
     std::size_t head = 0, tail = 0;
     const auto enqueue = [&](ControlNodeId target) {
       Require(tail < local);
@@ -329,6 +386,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       std::size_t open_joins = 0;
       bool drain = false;
       std::optional<ControlNodeId> finish;
+      std::optional<std::uint32_t> suspended;
       while (true) {
         while (head < tail && grouped.Taken(ready[head])) ++head;
         while (head < tail && grouped.Taken(ready[tail - 1])) --tail;
@@ -339,7 +397,12 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           // sibling is already queued and no longer marks a local cut.
           finish.reset();
           drain = false;
-          if (head == tail) break;
+          if (head == tail) {
+            if (!suspended) break;
+            next = ControlNodeId{*suspended};
+            suspended = first[next->value];
+            first[next->value].reset();
+          }
         }
         std::optional<ControlNodeId> preferred;
         if (previous) {
@@ -368,6 +431,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           drain = false;
         }
         const bool inside_region = drain && terminal_regions;
+        std::optional<ControlNodeId> hold;
         // When FIFO would interleave the first fork with its sibling,
         // drain the two private arms in source-edge order. Pending
         // outer joins are independent: an earlier arrival cannot be
@@ -409,6 +473,13 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               if (!right.first && (traits(b) & has_decision) &&
                   (traits(a) & multiple_landings)) finish = a;
               drain = finish.has_value();
+              if ((traits(a) & traits(b) & multiple_landings) && !open_joins) {
+                // Keep the ready policy inside each component. A split
+                // has no single join to reserve on the local DFS stack.
+                if (!split) split.emplace(size);
+                if (split->Closed(graph,a,pending,blocked) && split->Closed(graph,b,pending,blocked))
+                  hold = b;
+              }
             } else if (closed_left && !blocked(b)) {
               // A closed decision arm can contain private joins or
               // terminate separately at every leaf. In either case no
@@ -531,6 +602,14 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               predecessor = position[id.value];
               ++open_joins;
             }
+            return;
+          }
+          if (hold == target) {
+            // A unique entry never needs the first-arrival column.
+            // Use it to link the pending siblings of nested splits.
+            Require(!predecessor && pending[target.value].value == 1);
+            predecessor = suspended;
+            suspended = target.value;
             return;
           }
           if (selected || adjacent == target) {
