@@ -1356,6 +1356,30 @@ void SealedInterior() {
   }
 }
 
+void ContinuationLocalScopes() {
+  // Two disputed cuts. The second continuation owns both pairs.
+  // A separate entry also carries a demand unrelated to either cut.
+  const auto graph = Graph({{1,4},{2,5},{5,3},{4,5},{},{6,12},{7,{}},{8,9},{12,{}},
+                            {10,11},{11,12},{},{13,{}},{14,{}},{15,{}},{},{17,{}},{}});
+  const ControlGraphView physical(graph);
+  std::vector<ControlVertex> nodes;
+  std::vector<ControlLink> arcs;
+  for (unsigned i = 0; i < physical.NodeCount(); ++i) nodes.push_back(physical.Node({i}));
+  for (unsigned i = 0; i < physical.ArcCount(); ++i) arcs.push_back(physical.Arc({i}));
+  const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,nodes,arcs});
+  const std::array entries{ControlId{0},ControlId{16}};
+  const auto plain = BuildControlSkeleton(view,entries);
+  VerifyControlSkeleton(view,entries,plain);
+  Require(plain.nodes[5].next == ControlId{12});
+  const std::array demands{ControlScopeDemand{{14},{12}},ControlScopeDemand{{15},{13}},
+                           ControlScopeDemand{{17},{16}}};
+  for (std::size_t count = 1; count <= demands.size(); ++count) {
+    const auto plan = BuildControlSkeleton(view,entries,std::span(demands).first(count));
+    VerifyControlSkeleton(view,entries,plan);
+    Require(plan.nodes == plain.nodes && plan.edges == plain.edges);
+  }
+}
+
 void SharedTailScope() {
   // The disputed follow 16 has two sources under 3. Beyond it the
   // terminal at 19 also receives an edge from outside this region.
@@ -1380,13 +1404,17 @@ void SharedTailScope() {
   VerifyControlSkeleton(view, entries, scoped);
   Require(plain.nodes == scoped.nodes && plain.edges == scoped.edges);
   for (unsigned capture : {2U, 3U, 16U, 19U}) {
-    const std::array inside{ControlScopeDemand{{0},{capture}}};
-    try { (void)BuildControlSkeleton(view, entries, inside); }
-    catch (const ControlFailure& failure) {
-      Require(failure.control.node.node == 16);
-      continue;
+    // Adding an unrelated pair forces the indexed proof. The
+    // declaration at 0 must remain visible through its capture.
+    const std::array inside{ControlScopeDemand{{0},{capture}},outside.front()};
+    for (std::size_t count : {1U,2U}) {
+      try { (void)BuildControlSkeleton(view, entries, std::span(inside).first(count)); }
+      catch (const ControlFailure& failure) {
+        Require(failure.control.node.node == 16);
+        continue;
+      }
+      Require(false);
     }
-    Require(false);
   }
 }
 
@@ -1609,6 +1637,7 @@ int main() {
   IncrementalBypassOwnership();
   ReachingCorridors();
   SealedInterior();
+  ContinuationLocalScopes();
   SharedTailScope();
   MultipleContinuations();
   IndependentEntryOrder();
