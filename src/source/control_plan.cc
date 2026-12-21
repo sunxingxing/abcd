@@ -979,9 +979,10 @@ class MethodAnalysisContext::StructuralRecovery final {
     for (const auto id : affected_) owned_[id] = 0;
   }
   // Height within the enclosing SESE region, excluding its stop. Reuse
-  // the claim predecessor before Own initializes it. Only compose full
-  // diamonds: a direct edge to the join can be a short-circuit operand,
-  // whose printed height depends on later predicate selection.
+  // the claim predecessor before Own initializes it. A branch inside
+  // the region can share its enclosing stop without owning that stop.
+  // Compose only private interiors, leaving shared operands to the
+  // predicate reducer. No physical transfer or lexical follow changes here.
   void IndexRegionDepth(std::uint32_t id, const ControlVertex& node,
                         std::uint32_t a, std::uint32_t b) {
     const auto owner = sites_[id].enclosing;
@@ -989,15 +990,30 @@ class MethodAnalysisContext::StructuralRecovery final {
     if (node.arc_count == 1) {
       if (owner == exit_) return;
       if (post_.Parent(owner) == a) local = 1;
-      else if (sites_[a].enclosing == owner) local = owners_[a].previous;
+      else if (indegree_[a] == 1 && sites_[a].enclosing == owner) local = owners_[a].previous;
       return;
     }
     const auto stop = boundaries_.LinearJoin(id);
-    if (!stop || sites_[a].enclosing != id || sites_[b].enclosing != id ||
-        sites_[*stop].enclosing != owner) return;
-    const auto first = owners_[a].previous, second = owners_[b].previous;
-    if (!first || !second) return;
+    const auto region = stop ? id : owner;
+    if (region == exit_ || a == b) return;
+    const auto end = post_.Parent(region);
+    if (stop ? sites_[end].enclosing != owner : post_.Parent(id) != end) return;
+    const auto height = [&](std::uint32_t child) {
+      return indegree_[child] == 1 && sites_[child].enclosing == region
+          ? owners_[child].previous : 0U;
+    };
+    const auto first = height(a), second = height(b);
+    if (a == end || b == end) {
+      // The nonempty side must be straight up to this cut. A second
+      // test may instead become another term of a single predicate.
+      if ((a == end ? second : first) != 1) return;
+    } else if (!first || !second) return;
     const auto arms = 1U + std::max(first,second);
+    if (!stop) {
+      // The enclosing header alone accounts for the shared continuation.
+      local = arms;
+      return;
+    }
     const auto& continuation = owners_[*stop];
     if (owner != exit_ && continuation.previous)
       local = std::max(arms,continuation.previous);

@@ -125,6 +125,38 @@ void LoopOnExitPath() {
   const auto work_400 = run(400, false);
   Check(run(800, false) <= 3 * work_400);
 }
+void SharedBoundaryHeights() {
+  // In the first graph 5 and 4 share a stop. In the second 5 has
+  // an empty arm to its private join, followed by a linear suffix.
+  // Neither layout should charge the parent for nesting the suffix.
+  for (bool guard : {false,true}) {
+    for (unsigned mask = 0; mask < 8; ++mask) {
+      std::array<Targets,10> edges{{{1,4},{2,3},{},{},{5,8},{6,7},
+          {9,{}},{9,{}},{9,{}},{}}};
+      if (guard) edges[6].taken = 7;
+      for (auto [id,bit] : {std::pair{0U,1U},std::pair{4U,2U},std::pair{5U,4U}})
+        if (mask & bit) std::swap(edges[id].taken,edges[id].fallthrough);
+      const auto graph = Graph(edges);
+      const auto plan = std::get<ControlPlan>(BuildControlPlan(graph));
+      Check(plan.nodes[0].next == ControlId{4} && plan.nodes[4].next == ControlId{9});
+      if (guard) Check(plan.nodes[5].next == ControlId{7});
+      else Check(!plan.nodes[5].next);
+      Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+
+      const ControlGraphView normal(graph);
+      std::vector<ControlVertex> nodes;
+      std::vector<ControlLink> arcs;
+      for (unsigned i = 0; i < normal.NodeCount(); ++i) nodes.push_back(normal.Node({i}));
+      for (unsigned i = 0; i < normal.ArcCount(); ++i) arcs.push_back(normal.Arc({i}));
+      nodes[6].completion = ControlCompletion::kAfterClose;
+      const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,nodes,arcs});
+      const std::array entries{ControlId{0}};
+      const auto protected_plan = BuildControlSkeleton(view,entries);
+      VerifyControlSkeleton(view,entries,protected_plan);
+      Check(!protected_plan.nodes[0].next);
+    }
+  }
+}
 void Shapes() {
   const std::array<Targets, 3> early_return{{{1, 2}, {}, {}}};
   auto built = BuildControlPlan(Graph(early_return));
@@ -487,6 +519,7 @@ int main() {
   Diamond();
   LoopOnExitPath();
   Shapes();
+  SharedBoundaryHeights();
   Loops();
   LinearExitCorridors();
   Scaling();
