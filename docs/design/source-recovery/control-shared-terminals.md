@@ -1,5 +1,26 @@
 # Shared abrupt tails and control ownership
 
+## Consuming the chosen edge after projection
+
+The control plan owns the original decision and both physical edges.
+A later statement projection can prove one edge empty after binding,
+nullish or loop recovery. The remaining action is a body and its
+original polarity. A missing alternate, an omitted alternate and an
+omitted consequent use the same representation. Two executable arms
+have no such projection.
+
+Predicate reduction, suffix alternatives, nested choices and iteration
+completion use this shared answer. A staged choice saves the edge
+direction before any terminal leaves change their print layout. A
+terminal subtree that exits to the label on some paths and transfers
+elsewhere on every other path cannot run the suffix. Its opposite edge
+can therefore own the suffix, including when the original true edge
+was empty. Only the final proposal may consume an omitted arm, after
+switch discovery. The existing checks on moved declarations, joined
+predicates and the count of physical jumps still apply. Refusal leaves
+the earlier choice unchanged. This is a projection of existing facts,
+not another condition walk or a printer-side control-flow decision.
+
 ## Closed terminal trees in forward layout
 
 A method which still requires forward scopes can contain independent

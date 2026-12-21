@@ -1192,12 +1192,33 @@ struct Continuations {
       if (!Hidden(At(*body,i))) return false;
     return ExitTo(At(*body,body->child_count-1),target);
   }
+  // A projected decision can have one executable arm even when the
+  // original IfStmt has two blocks. Only use an already proved empty
+  // edge. Join ownership and lexical boundaries belong to the caller.
+  struct GuardArm {
+    StmtId body;
+    bool inverted;
+  };
+  static std::optional<GuardArm> SingleArm(const IfStmt& branch, Style style) {
+    if (!branch.alternate) {
+      if (style == Style::kKeep) return GuardArm{branch.consequent,false};
+    } else {
+      if (style == Style::kDropElse) return GuardArm{branch.consequent,false};
+      if (style == Style::kInvert) return GuardArm{*branch.alternate,true};
+    }
+    return {};
+  }
   struct Choice {
     Style branch;
     unsigned exits = 1;
     StmtId decision{};
     bool terminal = false;
     bool link = false;
+    // Preserve the chosen edge through later style changes on commit.
+    bool inverted = false;
+    StmtId Arm(const IfStmt& test) const {
+      return inverted ? *test.alternate : test.consequent;
+    }
   };
   // A previously joined A && B chain owns just one action. Its last
   // transfer either skips the suffix outright, or follows an action that
@@ -1261,14 +1282,13 @@ struct Continuations {
           ++exits;
           continue;
         }
-        const bool inverted = style == Style::kInvert;
-        if (test->alternate ? (!inverted && style != Style::kDropElse)
-                            : style != Style::kKeep) return reject();
+        const auto action = SingleArm(*test,style);
+        if (!action) return reject();
         // Internal single-child chains may already be joined. Never
         // consume one half of a join crossing the region boundary.
         if (Row(id).join_previous && (cursor == start || body.child_count != 1))
           return reject();
-        const auto arm = inverted ? *test->alternate : test->consequent;
+        const auto arm = action->body;
         if (OnlyExit(arm,owner)) {
           if (Row(id).join_next) return reject();
           ++exits;
@@ -1396,11 +1416,12 @@ struct Continuations {
     if (!test || !Clear(head) || row.join_next || row.join_previous) return {};
     // A child label may already have folded its empty arm into a guard.
     // Keep its original exit polarity when consuming it in a wider choice.
-    const bool inverted = row.branch == Style::kInvert || row.exit_in_alternate;
-    if (row.branch != Style::kGuardSuffix &&
-        (test->alternate ? (!inverted && row.branch != Style::kDropElse)
-                         : row.branch != Style::kKeep)) return {};
-    if (!OnlyExit(inverted ? *test->alternate : test->consequent,id)) return {};
+    auto action = SingleArm(*test,row.branch);
+    if (row.branch == Style::kGuardSuffix) {
+      if (row.exit_in_alternate && !test->alternate) return {};
+      action = GuardArm{row.exit_in_alternate ? *test->alternate : test->consequent,row.exit_in_alternate};
+    }
+    if (!action || !OnlyExit(action->body,id)) return {};
     bool effects = false;
     for (unsigned i=1; i+1<block->child_count; ++i) {
       const auto child = At(*block,i);
@@ -1467,7 +1488,6 @@ struct Continuations {
         const auto* branch = Get<IfStmt>(child);
         if (!branch) return;
         const auto& row = Row(child);
-        const bool inverted = row.branch == Style::kInvert;
         if (nested && row.join_next && !row.join_previous) {
           if (auto choice = JoinedExit(child, id, tails, predicates)) {
             tests.emplace_back(child, *choice);
@@ -1475,34 +1495,31 @@ struct Continuations {
           }
           return;
         }
-        if (branch->alternate) {
-          // Reuse the empty-arm proof, without reopening joined predicates
-          // or claiming candidates before switch recovery has finished.
-          if (!nested || (!inverted && row.branch != Style::kDropElse) ||
-              row.join_previous || row.join_next || !Clear(child)) return;
-        } else if (!Simple(child)) return;
-        const auto arm = inverted ? *branch->alternate : branch->consequent;
+        // Leave both original edges available to switch recovery until
+        // the final proposal. Never consume part of a joined predicate.
+        if ((!nested && branch->alternate) || row.join_previous || row.join_next || !Clear(child)) return;
+        const auto action = SingleArm(*branch,row.branch);
+        if (!action) return;
+        const auto arm = action->body;
+        const auto stage = [&](Choice choice) {
+          choice.inverted = action->inverted;
+          tests.emplace_back(child,choice);
+          extra_exits += choice.exits - 1;
+        };
         const auto* body = Get<BlockStmt>(arm);
         if (!body || body->label || !Simple(arm) || !body->child_count) return;
         if (ExitTo(At(*body,body->child_count-1),id)) {
           // A populated arm stays braced at its original position. Local
           // declarations before the exit need not leave their scope.
           if (!facts[arm.value].plain_scope && !retained_scope(arm,*body)) return;
-          tests.emplace_back(child,Choice{Style::kKeep});
+          stage({Style::kKeep});
         } else if (facts[arm.value].plain_scope || retained_scope(arm,*body)) {
           // A terminal decision retains its enclosing lexical block.
           // A predicate group removes that block and needs transparency.
           const auto exits = nested && body->child_count <= uses[key]-removed[key]
               ? PredicateRegion(arm,id,predicates) : 0U;
-          if (exits) {
-            tests.emplace_back(child,Choice{Style::kGuardGroup,exits,child});
-            extra_exits += exits - 1;
-          } else if (!branch->alternate) {
-            if (auto choice = TerminalChoice(arm, id, tails)) {
-              tests.emplace_back(child, *choice);
-              extra_exits += choice->exits - 1;
-            }
-          }
+          if (exits) stage({Style::kGuardGroup,exits,child});
+          else if (auto choice = TerminalChoice(arm,id,tails)) stage(*choice);
         }
       };
       // Each list owns a separate miss path. Resolve links while its
@@ -1522,8 +1539,7 @@ struct Continuations {
           if (choice.branch == Style::kElseSuffix && Row(test).join_next) continue;
           const auto* branch = Get<IfStmt>(test);
           if (!branch || choice.branch != Style::kKeep) return false;
-          const auto arm = Row(test).branch == Style::kInvert ? *branch->alternate : branch->consequent;
-          if (OnlyExit(arm,id)) return false;
+          if (OnlyExit(choice.Arm(*branch),id)) return false;
         }
         for (auto i=start; i+1<tests.size(); ++i) tests[i].second.link = true;
         return true;
@@ -1574,7 +1590,7 @@ struct Continuations {
         unsigned first = 1;  // The labelled choice already owns its predicate.
         if (choice.branch == Style::kKeep && nested) {
           const auto& branch = *Get<IfStmt>(test);
-          arm = Row(test).branch == Style::kInvert ? *branch.alternate : branch.consequent;
+          arm = choice.Arm(branch);
           first = 0;
         } else if (choice.branch == Style::kElseSuffix && !choice.terminal && nested) {
           // JoinedExit proved every intermediate wrapper transparent.
@@ -1613,8 +1629,7 @@ struct Continuations {
         if (choice.branch == Style::kGuardSuffix) continue;
         if (choice.branch == Style::kKeep) {
           const auto& branch = *Get<IfStmt>(head);
-          const auto arm = Row(head).branch == Style::kInvert ? *branch.alternate : branch.consequent;
-          if (OnlyExit(arm,id)) continue;
+          if (OnlyExit(choice.Arm(branch),id)) continue;
         }
       }
       CommitGuards(guards);
@@ -1647,10 +1662,11 @@ struct Continuations {
           // opens the guard and only its last decision prints the group.
           if (choice.decision != test) row.branch = Style::kNegatedChain;
           auto& last = Row(choice.decision);
-          last.exit_in_alternate = last.branch == Style::kInvert;
+          last.exit_in_alternate = choice.inverted;
           last.branch = Style::kGuardGroup;
           continue;
         }
+        row.exit_in_alternate = choice.inverted;
         if (choice.branch == Style::kElseSuffix || choice.branch == Style::kNegatedChain) {
           row.branch = choice.link ? Style::kElseLink : choice.branch;
           if (choice.terminal) continue;
@@ -1663,8 +1679,7 @@ struct Continuations {
           }
           continue;
         }
-        row.exit_in_alternate = row.branch == Style::kInvert;
-        const auto arm = row.exit_in_alternate ? *branch.alternate : branch.consequent;
+        const auto arm = choice.Arm(branch);
         if (OnlyExit(arm,id)) row.branch = Style::kGuardSuffix;
         else {
           const auto& body = *Get<BlockStmt>(arm);
@@ -3692,14 +3707,13 @@ struct Continuations {
         if (row.branch != Style::kEndElse) inherit(*branch->alternate, row.branch == Style::kKeep);
         continue;
       }
-      const bool inverted = row.branch == Style::kInvert;
-      if (branch->alternate ? !inverted && row.branch != Style::kDropElse
-                            : row.branch != Style::kKeep) continue;
-      const auto arm = inverted ? *branch->alternate : branch->consequent;
+      const auto action = SingleArm(*branch,row.branch);
+      if (!action) continue;
+      const auto arm = action->body;
       const auto* body = Get<BlockStmt>(arm);
       if (!body || body->label || !Simple(arm) || facts[arm.value].depth < 2) continue;
       row.branch = transfer;
-      row.exit_in_alternate = inverted;
+      row.exit_in_alternate = action->inverted;
       if (facts[arm.value].plain_scope &&
           std::ranges::none_of(std::span(tree.children).subspan(body->first_child,body->child_count),
               [&](StmtId c) {
