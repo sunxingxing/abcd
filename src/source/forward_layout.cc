@@ -828,7 +828,12 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
   std::fill(seen.begin(),seen.end(),0);
   // Independently replay local interval openings in forward order.
   // No auxiliary columns for ordinary forests without nested joins.
-  std::vector<std::uint32_t> landing, local;
+  struct LocalBoundary {
+    std::uint32_t end, outside;
+  };
+  std::vector<std::uint32_t> landing;
+  std::vector<LocalBoundary> local;
+  std::uint32_t outstanding = 0;
   if (!layout.local_joins.empty()) {
     landing.resize(size);
     std::uint32_t previous = 0;
@@ -864,16 +869,23 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
       if (resumes) Require(tree_end < end);
       else Require(tree_end == end || layout.targets[layout.order[tree_end].value].has_value());
     }
-    if (!local.empty() && local.back() == i) {
-      Require(seen[id.value] == 2);
+    // Count distinct, not-yet-visited children, excluding explicit
+    // joins. No edge inside a local fork may cross its end, so every
+    // child pending before the fork must still be pending at its join.
+    // A smaller count exposes a side entry even with unique indegrees.
+    if (!local.empty() && local.back().end == i) {
+      Require(seen[id.value] == 2 && outstanding == local.back().outside);
       local.pop_back();
+    } else if (interior) {
+      Require(outstanding);
+      --outstanding;
     }
     if (!landing.empty() && landing[i]) {
       const auto stop = landing[i];
-      Require(interior && stop < (local.empty() ? tree_end : local.back()) &&
+      Require(interior && stop < (local.empty() ? tree_end : local.back().end) &&
               !seen[layout.order[stop].value] &&
               graph.Successors(id).arc_count == analysis::kMaxNormalSuccessors);
-      local.push_back(stop);
+      local.push_back({stop,outstanding});
     }
     if(const auto scope=layout.targets[id.value]) {
       Require(scope->value<layout.scopes.size() && depth && active[depth-1]==*scope &&
@@ -902,8 +914,8 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
       if (i < tree_end) {
         Require(!nested_exit);
         if (!local.empty()) {
-          Require(position[target.value] <= local.back());
-          if (position[target.value] == local.back()) {
+          Require(position[target.value] <= local.back().end);
+          if (position[target.value] == local.back().end) {
             seen[target.value] = seen[target.value] ? 2 : 1;
             return;
           }
@@ -914,6 +926,7 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
           return;
         }
         Require(position[target.value] < tree_end && !seen[target.value]);
+        ++outstanding;
         seen[target.value] = 1;
         return;
       }
@@ -930,7 +943,7 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
       verify_target(edge.target, false);
     }
     nested.Targets(id, [&](ControlNodeId target) { verify_target(target, true); });
-    if (i + 1 == tree_end) Require(reached_exit == resumes);
+    if (i + 1 == tree_end) Require(!outstanding && reached_exit == resumes);
   }
   Require(!depth && local.empty() && arcs==graph.ArcCount() && tree == layout.decisions.size());
   for(const auto used:opened){Require(used);}
