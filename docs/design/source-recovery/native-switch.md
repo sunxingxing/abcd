@@ -78,6 +78,18 @@ retain their original ordered fall-through proof.
   fall-through orders still prevent recovery. A branch into the middle
   of a shared body cannot stand in for an edge to its entry.
 
+### Loops inside a multi-join dispatch
+
+A case or shared body can contain a natural loop. Check its header,
+immediate parent, internal edges and ordinary exits against the original
+body owner. The header cannot be a separate case entry. Checking the
+immediate parent at each header proves nesting without walking ancestor
+chains. An edge returning to an enclosing loop header that dominates
+the dispatch stays with loop control. Discovery, tail ordering and port
+construction use the same test for that edge. It never supplies a case
+fall-through. A loop that exits directly into a different shared body
+still requires separate completion evidence.
+
 ### Shared continuations with their own case keys
 
 The same body may be selected by nonadjacent keys, or reached from a
