@@ -160,7 +160,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   const bool terminal_regions = !scope && groups.offsets.empty() && exits.empty();
   const bool projected = graph.Kind() == ControlViewKind::kProjection;
   const bool separate_completions = projected && entries.size() > 1;
-  enum Terminal : std::uint32_t { kUnknown, kBlocked, kTree, kLinear, kSelected, kSecond };
+  enum Terminal : std::uint32_t { kUnknown, kBlocked, kTree, kLinear, kSelected, kSecond, kDeferred };
   std::size_t ordered = 0;
   // Before assignment position is scratch. A unique unvisited predecessor
   // chain from a ready branch cannot enter a cycle. Cache both acceptance
@@ -262,11 +262,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           }
         }
         if (descend) continue;
-        // No outside edge can enter this join. With no abrupt leaf,
-        // the last incoming edge also drains the entire private prefix:
-        // following its continuation cannot strand a pending sibling.
-        if (merged.first > 1 && !(flags & has_abrupt) &&
-            merged.first == pending[merged.target.value].value) {
+        // No outside edge can enter this join. If a return or throw
+        // can remain pending after the last normal edge, remember the
+        // enclosing fork so placement can defer the join below both arms.
+        if (merged.first > 1 && merged.first == pending[merged.target.value].value) {
           const auto join = merged.target;
           const auto suffix = result.scopes[join.value];
           if (!suffix.first && suffix != abrupt) {
@@ -274,6 +273,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             id = join;
             continue;
           }
+          if (flags & has_abrupt) result.openings[id.value] = ForwardScopeId{join.value};
           merged = suffix;
           flags |= has_private_join | traits(join);
         }
@@ -332,7 +332,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         grouped.Take(id);
         previous = id;
         next.reset();
-        Require(ordered < size);
+        Require(ordered < size && !incoming[id.value]);
         const bool captures_declaration = scope && position[id.value] == queued_capture;
         const bool selected = terminal_regions && position[id.value] == kSelected;
         position[id.value] = static_cast<std::uint32_t>(ordered);
@@ -342,6 +342,20 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         if (finish == id) {
           finish.reset();
           drain = false;
+        }
+        // An accepted outer region owns every vertex to its cut. Reserve
+        // the mixed inner join below the fork's children, never ahead of
+        // a pending abrupt sibling. A speculative summary alone cannot
+        // change placement. The incoming census still checks readiness.
+        if (const auto deferred = result.openings[id.value]) {
+          result.openings[id.value].reset();
+          if (finish) {
+            const ControlNodeId join{deferred->value};
+            Require(join != *finish && tail < local && !owner[join.value] &&
+                    position[join.value] != kDeferred);
+            position[join.value] = kDeferred;
+            ready[--local] = join;
+          }
         }
         // When FIFO would interleave the first fork with its sibling,
         // drain the two private arms in source-edge order. The landing
@@ -449,6 +463,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           // The last normal edge can precede a pending return or throw.
           // Keep the landing behind every private arm on the local stack.
           if (finish == target) enqueue(target);
+          else if (finish && position[target.value] == kDeferred) return;
           else if (continuation && (!store || inside)) next = target;
           else if (inside || (drain && !store)) {
             Require(tail < local);
