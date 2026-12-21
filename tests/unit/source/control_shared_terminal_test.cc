@@ -1209,6 +1209,45 @@ void IncrementalBypassOwnership() {
   }
 }
 
+void ReachingCorridors() {
+  // Predicate 1 reaches 8 through two private corridors. The second
+  // one can also return early. No corridor is itself a predicate.
+  const std::vector<Targets> edges{{1,8},{2,5},{3,{}},{4,{}},{8,{}},
+                                   {6,{}},{7,{}},{8,9},{},{}};
+  const auto graph = Graph(edges);
+  const ControlGraphView physical(graph);
+  std::array<std::uint8_t,10> roots{1};
+  std::array<std::uint32_t,10> counts{};
+  for (const auto& edge : graph.edges) ++counts[edge.target.value];
+  CheckCutOwnership(edges,8,graph,counts);
+  const std::array<std::uint32_t,10> depths{1,2,3,4,5,3,4,5,2,6};
+  const ControlAnalysisDomain domain(physical,roots,counts,depths);
+  struct Boundaries {
+    bool ClosedBypass(std::uint32_t id) const {
+      Require(id != 3 && id != 4 && id != 6);
+      return false;
+    }
+    std::optional<std::uint32_t> LinearJoin(std::uint32_t) const { return {}; }
+  } boundaries;
+  ReachingConditions compact(domain,std::pmr::get_default_resource());
+  Require(compact.ExtendDominated({0},{8},boundaries));
+  Require(compact.PrivateJoin(1,8) && compact.Follow(7,8) == 8);
+  compact.Reset();
+  Require(compact.Extend({0},{8}) && compact.PrivateJoin(1,8));
+
+  std::vector<ControlVertex> nodes;
+  std::vector<ControlLink> links;
+  for (unsigned i = 0; i < edges.size(); ++i) nodes.push_back(physical.Node({i}));
+  for (unsigned i = 0; i < graph.edges.size(); ++i) links.push_back(physical.Arc({i}));
+  for (unsigned id : {3U,4U,6U}) {
+    nodes[id].lexical_store = true;
+    const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,nodes,links});
+    const ControlAnalysisDomain blocked(view,roots,counts,depths);
+    Require(!ReachingConditions::Analyze(blocked,{0},{8},std::pmr::get_default_resource()));
+    nodes[id].lexical_store = false;
+  }
+}
+
 void SealedInterior() {
   std::vector<Targets> edges(8);
   edges[0] = {1,2};
@@ -1501,6 +1540,7 @@ int main() {
   ContractedCutOwnership();
   SealedBypass();
   IncrementalBypassOwnership();
+  ReachingCorridors();
   SealedInterior();
   SharedTailScope();
   MultipleContinuations();
