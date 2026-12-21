@@ -407,6 +407,30 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     const auto& row = result.scopes[rank];
     return Slice{ends[rank],row.first,row.target};
   };
+  // A decision may contain a sequence of private joins on either arm.
+  // The first arm stops at the sibling's entry. Its outgoing edge can
+  // skip the sibling and supply the boundary for the second arm.
+  // Stage both arms together in the still idle output column.
+  auto& staged = result.local_joins;
+  const auto compose = [&](Slice& arm, std::uint32_t start, std::uint32_t stop) {
+    while (arm.end < stop && arm.exit == result.order[arm.end]) {
+      const auto earliest = result.next_opening[arm.exit.value];
+      if (!earliest || earliest->value < start ||
+          (separate_completions && linear_completion[arm.exit.value])) break;
+      const auto tail = slice(arm.end);
+      if (!tail.end || tail.end > stop) break;
+      // The linear prefix executes once before the private decision.
+      auto fork = start;
+      while (fork < arm.end && graph.Successors(result.order[fork]).arc_count == 1) ++fork;
+      if (fork == arm.end || earliest->value < fork) break;
+      staged.push_back({fork,arm.end});
+      start = arm.end;
+      arm.end = tail.end;
+      arm.exit = tail.exit;
+      arm.transfers += tail.transfers;
+    }
+    return arm.end == stop;
+  };
   for (auto at = static_cast<std::uint32_t>(size); at-- > 0;) {
     local_fork[at] = {0};
     const auto id=result.order[at];const auto node=graph.Node(id);
@@ -443,43 +467,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       else other = child;
     }
     if (eligible) {
-      // Compose a sequence of private decisions up to the outer miss.
-      // Every step consumes a nonempty slice in increasing rank order.
-      // Only a fully closed sequence may publish its nested joins.
       if (node.arc_count == analysis::kMaxNormalSuccessors && body.end > at + 1 &&
           body.end < position[other.value]) {
-        const auto stop = position[other.value];
-        auto start = at + 1;
-        // The result column is idle until interval selection. Reuse
-        // its capacity to stage a whole candidate, including rollback.
-        auto& staged = result.local_joins;
-        while (body.end < stop && body.exit == result.order[body.end]) {
-          const auto earliest = result.next_opening[body.exit.value];
-          if (!earliest || earliest->value < start ||
-              (separate_completions && linear_completion[body.exit.value])) break;
-          const auto tail = slice(body.end);
-          if (!tail.end || tail.end > stop) break;
-          // A linear prefix remains before the decision. The next
-          // segment begins at the landing, never at a skipped effect.
-          auto fork = start;
-          while (fork < body.end && graph.Successors(result.order[fork]).arc_count == 1) ++fork;
-          if (fork == body.end || earliest->value < fork) break;
-          staged.push_back({fork,body.end});
-          start = body.end;
-          body.end = tail.end;
-          body.exit = tail.exit;
-          body.transfers += tail.transfers;
-        }
-        if (body.end == stop && (body.exit == other || body.exit == terminal_exit)) {
-          // An entirely abrupt hit cannot execute the sibling. Retain
-          // it as a guard and leave the sibling in the outer sequence.
-          body.exit = other;
-          for (auto join : staged) local_fork[join.end] = {join.first};
-          has_local_forks = true;
-        } else {
-          body.end = 0;
-        }
-        staged.clear();
+        if (!compose(body,at+1,position[other.value])) body.end = 0;
+        else if (body.exit == terminal_exit) body.exit = other;
       }
       if (!node.arc_count) {
         if (!node.IsSourceTerminal()) body.end = 0;
@@ -496,7 +487,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         // no normal target and retains its own vertex and payload.
         ++body.transfers;
         if (body.exit != other) {
-          const auto sibling = slice(body.end);
+          auto sibling = slice(body.end);
           if (pending[other.value].value != 1 || !sibling.end) {
             // A shared entry or an open sibling cannot be absorbed.
             // Cut before it if the first arm never falls through. The
@@ -504,15 +495,31 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             // of this interval. The sibling keeps its entire layout.
             if (body.exit == terminal_exit) body.exit = other;
             else body.end = 0;
-          } else if (body.exit != terminal_exit &&
-                     sibling.exit != terminal_exit && sibling.exit != body.exit) {
-            body.end = 0;
           } else {
-            if (body.exit == terminal_exit) body.exit = sibling.exit;
-            body.end = sibling.end;
-            body.transfers += sibling.transfers;
+            // The second arm may have its own private joins before
+            // reaching the shared normal exit. Never absorb that exit.
+            if (body.exit != terminal_exit && sibling.exit != terminal_exit &&
+                sibling.exit != body.exit && sibling.end < position[body.exit.value])
+              compose(sibling,body.end,position[body.exit.value]);
+            if (body.exit != terminal_exit && sibling.exit != terminal_exit &&
+                sibling.exit != body.exit) {
+              body.end = 0;
+            } else {
+              if (body.exit == terminal_exit) body.exit = sibling.exit;
+              body.end = sibling.end;
+              body.transfers += sibling.transfers;
+            }
           }
         }
+      }
+      if (!staged.empty()) {
+        // A barrier or mismatched completion on either side invalidates
+        // the entire candidate, including the other arm's local joins.
+        if (body.end) {
+          for (auto join : staged) local_fork[join.end] = {join.first};
+          has_local_forks = true;
+        }
+        staged.clear();
       }
       ends[at] = body.end;
       result.scopes[at] = {body.transfers,body.exit};
