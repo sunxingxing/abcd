@@ -25,10 +25,17 @@ struct ForwardLocalJoin {
   std::uint32_t first, end;
   bool operator==(const ForwardLocalJoin&) const = default;
 };
+// A closed taken arm may itself contain labelled regions. The other
+// edge proceeds directly to end, outside the arm's lexical scope.
+struct ForwardGuard {
+  std::uint32_t first, end;
+  bool operator==(const ForwardGuard&) const = default;
+};
 struct ForwardLayout {
   std::vector<ControlNodeId> order;
   std::vector<ForwardScope> scopes;
   std::vector<ForwardDecisionRegion> decisions;
+  std::vector<ForwardGuard> guards;  // Increasing first rank, may nest.
   std::vector<ForwardLocalJoin> local_joins;  // Increasing end rank.
   std::vector<std::optional<ForwardScopeId>> targets;
   // Indexed by order position; linked lists open outer scopes first.

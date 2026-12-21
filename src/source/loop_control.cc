@@ -110,6 +110,7 @@ class LoopControlBuilder {
     std::copy(plan.edges.begin(),plan.edges.end(),shadow.edges.begin());
     auto regions=std::make_shared<ForwardRegions>();const auto& original=*plan.forward_regions;
     copy(regions->layout.decisions,original.layout.decisions);
+    copy(regions->layout.guards,original.layout.guards);
     copy(regions->layout.local_joins,original.layout.local_joins);
     copy(regions->layout.order,original.layout.order);copy(regions->layout.scopes,original.layout.scopes);
     copy(regions->layout.targets,original.layout.targets);copy(regions->layout.openings,original.layout.openings);

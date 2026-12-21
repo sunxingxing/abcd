@@ -53,11 +53,13 @@ void ExecutePlan(const analysis::ValueProgram& graph,const ControlPlan& plan,
     std::size_t steps=0;
     // Execute the proposed lexical tree, including implicit fallthrough
     // from structured arms. Never consult CFG targets to choose a join.
-    std::vector<ControlId> joins;
+    struct Join { ControlId next; std::size_t depth; };
+    std::vector<Join> joins;
     while(cursor || !active.empty() || !joins.empty()) {
       Check(++steps<=plan.nodes.size()*3);
-      if (!cursor && !joins.empty()) {
-        cursor = joins.back();
+      // A label inside a guard finishes before the guard itself.
+      if (!cursor && !joins.empty() && joins.back().depth == active.size()) {
+        cursor = joins.back().next;
         joins.pop_back();
       }
       if(!cursor) {cursor=plan.nodes[plan.forward_regions->regions[active.back().value].wrapper.value].next;active.pop_back();continue;}
@@ -88,7 +90,7 @@ void ExecutePlan(const analysis::ValueProgram& graph,const ControlPlan& plan,
           arm = node.decision->evaluate;
         }
         if (arm && node.next && !std::holds_alternative<RegionTransfer>(plan.nodes[arm->value].synthetic))
-          joins.push_back(*node.next);
+          joins.push_back({*node.next,active.size()});
         cursor=arm?arm:node.next;
       }
     }
@@ -259,7 +261,8 @@ std::uint64_t Verify(const std::vector<Targets>& targets) {
       {"targets",nlohmann::json::array()},{"openings",nlohmann::json::array()},
       {"edges",nlohmann::json::array()}};
   for(const auto id:layout.order)output["order"].push_back(id.value);
-  if (!layout.decisions.empty()) {
+  for (const auto& guard : layout.guards) output["closedArms"].push_back({guard.first,guard.end});
+  if (!layout.decisions.empty() || !layout.guards.empty()) {
     const std::array roots{ControlNodeId{0}};
     const auto direct = BuildForwardControlView(view,roots);
     VerifyForwardControlView(view,roots,direct);
@@ -972,6 +975,24 @@ void IndependentSplitRegions() {
     VerifyForwardControlView(view,roots,plan);
     ExecutePlan(graph,plan);
     const auto& order = plan.forward_regions->layout.order;
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.guards == std::vector<ForwardGuard>{{0,12},{1,7},{12,18}});
+    for (const auto& guard : layout.guards) {
+      const auto& head = plan.nodes[order[guard.first].value];
+      Check(head.arms && head.arms->taken && !head.arms->fallthrough && head.next);
+      Check(!layout.targets[order[guard.end].value]);
+      Check(plan.nodes[head.next->value].block.value == order[guard.end].value);
+    }
+    auto wrong = layout;
+    --wrong.guards[0].end;
+    Refuses([&]{VerifyForwardLayout(view,{0},wrong);},ControlError::kInvalidGraph);
+    wrong = layout;
+    wrong.guards[1].end = wrong.guards[0].end;
+    Refuses([&]{VerifyForwardLayout(view,{0},wrong);},ControlError::kInvalidGraph);
+    auto swapped = plan;
+    std::swap(swapped.nodes[0].arms->taken,swapped.nodes[0].next);
+    Refuses([&]{VerifyForwardControlView(view,roots,swapped);},ControlError::kInvalidGraph);
+    if (!mask) Verify(edges);
     for (unsigned side = 0; side < 2; ++side) {
       const auto arm = *edges[0][side];
       const auto base = 1 + 11*side;

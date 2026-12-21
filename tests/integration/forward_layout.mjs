@@ -3,12 +3,30 @@
 
 import assert from 'node:assert/strict';import {execFileSync} from 'node:child_process';
 const rows=execFileSync(process.argv[2],{encoding:'utf8',maxBuffer:16*1024*1024}).trim().split('\n').filter(x=>x.startsWith('{')).map(JSON.parse);
-let cases=0,mutations=0,peakDepth=0,trees=0,guards=0,joins=0,mixed=0,localJoins=0;
+let closedArms=0,cases=0,mutations=0,peakDepth=0,trees=0,guards=0,joins=0,mixed=0,localJoins=0;
 for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit: {\n',depth=0;
  const local = new Map(row.local ?? []), deferred = new Set();
+ const bodies = new Map(row.closedArms ?? []), resume = new Map();
  const ends = new Map(row.trees ?? []), follows = new Map(row.guards ?? []), cuts = new Map(row.joins ?? []);
- for(let i=0;i<row.order.length;++i){const n=row.order[i];if(row.targets[n]!==null){source+='}\n';--depth;}
+ for(let i=0;i<row.order.length;++i){const n=row.order[i];
+  if (resume.has(i)) {
+    source += ` }edge(${resume.get(i)});`;
+    resume.delete(i);
+  }
+  if(row.targets[n]!==null){source+='}\n';--depth;}
   for(const scope of row.openings[i]){source+=`L${row.scopes[scope][1]}: {\n`;++depth;peakDepth=Math.max(peakDepth,depth);}
+  if (bodies.has(i)) {
+    const stop = bodies.get(i);
+    const [taken, other] = row.edges[n];
+    assert.equal(taken[1], row.order[i+1]);
+    assert.equal(other[1], row.order[stop]);
+    assert.equal(row.targets[other[1]], null);
+    assert(!resume.has(stop));
+    resume.set(stop, other[0]);
+    source += `node(${n});if(choose(${n})){edge(${taken[0]});`;
+    ++closedArms;
+    continue;
+  }
   if (ends.has(i)) {
     const end = ends.get(i), cut = cuts.get(i);
     if (cut !== undefined) {
@@ -70,7 +88,7 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
   if(!arcs.length){source+='break exit;\n';continue;}
   const emit=([e,t])=>`edge(${e});`+(t===row.order[i+1]?'':`break L${t};`);
   if(arcs.length===1)source+=emit(arcs[0])+'\n';else{assert.equal(arcs.length,2);source+=`if(choose(${n})){${emit(arcs[0])}}else{${emit(arcs[1])}}\n`;}
- }assert.equal(depth,0);source+='}';const compiled=Function('node','edge','choose',source),mutantSource=source.replace(/break L\d+;/,'');
+ }assert.equal(resume.size,0);assert.equal(depth,0);source+='}';const compiled=Function('node','edge','choose',source),mutantSource=source.replace(/break L\d+;/,'');
  const mutant=mutantSource!==source?Function('node','edge','choose',mutantSource):null;let caught=false;
  for(let seed=0;seed<32;++seed)for(let point=0;point<8;++point)for(const undef of [false,true]){
   const choose=n=>Boolean(((Math.imul(n+1,1103515245)+Math.imul(seed+1,12345))>>>((n+seed)%16))&1);
@@ -81,7 +99,7 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
   if(mutant&&!caught){try{assert.deepEqual(observe(mutant),expected);}catch{caught=true;++mutations;}}
  }
 }
-assert(mutations>0);
+assert(mutations>0 && closedArms>0);
 assert(trees>0 && guards>0 && joins>0 && mixed>0 && localJoins>0);
 
 let nestedCases = 0;
@@ -163,4 +181,4 @@ for (const {order, anchor, openings, ends, continuations} of rows.filter(row => 
   }
 }
 assert(nestedCases > 0);
-console.log(JSON.stringify({graphs:rows.length,cases,nestedCases,trees,guards,joins,localJoins,mixed,mutations,peakDepth,scope:'forward layout and original edge events; not decompiler integration'}));
+console.log(JSON.stringify({graphs:rows.length,cases,nestedCases,trees,guards,closedArms,joins,localJoins,mixed,mutations,peakDepth,scope:'forward layout and original edge events; not decompiler integration'}));
