@@ -186,6 +186,18 @@ Loop projection replay preserves the same interval identities. The
 execution oracle emits the selected guard directions and compares node,
 edge and fault traces against the original graph.
 
+## Independent guard cuts
+
+A maximal decision can end at a pinned landing or have a nonadjacent
+normal continuation. Neither fact invalidates a shorter guard whose
+first arm terminates. The reverse census already proves the second arm
+starts immediately after that terminal subtree. At publication, check
+this earlier landing independently against the same pin and projected
+completion restrictions. Retire only the subtree's transfers and the
+root's direct edge to the sibling. The next iteration owns the sibling
+and its remaining obligations. A pinned sibling itself remains a barrier.
+This choice leaves physical order and the maximal summaries unchanged.
+
 ## Exclusive continuations with outside predecessors
 
 A direct forward decision can also end at a real continuation reached

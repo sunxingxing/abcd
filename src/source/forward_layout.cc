@@ -474,28 +474,33 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   for(std::uint32_t stop=0;stop<size;++stop) {
     if (stop < tree_end) continue;
     if (ends[stop] > stop + 1 && graph.Node(result.order[stop]).arc_count == analysis::kMaxNormalSuccessors) {
-      const auto candidate = slice(stop);
+      auto candidate = slice(stop);
       const bool resumes = candidate.exit != terminal_exit;
-      if (!resumes || (!blocked(candidate.exit) && position[candidate.exit.value] == candidate.end &&
-                       (!separate_completions || !linear_completion[candidate.exit.value]))) {
-        // A terminal first arm and a separately closed following
-        // decision can form a sequence of guards. Keep the maximal
-        // summary for enclosing regions, but split at publication so
-        // the following test does not become nested under an else.
-        tree_end = candidate.end;
-        auto transfers = candidate.transfers;
-        if (resumes) {
-          const auto arm = slice(stop+1);
-          if (arm.exit == terminal_exit && arm.end < tree_end &&
-              graph.Node(result.order[arm.end]).arc_count == analysis::kMaxNormalSuccessors) {
-            // Only the root's direct edge enters the next interval.
-            // Its own nonadjacent edges are retired on the next turn.
-            tree_end = arm.end;
-            transfers = arm.transfers + 1;
+      const auto can_resume = [&](ControlNodeId next, std::uint32_t end) {
+        return position[next.value] == end && !blocked(next) &&
+            (!separate_completions || !linear_completion[next.value]);
+      };
+      bool publish = !resumes || can_resume(candidate.exit, candidate.end);
+      if (resumes) {
+        // A private terminal arm closes independently of the sibling's
+        // eventual exit. Even if that exit is pinned or nonadjacent, the
+        // root's other physical edge can resume at the sibling itself.
+        // Keep the maximal proof intact for the reverse census. Only
+        // retire transfers inside the selected interval and its entry edge.
+        const auto arm = slice(stop + 1);
+        if (arm.exit == terminal_exit && arm.end < candidate.end) {
+          const auto sibling = result.order[arm.end];
+          if ((!publish || graph.Successors(sibling).arc_count == analysis::kMaxNormalSuccessors) &&
+              can_resume(sibling, arm.end)) {
+            candidate = {arm.end, arm.transfers + 1, sibling};
+            publish = true;
           }
         }
-        Require(transfers <= forest.transfer_count);
-        forest.transfer_count -= transfers;
+      }
+      if (publish) {
+        tree_end = candidate.end;
+        Require(candidate.transfers <= forest.transfer_count);
+        forest.transfer_count -= candidate.transfers;
         result.decisions.push_back({stop,tree_end,resumes});
         // Only earlier sources can still require a label at the join.
         if (resumes && first[tree_end] && *first[tree_end] >= stop) first[tree_end].reset();
