@@ -2548,6 +2548,57 @@ struct Continuations {
     }
   }
 
+  // On a partial proof, two labels depend on each other only if they
+  // participate in the same sibling layout. A label used by multiple
+  // lists connects those lists transitively. Preserve complete groups
+  // without walking any protected region or predicate a second time.
+  void CommitPartialGuards(std::span<GuardStep> steps, std::span<const StmtId> members,
+                           std::span<StmtId> links, std::span<const std::uint32_t> uses,
+                           std::span<std::uint32_t> removed) {
+    // The component census has finished. Reuse its owner slots for
+    // disjoint sets. The function body denotes a rejected group.
+    for (const auto id : members) links[id.value] = id;
+    const auto find_owner = [&](StmtId id) {
+      auto root = id;
+      while (root != tree.body && links[root.value] != root) root = links[root.value];
+      while (id != root) {
+        const auto parent = links[id.value];
+        links[id.value] = root;
+        id = parent;
+      }
+      return root;
+    };
+    StmtId previous_list = tree.body, previous_target = tree.body;
+    for (const auto& step : steps) {
+      if (step.style == Style::kKeep) continue;
+      const auto list = facts[GuardTest(step.edge).value].parent;
+      const auto target = Get<BreakStmt>(step.edge)->target;
+      if (list == previous_list && previous_target != tree.body && target != previous_target) {
+        const auto owner = find_owner(target);
+        links[owner.value] = find_owner(previous_target);
+      }
+      previous_target = target;
+      previous_list = list;
+    }
+    for (const auto id : members) {
+      const auto key = Get<BlockStmt>(id)->label->value;
+      if (removed[key] == uses[key]) continue;
+      const auto owner = find_owner(id);
+      if (owner != tree.body) links[owner.value] = tree.body;
+    }
+    // A complete list is kept or withdrawn as a unit. Consequently
+    // join_previous and else links still name their original neighbours.
+    std::size_t count = 0;
+    for (const auto& step : steps) {
+      const auto* jump = Get<BreakStmt>(step.edge);
+      if (find_owner(jump->target) == tree.body) --removed[jump->label->value];
+      else steps[count++] = step;
+    }
+    CommitGuards(steps.first(count));
+    // Do not mistake a set representative for a pending lexical root.
+    for (const auto id : members) links[id.value] = tree.body;
+  }
+
   // Only descend through tails with the label's normal successor. Each
   // unlabelled list belongs to at most one such walk. In particular both
   // arms of a try/catch can have independent guards for the same exit.
@@ -2608,8 +2659,8 @@ struct Continuations {
         const auto start = tests.size();
         if (!CollectGuards(target,block,target,tests,true,links)) tests.resize(start);
       }
-      // Each staged step owns one distinct physical edge. A missing
-      // source in any member vetoes the whole candidate before emission.
+      // Each staged step owns one distinct physical edge. The common
+      // case needs no index beyond the existing label census.
       const auto joint = std::span{tests}.subspan(fallback);
       for (const auto& step : joint) ++removed[Get<BreakStmt>(step.edge)->label->value];
       const bool complete = std::ranges::all_of(members,[&](StmtId id) {
@@ -2617,7 +2668,7 @@ struct Continuations {
         return removed[label] == uses[label];
       });
       if (complete) CommitGuards(joint);
-      else for (const auto& step : joint) --removed[Get<BreakStmt>(step.edge)->label->value];
+      else CommitPartialGuards(joint,members,links,uses,removed);
     }
     for (std::size_t start = 0; start < fallback;) {
       const auto key = Get<BreakStmt>(tests[start].edge)->label->value;
