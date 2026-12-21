@@ -604,7 +604,9 @@ class MethodAnalysisContext::StructuralRecovery final {
     // Find the earliest affected claim, including any such follow, without
     // scanning the unaffected prefix. Each affected vertex occurs once.
     std::size_t remaining = 0;
+    bool indirect = false;
     for (const auto id : reaching.Affected()) {
+      indirect |= reaching.IndirectGuard(id.value);
       if (!owned_[id.value]) continue;
       const auto& owner = owners_[id.value];
       const auto stop = tasks_[owner.task].stop;
@@ -616,10 +618,17 @@ class MethodAnalysisContext::StructuralRecovery final {
         ++remaining;
       }
     }
+    // Direct follows are read only at their own cursor. An indirect
+    // guard can also enable a decision at a different head. Without a
+    // known affected cursor retain the cold path for that dependency.
+    if (!remaining && indirect) return {};
     return RewindDirty(remaining);
   }
   std::optional<std::uint32_t> RewindDirty(std::size_t remaining) {
-    if (!remaining) return {};
+    // A combined proposal or a direct cut can change only queued work.
+    // After rollback the pending tip may point into discarded tasks.
+    // Replay the last surviving cursor to reconstruct it, even when
+    // none of the surviving claims themselves were invalidated.
     // Operand claims immediately follow their decision head. Rewind
     // through that cursor even when only an internal operand changed.
     // UndoClaim clears every temporary mark, including on the cold path.

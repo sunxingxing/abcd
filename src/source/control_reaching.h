@@ -146,8 +146,11 @@ class ReachingConditions final {
     return std::span{affected_}.subspan(first_affected_);
   }
 
+  bool IndirectGuard(std::uint32_t id) const {
+    return !rows_.empty() && rows_[id].role == Role::kIndirectGuard;
+  }
   bool PrivateJoin(std::uint32_t id, std::uint32_t stop) const {
-    return !rows_.empty() && rows_[id].role == Role::kIndirectGuard && rows_[id].slot == stop;
+    return IndirectGuard(id) && rows_[id].slot == stop;
   }
 
   std::optional<std::uint32_t> Follow(std::uint32_t id, std::uint32_t stop) const {

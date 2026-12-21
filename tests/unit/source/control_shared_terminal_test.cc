@@ -452,7 +452,11 @@ void MixedExitComponents() {
   const auto part = Shared(1);
   const auto n = static_cast<std::uint32_t>(part.blocks.size());
   const auto offset = n + 2;
-  std::vector<Targets> targets(offset + 6);
+  const auto prefix = offset + 6;
+  std::vector<Targets> targets(prefix + 5);
+  targets[prefix] = {prefix+1, prefix+2};
+  targets[prefix+1] = {prefix+3, prefix+2};
+  targets[prefix+2] = targets[prefix+3] = {prefix+4, {}};
   for (const auto& edge : part.edges)
     targets[edge.source.value][edge.successor] = edge.target.value;
   targets[n-1] = {n, n+1};
@@ -467,10 +471,28 @@ void MixedExitComponents() {
   for (unsigned i = 0; i < normal.ArcCount(); ++i) arcs.push_back(normal.Arc({i}));
   nodes[n+1].MarkAbrupt(AbruptKind::kThrow);
   nodes[offset+4].termination = ControlTermination::kNormal;
-  const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
-  std::array entries{ControlId{0}, ControlId{offset}};
+  const ControlGraphView pair(ControlProjection{graph.revision, graph.cfg_revision,
+      std::span(nodes).first(prefix),std::span(arcs).first(nodes[prefix].first_arc.value)});
+  std::array original{ControlId{0},ControlId{offset}};
   for (unsigned i = 0; i < 2; ++i) {
+    const auto bare = BuildControlSkeleton(pair,original);
+    VerifyControlSkeleton(pair,original,bare);
+    Require(bare.nodes[0].next == ControlId{8} && bare.nodes[n-1].arms.has_value());
+    std::swap(original[0],original[1]);
+  }
+  const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
+  // Move an independent short-circuit prefix across both conflicting
+  // components. It can be queued, fully owned or between the two.
+  std::array entries{ControlId{0}, ControlId{offset}, ControlId{prefix}};
+  const auto reference = BuildControlSkeleton(view, entries);
+  VerifyControlSkeleton(view, entries, reference);
+  do {
     const auto plan = BuildControlSkeleton(view, entries);
+    Require(std::ranges::equal(std::span(plan.nodes).subspan(prefix),
+                               std::span(reference.nodes).subspan(prefix)));
+    const auto first = nodes[prefix].first_arc.value;
+    Require(std::ranges::equal(std::span(plan.edges).subspan(first),
+                               std::span(reference.edges).subspan(first)));
     VerifyControlSkeleton(view, entries, plan);
     Require(plan.nodes[0].next == ControlId{8});
     Require(plan.nodes[n-1].arms.has_value());
@@ -480,8 +502,8 @@ void MixedExitComponents() {
     try { VerifyControlSkeleton(view, entries, wrong); }
     catch (ControlError) { refused = true; }
     Require(refused);
-    std::swap(entries[0], entries[1]);
-  }
+  } while (std::next_permutation(entries.begin(),entries.end(),
+      [](ControlId a, ControlId b) { return a.value < b.value; }));
 }
 
 // Both arms of 1 contribute through private prefixes. The abrupt
