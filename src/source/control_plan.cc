@@ -349,14 +349,19 @@ struct PredicateGraph {
     // The physical edge pair never changes across lexical proposals.
     ControlArcId incoming;
     std::uint32_t shared;
-    std::optional<ControlId> predicate;
+    // No physical id equals kIdle. Compact the optional predicate
+    // to leave room for an independent reduction dependency link.
+    ControlId predicate{kIdle};
     bool declaration;
     Resolution resolution;
     // One-based prefix entry in the regional worklist.
     std::uint32_t next = kIdle;
+    // Zero excludes an invariant reduction. Otherwise the next query
+    // index is strictly greater than this one, or kIdle ends the list.
+    std::uint32_t retry = 0;
 
     void Resolve(RegionalPredicate result) {
-      predicate = result.id;
+      predicate = result.id.value_or(ControlId{kIdle});
       declaration = result.declaration;
     }
   };
@@ -374,7 +379,7 @@ struct PredicateGraph {
         first_child(memory), next_child(memory), nearest(memory), stack(memory) {}
   void Add(std::uint32_t source, std::uint32_t entry, ControlArcId edge, std::uint32_t shared,
            Resolution resolution, RegionalPredicate result = {}) {
-    queries.push_back({edge, shared, result.id, result.declaration, resolution});
+    queries.push_back({edge, shared, result.id.value_or(ControlId{Query::kIdle}), result.declaration, resolution});
     slots[source].reduction = static_cast<std::uint32_t>(queries.size());
     slots[entry].index = slots[source].reduction - 1;
     slots[entry].kind = Slot::Kind::kQuery;
@@ -411,6 +416,7 @@ struct PredicateGraph {
   std::pmr::vector<std::uint32_t> first_child, next_child, nearest;
   std::pmr::vector<Frame> stack;
   std::uint32_t pending = 0;
+  std::uint32_t retry_head = Query::kIdle;
   bool crosses_region = false;
 };
 }  // namespace
@@ -1272,6 +1278,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     if (query.resolution == PredicateGraph::Resolution::kClosed && !refined_)
       return {ControlId{post_.Parent(entry)},
               sites_[entry].placement == ControlPrefixPlacement::kLinearDeclaration};
+    if (query.predicate.value == PredicateGraph::Query::kIdle) return {};
     return {query.predicate, query.declaration};
   }
   bool DecisionDirty(const PredicateGraph::Query& query, const RegionalPredicate& candidate,
@@ -1304,20 +1311,46 @@ class MethodAnalysisContext::StructuralRecovery final {
     }
     return false;
   }
+  // Initial reductions are built downstream first. Exclude a query
+  // from later schedules only if its inputs and every nested reduction
+  // are invariant across the lexical proposals. Physical single-sink
+  // suffixes have no follow overrides anywhere below them.
+  bool NeedsRetry(const PredicateGraph::Query& query, const RegionalPredicate& candidate,
+                  const PredicateGraph::Reduction& current, ControlLink edge) const {
+    using Resolution = PredicateGraph::Resolution;
+    if (query.resolution == Resolution::kClosed) return true;
+    // A failed follow lookup can acquire a predicate only through a
+    // changed ancestry. Closed queries above can also change by mode.
+    if (!candidate.id) return suffix_[edge.target.value].multiple_sinks;
+    if (query.resolution != Resolution::kLinear || suffix_[edge.source.value].multiple_sinks)
+      return true;
+    const auto child = sites_[candidate.id->value].reduction;
+    if (child && predicates_.queries[child-1].retry) return true;
+    // The linear prefix always reaches its predicate. Refinement can
+    // veto it only via a private abrupt fallback. Keep that dependency
+    // explicit as well as any join sensitive to the enclosing task stop.
+    if (!current.decision) return false;
+    const auto join = current.decision->join.value;
+    return !current.tail.proven || join == exit_ || suffix_[current.tail.fallback.value].private_terminal;
+  }
   void Decisions() {
     // Reverse-topological path summaries cross Before/Commit and ordinary
     // linear evaluation without a suffix walk per branch. Independent roots
     // and shared predecessors stop ownership, even in a projected view.
-    if (predicates_.queries.empty()) return;
+    const bool initial = changes_.empty();
+    if (predicates_.queries.empty() ||
+        (!initial && predicates_.retry_head == PredicateGraph::Query::kIdle)) return;
     // A retry with identical published ancestry and no mode transition
     // cannot change any prefix or task stop. Initial discovery still
     // evaluates the full set, including purely linear queries.
-    if (!changes_.empty() && !changed_follow_ && refined_ == previous_refinement_ &&
+    if (!initial && !changed_follow_ && refined_ == previous_refinement_ &&
         !predicates_.pending) return;
     if (refined_ && !previous_refinement_ && predicates_.crosses_region) {
-      for (auto& query : predicates_.queries)
+      for (auto i = predicates_.retry_head; i < predicates_.queries.size(); i = predicates_.queries[i].retry) {
+        auto& query = predicates_.queries[i];
         if (query.resolution == PredicateGraph::Resolution::kClosed)
           predicates_.Schedule(graph_.Arc(query.incoming).target.value, query);
+      }
     }
     if (predicates_.pending) RegionalPredicates();
     // Downstream reductions precede their users. An accepted decision
@@ -1325,14 +1358,18 @@ class MethodAnalysisContext::StructuralRecovery final {
     // Each branch can own at most one query: entry has exactly one
     // incoming arc and the opposite target has at least two. The query
     // order is therefore already the reverse-topological decision order.
-    for (std::size_t i = 0; i < predicates_.queries.size(); ++i) {
-      const auto& query = predicates_.queries[i];
+    // Regional discovery is finished, so query storage is stable.
+    // Thread only mutable reductions in their existing dependency order.
+    auto* link = &predicates_.retry_head;
+    for (std::uint32_t i = initial ? 0 : *link; i < predicates_.queries.size();
+         i = initial ? i + 1 : predicates_.queries[i].retry) {
+      auto& query = predicates_.queries[i];
       const auto edge = graph_.Arc(query.incoming);
       const auto id = edge.source.value;
       const auto shared = query.shared;
       const auto candidate = ResolveCandidate(query, edge.target.value);
       auto& current = predicates_.reductions[i];
-      if (!changes_.empty()) {
+      if (!initial) {
         // A single-sink row skips follow publication. Its predicate
         // can still change in refined mode. Retire its old decision
         // mark here before the current reduction reaches its users.
@@ -1345,8 +1382,13 @@ class MethodAnalysisContext::StructuralRecovery final {
         if (!DecisionDirty(query, candidate, current, edge.target.value)) continue;
       }
       const auto proposal = ReduceDecision(query, candidate, edge, shared);
-      if (changes_.empty()) {
+      if (initial) {
         current = proposal;
+        if (NeedsRetry(query,candidate,current,edge)) {
+          *link = i;
+          query.retry = PredicateGraph::Query::kIdle;
+          link = &query.retry;
+        }
       } else if (current != proposal) {
         // Stop propagation at the first identical decision and tail.
         current = proposal;
