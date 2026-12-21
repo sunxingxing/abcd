@@ -11,16 +11,18 @@ struct ForwardScope {
   ControlNodeId target;
   bool operator==(const ForwardScope&) const = default;
 };
-// A contiguous, closed subtree in layout order. Only its root belongs
-// to the enclosing sequence. Interior arcs become original control arms.
-struct ForwardTerminalTree {
+// A contiguous decision tree. All paths terminate or all resume at
+// the exclusive end. Only the root belongs to the enclosing sequence.
+// Incoming edges from outside to the continuation retain their owner.
+struct ForwardDecisionRegion {
   std::uint32_t first, end;
-  bool operator==(const ForwardTerminalTree&) const = default;
+  bool resumes = false;
+  bool operator==(const ForwardDecisionRegion&) const = default;
 };
 struct ForwardLayout {
   std::vector<ControlNodeId> order;
   std::vector<ForwardScope> scopes;
-  std::vector<ForwardTerminalTree> terminal_trees;
+  std::vector<ForwardDecisionRegion> decisions;
   std::vector<std::optional<ForwardScopeId>> targets;
   // Indexed by order position; linked lists open outer scopes first.
   std::vector<std::optional<ForwardScopeId>> openings, next_opening;
@@ -36,7 +38,7 @@ struct ForwardComponent {
 struct ForwardForestLayout {
   ForwardLayout layout;
   std::vector<ForwardComponent> components;
-  // Non-adjacent arcs and normal terminals, before nested port replacement.
+  // Remaining nonadjacent arcs and normal terminals before port replacement.
   std::size_t transfer_count = 0;
   bool operator==(const ForwardForestLayout&) const = default;
 };
@@ -62,9 +64,12 @@ struct ForwardOrderGroupIndex {
 // The optional lexical demand constrains the order within one component.
 // It never adds an executable arc. Cell lifetime verification must still
 // establish that the resulting declaration scope encloses the creation.
+// When present, pinned is indexed by this view's vertex ids. Preserve
+// the lexical layout at these sites and at pinned continuation targets.
 [[nodiscard]] ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     std::span<const ControlNodeId> entries, std::span<const NestedForwardExit> exits = {},
-    std::optional<ForwardCaptureScopeDemand> scope = {}, ForwardOrderGroups groups = {});
+    std::optional<ForwardCaptureScopeDemand> scope = {}, ForwardOrderGroups groups = {},
+    std::span<const std::uint8_t> pinned = {});
 std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ForwardLayout& layout,std::span<const ForwardComponent> components,std::span<const NestedForwardExit> exits = {});
 void VerifyForwardForestLayout(ControlGraphView graph, std::span<const ControlNodeId> entries,

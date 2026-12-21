@@ -49,9 +49,10 @@ class ForwardTransfers {
 }
 ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers,
-    std::optional<ForwardCaptureScopeDemand> scope, ForwardOrderGroups groups) {
+    std::optional<ForwardCaptureScopeDemand> scope, ForwardOrderGroups groups,
+    std::span<const std::uint8_t> pinned) {
   const ForwardTransfers nested(view, transfers);
-  ForwardRegions regions;auto forest=BuildForwardForestLayout(view,entries,nested.exits,scope,groups);
+  ForwardRegions regions;auto forest=BuildForwardForestLayout(view,entries,nested.exits,scope,groups,pinned);
   regions.layout=std::move(forest.layout);regions.components=std::move(forest.components);
   const auto size=view.NodeCount(),scopes=regions.layout.scopes.size(),roots=entries.size();
   Require(size+scopes+roots<=std::numeric_limits<std::uint32_t>::max());
@@ -100,8 +101,30 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
       append(regions.regions[scope->value].wrapper);Require(depth<active.size());active[depth++]=*scope;
     }
     append({id.value});
-    if (tree < regions.layout.terminal_trees.size() && regions.layout.terminal_trees[tree].first == at) {
-      const auto end = regions.layout.terminal_trees[tree++].end;
+    if (tree < regions.layout.decisions.size() && regions.layout.decisions[tree].first == at) {
+      const auto region = regions.layout.decisions[tree++];
+      const auto end = region.end;
+      // A shared continuation stays in the enclosing sequence. Its
+      // edge events still belong to the original branch or arm tail.
+      // Normal fallthrough leaves the arm, even when a wrapper closes
+      // at the same position. Only append() may link the root's next.
+      if (region.resumes) {
+        const auto join = regions.layout.order[end];
+        for (auto i = at; i < end; ++i) {
+          const auto part = regions.layout.order[i];
+          const auto site = view.Node(part);
+          auto& row = plan.nodes[part.value];
+          const auto child = [&](std::uint32_t e) -> std::optional<ControlId> {
+            const auto target = view.Arc({site.first_arc.value + e}).target;
+            if (target == join) return {};
+            return ControlId{target.value};
+          };
+          if (site.arc_count == 1) row.next = child(0);
+          else row.arms = ControlArms{child(0),child(1)};
+        }
+        at = end - 1;
+        continue;
+      }
       // The root terminates the current sequence. All inner children
       // are already original nodes. Keep both edge identities for phi
       // copies instead of allocating wrappers and transfer ports.
@@ -118,9 +141,10 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
         else if (site.arc_count == 1) row.next = target(0);
         else {
           Require(heights.size() >= 2);
-          const auto left = heights.back();
+          auto left = heights.back();
           heights.pop_back();
-          const auto right = heights.back();
+          auto right = heights.back();
+          if (target(0).value != regions.layout.order[i+1].value) std::swap(left,right);
           const auto choice = ChooseTerminalLayout(left,right,std::min(left,right));
           heights.back() = choice.height;
           row.arms = ControlArms{target(0),target(1)};
@@ -218,8 +242,9 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
       }
       Require(id.value<size && rank<size && layout.order[rank].value==id.value &&
           node.block.value==id.value && !node.decision);
-      if (tree < layout.terminal_trees.size() && layout.terminal_trees[tree].first == rank) {
-        const auto end = layout.terminal_trees[tree++].end;
+      if (tree < layout.decisions.size() && layout.decisions[tree].first == rank) {
+        const auto region = layout.decisions[tree++];
+        const auto end = region.end;
         // The interval checker proves that these physical edges form
         // a single tree. Compare every mapped child and placed edge
         // against the input. A lexical follow can replace exactly
@@ -236,7 +261,9 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
           Require(row.block.value == part.value && !row.decision &&
                   std::holds_alternative<std::monostate>(row.synthetic) &&
                   row.arms.has_value() == (site.arc_count == 2));
-          if (row.arms) {
+          if (region.resumes) {
+            if (row.arms && i != rank) Require(!row.next);
+          } else if (row.arms) {
             const auto children = unsigned(row.arms->taken.has_value()) +
                 unsigned(row.arms->fallthrough.has_value()) + unsigned(row.next.has_value());
             Require(children == 2);
@@ -245,14 +272,19 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
             const analysis::EdgeId edge{site.first_arc.value + e};
             const auto arc = view.Arc({edge.value});
             const auto arm = row.arms ? (e ? row.arms->fallthrough : row.arms->taken) : std::nullopt;
-            const auto child = arm ? arm : row.next;
-            const auto placement = !row.arms ? EdgePlacement::kNext :
-                e ? EdgePlacement::kFallthrough : EdgePlacement::kTaken;
-            Require(child == ControlId{arc.target.value} && plan.edges[edge.value] == PlacedEdge{edge,owner,placement});
+            const auto child = row.arms && region.resumes ? arm : (arm ? arm : row.next);
+            const bool joins = region.resumes && arc.target == layout.order[end];
+            if (joins) Require(!child);
+            else Require(child == ControlId{arc.target.value});
+            const auto placement = row.arms ? (e ? EdgePlacement::kFallthrough : EdgePlacement::kTaken) :
+                (joins ? EdgePlacement::kJoin : EdgePlacement::kNext);
+            Require(plan.edges[edge.value] == PlacedEdge{edge,owner,placement});
           }
         }
         rank = end;
-        break;
+        if (!region.resumes) break;
+        cursor = node.next;
+        continue;
       }
       if (nested.ReplacesPort({id.value})) {
         const auto* transfer = std::get_if<RegionTransfer>(&node.synthetic);
@@ -289,7 +321,7 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
       ++rank;cursor=ends?std::nullopt:node.next;
     }
   }
-  Require(rank==size && tree == layout.terminal_trees.size());
+  Require(rank==size && tree == layout.decisions.size());
   for(const auto value:seen){Require(value);}
   for(const auto value:entered){Require(value);}
 }

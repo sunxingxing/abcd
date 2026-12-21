@@ -58,6 +58,38 @@ Loop projection replay preserves the same interval identities. The
 execution oracle emits the selected guard directions and compares node,
 edge and fault traces against the original graph.
 
+## Exclusive continuations with outside predecessors
+
+A direct forward decision can also end at a real continuation reached
+from outside its header. Such a join is not a member of the region.
+The reverse census tracks each candidate's exclusive end rank, one
+physical continuation identity (or all-terminal completion), and the
+number of internal nonadjacent transfers. It uses drained indegrees
+and scope rows which have not yet been published. A linear site stops
+at a nonprivate successor. Two adjacent arms compose only if they
+agree on the continuation. One arm may be the direct edge to that
+continuation. The chosen cut must be exactly the next rank. A different
+landing, competing interior entry or protected site disqualifies the
+combination without losing the independent child candidates.
+
+The enclosing sequence owns the continuation. Its label is retained if
+an earlier source still jumps there. Original branch edges keep their
+taken and fallthrough placements. An arm tail jumping to the cut has
+a join placement and keeps the original edge event, including its copy
+schedule. The plan verifier checks every omitted child against this
+exact destination. In a resuming region, every path must reach the
+cut. A true return or throw is allowed only in an all-terminal region.
+The ordinary guard-chain pass can consume a verified direct body only
+after checking its physical skip destination, lexical activation,
+expression ownership, evaluation order and edge assignments.
+
+Live Phi sites, explicit capture and declaration endpoints and rejected
+declaration cuts constrain the forward proposal in its own view. The
+compact outer view translates those facts by its original-node map.
+Nested transfers and order groups retain their separate protocols.
+An incomplete boundary proof disables the new proposals for that view.
+No projected index is reused as an original block identity.
+
 ## Nested continuation proofs and layout selection
 
 The control domain owns one immutable view, one root bitmap and its

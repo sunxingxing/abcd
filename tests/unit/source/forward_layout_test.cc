@@ -259,17 +259,18 @@ std::uint64_t Verify(const std::vector<Targets>& targets) {
       {"targets",nlohmann::json::array()},{"openings",nlohmann::json::array()},
       {"edges",nlohmann::json::array()}};
   for(const auto id:layout.order)output["order"].push_back(id.value);
-  if (!layout.terminal_trees.empty()) {
+  if (!layout.decisions.empty()) {
     const std::array roots{ControlNodeId{0}};
     const auto direct = BuildForwardControlView(view,roots);
     VerifyForwardControlView(view,roots,direct);
     Check(direct.forward_regions->layout == layout);
-    for (const auto& tree : layout.terminal_trees) {
+    for (const auto& tree : layout.decisions) {
       output["trees"].push_back({tree.first,tree.end});
+      if (tree.resumes) output["joins"].push_back({tree.first,layout.order[tree.end].value});
       for (auto i = tree.first; i < tree.end; ++i) {
         const auto id = layout.order[i].value;
         const auto& node = direct.nodes[id];
-        if (node.arms && node.next) output["guards"].push_back({id,node.next->value});
+        if (!tree.resumes && node.arms && node.next) output["guards"].push_back({id,node.next->value});
       }
     }
   }
@@ -503,8 +504,8 @@ void PrivateTerminalTrees() {
     const auto& layout = plan.forward_regions->layout;
     Check(layout.order[2].value == 3 && !layout.targets[3]);
     Check(layout.order[7].value == 2 && layout.order[8].value == 4);
-    Check(layout.scopes.size() == 2 && layout.terminal_trees.size() == 1);
-    Check(layout.terminal_trees.front() == ForwardTerminalTree{2,7});
+    Check(layout.scopes.size() == 2 && layout.decisions.size() == 1);
+    Check(layout.decisions.front() == ForwardDecisionRegion{2,7});
     for (unsigned id : {3U,5U}) {
       const auto& row = plan.nodes[id];
       Check(row.arms && row.next == (id == 3 ? std::optional{ControlId{5}} : std::nullopt));
@@ -517,10 +518,10 @@ void PrivateTerminalTrees() {
       bad.nodes[id].next = ControlId{2};
       Refuses([&]{VerifyForwardControlView(view,roots,bad);},ControlError::kInvalidGraph);
     }
-    for (const auto invalid : {ForwardTerminalTree{1,7},ForwardTerminalTree{2,6},
-                               ForwardTerminalTree{2,8},ForwardTerminalTree{2,10}}) {
+    for (const auto invalid : {ForwardDecisionRegion{1,7},ForwardDecisionRegion{2,6},
+                               ForwardDecisionRegion{2,8},ForwardDecisionRegion{2,10}}) {
       auto bad = layout;
-      bad.terminal_trees.front() = invalid;
+      bad.decisions.front() = invalid;
       Refuses([&]{VerifyForwardLayout(view,{0},bad);},ControlError::kInvalidGraph);
     }
     std::vector<ControlVertex> nodes;
@@ -554,6 +555,78 @@ void PrivateTerminalTrees() {
     VerifyForwardControlView(shared_view,roots,retained);
     ExecutePlan(shared,retained);
     Check(retained.forward_regions->layout.order[2].value == 2);
+  }
+}
+
+void SharedDecisionBoundaries() {
+  // Both predicates skip to the same physical join. The ordinary guard
+  // planner must see real operands, not synthetic transfer ports.
+  for (unsigned mask = 0; mask < 4; ++mask) {
+    std::vector<Targets> edges{{1,3},{2,3},{3,{}},{}};
+    for (unsigned i = 0; i < 2; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const std::array roots{ControlNodeId{0}};
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    Check(SupportsGuardChains(plan) && GuardBody(plan.nodes[0]) == ControlId{1});
+    Check(GuardBody(plan.nodes[1]) == ControlId{2} && !plan.nodes[1].next);
+    Check(plan.nodes[0].next == ControlId{3} && plan.forward_regions->layout.scopes.empty());
+  }
+  // Both arms of 1 reach 4. A skip from 0 can share the same follow,
+  // unless 0 owns a protected transfer and must stay outside.
+  for (unsigned mask = 0; mask < 4; ++mask) {
+    std::vector<Targets> edges{{1,4},{2,3},{4,{}},{4,{}},{5,{}},{}};
+    for (unsigned i = 0; i < 2; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const std::array roots{ControlNodeId{0}};
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.decisions.size() == 1 && layout.decisions[0] == ForwardDecisionRegion{0,4,true});
+    Check(layout.scopes.empty() && plan.nodes[0].next == ControlId{4});
+    for (auto id : {2U,3U}) {
+      Check(!plan.nodes[id].next);
+      const auto edge = graph.blocks[id].first_edge.value;
+      Check(plan.edges[edge].placement == EdgePlacement::kJoin);
+      auto bad = plan;
+      bad.nodes[id].next = ControlId{4};
+      Refuses([&]{VerifyForwardControlView(view,roots,bad);},ControlError::kInvalidGraph);
+      bad = plan;
+      bad.edges[edge].placement = EdgePlacement::kNext;
+      Refuses([&]{VerifyForwardControlView(view,roots,bad);},ControlError::kInvalidGraph);
+    }
+    for (unsigned site : {1U,2U,4U}) {
+      std::array<std::uint8_t,6> pinned{};
+      pinned[site] = 1;
+      const auto constrained = BuildForwardControlView(view,roots,{},{},{},pinned);
+      VerifyForwardControlView(view,roots,constrained);
+      ExecutePlan(graph,constrained);
+      Check(constrained.forward_regions->layout.decisions.empty());
+    }
+    auto bad = layout;
+    bad.decisions.front().resumes = false;
+    Refuses([&]{VerifyForwardLayout(view,{0},bad);},ControlError::kInvalidGraph);
+    std::vector<ControlVertex> nodes;
+    std::vector<ControlLink> arcs;
+    for (unsigned i = 0; i < view.NodeCount(); ++i) nodes.push_back(view.Node({i}));
+    for (unsigned i = 0; i < view.ArcCount(); ++i) arcs.push_back(view.Arc({i}));
+    nodes[0].try_transfer = true;
+    const ControlGraphView projected(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
+    const auto bounded = BuildForwardControlView(projected,roots);
+    VerifyForwardControlView(projected,roots,bounded);
+    ExecutePlan(graph,bounded);
+    const auto& outside = bounded.forward_regions->layout;
+    Check(outside.decisions.size() == 1 && outside.decisions[0] == ForwardDecisionRegion{1,4,true});
+    Check(outside.scopes.size() == 1 && outside.targets[4] && !bounded.nodes[1].next);
+    auto forged = outside;
+    forged.decisions.front().first = 0;
+    Refuses([&]{VerifyForwardLayout(projected,{0},forged);},ControlError::kInvalidGraph);
   }
 }
 
@@ -1117,6 +1190,9 @@ int main() {
   PrivateCompletionPlacement();
   PrivateCompletionCorridors();
   PrivateTerminalTrees();
+  SharedDecisionBoundaries();
+  Verify({{1,4},{2,3},{4,{}},{4,{}},{5,{}},{}});
+  Verify({{4,1},{3,2},{4,{}},{4,{}},{5,{}},{}});
   Verify({{1,2},{4,3},{4,{}},{5,6},{},{7,8},{},{},{}});
   Verify({{1,2},{3,{}},{},{4,5},{},{}});
   ReadyCorridors();

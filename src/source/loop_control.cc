@@ -109,7 +109,7 @@ class LoopControlBuilder {
     Require(plan.edges.size()==graph_.ArcCount(),Error::kInvalidGraph);
     std::copy(plan.edges.begin(),plan.edges.end(),shadow.edges.begin());
     auto regions=std::make_shared<ForwardRegions>();const auto& original=*plan.forward_regions;
-    copy(regions->layout.terminal_trees,original.layout.terminal_trees);
+    copy(regions->layout.decisions,original.layout.decisions);
     copy(regions->layout.order,original.layout.order);copy(regions->layout.scopes,original.layout.scopes);
     copy(regions->layout.targets,original.layout.targets);copy(regions->layout.openings,original.layout.openings);
     copy(regions->layout.next_opening,original.layout.next_opening);copy(regions->components,original.components);
