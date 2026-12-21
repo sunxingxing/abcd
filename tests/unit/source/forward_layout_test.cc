@@ -634,6 +634,36 @@ void NestedExitDecisionBoundaries() {
   }
 }
 
+void CaptureEndpointCuts() {
+  // Decisions before, inside and after one deferred lexical scope.
+  // The first join is also the earliest capture and opens the scope.
+  const auto graph = Graph({{1,2},{3,{}},{3,{}},{4,{}},{5,6},{7,{}},{7,{}},
+                            {8,{}},{9,{}},{10,11},{12,{}},{12,{}},{}});
+  const ControlGraphView normal(graph);
+  const std::array roots{ControlNodeId{0}};
+  for (const auto declaration : {7U,8U}) {
+    for (const auto site : {3U,5U,6U}) {
+      const analysis::WorkBlockId captures[]{{site},{3}};
+      // Exercise reversed capture order as well as an interior barrier.
+      const std::span<const analysis::WorkBlockId> sites(captures,site == 3 ? 1 : 2);
+      const auto plan = BuildForwardControlView(normal,roots,{},
+          ForwardCaptureScopeDemand{{declaration},sites});
+      VerifyForwardControlView(normal,roots,plan);
+      ExecutePlan(graph,plan);
+      const auto& layout = plan.forward_regions->layout;
+      const auto label = layout.targets[declaration];
+      Check(label && layout.scopes[label->value].first <= 3);
+      Check(layout.order[3] == ControlNodeId{3} && !layout.targets[3]);
+      const bool middle = declaration == 8 && site == 3;
+      Check(layout.decisions.size() == (middle ? 3U : 2U));
+      Check(layout.decisions.front() == ForwardDecisionRegion{0,3,true});
+      Check(layout.decisions.back() == ForwardDecisionRegion{9,12,true});
+      if (middle) Check(layout.decisions[1] == ForwardDecisionRegion{4,7,true});
+      else Check(layout.targets[6].has_value());
+    }
+  }
+}
+
 void LocalActivationBoundaries() {
   // A deferred declaration must keep its enclosing scope. The other
   // component has no path to that declaration, in either root order.
@@ -655,9 +685,8 @@ void LocalActivationBoundaries() {
       ExecutePlan(forest,plan,roots[i].value,regions.entries[i]);
   }
 
-  // In a projected view the component column becomes completion
-  // scratch. The declaration is visited before the earlier activation
-  // in reverse order, and its old component must still be protected.
+  // In a projected view each lexical endpoint must be checked before
+  // the reverse census overwrites its slot with a completion fact.
   const auto phased = Graph({{1,2},{4,{}},{3,{}},{4,{}},{},{6,7},{8,{}},{8,{}},{9,10},{},{}});
   const ControlGraphView physical(phased);
   std::vector<ControlVertex> nodes;
@@ -1462,6 +1491,7 @@ int main() {
   SharedDecisionBoundaries();
   ProjectedCompletionPreference();
   NestedExitDecisionBoundaries();
+  CaptureEndpointCuts();
   LocalActivationBoundaries();
   GuardBeforeLinearPrefix();
   SequentialGuardCuts();

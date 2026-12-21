@@ -374,10 +374,21 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // its storage for the first completion reached without another test.
   // A normal leaf may be an implicit transfer to a different component.
   // Keep those corridors available for early return/break/continue.
-  // Capture ordering links every capture to its declaration within one
-  // checked component. Save that identity before owner becomes scratch.
-  // Other activations cannot enter or leave the constrained component.
-  const auto capture_owner = scope ? owner[scope->declaration.value] : std::nullopt;
+  // No further component queries remain. Mark lexical endpoints in
+  // the drained owner column before consuming it in reverse rank order.
+  // No summary may hide a capture or its declaration. An incoming
+  // decision may end just before a capture, which stays in the sequence.
+  auto first_capture = static_cast<std::uint32_t>(size);
+  if (scope) {
+    const auto declaration = scope->declaration.value;
+    owner[declaration].reset();
+    for (const auto capture : scope->captures) {
+      const auto rank = position[capture.value];
+      Require(rank < position[declaration]);
+      first_capture = std::min(first_capture, rank);
+      owner[capture.value].reset();
+    }
+  }
   auto& linear_completion = owner;
   const ControlNodeId terminal_exit{static_cast<std::uint32_t>(size)};
   struct Slice {
@@ -394,7 +405,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     // Anchors own their original labels. A nested landing already
     // contributes to the physical entry census, so an interior with
     // both a local arc and a nested entry cannot be absorbed.
-    bool eligible = (!capture_owner || owner[id.value] != capture_owner) &&
+    bool eligible = (!scope || owner[id.value].has_value()) &&
         !blocked(id) && !nested.IsAnchor(id) &&
         node.arc_count <= analysis::kMaxNormalSuccessors && ControlCompletions(node).AllowsLinearRegion(node);
     if (separate_completions) {
@@ -469,11 +480,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   }
   if (scope) {
     const auto target = position[scope->declaration.value];
-    for (const auto capture : scope->captures) {
-      const auto at = position[capture.value];
-      Require(at < target);
-      first[target] = first[target] ? std::min(*first[target], at) : at;
-    }
+    // This lexical opening is independent of physical jump retirement.
+    if (!first[target] || first_capture < *first[target]) first[target] = first_capture;
   }
   std::uint32_t tree_end = 0;
   std::size_t depth=0,count=0;
@@ -489,6 +497,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       const bool resumes = candidate.exit != terminal_exit;
       const auto can_resume = [&](ControlNodeId next, std::uint32_t end) {
         return position[next.value] == end && !blocked(next) &&
+            (!scope || next.value != scope->declaration.value) &&
             (!separate_completions || !linear_completion[next.value]);
       };
       bool publish = !resumes || can_resume(candidate.exit, candidate.end);
@@ -531,6 +540,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     result.targets[result.order[stop].value]=id;
     result.next_opening[id.value]=result.openings[begin];result.openings[begin]=id;
     pending[depth++]=id;
+  }
+  if (scope) {
+    const auto label = result.targets[scope->declaration.value];
+    Require(label && result.scopes[label->value].first <= first_capture);
   }
   result.scopes.resize(count);result.next_opening.resize(count);
   return forest;
