@@ -45,7 +45,7 @@ struct DispatchCorridor {
   // The first boundary after a private straight-line arm. Phi transports
   // still belong to that arm, even when they make its last block non-inert.
   std::optional<std::uint32_t> private_end;
-  std::uint8_t incoming = 0;
+  std::uint32_t incoming = 0;
   JoinUse join_use = JoinUse::kNone;
   // Set at a dispatch root only after every private terminal arm closes.
   bool terminal_scope = false;
@@ -758,10 +758,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       if (const auto* e = std::get_if<EdgeId>(&*use.incoming))
         inert[g.edges[e->value].source.value] = 0;
   }
-  for (const auto& edge : g.edges) {
-    auto& incoming = corridors[edge.target.value].incoming;
-    if (incoming < analysis::kMaxNormalSuccessors) ++incoming;
-  }
+  for (const auto& edge : g.edges) ++corridors[edge.target.value].incoming;
   for (const auto& loop : forest.loops) {
     inert[loop.header.value] = 0;
   }
@@ -1335,6 +1332,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       }
       walk(*body,{region,c});
     }
+    bool check_ingress = false;
     while (!frontier.empty() && !withdraw) {
       std::pop_heap(frontier.begin(),frontier.end(),later);
       const auto id = frontier.back();
@@ -1344,15 +1342,30 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         exit = WorkBlockId{id};
         break;
       }
-      if (normal && exit && rank[id] >= rank[exit->value]) {
-        withdraw = true;
-        break;
-      }
+      // Independent terminal arms can follow the normal exit in any
+      // topological order. Only a real edge back into the region matters.
+      if (normal && exit && rank[id] >= rank[exit->value]) check_ingress = true;
       const auto ordinal = static_cast<std::uint32_t>(tails.size());
       tails.push_back({id});
       walk({id},{region,{},ordinal});
     }
     const auto owned = std::span(work).first(claimed);
+    if (check_ingress && !withdraw) {
+      // Each interior edge is a distinct member of the incoming census.
+      // Equality therefore excludes every side entrance, including a
+      // path from the follow. The dispatch root is the sole legal entry.
+      std::uint64_t incoming = 0, internal = 0;
+      for (const auto id : owned) {
+        if (id != root) incoming += corridors[id].incoming;
+        const auto& block = g.blocks[id];
+        for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+          const auto target = g.edges[block.first_edge.value+i].target.value;
+          const auto& owner = v.proof.blocks[target];
+          if (target != root && owner && owner->region == region) ++internal;
+        }
+      }
+      if (internal != incoming) withdraw = true;
+    }
     const bool needs_closure = loop_entry || crosses_to_key || terminal_scope || enclosing_exit || !tails.empty() || !keyed_conflicts.empty();
     const bool closed = !withdraw && (!needs_closure ||
         ClosedBodyLoops(g,forest,dom,v.proof,root,exit,enclosing_exit,tails,owned));

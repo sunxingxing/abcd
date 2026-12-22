@@ -498,3 +498,18 @@ have different ownership even when several of them leave a natural loop.
 The two passes reuse the block worklist, ownership stamps and state bytes
 after layout selection. They take linear time and run only for a dispatch
 with an owned child loop. No new adjacency or per-path storage is needed.
+
+## Independent joins and external arrivals
+
+Forest order schedules tails but cannot prove that independent destinations
+reach each other. A normal miss can precede a shared return in that order.
+If a landing sorts after the chosen follow, finish claiming the bodies.
+Compare the exact incoming edge count of all non-root members with the
+internal edges to those members. Every internal edge belongs to the incoming
+set and each source is claimed once. Equality proves closure even with
+parallel edges. An outside arrival, including re-entry through the follow,
+rejects that candidate. Loop activation, clause order, terminal closure
+and individual edge programs still require their own proofs.
+
+The existing corridor census stores a full count instead of a saturated
+byte. Only ambiguous candidates need the extra pass over their owned edges.
