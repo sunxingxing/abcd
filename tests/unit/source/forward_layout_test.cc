@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/forward_layout.h"
+#include "../../../src/source/control_region_interval.h"
 #include "../../../src/source/forward_control.h"
 #include "../../../src/source/forward_value_regions.h"
 #include <algorithm>
@@ -2719,6 +2720,36 @@ void StatementRegions() {
   }
 }
 
+void ExclusiveIntervals() {
+  // Preorder may place the excluded child before, between or after
+  // its siblings. Use parent walks as an independent membership oracle.
+  const auto graph = Graph({{1,2},{3,{}},{3,{}},{4,5},{6,{}},{6,{}},{7,{}},{}});
+  const auto tree = std::get<analysis::DominatorTree>(analysis::BuildValueDominators(graph));
+  const auto& nodes = tree.nodes;
+  std::vector<unsigned> order(nodes.size()+1), prefix(nodes.size()+2);
+  for (unsigned i = 0; i < nodes.size(); ++i) order[nodes[i].begin] = i;
+  for (unsigned pos = 1; pos < order.size(); ++pos)
+    prefix[pos+1] = prefix[pos] + graph.blocks[order[pos]].edge_count;
+  for (unsigned stop = 1; stop < nodes.size(); ++stop) {
+    const auto header = nodes[stop].parent->value;
+    const ControlRegionInterval area(nodes[header],nodes[stop]);
+    std::vector<unsigned> expected;
+    unsigned edges = 0;
+    for (unsigned pos = 1; pos < order.size(); ++pos) {
+      auto at = order[pos];
+      while (at != header && at != stop && nodes[at].parent) at = nodes[at].parent->value;
+      Check(area.Contains(pos) == (at == header));
+      if (at != header) continue;
+      expected.push_back(order[pos]);
+      edges += graph.blocks[order[pos]].edge_count;
+    }
+    Check(area.Size() == expected.size() && area.Count(prefix) == edges);
+    std::vector<unsigned> copied(area.Size());
+    area.Copy(order.begin(),copied.begin());
+    Check(copied == expected);
+  }
+}
+
 void AbruptSelections() {
   // Both arms enter 4, with and without a live value. The test at 1
   // can instead complete abruptly, so 4 does not postdominate 0.
@@ -2969,6 +3000,7 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
 int main() {
   ProjectedStatementForests();
   StatementRegions();
+  ExclusiveIntervals();
   AbruptSelections();
   NestedSiblingRecovery();
   DeferredStoreJoin();
