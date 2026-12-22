@@ -1028,3 +1028,14 @@ index collects equivalent pairs before any edits so a chain can share
 its final suffix independently of label order. The normal-tail walk then
 threads the newly adjacent labels. The printer only elides the retired
 statements, keeping their source-map entries.
+
+## Iteration completion versus guarded suffix
+
+The normal successor walk can refine a group of skip guards when their
+shared target leads directly to the same iteration boundary. Check the
+lexical loop owner or verified header update once. Require a complete
+census of direct guard arms, empty opposite arms and a nested payload.
+Commit the whole group using the existing alternative scratch. Each test
+stays at its original evaluation site. Guard selection already retired
+the references. A visible sibling effect, protected transfer or partial
+group keeps the old layout.

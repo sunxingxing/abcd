@@ -267,6 +267,34 @@ void CheckControlSurface() {
   Check(Plan(tail).statements[1].branch == ReadableBranch::kNextIteration);
   Check(Print(tail).find("if (!true) { continue; }") != std::string::npos);
   {
+    // Two early exits share the iteration boundary. Keep the payload
+    // flat even when the guards have already been linked as a predicate.
+    auto grouped = tail;
+    grouped.labels = {{19}};
+    grouped.scopes.push_back({ScopeKind::kBlock,ScopeId{7}});
+    grouped.scopes[2].parent = ScopeId{8};
+    grouped.children[11] = StmtId{19};
+    grouped.statements.push_back({BlockStmt{{8},12,3,LabelId{0}},{0}});
+    grouped.children.insert(grouped.children.end(),{{20},{23},{1},{22},{25}});
+    for (unsigned i=0; i<2; ++i) {
+      grouped.scopes.push_back({ScopeKind::kBlock,ScopeId{8}});
+      grouped.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+      grouped.statements.push_back({IfStmt{{5+i},{21+3*i},{}},{0}});
+      grouped.statements.push_back({BlockStmt{{9+i},15+i,1},{0}});
+      grouped.statements.push_back({BreakStmt{{19},LabelId{0}},{0}});
+    }
+    const auto flat = Plan(grouped);
+    for (unsigned edge : {22U,25U})
+      Check(flat.statements[edge].branch == ReadableBranch::kContinue);
+    // A real sibling effect belongs to both skip paths.
+    grouped.children.insert(grouped.children.end(),{{19},{26}});
+    grouped.statements[18].statement = BlockStmt{{7},17,2};
+    grouped.statements.push_back({DebuggerStmt{},{0}});
+    const auto retained = Plan(grouped);
+    for (unsigned edge : {22U,25U})
+      Check(retained.statements[edge].branch != ReadableBranch::kContinue);
+  }
+  {
     auto explicit_latch = tail;
     explicit_latch.children.push_back({19});
     explicit_latch.statements.push_back({ContinueStmt{{17},{}},{0}});
