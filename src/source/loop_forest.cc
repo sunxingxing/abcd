@@ -78,17 +78,8 @@ class LoopBuilder {
     const auto& tree = execution_dominance ? *execution_dominance : dominators_;
     const auto count = graph_.NodeCount();
     order_.resize(tree.nodes.size());
-    sets_.resize(count);
-    ranks_.resize(count);
-    labels_.resize(count);
-    result_.loops.resize(count);
     result_.owners.resize(count);
     result_.backedges.resize(graph_.ArcCount());
-    result_.forward_order.resize(count);
-    // Each edge can seed one backedge visit and one predecessor expansion.
-    // A header expands only when its already-discovered loop is contracted.
-    Require(graph_.ArcCount() <= std::numeric_limits<std::size_t>::max() / 2, Error::kResourceLimit);
-    pending_.resize(graph_.ArcCount() * 2);
     std::size_t unreachable = 0;
     for (std::size_t i = 0; i < tree.nodes.size(); ++i) {
       const auto stamp = tree.nodes[i].begin;
@@ -102,8 +93,11 @@ class LoopBuilder {
     }
     order_.resize(order_.size() - unreachable);
     Discover(tree);
+    // Reverse dominance order is dead. Reuse its storage for the
+    // persistent DAG order, stripping any synthetic entry slots.
+    result_.forward_order = std::move(order_);
+    result_.forward_order.resize(count);
     ForwardOrder();
-    result_.loops.resize(loop_count_);
     result_.revision = graph_.Revision();
     result_.cfg_revision = graph_.CfgRevision();
     result_.view = graph_.Kind();
@@ -196,14 +190,26 @@ class LoopBuilder {
         const auto source = graph_.Arc(edge).source;
         if (!tree.Dominates({header.value}, {source.value})) continue;
         if (!loop) {
-          loop = LoopId{loop_count_++};
+          if (result_.loops.empty()) {
+            // Acyclic methods never need contraction or a reverse walk.
+            sets_.resize(graph_.NodeCount());
+            ranks_.resize(graph_.NodeCount());
+            labels_.resize(graph_.NodeCount());
+            // Each arc can seed a backedge and a predecessor expansion.
+            Require(graph_.ArcCount() <= std::numeric_limits<std::size_t>::max()/2,
+                    Error::kResourceLimit);
+            pending_.resize(graph_.ArcCount()*2);
+          }
+          loop = LoopId{static_cast<std::uint32_t>(result_.loops.size())};
           const auto& dominance = tree.nodes[header.value];
-          result_.loops[loop->value] = {header, {}, dominance.begin, dominance.end};
+          result_.loops.push_back({header, {}, dominance.begin, dominance.end});
           sets_[loop->value] = *loop; labels_[loop->value] = *loop;
           Require(!result_.owners[header.value], Error::kIrreducible);
           result_.owners[header.value] = *loop;
         }
         result_.backedges[edge.value] = *loop;
+        // Each arc occurs exactly once in its target's predecessor slice.
+        --indegree_[header.value];
         Push(source);
       }
       if (!loop) continue;
@@ -226,9 +232,6 @@ class LoopBuilder {
   void ForwardOrder() {
     // Removing all and only dominance backedges must leave a DAG. Remaining
     // cycles are irreducible and cannot be given invented lexical loop owners.
-    for (std::size_t e = 0; e < graph_.ArcCount(); ++e) {
-      if (result_.backedges[e]) --indegree_[graph_.Arc({static_cast<std::uint32_t>(e)}).target.value];
-    }
     std::size_t ready = 0;
     for (std::size_t b = 0; b < graph_.NodeCount(); ++b) {
       if (indegree_[b] == 0) result_.forward_order[ready++] = {static_cast<std::uint32_t>(b)};
@@ -253,7 +256,6 @@ class LoopBuilder {
   std::vector<ControlArcId> predecessors_;
   std::vector<ControlNodeId> order_, pending_;
   std::vector<LoopId> sets_, labels_;
-  std::uint32_t loop_count_ = 0;
   std::size_t pending_count_ = 0;
 };
 std::variant<LoopForest, LoopError> DiscoverLoopForest(
@@ -289,5 +291,53 @@ std::variant<LoopForest, LoopError> BuildLoopForest(
 std::variant<LoopForest, LoopError> BuildLoopForestWithExecutionDominance(
     ControlGraphView graph, const analysis::DominatorTree& execution_dominance) {
   return DiscoverLoopForest(graph, {}, nullptr, &execution_dominance);
+}
+}  // namespace abcd::source
+
+namespace abcd::analysis {
+class MethodAnalysisContext::NormalLoops final {
+ public:
+  explicit NormalLoops(source::LoopForest forest) : forest_(std::move(forest)) {}
+  static std::variant<source::LoopDiscovery, source::LoopError> Discover(
+      source::ControlGraphView view, std::span<const source::ControlNodeId> entries,
+      DominatorTree* standalone) {
+    const auto* graph = view.NormalSource();
+    if (graph && graph->phases.empty() && entries.size() == 1 && entries.front().value == 0) {
+      if (auto* scope = Match(*graph)) {
+        if (!scope->normal_loops_) {
+          // Both paths prove the entire entry-zero domain reachable.
+          // A control-first build publishes only CFG facts. Value uses
+          // and terminators are still checked by CheckNormalValueFlow.
+          auto dom = ShareNormalDominators(*graph);
+          DominatorTree local;
+          auto found = dom ? source::BuildLoopForestWithExecutionDominance(view,*dom)
+                           : source::BuildLoopForest(view,entries,&local);
+          if (const auto* error = std::get_if<source::LoopError>(&found)) return *error;
+          auto index = std::make_shared<const NormalLoops>(
+              std::get<source::LoopForest>(std::move(found)));
+          if (!dom) dom = std::make_shared<const DominatorTree>(std::move(local));
+          scope->control_dominators_ = std::move(dom);
+          scope->normal_loops_ = std::move(index);
+        }
+        return source::LoopDiscovery{{}, &scope->normal_loops_->forest_,
+                                     scope->control_dominators_.get()};
+      }
+    }
+    auto found = source::BuildLoopForest(view,entries,standalone);
+    if (const auto* error = std::get_if<source::LoopError>(&found)) return *error;
+    return source::LoopDiscovery{std::get<source::LoopForest>(std::move(found))};
+  }
+ private:
+  source::LoopForest forest_;
+};
+}  // namespace abcd::analysis
+
+namespace abcd::source {
+std::variant<LoopDiscovery, LoopError> DiscoverControlLoops(
+    ControlGraphView graph, std::span<const ControlNodeId> entries,
+    analysis::DominatorTree* standalone_dominance) {
+  try {
+    return analysis::MethodAnalysisContext::NormalLoops::Discover(graph,entries,standalone_dominance);
+  } catch (const std::bad_alloc&) { return LoopError::kResourceLimit; }
 }
 }  // namespace abcd::source

@@ -36,6 +36,11 @@ struct ControlLoopLayout {
   // Keep the discovery tree only when this projection preserves its nodes,
   // roots and ordinary arcs. A summary or rerouted port can change dominance.
   analysis::DominatorTree dominance;
+  // Only during normal entry-zero exit resolution inside the method.
+  const analysis::DominatorTree* shared_dominance = nullptr;
+  const analysis::DominatorTree& Dominance() const {
+    return shared_dominance ? *shared_dominance : dominance;
+  }
   // Only ordinary exception projection accounts for every exit by CFG
   // edges and scoped try entries. Protocol projections need native ports.
   bool ordinary_exception_projection = false;

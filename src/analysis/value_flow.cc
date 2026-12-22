@@ -284,7 +284,7 @@ static std::optional<Error> ValidateAvailability(const ValueProgram& graph,
     CheckControl(graph, original, result.predecessors);
     const auto& predecessors = shared && !shared->predecessors.empty()
         ? shared->predecessors : result.predecessors;
-    if (!shared) {
+    if (!shared && !result.retained) {
       auto built = BuildValueDominators(graph, {});
       if (const auto* error = std::get_if<DominatorError>(&built)) {
         if (*error == DominatorError::kWorkLimit) return Error::kWorkLimit;
@@ -293,7 +293,7 @@ static std::optional<Error> ValidateAvailability(const ValueProgram& graph,
       }
       result.dominators = std::get<DominatorTree>(std::move(built));
     }
-    const auto* dominators = shared ? &shared->Dominators() : &result.dominators;
+    const auto* dominators = shared ? &shared->Dominators() : &result.Dominators();
     for (std::size_t b = 0; b < dominators->nodes.size(); ++b) {
       const bool reachable = dominators->nodes[b].begin != 0;
       if (graph.phases.empty()) Require(reachable, Error::kUnreachableBlock);
@@ -370,6 +370,7 @@ std::optional<ValueAvailabilityError> CheckNormalValueFlow(const ValueProgram& g
   auto* scope = MethodAnalysisContext::Match(graph);
   if (scope && scope->normal_) return {};
   NormalFlowAnalysis result;
+  if (scope) result.retained = scope->control_dominators_;
   if (const auto error = ValidateAvailability(graph, result)) return error;
   if (scope) scope->normal_.emplace(std::move(result));
   return {};
@@ -394,7 +395,8 @@ MethodAnalysisContext::ExecutionIngress(const ValueProgram& graph, const Dominat
                                          EdgeDominance& standalone) {
   auto* scope = Match(graph);
   const bool owned = scope && (graph.phases.empty()
-      ? scope->normal_ && &scope->normal_->Dominators() == &tree
+      ? scope->control_dominators_.get() == &tree ||
+            (scope->normal_ && &scope->normal_->Dominators() == &tree)
       : scope->phased_ && scope->phased_->dominators_.get() == &tree);
   if (owned && scope->ingress_) return &*scope->ingress_;
   auto result = BuildValueEdgeDominance(graph, tree, {});

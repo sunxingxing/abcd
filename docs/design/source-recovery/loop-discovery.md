@@ -19,7 +19,7 @@ primary reference: locally installed LLVM 18.1.3,
 Reference SHA-256:
 `708643f735c0cb13706717cc828f7bf5a5f8c4417b0a5ac4868bb4c61e9fa0d5`.
 That reference is licensed Apache-2.0 WITH LLVM-exception. This implementation
-is independently written for the project's strong IDs and budgets; no LLVM
+is independently written for the project's strong IDs; no LLVM
 source/template is vendored or linked and no new runtime dependency is added.
 
 Unlike the reference's inclusive block vectors and outer-loop parent walks,
@@ -66,13 +66,32 @@ block is claimed once and each child loop is contracted once. Set operations
 have union-by-rank/path-compression cost O((B+E) alpha(B)); existing dominance
 has its documented O((B+E) log B) bound. Storage is O(B+E), including results.
 
-Every array capacity, traversal and set-parent walk is budgeted. The dominance
-builder receives only the remaining grant; its peak scratch charge is retained
-conservatively while discovery arrays live. No recursion, per-loop whole-graph
-scan, hash-map expected-time assumption or nested inclusive membership appears
-in production. Tests may use a separately bounded three-block slow oracle.
-Performance/RSS measurements remain paused, so asymptotic reasoning is not a
-claim of measured scaling or process-wide 1G compliance.
+The predecessor walk is iterative. Allocate the contraction workspace
+only at the first backedge and append one loop record per distinct header.
+Remove each backedge from the target indegree when discovering it. The
+dominance preorder buffer becomes the forward order buffer after discovery.
+
+## Ownership of the original normal forest
+
+The active MethodAnalysisContext owns one successful discovery for the
+original ValueProgram, IR revision, CFG revision and single entry zero.
+Ordinary loop planning, jump forwarding and switch planning borrow the
+same backedges, natural membership and forward order. Verification
+reconstructs the proposed lexical layout and checks its physical edges
+independently. The immutable forest cannot certify a candidate layout.
+Mutable lexical owners and parent changes stay in each proposal.
+
+When control planning runs first, the predecessor index also supplies
+normal dominance. Value analysis may reuse that tree only after checking
+the graph and terminators. It still checks reachability, value uses and
+phi inputs. A failed value check leaves no verified value-flow result.
+When verified values come first, loop discovery borrows their original
+dominance. Both orders use the same identity for edge dominance.
+
+A distinct graph, changed revision, nonzero or multiple entries, phased
+control and every projection use caller-owned facts. Nested scopes hide
+the outer method. ReleaseFlow and method exit retire the shared forest.
+No candidate, emitted tree or worker retains a borrowed pointer.
 
 ## Cached iterator method across re-entry
 

@@ -23,13 +23,13 @@ struct ForwardingView {
 ForwardingView Derive(const analysis::ValueProgram& graph) {
   Require(graph.phases.empty());
   constexpr ControlNodeId root{0};
-  auto found = BuildLoopForest(graph);
+  auto found = DiscoverControlLoops(ControlGraphView{graph},{&root,1});
   if (const auto* error = std::get_if<LoopError>(&found)) {
     if (*error == LoopError::kResourceLimit) throw Error::kResourceLimit;
     if (*error == LoopError::kWorkLimit) throw Error::kWorkLimit;
     throw Error::kInvalidGraph;
   }
-  auto forest = std::get<LoopForest>(std::move(found));
+  const auto& forest = std::get<LoopDiscovery>(found).Forest();
   std::vector<std::uint8_t> inert;
   std::vector<std::uint32_t> incoming, first;
   inert.resize(graph.blocks.size()); incoming.resize(graph.blocks.size());
