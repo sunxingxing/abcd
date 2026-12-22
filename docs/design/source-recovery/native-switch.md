@@ -587,3 +587,18 @@ protected final clauses and backward dependencies retain the existing
 layout. This pass reuses the frontier buffer and takes linear time in
 the owned blocks, outgoing edges and tails. It does not change the
 dispatch, test order, record scheduling or cross-method state.
+
+### Landing selection after keyed continuation lifting
+
+Run the same placement proof on the final tail DAG after a successful
+keyed lift, before assigning wrapper slots and physical port IDs. Count
+a consecutive group of equal match destinations once, since it emits a
+single transfer. Separated aliases retain separate transfers. Keep the
+comparison sequence, edge identities and per-key copy programs intact.
+
+A lifted default that already enters slot zero stays implicit. A later
+default can contribute to the preferred landing if no live phi at its
+entry requires a miss-edge program. Otherwise keep that target out of
+slot zero so the copy stays in the explicit default. A rejected lift
+does not publish any placement decision. Equal transfer counts retain
+the topological order selected by the original lift.

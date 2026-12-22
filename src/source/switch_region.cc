@@ -662,7 +662,9 @@ bool LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
 // runs iff no edge enters it from one of them. Never detach the follow.
 void PreferNativeBreak(const ValueProgram& graph, SwitchRegions& proof,
                        SwitchRegion& region, std::span<const std::uint32_t> claimed,
-                       std::vector<std::uint32_t>& scratch) {
+                       std::vector<std::uint32_t>& scratch, bool lifted,
+                       std::optional<WorkBlockId> lifted_miss,
+                       std::span<const DispatchCorridor> corridors) {
   auto& tails = region.tails;
   if (tails.size() < 2) return;
   const auto index = proof.blocks[region.entry.value]->region;
@@ -675,6 +677,34 @@ void PreferNativeBreak(const ValueProgram& graph, SwitchRegions& proof,
   auto adjacent = std::span(scratch).subspan(n,n);
   auto earliest = std::span(scratch).last(n);
   std::fill(earliest.begin(),earliest.end(),kRejected);
+  auto pinned = kRejected;
+  if (lifted) {
+    // Lifted actions also receive direct dispatch edges. Charge a
+    // contiguous group once, just as the later port coalescing does.
+    // Physical match edges and their copies still remain distinct.
+    std::optional<WorkBlockId> previous;
+    for (auto c = region.first_clause; c <= last; ++c) {
+      const auto& test = proof.clauses[c].test;
+      if (!test) break;
+      const auto target = graph.edges[test->match.value].target;
+      if (previous == target) continue;
+      previous = target;
+      const auto& to = proof.blocks[target.value];
+      if (to && to->region == index && to->tail) ++arrivals[*to->tail];
+    }
+    if (lifted_miss) {
+      const auto& owner = proof.blocks[lifted_miss->value];
+      Require(owner && owner->region == index && owner->tail);
+      // Moving an implicit miss away from slot zero would synthesize
+      // a default transfer. Keep the original layout in that case.
+      if (*owner->tail == 0) return;
+      // A live phi may need copies on the miss. Do not make the
+      // predicate carry them just to remove a labelled transfer.
+      if (corridors[lifted_miss->value].join_use != JoinUse::kNone)
+        pinned = *owner->tail;
+      else ++arrivals[*owner->tail];
+    }
+  }
   for (const auto id : claimed) {
     const auto& from = *proof.blocks[id];
     if (from.Dispatch()) continue;
@@ -711,7 +741,8 @@ void PreferNativeBreak(const ValueProgram& graph, SwitchRegions& proof,
       independent &= earliest[limit] >= first;
       ++limit;
     } while (limit < n && adjacent[limit-1]);
-    if (independent && !adjacent[limit-1] && arrivals[first] > arrivals[best]) {
+    if (independent && first != pinned && !adjacent[limit-1] &&
+        arrivals[first] > arrivals[best]) {
       best = first;
       length = limit-first;
     }
@@ -1403,12 +1434,18 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // A diagnostic outer stop cannot prove that all lifted case
     // actions stay inside the branch. A real outer join can.
     const bool can_lift = closed && (!shared_follow || outer_join);
-    if (can_lift && keyed_conflicts.empty())
-      PreferNativeBreak(g,v.proof,candidate,owned,frontier);
-    else if (can_lift) {
-      const bool lifted = LiftKeyedContinuations(g,forest,dom,v.proof,candidate,
-          owned,keyed_conflicts,mixed,frontier,keyed_bodies);
-      if (mixed && !lifted) withdraw = true;
+    if (can_lift) {
+      bool lifted = false;
+      std::optional<WorkBlockId> lifted_miss;
+      if (!keyed_conflicts.empty()) {
+        const auto original_default = v.proof.clauses.back().body;
+        lifted = LiftKeyedContinuations(g,forest,dom,v.proof,candidate,
+            owned,keyed_conflicts,mixed,frontier,keyed_bodies);
+        if (mixed && !lifted) withdraw = true;
+        if (candidate.clause_count < count) lifted_miss = original_default;
+      }
+      if (lifted || keyed_conflicts.empty())
+        PreferNativeBreak(g,v.proof,candidate,owned,frontier,lifted,lifted_miss,corridors);
     } else if (mixed) withdraw = true;
     if (withdraw) {
       // A side entry or unproved activation boundary invalidates just

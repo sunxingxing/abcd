@@ -40,7 +40,8 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kNestedSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
-  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kLandingRuns, kBodyLoops, kSiblingLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
+  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kLandingRuns,
+  kKeyedRuns, kKeyedMissFirst, kKeyedMissSecond, kBodyLoops, kSiblingLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
   kKeyedReturn, kBreakDiamond, kIndependentReturns,
   kDefaultJoin, kDefaultAfterJoin, kMixedJoins, kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
@@ -285,6 +286,27 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       bind(miss,code.size());
       op(abc::Opcode::kDEBUGGER);
       bind(skip,code.size());
+      continue;
+    }
+    if (targets == Targets::kKeyedRuns || targets == Targets::kKeyedMissFirst ||
+        targets == Targets::kKeyedMissSecond) {
+      // A, B and C have separated aliases. D stays in the switch.
+      // B always has four physical inputs but only two or three
+      // disjoint groups, depending on adjacency.
+      Check(count == 1 && width == 9);
+      const auto groups = crossed_alias ? std::array<unsigned,9>{0,1,0,1,1,1,2,3,2} :
+                                         std::array<unsigned,9>{0,1,0,1,1,2,1,2,3};
+      std::array<std::size_t,4> exits{};
+      for (unsigned group = 0; group < exits.size(); ++group) {
+        if ((targets == Targets::kKeyedMissFirst && group == 0) ||
+            (targets == Targets::kKeyedMissSecond && group == 1)) bind(miss,code.size());
+        for (unsigned key = 0; key < width; ++key)
+          if (groups[key] == group) bind(matches[key],code.size());
+        op(abc::Opcode::kDEBUGGER);
+        exits[group] = jump(abc::Opcode::kJMP_IMM16);
+      }
+      for (auto edge : exits) bind(edge,code.size());
+      if (targets == Targets::kKeyedRuns) bind(miss,code.size());
       continue;
     }
     if (targets == Targets::kLandingRuns) {
@@ -1100,6 +1122,52 @@ void CheckInteriorConflicts(const abcd::analysis::ValueProgram& graph, const Swi
   }
 }
 void NativeBreakPlacement() {
+  for (bool second : {false,true}) {
+    // The miss aliases A or B. An already implicit miss stays at A.
+    // A miss to B can become implicit with its entire matching group.
+    const auto graph = Graph(1,false,false,9,false,
+                             second ? Targets::kKeyedMissSecond : Targets::kKeyedMissFirst);
+    const auto control = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *control.switches;
+    Check(proof.regions.size() == 1 && proof.clauses.size() == 9);
+    const auto& region = proof.regions.front();
+    Check(!region.miss_break && region.tails.size() == 3);
+    const auto landing = graph.edges[proof.clauses[unsigned(second)].test->match.value].target;
+    Check(region.tails.front() == landing);
+    unsigned misses = 0;
+    for (const auto& port : proof.ports) {
+      if (port.kind != SwitchPortKind::kMiss) continue;
+      Check(graph.edges[port.edge.value].target == landing);
+      ++misses;
+    }
+    Check(misses == 1);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
+    VerifiedTree(graph,control,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+  }
+  for (bool tied : {false,true}) for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,9,false,Targets::kKeyedRuns,
+                             OperandOrder::kLeft,tied);
+    const auto control = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *control.switches;
+    Check(proof.regions.size() == 1 && proof.clauses.size() == 9);
+    const auto& region = proof.regions.front();
+    Check(region.tails.size() == 3 && region.miss_break);
+    const auto preferred = proof.clauses[tied ? 0 : 1].test->match;
+    Check(region.tails.front() == graph.edges[preferred.value].target);
+    unsigned native = 0, transfers = 0;
+    for (const auto& clause : proof.clauses) {
+      if (!clause.entry_break) continue;
+      const auto& port = proof.ports[clause.entry_break->port];
+      Check(port.edge == clause.test->match);
+      const auto target = graph.edges[port.edge.value].target;
+      Check(proof.BreakSlot(0,target).has_value());
+      native += proof.BreakSlot(0,target) == 0;
+      ++transfers;
+    }
+    Check(native == (tied ? 2U : 3U) && transfers == (tied ? 6U : 7U));
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
+    VerifiedTree(graph,control,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+  }
   for (bool crossed : {false,true}) for (bool split : {false,true}) {
     const auto graph = Graph(1,false,split,10,false,Targets::kLandingRuns,
                              OperandOrder::kLeft,crossed);
