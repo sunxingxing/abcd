@@ -47,7 +47,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
                              bool split = false, unsigned width = 2,
                              bool nonadjacent = false, Targets targets = Targets::kDistinct,
                              OperandOrder order = OperandOrder::kLeft,
-                             bool crossed_alias = false, bool external_entry = false) {
+                             bool crossed_alias = false, bool external_entry = false,
+                             bool header_entries = false) {
   std::vector<std::uint8_t> code;
   const auto byte = [&](unsigned n) {
     Check(n <= 255);
@@ -336,7 +337,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       std::vector<std::size_t> transfers, completions;
       for (auto match : matches) {
         bind(match,code.size());
-        op(abc::Opcode::kDEBUGGER);
+        if (!header_entries || !transfers.empty()) op(abc::Opcode::kDEBUGGER);
         if ((targets == Targets::kBodyLoops || enclosing) && transfers.empty()) {
           loop();
           op(abc::Opcode::kDEBUGGER);
@@ -348,7 +349,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         if (single && cursor) break;
         if (outside && crossed_alias && size == 4) bind(*outside,code.size());
         for (unsigned j = 0; j < size; ++j) bind(transfers[cursor++],code.size());
-        op(abc::Opcode::kDEBUGGER);
+        if (!header_entries || size != 4) op(abc::Opcode::kDEBUGGER);
         if ((targets == Targets::kBodyLoops || enclosing) && size == 4) {
           loop();
           op(abc::Opcode::kDEBUGGER);
@@ -602,7 +603,7 @@ void SharedCaseEntries() {
       if (!clauses[i].test) continue;
       ++tests;
       auto next = i;
-      while (next < clauses.size() && !SwitchClauseEntry(clauses[next],graph.blocks.size())) ++next;
+      while (next < clauses.size() && !SwitchClauseEntry(plan,clauses[next],graph.blocks.size())) ++next;
       Check(next < clauses.size() &&
             clauses[next].body == graph.edges[clauses[i].test->match.value].target);
     }
@@ -848,6 +849,43 @@ void ClosedSwitchLoops() {
     Check(cases == 1 && tails == 1);
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
     VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+  }
+}
+void HeaderEntries() {
+  for (auto shape : {Targets::kBodyLoops,Targets::kOuterContinue,Targets::kOuterBreak})
+  for (bool split : {false,true}) {
+    const bool nested = shape != Targets::kBodyLoops;
+    const auto graph = Graph(1,false,split,9,false,shape,OperandOrder::kLeft,false,false,true);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.loop_entries.size() == 2 && plan.loops.size() == 2U+nested);
+    unsigned cases = 0, shared = 0;
+    for (const auto& [header,id] : proof.loop_entries) {
+      const auto& loop = plan.loops[id.value];
+      Check(loop.header == header && loop.parent.has_value() == nested &&
+            SwitchBodyEntry(plan,header) == loop.wrapper);
+      const auto& owner = *proof.blocks[header.value];
+      if (owner.clause) {
+        ++cases;
+        Check(proof.clauses[*owner.clause].body == header);
+      } else {
+        ++shared;
+        Check(owner.tail && proof.regions[owner.region].tails[*owner.tail] == header);
+      }
+    }
+    Check(cases == 1 && shared == 1);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    auto bad = plan;
+    auto stale = std::make_shared<SwitchRegions>(proof);
+    stale->loop_entries.front().second = stale->loop_entries.back().second;
+    bad.switches = stale;
+    Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,bad)));
+    *stale = proof;
+    for (auto& entry : stale->entries)
+      if (entry.node.value == proof.loop_entries.front().first.value)
+        entry.scope = proof.loop_entries.front().second;
+    Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,bad)));
   }
 }
 void SharedOuterContinuation() {
@@ -1466,6 +1504,7 @@ int main() {
   TerminalCaseScope();
   EnclosingLoopBreaks();
   ClosedSwitchLoops();
+  HeaderEntries();
   SharedOuterContinuation();
   NativeBreakPlacement();
   IndependentPairs();

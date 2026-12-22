@@ -121,7 +121,7 @@ class Planner {
         for (auto i = region.tails.size(); i-- > 0;) {
           enclosing = add_scope(enclosing,CellSwitchTailScope{region.tails[i]});
           Require(tasks.size() < tasks.capacity(),Error::kResourceLimit);
-          tasks.push_back({ControlId{region.tails[i].value},enclosing});
+          tasks.push_back({SwitchBodyEntry(control_,region.tails[i]),enclosing});
         }
         const auto scope = add_scope(enclosing,CellSwitchScope{region.entry});
         if (region.miss_break) {
@@ -141,7 +141,7 @@ class Planner {
           if(!proof.blocks[next.value]||proof.blocks[next.value]->region!=r||!proof.blocks[next.value]->Dispatch())break;at=next;
         }
         for(std::uint32_t c=region.first_clause;c<region.first_clause+region.clause_count;++c){
-          if (const auto entry = SwitchClauseEntry(proof.clauses[c], graph_.blocks.size()))
+          if (const auto entry = SwitchClauseEntry(control_, proof.clauses[c], graph_.blocks.size()))
             child(scope,CellSwitchCaseScope{region.entry,c},*entry);
         }
         continue;

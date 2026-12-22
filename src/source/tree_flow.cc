@@ -795,7 +795,7 @@ class FlowCheck {
               slot < switch_statements_.size() && !switch_statements_[slot],Error::kControl);
       switch_statements_[slot] = statement;
       Require(pending < tasks_.size(),Error::kResourceLimit);
-      tasks_[pending++] = {ControlId{region.tails[i].value},statement,1};
+      tasks_[pending++] = {SwitchBodyEntry(control_,region.tails[i]),statement,1};
       const auto inner = sequences_.Child(wrapper.first_child);
       Require(tree_.statements[inner.value].origin == tree_.statements[statement.value].origin,
               Error::kPlacement);
@@ -885,7 +885,7 @@ class FlowCheck {
         Require(!pending_match || pending_match == expected.body, Error::kControl);
         pending_match.reset();
       }
-      if (const auto entry = SwitchClauseEntry(expected, graph_.blocks.size())) {
+      if (const auto entry = SwitchClauseEntry(control_, expected, graph_.blocks.size())) {
         Require(pending < tasks_.size(), Error::kResourceLimit);
         tasks_[pending++] = {*entry, clause->body, 0};
       } else
