@@ -636,3 +636,26 @@ scaling are checked. Decoded source tests force the new plan through register
 copies, split blocks, phi results and lexical cells; Node tests observe zero/many
 iterations, condition/call throws (including undefined), effect order and result
 identity, and detect deletion of a required break. This is not Ark/device proof.
+
+### Independent decisions in normal loop projections
+
+A normal loop projection keeps original block IDs and adds separate
+activation entries. Compute dominance from the existing virtual root over
+all entries. Compute postdominance over the same physical edges, excluding
+virtual entry arcs. A second activation outside a closed interval does not
+invalidate the interval. An independent entry inside the body or at its
+exclusive join defeats the required mutual dominance relation.
+
+For a statement region, check original definition, commit and edge-qualified
+Phi uses even when the projected component ends at a terminal and contains
+no live Phi. The first eligible proposal builds the declaration-cut index
+once in the phase arena. Protected completions and lexical endpoints remain
+in their own activations. A rejected proposal leaves disjoint candidates
+available. Nested transfers, ordered groups and capture-constrained plans
+retain their existing narrower selection policy.
+
+The projected skeleton owns structural decisions. Its certificate retains
+original block identities and every component entry. Verification rebuilds
+the outer edge census and checks each local skeleton independently. The
+same component can appear at a different position in the entry list without
+changing the ownership of its statements.

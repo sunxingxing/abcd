@@ -2463,6 +2463,52 @@ std::uint64_t ValueRegions(std::uint32_t count, bool reverse) {
 // Normal forward recovery must not depend on the presence of a Phi.
 // The first diamond owns a nested test, the second starts at its join.
 // An inner live value has priority over a statement-only parent.
+void ProjectedStatementForests() {
+  // The first activation has a fork inside a guard. Neither its two
+  // joins nor the independent diamond in the other activation has a Phi.
+  auto graph = Graph({{1,5},{2,3},{4,{}},{4,{}},{5,{}},{},{7,8},{9,{}},{9,{}},{}});
+  const ControlGraphView physical(graph);
+  std::vector<ControlVertex> nodes;
+  std::vector<ControlLink> links;
+  for (unsigned i = 0; i < physical.NodeCount(); ++i) nodes.push_back(physical.Node({i}));
+  for (unsigned i = 0; i < physical.ArcCount(); ++i) links.push_back(physical.Arc({i}));
+  const ControlGraphView projected(ControlProjection{graph.revision,graph.cfg_revision,nodes,links});
+  const auto check = [&](bool complete) {
+    std::array roots{ControlNodeId{0},ControlNodeId{6}};
+    for (unsigned pass = 0; pass < 2; ++pass) {
+      const auto plan = BuildScopedForwardControl(projected,roots,{}, {.normal_program = &graph});
+      VerifyScopedForwardControl(projected,roots,{},plan);
+      const auto& regions = *plan.forward_regions;
+      bool first = false, second = false;
+      for (const auto& local : LocalForwardValueRegions(regions)) {
+        if (local.blocks.front().value == 0) {
+          Check(local.blocks.size() == 6 && local.blocks.back().value == 5);
+          first = true;
+        }
+        if (local.blocks.front().value == 6) {
+          Check(local.blocks.size() == 4 && local.blocks.back().value == 9);
+          second = true;
+        }
+      }
+      Check(first == complete && second);
+      for (unsigned i = 0; i < roots.size(); ++i)
+        ExecutePlan(graph,plan,roots[i].value,regions.entries[i]);
+      std::swap(roots[0],roots[1]);
+    }
+  };
+  check(true);
+  nodes[2].completion = ControlCompletion::kAfterClose;
+  check(false);
+  nodes[2].completion = ControlCompletion::kOrdinary;
+  // A use beyond the exclusive join cuts just the first envelope.
+  graph.values.push_back({analysis::OpResult{{0}, {}}, {}, analysis::UseId{0}});
+  graph.uses.emplace_back(analysis::OpId{5}, analysis::OperandRole::kInput,
+      analysis::ReadPurpose::kOperand, analysis::ValueId{0});
+  check(false);
+  graph.uses.front().life = analysis::ValueLife::kRemoved;
+  check(true);
+}
+
 void StatementRegions() {
   // Join 3 can be bypassed from its immediate dominator 0. Its
   // unowned value must not disable the independent diamond at 4.
@@ -2754,6 +2800,7 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
 
 }
 int main() {
+  ProjectedStatementForests();
   StatementRegions();
   NestedSiblingRecovery();
   DeferredStoreJoin();

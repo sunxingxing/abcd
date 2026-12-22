@@ -594,18 +594,23 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   const auto& scope = input.capture;
   const bool normal = input.normal_program != nullptr;
   if (!joins.empty()) Require(joins.size() == size);
-  const auto boundaries = IndexBoundaries(view, entries, transfers);
-  const auto& dom = boundaries.entry.nodes;
-  const auto& post = boundaries.exit.nodes;
   const bool projected = view.Kind() == ControlViewKind::kProjection;
   // Both normal and phased joins can own a nested conditional. Keep
   // capture-sensitive layouts with their existing lexical owner.
   // A nested transfer or activation group can own a declaration in the
   // original forward layout. Keep the established live-join boundaries
   // until their lexical placement is proven in the enclosing projection.
+  // A loop projection has a separate entry for each activation. The
+  // virtual root in IndexBoundaries sees all of them. A second entry
+  // inside an interval defeats dominance, while a disjoint activation
+  // does not disqualify an otherwise closed sequence of forks.
   const bool normal_envelopes = normal && !scope && transfers.empty() && groups.offsets.empty() &&
-      entries.size() == 1;
+      (entries.size() == 1 || projected);
+  const bool forest_envelopes = normal_envelopes && entries.size() > 1;
   if (normal && !normal_envelopes && joins.empty()) return {};
+  const auto boundaries = IndexBoundaries(view, entries, transfers);
+  const auto& dom = boundaries.entry.nodes;
+  const auto& post = boundaries.exit.nodes;
   PhaseArena scratch;
   // Pay for edge-qualified declaration checks only in the mixed
   // domains that previously lost every enclosing candidate.
@@ -741,7 +746,10 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
         return;
       }
     }
-    if (interior_statement || (!open_join.empty() && (!value || nested > 1))) {
+    // A projected component can end at a transfer with no outgoing
+    // arcs. Its declarations still have uses in other activations, even
+    // without a live Phi. Check these on the original normal graph.
+    if (interior_statement || ((forest_envelopes || !open_join.empty()) && (!value || nested > 1))) {
       if (cuts.empty())
         IndexDeclarationCuts(*input.normal_program, dom, std::span(order).subspan(2), end, open_join, cuts);
       if (cuts[h]) { pinned.Pin(size,h); return; }
