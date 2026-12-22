@@ -545,3 +545,26 @@ edge before publishing any links. Never sort keys to reconcile crossed
 landings. Binding-only positions keep their source boundaries. The
 printer consumes the first group through the dispatch link, preserving
 the original selector evaluation and subsequent key evaluations.
+
+### Final landing and unmatched completion
+
+Classify the unmatched path before collecting actions. A jump beyond
+all actions contributes one edge to the outer exit. A jump to the last
+key's landing contributes one additional incoming edge to that group.
+The remaining references must match its contiguous keys exactly. Keep
+the final comparison even if its key and the miss agree, since evaluating
+that key can invoke a getter. A terminal unmatched path goes before the
+keys as a terminating default so a falling-through action cannot enter it.
+
+Each reduced region now links to its outgoing key group. If no preceding
+action jumps past the final landing and the miss terminates or enters
+that landing, the parent is a shared follow. Emit an empty final case
+and leave the entire parent suffix untouched. Otherwise require the
+enclosing action region and its full exit census. When a miss shares
+that final action, emit its default label immediately after the final
+key group, with a single copy of the action.
+
+A grouped positive head uses its own continuation for the next key and
+its elided consequent's slot for the terminal default. These links are
+published together only after validation. No selector or action is
+copied into a parallel tree.
