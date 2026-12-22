@@ -1092,3 +1092,20 @@ declaration checks, exception ownership and eligibility for flat ladders
 are unchanged. When nested choices or protected guards can add depth to
 another list, keep the conservative combined estimate. No extra tree
 traversal or per-statement storage is required.
+
+## Alternative member returns
+
+Before moving an outer return to an earlier exit, check for a matching
+return at the end of the preceding labelled block. With adjacent physical
+tails, no introduced binding and no cleanup boundary, both paths may use
+the outer copy. Invalidate the inner terminal fact and let the normal
+successor walk decide which jumps now have the same destination. A sole
+redundant transfer can also leave an empty arm. Preserve the predicate
+with the corresponding polarity when the opposite arm is independent.
+
+Compare the receiver and each member access, including lookup mode.
+A computed key must be an unchanged read of the same binding or an
+identical literal. Reject replacements, different keys and unproved
+expressions. This is a control-flow join, not a property-value cache:
+the retained path still evaluates the base, key conversion and getters
+in order, once, with the same exception context.

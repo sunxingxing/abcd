@@ -3406,6 +3406,23 @@ struct Continuations {
       const auto last = At(*block,block->child_count-1);
       if (jump == tree.body || !ExitTo(jump,id) || !facts[last.value].closed ||
           !Simple(last) || Row(last).omit_break || Row(last).omit_continue) continue;
+      // Prefer a shared sibling return over moving it into one of
+      // several mutually exclusive paths. The exact lexical adjacency
+      // above excludes an intervening effect, loop or handler.
+      if (ret && !removed[key] && block->child_count > 1 && Simple(id) &&
+          facts[id.value].plain_scope && !facts[id.value].projected_declaration &&
+          tree.capture_scope != block->scope && facts[id.value].suffix_completion == Style::kKeep &&
+          std::holds_alternative<MemberExpr>(tree.expressions[value.value].expression)) {
+        const auto* inner = Get<ReturnStmt>(last);
+        if (inner && inner->value && !inner->implicit_receiver && !inner->without_await &&
+            Row(last).guard == ReadableGuard::kNone && Row(end).guard == ReadableGuard::kNone &&
+            !Row(last).omit_snapshot && !Row(end).omit_snapshot &&
+            SameCompletionOperand(*inner->value,value)) {
+          Row(last).branch = Style::kSharedCompletion;
+          facts[last.value].closed = facts[last.value].terminal = false;
+          continue;
+        }
+      }
       if (removed[key]) {
         if (!TerminalPredicates(id,end,value,IndexedEdges(key,uses.size(),incoming),
                                 uses[key],edges,true)) continue;
@@ -3819,7 +3836,7 @@ struct Continuations {
           const auto child=At(*block,i-1);
           if (style==Style::kDetached && i==1) after=next[id.value];
           next[child.value]=after;
-          if (Hidden(child)) continue;
+          if (Hidden(child) || Row(child).branch == Style::kSharedCompletion) continue;
           // A direct jump to a block with the very same successor will
           // disappear below. Do not let it mask the preceding tail edge.
           const auto* jump = Get<BreakStmt>(child);
@@ -3896,6 +3913,14 @@ struct Continuations {
         // Lifted arms are reconsidered as a pair after dispatch recovery.
         if (test && !Simple(owner) && immediate == Style::kKeep) continue;
         if (immediate == Style::kKeep && next[id.value]==after) {
+          // A sole redundant transfer leaves an empty arm. Keep the
+          // original predicate and its polarity, eliding only that arm.
+          if (test && test->alternate && Simple(owner) && OnlyExit(p,br->target) &&
+              tree.capture_scope != Get<BlockStmt>(p)->scope && protected_transfers) {
+            const auto other = p == *test->alternate ? test->consequent : *test->alternate;
+            if (Simple(other) && !facts[other.value].captures_break)
+              Row(owner).branch = p == *test->alternate ? Style::kDropElse : Style::kInvert;
+          }
           Row(id).omit_break=true;
         } else {
           auto result = immediate != Style::kKeep ? immediate : SuccessorReturn(after);
@@ -3987,10 +4012,23 @@ struct Continuations {
       if (const auto* self = std::get_if<ThisExpr>(&x))
         return self->owner == std::get<ThisExpr>(y).owner;
       const auto* member = std::get_if<MemberExpr>(&x);
-      if (!member || member->lookup != analysis::PropertyLookup::kObject ||
-          !std::holds_alternative<NameId>(member->key)) return false;
+      if (!member || member->lookup != analysis::PropertyLookup::kObject) return false;
       const auto& other = std::get<MemberExpr>(y);
-      if (member->lookup != other.lookup || member->key != other.key) return false;
+      if (member->lookup != other.lookup || member->key.index() != other.key.index()) return false;
+      if (const auto* key = std::get_if<ComputedKey>(&member->key)) {
+        // Keep ToPropertyKey and GetValue at the shared completion.
+        // Only an unchanged binding or a bit-identical literal can
+        // witness a computed key. Never equate two calls by spelling.
+        const auto lhs = key->expression, rhs = std::get<ComputedKey>(other.key).expression;
+        if (!OriginalOperand(lhs) || !OriginalOperand(rhs)) return false;
+        const auto& operand = tree.expressions[lhs.value].expression;
+        if (const auto* name = std::get_if<SymbolExpr>(&operand)) {
+          if (!ReadsStoredResult(lhs,name->symbol) || !ReadsStoredResult(rhs,name->symbol)) return false;
+        } else if (const auto* literal = std::get_if<TreeLiteral>(&operand)) {
+          const auto* second = std::get_if<TreeLiteral>(&tree.expressions[rhs.value].expression);
+          if (!second || *literal != *second) return false;
+        } else return false;
+      } else if (member->key != other.key) return false;
       a = member->base;
       b = other.base;
     }

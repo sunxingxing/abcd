@@ -1083,6 +1083,50 @@ void CheckTerminalContinuations() {
   pair.expressions[5].expression = SymbolExpr{{1}};
   Check(!selected());
 }
+void CheckIndexedReturnJoin() {
+  auto t = Branch(0);
+  t.names = {u"index",u"id"};
+  t.symbols = {{{0},{0},BindingKind::kParameter,DeclarationKind::kParameter,
+                NameEvidence::kSynthesized,{}}};
+  t.parameters.push_back({{0},{}});
+  for (unsigned parent : {1U,2U,3U,3U})
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
+  t.labels = {{1}};
+  t.children = {{1},{10},{2},{9},{4},{6},{8}};
+  t.statements = {{BlockStmt{{1},0,2},{0}}, {BlockStmt{{2},2,2,LabelId{0}},{0}},
+      {IfStmt{{0},{3},{}},{0}}, {BlockStmt{{3},4,1},{0}},
+      {IfStmt{{1},{5},StmtId{7}},{0}}, {BlockStmt{{4},5,1},{0}},
+      {DebuggerStmt{},{0}}, {BlockStmt{{5},6,1},{0}}, {BreakStmt{{1},LabelId{0}},{0}},
+      {ReturnStmt{ExprId{5}},{0}}, {ReturnStmt{ExprId{9}},{0}}};
+  t.expressions = {{TreeLiteral{BooleanLiteral{true}},{0}},
+                   {TreeLiteral{BooleanLiteral{false}},{0}}};
+  for (unsigned base : {2U,6U}) {
+    t.expressions.push_back({ThisExpr{t.owner},{0}});
+    t.expressions.push_back({SymbolExpr{{0}},{0}});
+    t.expressions.push_back({MemberExpr{{base},ComputedKey{{base+1}}},{0}});
+    t.expressions.push_back({MemberExpr{{base+2},NameId{1}},{0}});
+  }
+  const auto result = Plan(t);
+  Check(result.statements[9].branch == ReadableBranch::kSharedCompletion &&
+        result.statements[1].omit_label && result.statements[8].omit_break);
+  const auto text = Print(t);
+  const auto read = text.find("this[index].id");
+  Check(read != std::string::npos && read == text.rfind("this[index].id") &&
+        text.find("debugger;") < read && text.find("exit") == std::string::npos);
+  Inputs projected(t);
+  projected.b.replacements[7] = ExprId{1};
+  Check(BuildReadableStatements(t,projected.b,projected.n,projected.l,nullptr)
+        .statements[9].branch != ReadableBranch::kSharedCompletion);
+  t.expressions[7].expression = TreeLiteral{IntegerLiteral{1}};
+  Check(Plan(t).statements[9].branch != ReadableBranch::kSharedCompletion);
+  t.expressions[3].expression = TreeLiteral{IntegerLiteral{1}};
+  Check(Plan(t).statements[9].branch == ReadableBranch::kSharedCompletion);
+  t.statements.push_back({DebuggerStmt{},{0}});
+  t.children.insert(t.children.begin()+1,StmtId{11});
+  for (unsigned id : {1U,3U,5U,7U}) ++std::get<BlockStmt>(t.statements[id].statement).first_child;
+  ++std::get<BlockStmt>(t.statements[0].statement).child_count;
+  Check(Plan(t).statements[9].branch != ReadableBranch::kSharedCompletion);
+}
 void CheckLiteralContinuation() {
   auto t = Branch(0);
   t.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
@@ -5286,6 +5330,7 @@ int main(int argc,char**){
  CheckTailResults();
  CheckLoopSelector();
  CheckTerminalContinuations();
+ CheckIndexedReturnJoin();
  CheckLiteralContinuation();
  CheckNestedChoice();
  CheckTrySuccessStore();
