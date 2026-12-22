@@ -482,6 +482,7 @@ class ReachingProposals final {
       return proof_.initial_ != 0;
     }
     proof_.Reset();
+    refused_.reset();
     header_ = header;
     target_ = target;
     if (!proof_.ExtendDominated(header,target,boundaries_)) return false;
@@ -498,14 +499,25 @@ class ReachingProposals final {
       // A different cut can assign new meanings to any scratch slot.
       proof_.regions_.resize(next_);
       proof_.affected_.resize(proof_.committed_);
+      refused_.reset();
     }
-    if (!proof_.ExtendDominated(header,target,boundaries_)) return false;
+    // At the end of the replay log the active owners are exactly the
+    // ones that participated in the last failed cut. A changed seed,
+    // divergent prefix or successful append invalidates this witness.
+    if (refused_ && refused_->header == header && refused_->target == target) return false;
+    if (!proof_.ExtendDominated(header,target,boundaries_)) {
+      refused_ = Refusal{header,target};
+      return false;
+    }
+    refused_.reset();
     ++next_;
     return true;
   }
   const ReachingConditions& Proof() const { return proof_; }
 
  private:
+  struct Refusal { ControlNodeId header, target; };
+  std::optional<Refusal> refused_;
   ReachingConditions proof_;
   std::size_t next_ = 1;
   const Boundaries& boundaries_;

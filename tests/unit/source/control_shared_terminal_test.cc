@@ -1219,6 +1219,23 @@ void IncrementalBypassOwnership() {
     const auto accepted = counted.visits;
     Require(retried.Begin({0},{9}) && counted.visits == accepted);
     Require(!retried.Begin({1},{9}) && retried.Proof().Affected().empty());
+
+    // A failed extension is a fact about the entire ordered prefix.
+    // Replaying it must not walk the physical graph again or publish
+    // any of its speculative guards.
+    Require(retried.Begin({11},{14}) && retried.Extend({4},{7}));
+    const auto prefix = counted.visits;
+    Require(!retried.Extend({1},{9}) && counted.visits > prefix);
+    const auto rejected = counted.visits;
+    Require(retried.Begin({11},{14}) && retried.Extend({4},{7}));
+    Require(!retried.Extend({1},{9}) && counted.visits == rejected);
+    Require(retried.Proof().Follow(4,15) == 7 && !retried.Proof().Follow(1,9));
+    // Same header and target, different ownership. The old refusal
+    // cannot be consulted even if the independent cold answer agrees.
+    Require(retried.Begin({11},{14}));
+    Require(!retried.Extend({1},{9}) && counted.visits > rejected);
+    Require(!retried.Proof().Follow(4,15));
+    Require(retried.Extend({0},{9}) && retried.Proof().Follow(0,15) == 9);
     // Two extensions, one nested inside the last cut. Compare each
     // exposed slice with a separate cold traversal. Interrupt replay
     // after one contribution, then consume the original tail again.
