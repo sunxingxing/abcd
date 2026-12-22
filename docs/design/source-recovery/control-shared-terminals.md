@@ -1039,3 +1039,20 @@ Commit the whole group using the existing alternative scratch. Each test
 stays at its original evaluation site. Guard selection already retired
 the references. A visible sibling effect, protected transfer or partial
 group keeps the old layout.
+
+## Lexical evidence for a terminal expression
+
+Only a closed region can transfer the unique following return or throw
+to its original exit. Keep the expression intact. When an intervening
+scope introduces bindings, inspect the receiver, computed keys, binary
+operands and ordinary member-call arguments with a reusable worklist.
+Every free local must retain its storage and have an unprojected reference
+in the insertion environment. Consecutive sibling tests immediately before
+the final jump can witness distinct bindings. A read inside a branch arm
+cannot witness the surrounding scope. The proof concerns spelling and
+visibility only. It never assumes a condition still holds or moves a read
+out of its expression. Missing evidence keeps the existing layout.
+
+The two scratch vectors reuse the statement phase arena and are cleared
+between candidates. They hold IDs only. No candidate keeps a borrowed
+reference after the decision or alters control graph ownership.

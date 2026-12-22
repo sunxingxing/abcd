@@ -1006,6 +1006,48 @@ void CheckTerminalContinuations() {
   proof.b.replacements[3].reset();
   caught.expressions[3].expression = SymbolExpr{{2}};
   Check(!moved());
+
+  // A member call has two independent lexical inputs. Both are read
+  // at the insertion site, despite the unrelated intervening binding.
+  auto pair = caught;
+  pair.names.push_back(u"second");
+  pair.names.push_back(u"consume");
+  pair.symbols.push_back({{1},{3},BindingKind::kLocal,DeclarationKind::kLet,
+                          NameEvidence::kSynthesized,{}});
+  pair.children = {{8},{10},{1},{6},{9},{2},{5},{3},{11},{14},{4},{13},{16}};
+  pair.statements[0].statement = BlockStmt{{1},0,4};
+  pair.statements[1].statement = BlockStmt{{2},4,3,LabelId{0}};
+  pair.statements[7].statement = BlockStmt{{3},7,4};
+  pair.statements.push_back({DeclarationStmt{{3},{}},{0}});
+  pair.expressions[3].expression = TreeLiteral{IntegerLiteral{0}};
+  for (unsigned i=0; i<2; ++i) {
+    pair.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+    pair.statements.push_back({IfStmt{{4+i},{12+3*i},{}},{0}});
+    pair.statements.push_back({BlockStmt{{4+i},11+i,1},{0}});
+    pair.statements.push_back({DebuggerStmt{},{0}});
+    pair.expressions.push_back({SymbolExpr{{1+2*i}},{0}});
+  }
+  pair.expressions.push_back({ThisExpr{pair.owner},{0}});
+  pair.expressions.push_back({MemberExpr{{6},NameId{4}},{0}});
+  pair.expressions.push_back({SymbolExpr{{3}},{0}});
+  pair.arguments = {{2},{8}};
+  pair.expressions.push_back({CallExpr{{7},{0,2},CallReference::kMember},{0}});
+  pair.statements[6].statement = ReturnStmt{ExprId{9}};
+  Inputs view(pair);
+  view.b.literals.resize(4);
+  const auto selected = [&] {
+    return BuildReadableStatements(pair,view.b,view.n,view.l,nullptr).statements[4].branch ==
+        ReadableBranch::kTerminalAtExit;
+  };
+  Check(selected());
+  view.b.replacements[5] = ExprId{3};
+  Check(!selected());
+  view.b.replacements[5].reset();
+  view.b.replacements[8] = ExprId{3};
+  Check(!selected());
+  view.b.replacements[8].reset();
+  pair.expressions[5].expression = SymbolExpr{{1}};
+  Check(!selected());
 }
 void CheckLiteralContinuation() {
   auto t = Branch(0);
