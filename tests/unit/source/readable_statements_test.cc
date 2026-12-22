@@ -2005,6 +2005,12 @@ void CheckProtectedGuardLists() {
       if (!prefix) std::swap(ordered.children[2],ordered.children[6]);
       const auto layout = Plan(ordered);
       Check(layout.statements[1].omit_label == prefix);
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+      if (!prefix) {
+        const auto& failure = layout.exit_evidence[0].guard_list;
+        Check(failure.reason == "depth" && failure.witness == StmtId{3});
+      }
+#endif
       if (prefix) {
         const auto output = Print(ordered);
         Check(output.find("exit") == std::string::npos &&
@@ -3771,7 +3777,13 @@ void CheckFallthroughCases() {
     for (unsigned i = 16; i < 20; ++i) {
       Check(!chosen.statements[i].omit_break);
       view.l.initializer_owners[i] = StmtId{1};
-      Check(layout().statements[1].branch != ReadableBranch::kFallthroughCases);
+      const auto refused = layout();
+      Check(refused.statements[1].branch != ReadableBranch::kFallthroughCases);
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+      Check(chosen.exit_evidence[2].fallthrough.reason == "none");
+      const auto& failure = refused.exit_evidence[2].fallthrough;
+      Check(failure.reason == "case_transfer" && failure.witness == StmtId{i < 18 ? 9U : 10U});
+#endif
       view.l.initializer_owners[i].reset();
       view.b.omitted[i] = false;
       Check(layout().statements[1].branch != ReadableBranch::kFallthroughCases);

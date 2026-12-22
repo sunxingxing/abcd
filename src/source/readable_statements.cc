@@ -2424,6 +2424,14 @@ struct Continuations {
   bool CollectGuards(StmtId list, const BlockStmt* b, StmtId target,
                      GuardList& tests, bool shared_tail = false,
                      std::span<const StmtId> owners = {}) {
+    const auto refuse = [&]([[maybe_unused]] const char* reason, [[maybe_unused]] StmtId witness) {
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+      const auto* owner = Get<BlockStmt>(target);
+      if (owner && owner->label)
+        out.exit_evidence[owner->label->value].guard_list = {reason,witness};
+#endif
+      return false;
+    };
     // Bindings before the first guard stay in the original block. Keep
     // its braces and reject any subsequent declaration that cannot move.
     const auto scope = tree.scopes[b->scope.value].kind;
@@ -2431,9 +2439,8 @@ struct Continuations {
         ((scope != ScopeKind::kBlock && !(list != target && scope == ScopeKind::kCatch)) ||
          tree.capture_scope == b->scope ||
          (!tree.native_capture_slots.empty() && !tree.native_capture_slots[list.value].empty())))
-      return false;
+      return refuse("scope",list);
     const auto start = tests.size();
-    bool split = false;
     // A final decision belongs to the tail walk, never also to this
     // sibling list. Binding boundaries after it do not create a suffix.
     const auto end = BeforeBoundaries(*b,b->child_count);
@@ -2441,12 +2448,10 @@ struct Continuations {
     std::uint32_t groups = 0, visible = 0, previous_guard = 0;
     for (std::uint32_t i=0; i<end; ++i) {
       const auto c = At(*b,i);
-      if (Row(c).branch == Style::kGuardSuffix && Get<BlockStmt>(c)) { split=true; break; }
-      if (tests.size()!=start && !GuardDeclaration(c,b->scope)) {
-        split=true; break;
-      }
+      if (Row(c).branch == Style::kGuardSuffix && Get<BlockStmt>(c)) return refuse("suffix",c);
+      if (tests.size()!=start && !GuardDeclaration(c,b->scope)) return refuse("binding",c);
       if (BindingBoundary(c)) continue;
-      if (Hidden(c)) return false;
+      if (Hidden(c)) return refuse("projection",c);
       // A leading guard may already own the rest of this list. Its
       // transfer was counted earlier, and cannot join the new group.
       if (shared_tail && tests.size() == start && Row(c).branch == Style::kGuardSuffix &&
@@ -2456,7 +2461,7 @@ struct Continuations {
       const auto* branch = Get<IfStmt>(c);
       const auto action = branch && Clear(c) && !Row(c).join_previous && !Row(c).join_next
           ? ProjectedArm(c,*branch) : std::nullopt;
-      if ((list != target || shared_tail) && !Simple(c) && !action) return false;
+      if ((list != target || shared_tail) && !Simple(c) && !action) return refuse("layout",c);
       ++visible;
       const auto previous_peak = moved_suffix.peak;
       moved_suffix.Observe(groups,facts[c.value].depth);
@@ -2478,7 +2483,7 @@ struct Continuations {
         // removed jump. Only the following siblings move into the else.
         // A rewrite owning the arm's suffix would invalidate this split.
         for (unsigned j=0; j+1<limit; ++j)
-          if (!Simple(At(*arm,j)) && !BindingBoundary(At(*arm,j))) return false;
+          if (!Simple(At(*arm,j)) && !BindingBoundary(At(*arm,j))) return refuse("arm",At(*arm,j));
       }
       const bool linked = bare && previous_guard && previous_guard + 1 == visible;
       if (linked) {
@@ -2489,7 +2494,6 @@ struct Continuations {
       previous_guard = bare ? visible : 0;
       tests.push_back({edge,bare ? Style::kGuardSuffix : Style::kElseSuffix,linked,action->inverted});
     }
-    if (split) return false;
     if (groups > 1 && FlatMissPath(list,*b,b->child_count,tests.size()-start,
         [&](unsigned i, StmtId item) {
           const auto& step = tests[start+i];
@@ -2498,7 +2502,7 @@ struct Continuations {
       for (auto i=start; i+1<tests.size(); ++i) tests[i].style = Style::kElseLink;
       return true;
     }
-    return groups <= 1 || moved_suffix.peak <= 6;
+    return groups <= 1 || moved_suffix.peak <= 6 || refuse("depth",list);
   }
   void CommitGuards(std::span<const GuardStep> tests) {
     // Collection owns adjacency. Publish only after all uses of the
@@ -5020,8 +5024,13 @@ struct StructuredBranches {
     const auto* ladder = control.Get<BlockStmt>(arm);
     if (!ladder || ladder->label || ladder->child_count < 2 ||
         !control.Simple(arm) || !control.facts[arm.value].plain_scope) return;
+    const auto refuse = [&]([[maybe_unused]] const char* reason, [[maybe_unused]] StmtId witness) {
+#ifdef ABCD_TRACE_EXIT_RECOVERY
+      control.out.exit_evidence[first->label->value].fallthrough = {reason,witness};
+#endif
+    };
     const auto key = CaseSequence(test->condition, true, true);
-    if (!key) return;
+    if (!key) return refuse("selector",head);
     // Freeze the executable keys once. The second half of the same
     // scratch vector records the enclosing regions in closing order.
     run.clear();
@@ -5029,11 +5038,11 @@ struct StructuredBranches {
       const auto child = control.At(*ladder,i);
       if (!control.BindingBoundary(child)) run.push_back(child);
     }
-    if (run.size() < 2) return;
+    if (run.size() < 2) return refuse("keys",arm);
     const auto keys = run.size();
     const auto last = run.back();
     const auto* tail = Branch(last);
-    if (tail && !tail->alternate) return;
+    if (tail && !tail->alternate) return refuse("miss_arm",last);
     const auto miss = tail ? JumpOnly(*tail->alternate).value_or(*tail->alternate) : last;
     const auto* outside = Transfer(miss);
     const auto count = keys - (tail ? 0U : 1U);
@@ -5043,18 +5052,18 @@ struct StructuredBranches {
     } else {
       // A terminal miss has no target. The final key jumps out of
       // the penultimate region into the last suffix of its parent.
-      if (!control.Simple(miss)) return;
+      if (!control.Simple(miss)) return refuse("miss_layout",miss);
       if (tail) {
         const auto& facts = control.facts[miss.value];
-        if (!control.Get<BlockStmt>(miss) || !facts.terminal || facts.captures_break) return;
-      } else if (!control.Get<ReturnStmt>(miss) && !control.Get<ThrowStmt>(miss)) return;
+        if (!control.Get<BlockStmt>(miss) || !facts.terminal || facts.captures_break) return refuse("miss_completion",miss);
+      } else if (!control.Get<ReturnStmt>(miss) && !control.Get<ThrowStmt>(miss)) return refuse("miss_completion",miss);
       const auto* final_key = Branch(run[count-1]);
-      if (!final_key) return;
+      if (!final_key) return refuse("final_key",run[count-1]);
       const auto jump = JumpOnly(final_key->consequent);
-      if (!jump) return;
+      if (!jump) return refuse("final_transfer",final_key->consequent);
       end = control.facts[Transfer(*jump)->target.value].parent;
     }
-    if (!control.Get<BlockStmt>(end)) return;
+    if (!control.Get<BlockStmt>(end)) return refuse("target",end);
     std::pmr::vector<StmtId> exits(run.get_allocator());
     auto current = inner;
     // Each region must own exactly one contiguous group of entries.
@@ -5063,37 +5072,37 @@ struct StructuredBranches {
     for (;;) {
       const auto* body = control.Get<BlockStmt>(current);
       if (!body || !body->label || body->child_count < 2 || !control.Simple(current) ||
-          !control.facts[current.value].plain_scope || removed[body->label->value]) return;
+          !control.facts[current.value].plain_scope || removed[body->label->value]) return refuse("region",current);
       const auto first_child = current == inner ? start : projected_start(*body);
       if (body->child_count - first_child < 2 ||
-          (current != inner && control.At(*body,first_child) != run.back())) return;
+          (current != inner && control.At(*body,first_child) != run.back())) return refuse("adjacency",current);
       const auto entries = uses[body->label->value];
-      if (!entries) return;
+      if (!entries) return refuse("unused",current);
       for (unsigned k = first_child + 1; k < body->child_count; ++k) {
         const auto action = control.At(*body, k);
-        if (!CaseAction(action,end,exits)) return;
+        if (!CaseAction(action,end,exits)) return refuse("action",action);
       }
       run.push_back(current);
       if (pos == count) {
         if (current != end || entries != exits.size() + (outside ? 1U : 0U) ||
-            (outside && !control.ExitTo(miss,current))) return;
+            (outside && !control.ExitTo(miss,current))) return refuse("miss_census",current);
         break;
       }
-      if (current == end || entries > count - pos) return;
+      if (current == end || entries > count - pos) return refuse("case_census",current);
       for (unsigned k = 0; k < entries; ++k) {
         const auto item = run[pos++];
         const auto* match = Branch(item);
         if (!match || (match->alternate && item != last) || !control.Simple(item) ||
-            Selector(*match) != key) return;
+            Selector(*match) != key) return refuse("case_key",item);
         const auto jump = JumpOnly(match->consequent);
-        if (!jump || !control.ExitTo(*jump, current)) return;
+        if (!jump || !control.ExitTo(*jump, current)) return refuse("case_transfer",item);
         // Replace the consumed key with its verified edge in scratch.
         // Its owning test remains available via the lexical index.
         run[pos-1] = *jump;
       }
       current = control.facts[current.value].parent;
     }
-    if (run.size() - keys < 3 || !control.Get<BlockStmt>(control.facts[current.value].parent)) return;
+    if (run.size() - keys < 3 || !control.Get<BlockStmt>(control.facts[current.value].parent)) return refuse("envelope",current);
     plan[head.value].branch = Style::kFallthroughHead;
     plan[head.value].selector_on_right = CaseSelectorOnRight(tree,test->condition);
     if (outside) {

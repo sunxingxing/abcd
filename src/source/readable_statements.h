@@ -3,6 +3,7 @@
 
 #ifndef ABCD_SOURCE_READABLE_STATEMENTS_H_
 #define ABCD_SOURCE_READABLE_STATEMENTS_H_
+#include <string_view>
 #include "binding_initializer.h"
 #include "loop_syntax.h"
 #include "nullish_syntax.h"
@@ -73,6 +74,12 @@ struct ReadableStatements {
   // Indexed by the physical label, never by its temporary group owner.
   struct ExitEvidence {
     enum class Guard { kInactive, kProtected, kLayout, kNoTail, kIncomplete, kComplete };
+    struct Refusal {
+      std::string_view reason = "none";
+      std::optional<StmtId> witness;
+      bool operator==(const Refusal&) const = default;
+    };
+    Refusal guard_list, fallthrough;
     Guard guard = Guard::kInactive;
     std::uint32_t required = 0, staged = 0;
     std::optional<StmtId> group;
