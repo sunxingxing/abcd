@@ -58,6 +58,13 @@ normally. A partial retry can restart without exposing the unused tail.
 At the first mismatch truncate the suspended suffix before a fresh walk
 can overwrite any slot. No path, expression, or lexical layout is cached.
 
+The last refused physical extension belongs to the end of this exact
+sequence. A matching pair can reuse that refusal only after replaying
+every accepted cut in order. Replacing the seed, truncating the prefix
+or accepting a new extension clears it. The refusal stores just the two
+node IDs and never publishes speculative guards. The same pair under a
+shorter prefix must be proved again, even if it ultimately fails too.
+
 Index contributions in commit order. The first contribution to reach a
 dominator marks it as initial or extended. A retry clears only indexed
 extension paths, stopping at an initial mark or a previously cleared
