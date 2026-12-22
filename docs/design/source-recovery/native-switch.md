@@ -104,16 +104,20 @@ retain their original ordered fall-through proof.
   dominance. A diagnostic conflict cannot move a proved join,
   whether inside the dispatch's dominance domain or outside it.
   When abrupt completions leave only a virtual postdominator, the
-  final miss can independently identify this boundary. Follow only
-  private inert jumps. Require multiple physical arrivals, the same
-  activation and incomparable dominator positions for dispatch and
-  destination. The destination remains outside the switch. The normal
+  final miss can independently identify this boundary. Only private
+  inert jumps belong to dispatch. Query the existing straight-line
+  corridor index at the remaining miss entry. Its first boundary must
+  have multiple physical arrivals, the same activation and incomparable
+  dominator positions for dispatch and destination. Calls, writes and
+  edge copies before the boundary remain in the default, even when an
+  enclosing branch also reaches the boundary. The normal
   ownership walk must still close every internal join, including
   independent return groups, before publishing the layout. A miss
   past these groups keeps its own transfer and edge copies.
   A forward diagnostic stop outside the dominance domain in the same
-  loop scope can also supply a missing boundary. Alone it does not
-  justify lifting internal actions. Encountering any interior conflict
+  loop scope can supply a missing boundary only after the physical
+  query fails. A later stop cannot override the first proved landing.
+  Alone it does not justify lifting internal actions. Encountering any interior conflict
   first must preserve the same layout when the miss proves the stop.
 * External entries into case or tail interiors, incompatible activation
   boundaries and unproved
