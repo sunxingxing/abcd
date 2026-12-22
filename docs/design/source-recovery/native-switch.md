@@ -104,15 +104,28 @@ dispatch stays with loop control. Discovery, tail ordering and port
 construction use the same test for that edge. It never supplies a case
 fall-through.
 
-An ordinary loop exit may directly reach a verified case or tail entry
-in the dispatch scope. Keep explicit switch transfers at the original
-source. A silent fall-through must instead be reached **after** the
+An ordinary loop exit may directly reach a verified case, tail or
+continuation entry in the dispatch scope. The same landing check is
+used during discovery, loop closure and lexical entry projection. Two
+sibling loops can meet on one physical edge. The source loop must exit
+before the destination wrapper starts. A transfer into the destination
+interior or past an intermediate activation is not a sibling landing.
+
+Keep explicit switch transfers at the original source. A silent fall-through must instead be reached **after** the
 loop. Place its projected port in the dispatch scope so loop recovery
 emits a break on the original edge, retaining that edge's copies. Check
 the exact port ID and parent against the loop exit before verifying
 the projected control graph. Missing or duplicate loop exits cannot
 authorize an implicit transfer. A potentially spinning loop still
 blocks private suffix folding even when its normal exit is adjacent.
+
+For a final case whose loop exits to the normal follow, the end of
+the switch can supply the continuation. Require no pending tails, no
+miss transfer and no live phi at the follow. The loop break then
+suffices without a labelled switch break. TreeFlow checks the actual
+number of emitted clauses independently, since a miss-edge program can
+materialize an extra default. An effectful default retains the switch
+transfer that bypasses it.
 
 When several physical edges leave the same outermost body loop for
 the same adjacent entry, project one silent destination. Cache the

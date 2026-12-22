@@ -514,8 +514,14 @@ class FlowCheck {
               const auto end = group.first_clause + group.clause_count;
               Require(next > group.first_clause && next <= end,Error::kControl);
               if (next == end) {
-                Require(!group.miss_break && !group.tails.empty() &&
-                        group.tails.front() == arc.target,Error::kControl);
+                // The actual clause list also sees a synthesized default
+                // carrying edge copies. Never fall through into it.
+                const auto statement = switch_statements_[evidence.region];
+                Require(statement && !group.miss_break,Error::kControl);
+                const auto* syntax = std::get_if<SwitchStmt>(&tree_.statements[statement->value].statement);
+                Require(syntax && sequences_.Block(syntax->body).child_count == group.clause_count &&
+                        (group.tails.empty() ? group.follow : group.tails.front()) == arc.target,
+                        Error::kControl);
               } else {
                 const auto& clause = proof.clauses[next];
                 Require(!clause.entry_break &&

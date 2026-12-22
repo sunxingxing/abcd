@@ -372,6 +372,15 @@ bool TerminalScope(const LoopForest& forest, std::optional<LoopId> dispatch,
   return dispatch && (!block || block == forest.loops[dispatch->value].parent);
 }
 
+// A sibling loop starts in the dispatch scope even though its physical
+// header belongs to the new loop. Both ends of a transfer must use this
+// same boundary, including an exit directly into the next case's loop.
+bool NormalLanding(std::span<const NaturalLoop> loops, std::optional<LoopId> scope,
+                   std::optional<LoopId> owner, std::uint32_t target) {
+  return owner == scope || (owner && loops[owner->value].header.value == target &&
+                            loops[owner->value].parent == scope);
+}
+
 // An internal loop is opaque to the ordering of switch bodies. Its
 // header and local backedges stay in one ownership run. Ordinary exits
 // can also land at a verified body boundary in the dispatch scope.
@@ -432,7 +441,7 @@ bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
       const auto& next = proof.blocks[target.value];
       if (next == owner || target == enclosing_exit ||
           EnclosingContinue(forest,dom,root,edge)) continue;
-      if (forest.owners[target.value] != scope) return false;
+      if (!NormalLanding(forest.loops,scope,forest.owners[target.value],target.value)) return false;
       if (target == follow) continue;
       // The port pass checks the exact landing after keyed lifting.
       if (!next || next->region != owner->region || next->Dispatch()) return false;
@@ -895,6 +904,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // some paths execute another iteration before reaching it. Keep
     // this completion separate from the normal switch continuation.
     const auto scope = forest.owners[root];
+    const auto normal_landing = [&](std::uint32_t id) {
+      return NormalLanding(forest.loops,scope,forest.owners[id],id);
+    };
     const auto outside_loop = [&](std::uint32_t target) {
       return scope && forest.owners[target] == forest.loops[scope->value].parent &&
              corridors[target].incoming > 1 && !dom.Dominates({target},{root});
@@ -1059,14 +1071,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // tail owns its dominated interior up to the next such frontier.
     const bool discover = !exit;
     bool terminal_scope = false, mixed = false, loop_entry = false;
-    const auto child_header = [&](std::uint32_t id) {
-      const auto owner = forest.owners[id];
-      return owner && forest.loops[owner->value].header.value == id &&
-             forest.loops[owner->value].parent == scope;
-    };
-    const auto normal_landing = [&](std::uint32_t id) {
-      return forest.owners[id] == scope || child_header(id);
-    };
     std::vector<WorkBlockId> tails;
     frontier.clear();
     // An abrupt suffix cannot supply a normal follow. Drain its DAG
@@ -1137,7 +1141,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       if (activation != scope && !TerminalScope(forest,scope,activation)) {
         // Never start a case in a loop interior or skip an enclosing
         // activation. Reject only the current candidate.
-        if (!child_header(body.value)) {
+        if (!normal_landing(body.value)) {
           withdraw = true;
           return;
         }
@@ -1240,7 +1244,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       if (discover && !v.proof.clauses[c].test && miss_body == body->value &&
           ((!exit && !frontier.empty()) || (exit && exit != body && !miss_predecessor)) &&
           corridors[body->value].incoming > 1 &&
-          forest.owners[body->value] == scope && dom.Dominates({root},{body->value}) &&
+          normal_landing(body->value) && dom.Dominates({root},{body->value}) &&
           !selection_join(*body) && !v.proof.blocks[body->value])
         claim_follow(body->value,scope);
       if (exit == body) {
@@ -1423,16 +1427,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       right.kind = SwitchPortKind::kGroupBreak;
     }
   }
-  // A direct miss inserts a default after the last key. Otherwise
-  // the last case can finish normally at the first shared tail.
-  if (v.proof.wrapper_count) for (auto& port : v.proof.ports) {
-    if (port.kind != SwitchPortKind::kBreak) continue;
-    const auto& region = v.proof.regions[port.region];
-    if (!region.tails.empty() && !region.miss_break &&
-        port.clause == region.first_clause + region.clause_count-1 &&
-        g.edges[port.edge.value].target == region.tails.front())
-      port.kind = SwitchPortKind::kFallThrough;
-  }
   const auto joins_outer = [&](const SwitchPortEvidence& port) {
     return v.proof.regions[port.region].shared_follow &&
         (port.kind == SwitchPortKind::kMatch || port.kind == SwitchPortKind::kMiss ||
@@ -1440,8 +1434,25 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
          port.kind == SwitchPortKind::kMissBreak);
   };
   std::size_t continuation_count = 0;
-  for (const auto& port : v.proof.ports) {
+  // The last case may end at the first shared tail. With no tails a
+  // nested loop can simply break to the end of the switch instead of
+  // breaking a labelled switch. An explicit miss or a phi program on
+  // the direct miss would put another executable clause in its way.
+  for (auto& port : v.proof.ports) {
     continuation_count += joins_outer(port);
+    if (port.kind != SwitchPortKind::kBreak) continue;
+    const auto& region = v.proof.regions[port.region];
+    if (region.miss_break || port.clause != region.first_clause + region.clause_count-1) continue;
+    const auto& edge = g.edges[port.edge.value];
+    if (!region.tails.empty()) {
+      if (edge.target == region.tails.front()) port.kind = SwitchPortKind::kFallThrough;
+      continue;
+    }
+    const auto source = forest.owners[edge.source.value];
+    const auto scope = forest.owners[region.entry.value];
+    if (source && source != scope && !TerminalScope(forest,scope,source) &&
+        region.follow == edge.target && corridors[edge.target.value].join_use == JoinUse::kNone)
+      port.kind = SwitchPortKind::kFallThrough;
   }
   Require(n <= std::numeric_limits<std::uint32_t>::max() - port_count &&
           continuation_count <= std::numeric_limits<std::uint32_t>::max() - g.edges.size());
@@ -1561,9 +1572,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // A parent-scope completion retains its original entry. Only
     // entering a child needs a wrapper in the dispatch scope.
     if (scope && (!owner || owner == loops[scope->value].parent)) scope = owner;
-    if (owner != scope)
-      Require(owner && loops[owner->value].header.value == b &&
-              loops[owner->value].parent == scope);
+    Require(NormalLanding(loops,scope,owner,b));
     v.proof.entries.push_back({{b}, scope});
     std::size_t size = 1;
     work[0] = b;
