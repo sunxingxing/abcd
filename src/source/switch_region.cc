@@ -990,6 +990,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // represented by ordinary fall-through.
     std::optional<std::uint32_t> miss_body, miss_predecessor;
     keyed_conflicts.clear();
+    // Validate all body entries before walking any of them. Otherwise
+    // a late side entry retires independent dispatches already visited
+    // in earlier arms, even though their own boundaries are closed.
+    bool withdraw = false;
     // Empty labels share an entry. The last label alone owns that body.
     for (std::uint32_t c = first; c < first + count; ++c) {
       auto& clause = v.proof.clauses[c];
@@ -999,7 +1003,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       }
       const auto b = clause.body->value;
       // A rejected candidate releases its region number, not its root.
-      Require(!v.proof.blocks[b]);
+      if (v.proof.blocks[b] || state[b] == retired || !dom.Dominates({root},{b})) {
+        withdraw = true;
+        break;
+      }
       if (case_stamp[b] == root + 1) {
         if (clause.test && dispatch_clause[b]+1 != c) keyed_conflicts.push_back({b});
         v.proof.clauses[dispatch_clause[b]].body.reset();
@@ -1049,7 +1056,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // Cut only at a real ownership change. Each case and each shared
     // tail owns its dominated interior up to the next such frontier.
     const bool discover = !exit;
-    bool withdraw = false, terminal_scope = false, mixed = false;
+    bool terminal_scope = false, mixed = false;
     std::vector<WorkBlockId> tails;
     frontier.clear();
     // An abrupt suffix cannot supply a normal follow. Drain its DAG
@@ -1191,7 +1198,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         }
       }
     };
-    for (std::uint32_t c = first; c < first + count; ++c) {
+    for (std::uint32_t c = first; !withdraw && c < first + count; ++c) {
       // An abrupt default may hide the switch follow from the root's
       // postdominator tree. Only a frontier proved by earlier bodies
       // can substitute for it. Never use an inferred conflict stop,
@@ -1225,7 +1232,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         break;
       }
       walk(*body,{region,c});
-      if (withdraw) break;
     }
     while (!frontier.empty() && !withdraw) {
       std::pop_heap(frontier.begin(),frontier.end(),later);
