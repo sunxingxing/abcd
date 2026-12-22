@@ -1983,6 +1983,48 @@ void CheckProtectedGuardLists() {
         text.find(" && ") < text.find("debugger;") && text.find("debugger;") < text.find("catch") &&
         text.find("catch") != std::string::npos);
   {
+    // The loop and all its initializer roots stay between two guards.
+    // Omission of one root does not make the two guards adjacent.
+    auto entry = t;
+    entry.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+    entry.children = {{1},{2},{5},{12},{13},{14},{6},{7},{10},{11},{16}};
+    entry.statements[3].statement = BlockStmt{{3},2,6};
+    entry.statements[4].statement = BlockStmt{{4},8,0};
+    entry.statements[8].statement = BlockStmt{{5},8,1};
+    entry.statements[9].statement = BlockStmt{{6},9,1};
+    for (unsigned i = 0; i < 2; ++i) {
+      const ExprId value{static_cast<unsigned>(entry.expressions.size())};
+      entry.expressions.push_back({TreeLiteral{IntegerLiteral{1}},{0}});
+      entry.statements.push_back({ExpressionStmt{value},{0}});
+    }
+    entry.statements.push_back({LoopStmt{{15},{}},{0}});
+    entry.statements.push_back({BlockStmt{{7},10,1},{0}});
+    entry.statements.push_back({BreakStmt{{14},{}},{0}});
+    Inputs projected(entry);
+    auto& loops = projected.l;
+    loops.conditions.resize(entry.statements.size());
+    loops.initializers.resize(entry.statements.size());
+    loops.conditions[14] = LoopConditionSyntax{1,{},StmtId{15}};
+    loops.initializer_owners[12] = loops.initializer_owners[13] = StmtId{14};
+    loops.initializers[14] = LoopInitializerSyntax{0,2};
+    loops.initializer_roots = {{{12},{{3},1}},{{13},{{3},2}}};
+    projected.b.omitted[12] = true;
+    const auto layout = [&] {
+      return BuildReadableStatements(entry,projected.b,projected.n,loops,nullptr);
+    };
+    const auto kept = layout();
+    Check(kept.statements[1].omit_label && !kept.statements[5].join_next &&
+          !kept.statements[6].join_previous);
+    loops.initializer_roots[1].boundary.index = 3;
+    Check(!layout().statements[1].omit_label);
+    loops.initializer_roots[1].boundary.index = 2;
+    loops.initializer_owners[13].reset();
+    Check(!layout().statements[1].omit_label);
+    loops.initializer_owners[13] = StmtId{14};
+    loops.initializers[14]->end = 1;
+    Check(!layout().statements[1].omit_label);
+  }
+  {
     // The same deep tree either precedes the guard list or belongs to
     // the suffix beneath both guards. Only the latter adds two levels.
     for (bool prefix : {true,false}) {

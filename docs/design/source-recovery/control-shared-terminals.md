@@ -1125,3 +1125,20 @@ identical literal. Reject replacements, different keys and unproved
 expressions. This is a control-flow join, not a property-value cache:
 the retained path still evaluates the base, key conversion and getters
 in order, once, with the same exception context.
+
+### Loop entries in guarded suffixes
+
+A loop initializer can own an omitted expression without losing its
+original boundary. Treat the complete entry and its loop as one unit
+when deciding whether a conditional may enclose the suffix. Require a
+verified loop header, a contiguous run of expression roots in the same
+list, exact source boundaries and matching reverse owners, immediately
+followed by that loop. Reject declarations, competing projections and
+rewritten roots. Neither the initializer plan nor the printer changes.
+
+Consume the initializer range only in the guard analysis cursor. The
+loop itself still participates in visibility and depth measurement.
+Guards on opposite sides cannot short circuit across the loop even if
+all its initializer expressions have been omitted. As with every other
+guard, commit only after accounting for all incoming transfers. A stale
+or partial entry cannot justify crossing an otherwise opaque projection.

@@ -2421,6 +2421,28 @@ struct Continuations {
     return jump && jump->label && Get<BlockStmt>(jump->target) &&
         owners[jump->target.value] == target && ExitTo(edge,jump->target);
   }
+  // The initializer cursor emits these expressions at the loop, even
+  // when some roots now own only a source position. A guard can enclose
+  // the whole run, never a prefix, and cannot join predicates across it.
+  std::optional<std::uint32_t> GuardedLoopEntry(StmtId list, const BlockStmt& block,
+      std::uint32_t first, std::uint32_t end, StmtId loop) const {
+    if (loop.value >= loops.initializers.size() || loop.value >= loops.conditions.size() ||
+        !loops.conditions[loop.value] || !Get<LoopStmt>(loop) || !Simple(loop)) return {};
+    const auto& range = loops.initializers[loop.value];
+    if (!range || range->first >= range->end || range->end > loops.initializer_roots.size()) return {};
+    const auto count = range->end - range->first;
+    if (count >= end-first || At(block,first+count) != loop) return {};
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const auto& root = loops.initializer_roots[range->first+i];
+      const auto id = At(block,first+i);
+      if (root.statement != id || root.boundary.block != list || root.boundary.index != first+i ||
+          loops.initializer_owners[id.value] != loop || !Get<ExpressionStmt>(id) ||
+          bindings.statements[id.value] || HasStatementProjection(id,bindings,nullish) ||
+          loops.tail_starts[id.value] || Row(id).branch != Style::kKeep ||
+          Row(id).join_previous || Row(id).join_next) return {};
+    }
+    return first+count;
+  }
   bool CollectGuards(StmtId list, const BlockStmt* b, StmtId target,
                      GuardList& tests, bool shared_tail = false,
                      std::span<const StmtId> owners = {}) {
@@ -2450,6 +2472,13 @@ struct Continuations {
       const auto c = At(*b,i);
       if (Row(c).branch == Style::kGuardSuffix && Get<BlockStmt>(c)) return refuse("suffix",c);
       if (tests.size()!=start && !GuardDeclaration(c,b->scope)) return refuse("binding",c);
+      if (const auto loop = loops.initializer_owners[c.value]) {
+        if (const auto owner = GuardedLoopEntry(list,*b,i,end,*loop)) {
+          // Visit the owner normally for nesting cost and visibility.
+          i = *owner-1;
+          continue;
+        }
+      }
       if (BindingBoundary(c)) continue;
       if (Hidden(c)) return refuse("projection",c);
       // A leading guard may already own the rest of this list. Its
