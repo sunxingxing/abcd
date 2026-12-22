@@ -385,16 +385,20 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   };
   // Both summaries name an exclusive stop. Normal layouts may
   // preserve an earlier contribution from an enclosing guard. For a
-  // projection require a complete physical cut and two decision arms:
-  // a straight phase corridor already has its own placement policy.
+  // projection require a complete physical cut. With separate roots,
+  // the next real decision proves that this landing cannot be a linear
+  // corridor to an implicit completion in another activation.
   const auto shared_cut = [&](ControlNodeId a, ForwardScope left,
                               ControlNodeId b, ForwardScope right) {
     const auto stop = left.target;
     if (stop != right.target || left.first + right.first != incoming[stop.value]) return false;
     if (!projected) return ((traits(a) | traits(b)) & has_decision) != 0;
-    if (!paired_decisions(a,b) ||
-        incoming[stop.value] != pending[stop.value].value) return false;
+    if (incoming[stop.value] != pending[stop.value].value) return false;
     const auto site = graph.Node(stop);
+    if (separate_completions) {
+      if (site.arc_count != analysis::kMaxNormalSuccessors ||
+          !((traits(a) | traits(b)) & has_decision)) return false;
+    } else if (!paired_decisions(a,b)) return false;
     return ControlCompletions(site).AllowsLinearRegion(site);
   };
   std::vector<ControlNodeId> ready(size);
@@ -503,18 +507,25 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           const bool private_a = pending[a.value].value == 1;
           const bool private_b = pending[b.value].value == 1;
           if (!terminal_regions || separate_completions) {
-            // Other activations may own normal completion ports. Only
-            // isolate two fully closed decisions. The physical census
-            // includes nested arrivals. Check both activation paths
-            // here and every interior edge in the closure proof.
-            if (!open_joins && private_a && private_b && graph.Successors(a).arc_count &&
+            // The physical census includes nested arrivals. Independently
+            // closed arms retain the stricter activation proof. A shared
+            // cut is eligible only without outstanding protocol or
+            // lexical ordering obligations.
+            if ((!open_joins || terminal_regions) && private_a && private_b && graph.Successors(a).arc_count &&
                 graph.Successors(b).arc_count && same_activation(id,a) && same_activation(id,b)) {
               // The landing summary identifies the competing frontiers.
               // One arm may already converge privately. Both arms still
               // need the same independent edge and completion proof.
               const auto left = landing(a);
               const bool split_left = traits(a) & multiple_landings;
-              if (split_left || (!left.first && (traits(a) & has_decision))) {
+              if (terminal_regions && left.target.value < size && !blocked(left.target) &&
+                  shared_cut(a,left,b,landing(b))) {
+                // The landing itself stays outside. Preserve source
+                // order within each arm and account for every original
+                // edge before releasing the next decision.
+                finish = left.target;
+                drain = true;
+              } else if (!open_joins && (split_left || (!left.first && (traits(a) & has_decision)))) {
                 const auto right = landing(b);
                 const bool split_right = traits(b) & multiple_landings;
                 if (split_right || (split_left && !right.first && (traits(b) & has_decision)))
