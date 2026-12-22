@@ -43,6 +43,22 @@ predicate cases. Selection-use and pending-receiver checks apply to the
 resolved selector before claiming the region. No comparison is folded
 away, including repeated comparisons with reversed operands.
 
+### Reuse across disputed value landings
+
+Keep one match cursor per active dispatch. Initially only the first
+match is known. Advance over the same physical destination or a
+different destination whose private corridor ends at the same join
+as the first. Once any destination differs, every later query must
+name that first private endpoint. Leave the cursor before a failed
+comparison so a query for the correct endpoint checks it again.
+This bounds match inspections by the number of keys plus the number
+of queries, without an additional table or speculative arm traversal.
+
+The last miss, postdominance and the consumer of each Phi still depend
+on the queried landing. Recheck those facts against the original graph.
+The cursor belongs to the selector run and expires before the next
+root. Neither candidate ownership nor layout changes its input links.
+
 ## Independent dispatch frontiers
 
 A dispatch can own multiple shared continuations. The ordinary follow
