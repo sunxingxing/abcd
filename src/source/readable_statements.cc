@@ -4915,10 +4915,12 @@ struct StructuredBranches {
     const auto* b = control.Get<BlockStmt>(body);
     if (!b || b->label || !b->child_count || !control.facts[body.value].plain_scope ||
         !control.Simple(body)) return {};
-    for (unsigned i = 0; i + 1 < b->child_count; ++i)
-      if (!control.Hidden(control.At(*b,i))) return {};
-    const auto last = control.At(*b,b->child_count-1);
-    return Transfer(last) ? std::optional{last} : std::nullopt;
+    // Binding recovery retains physical boundary entries on either
+    // side. Only the unique executable statement may own the transfer.
+    const auto end = control.BeforeBoundaries(*b,b->child_count);
+    if (!end || control.BeforeBoundaries(*b,end-1)) return {};
+    const auto jump = control.At(*b,end-1);
+    return Transfer(jump) ? std::optional{jump} : std::nullopt;
   }
   // Only descend into subtrees that could lose a break to the new
   // switch. The processed prefix holds proven exits, the suffix is a
@@ -5047,6 +5049,9 @@ struct StructuredBranches {
             Selector(*match) != key) return;
         const auto jump = JumpOnly(match->consequent);
         if (!jump || !control.ExitTo(*jump, current)) return;
+        // Replace the consumed key with its verified edge in scratch.
+        // Its owning test remains available via the lexical index.
+        run[pos-1] = *jump;
       }
       current = control.facts[current.value].parent;
     }
@@ -5071,17 +5076,17 @@ struct StructuredBranches {
       removed[label] = uses[label];
       if (!row.next_case) break;
       // The group jumping past this region names the next suffix.
-      control.Link(run[i + 1], run[pos]);
+      control.Link(run[i + 1], control.GuardTest(run[pos]));
       for (unsigned k = 0; k < uses[label]; ++k) {
-        const auto item = run[pos++];
-        const auto jump = *JumpOnly(Branch(item)->consequent);
+        const auto jump = run[pos++];
+        const auto item = control.GuardTest(jump);
         plan[jump.value].omit_break = true;
         auto& entry = plan[item.value];
         entry.branch = Style::kFallthroughKey;
         entry.selector_on_right = CaseSelectorOnRight(tree,Branch(item)->condition);
         entry.join_previous = true;
         entry.grouped_case = k + 1 < uses[label];
-        if (entry.grouped_case) control.Link(item, run[pos]);
+        if (entry.grouped_case) control.Link(item, control.GuardTest(run[pos]));
       }
     }
   }
@@ -5092,11 +5097,15 @@ struct StructuredBranches {
     run.clear();
     while (plan[id.value].branch == Style::kEndThen) {
       const auto* test = Branch(id);
-      if (!test || !test->alternate || !JumpOnly(test->consequent)) break;
+      if (!test || !test->alternate) break;
+      const auto jump = JumpOnly(test->consequent);
+      if (!jump) break;
       const auto current = Selector(*test,run.empty());
       if (!current || (key && current != key)) break;
       key = current;
-      run.push_back(id);
+      // Keep only the proven edge. Its lexical parents identify the arm
+      // and test without another scan or speculative publication.
+      run.push_back(*jump);
       const auto next = MissEdge(*test->alternate);
       if (!next) break;
       id = *next;
@@ -5104,17 +5113,18 @@ struct StructuredBranches {
     if (run.size() < 3) return;
     std::optional<StmtId> previous;
     for (std::size_t i = 0; i < run.size(); ++i) {
-      const auto item = run[i];
-      const auto body = Branch(item)->consequent;
-      const auto jump = *JumpOnly(body);
+      const auto jump = run[i];
+      const auto body = control.facts[jump.value].parent;
+      const auto item = control.facts[body.value].parent;
       auto& row = plan[item.value];
       row.branch = Style::kTransferCase;
       row.selector_on_right = CaseSelectorOnRight(tree,Branch(item)->condition);
       row.join_previous = item != head;
-      row.next_case = item != run.back();
+      row.next_case = i + 1 != run.size();
       if (previous && Transfer(*previous)->target == Transfer(jump)->target)
-        plan[run[i-1].value].grouped_case = true;
+        plan[control.GuardTest(*previous).value].grouped_case = true;
       plan[body.value].branch = Style::kInlineTransfer;
+      control.Link(body,jump);
       previous = jump;
     }
   }

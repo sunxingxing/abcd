@@ -3646,9 +3646,12 @@ class TreePrinter {
     if (row.branch == ReadableBranch::kInlineTransfer) {
       // JumpOnly proved that the scope is empty apart from a labelled
       // transfer and omitted expressions. Keep their source boundaries.
-      Push(Statement{Tree().children[node.first_child+node.child_count-1], at.depth});
-      for (unsigned i=node.child_count-1; i>0; --i)
-        Push(ElideStatement{Tree().children[node.first_child+i-1]});
+      const auto jump = Variables().readable.continuation[at.id.value];
+      for (auto i = node.child_count; i; --i) {
+        const auto child = Tree().children[node.first_child+i-1];
+        if (child == jump) Push(Statement{child,at.depth});
+        else Push(ElideStatement{child});
+      }
       return;
     }
     if (row.branch == ReadableBranch::kGuardCase) {

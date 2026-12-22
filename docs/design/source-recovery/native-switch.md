@@ -513,3 +513,19 @@ and individual edge programs still require their own proofs.
 
 The existing corridor census stores a full count instead of a saturated
 byte. Only ambiguous candidates need the extra pass over their owned edges.
+
+## Physical transfer identity in projected dispatch arms
+
+Use the same binding-boundary predicate on both sides of the transfer.
+A single executable jump may be followed by source positions for elided
+expressions. Loop-owned positions, competing projections and executable
+siblings cannot be consumed as boundaries. The original jump retains
+its target and remains the only edge counted for that arm.
+
+Fallthrough discovery replaces each validated key in its scratch slice
+with the transfer ID. The enclosing test is available from the existing
+lexical parent index. Relocated dispatch chains also stage transfer IDs.
+Only a successful chain publishes its inline arm-to-jump links in the
+existing continuation column. The printer uses that identity to emit the
+transfer and elide every other position in source order. It never infers
+the transfer from the last physical child.
