@@ -39,7 +39,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kNestedSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
-  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
+  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kSiblingLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
   kDefaultJoin, kDefaultAfterJoin, kMixedJoins, kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
@@ -235,7 +235,19 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       bind(skip,code.size());
       continue;
     }
+    if (targets == Targets::kSiblingLoops && copies) op(abc::Opcode::kDEBUGGER);
     const auto miss = jump(abc::Opcode::kJMP_IMM16);
+    if (targets == Targets::kSiblingLoops) {
+      // A loop exit is also the next key's entry. The miss skips the
+      // whole chain and starts a separate common continuation loop.
+      for (auto edge : matches) {
+        bind(edge,code.size());
+        loop();
+      }
+      bind(miss,code.size());
+      loop();
+      continue;
+    }
     if (shared_miss) {
       // The last case bypasses default. The others enter it either
       // directly or through an intermediate action skipped by the miss.
@@ -888,6 +900,48 @@ void HeaderEntries() {
     Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,bad)));
   }
 }
+void SiblingLoopLandings() {
+  for (bool split : {false,true}) for (unsigned width : {2U,5U,13U})
+  for (bool miss_effect : {false,true}) {
+    const auto graph = Graph(1,miss_effect,split,width,false,Targets::kSiblingLoops);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 1 && proof.clauses.size() == width+miss_effect);
+    const auto& region = proof.regions.front();
+    Check(region.follow && !region.shared_follow && region.tails.empty());
+    Check(proof.loop_entries.size() == width+1 && plan.loops.size() == width+1);
+    unsigned transfers = 0;
+    for (const auto& [header,id] : proof.loop_entries) {
+      const auto& loop = plan.loops[id.value];
+      if (header == region.follow) {
+        Check(SwitchContinuation(plan,region) == loop.wrapper);
+        continue;
+      }
+      const auto& owner = proof.blocks[header.value];
+      Check(owner && owner->clause && *owner->clause < width);
+      const auto key = *owner->clause;
+      Check(SwitchClauseEntry(plan,proof.clauses[key],graph.blocks.size()) == loop.wrapper);
+      if (key+1 == width && miss_effect) {
+        Check(std::ranges::any_of(proof.ports,[&](const auto& port) {
+          return port.clause == key && port.kind == SwitchPortKind::kBreak &&
+              graph.edges[port.edge.value].target == region.follow;
+        }));
+        continue;
+      }
+      Check(loop.exit && loop.exit->value >= graph.blocks.size());
+      const auto& port = proof.ports.at(loop.exit->value-graph.blocks.size());
+      Check(port.kind == SwitchPortKind::kFallThrough && port.clause == key &&
+            graph.edges[port.edge.value].target == (key+1 == width ? region.follow : proof.clauses[key+1].body));
+      ++transfers;
+    }
+    Check(transfers == width-miss_effect);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    auto stale = plan;
+    std::swap(stale.loops[0].wrapper,stale.loops[1].wrapper);
+    Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,stale)));
+  }
+}
 void SharedOuterContinuation() {
   for (bool split : {false,true}) {
     const auto bypass = Graph(1,false,split,9,false,Targets::kWeightedJoins,
@@ -1505,6 +1559,7 @@ int main() {
   EnclosingLoopBreaks();
   ClosedSwitchLoops();
   HeaderEntries();
+  SiblingLoopLandings();
   SharedOuterContinuation();
   NativeBreakPlacement();
   IndependentPairs();
