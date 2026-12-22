@@ -3753,6 +3753,30 @@ void CheckFallthroughCases() {
   };
   Check(folded());
   {
+    // All keys, including the first, have explicit positive edges.
+    // The innermost label is the first landing, not a fourth action.
+    auto direct = t;
+    direct.scopes.push_back({ScopeKind::kBlock,ScopeId{5}});
+    direct.labels.push_back({8});
+    direct.expressions[2].expression = BinaryExpr{analysis::BinaryOperator::kStrictEqual,{0},{1}};
+    direct.children = {{1},{2},{4},{3},{5},{8},{7},{6},{9},{10},{11},{13},{15},{17}};
+    direct.statements[6].statement = IfStmt{{2},{16},{}};
+    direct.statements[8].statement = BlockStmt{{5},7,4,LabelId{3}};
+    direct.statements[12].statement = BlockStmt{{6},11,1};
+    direct.statements[14].statement = BlockStmt{{7},12,1};
+    direct.statements.push_back({BlockStmt{{8},13,1},{0}});
+    direct.statements.push_back({BreakStmt{{8},LabelId{3}},{0}});
+    const auto recovered = Print(direct);
+    Check(recovered == text);
+    // Crossing two landings would reorder key evaluation or actions.
+    std::swap(direct.children[7],direct.children[8]);
+    Inputs crossed(direct);
+    crossed.b.literals.resize(1);
+    const auto rejected = BuildReadableStatements(direct,crossed.b,crossed.n,crossed.l,nullptr);
+    Check(rejected.statements[8].branch != ReadableBranch::kFallthroughDispatch &&
+          !rejected.statements[1].next_case);
+  }
+  {
     // Key arms have a single physical transfer, with source boundaries
     // before and after it. No other projection can own those positions.
     auto arms = t;
