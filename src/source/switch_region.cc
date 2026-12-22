@@ -29,10 +29,12 @@ struct Test {
     return false;
   }
   // Non-owning block id, valid only for this original miss edge. A link
-  // proves some common operand, not necessarily the caller's discriminant.
+  // initially proves a common operand. Partitioning retains only links
+  // that preserve the discriminant of this run.
   std::optional<std::uint32_t> successor{};
   // Bit i denotes a canonical operand of this test also read by
-  // its immediate miss successor. Keep both until the root resolves it.
+  // its immediate miss successor. At a dispatch root narrow that mask
+  // to operands shared by the entire selected run.
   std::uint8_t shared_operands = 0;
 };
 enum class JoinUse : std::uint8_t { kNone, kValue, kPredicate };
@@ -872,6 +874,29 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   }
   std::erase_if(roots, [&](auto b) { return has_parent[b] != 0; });
   Require(!roots.empty());
+  // Adjacent equality tests need not share one selector transitively:
+  // x === 1, x === y, y === 2, y === 3. Partition each miss chain before
+  // claiming blocks. A rejected prefix must not suppress a disjoint
+  // dispatch on the first unconsumed test. Retain both orientations of
+  // an ambiguous pair until a later comparison distinguishes them.
+  for (std::size_t i = 0; i < roots.size(); ++i) {
+    auto& head = *tests[roots[i]];
+    auto at = *head.successor;
+    while (const auto next = tests[at]->successor) {
+      const auto& child = *tests[*next];
+      auto mask = head.shared_operands;
+      for (unsigned k = 0; k < head.operands.size(); ++k)
+        if ((mask & (1U << k)) && !child.Observes(std::get<ValueId>(head.operands[k])))
+          mask &= ~(1U << k);
+      if (!mask) {
+        tests[at]->successor.reset();
+        if (child.successor) roots.push_back(*next);
+        break;
+      }
+      head.shared_operands = mask;
+      at = *next;
+    }
+  }
   DominatorTree standalone_post;
   const auto& post = *CheckedDominance(
       MethodAnalysisContext::NormalPostdominators(g, standalone_post));
@@ -911,28 +936,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const auto end = *corridors[header].endpoint;
     return end != header && post.Dominates({end},join);
   };
-  const auto next_test = [&](const Test& test, ValueId discriminant) -> std::optional<std::uint32_t> {
-    const auto next = test.successor;
-    if (!next) return {};
-    return tests[*next]->Observes(discriminant) ? next : std::nullopt;
-  };
-  // Two adjacent tests can share both canonical SSA operands. Delay
-  // the tie-break until the first dominated miss that distinguishes
-  // them. The sparse successor links are acyclic under edge dominance.
-  // Only roots inspect the ambiguous prefix, never each nested test.
-  const auto selector = [&](const Test& head) {
-    const auto preferred = std::get<ValueId>(head.operands[(head.shared_operands & 1U) ? 0 : 1]);
-    if (head.shared_operands != 3) return preferred;
-    const auto other = std::get<ValueId>(head.operands[1]);
-    if (other == preferred) return preferred;
-    for (auto at = tests[*head.successor]->successor; at; at = tests[*at]->successor) {
-      const auto& test = *tests[*at];
-      if (!test.Observes(other)) break;
-      if (!test.Observes(preferred)) return other;
-    }
-    return preferred;
-  };
-  const auto feeds_value_join = [&](std::uint32_t root, ValueId discriminant, WorkBlockId join) {
+  const auto feeds_value_join = [&](std::uint32_t root, WorkBlockId join) {
     if (corridors[join.value].join_use == JoinUse::kNone) return false;
     const auto target = [&](EdgeId edge) {
       return corridors[g.edges[edge.value].target.value].destination;
@@ -949,7 +953,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       // the same continuation. Keep those original edges for the ordinary
       // control and expression proofs instead of requiring one shared body.
       if (target(test.match) != arm && !(private_match && reaches_join_privately(test.match))) return false;
-      const auto next = next_test(test, discriminant);
+      const auto next = test.successor;
       if (!next) {
         if (reaches_join_privately(test.miss)) return true;
         // The last miss can enter a nested selection. Preserve its original
@@ -1013,7 +1017,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     if (v.proof.blocks[root] || state[root] == retired) continue;
     const auto& head = *tests[root];
     Require(head.shared_operands && head.successor);
-    const auto disc = selector(head);
+    const auto disc = std::get<ValueId>(head.operands[(head.shared_operands & 1U) ? 0 : 1]);
     const auto follow = post.nodes[root].parent;
     // A common loop break may postdominate the dispatch even though
     // some paths execute another iteration before reaching it. Keep
@@ -1048,7 +1052,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // conflict still needs switch planning, even when a case produces a value.
     if (!owns_conflict && pending_callee(disc)) continue;
     const auto selection_join = [&](WorkBlockId join) {
-      return !owns_conflict && feeds_value_join(root, disc, join) &&
+      return !owns_conflict && feeds_value_join(root, join) &&
           has_selection_use(root, join);
     };
     if (exit && selection_join(*exit)) continue;
@@ -1089,7 +1093,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           g.edges[t.match.value].target});
       claim(at, {});
       auto miss = g.edges[t.miss.value].target.value;
-      const auto candidate = next_test(t, disc);
+      const auto candidate = t.successor;
       if (!candidate) {
         // Only private inert blocks belong to dispatch. A shared jump
         // can itself be a matched entry or the normal continuation.

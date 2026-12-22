@@ -18,11 +18,24 @@ case owner; e31/e33 are explicit fall-through ports, not copied effects.
 ## Resolving the selector of a comparison chain
 
 Each proved miss link stores which canonical SSA operands are shared
-with its immediate successor. When both operands match, the root follows
-the already dominated links to the first comparison that distinguishes
-the two identities. This walk is confined to the ambiguous prefix.
-If every test observes both identities, preserve the first operand
-preference. Literal equality or equal printed names confer no identity.
+with its immediate successor. Intersect that first mask with the
+operands observed by successive tests along the dominated miss links.
+If both identities survive, preserve the first operand preference.
+Literal equality or equal printed names confer no identity.
+
+Pairwise sharing is not transitive. In the chain `x === 1`, `x === y`,
+`y === 2`, `y === 3`, the second comparison belongs to the first
+dispatch. Cut the discovery link where the mask becomes empty and
+start a new candidate at the first unconsumed comparison if it has
+its own proved successor. Never split a comparison or edit a CFG edge.
+A side entry into the first action can now reject the prefix while
+leaving the second dispatch available. A successful enclosing region
+retains ownership of any suffix it already claimed.
+
+Miss edges dominate their successors through straight corridors, so
+the runs are disjoint. Partition the sparse links once before ordering
+roots by dominance. Both value-join discovery and clause construction
+consume those same links without repeating selector resolution.
 
 Every clause keeps its original comparison, operand order, evaluation
 point, match and miss programs. A selector on the right still requires
