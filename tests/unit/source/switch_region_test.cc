@@ -39,7 +39,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 }
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
-  kAbruptCase, kAbruptDefault, kSideEntry, kSelectorChange, kNestedSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
+  kAbruptCase, kAbruptDefault, kSideEntry, kSelectorChange, kNestedSideEntry, kDeepSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
   kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kLandingRuns,
   kKeyedRuns, kKeyedMissFirst, kKeyedMissSecond, kBodyLoops, kSiblingLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
   kKeyedReturn, kBreakDiamond, kIndependentReturns,
@@ -144,9 +144,9 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     if (alternate) bind(*alternate,code.size());
     bind(leave,code.size());
   };
-  if (targets == Targets::kNestedSideEntry) {
-    // A bypass enters the second action directly. The first action
-    // contains a complete dispatch, with its own continuation.
+  if (targets == Targets::kNestedSideEntry || targets == Targets::kDeepSideEntry) {
+    // A bypass enters the second action or its suffix. The first
+    // action contains a complete dispatch with its own continuation.
     op(abc::Opcode::kLDA_V8);
     byte(3);
     const auto bypass_action = jump(abc::Opcode::kJEQZ_IMM16);
@@ -162,8 +162,12 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     const auto inner = compare(11);
     const auto second = compare(12);
     op(abc::Opcode::kDEBUGGER);
-    bind(bypass_action,code.size());
     bind(second,code.size());
+    // With a private prefix, all action entries pass preflight. Only
+    // the body walk discovers the external arrival after claiming the
+    // inner dispatch, its joins and their terminal continuation.
+    if (targets == Targets::kDeepSideEntry) op(abc::Opcode::kDEBUGGER);
+    bind(bypass_action,code.size());
     number(13);
     op(abc::Opcode::kRETURN);
     bind(inner,code.size());
@@ -1494,8 +1498,8 @@ void RemappedLandings() {
   }
 }
 void NestedSideEntry() {
-  for (bool split : {false,true}) {
-    const auto graph = Graph(1,false,split,9,false,Targets::kNestedSideEntry);
+  for (auto shape : {Targets::kNestedSideEntry,Targets::kDeepSideEntry}) for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,9,false,shape);
     const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
     const auto& proof = *plan.switches;
     Check(proof.regions.size() == 1 && !proof.blocks.front());

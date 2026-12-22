@@ -976,18 +976,28 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   v.proof.clauses.reserve(tests.Blocks().size());
   v.proof.ports.resize(g.edges.size());
   std::size_t port_count = 0;
-  // A discovery vertex is visited by at most one disjoint region. Nested
-  // unrepresented switches keep their ordinary typed ownership refusal.
-  // Root discovery no longer needs the child bitmap. Keep rejected
-  // interiors out of later nested walks, just as for committed owners.
+  // The child bitmap is dead. A retired vertex belongs to a withdrawn
+  // walk, never to a published owner. Disjoint leaf dispatches can
+  // reclaim such vertices without replaying every enclosing candidate.
   constexpr std::uint8_t retired = 2;
   // Only multi-frontier regions need the inverse of the forest's DAG order.
   // Reuse the queue and its membership stamps across disjoint switches.
   std::vector<std::uint32_t> rank, queued, frontier;
   std::vector<WorkBlockId> keyed_conflicts;
   std::vector<KeyedBody> keyed_bodies;
-  for (const auto root : roots) {
-    if (v.proof.blocks[root] || state[root] == retired) continue;
+  for (std::size_t index = 0; index < roots.size(); ++index) {
+    const auto root = roots[index];
+    if (v.proof.blocks[root]) continue;
+    // Dominance preorder makes the next root sufficient to detect a
+    // nested dispatch. Leaf subtrees are pairwise disjoint. Each block
+    // can therefore participate in at most one additional ownership
+    // walk, including when withdrawal occurred midway through a body.
+    const bool leaf = index + 1 == roots.size() ||
+        !dom.Dominates({root},{roots[index+1]});
+    const auto unavailable = [&](std::uint32_t id) {
+      return v.proof.blocks[id] || (!leaf && state[id] == retired);
+    };
+    if (!leaf && state[root] == retired) continue;
     const auto& head = *tests[root];
     Require(head.shared_operands && head.successor);
     const auto disc = std::get<ValueId>(head.operands[(head.shared_operands & 1U) ? 0 : 1]);
@@ -1072,7 +1082,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // The prefix is an undo log until every continuation has an owner.
     std::size_t claimed = 0;
     const auto claim = [&](std::uint32_t id, std::optional<std::uint32_t> clause) {
-      Require(claimed < work.size() && !v.proof.blocks[id] && state[id] != retired);
+      Require(claimed < work.size() && !unavailable(id));
       work[claimed++] = id;
       v.proof.blocks[id] = SwitchBlockOwner{region, clause};
     };
@@ -1136,7 +1146,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       }
       const auto b = clause.body->value;
       // A rejected candidate releases its region number, not its root.
-      if (v.proof.blocks[b] || state[b] == retired || !dom.Dominates({root},{b})) {
+      if (unavailable(b) || !dom.Dominates({root},{b})) {
         withdraw = true;
         break;
       }
@@ -1267,7 +1277,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         loop_entry = true;
       }
       const auto take = [&](std::uint32_t id) {
-        if (!dom.Dominates({root},{id}) || v.proof.blocks[id] || state[id] == retired) {
+        if (!dom.Dominates({root},{id}) || unavailable(id)) {
           withdraw = true;
           return;
         }
