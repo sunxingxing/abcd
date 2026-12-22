@@ -9,7 +9,7 @@
 | 平台 | 制品 | 可执行文件 |
 | --- | --- | --- |
 | Windows x64 | `abcd-windows-x64` | `abcd.exe` |
-| Linux x86（i686） | `abcd-linux-x86` | `abcd` |
+| Linux x64（x86_64） | `abcd-linux-x64` | `abcd` |
 | Linux ARM64 | `abcd-linux-arm64` | `abcd` |
 
 在解压目录执行以下命令。Linux 使用 `./abcd`，Windows PowerShell 使用 `.\abcd.exe`。
@@ -119,7 +119,7 @@ Select-String -Path diagnostics.log -Pattern '"source_failure_domain"|"source_st
 
 ## 从源码构建
 
-GitHub Actions 对所有分支推送中的每个提交分别构建 Windows x64、Linux x86、Linux ARM64 和 macOS ARM64，制品按提交号区分。支持手动选择平台和源码版本。普通推送不发布版本，标签推送不重复构建。流水线默认启用 PGO。每个平台使用[项目自建用例](tests/tools/release_pgo.py)训练，再用优化后的程序复验输出。Linux 使用 Clang、llvm-profdata 和 LLD ThinLTO，Windows 使用 MSVC。普通本地构建默认关闭 PGO。
+GitHub Actions 对所有分支推送中的每个提交分别构建 Windows x64、Linux x64、Linux ARM64 和 macOS ARM64，制品按提交号区分。支持手动选择平台和源码版本。普通推送不发布版本，标签推送不重复构建。流水线默认启用 PGO。每个平台使用[项目自建用例](tests/tools/release_pgo.py)训练，再用优化后的程序复验输出。Linux 使用 Clang、llvm-profdata 和 LLD ThinLTO，Windows 使用 MSVC。普通本地构建默认关闭 PGO。
 
 在 Linux 或 macOS 的 Git 主工作树中，准备 C++20 编译器、CMake 3.20+、Python 3、Ruby 3.2.3、OpenSSL 3.0+ 和 zlib 开发库。以下命令下载固定版本的 ISA 和 JSON 依赖，构建 Release 版并运行命令行测试。
 
