@@ -5017,19 +5017,27 @@ struct StructuredBranches {
     };
     const auto start = projected_start(*first);
     if (first->child_count - start < 2) return;
-    const auto head = control.At(*first,start);
+    // A positive dispatch can be its own labelled region. A match on
+    // its first group leaves that region for the first action. The
+    // negative form instead enters an unlabelled ladder on a miss.
+    const auto entry = control.At(*first,start);
+    const auto* dispatch = control.Get<BlockStmt>(entry);
+    const bool flat = dispatch && dispatch->label;
+    const auto offset = flat ? projected_start(*dispatch) : 0U;
+    if (flat && offset == dispatch->child_count) return;
+    const auto head = flat ? control.At(*dispatch,offset) : entry;
     const auto* test = Branch(head);
     if (!test || test->alternate || !control.Simple(head)) return;
-    const auto arm = test->consequent;
+    const auto arm = flat ? entry : test->consequent;
     const auto* ladder = control.Get<BlockStmt>(arm);
-    if (!ladder || ladder->label || ladder->child_count < 2 ||
+    if (!ladder || (!flat && ladder->label) || ladder->child_count < 2 ||
         !control.Simple(arm) || !control.facts[arm.value].plain_scope) return;
     const auto refuse = [&]([[maybe_unused]] const char* reason, [[maybe_unused]] StmtId witness) {
 #ifdef ABCD_TRACE_EXIT_RECOVERY
       control.out.exit_evidence[first->label->value].fallthrough = {reason,witness};
 #endif
     };
-    const auto key = CaseSequence(test->condition, true, true);
+    const auto key = CaseSequence(test->condition, true, !flat);
     if (!key) return refuse("selector",head);
     // Freeze the executable keys once. The second half of the same
     // scratch vector records the enclosing regions in closing order.
@@ -5045,6 +5053,9 @@ struct StructuredBranches {
     if (tail && !tail->alternate) return refuse("miss_arm",last);
     const auto miss = tail ? JumpOnly(*tail->alternate).value_or(*tail->alternate) : last;
     const auto* outside = Transfer(miss);
+    // The positive block owns its direct miss edge. A terminal
+    // default requires a separate completion placement proof.
+    if (flat && (!outside || tail)) return refuse("dispatch_miss",last);
     const auto count = keys - (tail ? 0U : 1U);
     auto end = inner;
     if (outside) {
@@ -5065,7 +5076,7 @@ struct StructuredBranches {
     }
     if (!control.Get<BlockStmt>(end)) return refuse("target",end);
     std::pmr::vector<StmtId> exits(run.get_allocator());
-    auto current = inner;
+    auto current = flat ? arm : inner;
     // Each region must own exactly one contiguous group of entries.
     // Using the full reference count also excludes any outside jumps.
     unsigned pos = 0;
@@ -5073,14 +5084,18 @@ struct StructuredBranches {
       const auto* body = control.Get<BlockStmt>(current);
       if (!body || !body->label || body->child_count < 2 || !control.Simple(current) ||
           !control.facts[current.value].plain_scope || removed[body->label->value]) return refuse("region",current);
-      const auto first_child = current == inner ? start : projected_start(*body);
-      if (body->child_count - first_child < 2 ||
-          (current != inner && control.At(*body,first_child) != run.back())) return refuse("adjacency",current);
       const auto entries = uses[body->label->value];
       if (!entries) return refuse("unused",current);
-      for (unsigned k = first_child + 1; k < body->child_count; ++k) {
-        const auto action = control.At(*body, k);
-        if (!CaseAction(action,end,exits)) return refuse("action",action);
+      // Only action regions have a suffix. The dispatch block itself
+      // is exhausted by the key census and the unmatched edge.
+      if (current != arm) {
+        const auto first_child = current == inner ? start : projected_start(*body);
+        if (body->child_count - first_child < 2 ||
+            (current != inner && control.At(*body,first_child) != run.back())) return refuse("adjacency",current);
+        for (unsigned k = first_child + 1; k < body->child_count; ++k) {
+          const auto action = control.At(*body,k);
+          if (!CaseAction(action,end,exits)) return refuse("action",action);
+        }
       }
       run.push_back(current);
       if (pos == count) {
@@ -5093,7 +5108,7 @@ struct StructuredBranches {
         const auto item = run[pos++];
         const auto* match = Branch(item);
         if (!match || (match->alternate && item != last) || !control.Simple(item) ||
-            Selector(*match) != key) return refuse("case_key",item);
+            (item != head && Selector(*match) != key)) return refuse("case_key",item);
         const auto jump = JumpOnly(match->consequent);
         if (!jump || !control.ExitTo(*jump, current)) return refuse("case_transfer",item);
         // Replace the consumed key with its verified edge in scratch.
@@ -5102,8 +5117,8 @@ struct StructuredBranches {
       }
       current = control.facts[current.value].parent;
     }
-    if (run.size() - keys < 3 || !control.Get<BlockStmt>(control.facts[current.value].parent)) return refuse("envelope",current);
-    plan[head.value].branch = Style::kFallthroughHead;
+    if (run.size() - keys < 3U + unsigned(flat) || !control.Get<BlockStmt>(control.facts[current.value].parent)) return refuse("envelope",current);
+    if (!flat) plan[head.value].branch = Style::kFallthroughHead;
     plan[head.value].selector_on_right = CaseSelectorOnRight(tree,test->condition);
     if (outside) {
       plan[miss.value].omit_break = true;
@@ -5118,12 +5133,13 @@ struct StructuredBranches {
       const auto region = run[i];
       const auto label = control.Get<BlockStmt>(region)->label->value;
       auto& row = plan[region.value];
-      row.branch = Style::kFallthroughCases;
+      const bool dispatch_group = region == arm;
+      row.branch = dispatch_group ? Style::kFallthroughDispatch : Style::kFallthroughCases;
       row.next_case = i + 1 < run.size();
       removed[label] = uses[label];
       if (!row.next_case) break;
       // The group jumping past this region names the next suffix.
-      control.Link(run[i + 1], control.GuardTest(run[pos]));
+      control.Link(dispatch_group ? arm : run[i + 1], control.GuardTest(run[pos]));
       for (unsigned k = 0; k < uses[label]; ++k) {
         const auto jump = run[pos++];
         const auto item = control.GuardTest(jump);
@@ -5131,7 +5147,7 @@ struct StructuredBranches {
         auto& entry = plan[item.value];
         entry.branch = Style::kFallthroughKey;
         entry.selector_on_right = CaseSelectorOnRight(tree,Branch(item)->condition);
-        entry.join_previous = true;
+        entry.join_previous = item != head;
         entry.grouped_case = k + 1 < uses[label];
         if (entry.grouped_case) control.Link(item, control.GuardTest(run[pos]));
       }
@@ -5534,6 +5550,7 @@ struct StructuredBranches {
             std::pmr::vector<std::uint32_t>& removed) const {
     if (!Clear(id) || plan[id.value].branch == ReadableBranch::kGuardSuffix ||
         plan[id.value].branch == ReadableBranch::kCaseList ||
+        plan[id.value].branch == ReadableBranch::kFallthroughDispatch ||
         plan[id.value].branch == ReadableBranch::kFallthroughCases) return {};
     const bool guards = Transparent(id, block);
     // Several independent guards would nest every intervening effect

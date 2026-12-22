@@ -529,3 +529,19 @@ Only a successful chain publishes its inline arm-to-jump links in the
 existing continuation column. The printer uses that identity to emit the
 transfer and elide every other position in source order. It never infers
 the transfer from the last physical child.
+
+### Positive dispatch and fallthrough landings
+
+A labelled block of strict hits can own the first landing itself. Its
+first key group exits that block, the next group exits the first action
+region, and so on. The direct unmatched jump skips all actions. This is
+the same landing sequence as a negative head guarding a miss ladder,
+with one additional dispatch region and no additional action.
+
+Use the existing ordered transfer census for both forms. Consume the
+dispatch block only if every incoming reference is accounted for by the
+contiguous first group. Check every enclosing action and the unmatched
+edge before publishing any links. Never sort keys to reconcile crossed
+landings. Binding-only positions keep their source boundaries. The
+printer consumes the first group through the dispatch link, preserving
+the original selector evaluation and subsequent key evaluations.

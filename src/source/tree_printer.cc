@@ -3589,6 +3589,19 @@ class TreePrinter {
   }
   void StatementNode(const BlockStmt& node, Statement at) {
     const auto& row = Variables().readable.statements[at.id.value];
+    if (row.branch == ReadableBranch::kFallthroughDispatch) {
+      // The enclosing cases own all key statements. Retire only the
+      // boundaries and the proven direct miss in this dispatch block.
+      for (unsigned i = 0; i <= node.child_count; ++i) Boundary({at.id,i});
+      for (unsigned i = 0; i < node.child_count; ++i) {
+        const auto child = Tree().children[node.first_child+i];
+        if (Initializers().omitted[child.value] ||
+            std::holds_alternative<BreakStmt>(Tree().statements[child.value].statement))
+          Push(ElideStatement{child});
+      }
+      Push(Statement{Variables().readable.continuation[at.id.value],at.depth});
+      return;
+    }
     if (row.branch == ReadableBranch::kFallthroughCases) {
       // Recovery proved that every entry before the inner region is
       // a binding boundary. Keep its physical position and source span.
@@ -3606,7 +3619,9 @@ class TreePrinter {
       Push(std::string_view("}")); Push(Indent{at.depth + 1});
       Push(BlockCursor{at.id, start + 1, at.depth + 2, BlockForm::kList});
       Push(std::string_view(": {\n"));
-      if (Variables().readable.statements[first.value].branch != ReadableBranch::kFallthroughHead) {
+      const auto first_style = Variables().readable.statements[first.value].branch;
+      if (first_style != ReadableBranch::kFallthroughHead &&
+          first_style != ReadableBranch::kFallthroughDispatch) {
         Push(Statement{Variables().readable.continuation[at.id.value], at.depth});
         Push(Indent{at.depth});
         Push(std::string_view("\n"));
@@ -4491,7 +4506,8 @@ class TreePrinter {
       }
       if (row.join_previous) Append("  ");
       Push(ElideStatement{node.consequent});
-      Push(DispatchLabel{node.condition,at.depth,!row.join_previous,true,row.selector_on_right});
+      Push(DispatchLabel{node.condition,at.depth,!row.join_previous,
+                         rewrite == ReadableBranch::kCaseKey,row.selector_on_right});
       return;
     }
     if (rewrite == ReadableBranch::kCaseTail) {
