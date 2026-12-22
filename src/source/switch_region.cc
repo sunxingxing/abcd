@@ -450,6 +450,76 @@ bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
   return true;
 }
 
+// A switch break is abrupt even inside a child loop. Natural loop
+// membership omits prefixes which cannot return to a backedge. Do not
+// mistake each of these prefixes for another normal loop continuation.
+//
+// First prove all paths end in explicit breaks of the same switch body.
+// Then propagate the incoming activation over that DAG. A foreign edge,
+// a second activation or a silent fallthrough prevents adoption. Neither
+// pass changes the original edge programs or the targets of the breaks.
+void PlaceBreakRegions(const ValueProgram& g, const LoopForest& forest, View& v,
+                       std::span<std::uint8_t> closed, std::span<std::uint32_t> arrival,
+                       std::span<std::uint32_t> retained) {
+  std::fill_n(retained.begin(),forest.loops.size(),kRejected);
+  std::fill(closed.begin(),closed.end(),0);
+  for (const auto& port : v.proof.ports)
+    if (port.kind == SwitchPortKind::kBreak) ++closed[g.edges[port.edge.value].source.value];
+  const auto& bodies = v.proof.blocks;
+  auto& owners = v.loops.owners;
+  for (auto it = forest.forward_order.rbegin(); it != forest.forward_order.rend(); ++it) {
+    const auto b = it->value;
+    const auto& body = bodies[b];
+    const auto& block = g.blocks[b];
+    if (!body || body->Dispatch() || !block.edge_count) {
+      closed[b] = 0;
+      continue;
+    }
+    const auto scope = owners[v.proof.regions[body->region].entry.value];
+    if (owners[b] != scope) {
+      closed[b] = 0;
+      // Leave a natural continuation outside the child. Prefer a
+      // landing that cannot move, preserving single-exit loop layouts.
+      if (!owners[b]) continue;
+      auto& keep = retained[owners[b]->value];
+      for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+        const auto e = block.first_edge.value+i;
+        const auto to = g.edges[e].target.value;
+        if (forest.backedges[e] || owners[to] == owners[b] || bodies[to] != body) continue;
+        // A child header starts a nested activation. A landing in an
+        // intermediate parent already supplies a real loop successor.
+        if (owners[to] && forest.loops[owners[to]->value].header.value == to) continue;
+        if (keep == kRejected || !closed[to]) keep = to;
+      }
+      continue;
+    }
+    auto exits = closed[b];
+    for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+      const auto e = block.first_edge.value+i;
+      const auto to = g.edges[e].target.value;
+      if (!forest.backedges[e] && closed[to] && bodies[to] == body) ++exits;
+    }
+    closed[b] = exits == block.edge_count;
+    arrival[b] = kRejected;
+  }
+  for (const auto id : forest.forward_order) {
+    const auto b = id.value;
+    if (closed[b] && arrival[b] != kRejected) owners[b] = owners[arrival[b]];
+    const auto& block = g.blocks[b];
+    for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+      const auto to = g.edges[block.first_edge.value+i].target.value;
+      if (!closed[to]) continue;
+      // Backedges target a loop header, which cannot be in the closed
+      // DAG. Every other predecessor arrives before the target is read.
+      if (bodies[b] != bodies[to] || !owners[b] || retained[owners[b]->value] == to ||
+          bodies[forest.loops[owners[b]->value].header.value] != bodies[to] ||
+          (arrival[to] != kRejected && owners[arrival[to]] != owners[b])) {
+        closed[to] = 0;
+      } else arrival[to] = b;
+    }
+  }
+}
+
 // The order of the comparisons does not constrain the order of shared
 // bodies. Traverse their actual edges in the grouped ownership log.
 // Every unfinished body resumes at its next physical edge.
@@ -1008,6 +1078,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // a late side entry retires independent dispatches already visited
     // in earlier arms, even though their own boundaries are closed.
     bool withdraw = false;
+    bool crosses_to_key = false;
     // Empty labels share an entry. The last label alone owns that body.
     for (std::uint32_t c = first; c < first + count; ++c) {
       auto& clause = v.proof.clauses[c];
@@ -1169,10 +1240,16 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
               !dom.Dominates({body.value},{target})) {
             // The loop planner checks the actual exit owner. Do not
             // manufacture a switch port or cut any of the incoming arcs.
-            if (case_stamp[target] == root+1 || (!queued.empty() && queued[target] == root+1) ||
-                (enclosing_exit && enclosing_exit->value != target)) withdraw = true;
-            else enclosing_exit = WorkBlockId{target};
-            continue;
+            if (case_stamp[target] != root+1) {
+              if ((!queued.empty() && queued[target] == root+1) ||
+                  (enclosing_exit && enclosing_exit->value != target)) withdraw = true;
+              else enclosing_exit = WorkBlockId{target};
+              continue;
+            }
+            // A case that only returns or throws is outside the natural
+            // loop too. Preserve its keyed entrance and require the full
+            // terminal closure and case-order proofs below.
+            crosses_to_key = true;
           }
           // A lifted keyed body can itself start with a loop. Its own
           // backedge never forms a new case-order dependency.
@@ -1276,10 +1353,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       walk({id},{region,{},ordinal});
     }
     const auto owned = std::span(work).first(claimed);
-    const bool needs_closure = loop_entry || terminal_scope || enclosing_exit || !tails.empty() || !keyed_conflicts.empty();
+    const bool needs_closure = loop_entry || crosses_to_key || terminal_scope || enclosing_exit || !tails.empty() || !keyed_conflicts.empty();
     const bool closed = !withdraw && (!needs_closure ||
         ClosedBodyLoops(g,forest,dom,v.proof,root,exit,enclosing_exit,tails,owned));
-    if ((loop_entry || !tails.empty() || enclosing_exit) && !closed) withdraw = true;
+    if ((loop_entry || crosses_to_key || !tails.empty() || enclosing_exit) && !closed) withdraw = true;
     // The continuation may be owned by surrounding control or start another
     // switch, but it cannot belong to the tests or bodies being emitted here.
     Require(withdraw || !exit || !v.proof.blocks[exit->value] ||
@@ -1459,6 +1536,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   v.nodes.resize(n + port_count);
   v.arcs.resize(g.edges.size() + continuation_count);
   const ControlGraphView normal(g);
+  bool child_loop = false;
   v.loops.owners.resize(n + port_count);
   for (std::uint32_t b = 0; b < n; ++b) {
     v.nodes[b] = normal.Node({b});
@@ -1475,12 +1553,14 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         Require(!scope || forest.loops[scope->value].header.value != b);
         scope = dispatch_scope;
       }
+      child_loop |= !owner->Dispatch() && scope && scope != dispatch_scope;
     }
     v.loops.owners[b] = scope;
   }
   for (std::uint32_t e = 0; e < g.edges.size(); ++e) {
     v.arcs[e] = normal.Arc({e});
   }
+  if (child_loop) PlaceBreakRegions(g,forest,v,state,work,case_stamp);
   // Each physical edge still owns its copies and its loop transfer.
   // Only the silent destination after the outermost exited loop is
   // shared. Reuse the two dead layout columns for loop and port IDs.

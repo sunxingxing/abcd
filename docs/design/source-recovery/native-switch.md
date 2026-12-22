@@ -470,3 +470,31 @@ handleMessage = function(message) {
   }
 };
 ```
+
+## Multiple joins across loop boundaries
+
+The number of joins is not a rejection criterion. Each original edge
+retains its value transfers. A shared normal continuation, an ordered
+case landing, an abrupt terminal and a transfer to an enclosing loop
+have different ownership even when several of them leave a natural loop.
+
+* Classify an indexed case landing before assuming an enclosing break.
+  A returning arm has no path to the latch. It may still receive both
+  a comparison edge and ordered fallthrough. Require terminal closure,
+  dispatch dominance and a legal clause order before accepting it.
+* After clause layout, use the original loop forest's order without
+  backedges. A reverse pass proves that every successor of a candidate
+  prefix stays in the same body and ultimately takes an explicit break
+  port. Keep a normal loop continuation, preferring an immovable one.
+  In forward order, a prefix may inherit a child loop only when all
+  arrivals have that activation and the loop header has the same body.
+  This admits diamonds without enumerating paths. A silent fallthrough
+  cannot witness an abrupt exit.
+* Only projected lexical owners change. Break slots, edge copies, loop
+  targets and the physical graph remain intact. The verifier reconstructs
+  the projection before checking the published control regions. A break
+  across a nested loop still names the actual switch or tail wrapper.
+
+The two passes reuse the block worklist, ownership stamps and state bytes
+after layout selection. They take linear time and run only for a dispatch
+with an owned child loop. No new adjacency or per-path storage is needed.
