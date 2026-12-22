@@ -3678,6 +3678,47 @@ struct Continuations {
     Row(site).branch = style == Style::kRelocateJoin ? Style::kRelocate : Style::kJoinedArms;
     ++removed[Get<BlockStmt>(target)->label->value];
   }
+  // Guard folding runs before the normal successor is known. When the
+  // whole group skips to the next iteration, keep a nested payload flat.
+  // Prove the common path once, then check every local arm before changing
+  // any linked predicate. The original label references are already retired.
+  void PreferIterationGuards(StmtId id, const BlockStmt& block, StmtId after,
+                             unsigned references, AlternativeList& choices) {
+    if (!protected_transfers || !Simple(id) || facts[id.value].depth < 2 ||
+        Get<BreakStmt>(after) || LoopCompletion(id,after) != Style::kContinue) return;
+    choices.clear();
+    bool linked = false, nested_payload = false;
+    for (unsigned i = 0; i < block.child_count; ++i) {
+      const auto child = At(block,i);
+      const auto& row = Row(child);
+      if (row.branch != Style::kGuardSuffix) {
+        if (row.join_previous || row.join_next) return;
+        if (!choices.empty() && !Hidden(child) && facts[child.value].depth >= 2)
+          nested_payload = true;
+        continue;
+      }
+      const auto* test = Get<IfStmt>(child);
+      if (!test || !Clear(child) || row.join_previous != linked ||
+          (row.exit_in_alternate && !test->alternate)) return;
+      const auto arm = row.exit_in_alternate ? *test->alternate : test->consequent;
+      const auto* body = Get<BlockStmt>(arm);
+      if (!body || (test->alternate &&
+          !EmptyArm(row.exit_in_alternate ? test->consequent : *test->alternate))) return;
+      const auto site = CompletionSite(*body);
+      if (!site || !ConsumedGuard(*site,id)) return;
+      const auto style = !test->alternate ? Style::kKeep :
+          row.exit_in_alternate ? Style::kInvert : Style::kDropElse;
+      choices.emplace_back(child,Choice{style,1,*site});
+      linked = row.join_next;
+    }
+    if (linked || !nested_payload || choices.size() != references) return;
+    for (const auto& [child,choice] : choices) {
+      auto& row = Row(child);
+      row.branch = choice.branch;
+      row.join_previous = row.join_next = row.exit_in_alternate = false;
+      Row(choice.site).branch = Style::kContinue;
+    }
+  }
   void NormalExits(const std::pmr::vector<std::uint32_t>& uses,
                    std::pmr::vector<std::uint32_t>& removed,
                    AlternativeList& tests, std::pmr::vector<StmtId>& tail_loop,
@@ -3691,7 +3732,12 @@ struct Continuations {
       if (const auto* block=Get<BlockStmt>(id)) {
         // The relocation pass no longer needs its source index. Reuse
         // each label's slot for its last reachable loop, if any.
-        if (block->label) tail_loop[block->label->value] = tree.body;
+        if (block->label) {
+          const auto key = block->label->value;
+          tail_loop[key] = tree.body;
+          if (uses[key] && uses[key] == removed[key])
+            PreferIterationGuards(id,*block,next[id.value],uses[key],tests);
+        }
         auto after=style==Style::kDetached ? id : next[id.value];
         if (!Clear(id) || style==Style::kMatchScope || style==Style::kSelectionScope ||
             style==Style::kExitTail ||
