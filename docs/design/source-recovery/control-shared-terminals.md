@@ -1010,3 +1010,21 @@ The loop-to-target path accepts ordinary blocks, decisions and simple
 try/catch without finally. Cleanup inside the loop stays on the original
 abrupt path, including iterator close. This proof never moves a result
 write across cleanup and does not allocate a second successor table.
+
+### Equivalent normal and labelled completions
+
+During exit forwarding, compare the continuation at the end of a plain
+labelled block with the continuation immediately following it. For a
+sequence of ordinary member calls ending in a return, require identical
+receiver and named property paths, argument order, binding identities,
+literal values and return mode. Reject computed keys, spread carriers,
+projected operands, declaration scopes and intervening statements.
+The two sites must be direct siblings of their respective entry blocks.
+
+Each path still evaluates the complete sequence once, after leaving the
+same protected regions. Calls and getters may throw. No operation is
+moved ahead of a cleanup or across a catch boundary. The existing label
+index collects equivalent pairs before any edits so a chain can share
+its final suffix independently of label order. The normal-tail walk then
+threads the newly adjacent labels. The printer only elides the retired
+statements, keeping their source-map entries.

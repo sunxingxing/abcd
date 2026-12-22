@@ -5707,6 +5707,7 @@ class TreePrinter {
         Initializers().omitted[child.value] || Variables().readable.statements[child.value].omit_snapshot ||
         Variables().readable.statements[child.value].branch == ReadableBranch::kDeadReturn ||
         Variables().readable.statements[child.value].branch == ReadableBranch::kSharedStore ||
+        Variables().readable.statements[child.value].branch == ReadableBranch::kSharedCompletion ||
         Variables().readable.statements[child.value].branch == ReadableBranch::kConsumedSelector ||
         Variables().readable.statements[child.value].omit_break ||
         Variables().readable.statements[child.value].omit_continue || Variables().readable.statements[child.value].guard == ReadableGuard::kRemove) {

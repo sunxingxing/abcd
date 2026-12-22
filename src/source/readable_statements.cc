@@ -3854,6 +3854,73 @@ struct Continuations {
       ++removed[br->label->value];
     }
   }
+  // Two alternative completions may evaluate the same sequence. Compare
+  // the emitted operands, not the property spelling alone. Member reads
+  // can throw or invoke getters: never hoist, replay or reorder them.
+  bool SameCompletionOperand(ExprId a, ExprId b) const {
+    while (OriginalOperand(a) && OriginalOperand(b)) {
+      const auto& x = tree.expressions[a.value].expression;
+      const auto& y = tree.expressions[b.value].expression;
+      if (x.index() != y.index()) return false;
+      if (const auto* literal = std::get_if<TreeLiteral>(&x))
+        return *literal == std::get<TreeLiteral>(y);
+      if (const auto* read = std::get_if<SymbolExpr>(&x))
+        return ReadsStoredResult(a,read->symbol) && ReadsStoredResult(b,read->symbol);
+      if (const auto* self = std::get_if<ThisExpr>(&x))
+        return self->owner == std::get<ThisExpr>(y).owner;
+      const auto* member = std::get_if<MemberExpr>(&x);
+      if (!member || member->lookup != analysis::PropertyLookup::kObject ||
+          !std::holds_alternative<NameId>(member->key)) return false;
+      const auto& other = std::get<MemberExpr>(y);
+      if (member->lookup != other.lookup || member->key != other.key) return false;
+      a = member->base;
+      b = other.base;
+    }
+    return false;
+  }
+  const CallExpr* CompletionCall(StmtId id) const {
+    const auto* action = Get<ExpressionStmt>(id);
+    if (!action || !OriginalOperand(action->expression)) return nullptr;
+    const auto* call = std::get_if<CallExpr>(&tree.expressions[action->expression.value].expression);
+    return call && call->reference == CallReference::kMember && !call->array_arguments &&
+        std::holds_alternative<MemberExpr>(tree.expressions[call->callee.value].expression)
+        ? call : nullptr;
+  }
+  // L: { K: { ... } cleanup; return v; } cleanup; return v;
+  // The inner completion either throws or returns. Replacing it with
+  // fallthrough reaches the other copy without crossing any executable
+  // statement, handler, loop or binding. TailLabels can then thread K to L.
+  bool SharedCompletion(StmtId id, const BlockStmt& list) const {
+    const auto n = list.child_count;
+    if (n < 3 || !Simple(id) || !facts[id.value].plain_scope ||
+        facts[id.value].projected_declaration || tree.capture_scope == list.scope) return false;
+    const auto* nested = Get<BlockStmt>(At(list,0));
+    if (!nested || !nested->label) return false;
+    const auto parent = facts[id.value].parent;
+    const auto* outer = Get<BlockStmt>(parent);
+    if (!outer || outer->child_count != n || At(*outer,0) != id || !Simple(parent)) return false;
+    for (auto k = n-1; k; --k) {
+      const auto a = At(list,k), b = At(*outer,k);
+      if (!Simple(a) || !Simple(b) || Row(a).omit_snapshot || Row(b).omit_snapshot ||
+          Row(a).guard != ReadableGuard::kNone || Row(b).guard != ReadableGuard::kNone) return false;
+      if (k == n-1) {
+        const auto* x = Get<ReturnStmt>(a);
+        const auto* y = Get<ReturnStmt>(b);
+        if (!x || !y || x->implicit_receiver || y->implicit_receiver ||
+            x->without_await != y->without_await || bool(x->value) != bool(y->value) ||
+            (x->value && !SameCompletionOperand(*x->value,*y->value))) return false;
+        continue;
+      }
+      const auto* x = CompletionCall(a);
+      const auto* y = CompletionCall(b);
+      if (!x || !y || x->arguments.count != y->arguments.count ||
+          !SameCompletionOperand(x->callee,y->callee)) return false;
+      for (std::uint32_t j = 0; j < x->arguments.count; ++j)
+        if (!SameCompletionOperand(tree.arguments[x->arguments.first+j],
+                                   tree.arguments[y->arguments.first+j])) return false;
+    }
+    return true;
+  }
   // Follow only normal tails of an existing live label. Each walk
   // stops at nested labels, so no two roots scan the same sibling list.
   // No expressions or declarations move across a lexical boundary.
@@ -3888,6 +3955,7 @@ struct Continuations {
         for (auto n = list->child_count; n; --n) {
           const auto last = At(*list,n-1);
           if (Hidden(last) || Row(last).branch == Style::kSharedStore ||
+              Row(last).branch == Style::kSharedCompletion ||
               (Get<BreakStmt>(last) && Row(last).omit_break)) continue;
           if (Get<BlockStmt>(last) || Get<IfStmt>(last) || Get<TryStmt>(last))
             pending.push_back(last);
@@ -3989,17 +4057,25 @@ struct Continuations {
                     std::pmr::vector<StmtId>& destinations, std::pmr::vector<StmtId>& duplicates,
                     IncomingExits& incoming, std::pmr::vector<StmtId>& pending) {
     if (uses.size() < 2 || !tree.native_capture_slots.empty()) return;
-    // Discover all copies before editing any of them. A middle store
+    // Discover all copies before editing any of them. A middle tail
     // can be both the surviving copy of one pair and the redundant copy
     // of the next pair. Label allocation order is immaterial.
     duplicates.clear();
     for (const auto id : tree.labels) {
       const auto* block = Get<BlockStmt>(id);
-      if (block && SharedStoreTail(id,*block)) duplicates.push_back(id);
+      if (!block || !block->label) continue;
+      const auto key = block->label->value;
+      if (SharedStoreTail(id,*block) || (uses[key] > removed[key] && SharedCompletion(id,*block)))
+        duplicates.push_back(id);
     }
     for (const auto id : duplicates) {
       const auto& block = *Get<BlockStmt>(id);
       const auto jump = At(block,block.child_count-1);
+      if (Get<ReturnStmt>(jump)) {
+        for (std::uint32_t k = 1; k < block.child_count; ++k)
+          Row(At(block,k)).branch = Style::kSharedCompletion;
+        continue;
+      }
       Row(At(block,block.child_count-2)).branch = Style::kSharedStore;
       Row(jump).omit_break = true;
       ++removed[Get<BreakStmt>(jump)->label->value];
