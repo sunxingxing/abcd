@@ -4417,9 +4417,9 @@ struct Continuations {
   // Never cross a handler, loop, labelled exit or detached continuation.
   void TailDecisions(std::pmr::vector<StmtId>& pending, StmtId id, Style transfer,
                      std::uint32_t first = 0,
-                     std::optional<std::uint32_t> update = {}) {
-    if (update) {
-      if (loops.tail_starts[id.value] != update || Row(id).branch != Style::kKeep ||
+                     std::optional<std::uint32_t> limit = {}) {
+    if (limit && transfer == Style::kNextIteration) {
+      if (loops.tail_starts[id.value] != limit || Row(id).branch != Style::kKeep ||
           bindings.omitted[id.value] || loops.initializer_owners[id.value] ||
           (!nullish.statement_projections.empty() && nullish.statement_projections[id.value]) ||
           nullish.Omission(id)) return;
@@ -4431,7 +4431,7 @@ struct Continuations {
       pending.pop_back();
       const auto* list = Get<BlockStmt>(id);
       if (!list || list->label || !list->child_count || facts[id.value].depth < 3) continue;
-      auto end = update.value_or(list->child_count);
+      auto end = limit.value_or(list->child_count);
       if (id == tree.body) {
         const auto completion = ImplicitTailCompletion(tree);
         if (!completion || !Simple(completion->statement)) return;
@@ -4442,13 +4442,14 @@ struct Continuations {
       // function return never inherits that target.
       while (end > first) {
         const auto last = At(*list,end-1);
-        if (!Hidden(last) && !(transfer == Style::kNextIteration && Row(last).omit_continue &&
+        if (!(transfer == Style::kLeaveSwitch ? BindingBoundary(last) : Hidden(last)) &&
+            !(transfer == Style::kNextIteration && Row(last).omit_continue &&
             Simple(last) && Get<ContinueStmt>(last))) break;
         --end;
       }
       const auto begin = first;
       first = 0;
-      update.reset();
+      limit.reset();
       if (end <= begin) continue;
       const auto test = At(*list,end-1);
       const auto* branch = Get<IfStmt>(test);
@@ -4507,7 +4508,33 @@ struct Continuations {
         tree.callable != CallableKind::kDerivedConstructor)
       TailDecisions(pending,tree.body,Style::kFallthroughReturn);
     for (auto id : order) {
-      if (facts[id.value].depth < 3 || !Loop(id) || !Simple(id)) continue;
+      if (facts[id.value].depth < 3 || !Simple(id)) continue;
+      if (const auto* dispatch = Get<SwitchStmt>(id)) {
+        // Only the final clause has implicit switch completion. Earlier
+        // clauses must carry an actual break to this owner. A fallthrough
+        // into another clause is not a switch exit, even for default.
+        const auto* cases = Get<BlockStmt>(dispatch->body);
+        if (!protected_transfers || !cases || !Simple(dispatch->body)) continue;
+        for (unsigned i = 0; i < cases->child_count; ++i) {
+          const auto clause = At(*cases,i);
+          const auto* item = Get<SwitchCaseStmt>(clause);
+          if (!item || !Simple(clause) || facts[item->body.value].depth < 3) continue;
+          const auto* body = Get<BlockStmt>(item->body);
+          if (!body || body->label || !Simple(item->body)) continue;
+          auto end = BeforeBoundaries(*body,body->child_count);
+          if (!end) continue;
+          const auto last = At(*body,end-1);
+          if (const auto* exit = Get<BreakStmt>(last)) {
+            if (exit->target != id || !Simple(last) ||
+                (exit->label && !Row(last).plain_break) ||
+                (Row(last).omit_break && i+1 != cases->child_count)) continue;
+            --end;
+          } else if (i+1 != cases->child_count) continue;
+          if (end) TailDecisions(pending,item->body,Style::kLeaveSwitch,0,end);
+        }
+        continue;
+      }
+      if (!Loop(id)) continue;
       if (const auto* loop = Get<LoopStmt>(id)) {
         // The verified for-update still executes on continue. Inspect
         // only the exact printed body between header and update.

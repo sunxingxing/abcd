@@ -4590,7 +4590,7 @@ class TreePrinter {
       predicate(false);
       return;
     }
-    if (rewrite == ReadableBranch::kNextIteration ||
+    if (rewrite == ReadableBranch::kNextIteration || rewrite == ReadableBranch::kLeaveSwitch ||
         (rewrite == ReadableBranch::kFallthroughReturn && !ProgramBody() && !StaticBody())) {
       const auto arm = row.exit_in_alternate ? *node.alternate : node.consequent;
       const auto form = Variables().braces.statements[arm.value];
@@ -4603,7 +4603,8 @@ class TreePrinter {
       if (!list) Push(Indent{at.depth});
       if (node.alternate)
         Push(ElideStatement{row.exit_in_alternate ? node.consequent : *node.alternate});
-      Push(std::string_view(rewrite == ReadableBranch::kNextIteration ?
+      Push(std::string_view(rewrite == ReadableBranch::kLeaveSwitch ? ") { break; }\n" :
+          rewrite == ReadableBranch::kNextIteration ?
           ") { continue; }\n" : ") { return; }\n"));
       Append("if (");
       predicate(!row.exit_in_alternate);
@@ -5831,7 +5832,7 @@ class TreePrinter {
         Variables().braces.statements[child.value] == BraceReason::kStatementList)) {
       Push(Statement{child,depth,BlockForm::kList});return;
     }
-    if (row.branch == ReadableBranch::kNextIteration ||
+    if (row.branch == ReadableBranch::kNextIteration || row.branch == ReadableBranch::kLeaveSwitch ||
         (row.branch == ReadableBranch::kFallthroughReturn && !ProgramBody() && !StaticBody())) {
       Push(Statement{child, depth, BlockForm::kBraced, true, predicate_cases});
       Push(Indent{depth});

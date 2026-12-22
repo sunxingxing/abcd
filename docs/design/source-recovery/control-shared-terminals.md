@@ -1063,3 +1063,17 @@ out of its expression. Missing evidence keeps the existing layout.
 The two scratch vectors reuse the statement phase arena and are cleared
 between candidates. They hold IDs only. No candidate keeps a borrowed
 reference after the decision or alters control graph ownership.
+
+## Switch completion at a decision tail
+
+A case list may lend its enclosing switch completion to the same tail
+walk used for implicit returns and loop latches. For an interior clause
+the witness is an explicit physical break to that switch, with no other
+work after it. Only the final clause can supply implicit completion.
+Default has no special status. The original break stays on the success
+path and the new guard exits the same switch on the skipped path.
+
+Walk only the retained terminal arms. A nested switch, loop, handler,
+label, pending cleanup or intervening effect blocks inheritance. Never
+infer a break from two adjacent case labels or from matching output
+text. The printer receives the chosen transfer and its arm polarity.
