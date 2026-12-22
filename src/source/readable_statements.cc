@@ -353,8 +353,7 @@ struct Continuations {
   // block before the shared body preserves distinct bindings on each side.
   void Match(StmtId parent, const BlockStmt& b, StmtId id, const BlockStmt& block,
              const std::pmr::vector<std::uint32_t>& uses,
-             std::pmr::vector<std::uint32_t>& removed, std::pmr::vector<StmtId>& tests,
-             bool allow_initializer = false) {
+             std::pmr::vector<std::uint32_t>& removed, std::pmr::vector<StmtId>& tests) {
     if (!b.label || b.child_count < 2 || block.child_count < 2 ||
         uses[b.label->value] != 1 || removed[b.label->value] || removed[block.label->value] ||
         !Simple(parent) || !Simple(id) || facts[parent.value].writes_outer_match ||
@@ -384,7 +383,7 @@ struct Continuations {
       const auto c = At(block,i);
       if (segment && (Get<DeclarationStmt>(c) || bindings.statements[c.value])) {
         const auto& init = bindings.statements[c.value];
-        if (!allow_initializer || !GuardDeclaration(c,block.scope)) return;
+        if (!GuardDeclaration(c,block.scope)) return;
         if (!init && bindings.omitted[c.value]) return;
         const auto symbol = init ? init->symbol : Get<DeclarationStmt>(c)->symbol;
         const auto& use = bindings.scope_uses[symbol.value];
@@ -2507,6 +2506,10 @@ struct Continuations {
       const auto* branch = Get<IfStmt>(c);
       const auto action = branch && Clear(c) && !Row(c).join_previous && !Row(c).join_next
           ? ProjectedArm(c,*branch) : std::nullopt;
+      // A folded condition wholly before the first guard keeps its
+      // original owner. Never move it underneath another predicate.
+      if (tests.size() == start && branch && Clear(c) && Row(c).branch == Style::kKeep &&
+          !Row(c).join_previous && Row(c).join_next) continue;
       if ((list != target || shared_tail) && !Simple(c) && !action) return refuse("layout",c);
       ++visible;
       const auto previous_peak = moved_suffix.peak;
@@ -3187,8 +3190,7 @@ struct Continuations {
   // completes at the sole jump past the outer suffix. Record that outcome
   // once, outside the original scope, without duplicating the suffix.
   void SharedJoins(const std::pmr::vector<std::uint32_t>& uses,
-                   std::pmr::vector<std::uint32_t>& removed,
-                   std::pmr::vector<StmtId>& tests) {
+                   std::pmr::vector<std::uint32_t>& removed) {
     if (!tree.native_capture_slots.empty()) return;
     for (auto parent : tree.labels) {
       const auto* b=Get<BlockStmt>(parent);
@@ -3235,11 +3237,6 @@ struct Continuations {
       }
       // The match fallback still owns the physical final statement.
       if (end != inner->child_count) continue;
-      // Prefer a natural guard over splitting an initializer into a retry.
-      if (!removed[inner->label->value] && uses[inner->label->value] > 1) {
-        Match(parent,*b,id,*inner,uses,removed,tests,true);
-        if (removed[b->label->value]) continue;
-      }
       Row(parent).branch=Style::kMatchScope;
       Row(id).branch=Style::kMatchLoop;
       Row(last).branch=Style::kSkipJoin;
@@ -6105,7 +6102,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
     if (!label_uses.empty()) control.TerminalGuards(label_uses);
     if (!label_uses.empty()) {
       control.JoinGuards(label_uses,removed_uses,guard_steps);
-      control.SharedJoins(label_uses,removed_uses,run);
+      control.SharedJoins(label_uses,removed_uses);
     }
     if (!ark_retained_cleanup) control.TailResults();
     control.Guards();
