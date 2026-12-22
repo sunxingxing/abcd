@@ -3613,19 +3613,23 @@ class TreePrinter {
         Boundary({at.id, ++start});
       }
       const auto first = Tree().children[node.first_child + start];
-      if (!row.next_case) {
+      if (!row.next_case || row.trailing_case) {
         Push(std::string_view("}")); Push(Indent{at.depth}); Push(std::string_view("\n"));
       }
-      Push(std::string_view("}")); Push(Indent{at.depth + 1});
-      Push(BlockCursor{at.id, start + 1, at.depth + 2, BlockForm::kList});
-      Push(std::string_view(": {\n"));
-      const auto first_style = Variables().readable.statements[first.value].branch;
-      if (first_style != ReadableBranch::kFallthroughHead &&
-          first_style != ReadableBranch::kFallthroughDispatch) {
+      if (row.next_case) {
+        if (row.trailing_case) Push(std::string_view(": {}"));
+        if (row.default_test) {
+          Push(std::string_view("default"));
+          Push(Indent{at.depth + 1});
+          Push(std::string_view(":\n"));
+        }
         Push(Statement{Variables().readable.continuation[at.id.value], at.depth});
         Push(Indent{at.depth});
         Push(std::string_view("\n"));
       }
+      Push(std::string_view("}")); Push(Indent{at.depth + 1});
+      Push(BlockCursor{at.id, start + 1, at.depth + 2, BlockForm::kList});
+      Push(std::string_view(": {\n"));
       Push(Statement{first, at.depth});
       return;
     }
@@ -4506,8 +4510,11 @@ class TreePrinter {
       }
       if (row.join_previous) Append("  ");
       Push(ElideStatement{node.consequent});
-      Push(DispatchLabel{node.condition,at.depth,!row.join_previous,
-                         rewrite == ReadableBranch::kCaseKey,row.selector_on_right});
+      DispatchLabel dispatch{node.condition,at.depth,!row.join_previous,
+                             rewrite == ReadableBranch::kCaseKey,row.selector_on_right};
+      if (rewrite == ReadableBranch::kFallthroughKey && row.default_test)
+        dispatch.terminal_default = Variables().readable.continuation[node.consequent.value];
+      Push(dispatch);
       return;
     }
     if (rewrite == ReadableBranch::kCaseTail) {

@@ -5053,34 +5053,42 @@ struct StructuredBranches {
     if (tail && !tail->alternate) return refuse("miss_arm",last);
     const auto miss = tail ? JumpOnly(*tail->alternate).value_or(*tail->alternate) : last;
     const auto* outside = Transfer(miss);
-    // The positive block owns its direct miss edge. A terminal
-    // default requires a separate completion placement proof.
-    if (flat && (!outside || tail)) return refuse("dispatch_miss",last);
     const auto count = keys - (tail ? 0U : 1U);
-    auto end = inner;
-    if (outside) {
-      end = outside->target;
-    } else {
-      // A terminal miss has no target. The final key jumps out of
-      // the penultimate region into the last suffix of its parent.
+    const auto* final_key = Branch(run[count-1]);
+    const auto final_jump = final_key ? JumpOnly(final_key->consequent) : std::nullopt;
+    if (!outside) {
       if (!control.Simple(miss)) return refuse("miss_layout",miss);
       if (tail) {
         const auto& facts = control.facts[miss.value];
         if (!control.Get<BlockStmt>(miss) || !facts.terminal || facts.captures_break) return refuse("miss_completion",miss);
       } else if (!control.Get<ReturnStmt>(miss) && !control.Get<ThrowStmt>(miss)) return refuse("miss_completion",miss);
-      const auto* final_key = Branch(run[count-1]);
       if (!final_key) return refuse("final_key",run[count-1]);
-      const auto jump = JumpOnly(final_key->consequent);
-      if (!jump) return refuse("final_transfer",final_key->consequent);
-      end = control.facts[Transfer(*jump)->target.value].parent;
+      if (!final_jump) return refuse("final_transfer",final_key->consequent);
     }
+    // A miss sharing the final landing is an extra incoming edge, not
+    // a jump past the switch. Do not drop the last test even when both
+    // outcomes agree: evaluating its key can have observable effects.
+    const bool common_miss = outside && final_jump &&
+        Transfer(*final_jump)->target == outside->target;
+    const bool skips_actions = outside && !common_miss;
+    const auto end = skips_actions ? outside->target :
+        control.facts[Transfer(*final_jump)->target.value].parent;
     if (!control.Get<BlockStmt>(end)) return refuse("target",end);
     std::pmr::vector<StmtId> exits(run.get_allocator());
     auto current = flat ? arm : inner;
     // Each region must own exactly one contiguous group of entries.
     // Using the full reference count also excludes any outside jumps.
     unsigned pos = 0;
+    bool shared_follow = false;
     for (;;) {
+      // A miss may terminate or enter the last action. If no action
+      // bypasses it either, every normal path reaches the final landing.
+      // Leave the parent and its entire suffix in place, including any
+      // unrelated labels, declarations and cleanup in that suffix.
+      if (!skips_actions && pos == count && current == end && exits.empty()) {
+        shared_follow = true;
+        break;
+      }
       const auto* body = control.Get<BlockStmt>(current);
       if (!body || !body->label || body->child_count < 2 || !control.Simple(current) ||
           !control.facts[current.value].plain_scope || removed[body->label->value]) return refuse("region",current);
@@ -5099,17 +5107,21 @@ struct StructuredBranches {
       }
       run.push_back(current);
       if (pos == count) {
-        if (current != end || entries != exits.size() + (outside ? 1U : 0U) ||
-            (outside && !control.ExitTo(miss,current))) return refuse("miss_census",current);
+        if (current != end || entries != exits.size() + unsigned(skips_actions) ||
+            (skips_actions && !control.ExitTo(miss,current))) return refuse("miss_census",current);
         break;
       }
-      if (current == end || entries > count - pos) return refuse("case_census",current);
-      for (unsigned k = 0; k < entries; ++k) {
+      const bool receives_miss = common_miss && current == outside->target;
+      const auto hits = entries - unsigned(receives_miss);
+      if (receives_miss && (!control.ExitTo(miss,current) || hits != count - pos))
+        return refuse("miss_census",current);
+      if (current == end || !hits || hits > count - pos) return refuse("case_census",current);
+      for (unsigned k = 0; k < hits; ++k) {
         const auto item = run[pos++];
         const auto* match = Branch(item);
         if (!match || (match->alternate && item != last) || !control.Simple(item) ||
             (item != head && Selector(*match) != key)) return refuse("case_key",item);
-        const auto jump = JumpOnly(match->consequent);
+        const auto jump = item == run[count-1] ? final_jump : JumpOnly(match->consequent);
         if (!jump || !control.ExitTo(*jump, current)) return refuse("case_transfer",item);
         // Replace the consumed key with its verified edge in scratch.
         // Its owning test remains available via the lexical index.
@@ -5117,7 +5129,9 @@ struct StructuredBranches {
       }
       current = control.facts[current.value].parent;
     }
-    if (run.size() - keys < 3U + unsigned(flat) || !control.Get<BlockStmt>(control.facts[current.value].parent)) return refuse("envelope",current);
+    const auto actions = run.size() - keys - unsigned(flat);
+    if (actions + unsigned(shared_follow) < 3 ||
+        !control.Get<BlockStmt>(control.facts[run.back().value].parent)) return refuse("envelope",current);
     if (!flat) plan[head.value].branch = Style::kFallthroughHead;
     plan[head.value].selector_on_right = CaseSelectorOnRight(tree,test->condition);
     if (outside) {
@@ -5125,7 +5139,9 @@ struct StructuredBranches {
     } else {
       plan[miss.value].branch = Style::kFallthroughDefault;
       plan[head.value].default_test = true;
-      control.Link(head,miss);
+      // A positive head can also own another key in its first group.
+      // Its eliminated jump arm has a distinct slot for the default.
+      control.Link(flat ? test->consequent : head,miss);
     }
     for (auto edge : exits) plan[edge.value].branch = Style::kSwitchExit;
     pos = 0;
@@ -5135,12 +5151,17 @@ struct StructuredBranches {
       auto& row = plan[region.value];
       const bool dispatch_group = region == arm;
       row.branch = dispatch_group ? Style::kFallthroughDispatch : Style::kFallthroughCases;
-      row.next_case = i + 1 < run.size();
+      row.trailing_case = shared_follow && i + 1 == run.size();
+      row.next_case = i + 1 < run.size() || row.trailing_case;
       removed[label] = uses[label];
       if (!row.next_case) break;
-      // The group jumping past this region names the next suffix.
-      control.Link(dispatch_group ? arm : run[i + 1], control.GuardTest(run[pos]));
-      for (unsigned k = 0; k < uses[label]; ++k) {
+      // The region owns its outgoing group even when there is no
+      // enclosing action block to carry an incoming link.
+      control.Link(region,control.GuardTest(run[pos]));
+      const bool receives_miss = common_miss && region == outside->target;
+      row.default_test = receives_miss && !row.trailing_case;
+      const auto hits = uses[label] - unsigned(receives_miss);
+      for (unsigned k = 0; k < hits; ++k) {
         const auto jump = run[pos++];
         const auto item = control.GuardTest(jump);
         plan[jump.value].omit_break = true;
@@ -5148,7 +5169,7 @@ struct StructuredBranches {
         entry.branch = Style::kFallthroughKey;
         entry.selector_on_right = CaseSelectorOnRight(tree,Branch(item)->condition);
         entry.join_previous = item != head;
-        entry.grouped_case = k + 1 < uses[label];
+        entry.grouped_case = k + 1 < hits;
         if (entry.grouped_case) control.Link(item, control.GuardTest(run[pos]));
       }
     }

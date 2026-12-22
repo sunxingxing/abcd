@@ -3768,6 +3768,77 @@ void CheckFallthroughCases() {
     direct.statements.push_back({BreakStmt{{8},LabelId{3}},{0}});
     const auto recovered = Print(direct);
     Check(recovered == text);
+    // The first match and all subsequent matches reach the final
+    // action naturally. Only the unmatched path terminates early.
+    auto shared = direct;
+    shared.labels = {{8},{2},{3}};
+    shared.statements[17].statement = BreakStmt{{8},LabelId{0}};
+    std::get<BlockStmt>(shared.statements[8].statement).label = LabelId{0};
+    std::get<BlockStmt>(shared.statements[1].statement).label.reset();
+    shared.expressions.push_back({TreeLiteral{IntegerLiteral{42}},{0}});
+    for (bool throwing : {false,true}) {
+      if (throwing) shared.statements[11].statement = ThrowStmt{{9}};
+      else shared.statements[11].statement = ReturnStmt{ExprId{9}};
+      const auto code = Print(shared);
+      const auto terminal = throwing ? "throw 42;" : "return 42;";
+      const auto final = code.find("case 2: {}");
+      Check(code.find("exit") == std::string::npos && code.find("default:") < code.find(terminal) &&
+            code.find(terminal) == code.rfind(terminal) && code.find(terminal) < code.find("case 0:") &&
+            code.find("case 0:") < code.find("case 1:") && code.find("case 1:") < final &&
+            final < code.rfind("debugger;") && code.find("break;") == std::string::npos);
+    }
+    // The first key now has two distinct outgoing links: another
+    // key at the same landing and a terminating miss.
+    auto grouped = shared;
+    grouped.scopes.push_back({ScopeKind::kBlock,ScopeId{5}});
+    grouped.expressions.push_back({SymbolExpr{{0}},{0}});
+    grouped.expressions.push_back({TreeLiteral{IntegerLiteral{3}},{0}});
+    grouped.expressions.push_back({BinaryExpr{analysis::BinaryOperator::kStrictEqual,{10},{11}},{0}});
+    grouped.statements.push_back({IfStmt{{12},{19},{}},{0}});
+    grouped.statements.push_back({BlockStmt{{9},15,1},{0}});
+    grouped.statements.push_back({BreakStmt{{8},LabelId{0}},{0}});
+    grouped.children.insert(grouped.children.begin()+8,StmtId{18});
+    grouped.children.push_back({20});
+    std::get<BlockStmt>(grouped.statements[8].statement).child_count++;
+    for (unsigned id : {12U,14U,16U})
+      std::get<BlockStmt>(grouped.statements[id].statement).first_child++;
+    const auto labels = Print(grouped);
+    Check(labels.find("default:") < labels.find("throw 42;") &&
+          labels.find("throw 42;") < labels.find("case 0:") &&
+          labels.find("case 0:") < labels.find("case 3:") &&
+          labels.find("case 3:") < labels.find("debugger;") &&
+          labels.find("debugger;") < labels.find("case 1:") &&
+          labels.find("case 1:") < labels.find("case 2: {}") &&
+          labels.find("case 2: {}") != std::string::npos);
+    auto bypass = direct;
+    bypass.statements[7].statement = BreakStmt{{1},LabelId{0}};
+    bypass.statements[11].statement = ReturnStmt{};
+    const auto separate = Print(bypass);
+    Check(separate.find("default:") < separate.find("case 0:") &&
+          separate.find("case 0:") < separate.find("break;") &&
+          separate.find("break;") < separate.find("case 1:") &&
+          separate.find("case 2: {") < separate.rfind("debugger;") &&
+          separate.find("case 2: {}") == std::string::npos);
+    // A direct miss can share the last landing. An earlier break
+    // bypasses the action, so its body must stay inside the switch.
+    bypass.statements[11].statement = BreakStmt{{2},LabelId{1}};
+    bypass.expressions.push_back({TreeLiteral{IntegerLiteral{42}},{0}});
+    bypass.statements[4].statement = ReturnStmt{ExprId{9}};
+    const auto common = Print(bypass);
+    Check(common.find("exit") == std::string::npos &&
+          common.find("case 0:") < common.find("break;") &&
+          common.find("break;") < common.find("case 1:") &&
+          common.find("case 1:") < common.find("case 2:") &&
+          common.find("case 2:") < common.find("default:") &&
+          common.find("default:") < common.find("return 42;") &&
+          common.find("return 42;") == common.rfind("return 42;") &&
+          common.find("return 42;") != std::string::npos);
+    // A miss entering an earlier group cannot be assigned to the last.
+    bypass.statements[11].statement = BreakStmt{{3},LabelId{2}};
+    Inputs interleaved(bypass);
+    interleaved.b.literals.resize(1);
+    Check(BuildReadableStatements(bypass,interleaved.b,interleaved.n,interleaved.l,nullptr)
+          .statements[8].branch != ReadableBranch::kFallthroughDispatch);
     // Crossing two landings would reorder key evaluation or actions.
     std::swap(direct.children[7],direct.children[8]);
     Inputs crossed(direct);
@@ -3796,7 +3867,7 @@ void CheckFallthroughCases() {
     };
     const auto chosen = layout();
     Check(chosen.statements[1].branch == ReadableBranch::kFallthroughCases &&
-          chosen.continuation[2] == StmtId{9} && chosen.continuation[1] == StmtId{10});
+          chosen.continuation[3] == StmtId{9} && chosen.continuation[2] == StmtId{10});
     Check(chosen.statements[13].omit_break && chosen.statements[15].omit_break);
     for (unsigned i = 16; i < 20; ++i) {
       Check(!chosen.statements[i].omit_break);
@@ -3838,7 +3909,7 @@ void CheckFallthroughCases() {
     };
     const auto selected = recover();
     Check(selected.statements[1].branch == ReadableBranch::kFallthroughCases);
-    Check(selected.continuation[2] == StmtId{9} && selected.continuation[1] == StmtId{10});
+    Check(selected.continuation[3] == StmtId{9} && selected.continuation[2] == StmtId{10});
     Check(selected.statements[11].omit_break);
     for (unsigned i = 16; i < 20; ++i) {
       proof.b.omitted[i] = false;
