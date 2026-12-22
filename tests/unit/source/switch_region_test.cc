@@ -40,7 +40,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kNestedSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
-  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kSiblingLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
+  kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kLandingRuns, kBodyLoops, kSiblingLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
   kKeyedReturn, kBreakDiamond, kIndependentReturns,
   kDefaultJoin, kDefaultAfterJoin, kMixedJoins, kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
@@ -285,6 +285,33 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       bind(miss,code.size());
       op(abc::Opcode::kDEBUGGER);
       bind(skip,code.size());
+      continue;
+    }
+    if (targets == Targets::kLandingRuns) {
+      // A(2), B(4), C(1), D(3). B flows into C. A either skips
+      // that run entirely or enters C from outside the run.
+      Check(count == 1 && width == 10);
+      std::vector<std::size_t> edges;
+      for (auto edge : matches) {
+        bind(edge,code.size());
+        op(abc::Opcode::kDEBUGGER);
+        edges.push_back(jump(abc::Opcode::kJMP_IMM16));
+      }
+      bind(edges[0],code.size());
+      bind(edges[1],code.size());
+      op(abc::Opcode::kDEBUGGER);
+      const auto a = jump(abc::Opcode::kJMP_IMM16);
+      for (unsigned j = 2; j < 6; ++j) bind(edges[j],code.size());
+      op(abc::Opcode::kDEBUGGER);
+      if (crossed_alias) bind(a,code.size());
+      bind(edges[6],code.size());
+      op(abc::Opcode::kDEBUGGER);
+      const auto c = jump(abc::Opcode::kJMP_IMM16);
+      for (unsigned j = 7; j < 10; ++j) bind(edges[j],code.size());
+      op(abc::Opcode::kDEBUGGER);
+      if (!crossed_alias) bind(a,code.size());
+      bind(c,code.size());
+      bind(miss,code.size());
       continue;
     }
     if (targets == Targets::kMixedJoins) {
@@ -1073,6 +1100,31 @@ void CheckInteriorConflicts(const abcd::analysis::ValueProgram& graph, const Swi
   }
 }
 void NativeBreakPlacement() {
+  for (bool crossed : {false,true}) for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,10,false,Targets::kLandingRuns,
+                             OperandOrder::kLeft,crossed);
+    const auto control = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *control.switches;
+    const auto& region = proof.regions.front();
+    Check(region.tails.size() == 4 && region.follow);
+    std::array<unsigned,4> hits{};
+    unsigned implicit = 0;
+    for (const auto& port : proof.ports) {
+      const auto& edge = graph.edges[port.edge.value];
+      const auto& from = *proof.blocks[edge.source.value];
+      const auto& to = proof.blocks[edge.target.value];
+      if (from.clause && to && to->tail) ++hits[*to->tail];
+      if (from.tail && port.kind == SwitchPortKind::kFallThrough) {
+        ++implicit;
+        Check(edge.target == region.follow || (to && to->tail && *to->tail == *from.tail+1));
+      }
+    }
+    Check(implicit == 2);
+    Check(hits == (crossed ? std::array<unsigned,4>{2,4,1,3} :
+                             std::array<unsigned,4>{4,1,2,3}));
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
+    VerifiedTree(graph,control,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+  }
   for (bool split : {false,true}) {
     const auto graph = Graph(1,false,split,9,false,Targets::kWeightedJoins);
     const auto control = BuildSwitchControl(graph,UnrelatedConflict());

@@ -568,3 +568,22 @@ A grouped positive head uses its own continuation for the next key and
 its elided consequent's slot for the terminal default. These links are
 published together only after validation. No selector or action is
 copied into a parallel tree.
+
+### Native breaks across independent landing runs
+
+Before assigning switch ports, contract consecutive tails connected by
+an implicit transfer into an ordered run. Preserve the entire run when
+choosing which target can use an unlabelled switch break. The existing
+tail order is topological. The earliest tail predecessor of every member
+must be inside the run or absent. An input to an interior member from
+an earlier run forbids promotion, even when the head is independent.
+A run flowing directly into the switch follow stays last.
+
+Count original clause edges into run heads. Rotate only for a strictly
+larger count, preserving the order within the run and among all other
+tails. Remap physical block owners before constructing ports, so the
+verifier still checks the original targets and edge programs. Ties,
+protected final clauses and backward dependencies retain the existing
+layout. This pass reuses the frontier buffer and takes linear time in
+the owned blocks, outgoing edges and tails. It does not change the
+dispatch, test order, record scheduling or cross-method state.
