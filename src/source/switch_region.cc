@@ -923,19 +923,16 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           has_selection_use(root, join);
     };
     if (exit && selection_join(*exit)) continue;
-    // The first duplicate may be any interior landing, including a
-    // join of joins. It says nothing about the end of the dispatch.
-    // Use ownership hints only when there is no proved continuation.
-    const bool fixed_follow = exit.has_value();
-    std::optional<WorkBlockId> conflict_follow;
-    if (!fixed_follow && owns_conflict) {
+    // Neither the first duplicate nor its lexical stop identifies
+    // the last of several local landings. Discover all dominated joins
+    // from the original edges, including when abrupt arms hide the
+    // postdominator. Only an external stop can supply missing context.
+    if (!exit && owns_conflict) {
       const auto stop = seed.control.current.stop;
       if (stop && stop->origin == ControlOriginKind::kBlock && stop->source < n &&
-          !outside_loop(stop->source))
+          !dom.Dominates({root},{stop->source}) && !dom.Dominates({stop->source},{root}) &&
+          forest.owners[stop->source] == scope)
         exit = WorkBlockId{stop->source};
-      const auto conflict = seed.control.node.source;
-      if (!outside_loop(conflict) && (!exit || !dom.Dominates({exit->value}, {conflict})))
-        conflict_follow = WorkBlockId{conflict};
     }
     const auto region = static_cast<std::uint32_t>(v.proof.regions.size()),
                first = static_cast<std::uint32_t>(v.proof.clauses.size());
@@ -961,12 +958,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           SwitchTest{
               {at}, t.branch, t.comparison, disc, t.match, t.miss, left},
           g.edges[t.match.value].target});
-      if (conflict_follow == v.proof.clauses.back().body) conflict_follow.reset();
       claim(at, {});
       auto miss = g.edges[t.miss.value].target.value;
       const auto candidate = next_test(t, disc);
       if (!candidate) {
-        if (conflict_follow) exit = conflict_follow;
         // Only private inert blocks belong to dispatch. A shared jump
         // can itself be a matched entry or the normal continuation.
         // Claim as we walk so a cycle fails the same ownership check.
@@ -1054,13 +1049,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // Cut only at a real ownership change. Each case and each shared
     // tail owns its dominated interior up to the next such frontier.
     const bool discover = !exit;
-    // A diagnostic stop is not necessarily the last destination. A
-    // genuine outer follow, direct miss or test target stays fixed.
-    const bool movable = discover || (!fixed_follow &&
-        !v.proof.clauses.back().test && std::ranges::none_of(
-            std::span(v.proof.clauses).subspan(first,count),[&](const auto& clause) {
-              return clause.test && g.edges[clause.test->match.value].target == *exit;
-            }));
     bool withdraw = false, terminal_scope = false, mixed = false;
     std::vector<WorkBlockId> tails;
     frontier.clear();
@@ -1115,7 +1103,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         withdraw = true;
         return;
       }
-      if (movable && exit && miss_body != exit->value) {
+      if (discover && exit && miss_body != exit->value) {
         enqueue(exit->value);
         exit.reset();
       }
