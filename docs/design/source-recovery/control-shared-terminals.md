@@ -1077,3 +1077,18 @@ Walk only the retained terminal arms. A nested switch, loop, handler,
 label, pending cleanup or intervening effect blocks inheritance. Never
 infer a break from two adjacent case labels or from matching output
 text. The printer receives the chosen transfer and its arm polarity.
+
+## Depth of a proposed miss path
+
+During the existing sibling walk, combine each moved subtree's decision
+height with the number of preceding miss arms that actually contain it.
+The unchanged prefix has no contribution. Linked bare guards share one
+predicate, so the later term is measured at the first term's level.
+This distinguishes a deep computation before two independent guards
+from the same computation below both guards.
+
+This estimate selects among layouts only. Physical reference accounting,
+declaration checks, exception ownership and eligibility for flat ladders
+are unchanged. When nested choices or protected guards can add depth to
+another list, keep the conservative combined estimate. No extra tree
+traversal or per-statement storage is required.
