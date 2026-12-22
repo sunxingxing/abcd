@@ -113,20 +113,8 @@ template <typename T> void Compare(const std::vector<T>& expected, const std::ve
 // creation sites for CellLifetimes and the independent tree check.
 ForwardCaptureScopeDemand CaptureAnchors(const ExceptionTopology& topology,
     const ExceptionPlan& plan, ForwardCaptureScopeDemand demand, std::vector<WorkBlockId>& projected) {
-  // Both projections publish phase units in original block order before
-  // appending wrappers. Native closes compact that prefix by removing their
-  // private phases. Look up the surviving unit instead of reusing the block ID.
   const auto unit = [&](WorkBlockId block) -> WorkBlockId {
-    const auto& units = topology.mapping.units;
-    const auto at = std::lower_bound(units.begin(), units.end(), block,
-        [](const ExceptionControlUnit& candidate, WorkBlockId wanted) {
-          const auto* phase = std::get_if<PhaseControlUnit>(&candidate);
-          return phase && phase->block < wanted;
-        });
-    Require(at != units.end(), Error::kStructure);
-    const auto* phase = std::get_if<PhaseControlUnit>(&*at);
-    Require(phase && phase->block == block, Error::kStructure);
-    const auto index = static_cast<std::size_t>(at - units.begin());
+    const auto index = ProjectedPhaseUnit(topology.mapping, block).value;
     Require(index < topology.owners.size(), Error::kStructure);
     return {static_cast<std::uint32_t>(index)};
   };
@@ -257,6 +245,7 @@ void ProtocolLoopLayout(const ValueProgram& graph, ControlGraphView view,
   }
   auto forest = std::get<LoopForest>(std::move(discovered));
   if (forest.loops.empty()) {
+    Require(!topology.mapping.loop_scope, Error::kStructure);
     topology.loops.dominance = {};
     return;
   }
@@ -264,7 +253,10 @@ void ProtocolLoopLayout(const ValueProgram& graph, ControlGraphView view,
   topology.loops.owners = std::move(forest.owners);
   if (continuations) topology.loop_exit_constraints = IteratorContinuationConstraints(
       graph, topology.mapping, *continuations);
-  ExtendLoopExitCorridors(view, roots, topology.loops, topology.loop_exit_constraints);
+  const auto& scope = topology.mapping.loop_scope;
+  ExtendLoopExitCorridors(view, roots, topology.loops, topology.loop_exit_constraints,
+      {}, nullptr, scope ? std::optional{scope->header} : std::nullopt);
+  if (scope) VerifyLoopScopeDemand(topology);
   topology.scoped_entries.resize(roots.size());
   for (std::size_t i = 0; i < roots.size(); ++i) {
     topology.scoped_entries[i] = {roots[i], {}};
@@ -322,9 +314,9 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     std::optional<ControlLoopScopeDemand> loop_scope;
     if (scope) {
       if (const auto* demand = std::get_if<ControlLoopScopeDemand>(&*scope)) loop_scope = *demand;
-      Require(!loop_scope || (!protocols && !single_pass && !continuations), Error::kInput);
+      Require(!loop_scope || (!single_pass && !continuations), Error::kInput);
     }
-    auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,continuations):
+    auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,continuations,loop_scope):
         ProjectExceptionControl(graph, regions, exit_mode, loop_scope);
     // The ordinary route may report a multi-exit region for the completion
     // retry. A proposed forwarding tail cannot itself publish ordinary control.
@@ -498,10 +490,10 @@ static std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl
             f->kind == ForOfPlacementError::kWorkLimit ? Error::kWorkLimit : Error::kStructure;
     }
     Require(protocols || !regions.layout.requires_forwarding, Error::kStructure);
-    Require(!control.loop_scope || !protocols, Error::kInput);
-    auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,continuations):
+    Require(!control.loop_scope || !continuations, Error::kInput);
+    auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,continuations,control.loop_scope):
         ProjectExceptionControl(graph, regions, exit_mode, control.loop_scope);
-    if (control.skeleton.forward_regions && protocols && topology.ports.empty()) {
+    if ((control.skeleton.forward_regions || control.loop_scope) && protocols && topology.ports.empty()) {
       const ControlGraphView view{ControlProjection{graph.revision,graph.cfg_revision,topology.blocks,topology.edges}};
       const auto roots = Roots(topology);
       ProtocolLoopLayout(graph, view, topology, roots, continuations.get());

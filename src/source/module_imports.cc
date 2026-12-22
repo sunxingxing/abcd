@@ -19,6 +19,7 @@
 
 #include "abcd/source/string_literal.h"
 #include "member_key.h"
+#include "class_identifier.h"
 
 namespace abcd::source {
 namespace {
@@ -211,21 +212,15 @@ class ImportWriter {
     From(entry.request);
   }
   void ModuleName(std::u16string_view value, abc::EntityOffset offset) {
-    // ModuleExportName accepts IdentifierName (including keywords), not a
-    // binding identifier. Non-ASCII/arbitrary names retain exact escaping.
-    // This spelling choice never changes the private local import alias.
-    switch (ClassifyMemberKey(value)) {
-      case MemberKeySyntax::kIdentifier:
-        for (const auto unit : value) {
-          const char ch = static_cast<char>(unit);
-          Text({&ch, 1});
-        }
-        break;
-      case MemberKeySyntax::kQuoted:
-        ConcurrentPrint::QuotedModuleName();
-        Literal(value, offset);
-        break;
+    // IdentifierName includes keywords and checked Han names. Only
+    // arbitrary strings require quoted module syntax. Local bindings
+    // continue to use the independently chosen private aliases.
+    if (ClassifyMemberKey(value) == MemberKeySyntax::kIdentifier || HanIdentifier(value)) {
+      WriteIdentifier(value, [&](std::string_view text) { Text(text); });
+      return;
     }
+    ConcurrentPrint::QuotedModuleName();
+    Literal(value, offset);
   }
   std::u16string Read(abc::EntityOffset offset) const {
     auto parsed = abc::ReadStringEntity(file_, header_, offset);

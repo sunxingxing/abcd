@@ -66,6 +66,7 @@
 #include "lexical_super.h"
 #include "switch_syntax.h"
 #include "member_key.h"
+#include "class_identifier.h"
 #include "module_default_export.h"
 #include "module_store_plan.h"
 #include "instance_initialization.h"
@@ -541,6 +542,10 @@ class TreePrinter {
     Result().bytes = written_;
     return std::move(result_);
   }
+  TreePrinter& DelayedFields(bool enabled) {
+    delayed_fields_ = enabled;
+    return *this;
+  }
   void CheckStaticBody() {
     const auto* body = std::get_if<BlockStmt>(&Tree().statements[Tree().body.value].statement);
     if (!body || !body->child_count || !Tree().parameters.empty() ||
@@ -733,6 +738,7 @@ class TreePrinter {
     if (!fields && !module && ClassRoot()) PlanCapturedReceivers();
     if (ClassRoot() && class_root_->Constructor() && !fields && !module)
       constructor_ = PlanParameterProjection(Tree(), Initializers(), Names(), scope_);
+    if (Tree().delayed_instance_call) PlanInstanceBoundary();
     if (fields) { members_[current_].printed = true; PushStaticBody(indent); }
     else Push(BeginFunction{});
     Drain();
@@ -749,6 +755,7 @@ class TreePrinter {
     Append("\n");
     current_ = family_->root.value;
     WriteModuleEntryInput();
+    if (Tree().delayed_instance_call) VerifyInstanceBoundary();
     for (const auto& member : members_) if (!member.printed) throw Error::kUnsupportedContext;
     draft_.bytes = written_;
     return std::move(draft_);
@@ -883,7 +890,13 @@ class TreePrinter {
           std::u16string_view(target.names[target.inferred_name->value]).starts_with(prefix) &&
           std::u16string_view(target.names[target.inferred_name->value]).substr(prefix.size()) == expected;
       auto& form = members_[child->member].name;
-      if (inferred) form = FunctionNameForm::kInferred;
+      // An anonymous quoted accessor is always spelled as a method.
+      // Its object printer records the observable name approximation.
+      const bool quoted_accessor = !prefix.empty() && !expected.empty() &&
+          ClassifyMemberKey(expected) == MemberKeySyntax::kQuoted &&
+          target.inferred_name && target.names[target.inferred_name->value].empty() &&
+          !target.self && target.invocation == InvocationForm::kDeclared;
+      if (inferred || quoted_accessor) form = FunctionNameForm::kInferred;
       else if (!target.sendable && std::holds_alternative<NameId>(context)) {
         // A named initializer keeps the original evaluation point and .name.
         // Its new immutable self scope must not hide an outer read or write.
@@ -1419,12 +1432,7 @@ class TreePrinter {
     }
   }
   void Identifier(std::u16string_view name) {
-    // Scope/name validation has already restricted binding identifiers to ASCII.
-    // Property keys outside that subset are emitted as exact UTF-16 strings.
-    for (const auto unit : name) {
-      const char byte = static_cast<char>(unit);
-      Append(std::string_view(&byte, 1));
-    }
+    WriteIdentifier(name, [&](std::string_view text) { Append(text); });
   }
   void Key(std::u16string_view name) {
     if (IsSourceIdentifier(name)) Identifier(name);
@@ -1555,11 +1563,10 @@ class TreePrinter {
     Expression(node);
   }
   void Expression(NewTargetExpr) {
-    // `new.target` is a syntax error at module top level, and Ark evaluates the
-    // module entry with new.target undefined (SourceTextModule::Evaluate), so
-    // its exact value prints as `(void 0)`. Script bodies keep the refusal.
+    // Top-level new.target is invalid source syntax. Both module evaluation
+    // and EcmaVM::CommonInvokeEcmaEntrypoint pass undefined as newTarget.
+    // CheckScriptBody has already verified the script entry certificate.
     if (ProgramBody()) {
-      if (script_body_) throw Error::kUnsupportedContext;
       Append("(void 0)"); return;
     }
     Append("new.target");
@@ -1997,6 +2004,13 @@ class TreePrinter {
       Push(EndStaticField{depth_ - 1});
       // Returning a value from the wrapper does not use field NamedEvaluation.
       // The ordinary expression projection retains the actual function name.
+      Push(ExpressionOperand{node.value, {ExpressionGrammar::kAssignmentValue}});
+      return;
+    }
+    if (delayed_fields_) {
+      const auto* key = std::get_if<NameId>(&node.key);
+      if (!key || !instance_fields_) throw Error::kUnsupportedContext;
+      Append("this["); Quoted(Tree().names[key->value]); Append("] = ");
       Push(ExpressionOperand{node.value, {ExpressionGrammar::kAssignmentValue}});
       return;
     }
@@ -2885,7 +2899,14 @@ class TreePrinter {
         return;
       }
       const auto& name = Tree().names[property.key->value];
-      if (ClassifyObjectKey(name) == MemberKeySyntax::kIdentifier) Identifier(name);
+      if ((property.kind == ObjectPropertyKind::kGetter || property.kind == ObjectPropertyKind::kSetter) &&
+          method.inferred_name && method.names[method.inferred_name->value].empty() &&
+          !name.empty() && ClassifyMemberKey(name) == MemberKeySyntax::kQuoted) {
+        // A literal accessor keeps its home object, key and receiver. A JS
+        // consumer can still observe an inferred name via the descriptor.
+        Result().approximate = true;
+        Quoted(name);
+      } else if (ClassifyObjectKey(name) == MemberKeySyntax::kIdentifier) Identifier(name);
       else { Append("["); Quoted(name); Append("]"); }
       if (retain_name) Append(": ");
       const auto parent = current_; current_ = child->member;
@@ -5569,6 +5590,50 @@ class TreePrinter {
       if (found != enums_.end() && found->second.computed) WriteEnum(found->second, depth_);
     }
   }
+  std::optional<abc::CodeOffset> WorkingPc(TreeOriginId id) const {
+    const auto& origin = Tree().origins[id.value];
+    if (const auto* site = std::get_if<OriginalSite>(&origin)) return site->pc;
+    if (const auto* site = std::get_if<ElidedOrigin>(&origin)) return site->pc;
+    return {};
+  }
+  void PlanInstanceBoundary() {
+    if (!ClassRoot() || !class_root_->InstanceInitializer() || !retain_family_positions_ ||
+        Tree().callable != CallableKind::kBaseConstructor || Tree().ImplicitConstructor())
+      throw Error::kUnsupportedContext;
+    const auto call = *Tree().delayed_instance_call;
+    for (const auto& anchor : Tree().anchors) {
+      if (WorkingPc(anchor.origin) != call) continue;
+      const auto* position = std::get_if<BlockBoundary>(&anchor.position);
+      if (!position || position->block != Tree().body) throw Error::kUnsupportedContext;
+      instance_boundary_ = position->index;
+      return;
+    }
+    // A pure nop may have been removed before the anchor census.
+    const auto& body = std::get<BlockStmt>(Tree().statements[Tree().body.value].statement);
+    for (std::uint32_t i = 0; i < body.child_count; ++i) {
+      const auto id = Tree().children[body.first_child + i];
+      if (WorkingPc(Tree().statements[id.value].origin) > call) {
+        instance_boundary_ = i;
+        return;
+      }
+    }
+    throw Error::kUnsupportedContext;
+  }
+  void VerifyInstanceBoundary() {
+    // Binding recovery may inline a prefix into a later expression.
+    // Reject such a projection even if the raw block cut was legal.
+    if (!instance_invocation_) throw Error::kUnsupportedContext;
+    const auto call = *Tree().delayed_instance_call;
+    for (std::size_t i = 0; i < Tree().expressions.size(); ++i) {
+      const auto span = Result().expressions[i];
+      if (span.begin == span.end) continue;
+      const auto pc = WorkingPc(Tree().expressions[i].origin);
+      if (!pc) continue;
+      if ((*pc < call && span.end > instance_invocation_->begin) ||
+          (*pc > call && span.begin < instance_invocation_->end))
+        throw Error::kUnsupportedContext;
+    }
+  }
   void Run(BlockCursor at) {
     const auto private_scope = ScriptPrivateBlock(at);
     if (!generator_method_body_ && generator_invocation_cut_ && ClassRoot() && at.id == Tree().body &&
@@ -5584,6 +5649,12 @@ class TreePrinter {
         Push(BlockCursor{at.id, at.index + 1, at.depth, at.form, at.predicate_cases});
         return;
       }
+    }
+    if (instance_boundary_ == at.index && ClassRoot() && at.id == Tree().body) {
+      if (instance_invocation_ || at.form != BlockForm::kBraced) throw Error::kUnsupportedContext;
+      const auto begin = written_;
+      Run(Indent{at.depth + 1}); Append("this.#initializeFields();\n");
+      instance_invocation_ = GeneratedRange{begin, written_};
     }
     const auto tail = Loops().tail_starts[at.id.value];
     const auto end = Variables().readable.statements[at.id.value].Detached() &&
@@ -5913,6 +5984,9 @@ class TreePrinter {
   // for the rest of the body. An earlier observation or escaping closure can
   // see the empty cell. Nested families must also pass VerifyReceiverCaptures.
   void PlanCapturedReceivers() {
+    // A raw generator resumes in a separate function* with its own this.
+    // Keep the capture and its arrow reads tied to the wrapper receiver.
+    if (Tree().generator_invocation_end && !IsGeneratorCallable(Tree().callable)) return;
     const auto& tree = Tree();
     const auto* original = Original();
     if (tree.closure_captures.empty() || family_->members.size() < 2 ||
@@ -6325,6 +6399,9 @@ class TreePrinter {
   std::optional<ExprId> static_prelude_field_;
   std::vector<std::optional<StmtId>> static_declarations_,static_declaration_heads_,static_declaration_next_;
   bool instance_fields_ = false;
+  bool delayed_fields_ = false;
+  std::optional<std::uint32_t> instance_boundary_;
+  std::optional<GeneratedRange> instance_invocation_;
   bool initializer_captures_ = false;
   PrintMember direct_{scratch_};
   std::pmr::vector<PrintMember> members_{&scratch_};
@@ -6392,7 +6469,7 @@ static std::variant<PrintedFunction, TreePrintFailure> PrintFields(
     const CaptureCells* captures, const ClassCaptureDestination* parent, const FunctionContext* owner,
     const analysis::IndexedSendableLiteral* static_types = nullptr,
     const ClassNames* prepared = nullptr, ConcurrentReferenceProof* concurrent = nullptr,
-    const PrivateFieldPrintScope* private_scope = nullptr) {
+    const PrivateFieldPrintScope* private_scope = nullptr, bool delayed = false) {
   TreePrintTrace trace;
   TreePrintLocationScope location(tree);
   try {
@@ -6418,7 +6495,7 @@ static std::variant<PrintedFunction, TreePrintFailure> PrintFields(
       return Error::kUnsupportedContext;
     }
     auto result = TreePrinter(tree, output, scope, original, concurrent, prepared)
-        .Direct(false, true, indent, {}, instance, captures != nullptr, static_types, private_scope);
+        .DelayedFields(delayed).Direct(false, true, indent, {}, instance, captures != nullptr, static_types, private_scope);
     if (!tree.modules.empty()) result.module_binding = PrintedFunction::ModuleBinding{*record, scope->module_enclosure->Owner()};
     return result;
   } catch (const TreePrintFailure& failure) { return failure;
@@ -6587,7 +6664,8 @@ std::optional<PrivateFieldPrintScope> ClassPrivatePrintScope(const ClassTree& tr
   const auto pc = tree.creation.original_pc.value_or(tree.creation.pc);
   const PrivateFieldOwner owner{tree.creation.creator, pc};
   const auto count = initializer->private_field_count;
-  if (!count || tree.sendable) throw Error::kUnsupportedContext;
+  if (tree.sendable || (!count && (!tree.installed_methods || tree.installed_methods->table->methods.empty())))
+    throw Error::kUnsupportedContext;
   ordinals.reserve(count);
   const auto collect = [&](const ClassFieldBody& fields, ClassInitializerKind kind) {
     const auto* creation = fields.context.CreationSite();
@@ -6624,7 +6702,7 @@ std::optional<PrivateFieldPrintScope> ClassPrivatePrintScope(const ClassTree& tr
     throw Error::kUnsupportedContext;
   if (tree.installed_methods) {
     for (const auto& method : tree.installed_methods->table->methods) {
-      if (method.slot.value <= ordinals.back()) throw Error::kUnsupportedContext;
+      if (!ordinals.empty() && method.slot.value <= ordinals.back()) throw Error::kUnsupportedContext;
       ordinals.push_back(method.slot.value);
     }
   }
@@ -6747,9 +6825,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     if (form == ClassPrintForm::kExpression) { append("({["); quoted(tree.name); append("]: class {\n"); }
     else if (form == ClassPrintForm::kNamedExpression || form == ClassPrintForm::kBareNamedExpression || form == ClassPrintForm::kDeclaration) {
       append(form == ClassPrintForm::kNamedExpression ? "(class " : "class ");
-      for (const auto unit : tree.name) {
-        const char byte = static_cast<char>(unit); append(std::string_view(&byte,1));
-      }
+      WriteIdentifier(tree.name, append);
       append(" {\n");
     }
     else if (form == ClassPrintForm::kInferredExpression) append("class {\n");
@@ -6816,6 +6892,10 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         append(";\n");
       }
     }
+    const auto& constructor = tree.constructor->Family();
+    const bool delayed = constructor.members[constructor.root.value].tree.delayed_instance_call.has_value();
+    if (delayed && (!tree.instance_fields || tree.sendable || private_scope || tree.installed_methods))
+      throw Failure::kUnsupportedContext;
     member(*tree.constructor);
     const auto omitted_header = [&](const ClassTreeContext& context, abc::EntityOffset failed) {
       // The creation occurrence owns placement, property key, callable kind and
@@ -6967,6 +7047,34 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         if (error == TreeGlobalError::kWorkLimit) throw Failure::kWorkLimit;
         throw Failure::kUnsupportedContext;
       }
+      const bool defer = instance && delayed;
+      if (defer) {
+        // The prefix proof forbids escape of this. Declare only plain,
+        // static-name public data slots on the fresh receiver. No getter,
+        // computed key or initializer may observe the predeclared slots.
+        // The private method retains the initializer's own lexical scope.
+        const auto& fields = body.Tree();
+        if ((body.Family() && body.Family()->members.size() != 1) || fields.self || fields.class_scope) throw Failure::kUnsupportedContext;
+        std::vector<bool> receivers(fields.expressions.size());
+        for (const auto& expression : fields.expressions) {
+          const auto* field = std::get_if<FieldDefinitionExpr>(&expression.expression);
+          if (!field) continue;
+          const auto* key = std::get_if<NameId>(&field->key);
+          if (!key || !std::holds_alternative<ThisExpr>(fields.expressions[field->receiver.value].expression))
+            throw Failure::kUnsupportedContext;
+          receivers[field->receiver.value] = true;
+          for (std::size_t i = 0; i <= indent; ++i) append("  ");
+          append("["); quoted(fields.names[key->value]); append("];\n");
+        }
+        for (std::size_t i = 0; i < fields.expressions.size(); ++i)
+          if (std::holds_alternative<ThisExpr>(fields.expressions[i].expression) && !receivers[i])
+            throw Failure::kUnsupportedContext;
+        for (std::size_t i = 0; i <= indent; ++i) append("  ");
+        append("#initializeFields() {\n");
+        // Private helper reflection on Ark differs from native fields.
+        result.approximate = true;
+        result.javascript_only = true;
+      }
       if (const auto* family = body.Family()) {
         if (const auto* captures = body.Captures()) {
           if (!parent) throw Failure::kUnsupportedContext;
@@ -6979,8 +7087,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         }
         auto positions = TreePrinter(*family, output,
             nullptr, globals, prepared, nullptr, concurrent,
-            initializer->private_class && private_scope ? &*private_scope : nullptr).Draft(
-                indent + 1, false, {}, false, true, instance, body.Captures() != nullptr, static_types);
+            initializer->private_class && private_scope ? &*private_scope : nullptr).DelayedFields(defer).Draft(
+                indent + 1 + defer, false, {}, false, true, instance, body.Captures() != nullptr, static_types);
         const auto offset = result.bytes;
         append_member(positions);
         for (const auto& member : positions.members) {
@@ -6996,9 +7104,9 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         // name inventory. Borrow its variable projection and capture names.
         const auto* field_names = instance && !body.Captures() ? nullptr : prepared;
         auto printed = PrintFields(single.tree, output,
-            indent + 1, globals, single.record, single.flow.original.get(), instance,
+            indent + 1 + defer, globals, single.record, single.flow.original.get(), instance,
             body.Captures(), parent, &body.context, static_types, field_names, concurrent,
-            initializer->private_class && private_scope ? &*private_scope : nullptr);
+            initializer->private_class && private_scope ? &*private_scope : nullptr, defer);
         if (const auto* error = std::get_if<TreePrintFailure>(&printed)) throw *error;
         auto positions = std::get<PrintedFunction>(std::move(printed));
         positions.enclosing_offset = result.bytes;
@@ -7010,6 +7118,10 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           auto& destination = instance ? result.instance_fields : result.initializer;
           destination = std::move(positions);
         }
+      }
+      if (defer) {
+        for (std::size_t i = 0; i <= indent; ++i) append("  ");
+        append("}\n");
       }
     };
     if (tree.initializer) fields(*tree.initializer, false);

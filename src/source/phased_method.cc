@@ -740,10 +740,26 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
     const auto* after = site.after_transition.Fixed();
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
     const auto head = topology.before[site.phase.value];
-    if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead || !head) return {};
+    if (!cell || !head) return {};
     const auto ordinary = topology.environments->Resolve(*head, cell->address);
     const auto* binding = std::get_if<LexicalBinding>(&ordinary);
     if (!binding) return {};
+    if (cell->kind != EnvironmentFrameAccessKind::kRead) {
+      // Re-entering a loop can reach a fresh local write with a varying
+      // outer chain. A read selector cannot redirect a store. Keep the
+      // checked ordinary binding only as an explicit approximation from
+      // the join, never as an exact replay or a truncated read prefix.
+      if (cell->kind == EnvironmentFrameAccessKind::kWrite && before && !after &&
+          entry_frames.coverage == EntryFrameCoverage::kModuleChain &&
+          cell->address.depth.value < before->locals &&
+          std::holds_alternative<EnvironmentId>(binding->environment)) {
+        const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
+        gap = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address,
+            PhasedCaptureGapKind::kFrameSelection};
+        gap->approximate_from_join = true;
+      }
+      return {};
+    }
     if (!before || !after ||
         cell->address.depth.value < after->locals) {
       // A varying physical selection supplies no value proof. A verified
@@ -966,8 +982,7 @@ std::variant<std::uint64_t, ExceptionControlError> PhasedBody::RetryLexicalScope
     const abc::MethodBody& body, LexicalScopeDemand scope) {
   using Error = ExceptionControlError;
   try {
-    if (continuation_ ||
-        (storage_->protocols && std::holds_alternative<ControlLoopScopeDemand>(scope)))
+    if (continuation_)
       return Error::kStructure;
 
     const auto* protocols = storage_->protocols ? &*storage_->protocols : nullptr;
@@ -1963,6 +1978,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         std::vector<IteratorRegionCandidate> regions;
       };
       std::optional<MixedAdvanceContext> mixed_advance;
+      // Only the method whose native construction failed may request
+      // a physical replay. Other family members retain their native surface.
+      const auto surface = iterator_surface.ForMethod(context.Target());
+      bool explicit_steps = surface == IteratorSurface::kReplay;
       bool try_ark_iteration=false;
       bool acquisition=false;
       if(binding && ExternalExceptionNoHole(context.Identity().contract)==ExternalExceptionPolicy::kNoHoleV1) {
@@ -1973,8 +1992,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       // The checked rest replay preserves a write in IteratorStep's handler.
       // A host with exact iterator operations can retain those physical
       // boundaries. Native for-of would close on the same write failure.
-      const bool explicit_rest = acquisition && raw_rest && iterator_surface == IteratorSurface::kAllowHost;
-      if(acquisition && !explicit_rest) {
+      const bool explicit_rest = acquisition && raw_rest && surface == IteratorSurface::kAllowHost;
+      if(acquisition && !explicit_rest && !explicit_steps) {
         auto resolved=ResolveIteratorKeys({binding->file,binding->header,binding->index},context.Target(),imported.graph);
         auto* keys=std::get_if<IteratorKeys>(&resolved);
         if(!keys)return std::visit([](const auto& failure) {
@@ -1990,7 +2009,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
               *keys,*scan,context.Identity().contract,native_entries);
           if(auto* summary=std::get_if<CloseCompletionSummary>(&analyzed)) {
             if(!summary->mixed_advances.empty()) {
-              try_ark_iteration=iterator_surface==IteratorSurface::kNative &&
+              try_ark_iteration=surface==IteratorSurface::kNative &&
                   std::ranges::all_of(summary->mixed_advances,[&](const auto& advance) {
                     return SupportsArkAdvance(advance,context.Identity().contract);
                   });
@@ -2011,16 +2030,24 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                   failure.kind==CloseCompletionError::kResourceLimit || failure.kind==CloseCompletionError::kWorkLimit)
                 return PhaseError(failure,Error::kControl);
             }
-          } else if(const auto& failure=std::get<CloseCompletionFailure>(analyzed);
-              failure.kind==CloseCompletionError::kResourceLimit || failure.kind==CloseCompletionError::kWorkLimit)
-            return PhaseError(failure,Error::kControl);
+          } else {
+            const auto& failure = std::get<CloseCompletionFailure>(analyzed);
+            if (failure.kind == CloseCompletionError::kResourceLimit ||
+                failure.kind == CloseCompletionError::kWorkLimit) return PhaseError(failure,Error::kControl);
+            // Finite, unrolled advances may continue even after done. They
+            // have no loop header and are not equivalent to destructuring.
+            // Replay their original calls and handlers under explicit host
+            // bindings, without installing a native protocol certificate.
+            explicit_steps = surface == IteratorSurface::kAllowHost && failure.derivation &&
+                failure.derivation->kind == CloseEntryError::kLoop;
+          }
         } else return PhaseError(std::get<IteratorScanFailure>(scanned),Error::kControl);
       }
       auto omission_refusal = frame_omission_refusal;
       // Embeddings with exact raw-operation bindings can choose explicit
       // iteration. Ordinary publication proves the pinned Ark lowering.
-      const bool explicit_iteration = explicit_rest ||
-          (mixed_advance && iterator_surface == IteratorSurface::kAllowHost);
+      const bool explicit_iteration = explicit_rest || (acquisition && explicit_steps) ||
+          (mixed_advance && surface == IteratorSurface::kAllowHost);
       const auto exit_mode = acquisition && !explicit_iteration ? TryExitMode::kSingleContinuation : TryExitMode::kLexical;
       auto controlled = BuildExceptionControl(body, imported.graph, input, regions,
           protocols ? &*protocols : nullptr, {}, {}, exit_mode);
@@ -2047,7 +2074,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           // The collector replay already established the Set completion and
           // its handler. Identify the failed close inside that collector,
           // even if the enclosing control region starts at an earlier action.
-          if (result.kind == Error::kControl && iterator_surface == IteratorSurface::kNative && raw_rest &&
+          if (result.kind == Error::kControl && surface == IteratorSurface::kNative && raw_rest &&
               close && close->kind == CloseCompletionError::kCompletion && close->derivation &&
               raw_rest->begin < raw_rest->store && raw_rest->store < raw_rest->end) {
             const auto original_pc = [](const SemanticInstruction& instruction) {

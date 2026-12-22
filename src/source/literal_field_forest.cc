@@ -10,6 +10,7 @@
 #include "effect_order.h"
 #include "derived_native_protocol.h"
 #include "evaluation_aliases.h"
+#include "evaluation_failure.h"
 #include "evaluation_sequence.h"
 #include "literal_event_view.h"
 #include "logical_evaluation.h"
@@ -142,11 +143,9 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
         parent[i] = literals.events[i]->allocation;
     }
   }
-  if (plan.literals && !plan.logical_objects.empty() &&
-      std::any_of(plan.literals->objects.begin(), plan.literals->objects.end(), [&](const auto& object) {
-        const auto id = object.allocation.value;
-        return plan.logical_objects[id] && plan.operations[id].kind == EvaluationKind::kPhiInput;
-      })) for (const auto& object : plan.literals->objects) {
+  // An inline construction may be the only nested object in the
+  // forest. Its definitions must not depend on an unrelated phi arm.
+  if (plan.literals && !plan.logical_objects.empty()) for (const auto& object : plan.literals->objects) {
     const auto id = object.allocation;
     const auto kind = plan.operations[id.value].kind;
     // These definitions already belong to a verified construction in the
@@ -809,7 +808,13 @@ void VerifyLiteralFieldForests(const ValueProgram& graph,
     return;
   }
   const auto expected = Derive(graph, plan);
-  Require(expected == plan.literal_fields);
+  if (expected != plan.literal_fields) {
+    const auto mismatch = std::ranges::mismatch(plan.literal_fields.objects, expected.objects);
+    const auto& stale = mismatch.in1 == plan.literal_fields.objects.end()
+        ? plan.literal_fields.objects.front() : *mismatch.in1;
+    throw EvaluationFailure{EvaluationError::kOwnership,
+        EvaluationAt(graph, plan, stale.allocation, EvaluationObligation::kProjection)};
+  }
 }
 
 SavedLiteralFieldPrefixes::~SavedLiteralFieldPrefixes() {

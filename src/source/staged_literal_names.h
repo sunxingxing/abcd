@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_STAGED_LITERAL_NAMES_H_
 #define ABCD_SOURCE_STAGED_LITERAL_NAMES_H_
 
+#include "private_literal_steps.h"
 #include <algorithm>
 #include <string_view>
 #include "expression_constants.h"
@@ -26,6 +27,16 @@ inline bool CheckStagedLiteralNames(const LiteralPlan& plan,
     // Indexed commits publish only as independently verified native arrays,
     // never the buffered-object assignment projection checked below.
     if (object.indexed_first) continue;
+    if (object.requires_native) {
+      if (object.allocation.value >= constants.operations.size()) return false;
+      if (const auto* buffer = std::get_if<AggregateConstant>(&constants.operations[object.allocation.value])) {
+        if (buffer->kind != AggregateKind::kObject || buffer->first > constants.properties.size() ||
+            buffer->count > constants.properties.size() - buffer->first) return false;
+        for (const auto& property : constants.properties.subspan(buffer->first, buffer->count))
+          if (!std::holds_alternative<TreeLiteral>(property.value)) return false;
+      }
+      continue;
+    }
     if (object.allocation.value >= constants.operations.size()) return false;
     const auto* buffer = std::get_if<AggregateConstant>(&constants.operations[object.allocation.value]);
     if (!buffer || buffer->kind != AggregateKind::kObject || buffer->first > constants.properties.size() ||

@@ -9,12 +9,15 @@
 
 namespace abcd::analysis { struct ValueProgram; }
 namespace abcd::source {
+struct MemberDefinitionSite;
 class ClosurePublication {
  public:
   [[nodiscard]] bool Initializes(const analysis::LocalAccessPlan&, analysis::InstructionId,
                                  analysis::LocalCellId) const;
  private:
   friend class ScopeFacts;
+  const analysis::ValueProgram* graph_ = nullptr;
+  std::span<const MemberDefinitionSite> definitions_;
   analysis::InstructionId creation_{};
   std::optional<analysis::InstructionId> store_;
 };
@@ -127,7 +130,8 @@ class ScopeFacts {
   ScopeFacts(const analysis::SemanticMethod& method, const analysis::EnvironmentFlow& environments,
       const analysis::LocalAccessPlan& locals, const analysis::DefinedCaptures& defined,
       analysis::ClosureWrites writes) : input_(NormalScopeFacts(method, environments, locals, defined, writes)) {}
-  [[nodiscard]] ScopeFacts ForCreation(const analysis::ValueProgram&, analysis::InstructionId) const;
+  [[nodiscard]] ScopeFacts ForCreation(const analysis::ValueProgram&, analysis::InstructionId,
+      std::span<const MemberDefinitionSite> definitions = {}) const;
   explicit ScopeFacts(ExceptionScopeFacts input) : input_(input) {}
   [[nodiscard]] std::variant<CaptureCell, ScopeError> Rebase(
       analysis::InstructionId site, analysis::CapturedSlot capture, analysis::CaptureDomain domain,

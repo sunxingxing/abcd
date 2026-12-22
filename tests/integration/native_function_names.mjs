@@ -21,13 +21,23 @@ let mutations=0;
 const snapshots = emit('--snapshot-names').trim().split('\n').map(JSON.parse);
 assert.equal(snapshots.length, 150);
 const methods = emit('--method-names').trim().split('\n').map(JSON.parse);
-assert.equal(methods.length, 36);
+assert.equal(methods.length, 37);
+assert.equal(methods.filter(row => row.callable === 'setter').length, 1);
 for (const {source, key, name, callable} of methods) {
   const context = vm.createContext({});
   const factory = vm.runInContext(source, context);
   const object = factory();
   assert.deepEqual(Reflect.ownKeys(object), [key]);
   assert.equal(Object.getPrototypeOf(object), vm.runInContext('Object.prototype', context));
+  if (callable === 'setter') {
+    const descriptor = Object.getOwnPropertyDescriptor(object, key);
+    assert.equal(descriptor.get, undefined);
+    assert.equal(descriptor.set.name, 'set ' + key);
+    assert.equal(descriptor.set.length, 1);
+    const receiver = {};
+    assert.equal(Reflect.apply(descriptor.set, receiver, [1]), receiver);
+    continue;
+  }
   const method = object[key];
   assert.deepEqual(Object.getOwnPropertyDescriptor(object, key), {
     value: method, writable: true, enumerable: true, configurable: true,

@@ -466,8 +466,10 @@ void KeepCloseSuccessors(ExceptionTopology& topology) {
 }
 }  // namespace
 ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const ExceptionPlan& regions,
-    const PhasedValueInput& input, const VerifiedProtocolRegionOwnership& owner, std::shared_ptr<const IteratorContinuationProof> continuations) {
+    const PhasedValueInput& input, const VerifiedProtocolRegionOwnership& owner, std::shared_ptr<const IteratorContinuationProof> continuations,
+    std::optional<ControlLoopScopeDemand> loop_scope) {
   auto base = BuildProtocolTopology(graph, regions, input, owner, std::move(continuations));
+  base.topology.mapping.loop_scope = loop_scope;
   // The phase/edge indexes already died. The enclosure extends this owned
   // topology and admits any old/new reserve overlap.
   if (base.compose_enclosures) {

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "class_identifier.h"
 #include "../phase_arena.h"
 #include "source_variables.h"
 #include "class_names.h"
@@ -177,7 +178,8 @@ class NamePlan {
       const auto name = candidates_[i].Name();
       if (names_.empty() || Less(names_.back(), name)) Grow(names_, name);
       candidates_[i].group = names_.size() - 1;
-      candidates_[i].named = IsSourceIdentifier(name);
+      const auto* cls = candidates_[i].definition;
+      candidates_[i].named = cls && cls->class_self ? ClassBindingIdentifier(name) : IsSourceIdentifier(name);
     }
     heads_.resize(names_.size());
     for (const auto& view : trees_) {

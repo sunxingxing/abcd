@@ -1811,6 +1811,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         }
       }
     }
+    // A complete child forwarding its own phi needs a sealed expression.
+    // Discovery can propose that fusion, but after rollback the child still
+    // owns ordinary edge copies. Keep the enclosing decision as a statement.
+    const auto can_forward = [&](const auto& arm) {
+      return !arm.child || arm.suffix || !arm.incoming || evaluation.logical_values.empty() ||
+          SelectionPrefixAvailable(evaluation, result[*arm.child].branch, construction_mode);
+    };
+    if (!can_forward(yes) || !can_forward(no)) continue;
     const auto leaves = (yes.child && !yes.incoming ? leaf_counts[*yes.child] : 1) +
         (no.child && !no.incoming ? leaf_counts[*no.child] : 1);
     auto dependency = branch_id;

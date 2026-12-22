@@ -92,6 +92,21 @@ void CheckInitializerScope() {
 }  // namespace
 int main() {
   CheckInitializerScope();
+  Fixture entry(3);
+  auto& ops = entry.graph.ops;
+  ops[0].operation = ValueEnvironmentPush{1, {}};
+  ops[0].use_count = 0;
+  ops[1].operation = ValueLexicalStore{{{0}, {0}}};
+  ops[1].normal = LanguageEffect::kEnvironmentRead | LanguageEffect::kLexicalWrite;
+  std::get<ValueGlobalWrite>(ops[2].operation).operation = GlobalOp::kWriteVar;
+  const auto script = [&] {
+    return BuildScriptScope(entry.graph, entry.constants, {7}, {42}, SourceContract::kLanguageSourceV9);
+  };
+  Check(std::holds_alternative<ScriptScope>(script()));
+  std::get<ValueLexicalStore>(ops[1].operation).address.depth = {1};
+  Check(std::get<ScriptScopeError>(script()) == ScriptScopeError::kOrder);
+  ops[1].operation = ValueLexicalStore{{{0}, {1}}};
+  Check(std::get<ScriptScopeError>(script()) == ScriptScopeError::kOrder);
   // The entry effect precedes a store even when its operation ID is greater:
   // first-store admission must use original edges, never physical op order.
   Fixture reordered(1);

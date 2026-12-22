@@ -20,6 +20,13 @@ const fixtures = {
   awaited: protect(guarded('const cell = await read(() => cell);')),
   direct: protect(guarded('const cell = read(() => cell);')),
   outsideHandler: guarded('const cell = await read(() => cell);'),
+  branchBeforeCell: protect(`if (!skip) {
+    if (choose()) publish(1);
+    else publish(null);
+    const cell = await read(() => cell);
+    if (choose(cell)) return publish(cell);
+  }
+  return publish(null);`),
   twoCells: protect(`if (!skip) {
     const first = await read(() => first);
     const second = await read(() => second);
@@ -87,6 +94,52 @@ async function observe(run, skip, chosen, fault, asynchronous) {
 
 let comparisons = 0;
 try {
+  // A handler-covered read needs a language value. A private closure
+  // cannot run during a default getter, while an escaped one can observe TDZ.
+  for (const early of [false, true]) {
+    const text = `export function run(options, publish) {
+      async function read() { try { return value; } catch (error) { return error.name; } }
+      ${early ? 'publish(read);' : ''}
+      const {value = options.fallback} = options;
+      return read;
+    }`;
+    const original = (await import('data:text/javascript,' + encodeURIComponent(text))).run;
+    const observeRead = async (run, given, throws) => {
+      const events = [];
+      const marker = {};
+      let earlyRead;
+      const options = {
+        get value() { events.push('get'); return given; },
+        get fallback() { events.push('fallback'); if (throws) throw marker; return 7; },
+      };
+      try {
+        const read = run(options, callback => { events.push('publish'); earlyRead = callback(); });
+        events.push(await read());
+      } catch (error) {
+        assert.equal(error, marker);
+        events.push('threw');
+      }
+      return [events, await earlyRead];
+    };
+    const label = early ? 'escaped-default' : 'private-default';
+    const source = join(directory, label + '.js');
+    const output = join(directory, label);
+    const abc = output + '.abc';
+    writeFileSync(source, text);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      '--opt-level=0', `--output=${abc}`, source]);
+    const result = spawnSync(engine, ['d', abc, '-o', output, '--debug-artifacts']);
+    assert.ifError(result.error);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const row = records.find(r => r.source_status !== 2);
+    if (early && row?.source_failure?.capture && !row.source_complete) continue;
+    assert.ok(row?.source_complete, JSON.stringify(row?.source_failure));
+    const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+    for (const given of [undefined, null, 0]) for (const throws of [false, true]) {
+      assert.deepEqual(await observeRead(recovered, given, throws), await observeRead(original, given, throws), label);
+      ++comparisons;
+    }
+  }
   for (const [name, body] of Object.entries(fixtures)) {
     const source = join(directory, name + '.js');
     const text = `export async function run(skip, read, choose, publish) { ${body} }\n`;

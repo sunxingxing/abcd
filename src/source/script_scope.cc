@@ -85,6 +85,7 @@ ScriptScope Derive(const analysis::ValueProgram& graph,
       first[stores[i].value] = 1;
   }
   std::vector<std::uint8_t> instantiation(graph.ops.size());
+  std::uint16_t private_slots = 0;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const auto& op = graph.ops[i];
     if (op.life != analysis::ValueLife::kLive) {
@@ -104,15 +105,30 @@ ScriptScope Derive(const analysis::ValueProgram& graph,
           (effects & ~allocation) == 0 &&
           (op.exceptional == analysis::ExceptionalCompletion::kImpossible ||
            op.exception_cause == analysis::ExceptionCause::kResourceExhaustion);
+      // Entry arguments can be copied into a fresh, still private frame
+      // before global instantiation. A store to a captured outer frame or
+      // after a pop, publication or control transfer has no such proof.
+      const auto* lexical = std::get_if<analysis::ValueLexicalStore>(&op.operation);
+      const bool private_store = lexical && op.block.value == 0 &&
+          op.normal == (analysis::LanguageEffect::kEnvironmentRead | analysis::LanguageEffect::kLexicalWrite) &&
+          op.before_throw == analysis::LanguageEffect::kNone &&
+          lexical->address.depth.value == 0 && lexical->address.slot.value < private_slots &&
+          op.exceptional == analysis::ExceptionalCompletion::kImpossible;
+      if (const auto* push = std::get_if<analysis::ValueEnvironmentPush>(&op.operation))
+        private_slots = op.block.value == 0 ? push->slots : 0;
+      else if (!private_store && (!inert ||
+               std::holds_alternative<analysis::ValueEnvironmentPop>(op.operation)))
+        private_slots = 0;
       // An environment cannot escape as a language operand: the original
       // semantic input and native cell activation proof already check that.
       instantiation[i] =
-          inert || private_allocation ||
+          inert || private_allocation || private_store ||
           std::holds_alternative<analysis::ValueFunctionCreation>(
               op.operation) ||
           std::holds_alternative<analysis::ValueEnvironmentPush>(op.operation);
       continue;
     }
+    private_slots = 0;
     if (i >= constants.operations.size() || op.use_count != 1 ||
         op.first_use.value >= graph.uses.size())
       throw E::kDeclaration;

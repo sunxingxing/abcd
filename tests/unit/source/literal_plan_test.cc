@@ -326,6 +326,13 @@ void Mutations() {
   Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, changed)));
   changed = *plan; ++changed.revision.value;
   Check(error(VerifyLiteralPlan(graph, changed)) == LiteralError::kRevision);
+  // Numeric keys on an object preserve definition order, unlike array holes.
+  auto keyed = graph;
+  keyed.ops[0].operation = ValueObjectAllocation{abcd::abc::PoolIndex{0}};
+  keyed.ops[1].operation = ValueIndexedWrite{313, 0};
+  keyed.ops[2].operation = ValueIndexedWrite{110, 0};
+  const auto keys = std::get<LiteralPlan>(BuildLiteralPlan(keyed));
+  Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(keyed, keys)));
   graph.ops[0].operation = ValueArrayAllocation{};
   Check(error(BuildLiteralPlan(graph)) == LiteralError::kReceiver);
   graph = Graph(2); graph.values[0].domain = ValueKinds::Unknown();
@@ -850,6 +857,26 @@ void LateMemberCalls(bool print = false) {
   }
 }
 void ReadOrderBoundaries() {
+  {
+    // A read used only by the second field already ran before the first
+    // field was committed. Native syntax would move it across that commit.
+    Fixture fixture;
+    fixture.Add(ValueObjectAllocation{abcd::abc::PoolIndex{0}}, true, {});
+    fixture.Add(ValueNamedRead{abcd::abc::PoolIndex{0}}, true,
+        {{OperandRole::kBase, abcd::analysis::IntegerLiteral{1}}});
+    fixture.Add(ValueOwnWrite{OwnWriteKind::kDefineField, {0}, 0}, false,
+        {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, abcd::analysis::IntegerLiteral{2}}});
+    fixture.Add(ValueOwnWrite{OwnWriteKind::kDefineField, {1}, 0}, false,
+        {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, ValueId{1}}});
+    fixture.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, ValueId{0}}});
+    auto& graph = fixture.graph;
+    graph.blocks = {{{0}, static_cast<std::uint32_t>(graph.ops.size()), {0}, 0}};
+    const auto plan = BuildLiteralPlan(graph);
+    Check(std::holds_alternative<LiteralPlan>(plan));
+    const auto& literal = std::get<LiteralPlan>(plan);
+    Check(literal.objects.front().form == LiteralForm::kStatements);
+    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, literal)));
+  }
   for (const bool reverse : {false, true}) for (const bool barrier : {false, true}) {
     Fixture fixture;
     fixture.Add(ValueObjectAllocation{}, true, {});

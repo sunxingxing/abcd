@@ -4,12 +4,15 @@
 #include <cstddef>
 #include "concurrent_print.h"
 #include "member_key.h"
+#include "class_identifier.h"
 #include "tree_print_trace.h"
 #include "tree_print_tokens.h"
 #include <sstream>
 #include "record_positions.h"
 #include "prefix_capture.h"
 #include "record_close_frames.h"
+#include "close_entries.h"
+#include "tree_flow.h"
 #include "record_host.h"
 #include "abcd/analysis/exception_binding_view.h"
 #include "cell_names.h"
@@ -505,6 +508,28 @@ struct ReceiverProjection {
   bool eligible = false;
   bool approximate_import = false;
   bool omitted_reference = false;
+  std::vector<std::uint32_t> iterator_methods, receiver_methods;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> guarded_stores;
+
+  void ObserveIterator(const FailureCauseChain& causes, std::optional<abc::EntityOffset> method) {
+    if (!method) return;
+    for (const auto& cause : causes.View()) {
+      const auto is = [&](auto error) {
+        return cause.domain == FailureDomain<decltype(error)>() &&
+            cause.value == static_cast<std::uint32_t>(error);
+      };
+      if (is(CloseEntryError::kLoop) || is(CloseEntryError::kAdvanceIdentity) ||
+          is(CloseOwnershipGap::kBodyDispatch) || is(CompletionPortError::kActivation) ||
+          is(CompletionError::kRetainedContinuation) || is(ExpressionError::kUnavailableValue) ||
+          is(TreeCensusError::kOrphanExpression) || is(CompletionPortError::kTarget) ||
+          is(ControlError::kCrossEntry) || is(TreeFlowError::kControl) ||
+          is(TreeObligation::kForOfRecovery) ||
+          is(TreeObligation::kForOfCorrespondence)) {
+        iterator_methods.push_back(method->value);
+        return;
+      }
+    }
+  }
 
   // A retry is useful for a saved property value or a distinct receiver.
   // A region boundary alone does not justify changing the call destination.
@@ -532,7 +557,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names, const HostOperationBindings* host, RecordSourceMode mode,
     RecordPositionOutput position_output, PrivateEntryAttempt* private_entry,
-    bool project_receiver, ReceiverProjection& receiver, RecordEntryRoute& route) {
+    const ReceiverProjection* project_receiver, ReceiverProjection& receiver, RecordEntryRoute& route) {
   const auto lexical_bindings = mode == RecordSourceMode::kBindingDraft
       ? LexicalBindingMode::kDraft : LexicalBindingMode::kStrict;
   using Error = RecordProgramError;
@@ -615,7 +640,11 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     // Reuse the instruction census for route selection, then prove the loop
     // and its actual handlers in the phased family.
     const auto& entry_method = index.methods[entry.value];
-    if (!route.resolved) {
+    // A selected entry needs the same module ABI as a naturally phased
+    // entry. Recompute this decision once when a normal entry is promoted.
+    const bool physical_entry = functions && project_receiver &&
+        std::ranges::binary_search(project_receiver->iterator_methods, entry_method.offset.value);
+    if (!route.resolved || (physical_entry && !route.context)) {
       const bool sendable_class = classes && classes->CreatesSendableClass(entry_method.offset);
       const bool sendable_creator = sendable_class || (functions &&
           std::ranges::any_of(functions->FromCreator(entry_method.offset), [&](auto id) {
@@ -629,7 +658,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       const auto* attributes = route.record.attributes;
       const bool async_entry = attributes && attributes->top_level_await.value_or(false);
       if (async_entry && !functions) return fail_with(Error::kModule, RecordModuleKindError::kTopLevelAwait);
-      bool phased_entry = async_entry || (functions && functions->HasPropertyEnumeration(entry));
+      bool phased_entry = physical_entry || async_entry || (functions && functions->HasPropertyEnumeration(entry));
       if (!phased_entry && functions && entry_method.code && (entry_method.code->try_count || sendable_creator)) {
         const auto& method = entry_method;
         auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code);
@@ -661,6 +690,21 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     std::optional<ConstructedFunction> entry_result;
     ConstructedFunction* result = nullptr;
     auto class_scope = RecordHostScope(host);
+    // Family import selects its iterator surface before the entry function
+    // exists. Install all requested capabilities before that first read.
+    receiver.eligible = mode == RecordSourceMode::kVerified && !host &&
+        identity.contract == SourceContract::kLanguageSourceV10;
+    const bool reflect = project_receiver && receiver.eligible;
+    if (reflect) {
+      if (!project_receiver->receiver_methods.empty() || project_receiver->guarded_stores.empty())
+        class_scope.receiver_call_binding = &kProjectedReceiver;
+      class_scope.saved_receiver_methods = project_receiver->receiver_methods;
+      class_scope.guarded_stores = project_receiver->guarded_stores;
+      if (!project_receiver->iterator_methods.empty()) {
+        class_scope.iterator_bindings = &kProjectedIterator;
+        class_scope.replay_iterator_methods = project_receiver->iterator_methods;
+      }
+    }
     bool needs_arkts = enclosure->Shared() || enclosure->HasLazy();
     const RecordPrefixGap* record_gap = nullptr;
     std::vector<std::uint8_t> uninitialized;
@@ -730,14 +774,11 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     // A saved function can outlive its property Reference. Only retry a
     // verified language export without an explicit host. The native attempt
     // must first establish a missing receiver proof, independently of imports.
-    receiver.eligible = mode == RecordSourceMode::kVerified && !host && (function || entry_context) &&
-        identity.contract == SourceContract::kLanguageSourceV10;
+    receiver.eligible = receiver.eligible && (function || entry_context);
     // Phased entries share the family host scope but have no normal
     // FileFunction. Require independent call evidence for their retry.
     receiver.approximate_import = receiver.eligible && function &&
         std::ranges::any_of(function->values.modules.pairs, &ModuleReadSite::approximate);
-    const bool reflect = project_receiver && receiver.eligible;
-    if (reflect) class_scope.receiver_call_binding = &kProjectedReceiver;
     std::string gap_notice, capture_notice;
     std::vector<EnvironmentCleanupSite> cleanup_sites;
     std::vector<std::u16string> names;
@@ -1565,7 +1606,9 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
         const auto* cls = std::get_if<ClassExpr>(&expression.expression);
         if (!cls || !cls->definition) continue;
         const auto& definition = *cls->definition;
-        needs_arkts |= bool(definition.sendable);
+        // Select the private-name ABI before sibling generators and TDZ
+        // expressions commit to a destination-specific spelling.
+        needs_arkts |= bool(definition.sendable) || definition.installed_methods.has_value();
         const auto append = [&](const ClassMemberOmission& gap) {
           OmittedClassMember item{definition.creation.target, gap.root, gap.method,
               std::visit([](const auto& proof) -> decltype(OmittedClassMember::cause) {
@@ -1593,6 +1636,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
             CollectFailureCauses(reason, *causes);
             if(omission_causes.size()>=UINT32_MAX)throw fail(Error::kResourceLimit);
             item.additional_causes=OmissionCauseId{static_cast<std::uint32_t>(omission_causes.size())};
+            receiver.ObserveIterator(*causes, item.method);
             omission_causes.push_back(std::move(causes));
           };
           if (const auto* proof = std::get_if<PhasedFlowFailure>(&gap.failure)) {
@@ -1629,6 +1673,13 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
             // The published gap stays stable. A failed refinement is separate
             // diagnostic evidence, not a replacement for verified partial text.
             const auto later=FamilyRouteFailure(*gap.later_body);
+            receiver.ObserveIterator(later.causes, later.method);
+            // A partially recovered member can expose the same lexical
+            // placement refusal as a top-level family. Keep its own PC.
+            if (later.method && later.tree && later.tree->obligation == TreeObligation::kBindings &&
+                later.tree->expected_owner && later.tree->expected_owner->working_pc)
+              receiver.guarded_stores.emplace_back(later.method->value,
+                  later.tree->expected_owner->working_pc->value);
             append_later([&](auto& causes) { causes.Extend(later.causes); });
             item.later_location=TreeLocation{.method=later.method,.pc=later.pc,.working_pc=later.working_pc};
             item.later_reference=later.call_reference;
@@ -1646,9 +1697,22 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
                   .working_pc = later->cause.offset};
             }
           }
+          if (std::holds_alternative<CompletionError>(item.cause) &&
+              std::get<CompletionError>(item.cause) == CompletionError::kRetainedContinuation)
+            receiver.iterator_methods.push_back(item.method.value);
           // Missing bodies can invalidate the enclosing class cache before
           // the printer publishes omissions. Retain their typed evidence.
-          receiver.omitted_reference |= receiver.Retry(item.call_reference) || receiver.Retry(item.later_reference);
+          if (receiver.Retry(item.call_reference) || receiver.Retry(item.later_reference)) {
+            receiver.omitted_reference = true;
+            const auto target = item.later_reference && item.later_location && item.later_location->method
+                ? *item.later_location->method : item.method;
+            receiver.receiver_methods.push_back(target.value);
+            // A retained callee can still conflict with a native iterator
+            // or a collapsed selection. After the receiver-only trial,
+            // request the physical schedule for this member alone.
+            if (project_receiver && std::ranges::binary_search(project_receiver->receiver_methods, target.value))
+              receiver.iterator_methods.push_back(target.value);
+          }
           omitted_members.push_back(std::move(item));
         };
         for (const auto& gap : definition.omissions) append(gap);
@@ -1854,11 +1918,8 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
         append(" as ");
         // IdentifierName preserves the public name and is accepted by the
         // dynamic Ark parser, including keywords such as default.
-        if (ClassifyMemberKey(alias.exported) == MemberKeySyntax::kIdentifier) {
-          for (const auto unit : alias.exported) {
-            const char byte = static_cast<char>(unit);
-            append({&byte, 1});
-          }
+        if (ClassifyMemberKey(alias.exported) == MemberKeySyntax::kIdentifier || HanIdentifier(alias.exported)) {
+          WriteIdentifier(alias.exported, append);
         } else {
           if (require_identifier_exports) {
             if(arkts)throw arkts_binding_failure();
@@ -1871,6 +1932,21 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
           if (!std::holds_alternative<std::size_t>(literal)) throw fail(Error::kWrite);
         }
         append(" };\n");
+      }
+      if (class_scope.iterator_bindings == &kProjectedIterator) {
+        const auto shadows = [&](auto name) { return std::ranges::find(names, name) != names.end(); };
+        if (host_operations.Contains(HostOperation::kAcquireIterator)) {
+          if (shadows(u"Symbol") || shadows(u"Reflect")) throw fail(Error::kValue);
+          append(kAcquireDeclaration);
+          host_operations.Remove(HostOperation::kAcquireIterator);
+          approximate = true;
+        }
+        if (host_operations.Contains(HostOperation::kCheckObject)) {
+          if (shadows(u"TypeError")) throw fail(Error::kValue);
+          append(kCheckDeclaration);
+          host_operations.Remove(HostOperation::kCheckObject);
+          approximate = true;
+        }
       }
       if (reflect && host_operations.Contains(HostOperation::kCallReceiver)) {
         if (std::ranges::find(names, u"Reflect") != names.end()) throw fail(Error::kValue);
@@ -1936,44 +2012,101 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
   ReceiverProjection candidate;
   auto native = BuildRecordTreePlan(file, header, index, record, context, entry, identity, lookup,
       roles, functions, classes, metadata_names, proposed_names, host, mode, position_output,
-      private_entry, false, candidate, route);
+      private_entry, nullptr, candidate, route);
   if (!candidate.eligible) return native;
   // A saved-reference destination changes call planning, captures, statement
-  // ordering and source positions throughout the family. Retry once with the
+  // ordering and source positions throughout the family. Retry with the
   // same immutable record inputs only if native publication lacked that proof.
+  ReceiverProjection schedule;
   const auto needs_receiver = [&](const auto& failure) {
-    if (candidate.Retry(failure.call_reference)) return true;
+    // A static initializer can fail in a nested family. Its physical
+    // protocol belongs to the failing child, not the enclosing class.
+    const auto& self = failure.class_self_initialization;
+    if (self && self->failure && self->failure->input_failure) {
+      const auto& input = *self->failure->input_failure;
+      candidate.ObserveIterator(input.causes, input.location.method);
+    } else {
+      candidate.ObserveIterator(failure.causes, failure.method);
+    }
+    if (failure.tree && failure.tree->obligation == TreeObligation::kBindings &&
+        failure.tree->expected_owner && failure.method && failure.tree->expected_owner->working_pc) {
+      candidate.guarded_stores.emplace_back(failure.method->value, failure.tree->expected_owner->working_pc->value);
+      return true;
+    }
+    if (failure.method && failure.evaluation) {
+      const auto* array = std::get_if<ArrayInitializationError>(&failure.evaluation->plan_cause);
+      if ((array && *array == ArrayInitializationError::kOrder) ||
+          (failure.evaluation->obligation == EvaluationObligation::kProjection &&
+           failure.evaluation->input_check != EvaluationInputCheck::kLiteralStagedStorage))
+        candidate.iterator_methods.push_back(failure.method->value);
+    }
+    if (candidate.Retry(failure.call_reference)) {
+      if (failure.method) candidate.receiver_methods.push_back(failure.method->value);
+      return true;
+    }
+    if (!candidate.iterator_methods.empty()) return true;
     const auto& print = failure.printing;
     if (candidate.omitted_reference && print && print->obligation == TreeObligation::kBindings)
       return true;
     // A guarded member reached the ordinary call printer. Its optional
     // projection did not own the call, so the retained callee needs its
     // original receiver even when no import requires approximation.
-    if (print && print->site == TreePrintSite::kGuardedMemberCall &&
-        print->kind == TreePrintError::kUnsupportedContext) return true;
+    if (print && print->kind == TreePrintError::kUnsupportedContext &&
+        (print->site == TreePrintSite::kGuardedMemberCall ||
+         (print->site == TreePrintSite::kTokenOutput && print->owner && print->location.method))) {
+      if (print->location.method) {
+        candidate.receiver_methods.push_back(print->location.method->value);
+        // Preserve native iteration on the first receiver-only attempt.
+        if (print->site == TreePrintSite::kTokenOutput &&
+            std::ranges::binary_search(schedule.receiver_methods, print->location.method->value))
+          candidate.iterator_methods.push_back(print->location.method->value);
+      }
+      return true;
+    }
     return candidate.approximate_import && print && print->kind == TreePrintError::kUnsupportedContext &&
         (print->site == TreePrintSite::kTokenOutput || print->obligation == TreeObligation::kBindings);
   };
   if (const auto* source = std::get_if<PrintedSource>(&native)) {
-    if (source->omitted_members.empty() || !candidate.omitted_reference) return native;
+    if (source->omitted_members.empty() || (!candidate.omitted_reference && candidate.iterator_methods.empty() && candidate.guarded_stores.empty())) return native;
   } else if (const auto* failure = std::get_if<RecordProgramFailure>(&native)) {
     if (!needs_receiver(*failure)) return native;
   } else if (const auto* refusal = std::get_if<RouteRefusal>(&native)) {
     if (!needs_receiver(refusal->failure)) return native;
   } else return native;
-  bool unused = false;
-  // Rebuild the same complete private entry under the receiver destination.
-  // The native installation witnesses belong to its discarded graph.
-  PrivateEntryAttempt retry;
-  auto projected = BuildRecordTreePlan(file, header, index, record, context, entry, identity, lookup,
-      roles, functions, classes, metadata_names, unused, host, mode, position_output,
-      private_entry && private_entry->selected ? &retry : nullptr, true, candidate, route);
-  if (const auto* source = std::get_if<PrintedSource>(&projected);
-      source && !source->incomplete && source->omitted_members.empty()) return projected;
-  if (const auto* failure = std::get_if<RecordProgramFailure>(&projected);
-      failure && (failure->kind == RecordProgramError::kFileChanged ||
-                   failure->kind == RecordProgramError::kRead)) return projected;
-  return native;
+  // Evidence collected during a trial must never mutate the spans borrowed
+  // by its family. A subsequent refusal may identify a different child.
+  // Each additional trial strictly grows the finite set of method requests.
+  const auto merge = [](auto& methods, const auto& pending) {
+    const auto size = methods.size();
+    methods.insert(methods.end(), pending.begin(), pending.end());
+    std::ranges::sort(methods);
+    methods.erase(std::unique(methods.begin(), methods.end()), methods.end());
+    return size != methods.size();
+  };
+  bool initial = true;
+  for (;;) {
+    const bool iterators = merge(schedule.iterator_methods, candidate.iterator_methods);
+    const bool receivers = merge(schedule.receiver_methods, candidate.receiver_methods);
+    const bool explicit_calls = merge(schedule.receiver_methods, candidate.iterator_methods);
+    const bool slots = merge(schedule.guarded_stores, candidate.guarded_stores);
+    if (!initial && !iterators && !receivers && !explicit_calls && !slots) return native;
+    initial = false;
+    candidate = {};
+    bool unused = false;
+    PrivateEntryAttempt retry;
+    auto projected = BuildRecordTreePlan(file, header, index, record, context, entry, identity, lookup,
+        roles, functions, classes, metadata_names, unused, host, mode, position_output,
+        private_entry && private_entry->selected ? &retry : nullptr, &schedule, candidate, route);
+    if (const auto* source = std::get_if<PrintedSource>(&projected)) {
+      if (!source->incomplete && source->omitted_members.empty()) return projected;
+    } else if (const auto* failure = std::get_if<RecordProgramFailure>(&projected)) {
+      if (failure->kind == RecordProgramError::kFileChanged ||
+          failure->kind == RecordProgramError::kRead) return projected;
+      if (!needs_receiver(*failure)) return native;
+    } else if (const auto* refusal = std::get_if<RouteRefusal>(&projected)) {
+      if (!needs_receiver(refusal->failure)) return native;
+    } else return native;
+  }
 }
 
 RecordSourceResult BuildRecordTree(const RecordContext& bound, abc::MethodPosition entry,

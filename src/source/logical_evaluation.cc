@@ -622,7 +622,11 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
           (occurrence.role == OperandRole::kStoredValue || *field != *owner) &&
           (!published_construction(object.allocation) ||
            (published_construction(*parent) && plan.operations[i].consumer == use)) &&
+          // A native parent can finish at its last definition even with
+          // multiple later reads. Keep the child in that candidate so
+          // Domain can prove the complete ordered interval at the root.
           (index.object_consumers[parent->value] ||
+           plan.literals->objects[*index.objects[parent->value]].requires_native ||
            plan.literals->objects[*index.objects[parent->value]].indexed_first) &&
           domains[graph.ops[parent->value].block.value] == domains[graph.ops[i].block.value])
         index.object_roots[i] = index.object_roots[parent->value];
@@ -676,6 +680,7 @@ void IndexSelections(SelectionIndex& index, const ValueProgram& graph, const Eva
     }
   }
   std::vector<WorkBlockId> terminals;
+  std::vector<std::optional<OpId>> candidate_roots;
   if(!joints.empty()) {
   // Empty sole-entry corridors preserve the occurrence and execution count;
   // block splitting must not manufacture a materialization boundary.
@@ -872,7 +877,12 @@ void IndexSelections(SelectionIndex& index, const ValueProgram& graph, const Eva
     if (!use) return false;
     const auto* operand = std::get_if<OpId>(&graph.uses[use->value].owner);
     const auto field = operand ? index.expressions[operand->value] : std::nullopt;
-    if (!field || !IsComputedDataDefinition(graph.ops[field->value].operation)) return false;
+    if (!field) return false;
+    // A named field after a spread belongs to the same native construction
+    // as a computed field. Its enclosing selection also owns the keep edge
+    // only within this arm, even through an intervening RHS expression.
+    const auto& operation = graph.ops[field->value].operation;
+    if (!IsComputedDataDefinition(operation) && !std::holds_alternative<ValueOwnWrite>(operation)) return false;
     const auto allocation = index.fields[field->value];
     return allocation && plan.literals->objects[*index.objects[allocation->value]].requires_native;
   };
@@ -892,7 +902,24 @@ void IndexSelections(SelectionIndex& index, const ValueProgram& graph, const Eva
     }
     const auto& keep=graph.uses[proof.keep.value];
     const auto* edge=keep.incoming?std::get_if<EdgeId>(&*keep.incoming):nullptr;
-    const auto next=joint_headers[terminals[region.join.value].value];
+    auto next=joint_headers[terminals[region.join.value].value];
+    // A phased strict-nullish test can start with several single-operation
+    // blocks after the previous phi. Its first comparison is not an empty
+    // block. Follow the actual keep target and predicate ownership instead.
+    if (!next && edge && !index.array_regions.empty()) {
+      for (const auto input : proof.predicates) {
+        const auto* reader = std::get_if<OpId>(&graph.uses[input.value].owner);
+        if (!reader || !truth_owners[reader->value]) continue;
+        const auto branch = *truth_owners[reader->value];
+        const auto header = graph.ops[branch.value].block;
+        const auto candidate = joint_headers[header.value];
+        if (!candidate || regions[*candidate].branch != branch ||
+            regions[*candidate].join != graph.edges[edge->value].target ||
+            !corridors.Follows(region.join, header)) continue;
+        next = candidate;
+        break;
+      }
+    }
     if (!next || !edge) continue;
     const auto& later=regions[*next];
     if (keep.owner != decltype(keep.owner){later.merged}) continue;
@@ -953,11 +980,26 @@ void IndexSelections(SelectionIndex& index, const ValueProgram& graph, const Eva
   }
   for (const auto& region : regions) {
     const auto use = index.consumers[region.branch.value].InlineUse();
-    const auto next = index.headers[region.join.value];
-    if (!use || !next) continue;
+    auto next = index.headers[region.join.value];
+    if (!use) continue;
     const auto owner = std::get<OpId>(graph.uses[use->value].owner);
+    auto root = expression_roots[owner.value];
+    if (!index.array_regions.empty() && (!next || root != regions[*next].branch)) {
+      if (candidate_roots.empty()) candidate_roots = IndexSelectionRoots(
+          graph, plan, PredicateCopies::kRetained, SelectionRoots::kCandidateExpression);
+      if (const auto branch = candidate_roots[owner.value]) {
+        const auto header = graph.ops[branch->value].block;
+        const auto candidate = index.headers[header.value];
+        if (candidate && regions[*candidate].branch == branch &&
+            corridors.Follows(region.join, header)) {
+          next = candidate;
+          root = *branch;
+        }
+      }
+    }
+    if (!next) continue;
     const auto& following = regions[*next];
-    if (expression_roots[owner.value] != following.branch || following.branch <= region.branch) continue;
+    if (root != following.branch || following.branch <= region.branch) continue;
     index.continuations.Set(region.branch.value, *next);
     const auto& exit = index.consumers[region.branch.value];
     // A saved value can supply the next selection at its checked first
@@ -1094,7 +1136,6 @@ void IndexSelections(SelectionIndex& index, const ValueProgram& graph, const Eva
   }
   // A selected value can feed the next selector's predicate before the field
   // receives the final value. Propagate the field owner backwards once.
-  std::vector<std::optional<OpId>> candidate_roots;
   // Propagation only copies existing field owners. No seed means no
   // continuation or saved predicate can acquire a field through this pass.
   for (std::size_t i = index.selection_fields.empty() ? 0 : graph.ops.size(); i-- > 0;) {
@@ -4329,7 +4370,7 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
   };
   bool pending_forwarding = false;
   for (const auto& region : regions) {
-    if (!region.forwarded) continue;
+    if (!region.forwarded || plan.retain_branch == region.branch) continue;
     Require(region.parent.has_value());
     const auto parent = std::get<ValueId>(graph.uses[region.forwarded->value].owner);
     // A speculative joint owner cannot transfer its child before its own

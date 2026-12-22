@@ -25,10 +25,11 @@ enum class FunctionObjectKind : std::uint8_t { kClass, kFunction };
   return {};
 }
 // Operations whose occurrence may install the current lexical environment in a
-// family child: function/class creation, and a literal object buffer whose
+// family child: functions, classes, private templates and literal buffers whose
 // METHOD entries CloneObjectLiteral binds. Capture permission is still proved.
 [[nodiscard]] inline bool CapturesEnvironment(const analysis::ValueOperation& operation) {
   if (analysis::IsValueOperation<analysis::ValueFunctionCreation>(operation) ||
+      analysis::IsValueOperation<analysis::CreatePrivateNames>(operation) ||
       analysis::IsValueOperation<analysis::ValueClassCreation>(operation)) return true;
   const auto* object = std::get_if<analysis::ValueObjectAllocation>(&operation);
   return object && object->literal.has_value();

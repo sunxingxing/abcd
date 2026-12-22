@@ -122,7 +122,8 @@ class EnvironmentCleanup {
   EnvironmentCleanup& operator=(EnvironmentCleanup&&) noexcept = default;
   static std::variant<EnvironmentCleanup, CleanupFailure> Build(
       const abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&, const CleanupCaptureContext* = nullptr,
-      HandlerUse = HandlerUse::kProveCleanup);
+      HandlerUse = HandlerUse::kProveCleanup,
+      analysis::LexicalAllocationFailures = analysis::LexicalAllocationFailures::kObservable);
   std::span<const CleanupHandler> Handlers() const { return handlers_; }
   const analysis::ExceptionDispatch& Dispatch() const { return dispatch_; }
   bool Matches(abc::ProfileId profile, const abc::FrameLayout& frame) const {

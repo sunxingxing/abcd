@@ -4,6 +4,8 @@
 #ifndef ABCD_SOURCE_PHASED_BODY_H_
 #define ABCD_SOURCE_PHASED_BODY_H_
 
+#include <algorithm>
+#include <span>
 #include "abcd/analysis/environment_renewal.h"
 #include "abcd/analysis/exception_modules.h"
 #include "abcd/source/exception_region_failure.h"
@@ -126,7 +128,18 @@ bool IsOmittablePhasedFrame(const PhasedFlowFailure&);
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal&);
 [[nodiscard]] std::optional<PhasedFlowFailure> RetainFrameOmission(PhasedOmissionRefusal&,
     const ConditionalFrameBinding&, ExceptionControlError);
-enum class IteratorSurface : std::uint8_t { kNative, kAllowHost };
+struct IteratorSurface {
+  enum Mode : std::uint8_t { kNative, kAllowHost, kReplay };
+  constexpr IteratorSurface(Mode mode = kNative, std::span<const std::uint32_t> methods = {})
+      : mode(mode), methods(methods) {}
+  Mode mode;
+  std::span<const std::uint32_t> methods;
+  std::span<const std::pair<std::uint32_t, std::uint32_t>> guarded_stores{};
+  [[nodiscard]] Mode ForMethod(abc::EntityOffset method) const {
+    if (methods.empty()) return mode;
+    return std::binary_search(methods.begin(), methods.end(), method.value) ? kReplay : kNative;
+  }
+};
 enum class LexicalBindingMode : std::uint8_t { kStrict, kPartialMember, kDraft, kPartialClosure };
 // Owns original exception analyses and the checked working body before child
 // evaluation. Family discovery must inspect actual creation operations here,

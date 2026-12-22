@@ -326,7 +326,7 @@ async function checkAwaitedReturnCleanup() {
         // Make the handler consume a private mode before it is overwritten.
         const assembly = abc + '.pa';
         execFileSync(disassemble, ['--verbose', abc, assembly]);
-        const lines = readFileSync(assembly, 'utf8').split('\n');
+        const lines = readFileSync(assembly, 'utf8').split(/\r?\n/);
         const call = lines.findIndex(line => /^\s*ldobjbyname .*"last"/.test(line));
         const mode = lines.findIndex((line, i) => i > call && /^\s*getresumemode\s/.test(line));
         const handler = lines.findLastIndex(line => /^handler_end_label_/.test(line));
@@ -377,7 +377,7 @@ async function checkAwaitedReturnCleanup() {
       if (opt !== 2) continue;
       const assembly = `${output}.asm`;
       execFileSync(disassemble, ['--verbose', abc, assembly]);
-      const lines = readFileSync(assembly, 'utf8').split('\n');
+      const lines = readFileSync(assembly, 'utf8').split(/\r?\n/);
       const awaits = lines.flatMap((line, at) => /^\s*asyncfunctionawaituncaught\s/.test(line) ? [at] : []);
       const compare = lines.findIndex((line, at) => at > awaits[0] && /^\s*eq\s/.test(line));
       assert.ok(compare > awaits[0] && compare < awaits[1]);
@@ -465,7 +465,7 @@ async function checkPendingReturnCopies() {
     }
   }
   execFileSync(disassemble, ['--verbose', abc, assembly]);
-  const lines = readFileSync(assembly, 'utf8').split('\n');
+  const lines = readFileSync(assembly, 'utf8').split(/\r?\n/);
   const head = lines.findIndex(line => /^\s*ldai 0x29\s/.test(line));
   const tail = lines.findIndex(line => /^\s*ldai 0x2a\s/.test(line));
   assert.ok(head >= 0 && tail > head);
@@ -627,7 +627,7 @@ async function checkProtectedAwaitEndpoint(optimization) {
       assert.deepEqual(await observe(run, pick, rejected), await observe(original.run, pick, rejected));
 
   execFileSync(disassemble, ['--verbose', abc, assembly]);
-  const lines = readFileSync(assembly, 'utf8').split('\n');
+  const lines = readFileSync(assembly, 'utf8').split(/\r?\n/);
   const branch = lines.find(line => /^\s*jnez try_begin_label_\d+\s/.test(line));
   assert.ok(branch);
   const id = branch.match(/try_begin_label_(\d+)/)[1];
@@ -686,7 +686,7 @@ async function checkSharedYieldContinuation() {
     if (opt !== 2) continue;
     const assembly = output + '.asm';
     execFileSync(disassemble, ['--verbose', abc, assembly]);
-    const lines = readFileSync(assembly, 'utf8').split('\n');
+    const lines = readFileSync(assembly, 'utf8').split(/\r?\n/);
     const external = lines.find(line => /^\s*jnez jump_label_\d+\s/.test(line));
     assert.ok(external);
     const target = external.match(/jump_label_\d+/)[0];
@@ -768,7 +768,7 @@ async function checkAsyncIteratorResumeReturn() {
   }
 }
 
-async function observeIteratorResume(run, asyncIterator, select, action, fault) {
+async function observeIteratorResume(run, asyncIterator, select, action, fault, indexed) {
   const events = [];
   const yielded = {}, returned = {}, resumed = {}, payloadError = {}, closeError = {}, terminal = {};
   const identity = new Map([[yielded, 'yielded'], [returned, 'returned'], [resumed, 'resumed'],
@@ -782,7 +782,7 @@ async function observeIteratorResume(run, asyncIterator, select, action, fault) 
   const iterator = {
     next() {
       assert.equal(this, iterator);
-      const done = count++ > 0;
+      const done = count++ >= (indexed ? 2 : 1);
       events.push(['next', done]);
       return {done, value: done ? undefined : yielded};
     },
@@ -808,7 +808,8 @@ async function observeIteratorResume(run, asyncIterator, select, action, fault) 
     done() { events.push('done'); return terminal; },
   };
   const generator = run(items, hooks, select);
-  const observe = request => request.then(({value, done}) => [done, tag(value)], reason => ['error', tag(reason)]);
+  const observe = request => request.then(({value, done}) =>
+    [done, Array.isArray(value) ? value.map(tag) : tag(value)], reason => ['error', tag(reason)]);
   const first = await observe(generator.next());
   if (first[0] !== false) return {first, events};
   const request = action === 'next' ? generator.next(resumed) : action === 'throw' ? generator.throw(payloadError) :
@@ -819,6 +820,7 @@ async function observeIteratorResume(run, asyncIterator, select, action, fault) 
 
 async function checkIteratorReturnPayload() {
   const cases = {
+    indexed: 'let index = 0; for await (const item of items) { yield [index++, item]; }',
     sync: 'for (const item of items) { yield item; hooks.read(item); } return hooks.done();',
     async: 'for await (const item of items) { const value = yield item; hooks.read(value); if (select) break; } return hooks.done();',
     guarded: 'try { for await (const item of items) { if (select) yield item; } } catch (error) { hooks.fail(error); }',
@@ -838,7 +840,7 @@ async function checkIteratorReturnPayload() {
     for (const select of [false, true])
       for (const action of ['next', 'throw', 'return', 'reject'])
         for (const fault of [undefined, 'missing', 'getter', 'call', 'primitive', 'reject']) {
-          const args = [name !== 'sync', select, action, fault];
+          const args = [name !== 'sync', select, action, fault, name === 'indexed'];
           assert.deepEqual(await observeIteratorResume(run, ...args), await observeIteratorResume(original, ...args),
             `${label} ${select} ${action} ${fault}`);
         }
@@ -846,7 +848,7 @@ async function checkIteratorReturnPayload() {
 }
 
 function threadIteratorResume(input, assembly, output) {
-  const lines = readFileSync(assembly, 'utf8').split('\n');
+  const lines = readFileSync(assembly, 'utf8').split(/\r?\n/);
   const branchIndex = lines.findIndex((line, i) => /^\s*jeqz try_end_label_\d+\s/.test(line) &&
     /^\s*throw\s/.test(lines[i + 6] ?? ''));
   assert.ok(branchIndex > 8);

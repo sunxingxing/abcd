@@ -56,7 +56,11 @@ struct LoopCellScopeEscape {
   analysis::OpId allocation, access;
   ControlNodeId loop_header;
 };
-using CellScopeEscape = std::variant<DeferredCaptureScopeEscape, LoopCellScopeEscape>;
+struct ForwardAccessScopeEscape {
+  analysis::OpId declaration, access;
+  std::vector<analysis::WorkBlockId> landings;
+};
+using CellScopeEscape = std::variant<DeferredCaptureScopeEscape, LoopCellScopeEscape, ForwardAccessScopeEscape>;
 // Native-declaration candidates, NOT an AST certificate. Mirrors only the
 // lexical containers required by checked control regions. A declaration is
 // never lifted across an arm/loop boundary to make an escaping access fit.

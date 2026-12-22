@@ -372,12 +372,16 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       const GeneratorNames names{file, header, index, method.offset};
       // Exact host operations preserve physical Step dispatch. Only the
       // language-source contract can report a native close approximation.
-      const auto rest_close = iterator_surface == IteratorSurface::kNative &&
+      const auto rest_close = iterator_surface.ForMethod(context.Target()) == IteratorSurface::kNative &&
           identity.contract == SourceContract::kLanguageSourceV10
           ? RestClosePolicy::kAllowApproximate : RestClosePolicy::kExact;
       auto folded = NormalizeArrayPatterns(body, source_pcs, frame, names, &rest_store_gap, rest_close);
       if (const auto* error = std::get_if<abc::MetadataError>(&folded)) throw PhasedFileFailure{*error};
-      auto* normalized = std::get_if<ArrayPatternBody>(&folded);
+      // A physical replay must retain the iterator instructions even when
+      // they match a destructuring prefix. Keep the rest-store evidence:
+      // it governs whether the original close protocol can be represented.
+      auto* normalized = iterator_surface.ForMethod(context.Target()) == IteratorSurface::kReplay
+          ? nullptr : std::get_if<ArrayPatternBody>(&folded);
       approximate_rest_close = normalized && normalized->approximate_rest_close;
       // The remapper borrows both live bodies; include all returned arenas in
       // the live grant before allocating its verification scratch. Without a
@@ -482,8 +486,20 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       auto analyzed = build_once(allow_caller_cleanup, prepare_parameter_prelude, returns);
       const auto* failure = std::get_if<PhasedInputFailure>(&analyzed);
       if (kSourceResourceFailures != ResourceFailureScope::kExcluded || returns ||
-          lexical_allocations != analysis::LexicalAllocationFailures::kObservable ||
-          !failure || failure->cause.kind != analysis::ExceptionInputError::kResourceReachability)
+          lexical_allocations != analysis::LexicalAllocationFailures::kObservable)
+        return analyzed;
+      // A lexical allocation can introduce a handler input before a local
+      // has a committed store. This can fail value construction before
+      // VerifyExceptionInputs can report the resource-only reachability.
+      const auto* stage = std::get_if<PhasedMethodError>(&analyzed);
+      const bool value_gap = stage && *stage == PhasedMethodError::kValues &&
+          !body.tries.empty() && std::ranges::any_of(body.instructions, [](const auto& instruction) {
+            using Op = abc::Opcode;
+            const auto op = instruction.decoded.opcode;
+            return op == Op::kNEWLEXENV_IMM8 || op == Op::kNEWLEXENVWITHNAME_IMM8_ID16 ||
+                op == Op::kWIDE_NEWLEXENV_PREF_IMM16 || op == Op::kWIDE_NEWLEXENVWITHNAME_PREF_IMM16_ID16;
+          });
+      if (!value_gap && (!failure || failure->cause.kind != analysis::ExceptionInputError::kResourceReachability))
         return analyzed;
 
       // The failed graph and its SSA have been released. Rebuild them
@@ -706,11 +722,14 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     const auto sendable_scopes = context.IsModuleEntry() && sendable_environment &&
         sendable_environment->flow.allocations.size() == 1
         ? analysis::SendableStoreScopes::kRetain : analysis::SendableStoreScopes::kOmit;
+    std::vector<std::uint32_t> guarded_stores;
+    for (const auto& [owner, pc] : iterator_surface.guarded_stores)
+      if (owner == context.Target().value) guarded_stores.push_back(pc);
     auto locals = Take<analysis::ExceptionLocals>(analysis::ProveExceptionLocals(input.flow,
-        input.environments, {}, analysis::ClosureWrites::kLanguage, sendable_scopes));
-    if (!locals.deferred_initializations.empty())
+        input.environments, {}, analysis::ClosureWrites::kLanguage, sendable_scopes, guarded_stores));
+    if (!locals.deferred_initializations.empty() || !guarded_stores.empty())
       Take<std::uint64_t>(analysis::VerifyExceptionDeferredInitializations(input.flow,
-          input.environments, locals, {}, analysis::ClosureWrites::kLanguage, sendable_scopes));
+          input.environments, locals, {}, analysis::ClosureWrites::kLanguage, sendable_scopes, guarded_stores));
     std::size_t count = 0;
     bool module_stores = false;
     for (std::size_t i = 0; i < input.flow.instructions.size(); ++i) {

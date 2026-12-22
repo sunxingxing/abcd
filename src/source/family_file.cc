@@ -1088,7 +1088,15 @@ class FamilyReader {
       Require(result_.sendable_slots.has_value(), Error::kOccurrence);
       return read_phased(&*result_.sendable_slots);
     }
-    if (carried_environment || phased_module_entry || (regions && !cleanup_entry && !private_creator) ||
+    // As for module entries, enumeration needs phased event ordering even
+    // without a protected region. Use the existing instruction census.
+    const bool enumerates = owner && sites_.HasPropertyEnumeration(position);
+    // A failed normal array order proof can require the physical selection
+    // joins even in a method without handlers. Only a nominated method is
+    // reimported. Preserve cleanup and private-class entry ownership.
+    const bool replay = owner && !cleanup_entry && !private_creator &&
+        iterator_surface_.ForMethod(owner->Target()) == IteratorSurface::kReplay;
+    if (carried_environment || phased_module_entry || enumerates || replay || (regions && !cleanup_entry && !private_creator) ||
         (owner && IsGeneratorCallable(owner->Callable()))) return read_phased();
     auto body_mode = cleanup_entry ? FunctionBodyMode::kCleanupEntry :
         private_creator ? FunctionBodyMode::kCleanupPrivateCreator : FunctionBodyMode::kOriginal;
@@ -1306,10 +1314,12 @@ std::variant<FileFamily, FamilyFileFailure> ReadFunctionFamily(
   } catch (const std::length_error&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}}; }
 }
 IteratorSurface SelectIteratorSurface(const GlobalScope* scope) {
-  return ResolveHostOperation(scope, HostOperation::kAcquireIterator) &&
+  auto result = ResolveHostOperation(scope, HostOperation::kAcquireIterator) &&
       ResolveHostOperation(scope, HostOperation::kCheckObject) &&
       ResolveHostOperation(scope, HostOperation::kCallReceiver)
-      ? IteratorSurface::kAllowHost : IteratorSurface::kNative;
+      ? IteratorSurface{IteratorSurface::kAllowHost, scope->replay_iterator_methods} : IteratorSurface{};
+  if (scope) result.guarded_stores = scope->guarded_stores;
+  return result;
 }
 FamilyModuleInput FamilyReadInput(const GlobalScope* scope, FamilyModuleInput input) {
   if (!scope) return input;

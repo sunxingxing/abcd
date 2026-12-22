@@ -8,6 +8,7 @@
 
 #include "abcd/abc/string_entity.h"
 #include "creation_tree_context.h"
+#include "member_key.h"
 #include "phased_function_file.h"
 
 namespace abcd::source {
@@ -119,7 +120,13 @@ CreationTreeContext::ResolveObjectMembers(
           return *error;
         auto context = std::get<CreationTreeContext>(std::move(resolved));
         if (slot) {
-          require(context.Name() == key->name, Error::kName);
+          // Quoted literal accessors can have an anonymous method entity.
+          // The installation still supplies the exact property key. Keep
+          // the empty runtime name as evidence for the source destination.
+          const bool anonymous_accessor = identity.contract == SourceContract::kLanguageSourceV10 &&
+              (member.kind == abc::ClassMethodKind::kGetter || member.kind == abc::ClassMethodKind::kSetter) &&
+              context.Name().empty() && ClassifyMemberKey(key->name) == MemberKeySyntax::kQuoted;
+          require(context.Name() == key->name || anonymous_accessor, Error::kName);
         }
         std::u16string_view prefix;
         switch (member.kind) {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/call_plan.h"
+#include "../../../src/source/record_host.h"
 #include "analysis/guarded_fixture.h"
 
 #include <cstdlib>
@@ -118,6 +119,17 @@ void SavedReference(bool reuse) {
   const auto failure = std::get<CallPlanFailure>(BuildCallPlan(fixture.graph, evaluation));
   Check(failure.kind == CallPlanError::kReference && failure.reference && failure.reference->call == call);
   Check(failure.reference->kind == (reuse ? CallReferenceError::kSharedCallee : CallReferenceError::kNotInline));
+  if (!reuse) {
+    auto evidence = *failure.reference;
+    evidence.placement = EvaluationKind::kRoot;
+    evidence.temporary = TemporaryReason::kCrossRegionValue;
+    Check(NeedsSavedReceiver(evidence));
+    evidence.placement = EvaluationKind::kInline;
+    Check(!NeedsSavedReceiver(evidence));
+    evidence.placement = EvaluationKind::kRoot;
+    evidence.property.reset();
+    Check(!NeedsSavedReceiver(evidence));
+  }
 }
 
 void NonProperty() {

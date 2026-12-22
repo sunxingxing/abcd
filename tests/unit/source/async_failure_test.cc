@@ -258,7 +258,8 @@ void AwaitSpillCopies() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
   const auto layout = std::get<abc::FrameLayout>(abc::BuildFrameLayout(8, 1, {}));
-  const auto proof = [&](std::vector<std::uint8_t> prefix, bool accepted) {
+  const auto proof = [&](std::vector<std::uint8_t> prefix, bool accepted, std::uint8_t rejection_source = 0,
+                         bool legacy = false) {
     std::vector<std::uint8_t> code{byte(Op::kASYNCFUNCTIONENTER), byte(Op::kSTA_V8), 0};
     code.insert(code.end(), prefix.begin(), prefix.end());
     const auto await_pc = abc::CodeOffset{static_cast<std::uint32_t>(code.size())};
@@ -275,6 +276,21 @@ void AwaitSpillCopies() {
         byte(Op::kEQ_IMM8_V8), 0, 2, byte(Op::kJEQZ_IMM8), 6,
         byte(Op::kLDA_V8), 1, static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8),
         byte(Op::kLDA_V8), 1, byte(Op::kASYNCFUNCTIONRESOLVE_V8), 0, byte(Op::kRETURN)});
+    if (legacy) {
+      // v9 compares resume mode then negates the Boolean before JNEZ.
+      const auto branch = code.end() - 11;
+      *branch = byte(Op::kJNEZ_IMM8);
+      code.insert(branch, byte(Op::kISFALSE));
+    }
+    if (rejection_source) {
+      // Normal completion is adjacent to a jump to an out-of-line reject
+      // block. Only a proven equal copy may disappear before the throw.
+      code.resize(code.size() - 10);
+      code.insert(code.end(), {4, byte(Op::kJMP_IMM8), 7,
+          byte(Op::kLDA_V8), 1, byte(Op::kASYNCFUNCTIONRESOLVE_V8), 0, byte(Op::kRETURN),
+          byte(Op::kMOV_V8_V8), 5, rejection_source, byte(Op::kLDA_V8), 1,
+          static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)});
+    }
     const auto handler = static_cast<std::uint32_t>(code.size());
     code.insert(code.end(), {byte(Op::kSTA_V8), 2, byte(Op::kASYNCFUNCTIONREJECT_V8), 0, byte(Op::kRETURN)});
     auto body = test::Body(code);
@@ -285,7 +301,7 @@ void AwaitSpillCopies() {
     std::vector<abc::CodeOffset> origins;
     std::vector<AwaitSite> awaits;
     const auto result = ProveAsyncCompletion(body, layout, &origins,
-        &awaits, abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded);
+        &awaits, legacy ? abc::ProfileId::kDynamic9 : abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded);
     if (accepted) {
       test::Check(std::holds_alternative<abc::MethodBody>(result));
       test::Check(awaits.size() == 1 && awaits.front().origin.await == await_pc);
@@ -296,8 +312,12 @@ void AwaitSpillCopies() {
           failure->async.location.pc == await_pc);
     }
   };
+  proof({byte(Op::kMOV_V8_V8), 5, 4, byte(Op::kLDA_V8), 4}, true, 0, true);
+  proof({byte(Op::kMOV_V8_V8), 5, 4, byte(Op::kLDA_V8), 4}, false, 6, true);
   // Accumulator loads leave the register identity intact.
   proof({byte(Op::kMOV_V8_V8), 5, 4, byte(Op::kLDA_V8), 4}, true);
+  proof({byte(Op::kMOV_V8_V8), 5, 4, byte(Op::kLDA_V8), 4}, true, 4);
+  proof({byte(Op::kMOV_V8_V8), 5, 4, byte(Op::kLDA_V8), 4}, false, 6);
   // Incoming branch arms need only agree on equality of the slots.
   const auto branch = [&](std::uint8_t right_source) {
     return std::vector<std::uint8_t>{byte(Op::kLDA_V8), 6, byte(Op::kJEQZ_IMM8), 7,

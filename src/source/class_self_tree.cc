@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "class_identifier.h"
 #include <algorithm>
 #include <map>
 #include <new>
@@ -287,7 +288,7 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
     check.Require(creator == input.creator.Normal() &&
                   layout.operation == raw.call.creation &&
                   layout.identity == input.creator.Identity() &&
-                  IsSourceIdentifier(std::u16string_view{layout.name}),
+                  ClassBindingIdentifier(layout.name),
               Error::kOccurrence);
     check.Take<std::monostate>(
         VerifyClassSelfScope(input, raw, scope),

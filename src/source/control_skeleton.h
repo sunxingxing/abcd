@@ -86,7 +86,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph, std::span<const ControlNode
     ControlLoopLayout& loops, std::span<const LoopExitConstraint> constraints = {},
     std::span<const std::optional<EnclosingLoopExit>> enclosing_exits = {},
     std::vector<std::optional<LoopId>>* narrower_owners = nullptr,
-    std::optional<ControlNodeId> required_loop = {});
+    std::optional<ControlNodeId> required_loop = {}, std::span<const ControlScopeDemand> scopes = {});
 [[nodiscard]] ControlPlan BuildControlSkeleton(const analysis::ValueProgram& graph,
     std::span<const ControlId> entries);
 [[nodiscard]] ControlPlan BuildControlSkeleton(ControlGraphView graph,

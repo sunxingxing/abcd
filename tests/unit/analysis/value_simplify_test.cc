@@ -285,6 +285,33 @@ void NormalAvailabilityOwnership() {
 }
 
 void PhiLiteralOccurrences() {
+  {
+    auto graph = SharedPhiLiterals(1, IntegerLiteral{7});
+    // Import keeps an unreachable instruction after the live branch in
+    // the same block. Splitting its outgoing edge must use the branch PC.
+    auto dead = graph.ops[1];
+    dead.operation = ValueNop{};
+    dead.life = ValueLife::kRemoved;
+    dead.order = 2;
+    dead.use_count = 0;
+    dead.origin = OriginId{static_cast<std::uint32_t>(graph.origins.size())};
+    graph.origins.push_back({InputSiteId{99}, {99}, {}});
+    graph.ops.insert(graph.ops.begin() + 2, dead);
+    ++graph.blocks[0].op_count;
+    for (auto& block : graph.blocks)
+      if (block.first_op.value >= 2) ++block.first_op.value;
+    for (auto& use : graph.uses)
+      if (auto* op = std::get_if<OpId>(&use.owner); op && op->value >= 2) ++op->value;
+    for (auto& value : graph.values)
+      if (auto* op = std::get_if<OpResult>(&value.origin); op && op->op.value >= 2) ++op->op.value;
+    const auto result = MaterializePhiLiterals(graph, graph.revision);
+    const auto* stats = std::get_if<ValueSimplifyStats>(&result);
+    Check(stats && stats->specialized_edges == 2);
+    const auto& split = graph.blocks[graph.edges[1].target.value];
+    const auto& jump = graph.ops[split.first_op.value + split.op_count - 1];
+    Check(std::holds_alternative<ValueJump>(jump.operation));
+    Check(graph.origins[jump.origin.value].site == InputSiteId{1});
+  }
   const std::array<ValueOperand, 3> literals{
       IntegerLiteral{7}, Float64Bits{UINT64_C(0x8000000000000000)},
       Float64Bits{UINT64_C(0x7ff8000000000042)}};

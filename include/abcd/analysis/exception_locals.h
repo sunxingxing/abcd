@@ -95,7 +95,8 @@ struct ExceptionLocalFailure {
 ProveExceptionLocals(const ExceptionFlow& flow, const EnvironmentFlow& environments,
                      std::span<const CapturePreservation> preserved = {},
                      ClosureWrites writes = ClosureWrites::kUnknown,
-                     SendableStoreScopes sendable = SendableStoreScopes::kOmit);
+                     SendableStoreScopes sendable = SendableStoreScopes::kOmit,
+    std::span<const std::uint32_t> guarded_stores = {});
 // Re-derive the deferred activation index from immutable flow/environment
 // inputs. No supplied interval, store, CellId or write premise is authority.
 [[nodiscard]] std::variant<std::uint64_t, ExceptionLocalFailure>
@@ -103,6 +104,7 @@ VerifyExceptionDeferredInitializations(const ExceptionFlow& flow,
     const EnvironmentFlow& environments, const ExceptionLocals& locals,
     std::span<const CapturePreservation> preserved = {},
     ClosureWrites writes = ClosureWrites::kUnknown,
-    SendableStoreScopes sendable = SendableStoreScopes::kOmit);
+    SendableStoreScopes sendable = SendableStoreScopes::kOmit,
+    std::span<const std::uint32_t> guarded_stores = {});
 }  // namespace abcd::analysis
 #endif

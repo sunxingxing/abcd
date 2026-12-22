@@ -685,6 +685,14 @@ class Proof {
     }
     if (member_ && member_->read == op) {
       Set(op, {AtomKind::kInitializer, op.value, *member_});
+    } else if (const auto* unary = std::get_if<ValueUnary>(&o.operation);
+               initializer && unary && unary->op == UnaryOperator::kNegate && o.result && o.use_count == 1) {
+      // A proven positive int32 needs no user conversion and negates exactly.
+      // Leave zero (negative zero) and overflow-sensitive inputs unfused.
+      const auto operand = Resolve(g_.uses[o.first_use.value].operand);
+      const auto* integer = std::get_if<analysis::IntegerLiteral>(&operand.fallback);
+      if (operand.kind != AtomKind::kInitializer || !integer || integer->value <= 0) return false;
+      Set(op, {AtomKind::kInitializer, op.value, analysis::IntegerLiteral{-integer->value}});
     } else if (!(pure || push || load || store || allocation || paired_guard)) return false;
     else if (push) {
       if (initializer) return false;

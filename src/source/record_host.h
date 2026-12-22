@@ -17,10 +17,32 @@ inline constexpr std::string_view kReceiverDeclaration =
     "// APPROXIMATE: saved receiver calls require the original Reflect.apply.\n"
     "function invokeWithReceiver(fn, receiver, args) { return Reflect.apply(fn, receiver, args); }\n";
 
+// Keep the raw Ark acquisition separate from the result check. A
+// non-callable iterator property is returned unchanged by GETITERATOR.
+inline constexpr HostIteratorBindings kProjectedIterator{u"acquireRawIterator", u"checkIteratorObject"};
+inline constexpr std::string_view kAcquireDeclaration =
+    "// APPROXIMATE: raw iterator access assumes the original Symbol.iterator and Reflect.apply.\n"
+    "function acquireRawIterator(value) {\n"
+    "  const method = value[Symbol.iterator];\n"
+    "  return typeof method === \"function\" ? Reflect.apply(method, value, []) : method;\n"
+    "}\n";
+inline constexpr std::string_view kCheckDeclaration =
+    "// APPROXIMATE: iterator checks assume the original TypeError and may differ in error text.\n"
+    "function checkIteratorObject(value) {\n"
+    "  if (value === null || (typeof value !== \"object\" && typeof value !== \"function\"))\n"
+    "    throw new TypeError(\"Iterator result is not an object\");\n"
+    "}\n";
+
 inline bool NeedsSavedReceiver(const CallReferenceEvidence& reference) {
   return reference.kind == CallReferenceError::kReceiverIdentity ||
       reference.kind == CallReferenceError::kSavedAcrossEffect ||
       reference.kind == CallReferenceError::kSharedCallee ||
+      // A branch may split a property read from its call without an
+      // intervening effect. The saved callee still loses its Reference.
+      // CanHost independently checks the receiver snapshot on replay.
+      (reference.kind == CallReferenceError::kNotInline && reference.property &&
+       reference.placement == EvaluationKind::kRoot &&
+       reference.temporary == TemporaryReason::kCrossRegionValue) ||
       reference.temporary == TemporaryReason::kMultipleUses;
 }
 

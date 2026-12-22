@@ -58,6 +58,27 @@ void ReuseCheckedControl() {
     --graph.revision.value;
   }
 }
+void GuardedModuleStore() {
+  for (const bool taken : {false, true}) {
+    const std::array<Targets, 4> targets{{{taken ? 1U : 2U, taken ? 2U : 1U}, {}, {3, {}}, {}}};
+    auto graph = Graph(targets);
+    graph.ops[0].operation = analysis::ValueThrow{};
+    analysis::ValueOp store{};
+    store.operation = analysis::ValueModuleWrite{};
+    store.block = {2};
+    graph.ops.insert(graph.ops.begin() + 1, store);
+    graph.blocks[2].op_count = 1;
+    graph.blocks[3].first_op = {2};
+    const auto plan = std::get<ControlPlan>(BuildControlPlan(graph));
+    Check(plan.nodes[0].next == ControlId{2});
+    Check(plan.nodes[0].arms.has_value());
+    Check((taken ? plan.nodes[0].arms->taken : plan.nodes[0].arms->fallthrough) == ControlId{1});
+    // A second successful return cannot be treated as a guard failure.
+    graph.ops[0].operation = analysis::ValueReturn{};
+    const auto alternative = std::get<ControlPlan>(BuildControlPlan(graph));
+    Check(!alternative.nodes[0].next);
+  }
+}
 void Diamond() {
   const std::array<Targets, 4> targets{{{1, 2}, {3, {}}, {{}, 3}, {}}};
   auto graph = Graph(targets);
@@ -516,6 +537,7 @@ int main() {
   // Executable AST operands are syntax IDs; VM register/value IDs do not convert.
   static_assert(!std::is_convertible_v<analysis::ValueId, ExprId>);
   static_assert(!std::is_convertible_v<analysis::WorkBlockId, ScopeId>);
+  GuardedModuleStore();
   Diamond();
   LoopOnExitPath();
   Shapes();

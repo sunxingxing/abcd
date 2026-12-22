@@ -686,6 +686,10 @@ int main(int argc, char** argv) {
         std::string_view(argv[1]) == "--reversed-reference-source" ? Layout::kReversedCapture : Layout::kForward); continue; }
     for (const auto branch : {CellBranch::kNone, CellBranch::kReceiver, CellBranch::kMixed})
       Run(profile, 1, Child::kReadOnly, false, branch, false, false, CaptureScenario::kBase);
+    // The child checks its captured receiver independently of the parent's
+    // guard. Mutating another slot preserves the proof, aliasing it does not.
+    for (auto child : {Child::kReadOnly, Child::kWriteOtherCell, Child::kWrite})
+      Run(profile, 1, child, false, CellBranch::kNone, false, true, CaptureScenario::kBase);
     Run(profile, 1, Child::kWrite, false, CellBranch::kNone, false, false, CaptureScenario::kBase);
     // These are real file bodies with the same owner and protocol, not edited
     // cached trees. Guard presence cannot stand in for initialization proof.

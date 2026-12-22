@@ -188,6 +188,31 @@ void BaseInitializerPrefixControl() {
   const auto byte = [](Op value) { return static_cast<std::uint8_t>(value); };
   constexpr auto call = static_cast<std::uint16_t>(Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 2, {.this_slot = true}));
+  const auto spilled = [&](std::uint8_t receiver) {
+    const std::array bytes{byte(Op::kNEWLEXENV_IMM8), std::uint8_t{1}, byte(Op::kLDA_V8), receiver,
+        byte(Op::kSTLEXVAR_IMM4_IMM4), std::uint8_t{0}, byte(Op::kLDLEXVAR_IMM4_IMM4), std::uint8_t{0},
+        byte(Op::kSTA_V8), std::uint8_t{0}, byte(Op::kLDLEXVAR_IMM8_IMM8), std::uint8_t{1}, std::uint8_t{0},
+        static_cast<std::uint8_t>(call), static_cast<std::uint8_t>(call >> 8), std::uint8_t{0}, std::uint8_t{0},
+        byte(Op::kRETURNUNDEFINED)};
+    return FindBaseInstanceInitialization(test::Body(bytes), frame, {0});
+  };
+  const auto ordered = [&](std::uint8_t object) {
+    const std::array bytes{byte(Op::kNEWLEXENV_IMM8), std::uint8_t{1}, byte(Op::kLDA_V8), std::uint8_t{2},
+        byte(Op::kSTLEXVAR_IMM4_IMM4), std::uint8_t{0}, byte(Op::kLDA_V8), object,
+        byte(Op::kLDOBJBYNAME_IMM8_ID16), std::uint8_t{0}, std::uint8_t{13}, std::uint8_t{0},
+        byte(Op::kLDLEXVAR_IMM4_IMM4), std::uint8_t{0}, byte(Op::kSTA_V8), std::uint8_t{0},
+        byte(Op::kLDLEXVAR_IMM8_IMM8), std::uint8_t{1}, std::uint8_t{0},
+        static_cast<std::uint8_t>(call), static_cast<std::uint8_t>(call >> 8), std::uint8_t{0}, std::uint8_t{0},
+        byte(Op::kRETURNUNDEFINED)};
+    const auto body = test::Body(bytes);
+    test::Check(std::get<InstanceInitializationError>(FindBaseInstanceInitialization(body, frame, {0})) ==
+        InstanceInitializationError::kPrefix);
+    return FindOrderedBaseInitialization(body, frame, {0}, abc::ProfileId::kDynamic2400);
+  };
+  test::Check(std::get<std::size_t>(ordered(3)) == 8);
+  test::Check(std::get<InstanceInitializationError>(ordered(2)) == InstanceInitializationError::kPrefix);
+  test::Check(std::get<std::size_t>(spilled(2)) == 6);
+  test::Check(std::get<InstanceInitializationError>(spilled(3)) == InstanceInitializationError::kReceiver);
   const auto find = [&](Op fallthrough, std::uint8_t branch_delta) {
     const std::array bytes{byte(Op::kLDA_V8), std::uint8_t{3}, byte(Op::kJEQZ_IMM8), branch_delta,
         byte(fallthrough), std::uint8_t{2}, byte(Op::kLDLEXVAR_IMM8_IMM8), std::uint8_t{0}, std::uint8_t{3},

@@ -148,7 +148,8 @@ struct ForwardCaptureScopeDemand {
   std::span<const analysis::WorkBlockId> captures;
 };
 // A checked cell access needs the activation containing its declaration.
-// The header is in the stable prefix of the ordinary exception projection.
+// The header identifies a loop in this projection. The access is a physical
+// phase, which must be mapped back through the selected protocol projection.
 struct ControlLoopScopeDemand {
   ControlNodeId header;
   analysis::WorkBlockId access;

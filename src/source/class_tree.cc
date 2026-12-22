@@ -229,7 +229,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassLayout(
       ordinary=Take<abc::ClassBuffer>(abc::DecodeClassLiteral(literal,site.creation.kind));
     }
     const auto& buffer=sendable?sendable->members:*ordinary;
-    const auto name = RuntimeName(index.methods[context.Position().value]);
+    auto name = SourceMethodName(file, header, index.methods[context.Position().value]);
     if (!name) return ClassTreeFailure{Error::kName};
     ClassTree tree;
     if (creator.Phase()) {
@@ -237,7 +237,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassLayout(
       if (!tree.phase_point) return ClassTreeFailure{Error::kCreation};
     }
     tree.identity = identity; tree.creation = site; tree.operation = operation; tree.callable = context.Callable();tree.sendable=std::move(sendable);
-    tree.name.assign(name->begin(), name->end());
+    tree.name = std::move(*name);
     tree.member_sites.reserve(buffer.properties.size());
     for (std::size_t i = 0; i < buffer.properties.size(); ++i) {
       const auto& property = buffer.properties[i];
@@ -379,7 +379,9 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       if (previous.owner == desired.owner && matching_modules() &&
           IsModuleFamilyDestination(previous.destination) == IsModuleFamilyDestination(desired.destination) &&
           CanRecompileArkConstructSpread(previous.destination) == CanRecompileArkConstructSpread(desired.destination) &&
-          previous.iterator_surface == desired.iterator_surface &&
+          previous.iterator_surface.mode == desired.iterator_surface.mode &&
+          std::ranges::equal(previous.iterator_surface.methods, desired.iterator_surface.methods) &&
+          std::ranges::equal(previous.iterator_surface.guarded_stores, desired.iterator_surface.guarded_stores) &&
           previous.lexical_bindings == desired.lexical_bindings &&
           (!previous.sendable_slots || previous.sendable_slots == desired.sendable_slots)) {
         result.shared_members = self;

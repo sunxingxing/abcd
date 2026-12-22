@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "private_literal_steps.h"
 #include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "../analysis/value_edits.h"
@@ -116,6 +117,7 @@ struct TreeRegion {
   StmtId block;
   std::uint32_t first_child = 0;
   std::optional<ControlId> stop = std::nullopt;
+  std::optional<std::uint32_t> end_child = std::nullopt;
 };
 class FlowCheck {
   // Verification-only tables die with this traversal.
@@ -622,7 +624,7 @@ class FlowCheck {
       }
       if (suspended) continue;
       Require(!region.stop || cursor == region.stop, Error::kControl);
-      Require(child == block.child_count, Error::kSequence);
+      Require(child == region.end_child.value_or(block.child_count), Error::kSequence);
     }
     if (enumeration_) edges_->Forwarded(*enumeration_);
     if(iteration_)edges_->ProtocolOwned(*iteration_);
@@ -1215,6 +1217,24 @@ class FlowCheck {
         if (DecisionStatementRegion(control_, next, part->decision->prefix, exceptions_,
             [&](const ControlNode& candidate) { return DecisionSelection(candidate); })) {
           Require(child < body.child_count, Error::kSequence);
+          if (evaluation_.cells && !evaluation_.cells->deferred.empty()) {
+            // Locate the next original gate. The region verifier must
+            // consume exactly the intervening statements and reach its
+            // original control boundary, even across a suspended label.
+            const auto first = child;
+            const auto test = DecisionPredicate(control_.nodes[branch_unit.value]);
+            const TreeOriginId boundary{graph_.ops[test.value].origin.value};
+            while (child < body.child_count) {
+              const auto id = sequences_.Child(body.first_child + child);
+              const auto& entry = tree_.statements[id.value];
+              if (entry.origin == boundary && std::holds_alternative<IfStmt>(entry.statement)) break;
+              ++child;
+            }
+            Require(child < body.child_count, Error::kSequence);
+            Require(pending < tasks_.size(), Error::kResourceLimit);
+            tasks_[pending++] = {next, gates, first, branch_unit, child};
+            break;
+          }
           const auto prefix = sequences_.Child(body.first_child + child++);
           const auto& statement = tree_.statements[prefix.value];
           Require(std::holds_alternative<BlockStmt>(statement.statement) &&
@@ -2512,6 +2532,25 @@ class FlowCheck {
         count += object->properties.count;
         continue;
       }
+      if (op.life == analysis::ValueLife::kLive &&
+          PrivateLiteralStep(graph_, evaluation_, {static_cast<std::uint32_t>(i)})) {
+        // The assignment owns two properties, not a second allocation
+        // operation. Check the window before counting either occurrence.
+        Require(flow_.expressions[i].has_value(), Error::kPlacement);
+        const auto* step = std::get_if<AssignmentExpr>(&tree_.expressions[flow_.expressions[i]->value].expression);
+        Require(step && std::holds_alternative<SymbolTarget>(step->target), Error::kPlacement);
+        const auto& rhs = tree_.expressions[step->value.value];
+        const auto* object = std::get_if<ObjectExpr>(&rhs.expression);
+        Require(object && object->kind == AggregateKind::kObject && !object->buffered &&
+            rhs.origin.value == op.origin.value && object->properties.count == 2, Error::kPlacement);
+        for (std::uint32_t p = 0; p < object->properties.count; ++p) {
+          const auto index = object->properties.first + p;
+          Require(!flow_.defined_properties[index] && tree_.properties[index].origin == rhs.origin,
+              Error::kPlacement);
+        }
+        count += object->properties.count;
+        continue;
+      }
       if (ArrayLiteralFor(evaluation_, {static_cast<std::uint32_t>(i)})) continue;
       if (!descriptor_objects.empty() && descriptor_objects[i]) continue;
       const auto* allocation = std::get_if<analysis::ValueObjectAllocation>(&op.operation);
@@ -3029,7 +3068,7 @@ class FlowCheck {
       InheritNativeActivation(sequences_.Block(statement).scope, sequences_.TryParent(statement, block.scope));
       if (resume) {
         Require(pending < tasks_.size(), Error::kResourceLimit);
-        tasks_[pending++] = {*following, parent, child, task.stop};
+        tasks_[pending++] = {*following, parent, child, task.stop, task.end_child};
       }
       Require(pending<tasks_.size(),Error::kResourceLimit);tasks_[pending++]={region.body,statement,0};return resume;
     }

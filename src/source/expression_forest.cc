@@ -288,7 +288,14 @@ class ForestBuilder {
     const auto defined_properties = evaluation_.literals ? evaluation_.literals->definitions.size() : 0;
     Require(defined_properties <= kMaxId - buffered_properties &&
         carried_properties <= kMaxId - buffered_properties - defined_properties, Error::kResourceLimit);
-    const auto literal_properties = defined_properties + buffered_properties + carried_properties;
+    auto literal_properties = defined_properties + buffered_properties + carried_properties;
+    if (evaluation_.literals) {
+      for (const auto& object : evaluation_.literals->objects) {
+        if (!PrivateLiteralSteps(graph_, evaluation_, object)) continue;
+        Require(object.count <= kMaxId - literal_properties, Error::kResourceLimit);
+        literal_properties += object.count;
+      }
+    }
     constexpr auto kPropertiesPerMemberDefinition = std::tuple_size_v<decltype(MemberDefinitionSite{}.Methods())>;
     Require(evaluation_.object_definitions.size() <= (kMaxId - literal_properties) / kPropertiesPerMemberDefinition, Error::kResourceLimit);
     Reserve(forest_.properties, literal_properties + kPropertiesPerMemberDefinition * evaluation_.object_definitions.size());
@@ -1862,6 +1869,25 @@ class ForestBuilder {
   std::optional<ExprId> Lower(analysis::OpId id, const analysis::ValueOp& op,
       const std::array<ExprId, kFixedExpressionOperands>& operands, TreeOriginId origin,
       const ExpressionConstant& constant) {
+    if (PrivateLiteralStep(graph_, evaluation_, id)) {
+      const auto* base = std::get_if<SymbolExpr>(&forest_.expressions[operands[0].value].expression);
+      Require(base != nullptr, Error::kOwnership);
+      const auto symbol = base->symbol;
+      const auto computed = analysis::IsValueOperation<analysis::ValueComputedOwnWrite>(op.operation);
+      const auto named = analysis::IsValueOperation<analysis::ValueOwnWrite>(op.operation);
+      const auto* name = named ? std::get_if<NameId>(&constant) : nullptr;
+      Require(!named || (name && name->value < constants_.name_count), Error::kConstant);
+      const auto coercion = !HasLateComputedKey(&*evaluation_.literals, id)
+          ? PropertyKeyCoercion::kBeforeValue : PropertyKeyCoercion::kPortableAfterValue;
+      const auto first = static_cast<std::uint32_t>(forest_.properties.size());
+      forest_.properties.push_back({{}, operands[0], origin});
+      forest_.properties.push_back({name ? std::optional{*name} : std::nullopt,
+          operands[computed ? 2 : 1], origin, analysis::PropertyNameSetting::kNone,
+          ObjectPropertyEffect::kDefine, computed ? std::optional{operands[1]} : std::nullopt,
+          ObjectPropertyKind::kData, coercion});
+      const auto replacement = Add(ObjectExpr{{first, 2}}, origin);
+      return Add(AssignmentExpr{SymbolTarget{symbol}, replacement}, origin);
+    }
     return std::visit([&](const auto& operation) -> std::optional<ExprId> {
       using T = std::decay_t<decltype(operation)>;
       if constexpr (std::is_same_v<T, analysis::ValueCopy>) {

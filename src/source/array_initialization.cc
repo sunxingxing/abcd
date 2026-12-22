@@ -346,6 +346,16 @@ class Construction {
     result.owners.resize(g_.ops.size());
     arrays_.resize(g_.ops.size()); cursor_owners_.resize(g_.values.size());
     cursors_.resize(g_.values.size()); finals_.resize(g_.ops.size());
+    if (evaluation_ && evaluation_->indexed_array_trial) {
+      const auto root = *evaluation_->indexed_array_trial;
+      Require(!g_.phases.empty() && evaluation_->phase_prefix_domain == PhasePrefixDomain::kSelection &&
+          root.value < g_.ops.size() && g_.ops[root.value].result &&
+          Allocation(ValueOperand{*g_.ops[root.value].result}) == root, Error::kCorrespondence);
+      arrays_[root.value] = 1;
+    }
+    // Only the expanded selection retry needs to discover an indexed
+    // array constructed inside a spread's conditional arm.
+    std::vector<std::optional<OpId>> spread_choices;
     // Seed construction at spreads and explicit writes to an array's length.
     // The same cursor and private-storage proof owns either construction.
     for (std::size_t i = 0; i < g_.ops.size(); ++i) {
@@ -355,6 +365,13 @@ class Construction {
         Require(op.use_count == 3 && op.result.has_value(), Error::kDefinition);
         Role(op, 0, OperandRole::kDestination); Role(op, 1, OperandRole::kIndex); Role(op, 2, OperandRole::kSource);
         const auto allocation = Destination(Input(op, 0)); arrays_[allocation.value] = 1;
+        if (evaluation_ && !g_.phases.empty() &&
+            evaluation_->phase_prefix_domain == PhasePrefixDomain::kSelection) {
+          if (const auto phi = SelectedInput(UseId{op.first_use.value + 2}, allocation)) {
+            if (spread_choices.empty()) spread_choices.resize(g_.values.size());
+            spread_choices[phi->value] = allocation;
+          }
+        }
       } else if (LengthWrite({static_cast<std::uint32_t>(i)})) {
         if (const auto allocation = Allocation(Input(op, 0))) arrays_[allocation->value] = 1;
       }
@@ -378,6 +395,33 @@ class Construction {
             cursor_owners_[Canonical(*op.result).value] = *owner; pending[count++] = id;
           }
         } else if (spread) throw Error::kDestination;
+      }
+    }
+    if (!spread_choices.empty()) {
+      // An arm with its own selected element cannot be checked as a linear
+      // literal. Keep its allocation independent of the outer spread: its
+      // only external observation must still pass the literal-arm census.
+      // The inner array replays its own cursor, event and catch proofs.
+      std::vector<std::uint8_t> arms;
+      for (const auto& use : g_.uses) {
+        if (use.life != ValueLife::kLive || use.role != OperandRole::kPhiInput) continue;
+        const auto* phi = std::get_if<ValueId>(&use.owner);
+        if (!phi || !spread_choices[phi->value]) continue;
+        const auto inner = Allocation(use.operand);
+        const auto outer = *spread_choices[phi->value];
+        if (!inner || arrays_[inner->value] || Early(use.operand, outer)) continue;
+        const auto& at = g_.ops[inner->value];
+        if (!ValueAvailableAt(g_, effects_->Dominators(), *g_.ops[outer.value].result,
+                              at.block, at.order)) continue;
+        if (arms.empty()) arms.resize(g_.ops.size());
+        arms[inner->value] = 1;
+      }
+      if (!arms.empty()) for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
+        const auto inner = result.owners[i];
+        if (!inner || !arms[inner->value] || arrays_[inner->value] ||
+            !std::holds_alternative<ValueIndexedWrite>(g_.ops[i].operation)) continue;
+        const auto operand = ArrayInitializationOperand(g_, OpId{i});
+        if (operand && SelectedInput(*operand, *inner)) arrays_[inner->value] = 1;
       }
     }
     // Index unary cursor dependencies once. Multiple advances are retained in
@@ -527,13 +571,6 @@ class Construction {
         Error::kCorrespondence);
     return definitions.subspan(object.first, object.count);
   }
-  bool LiteralOperand(UseId use) const {
-    if (fields_->nested.empty()) return false;
-    const auto* value = std::get_if<ValueId>(&g_.uses[use.value].operand);
-    if (!value) return false;
-    const auto* origin = std::get_if<OpResult>(&g_.values[Canonical(*value).value].origin);
-    return origin && fields_->nested[origin->op.value] == use;
-  }
   std::size_t Operands(ArrayInitializationPlan& plan) {
     plan.nested.resize(g_.ops.size()); plan.guards.resize(g_.ops.size());
     guard_reads_.resize(g_.ops.size()); operand_arrays_.resize(g_.ops.size());
@@ -653,10 +690,11 @@ class Construction {
           operand_arrays_[field.value] = id;
           for (std::uint32_t i = 1; i < definition.use_count; ++i) {
             const UseId use{definition.first_use.value + i};
-            // A staged field has no native operand ownership yet. Check its
-            // actual inputs with the array's full use and interval proof.
-            if (object->form == LiteralForm::kStatements || LiteralOperand(use))
-              own(use, *operand_arrays_[id.value]);
+            // Availability at the inner object is insufficient: a producer
+            // can lie between the outer allocation and that object. Recheck
+            // against the array anchor, including independently owned nested
+            // arrays. Early inputs stay external and Replay checks the order.
+            own(use, *operand_arrays_[id.value]);
           }
         }
       }

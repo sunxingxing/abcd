@@ -17,6 +17,7 @@ const cases = {
   forward: array + call,
   reversed: call + array,
   nested: nested + getter,
+  capturedBase: array + 'const second = {a: {data: (shared = ports.observe, {x: shared.x, y: shared.y})}};',
   observationOnly: array + 'const second = {x:ports.x(), y:ports.y()};',
   effectOnly: 'const first = {a:ports.first(), b:ports.b()};' + call,
 };
@@ -69,7 +70,14 @@ async function checkNestedSelections() {
       if (key === fault) throw sentinel;
       return value;
     };
-    const base = {valueOf() { return event('convert', 2); }};
+    // Keep conversion observable without copying a different function
+    // identity into each spread result.
+    const base = Object.defineProperty({}, 'valueOf', {
+      value() { return event('convert', 2); },
+    });
+    Object.defineProperty(base, 'data', {
+      enumerable: true, get() { return event('spread', 17); },
+    });
     const receiver = {
       get amount() { return event('amount', 3); },
       get code() { return event('code', 4); },
@@ -89,15 +97,21 @@ async function checkNestedSelections() {
     ['nested', '', 'base + input?.amount || 0'],
     ['leading', 'port.prefix(),', 'base + input?.amount || 0'],
     ['guarded', '', 'input ? base + input.amount : 0'],
+    ['conditionalSpread', '', '{...base, ...(input ? {data: input.amount} : {}), value: port.code}'],
+    ['computedPrefix', '', '{[base]: port.prefix(), result: input ? input.code : port.fallback}'],
+    ['spreadCall', '', '{...base, value: port.call(input?.code || port.fallback)}'],
+    ['catchArray', '', 'await port.send([{value: port.amount}])'],
   ]) {
     const source = join(root, name + '-selections.js');
     const code = `export function run(a, port, item) {
       let base = a, input = item;
       return async function () {
+        ${name === 'catchArray' ? 'try {' : ''}
         return port.send(${prefix}{rows: [{
           total: ${select},
           tag: port.call(input?.code || 0) ?? port.fallback
         }]});
+        ${name === 'catchArray' ? '} catch (error) { port.prefix(); throw error; }' : ''}
       };
     }`;
     writeFileSync(source, code);
@@ -109,8 +123,12 @@ async function checkNestedSelections() {
       execFileSync(decompiler, [out + '.abc', out, '--debug-artifacts', '--workers', '8']);
       const record = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
       assert.equal(record.source_status, 0, name + level + JSON.stringify(record.source_failure));
-      const recovered = (await import(pathToFileURL(join(out, record.source)))).run;
-      for (const present of [false, true]) for (const fault of ['', 'prefix', 'amount', 'convert', 'code', 'call', 'send']) {
+      const emitted = join(out, record.source);
+      const url = emitted.endsWith('.ets')
+        ? 'data:text/javascript,' + encodeURIComponent(readFileSync(emitted, 'utf8'))
+        : pathToFileURL(emitted);
+      const recovered = (await import(url)).run;
+      for (const present of [false, true]) for (const fault of ['', 'prefix', 'amount', 'convert', 'code', 'call', 'send', 'spread', 'fallback']) {
         assert.deepEqual(await make(recovered, present, fault), await make(original, present, fault),
           JSON.stringify({name, level, present, fault}));
       }

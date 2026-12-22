@@ -18,6 +18,25 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 struct Refused {};
+void CompactedAccessScope() {
+  ExceptionTopology topology;
+  topology.mapping.units = {PhaseControlUnit{{3}}, PhaseControlUnit{{9}}, PhaseControlUnit{{17}}};
+  topology.loops.loops = {NaturalLoop{{0}, {}}, NaturalLoop{{1}, LoopId{0}}};
+  topology.loops.owners = {LoopId{0}, LoopId{1}, std::nullopt};
+  topology.mapping.loop_scope = ControlLoopScopeDemand{{0}, {9}};
+  VerifyLoopScopeDemand(topology);
+  // Missing phase, phase outside the loop, and wrong enclosing loop.
+  for (const auto demand : {ControlLoopScopeDemand{{0}, {1}}, ControlLoopScopeDemand{{0}, {17}},
+                            ControlLoopScopeDemand{{1}, {3}}}) {
+    topology.mapping.loop_scope = demand;
+    try {
+      VerifyLoopScopeDemand(topology);
+      test::Check(false);
+    } catch (ExceptionControlError error) {
+      test::Check(error == ExceptionControlError::kStructure);
+    }
+  }
+}
 void NestedExitPropagation() {
   // Each exit of the innermost body crosses every enclosing try. All
   // (region, destination) pairs are real output, even with a small CFG.
@@ -334,6 +353,7 @@ void Case(const char* path,unsigned padding,unsigned entity) {
 }
 int main(int argc,char**argv) {
   test::Check(argc==2 || argc==3);
+  CompactedAccessScope();
   SharedExitAtCapacity();
   NestedExitPropagation();
   const auto entity=argc==3?static_cast<unsigned>(std::stoul(argv[2])):451u;

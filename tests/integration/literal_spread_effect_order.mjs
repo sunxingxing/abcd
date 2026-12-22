@@ -28,6 +28,31 @@ export function selectedSpreadPrefix(make) {
 export function conditionalSpreadPrefix(make) {
   return {...make.base, choice: make.pick ? make(3, true) : 8, last: (make(4, true), 7)};
 }
+export function namedSpreadChoice(make) {
+  return {...make.base, url: (make.pick ? "" : (make.config?.path ?? "fallback")) + make.tail};
+}
+function target(a, b, c, d, e, f) {
+  return [this === undefined, a, b, c, d, e, f];
+}
+export function directCallInLoop(make) {
+  const result = [];
+  for (const slot of [3, 15]) {
+    result.push(target(make.value, slot === 3 ? 4000 : 4001, make.tail - 15, slot, "title",
+      "before" + (slot === 3 ? "A" : "B") + make.tail));
+  }
+  return result;
+}
+export function spreadObjectChoice(make) {
+  function append() {
+    let result = [...make(1)];
+    for (const slot of [200, 300]) {
+      result = [...result, {slot, name: slot === current ? make(3, true) : make(4, true)}];
+    }
+    return result;
+  }
+  const current = make.pick ? 200 : 300;
+  return append();
+}
 export function savedChoice(make) {
   const prior = make.pick ? make(3, true) : null;
   return {...make.base, ...(prior ? {item: prior} : null)};
@@ -177,6 +202,11 @@ async function observe(fn, form, failingOperand, fault, length, pick) {
     base: {value: {get first() { step(1, 'field'); return 10; }}},
     value: {get() { step(2, 'field'); return 200; }},
     tail: {get() { step(3, 'field'); return 300; }},
+    config: {get() {
+      step(4, 'field');
+      if (!length) return undefined;
+      return {get path() { step(5, 'field'); return length === 1 ? null : 'path'; }};
+    }},
     pick: {get() { step(2, 'field'); return pick; }},
   });
   function handle(error) {
@@ -218,6 +248,9 @@ try {
       spreadPrefix: ['field', 'field', 'field'],
       selectedSpreadPrefix: ['field', 'field', 'field', 'field'],
       conditionalSpreadPrefix: ['field', 'field', 'field', 'field'],
+      directCallInLoop: Array(3).fill('field'),
+      spreadObjectChoice: ['spread', 'field', 'field', 'field'],
+      namedSpreadChoice: Array(5).fill('field'),
       savedChoice: ['field', 'field', 'field'],
       copiedChoice: ['field', 'field', 'field', 'field'],
       lateChoice: ['field', 'field', 'field'],

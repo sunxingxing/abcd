@@ -9,6 +9,8 @@
 namespace abcd::analysis { struct DominatorTree; }
 namespace abcd::source {
 struct EvaluationAliasesBuilt {};
+[[nodiscard]] std::vector<std::optional<analysis::ValueId>> ArrayJoinCopies(
+    const analysis::ValueProgram& graph);
 // A proved SSA identity is projected only onto an existing language binding.
 // Mutable phi locations require an independent availability and activation proof.
 bool IsIdentityPhiInput(const EvaluationPlan& plan, const analysis::OperandUse& use);

@@ -260,7 +260,8 @@ SemanticMethodAnalysis::Modules(const ModuleSlotSet& entry) {
           (load && load->space == ModuleSpace::kLocal) ||
           std::holds_alternative<FunctionCreation>(instruction.operation) ||
           std::holds_alternative<ClassCreation>(instruction.operation) ||
-          std::holds_alternative<BufferedObjectCreation>(instruction.operation);
+          std::holds_alternative<BufferedObjectCreation>(instruction.operation) ||
+          std::holds_alternative<CreatePrivateNames>(instruction.operation);
     }
     auto built =
         BuildSites(sites, input.flow, entry, this);
@@ -359,7 +360,8 @@ ExceptionCreationModuleStates(const ExceptionFlow& flow, const ModuleSlotSet& en
   try {
     auto built = ExceptionStates(flow, entry, [](const auto& operation) {
       return std::holds_alternative<FunctionCreation>(operation) || std::holds_alternative<ClassCreation>(operation) ||
-          std::holds_alternative<BufferedObjectCreation>(operation);
+          std::holds_alternative<BufferedObjectCreation>(operation) ||
+          std::holds_alternative<CreatePrivateNames>(operation);
     });
     if (const auto* error = std::get_if<Error>(&built)) return *error;
     auto result = std::get<ModuleInitialization>(std::move(built));

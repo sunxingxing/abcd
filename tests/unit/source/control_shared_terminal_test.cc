@@ -980,6 +980,38 @@ void NormalPortIsolation() {
   }
 }
 
+void LoopCaptureBoundaries() {
+  // Both exits terminate. The earlier closure must still resolve the
+  // declaration even if the other arm has the earlier edge ID.
+  for (bool reverse : {false, true}) {
+    const auto graph = reverse ? Graph({{1, {}}, {3, 2}, {4, 1}, {}, {}})
+                               : Graph({{1, {}}, {2, 3}, {1, 4}, {}, {}});
+    for (unsigned declaration : {3U, 4U}) {
+      const std::array demands{ControlScopeDemand{{declaration}, {0}}};
+      auto result = BuildControlPlan(graph, demands);
+      Require(std::holds_alternative<ControlPlan>(result));
+      const auto& plan = std::get<ControlPlan>(result);
+      Require(plan.loops.size() == 1 && plan.loops[0].exit == analysis::WorkBlockId{declaration});
+      Require(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, plan)));
+    }
+  }
+  // Two disjuncts share the throwing arm. Its extra incoming edge cannot
+  // displace the closure's declaration from the normal continuation.
+  auto graph = Graph({{1, {}}, {2, 5}, {4, 3}, {4, 1}, {}, {6, {}}, {}});
+  graph.ops[4].operation = analysis::ValueThrow{};
+  const std::array demands{ControlScopeDemand{{6}, {0}}};
+  const auto result = BuildControlPlan(graph, demands);
+  Require(std::holds_alternative<ControlPlan>(result));
+  const auto& plan = std::get<ControlPlan>(result);
+  Require(plan.loops.size() == 1 && plan.loops[0].exit == analysis::WorkBlockId{5});
+  Require(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, plan)));
+  for (auto invalid : {ControlScopeDemand{{7}, {0}}, ControlScopeDemand{{6}, {7}}}) {
+    const auto rejected = BuildControlPlan(graph, {&invalid, 1});
+    Require(std::holds_alternative<ControlError>(rejected));
+    Require(std::get<ControlError>(rejected) == ControlError::kInvalidGraph);
+  }
+}
+
 void CaptureBoundaries() {
   const auto graph = Graph({{1, 2}, {}, {}});
   const ControlGraphView view(graph);
@@ -1658,6 +1690,7 @@ int main() {
   CheckReachingPaths();
   NormalPortIsolation();
   CaptureBoundaries();
+  LoopCaptureBoundaries();
   NestedDecisionSlots();
   BoundedContinuations();
   ContractedCutOwnership();

@@ -1127,13 +1127,48 @@ std::variant<BaseInitializationCall, InstanceInitializationError> ProveCapturedB
     const analysis::EnvironmentFlow& environment, std::span<const analysis::SemanticInstruction> original) {
   return ProveBaseInitializer(body, frame, {}, profile, policy, &environment, original);
 }
-std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
-    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot, abc::ProfileId profile) {
-  const auto proof = ProveBaseInstanceInitialization(body, frame, slot, profile,
-      BaseInitializationPrefix::kInert);
+static std::variant<std::size_t, InstanceInitializationError> FindBaseCall(
+    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
+    abc::ProfileId profile, BaseInitializationPrefix prefix) {
+  const auto proof = ProveBaseInstanceInitialization(body, frame, slot, profile, prefix);
   if (const auto* call = std::get_if<BaseInitializationCall>(&proof))
     return static_cast<std::size_t>(call->instruction);
-  return std::get<InstanceInitializationError>(proof);
+  const auto failure = std::get<InstanceInitializationError>(proof);
+  const auto& code = body.instructions;
+  if ((failure != Error::kLoad && failure != Error::kCall) || !body.tries.empty() ||
+      kSourceResourceFailures != ResourceFailureScope::kExcluded || code.size() < 2 ||
+      code.front().decoded.opcode != abc::Opcode::kNEWLEXENV_IMM8 ||
+      code[1].decoded.opcode != abc::Opcode::kLDA_V8) return failure;
+
+  // The entry allocation's accumulator is overwritten immediately. Resolve
+  // local receiver spills and the class slot by frame identity, never by
+  // matching slot numbers across the two environments.
+  auto lifted = analysis::BuildCaptureSemanticMethod(body, profile, frame.registers);
+  const auto* method = std::get_if<analysis::SemanticMethod>(&lifted);
+  if (!method) return FieldFailure(std::get<analysis::SemanticFailure>(lifted)) ==
+      FieldError::kResourceLimit ? Error::kResourceLimit : failure;
+  for (const auto& instruction : method->instructions) {
+    if (std::holds_alternative<analysis::CurrentEnvironment>(instruction.operation) ||
+        (&instruction != &method->instructions.front() &&
+         std::holds_alternative<analysis::PushEnvironment>(instruction.operation))) return failure;
+  }
+  auto bound = analysis::AnalyzeEnvironments(body, method->flow, frame.registers);
+  const auto* frames = std::get_if<analysis::EnvironmentFlow>(&bound);
+  if (!frames) return std::get<analysis::EnvironmentFlowFailure>(bound).kind ==
+      analysis::EnvironmentFlowError::kResourceLimit ? Error::kResourceLimit : failure;
+  const auto captured = ProveBaseInitializer(body, frame, slot, profile,
+      prefix, frames, method->instructions);
+  if (const auto* call = std::get_if<BaseInitializationCall>(&captured))
+    return static_cast<std::size_t>(call->instruction);
+  return std::get<InstanceInitializationError>(captured);
+}
+std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
+    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot, abc::ProfileId profile) {
+  return FindBaseCall(body, frame, slot, profile, BaseInitializationPrefix::kInert);
+}
+std::variant<std::size_t, InstanceInitializationError> FindOrderedBaseInitialization(
+    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot, abc::ProfileId profile) {
+  return FindBaseCall(body, frame, slot, profile, BaseInitializationPrefix::kUnobservedReceiver);
 }
 std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitialization(
     abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot, abc::ProfileId profile) {

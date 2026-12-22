@@ -26,6 +26,20 @@ function replaceRequest(path, element, replacement, output) {
   const offset = element.annotation + 4 + (element.ordinal * 8) + 4;
   assert.equal(data.readUInt32LE(offset), element.index);
   data.writeUInt32LE(replacement, offset);
+  writeCheckedAbc(data, output);
+}
+
+function removeRequestAnnotation(path, output) {
+  const data = readFileSync(path);
+  const type = Buffer.from('L_ESConcurrentModuleRequestsAnnotation;');
+  const at = data.indexOf(type);
+  assert.ok(at >= 0);
+  // Rename only the annotation type, preserving the string length.
+  data[at + 3] = 'X'.charCodeAt(0);
+  writeCheckedAbc(data, output);
+}
+
+function writeCheckedAbc(data, output) {
   let a = 1, b = 0;
   for (const byte of data.subarray(12)) {
     a = (a + byte) % 65521;
@@ -91,6 +105,8 @@ function capturedParameterCases() {
 
 function erasedRequestCases() {
   const cases = [
+    {name: 'han', alias: 'bound', imported: 'import { \u540e\u7aef\u9519\u8bef as bound } from "./request.js";',
+     body: 'return value; bound;'},
     {name: 'named', alias: 'bound', imported: 'import { dependency as bound } from "./request.js";',
      body: 'return value; bound;'},
     {name: 'default', alias: 'bound', imported: 'import bound from "./request.js";',
@@ -109,7 +125,7 @@ function erasedRequestCases() {
     {name: 'lazyShadowed', lazy: true, imported: 'import lazy { dependency as arg0 } from "./request.js";',
      body: 'return value; arg0;'},
   ];
-  writeFileSync(join(dir, 'request.js'), 'export const dependency = 6; export default dependency;');
+  writeFileSync(join(dir, 'request.js'), 'export const dependency = 6; export { dependency as \u540e\u7aef\u9519\u8bef }; export default dependency;');
   writeFileSync(join(dir, 'request-only.js'), '');
   writeFileSync(join(dir, 'request-namespace.js'), '');
   const harness = join(dir, 'request-harness.mjs');
@@ -126,6 +142,25 @@ function erasedRequestCases() {
     assert.equal(failure.method, method);
     assert.equal(failure.request, request);
   };
+  {
+    const base = join(dir, 'absent-request-annotation');
+    const compile = (file, abc) => run(compiler, ['--module', '--merge-abc', '--extension=js',
+      '--target-api-version=24', '--record-name=missing', '--output=' + abc, file]);
+    writeFileSync(base + '.js', 'import {a} from "./one.js"; import {b} from "./two.js";' +
+      'export function f(x) { "use concurrent"; return a(x); }');
+    compile(base + '.js', base + '.abc');
+    removeRequestAnnotation(base + '.abc', base + '-all.abc');
+    const before = metadata(base + '-all.abc');
+    assert.equal(before.functions[0].annotation_present, false);
+    assert.equal(before.requests.length, 2);
+    const row = print(base + '-all.abc', base);
+    assert.equal(row.source_status, 0, JSON.stringify(row));
+    copyFileSync(join(base, row.source), base + '-roundtrip.js');
+    compile(base + '-roundtrip.js', base + '-roundtrip.abc');
+    const after = metadata(base + '-roundtrip.abc');
+    assert.deepEqual(after.requests, before.requests);
+    assert.deepEqual([...new Set(after.functions[0].requests)].sort(), [...before.requests].sort());
+  }
   // The binder crosses the concurrent scope only for body references.
   // Recompile to catch an initializer accidentally moved into the body.
   writeFileSync(join(dir, 'param.mjs'), 'export const settings = {limit: 7};');
@@ -205,6 +240,12 @@ function erasedRequestCases() {
       assert.equal(run(process.execPath, [harness, emitted]), run(process.execPath, [harness, input]));
     }
     if (variant.name !== 'named' || api !== 24 || level !== 2) continue;
+    // Absence includes the side-effect-only request. Without a binding
+    // there is no sound annotation witness for this request.
+    removeRequestAnnotation(abc, out + '-absent.abc');
+    const absent = print(out + '-absent.abc', out + '-absent');
+    assert.equal(absent.source_status, 3, JSON.stringify(absent));
+    assert.equal(absent.source_concurrent?.kind, 9);
     writeFileSync(emitted, source.replace(witness, ''));
     compile(emitted, compiled);
     assert.deepEqual(metadata(compiled).functions[0].requests, []);
@@ -259,7 +300,7 @@ import { inner } from './inner.js';`;
     ['--extension=js', '--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${level}`,
       `--record-name=${name}`, `--output=${abc}`, input]);
   const print = (abc, out) => {
-    run(structure, [abc, out, '--value-source', '--language-source']);
+    run(structure, [abc, out, '--value-source', '--language-source', '--debug-artifacts']);
     return JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(row => row.source_status !== 2);
   };
   let verified = 0;
@@ -311,7 +352,7 @@ export function f(log) {
 }
 
 try {
- const out=join(dir,'output');run(structure,[join(fixture,'functions.abc'),out,'--value-source','--language-source']);
+ const out=join(dir,'output');run(structure,[join(fixture,'functions.abc'),out,'--value-source','--language-source','--debug-artifacts']);
  const manifest=JSON.parse(readFileSync(join(out,'manifest.json')));
  const record=manifest.records.find(r=>r.source_status===0);assert.ok(record);
  const source=readFileSync(join(out,record.source),'utf8');assert.equal((source.match(/"use concurrent";/g)||[]).length,6);
@@ -343,10 +384,20 @@ try {
  // by recompilation metadata above because ordinary Node calls cannot see it.
  const mutated=join(dir,'mutated.mjs');writeFileSync(mutated,source.replace('return arg0 + 1','return arg0 + 2'));assert.notEqual(run(process.execPath,[h,mutated]),expected);
  run(process.execPath,['--check',recovered]);
- const unicode=join(dir,'unicode');run(structure,[join(fixture,'unicode.abc'),unicode,'--value-source','--language-source']);
+ const unicode=join(dir,'unicode');run(structure,[join(fixture,'unicode.abc'),unicode,'--value-source','--language-source','--debug-artifacts']);
  const unicodeRecord=JSON.parse(readFileSync(join(unicode,'manifest.json'))).records.find(r=>r.source_status!==2);
- assert.equal(unicodeRecord.source_status,3);assert.equal(unicodeRecord.source_failure.concurrent.kind,18);
- assert.equal(unicodeRecord.source_failure.pc,undefined);assert.equal(unicodeRecord.source_failure.creation_pc,undefined);
+ assert.equal(unicodeRecord.source_status, 0, JSON.stringify(unicodeRecord.source_failure));
+ const unicodeSource = readFileSync(join(unicode, unicodeRecord.source), 'utf8');
+ assert.match(unicodeSource, /"use concurrent";/);
+ const unicodeInput = inspect(join(fixture, 'unicode.abc')).find(r => r.functions.length);
+ const unicodeJs = join(dir, 'unicode.js'), unicodeAbc = join(dir, 'unicode.abc');
+ writeFileSync(unicodeJs, unicodeSource);
+ run(compiler, ['--module', '--merge-abc', '--record-name=unicode', '--output=' + unicodeAbc, unicodeJs]);
+ const unicodeResult = inspect(unicodeAbc).find(r => r.functions.length);
+ for (const key of ['requests', 'request_phases', 'imports', 'exports'])
+   assert.deepEqual(unicodeResult[key], unicodeInput[key], key);
+ assert.deepEqual(classRequests(unicodeResult), classRequests(unicodeInput));
+ assert.ok(unicodeResult.functions.every(f => f.completion_verified));
  classCases();
  erasedRequestCases();
  capturedParameterCases();

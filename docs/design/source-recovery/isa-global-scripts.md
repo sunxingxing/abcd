@@ -15,6 +15,13 @@ publication still requires the same-file script entry proof.
 [CommonInvokeEcmaEntrypoint](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/ecma_vm.cpp#L2261)
 · [Script evaluation](https://tc39.es/ecma262/2026/multipage/ecmascript-language-scripts-and-modules.html#sec-runtime-semantics-scriptevaluation)
 
+For a certified program entry the same runtime call supplies undefined as
+newTarget. Emit `(void 0)` for that input because top-level `new.target` is
+invalid script syntax. Ordinary functions retain their own new.target.
+An entry-block store to an in-range slot of a fresh depth-zero environment
+can precede global declarations while the frame is private. This proof ends
+at publication, a pop or a block boundary. Outer writes remain observable.
+
 The certified declaration list is ordered by original operation ID. The tree's
 operation placements follow source structure, including branches. The printer
 checks each placement against the existing declaration list and requires every

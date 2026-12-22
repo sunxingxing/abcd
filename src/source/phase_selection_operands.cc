@@ -24,6 +24,7 @@
 #include "derived_native_protocol.h"
 #include "evaluation_aliases.h"
 #include "evaluation_flow.h"
+#include "evaluation_failure.h"
 #include "evaluation_liveness.h"
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
@@ -382,20 +383,36 @@ class OperandSelections {
       return std::tuple{availability.nodes[op.block.value].begin, op.order, input};
     };
     std::optional<UseId> first;
+    std::optional<OpId> first_test;
     for (auto at = FirstUse(observed); at; at = NextUse(*at)) {
-      const auto& use = graph_.uses[at->value];
-      const auto* owner = std::get_if<OpId>(&use.owner);
-      if (!owner || roots_[owner->value] != guard.branch || !Test(*owner, use)) continue;
+      // A register reload can be inlined into the first nullish test.
+      // Save at its original input, but require the actual comparison to
+      // complete before every later observation, including the keep edge.
+      auto input = *at;
+      const auto* owner = std::get_if<OpId>(&graph_.uses[input.value].owner);
+      if (!owner || roots_[owner->value] != guard.branch) continue;
+      while (const auto next = CopyDestination(input)) {
+        const auto placement = BeforeLogicalFusion(graph_, plan_, owner->value);
+        if (placement.kind != EvaluationKind::kInline || placement.consumer != next) break;
+        input = *next;
+        owner = std::get_if<OpId>(&graph_.uses[input.value].owner);
+        if (!owner || roots_[owner->value] != guard.branch) break;
+      }
+      if (!owner || roots_[owner->value] != guard.branch || !Test(*owner, graph_.uses[input.value])) continue;
       const auto& op = graph_.ops[owner->value];
       if (!op.result || !availability.Dominates({region.join.value}, {op.block.value}) ||
           !ValueAvailableAt(graph_, availability, *op.result, guard.header, 0))
         continue;
-      if (!first || position(*at) < position(*first)) first = *at;
+      if (!first || position(*at) < position(*first)) {
+        first = *at;
+        first_test = *owner;
+      }
     }
     if (!first) return {};
     const auto owner = std::get<OpId>(graph_.uses[first->value].owner);
-    const auto& test = graph_.ops[owner.value];
-    if (!Inert(region.join, test.block, true) || !ReadsAfterSave(observed, *first, *test.result)) return {};
+    const auto& test = graph_.ops[first_test->value];
+    if (!test.result || !Inert(region.join, test.block, true) ||
+        !ReadsAfterSave(observed, *first, *test.result)) return {};
     return OperandSelection{index, owner, *first, transport, true};
   }
   bool Test(OpId id, const OperandUse& use) const {
@@ -675,6 +692,9 @@ class OperandSelections {
       // uncommitted operand can change another group's execution owner.
       // All regions still participate in proving arms, scope and order.
       if (mode == Mode::kReplay && !committed[regions[i].branch.value]) continue;
+      // Retain the original branch and phi edge copies when a composition
+      // invalidated its selection. Keep it in the scope and effect indexes.
+      if (mode == Mode::kDiscover && plan_.retain_branch == regions[i].branch) continue;
       if (auto input = Operand(regions[i], i, arguments)) operands.push_back(*input);
     }
     if (reference_arguments) PropagateReferencePrefixes(operands, region_index);
@@ -1344,7 +1364,9 @@ class OperandSelections {
         for (const auto* arm : {&parent.right, &*parent.consequent}) {
           const auto* child = std::get_if<SelectionChild>(arm); if (!child) continue;
           const auto index = region_index.At(child->branch);
-          Require(regions[index].parent == parent.branch);
+          // The same branch may also head an independent selection.
+          // A competing owner invalidates this binding proposal alone.
+          if (regions[index].parent != parent.branch) { complete = false; break; }
           nested[child_end++] = index;
           if (fused && owned[child->branch.value]) {
             if (plan_.phase_children[child->branch.value] != parent.branch) { complete = false; break; }
@@ -4691,17 +4713,20 @@ void BuildComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& p
 // choices; the independent placement census below still rejects every owned
 // logical branch, prefix or phi without its certificate.
 static bool RetainSealedSelections(const EvaluationPlan& plan,
-    std::vector<PhaseSelectionOperand>& candidates) {
+    std::vector<PhaseSelectionOperand>& candidates, std::size_t* mismatch = nullptr) {
   std::size_t next = 0;
   for (std::size_t i = 0; i < candidates.size(); ++i) {
     if (next == plan.phase_selections.size()) break;
     const auto wanted = plan.phase_selections[next].branch;
     if (candidates[i].branch < wanted) continue;
-    if (candidates[i].branch != wanted) return false;
+    if (candidates[i].branch != wanted) break;
     if (i != next) candidates[next] = std::move(candidates[i]);
     ++next;
   }
-  if (next != plan.phase_selections.size()) return false;
+  if (next != plan.phase_selections.size()) {
+    if (mismatch) *mismatch = next;
+    return false;
+  }
   candidates.resize(next);
   return true;
 }
@@ -5245,6 +5270,13 @@ RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& 
   placement.adopted = true;
   return RetainedArmTrial::kPublished;
 }
+[[noreturn]] static void RejectSelection(const ValueProgram& graph, const EvaluationPlan& plan,
+                                         std::size_t index) {
+  const auto branch = plan.phase_selections[index].branch;
+  Require(branch.value < graph.ops.size());
+  throw EvaluationFailure{EvaluationError::kOwnership,
+      EvaluationAt(graph, plan, branch, EvaluationObligation::kLogicalInput)};
+}
 static void VerifySelectionPlacement(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const PhaseSelectionOperand> expected_operands) {
   enum class BranchPlacement : std::uint8_t { kNone, kValue, kArm, kForwardedArm };
@@ -5256,7 +5288,7 @@ static void VerifySelectionPlacement(const ValueProgram& graph, const Evaluation
   std::vector<std::uint8_t> references; references.resize(graph.ops.size());
   for (std::size_t index = 0; index < expected_operands.size(); ++index) {
     const auto* expected = &expected_operands[index];
-    Require(plan.phase_selections[index] == *expected);
+    if (plan.phase_selections[index] != *expected) RejectSelection(graph, plan, index);
     const auto reference = [&](PhaseCallReference binding) {
       const auto callee = binding.callee.value;
       Require(plan.phase_references[callee] == graph.ops[binding.call.value].first_use &&
@@ -5361,7 +5393,8 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
     }
     OperandSelections proof(graph, plan, regions, literal_roots, arguments ? &*arguments : nullptr);
     expected_operands = proof.CheckAll(regions, arguments, joins, OperandSelections::Mode::kReplay);
-    Require(RetainSealedSelections(plan, expected_operands));
+    std::size_t mismatch = 0;
+    if (!RetainSealedSelections(plan, expected_operands, &mismatch)) RejectSelection(graph, plan, mismatch);
   }
   // The independent placement check needs only the replayed operand rows.
   // Region, argument, join and search storage expire before its census.

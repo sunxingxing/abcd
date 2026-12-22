@@ -3,6 +3,8 @@
 
 // Test boundary: inspect the actual recompilation, never the generated text.
 #include <iostream>
+#include <sstream>
+#include "abcd/source/string_literal.h"
 #include <nlohmann/json.hpp>
 #include "abcd/abc/concurrent_requests.h"
 #include "abcd/abc/method_attributes.h"
@@ -132,7 +134,11 @@ int main(int argc,char**argv) {
   }
   std::cout<<diagnostic.dump()<<'\n';return 0;
  }
- auto text=[&](abc::EntityOffset id){auto value=Take<std::u16string>(abc::ReadStringEntity(*file,header,id));for(auto c:value)test::Check(c<128);return std::string(value.begin(),value.end());};
+ auto text=[&](abc::EntityOffset id){auto value=Take<std::u16string>(abc::ReadStringEntity(*file,header,id));
+  std::ostringstream encoded;
+  Take<std::size_t>(source::WriteStringLiteral(value, encoded));
+  return nlohmann::json::parse(encoded.str()).get<std::string>();
+ };
  nlohmann::json records=nlohmann::json::array();
  for(const auto& r:index.records) {
   auto attrs=Take<abc::RecordAttributes>(abc::ReadMergedRecordAttributes(*file,header,index,r));

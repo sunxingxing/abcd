@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "cleanup_body.h"
+#include "abcd/source/source_contract.h"
 
 #include <algorithm>
 #include <new>
@@ -37,6 +38,18 @@ std::variant<CleanupBody, CleanupFailure> CleanupBody::Project(abc::MethodBody& 
       to.assign(from.begin(),from.end());
     };
     auto built = EnvironmentCleanup::Build(body,profile,frame,captures);
+    // A protected lexical allocation can fail before it commits the frame.
+    // Only source projection excludes that resource edge. Reprove every pop,
+    // handler and rethrow from scratch with all language exceptions retained.
+    if constexpr (kSourceResourceFailures == ResourceFailureScope::kExcluded) {
+      const auto* failure = std::get_if<CleanupFailure>(&built);
+      const auto* join = failure ? std::get_if<analysis::EnvironmentFlowFailure>(failure) : nullptr;
+      if (join && join->kind == analysis::EnvironmentFlowError::kAmbiguousJoin) {
+        auto retry = EnvironmentCleanup::Build(body,profile,frame,captures,HandlerUse::kProveCleanup,
+            analysis::LexicalAllocationFailures::kExcluded);
+        if (std::holds_alternative<EnvironmentCleanup>(retry)) built = std::move(retry);
+      }
+    }
     auto* proof = std::get_if<EnvironmentCleanup>(&built);
     if (!proof) return std::get<CleanupFailure>(std::move(built));
     abc::MethodBody original;

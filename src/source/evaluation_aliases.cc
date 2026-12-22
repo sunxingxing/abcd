@@ -44,6 +44,29 @@ std::optional<ValueId> StorageCopyInput(const ValueProgram& graph, const ValueOp
   if (value.domain.IsEmpty() || value.domain.Join(admitted) != admitted) return {};
   return *source;
 }
+// A join-local first read is executed on every activation of its phi.
+// No other operation or exceptional departure intervenes. The checked SSA
+// dominance of all copy uses therefore also proves the activation they see.
+// Keep distinct snapshots for catch entries and parallel phi observations.
+std::optional<ValueId> JoinCopy(const ValueProgram& graph, const ValueOp& op) {
+  if (graph.phases.empty() || op.order != 0 ||
+      graph.phases[op.block.value].phase == ExceptionPhase::kCatch) return {};
+  const auto input = StorageCopyInput(graph, op);
+  if (!input) return {};
+  const auto& definition = graph.values[input->value];
+  const auto* phi = std::get_if<PhiDefinition>(&definition.origin);
+  if (!phi || phi->block != op.block || !definition.domain.IsLanguage()) return {};
+  if (!definition.first_use || !graph.uses[definition.first_use->value].next) return {};
+  // Two adjacent STA instructions can read the same accumulator phi:
+  // one keeps the selected value and one feeds the nullish test. Only
+  // admissible pure, same-input register copies can share that snapshot.
+  for (auto use = definition.first_use; use; use = graph.uses[use->value].next) {
+    if (*use == op.first_use) continue;
+    const auto* reader = std::get_if<OpId>(&graph.uses[use->value].owner);
+    if (!reader || StorageCopyInput(graph, graph.ops[reader->value]) != input) return {};
+  }
+  return input;
+}
 std::optional<ValueId> AliasInput(const ValueProgram& graph, const ValueOp& op) {
   const auto source = StorageCopyInput(graph, op);
   if (!source) return {};
@@ -533,6 +556,19 @@ std::optional<analysis::ValueId> CatchSnapshotInputAt(const ValueProgram& graph,
   if (copy.block == block ? copy.order < order :
       !dominators.Dominates({block.value}, {copy.block.value})) return {};
   return input;
+}
+
+std::vector<std::optional<analysis::ValueId>> ArrayJoinCopies(const analysis::ValueProgram& graph) {
+  std::vector<std::optional<analysis::ValueId>> result;
+  for (const auto& op : graph.ops) {
+    const auto input = JoinCopy(graph, op);
+    if (!input) continue;
+    // A sibling copy still reads the accumulator, not the first
+    // register. Fold the join-local store only in this forked case.
+    if (result.empty()) result.resize(graph.values.size());
+    result[op.result->value] = input;
+  }
+  return result;
 }
 
 bool IsIdentityPhiInput(const EvaluationPlan& plan, const analysis::OperandUse& use) {
@@ -1028,6 +1064,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
           (identities.canonical[i] != ValueId{static_cast<std::uint32_t>(i)} &&
            plan.aliases[identities.canonical[i].value] == root && SourceIdentityRoot(graph, root)) ||
           (!snapshots.empty() && snapshots[result->op.value] == root)) continue;
+      // Literal discovery validates aliases before publishing its array
+      // index. The proof depends on the phi and its users alone.
+      if (!ForOfOperation(plan, result->op)) {
+        if (const auto input = JoinCopy(graph, op); input && plan.aliases[input->value] == root) continue;
+      }
       if (!retained && plan.exceptions) {
         const auto domain = SelectionSnapshots(plan) ? SnapshotCopies::kBoth : SnapshotCopies::kException;
         retained.emplace(DominatingSnapshots(graph, plan, identities.canonical,

@@ -4,6 +4,8 @@
 #include "scope_facts.h"
 #include "../analysis/copy_observations.h"
 #include "function_context.h"
+#include "member_definitions.h"
+#include "../analysis/value_edits.h"
 
 #include <algorithm>
 #include <bit>
@@ -11,16 +13,130 @@
 #include <tuple>
 
 namespace abcd::source {
+namespace {
+// A parameter default can branch and invoke getters before the first
+// initializing store. A getter may re-enter user code, but cannot observe
+// this activation if its receiver is external and every closure is still
+// confined to registers or fresh local cells.
+bool PrivateInitializationPrefix(const analysis::SemanticMethod& method,
+    const analysis::LocalAccessPlan& locals, analysis::LocalCellId cell,
+    analysis::InstructionId creation, analysis::InstructionId allocation) {
+  using namespace analysis;
+  if (allocation.value != 0 || locals.block_entries.empty() || method.instructions.empty() ||
+      !std::holds_alternative<PushEnvironment>(method.instructions.front().operation)) return false;
+  const auto init = std::lower_bound(locals.initializations.begin(), locals.initializations.end(), cell.value,
+      [](const auto& row, auto id) { return row.cell.value < id; });
+  if (init == locals.initializations.end() || init->cell.value != cell.value || init->store <= creation ||
+      init->block.value >= method.flow.blocks.size() || init->store.value >= method.instructions.size()) return false;
+  // Every normal path must enter the store block. Reject backward edges,
+  // bypasses and early exits. A throwing getter unwinds this private frame.
+  for (std::uint32_t b = 0; b < init->block.value; ++b) {
+    const auto& block = method.flow.blocks[b];
+    if (!block.successor_count) return false;
+    for (unsigned i = 0; i < block.successor_count; ++i) {
+      const auto target = block.successors[i].target.value;
+      if (target <= b || target > init->block.value) return false;
+    }
+  }
+  const auto external_receiver = [&](InstructionId site) {
+    for (;;) {
+      const auto reads = method.ssa.Reads(site);
+      if (reads.size() != 1) return false;
+      const auto value = method.ssa.ValueAt(reads.front().value.value);
+      if (std::holds_alternative<MethodEntry>(value.origin)) return true;
+      const auto* source = std::get_if<InstructionValue>(&value.origin);
+      if (!source || source->instruction >= site) return false;
+      site = source->instruction;
+      const auto& producer = method.instructions[site.value].operation;
+      if (std::holds_alternative<GlobalObjectLoad>(producer)) return true;
+      const auto* move = std::get_if<ScalarAssignment>(&producer);
+      if (!move || !std::holds_alternative<ScalarValue>(move->expression)) return false;
+    }
+  };
+  for (std::uint32_t i = 1; i < init->store.value; ++i) {
+    const auto& instruction = method.instructions[i];
+    const auto& op = instruction.operation;
+    if (const auto* write = std::get_if<LexicalStore>(&op)) {
+      if (write->address.depth.value != 0) return false;
+    } else if (const auto* function = std::get_if<FunctionCreation>(&op)) {
+      if (function->kind != CreationKind::kFunction) return false;
+    } else if (std::holds_alternative<NamedRead>(op)) {
+      if (!external_receiver({i})) return false;
+    } else if (!std::holds_alternative<GlobalObjectLoad>(op) &&
+               !std::holds_alternative<BranchOperation>(op) && !std::holds_alternative<JumpOperation>(op) &&
+               !(std::holds_alternative<ScalarAssignment>(op) &&
+                 instruction.effects.normal == LanguageEffect::kNone &&
+                 instruction.effects.before_throw == LanguageEffect::kNone))
+      return false;
+  }
+  return true;
+}
+// The class projection independently validates the prototype spelling,
+// installation descriptors and the method's unique consumer. Require one
+// uninterrupted private installation interval through the class store.
+// A computed key, call, publication or handler would need a different proof.
+std::optional<analysis::InstructionId> ClassMethodPublication(
+    const analysis::ValueProgram& graph, analysis::OpId method,
+    std::span<const MemberDefinitionSite> definitions) {
+  using namespace analysis;
+  if (!graph.phases.empty() || definitions.empty()) return {};
+  const auto owner = std::ranges::find_if(definitions, [&](const auto& member) {
+    for (const auto& item : member.Methods()) if (item.operation == method) return true;
+    return false;
+  });
+  if (owner == definitions.end()) return {};
+  const auto& creation = graph.ops[owner->creation.value];
+  if (!creation.result || !std::holds_alternative<ValueClassCreation>(creation.operation) ||
+      creation.block != graph.ops[method.value].block) return {};
+  const auto& block = graph.blocks[creation.block.value];
+  const auto end = block.first_op.value + block.op_count;
+  const auto first = owner->creation.value + 1;
+  if (first > method.value || method.value >= end || end > graph.ops.size()) return {};
+  std::vector<bool> installation(end - first);
+  const auto mark = [&](OpId id) {
+    if (id.value >= first && id.value < end) installation[id.value - first] = true;
+  };
+  for (const auto& member : definitions) {
+    if (member.creation != owner->creation || !std::holds_alternative<abc::PoolIndex>(member.key)) continue;
+    mark(member.definition);
+    if (member.prototype) mark(*member.prototype);
+    for (const auto& item : member.Methods()) if (item.operation) mark(*item.operation);
+  }
+  for (auto i = first; i < end; ++i) {
+    const auto& op = graph.ops[i];
+    if (op.life != ValueLife::kLive || installation[i - first] ||
+        std::holds_alternative<ValueCopy>(op.operation) ||
+        std::holds_alternative<ValueString>(op.operation)) continue;
+    if (i <= owner->definition.value || !std::holds_alternative<ValueLexicalStore>(op.operation) ||
+        op.use_count != 1) return {};
+    const auto* stored = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
+    if (!stored || CopyRoot(graph, *stored) != *creation.result) return {};
+    const auto& origin = graph.origins[op.origin.value];
+    if (origin.disposition != OriginDisposition::kRetained || origin.site.value >= graph.input.sites.size() ||
+        graph.input.sites[origin.site.value] != OpId{i}) return {};
+    return InstructionId{origin.site.value};
+  }
+  return {};
+}
+}  // namespace
+
 bool ClosurePublication::Initializes(const analysis::LocalAccessPlan& locals,
     analysis::InstructionId site, analysis::LocalCellId cell) const {
-  if (!store_ || site != creation_) return false;
-  const auto key = std::pair{cell.value, store_->value};
+  if (site != creation_) return false;
+  auto store = store_;
+  if (!store && graph_ && !definitions_.empty()) {
+    const auto id = graph_->input.sites[site.value];
+    if (id) store = ClassMethodPublication(*graph_, *id, definitions_);
+  }
+  if (!store) return false;
+  const auto key = std::pair{cell.value, store->value};
   const auto found = std::lower_bound(locals.stores.begin(), locals.stores.end(), key,
       [](const auto& row, auto target) { return std::pair{row.cell.value, row.instruction.value} < target; });
-  return found != locals.stores.end() && found->cell.value == cell.value && found->instruction == *store_;
+  return found != locals.stores.end() && found->cell.value == cell.value && found->instruction == *store;
 }
 
-ScopeFacts ScopeFacts::ForCreation(const analysis::ValueProgram& graph, analysis::InstructionId site) const {
+ScopeFacts ScopeFacts::ForCreation(const analysis::ValueProgram& graph, analysis::InstructionId site,
+    std::span<const MemberDefinitionSite> definitions) const {
   using namespace analysis;
   auto result = *this;
   result.publication_ = {};
@@ -29,8 +145,14 @@ ScopeFacts ScopeFacts::ForCreation(const analysis::ValueProgram& graph, analysis
   if (!id || id->value >= graph.ops.size()) return result;
   const auto& op = graph.ops[id->value];
   const auto* creation = std::get_if<ValueFunctionCreation>(&op.operation);
-  if (!creation || creation->kind != CreationKind::kFunction || op.life != ValueLife::kLive || !op.result)
+  if (!creation || op.life != ValueLife::kLive || !op.result) return result;
+  if (creation->kind == CreationKind::kMethod) {
+    result.publication_.creation_ = site;
+    result.publication_.graph_ = &graph;
+    result.publication_.definitions_ = definitions;
     return result;
+  }
+  if (creation->kind != CreationKind::kFunction) return result;
   // The new closure cannot run until its first publication. If every copy
   // ends at the same lexical store, that Commit initializes the captured
   // binding before any invocation. A phi, call or foreign escape invalidates
@@ -209,6 +331,8 @@ std::variant<CaptureCell, ScopeError> NormalScopeFacts::Rebase(
       }
     }
   }
+  if (!initialized && language && allocation && writes_ == analysis::ClosureWrites::kLanguage)
+    initialized = PrivateInitializationPrefix(method_, locals_, {id}, creation, *allocation);
   if (!allocation || !initialized) return Error::kInitialization;
   if (writes_ == analysis::ClosureWrites::kUnknown) {
     if (!locals_.PreservesSince(*allocation, creation)) return Error::kWrites;

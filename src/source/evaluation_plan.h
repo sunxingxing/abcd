@@ -194,7 +194,13 @@ struct PhaseSelectionDomain {
   const ExceptionControl* projection = nullptr;
   std::optional<abc::CodeOffset> invocation_end;
   std::optional<analysis::OpId> retain_indexed_selections;
+  // Discovery only. Independent replay must account for every published row.
+  std::optional<analysis::OpId> retain_branch;
   std::span<const analysis::OpId> eager_references;
+  // Only a rejected draft can request replanning a hidden iterator save.
+  std::optional<analysis::OpId> implicit_save;
+  std::span<const std::optional<analysis::ValueId>> catch_sources;
+  CatchPhiBindings catch_mode = CatchPhiBindings::kPreserve;
 };
 struct PhaseSelectionControl {
   analysis::WorkBlockId header;
@@ -385,6 +391,11 @@ struct EvaluationPlan {
   // A retry can keep the original phi bindings for the early operands of
   // one private array. Selection refresh must preserve that choice.
   std::optional<analysis::OpId> retain_indexed_selections;
+  // Discovery only. Independent replay must account for every published row.
+  std::optional<analysis::OpId> retain_branch;
+  // An indexed construction refused by the linear literal planner. Only
+  // chooses the proof to replay; the array verifier checks every write.
+  std::optional<analysis::OpId> indexed_array_trial;
   // Sorted unresolved invocations for this trial. Membership only enables
   // a proof attempt. Each lookup retains its own suffix and dispatch proof.
   std::vector<analysis::OpId> eager_references;

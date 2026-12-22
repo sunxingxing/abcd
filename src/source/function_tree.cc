@@ -444,7 +444,15 @@ class TreeBuilder {
     }
     if (entry_range_) EmitCopies(*entry_range_, root);
     PushSyntax(tasks_, {control_.entry, root});
-    while (!tasks_.empty()) {
+    while (!tasks_.empty() || !gate_resumes_.empty()) {
+      if (!gate_resumes_.empty() && gate_resumes_.back().pending == tasks_.size()) {
+        const auto resume = gate_resumes_.back();
+        gate_resumes_.pop_back();
+        const auto& part = control_.nodes[resume.predicate.value];
+        EmitGates(resume.wrapper, resume.gates, &part, DecisionPredicate(part),
+                  resume.selected_taken, false);
+        continue;
+      }
       const auto task = tasks_.back();
       tasks_.pop_back();
       std::optional<ControlId> next = task.control;
@@ -537,7 +545,7 @@ class TreeBuilder {
     // already has its final ID, including those on enclosing boundaries.
     tree_.anchors.assign(anchors_.begin(), anchors_.end());
     Flatten();
-    ReleaseStorage(drafts_, links_, tasks_, decision_path_, decision_roots_, anchors_);
+    ReleaseStorage(drafts_, links_, tasks_, gate_resumes_, decision_path_, decision_roots_, anchors_);
     LabelTree();
     if (class_input_) {
       Require(!iteration_ || !iteration_->retained_close_count, Error::kControl);
@@ -779,6 +787,9 @@ class TreeBuilder {
         if (const auto* capture = std::get_if<DeferredCaptureScopeEscape>(&*escape)) {
           failure.tree = TreeFailureEvidence{TreeObligation::kDeferredDeclaration,
               At(capture->creation), At(capture->declaration)};
+        } else if (const auto* forward = std::get_if<ForwardAccessScopeEscape>(&*escape)) {
+          failure.tree = TreeFailureEvidence{TreeObligation::kBindings,
+              At(forward->access), At(forward->declaration)};
         } else {
           const auto& loop = std::get<LoopCellScopeEscape>(*escape);
           failure.tree = TreeFailureEvidence{TreeObligation::kBindings,
@@ -2257,31 +2268,44 @@ class TreeBuilder {
     PushSyntax(tree_.expressions, {std::move(expression), origin});
     return id;
   }
+  std::size_t DecisionScopeBlock(std::size_t enclosing, TreeOriginId at, bool inherit = false) {
+    const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
+    PushSyntax(tree_.scopes, {ScopeKind::kBlock, drafts_[enclosing].scope});
+    return Block(scope, at, inherit ? std::optional{drafts_[enclosing].activation} : std::nullopt);
+  }
   void EmitStatementDecision(analysis::OpId op, const ControlNode& root, std::size_t parent) {
     WitnessScope witness(*this, TreeObligation::kDecisionPrefix, At(op));
     const TreeOriginId origin{graph_.ops[op.value].origin.value};
-    const auto scope_block = [&](std::size_t enclosing, TreeOriginId at, bool inherit = false) {
-      const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-      PushSyntax(tree_.scopes, {ScopeKind::kBlock, drafts_[enclosing].scope});
-      return Block(scope, at, inherit ? std::optional{drafts_[enclosing].activation} : std::nullopt);
-    };
-    const auto wrapper = scope_block(parent, origin);
-    const auto gates = scope_block(wrapper, origin, true);
+    const auto wrapper = DecisionScopeBlock(parent, origin);
+    const auto gates = DecisionScopeBlock(wrapper, origin, true);
     Append(wrapper, drafts_[gates].statement);
 
+    EmitGates(wrapper, gates, &root, op, root.arms->taken.has_value(), true);
+    const auto& first = DecisionBlock(root);
+    const auto shared = root.arms->taken ? root.arms->taken : root.arms->fallthrough;
+    const auto body = Arm(wrapper, origin, shared,
+        analysis::EdgeId{first.first_edge.value + (root.arms->taken ? 0U : 1U)}, false);
+    Append(wrapper, drafts_[body].statement);
+    Append(parent, drafts_[wrapper].statement);
+    tree_.operations.push_back({op, drafts_[wrapper].statement});
+  }
+  struct GateResume {
+    std::size_t pending, wrapper, gates;
+    ControlId predicate;
+    bool selected_taken;
+  };
+  void EmitGates(std::size_t wrapper, std::size_t gates, const ControlNode* part,
+                 analysis::OpId branch, bool selected_taken, bool first_gate) {
     // The shared arm follows a local break out of the predicate chain. The
     // fallback skips that arm. Each predicate publishes the original edge
     // copies on its own route, before either a prefix or a transfer executes.
-    const auto* part = &root;
-    auto branch = op;
-    bool selected_taken = root.arms->taken.has_value();
     for (;;) {
       WitnessScope predicate_witness(*this, TreeObligation::kDecisionPrefix, At(branch));
       const auto& block = DecisionBlock(*part);
       const TreeOriginId here{graph_.ops[branch.value].origin.value};
       RequireDecision(forest_.operations[branch.value].has_value(), DecisionPrefixError::kStatementExpression, Error::kOwnership);
-      if (exceptions_ && part != &root) tree_.operations.push_back({branch, *forest_.operations[branch.value]});
-      const auto selected = scope_block(gates, here);
+      if (exceptions_ && !first_gate) tree_.operations.push_back({branch, *forest_.operations[branch.value]});
+      const auto selected = DecisionScopeBlock(gates, here);
       const analysis::EdgeId accepted{block.first_edge.value + (selected_taken ? 0U : 1U)};
       const analysis::EdgeId rejected{block.first_edge.value + (selected_taken ? 1U : 0U)};
       EmitEdge(accepted, selected);
@@ -2304,29 +2328,32 @@ class TreeBuilder {
         const auto& linear = control_.nodes[next.value];
         if (DecisionStatementRegion(control_, next, part->decision->prefix, exceptions_,
             [&](const ControlNode& node) { return DecisionSelection(node); })) {
-          const auto prefix = scope_block(gates, here, true);
-          Append(gates, drafts_[prefix].statement);
-          PushSyntax(tasks_, {next, prefix, predicate});
-          break;
+          if (!evaluation_.cells || evaluation_.cells->deferred.empty()) {
+            const auto prefix = DecisionScopeBlock(gates, here, true);
+            Append(gates, drafts_[prefix].statement);
+            PushSyntax(tasks_, {next, prefix, predicate});
+            break;
+          }
+          // The region and the miss continuation share a lexical scope
+          // (see BuildPhasedCellLifetimes). Finish the prefix before emitting
+          // the next gate, including its boundary anchors and edge copies.
+          PushSyntax(gate_resumes_, {tasks_.size(), wrapper, gates, predicate,
+                                     part->decision->shared_on_taken});
+          PushSyntax(tasks_, {next, gates, predicate});
+          return;
         }
         RequireDecisionContinuation(linear);
         if (exceptions_) EmitExceptionUnit(next, gates);
         else EmitBlock(linear, gates);
         next = *linear.next;
       }
+      first_gate = false;
       selected_taken = part->decision->shared_on_taken;
       part = &control_.nodes[predicate.value];
       branch = DecisionPredicate(*part);
       if (!exceptions_) EmitBlock(*part, gates, true);
     }
 
-    const auto& first = DecisionBlock(root);
-    const auto shared = root.arms->taken ? root.arms->taken : root.arms->fallthrough;
-    const auto body = Arm(wrapper, origin, shared,
-        analysis::EdgeId{first.first_edge.value + (root.arms->taken ? 0U : 1U)}, false);
-    Append(wrapper, drafts_[body].statement);
-    Append(parent, drafts_[wrapper].statement);
-    tree_.operations.push_back({op, drafts_[wrapper].statement});
   }
   bool DecisionCopies(const analysis::WorkBlock& block) const {
     return HasCopies(block.first_edge) || HasCopies(analysis::EdgeId{block.first_edge.value + 1});
@@ -3453,6 +3480,7 @@ class TreeBuilder {
   std::pmr::vector<std::optional<StmtId>> enumeration_statements_{&assembly_};
   std::pmr::vector<std::optional<std::uint32_t>> switch_entries_{&assembly_}, switch_tests_{&assembly_};
   std::pmr::vector<std::optional<StmtId>> switch_statements_{&assembly_};
+  std::pmr::vector<GateResume> gate_resumes_{&assembly_};
   std::pmr::vector<BlockDraft> drafts_{&assembly_};
   // Per deferred cell: the draft of its allocation's own block statement.
   std::pmr::vector<std::optional<std::size_t>> deferred_drafts_{&assembly_};
@@ -3603,7 +3631,9 @@ std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunction
     return builder.Build();
   } catch (Error error) { return error;
   } catch (const FunctionTreeFailure& failure) {
-    if (failed_syntax && (failure.cell_scope_escape ||
+    if (failed_syntax && (failure.cell_scope_escape || failure.RetrySelectionStatements() ||
+        (failure.tree && (failure.tree->obligation == TreeObligation::kControlVerification ||
+                          failure.tree->obligation == TreeObligation::kFlow)) ||
         (failure.tree && failure.tree->census && failure.tree->census->kind == TreeCensusError::kOrphanExpression)))
       *failed_syntax = builder.ReleaseFailedSyntax();
     return failure;

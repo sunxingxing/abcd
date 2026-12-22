@@ -337,7 +337,11 @@ class Planner {
         if (owner.begin <= use && use < owner.end) continue;
         // An allocation whose iteration does not enclose this access cannot
         // be hoisted. Record the layout requirement for one checked retry.
-        if (escape && declared == *allocation_scope) {
+        // The declaration may be a verified per-iteration reset inside
+        // the loop even when the environment was allocated outside it.
+        // Retry the layout only. The next pass must prove containment
+        // and the reset binding again for the new loop body.
+        if (escape) {
           for (auto at = std::optional{declared}; at; at = result.scopes[at->value].parent) {
             const auto* loop = std::get_if<CellLoopScope>(&result.scopes[at->value].origin);
             if (!loop) continue;
@@ -346,6 +350,27 @@ class Planner {
             const auto header = control_.loops[loop->loop.value].header;
             *escape = LoopCellScopeEscape{allocation->allocation, op, {header.value}};
             break;
+          }
+          // A deferred first store may land inside a forward label while a
+          // later read is outside. Try draining the independent landing(s)
+          // before the declaration. Never hoist the store or move the read:
+          // the forward scheduler rejects a landing dependent on the store,
+          // and the rebuilt tree must prove every access and capture again.
+          if (!*escape && exceptions_ && control_.forward_regions && !deferred.empty() && deferred[c]) {
+            ForwardAccessScopeEscape retry{*deferred[c], op, {}};
+            const auto& units = exceptions_->control.units;
+            for (auto at = std::optional{declared}; at; at = result.scopes[at->value].parent) {
+              const auto interval = intervals[at->value];
+              if (interval.begin <= use && use < interval.end) break;
+              const auto* forward = std::get_if<CellForwardScope>(&result.scopes[at->value].origin);
+              if (!forward) break;
+              const auto target = control_.forward_regions->regions[forward->scope.value].target;
+              if (!target || target->value >= units.size()) break;
+              const auto* phase = std::get_if<PhaseControlUnit>(&units[target->value]);
+              if (!phase || phase->block == graph_.ops[retry.declaration.value].block) break;
+              retry.landings.push_back(phase->block);
+            }
+            if (!retry.landings.empty()) *escape = std::move(retry);
           }
         }
         throw Error::kScopeEscape;
