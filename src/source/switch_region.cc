@@ -1008,7 +1008,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // A branch outside the dispatch may bypass it altogether. Its
     // common postdominator belongs to enclosing control, never to an
     // individual case. Only a forward, same-activation join qualifies.
-    const bool outer_join = follow && follow->value < n &&
+    bool outer_join = follow && follow->value < n &&
         !dom.Dominates({root}, *follow) && !dom.Dominates(*follow, {root}) &&
         forest.owners[root] == forest.owners[follow->value] &&
         closes_before_backedge(root, *follow);
@@ -1124,6 +1124,20 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
                corridors[miss].incoming == 1) {
           claim(miss, {});
           miss = g.edges[g.blocks[miss].first_edge.value].target.value;
+        }
+        // A private return/throw can hide the surrounding continuation
+        // from postdominance. A direct final miss (modulo the private
+        // corridor above) supplies a physical boundary even then. Never
+        // infer one from a side entrance into an arbitrary case action.
+        // The ownership walk must still close every local landing and
+        // reject a second external target. In particular, a diagnostic
+        // stop alone is insufficient evidence for lifting keyed actions.
+        if ((!follow || follow->value >= n) && (!exit || exit->value == miss) &&
+            corridors[miss].incoming > 1 && forest.owners[miss] == scope &&
+            !dom.Dominates({root},{miss}) && !dom.Dominates({miss},{root}) &&
+            !v.proof.blocks[miss] && !selection_join(WorkBlockId{miss})) {
+          exit = WorkBlockId{miss};
+          outer_join = true;
         }
         if (!exit || miss != exit->value) {
           // A default owns a non-test block. No other region can own it.
