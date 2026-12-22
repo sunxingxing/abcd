@@ -161,6 +161,7 @@ class LoopControlBuilder {
       Require(any, error);
     }
     forest_.dominance = {};
+    forest_.shared_dominance = nullptr;
     RetainNativeExhaustion(forward);
     // Ordinary projected loops can forward every explicit exit through
     // verified lexical ports. Native iterators also have an implicit
@@ -225,7 +226,7 @@ class LoopControlBuilder {
       });
       if (needs_nesting) {
         std::vector<std::optional<ControlNodeId>> original_parents;
-        if (!forest_.dominance.nodes.empty()) {
+        if (!forest_.Dominance().nodes.empty()) {
           original_parents.resize(graph_.NodeCount());
           for (const auto& loop : forest_.loops) if (loop.parent)
             original_parents[loop.header.value] = forest_.loops[loop.parent->value].header;
@@ -568,8 +569,8 @@ class LoopControlBuilder {
       // that dominates that child orders its entry after the parent ends.
       // Consult the original node intervals, never the lexical intervals
       // of the tentative nesting. Natural membership is left intact.
-      if (!exit || !forest_.dominance.Dominates({parent_header.value}, {exit->value}) ||
-          !forest_.dominance.Dominates({exit->value}, {loop.header.value})) continue;
+      if (!exit || !forest_.Dominance().Dominates({parent_header.value}, {exit->value}) ||
+          !forest_.Dominance().Dominates({exit->value}, {loop.header.value})) continue;
       loop.parent = original ? headers_[original->value] : std::nullopt;
       changed = true;
     }
@@ -804,9 +805,16 @@ class LoopControlBuilder {
   std::vector<ControlId> entries_;
   std::uint32_t unit_count_ = 0;
 };
-std::vector<std::optional<LoopId>> DiscoverLoopLayout(ControlGraphView graph,
+struct LoopBackedges {
+  std::vector<std::optional<LoopId>> local;
+  const LoopForest* shared = nullptr;
+  std::span<const std::optional<LoopId>> View() const {
+    return shared ? shared->backedges : local;
+  }
+};
+LoopBackedges DiscoverLoopLayout(ControlGraphView graph,
     std::span<const ControlNodeId> entries, ControlLoopLayout& layout) {
-  auto found = BuildLoopForest(graph, entries, &layout.dominance);
+  auto found = DiscoverControlLoops(graph, entries, &layout.dominance);
   if (const auto* error = std::get_if<LoopError>(&found)) {
     switch (*error) {
       case LoopError::kInvalidGraph: throw Error::kInvalidGraph;
@@ -816,11 +824,19 @@ std::vector<std::optional<LoopId>> DiscoverLoopLayout(ControlGraphView graph,
       case LoopError::kWorkLimit: throw Error::kWorkLimit;
     }
   }
-  auto forest = std::get<LoopForest>(std::move(found));
-  layout.loops = std::move(forest.loops);
-  layout.owners = std::move(forest.owners);
+  auto& discovery = std::get<LoopDiscovery>(found);
+  if (discovery.shared) {
+    // Lexical extension and reparenting are candidate-local. Backedges
+    // and original dominance stay immutable throughout exit resolution.
+    layout.loops = discovery.shared->loops;
+    layout.owners = discovery.shared->owners;
+    layout.shared_dominance = discovery.shared_dominance;
+  } else {
+    layout.loops = std::move(discovery.local.loops);
+    layout.owners = std::move(discovery.local.owners);
+  }
   ExtendLoopExitCorridors(graph, entries, layout);
-  return std::move(forest.backedges);
+  return {std::move(discovery.local.backedges),discovery.shared};
 }
 }  // namespace
 
@@ -875,7 +891,7 @@ ControlPlan BuildLoopControl(ControlGraphView graph,
   scoped.resize(entries.size());
   for (std::size_t i = 0; i < entries.size(); ++i) scoped[i] = {entries[i], {}};
   return LoopControlBuilder(graph, scoped, std::move(layout))
-      .Build(false, backedges, ControlFallback::kNone, {}, scopes);
+      .Build(false, backedges.View(), ControlFallback::kNone, {}, scopes);
 }
 ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, ControlFallback fallback,
@@ -914,7 +930,7 @@ ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph,
   const auto backedges = DiscoverLoopLayout(view, {&entry, 1}, layout);
   const ScopedControlEntry root{entry, {}};
   return LoopControlBuilder(view, {&root, 1}, std::move(layout))
-      .Build(true, backedges, ControlFallback::kNone, &graph, scopes);
+      .Build(true, backedges.View(), ControlFallback::kNone, &graph, scopes);
 }
 void VerifyLoopForwardControl(const analysis::ValueProgram& graph, const ControlPlan& plan) {
   Require(graph.phases.empty(), Error::kInvalidGraph);
@@ -923,6 +939,6 @@ void VerifyLoopForwardControl(const analysis::ValueProgram& graph, const Control
   ControlLoopLayout layout;
   const auto backedges = DiscoverLoopLayout(view, {&entry, 1}, layout);
   const ScopedControlEntry root{entry, {}};
-  LoopControlBuilder(view, {&root, 1}, std::move(layout)).Verify(plan, backedges);
+  LoopControlBuilder(view, {&root, 1}, std::move(layout)).Verify(plan, backedges.View());
 }
 }  // namespace abcd::source

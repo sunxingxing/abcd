@@ -28,9 +28,21 @@ struct LoopForest {
   // Topological order with precisely the dominance backedges removed.
   std::vector<ControlNodeId> forward_order;
 };
+// Only the verified, unprojected entry-zero view can borrow. Borrowed
+// fields expire together at ReleaseFlow or method exit. Local callers
+// retain ownership and may move out the columns they need.
+struct LoopDiscovery {
+  LoopForest local;
+  const LoopForest* shared = nullptr;
+  const analysis::DominatorTree* shared_dominance = nullptr;
+  const LoopForest& Forest() const { return shared ? *shared : local; }
+};
 enum class LoopError : std::uint8_t {
   kInvalidGraph, kUnreachable, kIrreducible, kResourceLimit, kWorkLimit
 };
+[[nodiscard]] std::variant<LoopDiscovery, LoopError> DiscoverControlLoops(
+    ControlGraphView graph, std::span<const ControlNodeId> entries,
+    analysis::DominatorTree* standalone_dominance = nullptr);
 // Normal-CFG candidate discovery, not executable-source certification. Uses
 // existing Lengauer-Tarjan dominance and compressed reverse loop discovery;
 // final region/edge/AST checks must still prove each break/continue placement.

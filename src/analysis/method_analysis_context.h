@@ -40,6 +40,9 @@ class MethodAnalysisContext final {
   // Immutable control view and its region-reduction workspace. Each
   // loop/exception projection has an independent vertex namespace.
   class StructuralRecovery;
+  // Defined in the source layer. Only the immutable entry-zero forest
+  // belongs here. Candidate loop nesting and port ownership stay local.
+  class NormalLoops;
   explicit MethodAnalysisContext(const ValueProgram& program)
       : program_(program), revision_(program.revision), cfg_(program.cfg_revision),
         previous_(active_) { active_ = this; }
@@ -56,6 +59,8 @@ class MethodAnalysisContext final {
     ingress_.reset();
     phased_.reset();
     commits_.reset();
+    normal_loops_.reset();
+    control_dominators_.reset();
     normal_.reset();
     postdominators_.reset();
     components_.reset();
@@ -108,6 +113,10 @@ class MethodAnalysisContext final {
   mutable std::optional<CommitIndex> commits_;
   mutable std::optional<ValueUseTopology> checked_;
   mutable std::optional<NormalFlowAnalysis> normal_;
+  // CFG-only discovery can precede value verification. This identity
+  // alone never authorizes a value-flow result or a candidate rewrite.
+  std::shared_ptr<const DominatorTree> control_dominators_;
+  std::shared_ptr<const NormalLoops> normal_loops_;
   std::optional<EdgeDominance> ingress_;
   std::optional<DominatorTree> postdominators_;
   std::optional<ValueIdentities> components_;

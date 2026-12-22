@@ -763,19 +763,17 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   auto tests = FindDispatchPredicates(g, n);
   // Only the immutable entry-zero normal graph qualifies. A standalone
   // caller gets the exact tree computed over the loop predecessor index.
-  const auto shared = MethodAnalysisContext::ShareNormalDominators(g);
   constexpr ControlNodeId entry{0};
   DominatorTree standalone;
-  auto loop_result = shared ?
-      BuildLoopForestWithExecutionDominance(ControlGraphView{g}, *shared) :
-      BuildLoopForest(ControlGraphView{g}, {&entry, 1}, &standalone);
+  auto loop_result = DiscoverControlLoops(ControlGraphView{g},{&entry,1},&standalone);
   if (const auto* e = std::get_if<LoopError>(&loop_result)) {
     if (*e == LoopError::kWorkLimit) throw Error::kWorkLimit;
     if (*e == LoopError::kResourceLimit) throw Error::kResourceLimit;
     throw Error::kCrossEntry;
   }
-  auto forest = std::get<LoopForest>(std::move(loop_result));
-  const auto& dom = shared ? *shared : standalone;
+  auto& discovery = std::get<LoopDiscovery>(loop_result);
+  const auto& forest = discovery.Forest();
+  const auto& dom = discovery.shared_dominance ? *discovery.shared_dominance : standalone;
   EdgeDominance standalone_ingress;
   const auto& edge_dom = *CheckedDominance(
       MethodAnalysisContext::ExecutionIngress(g, dom, standalone_ingress));
@@ -1633,7 +1631,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   // Each physical edge still owns its copies and its loop transfer.
   // Only the silent destination after the outermost exited loop is
   // shared. Reuse the two dead layout columns for loop and port IDs.
-  v.loops.loops = std::move(forest.loops);
+  // Only lexical loop records can change in the switch projection.
+  if (discovery.shared) v.loops.loops = forest.loops;
+  else v.loops.loops = std::move(discovery.local.loops);
   const auto& loops = v.loops.loops;
   std::fill_n(work.begin(),loops.size(),kRejected);
   std::fill_n(case_stamp.begin(),loops.size(),kRejected);

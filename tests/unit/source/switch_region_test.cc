@@ -1668,7 +1668,29 @@ void SharedDispatchFacts() {
           plan.switches->blocks == cold.switches->blocks);
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(input, plan)));
   };
+  constexpr ControlNodeId entry{0};
+  const auto discover = [&](const analysis::ValueProgram& input) {
+    return Take<LoopDiscovery>(DiscoverControlLoops(ControlGraphView{input},{&entry,1}));
+  };
+  const auto loops = discover(graph);
+  Check(loops.shared && loops.shared_dominance == tree.get());
+  const auto order_before = loops.Forest().forward_order;
+  const auto owners_before = loops.Forest().owners;
+  const auto edges_before = loops.Forest().backedges;
+  const std::array<ControlNodeId,2> roots{{{0},{1}}};
+  const auto multiple = Take<LoopDiscovery>(DiscoverControlLoops(ControlGraphView{graph},roots));
+  Check(!multiple.shared && !multiple.shared_dominance);
+  const ControlNodeId wrong{1};
+  Check(std::get<LoopError>(DiscoverControlLoops(ControlGraphView{graph},{&wrong,1})) ==
+        LoopError::kUnreachable);
+  const std::array<ControlVertex,1> nodes{};
+  const ControlProjection projection{graph.revision,graph.cfg_revision,nodes,{}};
+  const auto projected = Take<LoopDiscovery>(DiscoverControlLoops(ControlGraphView{projection},{&entry,1}));
+  Check(!projected.shared && projected.Forest().owners.size() == 1);
   check_plan(graph);
+  Check(discover(graph).shared == loops.shared &&
+        loops.Forest().forward_order == order_before &&
+        loops.Forest().owners == owners_before && loops.Forest().backedges == edges_before);
   Check(analysis::MethodAnalysisContext::ShareNormalDominators(graph) == tree);
   const auto* shared = ingress(graph);
   Check(shared != &local && ingress(graph) == shared);
@@ -1678,11 +1700,62 @@ void SharedDispatchFacts() {
   source::detail::ExecutionDominance independent;
   Check(!independent.Index(other) && &independent.Tree() != tree.get());
   check_plan(other);
+  Check(!discover(other).shared);
+  {
+    analysis::MethodAnalysisContext nested(other);
+    const auto early = discover(other);
+    Check(early.shared && early.shared_dominance);
+    Check(!analysis::MethodAnalysisContext::ShareNormalDominators(other));
+    Check(!analysis::CheckNormalValueFlow(other));
+    Check(analysis::MethodAnalysisContext::ShareNormalDominators(other).get() == early.shared_dominance);
+    Check(discover(other).shared == early.shared);
+    Check(discover(other).shared && !discover(graph).shared);
+  }
+  Check(discover(graph).shared == loops.shared);
   owner.ReleaseFlow();
   Check(&order.Tree() == tree.get());
   Check(ingress(graph) == &local);
   Check(!analysis::MethodAnalysisContext::ShareNormalDominators(graph));
   check_plan(graph);
+  Check(!analysis::MethodAnalysisContext::ShareNormalDominators(graph));
+  {
+    // The endpoints are valid, but the first branch now has two
+    // fallthrough edges. A CFG index cannot certify a terminator.
+    auto malformed = graph;
+    const auto branch = std::ranges::find_if(malformed.blocks,
+        [](const auto& block) { return block.edge_count == 2; });
+    Check(branch != malformed.blocks.end());
+    malformed.edges[branch->first_edge.value].kind = analysis::FlowEdgeKind::kFallthrough;
+    const auto expected = analysis::CheckNormalValueFlow(malformed);
+    Check(expected.has_value());
+    analysis::MethodAnalysisContext invalid(malformed);
+    Check(discover(malformed).shared != nullptr);
+    Check(analysis::CheckNormalValueFlow(malformed) == expected);
+    Check(!analysis::MethodAnalysisContext::ShareNormalDominators(malformed));
+  }
+  {
+    const auto cyclic = Graph(1,false,false,9,false,Targets::kBodyLoops);
+    const auto independent = discover(cyclic);
+    Check(!independent.shared && !independent.Forest().loops.empty());
+    analysis::MethodAnalysisContext active(cyclic);
+    const auto cached = discover(cyclic);
+    Check(cached.shared && cached.shared->owners == independent.Forest().owners &&
+          cached.shared->forward_order == independent.Forest().forward_order &&
+          cached.shared->backedges == independent.Forest().backedges);
+    const auto planned = BuildSwitchControl(cyclic,UnrelatedConflict());
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(cyclic,planned)));
+    Check(discover(cyclic).shared == cached.shared &&
+          cached.shared->owners == independent.Forest().owners &&
+          cached.shared->backedges == independent.Forest().backedges);
+  }
+  auto changed = graph;
+  analysis::MethodAnalysisContext revised(changed);
+  Check(discover(changed).shared != nullptr);
+  ++changed.cfg_revision.value;
+  Check(!discover(changed).shared);
+  --changed.cfg_revision.value;
+  ++changed.revision.value;
+  Check(!discover(changed).shared);
 }
 void CheckGraph(unsigned count, unsigned width = 2) {
   const auto graph = Graph(count, false, false, width);
