@@ -39,7 +39,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 }
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
-  kAbruptCase, kAbruptDefault, kSideEntry, kNestedSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
+  kAbruptCase, kAbruptDefault, kSideEntry, kSelectorChange, kNestedSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
   kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kLandingRuns,
   kKeyedRuns, kKeyedMissFirst, kKeyedMissSecond, kBodyLoops, kSiblingLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
   kKeyedReturn, kBreakDiamond, kIndependentReturns,
@@ -196,7 +196,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       byte(2);
     }
     std::optional<std::size_t> outside;
-    if ((targets == Targets::kSideEntry && i == count / 2) || (special && external_entry) ||
+    const bool change = targets == Targets::kSelectorChange;
+    if (change || (targets == Targets::kSideEntry && i == count / 2) || (special && external_entry) ||
         ((shared_miss || targets == Targets::kIndependentReturns || targets == Targets::kWeightedJoins || targets == Targets::kMixedJoins) && external_entry) || targets == Targets::kBypassReverse) {
       op(abc::Opcode::kLDA_V8);
       byte(3);
@@ -204,7 +205,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     }
     std::vector<std::size_t> matches;
     for (unsigned c = 0; c < width; ++c) {
-      const bool pair = order == OperandOrder::kSharedPair && c + 1 < width;
+      const bool pair = order == OperandOrder::kSharedPair && (change ? c == 1 : c + 1 < width);
       if (pair) {
         // Alternate x === key and key === x. Only the last comparison
         // against a literal exposes the common selector.
@@ -221,7 +222,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
       op(abc::Opcode::kSTRICTNOTEQ_IMM8_V8);
       byte(0);
-      byte(pair ? (c % 2 ? 0 : 4) : (right ? 1 : 0));
+      byte(change && c >= 2 ? 4 : pair ? (c % 2 ? 0 : 4) : (right ? 1 : 0));
       matches.push_back(jump(abc::Opcode::kJEQZ_IMM16));
       if (split) {
         const auto edge = jump(abc::Opcode::kJMP_IMM16);
@@ -258,6 +259,21 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     }
     if (targets == Targets::kSiblingLoops && copies) op(abc::Opcode::kDEBUGGER);
     const auto miss = jump(abc::Opcode::kJMP_IMM16);
+    if (change) {
+      Check(count == 1 && width >= 4 && order == OperandOrder::kSharedPair);
+      // The first x action also has an external predecessor. Neither
+      // x action enters the y dispatch. All actions rejoin at return.
+      bind(*outside,code.size());
+      std::vector<std::size_t> done;
+      for (auto edge : matches) {
+        bind(edge,code.size());
+        op(abc::Opcode::kDEBUGGER);
+        done.push_back(jump(abc::Opcode::kJMP_IMM16));
+      }
+      for (auto edge : done) bind(edge,code.size());
+      bind(miss,code.size());
+      continue;
+    }
     if (targets == Targets::kSiblingLoops) {
       // A loop exit is also the next key's entry. The miss skips the
       // whole chain and starts a separate common continuation loop.
@@ -1641,6 +1657,18 @@ void SharedOperandPrefix() {
     VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)),true);
   }
 }
+void ChangedSelector() {
+  for (unsigned width : {4U,7U,17U}) for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,width,false,Targets::kSelectorChange,OperandOrder::kSharedPair);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 1 && proof.clauses.size() == width - 2);
+    for (const auto& clause : proof.clauses)
+      Check(clause.test && clause.test->discriminant == proof.regions.front().discriminant);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)),true);
+  }
+}
 void SharedDispatchFacts() {
   const auto graph = Graph(2, false, false, 4);
   const auto cold = Take<ControlPlan>(BuildControlPlan(graph));
@@ -1862,6 +1890,7 @@ int main() {
   IndependentLayouts();
   OrderedComparisons();
   SharedOperandPrefix();
+  ChangedSelector();
   SharedDispatchFacts();
   Tree(1);
   for (auto n : {1U, 200U, 201U, 400U, 800U}) {
