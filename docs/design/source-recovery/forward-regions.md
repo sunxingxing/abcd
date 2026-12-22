@@ -674,3 +674,19 @@ source, target, kind and successor ordinal. Entry inputs, protocol reads
 and redirected transfers have no exemption. No Phi is removed or
 relocated. Local verification still accounts for the original edge
 program and the enclosing layout still owns the continuation.
+
+### A decision following a projected join
+
+In a forest with multiple activation entries, a branch can have one
+straight arm and one arm with private decisions. Keep the next decision
+outside the branch when both arm summaries identify that same landing,
+their normal edges exhaust its original incoming count and no earlier
+arrival has consumed an edge. The landing must itself be a real eligible
+decision. An implicit terminal port or a straight path to such a port
+retains its previous placement.
+
+The existing ready walk keeps the proved arms contiguous and releases
+the landing only after the actual arrivals. This does not cross a pinned
+site, capture order, nested transfer or protocol group. An unrelated
+outstanding join cannot supply any of the required arrivals. The reverse
+interval census and independent edge verifier still check the result.

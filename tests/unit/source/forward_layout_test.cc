@@ -619,6 +619,45 @@ void ProjectedCompletionPreference() {
         std::array{ControlNodeId{0},ControlNodeId{8}},true);
 }
 
+void ProjectedDecisionLanding() {
+  // A private fork and a straight sibling converge before the next
+  // decision. A different activation does not own any of these edges.
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    std::vector<Targets> targets{{1,2},{3,4},{5,{}},{5,{}},{5,{}},{6,7},{},{},{}};
+    if (mask & 1) std::swap(targets[0][0],targets[0][1]);
+    if (mask & 2) std::swap(targets[1][0],targets[1][1]);
+    const auto check = [&](bool protected_stop, bool outside) {
+      const auto graph = Graph(targets);
+      const ControlGraphView physical(graph);
+      std::vector<ControlVertex> nodes;
+      std::vector<ControlLink> links;
+      for (unsigned i = 0; i < physical.NodeCount(); ++i) nodes.push_back(physical.Node({i}));
+      for (unsigned i = 0; i < physical.ArcCount(); ++i) links.push_back(physical.Arc({i}));
+      if (protected_stop) nodes[5].completion = ControlCompletion::kAfterClose;
+      const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,nodes,links});
+      std::array roots{ControlNodeId{outside ? 9U : 0U},ControlNodeId{8}};
+      if (mask & 4) std::swap(roots[0],roots[1]);
+      const auto plan = BuildForwardControlView(view,roots);
+      VerifyForwardControlView(view,roots,plan);
+      const auto& regions = *plan.forward_regions;
+      for (unsigned i = 0; i < roots.size(); ++i)
+        ExecutePlan(graph,plan,roots[i].value,regions.entries[i]);
+      if (!protected_stop && !outside) {
+        Check(regions.layout.scopes.empty());
+        Check(plan.nodes[0].arms && plan.nodes[0].next == ControlId{5});
+      } else {
+        // The cut must not drain either arm ahead of its FIFO sibling.
+        const auto base = regions.components[(mask & 4) ? 1 : 0].first;
+        Check(regions.layout.order[base + (outside ? 3 : 2)].value == *targets[0][1]);
+      }
+    };
+    check(false,false);
+    check(true,false);
+    targets.push_back({0,5});
+    check(false,true);
+  }
+}
+
 void ProjectedSharedCut() {
   for (unsigned mask = 0; mask < 32; ++mask) {
     // Both tests follow a private evaluation prefix. Each contributes
@@ -2842,6 +2881,7 @@ int main() {
   PrivateTerminalTrees();
   SharedDecisionBoundaries();
   ProjectedCompletionPreference();
+  ProjectedDecisionLanding();
   ProjectedSharedCut();
   PrivateFanIn();
   NestedPrivateLandings();
