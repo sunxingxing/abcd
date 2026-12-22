@@ -690,3 +690,32 @@ the landing only after the actual arrivals. This does not cross a pinned
 site, capture order, nested transfer or protocol group. An unrelated
 outstanding join cannot supply any of the required arrivals. The reverse
 interval census and independent edge verifier still check the result.
+
+### A live selection with private abrupt completions
+
+A selection can write a live Phi on every continuing path and still
+have an early return or throw. The physical postdominator of its header
+can then be virtual. Keep every prior strict SESE choice. Only examine
+unresolved value joins of a normal method or its normal loop projection
+when the existing scope and transfer rules permit a region.
+
+For a join J with immediate dominator H, use the dominance subtree of H
+minus the complete subtree of J. The exclusion removes one child. A
+reverse preorder sweep folds each child summary into its parent, delaying
+J until H has been checked. The extrema of all outgoing destination
+positions must lie inside H's subtree. No arc from the interval can enter
+a strict descendant of J without contradicting dominance. Thus all
+normal exits must enter J itself. On the acyclic view, the sum of
+outdegree minus indegree over the interval plus the original indegree of
+H must equal the original indegree of J. This excludes additional inputs,
+including a continuation that reenters an apparent private return.
+Parallel edges count separately. The sweep uses linear time and arena
+space and never enumerates paths.
+
+Require a real return or throw, at least two incoming join edges, and
+the existing declaration, projected edge and scope checks. Reject
+competing open joins, protected completions and silent terminal ports.
+Keep the physical terminal in the local projection. Only the normal
+continuation becomes an outer successor. Local skeleton construction
+must select that exact continuation. Verification replays the original
+edge census, completion boundaries, local skeleton and translated plan.

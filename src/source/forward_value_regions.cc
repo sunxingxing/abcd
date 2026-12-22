@@ -190,13 +190,20 @@ class LocalProjection {
     const auto count = static_cast<std::uint32_t>(region.blocks.size() - 1);
     blocks_.resize(region.blocks.size());
     arcs_.clear();
-    // The header has two arms; every other member has at least one.
+    bool abrupt = false, protected_site = false;
+    // The header has two arms. Private returns and throws have no arcs.
     if (!arcs_.capacity()) arcs_.reserve(region.blocks.size());
     for (std::uint32_t i = 0; i < count; ++i) {
       auto node = graph.Node(region.blocks[i]);
-      // Only the exclusive continuation may be a terminal port.
-      Require(node.arc_count && node.termination == ControlTermination::kNormal &&
-          (graph.Kind() != ControlViewKind::kProjection || node.prefix == ControlPrefixPlacement::kLinear));
+      // Silent projection ports and iterator transfers cannot stand in
+      // for a real source return or throw.
+      Require(node.arc_count ? node.termination == ControlTermination::kNormal :
+                               node.IsSourceTerminal());
+      abrupt |= !node.arc_count;
+      if (graph.Kind() == ControlViewKind::kProjection) {
+        Require(node.prefix == ControlPrefixPlacement::kLinear);
+        protected_site |= !ControlCompletions(node).AllowsLinearRegion(node);
+      }
       const auto first = node.first_arc.value;
       Require(first <= graph.ArcCount() && node.arc_count <= graph.ArcCount() - first);
       node.first_arc = {static_cast<std::uint32_t>(arcs_.size())};
@@ -210,6 +217,8 @@ class LocalProjection {
         arcs_.push_back({{i}, leaves ? ControlNodeId{count} : target->local, arc.kind, arc.successor});
       }
     }
+    // Replay this boundary check during independent verification too.
+    Require(!abrupt || !protected_site);
     blocks_[count] = {{static_cast<std::uint32_t>(arcs_.size())}, 0};
     return ControlGraphView(ControlProjection{graph.Revision(), graph.CfgRevision(), blocks_, arcs_});
   }
@@ -600,6 +609,81 @@ class DecisionBarriers {
   std::vector<std::uint8_t> sites_;
 };
 
+// Early returns and throws can hide a normal value join from physical
+// postdominance. Subtract its subtree from its immediate dominator's
+// subtree. Summarize all such intervals in one reverse dominance walk.
+static void IndexAbruptSelections(ControlGraphView view,
+    std::span<const analysis::DominatorNode> dom, std::span<const ControlNodeId> order,
+    std::span<const std::uint8_t> open, std::span<std::optional<ControlNodeId>> end,
+    std::pmr::memory_resource* memory) {
+  if (open.empty()) return;
+  const auto size = static_cast<std::uint32_t>(order.size());
+  struct Summary {
+    std::uint32_t low = std::numeric_limits<std::uint32_t>::max(), high = 0;
+    std::uint32_t inputs = 0;
+    bool blocked = false, abrupt = false;
+    std::int64_t balance = 0;
+    void Merge(const Summary& child) {
+      low = std::min(low,child.low);
+      high = std::max(high,child.high);
+      balance += child.balance;
+      blocked |= child.blocked;
+      abrupt |= child.abrupt;
+    }
+  };
+  std::pmr::vector<Summary> rows(memory);
+  for (std::uint32_t j = 0; j < size; ++j) {
+    if (!open[j]) continue;
+    const auto parent = dom[j].parent;
+    if (!parent || parent->value >= size) continue;
+    const auto h = parent->value;
+    if (view.Successors({h}).arc_count != analysis::kMaxNormalSuccessors) continue;
+    // Preserve strict SESE choices. Never guess between open values.
+    if (end[h] && !open[end[h]->value]) continue;
+    if (rows.empty()) rows.resize(size);
+    if (end[h]) rows[h].blocked = true;
+    else end[h] = ControlNodeId{j};
+  }
+  if (rows.empty()) return;
+  for (std::uint32_t i = 0; i < view.ArcCount(); ++i) {
+    const auto edge = view.Arc({i});
+    auto& from = rows[edge.source.value];
+    auto& to = rows[edge.target.value];
+    const auto position = dom[edge.target.value].begin;
+    from.low = std::min(from.low,position);
+    from.high = std::max(from.high,position);
+    ++from.balance;
+    --to.balance;
+    ++to.inputs;
+  }
+  for (auto it = order.rbegin(); it != order.rend(); ++it) {
+    const auto id = it->value;
+    auto& row = rows[id];
+    if (!view.Successors(*it).arc_count) {
+      const auto node = view.Node(*it);
+      if (node.IsSourceTerminal() && ControlCompletions(node).AllowsLinearRegion(node))
+        row.abrupt = true;
+      else row.blocked = true;
+    }
+    if (end[id] && open[end[id]->value]) {
+      const auto& stop = rows[end[id]->value];
+      // Every outgoing target must be dominated by the header. An arc
+      // into a strict descendant of stop would violate stop dominance.
+      // Thus the only possible normal exit is stop. Balance then rules
+      // out any additional incoming edge, including from its subtree.
+      if (!row.abrupt || row.blocked || row.low < dom[id].begin || row.high >= dom[id].end ||
+          stop.inputs < 2 || row.balance + row.inputs != stop.inputs)
+        end[id].reset();
+      // Enclosing proposals need the entire subtree, even on refusal.
+      row.Merge(stop);
+    }
+    const auto parent = dom[id].parent;
+    if (!parent || parent->value >= size) continue;
+    const auto h = parent->value;
+    if (!open[id] || end[h] != *it) rows[h].Merge(row);
+  }
+}
+
 static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     std::span<const ControlNodeId> entries, std::span<const NestedForwardTransfer> transfers,
     const ForwardRegionInput& input, std::span<const std::uint8_t> joins,
@@ -708,6 +792,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
         (!normal || normal_envelopes || joins[j->value]) && dom[j->value].parent == BlockId{h})
       end[h] = ControlNodeId{j->value};
   }
+  IndexAbruptSelections(view,dom,std::span(order).subspan(2),open_join,end,&scratch);
   for (std::size_t i = 2; i <= size + 1; ++i) {
     const auto join = end[order[i].value];
     prefix[i + 1] = prefix[i] + join.has_value();
@@ -726,8 +811,8 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     const auto j = *end[h];
     const auto& first = dom[h];
     const auto& stop = dom[j.value];
-    // Mutual immediate dominance/postdominance supplies a closed interval in
-    // the dominance tree, excluding the continuation's entire subtree.
+    // Strict SESE and abrupt selection proofs use the same dominance
+    // interval, excluding the continuation's entire subtree.
     // A selection can need its enclosing interval to own a live join
     // value and its nested predicates. Visit the enclosing candidate first;
     // its blocks are assigned once and exclude the continuation.
@@ -735,10 +820,11 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     // absorb a live selection, and a rejected value envelope must still
     // be able to recover its innermost value children before statements.
     const bool value = !values.empty() && joins[j.value];
+    const bool abrupt = !open_join.empty() && open_join[j.value];
     const auto live = values.empty() ? 0U : interior(values, h);
     if (!value && live) return;
     const auto nested = value ? live : interior(prefix, h);
-    if ((!input.scopes.empty() || !value || nested > 1) &&
+    if ((abrupt || !input.scopes.empty() || !value || nested > 1) &&
         !protected_prefix.empty() && interior(protected_prefix, h)) return;
     const auto blocks = first.end - first.begin - (stop.end - stop.begin);
     const auto outside = interior(barriers, h);
@@ -765,7 +851,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     // A projected component can end at a transfer with no outgoing
     // arcs. Its declarations still have uses in other activations, even
     // without a live Phi. Check these on the original normal graph.
-    if (interior_statement || ((forest_envelopes || !open_join.empty()) && (!value || nested > 1))) {
+    if (abrupt || interior_statement || ((forest_envelopes || !open_join.empty()) && (!value || nested > 1))) {
       if (cuts.empty())
         IndexDeclarationCuts(*input.normal_program, view, dom, std::span(order).subspan(2), end, open_join, cuts);
       if (cuts[h]) { pinned.Pin(size,h); return; }
