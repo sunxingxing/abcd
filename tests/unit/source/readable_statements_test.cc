@@ -3703,6 +3703,38 @@ void CheckFallthroughCases() {
   };
   Check(folded());
   {
+    // Key arms have a single physical transfer, with source boundaries
+    // before and after it. No other projection can own those positions.
+    auto arms = t;
+    for (unsigned i = 0; i < 4; ++i) {
+      arms.expressions.push_back({TreeLiteral{IntegerLiteral{7}},{0}});
+      arms.statements.push_back({ExpressionStmt{{9+i}},{0}});
+    }
+    arms.children.resize(10);
+    arms.children.insert(arms.children.end(),{{16},{13},{17},{18},{15},{19}});
+    arms.statements[12].statement = BlockStmt{{6},10,3};
+    arms.statements[14].statement = BlockStmt{{7},13,3};
+    Inputs view(arms);
+    view.b.literals.resize(1);
+    for (unsigned i = 16; i < 20; ++i) view.b.omitted[i] = true;
+    const auto layout = [&] {
+      return BuildReadableStatements(arms,view.b,view.n,view.l,nullptr);
+    };
+    const auto chosen = layout();
+    Check(chosen.statements[1].branch == ReadableBranch::kFallthroughCases &&
+          chosen.continuation[2] == StmtId{9} && chosen.continuation[1] == StmtId{10});
+    Check(chosen.statements[13].omit_break && chosen.statements[15].omit_break);
+    for (unsigned i = 16; i < 20; ++i) {
+      Check(!chosen.statements[i].omit_break);
+      view.l.initializer_owners[i] = StmtId{1};
+      Check(layout().statements[1].branch != ReadableBranch::kFallthroughCases);
+      view.l.initializer_owners[i].reset();
+      view.b.omitted[i] = false;
+      Check(layout().statements[1].branch != ReadableBranch::kFallthroughCases);
+      view.b.omitted[i] = true;
+    }
+  }
+  {
     // Physical binding boundaries can precede a region or the selector,
     // separate two tests, and follow the final miss.
     auto projected = t;
