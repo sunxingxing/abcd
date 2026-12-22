@@ -225,6 +225,40 @@ void CheckControlSurface() {
   }
   tail.statements.push_back({ReturnStmt{},{0}});
   Check(Plan(tail).statements[1].branch == ReadableBranch::kFallthroughReturn);
+  // Normal completion of an interior case is fallthrough. Only a
+  // physical break to this switch can turn it into an early break.
+  for (bool final : {false,true}) {
+    auto cases = tail;
+    cases.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+    cases.scopes.push_back({ScopeKind::kBlock,ScopeId{7}});
+    cases.scopes[2].parent = ScopeId{8};
+    cases.children[0] = StmtId{17};
+    cases.statements.push_back({SwitchStmt{{18},{},true},{0}});
+    cases.statements.push_back({BlockStmt{{7},11,final ? 1U : 2U},{0}});
+    cases.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+    cases.statements.push_back({SwitchCaseStmt{ExprId{5},{20}},{0}});
+    cases.children.push_back({19});
+    cases.statements.push_back({BlockStmt{{8},final ? 12U : 14U,1},{0}});
+    if (!final) {
+      cases.scopes.push_back({ScopeKind::kBlock,ScopeId{7}});
+      cases.children.push_back({21});
+      cases.statements.push_back({SwitchCaseStmt{{},{22}},{0}});
+      cases.statements.push_back({BlockStmt{{9},13,1},{0}});
+      cases.statements.push_back({DebuggerStmt{},{0}});
+    }
+    if (!final) cases.children.push_back({23});
+    cases.children.push_back({1});
+    const auto leaves = [&] {
+      return Plan(cases).statements[1].branch == ReadableBranch::kLeaveSwitch;
+    };
+    Check(leaves() == final);
+    std::get<BlockStmt>(cases.statements[20].statement).child_count = 2;
+    cases.children.push_back({static_cast<unsigned>(cases.statements.size())});
+    cases.statements.push_back({BreakStmt{{17},{}},{0}});
+    Check(leaves());
+    cases.statements.back().statement = DebuggerStmt{};
+    Check(!leaves());
+  }
   // The continuing side of a terminal split has the same completion
   // as the function tail. Reversing the split must retain that fact.
   for (bool reverse : {false,true}) {

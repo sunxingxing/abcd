@@ -19,7 +19,7 @@ enum class ReadableBranch : std::uint8_t { kKeep, kDropElse, kInvert,
   kMatchNext, kMatchThen, kRelocateJoin, kJoinedArms, kJoinedArmsExit, kJoinedTerminal, kJoinedDecision, kSkipJoin, kReturnStored,
   kGuardCase, kCaseKey, kCaseTail, kTransferCase, kInlineTransfer, kElseLink, kElseSuffix, kContinue, kActionContinue, kConsumedSelector, kReturnLocal, kThrowLocal,
   kChoiceGate, kChoiceElse, kChoiceTest, kChoiceInverse,
-  kFallthroughReturn, kNextIteration, kDetachedReturn, kDetachedThrow, kDetachedContinue, kDetachedActionContinue, kDetachedBreak, kDetachedForward, kDeadReturn, kSharedStore, kTerminalAtExit, kForwardExit, kBreakAtJoin, kNegatedChain,
+  kFallthroughReturn, kNextIteration, kLeaveSwitch, kDetachedReturn, kDetachedThrow, kDetachedContinue, kDetachedActionContinue, kDetachedBreak, kDetachedForward, kDeadReturn, kSharedStore, kTerminalAtExit, kForwardExit, kBreakAtJoin, kNegatedChain,
   kFallthroughCases, kFallthroughHead, kFallthroughKey, kFallthroughDefault, kSwitchExit, kRelocatedElseIf, kSharedCompletion };
 constexpr bool IsJoinedBranch(ReadableBranch branch) {
   return branch == ReadableBranch::kJoinedArms || branch == ReadableBranch::kJoinedArmsExit ||
