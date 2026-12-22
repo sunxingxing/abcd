@@ -657,19 +657,24 @@ bool LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
   return true;
 }
 
-// Independent landing sites can exchange lexical positions without
-// changing any execution path. Promote only a source of the tail DAG,
-// and never break an existing implicit tail-to-tail or tail-to-follow
-// continuation. Ties keep the forest order.
+// Contract adjacent fall-throughs into runs before choosing the native
+// break destination. A whole run can move in front of the preceding
+// runs iff no edge enters it from one of them. Never detach the follow.
 void PreferNativeBreak(const ValueProgram& graph, SwitchRegions& proof,
                        SwitchRegion& region, std::span<const std::uint32_t> claimed,
-                       std::vector<std::uint32_t>& arrivals) {
+                       std::vector<std::uint32_t>& scratch) {
   auto& tails = region.tails;
   if (tails.size() < 2) return;
   const auto index = proof.blocks[region.entry.value]->region;
   const auto last = region.first_clause + region.clause_count - 1;
   const bool explicit_default = !proof.clauses[last].test;
-  arrivals.assign(tails.size(),0);
+  // Reuse the drained frontier. No per-edge list or second CFG.
+  const auto n = tails.size();
+  scratch.assign(3*n,0);
+  auto arrivals = std::span(scratch).first(n);
+  auto adjacent = std::span(scratch).subspan(n,n);
+  auto earliest = std::span(scratch).last(n);
+  std::fill(earliest.begin(),earliest.end(),kRejected);
   for (const auto id : claimed) {
     const auto& from = *proof.blocks[id];
     if (from.Dispatch()) continue;
@@ -678,15 +683,16 @@ void PreferNativeBreak(const ValueProgram& graph, SwitchRegions& proof,
       const auto target = graph.edges[site.first_edge.value+k].target;
       const auto& to = proof.blocks[target.value];
       if (target == region.follow) {
-        if (from.tail && *from.tail+1 == tails.size()) arrivals[*from.tail] = kRejected;
+        if (from.tail && *from.tail+1 == tails.size()) adjacent[*from.tail] = 1;
         continue;
       }
       if (!to || to->region != index || !to->tail || from.tail == to->tail) continue;
       auto& score = arrivals[*to->tail];
       if (from.tail) {
-        score = kRejected;
-        if (*from.tail+1 == *to->tail) arrivals[*from.tail] = kRejected;
-      } else if (score != kRejected) {
+        if (*from.tail >= *to->tail) return;
+        earliest[*to->tail] = std::min(earliest[*to->tail],*from.tail);
+        if (*from.tail+1 == *to->tail) adjacent[*from.tail] = 1;
+      } else {
         // ClauseLayout may move default before the last key. Both
         // possible final clauses must retain their implicit landing.
         if (explicit_default && *from.clause >= last-1 && *to->tail == 0) return;
@@ -694,16 +700,29 @@ void PreferNativeBreak(const ValueProgram& graph, SwitchRegions& proof,
       }
     }
   }
-  // Preserve a native landing already connected by fall-through.
-  if (arrivals.front() == kRejected) return;
-  std::uint32_t best = 0;
-  for (std::uint32_t i = 1; i < tails.size(); ++i)
-    if (arrivals[i] != kRejected && arrivals[i] > arrivals[best]) best = i;
+  // The original order is topological. A predecessor before the
+  // run's first slot is therefore the only possible crossing input.
+  // Include interior targets: checking just the head misses side entries.
+  std::size_t best = 0, length = 0;
+  for (std::size_t first = 0; first < n;) {
+    auto limit = first;
+    bool independent = true;
+    do {
+      independent &= earliest[limit] >= first;
+      ++limit;
+    } while (limit < n && adjacent[limit-1]);
+    if (independent && !adjacent[limit-1] && arrivals[first] > arrivals[best]) {
+      best = first;
+      length = limit-first;
+    }
+    first = limit;
+  }
   if (!best) return;
-  std::rotate(tails.begin(),tails.begin()+best,tails.begin()+best+1);
+  std::rotate(tails.begin(),tails.begin()+best,tails.begin()+best+length);
   for (const auto id : claimed) {
     auto& tail = proof.blocks[id]->tail;
-    if (tail && *tail <= best) *tail = *tail == best ? 0 : *tail+1;
+    if (tail && *tail < best+length)
+      *tail = static_cast<std::uint32_t>(*tail < best ? *tail+length : *tail-best);
   }
 }
 
