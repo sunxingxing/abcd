@@ -860,11 +860,32 @@ void SharedOuterContinuation() {
     Check(refused);
   }
 }
+// Ordinary planning may encounter any of the joins first. This must
+// not change the switch boundary, port targets or original edge copies.
+void CheckInteriorConflicts(const abcd::analysis::ValueProgram& graph, const SwitchRegions& expected) {
+  for (const auto& region : expected.regions) for (const auto landing : region.tails) {
+    auto seed = UnrelatedConflict();
+    seed.control.node.origin = ControlOriginKind::kBlock;
+    seed.control.node.source = landing.value;
+    Check(region.follow.has_value());
+    if (landing == region.tails.front()) {
+      seed.control.current.stop = seed.control.node;
+      seed.control.current.stop->source = region.follow->value;
+    }
+    const auto plan = BuildSwitchControl(graph,seed);
+    const auto& actual = *plan.switches;
+    Check(actual.regions == expected.regions && actual.clauses == expected.clauses &&
+          actual.blocks == expected.blocks && actual.ports == expected.ports &&
+          actual.wrapper_count == expected.wrapper_count);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+  }
+}
 void NativeBreakPlacement() {
   for (bool split : {false,true}) {
     const auto graph = Graph(1,false,split,9,false,Targets::kWeightedJoins);
     const auto control = BuildSwitchControl(graph,UnrelatedConflict());
     const auto& proof = *control.switches;
+    CheckInteriorConflicts(graph,proof);
     const auto& region = proof.regions.front();
     Check(region.tails.size() == 3 && region.miss_break && region.follow);
     std::array<unsigned,3> incoming{};
@@ -1004,6 +1025,7 @@ void SharedJoinForest() {
     const auto control = BuildSwitchControl(graph,UnrelatedConflict());
     const auto& proof = *control.switches;
     Check(proof.regions.size() == 1);
+    CheckInteriorConflicts(graph,proof);
     const auto& region = proof.regions.front();
     Check(region.tails.size() == width-1 && region.clause_count == width);
     Check(region.follow && region.miss_break && proof.wrapper_count == region.tails.size());

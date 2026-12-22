@@ -923,19 +923,20 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           has_selection_use(root, join);
     };
     if (exit && selection_join(*exit)) continue;
-    if (!exit && owns_conflict) {
+    // The first duplicate may be any interior landing, including a
+    // join of joins. It says nothing about the end of the dispatch.
+    // Use ownership hints only when there is no proved continuation.
+    const bool fixed_follow = exit.has_value();
+    std::optional<WorkBlockId> conflict_follow;
+    if (!fixed_follow && owns_conflict) {
       const auto stop = seed.control.current.stop;
       if (stop && stop->origin == ControlOriginKind::kBlock && stop->source < n &&
           !outside_loop(stop->source))
         exit = WorkBlockId{stop->source};
+      const auto conflict = seed.control.node.source;
+      if (!outside_loop(conflict) && (!exit || !dom.Dominates({exit->value}, {conflict})))
+        conflict_follow = WorkBlockId{conflict};
     }
-    // An ownership conflict can identify a shared continuation, but
-    // never override a case entry. Resolve it on the actual discriminant
-    // chain while emitting clauses, before interpreting the final miss.
-    std::optional<WorkBlockId> conflict_follow;
-    if (!outer_join && owns_conflict && !outside_loop(seed.control.node.source) &&
-        (!exit || !dom.Dominates({exit->value}, {seed.control.node.source})))
-      conflict_follow = WorkBlockId{seed.control.node.source};
     const auto region = static_cast<std::uint32_t>(v.proof.regions.size()),
                first = static_cast<std::uint32_t>(v.proof.clauses.size());
     // Append disjoint ownership runs to the existing traversal buffer.
@@ -1055,7 +1056,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const bool discover = !exit;
     // A diagnostic stop is not necessarily the last destination. A
     // genuine outer follow, direct miss or test target stays fixed.
-    const bool movable = discover || ((!follow || follow->value != exit->value) &&
+    const bool movable = discover || (!fixed_follow &&
         !v.proof.clauses.back().test && std::ranges::none_of(
             std::span(v.proof.clauses).subspan(first,count),[&](const auto& clause) {
               return clause.test && g.edges[clause.test->match.value].target == *exit;
