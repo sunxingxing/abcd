@@ -100,6 +100,8 @@ struct EntryAdjacency {
 struct Boundaries {
   analysis::DominatorTree entry;
   analysis::DominatorTree exit;
+  // Offsets of original arcs only when no synthetic transfers are present.
+  std::vector<std::uint32_t> incoming;
 };
 
 Boundaries IndexBoundaries(ControlGraphView graph, std::span<const ControlNodeId> entries,
@@ -146,7 +148,8 @@ Boundaries IndexBoundaries(ControlGraphView graph, std::span<const ControlNodeId
   // Entry arcs originate at the forward root only. Reverse analysis borrows
   // the same physical inverse rows without admitting those synthetic arcs.
   return {Dominators(EntryAdjacency{original, entries, inverse, entry_counts}, boundary),
-          Dominators(analysis::detail::TransposedDominatorAdjacency<BoundaryAdjacency>{original, inverse}, boundary)};
+          Dominators(analysis::detail::TransposedDominatorAdjacency<BoundaryAdjacency>{original, inverse}, boundary),
+          std::move(incoming_offsets)};
 }
 
 struct RegionMember { std::uint32_t region; ControlNodeId local; };
@@ -609,19 +612,22 @@ class DecisionBarriers {
   std::vector<std::uint8_t> sites_;
 };
 
-// Early returns and throws can hide a normal value join from physical
+// Early returns and throws can hide a normal continuation from physical
 // postdominance. Subtract its subtree from its immediate dominator's
 // subtree. Summarize all such intervals in one reverse dominance walk.
-static void IndexAbruptSelections(ControlGraphView view,
-    std::span<const analysis::DominatorNode> dom, std::span<const ControlNodeId> order,
-    std::span<const std::uint8_t> open, std::span<std::optional<ControlNodeId>> end,
-    std::pmr::memory_resource* memory) {
-  if (open.empty()) return;
+static void IndexAbruptSelections(ControlGraphView view, const Boundaries& boundaries,
+    std::span<const ControlNodeId> order, std::span<const std::uint8_t> open,
+    std::span<std::optional<ControlNodeId>> end, std::pmr::memory_resource* memory) {
+  const auto& dom = boundaries.entry.nodes;
+  const auto& post = boundaries.exit.nodes;
   const auto size = static_cast<std::uint32_t>(order.size());
+  const auto inputs = [&](std::uint32_t id) {
+    return boundaries.incoming[id+1] - boundaries.incoming[id];
+  };
+  const auto live = [&](std::uint32_t id) { return !open.empty() && open[id]; };
   struct Summary {
     std::uint32_t low = std::numeric_limits<std::uint32_t>::max(), high = 0;
-    std::uint32_t inputs = 0;
-    bool blocked = false, abrupt = false;
+    bool blocked = false, abrupt = false, ambiguous = false;
     std::int64_t balance = 0;
     void Merge(const Summary& child) {
       low = std::min(low,child.low);
@@ -633,18 +639,35 @@ static void IndexAbruptSelections(ControlGraphView view,
   };
   std::pmr::vector<Summary> rows(memory);
   for (std::uint32_t j = 0; j < size; ++j) {
-    if (!open[j]) continue;
+    if (inputs(j) < 2) continue;
     const auto parent = dom[j].parent;
     if (!parent || parent->value >= size) continue;
     const auto h = parent->value;
-    if (view.Successors({h}).arc_count != analysis::kMaxNormalSuccessors) continue;
-    // Preserve strict SESE choices. Never guess between open values.
-    if (end[h] && !open[end[h]->value]) continue;
+    // Real postdominators retain their established layout. Only the
+    // virtual exit can hide a join behind a private abrupt completion.
+    if (post[h].parent != BlockId{size} ||
+        view.Successors({h}).arc_count != analysis::kMaxNormalSuccessors) continue;
+    // Statement continuations have observable work after the join.
+    // A shared terminal alone already has a separate layout proof.
+    if (!live(j) && !view.Successors({j}).arc_count) continue;
     if (rows.empty()) rows.resize(size);
-    if (end[h]) rows[h].blocked = true;
-    else end[h] = ControlNodeId{j};
+    if (end[h]) {
+      const bool prior = live(end[h]->value);
+      if (prior == live(j)) {
+        rows[h].ambiguous = true;
+        continue;
+      }
+      if (prior) continue;
+    }
+    // Live values take precedence. Ambiguity is local to this header,
+    // never a property of the physical subtree seen by its ancestors.
+    end[h] = ControlNodeId{j};
+    rows[h].ambiguous = false;
   }
   if (rows.empty()) return;
+  const auto proposed = [&](std::uint32_t h) {
+    return end[h] && post[h].parent == BlockId{size};
+  };
   for (std::uint32_t i = 0; i < view.ArcCount(); ++i) {
     const auto edge = view.Arc({i});
     auto& from = rows[edge.source.value];
@@ -654,7 +677,6 @@ static void IndexAbruptSelections(ControlGraphView view,
     from.high = std::max(from.high,position);
     ++from.balance;
     --to.balance;
-    ++to.inputs;
   }
   for (auto it = order.rbegin(); it != order.rend(); ++it) {
     const auto id = it->value;
@@ -665,14 +687,15 @@ static void IndexAbruptSelections(ControlGraphView view,
         row.abrupt = true;
       else row.blocked = true;
     }
-    if (end[id] && open[end[id]->value]) {
+    if (proposed(id)) {
       const auto& stop = rows[end[id]->value];
       // Every outgoing target must be dominated by the header. An arc
       // into a strict descendant of stop would violate stop dominance.
       // Thus the only possible normal exit is stop. Balance then rules
       // out any additional incoming edge, including from its subtree.
-      if (!row.abrupt || row.blocked || row.low < dom[id].begin || row.high >= dom[id].end ||
-          stop.inputs < 2 || row.balance + row.inputs != stop.inputs)
+      if (row.ambiguous || !row.abrupt || row.blocked ||
+          row.low < dom[id].begin || row.high >= dom[id].end ||
+          row.balance + inputs(id) != inputs(end[id]->value))
         end[id].reset();
       // Enclosing proposals need the entire subtree, even on refusal.
       row.Merge(stop);
@@ -680,7 +703,7 @@ static void IndexAbruptSelections(ControlGraphView view,
     const auto parent = dom[id].parent;
     if (!parent || parent->value >= size) continue;
     const auto h = parent->value;
-    if (!open[id] || end[h] != *it) rows[h].Merge(row);
+    if (!proposed(h) || end[h] != *it) rows[h].Merge(row);
   }
 }
 
@@ -708,7 +731,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
       (entries.size() == 1 || projected);
   const bool forest_envelopes = normal_envelopes && entries.size() > 1;
   if (normal && !normal_envelopes && joins.empty()) return {};
-  const auto boundaries = IndexBoundaries(view, entries, transfers);
+  auto boundaries = IndexBoundaries(view, entries, transfers);
   const auto& dom = boundaries.entry.nodes;
   const auto& post = boundaries.exit.nodes;
   PhaseArena scratch;
@@ -792,7 +815,9 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
         (!normal || normal_envelopes || joins[j->value]) && dom[j->value].parent == BlockId{h})
       end[h] = ControlNodeId{j->value};
   }
-  IndexAbruptSelections(view,dom,std::span(order).subspan(2),open_join,end,&scratch);
+  if (normal_envelopes)
+    IndexAbruptSelections(view,boundaries,std::span(order).subspan(2),open_join,end,&scratch);
+  std::vector<std::uint32_t>().swap(boundaries.incoming);
   for (std::size_t i = 2; i <= size + 1; ++i) {
     const auto join = end[order[i].value];
     prefix[i + 1] = prefix[i] + join.has_value();
@@ -820,7 +845,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     // absorb a live selection, and a rejected value envelope must still
     // be able to recover its innermost value children before statements.
     const bool value = !values.empty() && joins[j.value];
-    const bool abrupt = !open_join.empty() && open_join[j.value];
+    const bool abrupt = post[h].parent != BlockId{j.value};
     const auto live = values.empty() ? 0U : interior(values, h);
     if (!value && live) return;
     const auto nested = value ? live : interior(prefix, h);

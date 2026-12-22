@@ -719,3 +719,14 @@ Keep the physical terminal in the local projection. Only the normal
 continuation becomes an outer successor. Local skeleton construction
 must select that exact continuation. Verification replays the original
 edge census, completion boundaries, local skeleton and translated plan.
+
+Statement continuations use the same proof even when no Phi is live.
+Borrow the inverse CSR offsets from boundary construction before releasing
+them. Count physical arrivals separately from synthetic entry arcs, and
+only apply the census in projections without transfer replacements.
+A real postdominator keeps its established region. With a virtual exit,
+prefer a live value join over a statement continuation and leave terminal
+only joins to shared terminal recovery. Equal priority alternatives at
+one header inhibit that choice only. Enclosing headers still receive the
+complete subtree summary and independent siblings remain eligible.
+A statement region cannot absorb an interior live selection.
