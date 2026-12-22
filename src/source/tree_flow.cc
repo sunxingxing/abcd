@@ -858,10 +858,12 @@ class FlowCheck {
         std::uint32_t empty = 0;
         const bool predicate_edge = !expected.entry_break || grouped;
         const bool match_in_test = predicate_edge && edges_->HasCopies(t.match);
-        const bool miss_in_default = region.follow == graph_.edges[t.miss.value].target &&
-                                     edges_->HasCopies(t.miss);
+        const bool miss_copies = edges_->HasCopies(t.miss);
+        const bool miss_in_default = miss_copies &&
+            (region.follow == graph_.edges[t.miss.value].target ||
+             (region.miss_break && proof.ports[region.miss_break->port].edge == t.miss));
         Require(clause->matched.has_value() == match_in_test &&
-                    clause->missed.has_value() == (!miss_in_default && edges_->HasCopies(t.miss)),
+                    clause->missed.has_value() == (!miss_in_default && miss_copies),
                 Error::kPlacement);
         if (clause->matched) edges_->Decision(t.match, *clause->matched, true);
         else if (predicate_edge) edges_->Consume(t.match, BlockStmt{}, empty);
@@ -919,11 +921,15 @@ class FlowCheck {
           proof.blocks[next.value]->region != index ||
           !proof.blocks[next.value]->Dispatch()) {
         if (cursor < end && !proof.clauses[cursor].test) ++cursor;
-        Require(cursor == end && (default_body ? default_body : region.follow) == next,
-                Error::kControl);
-        Require(region.miss_break.has_value() == (!region.tails.empty() && !default_body) &&
-                (!region.miss_break || proof.ports[region.miss_break->port].edge == edge),
-                Error::kControl);
+        Require(cursor == end,Error::kControl);
+        if (region.miss_break) {
+          const auto slot = proof.BreakSlot(index,next);
+          Require(!default_body && slot && *slot != index &&
+                  proof.ports[region.miss_break->port].edge == edge,Error::kControl);
+        } else {
+          const auto natural = region.tails.empty() ? region.follow : region.tails.front();
+          Require((default_body ? default_body : natural) == next,Error::kControl);
+        }
         break;
       }
       at = next;

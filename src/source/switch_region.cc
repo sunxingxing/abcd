@@ -408,7 +408,7 @@ bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
           // A keyed landing has not yet been assigned its tail slot.
           // Lifting or ordered fall-through must prove the final order.
           const auto& clause = proof.clauses[*next->clause];
-          if (!clause.test || clause.body != WorkBlockId{target}) return false;
+          if (clause.body != WorkBlockId{target}) return false;
         } else if (!next->tail || (owner->tail && *owner->tail >= *next->tail) ||
                    tails[*next->tail].value != target) return false;
       }
@@ -489,7 +489,7 @@ bool LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
       // A contracted default may have reclaimed a formerly keyed suffix.
       if (!owner || owner->region != index || !owner->clause) continue;
       start = *owner->clause;
-      if (!proof.clauses[start].test || entry_of(start) != entry) continue;
+      if (entry_of(start) != entry) continue;
     }
     if (body(start).finish != kRejected) continue;
     stack.push_back(start);
@@ -528,8 +528,7 @@ bool LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
       if (next->Dispatch()) return false;
       const auto child = next->tail ? end+*next->tail : *next->clause;
       if (child == c) continue;
-      if ((child < end && !proof.clauses[child].test) ||
-          entry_of(child) != target || body(child).active) return false;
+      if (entry_of(child) != target || body(child).active) return false;
       if (body(child).finish != kRejected) continue;
       body(child).active = true;
       stack.push_back(child);
@@ -566,6 +565,13 @@ bool LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
       owner.tail = body(*owner.clause).finish;
       owner.clause.reset();
     }
+  }
+  // A lifted default is no longer a positional clause. The original
+  // final miss now enters its exact tail, with its own edge program.
+  if (!proof.clauses[end-1].test && body(end-1).finish != kRejected) {
+    Require(proof.clauses.size() == end);
+    proof.clauses.pop_back();
+    --region.clause_count;
   }
   return true;
 }
@@ -1153,7 +1159,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           if (case_stamp[target] == root + 1) {
             const auto destination = dispatch_clause[target];
             if (owner.tail) {
-              if (!v.proof.clauses[destination].test || forest.backedges[edge]) {
+              if (forest.backedges[edge]) {
                 withdraw = true;
                 break;
               }
@@ -1172,8 +1178,14 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
               if (next.test && g.edges[next.test->match.value].target.value != target)
                 keyed_conflicts.push_back({target});
             }
-            if (miss_body == target && body.value != target) {
-              if (miss_predecessor && miss_predecessor != owner.clause) claim_follow(target,forest.owners[b]);
+            if (!v.proof.clauses[destination].test && body.value != target) {
+              // A default can follow one predecessor in source. When
+              // several clauses enter it, prefer a real follow if
+              // available, otherwise schedule the default as a tail.
+              if (miss_predecessor && miss_predecessor != owner.clause) {
+                if (miss_body == target) claim_follow(target,forest.owners[b]);
+                else keyed_conflicts.push_back({target});
+              }
               miss_predecessor = owner.clause;
             }
             continue;
@@ -1319,11 +1331,14 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           v.proof.ports[port_count++] = {from->region, c, {e}, SwitchPortKind::kMatchBreak};
           continue;
         }
-      } else if (to && to->clause)
+      } else if (to && to->region == from->region && to->clause)
         c = *to->clause;
       else {
-        Require(region.follow == edge.target);
-        if (!region.tails.empty()) {
+        const auto landing = v.proof.LandingOrdinal(from->region,edge.target);
+        Require(landing.has_value());
+        // A miss to the first tail is the natural switch successor.
+        // Keep any miss-edge copies on the predicate in that case.
+        if (*landing != 0) {
           Require(!region.miss_break);
           region.miss_break = SwitchPort{static_cast<std::uint32_t>(port_count)};
           v.proof.ports[port_count++] = {from->region,SwitchPortEvidence::kNoClause,{e},SwitchPortKind::kMissBreak};

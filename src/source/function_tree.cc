@@ -2719,9 +2719,11 @@ class TreeBuilder {
           test ? proof.clauses[*test].test->miss : source.first_edge;
       Require(source.edge_count != 0, Error::kControl);
       const auto next = graph_.edges[edge.value].target;
-      // The last test can miss directly to the follow without a default body.
-      // Its edge program belongs to that outcome, before the shared follow.
-      if (test && region.follow == next && HasCopies(edge)) default_exit = edge;
+      // A miss that bypasses earlier tails owns its edge program in
+      // the explicit default. A natural miss keeps it on the predicate.
+      if (test && (region.follow == next || (region.miss_break &&
+                   proof.ports[region.miss_break->port].edge == edge)) &&
+          HasCopies(edge)) default_exit = edge;
       if (!test) RequireNoCopies(edge);
       if (!proof.blocks[next.value] ||
           proof.blocks[next.value]->region != index ||
