@@ -253,9 +253,24 @@ their own proofs, even when they have multiple shared continuations.
 The block worklist doubles as an ownership log. Each clause traverses
 only its own appended suffix. Withdrawal clears exactly the candidate's
 claimed blocks and truncates its provisional clauses. The completed
-root-discovery bitmap marks discarded interiors so nested walks cannot
-reclaim the same work. Case identity uses the unique physical dispatch
-root because a later candidate can reuse the discarded region number.
+root-discovery bitmap marks discarded interiors. Case identity uses
+the unique physical dispatch root because a later candidate can reuse
+the discarded region number.
+
+An external arrival may first appear behind a private prefix of a later
+action. At that point an earlier action can already contain a fully
+visited independent dispatch. Keep an explicit distinction between a
+published block owner and the visited mark of a withdrawn walk. Only
+the latter may be reclaimed, by a leaf of the dispatch dominance forest.
+Every descendant follows its ancestor contiguously in dominance preorder,
+so checking the next root establishes leaf status without a second tree.
+
+Leaf subtrees are disjoint. Each discarded body block can participate
+in at most one such independent walk. Reuse no provisional clauses,
+ports or ordering evidence from the rejected parent. Both the inner
+dispatch and the surrounding ordinary control must still pass their
+own checks before publication.
+
 Full edge ownership, fall-through adjacency, projection and tree checks
 still apply. A method with no surviving switch uses the existing fallback.
 
