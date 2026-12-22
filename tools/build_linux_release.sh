@@ -5,29 +5,19 @@
 set -euo pipefail
 
 case "$TARGET_ARCH" in
-  i686)
-    arch_flags=-m32
-    openssl_target=linux-x86
-    libdir=/usr/lib
-    multilib=(glibc-devel.i686 libstdc++-devel.i686 gcc-toolset-14-libstdc++-devel.i686
-      gcc-toolset-14-libatomic-devel.i686)
-    ;;
-  aarch64)
-    arch_flags=
-    openssl_target=linux-aarch64
-    libdir=/usr/lib64
-    multilib=()
-    ;;
+  x86_64) openssl_target=linux-x86_64 ;;
+  aarch64) openssl_target=linux-aarch64 ;;
   *)
     echo "Unsupported Linux release architecture: $TARGET_ARCH" >&2
     exit 1
     ;;
 esac
 
+test "$(uname -m)" = "$TARGET_ARCH"
 test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
 dnf install -y --setopt=install_weak_deps=False --enablerepo=powertools \
   git-core clang llvm lld "compiler-rt.$TARGET_ARCH" gcc-toolset-14-gcc-c++ cmake ninja-build make perl-core curl tar xz python3.11 \
-  libyaml-devel "zlib-devel.$TARGET_ARCH" "zlib-static.$TARGET_ARCH" "${multilib[@]}"
+  libyaml-devel "zlib-devel.$TARGET_ARCH" "zlib-static.$TARGET_ARCH"
 export PATH="/opt/rh/gcc-toolset-14/root/usr/bin:$PATH"
 # The runner owns this checkout, while CMake runs as root in the container.
 git config --global --add safe.directory "$PWD"
@@ -62,39 +52,26 @@ if [[ ! -s "$deps/openssl/lib/libcrypto.a" || ! -s "$deps/openssl/include/openss
   )
 fi
 
-link_args=()
 # Use the same ThinLTO pipeline during training and publication. The link
 # cache is job-local and shared by the CLI and tests, never across releases.
 link_flags="-static-libstdc++ -static-libgcc -fuse-ld=lld -Wl,--thinlto-jobs=3 -Wl,--thinlto-cache-dir=$PWD/build/thin-cache"
-if [[ "$TARGET_ARCH" == i686 ]]; then
-  atomic_archive=$(rpm -ql gcc-toolset-14-libatomic-devel.i686 | grep '/libatomic\.a$')
-  test -f "$atomic_archive"
-  cxx_archive=$(rpm -ql gcc-toolset-14-libstdc++-devel.i686 | grep '/libstdc++\.a$')
-  test -f "$cxx_archive"
-  cxx_config=$(rpm -ql gcc-toolset-14-libstdc++-devel.i686 |
-    grep '/i686-redhat-linux/bits/c++config\.h$')
-  test -f "$cxx_config"
-  arch_flags+=" -isystem $(dirname "$(dirname "$cxx_config")")"
-  link_flags+=" -L$(dirname "$cxx_archive")"
-  link_args+=("-DCMAKE_CXX_STANDARD_LIBRARIES=$atomic_archive")
-fi
 # Keep Clang as the release compiler and select the target's static C++ runtime.
 gcc_install_dir=$(dirname "$(g++ -print-libgcc-file-name)")
 export SCCACHE_DIR="$PWD/.ci-cache/objects" SCCACHE_CACHE_SIZE=512M
 export PATH="$PWD/.ci-tools:$PATH"
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER=clang++ \
-  -DCMAKE_BUILD_TYPE=Release -DABCD_PGO=GENERATE -DCMAKE_CXX_FLAGS="--gcc-install-dir=$gcc_install_dir $arch_flags -flto=thin" \
+  -DCMAKE_BUILD_TYPE=Release -DABCD_PGO=GENERATE -DCMAKE_CXX_FLAGS="--gcc-install-dir=$gcc_install_dir -flto=thin" \
   -DCMAKE_AR="$(command -v llvm-ar)" -DCMAKE_RANLIB="$(command -v llvm-ranlib)" \
   -DCMAKE_JOB_POOLS=release_links=1 -DCMAKE_JOB_POOL_LINK=release_links \
   -DCMAKE_EXE_LINKER_FLAGS="$link_flags" \
   -DOPENSSL_USE_STATIC_LIBS=ON -DZLIB_USE_STATIC_LIBS=ON \
   -DOPENSSL_CRYPTO_LIBRARY="$deps/openssl/lib/libcrypto.a" \
   -DOPENSSL_INCLUDE_DIR="$deps/openssl/include" \
-  -DZLIB_LIBRARY_RELEASE="$libdir/libz.a" \
+  -DZLIB_LIBRARY_RELEASE="/usr/lib64/libz.a" \
   -DPython3_EXECUTABLE=/usr/bin/python3.11 \
   -DRuby_EXECUTABLE="$deps/ruby/bin/ruby" \
   -DABCD_ISA_ROOT="$PWD/dependencies/runtime-core/isa" \
-  -DABCD_JSON_ROOT="$PWD/dependencies/json" "${link_args[@]}"
+  -DABCD_JSON_ROOT="$PWD/dependencies/json"
 # Train the actual target binary. The final compile reads a fresh IR profile
 # from this job only, never a cached profile from another target or revision.
 cmake --build build --target abc_structure --parallel 3

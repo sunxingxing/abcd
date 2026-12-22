@@ -47,11 +47,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - artifact: abcd-linux-x86
+          - artifact: abcd-linux-x64
             runner: ubuntu-24.04
-            target-arch: i686
-            elf-class: ELF32
-            elf-machine: Intel 80386
+            target-arch: x86_64
+            elf-class: ELF64
+            elf-machine: Advanced Micro Devices X86-64
           - artifact: abcd-linux-arm64
             runner: ubuntu-24.04-arm
             target-arch: aarch64
@@ -111,14 +111,8 @@ jobs:
             -e ARTIFACT -e TARGET_ARCH \
             almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047 \
             bash -euc '
-              packages=(tar gzip)
-              if [[ "$TARGET_ARCH" == i686 ]]; then
-                packages+=(glibc.i686)
-              fi
-              dnf install -y --setopt=install_weak_deps=False "${packages[@]}"
-              if [[ "$TARGET_ARCH" == i686 ]]; then
-                test -x /lib/ld-linux.so.2
-              fi
+              test "$(uname -m)" = "$TARGET_ARCH"
+              dnf install -y --setopt=install_weak_deps=False tar gzip
               test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.34"
               work_dir=$(mktemp -d)
               tar -xzf "/workspace/stage/$ARTIFACT"-*.tar.gz -C "$work_dir"

@@ -30,7 +30,7 @@ def main(binary):
     libraries = set(re.findall(r"\(NEEDED\).*\[([^]]+)\]", readelf("--dynamic", binary)))
     glibc_libraries = {
         "libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
-        "ld-linux.so.2", "ld-linux-aarch64.so.1",
+        "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1",
     }
     if unexpected := libraries - glibc_libraries:
         raise SystemExit(f"Unexpected shared libraries: {', '.join(sorted(unexpected))}")
