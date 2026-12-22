@@ -1124,7 +1124,20 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         // the straight-line actions up to that boundary are NOT claimed
         // here: the default retains their effects and edge programs.
         if (!exit && (!follow || follow->value >= n)) {
-          const auto end = corridors[miss].private_end;
+          auto end = corridors[miss].private_end;
+          // A private default may contain a sequence of diamonds. Skip
+          // their private joins on the postdominator chain, never the
+          // first non-private boundary. No paths or predicates are copied.
+          // The subsequent body walk still checks every physical ingress.
+          if (end && dom.Dominates({miss},{*end}) &&
+              edge_dominates(t.miss,{miss}) && forest.owners[miss] == scope) {
+            auto join = post.nodes[*end].parent;
+            while (join && join->value < n && dom.Dominates({miss},*join))
+              join = post.nodes[join->value].parent;
+            if (join && join->value < n && external_boundary(join->value) &&
+                closes_before_backedge(miss,*join))
+              end = join->value;
+          }
           if (end && corridors[*end].incoming > 1 && external_boundary(*end) &&
               !v.proof.blocks[*end] && !selection_join(WorkBlockId{*end})) {
             exit = WorkBlockId{*end};

@@ -110,7 +110,12 @@ retain their original ordered fall-through proof.
   have multiple physical arrivals, the same activation and incomparable
   dominator positions for dispatch and destination. Calls, writes and
   edge copies before the boundary remain in the default, even when an
-  enclosing branch also reaches the boundary. The normal
+  enclosing branch also reaches the boundary. If the miss edge owns
+  a conditional default, follow the postdominator parent chain through
+  joins dominated by the default entry. Stop at the first non-private
+  node. Require convergence before any backedge. This handles a series
+  of diamonds without expanding paths or copying branch conditions.
+  Never cross a second external entry to infer a later exit. The normal
   ownership walk must still close every internal join, including
   independent return groups, before publishing the layout. A miss
   past these groups keeps its own transfer and edge copies.
