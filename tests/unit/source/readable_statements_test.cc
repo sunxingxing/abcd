@@ -1939,6 +1939,36 @@ void CheckProtectedGuardLists() {
         text.find(" && ") < text.find("debugger;") && text.find("debugger;") < text.find("catch") &&
         text.find("catch") != std::string::npos);
   {
+    // The same deep tree either precedes the guard list or belongs to
+    // the suffix beneath both guards. Only the latter adds two levels.
+    for (bool prefix : {true,false}) {
+      auto ordered = t;
+      ordered.children = {{1},{2},{12},{5},{13},{6},{7},{10},{11}};
+      ordered.statements[3].statement = BlockStmt{{3},2,5};
+      ordered.statements[4].statement = BlockStmt{{4},7,0};
+      ordered.statements[8].statement = BlockStmt{{5},7,1};
+      ordered.statements[9].statement = BlockStmt{{6},8,1};
+      ordered.statements.push_back({IfStmt{{2},{14},{}},{0}});
+      ordered.statements.push_back({DebuggerStmt{},{0}});
+      for (unsigned i=0; i<5; ++i) {
+        ordered.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+        ordered.scopes.push_back({ScopeKind::kBlock,ScopeId{i ? 6+i : 3}});
+        ordered.statements.push_back({BlockStmt{{7+i},9+i,1},{0}});
+        ordered.children.push_back({15+2*i});
+        if (i == 4) ordered.statements.push_back({DebuggerStmt{},{0}});
+        else ordered.statements.push_back({IfStmt{{3+i},{16+2*i},{}},{0}});
+      }
+      if (!prefix) std::swap(ordered.children[2],ordered.children[6]);
+      const auto layout = Plan(ordered);
+      Check(layout.statements[1].omit_label == prefix);
+      if (prefix) {
+        const auto output = Print(ordered);
+        Check(output.find("exit") == std::string::npos &&
+              output.find("debugger;") < output.rfind("debugger;"));
+      }
+    }
+  }
+  {
     // The outer guards skip try entirely. Do not merge predicates from
     // opposite sides of the exception boundary into a single expression.
     auto shared = t;

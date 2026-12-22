@@ -1735,6 +1735,15 @@ struct Continuations {
     return facts[facts[edge.value].parent.value].parent;
   }
 
+  // Only preceding decisions enclose a sibling on the miss path.
+  // An unchanged prefix never acquires the depth of a later guard.
+  struct SuffixHeight {
+    std::size_t peak = 0;
+    void Observe(std::size_t enclosing, std::uint32_t depth) {
+      if (enclosing) peak = std::max(peak,enclosing + depth);
+    }
+  };
+
   // A flat miss path owns a contiguous suffix of tests and one fallback.
   // No omitted sibling, declaration or cleanup may be crossed by an
   // else link. The final miss must not increase the original height.
@@ -1886,6 +1895,7 @@ struct Continuations {
       // same scope and completion checks to the owner and to its arms.
       // A previously folded guard can stay there if its original edge
       // bypasses exactly this suffix. Its exit is already in removed.
+      SuffixHeight moved_suffix;
       std::size_t retained_guards = 0;
       const auto scan = [&](const BlockStmt& list, unsigned first, unsigned end,
                             bool owner) {
@@ -1894,6 +1904,8 @@ struct Continuations {
           const auto child = At(list,i);
           const auto style = Row(child).branch;
           const bool moved = tests.size() != start;
+          if (owner && moved)
+            moved_suffix.Observe(tests.size()-start + retained_guards,facts[child.value].depth);
           // A restored completion leaves the original decision in
           // place. Moving an equally deep suffix into its miss arm
           // would add nesting without shortening the existing path.
@@ -1921,6 +1933,7 @@ struct Continuations {
         return true;
       };
       bool safe = scan(*block,0,block->child_count,true);
+      const auto owner_choices = tests.size();
       const bool ladder = safe && link_list(list_owner,*block,block->child_count,0);
       // A choice ending in a direct exit bypasses the owner's suffix.
       // Earlier exits in that same arm therefore skip only its local tail.
@@ -2001,7 +2014,11 @@ struct Continuations {
       // Count edges for ownership, lists for layout. Local choices must
       // also form flat lists. Separate protected guards have no such proof.
       const bool flat = guards.empty() && linked_children && ladder && tests.size() > 1;
-      if (!flat && tests.size() + retained_guards + facts[id.value].depth > 10) continue;
+      // Local choices in nested arms may overlap the owner's changes.
+      // Retain the conservative estimate until those costs are composed.
+      const auto height = guards.empty() && tests.size() == owner_choices && list_owner == id
+          ? moved_suffix.peak : tests.size() + retained_guards + facts[id.value].depth;
+      if (!flat && height > 10) continue;
       if (keep_scope && tests.front().first == At(*block,0)) {
         const auto& [head,choice] = tests.front();
         if (choice.branch == Style::kGuardSuffix) continue;
@@ -2420,6 +2437,7 @@ struct Continuations {
     // A final decision belongs to the tail walk, never also to this
     // sibling list. Binding boundaries after it do not create a suffix.
     const auto end = BeforeBoundaries(*b,b->child_count);
+    SuffixHeight moved_suffix;
     std::uint32_t groups = 0, visible = 0, previous_guard = 0;
     for (std::uint32_t i=0; i<end; ++i) {
       const auto c = At(*b,i);
@@ -2440,6 +2458,8 @@ struct Continuations {
           ? ProjectedArm(c,*branch) : std::nullopt;
       if ((list != target || shared_tail) && !Simple(c) && !action) return false;
       ++visible;
+      const auto previous_peak = moved_suffix.peak;
+      moved_suffix.Observe(groups,facts[c.value].depth);
       if (!action) continue;
       const auto* arm = Get<BlockStmt>(action->body);
       if (!arm || arm->label || !Simple(action->body) || !facts[action->body.value].plain_scope ||
@@ -2461,7 +2481,11 @@ struct Continuations {
           if (!Simple(At(*arm,j)) && !BindingBoundary(At(*arm,j))) return false;
       }
       const bool linked = bare && previous_guard && previous_guard + 1 == visible;
-      if (!linked) ++groups;
+      if (linked) {
+        // This condition extends the previous predicate, not its body.
+        moved_suffix.peak = previous_peak;
+        moved_suffix.Observe(groups-1,facts[c.value].depth);
+      } else ++groups;
       previous_guard = bare ? visible : 0;
       tests.push_back({edge,bare ? Style::kGuardSuffix : Style::kElseSuffix,linked,action->inverted});
     }
@@ -2474,7 +2498,7 @@ struct Continuations {
       for (auto i=start; i+1<tests.size(); ++i) tests[i].style = Style::kElseLink;
       return true;
     }
-    return groups <= 1 || groups + facts[list.value].depth <= 6;
+    return groups <= 1 || moved_suffix.peak <= 6;
   }
   void CommitGuards(std::span<const GuardStep> tests) {
     // Collection owns adjacency. Publish only after all uses of the
