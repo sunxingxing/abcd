@@ -132,6 +132,9 @@ struct Continuations {
   std::pmr::vector<StmtId> order;
   std::pmr::vector<StmtId> transfers;
   bool protected_transfers;
+  // Reused only for non-transparent lexical paths. Never copy the operands.
+  std::pmr::vector<ExprId> terminal_operands{order.get_allocator().resource()};
+  std::pmr::vector<SymbolId> terminal_reads{order.get_allocator().resource()};
 
   template<class T> const T* Get(StmtId id) const {
     return std::get_if<T>(&tree.statements[id.value].statement);
@@ -3411,7 +3414,7 @@ struct Continuations {
       removed[key] = uses[key];
     }
   }
-  bool TerminalPath(StmtId jump, StmtId target, ExprId value) const {
+  bool TerminalPath(StmtId jump, StmtId target, ExprId value) {
     bool plain = true;
     for (auto child = jump, p = facts[jump.value].parent; ; child = p, p = facts[p.value].parent) {
       if (p == tree.body) return false;
@@ -3428,43 +3431,88 @@ struct Continuations {
       if (p == target) break;
     }
     if (plain) return true;
-    // Move the original expression intact. Named keys, literal keys and
-    // literal arguments cannot introduce lexical reads. This leaves just
-    // the base to prove, even for a chain of receiver-preserving calls.
-    const auto literal = [&](ExprId operand) {
-      return OriginalOperand(operand) &&
-          std::holds_alternative<TreeLiteral>(tree.expressions[operand.value].expression);
-    };
-    for (;;) {
-      const auto& expr = tree.expressions[value.value].expression;
-      if (const auto* member = std::get_if<MemberExpr>(&expr)) {
-        if (const auto* key = std::get_if<ComputedKey>(&member->key); key && !literal(key->expression))
-          return false;
-        value = member->base;
+    // Inspect the free reads of the intact expression, never its runtime
+    // result. No getter, conversion or argument is copied or reordered.
+    terminal_operands.clear();
+    terminal_reads.clear();
+    terminal_operands.push_back(value);
+    while (!terminal_operands.empty()) {
+      const auto id = terminal_operands.back();
+      terminal_operands.pop_back();
+      if (!OriginalOperand(id)) return false;
+      const auto& expr = tree.expressions[id.value].expression;
+      if (std::holds_alternative<TreeLiteral>(expr)) continue;
+      if (const auto* self = std::get_if<ThisExpr>(&expr)) {
+        if (self->owner != tree.owner) return false;
+      } else if (const auto* member = std::get_if<MemberExpr>(&expr)) {
+        if (const auto* key = std::get_if<ComputedKey>(&member->key))
+          terminal_operands.push_back(key->expression);
+        terminal_operands.push_back(member->base);
       } else if (const auto* call = std::get_if<CallExpr>(&expr)) {
         if (call->reference != CallReference::kMember || call->array_arguments ||
             !std::holds_alternative<MemberExpr>(tree.expressions[call->callee.value].expression))
           return false;
-        for (const auto arg : std::span(tree.arguments).subspan(call->arguments.first,call->arguments.count))
-          if (!literal(arg)) return false;
-        value = call->callee;
-      } else break;
-      if (!OriginalOperand(value)) return false;
+        const auto args = std::span(tree.arguments).subspan(call->arguments.first,call->arguments.count);
+        terminal_operands.insert(terminal_operands.end(),args.begin(),args.end());
+        terminal_operands.push_back(call->callee);
+      } else if (const auto* binary = std::get_if<BinaryExpr>(&expr)) {
+        terminal_operands.push_back(binary->right);
+        terminal_operands.push_back(binary->left);
+      } else if (const auto* read = std::get_if<SymbolExpr>(&expr)) {
+        if (!TerminalRead(id,*read) || bindings.evaluations[id.value] != ExpressionEvaluation::kInert)
+          return false;
+        const auto& slot = tree.symbols[read->symbol.value];
+        if (slot.scope != tree.body_scope ||
+            (slot.kind != BindingKind::kLocal && slot.kind != BindingKind::kCompilerTemporary))
+          return false;
+        terminal_reads.push_back(read->symbol);
+      } else return false;
     }
-    const auto& base = tree.expressions[value.value].expression;
-    if (std::holds_alternative<TreeLiteral>(base)) return true;
-    if (const auto* self = std::get_if<ThisExpr>(&base)) return self->owner == tree.owner;
-    const auto* read = std::get_if<SymbolExpr>(&base);
-    if (!read || read->loading != analysis::ModuleLoading::kOrdinary ||
-        read->domain != analysis::ModuleDomain::kOrdinary || read->approximate_import ||
-        bindings.literals.empty() || bindings.ReadLiteral(value,read->symbol) ||
-        bindings.Storage(read->symbol) != read->symbol ||
-        bindings.ReadBinding(value,read->symbol) != read->symbol ||
-        bindings.evaluations[value.value] != ExpressionEvaluation::kInert) return false;
-    const auto& slot = tree.symbols[read->symbol.value];
-    return slot.scope == tree.body_scope &&
-        (slot.kind == BindingKind::kLocal || slot.kind == BindingKind::kCompilerTemporary) &&
-        VisibleAtExit(jump,read->symbol);
+    if (terminal_reads.empty()) return true;
+    const auto first = terminal_reads.front();
+    if (std::ranges::all_of(terminal_reads,[first](SymbolId id) { return id == first; }) &&
+        VisibleAtExit(jump,first)) return true;
+    return GuardWitnesses(jump);
+  }
+  bool TerminalRead(ExprId id, const SymbolExpr& read) const {
+    return read.loading == analysis::ModuleLoading::kOrdinary &&
+        read.domain == analysis::ModuleDomain::kOrdinary && !read.approximate_import &&
+        !bindings.literals.empty() && !bindings.ReadLiteral(id,read.symbol) &&
+        bindings.Storage(read.symbol) == read.symbol &&
+        bindings.ReadBinding(id,read.symbol) == read.symbol;
+  }
+  // Consecutive skip predicates in the insertion list witness the same
+  // lexical environment as its final break. Never borrow an arm-local
+  // reference, a projected read or a test moved by another layout.
+  bool GuardWitnesses(StmtId jump) {
+    const auto parent = facts[jump.value].parent;
+    const auto* list = Get<BlockStmt>(parent);
+    if (!Get<BreakStmt>(jump) || !list || !Simple(parent) || list->child_count < 2 ||
+        At(*list,list->child_count-1) != jump) return false;
+    const auto required = terminal_reads.size();
+    const auto witness = [&](ExprId id) {
+      const auto* read = std::get_if<SymbolExpr>(&tree.expressions[id.value].expression);
+      if (read && OriginalOperand(id) && TerminalRead(id,*read))
+        terminal_reads.push_back(read->symbol);
+    };
+    for (auto i = list->child_count-1; i; --i) {
+      const auto child = At(*list,i-1);
+      if (BindingBoundary(child)) continue;
+      const auto* test = Get<IfStmt>(child);
+      if (!test || !Simple(child) || test->alternate || Row(child).guard == ReadableGuard::kRemove ||
+          !OriginalOperand(test->condition)) break;
+      const auto& expr = tree.expressions[test->condition.value].expression;
+      if (const auto* binary = std::get_if<BinaryExpr>(&expr)) {
+        witness(binary->left);
+        witness(binary->right);
+      } else witness(test->condition);
+    }
+    const auto seen = std::span(terminal_reads).subspan(required);
+    if (seen.empty()) return false;
+    std::ranges::sort(seen);
+    for (const auto symbol : std::span(terminal_reads).first(required))
+      if (!std::ranges::binary_search(seen,symbol)) return false;
+    return true;
   }
   bool AbruptArm(StmtId owner, StmtId arm) const {
     const auto* test = Get<IfStmt>(owner);
