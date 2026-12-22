@@ -2719,6 +2719,44 @@ void StatementRegions() {
   }
 }
 
+void AbruptValueSelections() {
+  // Both arms write the live join at 4. The test at 1 can instead
+  // complete abruptly, so 4 does not postdominate the selector.
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    auto graph = Graph({{1,2},{3,4},{4,{}},{},{5,{}},{}});
+    for (unsigned i = 0; i < 2; ++i) {
+      if (!(mask & (1U << i))) continue;
+      const auto edge = graph.blocks[i].first_edge.value;
+      std::swap(graph.edges[edge].target,graph.edges[edge+1].target);
+    }
+    if (mask & 4) graph.ops[3].operation = analysis::ValueThrow{};
+    graph.values.push_back({analysis::PhiDefinition{{4}}, {}, {}});
+    const auto plan = BuildForwardControl(graph);
+    VerifyForwardControl(graph,plan);
+    ExecutePlan(graph,plan);
+    const auto parts = LocalForwardValueRegions(*plan.forward_regions);
+    Check(parts.size() == 1 && parts.front().blocks.front().value == 0 &&
+          parts.front().blocks.back().value == 4);
+    auto stale = plan;
+    stale.nodes[3].next = ControlId{4};
+    Refuses([&] { VerifyForwardControl(graph,stale); },ControlError::kInvalidGraph);
+
+    const ControlScopeDemand scope{{2},{5}};
+    const auto scoped = BuildForwardControl(graph,{&scope,1});
+    VerifyForwardControl(graph,scoped);
+    ExecutePlan(graph,scoped);
+    Check(LocalForwardValueRegions(*scoped.forward_regions).empty());
+  }
+  // The continuation itself can enter the apparent early return.
+  // The return remains dominated by 0, but is no longer private.
+  auto shared = Graph({{1,2},{3,4},{4,{}},{},{3,5},{}});
+  shared.values.push_back({analysis::PhiDefinition{{4}}, {}, {}});
+  const auto plan = BuildForwardControl(shared);
+  VerifyForwardControl(shared,plan);
+  ExecutePlan(shared,plan);
+  Check(LocalForwardValueRegions(*plan.forward_regions).empty());
+}
+
 // The crossing at 7/8 rejects the outer skeleton. It is outside the
 // complete 1 -> 7 child (including 2 -> 5), even though 7 can be
 // encountered first in dominator preorder. The 11 -> 14 sibling is
@@ -2865,6 +2903,7 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
 int main() {
   ProjectedStatementForests();
   StatementRegions();
+  AbruptValueSelections();
   NestedSiblingRecovery();
   DeferredStoreJoin();
   for (const bool reverse : {false, true}) {
