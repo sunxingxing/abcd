@@ -733,8 +733,8 @@ with any such edges all staying under H would reenter the proposed
 interval. Merge it immediately instead of treating it as a competing
 continuation.
 
-A child containing a blocked terminal or an edge outside H must itself
-be excluded for the interval to be legal. Give it precedence and still
+A child containing a blocked terminal, a protected site or an edge
+outside H must itself be excluded for the interval to be legal. Give it precedence and still
 check the residual interval and its exact edge balance. Otherwise prefer
 a live value join over a statement continuation. When a stronger child
 replaces a provisional one, merge the displaced subtree exactly once.
@@ -742,3 +742,12 @@ Equal priority alternatives at one header inhibit that choice only.
 Enclosing headers still receive the
 complete subtree summary and independent siblings remain eligible.
 A statement region cannot absorb an interior live selection.
+
+Read scope endpoints and projected protection marks before their
+conversion to prefix counts. They propagate as physical subtree facts,
+including through a rejected nested proposal. Only the exclusive
+continuation can keep those sites outside the proposed interval. If
+two distinct children require exclusion, or the header itself is
+protected, keep the original boundaries. Selection does not authorize
+movement. The subsequent interval check still uses the completed prefix
+counts and the local projection still checks completion semantics.
