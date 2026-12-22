@@ -89,7 +89,8 @@ struct SwitchRegions {
   std::size_t WrapperSlot(std::uint32_t index, std::size_t tail) const {
     return regions.size() + regions[index].first_wrapper + tail;
   }
-  std::optional<std::size_t> BreakSlot(std::uint32_t index, analysis::WorkBlockId target) const {
+  // Landing order is available before wrapper IDs are assigned.
+  std::optional<std::size_t> LandingOrdinal(std::uint32_t index, analysis::WorkBlockId target) const {
     if (index >= regions.size() || target.value >= blocks.size()) return {};
     const auto& region = regions[index];
     auto ordinal = region.tails.size();
@@ -99,7 +100,12 @@ struct SwitchRegions {
           region.tails[*owner->tail] != target) return {};
       ordinal = *owner->tail;
     }
-    return ordinal ? WrapperSlot(index,ordinal-1) : index;
+    return ordinal;
+  }
+  std::optional<std::size_t> BreakSlot(std::uint32_t index, analysis::WorkBlockId target) const {
+    const auto ordinal = LandingOrdinal(index,target);
+    if (!ordinal) return {};
+    return *ordinal ? WrapperSlot(index,*ordinal-1) : index;
   }
 };
 [[nodiscard]] ControlPlan BuildSwitchControl(const analysis::ValueProgram&,

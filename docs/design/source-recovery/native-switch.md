@@ -162,11 +162,19 @@ walk. Keep all bodies in their original slots until the dependency
 walk succeeds. Then reuse its empty stack for the old tail entries,
 remap every owner and discard the candidate on a failed mixed layout.
 An active dependency, cross-body backedge, incompatible activation,
-interior landing or move through default invalidates the proposal. Keep at
+or interior landing invalidates the proposal. Keep at
 least one keyed action in the switch. Then recheck the remaining ordered
 layout and every match and transfer port. The reverse-action fixture
 covers dispatches at the beginning, middle and end of a chain, with
 external entry tested separately.
+
+A default with one incoming case can still be placed after that case.
+When several cases or a shared tail enter it, include the default in
+the same dependency walk. Remove its positional clause only after the
+order is proved. A miss to the first tail falls through naturally and
+retains any copies on the miss predicate. A miss to a later landing
+executes an explicit default transfer with that edge's copies. Replay
+the final miss against the original edge and exact landing in TreeFlow.
 
 After default insertion and clause remapping, consecutive keys that
 transfer directly to the same destination share one break. Each match

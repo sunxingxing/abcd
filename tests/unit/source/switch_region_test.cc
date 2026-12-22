@@ -40,7 +40,7 @@ enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
   kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
-  kMixedJoins, kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
+  kDefaultJoin, kDefaultAfterJoin, kMixedJoins, kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
@@ -77,6 +77,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     code[back + 1] = distance & 255;
     code[back + 2] = distance >> 8;
   };
+  const bool shared_miss = targets == Targets::kDefaultJoin || targets == Targets::kDefaultAfterJoin;
+  const bool value_miss = shared_miss && copies;
   const bool breaking = targets == Targets::kOuterBreak;
   const bool shared_terminal = targets == Targets::kSharedTerminal;
   const bool terminal = targets == Targets::kTerminalArm || shared_terminal;
@@ -141,9 +143,14 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         (targets == Targets::kRejectFirst && i == 0) ||
         (targets == Targets::kRejectMiddle && i == count/2) ||
         (targets == Targets::kRejectLast && i+1 == count);
+    if (value_miss) {
+      number(99);
+      op(abc::Opcode::kSTA_V8);
+      byte(2);
+    }
     std::optional<std::size_t> outside;
     if ((targets == Targets::kSideEntry && i == count / 2) || (special && external_entry) ||
-        ((targets == Targets::kWeightedJoins || targets == Targets::kMixedJoins) && external_entry) || targets == Targets::kBypassReverse) {
+        ((shared_miss || targets == Targets::kWeightedJoins || targets == Targets::kMixedJoins) && external_entry) || targets == Targets::kBypassReverse) {
       op(abc::Opcode::kLDA_V8);
       byte(3);
       outside = jump(abc::Opcode::kJEQZ_IMM16);
@@ -174,7 +181,54 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         bind(edge, code.size());
       }
     }
+    if (value_miss) {
+      // The final miss itself feeds a phi. A jump-only miss corridor
+      // would move the incoming use off the predicate under test.
+      Check(!split && !outside && count == 1);
+      const auto landing = code.size();
+      op(abc::Opcode::kDEBUGGER);
+      const auto done = jump(abc::Opcode::kJMP_IMM16);
+      std::vector<std::size_t> arrivals;
+      for (unsigned k = 0; k < width; ++k) {
+        bind(matches[k],code.size());
+        number(10+k);
+        op(abc::Opcode::kSTA_V8);
+        byte(2);
+        if (k+1 == width || targets == Targets::kDefaultAfterJoin)
+          arrivals.push_back(jump(abc::Opcode::kJMP_IMM16));
+        else backward(abc::Opcode::kJMP_IMM16,landing);
+      }
+      const auto skip = arrivals.back();
+      arrivals.pop_back();
+      if (!arrivals.empty()) {
+        for (auto edge : arrivals) bind(edge,code.size());
+        op(abc::Opcode::kDEBUGGER);
+        backward(abc::Opcode::kJMP_IMM16,landing);
+      }
+      bind(done,code.size());
+      bind(skip,code.size());
+      continue;
+    }
     const auto miss = jump(abc::Opcode::kJMP_IMM16);
+    if (shared_miss) {
+      // The last case bypasses default. The others enter it either
+      // directly or through an intermediate action skipped by the miss.
+      std::vector<std::size_t> arrivals;
+      for (auto edge : matches) {
+        bind(edge,code.size());
+        op(abc::Opcode::kDEBUGGER);
+        arrivals.push_back(jump(abc::Opcode::kJMP_IMM16));
+      }
+      const auto skip = arrivals.back();
+      arrivals.pop_back();
+      for (auto edge : arrivals) bind(edge,code.size());
+      if (targets == Targets::kDefaultAfterJoin) op(abc::Opcode::kDEBUGGER);
+      if (outside) bind(*outside,code.size());
+      bind(miss,code.size());
+      op(abc::Opcode::kDEBUGGER);
+      bind(skip,code.size());
+      continue;
+    }
     if (targets == Targets::kMixedJoins) {
       // Keys 0 and 1 join before key 2. Its action and key 3 join
       // before key 4, and so on. A miss skips every action.
@@ -447,7 +501,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     }
     bind(miss, code.size());
   }
-  if (repeated) {
+  if (repeated || value_miss) {
     op(abc::Opcode::kLDA_V8);
     byte(2);
   } else op(abc::Opcode::kLDUNDEFINED);
@@ -850,6 +904,57 @@ void IndependentPairs() {
       Check(!last.test && last.body && proof.wrapper_count == region.tails.size());
       Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
       VerifiedTree(graph,control,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    }
+  }
+}
+void SharedDefaultLanding() {
+  for (auto shape : {Targets::kDefaultJoin,Targets::kDefaultAfterJoin}) {
+    const auto graph = Graph(1,true,false,4,false,shape);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    const auto& region = proof.regions.front();
+    Check(region.clause_count == 4 && proof.clauses.back().test);
+    const auto miss = proof.clauses.back().test->miss;
+    Check(region.miss_break.has_value() == (shape == Targets::kDefaultAfterJoin));
+    Check(!region.tails.empty() && graph.edges[miss.value].target == region.tails.back());
+    bool phi = false;
+    for (const auto& use : graph.uses) {
+      if (use.life != analysis::ValueLife::kLive || !use.incoming) continue;
+      const auto* incoming = std::get_if<analysis::EdgeId>(&*use.incoming);
+      if (incoming && *incoming == miss) phi = true;
+    }
+    Check(phi && std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+  }
+  for (bool split : {false,true}) for (auto width : {3U,8U}) {
+    for (auto shape : {Targets::kDefaultJoin,Targets::kDefaultAfterJoin}) {
+      const auto graph = Graph(1,false,split,width,false,shape);
+      const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+      const auto& proof = *plan.switches;
+      Check(proof.regions.size() == 1);
+      const auto& region = proof.regions.front();
+      const bool bypass = shape == Targets::kDefaultAfterJoin;
+      Check(region.follow && region.clause_count == width && region.tails.size() == 1U+bypass);
+      Check(region.miss_break.has_value() == bypass);
+      unsigned misses = 0, arrivals = 0;
+      for (const auto& port : proof.ports) {
+        const auto& edge = graph.edges[port.edge.value];
+        if (port.kind == SwitchPortKind::kMiss || port.kind == SwitchPortKind::kMissBreak) {
+          Check(edge.target == region.tails.back());
+          Check(port.kind == (bypass ? SwitchPortKind::kMissBreak : SwitchPortKind::kMiss));
+          ++misses;
+        }
+        if (port.kind == SwitchPortKind::kBreak && edge.target == region.tails.front())
+          ++arrivals;
+      }
+      Check(misses == 1 && arrivals == width-1);
+      Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+      VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+      const auto crossed = Graph(1,false,split,width,false,shape,OperandOrder::kLeft,false,true);
+      bool refused = false;
+      try { (void)BuildSwitchControl(crossed,UnrelatedConflict()); }
+      catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
+      Check(refused);
     }
   }
 }
@@ -1304,6 +1409,7 @@ int main() {
   SharedOuterContinuation();
   NativeBreakPlacement();
   IndependentPairs();
+  SharedDefaultLanding();
   MixedJoinOrder();
   SharedJoinForest();
   PrivateDispatchSuffix();
