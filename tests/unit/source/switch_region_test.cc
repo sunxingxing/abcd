@@ -42,7 +42,7 @@ enum class Targets {
   kAbruptCase, kAbruptDefault, kSideEntry, kSelectorChange, kNestedSideEntry, kDeepSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
   kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kLandingRuns,
   kKeyedRuns, kKeyedMissFirst, kKeyedMissSecond, kBodyLoops, kSiblingLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
-  kKeyedReturn, kBreakDiamond, kIndependentReturns,
+  kKeyedReturn, kBreakDiamond, kIndependentReturns, kOuterMissReturns,
   kDefaultJoin, kDefaultAfterJoin, kMixedJoins, kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
@@ -202,7 +202,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     std::optional<std::size_t> outside;
     const bool change = targets == Targets::kSelectorChange;
     if (change || (targets == Targets::kSideEntry && i == count / 2) || (special && external_entry) ||
-        ((shared_miss || targets == Targets::kIndependentReturns || targets == Targets::kWeightedJoins || targets == Targets::kMixedJoins) && external_entry) || targets == Targets::kBypassReverse) {
+        ((shared_miss || targets == Targets::kOuterMissReturns || targets == Targets::kIndependentReturns || targets == Targets::kWeightedJoins || targets == Targets::kMixedJoins) && external_entry) || targets == Targets::kBypassReverse) {
       op(abc::Opcode::kLDA_V8);
       byte(3);
       outside = jump(abc::Opcode::kJEQZ_IMM16);
@@ -500,7 +500,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
       continue;
     }
-    if (targets == Targets::kIndependentReturns) {
+    if (targets == Targets::kIndependentReturns || targets == Targets::kOuterMissReturns) {
       // Interleaved keys share two separate returns and the normal miss.
       // Neither the key order nor the order of terminal blocks constrains
       // which of these independent joins can become the follow.
@@ -511,13 +511,14 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         arrivals[(key + unsigned(copies)) % 3].push_back(jump(abc::Opcode::kJMP_IMM16));
       }
       for (unsigned group : {1U,2U}) {
-        if (outside && group == 1) bind(*outside,code.size());
+        if (outside && targets == Targets::kIndependentReturns && group == 1) bind(*outside,code.size());
         for (auto edge : arrivals[group]) bind(edge,code.size());
         op(abc::Opcode::kDEBUGGER);
         number(group);
         op(abc::Opcode::kRETURN);
       }
       for (auto edge : arrivals[0]) bind(edge,code.size());
+      if (outside && targets == Targets::kOuterMissReturns) bind(*outside,code.size());
       bind(miss,code.size());
       op(abc::Opcode::kDEBUGGER);
       continue;
@@ -1365,6 +1366,25 @@ void IndependentReturnLandings() {
     Check(region.follow && region.tails.size() >= 2 && region.clause_count >= 12);
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
     VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    // Only the miss and normal completions share the bypass. Both
+    // independent return joins stay private even with a virtual ipdom.
+    for (auto width : {6U,12U,30U}) {
+      const auto bypass = Graph(1,rotate,split,width,false,Targets::kOuterMissReturns,
+                                OperandOrder::kLeft,false,true);
+      const auto shared = BuildSwitchControl(bypass,UnrelatedConflict());
+      const auto& layout = *shared.switches;
+      Check(layout.regions.size() == 1);
+      const auto& outer = layout.regions.front();
+      Check(outer.shared_follow && outer.follow && !layout.blocks[outer.follow->value]);
+      Check(outer.clause_count == width && outer.tails.size() == 2 && outer.miss_break);
+      const auto& port = layout.ports[outer.miss_break->port];
+      Check(port.kind == SwitchPortKind::kMissBreak &&
+            bypass.edges[port.edge.value].target == outer.follow);
+      CheckInteriorConflicts(bypass,layout);
+      Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(bypass,shared)));
+      VerifiedTree(bypass,shared,Take<EvaluationPlan>(BuildEvaluationPlan(bypass)));
+    }
+    // Moving that same bypass into a private return must still fail.
     const auto crossed = Graph(1,rotate,split,12,false,Targets::kIndependentReturns,
                                OperandOrder::kLeft,false,true);
     bool refused = false;

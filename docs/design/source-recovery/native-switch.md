@@ -103,11 +103,18 @@ retain their original ordered fall-through proof.
   edges retain their programs, and internal tails still require dispatch
   dominance. A diagnostic conflict cannot move a proved join,
   whether inside the dispatch's dominance domain or outside it.
-  The ordinary planner can encounter any interior landing first. Only
-  a forward stop outside the dispatch dominance domain in the same
-  loop scope can supply a missing outer boundary. Even with abrupt
-  returns, interior joins use the same frontier regardless of whether
-  the first conflict is itself a join of several earlier joins.
+  When abrupt completions leave only a virtual postdominator, the
+  final miss can independently identify this boundary. Follow only
+  private inert jumps. Require multiple physical arrivals, the same
+  activation and incomparable dominator positions for dispatch and
+  destination. The destination remains outside the switch. The normal
+  ownership walk must still close every internal join, including
+  independent return groups, before publishing the layout. A miss
+  past these groups keeps its own transfer and edge copies.
+  A forward diagnostic stop outside the dominance domain in the same
+  loop scope can also supply a missing boundary. Alone it does not
+  justify lifting internal actions. Encountering any interior conflict
+  first must preserve the same layout when the miss proves the stop.
 * External entries into case or tail interiors, incompatible activation
   boundaries and unproved
   fall-through orders still prevent recovery. A branch into the middle
