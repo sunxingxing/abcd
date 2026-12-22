@@ -88,8 +88,17 @@ retain their original ordered fall-through proof.
 
 A case or shared body can contain a natural loop. Check its header,
 immediate parent and internal edges against the original body owner.
-The header cannot be a separate case entry. Checking the immediate
-parent at each header proves nesting without walking ancestor chains.
+A case, a shared landing or the normal continuation can start at the
+header of an immediate child loop. Keep the physical target for edge
+programs and publish the dispatch scope as the lexical entry scope.
+The loop planner then enters its existing wrapper and owns the header
+inside that wrapper. Collect only these displaced entries, in header
+order during the existing coverage check. Tree construction, cell
+lifetime analysis and TreeFlow use the same sparse index. Verification
+reconstructs the mapping and checks the header, parent and wrapper.
+A loop interior or a skipped parent cannot serve as a child entry.
+Checking the immediate parent at each header proves nesting without
+walking ancestor chains.
 An edge returning to an enclosing loop header that dominates the
 dispatch stays with loop control. Discovery, tail ordering and port
 construction use the same test for that edge. It never supplies a case

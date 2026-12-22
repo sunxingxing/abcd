@@ -6,6 +6,7 @@
 #include "control_skeleton.h"
 
 #include <limits>
+#include <utility>
 namespace abcd::source {
 struct SwitchTest {
   analysis::WorkBlockId block;
@@ -24,9 +25,13 @@ struct SwitchClause {
   std::optional<SwitchPort> entry_break;
   bool operator==(const SwitchClause&) const = default;
 };
-inline std::optional<ControlId> SwitchClauseEntry(const SwitchClause& clause, std::size_t original_nodes) {
+// Keep physical targets for edge/phi checks. Syntax and scope walks enter
+// a body starting at a child loop through its verified loop wrapper.
+ControlId SwitchBodyEntry(const ControlPlan&, analysis::WorkBlockId);
+inline std::optional<ControlId> SwitchClauseEntry(const ControlPlan& plan, const SwitchClause& clause,
+                                                  std::size_t original_nodes) {
   if (clause.entry_break) return ControlId{static_cast<std::uint32_t>(original_nodes + clause.entry_break->port)};
-  if (clause.body) return ControlId{clause.body->value};
+  if (clause.body) return SwitchBodyEntry(plan,*clause.body);
   return std::nullopt;
 }
 struct SwitchRegion {
@@ -48,7 +53,7 @@ struct SwitchRegion {
 inline std::optional<ControlId> SwitchContinuation(const ControlPlan& plan,
                                                      const SwitchRegion& region) {
   if (region.shared_follow) return plan.nodes[region.entry.value].next;
-  if (region.follow) return ControlId{region.follow->value};
+  if (region.follow) return SwitchBodyEntry(plan,*region.follow);
   return std::nullopt;
 }
 enum class SwitchPortKind : std::uint8_t {
@@ -86,6 +91,8 @@ struct SwitchRegions {
   std::vector<SwitchPortEvidence> ports;
   std::vector<std::optional<SwitchBlockOwner>> blocks;
   std::vector<ScopedControlEntry> entries;
+  // Only independent entries outside their natural scope, by header ID.
+  std::vector<std::pair<analysis::WorkBlockId,LoopId>> loop_entries;
   std::size_t WrapperSlot(std::uint32_t index, std::size_t tail) const {
     return regions.size() + regions[index].first_wrapper + tail;
   }

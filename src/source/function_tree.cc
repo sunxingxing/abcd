@@ -2684,7 +2684,7 @@ class TreeBuilder {
       switch_statements_[proof.WrapperSlot(index,i)] = wrapper;
       if (enclosing != parent) Append(enclosing,wrapper);
       enclosing = inner;
-      PushSyntax(tasks_,{ControlId{region.tails[i].value},inner});
+      PushSyntax(tasks_,{SwitchBodyEntry(control_,region.tails[i]),inner});
     }
     const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
     PushSyntax(tree_.scopes, {ScopeKind::kBlock, drafts_[enclosing].scope});
@@ -2772,7 +2772,7 @@ class TreeBuilder {
           body,
           Statement(SwitchCaseStmt{condition, drafts_[child].statement, matched, missed,
                                    !clause.test || clause.test->discriminant_on_left}, here));
-      if (const auto entry = SwitchClauseEntry(clause, graph_.blocks.size()))
+      if (const auto entry = SwitchClauseEntry(control_, clause, graph_.blocks.size()))
         PushSyntax(tasks_, {*entry, child});
     }
     if (default_exit || region.miss_break) {

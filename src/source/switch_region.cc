@@ -418,7 +418,9 @@ bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
     const auto& loop = forest.loops[inner->value];
     if (proof.blocks[loop.header.value] != owner) return false;
     if (loop.header.value == id) {
-      if (owner->clause && proof.clauses[*owner->clause].body == WorkBlockId{id}) return false;
+      const bool entry = owner->clause ? proof.clauses[*owner->clause].body == WorkBlockId{id}
+                                       : owner->tail && tails[*owner->tail] == WorkBlockId{id};
+      if (entry && loop.parent != scope) return false;
       if (loop.parent != scope &&
           (!loop.parent || proof.blocks[forest.loops[loop.parent->value].header.value] != owner))
         return false;
@@ -1056,7 +1058,15 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // Cut only at a real ownership change. Each case and each shared
     // tail owns its dominated interior up to the next such frontier.
     const bool discover = !exit;
-    bool terminal_scope = false, mixed = false;
+    bool terminal_scope = false, mixed = false, loop_entry = false;
+    const auto child_header = [&](std::uint32_t id) {
+      const auto owner = forest.owners[id];
+      return owner && forest.loops[owner->value].header.value == id &&
+             forest.loops[owner->value].parent == scope;
+    };
+    const auto normal_landing = [&](std::uint32_t id) {
+      return forest.owners[id] == scope || child_header(id);
+    };
     std::vector<WorkBlockId> tails;
     frontier.clear();
     // An abrupt suffix cannot supply a normal follow. Drain its DAG
@@ -1064,8 +1074,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // below proves that no suffix edge returns to normal control.
     const auto later = [&](auto a, auto b) {
       if (scope) {
-        const bool normal_a = forest.owners[a] == scope;
-        const bool normal_b = forest.owners[b] == scope;
+        const bool normal_a = normal_landing(a);
+        const bool normal_b = normal_landing(b);
         if (normal_a != normal_b) return normal_a;
       }
       return rank[a] > rank[b];
@@ -1084,7 +1094,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const auto claim_follow = [&](std::uint32_t target, std::optional<LoopId> source) {
       const auto destination = forest.owners[target];
       const bool terminal = TerminalScope(forest,scope,destination);
-      if (destination != scope && (!terminal || source != destination ||
+      if (!normal_landing(target) && (!terminal || source != destination ||
           enclosing_exit == WorkBlockId{target})) {
         withdraw = true;
         return;
@@ -1106,7 +1116,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       // A proved outer join stays fixed while local tails are queued.
       // A diagnostic stop alone cannot authorize the same projection.
       if (!outer_join && exit && (!dom.Dominates({root},{exit->value}) ||
-                   forest.owners[root] != forest.owners[exit->value])) {
+                   !normal_landing(exit->value))) {
         withdraw = true;
         return;
       }
@@ -1123,10 +1133,18 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     };
     const auto walk = [&](WorkBlockId body, SwitchBlockOwner owner) {
       auto read = claimed;
+      const auto activation = forest.owners[body.value];
+      if (activation != scope && !TerminalScope(forest,scope,activation)) {
+        // Never start a case in a loop interior or skip an enclosing
+        // activation. Reject only the current candidate.
+        if (!child_header(body.value)) {
+          withdraw = true;
+          return;
+        }
+        loop_entry = true;
+      }
       const auto take = [&](std::uint32_t id) {
-        if (!dom.Dominates({root},{id}) || v.proof.blocks[id] || state[id] == retired ||
-            (owner.tail && id == body.value && scope != forest.owners[id] &&
-             !TerminalScope(forest,scope,forest.owners[id]))) {
+        if (!dom.Dominates({root},{id}) || v.proof.blocks[id] || state[id] == retired) {
           withdraw = true;
           return;
         }
@@ -1152,6 +1170,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
             else enclosing_exit = WorkBlockId{target};
             continue;
           }
+          // A lifted keyed body can itself start with a loop. Its own
+          // backedge never forms a new case-order dependency.
+          if (forest.backedges[edge] && v.proof.blocks[target] == owner) continue;
           if (case_stamp[target] == root + 1) {
             const auto destination = dispatch_clause[target];
             if (owner.tail) {
@@ -1237,7 +1258,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       std::pop_heap(frontier.begin(),frontier.end(),later);
       const auto id = frontier.back();
       frontier.pop_back();
-      const bool normal = forest.owners[id] == scope;
+      const bool normal = normal_landing(id);
       if (normal && !exit && frontier.empty()) {
         exit = WorkBlockId{id};
         break;
@@ -1251,10 +1272,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       walk({id},{region,{},ordinal});
     }
     const auto owned = std::span(work).first(claimed);
-    const bool needs_closure = terminal_scope || enclosing_exit || !tails.empty() || !keyed_conflicts.empty();
+    const bool needs_closure = loop_entry || terminal_scope || enclosing_exit || !tails.empty() || !keyed_conflicts.empty();
     const bool closed = !withdraw && (!needs_closure ||
         ClosedBodyLoops(g,forest,dom,v.proof,root,exit,enclosing_exit,tails,owned));
-    if ((!tails.empty() || enclosing_exit) && !closed) withdraw = true;
+    if ((loop_entry || !tails.empty() || enclosing_exit) && !closed) withdraw = true;
     // The continuation may be owned by surrounding control or start another
     // switch, but it cannot belong to the tests or bodies being emitted here.
     Require(withdraw || !exit || !v.proof.blocks[exit->value] ||
@@ -1534,12 +1555,19 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   work.resize(v.nodes.size());
   v.proof.entries.reserve(std::min<std::size_t>(
       n, 1 + v.proof.clauses.size() + v.proof.regions.size()));
-  const auto enter = [&](std::uint32_t b) {
+  const auto enter = [&](std::uint32_t b, std::optional<LoopId> scope) {
     if (reached[b]) return;
-    v.proof.entries.push_back({{b}, v.loops.owners[b]});
+    const auto owner = v.loops.owners[b];
+    // A parent-scope completion retains its original entry. Only
+    // entering a child needs a wrapper in the dispatch scope.
+    if (scope && (!owner || owner == loops[scope->value].parent)) scope = owner;
+    if (owner != scope)
+      Require(owner && loops[owner->value].header.value == b &&
+              loops[owner->value].parent == scope);
+    v.proof.entries.push_back({{b}, scope});
     std::size_t size = 1;
     work[0] = b;
-    reached[b] = 1;
+    reached[b] = owner == scope ? 1 : 2;
     while (size) {
       const auto x = work[--size];
       const auto& node = v.nodes[x];
@@ -1552,16 +1580,18 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       }
     }
   };
-  enter(0);
+  enter(0,v.loops.owners[0]);
   for (const auto& r : v.proof.regions) {
+    const auto scope = v.loops.owners[r.entry.value];
     for (std::uint32_t c = r.first_clause; c < r.first_clause + r.clause_count;
          ++c)
-      if (v.proof.clauses[c].body) enter(v.proof.clauses[c].body->value);
-    for (auto tail : r.tails) enter(tail.value);
-    if (r.follow) enter(r.follow->value);
+      if (v.proof.clauses[c].body) enter(v.proof.clauses[c].body->value,scope);
+    for (auto tail : r.tails) enter(tail.value,scope);
+    if (r.follow) enter(r.follow->value,scope);
   }
-  for (auto x : reached) {
-    Require(x);
+  for (std::uint32_t b = 0; b < reached.size(); ++b) {
+    Require(reached[b]);
+    if (reached[b] == 2) v.proof.loop_entries.emplace_back(WorkBlockId{b},*v.loops.owners[b]);
   }
   return v;
 }
@@ -1570,6 +1600,14 @@ ControlGraphView Graph(const ValueProgram& g, const View& v) {
       ControlProjection{g.revision, g.cfg_revision, v.nodes, v.arcs});
 }
 }  // namespace
+ControlId SwitchBodyEntry(const ControlPlan& plan, WorkBlockId body) {
+  const auto& entries = plan.switches->loop_entries;
+  if (entries.empty()) return {body.value};
+  const auto it = std::lower_bound(entries.begin(),entries.end(),body.value,
+      [](const auto& row, auto b) { return row.first.value < b; });
+  if (it == entries.end() || it->first != body) return {body.value};
+  return plan.loops.at(it->second.value).wrapper;
+}
 ControlPlan BuildSwitchControl(const ValueProgram& g,
                                const ControlFailure& failure) {
   if (failure.kind != Error::kCrossEntry) throw failure;
@@ -1607,7 +1645,10 @@ void VerifySwitchControl(const ValueProgram& g, const ControlPlan& p) {
   const auto& b = view.proof;
   Require(a.wrapper_count == b.wrapper_count && a.regions == b.regions && a.clauses == b.clauses &&
           a.ports == b.ports && a.blocks == b.blocks &&
-          a.entries.size() == b.entries.size());
+          a.entries.size() == b.entries.size() && a.loop_entries == b.loop_entries);
+  for (const auto& [header,loop] : a.loop_entries)
+    Require(loop.value < p.loops.size() && p.loops[loop.value].header == header &&
+            p.loops[loop.value].parent == view.loops.loops[loop.value].parent);
   for (std::size_t i = 0; i < a.entries.size(); ++i)
     Require(a.entries[i].node == b.entries[i].node &&
             a.entries[i].scope == b.entries[i].scope);
