@@ -2719,10 +2719,10 @@ void StatementRegions() {
   }
 }
 
-void AbruptValueSelections() {
-  // Both arms write the live join at 4. The test at 1 can instead
-  // complete abruptly, so 4 does not postdominate the selector.
-  for (unsigned mask = 0; mask < 8; ++mask) {
+void AbruptSelections() {
+  // Both arms enter 4, with and without a live value. The test at 1
+  // can instead complete abruptly, so 4 does not postdominate 0.
+  for (unsigned mask = 0; mask < 16; ++mask) {
     auto graph = Graph({{1,2},{3,4},{4,{}},{},{5,{}},{}});
     for (unsigned i = 0; i < 2; ++i) {
       if (!(mask & (1U << i))) continue;
@@ -2730,7 +2730,7 @@ void AbruptValueSelections() {
       std::swap(graph.edges[edge].target,graph.edges[edge+1].target);
     }
     if (mask & 4) graph.ops[3].operation = analysis::ValueThrow{};
-    graph.values.push_back({analysis::PhiDefinition{{4}}, {}, {}});
+    if (mask & 8) graph.values.push_back({analysis::PhiDefinition{{4}}, {}, {}});
     const auto plan = BuildForwardControl(graph);
     VerifyForwardControl(graph,plan);
     ExecutePlan(graph,plan);
@@ -2747,6 +2747,31 @@ void AbruptValueSelections() {
     ExecutePlan(graph,scoped);
     Check(LocalForwardValueRegions(*scoped.forward_regions).empty());
   }
+  // Adjacent statement regions keep separate completion boundaries.
+  // A use beyond the first region must invalidate only that proposal.
+  auto chain = Graph({{1,2},{3,4},{4,{}},{},{5,6},{7,8},{8,{}},{},{9,{}},{}});
+  chain.ops[7].operation = analysis::ValueThrow{};
+  const auto check_chain = [&](bool crossing) {
+    const auto plan = BuildForwardControl(chain);
+    VerifyForwardControl(chain,plan);
+    ExecutePlan(chain,plan);
+    const auto parts = LocalForwardValueRegions(*plan.forward_regions);
+    Check(parts.size() == (crossing ? 1U : 2U));
+    Check(parts.back().blocks.front().value == 4 && parts.back().blocks.back().value == 8);
+    if (!crossing)
+      Check(parts.front().blocks.front().value == 0 && parts.front().blocks.back().value == 4);
+  };
+  check_chain(false);
+  chain.values.push_back({analysis::OpResult{{0},{}},{},analysis::UseId{0}});
+  chain.uses.emplace_back(analysis::OpId{9},analysis::OperandRole::kInput,
+      analysis::ReadPurpose::kOperand,analysis::ValueId{0});
+  check_chain(true);
+  // Neither candidate has priority. Do not select by block ID.
+  auto competing = Graph({{1,2},{3,4},{4,3},{5,{}},{6,{}},{},{}});
+  const auto unresolved = BuildForwardControl(competing);
+  VerifyForwardControl(competing,unresolved);
+  ExecutePlan(competing,unresolved);
+  Check(LocalForwardValueRegions(*unresolved.forward_regions).empty());
   // The continuation itself can enter the apparent early return.
   // The return remains dominated by 0, but is no longer private.
   auto shared = Graph({{1,2},{3,4},{4,{}},{},{3,5},{}});
@@ -2903,7 +2928,7 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
 int main() {
   ProjectedStatementForests();
   StatementRegions();
-  AbruptValueSelections();
+  AbruptSelections();
   NestedSiblingRecovery();
   DeferredStoreJoin();
   for (const bool reverse : {false, true}) {
