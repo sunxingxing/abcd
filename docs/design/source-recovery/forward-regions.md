@@ -659,3 +659,18 @@ original block identities and every component entry. Verification rebuilds
 the outer edge census and checks each local skeleton independently. The
 same component can appear at a different position in the entry list without
 changing the ownership of its statements.
+
+### Selection results and declaration cuts
+
+For a live operand Phi input, distinguish the read of its source from
+the edge write at its destination. The original definition, commit and
+read links retain the full lexical cut checks. On the write link only,
+stop walking outward when the current region owns this exact exclusive
+join. This leaves any crossed inner regions cut. The reverse link from
+the join and every subsequent use remain independent checks.
+
+In a loop projection the incoming edge must retain its original index,
+source, target, kind and successor ordinal. Entry inputs, protocol reads
+and redirected transfers have no exemption. No Phi is removed or
+relocated. Local verification still accounts for the original edge
+program and the enclosing layout still owns the continuation.

@@ -465,7 +465,7 @@ void MapRegions(ControlGraphView graph, const ForwardValueRegions& certificate,
 // A decision owns its dominator subtree minus the subtree of its immediate
 // follow. The follow is a direct child, so its enclosing owner is available
 // in one preorder pass. No path enumeration or per-candidate use lists.
-void IndexDeclarationCuts(const analysis::ValueProgram& graph,
+void IndexDeclarationCuts(const analysis::ValueProgram& graph, ControlGraphView view,
     std::span<const analysis::DominatorNode> dom, std::span<const ControlNodeId> order,
     std::span<const std::optional<ControlNodeId>> end,
     std::span<const std::uint8_t> open_join, std::pmr::vector<std::uint8_t>& cut) {
@@ -493,9 +493,14 @@ void IndexDeclarationCuts(const analysis::ValueProgram& graph,
     }
     return id;
   };
-  const auto mark = [&](std::uint32_t from, std::uint32_t to) {
+  const auto mark = [&](std::uint32_t from, std::uint32_t to, bool phi_edge) {
     auto h = next(rows[from].owner);
     while (h != root) {
+      // A live selection writes its own result on its original exit
+      // edges. That transfer is part of the candidate, not a read of
+      // an arm-local declaration after the join. Inner boundaries still
+      // get cut, and no other link inherits this exemption.
+      if (phi_edge && end[h]->value == to) break;
       const auto& stop = dom[end[h]->value];
       const auto pos = dom[to].begin;
       if (dom[h].begin <= pos && pos < dom[h].end &&
@@ -504,11 +509,11 @@ void IndexDeclarationCuts(const analysis::ValueProgram& graph,
       h = next(rows[h].outer);
     }
   };
-  const auto link = [&](std::uint32_t a, std::uint32_t b) {
+  const auto link = [&](std::uint32_t a, std::uint32_t b, bool phi_edge = false) {
     Require(a <= root && b <= root);
     if (rows[a].owner == rows[b].owner) return;
-    mark(a, b);
-    mark(b, a);
+    mark(a, b, phi_edge);
+    mark(b, a, false);
   };
   const auto operation = [&](analysis::OpId op) {
     Require(op.value < graph.ops.size());
@@ -539,7 +544,18 @@ void IndexDeclarationCuts(const analysis::ValueProgram& graph,
       const auto& incoming = graph.edges[edge->value];
       Require(incoming.target == phi->block && incoming.source.value < graph.blocks.size());
       site = incoming.source.value;
-      link(site, phi->block.value);
+      // Loop projection can redirect an original edge to a transfer
+      // port. Equal block numbers or revisions alone are insufficient.
+      bool direct = use.role == analysis::OperandRole::kPhiInput &&
+          use.purpose == analysis::ReadPurpose::kOperand &&
+          graph.values[owner.value].life == analysis::ValueLife::kLive &&
+          edge->value < view.ArcCount();
+      if (direct && !view.NormalSource()) {
+        const auto arc = view.Arc({edge->value});
+        direct = arc.source.value == site && arc.target.value == phi->block.value &&
+            arc.kind == incoming.kind && arc.successor == incoming.successor;
+      }
+      link(site, phi->block.value, direct);
     }
     const auto* id = std::get_if<analysis::ValueId>(&use.operand);
     if (!id) continue;
@@ -751,7 +767,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     // without a live Phi. Check these on the original normal graph.
     if (interior_statement || ((forest_envelopes || !open_join.empty()) && (!value || nested > 1))) {
       if (cuts.empty())
-        IndexDeclarationCuts(*input.normal_program, dom, std::span(order).subspan(2), end, open_join, cuts);
+        IndexDeclarationCuts(*input.normal_program, view, dom, std::span(order).subspan(2), end, open_join, cuts);
       if (cuts[h]) { pinned.Pin(size,h); return; }
     }
     auto& region = proof->regions.emplace_back();

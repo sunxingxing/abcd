@@ -2474,6 +2474,9 @@ void ProjectedStatementForests() {
   for (unsigned i = 0; i < physical.ArcCount(); ++i) links.push_back(physical.Arc({i}));
   const ControlGraphView projected(ControlProjection{graph.revision,graph.cfg_revision,nodes,links});
   const auto check = [&](bool complete) {
+    auto expected = graph;
+    for (unsigned i = 0; i < links.size(); ++i)
+      expected.edges[i].target = {links[i].target.value};
     std::array roots{ControlNodeId{0},ControlNodeId{6}};
     for (unsigned pass = 0; pass < 2; ++pass) {
       const auto plan = BuildScopedForwardControl(projected,roots,{}, {.normal_program = &graph});
@@ -2492,7 +2495,7 @@ void ProjectedStatementForests() {
       }
       Check(first == complete && second);
       for (unsigned i = 0; i < roots.size(); ++i)
-        ExecutePlan(graph,plan,roots[i].value,regions.entries[i]);
+        ExecutePlan(expected,plan,roots[i].value,regions.entries[i]);
       std::swap(roots[0],roots[1]);
     }
   };
@@ -2507,6 +2510,27 @@ void ProjectedStatementForests() {
   check(false);
   graph.uses.front().life = analysis::ValueLife::kRemoved;
   check(true);
+
+  // The inner selection writes at 4. Its result then travels along
+  // 4 -> 5 into the outer selection, with no read after the join.
+  graph.values.push_back({analysis::PhiDefinition{{4}}, {}, {}});
+  graph.values.push_back({analysis::PhiDefinition{{5}}, {}, {}});
+  const auto input = [&](unsigned phi, unsigned edge, analysis::ValueOperand operand) {
+    graph.uses.emplace_back(analysis::ValueId{phi}, analysis::OperandRole::kPhiInput,
+        analysis::ReadPurpose::kOperand, operand, analysis::IncomingKey{analysis::EdgeId{edge}});
+  };
+  input(1,4,analysis::IntegerLiteral{1});
+  input(1,5,analysis::IntegerLiteral{2});
+  input(2,1,analysis::IntegerLiteral{3});
+  input(2,6,analysis::ValueId{1});
+  check(true);
+  // The same endpoint pair reached on a different projection edge
+  // does not authorize the transport. Keep the independent component.
+  std::swap(links[0].target,links[1].target);
+  check(false);
+  std::swap(links[0].target,links[1].target);
+  graph.uses.front().life = analysis::ValueLife::kLive;
+  check(false);
 }
 
 void StatementRegions() {
