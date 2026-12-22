@@ -702,7 +702,7 @@ when the existing scope and transfer rules permit a region.
 For a join J with immediate dominator H, use the dominance subtree of H
 minus the complete subtree of J. The exclusion removes one child. A
 reverse preorder sweep folds each child summary into its parent, delaying
-J until H has been checked. The extrema of all outgoing destination
+the current best J until H has been checked. The extrema of all outgoing destination
 positions must lie inside H's subtree. No arc from the interval can enter
 a strict descendant of J without contradicting dominance. Thus all
 normal exits must enter J itself. On the acyclic view, the sum of
@@ -725,8 +725,20 @@ Borrow the inverse CSR offsets from boundary construction before releasing
 them. Count physical arrivals separately from synthetic entry arcs, and
 only apply the census in projections without transfer replacements.
 A real postdominator keeps its established region. With a virtual exit,
-prefer a live value join over a statement continuation and leave terminal
-only joins to shared terminal recovery. Equal priority alternatives at
-one header inhibit that choice only. Enclosing headers still receive the
+leave terminal-only joins to shared terminal recovery. Compare children
+only after their subtrees are complete. On the acyclic projection every
+incoming edge of a direct child subtree enters at its root. Adding that
+indegree to the subtree balance therefore counts outgoing edges. A child
+with any such edges all staying under H would reenter the proposed
+interval. Merge it immediately instead of treating it as a competing
+continuation.
+
+A child containing a blocked terminal or an edge outside H must itself
+be excluded for the interval to be legal. Give it precedence and still
+check the residual interval and its exact edge balance. Otherwise prefer
+a live value join over a statement continuation. When a stronger child
+replaces a provisional one, merge the displaced subtree exactly once.
+Equal priority alternatives at one header inhibit that choice only.
+Enclosing headers still receive the
 complete subtree summary and independent siblings remain eligible.
 A statement region cannot absorb an interior live selection.

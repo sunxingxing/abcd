@@ -637,36 +637,29 @@ static void IndexAbruptSelections(ControlGraphView view, const Boundaries& bound
       abrupt |= child.abrupt;
     }
   };
+  const auto eligible = [&](std::uint32_t j, std::uint32_t h) {
+    // Real postdominators retain their established layout. Terminal
+    // only joins already have a separate shared terminal proof.
+    return post[h].parent == BlockId{size} && inputs(j) >= 2 &&
+        view.Successors({h}).arc_count == analysis::kMaxNormalSuccessors &&
+        (live(j) || view.Successors({j}).arc_count);
+  };
   std::pmr::vector<Summary> rows(memory);
   for (std::uint32_t j = 0; j < size; ++j) {
-    if (inputs(j) < 2) continue;
     const auto parent = dom[j].parent;
-    if (!parent || parent->value >= size) continue;
-    const auto h = parent->value;
-    // Real postdominators retain their established layout. Only the
-    // virtual exit can hide a join behind a private abrupt completion.
-    if (post[h].parent != BlockId{size} ||
-        view.Successors({h}).arc_count != analysis::kMaxNormalSuccessors) continue;
-    // Statement continuations have observable work after the join.
-    // A shared terminal alone already has a separate layout proof.
-    if (!live(j) && !view.Successors({j}).arc_count) continue;
-    if (rows.empty()) rows.resize(size);
-    if (end[h]) {
-      const bool prior = live(end[h]->value);
-      if (prior == live(j)) {
-        rows[h].ambiguous = true;
-        continue;
-      }
-      if (prior) continue;
+    if (parent && parent->value < size && eligible(j,parent->value)) {
+      rows.resize(size);
+      break;
     }
-    // Live values take precedence. Ambiguity is local to this header,
-    // never a property of the physical subtree seen by its ancestors.
-    end[h] = ControlNodeId{j};
-    rows[h].ambiguous = false;
   }
   if (rows.empty()) return;
-  const auto proposed = [&](std::uint32_t h) {
-    return end[h] && post[h].parent == BlockId{size};
+  const auto contained = [&](const Summary& row, std::uint32_t h) {
+    return row.low >= dom[h].begin && row.high < dom[h].end;
+  };
+  // A child with a non-source terminal or an edge leaving D(h) cannot
+  // stay inside the interval. Otherwise prefer a live value continuation.
+  const auto priority = [&](std::uint32_t j, std::uint32_t h) {
+    return rows[j].blocked || !contained(rows[j],h) ? 2 : int(live(j));
   };
   for (std::uint32_t i = 0; i < view.ArcCount(); ++i) {
     const auto edge = view.Arc({i});
@@ -687,14 +680,14 @@ static void IndexAbruptSelections(ControlGraphView view, const Boundaries& bound
         row.abrupt = true;
       else row.blocked = true;
     }
-    if (proposed(id)) {
+    if (end[id] && post[id].parent == BlockId{size}) {
       const auto& stop = rows[end[id]->value];
       // Every outgoing target must be dominated by the header. An arc
       // into a strict descendant of stop would violate stop dominance.
       // Thus the only possible normal exit is stop. Balance then rules
       // out any additional incoming edge, including from its subtree.
       if (row.ambiguous || !row.abrupt || row.blocked ||
-          row.low < dom[id].begin || row.high >= dom[id].end ||
+          !contained(row,id) ||
           row.balance + inputs(id) != inputs(end[id]->value))
         end[id].reset();
       // Enclosing proposals need the entire subtree, even on refusal.
@@ -703,7 +696,21 @@ static void IndexAbruptSelections(ControlGraphView view, const Boundaries& bound
     const auto parent = dom[id].parent;
     if (!parent || parent->value >= size) continue;
     const auto h = parent->value;
-    if (!proposed(h) || end[h] != *it) rows[h].Merge(row);
+    auto& header = rows[h];
+    // Every physical input to D(id) enters at id on this acyclic
+    // projection. Its balance plus those inputs counts outgoing arcs.
+    // If they stay in D(h), excluding this child would introduce a
+    // side entry. Discard it before comparing independent candidates.
+    if (eligible(id,h) && (!contained(row,h) || row.balance + inputs(id) == 0)) {
+      if (!end[h] || priority(id,h) > priority(end[h]->value,h)) {
+        if (end[h]) header.Merge(rows[end[h]->value]);
+        end[h] = *it;
+        header.ambiguous = false;
+        continue;
+      }
+      if (priority(id,h) == priority(end[h]->value,h)) header.ambiguous = true;
+    }
+    header.Merge(row);
   }
 }
 

@@ -2766,6 +2766,25 @@ void AbruptSelections() {
   chain.uses.emplace_back(analysis::OpId{9},analysis::OperandRole::kInput,
       analysis::ReadPurpose::kOperand,analysis::ValueId{0});
   check_chain(true);
+  // Two joins with the same immediate dominator. One private join
+  // branches to the other or returns. Only the latter join can be
+  // excluded without reentering the region. Reverse their numbering.
+  for (bool reverse : {false,true}) for (bool crossed : {false,true}) {
+    const unsigned inner = reverse ? 4 : 3, outer = reverse ? 3 : 4;
+    std::vector<Targets> edges{{1,2},{3,4},{4,3},{},{},{},{}};
+    if (!crossed) edges[2] = {inner,{}};
+    edges[inner] = {outer,5};
+    edges[outer] = {6,{}};
+    const auto graph = Graph(edges);
+    const auto control = BuildForwardControl(graph);
+    VerifyForwardControl(graph,control);
+    ExecutePlan(graph,control);
+    const auto parts = LocalForwardValueRegions(*control.forward_regions);
+    // A crossed predicate can still be rejected by the local skeleton.
+    if (!crossed) Check(parts.size() == 1);
+    for (const auto& part : parts)
+      Check(part.blocks.front().value == 0 && part.blocks.back().value == outer);
+  }
   // Neither candidate has priority. Do not select by block ID.
   auto competing = Graph({{1,2},{3,4},{4,3},{5,{}},{6,{}},{},{}});
   const auto unresolved = BuildForwardControl(competing);
