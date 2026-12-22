@@ -194,6 +194,11 @@ block and the lexical successor separately from layout selection.
 For an empty group its first key must select the same destination.
 For the last clause the first tail itself must be the physical target.
 
+Check entry dominance and ownership while indexing the clauses, before
+walking any body. A late side entry then withdraws only the dispatch
+corridor. Independent switches inside earlier arms remain eligible for
+their own proofs, even when they have multiple shared continuations.
+
 The block worklist doubles as an ownership log. Each clause traverses
 only its own appended suffix. Withdrawal clears exactly the candidate's
 claimed blocks and truncates its provisional clauses. The completed

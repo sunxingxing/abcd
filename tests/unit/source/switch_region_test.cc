@@ -38,7 +38,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 }
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
-  kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
+  kAbruptCase, kAbruptDefault, kSideEntry, kNestedSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
   kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
   kDefaultJoin, kDefaultAfterJoin, kMixedJoins, kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
@@ -122,6 +122,31 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     if (alternate) bind(*alternate,code.size());
     bind(leave,code.size());
   };
+  if (targets == Targets::kNestedSideEntry) {
+    // A bypass enters the second action directly. The first action
+    // contains a complete dispatch, with its own continuation.
+    op(abc::Opcode::kLDA_V8);
+    byte(3);
+    const auto bypass_action = jump(abc::Opcode::kJEQZ_IMM16);
+    op(abc::Opcode::kSTA_V8);
+    byte(0);
+    const auto compare = [&](unsigned key) {
+      number(key);
+      op(abc::Opcode::kSTRICTNOTEQ_IMM8_V8);
+      byte(0);
+      byte(0);
+      return jump(abc::Opcode::kJEQZ_IMM16);
+    };
+    const auto inner = compare(11);
+    const auto second = compare(12);
+    op(abc::Opcode::kDEBUGGER);
+    bind(bypass_action,code.size());
+    bind(second,code.size());
+    number(13);
+    op(abc::Opcode::kRETURN);
+    bind(inner,code.size());
+    targets = Targets::kWeightedJoins;
+  }
   if (targets == Targets::kLoopBeforeSuffix) {
     op(abc::Opcode::kDEBUGGER);
     loop();
@@ -1145,6 +1170,18 @@ void RemappedLandings() {
     VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
   }
 }
+void NestedSideEntry() {
+  for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,9,false,Targets::kNestedSideEntry);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 1 && !proof.blocks.front());
+    const auto& inner = proof.regions.front();
+    Check(inner.clause_count == 9 && inner.tails.size() == 3 && inner.miss_break);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+  }
+}
 void IndependentSideEntry() {
   for (bool split : {false,true}) {
     // The middle dispatch shares its first action with an earlier
@@ -1437,6 +1474,7 @@ int main() {
   SharedJoinForest();
   PrivateDispatchSuffix();
   RemappedLandings();
+  NestedSideEntry();
   IndependentSideEntry();
   ReverseCaseActions();
   IndependentLayouts();
