@@ -61,6 +61,7 @@ std::vector<std::uint8_t> InitializedReceiverChecks(const analysis::ValueProgram
         Error::kReceiver);
     switch (check->kind) {
       case analysis::SuperCheckKind::kRequireInitialized: initialized[id.value] = 1; break;
+      case analysis::SuperCheckKind::kNoop:
       case analysis::SuperCheckKind::kRequireUninitialized: break;
     }
   }
@@ -341,10 +342,13 @@ analysis::OpId Allocation(const analysis::ValueProgram& graph, analysis::OpId id
   const auto* result = std::get_if<analysis::OpResult>(&definition.origin);
   Require(result && result->op.value < graph.ops.size(), Error::kReceiver);
   const auto& allocation = graph.ops[result->op.value];
+  // A buffered object can use STOWNBYINDEX for numeric property names.
+  // Only an array receiver gives these indices array cursor semantics.
+  const auto* object = std::get_if<analysis::ValueObjectAllocation>(&allocation.operation);
+  const bool own_index = indexed && indexed->kind == analysis::IndexedDefinition::kOwnStore;
   Require(allocation.life == analysis::ValueLife::kLive &&
-      (indexed && indexed->kind == analysis::IndexedDefinition::kOwnStore ?
-                 std::holds_alternative<analysis::ValueArrayAllocation>(allocation.operation) :
-                 std::holds_alternative<analysis::ValueObjectAllocation>(allocation.operation)) &&
+      ((object && (!own_index || object->literal)) ||
+       (own_index && std::holds_alternative<analysis::ValueArrayAllocation>(allocation.operation))) &&
       allocation.result == *value && allocation.use_count == 0 &&
       (!same_path || path.Before(allocation, op)), Error::kReceiver);
   return result->op;
@@ -680,6 +684,19 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     Require(staging != nullptr, Error::kObserved);
     staging->Preserve(stack[frame], graph.ops.size());
   };
+  const auto require_early = [&](analysis::OpId producer) {
+    if (producer.value < stack[0].value) return;
+    // A shared read may precede the inner literal but follow an enclosing
+    // allocation. Keep that enclosing construction at its original sites.
+    // Close propagates to its ancestors. The fresh plan must independently
+    // prove availability at the remaining inner allocation.
+    Require(staging && producer.value < stack[depth - 1].value, Error::kLateValue);
+    const auto active = std::span(stack).first(depth);
+    const auto after = std::upper_bound(active.begin(), active.end(), producer);
+    const auto enclosing = *(after - 1);
+    Require(!projected_array(enclosing), Error::kLateValue);
+    staging->Preserve(enclosing, graph.ops.size());
+  };
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const auto& op = graph.ops[i];
     if (depth && !(path.ComputedNames() && !path.Phased()))
@@ -749,7 +766,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
           const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
           if (!result) continue;
           if (plan.nested[result->op.value] != rhs)
-            Require(result->op.value < stack[0].value, Error::kLateValue);
+            require_early(result->op);
           else {
             if (!inert.empty() && ordinal == StoredOrdinal(op)) {
               const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation);
@@ -760,7 +777,13 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
                 late_computed_keys[i] = 1;
               }
             }
-            Require(first_read[result->op.value] > operand_end, Error::kDefinition);
+            if (first_read[result->op.value] <= operand_end) {
+              // A later field can depend on a value computed before an
+              // earlier commit. Keep the original writes in place and
+              // recheck storage, rather than moving that read past the write.
+              Require(staging != nullptr, Error::kDefinition);
+              staging->Preserve(stack[depth - 1], graph.ops.size());
+            }
             operand_end = ends[result->op.value] ? ends[result->op.value]->value : result->op.value;
           }
         }
@@ -776,7 +799,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
           const auto* value = std::get_if<analysis::ValueId>(&operand);
           const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
           if (result && plan.nested[result->op.value] != use)
-            Require(result->op.value < stack[0].value, Error::kLateValue);
+            require_early(result->op);
         }
       } else if (nested_guard) {
         Require(value_owners[guard_read->value] == stack[depth - 1], Error::kObserved);
@@ -990,7 +1013,8 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
           object.indexed_first
               ? indexed != nullptr
               : (std::holds_alternative<analysis::ValueOwnWrite>(op.operation) ||
-                 (indexed && indexed->kind == analysis::IndexedDefinition::kDefineField) ||
+                 (indexed && (indexed->kind == analysis::IndexedDefinition::kDefineField ||
+                              indexed->kind == analysis::IndexedDefinition::kOwnStore)) ||
                  IsComputedDataDefinition(op.operation) ||
                  std::holds_alternative<analysis::ValueCopyProperties>(op.operation)),
           Error::kDefinition);
@@ -1064,6 +1088,8 @@ std::vector<bool> DescriptorObjects(const analysis::ValueProgram& graph, Guards 
   return objects;
 }
 bool RequiresNativeDefinition(const analysis::ValueOperation& operation) {
+  if (const auto* indexed = std::get_if<analysis::ValueIndexedWrite>(&operation))
+    return indexed->kind == analysis::IndexedDefinition::kOwnStore;
   return std::holds_alternative<analysis::ValueCopyProperties>(operation) ||
       IsComputedDataDefinition(operation);
 }
@@ -1158,7 +1184,8 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
         Require(IsStagedLiteral(&plan, id) == (object.form == LiteralForm::kStatements), Error::kCoverage);
         const auto& op = graph.ops[id.value];
         if (const auto* indexed = std::get_if<analysis::ValueIndexedWrite>(&op.operation);
-            indexed && indexed->kind == analysis::IndexedDefinition::kOwnStore) {
+            indexed && indexed->kind == analysis::IndexedDefinition::kOwnStore &&
+            std::holds_alternative<analysis::ValueArrayAllocation>(graph.ops[object.allocation.value].operation)) {
           // Native syntax can leave indices absent, but the RHS evaluations
           // must stay in increasing index order. UINT32_MAX is a property
           // name, outside the array index domain (ECMAScript ArrayIndex).

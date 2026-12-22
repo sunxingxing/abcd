@@ -77,7 +77,8 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
                              ControlLoopLayout& loops, std::span<const LoopExitConstraint> constraints,
                              std::span<const std::optional<EnclosingLoopExit>> enclosing_exits,
                              std::vector<std::optional<LoopId>>* narrower_owners,
-                             std::optional<ControlNodeId> required_loop) {
+                             std::optional<ControlNodeId> required_loop,
+                             std::span<const ControlScopeDemand> scopes) {
   if (!enclosing_exits.empty() && enclosing_exits.size() != graph.ArcCount())
     throw ControlError::kInvalidGraph;
   const auto refined = enclosing_exits.empty() ? RefineIteratorLoopParents(loops, graph.NodeCount())
@@ -282,13 +283,23 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       suspension_loops[route.terminal.value] = loops.owners[route.suspension.value];
     }
   }
+  // An earlier closure outside all natural loops needs its declaration in
+  // the enclosing activation. Preserve the entire private terminal corridor
+  // leading to that declaration, just as for a non-movable completion.
+  for (const auto& demand : scopes) {
+    const auto declaration = demand.declaration.value;
+    const auto capture = demand.capture.value;
+    if (declaration >= graph.NodeCount() || capture >= graph.NodeCount()) throw ControlError::kInvalidGraph;
+    if (!loops.owners[declaration] && !loops.owners[capture] && declaration != capture)
+      preserving[declaration] = true;
+  }
   std::size_t terminal_count = 0;
   for (std::uint32_t b = 0; b < graph.NodeCount(); ++b) {
     const auto& node = graph.Node({b});
     if (!root[b] && incoming[b] == 1 && node.arc_count == 0 &&
         node.termination == ControlTermination::kAbrupt) {
       abrupt[b] = true;
-      preserving[b] = node.completion == ControlCompletion::kPreserving;
+      preserving[b] = preserving[b] || node.completion == ControlCompletion::kPreserving;
       terminals[terminal_count++] = {b};
     }
   }
@@ -297,7 +308,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     if (!parent || root[parent->value] || incoming[parent->value] != 1 ||
         abrupt[parent->value] || graph.Node(*parent).arc_count != 1) continue;
     abrupt[parent->value] = true;
-    preserving[parent->value] = preserving[terminals[first].value];
+    preserving[parent->value] = preserving[parent->value] || preserving[terminals[first].value];
     if (!suspension_loops.empty() && !suspension_loops[parent->value])
       suspension_loops[parent->value] = suspension_loops[terminals[first].value];
     terminals[terminal_count++] = *parent;

@@ -292,7 +292,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       const auto first_store = static_cast<std::uint32_t>(out.stores.size());
       std::optional<StmtId> close;
       bool declared = false, assigned = false, mutable_binding = false, distinct = true;
-      bool constant_binding = false, lexical_declarations = false;
+      bool fixed_constant = false, lexical_declarations = false;
       bool strict_rest = false, computed_default = false;
       bool member_targets = false;
       bool carried_targets = false;
@@ -308,7 +308,13 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         lexical_declarations |= std::holds_alternative<DeclarationStmt>(tree.statements[member.value].statement);
         (declaration ? declared : assigned) = true;
         mutable_binding |= declaration == DeclarationKind::kLet;
-        constant_binding |= declaration == DeclarationKind::kConst;
+        // A private single-assignment temporary may share a let pattern
+        // with a mutable captured cell. Never weaken a user const binding.
+        if (declaration == DeclarationKind::kConst) {
+          const auto& symbol = tree.symbols[storage.value];
+          fixed_constant |= symbol.kind != BindingKind::kCompilerTemporary &&
+              !At(bindings.scope_uses, storage.value).private_temporary;
+        }
         if (declaration) {
           const auto use = At(bindings.scope_uses, storage.value);
           const bool private_storage = use.private_temporary && !use.unlocated && use.first == member;
@@ -650,7 +656,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           stageable_initialization;
       // Ordinary indexed assignment requires the same strict Set operation.
       if (!close || (declared && !distinct) ||
-          (lexical_declarations && mutable_binding && constant_binding && !stage_rest) ||
+          (lexical_declarations && mutable_binding && fixed_constant && !stage_rest) ||
           ((mixed || strict_rest) && !private_initialization && !stage_rest) ||
           (strict_rest && (computed_default || nested || member_targets || out.stores.size() != first_store ||
                            tree.strictness != Strictness::kStrict))) {

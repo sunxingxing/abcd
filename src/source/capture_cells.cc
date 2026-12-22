@@ -169,7 +169,7 @@ CaptureParent Parent(CaptureFunction function, analysis::InstructionId site) {
       function.values.environments ? &*function.values.environments : nullptr,
       CaptureChild(function).Cells(), function.input.Input().instructions,
       function.input.Proof().locals.allocations, ScopeFacts(function.input.Input(), function.input.Proof(),
-          Prefixes(function), true).ForCreation(function.values.graph, site),
+          Prefixes(function), true).ForCreation(function.values.graph, site, function.values.definitions.sites),
       function.values.initializers.instances, function.defaults};
 }
 void Owner(const CaptureParent& parent) {

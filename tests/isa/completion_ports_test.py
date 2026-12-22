@@ -42,8 +42,18 @@ class CompletionPorts(unittest.TestCase):
    out=Path(temporary)/'output'
    subprocess.run([ENGINE,mutant,out,'--debug-artifacts','--workers','8'],check=True,capture_output=True)
    result=json.loads((out/'manifest.json').read_text())['records'][-1]
-   self.assertEqual(result['source_status'],3,result)
-   self.assertNotIn('source',result)
+   self.check_physical_replay(out,result,'mixed')
+
+ def check_physical_replay(self,out,record,mode,source=None):
+  self.assertEqual(record['source_status'],5,record)
+  self.assertTrue(record['source_approximate'])
+  self.assertFalse(record['source_complete'])
+  self.assertNotIn('source',record)
+  self.assertFalse(record.get('source_omitted_members'))
+  emitted=out/record['approximate_source']
+  self.assertIn('APPROXIMATE: raw iterator access',emitted.read_text(encoding='utf-8'))
+  subprocess.run(['node',HARNESS.with_name('physical_iterator_ports.mjs'),
+                  emitted,mode,*([source] if source else [])],check=True)
 
  def test_sources(self):
   manifest=json.loads((FIX/'manifest.json').read_text())
@@ -57,6 +67,9 @@ class CompletionPorts(unittest.TestCase):
     manifest_out=json.loads((out/'manifest.json').read_text())
     self.assertEqual(manifest_out['source_contract'],'language_source_v10')
     record=manifest_out['records'][-1]
+    if fixture.get('physical_replay'):
+     self.check_physical_replay(out,record,source.stem,source)
+     continue
     if 'refusal' in fixture:
      self.assertEqual(record['source_status'],3,record)
      self.assertIn(fixture['refusal'],record['source_failure']['causes'],fixture['path'])

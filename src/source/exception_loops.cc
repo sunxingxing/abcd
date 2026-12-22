@@ -29,13 +29,7 @@ class Composition {
     Discover();
     Inherit();
     IndexLoops();
-    if (const auto& scope = t_.mapping.loop_scope) {
-      // Real projected phases keep their original prefix coordinates. Only
-      // retry the tree if its witness is now in the requested loop.
-      Require(scope->header.value < headers_.size() && scope->access.value < graph_.blocks.size());
-      const auto loop = headers_[scope->header.value];
-      Require(loop && Contains(*loop, t_.loops.owners[scope->access.value]));
-    }
+    if (t_.mapping.loop_scope) VerifyLoopScopeDemand(t_);
     Route(); Compact();
   }
  private:
@@ -635,6 +629,33 @@ class Composition {
   std::size_t separated_closes_ = 0;
 };
 }  // namespace
+ControlNodeId ProjectedPhaseUnit(const ExceptionControl& mapping, analysis::WorkBlockId block) {
+  // Both projections publish phase units in original block order before
+  // appending wrappers. Native closes compact that prefix by removing their
+  // private phases. Look up the surviving unit instead of reusing the block ID.
+  const auto& units = mapping.units;
+  const auto at = std::lower_bound(units.begin(), units.end(), block,
+      [](const ExceptionControlUnit& candidate, WorkBlockId wanted) {
+        const auto* phase = std::get_if<PhaseControlUnit>(&candidate);
+        return phase && phase->block < wanted;
+      });
+  Require(at != units.end(), Error::kStructure);
+  const auto* phase = std::get_if<PhaseControlUnit>(&*at);
+  Require(phase && phase->block == block, Error::kStructure);
+  const auto index = static_cast<std::size_t>(at - units.begin());
+  return {static_cast<std::uint32_t>(index)};
+}
+void VerifyLoopScopeDemand(const ExceptionTopology& topology) {
+  Require(topology.mapping.loop_scope.has_value());
+  const auto& demand = *topology.mapping.loop_scope;
+  const auto index = ProjectedPhaseUnit(topology.mapping, demand.access).value;
+  const auto& layout = topology.loops;
+  Require(index < layout.owners.size());
+  for (auto loop = layout.owners[index]; loop; loop = layout.loops[loop->value].parent) {
+    if (layout.loops[loop->value].header == demand.header) return;
+  }
+  throw Error::kStructure;
+}
 void ComposeExceptionLoops(ExceptionTopology& topology, TryLoopLayout regions,
     const ValueProgram& graph, TryExitMode mode) {
   // Standalone try and protocol-enclosed try share the same statement

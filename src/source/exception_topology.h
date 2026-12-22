@@ -41,7 +41,10 @@ ExceptionTopology ProjectExceptionControl(const analysis::ValueProgram& graph,
     const ExceptionPlan& regions, TryExitMode,
     std::optional<ControlLoopScopeDemand> loop_scope = {});
 ExceptionTopology ProjectProtocolControl(const analysis::ValueProgram&, const ExceptionPlan&,
-    const analysis::PhasedValueInput&, const VerifiedProtocolRegionOwnership&, std::shared_ptr<const IteratorContinuationProof> = {});
+    const analysis::PhasedValueInput&, const VerifiedProtocolRegionOwnership&, std::shared_ptr<const IteratorContinuationProof> = {},
+    std::optional<ControlLoopScopeDemand> loop_scope = {});
+ControlNodeId ProjectedPhaseUnit(const ExceptionControl&, analysis::WorkBlockId);
+void VerifyLoopScopeDemand(const ExceptionTopology&);
 ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology, const ExceptionPlan&,
     const analysis::ValueProgram&, std::span<const CloseIterationBoundary>,
     const CompletionPorts*, const ProtocolForwarding&,

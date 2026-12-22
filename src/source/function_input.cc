@@ -42,6 +42,7 @@ std::optional<analysis::InstructionId> FunctionInput::ModuleStoreBefore(
     analysis::ModuleSlot slot, analysis::InstructionId creation) const {
   if (creation.value >= input_.instructions.size() ||
       (!std::holds_alternative<analysis::FunctionCreation>(input_.instructions[creation.value].operation) &&
+       !std::holds_alternative<analysis::CreatePrivateNames>(input_.instructions[creation.value].operation) &&
        !std::holds_alternative<analysis::ClassCreation>(input_.instructions[creation.value].operation) &&
        !std::holds_alternative<analysis::BufferedObjectCreation>(input_.instructions[creation.value].operation)))
     return {};
@@ -316,6 +317,7 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
         const auto& operation=input->instructions[state.instruction.value].operation;
         return !std::holds_alternative<analysis::FunctionCreation>(operation) &&
             !std::holds_alternative<analysis::ClassCreation>(operation) &&
+            !std::holds_alternative<analysis::CreatePrivateNames>(operation) &&
             !std::holds_alternative<analysis::BufferedObjectCreation>(operation);
       });
     }

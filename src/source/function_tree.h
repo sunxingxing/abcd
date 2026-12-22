@@ -38,6 +38,18 @@ struct FunctionTreeFailure {
   std::optional<abc::EntityOffset> method;
   FunctionTreeFailure(FunctionTreeError value, ExpressionFailure expression,
       std::optional<abc::EntityOffset> target = {}) : kind(value), cause(expression), method(target) {}
+  // Reconsider expression placement only after a concrete consumer or
+  // order failure. A new draft must independently satisfy all obligations.
+  bool RetrySelectionStatements() const {
+    if (const auto* expression = std::get_if<ExpressionFailure>(&cause))
+      return expression->kind == ExpressionError::kUnavailableValue;
+    const auto* semantic = std::get_if<TreeSemanticFailure>(&cause);
+    if (semantic && semantic->kind == TreeSemanticError::kOperator) return true;
+    const auto* flow = semantic ? std::get_if<TreeFlowError>(&semantic->cause)
+                                : std::get_if<TreeFlowError>(&cause);
+    return flow && (*flow == TreeFlowError::kSequence || *flow == TreeFlowError::kPlacement ||
+                    *flow == TreeFlowError::kStructure);
+  }
   bool operator==(FunctionTreeError value) const { return kind == value; }
 };
 // Builds syntax checked against IR/control/evaluation and resolved constants. Caller establishes

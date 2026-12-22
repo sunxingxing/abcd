@@ -73,6 +73,10 @@ enum class InstanceInitializationError : std::uint8_t {
 // Returns the call's instruction index without modifying the source body.
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
     const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot, abc::ProfileId = abc::ProfileId::kDynamic2400);
+// The caller must retain the returned call boundary when the prefix
+// observes other objects. This proof does not authorize hoisting fields.
+[[nodiscard]] std::variant<std::size_t, InstanceInitializationError> FindOrderedBaseInitialization(
+    const abc::MethodBody&, const abc::FrameLayout&, analysis::LexicalSlot, abc::ProfileId);
 // A complete private class may commute the field call across a prefix with
 // externally visible effects only if the fresh receiver cannot be observed
 // there. The class still has to prove that its field definitions are latent

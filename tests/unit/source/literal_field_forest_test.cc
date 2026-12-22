@@ -268,6 +268,9 @@ auto Run(unsigned count, bool copies = false, bool split = false,
     bool no = false;
     try {
       VerifyLiteralFieldForests(graph, changed);
+    } catch (const EvaluationFailure& failure) {
+      no = failure.kind == EvaluationError::kOwnership &&
+           failure.evaluation.obligation == EvaluationObligation::kProjection;
     } catch (EvaluationError) {
       no = true;
     }
@@ -324,6 +327,9 @@ auto Run(unsigned count, bool copies = false, bool split = false,
     bool caught = false;
     try {
       VerifyLiteralFieldForests(wrong_catch, plan);
+    } catch (const EvaluationFailure& failure) {
+      caught = failure.kind == EvaluationError::kOwnership &&
+               failure.evaluation.obligation == EvaluationObligation::kProjection;
     } catch (EvaluationError) {
       caught = true;
     }

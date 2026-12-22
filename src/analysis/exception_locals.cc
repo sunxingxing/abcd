@@ -15,7 +15,8 @@
 namespace abcd::analysis {
 std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
     const ExceptionFlow& flow, const EnvironmentFlow& environments,
-    std::span<const CapturePreservation> preserved, ClosureWrites writes, SendableStoreScopes sendable) {
+    std::span<const CapturePreservation> preserved, ClosureWrites writes, SendableStoreScopes sendable,
+    std::span<const std::uint32_t> guarded_stores) {
   using Error = ExceptionLocalError;
   const auto fail = [](Error kind, abc::CodeOffset pc = {}) { return ExceptionLocalFailure{kind, pc}; };
   if (flow.nodes.empty() || flow.nodes.size() > UINT32_MAX ||
@@ -268,7 +269,11 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       if (!dominance->Dominates({a}, {c})) continue;
       const auto& scope = dominance->nodes[a];
       if (!scope.begin) continue;
-      if (dominates_all) {
+      // A dominating store may be inside a lexical region which ends
+      // before a use. Re-prove activation storage for that store only;
+      // the requested PC itself grants no availability or initialization.
+      if (dominates_all && !std::ranges::binary_search(guarded_stores,
+              flow.instructions[store.instruction.value].pc.value)) {
         result.deferred_initializations.push_back({store.cell, store.instruction, scope.begin, scope.end});
       } else {
         // A restored slot has a different lifetime protocol, including
@@ -325,8 +330,9 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
 std::variant<std::uint64_t, ExceptionLocalFailure> VerifyExceptionDeferredInitializations(
     const ExceptionFlow& flow, const EnvironmentFlow& environments,
     const ExceptionLocals& locals,
-    std::span<const CapturePreservation> preserved, ClosureWrites writes, SendableStoreScopes sendable) {
-  auto rebuilt = ProveExceptionLocals(flow, environments, preserved, writes, sendable);
+    std::span<const CapturePreservation> preserved, ClosureWrites writes, SendableStoreScopes sendable,
+    std::span<const std::uint32_t> guarded_stores) {
+  auto rebuilt = ProveExceptionLocals(flow, environments, preserved, writes, sendable, guarded_stores);
   if (const auto* failure = std::get_if<ExceptionLocalFailure>(&rebuilt)) return *failure;
   const auto& expected = std::get<ExceptionLocals>(rebuilt);
   const auto invalid = ExceptionLocalFailure{ExceptionLocalError::kInvalidEnvironment, {}};

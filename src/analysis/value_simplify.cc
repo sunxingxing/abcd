@@ -581,8 +581,15 @@ void RematerializePhiLiterals(ValueProgram& graph,
       ++stats.replaced_uses;
     }
     const auto& source = graph.blocks[old.source.value];
-    const auto original =
-        graph.ops[source.first_op.value + source.op_count - 1].origin;
+    // Import appends unreachable input blocks as removed NOPs to the
+    // preceding live block. They have PCs but cannot own a live transfer.
+    // Keep elided copies eligible: their original input was reachable.
+    auto tail = source.first_op.value + source.op_count - 1;
+    while (tail > source.first_op.value && graph.ops[tail].life == ValueLife::kRemoved &&
+           IsValueOperation<ValueNop>(graph.ops[tail].operation) &&
+           graph.origins[graph.ops[tail].origin.value].disposition == OriginDisposition::kRetained)
+      --tail;
+    const auto original = graph.ops[tail].origin;
     const OriginId origin{static_cast<std::uint32_t>(graph.origins.size())};
     auto jump_origin = graph.origins[original.value];
     // A source block may end with a tombstoned copy. The inserted transfer is

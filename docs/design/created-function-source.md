@@ -14,6 +14,14 @@ raw names with matching byte/UTF-16 lengths. Do not guess Unicode equivalence.
 The final strict-safe identifier restrictions remain WriteBaseFunction's job.
 Names are necessary textual metadata, not semantic tags.
 
+The tree source path uses SourceMethodName for creation and class templates.
+Its ASCII path shares RuntimeName. For multibyte input the file-backed string
+entity must match both the indexed bytes and the declared UTF-16 length.
+Decode before removing decorations, reject embedded NUL, and compare class
+keys by exact code units. Preserve existing identifier and quotation checks.
+This recovers the source spelling without claiming that a truncated VM byte
+view has the same observable function name.
+
 Caller supplies a decoded instruction from the unchanged caller and a matching
 file/header/index/lookup. This adapter binds the callee, not the caller control
 flow, capture environment, record, module or dynamic closure instance. The body

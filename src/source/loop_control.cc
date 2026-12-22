@@ -23,6 +23,7 @@ class LoopControlBuilder {
       std::span<const LoopExitConstraint> constraints = {})
       : graph_(graph), roots_(roots), forest_(std::move(forest)), transfers_(transfers),
         constraints_(constraints) {}
+  void KeepNaturalBoundaries() { natural_boundaries_ = true; }
   ControlPlan Build(bool forward = false, std::span<const std::optional<LoopId>> backedges = {},
                     ControlFallback fallback = ControlFallback::kNone,
                     const analysis::ValueProgram* normal_program = nullptr,
@@ -142,6 +143,7 @@ class LoopControlBuilder {
       Require(plan.loops[i] == Loop(i, plan), Error::kInvalidGraph);
     }
   }
+  bool natural_boundaries_ = false;
   void ResolveLoopExits(std::span<const std::optional<LoopId>> backedges, bool forward = false) {
     try { ResolveExitOwners(backedges); }
     catch (Error error) {
@@ -208,6 +210,11 @@ class LoopControlBuilder {
   }
   void ResolveExitOwners(std::span<const std::optional<LoopId>> backedges) {
     IndexLoops();
+    if (natural_boundaries_) {
+      Require(graph_.Kind() == ControlViewKind::kNormal && constraints_.empty(), Error::kInvalidGraph);
+      Exits();
+      return;
+    }
     try { Exits(); }
     catch (Error error) {
       if (error != Error::kLoopExits) throw;
@@ -385,7 +392,9 @@ class LoopControlBuilder {
     if(plan.forward_regions) {
       // Still exclusively builder-owned: no published immutable reader exists.
       Require(plan.forward_regions.use_count()==1,Error::kInvalidGraph);
-      MapForward(plan,*std::const_pointer_cast<ForwardRegions>(plan.forward_regions),false);
+      auto regions = std::const_pointer_cast<ForwardRegions>(plan.forward_regions);
+      regions->natural_loop_boundaries = natural_boundaries_;
+      MapForward(plan, *regions, false);
     }
     plan.view=graph_.Kind();
     for(std::uint32_t i=0;i<synthetic_.size();++i) {
@@ -813,7 +822,8 @@ struct LoopBackedges {
   }
 };
 LoopBackedges DiscoverLoopLayout(ControlGraphView graph,
-    std::span<const ControlNodeId> entries, ControlLoopLayout& layout) {
+    std::span<const ControlNodeId> entries, ControlLoopLayout& layout,
+    std::span<const ControlScopeDemand> scopes = {}) {
   auto found = DiscoverControlLoops(graph, entries, &layout.dominance);
   if (const auto* error = std::get_if<LoopError>(&found)) {
     switch (*error) {
@@ -835,7 +845,7 @@ LoopBackedges DiscoverLoopLayout(ControlGraphView graph,
     layout.loops = std::move(discovery.local.loops);
     layout.owners = std::move(discovery.local.owners);
   }
-  ExtendLoopExitCorridors(graph, entries, layout);
+  ExtendLoopExitCorridors(graph, entries, layout, {}, {}, nullptr, {}, scopes);
   return {std::move(discovery.local.backedges),discovery.shared};
 }
 }  // namespace
@@ -886,7 +896,7 @@ ControlPlan BuildLoopControl(const analysis::ValueProgram& graph, std::span<cons
 ControlPlan BuildLoopControl(ControlGraphView graph,
     std::span<const ControlNodeId> entries, std::span<const ControlScopeDemand> scopes) {
   ControlLoopLayout layout;
-  const auto backedges = DiscoverLoopLayout(graph, entries, layout);
+  const auto backedges = DiscoverLoopLayout(graph, entries, layout, scopes);
   std::vector<ScopedControlEntry> scoped;
   scoped.resize(entries.size());
   for (std::size_t i = 0; i < entries.size(); ++i) scoped[i] = {entries[i], {}};
@@ -926,11 +936,21 @@ ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph,
   Require(graph.phases.empty(), Error::kInvalidGraph);
   const ControlGraphView view(graph);
   constexpr ControlNodeId entry{0};
-  ControlLoopLayout layout;
-  const auto backedges = DiscoverLoopLayout(view, {&entry, 1}, layout);
   const ScopedControlEntry root{entry, {}};
-  return LoopControlBuilder(view, {&root, 1}, std::move(layout))
-      .Build(true, backedges.View(), ControlFallback::kNone, &graph, scopes);
+  const auto build = [&](bool natural) {
+    ControlLoopLayout layout;
+    const auto backedges = DiscoverLoopLayout(view, {&entry, 1}, layout);
+    LoopControlBuilder builder(view, {&root, 1}, std::move(layout));
+    if (natural) builder.KeepNaturalBoundaries();
+    return builder.Build(true, backedges.View(), ControlFallback::kNone, &graph, scopes);
+  };
+  try { return build(false); }
+  catch (Error error) {
+    // An exit-only corridor may reach a sibling loop through a second
+    // entry. Keep that continuation outside instead of splitting its body.
+    if (error != Error::kCrossEntry && error != Error::kLoopExits) throw;
+    return build(true);
+  }
 }
 void VerifyLoopForwardControl(const analysis::ValueProgram& graph, const ControlPlan& plan) {
   Require(graph.phases.empty(), Error::kInvalidGraph);
@@ -939,6 +959,9 @@ void VerifyLoopForwardControl(const analysis::ValueProgram& graph, const Control
   ControlLoopLayout layout;
   const auto backedges = DiscoverLoopLayout(view, {&entry, 1}, layout);
   const ScopedControlEntry root{entry, {}};
-  LoopControlBuilder(view, {&root, 1}, std::move(layout)).Verify(plan, backedges.View());
+  LoopControlBuilder builder(view, {&root, 1}, std::move(layout));
+  if (plan.forward_regions && plan.forward_regions->natural_loop_boundaries)
+    builder.KeepNaturalBoundaries();
+  builder.Verify(plan, backedges.View());
 }
 }  // namespace abcd::source

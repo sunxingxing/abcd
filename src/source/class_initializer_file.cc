@@ -215,7 +215,10 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> BindClassPrivateFiel
     }
     fields.sites.push_back({access.pc, access.address, {scope.creator, scope.creation, ordinal}, action});
   }
-  if (require_definition && !defines) return Error::kInput;
+  // A methods-only class installs a receiver brand, not a field.
+  // ProjectInstanceBrand independently checks its placement and owner.
+  if (require_definition && !defines &&
+      (window.fields || !window.instance_brand || !window.methods)) return Error::kInput;
   return fields;
 }
 }  // namespace

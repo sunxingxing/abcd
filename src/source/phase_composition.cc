@@ -11,6 +11,7 @@
 #include "call_plan.h"
 #include "cell_evaluation.h"
 #include "checked_read_event.h"
+#include "evaluation_failure.h"
 #include "literal_field_forest.h"
 #include "literal_reference_view.h"
 #include "logical_evaluation.h"
@@ -981,7 +982,8 @@ class Composition {
       output.push_back(failure);
     }
   }
-  void MaskLiteralMembers(std::vector<std::uint8_t>& mask, std::span<const NestedLiteralMember> staged) {
+  void MaskLiteralMembers(std::vector<std::uint8_t>& mask, std::span<const NestedLiteralMember> staged,
+                          std::vector<std::optional<OpId>>* nested_coverage = nullptr) {
     // Only forests reached from independently verified composition roots may
     // replace interval equations. Include their full original event membership,
     // especially implicit definition-base uses, not just the allocation token.
@@ -1017,8 +1019,15 @@ class Composition {
     // down the verified construction tree, never to a sibling or parent.
     for (const auto [allocation, member] : staged) {
       const auto outer = LiteralOwner(allocation);
-      if (outer && !mask[outer->value] && mask[allocation.value] && LiteralOwner(member) == outer)
+      if (outer && !mask[outer->value] && mask[allocation.value] && LiteralOwner(member) == outer) {
         cover(member.value, *outer);
+        // Preserve the exact child interval which supplied this coverage.
+        // A checked RHS cannot borrow a mark from a sibling construction.
+        if (nested_coverage) {
+          if (nested_coverage->empty()) nested_coverage->resize(graph_.ops.size());
+          (*nested_coverage)[member.value] = allocation;
+        }
+      }
     }
   }
   std::optional<OpId> LiteralOwner(OpId id) const {
@@ -1030,8 +1039,11 @@ class Composition {
       if (!array.selected_inputs) continue;
       const auto* view = LiteralAtom(array.allocation);
       Require(view && view->ordered_events && view->selected_inputs == array.selected_inputs);
-      if (!valid_[array.allocation.value])
-        Require(LiteralSpan(array.allocation, *view).has_value());
+      if (!valid_[array.allocation.value] && !LiteralSpan(array.allocation, *view)) {
+        auto evidence = EvaluationAt(graph_, plan_, array.allocation, EvaluationObligation::kProjection);
+        evidence.input_check = EvaluationInputCheck::kArrayOperandUse;
+        throw EvaluationFailure{EvaluationError::kOrder, evidence};
+      }
     }
   }
   void BorrowVerifiedEmission(const ExceptionCopyEmission* emission) { verified_emission_ = emission; }
@@ -1385,6 +1397,17 @@ class Composition {
     // A complete replay visits each nested call at its own occurrences.
     // Borrow only this call's exact sealed inputs and recheck their interval.
     if (!local_reference || !input) return true;
+    const auto& invocation = graph_.ops[local_reference->value];
+    const auto* invoke = std::get_if<ValueInvoke>(&invocation.operation);
+    if (invoke && invoke->receiver == InvokeReceiver::kUndefined &&
+        invoke->form == CallArgumentForm::kRegisters) {
+      // A direct call seals the callee and eager arguments at their exact
+      // occurrences too. Compose still checks fusion, order and catch state.
+      const auto& occurrence = graph_.uses[input->value];
+      const auto* call = std::get_if<OpId>(&occurrence.owner);
+      if (!call || *call != *local_reference) return true;
+      return occurrence.role != (invocation.first_use == *input ? OperandRole::kCallee : OperandRole::kArgument);
+    }
     const auto property = MemberProperty(graph_, plan_, *local_reference);
     if (!property || !MemberReferenceInline(graph_, plan_, *local_reference, *property)) return true;
     if (graph_.ops[local_reference->value].first_use == input) return *property != producer;
@@ -1994,6 +2017,27 @@ static bool BuildAndPublishPhaseComposition(const ValueProgram& graph, Evaluatio
     if (!replays.empty() || !plan.phase_reference_replays.empty())
       plan.phase_reference_replays = std::move(replays);
     if (remaining_checked) plan.checked_compositions = std::move(*remaining_checked);
+    // A later call composition can absorb a saved field prefix as an
+    // inline operand. Retire its independent execution only after commit.
+    // Keep membership intact for the independent field/interval replay.
+    auto& fields = plan.literal_fields;
+    if (std::ranges::any_of(fields.prefixes, [&](OpId id) {
+          return plan.operations[id.value].kind == EvaluationKind::kInline;
+        })) {
+      std::size_t out = 0;
+      for (auto& range : fields.fields) {
+        if (!range.count) continue;
+        const auto first = out;
+        for (auto id : std::span(fields.prefixes).subspan(range.first, range.count)) {
+          if (plan.operations[id.value].kind == EvaluationKind::kInline)
+            fields.prefix_fields[id.value].reset();
+          else
+            fields.prefixes[out++] = id;
+        }
+        range = out == first ? LiteralFieldRange{} : LiteralFieldRange{first, out - first};
+      }
+      fields.prefixes.resize(out);
+    }
     return true;
   }
   if (!staged.empty()) {
@@ -2403,7 +2447,8 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   }
   proof.VerifyArraySpans();
   if (!plan.phase_compositions.empty()) MaskMemberUpdates(plan, mask);
-  proof.MaskLiteralMembers(mask, staged);
+  std::vector<std::optional<OpId>> nested_coverage;
+  proof.MaskLiteralMembers(mask, staged, plan.checked_compositions.empty() ? nullptr : &nested_coverage);
   verify_earlier_arguments([&](const PhaseArgumentOperand& argument) {
     proof.VerifyEarlierArgument(argument, prefix_ends, reference_prefixes);
   });
@@ -2427,7 +2472,11 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
       // A regular composition can consume the complete staged literal while
       // this proof owns its checked RHS. Overlap is justified by the same
       // verified literal owner, never by a second execution of the subtree.
-      const auto covered = [&](OpId id) { return literal && mask[literal->value] && proof.LiteralOwner(id) == literal; };
+      const auto covered = [&](OpId id) {
+        if (!literal || proof.LiteralOwner(id) != literal) return false;
+        return mask[literal->value] || (!nested_coverage.empty() && nested_coverage[root.value] &&
+            nested_coverage[root.value] == nested_coverage[id.value]);
+      };
       checked.ReplayReferences(matches(replay, plan.phase_reference_replays.end(), root));
       // A later Reference can adopt a checked argument already replayed as
       // a root. Consume its complete span at the published use, keeping

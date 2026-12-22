@@ -83,7 +83,12 @@ empty steps, a saved local from the preceding iteration, and missing or invalid
 return results. Both builds exposed a selected guard snapshot that was
 previously emitted as a separate statement.
 
-`outer_continue.js` remains an exact typed refusal for an iterator continuation.
+`outer_continue.js` still lacks a native iterator continuation proof.
+The approximate route replays the physical calls. In these ABCs the outer
+return method overwrites the saved next method before the back edge, so the
+next advance invokes it again. The trace checks that order and receiver.
+The patched terminal guard also requires physical replay. Its false edge
+selects 42 with an open iterator and must close exactly once.
 `user_try_ports.js` exercises an ordinary enclosure around array-pattern and
 iterator closes and passes 598 Node comparisons.
 
@@ -101,5 +106,8 @@ one physical port invalidates only that route. The source test checks ArkTS
 publication, selector initialization and reset, and the two corresponding
 cleanup arms. `replaced_close_return.js` exercises two overriding finalizers,
 one returning a new value and one throwing it. Neither can use the preserving
-return proof. The earlier `post_close_inner_catch.js` now reports an unproved
-retained continuation. `terminal_close_reentry.js` still stops at CrossEntry.
+return proof. The native route for `post_close_inner_catch.js` reports an
+unproved retained continuation. The approximate route compares return, break,
+normal advance and both catch outcomes against the original JS. Cases marked
+`physical_replay` must remain explicitly approximate and omit no members.
+The `native_refusal` field records the earlier native diagnostic for reference.

@@ -13,6 +13,12 @@ const selected = '[input.field, ...(list?.map(x => x.id) ?? [])]';
 const bare = '[input.field, ...list.map(x => x.id)]';
 const selectedElement = '{rows: [...list.map(x => x.id), {n: flag || input.field}]}';
 const cases = {
+  spreadChoice: [`return [tag, ...(input.field === 11 && flag
+    ? [7, 9, input.other ? 'a' : 'b'] : [])];`, [0, 1, 2], false],
+  indexedCall: [`return [input.field, tag, (list?.label ?? 'fallback').toString(),
+    flag ? input.other : tag];`, [0, 1, 2], true],
+  savedNullishRead: [`return [{text: 'item:' + input.field +
+    (list?.label ?? input.other) + '!'}, tag];`, [0, 1, 2], true],
   nested: [`return target.consume([tag, ${selected}]);`, [1, 2], true],
   distinct: [`return target.consume([flag ? input.other : tag, ${selected}]);`, [1, 2], true],
   flat: [`return target.consume(${selected});`, [1, 2], true],
@@ -49,7 +55,9 @@ function observe(run, state, flag, failure) {
         get value() { return event('value read', 19); }};
     }};
   }};
-  const list = {get map() {
+  const list = {get label() {
+    return event('label read', state === 'empty result' ? null : flag ? 0 : false);
+  }, get map() {
     event('map lookup');
     return function (callback) {
       assert.equal(this, list);

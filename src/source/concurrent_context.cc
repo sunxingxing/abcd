@@ -93,7 +93,11 @@ std::optional<ConcurrentFailure> CompleteConcurrentMetadata(
   const auto fail = [&](ConcurrentError kind) { failure.kind = kind; return failure; };
   if (ConcurrentOutput(contract) != ConcurrentOutputPolicy::kArkDirectiveV1)
     return fail(ConcurrentError::kOutputPolicy);
-  if (!metadata.requests.present) return fail(ConcurrentError::kAnnotationPresence);
+  // An absent request annotation selects every module request. Keep it
+  // distinct from an explicit empty list through directive construction.
+  if (!metadata.requests.present &&
+      (metadata.requests.first_annotation || !metadata.requests.entries.empty()))
+    return fail(ConcurrentError::kAnnotationPresence);
   if (!method.code) return fail(ConcurrentError::kOwner);
   const auto body = abc::BorrowMethodBody(file, header.profile, *method.code);
   if (const auto* error = std::get_if<abc::BodyFailure>(&body))

@@ -131,7 +131,10 @@ ParameterProjection PlanParameterProjection(const FunctionTree& tree, const Bind
       if (const auto* target = std::get_if<SymbolTarget>(&assign->target)) ++writes[target->symbol.value];
     if (const auto* global = std::get_if<GlobalNameExpr>(&node)) reserved.insert(tree.names[global->name.value]);
     // Descendant name and capture projections must change together.
-    if (std::holds_alternative<FunctionExpr>(node) || std::holds_alternative<ClassExpr>(node)) return {};
+    // Concurrent defaults never rename fields. Prove both rewritten
+    // symbols closed below, so unrelated nested functions remain legal.
+    if (!tree.concurrent && (std::holds_alternative<FunctionExpr>(node) ||
+                             std::holds_alternative<ClassExpr>(node))) return {};
   }
   out.names.resize(count);
   out.parameters.resize(count);
@@ -144,7 +147,7 @@ ParameterProjection PlanParameterProjection(const FunctionTree& tree, const Bind
   // read absent from the body requests can anchor a default at entry.
   std::set<SymbolId> imports;
   if (tree.concurrent) {
-    if (!tree.phased_defaults || tree.modules.empty()) return {};
+    if (tree.modules.empty()) return {};
     const auto& directive = *tree.concurrent;
     const auto requests = directive.Requests();
     std::set<abc::ModuleRequestId> body_requests(requests.begin(), requests.end());
@@ -155,7 +158,11 @@ ParameterProjection PlanParameterProjection(const FunctionTree& tree, const Bind
         imports.insert(alias.symbol);
     }
     if (imports.empty()) return {};
-    if (const auto marker = tree.phased_defaults->Evidence().length_marker) next = *marker;
+    if (tree.phased_defaults) {
+      if (const auto marker = tree.phased_defaults->Evidence().length_marker) next = *marker;
+    }
+    // A synchronous signature must already own its original length marker.
+    if (next == tree.parameters.size()) return {};
   }
   const auto imported = [&](ExprId id) {
     // Named property reads retain their receiver and getter order. Computed
@@ -211,6 +218,8 @@ ParameterProjection PlanParameterProjection(const FunctionTree& tree, const Bind
         symbol.scope != tree.body_scope || shared[dst] ||
         writes[dst] != expected_writes || (!declared && !declarations[dst]) ||
         (!module_read && !ClosedLiteral(tree, fallback.value))) break;
+    if (tree.concurrent && (!bindings.scope_uses[p].closed_storage ||
+                            !bindings.scope_uses[dst].closed_storage)) break;
     moved_import |= module_read;
     if (!declared) out.omitted[declarations[dst]->value] = true;
     out.omitted[id.value] = true;

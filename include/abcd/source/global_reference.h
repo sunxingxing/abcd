@@ -94,6 +94,10 @@ struct GlobalScope {
   // Borrow the non-ESM record's physical owner while preparing descendant
   // bodies. `script_scope` independently seals script declarations and uses.
   const RecordModuleContext* record_context = nullptr;
+  // Sorted method offsets in this record only. Borrowed during family import.
+  std::span<const std::uint32_t> replay_iterator_methods{};
+  std::span<const std::uint32_t> saved_receiver_methods{};
+  std::span<const std::pair<std::uint32_t, std::uint32_t>> guarded_stores{};
 };
 
 struct RealmBindingView {

@@ -7,6 +7,7 @@
 #include "default_functions.h"
 #include "cell_parameter_default.h"
 #include "family_tree.h"
+#include "evaluation_aliases.h"
 #include "module_head.h"
 #include "renewed_class_depth.h"
 #include "admitted_tree_environments.h"
@@ -865,6 +866,11 @@ class FamilyTrees {
           IsModuleFamilyDestination(globals->family_destination)
           ? ClassStorageSource::kRecord : ClassStorageSource::kExplicit;
       auto host_operations = AvailableHostOperations(globals);
+      // An explicit receiver changes operand use counts. Preserve the native
+      // evaluation schedule in siblings which already have a valid plan.
+      if (globals && !globals->saved_receiver_methods.empty() &&
+          !std::ranges::binary_search(globals->saved_receiver_methods, context.Target().value))
+        host_operations.Remove(HostOperation::kCallReceiver);
       const auto required_receivers = phase ? phase->Phases().InvocationReceiverUses() : ReceiverUses::kMemberReference;
       auto receiver_uses = SelectReceiverUses(host_operations, required_receivers);
       ensure_availability();
@@ -877,7 +883,18 @@ class FamilyTrees {
       const auto array_source = [&] {
         return ArraySourceInput{context.Identity().contract, syntax.View(), syntax.syntax.names};
       };
-      const auto build_phased_evaluation = [&] {
+      const auto build_phased_evaluation = [&](std::optional<analysis::OpId> implicit_save = {},
+          std::span<const std::optional<analysis::ValueId>> catch_sources = {},
+          CatchPhiBindings catch_mode = CatchPhiBindings::kPreserve,
+          bool selection_statements = false) {
+        PhaseSelectionDomain domain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorInvocationEnd()};
+        if (selection_statements) {
+          domain.projection = nullptr;
+          domain.placement = PhaseSelectionPlacement::kStatements;
+        }
+        domain.implicit_save = implicit_save;
+        domain.catch_sources = catch_sources;
+        domain.catch_mode = catch_mode;
         const ClassCreator creator{*phase};
         return CheckedPhasedEvaluation::Build(graph,
             i == 0 && !family.root_capture
@@ -890,14 +907,33 @@ class FamilyTrees {
             for_of ? &*for_of : nullptr,
             phase->SelfOrder(),
             phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
-            PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorInvocationEnd()},
+            domain,
             cell_coverage, receiver_uses,
             &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
             phased_derived ? phased_derived->Native() : nullptr, lexical_receiver_checks, entries,
             EvaluationClassInput{creator.InitializerFacts(), phase->private_installations});
       };
+      // When the receiver-only layout already failed for this member,
+      // retain explicit receiver and callee storage across branch joins.
+      const bool physical_calls = phase && globals && required_receivers == ReceiverUses::kMemberReference &&
+          receiver_uses == ReceiverUses::kExplicit &&
+          std::ranges::binary_search(globals->replay_iterator_methods, context.Target().value);
       const auto build_evaluation = [&] {
-        if (phase) return evaluation_result(build_phased_evaluation());
+        if (phase) {
+          if (physical_calls && receiver_uses == ReceiverUses::kExplicit) {
+            auto statements = evaluation_result(build_phased_evaluation({}, {}, CatchPhiBindings::kPreserve, true));
+            if (!std::holds_alternative<EvaluationFailure>(statements)) return statements;
+          }
+          auto candidate = evaluation_result(build_phased_evaluation());
+          const auto* rejected = std::get_if<EvaluationFailure>(&candidate);
+          if (rejected && (rejected->evaluation.obligation == EvaluationObligation::kLogicalInput ||
+              rejected->evaluation.obligation == EvaluationObligation::kProjection ||
+              rejected->evaluation.input_check == EvaluationInputCheck::kArrayOperandUse)) {
+            auto statements = evaluation_result(build_phased_evaluation({}, {}, CatchPhiBindings::kPreserve, true));
+            if (!std::holds_alternative<EvaluationFailure>(statements)) return statements;
+          }
+          return candidate;
+        }
         const ScopedNormalPlans selection_control(nullptr, &*normal_control);
         return evaluation_result(CheckedNormalEvaluation::Build(
             graph,
@@ -921,10 +957,17 @@ class FamilyTrees {
         auto attempted = build_evaluation();
         const auto* refused = std::get_if<EvaluationFailure>(&attempted);
         if (!refused || receiver_uses == required_receivers ||
-            refused->evaluation.input_check != EvaluationInputCheck::kArrayOperandNesting ||
-            !refused->evaluation.use || refused->evaluation.use->value >= graph.uses.size()) return attempted;
-        const auto role = graph.uses[refused->evaluation.use->value].role;
-        if (role != analysis::OperandRole::kBase && role != analysis::OperandRole::kReceiver) return attempted;
+            refused->kind == EvaluationError::kResourceLimit || refused->kind == EvaluationError::kWorkLimit)
+          return attempted;
+        if (refused->evaluation.input_check == EvaluationInputCheck::kArrayOperandNesting) {
+          if (!refused->evaluation.use || refused->evaluation.use->value >= graph.uses.size()) return attempted;
+          const auto role = graph.uses[refused->evaluation.use->value].role;
+          if (role != analysis::OperandRole::kBase && role != analysis::OperandRole::kReceiver) return attempted;
+        } else if (refused->evaluation.obligation != EvaluationObligation::kProjection &&
+                   refused->evaluation.obligation != EvaluationObligation::kLogicalInput) {
+          const auto* array = std::get_if<ArrayInitializationError>(&refused->evaluation.plan_cause);
+          if (!array || *array != ArrayInitializationError::kOrder) return attempted;
+        }
         // A hosted call keeps both receiver wires. The native member proof
         // can consume a late receiver once inside the array's operand. Only
         // the verified native plan can publish this method. CallPlan checks
@@ -1052,6 +1095,8 @@ class FamilyTrees {
               using Escape = std::decay_t<decltype(escape)>;
               if constexpr (std::is_same_v<Escape, DeferredCaptureScopeEscape>) {
                 return ForwardCaptureScopeDemand{graph.ops[escape.declaration.value].block, escape.captures};
+              } else if constexpr (std::is_same_v<Escape, ForwardAccessScopeEscape>) {
+                return ForwardCaptureScopeDemand{graph.ops[escape.declaration.value].block, escape.landings};
               } else {
                 return ControlLoopScopeDemand{escape.loop_header, graph.ops[escape.access.value].block};
               }
@@ -1063,11 +1108,110 @@ class FamilyTrees {
               phased_check.reset();
               for_of.reset();
               if (auto fresh = phase->Phases().ForOfInput()) for_of.emplace(*fresh);
-              auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(build_phased_evaluation());
+              auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(build_phased_evaluation(
+                  {}, {}, CatchPhiBindings::kPreserve,
+                  evaluation.phase_selection_placement == PhaseSelectionPlacement::kStatements));
               *checked_phased = std::move(replacement);
               phased_check.emplace(*checked_phased, for_of ? &*for_of : nullptr);
               verify_deferred();
-              result = build_draft(nullptr);
+              result = build_draft(&syntax.syntax);
+            }
+          }
+          // A value-region plan can be valid in isolation but fail at the
+          // actual expression consumer. Keep the graph and physical control,
+          // regenerate phi copies and staging with statement destinations.
+          // Do not carry class proofs tied to the first evaluation across.
+          if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
+              failure && (failure->RetrySelectionStatements() ||
+                  (required_receivers == ReceiverUses::kExplicit && failure->tree &&
+                   (failure->tree->obligation == TreeObligation::kControlVerification ||
+                    failure->tree->obligation == TreeObligation::kFlow))) &&
+              !evaluation.phase_selections.empty() &&
+              !(incoming && incoming->class_inner) && !constants.sendable_class_scope) {
+            auto trial = build_phased_evaluation({}, {}, CatchPhiBindings::kPreserve, true);
+            if (auto* proved = std::get_if<CheckedPhasedEvaluation>(&trial)) {
+              phased_check.reset();
+              *checked_phased = std::move(*proved);
+              phased_check.emplace(*checked_phased, for_of ? &*for_of : nullptr);
+              verify_deferred();
+              result = build_draft(&syntax.syntax);
+            } else if (const auto* rejected = std::get_if<EvaluationFailure>(&trial);
+                       rejected && (rejected->kind == EvaluationError::kResourceLimit ||
+                                    rejected->kind == EvaluationError::kWorkLimit)) {
+              throw FamilyTreeFailure{member_, *rejected};
+            }
+          }
+          // Explicit receivers add a second operand occurrence. If that
+          // breaks an otherwise verified storage interval, re-prove the
+          // native layout with the host available only for retained values.
+          // CallPlan::CanHost rejects an inline receiver on this path.
+          if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
+              failure && failure->RetrySelectionStatements() &&
+              receiver_uses != required_receivers && !(incoming && incoming->class_inner) &&
+              !constants.sendable_class_scope) {
+            receiver_uses = required_receivers;
+            auto trial = build_phased_evaluation({}, {}, CatchPhiBindings::kPreserve,
+                evaluation.phase_selection_placement == PhaseSelectionPlacement::kStatements);
+            if (auto* proved = std::get_if<CheckedPhasedEvaluation>(&trial)) {
+              phased_check.reset();
+              *checked_phased = std::move(*proved);
+              phased_check.emplace(*checked_phased, for_of ? &*for_of : nullptr);
+              verify_deferred();
+              result = build_draft(&syntax.syntax);
+            } else {
+              receiver_uses = evaluation.receiver_uses;
+              const auto& rejected = std::get<EvaluationFailure>(trial);
+              if (rejected.kind == EvaluationError::kResourceLimit || rejected.kind == EvaluationError::kWorkLimit)
+                throw FamilyTreeFailure{member_, rejected};
+            }
+          }
+          // A hidden next/return operation cannot emit a standalone
+          // exception save. Replan only when the orphan actually names
+          // such a save. A new schedule must remove the placement gap by
+          // proving a shared snapshot, never by dropping an expression.
+          if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
+              failure && failure->tree && failure->tree->census &&
+              failure->tree->census->kind == TreeCensusError::kOrphanExpression &&
+              failure->tree->census->operation && evaluation.for_of) {
+            const auto op = *failure->tree->census->operation;
+            const auto hidden_save = [&](const EvaluationPlan& plan) {
+              if (!plan.for_of || !plan.exceptions || !plan.phis ||
+                  op.value >= plan.for_of->operations.size()) return false;
+              const auto member = plan.for_of->operations[op.value];
+              if (!member || member->role == ForOfRole::kAcquisition) return false;
+              for (std::size_t b = 0; b < plan.exceptions->placements.size(); ++b) {
+                const auto* stage = std::get_if<ThrowCopies>(&plan.exceptions->placements[b]);
+                if (!stage || stage->operation != op) continue;
+                const auto& emission = plan.exception_emission;
+                if (!emission.bundles.empty() && emission.bundles[b]) {
+                  const auto& group = emission.groups[*emission.bundles[b]];
+                  if (group.entry == op && group.count) return true;
+                  continue;
+                }
+                const auto& bundle = plan.phis->bundles[b];
+                for (std::uint32_t j = 0; j < bundle.count; ++j)
+                  if (plan.exceptions->staging[bundle.first + j]) return true;
+              }
+              return false;
+            };
+            if (hidden_save(evaluation)) {
+              auto aliases = BuildCatchSnapshotAliases(graph, evaluation);
+              if (const auto* sources = std::get_if<CatchSnapshotAliases>(&aliases)) {
+                for (const auto mode : {CatchPhiBindings::kPreserve, CatchPhiBindings::kReuse,
+                                        CatchPhiBindings::kEquivalent}) {
+                  if (mode == CatchPhiBindings::kReuse && !sources->has_catch_phi_candidate) continue;
+                  if (mode == CatchPhiBindings::kEquivalent && !sources->has_equivalent_phi_candidate) continue;
+                  auto trial = build_phased_evaluation(op, sources->values, mode);
+                  auto* proved = std::get_if<CheckedPhasedEvaluation>(&trial);
+                  if (!proved || hidden_save(proved->Plan())) continue;
+                  phased_check.reset();
+                  *checked_phased = std::move(*proved);
+                  phased_check.emplace(*checked_phased, for_of ? &*for_of : nullptr);
+                  verify_deferred();
+                  result = build_draft(&syntax.syntax);
+                  break;
+                }
+              }
             }
           }
           if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
@@ -1088,16 +1232,9 @@ class FamilyTrees {
             } else {
               for_of.reset();
               if (auto fresh = phase->Phases().ForOfInput()) for_of.emplace(*fresh);
-              auto rebuilt = CheckedPhasedEvaluation::Build(graph,
-                  i == 0 && !family.root_capture ? IncomingCells::kReject : IncomingCells::kConditional,
-                  body_functions,module_evaluations,demands,std::span<const ClassInitializerCall>{},
-                  phase->Locals().writes,array_source(),guarded,
-                  for_of ? &*for_of : nullptr, nullptr, std::span<const ClassDefinitionSite>{},
-                  deferred[i], std::span<const MemberDefinitionSite>{}, guards,
-                  PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorInvocationEnd()},
-                  EvaluationPlan::CellCoverage::kAccesses, receiver_uses,
-                  &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
-                  nullptr, lexical_receiver_checks, entries);
+              // Preserve the same class, capture and receiver inputs as
+              // the original draft. Only the iterator projection changed.
+              auto rebuilt = build_phased_evaluation();
               auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(std::move(rebuilt));
               *checked_phased = std::move(replacement);
               phased_check.emplace(*checked_phased, for_of ? &*for_of : nullptr);
@@ -1213,6 +1350,11 @@ class FamilyTrees {
         Require(constructed.tree.names[name->value] == context.Name(),
             FamilyTreeError::kContext);
       } else Require(!constructed.tree.inferred_name, FamilyTreeError::kContext);
+      if (!phase && function.Normal().delayed_instance_call) {
+        Require(i == 0 && constructed.flow && constructed.tree.recovery_issues.empty() &&
+            context.Callable() == CallableKind::kBaseConstructor, FamilyTreeError::kContext);
+        constructed.tree.delayed_instance_call = function.Normal().delayed_instance_call;
+      }
       if (!constructed.tree.recovery_issues.empty()) {
         // The tree carries a readable omission, not whole-input flow/ABI/source
         // evidence. Keep the original file identity and do not forge those products.
@@ -2105,6 +2247,36 @@ class FamilyTrees {
     });
     std::ranges::sort(guards, in_order);
   }
+  // Only the unique store of an unmodified receiver can be published.
+  // Scope containment separately checks dominance at each closure creation.
+  static std::vector<ReceiverInitialization> BaseReceiverStores(const analysis::ValueProgram& graph,
+      const CellPlan& cells, const DerivedValueStates& solved) {
+    std::vector<ReceiverInitialization> bindings;
+    if (!solved.capture_writes_known) return bindings;
+    for (std::uint32_t c = 0; c < cells.cells.size(); ++c) {
+      const auto& entry = cells.cells[c];
+      const auto* local = std::get_if<AllocatedCell>(&entry.storage);
+      if (!local) continue;
+      const auto allocation = graph.origins[graph.ops[local->allocation.value].origin.value].site;
+      const auto key = std::pair{allocation.value, local->slot.value};
+      if (std::ranges::binary_search(solved.capture_writes, key, {}, [](const auto& write) {
+            return std::pair{write.allocation.value, write.slot.value};
+          })) continue;
+      std::optional<analysis::InstructionId> store;
+      for (const auto& access : std::span(cells.accesses).subspan(entry.first, entry.count)) {
+        if (access.kind != CellAccessKind::kStore) continue;
+        const auto& op = graph.ops[access.operation.value];
+        if (store || op.use_count != 1) { store.reset(); break; }
+        const auto& use = graph.uses[op.first_use.value];
+        const auto* id = std::get_if<analysis::ValueId>(&use.operand);
+        if (!id || use.role != analysis::OperandRole::kStoredValue ||
+            solved.values[id->value] != DerivedValueState::kBaseReceiver) break;
+        store = analysis::InstructionId{graph.origins[op.origin.value].site.value};
+      }
+      if (store) bindings.push_back({CellId{c}, *store});
+    }
+    return bindings;
+  }
   std::vector<analysis::OpId> ReceiverGuards(const FileFamily& family, ReceiverIndex& index, std::size_t owner,
       CallableKind callable,
       const DerivedProjection* derived,
@@ -2130,7 +2302,7 @@ class FamilyTrees {
     if (derived) for (const auto cell : derived->receiver_cells) {
       record(cell, {family.Owner(FamilyId{static_cast<std::uint32_t>(owner)}), ReceiverFact::kInitialized});
     }
-    if (derived && !derived->receiver_initializations.empty()) {
+    const auto bind_scopes = [&](std::span<const ReceiverInitialization> initializations) {
       const auto& input = member.function.Normal().input.Input();
       auto built = analysis::BuildNormalDominators(input.flow, {});
       if (const auto* error = std::get_if<analysis::DominatorError>(&built))
@@ -2142,13 +2314,18 @@ class FamilyTrees {
       auto& scopes = index.scopes.Write(owner);
       Reserve(scopes.entries, dom.nodes.size());
       for (const auto& node : dom.nodes) { scopes.entries.push_back(node.begin); }
-      Reserve(scopes.cells, derived->receiver_initializations.size());
-      for (const auto initialized : derived->receiver_initializations) {
+      Reserve(scopes.cells, initializations.size());
+      for (const auto initialized : initializations) {
         const auto block = ReceiverBlock(input.flow.blocks, initialized.store);
         const auto& node = dom.nodes[block.value];
         Require(node.begin != 0, FamilyTreeError::kContext);
         scopes.cells.push_back({initialized, block, node.begin, node.end});
       }
+    };
+    if (derived && !derived->receiver_initializations.empty()) {
+      bind_scopes(derived->receiver_initializations);
+      const auto& input = member.function.Normal().input.Input();
+      const auto& scopes = index.scopes[owner];
       const auto& graph = member.function.Graph();
       std::vector<CellId> requested;
       for (const auto& child : member.children) {
@@ -2273,7 +2450,12 @@ class FamilyTrees {
               std::get<CapturePreservations>(proof).sites, nullptr, callable);
           if (const auto* error = std::get_if<DerivedProjectionError>(&states))
             throw FamilyTreeFailure{member_, *error};
-          base_states = std::get<DerivedValueStates>(std::move(states)).values;
+          auto& solved = std::get<DerivedValueStates>(states);
+          if (!member.children.empty()) {
+            const auto bindings = BaseReceiverStores(graph, *cells, solved);
+            if (!bindings.empty()) bind_scopes(bindings);
+          }
+          base_states = std::move(solved.values);
         }
         if (base_states.empty() || base_states[value->value] != DerivedValueState::kBaseReceiver) {
           const auto* current = cell ? receiver(*cell) : nullptr;

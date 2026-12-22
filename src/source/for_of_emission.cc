@@ -1882,8 +1882,10 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     if (breaking && close_transfers.BindLabel(g, *unit, {n}, iterator_exit, close)) continue;
     const auto single_pass = breaking && out.single_pass && out.single_pass->scopes[unit->protocol.value];
     if (single_pass && close_transfers.Find(out, {n}, close) == ControlId{n}) close.transfer = ControlId{n};
-    if (unit->pending.kind == PendingCompletionKind::kContinue ||
-        (breaking && !iterator_exit)) {
+    // The iterator exit can itself be the enclosing loop's next
+    // iteration or exit. Follow only the verified transfer corridor and
+    // require its destination phase to match the pending completion.
+    if (unit->pending.kind == PendingCompletionKind::kContinue || breaking) {
       if (const auto transfer = close_transfers.Find(out,{n},close); transfer && transfer->value != n) {
         const auto& jump=std::get<LoopTransfer>(control.skeleton.nodes[transfer->value].synthetic);
         const auto& target = control.skeleton.loops[jump.loop.value];

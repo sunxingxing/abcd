@@ -7,6 +7,7 @@
 #include "function_context.h"
 #include "method_timing.h"
 #include "phased_function_file.h"
+#include <limits>
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
@@ -80,9 +81,25 @@ std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
   if (metadata.module.imports.size() > result.bindings_.max_size() ||
       metadata.module.namespace_imports.size() > result.bindings_.max_size() - metadata.module.imports.size())
     return ConcurrentFailure{ConcurrentError::kResourceLimit};
-  result.requests_.reserve(metadata.requests.entries.size());
+  if (metadata.requests.present) {
+    result.requests_.reserve(metadata.requests.entries.size());
+    for (const auto& request : metadata.requests.entries) result.requests_.push_back(request.request);
+  } else {
+    // GetConcurrentRequestedModules returns nullopt here: ModuleEvaluation
+    // walks the whole table in index order. Materialize the effective set,
+    // never a fabricated annotation. ConcurrentReferenceProof must witness
+    // each request, including dependencies not read in the function body.
+    const auto count = metadata.module.requests.size();
+    if (count && count - 1 > std::numeric_limits<std::uint16_t>::max()) {
+      auto failure = metadata.location;
+      failure.kind = ConcurrentError::kRequests;
+      return failure;
+    }
+    result.requests_.reserve(count);
+    for (std::size_t i = 0; i < count; ++i)
+      result.requests_.push_back(abc::ModuleRequestId{static_cast<std::uint16_t>(i)});
+  }
   result.bindings_.reserve(metadata.module.imports.size()+metadata.module.namespace_imports.size());
-  for(const auto& request:metadata.requests.entries)result.requests_.push_back(request.request);
   for(const auto& binding:metadata.module.imports)result.bindings_.push_back(binding.request);
   for(const auto& binding:metadata.module.namespace_imports)result.bindings_.push_back(binding.request);
   return result;

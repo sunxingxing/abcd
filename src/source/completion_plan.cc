@@ -281,6 +281,23 @@ class CompletionBuilder {
     return plan;
   }
  private:
+  std::optional<ControlId> PhysicalEntry(ControlId entry) const {
+    if (control_.skeleton.forward_regions) {
+      const auto& scopes = control_.skeleton.forward_regions->regions;
+      // Region wrappers introduce labels, not executable sites.
+      std::size_t wrappers = 0;
+      while (entry.value < control_.skeleton.nodes.size()) {
+        const auto* wrapper = std::get_if<RegionControl>(&control_.skeleton.nodes[entry.value].synthetic);
+        if (!wrapper) break;
+        if (++wrappers > scopes.size() || wrapper->scope.value >= scopes.size()) return {};
+        const auto& scope = scopes[wrapper->scope.value];
+        if (scope.wrapper != entry) return {};
+        entry = scope.body;
+      }
+    }
+    if (entry.value >= control_.skeleton.nodes.size()) return {};
+    return entry;
+  }
   void RetainedReturns(CompletionPlan& plan) {
     if (!evaluation_.for_of) return;
     stamp_ = regions_.size();
@@ -288,8 +305,12 @@ class CompletionBuilder {
       const auto* unit = std::get_if<ProtocolCloseUnit>(&control_.units[n]);
       if (!unit || unit->continuation != CloseContinuationPlacement::kRequiresFinalizer) continue;
       const auto next = control_.skeleton.nodes[n].next;
-      if (!next || next->value >= control_.units.size()) continue;
-      const auto& first = control_.units[next->value];
+      if (!next) continue;
+      // Match the pending target against the first physical phase, but
+      // keep the complete wrapper chain in Path for join/ownership checks.
+      const auto physical = PhysicalEntry(*next);
+      if (!physical || physical->value >= control_.units.size()) continue;
+      const auto& first = control_.units[physical->value];
       const auto* start = std::get_if<PhaseControlUnit>(&first);
       const auto* nested = std::get_if<TryControlUnit>(&first);
       if (!start && (!nested || nested->region.value >= control_.regions.size() ||
@@ -525,20 +546,9 @@ class CompletionBuilder {
     Corridor path;
     const auto join = forward_joins_.empty() || shared_rethrows_.empty() ||
         shared_rethrows_[region.value] != rethrow ? std::nullopt : forward_joins_[region.value];
-    auto entry = original.handler;
-    if (control_.skeleton.forward_regions) {
-      const auto& scopes = control_.skeleton.forward_regions->regions;
-      // Region wrappers introduce labels, not executable handler sites.
-      std::size_t wrappers = 0;
-      while (entry.value < control_.skeleton.nodes.size()) {
-        const auto* wrapper = std::get_if<RegionControl>(&control_.skeleton.nodes[entry.value].synthetic);
-        if (!wrapper) break;
-        if (++wrappers > scopes.size() || wrapper->scope.value >= scopes.size()) return {};
-        const auto& scope = scopes[wrapper->scope.value];
-        if (scope.wrapper != entry) return {};
-        entry = scope.body;
-      }
-    }
+    const auto first = PhysicalEntry(original.handler);
+    if (!first) return {};
+    const auto entry = *first;
     bool complete = Path(entry, path, true, {}, false, true);
     // When the normal path cannot reach a shared finalizer, the caught
     // value can reach its Hole comparison directly. The whole handler then
@@ -1375,6 +1385,79 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     return left != modules.end() && right != modules.end() && left->pair.read == a &&
         right->pair.read == b && left->target == right->target;
   }
+  // Module reads and their TDZ guards are distinct effects. A guard is
+  // eligible only when its own verified read is paired in this corridor.
+  bool PairedModuleGuards(OpId a, OpId b) const {
+    const auto& modules = evaluation_.modules;
+    const auto read = [&](OpId guard) -> std::optional<OpId> {
+      const auto it = std::ranges::lower_bound(modules, guard, {}, [](const auto& item) { return item.pair.read; });
+      if (it == modules.begin()) return {};
+      const auto& pair = std::prev(it)->pair;
+      if (pair.guard != guard || pair.approximate) return {};
+      return pair.read;
+    };
+    const auto first = read(a), second = read(b);
+    if (!first || !second || !SameModuleRead(*first, *second)) return false;
+    const auto left = graph_.ops[first->value].result, right = graph_.ops[second->value].result;
+    return left && right && peers_[right->value].stamp == stamp_ && peers_[right->value].value == *left;
+  }
+  // A conditional expression inside duplicated cleanup can merge before
+  // its consumer. Pair each arrival by its already matched producer and
+  // branch direction. SSA input order and physical block numbers may differ.
+  bool PairCleanupMerge(ValueId a, ValueId b, std::size_t handler_stamp) {
+    const auto* left = std::get_if<PhiDefinition>(&graph_.values[a.value].origin);
+    const auto* right = std::get_if<PhiDefinition>(&graph_.values[b.value].origin);
+    if (!left || !right || path_positions_[left->block.value].stamp != stamp_ ||
+        path_positions_[right->block.value].stamp != handler_stamp) return false;
+    if (!merge_inputs_) {
+      merge_inputs_.emplace();
+      for (const auto& use : graph_.uses) {
+        if (use.life != ValueLife::kLive) continue;
+        if (const auto* id = std::get_if<ValueId>(&use.owner))
+          (*merge_inputs_)[*id].push_back(&use);
+      }
+    }
+    using Key = std::pair<ValueId, FlowEdgeKind>;
+    const auto arrivals = [&](ValueId phi, WorkBlockId join, bool handler,
+                              std::set<Key>& keys) {
+      const auto found = merge_inputs_->find(phi);
+      if (found == merge_inputs_->end()) return false;
+      for (const auto* input : found->second) {
+        const auto* raw = std::get_if<ValueId>(&input->operand);
+        const auto* edge = input->incoming ? std::get_if<EdgeId>(&*input->incoming) : nullptr;
+        if (!raw || !edge) return false;
+        const auto& arrival = graph_.edges[edge->value];
+        if (arrival.target != join || arrival.kind == FlowEdgeKind::kException) return false;
+        const auto value = RetainedIdentity(*raw);
+        const auto* producer = std::get_if<OpResult>(&graph_.values[value.value].origin);
+        if (!producer || !producer->commit) return false;
+        const auto& peer = peers_[value.value];
+        if (handler && peer.stamp != stamp_) return false;
+        // Require a straight normal path up to the incoming edge. A
+        // different branch or a loop cannot silently select another value.
+        auto block = *producer->commit;
+        while (block != arrival.source) {
+          const auto& row = graph_.blocks[block.value];
+          const WorkEdge* next = nullptr;
+          for (unsigned i = 0; i < row.edge_count; ++i) {
+            const auto& step = graph_.edges[row.first_edge.value + i];
+            if (step.kind == FlowEdgeKind::kException) continue;
+            if (next) return false;
+            next = &step;
+          }
+          if (!next || next->target <= block || next->target == join) return false;
+          block = next->target;
+        }
+        if (!keys.emplace(handler ? peer.value : value, arrival.kind).second) return false;
+      }
+      return keys.size() >= 2;
+    };
+    std::set<Key> normal, handler;
+    if (!arrivals(a, left->block, false, normal) ||
+        !arrivals(b, right->block, true, handler) || normal != handler) return false;
+    peers_[b.value] = {stamp_, a};
+    return true;
+  }
   bool PairOperation(OpId a, OpId b, CleanupComparison comparison, std::size_t handler_stamp = 0) {
     const auto& left = graph_.ops[a.value]; const auto& right = graph_.ops[b.value];
     const bool retained = comparison == CleanupComparison::kRetainedClose;
@@ -1385,8 +1468,9 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         ValueThrowPayload(left.operation)) : CleanupOperation(left.operation);
     const bool cell = retained && std::holds_alternative<ValueLexicalLoad>(left.operation) &&
         std::holds_alternative<ValueLexicalLoad>(right.operation) && SameCellRead(a, b);
-    const bool guard = retained && evaluation_.cells &&
-        IsInitializedCellGuard(graph_, *evaluation_.cells, a) && IsInitializedCellGuard(graph_, *evaluation_.cells, b);
+    const bool guard = retained && std::holds_alternative<ValueGuard>(left.operation) &&
+        ((evaluation_.cells && IsInitializedCellGuard(graph_, *evaluation_.cells, a) &&
+          IsInitializedCellGuard(graph_, *evaluation_.cells, b)) || PairedModuleGuards(a, b));
     const bool module = retained && std::holds_alternative<ValueModuleRead>(left.operation) &&
         SameModuleRead(a, b);
     const auto direct_rethrow = [&] {
@@ -1422,6 +1506,8 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
       if (retained && evaluation_.holes && std::holds_alternative<ValueId>(first) && std::holds_alternative<ValueId>(second) &&
           graph_.values[std::get<ValueId>(first).value].domain == ValueKinds::Hole() &&
           graph_.values[std::get<ValueId>(second).value].domain == ValueKinds::Hole()) continue;
+      if (retained && !paired_producer && value && std::holds_alternative<ValueId>(first) &&
+          PairCleanupMerge(std::get<ValueId>(first), *value, handler_stamp)) continue;
       if (!retained || paired_producer || !RetainedInput(first) || !RetainedInput(second)) return false;
       const auto definition = DefinitionBlock(first), handler_definition = DefinitionBlock(second);
       const auto definition_stamp = definition ? path_positions_[definition->value].stamp : 0;
@@ -1454,6 +1540,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
   std::vector<RegionCompletion> regions_;
   std::vector<Position> path_positions_;
   std::vector<Peer> peers_;
+  std::optional<std::map<ValueId, std::vector<const OperandUse*>>> merge_inputs_;
   std::vector<std::optional<ValueOperand>> canonical_;
   std::vector<std::optional<std::size_t>> exits_;
   std::vector<std::optional<WorkBlockId>> forward_joins_;

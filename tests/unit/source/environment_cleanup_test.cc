@@ -1049,6 +1049,18 @@ int main(int argc, char** argv) {
   }
   test::Check(argc == 1);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0,0,{false,false,false,false}));
+  for (const auto mutation : {Mutation::kNone, Mutation::kOverwrite}) {
+    auto body = Body(1, mutation);
+    auto& region = body.tries.front();
+    region.length += region.offset.value;
+    region.offset = abc::CodeOffset{0};
+    const auto profile = abc::ProfileId::kDynamic1301;
+    const auto raw = EnvironmentCleanup::Build(body,profile,frame);
+    test::Check(std::holds_alternative<CleanupFailure>(raw));
+    const auto projected = CleanupBody::Project(body,profile,frame);
+    test::Check(std::holds_alternative<CleanupBody>(projected) == (mutation == Mutation::kNone));
+    test::Check(body.handlers.empty() == (mutation == Mutation::kNone));
+  }
   {
     auto private_body = Body(1, Mutation::kPrivateCreate);
     const auto creation = private_body.tries.front().offset;

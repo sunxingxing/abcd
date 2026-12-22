@@ -165,6 +165,16 @@ void MethodNames() {
         if (kind == CallableKind::kMethod) {
           invalid = family;
           invalid.members[1].tree.properties[0].kind = ObjectPropertyKind::kSetter;
+          if (wanted.empty() && key == "module/path.v1") {
+            std::ostringstream setter;
+            const auto printed = PrintFamilyDraft(invalid, setter);
+            const auto* draft = std::get_if<PrintedFamilyDraft>(&printed);
+            Check(draft && draft->members.at(1).approximate);
+            std::cout << nlohmann::json{{"callable","setter"},{"key",key},
+                {"source",setter.str()}}.dump() << '\n';
+            // A quoted name never legitimizes an invalid setter signature.
+            invalid.members[0].tree.parameters.front().rest = true;
+          }
           Check(std::holds_alternative<TreePrintFailure>(PrintFamilyDraft(invalid, denied)));
         }
       }

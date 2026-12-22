@@ -1048,7 +1048,39 @@ std::vector<std::uint8_t> SelectAwaitCopies(const abc::MethodBody& body, std::ui
   const auto& sites = body.instructions;
   if ((!removed.empty() && removed.size() != sites.size())) return {};
   std::vector<std::uint8_t> selected(sites.size());
+  // The rejection load/throw may be out of line, behind a chain of
+  // transfers. Select spill candidates on both successors. Register
+  // equality and the await decoder still prove erasure and dispatch.
   bool any = false;
+  std::vector<std::uint8_t> visited;
+  std::vector<std::size_t> pending;
+  const auto follow = [&](std::size_t at) {
+    pending.clear();
+    if (visited.empty()) visited.resize(sites.size());
+    while (at < sites.size() && !visited[at]) {
+      visited[at] = 1;
+      const auto& site = sites[at];
+      if (!removed.empty() && removed[at]) {
+        ++at;
+      } else if (RegisterMove(site, registers)) {
+        pending.push_back(at++);
+      } else if (site.branch_target &&
+                 abc::GetControlTransfer(site.decoded.opcode) == abc::ControlTransfer::kJump) {
+        const auto target = std::ranges::lower_bound(sites, *site.branch_target, {}, &abc::BodyInstruction::offset);
+        if (target == sites.end() || target->offset != *site.branch_target) break;
+        at = target - sites.begin();
+      } else {
+        // Do not remove spills in the fulfilled continuation. They can
+        // serve as anchors for later expression and handler recovery.
+        if (!pending.empty() && site.decoded.opcode == abc::Opcode::kLDA_V8 &&
+            at + 1 < sites.size() && sites[at + 1].decoded.opcode == abc::Opcode::kTHROW_PREF_NONE) {
+          for (auto index : pending) selected[index] = 1;
+          any = true;
+        }
+        break;
+      }
+    }
+  };
   std::size_t remaining = 0;
   for (std::size_t i = 0; i < sites.size(); ++i) {
     if (!removed.empty() && removed[i]) continue;
@@ -1059,7 +1091,15 @@ std::vector<std::uint8_t> SelectAwaitCopies(const abc::MethodBody& body, std::ui
     } else if (remaining && RegisterMove(sites[i], registers)) {
       selected[i] = 1;
       any = true;
-    } else if (remaining) --remaining;
+    } else if (remaining) {
+      --remaining;
+      // The remaining protocol slots are load, throw and continuation.
+      if (remaining == 3 && sites[i].branch_target && sites[i].decoded.conditional) {
+        follow(i + 1);
+        const auto target = std::ranges::lower_bound(sites, *sites[i].branch_target, {}, &abc::BodyInstruction::offset);
+        if (target != sites.end() && target->offset == *sites[i].branch_target) follow(target - sites.begin());
+      }
+    }
   }
   if (!any) return {};
   return selected;
@@ -1073,6 +1113,39 @@ abc::CodeOffset CoroutineLayout::Original(abc::CodeOffset pc) const {
 
 void CoroutineLayout::RebaseOrigins(const CoroutineLayout& input) {
   for (auto& pc : original) pc = input.Original(pc);
+}
+
+// Old emitters branch on !(mode == THROW). Fuse the negation into the
+// comparison, retaining its Boolean value on both edges. The existing await
+// normalizer and verifier still own dispatch, spill and exception proofs.
+std::optional<CoroutineLayout> FoldResumeNegations(const abc::MethodBody& body,
+                                                    abc::ProfileId profile) {
+  using abc::Opcode;
+  const auto& sites = body.instructions;
+  std::vector<std::uint8_t> removed;
+  for (std::size_t i = 4; i + 1 < sites.size(); ++i) {
+    if (sites[i].decoded.opcode != Opcode::kISFALSE ||
+        sites[i - 1].decoded.opcode != Opcode::kEQ_IMM8_V8 ||
+        sites[i - 4].decoded.opcode != Opcode::kGETRESUMEMODE ||
+        !sites[i + 1].branch_target) continue;
+    if (removed.empty()) removed.resize(sites.size());
+    removed[i] = 1;
+  }
+  if (removed.empty()) return {};
+  const auto external = [&](abc::CodeOffset target) {
+    const auto at = std::ranges::lower_bound(sites, target, {}, &abc::BodyInstruction::offset);
+    return at != sites.end() && removed[at - sites.begin()];
+  };
+  for (const auto& site : sites)
+    if (site.branch_target && external(*site.branch_target)) return {};
+  for (const auto& handler : body.handlers)
+    if (external(handler.offset)) return {};
+  std::size_t i = 0;
+  return Rebuild(body, removed, {}, profile, [&](abc::BodyInstruction& site) {
+    while (removed[i]) ++i;
+    if (++i < removed.size() && removed[i]) site.decoded.opcode = Opcode::kNOTEQ_IMM8_V8;
+    return true;
+  });
 }
 
 std::optional<CoroutineLayout> NormalizeAwaitBranches(const abc::MethodBody& body,
@@ -1157,6 +1230,7 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
   };
   const auto normalize_awaits = [&] {
     adopt(RemoveAwaitSpills(working(), profile, frame.registers));
+    if (profile == abc::ProfileId::kDynamic9) adopt(FoldResumeNegations(working(), profile));
     adopt(NormalizeAwaitBranches(working(), profile, frame.registers));
   };
   std::vector<abc::CodeOffset> pcs;

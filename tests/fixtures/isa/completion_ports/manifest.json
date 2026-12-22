@@ -39,7 +39,8 @@
     "tests/fixtures/isa/completion_ports/outer_continue.js"
    ],
    "profile": 6,
-   "refusal": {
+   "physical_replay": true,
+   "native_refusal": {
     "domain": "abcd::source::CloseEntryError",
     "value": 11
    }
@@ -579,7 +580,8 @@
     "tests/fixtures/isa/completion_ports/post_close_inner_catch.js"
    ],
    "profile": 6,
-   "refusal": {
+   "physical_replay": true,
+   "native_refusal": {
     "domain": "abcd::source::CompletionError",
     "value": 3
    }
@@ -602,7 +604,8 @@
     "tests/fixtures/isa/completion_ports/post_close_inner_catch.js"
    ],
    "profile": 6,
-   "refusal": {
+   "physical_replay": true,
+   "native_refusal": {
     "domain": "abcd::source::CompletionError",
     "value": 3
    }
@@ -625,7 +628,8 @@
     "tests/fixtures/isa/completion_ports/post_close_inner_catch.js"
    ],
    "profile": 6,
-   "refusal": {
+   "physical_replay": true,
+   "native_refusal": {
     "domain": "abcd::source::CompletionError",
     "value": 3
    }
@@ -1091,7 +1095,8 @@
     "tests/fixtures/isa/completion_ports/outer_continue.js"
    ],
    "profile": 6,
-   "refusal": {
+   "physical_replay": true,
+   "native_refusal": {
     "domain": "abcd::source::CloseEntryError",
     "value": 11
    }

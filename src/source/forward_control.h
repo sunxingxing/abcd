@@ -25,6 +25,9 @@ struct ForwardRegions {
   // the forward layout. Its projected layout and original-edge bindings are
   // checked before any selection owns these original nodes.
   std::shared_ptr<const ForwardValueRegions> value_regions;
+  // Reconstruct the natural loop forest without optional exit-corridor
+  // extension. Every additional landing still needs a checked transfer.
+  bool natural_loop_boundaries = false;
 };
 // A verified value region or direct decision can supply a real guard
 // body. Unstructured forward branches still lead to transfer ports.

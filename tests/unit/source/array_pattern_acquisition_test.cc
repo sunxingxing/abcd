@@ -67,6 +67,14 @@ void CheckExplicitRestStore(const corpus::AbcFile& file, const abc::Header& head
   Check(!unproved.rest_store_gap && !IsOmittablePhasedControl(unproved));
   Check(std::holds_alternative<PhasedControlFailure>(
       prepare(IteratorSurface::kAllowHost, static_cast<const ArrayRestStoreGap*>(nullptr))));
+  // A projection request for one method must not enable raw iterator
+  // lowering in another method sharing the same family and host.
+  const std::uint32_t requested[] = {method.offset.value};
+  const IteratorSurface scoped{IteratorSurface::kAllowHost, requested};
+  Check(scoped.ForMethod(method.offset) == IteratorSurface::kReplay);
+  Check(scoped.ForMethod(abc::EntityOffset{method.offset.value ^ 1u}) == IteratorSurface::kNative);
+  const auto replayed = prepare(scoped, static_cast<const ArrayRestStoreGap*>(nullptr));
+  Check(std::holds_alternative<PhasedBody>(replayed) && !std::get<PhasedBody>(replayed).ForOfInput());
   auto analyzed = std::get<PhasedBody>(prepare(IteratorSurface::kAllowHost, &gap));
   Check(!analyzed.ForOfInput());
   const auto phased = std::get<PhasedMethod>(PhasedMethod::Evaluate(std::move(analyzed)));

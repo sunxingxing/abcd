@@ -796,6 +796,23 @@ class MethodAnalysisContext::StructuralRecovery final {
   bool MutableFollow(std::uint32_t id) const {
     return suffix_[id].multiple_sinks && !exits_[id].OnlyNormal();
   }
+  // A record entry can throw on a failed guard and publish a module
+  // binding on success. Keep the success corridor in its enclosing scope.
+  // Straight, single-entry arms of different guards are disjoint. This is
+  // only a layout choice: record lowering still checks every first store.
+  bool GuardedModuleTail(std::uint32_t tail, std::uint32_t guard) const {
+    if (!graph_.NormalSource() || !suffix_[guard].straight_terminal ||
+        !suffix_[tail].straight_terminal || !exits_[guard].Contains(AbruptKind::kThrow) ||
+        !exits_[tail].Contains(AbruptKind::kReturn)) return false;
+    for (;;) {
+      for (const auto& op : graph_.Operations({tail}))
+        if (op.life == analysis::ValueLife::kLive &&
+            std::holds_alternative<analysis::ValueModuleWrite>(op.operation)) return true;
+      const auto links = graph_.Successors({tail});
+      if (links.arc_count != 1) return false;
+      tail = graph_.Arc(links.first_arc).target.value;
+    }
+  }
   std::size_t TerminalRegions() {
     std::size_t overrides = 0;
     // ReachMeet is the LCA of every vertex reachable from a candidate.
@@ -811,6 +828,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     for (std::size_t i = exit_; i-- > 0;) {
       const auto id = order_[i]; const auto block = graph_.Node({id});
       sites_[id].placement = block.prefix;
+      has_lexical_stores_ |= block.lexical_store;
       // A dominated suffix must expose a deferred declaration whose capture
       // lies above the suffix. Propagate each demand once in the existing
       // reverse order, then a branch can query either successor directly.
@@ -1599,8 +1617,26 @@ class MethodAnalysisContext::StructuralRecovery final {
     // all predicates. Keep a private fallback under its declaration when the
     // other arm is abrupt and the decision is already bounded by region exit.
     // Region ownership and tree flow still check all actual predecessors.
-    if (task.stop == exit_ && tail.declaration && old == tail.fallback.value &&
-        exits_[shared].AllAbrupt() && suffix_[old].private_terminal) return task.stop;
+    if (task.stop == exit_ && old == tail.fallback.value &&
+        exits_[shared].AllAbrupt() && suffix_[old].private_terminal) {
+      if (tail.declaration) return task.stop;
+      // A regional prefix may contain a lexical initializer after a
+      // diamond. Only inspect mandatory sites, never a conditional arm.
+      // This is a layout preference, not evidence of a declaration.
+      if (has_lexical_stores_) {
+        for (auto part = id; const auto& decision = predicates_.Decision(part);) {
+          const auto gate = decision->predicate.value_or(decision->evaluate).value;
+          if (decision->prefix == DecisionPrefix::kRegion &&
+              post_.Common(decision->evaluate.value, gate) == gate) {
+            for (auto site = decision->evaluate.value; site != gate && site != exit_;
+                 site = post_.Parent(site)) {
+              if (graph_.Node({site}).lexical_store) return task.stop;
+            }
+          }
+          part = gate;
+        }
+      }
+    }
     // Only a proven incompatible preference is replaced, before any ownership
     // is committed. All other decisions retain their exact old choice. Prefix
     // entry/edge evidence comes from discovery; the independent region checker
@@ -1785,6 +1821,8 @@ class MethodAnalysisContext::StructuralRecovery final {
             const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
             if (suffix_[a].straight_terminal != suffix_[b].straight_terminal)
               join = suffix_[a].straight_terminal ? b : a;
+            else if (GuardedModuleTail(a, b)) join = a;
+            else if (GuardedModuleTail(b, a)) join = b;
             else {
               using Follow = PredicateGraph::Slot::Follow;
               const auto preference = predicates_.slots[cursor].terminal_follow;
@@ -1860,6 +1898,7 @@ class MethodAnalysisContext::StructuralRecovery final {
   std::pmr::vector<ControlCompletions> exits_{&scratch_};
   bool has_normal_successor_ = false;
   bool compare_terminal_heights_ = false;
+  bool has_lexical_stores_ = false;
   std::pmr::vector<RegionTask> tasks_{&scratch_};
   std::pmr::vector<RegionOwner> owners_{&scratch_};
   std::size_t covered_ = 0;
@@ -1890,7 +1929,16 @@ ControlResult BuildControlPlan(
   const MethodPerformanceScope performance(MethodPhase::kControl);
   try {
     const ControlId entry{0};
-    auto plan = [&] {
+    bool tried_forward = false;
+    const auto forward = [&] {
+      tried_forward = true;
+      try { return BuildForwardControl(graph, scopes); }
+      catch (Error error) {
+        if (error != Error::kCycle) throw;
+        return BuildLoopForwardControl(graph, scopes);
+      }
+    };
+    const auto structured = [&] {
       try {
         try {
           Require(graph.phases.empty(), Error::kInvalidGraph);
@@ -1908,10 +1956,7 @@ ControlResult BuildControlPlan(
             // Keep successful structured recovery unchanged. A verified normal
             // DAG may retain shared suffixes with lexical forward exits instead
             // of duplicating operations or discarding phi-bearing edges.
-            try {
-              try { return BuildForwardControl(graph, scopes); }
-              catch(Error error) {if(error!=Error::kCycle)throw;return BuildLoopForwardControl(graph, scopes);}
-            }
+            try { return forward(); }
             catch (Error error) {
               if (error == Error::kResourceLimit || error == Error::kWorkLimit) throw;
               throw last; // Unsupported projections retain the original typed refusal.
@@ -1919,7 +1964,21 @@ ControlResult BuildControlPlan(
           }
         }
       }
-    }();
+    };
+    // A raw indegree refusal or independent verification can discover
+    // a second entry without an ownership witness. No witness is needed
+    // for the general lexical layout. Verify it against the same graph.
+    try {
+      auto plan = structured();
+      const auto checked = VerifyControlPlan(graph, plan);
+      const auto* error = std::get_if<ControlError>(&checked);
+      if (!error) return plan;
+      if (*error != Error::kCrossEntry || plan.forward_regions) return *error;
+    } catch (Error error) {
+      if (error != Error::kCrossEntry) throw;
+    }
+    if (tried_forward) return Error::kCrossEntry;
+    auto plan = forward();
     const auto checked = VerifyControlPlan(graph, plan);
     if (const auto* error = std::get_if<ControlError>(&checked)) return *error;
     return plan;

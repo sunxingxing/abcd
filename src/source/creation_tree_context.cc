@@ -121,10 +121,10 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
       default: throw CreationContextFailure{Error::kKind};
       }
     }
-    const auto name = RuntimeName(method);
+    auto name = SourceMethodName(file, header, method);
     Require(name.has_value(), Error::kName);
     CreationTreeContext result;
-    result.name_.assign(name->begin(), name->end());
+    result.name_ = std::move(*name);
     const auto call = abc::ReadCallType(file, header, index, method.annotations);
     if (const auto* error = std::get_if<abc::MetadataError>(&call)) return CreationContextFailure{*error};
     const auto frame = abc::BuildFrameLayout(method.code->registers, method.code->arguments,

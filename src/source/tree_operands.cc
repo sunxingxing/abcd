@@ -623,6 +623,39 @@ class OperandCheck {
         original_.operations[i].completion = OriginalCompletionBoundary::kIntrinsicAction;
         continue;
       }
+      if (PrivateLiteralStep(graph_, evaluation_, current_)) {
+        const auto& assignment = Node<AssignmentExpr>(expression);
+        const auto* target = std::get_if<SymbolTarget>(&assignment.target);
+        const auto& object = Node<ObjectExpr>(assignment.value);
+        const auto range = object.properties;
+        RequireMeaning(target && assignment.lookup == analysis::PropertyLookup::kObject &&
+            ObjectSpreads(tree_.identity.contract) && object.kind == AggregateKind::kObject &&
+            !object.buffered && !object.elisions && range.count == 2 &&
+            range.first < tree_.properties.size() && tree_.properties.size() - range.first >= 2, Error::kOperand);
+        const auto& prefix = tree_.properties[range.first];
+        const auto& field = tree_.properties[range.first + 1];
+        for (auto* item : {&prefix, &field})
+          RequireMeaning(item->kind == ObjectPropertyKind::kData && !item->elisions_before &&
+              item->name_setting == analysis::PropertyNameSetting::kNone &&
+              item->effect == ObjectPropertyEffect::kDefine && item->origin.value == op.origin.value, Error::kOperator);
+        RequireMeaning(!prefix.key && !prefix.computed_key &&
+            prefix.key_coercion == PropertyKeyCoercion::kBeforeValue &&
+            Node<SymbolExpr>(prefix.value).symbol == target->symbol, Error::kOperand);
+        InputAt(0, prefix.value);
+        const auto computed = analysis::IsValueOperation<analysis::ValueComputedOwnWrite>(op.operation);
+        const auto named = analysis::IsValueOperation<analysis::ValueOwnWrite>(op.operation);
+        RequireMeaning(field.computed_key.has_value() == computed && field.key.has_value() == named &&
+            field.key_coercion == (HasLateComputedKey(&*evaluation_.literals, current_)
+                ? PropertyKeyCoercion::kPortableAfterValue : PropertyKeyCoercion::kBeforeValue), Error::kOperator);
+        if (named) {
+          const auto* name = std::get_if<NameId>(&constants_.operations[i]);
+          RequireMeaning(name && *name == *field.key, Error::kConstant);
+        }
+        if (computed) InputAt(1, *field.computed_key);
+        InputAt(computed ? 2 : 1, field.value);
+        original_.operations[i].intrinsic_expression = expression;
+        continue;
+      }
       const auto input = [&](std::uint32_t ordinal) -> const analysis::ValueOperand& {
         return graph_.uses[op.first_use.value + ordinal].operand;
       };
@@ -1642,7 +1675,7 @@ class OperandCheck {
       const auto& owners = evaluation_.class_projection.owners;
       const auto& window = installation.FieldWindow();
       const auto* templates = installation.Templates();
-      RequireMeaning(installation.Matches(graph_) && window && window->fields &&
+      RequireMeaning(installation.Matches(graph_) && window && (window->fields || window->instance_brand) &&
           window->methods == (templates ? templates->methods.size() : 0) &&
           window->instance_brand.has_value() == (templates != nullptr) &&
           creation.value < flow_.expressions.size() && flow_.expressions[creation.value] &&

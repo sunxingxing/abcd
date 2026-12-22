@@ -532,6 +532,7 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
     if (const auto* error = std::get_if<abc::FrameError>(&framed)) return FunctionFileFailure{*error};
     auto frame = std::get<abc::FrameLayout>(framed);
     abc::MethodBody body;
+    std::optional<abc::CodeOffset> delayed_instance_call;
     if (owner && owner->LocalSuperBody()) {
       if (!owner->ClassContext() || frame != owner->ClassContext()->Frame()) throw Error::kIdentity;
       frame = owner->Frame();
@@ -581,7 +582,18 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
             ? ProjectInstanceInitialization(body, frame, *context->InstanceInitializer(), header.profile)
             : ProjectDerivedInstanceInitialization(body, frame, *context->InstanceInitializer(),
                 header.profile);
-        if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) return FunctionFileFailure{*error};
+        if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) {
+          if (*error != InstanceInitializationError::kPrefix || callable != CallableKind::kBaseConstructor ||
+              identity.contract != SourceContract::kLanguageSourceV10 || !body.tries.empty() ||
+              kSourceResourceFailures != ResourceFailureScope::kExcluded) return FunctionFileFailure{*error};
+          const auto ordered = FindOrderedBaseInitialization(body, frame, *context->InstanceInitializer(), header.profile);
+          if (const auto* cause = std::get_if<InstanceInitializationError>(&ordered))
+            return FunctionFileFailure{*cause};
+          const auto position = std::get<std::size_t>(ordered);
+          delayed_instance_call = body.instructions[position].offset;
+          if (!ApplyBaseInstanceInitialization(body, position))
+            return FunctionFileFailure{InstanceInitializationError::kCall};
+        }
       }
     }
     std::unique_ptr<CleanupBody> cleanup;
@@ -641,7 +653,7 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
         const bool bound = window && proof.CapturesPreserve(candidate, *window) &&
             proof.EntryPreserves(candidate, *window) && proof.CapturesKeepNamesPrivate(candidate, *window);
         if (consider_full_entry) {
-          if (!bound || !candidate.retained_member || !window->fields ||
+          if (!bound || !candidate.retained_member || (!window->fields && !window->instance_brand) ||
               (window->methods != 0) != window->instance_brand.has_value())
             return std::nullopt;
           // Carry the creator's constructor binding and private field window
@@ -776,7 +788,7 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
     }
     if (file.CheckReadConsistency()) throw Error::kChanged;
     return FileFunction{std::move(body), frame, std::move(input), std::move(values),
-        std::move(module_reads), {}, std::move(cleanup), {}, {}, std::move(gap)};
+        std::move(module_reads), {}, std::move(cleanup), {}, {}, std::move(gap), {}, delayed_instance_call};
   } catch (TreeStructureError error) {
     return FunctionFileFailure{error == TreeStructureError::kWorkLimit
         ? FunctionInputFailure{FunctionInputError::kWorkLimit}
@@ -830,7 +842,7 @@ std::optional<RetainedPrivateNames> PrepareRetainedPrivateNames(const corpus::Ab
   std::vector<analysis::PrivateInstallationSite> sites;
   for (const auto& candidate : proof->PrivateNames()) {
     const auto window = ReadPrivateNameWindow(file, header, index, method.offset, candidate);
-    if (!window || !candidate.retained_member || !window->fields ||
+    if (!window || !candidate.retained_member || (!window->fields && !window->instance_brand) ||
         !proof->CapturesPreserve(candidate, *window) || !proof->EntryPreserves(candidate, *window) ||
         !proof->CapturesKeepNamesPrivate(candidate, *window)) return {};
     sites.push_back({candidate.installation, candidate.creation});

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "private_literal_steps.h"
 #include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "evaluation_members.h"
@@ -432,6 +433,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       }
     }
     Require(!has_spread || ArrayInitializations(plan), Error::kOwnership);
+    if (plan.indexed_array_trial) {
+      const auto* trial = ArrayLiteralFor(plan, *plan.indexed_array_trial);
+      Require(trial && trial->count && plan.phase_prefix_domain == PhasePrefixDomain::kSelection,
+          Error::kOwnership);
+    }
     std::pmr::vector<std::optional<analysis::OpId>> literal_projection{&scratch};
     auto projected_literals = EvaluationMemberOwners(plan);
     Require(has_template==bool(plan.templates),Error::kOwnership);
@@ -525,7 +531,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     // original property commit, including those after a conditional.
     if (plan.literals)
       for (const auto& object : plan.literals->objects) {
-        if (!object.requires_native) continue;
+        if (!object.requires_native || PrivateLiteralSteps(graph, plan, object)) continue;
         if (plan.logical_objects.empty() ||
             !plan.logical_objects[object.allocation.value]) {
           auto evidence = EvaluationAt(graph, plan, object.allocation,

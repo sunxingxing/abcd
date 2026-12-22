@@ -767,7 +767,8 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
 }  // namespace
 
 std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
-    const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame, const CleanupCaptureContext* captures, HandlerUse handlers) {
+    const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame, const CleanupCaptureContext* captures, HandlerUse handlers,
+    analysis::LexicalAllocationFailures lexical_allocations) {
   try {
     Require(body.tries.empty() == body.handlers.empty(),Error::kNoRegions);
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
@@ -776,7 +777,7 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
     // spelling. An unbound private name keeps its real throw edge here.
     EnvironmentCleanup result{profile,frame};
     auto flow = Take<ExceptionFlow>(BuildExceptionFlow(body,profile,frame.registers,{},&frame,{},{},
-        PrivateNameUse::kObserve,&result.dispatch_));
+        PrivateNameUse::kObserve,&result.dispatch_,{},{},lexical_allocations));
     std::vector<std::optional<ExceptionNodeId>> before;
     std::vector<std::optional<HandlerId>> owners;
     std::vector<std::optional<InstructionId>> allocations;

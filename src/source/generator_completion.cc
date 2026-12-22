@@ -740,7 +740,8 @@ void VerifyAsyncResumeModes(const abc::MethodBody& body, const abc::FrameLayout&
     std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
     std::span<const std::uint8_t> transport,
     GeneratorCompletionFailure& failure, const analysis::NormalFlow* original_normal,
-    std::span<const analysis::CompletionEdge> replaced_exceptions) {
+    std::span<const analysis::CompletionEdge> replaced_exceptions,
+    std::vector<std::uint8_t>& covered) {
   using namespace analysis;
   const auto count = ssa.Values().size();
   std::vector<std::uint8_t> visited(count);
@@ -802,6 +803,30 @@ void VerifyAsyncResumeModes(const abc::MethodBody& body, const abc::FrameLayout&
                 std::holds_alternative<Accumulator>(ssa.Values()[use.value.value].slot));
       },
       [&](SsaValueId value) { return visited[value.value] & kErased; }, failure, recover, replaced_exceptions);
+  // Re-entering an async yield through a loop may overwrite a slot still
+  // probed by the preceding NEXT. A RETURN cleanup can observe slots too,
+  // so use the original SSA read closure above, including exceptional phis.
+  // Mark only actual private commits before cleanup. The Before edge and
+  // any path bypassing the write still have to pass the catch-input walk.
+  for (const auto& cleanup : cleanups) {
+    const auto& origin = cleanup.resume.origin;
+    if (!origin.private_registers) continue;
+    const auto* roles = std::get_if<AsyncYieldRegisters>(&*origin.private_registers);
+    if (!roles) continue;
+    const auto start = std::ranges::lower_bound(body.instructions, origin.create, {}, &abc::BodyInstruction::offset);
+    const auto begin = static_cast<std::size_t>(start - body.instructions.begin());
+    Require(begin < cleanup.sites.first && start->offset == origin.create);
+    for (auto i = begin; i < cleanup.sites.first; ++i) {
+      if (protocol[i] != ProtocolPart::kResume || retained[i]) continue;
+      const auto& write = original.instructions[i].effects.normal_registers.write;
+      const auto* slot = write ? std::get_if<abc::RegisterId>(&*write) : nullptr;
+      if (!slot || std::ranges::find(*roles, *slot) == roles->end()) continue;
+      const auto definition = ssa.Write(OriginalNode(original, i, ExceptionPhase::kCommit));
+      if (!definition || (visited[definition->value] & kRetained)) continue;
+      if (covered.empty()) covered.resize(retained.size());
+      covered[i] = 1;
+    }
+  }
 }
 
 struct DelegateHandlers {
@@ -2536,7 +2561,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         if (!async_mode_tests.empty() || !async_cleanups.empty() || !delegates.empty())
           VerifyAsyncResumeModes(body, frame, graph, ssa, async_mode_tests, async_cleanups, delegates,
               enter + 1, state, retained, protocol, pending_transport, failure,
-              original_normal ? &*original_normal : nullptr, replaced_exceptions);
+              original_normal ? &*original_normal : nullptr, replaced_exceptions, covered);
         async_registers.reset();
       }
       std::vector<analysis::CompletionEdge>().swap(replaced_exceptions);

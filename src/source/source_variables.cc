@@ -90,7 +90,10 @@ GeneratorInvocationSyntax AnalyzeGeneratorInvocation(const FunctionTree& tree,
       eager |= invocation && effect;
       formal_reads += native && invocation && effect;
     });
-    if (!eager || (native && PrivateGeneratorSetup(tree, original))) return syntax;
+    // The private continuation of an ordinary class method captures its
+    // strict receiver and parameters in the invocation wrapper. Its fresh
+    // frame has the same non-escape proof as a native generator frame.
+    if (!eager || PrivateGeneratorSetup(tree, original)) return syntax;
     syntax.formal_reads.resize(formal_reads);
     const auto& root = std::get<BlockStmt>(tree.statements[tree.body.value].statement);
     if (root.label) throw TreeStructureError::kOwnership;

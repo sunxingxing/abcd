@@ -674,6 +674,9 @@ struct FunctionTree {
   std::shared_ptr<const ConditionalFrameBinding> conditional_binding_join;
   std::shared_ptr<const CloseFrameSelection> close_frame_selection;
   std::optional<abc::CodeOffset> close_frame_entry_access;
+  // A constructor with a non-inert parameter prologue must emit its public
+  // initializer at this exact original boundary, never at method entry.
+  std::optional<abc::CodeOffset> delayed_instance_call;
   // Block-indexed physical slot order for native Ark lexical capture.
   std::vector<std::vector<SymbolId>> native_capture_slots;
   std::optional<ScopeId> module_scope;

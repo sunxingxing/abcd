@@ -3,6 +3,7 @@
 
 #include "../../support/source/invocation_values.h"
 #include "../../../src/source/class_tree_context.h"
+#include "../../../src/source/runtime_name.h"
 #include "../../../src/source/class_tree.h"
 #include "../../../src/source/prepared_family.h"
 #include "../../../src/source/family_emission.h"
@@ -652,6 +653,11 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   }
   std::copy(caller.begin(), caller.end(), bytes.begin() + kCallerCode);
   std::copy(member.begin(), member.end(), bytes.begin() + member_code);
+  const abc::EntityOffset unicode_offset{static_cast<std::uint32_t>(bytes.size())};
+  const std::string encoded_name = "#x#\xe4\xb8\xad^1";
+  bytes.push_back(6U << 1);  // Six UTF-16 units, non-ASCII MUTF-8.
+  bytes.insert(bytes.end(), encoded_name.begin(), encoded_name.end());
+  bytes.push_back(0);
   char path[] = "/tmp/abcd-class-tree-context-XXXXXX";
   const int fd = mkstemp(path);
   Check(fd >= 0);
@@ -667,6 +673,19 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   else header.version = {12, 0, 6, 0};
   header.layout = abc::DynamicLayout{};
   header.file_size = bytes.size();
+  {
+    abc::MethodInfo method{};
+    method.name_offset = unicode_offset;
+    method.name = encoded_name;
+    method.name_utf16_length = 6;
+    Check(!RuntimeName(method));
+    Check(SourceMethodName(file, header, method) == u"\u4e2d");
+    method.name_utf16_length = 5;
+    Check(!SourceMethodName(file, header, method));
+    method.name_utf16_length = 6;
+    method.name[1] = 'y';
+    Check(!SourceMethodName(file, header, method));
+  }
   abc::MetadataIndex index;
   index.regions.push_back({kCaller, kCallerCode, {},
       {buffered ? 4U : 3U, kPool}, {}, {}});

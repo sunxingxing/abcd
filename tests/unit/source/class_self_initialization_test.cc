@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/source/class_identifier.h"
 #include "../../../src/source/class_self_initialization.h"
 
 #include <iostream>
@@ -651,6 +652,12 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
 }
 }  // namespace
 int main(int argc, char** argv) {
+  test::Check(ClassBindingIdentifier(u"\u5e94\u7528\u5c3a\u5bf8"));
+  test::Check(ClassBindingIdentifier(u"A\u4e2d_2"));
+  test::Check(!ClassBindingIdentifier(u"2\u4e2d"));
+  test::Check(!ClassBindingIdentifier(u"\u4e2d\u3002"));
+  test::Check(!ClassBindingIdentifier(u"\u4e2d\u202e"));
+  test::Check(!ClassBindingIdentifier(u"class") && !ClassBindingIdentifier(u"eval"));
   static_assert(!std::is_default_constructible_v<ClassSelfInitializationProof>);
   // Round trips must use the same source contract as the exporter.
   // Keep the historical fixture suite on its original V5 contract.

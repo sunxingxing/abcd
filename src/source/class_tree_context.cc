@@ -10,6 +10,7 @@
 #include <type_traits>
 
 #include "abcd/abc/string_entity.h"
+#include "abcd/abc/method_body.h"
 #include "element_name.h"
 #include "runtime_name.h"
 
@@ -73,6 +74,17 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     switch (attributes.kind) {
       case abc::FunctionKind::kNone:
         callable = generator_tag ? CallableKind::kGeneratorMethod : CallableKind::kMethod;
+        // Legacy class buffers can omit the async flag. ENTER only selects
+        // the candidate. The phased reader must still prove the complete
+        // promise, rejection handler and await protocol before emission.
+        if (header.profile == abc::ProfileId::kDynamic9 && !generator_tag && !arity &&
+            occurrence->creation.kind == abc::ClassKind::kOrdinary) {
+          auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code);
+          const auto* body = std::get_if<abc::MethodBody>(&decoded);
+          if (body && std::ranges::any_of(body->instructions, [](const auto& instruction) {
+                return instruction.decoded.opcode == abc::Opcode::kASYNCFUNCTIONENTER;
+              })) callable = CallableKind::kAsyncMethod;
+        }
         break;
       case abc::FunctionKind::kAsync:
         Require(!generator_tag, Error::kKind);
@@ -104,7 +116,7 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     const auto* key = std::get_if<abc::EntityOffset>(&occurrence->key.value);
     Require(occurrence->key.tag == abc::LiteralTag::kString && key, Error::kName);
     auto name = Take<std::u16string>(abc::ReadStringEntity(file, header, *key));
-    const auto runtime_name = RuntimeName(method);
+    const auto runtime_name = SourceMethodName(file, header, method);
     Require(runtime_name && !IsElementName(name), Error::kName);
     // In the pinned Ark frontend Helpers::GetName supplies a method name for
     // an identifier key. A quoted, noncomputed key creates a template with an

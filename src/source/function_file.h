@@ -108,6 +108,8 @@ struct FileFunction {
   std::unique_ptr<RecordPrefixGap> record_prefix_gap;
   // Bound to this function occurrence's graph, including for nested creators.
   std::shared_ptr<const ClassPrivateInstallations> private_installations;
+  // Original CALLINIT after an observable but receiver-independent prefix.
+  std::optional<abc::CodeOffset> delayed_instance_call;
 };
 enum class FunctionFileError : std::uint8_t {
   kIdentity, kMethod, kChanged, kResourceLimit, kPhasedReceiver

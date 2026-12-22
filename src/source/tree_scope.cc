@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "class_identifier.h"
 #include "../phase_arena.h"
 #include "tree_checks.h"
 
@@ -68,7 +69,9 @@ TreeScopeCheck::TreeScopeCheck(const FunctionTree& tree, std::span<const SourceB
     const auto& symbol = tree.symbols[i];
     RequireTree(symbol.scope.value < tree.scopes.size() && symbol.name.value < tree.names.size(), Error::kRange);
     RequireTree(ValidEvidence(symbol.evidence), Error::kName);
-    RequireTree(IsSourceIdentifier(std::u16string_view{tree.names[symbol.name.value]}), Error::kName);
+    const auto spelling = std::u16string_view{tree.names[symbol.name.value]};
+    RequireTree(symbol.kind == BindingKind::kClassInner ? ClassBindingIdentifier(spelling)
+                                                        : IsSourceIdentifier(spelling), Error::kName);
     next_[i] = heads_[symbol.scope.value];
     heads_[symbol.scope.value] = id;
     switch (symbol.kind) {
