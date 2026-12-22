@@ -72,7 +72,12 @@ retain their original ordered fall-through proof.
   outcome, including an explicit default transfer past multiple tails.
   Its synthetic arcs carry no runtime edge copies. Original case and miss
   edges retain their programs, and internal tails still require dispatch
-  dominance. A diagnostic conflict cannot move a proved outer join.
+  dominance. A diagnostic conflict cannot move a proved join,
+  whether inside the dispatch's dominance domain or outside it.
+  The ordinary planner can encounter any interior landing first. Its
+  conflict and stop are fallback hints only if the dispatch has no
+  established continuation. Interior joins use the same frontier even
+  when the first conflict is itself a join of several earlier joins.
 * External entries into case or tail interiors, incompatible activation
   boundaries and unproved
   fall-through orders still prevent recovery. A branch into the middle
