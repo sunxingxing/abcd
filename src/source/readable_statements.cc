@@ -2430,18 +2430,35 @@ struct Continuations {
         !loops.conditions[loop.value] || !Get<LoopStmt>(loop) || !Simple(loop)) return {};
     const auto& range = loops.initializers[loop.value];
     if (!range || range->first >= range->end || range->end > loops.initializer_roots.size()) return {};
-    const auto count = range->end - range->first;
-    if (count >= end-first || At(block,first+count) != loop) return {};
-    for (std::uint32_t i = 0; i < count; ++i) {
-      const auto& root = loops.initializer_roots[range->first+i];
-      const auto id = At(block,first+i);
-      if (root.statement != id || root.boundary.block != list || root.boundary.index != first+i ||
+    // Loop planning carries the entry cursor into unbound blocks.
+    // Descend in physical order, returning the outer slot containing
+    // the loop. The wrapper and its remaining siblings stay in place.
+    const BlockStmt* current = &block;
+    auto slot = first;
+    auto index = range->first;
+    for (auto pos = first; pos < end;) {
+      const auto id = At(*current,pos);
+      if (current == &block) slot = pos;
+      if (id == loop) return index == range->end ? std::optional{slot} : std::nullopt;
+      if (const auto* nested = Get<BlockStmt>(id)) {
+        if (nested->label || !Simple(id) || !facts[id.value].plain_scope ||
+            tree.capture_scope == nested->scope) return {};
+        current = nested;
+        list = id;
+        pos = 0;
+        end = nested->child_count;
+        continue;
+      }
+      if (index == range->end) return {};
+      const auto& root = loops.initializer_roots[index++];
+      if (root.statement != id || root.boundary.block != list || root.boundary.index != pos ||
           loops.initializer_owners[id.value] != loop || !Get<ExpressionStmt>(id) ||
           bindings.statements[id.value] || HasStatementProjection(id,bindings,nullish) ||
           loops.tail_starts[id.value] || Row(id).branch != Style::kKeep ||
           Row(id).join_previous || Row(id).join_next) return {};
+      ++pos;
     }
-    return first+count;
+    return {};
   }
   bool CollectGuards(StmtId list, const BlockStmt* b, StmtId target,
                      GuardList& tests, bool shared_tail = false,

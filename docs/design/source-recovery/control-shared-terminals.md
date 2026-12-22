@@ -1131,10 +1131,17 @@ in order, once, with the same exception context.
 A loop initializer can own an omitted expression without losing its
 original boundary. Treat the complete entry and its loop as one unit
 when deciding whether a conditional may enclose the suffix. Require a
-verified loop header, a contiguous run of expression roots in the same
-list, exact source boundaries and matching reverse owners, immediately
-followed by that loop. Reject declarations, competing projections and
-rewritten roots. Neither the initializer plan nor the printer changes.
+verified loop header, contiguous expression roots, exact source
+boundaries and matching reverse owners. Follow the same ordered entry
+path through unlabelled, unbound blocks as loop planning. Descend only
+at the next physical child and consume every root before reaching the
+loop. Each root retains its own block and child index. Never climb out
+of a block, cross a capture or skip an intervening effect. Reject
+declarations, competing projections and rewritten roots.
+
+Return the outer slot containing the loop, keeping all wrappers and
+their remaining statements intact. Neither the initializer plan nor
+the printer changes.
 
 Consume the initializer range only in the guard analysis cursor. The
 loop itself still participates in visibility and depth measurement.

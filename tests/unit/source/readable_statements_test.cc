@@ -2023,6 +2023,41 @@ void CheckProtectedGuardLists() {
     loops.initializer_owners[13] = StmtId{14};
     loops.initializers[14]->end = 1;
     Check(!layout().statements[1].omit_label);
+    // The initializer planner may carry a suffix through nested
+    // unbound blocks. Neither a capture nor an intervening operation
+    // may be crossed while proving the path to the owning loop.
+    loops.initializers[14]->end = 2;
+    entry.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+    entry.scopes.push_back({ScopeKind::kBlock,ScopeId{8}});
+    entry.scopes[7].parent = ScopeId{9};
+    entry.children = {{1},{2},{5},{12},{17},{6},{7},{10},{11},{16},{13},{18},{14},{19}};
+    entry.statements[3].statement = BlockStmt{{3},2,5};
+    entry.statements[4].statement = BlockStmt{{4},7,0};
+    entry.statements[8].statement = BlockStmt{{5},7,1};
+    entry.statements[9].statement = BlockStmt{{6},8,1};
+    entry.statements[15].statement = BlockStmt{{7},9,1};
+    entry.statements.push_back({BlockStmt{{8},10,2},{0}});
+    entry.statements.push_back({BlockStmt{{9},12,2},{0}});
+    entry.statements.push_back({DebuggerStmt{},{0}});
+    Inputs nested(entry);
+    nested.b.omitted[12] = true;
+    nested.l.conditions.resize(entry.statements.size());
+    nested.l.initializers.resize(entry.statements.size());
+    nested.l.conditions[14] = loops.conditions[14];
+    nested.l.initializers[14] = loops.initializers[14];
+    nested.l.initializer_owners[12] = nested.l.initializer_owners[13] = StmtId{14};
+    nested.l.initializer_roots = {{{12},{{3},1}},{{13},{{17},0}}};
+    const auto enclosed = [&] {
+      return BuildReadableStatements(entry,nested.b,nested.n,nested.l,nullptr);
+    };
+    const auto wrapped = enclosed();
+    Check(wrapped.statements[1].omit_label && !wrapped.statements[5].join_next &&
+          !wrapped.statements[6].join_previous);
+    entry.capture_scope = ScopeId{8};
+    Check(!enclosed().statements[1].omit_label);
+    entry.capture_scope.reset();
+    std::swap(entry.children[12],entry.children[13]);
+    Check(!enclosed().statements[1].omit_label);
   }
   {
     // The same deep tree either precedes the guard list or belongs to
