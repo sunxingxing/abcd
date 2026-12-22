@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "switch_region.h"
+#include "control_region_interval.h"
 #include "predicate_facts.h"
 
 #include <algorithm>
@@ -988,16 +989,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   for (std::size_t index = 0; index < roots.size(); ++index) {
     const auto root = roots[index];
     if (v.proof.blocks[root]) continue;
-    // Dominance preorder makes the next root sufficient to detect a
-    // nested dispatch. Leaf subtrees are pairwise disjoint. Each block
-    // can therefore participate in at most one additional ownership
-    // walk, including when withdrawal occurred midway through a body.
-    const bool leaf = index + 1 == roots.size() ||
-        !dom.Dominates({root},{roots[index+1]});
-    const auto unavailable = [&](std::uint32_t id) {
-      return v.proof.blocks[id] || (!leaf && state[id] == retired);
-    };
-    if (!leaf && state[root] == retired) continue;
     const auto& head = *tests[root];
     Require(head.shared_operands && head.successor);
     const auto disc = std::get<ValueId>(head.operands[(head.shared_operands & 1U) ? 0 : 1]);
@@ -1026,6 +1017,28 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         (outer_join || dom.Dominates({root}, *follow))
             ? std::optional<WorkBlockId>{{follow->value}}
             : std::nullopt;
+    // A dispatch can dominate a whole sequence of later switches.
+    // Its real follow is exclusive: none of D(follow) belongs to a
+    // case. Check for roots on *both* sides of that subtree in preorder.
+    // Only withdrawn walks need the more precise interval test.
+    const auto next_root = roots.begin() + index + 1;
+    const auto independent = [&] {
+      if (next_root == roots.end() || !dom.Dominates({root},{*next_root})) return true;
+      if (state[root] != retired || !exit || outer_join ||
+          dom.nodes[exit->value].parent != BlockId{root}) return false;
+      const ControlRegionInterval area(dom.nodes[root],dom.nodes[exit->value]);
+      if (area.Contains(dom.nodes[*next_root].begin) ||
+          !closes_before_backedge(root,BlockId{exit->value})) return false;
+      if (area.resume == area.end) return true;
+      const auto after = std::lower_bound(next_root,roots.end(),area.resume,
+          [&](auto id, auto position) { return dom.nodes[id].begin < position; });
+      return after == roots.end() || !area.Contains(dom.nodes[*after].begin);
+    };
+    const bool reclaim = independent();
+    if (state[root] == retired && !reclaim) continue;
+    const auto unavailable = [&](std::uint32_t id) {
+      return v.proof.blocks[id] || (!reclaim && state[id] == retired);
+    };
     const bool owns_conflict = seed.control.node.origin == ControlOriginKind::kBlock &&
         seed.control.node.source < n &&
         dom.Dominates({root}, {seed.control.node.source}) &&

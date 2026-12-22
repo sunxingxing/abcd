@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "forward_value_regions.h"
+#include "control_region_interval.h"
 
 #include <algorithm>
 #include <bit>
@@ -513,10 +514,7 @@ void IndexDeclarationCuts(const analysis::ValueProgram& graph, ControlGraphView 
       // an arm-local declaration after the join. Inner boundaries still
       // get cut, and no other link inherits this exemption.
       if (phi_edge && end[h]->value == to) break;
-      const auto& stop = dom[end[h]->value];
-      const auto pos = dom[to].begin;
-      if (dom[h].begin <= pos && pos < dom[h].end &&
-          (pos < stop.begin || pos >= stop.end)) break;
+      if (ControlRegionInterval(dom[h],dom[end[h]->value]).Contains(dom[to].begin)) break;
       cut[h] = 1;
       h = next(rows[h].outer);
     }
@@ -841,16 +839,13 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     barriers[i + 1] = barriers[i] + (blocked[order[i].value] != Boundary::kNone);
   }
   if (!prefix.back()) return {};
-  const auto interior = [&](const auto& counts, std::uint32_t h) {
-    const auto& first = dom[h];
-    const auto& stop = dom[end[h]->value];
-    return counts[first.end] - counts[first.begin] - (counts[stop.end] - counts[stop.begin]);
+  const auto interval = [&](std::uint32_t h) {
+    return ControlRegionInterval(dom[h],dom[end[h]->value]);
   };
   auto proof = std::make_shared<ForwardValueRegions>();
   const auto propose = [&](std::uint32_t h, bool allow_enclosing) {
     const auto j = *end[h];
-    const auto& first = dom[h];
-    const auto& stop = dom[j.value];
+    const auto area = interval(h);
     // Strict SESE and abrupt selection proofs use the same dominance
     // interval, excluding the continuation's entire subtree.
     // A selection can need its enclosing interval to own a live join
@@ -861,13 +856,13 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     // be able to recover its innermost value children before statements.
     const bool value = !values.empty() && joins[j.value];
     const bool abrupt = post[h].parent != BlockId{j.value};
-    const auto live = values.empty() ? 0U : interior(values, h);
+    const auto live = values.empty() ? 0U : area.Count(values);
     if (!value && live) return;
-    const auto nested = value ? live : interior(prefix, h);
+    const auto nested = value ? live : area.Count(prefix);
     if ((abrupt || !input.scopes.empty() || !value || nested > 1) &&
-        !protected_prefix.empty() && interior(protected_prefix, h)) return;
-    const auto blocks = first.end - first.begin - (stop.end - stop.begin);
-    const auto outside = interior(barriers, h);
+        !protected_prefix.empty() && area.Count(protected_prefix)) return;
+    const auto blocks = area.Size();
+    const auto outside = area.Count(barriers);
     // A nested forward transfer can enter the atom at its original header.
     // Sources, anchors, interior landings and independent join entries still
     // belong to the outer projection.
@@ -898,8 +893,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     }
     auto& region = proof->regions.emplace_back();
     region.blocks.resize(blocks + 1);
-    auto output = std::copy(order.begin() + first.begin, order.begin() + stop.begin, region.blocks.begin());
-    std::copy(order.begin() + stop.end, order.begin() + first.end, output);
+    area.Copy(order.begin(),region.blocks.begin());
     region.blocks.back() = j;
     if (enclosing) for (const auto member : std::span(region.blocks).first(blocks)) {
       Require(blocked[member.value] != Boundary::kOwned);
@@ -944,7 +938,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     }
     const auto children = std::span(pending).subspan(start);
     if (!inspect || children.size() < 2 || std::ranges::none_of(children,
-        [&](Retry child) { return interior(prefix, child.header.value) > 1; })) return;
+        [&](Retry child) { return interval(child.header.value).Count(prefix) > 1; })) return;
     // The rejected interval is in dominance preorder, minus the entire
     // subtree of its exclusive follow. That follow is a direct child of
     // the rejected header, so no retained child can straddle the gap.
@@ -958,7 +952,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
       open[pos + 1] = open[pos] + (count == analysis::kMaxNormalSuccessors && !end[id.value]);
       previous = pos;
     }
-    for (auto& child : children) child.closed = !interior(open, child.header.value);
+    for (auto& child : children) child.closed = !interval(child.header.value).Count(open);
   };
   enum class Selection { kOuter, kClosed, kLeaf };
   const auto validate = [&](std::size_t begin, Selection selection) {

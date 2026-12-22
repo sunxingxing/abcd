@@ -261,11 +261,20 @@ An external arrival may first appear behind a private prefix of a later
 action. At that point an earlier action can already contain a fully
 visited independent dispatch. Keep an explicit distinction between a
 published block owner and the visited mark of a withdrawn walk. Only
-the latter may be reclaimed, by a leaf of the dispatch dominance forest.
-Every descendant follows its ancestor contiguously in dominance preorder,
-so checking the next root establishes leaf status without a second tree.
+the latter may be reclaimed by an independent dispatch. A dominance
+leaf always qualifies. A dominating dispatch can also precede several
+independent dispatches in sequence.
 
-Leaf subtrees are disjoint. Each discarded body block can participate
+For a withdrawn root with a real, directly dominated postdominator,
+require that control reaches that follow before any backedge. The
+candidate then excludes the entire follow subtree. In the sorted root
+list check the first descendant, skip the excluded subtree by lower
+bound and check the first remaining root. Both pieces of the interval
+must be free of other dispatch roots. A virtual exit, inferred conflict
+stop or external join cannot supply this exclusion. No additional
+search is needed on ordinary unvisited roots.
+
+These candidate interiors are disjoint. Each discarded body block can participate
 in at most one such independent walk. Reuse no provisional clauses,
 ports or ordering evidence from the rejected parent. Both the inner
 dispatch and the surrounding ordinary control must still pass their

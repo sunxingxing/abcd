@@ -751,3 +751,15 @@ two distinct children require exclusion, or the header itself is
 protected, keep the original boundaries. Selection does not authorize
 movement. The subsequent interval check still uses the completed prefix
 counts and the local projection still checks completion semantics.
+
+### Common dominance interval
+
+ControlRegionInterval borrows the preorder coordinates of the header
+and its direct child follow from one dominator tree. The two retained
+ranges drive declaration cut membership, prefix sums for proposal
+selection and retry, and copying the chosen members. The same ranges
+distinguish nested switch roots from sequential dispatches during
+rollback. Coordinates are local to the originating graph view. The
+interval neither proves closure nor permits mixing projection IDs.
+Physical edge checks and the independent skeleton verifier remain in
+charge of accepting each candidate.

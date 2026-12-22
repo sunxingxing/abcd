@@ -397,7 +397,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     if (targets == Targets::kWeightedJoins || targets == Targets::kBodyLoops || enclosing) {
       const bool single = shared_terminal && width == 6;
       const bool keyed = shared_terminal && width == 14;
-      Check(count == 1 && (single || keyed || width == (shared_terminal ? 13U : terminal ? 10U : 9U)));
+      Check((count == 1 || targets == Targets::kWeightedJoins) &&
+            (single || keyed || width == (shared_terminal ? 13U : terminal ? 10U : 9U)));
       const auto terminal_entry = code.size();
       if (keyed_return && bypass) bind(*bypass,terminal_entry);
       if (terminal) {
@@ -1499,14 +1500,21 @@ void RemappedLandings() {
 }
 void NestedSideEntry() {
   for (auto shape : {Targets::kNestedSideEntry,Targets::kDeepSideEntry}) for (bool split : {false,true}) {
-    const auto graph = Graph(1,false,split,9,false,shape);
-    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
-    const auto& proof = *plan.switches;
-    Check(proof.regions.size() == 1 && !proof.blocks.front());
-    const auto& inner = proof.regions.front();
-    Check(inner.clause_count == 9 && inner.tails.size() == 3 && inner.miss_break);
-    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
-    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    // The following dispatch is dominated by every earlier one,
+    // but begins at the exclusive follow of its predecessor.
+    for (unsigned count : {1U,2U,7U}) {
+      const auto graph = Graph(count,false,split,9,false,shape);
+      const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+      const auto& proof = *plan.switches;
+      Check(proof.regions.size() == count && !proof.blocks.front());
+      for (unsigned i = 0; i < count; ++i) {
+        const auto& inner = proof.regions[i];
+        Check(inner.clause_count == 9 && inner.tails.size() == 3 && inner.miss_break);
+        if (i) Check(proof.regions[i-1].follow == inner.entry);
+      }
+      Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+      VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    }
   }
 }
 void IndependentSideEntry() {
