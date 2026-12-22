@@ -74,10 +74,11 @@ retain their original ordered fall-through proof.
   edges retain their programs, and internal tails still require dispatch
   dominance. A diagnostic conflict cannot move a proved join,
   whether inside the dispatch's dominance domain or outside it.
-  The ordinary planner can encounter any interior landing first. Its
-  conflict and stop are fallback hints only if the dispatch has no
-  established continuation. Interior joins use the same frontier even
-  when the first conflict is itself a join of several earlier joins.
+  The ordinary planner can encounter any interior landing first. Only
+  a forward stop outside the dispatch dominance domain in the same
+  loop scope can supply a missing outer boundary. Even with abrupt
+  returns, interior joins use the same frontier regardless of whether
+  the first conflict is itself a join of several earlier joins.
 * External entries into case or tail interiors, incompatible activation
   boundaries and unproved
   fall-through orders still prevent recovery. A branch into the middle

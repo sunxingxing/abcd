@@ -917,6 +917,7 @@ void IndependentPairs() {
       const auto& proof = *control.switches;
       Check(proof.regions.size() == 1);
       const auto& region = proof.regions.front();
+      CheckInteriorConflicts(graph,proof);
       // A private final pair stays inside default. A side entry from
       // the preceding pair requires both original destinations.
       Check(region.clause_count == width + crossed);
