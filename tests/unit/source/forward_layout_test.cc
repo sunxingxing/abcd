@@ -1438,7 +1438,11 @@ void SplitFrontierGuard() {
       const auto& layout = plan.forward_regions->layout;
       Check(layout.order[1] == ControlNodeId{2} && layout.order[5] == ControlNodeId{1});
       Check(!layout.decisions.empty() && layout.decisions.front() == ForwardDecisionRegion{0,5,true});
-      Check(plan.nodes[0].next == ControlId{1} && plan.nodes[2].next == ControlId{9});
+      // The crossing arm opens its wrappers before executing block 1.
+      // The private diamond still resumes directly at its own join.
+      const auto opening = layout.openings[5];
+      const auto resume = opening ? plan.forward_regions->regions[opening->value].wrapper : ControlId{1};
+      Check(plan.nodes[0].next == resume && plan.nodes[2].next == ControlId{9});
       // A shared activation can contain a private diamond opposite
       // a crossing arm. A change at the private join blocks isolation.
       for (const bool barrier : {false,true}) {
@@ -2293,7 +2297,10 @@ void ActivationReadyOrder(std::uint32_t count, bool reverse, bool external_prede
   // The unconstrained normal layout can put the private return directly
   // after its test. Explicit activation groups retain their own precedence.
   Check(baseline.layout.order[2].value == id(sibling));
-  Check(baseline.layout.order[3].value == id(outside));
+  // An independent activation drains its private continuation. A
+  // shared continuation waits for its outstanding outside predecessor.
+  Check(baseline.layout.order[3].value == id(external_predecessor ? outside : first));
+  if (!external_predecessor) Check(baseline.layout.order.back().value == id(outside));
   Check(!baseline.layout.targets[id(sibling)]);
   VerifyForwardForestLayout(view, roots, baseline);
   if (external_predecessor) {
@@ -2819,10 +2826,11 @@ void AbruptSelections() {
     VerifyForwardControl(graph,control);
     ExecutePlan(graph,control);
     const auto parts = LocalForwardValueRegions(*control.forward_regions);
-    // A crossed predicate can still be rejected by the local skeleton.
-    if (!crossed) Check(parts.size() == 1);
-    for (const auto& part : parts)
-      Check(part.blocks.front().value == 0 && part.blocks.back().value == outer);
+    // Both graphs have an overlapping join, even with a single
+    // successor at 2. Reaching inner from 2 and 1 while 1 also enters
+    // outer would need two different follows at 0. The local skeleton
+    // must refuse that ownership, leaving the verified forward layout.
+    Check(parts.empty());
   }
   // Neither candidate has priority. Do not select by block ID.
   auto competing = Graph({{1,2},{3,4},{4,3},{5,{}},{6,{}},{},{}});

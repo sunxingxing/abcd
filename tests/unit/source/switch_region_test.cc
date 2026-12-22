@@ -237,8 +237,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
     }
     if (value_miss) {
-      // The final miss itself feeds a phi. A jump-only miss corridor
-      // would move the incoming use off the predicate under test.
+      // The final miss feeds a Phi via a split critical edge. Do not
+      // introduce an extra bytecode jump before the SSA transfer.
       Check(!split && !outside && count == 1);
       const auto landing = code.size();
       op(abc::Opcode::kDEBUGGER);
@@ -717,7 +717,7 @@ ConstructedFunction VerifiedTree(const analysis::ValueProgram& graph,
     syntax.parameters.push_back({NameId{1}, NameEvidence::kDebugRange});
   }
   std::vector<ExpressionConstant> entries(graph.ops.size());
-  ExpressionConstants constants{entries, 1, 0};
+  ExpressionConstants constants{entries, syntax.names.size(), 0};
   auto built = Take<ConstructedFunction>(
       BuildFunctionTree(graph, control, plan, syntax, constants));
   Take<TreeSemantics>(
@@ -1299,9 +1299,11 @@ void SharedDefaultLanding() {
     const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
     const auto& proof = *plan.switches;
     const auto& region = proof.regions.front();
-    Check(region.clause_count == width && proof.clauses.back().test);
-    const auto miss = proof.clauses.back().test->miss;
-    Check(region.miss_break.has_value() == (shape == Targets::kDefaultAfterJoin));
+    Check(region.clause_count == width+1 && !proof.clauses.back().test && !region.miss_break);
+    const auto transfer = proof.clauses.back().body;
+    Check(transfer && graph.blocks[transfer->value].edge_count == 1);
+    Check(graph.edges[proof.clauses[width-1].test->miss.value].target == transfer);
+    const auto miss = graph.blocks[transfer->value].first_edge;
     Check(!region.tails.empty() && graph.edges[miss.value].target == region.tails.back());
     bool phi = false;
     for (const auto& use : graph.uses) {

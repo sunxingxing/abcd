@@ -462,14 +462,29 @@ bool ClosedBodyLoops(const ValueProgram& graph, const LoopForest& forest,
 // a second activation or a silent fallthrough prevents adoption. Neither
 // pass changes the original edge programs or the targets of the breaks.
 void PlaceBreakRegions(const ValueProgram& g, const LoopForest& forest, View& v,
+                       std::span<const DispatchCorridor> corridors,
                        std::span<std::uint8_t> closed, std::span<std::uint32_t> arrival,
                        std::span<std::uint32_t> retained) {
   std::fill_n(retained.begin(),forest.loops.size(),kRejected);
   std::fill(closed.begin(),closed.end(),0);
-  for (const auto& port : v.proof.ports)
-    if (port.kind == SwitchPortKind::kBreak) ++closed[g.edges[port.edge.value].source.value];
   const auto& bodies = v.proof.blocks;
   auto& owners = v.loops.owners;
+  // A critical exit edge may have a private Phi transfer block while a
+  // sibling edge already falls directly into the same switch landing.
+  // Reuse the arrival column until the forward propagation below.
+  std::fill(arrival.begin(),arrival.end(),kRejected);
+  for (const auto& port : v.proof.ports) {
+    const auto& edge = g.edges[port.edge.value];
+    if (port.kind == SwitchPortKind::kBreak) ++closed[edge.source.value];
+    if (port.kind != SwitchPortKind::kFallThrough) continue;
+    const auto loop = owners[edge.source.value];
+    const auto scope = owners[v.proof.regions[port.region].entry.value];
+    if (loop && loop != scope)
+      arrival[forest.loops[loop->value].header.value] = edge.target.value;
+    else if (g.blocks[edge.source.value].edge_count == 1 &&
+             corridors[edge.source.value].incoming == 1)
+      arrival[edge.source.value] = edge.target.value;
+  }
   for (auto it = forest.forward_order.rbegin(); it != forest.forward_order.rend(); ++it) {
     const auto b = it->value;
     const auto& body = bodies[b];
@@ -492,6 +507,13 @@ void PlaceBreakRegions(const ValueProgram& g, const LoopForest& forest, View& v,
         // A child header starts a nested activation. A landing in an
         // intermediate parent already supplies a real loop successor.
         if (owners[to] && forest.loops[owners[to]->value].header.value == to) continue;
+        // A sole predecessor proves that this action runs only on
+        // the exiting branch. Preserve both edges and the copy program.
+        const auto landing = arrival[forest.loops[owners[b]->value].header.value];
+        if (landing != kRejected && arrival[to] == landing && owners[to] == scope) {
+          owners[to] = owners[b];
+          continue;
+        }
         if (keep == kRejected || !closed[to]) keep = to;
       }
       continue;
@@ -503,8 +525,8 @@ void PlaceBreakRegions(const ValueProgram& g, const LoopForest& forest, View& v,
       if (!forest.backedges[e] && closed[to] && bodies[to] == body) ++exits;
     }
     closed[b] = exits == block.edge_count;
-    arrival[b] = kRejected;
   }
+  std::fill(arrival.begin(),arrival.end(),kRejected);
   for (const auto id : forest.forward_order) {
     const auto b = id.value;
     if (closed[b] && arrival[b] != kRejected) owners[b] = owners[arrival[b]];
@@ -1044,9 +1066,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         dom.Dominates({root}, {seed.control.node.source}) &&
         (!exit || !dom.Dominates({exit->value}, {seed.control.node.source}));
     // Keep selections that contribute to a later predicate or saved member
-    // Reference in ordinary control. A dispatch that owns the original
-    // conflict still needs switch planning, even when a case produces a value.
-    if (!owns_conflict && pending_callee(disc)) continue;
+    // Reference in ordinary control. Conflict ownership does not
+    // authorize losing a pending optional-call receiver.
+    if (pending_callee(disc)) continue;
     // All disputed landings of this dispatch share the same match
     // prefix. Advance only over proved links. If two destinations differ,
     // both private corridors must end at the queried join. Remember that
@@ -1123,7 +1145,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         // reported by an unrelated collision. Unlike the inert prefix,
         // the straight-line actions up to that boundary are NOT claimed
         // here: the default retains their effects and edge programs.
-        if (!exit && (!follow || follow->value >= n)) {
+        // An inferred outer cut would absorb all dominated dispatches
+        // into its case roots. Prefer independently proved inner layouts
+        // when the projection cannot represent nested switches.
+        if (reclaim && !exit && (!follow || follow->value >= n)) {
           auto end = corridors[miss].private_end;
           // A private default may contain a sequence of diamonds. Skip
           // their private joins on the postdominator chain, never the
@@ -1680,7 +1705,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   for (std::uint32_t e = 0; e < g.edges.size(); ++e) {
     v.arcs[e] = normal.Arc({e});
   }
-  if (child_loop) PlaceBreakRegions(g,forest,v,state,work,case_stamp);
+  if (child_loop) PlaceBreakRegions(g,forest,v,corridors,state,work,case_stamp);
   // Each physical edge still owns its copies and its loop transfer.
   // Only the silent destination after the outermost exited loop is
   // shared. Reuse the two dead layout columns for loop and port IDs.

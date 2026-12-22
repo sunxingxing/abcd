@@ -3211,8 +3211,14 @@ void CheckForwardedExits() {
     auto copies = t;
     copies.names = {u"cleanup",u"key"};
     copies.children = {{1},{2},{17},{4},{3},{18},{5},{6},{7},{10},{11},{12},{14},{15}};
-    copies.statements[1].statement = BlockStmt{{2},1,3,LabelId{0}};
-    copies.statements[2].statement = BlockStmt{{3},4,3,LabelId{1}};
+    // Statement 5 becomes a return. Retire its now-unused destination
+    // and keep the two remaining labels and break references aligned.
+    copies.labels = {{2},{3}};
+    copies.statements[1].statement = BlockStmt{{2},1,3};
+    copies.statements[2].statement = BlockStmt{{3},4,3,LabelId{0}};
+    std::get<BlockStmt>(copies.statements[3].statement).label = LabelId{1};
+    copies.statements[14].statement = BreakStmt{{2},LabelId{0}};
+    copies.statements[15].statement = BreakStmt{{3},LabelId{1}};
     for (unsigned i : {3U,8U,9U,13U,16U})
       std::get<BlockStmt>(copies.statements[i].statement).first_child += 2;
     for (unsigned j : {0U,1U}) {
@@ -4099,10 +4105,18 @@ void CheckFallthroughCases() {
     // first action in a fallthrough case. Do not retarget the break.
     auto nested = t;
     nested.scopes.push_back({ScopeKind::kBlock,ScopeId{4}});
-    nested.children.push_back({17});
+    // An unconditional break alone is an empty one-shot loop. Use
+    // an observable body with a conditional exit so the loop survives
+    // the normal loop-syntax pass used by the printer.
+    nested.scopes.push_back({ScopeKind::kBlock,ScopeId{8}});
+    nested.children.insert(nested.children.end(),{{18},{19},{17}});
     nested.statements[7].statement = LoopStmt{{16},{}};
-    nested.statements.push_back({BlockStmt{{8},12,1},{0}});
+    nested.statements.push_back({BlockStmt{{8},12,2},{0}});
     nested.statements.push_back({BreakStmt{{7},{}},{0}});
+    nested.statements.push_back({DebuggerStmt{},{0}});
+    nested.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+    nested.statements.push_back({IfStmt{{9},{20},{}},{0}});
+    nested.statements.push_back({BlockStmt{{9},14,1},{0}});
     Inputs inputs(nested);
     inputs.b.literals.resize(1);
     const auto recover = [&] {
@@ -5270,6 +5284,11 @@ void CheckJoinedExits() {
   protected_tree.statements={{BlockStmt{{1},0,1},{0}},{BlockStmt{{2},1,1,LabelId{0}},{0}},
       {TryStmt{{3},{},StmtId{5}},{0}},{BlockStmt{{3},2,1},{0}},
       {BreakStmt{{1},LabelId{0}},{0}},{BlockStmt{{4},3,0},{0}}};
+  // Both completions execute finally and resume at the same boundary.
+  Check(Plan(protected_tree).statements[4].omit_break);
+  // A jump out of finally can replace an incoming return or exception.
+  // Even a physically last jump must survive in that position.
+  protected_tree.statements[2].statement = TryStmt{{5},{},StmtId{3}};
   Check(!Plan(protected_tree).statements[4].omit_break);
   auto local = Branch(0);
   local.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});

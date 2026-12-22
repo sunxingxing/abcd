@@ -422,8 +422,15 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       const auto left = inspect(a);
       if (!left.height && !(allow_outside && left.outside)) return {};
       const auto right = inspect(b);
-      // Keep the deeper suffix at the current level.
-      if (left.height && right.height) return left.height > right.height ? a : b;
+      // A crossing frontier is one opaque leaf in the height summary.
+      // Keep it at the current level if the sibling closes privately.
+      // Both ownership and activation proofs must succeed first.
+      if (left.height && right.height) {
+        const bool split_a = traits(a) & multiple_landings;
+        const bool split_b = traits(b) & multiple_landings;
+        if (split_a != split_b) return split_a ? a : b;
+        return left.height > right.height ? a : b;
+      }
       // Only the continuing arm may have additional arrivals.
       if (allow_outside && left.height && right.outside) return b;
       if (allow_outside && right.height && left.outside) return a;
@@ -641,6 +648,11 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
                 !blocked(a) && !blocked(b)) {
               if (terminal(a) != kBlocked) adjacent = a;
               else if (terminal(b) != kBlocked) adjacent = b;
+            } else if (projected && !separate_completions && !blocked(a) && !blocked(b)) {
+              if (first[a.value] && graph.Node(b).IsSourceTerminal() && terminal(b) == kLinear)
+                adjacent = b;
+              else if (first[b.value] && graph.Node(a).IsSourceTerminal() && terminal(a) == kLinear)
+                adjacent = a;
             }
           } else {
             const auto left = terminal(a);
@@ -698,8 +710,15 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         // A projected straight arm can span many evaluation phases.
         // Moving it ahead of its siblings does not close a decision of
         // its own and can split a shared continuation. Only promote a
-        // projected arm when it owns a complete decision tree.
-        if (projected && adjacent && position[adjacent->value] == kLinear) adjacent.reset();
+        // projected arm when it owns a complete decision tree. A single
+        // terminal can also precede an already open join: its opposite
+        // edge goes straight to that join, with no private suffix to split.
+        if (projected && adjacent && position[adjacent->value] == kLinear) {
+          const auto other = graph.Arc({node.first_arc.value +
+              (graph.Arc(node.first_arc).target == *adjacent ? 1U : 0U)}).target;
+          if (separate_completions || !first[other.value] ||
+              !graph.Node(*adjacent).IsSourceTerminal()) adjacent.reset();
+        }
         const auto visit = [&](ControlNodeId target, bool continuation) {
           auto& assigned = owner[target.value];
           if (assigned && *assigned != c) throw ControlError::kCrossEntry;
