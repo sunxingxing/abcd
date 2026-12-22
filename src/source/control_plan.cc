@@ -201,10 +201,14 @@ class ScopeDemandIndex {
                   const AncestorIndex& dom) {
     if (demands.empty()) return;
     depth_.resize(root + 1, kAbsent);
-    for (const auto& demand : demands) {
+    for (std::size_t i = 0; i < demands.size(); ++i) {
+      const auto& demand = demands[i];
       const auto declaration = demand.declaration.value, capture = demand.capture.value;
       Require(declaration < root && capture < root, Error::kInvalidGraph);
-      Include(declaration, dom.Depth(dom.Common(declaration, capture)));
+      const auto common = dom.Common(declaration,capture);
+      if (i == 0) uniform_ = common;
+      else if (common != uniform_) uniform_ = kAbsent;
+      Include(declaration, dom.Depth(common));
       Include(capture, dom.Depth(capture));
     }
   }
@@ -221,11 +225,12 @@ class ScopeDemandIndex {
   // must still account for a declaration outside this activation.
   bool ConfinedTo(std::uint32_t header, std::uint32_t stop, ControlGraphView graph,
                   std::span<const std::uint32_t> order, std::span<const ControlScopeDemand> demands,
-                  const AncestorIndex& dom) {
-    const auto pair = [&](const ControlScopeDemand& demand) {
-      return dom.Common(demand.declaration.value,demand.capture.value);
-    };
-    if (demands.size() == 1) return dom.Common(stop,pair(demands.front())) == stop;
+                  const AncestorIndex& dom, const auto& reaches_scope) {
+    // The header reaches at least one endpoint. If the stop reaches
+    // none, it cannot dominate all those endpoints. A uniform pair
+    // ancestor is the meet of any nonempty subset of the demands.
+    if (!reaches_scope(stop)) return false;
+    if (uniform_ != kAbsent) return dom.Common(stop,uniform_) == stop;
     if (reachable_.empty()) {
       reachable_.resize(order.size(),kAbsent);
       const auto merge = [&](std::uint32_t id, std::uint32_t incoming) {
@@ -234,7 +239,7 @@ class ScopeDemandIndex {
         current = current == kAbsent ? incoming : dom.Common(current,incoming);
       };
       for (const auto& demand : demands) {
-        const auto common = pair(demand);
+        const auto common = dom.Common(demand.declaration.value,demand.capture.value);
         merge(demand.declaration.value,common);
         merge(demand.capture.value,common);
       }
@@ -242,6 +247,7 @@ class ScopeDemandIndex {
       // over actual successors, independently of lexical follow choices.
       for (auto i = order.size(); i-- > 0;) {
         const auto id = order[i];
+        if (!reaches_scope(id)) continue;
         const auto node = graph.Successors({id});
         for (unsigned e = 0; e < node.arc_count; ++e)
           merge(id,reachable_[graph.Arc({node.first_arc.value+e}).target.value]);
@@ -255,6 +261,7 @@ class ScopeDemandIndex {
   void Include(std::uint32_t id, std::uint32_t depth) {
     depth_[id] = std::min(depth_[id], depth);
   }
+  std::uint32_t uniform_ = kAbsent;
   std::pmr::vector<std::uint32_t> depth_, reachable_;
 };
 
@@ -698,7 +705,8 @@ class MethodAnalysisContext::StructuralRecovery final {
       // the unchanged continuation, including those on bypass paths.
       if (suffix_[header].reaches_scope &&
           !scopes_.ConfinedTo(header,node,graph_,std::span(order_).first(exit_),
-                              scope_demands_,dominance_)) return {};
+                              scope_demands_,dominance_,
+                              [&](auto id) { return suffix_[id].reaches_scope; })) return {};
       return ControlNodeId{header};
     };
     auto header = candidate(target);

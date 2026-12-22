@@ -1394,6 +1394,13 @@ void ContinuationLocalScopes() {
     const auto plan = BuildControlSkeleton(view,entries,std::span(demands).first(count));
     VerifyControlSkeleton(view,entries,plan);
     Require(plan.nodes == plain.nodes && plan.edges == plain.edges);
+    // Duplicating the same confinement requirement cannot change a
+    // continuation, including when it forces a mixed-ancestor index.
+    auto repeated = std::vector<ControlScopeDemand>(demands.begin(),demands.begin()+count);
+    repeated.insert(repeated.end(),demands.begin(),demands.begin()+count);
+    const auto again = BuildControlSkeleton(view,entries,repeated);
+    VerifyControlSkeleton(view,entries,again);
+    Require(again.nodes == plain.nodes && again.edges == plain.edges);
   }
 }
 
@@ -1421,11 +1428,15 @@ void SharedTailScope() {
   VerifyControlSkeleton(view, entries, scoped);
   Require(plain.nodes == scoped.nodes && plain.edges == scoped.edges);
   for (unsigned capture : {2U, 3U, 16U, 19U}) {
-    // Adding an unrelated pair forces the indexed proof. The
-    // declaration at 0 must remain visible through its capture.
-    const std::array inside{ControlScopeDemand{{0},{capture}},outside.front()};
-    for (std::size_t count : {1U,2U}) {
-      try { (void)BuildControlSkeleton(view, entries, std::span(inside).first(count)); }
+    // The declaration at 0 must remain visible through its capture.
+    // Compare a single pair, an independent pair forcing the index,
+    // and two demands with the same common ancestor.
+    const ControlScopeDemand pair{{0},{capture}};
+    const std::array mixed{pair,outside.front()};
+    const std::array uniform{pair,ControlScopeDemand{{0},{16}}};
+    using Demands = std::span<const ControlScopeDemand>;
+    for (auto demands : {Demands{&pair,1}, Demands{mixed}, Demands{uniform}}) {
+      try { (void)BuildControlSkeleton(view, entries, demands); }
       catch (const ControlFailure& failure) {
         Require(failure.control.node.node == 16);
         continue;

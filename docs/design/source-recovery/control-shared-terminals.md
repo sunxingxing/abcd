@@ -1149,3 +1149,19 @@ Guards on opposite sides cannot short circuit across the loop even if
 all its initializer expressions have been omitted. As with every other
 guard, commit only after accounting for all incoming transfers. A stale
 or partial entry cannot justify crossing an otherwise opaque projection.
+
+### Lexical confinement of a disputed continuation
+
+The reverse completion sweep already marks whether a physical suffix
+can reach a declaration or capture. When a header reaches an endpoint
+but its candidate continuation reaches none, that continuation cannot
+dominate the pair. Reject the cut before constructing the demand index.
+
+During scope initialization retain the common dominator if all pairs
+have the same one. For every nonempty reachable subset the meet is then
+that same node. Check it directly, without allocating a reachability
+column. Otherwise build the paired endpoint index lazily, ignoring
+successor rows whose suffix has no endpoint. Keep both endpoints of
+each pair even if only one is reachable from the disputed header.
+The scope index, suffix marks, entry set and dominance table belong
+to the same structural recovery invocation.
