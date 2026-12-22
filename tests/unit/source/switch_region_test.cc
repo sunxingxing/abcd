@@ -1258,12 +1258,14 @@ void IndependentPairs() {
   }
 }
 void SharedDefaultLanding() {
-  for (auto shape : {Targets::kDefaultJoin,Targets::kDefaultAfterJoin}) {
-    const auto graph = Graph(1,true,false,4,false,shape);
+  // A query at the outer Phi must not consume the match evidence
+  // needed later for the inner landing with its own miss-edge copies.
+  for (unsigned width : {4U,17U,65U}) for (auto shape : {Targets::kDefaultJoin,Targets::kDefaultAfterJoin}) {
+    const auto graph = Graph(1,true,false,width,false,shape);
     const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
     const auto& proof = *plan.switches;
     const auto& region = proof.regions.front();
-    Check(region.clause_count == 4 && proof.clauses.back().test);
+    Check(region.clause_count == width && proof.clauses.back().test);
     const auto miss = proof.clauses.back().test->miss;
     Check(region.miss_break.has_value() == (shape == Targets::kDefaultAfterJoin));
     Check(!region.tails.empty() && graph.edges[miss.value].target == region.tails.back());

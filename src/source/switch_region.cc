@@ -936,35 +936,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const auto end = *corridors[header].endpoint;
     return end != header && post.Dominates({end},join);
   };
-  const auto feeds_value_join = [&](std::uint32_t root, WorkBlockId join) {
-    if (corridors[join.value].join_use == JoinUse::kNone) return false;
-    const auto target = [&](EdgeId edge) {
-      return corridors[g.edges[edge.value].target.value].destination;
-    };
-    const auto reaches_join_privately = [&](EdgeId edge) {
-      return corridors[g.edges[edge.value].target.value].private_end == join.value;
-    };
-    const auto arm = target(tests[root]->match);
-    if (!arm || *arm == join.value || !dom.Dominates({root}, {*arm})) return false;
-    const bool private_match = reaches_join_privately(tests[root]->match);
-    for (auto at = root;;) {
-      const auto& test = *tests[at];
-      // Separate private arm corridors can deliver their own Phi operands to
-      // the same continuation. Keep those original edges for the ordinary
-      // control and expression proofs instead of requiring one shared body.
-      if (target(test.match) != arm && !(private_match && reaches_join_privately(test.match))) return false;
-      const auto next = test.successor;
-      if (!next) {
-        if (reaches_join_privately(test.miss)) return true;
-        // The last miss can enter a nested selection. Preserve its original
-        // control when the miss owns the entry and normal completion rejoins
-        // the value. Selection recovery still has to prove the arm's effects.
-        const auto entry = g.edges[test.miss.value].target;
-        return edge_dominates(test.miss, {entry.value}) &&
-            post.Dominates({join.value}, {entry.value});
-      }
-      at = *next;
-    }
+  const auto corridor_at = [&](EdgeId edge) -> const DispatchCorridor& {
+    return corridors[g.edges[edge.value].target.value];
   };
   // A discriminant can itself carry a pending method reference. Moving
   // its tests into case labels hides the guard from optional-call recovery,
@@ -1051,9 +1024,35 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // Reference in ordinary control. A dispatch that owns the original
     // conflict still needs switch planning, even when a case produces a value.
     if (!owns_conflict && pending_callee(disc)) continue;
+    // All disputed landings of this dispatch share the same match
+    // prefix. Advance only over proved links. If two destinations differ,
+    // both private corridors must end at the queried join. Remember that
+    // constraint even when the next query starts beyond those matches.
+    const Test* checked = &head;
+    bool distinct_arms = false;
     const auto selection_join = [&](WorkBlockId join) {
-      return !owns_conflict && feeds_value_join(root, join) &&
-          has_selection_use(root, join);
+      if (owns_conflict || corridors[join.value].join_use == JoinUse::kNone) return false;
+      const auto& first_arm = corridor_at(head.match);
+      const auto arm = first_arm.destination;
+      if (!arm || *arm == join.value || !dom.Dominates({root}, {*arm})) return false;
+      if (distinct_arms && first_arm.private_end != join.value) return false;
+      while (checked->successor) {
+        const auto* next = tests[*checked->successor];
+        const auto& other = corridor_at(next->match);
+        if (other.destination != arm) {
+          distinct_arms = true;
+          if (first_arm.private_end != join.value || other.private_end != join.value) return false;
+        }
+        checked = next;
+      }
+      // The last miss may enter a nested selection. Its postdominance
+      // and the downstream use are specific to this landing.
+      if (corridor_at(checked->miss).private_end != join.value) {
+        const auto entry = g.edges[checked->miss.value].target;
+        if (!edge_dominates(checked->miss, {entry.value}) ||
+            !post.Dominates({join.value}, {entry.value})) return false;
+      }
+      return has_selection_use(root, join);
     };
     if (exit && selection_join(*exit)) continue;
     // Neither the first duplicate nor its lexical stop identifies
