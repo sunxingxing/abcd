@@ -2746,6 +2746,14 @@ void AbruptSelections() {
     VerifyForwardControl(graph,scoped);
     ExecutePlan(graph,scoped);
     Check(LocalForwardValueRegions(*scoped.forward_regions).empty());
+    // Both scope endpoints stay in the continuation. Its declaration
+    // does not move into either conditional arm.
+    const ControlScopeDemand outside{{4},{5}};
+    const auto retained = BuildForwardControl(graph,{&outside,1});
+    VerifyForwardControl(graph,retained);
+    ExecutePlan(graph,retained);
+    const auto kept = LocalForwardValueRegions(*retained.forward_regions);
+    Check(kept.size() == 1 && kept.front().blocks.back().value == 4);
   }
   // Adjacent statement regions keep separate completion boundaries.
   // A use beyond the first region must invalidate only that proposal.
@@ -2791,6 +2799,20 @@ void AbruptSelections() {
   VerifyForwardControl(competing,unresolved);
   ExecutePlan(competing,unresolved);
   Check(LocalForwardValueRegions(*unresolved.forward_regions).empty());
+  // Only the subtree containing both scope endpoints can be excluded.
+  // The independent skeleton proof can still reject a crossed predicate.
+  const std::array<ControlScopeDemand,2> scopes{{{{3},{5}},{{4},{6}}}};
+  for (const auto& demand : scopes) {
+    const auto scoped = BuildForwardControl(competing,{&demand,1});
+    VerifyForwardControl(competing,scoped);
+    ExecutePlan(competing,scoped);
+    for (const auto& part : LocalForwardValueRegions(*scoped.forward_regions))
+      Check(part.blocks.back().value == demand.declaration.value);
+  }
+  const auto split = BuildForwardControl(competing,scopes);
+  VerifyForwardControl(competing,split);
+  ExecutePlan(competing,split);
+  Check(LocalForwardValueRegions(*split.forward_regions).empty());
   // The continuation itself can enter the apparent early return.
   // The return remains dominated by 0, but is no longer private.
   auto shared = Graph({{1,2},{3,4},{4,{}},{},{3,5},{}});

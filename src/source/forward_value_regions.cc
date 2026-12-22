@@ -617,6 +617,7 @@ class DecisionBarriers {
 // subtree. Summarize all such intervals in one reverse dominance walk.
 static void IndexAbruptSelections(ControlGraphView view, const Boundaries& boundaries,
     std::span<const ControlNodeId> order, std::span<const std::uint8_t> open,
+    std::span<const std::uint32_t> protected_sites,
     std::span<std::optional<ControlNodeId>> end, std::pmr::memory_resource* memory) {
   const auto& dom = boundaries.entry.nodes;
   const auto& post = boundaries.exit.nodes;
@@ -656,8 +657,9 @@ static void IndexAbruptSelections(ControlGraphView view, const Boundaries& bound
   const auto contained = [&](const Summary& row, std::uint32_t h) {
     return row.low >= dom[h].begin && row.high < dom[h].end;
   };
-  // A child with a non-source terminal or an edge leaving D(h) cannot
-  // stay inside the interval. Otherwise prefer a live value continuation.
+  // A child with a protected site, a non-source terminal or an edge
+  // leaving D(h) cannot stay inside the interval. Otherwise prefer
+  // a live value continuation.
   const auto priority = [&](std::uint32_t j, std::uint32_t h) {
     return rows[j].blocked || !contained(rows[j],h) ? 2 : int(live(j));
   };
@@ -674,6 +676,11 @@ static void IndexAbruptSelections(ControlGraphView view, const Boundaries& bound
   for (auto it = order.rbegin(); it != order.rend(); ++it) {
     const auto id = it->value;
     auto& row = rows[id];
+    // This column still holds point marks, before prefix accumulation.
+    // A protected descendant can remain in the exclusive continuation.
+    // In any other child it rules out the entire abrupt envelope.
+    if (!protected_sites.empty() && protected_sites[dom[id].begin + 1])
+      row.blocked = true;
     if (!view.Successors(*it).arc_count) {
       const auto node = view.Node(*it);
       if (node.IsSourceTerminal() && ControlCompletions(node).AllowsLinearRegion(node))
@@ -823,7 +830,8 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
       end[h] = ControlNodeId{j->value};
   }
   if (normal_envelopes)
-    IndexAbruptSelections(view,boundaries,std::span(order).subspan(2),open_join,end,&scratch);
+    IndexAbruptSelections(view,boundaries,std::span(order).subspan(2),open_join,
+                          protected_prefix,end,&scratch);
   std::vector<std::uint32_t>().swap(boundaries.incoming);
   for (std::size_t i = 2; i <= size + 1; ++i) {
     const auto join = end[order[i].value];
