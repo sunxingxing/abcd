@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <array>
 #include "../../../src/source/switch_region.h"
 #include "../../../src/source/loop_forest.h"
@@ -40,6 +41,7 @@ enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kNestedSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
   kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kBodyLoops, kSiblingLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
+  kKeyedReturn, kBreakDiamond,
   kDefaultJoin, kDefaultAfterJoin, kMixedJoins, kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
@@ -82,18 +84,21 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
   const bool value_miss = shared_miss && copies;
   const bool breaking = targets == Targets::kOuterBreak;
   const bool shared_terminal = targets == Targets::kSharedTerminal;
-  const bool terminal = targets == Targets::kTerminalArm || shared_terminal;
+  const bool keyed_return = targets == Targets::kKeyedReturn;
+  const bool diamond = targets == Targets::kBreakDiamond;
+  const bool terminal = targets == Targets::kTerminalArm || shared_terminal || keyed_return;
   std::optional<std::size_t> bypass;
-  if (shared_terminal && external_entry) {
+  if ((shared_terminal || keyed_return || diamond) && external_entry) {
     op(abc::Opcode::kLDA_V8);
     byte(3);
     bypass = jump(abc::Opcode::kJEQZ_IMM16);
   }
-  const bool enclosing = targets == Targets::kOuterContinue || breaking || terminal;
+  const bool enclosing = targets == Targets::kOuterContinue || breaking || terminal || diamond;
   std::vector<std::size_t> outer_breaks;
   const bool repeated = targets == Targets::kRepeatedLoopExit;
   if (enclosing) op(abc::Opcode::kDEBUGGER);
   const auto outer = code.size();
+  std::vector<std::size_t> private_breaks;
   const auto loop = [&] {
     const auto header = code.size();
     op(abc::Opcode::kLDA_V8);
@@ -105,7 +110,22 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       op(abc::Opcode::kSTRICTNOTEQ_IMM8_V8);
       byte(0);
       byte(3);
-      if (breaking) outer_breaks.push_back(jump(abc::Opcode::kJEQZ_IMM16));
+      if (diamond) {
+        backward(abc::Opcode::kJEQZ_IMM16,header);
+        // Both arms end in the same switch break. A shared prefix
+        // after the diamond still belongs to this activation.
+        op(abc::Opcode::kLDA_V8);
+        byte(3);
+        const auto right = jump(abc::Opcode::kJEQZ_IMM16);
+        op(abc::Opcode::kDEBUGGER);
+        const auto join = jump(abc::Opcode::kJMP_IMM16);
+        bind(right,code.size());
+        op(abc::Opcode::kDEBUGGER);
+        bind(join,code.size());
+        if (bypass && private_breaks.empty()) bind(*bypass,code.size());
+        op(abc::Opcode::kDEBUGGER);
+        private_breaks.push_back(jump(abc::Opcode::kJMP_IMM16));
+      } else if (breaking) outer_breaks.push_back(jump(abc::Opcode::kJEQZ_IMM16));
       else backward(abc::Opcode::kJEQZ_IMM16,outer);
     }
     std::optional<std::size_t> alternate;
@@ -119,7 +139,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       byte(3);
       alternate = jump(abc::Opcode::kJEQZ_IMM16);
     }
-    backward(abc::Opcode::kJMP_IMM16,header);
+    if (!diamond) backward(abc::Opcode::kJMP_IMM16,header);
     if (alternate) bind(*alternate,code.size());
     bind(leave,code.size());
   };
@@ -309,6 +329,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       const bool single = shared_terminal && width == 6;
       const bool keyed = shared_terminal && width == 14;
       Check(count == 1 && (single || keyed || width == (shared_terminal ? 13U : terminal ? 10U : 9U)));
+      const auto terminal_entry = code.size();
+      if (keyed_return && bypass) bind(*bypass,terminal_entry);
       if (terminal) {
         // Four private prefixes feed two intermediate joins and then
         // one return/throw decision. No path returns to the dispatch.
@@ -354,6 +376,11 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
           loop();
           op(abc::Opcode::kDEBUGGER);
         }
+        if (keyed_return && match == matches.back()) {
+          op(abc::Opcode::kLDA_V8);
+          byte(3);
+          backward(abc::Opcode::kJEQZ_IMM16,terminal_entry);
+        }
         transfers.push_back(jump(abc::Opcode::kJMP_IMM16));
       }
       unsigned cursor = 0;
@@ -374,6 +401,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         op(abc::Opcode::kDEBUGGER);
       }
       for (auto edge : completions) bind(edge,code.size());
+      for (auto edge : private_breaks) bind(edge,code.size());
       if (!breaking) bind(miss,code.size());
       if (enclosing) {
         op(abc::Opcode::kLDA_V8);
@@ -840,6 +868,31 @@ void EnclosingLoopBreaks() {
     auto bad = plan;
     bad.switches = stale;
     Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph,bad)));
+  }
+}
+void MultipleLoopCompletions() {
+  for (bool split : {false,true}) for (auto shape : {Targets::kKeyedReturn,Targets::kBreakDiamond}) {
+    const auto width = shape == Targets::kKeyedReturn ? 10U : 9U;
+    const auto graph = Graph(1,false,split,width,false,shape);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(plan.loops.size() == 3 && proof.regions.size() == 1);
+    const auto& region = proof.regions.front();
+    Check(region.follow && !region.enclosing_exit && region.clause_count == width);
+    if (shape == Targets::kKeyedReturn) {
+      const auto body = proof.clauses.back().body;
+      Check(body && std::ranges::any_of(proof.ports,[&](const auto& port) {
+        return port.kind == SwitchPortKind::kFallThrough &&
+            graph.edges[port.edge.value].target == body;
+      }));
+    }
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+    const auto crossed = Graph(1,false,split,width,false,shape,OperandOrder::kLeft,false,true);
+    bool refused = false;
+    try { (void)BuildSwitchControl(crossed,UnrelatedConflict()); }
+    catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
+    Check(refused);
   }
 }
 void ClosedSwitchLoops() {
@@ -1557,6 +1610,7 @@ int main() {
   MultipleCompletions();
   TerminalCaseScope();
   EnclosingLoopBreaks();
+  MultipleLoopCompletions();
   ClosedSwitchLoops();
   HeaderEntries();
   SiblingLoopLandings();
