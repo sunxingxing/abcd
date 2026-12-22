@@ -686,6 +686,22 @@ does not change the generated source. Keep each ABC's trace separate.
   an accounting defect. A new forwarded reference can appear after
   the guard pass. These fields establish local proof outcomes, not
   irreducibility or a unique cause in earlier CFG analysis.
+* `guard_list` and `guard_site` identify the most recent rejected
+  sibling-list attempt for this target. A declaration that would move
+  without a scope proof is `binding`. An already owned suffix, a
+  conflicting projection or a rewritten action is recorded separately.
+  For `depth` the witness is the containing list, since the proposed
+  height belongs to the whole miss path.
+* `fallthrough` and `fallthrough_site` describe a strict dispatch
+  candidate at the innermost labelled block. Distinguish the selector,
+  miss completion, key identity, case action, physical arm transfer,
+  adjacency and reference census. The site is the original statement
+  ID of the disputed test, action or region. Do not propagate this
+  failure to other labels solely because they enclose this block.
+* `none` with site `-1` means no recorded refusal for that attempt
+  type. A different proposal may still have failed or succeeded.
+  Compare evidence by physical method, owner and statement within one
+  build. Statement IDs do not identify the same code across builds.
 
 ## Nested continuation proofs and layout selection
 

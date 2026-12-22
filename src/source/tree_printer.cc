@@ -3710,11 +3710,16 @@ class TreePrinter {
         case Guard::kComplete: reason = "complete"; break;
       }
       std::fprintf(stderr, "abcd.exit method=%u owner=%u stmt=%u label=%u offset=%zu "
-          "guard=%s required=%u staged=%u group=%lld joint=%u remaining=%lld\n",
+          "guard=%s required=%u staged=%u group=%lld joint=%u remaining=%lld "
+          "guard_list=%s guard_site=%lld fallthrough=%s fallthrough_site=%lld\n",
           Tree().method.value, Tree().owner.value, at.id.value, node.label->value, written_,
           reason, evidence.required, evidence.staged,
           evidence.group ? static_cast<long long>(evidence.group->value) : -1LL,
-          evidence.joint, evidence.remaining);
+          evidence.joint, evidence.remaining,
+          evidence.guard_list.reason.data(),
+          evidence.guard_list.witness ? static_cast<long long>(evidence.guard_list.witness->value) : -1LL,
+          evidence.fallthrough.reason.data(),
+          evidence.fallthrough.witness ? static_cast<long long>(evidence.fallthrough.witness->value) : -1LL);
 #endif
       Label(*node.label); Append(": ");
     }
