@@ -1078,17 +1078,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       return has_selection_use(root, join);
     };
     if (exit && selection_join(*exit)) continue;
-    // Neither the first duplicate nor its lexical stop identifies
-    // the last of several local landings. Discover all dominated joins
-    // from the original edges, including when abrupt arms hide the
-    // postdominator. Only an external stop can supply missing context.
-    if (!exit && owns_conflict) {
-      const auto stop = seed.control.current.stop;
-      if (stop && stop->origin == ControlOriginKind::kBlock && stop->source < n &&
-          !dom.Dominates({root},{stop->source}) && !dom.Dominates({stop->source},{root}) &&
-          forest.owners[stop->source] == scope)
-        exit = WorkBlockId{stop->source};
-    }
+    const auto external_boundary = [&](std::uint32_t id) {
+      return forest.owners[id] == scope && !dom.Dominates({root},{id}) &&
+             !dom.Dominates({id},{root});
+    };
     const auto region = static_cast<std::uint32_t>(v.proof.regions.size()),
                first = static_cast<std::uint32_t>(v.proof.clauses.size());
     // Append disjoint ownership runs to the existing traversal buffer.
@@ -1125,19 +1118,26 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           claim(miss, {});
           miss = g.edges[g.blocks[miss].first_edge.value].target.value;
         }
-        // A private return/throw can hide the surrounding continuation
-        // from postdominance. A direct final miss (modulo the private
-        // corridor above) supplies a physical boundary even then. Never
-        // infer one from a side entrance into an arbitrary case action.
-        // The ownership walk must still close every local landing and
-        // reject a second external target. In particular, a diagnostic
-        // stop alone is insufficient evidence for lifting keyed actions.
-        if ((!follow || follow->value >= n) && (!exit || exit->value == miss) &&
-            corridors[miss].incoming > 1 && forest.owners[miss] == scope &&
-            !dom.Dominates({root},{miss}) && !dom.Dominates({miss},{root}) &&
-            !v.proof.blocks[miss] && !selection_join(WorkBlockId{miss})) {
-          exit = WorkBlockId{miss};
-          outer_join = true;
+        // Abrupt arms can leave only a virtual postdominator. The first
+        // physical boundary of a private default outranks a lexical stop
+        // reported by an unrelated collision. Unlike the inert prefix,
+        // the straight-line actions up to that boundary are NOT claimed
+        // here: the default retains their effects and edge programs.
+        if (!exit && (!follow || follow->value >= n)) {
+          const auto end = corridors[miss].private_end;
+          if (end && corridors[*end].incoming > 1 && external_boundary(*end) &&
+              !v.proof.blocks[*end] && !selection_join(WorkBlockId{*end})) {
+            exit = WorkBlockId{*end};
+            outer_join = true;
+          }
+        }
+        // An external stop cannot occur inside a private, single-input
+        // miss prefix. Consult it last and never use it to justify lifts.
+        if (!exit && owns_conflict) {
+          const auto stop = seed.control.current.stop;
+          if (stop && stop->origin == ControlOriginKind::kBlock && stop->source < n &&
+              external_boundary(stop->source))
+            exit = WorkBlockId{stop->source};
         }
         if (!exit || miss != exit->value) {
           // A default owns a non-test block. No other region can own it.

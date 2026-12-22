@@ -42,7 +42,7 @@ enum class Targets {
   kAbruptCase, kAbruptDefault, kSideEntry, kSelectorChange, kNestedSideEntry, kDeepSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
   kLoopInSuffix, kRepeatedLoopExit, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins, kLandingRuns,
   kKeyedRuns, kKeyedMissFirst, kKeyedMissSecond, kBodyLoops, kSiblingLoops, kOuterContinue, kOuterBreak, kTerminalArm, kSharedTerminal,
-  kKeyedReturn, kBreakDiamond, kIndependentReturns, kOuterMissReturns,
+  kKeyedReturn, kBreakDiamond, kIndependentReturns, kOuterMissReturns, kOuterDefaultReturns,
   kDefaultJoin, kDefaultAfterJoin, kMixedJoins, kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
@@ -81,6 +81,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     code[back + 1] = distance & 255;
     code[back + 2] = distance >> 8;
   };
+  const bool outer_default = targets == Targets::kOuterDefaultReturns;
+  const bool outer_returns = outer_default || targets == Targets::kOuterMissReturns;
   const bool shared_miss = targets == Targets::kDefaultJoin || targets == Targets::kDefaultAfterJoin;
   const bool value_miss = shared_miss && copies;
   const bool breaking = targets == Targets::kOuterBreak;
@@ -202,7 +204,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     std::optional<std::size_t> outside;
     const bool change = targets == Targets::kSelectorChange;
     if (change || (targets == Targets::kSideEntry && i == count / 2) || (special && external_entry) ||
-        ((shared_miss || targets == Targets::kOuterMissReturns || targets == Targets::kIndependentReturns || targets == Targets::kWeightedJoins || targets == Targets::kMixedJoins) && external_entry) || targets == Targets::kBypassReverse) {
+        ((shared_miss || outer_returns || targets == Targets::kIndependentReturns || targets == Targets::kWeightedJoins || targets == Targets::kMixedJoins) && external_entry) || targets == Targets::kBypassReverse) {
       op(abc::Opcode::kLDA_V8);
       byte(3);
       outside = jump(abc::Opcode::kJEQZ_IMM16);
@@ -262,6 +264,14 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       continue;
     }
     if (targets == Targets::kSiblingLoops && copies) op(abc::Opcode::kDEBUGGER);
+    if (outer_default) {
+      // Only the miss calls the parameter. The outer bypass and the
+      // normal cases must enter the continuation after this call.
+      op(abc::Opcode::kLDA_V8);
+      byte(3);
+      op(abc::Opcode::kCALLARG0_IMM8);
+      byte(0);
+    }
     const auto miss = jump(abc::Opcode::kJMP_IMM16);
     if (change) {
       Check(count == 1 && width >= 4 && order == OperandOrder::kSharedPair);
@@ -500,7 +510,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
       continue;
     }
-    if (targets == Targets::kIndependentReturns || targets == Targets::kOuterMissReturns) {
+    if (targets == Targets::kIndependentReturns || outer_returns) {
       // Interleaved keys share two separate returns and the normal miss.
       // Neither the key order nor the order of terminal blocks constrains
       // which of these independent joins can become the follow.
@@ -518,9 +528,13 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         op(abc::Opcode::kRETURN);
       }
       for (auto edge : arrivals[0]) bind(edge,code.size());
-      if (outside && targets == Targets::kOuterMissReturns) bind(*outside,code.size());
+      if (outside && outer_returns) bind(*outside,code.size());
       bind(miss,code.size());
       op(abc::Opcode::kDEBUGGER);
+      if (outer_default) {
+        const auto later = jump(abc::Opcode::kJMP_IMM16);
+        bind(later,code.size());
+      }
       continue;
     }
     if (targets == Targets::kJoinForest) {
@@ -1384,6 +1398,31 @@ void IndependentReturnLandings() {
       Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(bypass,shared)));
       VerifiedTree(bypass,shared,Take<EvaluationPlan>(BuildEvaluationPlan(bypass)));
     }
+    const auto action = Graph(1,rotate,split,12,false,Targets::kOuterDefaultReturns,
+                              OperandOrder::kLeft,false,true);
+    const auto plan_with_action = BuildSwitchControl(action,UnrelatedConflict());
+    const auto& layout = *plan_with_action.switches;
+    Check(layout.regions.size() == 1);
+    const auto& outer = layout.regions.front();
+    Check(outer.shared_follow && outer.follow && !layout.blocks[outer.follow->value]);
+    Check(outer.clause_count == 13 && outer.tails.size() == 2 && !outer.miss_break);
+    const auto& fallback = layout.clauses.back();
+    Check(!fallback.test && fallback.body && fallback.body != outer.follow);
+    CheckInteriorConflicts(action,layout);
+    // A lexical stop one block downstream cannot displace the actual
+    // boundary or pull the shared action into the private default.
+    const auto& boundary = action.blocks[outer.follow->value];
+    Check(boundary.edge_count == 1);
+    auto seed = UnrelatedConflict();
+    seed.control.node.origin = ControlOriginKind::kBlock;
+    seed.control.node.source = outer.tails.back().value;
+    seed.control.current.stop = seed.control.node;
+    seed.control.current.stop->source = action.edges[boundary.first_edge.value].target.value;
+    const auto replay = BuildSwitchControl(action,seed);
+    Check(replay.switches->regions == layout.regions && replay.switches->blocks == layout.blocks &&
+          replay.switches->clauses == layout.clauses && replay.switches->ports == layout.ports);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(action,replay)));
+    VerifiedTree(action,replay,Take<EvaluationPlan>(BuildEvaluationPlan(action)));
     // Moving that same bypass into a private return must still fail.
     const auto crossed = Graph(1,rotate,split,12,false,Targets::kIndependentReturns,
                                OperandOrder::kLeft,false,true);
