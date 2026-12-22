@@ -2945,6 +2945,62 @@ void CheckForwardedExits() {
   const auto text = Print(t);
   Check(text.find("finally") != std::string::npos && text.find("exit2") == std::string::npos);
   {
+    // Both exits have already left the same try/finally. Execute the
+    // member access, argument read, call and return once on either path.
+    auto copies = t;
+    copies.names = {u"cleanup",u"key"};
+    copies.children = {{1},{2},{17},{4},{3},{18},{5},{6},{7},{10},{11},{12},{14},{15}};
+    copies.statements[1].statement = BlockStmt{{2},1,3,LabelId{0}};
+    copies.statements[2].statement = BlockStmt{{3},4,3,LabelId{1}};
+    for (unsigned i : {3U,8U,9U,13U,16U})
+      std::get<BlockStmt>(copies.statements[i].statement).first_child += 2;
+    for (unsigned j : {0U,1U}) {
+      const auto base = 2+6*j;
+      copies.expressions.insert(copies.expressions.end(),{
+          {ThisExpr{{0}},{0}}, {MemberExpr{{base},NameId{0}},{0}},
+          {ThisExpr{{0}},{0}}, {MemberExpr{{base+2},NameId{1}},{0}},
+          {CallExpr{{base+1},{j,1},CallReference::kMember},{0}},
+          {TreeLiteral{BooleanLiteral{false}},{0}}});
+      copies.arguments.push_back({base+3});
+      copies.statements.push_back({ExpressionStmt{{base+4}},{0}});
+      copies.statements[4+j].statement = ReturnStmt{ExprId{base+5}};
+    }
+    const auto shared = Plan(copies);
+    Check(shared.statements[18].branch == ReadableBranch::kSharedCompletion &&
+          shared.statements[5].branch == ReadableBranch::kSharedCompletion &&
+          shared.statements[3].omit_label && shared.continuation[15] == StmtId{2});
+    const auto printed = Print(copies);
+    const auto call = printed.find("this.cleanup(this.key)");
+    Check(call != std::string::npos && printed.rfind("this.cleanup(this.key)") == call &&
+          printed.find("finally") < call);
+    const auto reject = [](const FunctionTree& tree) {
+      Check(Plan(tree).statements[18].branch != ReadableBranch::kSharedCompletion);
+    };
+    auto different = copies;
+    different.expressions[8].expression = TreeLiteral{NullLiteral{}};
+    reject(different);
+    different = copies;
+    std::get<MemberExpr>(different.expressions[11].expression).key = NameId{0};
+    reject(different);
+    different = copies;
+    std::get<CallExpr>(different.expressions[12].expression).reference = CallReference::kValue;
+    reject(different);
+    different = copies;
+    different.expressions[13].expression = TreeLiteral{BooleanLiteral{true}};
+    reject(different);
+    different = copies;
+    different.children.insert(different.children.begin()+2,StmtId{19});
+    different.statements.push_back({DebuggerStmt{},{0}});
+    ++std::get<BlockStmt>(different.statements[1].statement).child_count;
+    for (unsigned i : {2U,3U,8U,9U,13U,16U})
+      ++std::get<BlockStmt>(different.statements[i].statement).first_child;
+    reject(different);
+    Inputs projected(copies);
+    projected.b.replacements[10] = ExprId{0};
+    Check(BuildReadableStatements(copies,projected.b,projected.n,projected.l,nullptr)
+              .statements[18].branch != ReadableBranch::kSharedCompletion);
+  }
+  {
     // The middle label is reached both from the protected region and
     // from the synthetic end of the debugger moved into the inner arm.
     // Both transfers must be threaded to the same live outer label.
