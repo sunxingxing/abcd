@@ -10,7 +10,7 @@ using u32 = std::uint32_t;
 using u64 = unsigned long long;
 struct RegisterState {
   u64 x0 = 0xabcd1234cafe8123ull, x1 = 0x0123456789abcdefull, x2 = 0, x3 = 16,
-      x4 = 16, sp = 128;
+      x4 = 16, x19 = 19, x20 = 20, x29 = 29, x30 = 30, sp = 128;
   std::array<unsigned char, 128> memory{};
   unsigned accesses = 0;
   int fault = -1;
@@ -50,7 +50,9 @@ using Procedure = void (*)(RegisterState&);
 void compare(Procedure run) {
   RegisterState state;
   run(state);
-  if (state.sp != 128) std::abort();
+  if (state.sp != 128 || state.x19 != 19 || state.x20 != 20 ||
+      state.x29 != 29 || state.x30 != 30)
+    std::abort();
   u64 result[]{state.x0, state.x1, state.x2, state.x3 - 16};
   if (std::fwrite(result, 8, 4, stdout) != 4 ||
       std::fwrite(state.memory.data(), 1, 48, stdout) != 48)

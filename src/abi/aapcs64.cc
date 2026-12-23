@@ -3,63 +3,190 @@
 
 #include "abcd/abi/aapcs64.h"
 
+#include <algorithm>
+#include <array>
 #include <limits>
+#include <map>
+#include <utility>
+
 namespace abcd::abi {
-std::string_view Aapcs64Leaf::Transfer(const native::Operation& operation,
-                                       const native::RegisterRoles& roles,
-                                       std::int64_t& stack) {
-  using native::Op;
-  if (operation.op == Op::kReturn && stack != 0) return "unbalanced_stack";
-  const auto& access = operation.memory;
-  if (access.stack || operation.op == Op::kAdjustStack) {
-    using Bounds = std::numeric_limits<std::int64_t>;
-    if (stack % 16) return "unaligned_stack_access";
-    const auto delta = operation.displacement;
-    if ((delta < 0 && stack < Bounds::min() - delta) ||
-        (delta > 0 && stack > Bounds::max() - delta))
-      return "stack_offset_overflow";
-    const auto adjusted = stack + delta;
-    if (access.Writeback() || operation.op == Op::kAdjustStack) {
-      if (adjusted > 0) return "stack_above_entry";
-      if (adjusted % 16) return "unaligned_stack_adjustment";
-    }
-    if (access.stack) {
-      if ((operation.op != Op::kLoad && operation.op != Op::kStore) ||
-          (access.bits != 8 && access.bits != 16 && access.bits != 32 &&
-           access.bits != 64))
-        return "unsupported_stack_access";
-      const auto span = (access.bits / 8) * (access.pair ? 2 : 1);
-      const auto start =
-          access.mode == native::AddressMode::kPostIndex ? stack : adjusted;
-      const auto active =
-          access.mode == native::AddressMode::kPreIndex ? adjusted : stack;
-      if (start < active) return "below_stack_pointer";
-      if (start > Bounds::max() - span) return "stack_range_overflow";
-    }
-    if (access.Writeback() || operation.op == Op::kAdjustStack)
-      stack = adjusted;
+using native::Op;
+using Offset = std::int64_t;
+struct Aapcs64Leaf::State::Saves {
+  // Distinct entry values cannot both occupy the same aligned doubleword.
+  std::map<Offset, unsigned> origins;
+  std::array<std::size_t, 32> counts{};
+};
+
+Aapcs64Leaf::State::Saves& Aapcs64Leaf::State::Edit() {
+  // States are local to one synchronous solve. Never edit a predecessor.
+  if (!slots)
+    slots = std::make_shared<Saves>();
+  else if (slots.use_count() != 1)
+    slots = std::make_shared<Saves>(*slots);
+  return *slots;
+}
+
+bool Aapcs64Leaf::State::Matches(Offset start, unsigned id) const {
+  if (!slots) return false;
+  auto it = slots->origins.find(start);
+  return it != slots->origins.end() && it->second == id;
+}
+
+void Aapcs64Leaf::State::Invalidate(Offset start, Offset end) {
+  if (!slots || start >= end || start >= 0) return;
+  // Each tracked interval occupies exactly 8 aligned bytes.
+  const auto first = start & ~Offset{7};
+  const auto it = slots->origins.lower_bound(first);
+  if (it == slots->origins.end() || it->first >= end) return;
+  auto& saves = Edit();
+  auto pos = saves.origins.lower_bound(first);
+  while (pos != saves.origins.end() && pos->first < end) {
+    --saves.counts[pos->second];
+    pos = saves.origins.erase(pos);
   }
-  if (operation.op == Op::kReturn)
-    return operation.bits == 64 && operation.left == roles.link
-               ? ""
-               : "nonstandard_return";
-  if (operation.op == Op::kNop || operation.op == Op::kAdjustStack ||
-      native::Branch(operation.op))
+  if (saves.origins.empty()) slots.reset();
+}
+
+native::JoinResult Aapcs64Leaf::Join(State& previous, const State& incoming) {
+  if (previous.offset != incoming.offset)
+    return {false, "inconsistent_stack_join"};
+  bool changed = (incoming.dirty & ~previous.dirty) != 0;
+  previous.dirty |= incoming.dirty;
+  if (!previous.slots || previous.slots == incoming.slots) return {changed};
+  if (!incoming.slots) {
+    previous.slots.reset();
+    return {true};
+  }
+  const auto missing = [&](const auto& item) {
+    return !incoming.Matches(item.first, item.second);
+  };
+  const auto& before = previous.slots->origins;
+  if (std::none_of(before.begin(), before.end(), missing)) return {changed};
+  auto next = std::make_shared<State::Saves>(*previous.slots);
+  auto& saves = *next;
+  std::erase_if(saves.origins, [&](const auto& item) {
+    if (!missing(item)) return false;
+    --saves.counts[item.second];
+    return true;
+  });
+  previous.slots = saves.origins.empty() ? nullptr : std::move(next);
+  return {true};
+}
+
+namespace {
+struct StackAccess {
+  Offset next;
+  Offset start = 0;
+  Offset end = 0;
+};
+std::string_view Locate(const native::Operation& op, Offset stack,
+                        StackAccess& location) {
+  const auto& access = op.memory;
+  using Bounds = std::numeric_limits<Offset>;
+  if (stack % 16) return "unaligned_stack_access";
+  const auto delta = op.displacement;
+  if ((delta < 0 && stack < Bounds::min() - delta) ||
+      (delta > 0 && stack > Bounds::max() - delta))
+    return "stack_offset_overflow";
+  const auto adjusted = stack + delta;
+  if (access.Writeback() || op.op == Op::kAdjustStack) {
+    if (adjusted > 0) return "stack_above_entry";
+    if (adjusted % 16) return "unaligned_stack_adjustment";
+    location.next = adjusted;
+  }
+  if (!access.stack) return {};
+  if ((op.op != Op::kLoad && op.op != Op::kStore) ||
+      (access.bits != 8 && access.bits != 16 && access.bits != 32 &&
+       access.bits != 64))
+    return "unsupported_stack_access";
+  const auto span = (access.bits / 8) * (access.pair ? 2 : 1);
+  location.start =
+      access.mode == native::AddressMode::kPostIndex ? stack : adjusted;
+  const auto active =
+      access.mode == native::AddressMode::kPreIndex ? adjusted : stack;
+  if (location.start < active) return "below_stack_pointer";
+  if (location.start > Bounds::max() - span) return "stack_range_overflow";
+  location.end = location.start + span;
+  return {};
+}
+}  // namespace
+std::string_view Aapcs64Leaf::Transfer(const native::Operation& op,
+                                       const native::RegisterRoles& roles,
+                                       State& state) {
+  if (roles.size > 32) return "invalid_register_roles";
+  if (op.op == Op::kReturn) {
+    if (op.bits != 64 || op.left != roles.link) return "nonstandard_return";
+    if (state.offset != 0) return "unbalanced_stack";
+    if (state.dirty) return "unrestored_register";
     return {};
-  auto write = [&](unsigned id) -> std::string_view {
-    if (id == roles.link) return "link_register_modified";
+  }
+  if (op.op == Op::kNop || native::Branch(op.op)) return {};
+  if (op.op == Op::kStackAddress && op.dst != roles.frame)
+    return "stack_pointer_operand";
+  const auto& access = op.memory;
+  StackAccess location{state.offset};
+  if (access.stack || op.op == Op::kAdjustStack) {
+    if (auto error = Locate(op, state.offset, location); !error.empty())
+      return error;
+  }
+  const bool pre =
+      access.stack && access.mode == native::AddressMode::kPreIndex;
+  if (pre && location.next > state.offset)
+    state.Invalidate(state.offset, location.next);
+  const auto protected_id = [&](unsigned id) {
+    return id == roles.link ||
+           (id >= roles.first_preserved && id <= roles.last_preserved);
+  };
+  const auto full = access.stack && access.bits == 64 && op.bits == 64 &&
+                    location.start % 8 == 0;
+  auto write = [&](unsigned id, Offset from, bool reload) -> std::string_view {
     if (id == roles.platform) return "platform_register_modified";
-    if (id >= roles.first_preserved && id <= roles.last_preserved)
-      return "preserved_register_modified";
+    if (!protected_id(id)) return {};
+    const auto bit = std::uint32_t{1} << id;
+    if (reload && full && state.Matches(from, id))
+      state.dirty &= ~bit;
+    else {
+      if (!state.slots || !state.slots->counts[id])
+        return id == roles.link ? "link_register_modified"
+                                : "preserved_register_modified";
+      state.dirty |= bit;
+    }
     return {};
   };
-  if (operation.memory.Writeback() && !operation.memory.stack) {
-    if (auto reason = write(operation.left); !reason.empty()) return reason;
+  if (access.Writeback() && !access.stack) {
+    if (auto error = write(op.left, 0, false); !error.empty()) return error;
   }
-  if (operation.op == Op::kLoad && operation.memory.pair) {
-    if (auto reason = write(operation.right); !reason.empty()) return reason;
+  if (op.op == Op::kStore) {
+    if (!access.stack)
+      state.slots.reset();
+    else {
+      state.Invalidate(location.start, location.end);
+      const auto save = [&](unsigned id, Offset at) {
+        if (full && at < 0 && protected_id(id) &&
+            !(state.dirty & (std::uint32_t{1} << id))) {
+          auto& slots = state.Edit();
+          slots.origins.emplace(at, id);
+          ++slots.counts[id];
+        }
+      };
+      save(op.dst, location.start);
+      if (access.pair) save(op.right, location.start + access.bits / 8);
+    }
+  } else if (op.op != Op::kAdjustStack) {
+    if (auto error = write(op.dst, location.start, op.op == Op::kLoad);
+        !error.empty())
+      return error;
+    if (access.pair) {
+      if (auto error = write(op.right, location.start + access.bits / 8, true);
+          !error.empty())
+        return error;
+    }
   }
-  if (operation.op == Op::kStore || operation.dst == roles.zero) return {};
-  return write(operation.dst);
+  // A post-index load observes the old frame before its slots expire.
+  if (!pre && location.next > state.offset)
+    state.Invalidate(state.offset, location.next);
+  state.offset = location.next;
+  return {};
 }
 }  // namespace abcd::abi

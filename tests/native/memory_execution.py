@@ -25,6 +25,11 @@ def execute():
         "str wzr,[x3]\nldr xzr,[x3]\nldrb w1,[x3]",
         "str x0,[x3,#8]\nldr x0,[x3,#8]",
         "str x0,[x3]\nldr x3,[x3]\nmov x2,x3\nmov x3,x4",
+        "stp x29,x30,[sp,#-16]!\nmov x29,sp\nmov x30,x0\nadd x0,x30,x1\nldp x29,x30,[sp],#16",
+        "stp x19,x20,[sp,#-16]!\nmov w19,w1\nmov x20,x0\nadd x0,x20,x19\nldp x19,x20,[sp],#16",
+        "str x19,[sp,#-16]!\nmov x19,x1\nmov x2,x19\nldr x19,[sp],#16",
+        "str x19,[sp,#-16]!\nsub sp,sp,#16\nmov x19,x0\nldr x19,[sp,#16]!\nadd sp,sp,#16",
+        "sub sp,sp,#16\nstr x19,[sp],#-16\nmov x19,x0\nldr x19,[sp,#16]\nadd sp,sp,#32",
     ]
     root = cli.root
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
@@ -34,8 +39,9 @@ def execute():
     setup = [".text", ".global _start", "_start:", "adr x20,results", "mov x21,sp"]
     for i in range(len(bodies)):
         setup.extend(["ldr x0,=0xabcd1234cafe8123", "ldr x1,=0x0123456789abcdef",
-                      "mov x2,#0", "add x3,x20,#48", "mov x4,x3", f"bl memory{i}",
-                      "cmp sp,x21", "b.ne fail", "sub x3,x3,x4",
+                      "mov x19,#19", "mov x29,#29", "mov x2,#0", "add x3,x20,#48", "mov x4,x3", f"bl memory{i}",
+                      "cmp sp,x21", "b.ne fail", "cmp x19,#19", "b.ne fail",
+                      "cmp x29,#29", "b.ne fail", "sub x3,x3,x4",
                       "stp x0,x1,[x20]", "stp x2,x3,[x20,#16]", "add x20,x20,#80"])
     setup.extend(["mov x0,#1", "adr x1,results", f"mov x2,#{len(bodies)*80}", "mov x8,#64",
                   "svc #0", "mov x0,#0", "b exit", "fail:", "mov x0,#1",
@@ -98,6 +104,37 @@ int main(){
     print("Memory differential:", len(bodies), "functions")
 
 
+def path_oracle(valid, invalid):
+    # Enumerate both paths concretely using distinguishable sentinel bytes.
+    # The independent oracle never merges facts and knows no ABI solver state.
+    original = bytes(range(1, 9))
+    writes = [
+        ("nop", None, b""),
+        ("str x19,[sp]", 0, original),
+        ("str x19,[sp,#8]", 8, original),
+        ("str xzr,[sp]", 0, bytes(8)),
+        ("strb wzr,[sp,#7]", 7, bytes(1)),
+        ("sturh wzr,[sp,#7]", 7, bytes(2)),
+        ("str wzr,[sp,#12]", 12, bytes(4)),
+    ]
+
+    def restored(action, offset):
+        _, start, data = action
+        frame = bytearray(original * 2)
+        if start is not None:
+            frame[start:start+len(data)] = data
+        return frame[offset:offset+8] == original
+
+    for left in writes:
+        for right in writes:
+            for offset in (0, 8):
+                safe = restored(left, offset) and restored(right, offset)
+                body = ("stp x19,x19,[sp,#-16]!\ncbz x0,1f\n"
+                        f"{left[0]}\nb 2f\n1: {right[0]}\n"
+                        f"2: mov x19,x0\nldr x19,[sp,#{offset}]\nadd sp,sp,#16\nret")
+                (valid if safe else invalid).append(body)
+
+
 def check_paths():
     valid = [
         "sub sp,sp,#16\ncbz x0,1f\nstr x0,[sp]\n1: add sp,sp,#16\nret",
@@ -121,10 +158,68 @@ def check_paths():
         "str x0,[x30,#-8]!\nret",
         "sub sp,sp,#16\nldp x0,x1,[sp],#32\nret",
     ]
+    # Each half of a spanning pair needs its own private storage proof.
+    valid.extend([
+        "sub sp,sp,#16\nstp x19,x20,[sp,#8]\nmov x19,x0\nldr x19,[sp,#8]\nadd sp,sp,#16\nret",
+        "str x19,[sp,#-16]!\nldr x19,[sp,#8]\nldr x19,[sp],#16\nret",
+    ])
+    invalid.extend([
+        "sub sp,sp,#16\nstp x19,x20,[sp,#8]\nmov x20,x0\nldr x20,[sp,#16]\nadd sp,sp,#16\nret",
+        "str x19,[sp],#-16\nmov x19,x0\nldr x19,[sp]\nadd sp,sp,#16\nret",
+        "str x19,[sp,#-16]!\nmov x19,x0\nadd sp,sp,#16\nldr x19,[sp,#-16]!\nadd sp,sp,#16\nret",
+        "sub sp,sp,#16\nstur x19,[sp,#1]\nmov x19,x0\nldur x19,[sp,#1]\nadd sp,sp,#16\nret",
+        "str x19,[sp,#-16]!\nstr x0,[x19,#8]!\nldr x19,[sp],#16\nret",
+        "1:\nsub sp,sp,#16\ncbnz x0,1b\nadd sp,sp,#16\nret",
+    ])
+    # Paired restores, register aliases, conditional and loop paths.
+    valid.extend([
+        "cbz x0, 1f\nmov x16, x0\n1:\nstp x29, x30, [sp, #-16]!\nmov x29, x0\nmov x30, x0\nldp x29, x30, [sp], #16\nret",
+        "stp x29, x30, [sp, #-16]!\nmov w29, w0\nmov w30, w0\nldp x29, x30, [sp], #16\nret",
+        "stp x29, x30, [sp, #-16]!\nmov x29, sp\nmov x30, x0\nldp x29, x30, [sp], #16\nstp x29, x30, [sp, #-16]!\nmov w30, w0\nldp x29, x30, [sp], #16\nret",
+    ])
+    invalid.extend([
+        "stp x29, x30, [sp, #-16]!\nmov x29, x0\nldp x30, x29, [sp], #16\nret",
+        "sub sp, sp, #16\nstr w29, [sp]\nstr w30, [sp, #8]\nmov x29, x0\nmov x30, x0\nldr w29, [sp]\nldr w30, [sp, #8]\nadd sp, sp, #16\nret",
+        "stp x29, x30, [sp, #-16]!\nmov x29, x0\nldp x29, x30, [sp], #16\nstr x0, [sp, #-16]!\nldr x29, [sp]\nadd sp, sp, #16\nret",
+        "cbz x0, 1f\nmov x29, x0\n1:\nmov x30, x0\nret",
+    ])
+    valid.extend([
+        "sub sp, sp, #16\nstr x19, [sp]\ncbz x0, 1f\nmov x19, x1\nmov x2, x19\n1:\nldr x19, [sp]\nadd sp, sp, #16\nret",
+        "sub sp, sp, #16\nstr x20, [sp]\ncbz x0, 2f\n1:\nmov x20, x1\nmov x2, x20\nsub x0, x0, #1\ncbnz x0, 1b\n2:\nldr x20, [sp]\nadd sp, sp, #16\nret",
+        "sub sp, sp, #16\ncbnz x0, 1f\nstp x21, x22, [sp]\nmov x21, x1\nmov x22, x2\nmov x3, x22\nldp x21, x22, [sp]\n1:\nadd sp, sp, #16\nret",
+    ])
+    invalid.extend([
+        "sub sp, sp, #16\ncbz x0, 1f\nstr x19, [sp]\n1:\nmov x19, x1\nldr x19, [sp]\nadd sp, sp, #16\nret",
+        "sub sp, sp, #16\nstr x19, [sp]\nmov x19, x1\ncbz x0, 1f\nldr x19, [sp]\n1:\nadd sp, sp, #16\nret",
+        "sub sp, sp, #16\nstr x19, [sp]\ncbz x0, 2f\n1:\nmov x19, x1\nstr x19, [sp]\nsub x0, x0, #1\ncbnz x0, 1b\n2:\nldr x19, [sp]\nadd sp, sp, #16\nret",
+        "sub sp, sp, #16\nstr x20, [sp]\ncbz x0, 2f\n1:\nmov x20, x1\nstr x20, [x2]\nsub x0, x0, #1\ncbnz x0, 1b\n2:\nldr x20, [sp]\nadd sp, sp, #16\nret",
+    ])
+    # Opposite predecessor orders. Only the second slot is proven at the join.
+    for branch in ("cbz x0,1f\nmov x19,x1\n1:",
+                   "cbnz x0,1f\nb 2f\n1: mov x19,x1\n2:"):
+        head = "sub sp,sp,#16\nstr x19,[sp,#8]\n"+branch+" str x19,[sp]\n"
+        valid.append(head+"ldr x19,[sp,#8]\nadd sp,sp,#16\nret")
+        invalid.append(head+"ldr x19,[sp]\nadd sp,sp,#16\nret")
+    invalid.extend([
+        "str x19,[sp,#-16]!\n1: cbnz x0,2f\nldr x19,[sp],#16\nret\n2: strb w1,[sp,#7]\nb 1b",
+        "str x19,[sp,#-16]!\nmov x19,x0\nstr x0,[x1]\nldr x19,[sp],#16\nret",
+        "str x19,[sp,#-16]!\nmov w19,w0\nadd sp,sp,#16\nsub sp,sp,#16\nldr x19,[sp],#16\nret",
+        "str x19,[sp]\nmov x19,x0\nldr x19,[sp]\nret",
+        "stp x29,x30,[sp,#-16]!\nmov x29,sp\nldp x30,x29,[sp],#16\nret",
+    ])
+    # The saved interval is [8,16). Sweep all starting bytes and transfer
+    # widths, including writes straddling either end and adjacent stores.
+    for store, width in (("sturb w1",1), ("sturh w1",2), ("stur w1",4), ("stur x1",8)):
+        for start in range(25):
+            body = ("sub sp,sp,#32\nstr x19,[sp,#8]\nmov x19,x0\n"
+                    f"{store},[sp,#{start}]\nldr x19,[sp,#8]\nadd sp,sp,#32\nret")
+            (invalid if start<16 and start+width>8 else valid).append(body)
+    path_oracle(valid, invalid)
     cli.assemble("paths", "".join(cli.function(f"path{i}",body)
                                      for i, body in enumerate(valid+invalid)))
     rows = cli.export("paths.o", "paths-out", 3)
     assert len(rows) == len(valid)+len(invalid)
+    print("Frame paths:", len(valid), "accepted,", len(invalid), "refused")
     for row, body in zip(rows[:len(valid)], valid):
         assert "source" in row, (row,body)
     for row, body in zip(rows[len(valid):], invalid):

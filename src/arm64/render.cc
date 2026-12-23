@@ -281,6 +281,11 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       body += "  " + MemoryStatement(o, order) + "\n";
       continue;
     }
+    if (o.op == Op::kStackAddress) {
+      body += "  " + Reg(o.dst, 64) + " = " + Adjusted("s.sp", o.displacement) +
+              ";\n";
+      continue;
+    }
     if (o.op == Op::kAdjustStack) {
       body += "  s.sp = " + Adjusted("s.sp", o.displacement) + ";\n";
       continue;

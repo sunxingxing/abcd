@@ -103,9 +103,9 @@ void TestRanges() {
 int main() {
   TestDecoder();
   TestRanges();
-  constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10};
+  constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};
   static_assert(roles.Valid());
-  std::int64_t stack = 0;
+  auto stack = abi::Aapcs64Leaf::Entry();
   native::Operation ret{Op::kReturn, 64, 0, roles.link};
   CHECK(abi::Aapcs64Leaf::Transfer(ret, roles, stack).empty());
   ret.bits = 32;
@@ -116,12 +116,12 @@ int main() {
   load.displacement = INT64_MAX;
   CHECK(abi::Aapcs64Leaf::Transfer(load, roles, stack) ==
         "stack_range_overflow");
-  stack = INT64_MIN;
+  stack.offset = INT64_MIN;
   load.memory.mode = native::AddressMode::kPreIndex;
   load.displacement = -16;
   CHECK(abi::Aapcs64Leaf::Transfer(load, roles, stack) ==
         "stack_offset_overflow");
-  CHECK(stack == INT64_MIN);
+  CHECK(stack.offset == INT64_MIN);
   auto invalid = roles;
   invalid.platform = roles.link;
   CHECK(!invalid.Valid());
