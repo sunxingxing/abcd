@@ -15,6 +15,7 @@ enum class Op {
   kLoad,
   kStore,
   kAdjustStack,
+  kStackAddress,
   kReturn,
   kConstant,
   kAdd,
@@ -102,20 +103,26 @@ using artifact::Source;
 using Decoded = std::variant<Operation, Failure>;
 using Decoder = Decoded (*)(std::uint32_t, std::size_t);
 struct RegisterRoles {
-  unsigned link, platform, first_preserved, last_preserved, zero, size;
+  unsigned link, platform, first_preserved, last_preserved, zero, size, frame;
   constexpr bool Valid() const {
     auto special = [&](unsigned id) {
       return id < size && (id < first_preserved || id > last_preserved);
     };
-    return first_preserved <= last_preserved && last_preserved < size &&
+    return frame >= first_preserved && frame <= last_preserved &&
+           first_preserved <= last_preserved && last_preserved < size &&
            special(link) && special(platform) && special(zero) &&
            link != platform && link != zero && zero != platform;
   }
+};
+struct JoinResult {
+  bool changed = false;
+  std::string_view failure{};
 };
 struct Point {
   std::optional<Operation> operation;
   std::size_t target = 0;
   bool label = false;
+  std::size_t leader = 0;
 };
 bool Branch(Op op);
 struct Target {

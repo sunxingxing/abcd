@@ -186,6 +186,10 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
       op.displacement =
           static_cast<std::int64_t>(op.value) * (op.op == Op::kSub ? -1 : 1);
       op.op = Op::kAdjustStack;
+    } else if (n == 31 && d != 31 && bits == 64 && op.op == Op::kAdd &&
+               !op.flags) {
+      op.op = Op::kStackAddress;
+      op.displacement = static_cast<std::int64_t>(op.value);
     } else if (n == 31 || (d == 31 && !op.flags))
       return fail("stack_pointer_operand");
     return op;
