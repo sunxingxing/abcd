@@ -1,6 +1,8 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -9,6 +11,33 @@ from check_architecture import check
 
 
 class Architecture(unittest.TestCase):
+    def test_pgo_archive_boundaries(self):
+        guard = Path(__file__).resolve().parents[2] / "cmake/Architecture.cmake"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "CMakeLists.txt").write_text("""
+cmake_minimum_required(VERSION 3.20)
+project(check_links NONE)
+foreach(name file abc analysis source source_part2 structure corpus json)
+  add_library(abcd_${name} INTERFACE)
+endforeach()
+target_link_libraries(abcd_source INTERFACE abcd_source_part2)
+target_link_libraries(abcd_source_part2 INTERFACE abcd_analysis abcd_json)
+if(INVALID)
+  target_link_libraries(abcd_source_part2 INTERFACE abcd_structure)
+endif()
+include("${GUARD}")
+""", encoding="utf-8")
+            for invalid in ("OFF", "ON"):
+                result = subprocess.run(["cmake", "-S", folder, "-B", str(root / "build"),
+                                         f"-DGUARD={guard.as_posix()}", f"-DINVALID={invalid}"],
+                                        capture_output=True, text=True)
+                if invalid == "OFF":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("abcd_source_part2 -> abcd_structure", " ".join(result.stderr.split()))
+
     def test_dependencies(self):
         for path, header in (
             ("src/analysis/flow.cc", "../source/control_plan.h"),

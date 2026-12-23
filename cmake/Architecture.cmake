@@ -18,7 +18,14 @@ endfunction()
 abcd_check_links(abcd_file)
 abcd_check_links(abcd_abc abcd_file)
 abcd_check_links(abcd_analysis abcd_abc)
-abcd_check_links(abcd_source abcd_analysis abcd_json)
+# ReleasePgo splits the MSVC source archive. Both halves have the same
+# external dependency contract. Only the first can link the second.
+if(TARGET abcd_source_part2)
+  abcd_check_links(abcd_source_part2 abcd_analysis abcd_json)
+  abcd_check_links(abcd_source abcd_analysis abcd_json abcd_source_part2)
+else()
+  abcd_check_links(abcd_source abcd_analysis abcd_json)
+endif()
 abcd_check_links(abcd_structure abcd_source)
 abcd_check_links(abcd_corpus abcd_abc abcd_json)
 

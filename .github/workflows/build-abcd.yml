@@ -23,8 +23,8 @@ on:
       macos_runner:
         description: Apple Silicon runner for manual builds
         type: choice
-        options: [macos-26, macos-15]
-        default: macos-26
+        options: [macos-15, macos-26]
+        default: macos-15
       source_ref:
         description: Optional source tag or commit
         type: string
@@ -288,7 +288,7 @@ jobs:
     needs: architecture
     if: ${{ !inputs.windows_only && inputs.targets != 'linux' }}
     name: abcd-macos-arm64
-    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     concurrency:
       group: build-abcd-${{ github.run_id }}${{ inputs.suffix }}-abcd-macos-arm64
       cancel-in-progress: false
