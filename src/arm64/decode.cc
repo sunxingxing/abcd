@@ -240,6 +240,21 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     op.op = (w & 0x8000) ? Op::kMultiplySub : Op::kMultiplyAdd;
     return op;
   }
+  if ((w & 0x1fe0fc00) == 0x1a000000) {
+    op.op = (opc & 2) ? Op::kSubCarry : Op::kAddCarry;
+    op.flags = opc & 1;
+    return op;
+  }
+  if ((w & 0x3fe00410) == 0x3a400000) {
+    op.op = (opc & 2) ? Op::kCompareSub : Op::kCompareAdd;
+    op.flags = true;
+    op.dst = kRegisters.zero;  // Low bits are flags, never a register write.
+    op.fallback_flags = w & 15;
+    op.condition = (w >> 12) & 15;
+    op.immediate = w & 0x800;
+    if (op.immediate) op.value = m;
+    return op;
+  }
   if ((w & 0x3fe00800) == 0x1a800000) {
     constexpr Op selects[]{Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert,
                            Op::kSelectNegate};

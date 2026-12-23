@@ -25,7 +25,8 @@ string Constant(std::uint64_t value, unsigned bits) {
 }
 
 string Predicate(const Operation& o) {
-  if (o.op == Op::kConditional || o.op == Op::kSelect ||
+  if (o.op == Op::kConditional || o.op == Op::kCompareAdd ||
+      o.op == Op::kCompareSub || o.op == Op::kSelect ||
       o.op == Op::kSelectIncrement || o.op == Op::kSelectInvert ||
       o.op == Op::kSelectNegate) {
     constexpr const char* tests[] = {"s.z",
@@ -244,6 +245,22 @@ string Assignment(const Operation& o) {
     constexpr const char* shifts[] = {"lsl", "lsr", "asr", "ror"};
     right = string(shifts[static_cast<unsigned>(o.shift)]) + "(" + right +
             ", " + to_string(o.distance) + ")";
+  }
+  if (o.op == Op::kCompareAdd || o.op == Op::kCompareSub) {
+    const auto compare = o.op == Op::kCompareSub ? "sub_flags" : "add_flags";
+    return "if (" + Predicate(o) + ") {\n    " + compare + "(s, " + left +
+           ", " + right + ");\n  } else {\n    set_nzcv(s, " +
+           to_string(o.fallback_flags) + "u);\n  }";
+  }
+  if (o.op == Op::kAddCarry || o.op == Op::kSubCarry) {
+    // A single call consumes the incoming carry before writing flags or Rd.
+    if (o.op == Op::kSubCarry) right = "~" + right;
+    auto value = o.flags
+                     ? "add_carry_flags(s, " + left + ", " + right + ", s.c)"
+                     : left + " + " + right + " + s.c";
+    if (o.dst == kRegisters.zero) return value + ";";
+    return "s.x" + to_string(o.dst) + " = " +
+           (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   }
   auto value = Expression(o, left, right);
   if (value.empty()) return {};

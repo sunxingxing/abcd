@@ -35,9 +35,17 @@ def export(path, output, rc=0, profile=None):
 
 
 def compare_integer_execution():
-    # Compare all 64 output bits, including upper zeros of W writes, with QEMU.
+    # Compare X0 (including upper zeros of W writes) and all outgoing flags.
     forms = []
     for reg, bits in (("w", 32), ("x", 64)):
+        for op in ("adc", "adcs", "sbc", "sbcs"):
+            forms.extend([f"{op} {reg}0,{reg}0,{reg}1", f"{op} {reg}zr,{reg}0,{reg}1"])
+            forms.extend([f"{op} {reg}0,{reg}zr,{reg}0", f"{op} {reg}0,{reg}0,{reg}zr",
+                          f"{op} {reg}0,{reg}zr,{reg}zr"])
+        for op in ("ccmp", "ccmn"):
+            for index, cond in enumerate("eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv".split()):
+                for rhs in (reg+"1", "#0", "#31"):
+                    forms.append(f"{op} {reg}0,{rhs},#{15-index},{cond}")
         for op in ("sbfm", "bfm", "ubfm"):
             for r, s in ((0, 0), (0, bits-1), (bits-1, bits-1), (bits-1, 0),
                          (4, 11), (bits-8, 6), (bits-8, bits-9)):
@@ -54,6 +62,32 @@ def compare_integer_execution():
                     forms.append(f"{op} {reg}0,{reg}0,w1,{extension} #{distance}")
     for op in ("smaddl", "smsubl", "umaddl", "umsubl"):
         forms.append(f"{op} x0,w0,w1,x0")
+    # Chains consume the previous flags, including writes to the zero register.
+    forms.extend([
+        "ngcs w0, w1",
+        "adcs x0, x0, x1\nadc x0, x0, x1",
+        "sbcs x0, x0, x1\nsbc x0, x0, x1",
+        "adcs x0, x0, x1\nsbcs x0, x0, x1",
+        "ngcs x0, x1\nngc x0, x0",
+        "adcs x0, xzr, x1\nsbc x0, x0, xzr",
+        "adcs xzr, x0, x1\nsbc x0, x1, x0",
+        "adcs x1, x0, x1\nsbc x0, x1, x1",
+        "adcs w0, w0, w1\nsbcs w0, w0, w1\nadc w0, w0, w1",
+        "adcs x0, x0, x1\nadcs x0, x0, x1\nsbcs x0, x0, x1\nngcs x0, x0",
+        "adcs w0, w0, w1\nngc x0, xzr\nadc x0, x0, x1",
+        "ccmp x0, x1, #0, eq\nadc x0, x0, x0",
+        "ccmp x0, #1, #10, cs\ncsel x0, x1, x0, pl",
+        "ccmn x0, x1, #4, vc\nadc x0, x1, x0",
+        "ccmn x0, #1, #5, mi\ncsel x0, x1, x0, vs",
+        "ccmp w0, w1, #8, hs\nadc w0, w0, w0",
+        "ccmp x0, x1, #0, hi\nccmp x0, #1, #0, eq\nadc x0, xzr, xzr",
+        "ccmp x0, x1, #2, ge\nccmn x0, x1, #0, le\ncsel x0, x1, x0, cs",
+        "ccmn x0, x1, #7, lt\nadc x0, x0, xzr",
+        "ccmp w0, #31, #1, le\ncsel w0, w1, wzr, lo",
+        "ccmp x0, x1, #15, al\nadc x0, x1, x1",
+        "ccmp x0, x1, #0, gt\nccmp x0, #7, #0, gt\nccmp x1, #3, #0, eq\nadc x0, x0, x1",
+        "ccmn x0, #0, #13, ne\ncsel x0, x1, x0, mi",
+    ])
     base_count = len(forms)
     for reg in ("w", "x"):
         for op in ("abs", "ctz", "cnt"):
@@ -62,7 +96,8 @@ def compare_integer_execution():
             forms.append(f"{op} {reg}0,{reg}0,{reg}1")
             for imm in ((-128, -1, 0, 127) if op[0]=="s" else (0, 127, 128, 255)):
                 forms.append(f"{op} {reg}0,{reg}1,#{imm}")
-    data = [(0, 0), (1, 0xffffffffffffffff), (0x7fffffff, 0x80000000),
+    data = [(0x7fffffff, 1), (0x7fffffffffffffff, 1), (0xffffffffffffffff, 0),
+            (0x8000000000000000, 1), (0x80000000, 1), (0, 0), (1, 0xffffffffffffffff), (0x7fffffff, 0x80000000),
             (0x8000000000000000, 0x7fffffffffffffff),
             (0x0123456789abcdef, 0xfedcba9876543210)]
     vectors = [(a, b, flags) for a, b in data for flags in range(16)]
@@ -81,8 +116,8 @@ def compare_integer_execution():
     for i in range(len(forms)):
         setup.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
                       "ldp x0,x1,[x21],#16", "ldr x2,[x21],#8", "msr nzcv,x2",
-                      f"bl probe{i}", "str x0,[x20],#8", "subs x22,x22,#1", "b.ne 1b"])
-    size = 8*len(vectors)*len(forms)
+                      f"bl probe{i}", "mrs x2,nzcv", "stp x0,x2,[x20],#16", "subs x22,x22,#1", "b.ne 1b"])
+    size = 16*len(vectors)*len(forms)
     setup.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size}", "mov x8,#64",
                   "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", ".ltorg", ".balign 8", "inputs:"])
     setup.extend(f".quad {a},{b},{flags<<28}" for a, b, flags in vectors)
@@ -105,6 +140,19 @@ template<class T> T unsigned_min(T x,T y){return x<y?x:y;}
 using u32 = unsigned;
 using u64 = unsigned long long;
 struct RegisterState { u64 x0,x1; bool n,z,c,v; };
+void set_nzcv(RegisterState& s, unsigned bits){
+    s.n=bits&8; s.z=bits&4; s.c=bits&2; s.v=bits&1;
+}
+template<class T> T add_carry_flags(RegisterState& s,T a,T b,bool carry){
+    T partial=a+b, result=partial+T(carry);
+    s.n=signed_value(result)<0;
+    s.z=result==0;
+    s.c=partial<a || result<partial;
+    s.v=signed_value(T(~(a^b)&(a^result)))<0;
+    return result;
+}
+template<class T> void add_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,b,false);}
+template<class T> void sub_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,T(~b),true);}
 """
     cpp += "\n".join((root/"integer-output"/r["source"]).read_text() for r in rows)
     cpp += "int main(){void (*cases[])(RegisterState&)={"+",".join(r["id"] for r in rows)+"};\n"
@@ -113,7 +161,9 @@ struct RegisterState { u64 x0,x1; bool n,z,c,v; };
     auto f=v[2];
     RegisterState s{v[0],v[1],bool(f&8),bool(f&4),bool(f&2),bool(f&1)};
     run(s);
-    if(std::fwrite(&s.x0,sizeof(s.x0),1,stdout)!=1) return 1;
+    u64 flags=(u64(s.n)<<31)|(u64(s.z)<<30)|(u64(s.c)<<29)|(u64(s.v)<<28);
+    u64 output[]={s.x0,flags};
+    if(std::fwrite(output,sizeof(output),1,stdout)!=1) return 1;
     }}
 """
     (root/"integer.cc").write_text(cpp)
@@ -121,10 +171,10 @@ struct RegisterState { u64 x0,x1; bool n,z,c,v; };
     call(sys.argv[2], "integer-host.o", "-o", "integer-host")
     actual = subprocess.check_output([root/"integer-host"], cwd=root)
     assert len(actual) == size
-    for offset in range(0, size, 8):
-        i, j = divmod(offset//8, len(vectors))
-        assert expected[offset:offset+8] == actual[offset:offset+8], (forms[i], vectors[j])
-    print("QEMU integer differential:", len(forms), "forms,", size//8, "results")
+    for offset in range(0, size, 16):
+        i, j = divmod(offset//16, len(vectors))
+        assert expected[offset:offset+16] == actual[offset:offset+16], (forms[i], vectors[j])
+    print("QEMU integer differential:", len(forms), "forms,", size//16, "register and NZCV pairs")
 
 
 def check():
@@ -136,9 +186,15 @@ def check():
     versions = ["armv8-a"] + [f"armv8.{i}-a" for i in range(1,10)]
     versions += ["armv9-a"] + [f"armv9.{i}-a" for i in range(1,8)]
     for index, arch in enumerate(versions):
-        assemble("mix", code, arch)
+        flags = function("flag_probe", "adcs w0,w0,w1\nccmn x0,x1,#15,ne\nccmp w1,#31,#0,eq\nsbc x0,x0,x1\nret")
+        assemble("mix", code+flags, arch)
         name = f"obj{index}"
-        [entry] = export("mix.o", name)
+        [entry, flag_entry] = export("mix.o", name)
+        assert flag_entry["symbol"] == "flag_probe"
+        flag_source = (root / name / flag_entry["source"]).read_text()
+        if index == 0:
+            flag_reference = flag_source
+        assert flag_source == flag_reference
         assert entry["offset"] == 0 and entry["symbol"] == "mix"
         current = (root / name / entry["source"]).read_text()
         if index == 0:
@@ -168,7 +224,8 @@ svc #0
 """)
     call("aarch64-linux-gnu-ld", "-static", "-o", "app", "start.o", "mix.o")
     assert json.loads(call(cli, "i", "--json", "app"))["machine"] == "arm64"
-    [linked] = export("app", "linked")
+    [linked, linked_flags] = export("app", "linked")
+    assert (root/"linked"/linked_flags["source"]).read_text() == flag_reference
     assert linked["va"] > 0
     source = (root / "linked" / linked["source"]).read_text()
     assert source == reference
