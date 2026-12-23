@@ -37,6 +37,13 @@ enum class Op {
   kBitSet,
   kConditional,
   kSelect,
+  kSelectIncrement,
+  kSelectInvert,
+  kSelectNegate,
+  kUnsignedField,
+  kSignedField,
+  kMergeField,
+  kExtractPair,
   kInsert,
   kClz,
   kCtz,
@@ -53,6 +60,14 @@ enum class Op {
   kMinUnsigned
 };
 enum class Shift { kLeft, kRight, kArithmetic, kRotate };
+// Width is nonzero for field operations. Both ranges fit the operand width.
+struct BitField {
+  std::uint8_t source, destination, width;
+};
+struct Extension {
+  std::uint8_t width = 0;
+  bool sign = false;
+};
 struct Operation {
   Op op;
   unsigned bits;
@@ -63,6 +78,8 @@ struct Operation {
   unsigned distance = 0;
   std::int64_t displacement = 0;
   unsigned condition = 0;
+  BitField field{};
+  Extension left_extension{}, right_extension{};
 };
 using artifact::Failure;
 using artifact::Result;

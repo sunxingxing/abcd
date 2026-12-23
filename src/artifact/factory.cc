@@ -40,19 +40,28 @@ class NativeBackend final : public Backend {
 class ElfFactory final : public FrontendFactory {
  public:
   std::string_view Format() const override { return "elf"; }
-  VisitResult Visit(Bytes input, const Visitor& visitor) const override {
+  VisitResult Visit(Bytes input, const Visitor& visitor,
+                    std::string_view profile) const override {
     const auto parsed = elf::Parse(input);
     if (const auto* error = std::get_if<elf::Error>(&parsed))
       return Failure{0, error->reason, Stage::kFormat};
     const auto& object = std::get<elf::Object>(parsed);
     if (object.image.architecture != Architecture::kArm64)
       return Failure{0, "unsupported_machine", Stage::kFormat};
+    native::Decoder decode = arm64::Baseline;
+    if (profile.empty()) profile = "arm64";
+    if (profile == "arm64+cssc") {
+      decode = [](std::uint32_t word, std::size_t offset) {
+        return arm64::Decode(word, offset, {.cssc = true});
+      };
+    } else if (profile != "arm64")
+      return Failure{0, "unsupported_profile", Stage::kFormat};
     const NativeBackend backend(
         object.image,
-        {Format(), "arm64", "sized_function_symbols", 64,
+        {Format(), "arm64", "sized_function_symbols", profile, 64,
          static_cast<unsigned>(object.kind), object.image.data_order,
          object.entry},
-        {arm64::Baseline, arm64::kRegisters, abi::ValidateLeaf, arm64::Render});
+        {decode, arm64::kRegisters, abi::ValidateLeaf, arm64::Render});
     return visitor(backend);
   }
 };
