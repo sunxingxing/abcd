@@ -12,9 +12,63 @@ using native::Op;
 using native::Operation;
 using native::Shift;
 
-std::int64_t Relative(unsigned field, unsigned width) {
+std::int64_t SignedField(unsigned field, unsigned width) {
   const auto sign = 1u << (width - 1);
-  return (static_cast<std::int64_t>(field ^ sign) - sign) * 4;
+  return static_cast<std::int64_t>(field ^ sign) - sign;
+}
+
+std::int64_t Relative(unsigned field, unsigned width) {
+  return SignedField(field, width) * 4;
+}
+
+native::Decoded DecodeMemory(Operation op, unsigned word, std::size_t pc,
+                             bool pair) {
+  using native::AddressMode;
+  const auto size = word >> 30;
+  const bool scaled = !pair && (word & (1u << 24));
+  auto& access = op.memory;
+  access.stack =
+      op.left == kRegisters.zero;  // Encoding 31 denotes SP only as base.
+  access.pair = pair;
+  if (pair) {
+    const auto mode = (word >> 23) & 3;
+    const bool load = (word >> 22) & 1;
+    if (!mode || size == 3 || (size == 1 && !load))
+      return native::Failure{pc, "unsupported_pair"};
+    op.op = load ? Op::kLoad : Op::kStore;
+    op.right = (word >> 10) & 31;
+    if (load && op.dst == op.right)
+      return native::Failure{pc, "duplicate_load_destination"};
+    access.sign = size == 1;
+    op.bits = size == 0 ? 32 : 64;
+    access.bits = size == 2 ? 64 : 32;
+    access.mode = mode == 1   ? AddressMode::kPostIndex
+                  : mode == 3 ? AddressMode::kPreIndex
+                              : AddressMode::kOffset;
+    op.displacement = SignedField((word >> 15) & 127, 7) * (access.bits / 8);
+  } else {
+    const auto kind = (word >> 22) & 3;
+    if ((size == 3 && kind >= 2) || (size == 2 && kind == 3))
+      return native::Failure{pc, "unsupported_memory_kind"};
+    op.op = kind == 0 ? Op::kStore : Op::kLoad;
+    access.bits = static_cast<std::uint8_t>(8u << size);
+    access.sign = kind >= 2;
+    op.bits = size == 3 || kind == 2 ? 64 : 32;
+    if (scaled)
+      op.displacement = ((word >> 10) & 4095) << size;
+    else {
+      const auto mode = (word >> 10) & 3;
+      if (mode == 2) return native::Failure{pc, "unprivileged_access"};
+      access.mode = mode == 1   ? AddressMode::kPostIndex
+                    : mode == 3 ? AddressMode::kPreIndex
+                                : AddressMode::kOffset;
+      op.displacement = SignedField((word >> 12) & 511, 9);
+    }
+  }
+  if (access.Writeback() && !access.stack &&
+      (op.left == op.dst || (pair && op.left == op.right)))
+    return native::Failure{pc, "overlapping_writeback"};
+  return op;
 }
 
 // DecodeBitMasks with immediate=true. Never shift a host value by its full
@@ -46,6 +100,9 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
                  a = (w >> 10) & 31;
   const unsigned opc = (w >> 29) & 3;
   Operation op{Op::kNop, bits, d, n, m, a};
+  if ((w & 0x3e000000) == 0x28000000) return DecodeMemory(op, w, pc, true);
+  if ((w & 0x3f000000) == 0x39000000 || (w & 0x3f200000) == 0x38000000)
+    return DecodeMemory(op, w, pc, false);
   if (w == 0xd503201f) return op;
   if ((w & 0xfffffc1f) == 0xd65f0000) {
     op.op = Op::kReturn;
@@ -123,9 +180,14 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   if ((w & 0x1f800000) == 0x11000000) {
     op.op = (opc & 2) ? Op::kSub : Op::kAdd;
     op.flags = opc & 1;
-    if (n == 31 || (d == 31 && !op.flags)) return fail("stack_pointer_operand");
     op.immediate = true;
     op.value = ((w >> 10) & 4095) << ((w & (1u << 22)) ? 12 : 0);
+    if (n == 31 && d == 31 && !op.flags && bits == 64) {
+      op.displacement =
+          static_cast<std::int64_t>(op.value) * (op.op == Op::kSub ? -1 : 1);
+      op.op = Op::kAdjustStack;
+    } else if (n == 31 || (d == 31 && !op.flags))
+      return fail("stack_pointer_operand");
     return op;
   }
   if ((w & 0x1fe00000) == 0x0b200000) {

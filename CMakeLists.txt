@@ -83,7 +83,7 @@ find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
 if(BUILD_TESTING)
-  foreach(suite arm64 frontend logical_masks branch_offsets immediate_forms)
+  foreach(suite arm64 frontend logical_masks branch_offsets immediate_forms single_offsets pair_offsets memory_alias)
     add_executable(native_${suite}_test tests/native/${suite}_test.cc)
     target_link_libraries(native_${suite}_test PRIVATE abcd_native Threads::Threads)
     add_test(NAME native_${suite}_test COMMAND native_${suite}_test)
@@ -5604,7 +5604,10 @@ if(BUILD_TESTING)
       add_test(NAME native_elf_cli_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/elf_cli.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
-      set_tests_properties(native_elf_cli_test PROPERTIES SKIP_RETURN_CODE 77)
+      add_test(NAME native_memory_execution_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_execution.py
+        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+      set_tests_properties(native_elf_cli_test native_memory_execution_test PROPERTIES SKIP_RETURN_CODE 77)
     endif()
     add_test(NAME abcd_cli_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/abcd_cli.py

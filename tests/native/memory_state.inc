@@ -1,0 +1,58 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
+using u32 = std::uint32_t;
+using u64 = unsigned long long;
+struct RegisterState {
+  u64 x0 = 0xabcd1234cafe8123ull, x1 = 0x0123456789abcdefull, x2 = 0, x3 = 16,
+      x4 = 16, sp = 128;
+  std::array<unsigned char, 128> memory{};
+  unsigned accesses = 0;
+  int fault = -1;
+
+  void check(u64 address, unsigned bytes, bool stack, bool tag) {
+    if (stack && sp % 16) std::abort();
+    if (!stack && !tag) std::abort();
+    if (int(accesses++) == fault) throw 1;
+    if (address > memory.size() - bytes) std::abort();
+  }
+  template <unsigned bits>
+  u64 load_le(u64 address, bool stack, bool tag) {
+    check(address, bits / 8, stack, tag);
+    u64 value = 0;
+    for (unsigned i = 0; i < bits / 8; ++i)
+      value |= u64(memory.at(address + i)) << (8 * i);
+    return value;
+  }
+  template <unsigned bits>
+  void store_le(u64 address, u64 value, bool stack, bool tag) {
+    check(address, bits / 8, stack, tag);
+    for (unsigned i = 0; i < bits / 8; ++i)
+      memory.at(address + i) = static_cast<unsigned char>(value >> (8 * i));
+  }
+  template <unsigned bits>
+  std::array<u64, 2> load_pair_le(u64 address, bool stack, bool tag) {
+    return {load_le<bits>(address, stack, tag),
+            load_le<bits>(address + bits / 8, stack, tag)};
+  }
+  template <unsigned bits>
+  void store_pair_le(u64 address, u64 first, u64 second, bool stack, bool tag) {
+    store_le<bits>(address, first, stack, tag);
+    store_le<bits>(address + bits / 8, second, stack, tag);
+  }
+};
+using Procedure = void (*)(RegisterState&);
+void compare(Procedure run) {
+  RegisterState state;
+  run(state);
+  if (state.sp != 128) std::abort();
+  u64 result[]{state.x0, state.x1, state.x2, state.x3 - 16};
+  if (std::fwrite(result, 8, 4, stdout) != 4 ||
+      std::fwrite(state.memory.data(), 1, 48, stdout) != 48)
+    std::abort();
+}

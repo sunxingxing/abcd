@@ -178,6 +178,55 @@ string Expression(const Operation& o, const string& left, const string& right) {
   }
 }
 
+string Adjusted(const string& base, std::int64_t delta) {
+  if (!delta) return base;
+  return base + (delta < 0 ? " - " : " + ") +
+         Constant(delta < 0
+                      ? std::uint64_t{0} - static_cast<std::uint64_t>(delta)
+                      : static_cast<std::uint64_t>(delta),
+                  64);
+}
+
+string MemoryStatement(const Operation& op, artifact::ByteOrder order) {
+  const auto& access = op.memory;
+  const auto base = access.stack ? string("s.sp") : Reg(op.left, 64);
+  const auto adjusted = Adjusted(base, op.displacement);
+  const bool load = op.op == Op::kLoad;
+  const bool tagged = !access.stack || access.Writeback();
+  string call = load ? "s.load" : "s.store";
+  if (access.pair) call += "_pair";
+  call += order == artifact::ByteOrder::kLittle ? "_le" : "_be";
+  call += "<" + to_string(access.bits) + ">(";
+  call += access.mode == native::AddressMode::kPostIndex ? base : adjusted;
+  if (!load) {
+    call += ", " + Reg(op.dst, op.bits);
+    if (access.pair) call += ", " + Reg(op.right, op.bits);
+  }
+  call += access.stack ? ", true" : ", false";
+  call += tagged ? ", true)" : ", false)";
+  auto assign = [&](unsigned id, string value) {
+    if (id == kRegisters.zero) return value + ";";
+    if (access.sign)
+      value = Transfer(op.bits, {0, 0, access.bits}, true, std::move(value));
+    if (op.bits == 32) value = "u32(" + value + ")";
+    return Reg(id, 64) + " = " + value + ";";
+  };
+  string statement;
+  if (load && access.pair) {
+    statement = "{\n    const auto pair = " + call + ";";
+    if (op.dst != kRegisters.zero)
+      statement += "\n    " + assign(op.dst, "pair[0]");
+    if (op.right != kRegisters.zero)
+      statement += "\n    " + assign(op.right, "pair[1]");
+    statement += "\n  }";
+  } else
+    statement = load ? assign(op.dst, call) : call + ";";
+  // Keep the faulting access before writeback. Aliasing a writeback
+  // register with a transfer register was ruled out by the decoder.
+  if (access.Writeback()) statement += "\n  " + base + " = " + adjusted + ";";
+  return statement;
+}
+
 string Assignment(const Operation& o) {
   auto operand = [&](unsigned id, native::Extension extension) {
     auto value = Reg(id, o.bits);
@@ -216,7 +265,8 @@ string Assignment(const Operation& o) {
 }
 }  // namespace
 
-native::Result Render(std::span<const Point> graph, std::size_t count) {
+native::Result Render(std::span<const Point> graph, std::size_t count,
+                      artifact::ByteOrder order) {
   string body;
   for (std::size_t i = 0; i < graph.size(); ++i) {
     const auto& point = graph[i];
@@ -225,6 +275,14 @@ native::Result Render(std::span<const Point> graph, std::size_t count) {
     const auto& o = *point.operation;
     if (o.op == Op::kReturn) {
       body += "  return;\n";
+      continue;
+    }
+    if (o.op == Op::kLoad || o.op == Op::kStore) {
+      body += "  " + MemoryStatement(o, order) + "\n";
+      continue;
+    }
+    if (o.op == Op::kAdjustStack) {
+      body += "  s.sp = " + Adjusted("s.sp", o.displacement) + ";\n";
       continue;
     }
     if (o.op == Op::kNop) continue;
