@@ -6,13 +6,13 @@
 
 #include "abcd/native/operation.h"
 namespace abcd::abi {
-// Arm 64-bit Procedure Call Standard. Only proven leaf returns are accepted.
-struct Aapcs64Leaf {
+// Arm 64-bit Procedure Call Standard. Normal returns and proven callees.
+struct Aapcs64 {
   struct State {
     std::int64_t offset = 0;
 
    private:
-    friend struct Aapcs64Leaf;
+    friend struct Aapcs64;
     struct Saves;
     std::shared_ptr<Saves> slots;
     std::uint32_t dirty = 0;
@@ -24,6 +24,7 @@ struct Aapcs64Leaf {
   static native::JoinResult Join(State& previous, const State& incoming);
   static std::string_view Transfer(const native::Operation& operation,
                                    const native::RegisterRoles& roles,
-                                   State& state);
+                                   State& state,
+                                   bool* private_writes = nullptr);
 };
 }  // namespace abcd::abi

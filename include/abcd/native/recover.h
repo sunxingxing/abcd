@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <atomic>
+#include <memory>
 #include <vector>
 
 #include "abcd/native/operation.h"
@@ -9,19 +11,19 @@ namespace abcd::native {
 // Decode reachable words once. Only joins and block entries need snapshots.
 struct Flow {
   std::vector<Point> graph;
+  std::vector<std::size_t> calls;
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };
 std::optional<Failure> DecodeFlow(artifact::Bytes code, Decoder decode,
                                   Flow& flow);
 
+namespace detail {
 template <class Policy>
-Result Recover(artifact::Bytes code, const Target& target) {
+Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
   if (!target.roles.Valid())
     return Failure{0, "invalid_register_roles",
                    artifact::Stage::kCallingConvention};
-  Flow flow;
-  if (auto failure = DecodeFlow(code, target.decode, flow)) return *failure;
   using State = typename Policy::State;
   struct Entry {
     std::optional<State> state;
@@ -56,7 +58,8 @@ Result Recover(artifact::Bytes code, const Target& target) {
     for (;; ++i) {
       const auto& point = flow.graph[i];
       const auto& operation = *point.operation;
-      if (auto reason = Policy::Transfer(operation, target.roles, state);
+      if (auto reason =
+              Policy::Transfer(operation, target.roles, state, &private_writes);
           !reason.empty())
         return Failure{i * 4, reason, artifact::Stage::kCallingConvention};
       if (operation.op == Op::kReturn) break;
@@ -72,4 +75,39 @@ Result Recover(artifact::Bytes code, const Target& target) {
   }
   return target.render(flow.graph, flow.instructions, target.data_order);
 }
+}  // namespace detail
+
+template <class Policy>
+Result Recover(artifact::Bytes code, const Target& target) {
+  Flow flow;
+  if (auto failure = DecodeFlow(code, target.decode, flow)) return *failure;
+  if (!flow.calls.empty())
+    return Failure{flow.calls.front() * 4, "unresolved_call",
+                   artifact::Stage::kControl};
+  bool private_writes = true;
+  return detail::Solve<Policy>(flow, target, private_writes);
+}
+
+// Owned by a single backend with a fixed image, decoder and calling convention.
+class CallIndex {
+ public:
+  using Solver = Result (*)(const Flow&, const Target&, bool&);
+  CallIndex(std::span<const artifact::Function> functions, bool fixed,
+            Target target, Solver solve);
+  Result Recover(std::size_t index) const;
+
+ private:
+  struct AddressEntry {
+    std::uint64_t start;
+    std::size_t index;
+    bool ambiguous = false;
+  };
+  enum class Summary : unsigned char { kUnknown, kPrivate, kUnproven };
+  std::span<const artifact::Function> functions_;
+  Target target_;
+  Solver solve_;
+  std::vector<AddressEntry> addresses_;
+  std::unique_ptr<std::atomic<Summary>[]> summaries_;
+  std::optional<Failure> Resolve(std::size_t index, Flow& flow) const;
+};
 }  // namespace abcd::native

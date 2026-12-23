@@ -44,7 +44,7 @@ include(cmake/IsaDependency.cmake)
 
 add_library(abcd_native
   src/artifact/factory.cc src/elf/image.cc src/abi/aapcs64.cc
-  src/arm64/decode.cc src/arm64/render.cc src/native/recover.cc)
+  src/arm64/decode.cc src/arm64/render.cc src/native/recover.cc src/native/call_index.cc)
 target_compile_features(abcd_native PUBLIC cxx_std_20)
 target_include_directories(abcd_native PUBLIC include)
 
@@ -5607,7 +5607,10 @@ if(BUILD_TESTING)
       add_test(NAME native_memory_execution_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_execution.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
-      set_tests_properties(native_elf_cli_test native_memory_execution_test PROPERTIES SKIP_RETURN_CODE 77)
+      add_test(NAME native_call_execution_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/call_execution.py
+        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+      set_tests_properties(native_elf_cli_test native_memory_execution_test native_call_execution_test PROPERTIES SKIP_RETURN_CODE 77)
     endif()
     add_test(NAME abcd_cli_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/abcd_cli.py

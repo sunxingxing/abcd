@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <mutex>
+
 #include "abcd/abi/aapcs64.h"
 #include "abcd/arm64/decode.h"
 #include "abcd/artifact/frontend.h"
@@ -13,19 +15,21 @@ template <class Policy>
 class NativeBackend final : public Backend {
  public:
   NativeBackend(const Image& image, Description description,
-                native::Target target)
-      : image_(image), description_(description), target_(target) {}
+                native::Target target, bool fixed)
+      : image_(image),
+        description_(description),
+        target_(target),
+        fixed_(fixed) {}
   Description Describe() const override { return description_; }
   std::span<const Function> Functions() const override {
     return image_.functions;
   }
   Result Recover(std::size_t index) const override {
-    if (index >= Functions().size())
-      return Failure{0, "invalid_function", Stage::kRange};
-    const auto& function = Functions()[index];
-    if (!function.refusal.empty())
-      return Failure{0, function.refusal, Stage::kRange};
-    auto result = native::Recover<Policy>(function.code, target_);
+    std::call_once(initialize_, [&] {
+      calls_.emplace(image_.functions, fixed_, target_,
+                     native::detail::Solve<Policy>);
+    });
+    auto result = calls_->Recover(index);
     if (auto* source = std::get_if<Source>(&result)) {
       source->text = "// Unsigned register-state semantics.\nvoid function_" +
                      std::to_string(index) + "(RegisterState& s) {\n" +
@@ -38,6 +42,9 @@ class NativeBackend final : public Backend {
   const Image& image_;
   const Description description_;
   const native::Target target_;
+  const bool fixed_;
+  mutable std::once_flag initialize_;
+  mutable std::optional<native::CallIndex> calls_;
 };
 class ElfFactory final : public FrontendFactory {
  public:
@@ -58,12 +65,13 @@ class ElfFactory final : public FrontendFactory {
       };
     } else if (profile != "arm64")
       return Failure{0, "unsupported_profile", Stage::kFormat};
-    const NativeBackend<abi::Aapcs64Leaf> backend(
+    const NativeBackend<abi::Aapcs64> backend(
         object.image,
         {Format(), "arm64", "sized_function_symbols", profile, 64,
          static_cast<unsigned>(object.kind), object.image.data_order,
          object.entry},
-        {decode, arm64::kRegisters, arm64::Render, object.image.data_order});
+        {decode, arm64::kRegisters, arm64::Render, object.image.data_order},
+        object.kind == elf::Kind::kExecutable);
     return visitor(backend);
   }
 };
