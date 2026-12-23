@@ -3,7 +3,8 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-project(abcd VERSION 1.0.11 LANGUAGES CXX)
+project(abcd VERSION 1.0.12 LANGUAGES CXX)
+cmake_language(DEFER CALL include "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Architecture.cmake")
 include(CTest)
 option(ABCD_BUILD_TOOLS "Build standalone ABC command-line tools" ON)
 option(ABCD_WIN32_MIMALLOC "Use pinned static mimalloc for the Windows CLI" OFF)

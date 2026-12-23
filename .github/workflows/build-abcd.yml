@@ -20,6 +20,11 @@ on:
         default: ''
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: Apple Silicon runner for manual builds
+        type: choice
+        options: [macos-26, macos-15]
+        default: macos-26
       source_ref:
         description: Optional source tag or commit
         type: string
@@ -36,7 +41,26 @@ permissions:
   contents: read
 
 jobs:
+  architecture:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      # A historical source ref may predate the checker. Use the rules
+      # from the workflow revision against the actual build inputs.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: inputs.source_ref && inputs.source_ref != github.sha
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.source_ref }}
+          path: candidate
+      - name: Check architecture rules and production dependencies
+        run: |
+          python3 -B tests/tools/architecture_test.py
+          python3 -B tools/check_architecture.py "${{ inputs.source_ref && inputs.source_ref != github.sha && 'candidate' || '.' }}"
   linux:
+    needs: architecture
     if: ${{ !inputs.windows_only && inputs.targets != 'macos' }}
     name: ${{ matrix.artifact }}
     runs-on: ${{ matrix.runner }}
@@ -131,6 +155,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    needs: architecture
     if: ${{ inputs.windows_only || inputs.targets == 'all' }}
     name: abcd-windows-x64
     runs-on: windows-2025
@@ -260,9 +285,10 @@ jobs:
           retention-days: 7
 
   macos_arm64:
+    needs: architecture
     if: ${{ !inputs.windows_only && inputs.targets != 'linux' }}
     name: abcd-macos-arm64
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
     concurrency:
       group: build-abcd-${{ github.run_id }}${{ inputs.suffix }}-abcd-macos-arm64
       cancel-in-progress: false

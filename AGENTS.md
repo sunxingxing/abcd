@@ -16,6 +16,8 @@
 
 ## 验收标准
 
+- 按[架构边界与回归防护](docs/design/architecture-guardrails.md)核对分层。新增依赖须说明所有者和生命周期，跨层能力优先下沉到共享接口。修改分析缓存、候选提交或语法恢复时，补充能区分错误复用和正确重算的反例。运行 `python3 -B tools/check_architecture.py` 和 `python3 -B tests/tools/architecture_test.py`。
+
 ### 语义和测试
 
 - 用类型、枚举、强 ID 和明确的可选值表达语义。字符串用于真实文本、日志和边界转换。使用具名常量与生成的 ISA 表。生产层 `include/`、`src/`、`tools/` 与测试依赖隔离。
