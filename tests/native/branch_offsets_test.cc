@@ -1,0 +1,71 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <variant>
+
+#include "abcd/arm64/decode.h"
+
+namespace {
+
+using abcd::native::Failure;
+using abcd::native::Operation;
+
+constexpr std::uint32_t kBOpcode = 0x14000000u;      // B imm26
+constexpr std::uint32_t kBCondOpcode = 0x54000000u;  // B.cond imm19
+constexpr std::uint32_t kCbzOpcode = 0x34000000u;    // CBZ Wt, imm19
+constexpr std::uint32_t kTbzOpcode = 0x36000000u;    // TBZ Wt, #0, imm14
+
+std::uint32_t EncodeB(std::int32_t imm26) {
+  return kBOpcode | (static_cast<std::uint32_t>(imm26) & 0x03FFFFFFu);
+}
+std::uint32_t EncodeBCond(std::uint32_t cond, std::int32_t imm19) {
+  return kBCondOpcode |
+         ((static_cast<std::uint32_t>(imm19) & 0x0007FFFFu) << 5) |
+         (cond & 0x0000000Fu);
+}
+std::uint32_t EncodeCbz(std::int32_t imm19) {
+  return kCbzOpcode | ((static_cast<std::uint32_t>(imm19) & 0x0007FFFFu) << 5);
+}
+std::uint32_t EncodeTbz(std::int32_t imm14) {
+  return kTbzOpcode | ((static_cast<std::uint32_t>(imm14) & 0x00003FFFu) << 5);
+}
+
+bool DecodesTo(std::uint32_t word, std::int64_t expected) {
+  const auto decoded = abcd::arm64::Baseline(word, 0);
+  const auto* operation = std::get_if<Operation>(&decoded);
+  return operation != nullptr && operation->displacement == expected;
+}
+
+bool Rejects(std::uint32_t word, std::size_t byte_offset) {
+  return std::holds_alternative<Failure>(
+      abcd::arm64::Baseline(word, byte_offset));
+}
+
+}  // namespace
+
+int main() {
+  int failures = 0;
+  // Signed 26-bit imm26 boundaries for B.
+  if (!DecodesTo(EncodeB(0x01FFFFFF), 134217724)) ++failures;
+  if (!DecodesTo(EncodeB(-0x02000000), -134217728)) ++failures;
+  // Signed 19-bit imm19 boundaries for B.cond and CBZ.
+  if (!DecodesTo(EncodeBCond(0x0u, 0x0003FFFF), 1048572)) ++failures;
+  if (!DecodesTo(EncodeBCond(0x1u, -0x00040000), -1048576)) ++failures;
+  if (!DecodesTo(EncodeCbz(0x0003FFFF), 1048572)) ++failures;
+  if (!DecodesTo(EncodeCbz(-0x00040000), -1048576)) ++failures;
+  // Signed 14-bit imm14 boundaries for TBZ.
+  if (!DecodesTo(EncodeTbz(0x00001FFF), 32764)) ++failures;
+  if (!DecodesTo(EncodeTbz(-0x00002000), -32768)) ++failures;
+  // BL is not part of the baseline, even at aligned addresses.
+  if (!Rejects(0x94000000u, 0)) ++failures;
+  if (!Rejects(0x97FFFFFFu, 4096)) ++failures;
+  // Unaligned instruction addresses are rejected for every branch form.
+  if (!Rejects(EncodeB(4), 2)) ++failures;
+  if (!Rejects(EncodeBCond(0x0u, 8), 1)) ++failures;
+  if (!Rejects(EncodeCbz(8), 3)) ++failures;
+  if (!Rejects(EncodeTbz(8), 5)) ++failures;
+  return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}

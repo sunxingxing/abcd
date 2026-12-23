@@ -26,11 +26,105 @@ def function(name, body):
     return f".text\n.global {name}\n.type {name}, %function\n{name}:\n{body}\n.size {name}, .-{name}\n"
 
 
-def export(path, output, rc=0):
-    result = json.loads(call(cli, "d", "--json", path, "-o", output, "--require-complete", code=rc))
+def export(path, output, rc=0, profile=None):
+    options = ["--target-profile", profile] if profile else []
+    result = json.loads(call(cli, "d", "--json", path, "-o", output, "--require-complete", *options, code=rc))
     manifest = json.loads((root / output / "manifest.json").read_text())
     assert result["written"] == sum("source" in row for row in manifest["entries"])
     return manifest["entries"]
+
+
+def compare_integer_execution():
+    # Compare all 64 output bits, including upper zeros of W writes, with QEMU.
+    forms = []
+    for reg, bits in (("w", 32), ("x", 64)):
+        for op in ("sbfm", "bfm", "ubfm"):
+            for r, s in ((0, 0), (0, bits-1), (bits-1, bits-1), (bits-1, 0),
+                         (4, 11), (bits-8, 6), (bits-8, bits-9)):
+                forms.append(f"{op} {reg}0,{reg}1,#{r},#{s}")
+            forms.append(f"{op} {reg}0,{reg}0,#12,#7")
+        for shift in (0, 1, bits//2, bits-1):
+            forms.append(f"extr {reg}0,{reg}0,{reg}1,#{shift}")
+        for op in ("csel", "csinc", "csinv", "csneg"):
+            for cond in "eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv".split():
+                forms.append(f"{op} {reg}0,{reg}0,{reg}1,{cond}")
+        for op in ("add", "sub"):
+            for extension in ("uxtb","uxth","uxtw","sxtb","sxth","sxtw"):
+                for distance in (0, 4):
+                    forms.append(f"{op} {reg}0,{reg}0,w1,{extension} #{distance}")
+    for op in ("smaddl", "smsubl", "umaddl", "umsubl"):
+        forms.append(f"{op} x0,w0,w1,x0")
+    base_count = len(forms)
+    for reg in ("w", "x"):
+        for op in ("abs", "ctz", "cnt"):
+            forms.append(f"{op} {reg}0,{reg}1")
+        for op in ("smax", "smin", "umax", "umin"):
+            forms.append(f"{op} {reg}0,{reg}0,{reg}1")
+            for imm in ((-128, -1, 0, 127) if op[0]=="s" else (0, 127, 128, 255)):
+                forms.append(f"{op} {reg}0,{reg}1,#{imm}")
+    data = [(0, 0), (1, 0xffffffffffffffff), (0x7fffffff, 0x80000000),
+            (0x8000000000000000, 0x7fffffffffffffff),
+            (0x0123456789abcdef, 0xfedcba9876543210)]
+    vectors = [(a, b, flags) for a, b in data for flags in range(16)]
+    program = "".join(function(f"probe{i}", form+"\nret") for i, form in enumerate(forms))
+    assemble("integer", program, "armv8-a+cssc")
+    baseline = export("integer.o", "integer-base", 3)
+    assert all("source" in row for row in baseline[:base_count])
+    assert all(row["refused"] == "requires_cssc" for row in baseline[base_count:])
+    invalid = call(cli,"d","--json","--target-profile=unknown","integer.o","-o","invalid-profile",code=1)
+    assert json.loads(invalid)["error"] == "unsupported_profile"
+    assert not (root/"invalid-profile").exists()
+    rows = export("integer.o", "integer-output", profile="arm64+cssc")
+    assert [r["symbol"] for r in rows] == [f"probe{i}" for i in range(len(forms))]
+    # The freestanding harness sets NZCV immediately before each call.
+    setup = [".text", ".global _start", "_start:", "adr x20,results"]
+    for i in range(len(forms)):
+        setup.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
+                      "ldp x0,x1,[x21],#16", "ldr x2,[x21],#8", "msr nzcv,x2",
+                      f"bl probe{i}", "str x0,[x20],#8", "subs x22,x22,#1", "b.ne 1b"])
+    size = 8*len(vectors)*len(forms)
+    setup.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size}", "mov x8,#64",
+                  "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", ".ltorg", ".balign 8", "inputs:"])
+    setup.extend(f".quad {a},{b},{flags<<28}" for a, b, flags in vectors)
+    setup.extend([".bss", ".balign 8", "results:", f".skip {size}"])
+    assemble("oracle", "\n".join(setup)+"\n")
+    call("aarch64-linux-gnu-ld", "-static", "-o", "oracle", "oracle.o", "integer.o")
+    expected = subprocess.check_output(["qemu-aarch64", "-cpu", "max", "oracle"], cwd=root)
+    assert len(expected) == size
+    cpp = """#include <cstdio>
+#include <bit>
+#include <type_traits>
+template<class T> T ctz(T x){return std::countr_zero(x);}
+template<class T> T popcount(T x){return std::popcount(x);}
+template<class T> auto signed_value(T x){return std::bit_cast<std::make_signed_t<T>>(x);}
+template<class T> T abs_wrap(T x){return signed_value(x)<0 ? T(0)-x : x;}
+template<class T> T signed_max(T x,T y){return signed_value(x)>signed_value(y)?x:y;}
+template<class T> T signed_min(T x,T y){return signed_value(x)<signed_value(y)?x:y;}
+template<class T> T unsigned_max(T x,T y){return x>y?x:y;}
+template<class T> T unsigned_min(T x,T y){return x<y?x:y;}
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct RegisterState { u64 x0,x1; bool n,z,c,v; };
+"""
+    cpp += "\n".join((root/"integer-output"/r["source"]).read_text() for r in rows)
+    cpp += "int main(){void (*cases[])(RegisterState&)={"+",".join(r["id"] for r in rows)+"};\n"
+    cpp += "const u64 inputs[][3]={"+",".join(f"{{{a}ull,{b}ull,{f}}}" for a,b,f in vectors)+"};\n"
+    cpp += """for(auto run: cases) for(auto &v: inputs){
+    auto f=v[2];
+    RegisterState s{v[0],v[1],bool(f&8),bool(f&4),bool(f&2),bool(f&1)};
+    run(s);
+    if(std::fwrite(&s.x0,sizeof(s.x0),1,stdout)!=1) return 1;
+    }}
+"""
+    (root/"integer.cc").write_text(cpp)
+    call("ccache", sys.argv[2], "-std=c++20", "-O2", "-c", "integer.cc", "-o", "integer-host.o")
+    call(sys.argv[2], "integer-host.o", "-o", "integer-host")
+    actual = subprocess.check_output([root/"integer-host"], cwd=root)
+    assert len(actual) == size
+    for offset in range(0, size, 8):
+        i, j = divmod(offset//8, len(vectors))
+        assert expected[offset:offset+8] == actual[offset:offset+8], (forms[i], vectors[j])
+    print("QEMU integer differential:", len(forms), "forms,", size//8, "results")
 
 
 def check():
@@ -50,7 +144,19 @@ def check():
         if index == 0:
             reference = current
         assert current == reference
-    print("Base instruction sanity profiles:", len(versions))
+        # Pin assembler expectations separately from the input decoder profile.
+        cssc = function("count_bits", "cnt x0,x1\nret")
+        defaults_on = arch in {"armv8.9-a", "armv9.4-a", "armv9.5-a", "armv9.6-a", "armv9.7-a"}
+        (root/"count.S").write_text(cssc)
+        call("ccache", "aarch64-linux-gnu-gcc", "-Wa,-march="+arch,
+             "-c", "count.S", "-o", "count.o", code=0 if defaults_on else 1)
+        if not defaults_on:
+            assemble("count", cssc, arch+"+cssc")
+        [disabled] = export("count.o", name+"-off", 3)
+        assert disabled["refused"] == "requires_cssc"
+        [enabled] = export("count.o", name+"-on", profile="arm64+cssc")
+        assert "popcount(s.x1)" in (root/(name+"-on")/enabled["source"]).read_text()
+    print("Base and CSSC feature profiles:", len(versions))
     assemble("start", """.text
 .global _start
 _start:
@@ -142,3 +248,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         check()
+        if sys.byteorder == 'little':
+            compare_integer_execution()

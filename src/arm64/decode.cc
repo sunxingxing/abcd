@@ -73,6 +73,29 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
                            : Relative((w >> 5) & 0x7ffff, 19);
     return op;
   }
+  if ((w & 0x1f800000) == 0x13000000) {
+    const unsigned rotate = (w >> 16) & 63, last = (w >> 10) & 63;
+    if (opc == 3 || ((w >> 22) & 1) != (w >> 31) || rotate >= bits ||
+        last >= bits)
+      return fail("reserved_bitfield");
+    op.op = opc == 0   ? Op::kSignedField
+            : opc == 1 ? Op::kMergeField
+                       : Op::kUnsignedField;
+    // Normalize aliases to a single transfer between contiguous ranges.
+    const bool wraps = last < rotate;
+    op.field.source = static_cast<std::uint8_t>(wraps ? 0 : rotate);
+    op.field.destination = static_cast<std::uint8_t>(wraps ? bits - rotate : 0);
+    op.field.width = static_cast<std::uint8_t>(last + 1 - op.field.source);
+    return op;
+  }
+  if ((w & 0x7fa00000) == 0x13800000) {
+    const auto shift = (w >> 10) & 63;
+    if (((w >> 22) & 1) != (w >> 31) || shift >= bits)
+      return fail("reserved_extract");
+    op.op = Op::kExtractPair;
+    op.value = shift;
+    return op;
+  }
   if ((w & 0x1f800000) == 0x12800000) {
     const unsigned shift = ((w >> 21) & 3) * 16;
     if (shift >= bits || opc == 1) return fail("reserved_move_wide");
@@ -83,12 +106,39 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     if (bits == 32) op.value &= UINT32_MAX;
     return op;
   }
+  if ((w & 0x7ff00000) == 0x11c00000) {
+    if (!features.cssc) return fail("requires_cssc");
+    constexpr Op choices[]{Op::kMaxSigned, Op::kMaxUnsigned, Op::kMinSigned,
+                           Op::kMinUnsigned};
+    const auto choice = (w >> 18) & 3;
+    op.op = choices[choice];
+    op.immediate = true;
+    op.value = (w >> 10) & 255;
+    if (!(choice & 1) && op.value >= 128) {
+      op.value |= ~std::uint64_t{255};
+      if (bits == 32) op.value &= UINT32_MAX;
+    }
+    return op;
+  }
   if ((w & 0x1f800000) == 0x11000000) {
     op.op = (opc & 2) ? Op::kSub : Op::kAdd;
     op.flags = opc & 1;
     if (n == 31 || (d == 31 && !op.flags)) return fail("stack_pointer_operand");
     op.immediate = true;
     op.value = ((w >> 10) & 4095) << ((w & (1u << 22)) ? 12 : 0);
+    return op;
+  }
+  if ((w & 0x1fe00000) == 0x0b200000) {
+    op.op = (opc & 2) ? Op::kSub : Op::kAdd;
+    op.flags = opc & 1;
+    if (n == 31 || (d == 31 && !op.flags)) return fail("stack_pointer_operand");
+    const auto option = (w >> 13) & 7;
+    op.distance = (w >> 10) & 7;
+    if (op.distance > 4) return fail("reserved_extend_shift");
+    const unsigned width = 8u << (option & 3);
+    op.right_extension = {
+        static_cast<std::uint8_t>(width > bits ? bits : width),
+        (option & 4) != 0};
     return op;
   }
   if ((w & 0x1f200000) == 0x0b000000 || (w & 0x1f000000) == 0x0a000000) {
@@ -115,12 +165,19 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     op.flags = opc == 3;
     return op;
   }
+  if ((w & 0xff600000) == 0x9b200000) {
+    op.op = (w & 0x8000) ? Op::kMultiplySub : Op::kMultiplyAdd;
+    op.left_extension = op.right_extension = {32, !(w & (1u << 23))};
+    return op;
+  }
   if ((w & 0x7fe00000) == 0x1b000000) {
     op.op = (w & 0x8000) ? Op::kMultiplySub : Op::kMultiplyAdd;
     return op;
   }
-  if ((w & 0x7fe00c00) == 0x1a800000) {
-    op.op = Op::kSelect;
+  if ((w & 0x3fe00800) == 0x1a800000) {
+    constexpr Op selects[]{Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert,
+                           Op::kSelectNegate};
+    op.op = selects[((w >> 29) & 2) | ((w >> 10) & 1)];
     op.condition = (w >> 12) & 15;
     return op;
   }

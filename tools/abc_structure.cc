@@ -354,7 +354,7 @@ int Export(const std::filesystem::path& input,
            std::optional<abc::EntityOffset> performance_method, unsigned requested_workers, bool performance_summary,
            const tools::CpuPlan& cpu,
            abc::BundleDescriptor bundle_descriptor, const source::HostOperationBindings* host,
-           ResultFormat format, bool require_complete) {
+           ResultFormat format, bool require_complete, std::string_view target_profile) {
   const auto started = ExportClock::now();
   // The value-tree route is the only source route; without it only record
   // structure and declarations are exported.
@@ -375,7 +375,8 @@ int Export(const std::filesystem::path& input,
   // Shared input measurement is described in docs/design/export-timing.md.
   if (const auto error = (*owned)->PrepareSnapshot())
     return Fail(*error == corpus::FileError::kChanged ? ExportError::kChanged : ExportError::kRead);
-  if (auto native = tools::TryNative(file, &output, format != ResultFormat::kText, require_complete)) return *native;
+  if (auto native = tools::TryNative(file, &output, format != ResultFormat::kText, require_complete,
+                                     target_profile)) return *native;
   const auto fingerprint = file.Fingerprint();
   const auto* hash = std::get_if<corpus::FileFingerprint>(&fingerprint);
   if (!hash) return Fail(ExportError::kHash);
@@ -1175,6 +1176,7 @@ void PrintHelp(std::ostream& out, Command command) {
          "      --cpu-policy <mode>  auto (default), performance, efficiency, balanced\n"
          "                       Auto uses system scheduling. Other modes request compute placement only.\n"
          "      --json          Print a machine-readable result\n"
+         "      --target-profile <name>  ELF instruction profile (arm64 or arm64+cssc)\n"
          "      --require-complete  Exit 3 if source recovery is incomplete or empty\n"
          "      --debug-artifacts   Also write a manifest, structure, and source maps\n"
          "  -h, --help          Show this help\n"
@@ -1333,6 +1335,7 @@ int Run(std::span<const std::string_view> args) {
   std::optional<abc::EntityOffset> performance_method;
   bool performance_summary = false, paths_only = false, shard_set = false;
   bool require_complete = false;
+  std::string_view target_profile;
   bool value_source = false, language_source = false;
   Shard shard;
   abc::BundleDescriptor bundle_descriptor;
@@ -1372,6 +1375,10 @@ int Run(std::span<const std::string_view> args) {
       output = ArgPath(name);
       if (output->filename().empty() && output->has_relative_path())
         *output = output->parent_path();
+    } else if (option == "--target-profile") {
+      if (!target_profile.empty()) return error("target profile was specified twice");
+      target_profile = value();
+      if (target_profile.empty()) return error("--target-profile requires a name");
     } else if (option == "--workers" || option == "-j") {
       unsigned count = 0;
       if (requested_workers) return error("worker count was specified twice");
@@ -1487,7 +1494,7 @@ int Run(std::span<const std::string_view> args) {
                                            : std::nullopt;
   return Export(*input, *output, mode, source::kSourceContract, limit, debug_artifacts, std::move(shard),
       performance_method, workers, performance_summary, cpu, bundle_descriptor, host ? &*host : nullptr,
-      format, require_complete);
+      format, require_complete, target_profile);
 }
 }  // namespace
 

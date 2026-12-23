@@ -28,7 +28,7 @@ struct Source {
 };
 using Result = std::variant<Source, Failure>;
 struct Description {
-  std::string_view format, machine, coverage;
+  std::string_view format, machine, coverage, profile;
   unsigned bits, type;
   ByteOrder order;
   std::uint64_t entry;
@@ -51,7 +51,8 @@ class FrontendFactory {
   virtual std::string_view Format() const = 0;
   // Caller pins immutable bytes until return. Backend and views cannot escape
   // the synchronous callback. Concurrent readers must join before it returns.
-  virtual VisitResult Visit(Bytes input, const Visitor& visitor) const = 0;
+  virtual VisitResult Visit(Bytes input, const Visitor& visitor,
+                            std::string_view profile = {}) const = 0;
 };
 // Static lifetime. nullptr delegates to the existing validating ABC reader.
 const FrontendFactory* SelectFrontend(Bytes input);

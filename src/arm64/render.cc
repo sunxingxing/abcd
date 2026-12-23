@@ -25,7 +25,9 @@ string Constant(std::uint64_t value, unsigned bits) {
 }
 
 string Predicate(const Operation& o) {
-  if (o.op == Op::kConditional || o.op == Op::kSelect) {
+  if (o.op == Op::kConditional || o.op == Op::kSelect ||
+      o.op == Op::kSelectIncrement || o.op == Op::kSelectInvert ||
+      o.op == Op::kSelectNegate) {
     constexpr const char* tests[] = {"s.z",
                                      "!s.z",
                                      "s.c",
@@ -50,6 +52,34 @@ string Predicate(const Operation& o) {
             Constant(std::uint64_t{1} << o.value, o.bits) + ")";
   return value +
          ((o.op == Op::kBitClear || o.op == Op::kZero) ? " == 0" : " != 0");
+}
+
+string Transfer(unsigned bits, native::BitField range, bool sign_extend,
+                string field) {
+  const auto [source, destination, width] = range;
+  if (width == bits) return field;
+  const auto mask = (std::uint64_t{1} << width) - 1;
+  if (source) field = "(" + field + " >> " + to_string(source) + ")";
+  if (source + width != bits)
+    field = "(" + field + " & " + Constant(mask, bits) + ")";
+  if (sign_extend && width + destination < bits) {
+    // Unsigned modular arithmetic, including the most negative input.
+    auto sign = Constant(std::uint64_t{1} << (width - 1), bits);
+    field = "((" + field + " ^ " + sign + ") - " + sign + ")";
+  }
+  if (destination) field = "(" + field + " << " + to_string(destination) + ")";
+  return field;
+}
+
+string FieldExpression(const Operation& op, const string& input) {
+  const auto [source, destination, width] = op.field;
+  if (width == op.bits) return input;
+  auto field = Transfer(op.bits, op.field, op.op == Op::kSignedField, input);
+  const auto mask = (std::uint64_t{1} << width) - 1;
+  if (op.op == Op::kMergeField)
+    return "(" + Reg(op.dst, op.bits) + " & ~" +
+           Constant(mask << destination, op.bits) + ") | " + field;
+  return field;
 }
 
 string Expression(const Operation& o, const string& left, const string& right) {
@@ -97,8 +127,26 @@ string Expression(const Operation& o, const string& left, const string& right) {
       return binary("asr_masked");
     case Op::kRor:
       return binary("ror_masked");
+    case Op::kUnsignedField:
+    case Op::kSignedField:
+    case Op::kMergeField:
+      return FieldExpression(o, left);
+    case Op::kExtractPair:
+      if (!o.value) return right;
+      return "(" + left + " << " + to_string(o.bits - o.value) + ") | (" +
+             right + " >> " + to_string(o.value) + ")";
     case Op::kSelect:
-      return "(" + Predicate(o) + ") ? " + left + " : " + right;
+    case Op::kSelectIncrement:
+    case Op::kSelectInvert:
+    case Op::kSelectNegate: {
+      auto alternative = right;
+      if (o.op == Op::kSelectIncrement)
+        alternative += " + " + Constant(1, o.bits);
+      if (o.op == Op::kSelectInvert) alternative = "~" + right;
+      if (o.op == Op::kSelectNegate)
+        alternative = Constant(0, o.bits) + " - " + right;
+      return "(" + Predicate(o) + ") ? " + left + " : " + alternative;
+    }
     case Op::kCtz:
       return "ctz(" + left + ")";
     case Op::kClz:
@@ -131,10 +179,19 @@ string Expression(const Operation& o, const string& left, const string& right) {
 }
 
 string Assignment(const Operation& o) {
-  const auto left = Reg(o.left, o.bits);
-  auto right = o.immediate ? Constant(o.value, o.bits) : Reg(o.right, o.bits);
-  if (!o.immediate && o.distance && o.op != Op::kInsert &&
-      o.op != Op::kConstant) {
+  auto operand = [&](unsigned id, native::Extension extension) {
+    auto value = Reg(id, o.bits);
+    if (!extension.width) return value;
+    return Transfer(o.bits, {0, 0, extension.width}, extension.sign,
+                    std::move(value));
+  };
+  const auto left = operand(o.left, o.left_extension);
+  auto right = o.immediate ? Constant(o.value, o.bits)
+                           : operand(o.right, o.right_extension);
+  if (o.right_extension.width && o.distance) {
+    right = "(" + right + " << " + to_string(o.distance) + ")";
+  } else if (!o.immediate && o.distance && o.op != Op::kInsert &&
+             o.op != Op::kConstant) {
     constexpr const char* shifts[] = {"lsl", "lsr", "asr", "ror"};
     right = string(shifts[static_cast<unsigned>(o.shift)]) + "(" + right +
             ", " + to_string(o.distance) + ")";
