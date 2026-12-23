@@ -1,0 +1,49 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <array>
+#include <cstdint>
+#include <variant>
+
+#include "abcd/arm64/decode.h"
+
+int main() {
+  using namespace abcd;
+  using native::AddressMode;
+  constexpr std::array modes{AddressMode::kPostIndex, AddressMode::kOffset,
+                             AddressMode::kPreIndex};
+  for (unsigned size : {0u, 1u, 2u}) {
+    const int bytes = size == 2 ? 8 : 4;
+    for (unsigned load = 0; load < 2; ++load) {
+      for (unsigned mode = 1; mode <= 3; ++mode) {
+        for (int offset = -64; offset < 64; ++offset) {
+          const auto word = 0x28000000u | (size << 30) | (mode << 23) |
+                            (load << 22) |
+                            ((static_cast<unsigned>(offset) & 127u) << 15) |
+                            (2u << 10) | (3u << 5) | 1u;
+          const auto result = arm64::Baseline(word, 0);
+          auto* op = std::get_if<native::Operation>(&result);
+          if (!load && size == 1) {
+            if (op) return 1;  // STGP is a distinct tagged operation.
+            continue;
+          }
+          if (!op ||
+              op->op != (load ? native::Op::kLoad : native::Op::kStore) ||
+              op->bits != (size == 0 ? 32u : 64u) || op->dst != 1 ||
+              op->right != 2 || op->left != 3 ||
+              op->displacement != offset * bytes)
+            return 2;
+          const auto& memory = op->memory;
+          if (!memory.pair || memory.stack || memory.mode != modes[mode - 1] ||
+              memory.bits != bytes * 8 || memory.sign != (size == 1))
+            return 3;
+        }
+      }
+    }
+  }
+  for (auto word : {0xa9400020u, 0xa8c10400u, 0xa9810420u, 0xad400440u,
+                    0xa8400440u, 0xe9400440u}) {
+    if (!std::holds_alternative<native::Failure>(arm64::Baseline(word, 0)))
+      return 4;
+  }
+}

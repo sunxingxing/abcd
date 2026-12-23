@@ -104,4 +104,21 @@ int main() {
   const auto source = Run(false);
   CHECK(source.find("s.x0 = u32(") != std::string::npos);
   CHECK(source == Run(true));
+  for (bool big : {false, true}) {
+    auto memory = Object(big);
+    // LDR X0,[X1]. Decode the same instruction but request different data
+    // order.
+    memory[320] = 0x20;
+    memory[321] = 0;
+    memory[322] = 0x40;
+    memory[323] = 0xf9;
+    auto result =
+        SelectFrontend(memory)->Visit(memory, [&](const Backend& backend) {
+          const auto text = std::get<Source>(backend.Recover(0)).text;
+          CHECK(text.find(big ? "s.load_be<64>" : "s.load_le<64>") !=
+                std::string::npos);
+          return 0;
+        });
+    CHECK(std::get<int>(result) == 0);
+  }
 }

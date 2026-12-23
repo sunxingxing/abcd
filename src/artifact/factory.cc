@@ -5,9 +5,11 @@
 #include "abcd/arm64/decode.h"
 #include "abcd/artifact/frontend.h"
 #include "abcd/elf/image.h"
+#include "abcd/native/recover.h"
 
 namespace abcd::artifact {
 namespace {
+template <class Policy>
 class NativeBackend final : public Backend {
  public:
   NativeBackend(const Image& image, Description description,
@@ -23,7 +25,7 @@ class NativeBackend final : public Backend {
     const auto& function = Functions()[index];
     if (!function.refusal.empty())
       return Failure{0, function.refusal, Stage::kRange};
-    auto result = native::Recover(function.code, target_);
+    auto result = native::Recover<Policy>(function.code, target_);
     if (auto* source = std::get_if<Source>(&result)) {
       source->text = "// Unsigned register-state semantics.\nvoid function_" +
                      std::to_string(index) + "(RegisterState& s) {\n" +
@@ -56,12 +58,12 @@ class ElfFactory final : public FrontendFactory {
       };
     } else if (profile != "arm64")
       return Failure{0, "unsupported_profile", Stage::kFormat};
-    const NativeBackend backend(
+    const NativeBackend<abi::Aapcs64Leaf> backend(
         object.image,
         {Format(), "arm64", "sized_function_symbols", profile, 64,
          static_cast<unsigned>(object.kind), object.image.data_order,
          object.entry},
-        {decode, arm64::kRegisters, abi::ValidateLeaf, arm64::Render});
+        {decode, arm64::kRegisters, arm64::Render, object.image.data_order});
     return visitor(backend);
   }
 };

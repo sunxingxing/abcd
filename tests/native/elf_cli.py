@@ -212,7 +212,7 @@ int main() {
              function("stack","add sp,sp,#16\nret"))
     rows = export("returns.o","returns_output",3)
     assert [r.get("refused") for r in rows] == [
-        None, "nonstandard_return", "preserved_register_modified", None, "stack_pointer_operand"]
+        None, "nonstandard_return", "preserved_register_modified", None, "stack_above_entry"]
     assert [r["byte_offset"] for r in rows if "refused" in r] == [8, 8, 0]
     assert rows[0]["instructions"] == 3 and rows[3]["instructions"] == 2
     assemble("fixups", function("adjacent","bl external") + function("after","ret"))

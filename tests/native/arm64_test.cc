@@ -9,6 +9,7 @@
 #include "abcd/abi/aapcs64.h"
 #include "abcd/arm64/decode.h"
 #include "abcd/elf/image.h"
+#include "abcd/native/recover.h"
 
 namespace {
 using namespace abcd;
@@ -61,7 +62,7 @@ void TestDecoder() {
   CHECK(std::get<native::Operation>(arm64::Baseline(0x92401c00, 0)).value ==
         255);
   for (auto word : {0x52800000u | (2u << 21), 0xd503233fu, 0x0b008000u,
-                    0x1200fc00u, 0xd503245fu, 0xffffffffu, 0x910003ffu})
+                    0x1200fc00u, 0xd503245fu, 0xffffffffu, 0x110003ffu})
     CHECK(std::holds_alternative<native::Failure>(arm64::Baseline(word, 0)));
   CHECK(
       std::holds_alternative<native::Failure>(arm64::Baseline(0xd503201f, 2)));
@@ -92,9 +93,8 @@ void TestRanges() {
     for (unsigned i = 1; i < size; ++i)
       code.insert(code.end(), {0x00, 0x04, 0x00, 0x91});
     code.insert(code.end(), {0xc0, 0x03, 0x5f, 0xd6});
-    const auto result = native::Recover(
-        code,
-        {arm64::Baseline, arm64::kRegisters, abi::ValidateLeaf, arm64::Render});
+    const auto result = native::Recover<abi::Aapcs64Leaf>(
+        code, {arm64::Baseline, arm64::kRegisters, arm64::Render});
     CHECK(std::get<native::Source>(result).instructions == size);
   }
 }
@@ -105,10 +105,23 @@ int main() {
   TestRanges();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10};
   static_assert(roles.Valid());
+  std::int64_t stack = 0;
   native::Operation ret{Op::kReturn, 64, 0, roles.link};
-  CHECK(abi::ValidateLeaf(ret, roles).empty());
+  CHECK(abi::Aapcs64Leaf::Transfer(ret, roles, stack).empty());
   ret.bits = 32;
-  CHECK(abi::ValidateLeaf(ret, roles) == "nonstandard_return");
+  CHECK(abi::Aapcs64Leaf::Transfer(ret, roles, stack) == "nonstandard_return");
+  native::Operation load{Op::kLoad, 64};
+  load.memory.stack = true;
+  load.memory.bits = 64;
+  load.displacement = INT64_MAX;
+  CHECK(abi::Aapcs64Leaf::Transfer(load, roles, stack) ==
+        "stack_range_overflow");
+  stack = INT64_MIN;
+  load.memory.mode = native::AddressMode::kPreIndex;
+  load.displacement = -16;
+  CHECK(abi::Aapcs64Leaf::Transfer(load, roles, stack) ==
+        "stack_offset_overflow");
+  CHECK(stack == INT64_MIN);
   auto invalid = roles;
   invalid.platform = roles.link;
   CHECK(!invalid.Valid());

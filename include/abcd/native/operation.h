@@ -12,6 +12,9 @@
 namespace abcd::native {
 enum class Op {
   kNop,
+  kLoad,
+  kStore,
+  kAdjustStack,
   kReturn,
   kConstant,
   kAdd,
@@ -68,6 +71,15 @@ struct Extension {
   std::uint8_t width = 0;
   bool sign = false;
 };
+enum class AddressMode : std::uint8_t { kOffset, kPreIndex, kPostIndex };
+struct MemoryAccess {
+  std::uint8_t bits = 0;  // Per element, independent of the destination width.
+  AddressMode mode = AddressMode::kOffset;
+  bool stack = false;
+  bool pair = false;
+  bool sign = false;
+  bool Writeback() const { return mode != AddressMode::kOffset; }
+};
 struct Operation {
   Op op;
   unsigned bits;
@@ -78,6 +90,9 @@ struct Operation {
   unsigned distance = 0;
   std::int64_t displacement = 0;
   unsigned condition = 0;
+  // Memory operands: left is the base, dst and right are transfer registers
+  // in address order (sources for stores). Displacement is in bytes.
+  MemoryAccess memory{};
   BitField field{};
   Extension left_extension{}, right_extension{};
 };
@@ -106,8 +121,8 @@ bool Branch(Op op);
 struct Target {
   Decoder decode;
   RegisterRoles roles;
-  std::string_view (*validate)(const Operation&, const RegisterRoles&);
-  Result (*render)(std::span<const Point>, std::size_t);
+  Result (*render)(std::span<const Point>, std::size_t, artifact::ByteOrder);
+  artifact::ByteOrder data_order = artifact::ByteOrder::kLittle;
 };
-Result Recover(artifact::Bytes code, const Target& target);
+Decoded DecodeWord(artifact::Bytes code, std::size_t offset, Decoder decode);
 }  // namespace abcd::native

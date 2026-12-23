@@ -6,7 +6,8 @@
 namespace abcd::arm64 {
 inline constexpr native::RegisterRoles kRegisters{30, 18, 19, 29, 31, 32};
 static_assert(kRegisters.Valid());
-native::Result Render(std::span<const native::Point> graph, std::size_t count);
+native::Result Render(std::span<const native::Point> graph, std::size_t count,
+                      artifact::ByteOrder order);
 struct Features {
   bool cssc = false;
 };
