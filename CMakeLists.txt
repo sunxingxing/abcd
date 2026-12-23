@@ -47,11 +47,7 @@ add_library(abcd_native
   src/arm64/decode.cc src/arm64/render.cc src/native/recover.cc)
 target_compile_features(abcd_native PUBLIC cxx_std_20)
 target_include_directories(abcd_native PUBLIC include)
-if(BUILD_TESTING)
-  add_executable(native_arm64_test tests/native/arm64_test.cc)
-  target_link_libraries(native_arm64_test PRIVATE abcd_native)
-  add_test(NAME native_arm64_test COMMAND native_arm64_test)
-endif()
+
 
 add_library(abcd_abc
   src/abc/byte_reader.cc
@@ -86,6 +82,13 @@ add_dependencies(abcd_abc abcd_isa_generated)
 find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
+if(BUILD_TESTING)
+  foreach(suite arm64 frontend)
+    add_executable(native_${suite}_test tests/native/${suite}_test.cc)
+    target_link_libraries(native_${suite}_test PRIVATE abcd_native Threads::Threads)
+    add_test(NAME native_${suite}_test COMMAND native_${suite}_test)
+  endforeach()
+endif()
 include(cmake/JsonDependency.cmake)
 add_library(abcd_file src/corpus/abc_file.cc)
 target_compile_features(abcd_file PUBLIC cxx_std_20)

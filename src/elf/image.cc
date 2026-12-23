@@ -9,7 +9,6 @@
 #include <iterator>
 #include <limits>
 #include <map>
-#include <set>
 #include <tuple>
 
 namespace abcd::elf {
@@ -68,7 +67,17 @@ struct Parser {
   std::map<U64, Segment> loads;
   std::map<Key, Symbol> definitions;
   std::map<Key, bool> mappings;
-  std::set<Key> relocations;
+  std::map<Key, unsigned> relocations;
+  void AddRelocation(U32 domain, U64 address, U32 type) {
+    // Absolute and PC-relative data fields can be narrower than a word.
+    // Unclassified ordinary fixups retain the conservative doubleword span.
+    const unsigned size =
+        type == 259 || type == 262                                 ? 2
+        : type == 258 || type == 261 || type == 282 || type == 283 ? 4
+                                                                   : 8;
+    auto& span = relocations[{domain, address}];
+    span = std::max(span, size);
+  }
   bool has_dynamic = false;
 
   bool Relative() const { return out.kind == Kind::kObject; }
@@ -166,10 +175,15 @@ struct Parser {
             reinterpret_cast<const char*>(r.bytes.data() + str.file + pos);
         const std::string_view name(name_ptr);
         const U64 base = Relative() ? 0 : target.addr;
-        if (value < base || value - base > target.size) continue;
+        // Linker boundary symbols such as end-of-data are STT_NOTYPE and
+        // may point outside the section. Only code/data markers define ranges.
+        const bool marker =
+            type == 0 && (name == "$d" || name == "$x" ||
+                          name.starts_with("$x.") || name.starts_with("$d."));
+        if (!marker && type != 2) continue;
+        Require(value >= base && value - base <= target.size, "symbol_value");
         const Key key{index, value - base};
-        if (type == 0 && (name == "$d" || name == "$x" ||
-                          name.starts_with("$x.") || name.starts_with("$d."))) {
+        if (marker) {
           const bool code = name[1] == 'x';
           Require(mappings.emplace(key, code).first->second == code,
                   "mapping_conflict");
@@ -193,13 +207,28 @@ struct Parser {
         has_dynamic = true;
         continue;
       }
+      Require(s.link < sections.size(), "relocation_link");
+      const auto& symbols = sections[s.link];
+      Require((symbols.type == 2 || symbols.type == 11) &&
+                  symbols.stride == 24 && symbols.size % 24 == 0,
+              "relocation_link");
       for (U64 off = 0; off < s.size; off += width) {
+        const auto info = r.Get(s.file + off + 8, 8);
+        Require((info >> 32) < symbols.size / 24, "relocation_symbol");
+        const auto type = static_cast<U32>(info);
+        if (type == 0 || type == 256) continue;
         const auto at = r.Get(s.file + off, 8);
         if (Relative()) {
           Require(s.info && at < sections[s.info].size, "relocation_target");
-          relocations.emplace(s.info, at);
-        } else
-          relocations.emplace(0, at);
+          AddRelocation(s.info, at, type);
+        } else {
+          if (s.info) {
+            const auto& target = sections[s.info];
+            Require(at >= target.addr && at - target.addr < target.size,
+                    "relocation_target");
+          }
+          AddRelocation(0, at, type);
+        }
       }
     }
   }
@@ -251,9 +280,15 @@ struct Parser {
         continue;
       }
       const U32 domain = Relative() ? sym.section : 0;
-      auto rel = relocations.lower_bound({domain, start});
-      if (rel != relocations.end() && rel->first == domain &&
-          rel->second - start < sym.size) {
+      // Ordinary fixups may begin before a function and cover its first
+      // instruction. Dynamic relocations remain unsupported as a group.
+      auto rel = relocations.lower_bound({domain, start >= 7 ? start - 7 : 0});
+      while (rel != relocations.end() && rel->first.first == domain &&
+             rel->first.second < start &&
+             start - rel->first.second >= rel->second)
+        ++rel;
+      if (rel != relocations.end() && rel->first.first == domain &&
+          rel->first.second < start + sym.size) {
         refuse("unresolved_relocation");
         continue;
       }

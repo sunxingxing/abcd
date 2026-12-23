@@ -45,6 +45,19 @@ void TestDecoder() {
   }
   CHECK(std::get<native::Operation>(arm64::Baseline(0x17ffffff, 4))
             .displacement == -4);
+  for (const auto& e : std::array{Example{0x5ac01420, Op::kCountLeadingSign},
+                                  Example{0xdac01420, Op::kCountLeadingSign},
+                                  Example{0x5ac00420, Op::kReverse16},
+                                  Example{0xdac00420, Op::kReverse16},
+                                  Example{0xdac00820, Op::kReverse32},
+                                  Example{0x5ac00820, Op::kRev},
+                                  Example{0xdac00c20, Op::kRev}}) {
+    auto op = std::get<native::Operation>(arm64::Baseline(e.word, 0));
+    CHECK(op.op == e.op && op.left == 1 && op.dst == 0);
+    CHECK(op.bits == ((e.word >> 31) ? 64u : 32u));
+  }
+  CHECK(
+      std::holds_alternative<native::Failure>(arm64::Baseline(0x5ac00c20, 0)));
   CHECK(std::get<native::Operation>(arm64::Baseline(0x92401c00, 0)).value ==
         255);
   for (auto word : {0x52800000u | (2u << 21), 0xd503233fu, 0x0b008000u,
@@ -90,4 +103,16 @@ void TestRanges() {
 int main() {
   TestDecoder();
   TestRanges();
+  constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10};
+  static_assert(roles.Valid());
+  native::Operation ret{Op::kReturn, 64, 0, roles.link};
+  CHECK(abi::ValidateLeaf(ret, roles).empty());
+  ret.bits = 32;
+  CHECK(abi::ValidateLeaf(ret, roles) == "nonstandard_return");
+  auto invalid = roles;
+  invalid.platform = roles.link;
+  CHECK(!invalid.Valid());
+  invalid = roles;
+  invalid.first_preserved = roles.zero;
+  CHECK(!invalid.Valid());
 }

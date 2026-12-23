@@ -163,9 +163,14 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
         case 0x5ac01000:
           op.op = Op::kClz;
           return op;
+        case 0x5ac01400:
+          op.op = Op::kCountLeadingSign;
+          return op;
+        case 0x5ac00400:
+          op.op = Op::kReverse16;
+          return op;
         case 0x5ac00800:
-          if (bits == 64) return fail("rev32_lanes");
-          op.op = Op::kRev;
+          op.op = bits == 64 ? Op::kReverse32 : Op::kRev;
           return op;
         case 0x5ac00c00:
           if (bits == 32) return fail("reserved_reverse");

@@ -1,0 +1,107 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "abcd/artifact/frontend.h"
+
+#include <array>
+#include <cstdlib>
+#include <future>
+#include <iostream>
+
+namespace {
+using namespace abcd::artifact;
+void Check(bool value, int line) {
+  if (!value) {
+    std::cerr << "failed at " << line << '\n';
+    std::exit(1);
+  }
+}
+#define CHECK(test) Check((test), __LINE__)
+
+// Hand-built relocatable image: null, code, string table, symbol table.
+std::vector<std::uint8_t> Object(bool big) {
+  std::vector<std::uint8_t> bytes(384);
+  auto store = [&](unsigned offset, unsigned width, std::uint64_t value) {
+    for (unsigned i = 0; i < width; ++i)
+      bytes[offset + (big ? width - 1 - i : i)] =
+          static_cast<std::uint8_t>(value >> (8 * i));
+  };
+  bytes[0] = 127;
+  bytes[1] = 'E';
+  bytes[2] = 'L';
+  bytes[3] = 'F';
+  bytes[4] = 2;
+  bytes[5] = big ? 2 : 1;
+  bytes[6] = 1;
+  store(16, 2, 1);
+  store(18, 2, 183);
+  store(20, 4, 1);
+  store(40, 8, 64);
+  store(52, 2, 64);
+  store(58, 2, 64);
+  store(60, 2, 4);
+  store(132, 4, 1);
+  store(136, 8, 6);
+  store(152, 8, 320);
+  store(160, 8, 8);
+  store(176, 8, 4);
+  store(196, 4, 3);
+  store(216, 8, 328);
+  store(224, 8, 3);
+  store(260, 4, 2);
+  store(280, 8, 336);
+  store(288, 8, 48);
+  store(296, 4, 2);
+  store(300, 4, 1);
+  store(304, 8, 8);
+  store(312, 8, 24);
+  // Code words always little-endian, even with big-endian metadata.
+  std::array<std::uint8_t, 8> code{0x00, 0x04, 0x00, 0x11,
+                                   0xc0, 0x03, 0x5f, 0xd6};
+  for (unsigned i = 0; i < code.size(); ++i) bytes[320 + i] = code[i];
+  bytes[329] = 'f';
+  store(360, 4, 1);
+  bytes[364] = 0x12;
+  store(366, 2, 1);
+  store(376, 8, 8);
+  return bytes;
+}
+std::string Run(bool big) {
+  auto bytes = Object(big);
+  const auto* factory = SelectFrontend(bytes);
+  CHECK(factory);
+  std::string text;
+  auto visited = factory->Visit(bytes, [&](const Backend& backend) {
+    CHECK(backend.Describe().order ==
+          (big ? ByteOrder::kBig : ByteOrder::kLittle));
+    CHECK(backend.Functions().size() == 1);
+    CHECK(backend.Functions()[0].code.data() == bytes.data() + 320);
+    CHECK(backend.Functions()[0].name == "f");
+    CHECK(std::get<Failure>(backend.Recover(1)).stage == Stage::kRange);
+    auto run = [&] { return std::get<Source>(backend.Recover(0)).text; };
+    auto parallel = std::async(std::launch::async, run);
+    text = run();
+    CHECK(parallel.get() == text);
+    return 7;
+  });
+  CHECK(std::get<int>(visited) == 7);
+  return text;
+}
+}  // namespace
+int main() {
+  auto bytes = Object(false);
+  CHECK(!SelectFrontend({}));
+  for (unsigned n = 1; n < 64; ++n) {
+    auto prefix = Bytes(bytes).first(n);
+    auto* factory = SelectFrontend(prefix);
+    CHECK(factory);
+    CHECK(std::get<Failure>(factory->Visit(prefix, [](const Backend&) {
+            return 0;
+          })).stage == Stage::kFormat);
+  }
+  bytes[2] = 'X';
+  CHECK(!SelectFrontend(bytes));
+  const auto source = Run(false);
+  CHECK(source.find("s.x0 = u32(") != std::string::npos);
+  CHECK(source == Run(true));
+}
