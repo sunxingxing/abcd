@@ -7,7 +7,9 @@ std::string_view ValidateLeaf(const native::Operation& operation,
                               const native::RegisterRoles& roles) {
   using native::Op;
   if (operation.op == Op::kReturn)
-    return operation.left == roles.link ? "" : "nonstandard_return";
+    return operation.bits == 64 && operation.left == roles.link
+               ? ""
+               : "nonstandard_return";
   if (operation.op == Op::kNop || native::Branch(operation.op) ||
       operation.dst == roles.zero)
     return {};

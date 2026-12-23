@@ -70,7 +70,15 @@ using artifact::Source;
 using Decoded = std::variant<Operation, Failure>;
 using Decoder = Decoded (*)(std::uint32_t, std::size_t);
 struct RegisterRoles {
-  unsigned link, platform, first_preserved, last_preserved, zero;
+  unsigned link, platform, first_preserved, last_preserved, zero, size;
+  constexpr bool Valid() const {
+    auto special = [&](unsigned id) {
+      return id < size && (id < first_preserved || id > last_preserved);
+    };
+    return first_preserved <= last_preserved && last_preserved < size &&
+           special(link) && special(platform) && special(zero) &&
+           link != platform && link != zero && zero != platform;
+  }
 };
 struct Point {
   std::optional<Operation> operation;

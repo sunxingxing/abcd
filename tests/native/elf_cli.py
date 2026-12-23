@@ -4,6 +4,7 @@
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -97,8 +98,35 @@ int main() {
              function("two","sub x0,x0,#1\nret").replace(".text\n",'.section .second,"ax"\n'))
     first,second = export("separate.o","sections")
     assert first["section"] != second["section"] and first["offset"] == second["offset"] == 0
+    # Independent assembler and ABI checks exercise the actual composition root.
+    assemble("returns", function("good","cbz x0,1f\nret\n1: ret") +
+             function("bad_link","cbz x0,1f\nret\n1: ret x1") +
+             function("bad_alias","cbz x0,1f\nret\n1: mov w19,w1\nret") +
+             function("unreachable","b 1f\nmov x30,x1\n1: ret") +
+             function("stack","add sp,sp,#16\nret"))
+    rows = export("returns.o","returns_output",3)
+    assert [r.get("refused") for r in rows] == [
+        None, "nonstandard_return", "preserved_register_modified", None, "stack_pointer_operand"]
+    assert [r["byte_offset"] for r in rows if "refused" in r] == [8, 8, 0]
+    assert rows[0]["instructions"] == 3 and rows[3]["instructions"] == 2
+    assemble("fixups", function("adjacent","bl external") + function("after","ret"))
+    first, second = export("fixups.o", "adjacent", 3)
+    assert first["refused"] == "unresolved_relocation" and "source" in second
+    data = (root / "fixups.o").read_bytes()
+    section_table = struct.unpack_from("<Q",data,40)[0]
+    count = struct.unpack_from("<H",data,60)[0]
+    relocation = next(p for p in range(section_table,section_table+64*count,64)
+                      if struct.unpack_from("<I",data,p+4)[0]==4)
+    where = struct.unpack_from("<Q",data,relocation+24)[0]
+    for at, width, key in [(relocation+40,4,"relocation_link"),(where+12,4,"relocation_symbol"),
+                           (where,8,"relocation_target")]:
+        altered = bytearray(data)
+        altered[at:at+width] = b"\xff"*width
+        (root/"invalid.o").write_bytes(altered)
+        assert json.loads(call(cli,"i","--json","invalid.o",code=1))["error"] == key
     original = (root / "app").read_bytes()
-    for offset, replacement in [(4,b"\x01"),(18,b"\x3e"),(40,b"\xff"*8),(54,b"\x08"),(58,b"\x10")]:
+    for offset, replacement in [(4,b"\x01"),(5,b"\x03"),(6,b"\x02"),(7,b"\x09"),(8,b"\x01"),
+                                (16,b"\x04"),(20,b"\x02"),(48,b"\x01"),(18,b"\x3e"),(40,b"\xff"*8),(54,b"\x08"),(58,b"\x10")]:
         mutated = bytearray(original)
         mutated[offset:offset+len(replacement)] = replacement
         (root / "broken").write_bytes(mutated)

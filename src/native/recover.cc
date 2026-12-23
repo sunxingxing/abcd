@@ -15,6 +15,9 @@ bool Branch(Op op) {
 }
 
 Result Recover(artifact::Bytes code, const Target& target) {
+  if (!target.roles.Valid())
+    return Failure{0, "invalid_register_roles",
+                   artifact::Stage::kCallingConvention};
   if (code.empty() || code.size() % 4)
     return Failure{0, "instruction_extent", artifact::Stage::kControl};
   std::vector<Point> graph(code.size() / 4);
@@ -41,6 +44,8 @@ Result Recover(artifact::Bytes code, const Target& target) {
       continue;
     }
     if (Branch(o.op)) {
+      if (o.displacement % 4)
+        return Failure{at, "misaligned_target", artifact::Stage::kControl};
       const auto delta = o.displacement / 4;
       if ((delta < 0 && static_cast<std::uint64_t>(-delta) > i) ||
           (delta >= 0 && static_cast<std::uint64_t>(delta) >= graph.size() - i))
