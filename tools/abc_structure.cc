@@ -12,6 +12,7 @@
 #endif
 #endif
 
+#include "native_export.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -374,6 +375,7 @@ int Export(const std::filesystem::path& input,
   // Shared input measurement is described in docs/design/export-timing.md.
   if (const auto error = (*owned)->PrepareSnapshot())
     return Fail(*error == corpus::FileError::kChanged ? ExportError::kChanged : ExportError::kRead);
+  if (auto native = tools::TryNative(file, &output, format != ResultFormat::kText, require_complete)) return *native;
   const auto fingerprint = file.Fingerprint();
   const auto* hash = std::get_if<corpus::FileFingerprint>(&fingerprint);
   if (!hash) return Fail(ExportError::kHash);
@@ -1153,15 +1155,16 @@ std::optional<Command> ParseCommand(std::string_view name) {
 
 void PrintHelp(std::ostream& out, Command command) {
   if (command == Command::kInspect) {
-    out << "usage: abcd inspect [--json] [--] <input.abc>\n\n"
+    out << "usage: abcd inspect [--json] [--] <input.abc|input.elf>\n\n"
            "Alias: abcd i\n"
-           "Report the ABC kind, bytecode version, and file size.\n"
+           "Report ABC metadata or ARM64 ELF function ranges.\n"
            "  --json      Print a machine-readable result\n"
            "  -h, --help  Show this help\n";
     return;
   }
-  out << "usage: abcd decompile [options] <input.abc>\n\n"
+  out << "usage: abcd decompile [options] <input.abc|input.elf>\n\n"
          "Alias: abcd d\n"
+         "ARM64 ELF: recover register-state pseudocode for supported sized functions.\n"
          "Export recovered source. If no source is recovered, exit 3.\n"
          "Use --debug-artifacts to retain per-record diagnostics.\n\n"
          "Options\n"
@@ -1213,11 +1216,11 @@ void PrintHelp(std::ostream& out, Command command) {
 }
 
 void PrintHelp(std::ostream& out) {
-  out << "abcd - decompile HarmonyOS ABC bytecode\n\n"
+  out << "abcd - decompile HarmonyOS ABC bytecode and ARM64 ELF\n\n"
          "usage: abcd <command> [options]\n\n"
          "Commands\n"
          "  d, decompile    Export recovered source files\n"
-         "  i, inspect      Report the ABC kind, bytecode version, and file size\n"
+         "  i, inspect      Report ABC metadata or ARM64 ELF function ranges\n"
          "  help [command]  Show help for abcd or a command\n\n"
          "Options\n"
          "  -h, --help      Show this help\n"
@@ -1253,6 +1256,7 @@ int Inspect(const std::filesystem::path& input, ResultFormat format, const tools
   }
   if (const auto error = (*owned)->PrepareSnapshot())
     return Fail(*error == corpus::FileError::kChanged ? ExportError::kChanged : ExportError::kRead);
+  if (auto native = tools::TryNative(**owned, nullptr, format != ResultFormat::kText, false)) return *native;
   const auto fingerprint = (*owned)->Fingerprint();
   const auto* hash = std::get_if<corpus::FileFingerprint>(&fingerprint);
   if (!hash) return Fail(ExportError::kHash);
@@ -1461,7 +1465,7 @@ int Run(std::span<const std::string_view> args) {
       return error("unknown option '" + std::string(token) + "'");
     }
   }
-  if (!input) return error("an input ABC file is required");
+  if (!input) return error("an ABC or ELF input file is required");
   if (!inspect && !output) {
     if (legacy) return error("an output directory is required");
     output = tools::DefaultExportPath(*input);

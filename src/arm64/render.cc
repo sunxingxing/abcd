@@ -1,0 +1,189 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <utility>
+
+#include "abcd/arm64/decode.h"
+namespace abcd::arm64 {
+using native::Failure;
+using native::Op;
+using native::Operation;
+using native::Point;
+using native::Source;
+namespace {
+using std::string;
+using std::to_string;
+string Reg(unsigned reg, unsigned bits) {
+  if (reg == kRegisters.zero) return bits == 32 ? "0u" : "0ull";
+  const auto name = "s.x" + to_string(reg);
+  if (bits == 64) return name;
+  return "u32(" + name + ")";
+}
+
+string Constant(std::uint64_t value, unsigned bits) {
+  return to_string(value) + (bits == 32 ? "u" : "ull");
+}
+
+string Predicate(const Operation& o) {
+  if (o.op == Op::kConditional || o.op == Op::kSelect) {
+    constexpr const char* tests[] = {"s.z",
+                                     "!s.z",
+                                     "s.c",
+                                     "!s.c",
+                                     "s.n",
+                                     "!s.n",
+                                     "s.v",
+                                     "!s.v",
+                                     "s.c && !s.z",
+                                     "!s.c || s.z",
+                                     "s.n == s.v",
+                                     "s.n != s.v",
+                                     "!s.z && s.n == s.v",
+                                     "s.z || s.n != s.v",
+                                     "true",
+                                     "true"};
+    return tests[o.condition];
+  }
+  auto value = Reg(o.left, o.bits);
+  if (o.op == Op::kBitClear || o.op == Op::kBitSet)
+    value = "(" + value + " & " +
+            Constant(std::uint64_t{1} << o.value, o.bits) + ")";
+  return value +
+         ((o.op == Op::kBitClear || o.op == Op::kZero) ? " == 0" : " != 0");
+}
+
+string Expression(const Operation& o, const string& left, const string& right) {
+  auto binary = [&](const string& fn) {
+    return fn + "(" + left + ", " + right + ")";
+  };
+  switch (o.op) {
+    case Op::kConstant:
+      return Constant(o.value, o.bits);
+    case Op::kInsert:
+      return "(" + Reg(o.dst, o.bits) + " & ~" +
+             Constant(std::uint64_t{65535} << o.distance, o.bits) + ") | " +
+             Constant(o.value, o.bits);
+    case Op::kAdd:
+      return left + " + " + right;
+    case Op::kSub:
+      return left + " - " + right;
+    case Op::kAnd:
+      return left + " & " + right;
+    case Op::kOr:
+      return o.left == kRegisters.zero ? right : left + " | " + right;
+    case Op::kXor:
+      return left + " ^ " + right;
+    case Op::kAndNot:
+      return left + " & ~" + right;
+    case Op::kOrNot:
+      return left + " | ~" + right;
+    case Op::kXorNot:
+      return left + " ^ ~" + right;
+    case Op::kMultiplyAdd:
+      return (o.extra == kRegisters.zero ? "" : Reg(o.extra, o.bits) + " + ") +
+             left + " * " + right;
+    case Op::kMultiplySub:
+      return Reg(o.extra, o.bits) + " - " + left + " * " + right;
+    case Op::kUDiv:
+      return right + " == 0 ? " + Constant(0, o.bits) + " : " + left + " / " +
+             right;
+    case Op::kSDiv:
+      return binary("sdiv_wrap_zero");
+    case Op::kLsl:
+      return left + " << (" + right + " & " + to_string(o.bits - 1) + ")";
+    case Op::kLsr:
+      return left + " >> (" + right + " & " + to_string(o.bits - 1) + ")";
+    case Op::kAsr:
+      return binary("asr_masked");
+    case Op::kRor:
+      return binary("ror_masked");
+    case Op::kSelect:
+      return "(" + Predicate(o) + ") ? " + left + " : " + right;
+    case Op::kCtz:
+      return "ctz(" + left + ")";
+    case Op::kClz:
+      return "clz(" + left + ")";
+    case Op::kRbit:
+      return "reverse_bits(" + left + ")";
+    case Op::kReverse16:
+      return "reverse_bytes_per_16(" + left + ")";
+    case Op::kReverse32:
+      return "reverse_bytes_per_32(" + left + ")";
+    case Op::kCountLeadingSign:
+      return "count_leading_sign_bits(" + left + ")";
+    case Op::kRev:
+      return "byteswap(" + left + ")";
+    case Op::kAbs:
+      return "abs_wrap(" + left + ")";
+    case Op::kPopcount:
+      return "popcount(" + left + ")";
+    case Op::kMaxSigned:
+      return binary("signed_max");
+    case Op::kMaxUnsigned:
+      return binary("unsigned_max");
+    case Op::kMinSigned:
+      return binary("signed_min");
+    case Op::kMinUnsigned:
+      return binary("unsigned_min");
+    default:
+      return {};
+  }
+}
+
+string Assignment(const Operation& o) {
+  const auto left = Reg(o.left, o.bits);
+  auto right = o.immediate ? Constant(o.value, o.bits) : Reg(o.right, o.bits);
+  if (!o.immediate && o.distance && o.op != Op::kInsert &&
+      o.op != Op::kConstant) {
+    constexpr const char* shifts[] = {"lsl", "lsr", "asr", "ror"};
+    right = string(shifts[static_cast<unsigned>(o.shift)]) + "(" + right +
+            ", " + to_string(o.distance) + ")";
+  }
+  auto value = Expression(o, left, right);
+  if (value.empty()) return {};
+  string result;
+  // Flags use the old operands, even if the destination aliases an input.
+  if (o.flags) {
+    if (o.op == Op::kSub || o.op == Op::kAdd)
+      result = string(o.op == Op::kSub ? "sub_flags" : "add_flags") + "(s, " +
+               left + ", " + right + ");";
+    else
+      result = "logical_flags(s, " + value + ");";
+  }
+  if (o.dst != kRegisters.zero) {
+    if (!result.empty()) result += "\n  ";
+    result += "s.x" + to_string(o.dst) + " = " +
+              (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
+  }
+  return result;
+}
+}  // namespace
+
+native::Result Render(std::span<const Point> graph, std::size_t count) {
+  string body;
+  for (std::size_t i = 0; i < graph.size(); ++i) {
+    const auto& point = graph[i];
+    if (!point.operation) continue;
+    if (point.label) body += "block_" + to_string(i) + ":\n";
+    const auto& o = *point.operation;
+    if (o.op == Op::kReturn) {
+      body += "  return;\n";
+      continue;
+    }
+    if (o.op == Op::kNop) continue;
+    if (Branch(o.op)) {
+      if (point.target == i + 1) continue;
+      body += "  ";
+      if (o.op != Op::kBranch) body += "if (" + Predicate(o) + ") ";
+      body += "goto block_" + to_string(point.target) + ";\n";
+      continue;
+    }
+    if (o.dst == kRegisters.zero && !o.flags) continue;
+    auto statement = Assignment(o);
+    if (statement.empty())
+      return Failure{i * 4, "missing_effect", artifact::Stage::kRender};
+    body += "  " + statement + "\n";
+  }
+  return Source{std::move(body), count};
+}
+}  // namespace abcd::arm64

@@ -1,0 +1,37 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+#include <cstdint>
+#include <span>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace abcd::artifact {
+using Bytes = std::span<const std::uint8_t>;
+struct VirtualAddress {
+  std::uint64_t value;
+};
+struct SectionOffset {
+  std::uint32_t section;
+  std::uint64_t offset;
+};
+using Address = std::variant<VirtualAddress, SectionOffset>;
+enum class Evidence { kDefinedFunction, kEntry };
+struct Function {
+  Address start;
+  Evidence evidence;
+  std::string_view name;
+  Bytes code;
+  std::string_view refusal;
+};
+enum class Architecture { kArm64 };
+enum class ByteOrder { kLittle, kBig };
+// All names and code views borrow the caller's immutable, pinned input.
+struct Image {
+  Architecture architecture;
+  ByteOrder data_order;
+  std::vector<Function> functions;
+};
+}  // namespace abcd::artifact

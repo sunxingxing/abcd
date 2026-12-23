@@ -6,7 +6,7 @@
 
 保留现有 ABC 输出、诊断、记录选择与领取顺序。在同一 abcd 进程入口支持 ELF64 AArch64 检查和源码恢复。产物是带宽度、来源和置信边界的类 C 伪代码，不能宣称恢复了原始类型、局部名或源语言。每个方法独立判定。无法证明的调用、内存访问或分支不得按空操作输出。任何失败都必须能追溯到输入地址、阶段和原因。禁止用固化应用、文件名、节名、编译器签名或测试字节串决定恢复策略。
 
-实现由本项目独立编写。依据 [Arm ABI 2026Q3](https://github.com/ARM-software/abi-aa/releases/tag/2026Q3) 的 [AAELF64](https://github.com/ARM-software/abi-aa/blob/2026Q3/aaelf64/aaelf64.rst)、[AAPCS64](https://github.com/ARM-software/abi-aa/blob/2026Q3/aapcs64/aapcs64.rst) 和 [AADWARF64](https://github.com/ARM-software/abi-aa/blob/2026Q3/aadwarf64/aadwarf64.rst)。指令编码和语义单独以 [Arm A64 ISA](https://developer.arm.com/documentation/ddi0602/latest) 和对应版本 Arm ARM 为准。ABI 文档不能作为指令全集。编译器、汇编器和执行器只产生或执行自建测试，绝不向生产路径供应解码、提升或反编译结果。
+实现由本项目独立编写。依据 [Arm ABI 2026Q3](https://github.com/ARM-software/abi-aa/releases/tag/2026Q3) 的 [AAELF64](https://github.com/ARM-software/abi-aa/blob/2026Q3/aaelf64/aaelf64.rst)、[AAPCS64](https://github.com/ARM-software/abi-aa/blob/2026Q3/aapcs64/aapcs64.rst) 和 [AADWARF64](https://github.com/ARM-software/abi-aa/blob/2026Q3/aadwarf64/aadwarf64.rst)。指令编码和语义单独以 [ARM64 指令集（Arm 官方名称 A64）](https://developer.arm.com/documentation/ddi0602/latest) 和对应版本 Arm ARM 为准。ABI 文档不能作为指令全集。编译器、汇编器和执行器只产生或执行自建测试，绝不向生产路径供应解码、提升或反编译结果。
 
 ## 讨论和决策记录
 
@@ -24,7 +24,7 @@ Codex 与 agy（Gemini Hydrogen Medium）进行如下讨论。评审同意针对
 ```text
 CLI -> opened file / immutable byte span -> identity probe
   ABC -> existing ABC indexes -> ValueProgram -> MethodAnalysisContext -> JS/TS/ArkTS
-  ELF -> Image -> function evidence -> A64 decoder + ABI -> native effects -> native IR
+  ELF -> Image -> function evidence -> ARM64 decoder + ABI -> native effects -> native IR
                                       |                     |
                                   semantic CFG -> topology views -> structural recovery
                                                             |
@@ -50,7 +50,7 @@ CLI -> opened file / immutable byte span -> identity probe
 - 动态映像以 PT_DYNAMIC 的 REL、RELA、RELR、JMPREL 为权威，节表只交叉校验。节表被剥离时不能假定没有重定位。REL 读取原位加数，RELA 使用显式加数，RELR 展开位图时检查地址递增与宽度。每个修补位域记录来源及冲突。未解绑定保留符号，不把占位立即数解释为目标。默认可见的 DSO 定义可能被抢占，只有本地、隐藏、受保护或明确的绑定契约允许直接绑定。GOT、PLT、IFUNC、IRELATIVE 不推测最终实现。
 - ADRP 配合 LO12 需要唯一可达定义、同一绑定和加数语义、无中间破坏。先按重定位类型计算页和低位，再验证装载缩放。保留同节且无重定位的 PC 相对跳转。跳表必须证明有界索引域、只读性、无冲突重定位和闭合的合法目标集合。此处界限来自值域，绝非分析步数限制。
 
-## A64 和语义提升
+## ARM64 和语义提升
 
 1. 取指地址四字节对齐，每次读取小端 32 位字，ELF 数据序另行保存。规范模式项包含固定掩码、值、字段解码、合法性谓词、要求与禁止特性、语义 ID 和出处。用掩码交集加约束证明互斥，重叠模式显式指定优先序并用见证字验证。汇编别名在规范语义之后选择。未分配、受约束不可预测、禁用扩展、实现未知、仅解码没有可验证提升都单独报告。
 2. 区分架构版本、可选特性与运行时状态。不能由 ELF 机器号猜测目标 CPU。只有证实当前配置具有空操作语义的 HINT 才可消除。PAC、BTI、CSDB、ESB、屏障、异常和控制寄存器访问必须保留或拒绝。未知配置不能静默关闭特性。
@@ -65,10 +65,10 @@ CLI -> opened file / immutable byte span -> identity probe
 - 映射与索引只读，函数独立工作区，线程安全地按原序发布。解析 O(表项数)，排序 O(n log n)，范围查找 O(log n)，后继按需物化。别名共享结果。不得按虚拟地址跨度分配。禁止为未知值枚举全部路径，禁止引入任何预算。测试 200、201 及几何增长下的存储和遍历次数。
 - CLI 的 inspect 报告格式、机器、字节序、映像类型、入口与函数证据。decompile 使用同一格式探测。输出按稳定 ID 映射到文件并记录每函数状态。损坏输入、未知格式、合法但未支持、局部恢复和完整恢复分开。无源码或者要求完整而未达到时返回非零。绝不以汇编、占位返回或符号表冒充源码。
 - 测试数据只来自本仓库手写源程序、汇编和字节生成器。开启 ccache，原生构建和交叉生成分别记录编译器、参数、目标、能力及内容摘要。以独立汇编器核对编码、独立参考语义与可用执行环境对比结果。不得下载测试制品。保留 ABC 既有断言和架构检查。性能测试独占计时，四物理核心、四线程，禁止把外部调度策略写进反编译器。
-- 指令覆盖分母来自独立冻结的 Arm A64 规范版本，按架构修订 × 扩展 × 编码形式 × 运行状态建立清单。Armv8.x-A 与 Armv9.x-A 及可选扩展分列，不用编译器默认 ISA 或版本号代替实际特性集。逐项覆盖启用、禁用、别名、保留位、非法寄存器组合、立即数两端、特性重叠与异常。区分能解码、已提升、经语义验证、经执行差分。未分配编码的正确拒绝属于负例。跳过、诊断和不透明回退不计为完整恢复。引入变异验证能发现宽度、符号、谓词、位偏移与特性门控错误。版本清单未冻结或存在空缺时禁止宣称完备覆盖。
+- 指令覆盖分母来自独立冻结的 ARM64 指令规范版本，按架构修订 × 扩展 × 编码形式 × 运行状态建立清单。Armv8.x-A 与 Armv9.x-A 及可选扩展分列，不用编译器默认 ISA 或版本号代替实际特性集。逐项覆盖启用、禁用、别名、保留位、非法寄存器组合、立即数两端、特性重叠与异常。区分能解码、已提升、经语义验证、经执行差分。未分配编码的正确拒绝属于负例。跳过、诊断和不透明回退不计为完整恢复。引入变异验证能发现宽度、符号、谓词、位偏移与特性门控错误。版本清单未冻结或存在空缺时禁止宣称完备覆盖。
 
 ## 实施依赖顺序
 
 1. 接入 CLI 的同一文件视图，建立格式识别、边界检查、地址映射和来源索引。验证畸形输入、节相对与 VA、别名及符号缺失。
-2. 按独立编码清单推进 A64 解码、效果模型、函数图和 ABI 证据，先打通从自建 ELF 到可验证源码的完整链路。每增加指令族同步提交正负例和执行对照。
+2. 按独立编码清单推进 ARM64 解码、效果模型、函数图和 ABI 证据，先打通从自建 ELF 到可验证源码的完整链路。每增加指令族同步提交正负例和执行对照。
 3. 对接共用图算法，验证汇合、循环、间接转移、动态链接、异常和各扩展的证明边界。审计残余空缺，补齐版本与变异测试后统一验收。每个阶段保留不支持项，不能将阶段成果视为整体完成。

@@ -1,0 +1,313 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "abcd/elf/image.h"
+
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <set>
+#include <tuple>
+
+namespace abcd::elf {
+namespace {
+using artifact::Bytes;
+using U64 = std::uint64_t;
+using U32 = std::uint32_t;
+using Key = std::pair<U32, U64>;
+
+void Require(bool ok, std::string_view message) {
+  if (!ok) throw Error{message};
+}
+bool Contains(U64 length, U64 at, U64 size) {
+  return at <= length && size <= length - at;
+}
+struct Reader {
+  Bytes bytes;
+  bool big;
+  Bytes Range(U64 at, U64 length) const {
+    Require(Contains(bytes.size(), at, length), "file_range");
+    return bytes.subspan(static_cast<std::size_t>(at),
+                         static_cast<std::size_t>(length));
+  }
+  U64 Get(U64 at, unsigned width) const {
+    const auto data = Range(at, width);
+    U64 value = 0;
+    for (unsigned i = 0; i < width; ++i)
+      value = (value << 8) | data[big ? i : width - i - 1];
+    return value;
+  }
+  U32 Word(U64 at) const { return static_cast<U32>(Get(at, 4)); }
+  void Table(U64 at, U64 count, U64 size) const {
+    Require(at <= bytes.size() && size && count <= (bytes.size() - at) / size,
+            "table_range");
+  }
+};
+struct Section {
+  U32 type;
+  U64 flags, addr, file, size;
+  U32 link, info;
+  U64 stride;
+};
+struct Segment {
+  U64 file, filesz, memsz;
+  U32 flags;
+};
+struct Symbol {
+  U32 section;
+  U64 offset, size;
+  std::string_view name;
+};
+struct Parser {
+  Reader r;
+  Object out;
+  std::vector<Section> sections;
+  std::map<U64, Segment> loads;
+  std::map<Key, Symbol> definitions;
+  std::map<Key, bool> mappings;
+  std::set<Key> relocations;
+  bool has_dynamic = false;
+
+  bool Relative() const { return out.kind == Kind::kObject; }
+  void Headers() {
+    Require(r.Get(20, 4) == 1 && r.Get(52, 2) == 64, "header_version_or_size");
+    Require(r.Get(18, 2) == 183, "unsupported_machine");
+    Require(Relative() || out.kind == Kind::kExecutable ||
+                out.kind == Kind::kShared,
+            "unsupported_type");
+    const auto ph = r.Get(32, 8), sh = r.Get(40, 8);
+    auto np = r.Get(56, 2), ns = r.Get(60, 2), names = r.Get(62, 2);
+    if (sh) {
+      Require(sh >= 64 && sh % 8 == 0 && r.Get(58, 2) == 64, "section_table");
+      r.Range(sh, 64);
+      Require(r.Word(sh + 4) == 0, "section_zero");
+      if (!ns) ns = r.Get(sh + 32, 8);
+      if (np == 0xffff) np = r.Word(sh + 44);
+      if (names == 0xffff) names = r.Word(sh + 40);
+      Require(ns && ns <= UINT32_MAX && names < ns, "section_count");
+      r.Table(sh, ns, 64);
+    } else
+      Require(!ns && !names && np != 0xffff, "missing_sections");
+    Require(!Relative() || ns, "object_sections");
+    Require(!np || (ph >= 64 && ph % 8 == 0 && r.Get(54, 2) == 56),
+            "program_table");
+    r.Table(ph, np, 56);
+    for (U64 i = 0; i < np; ++i) {
+      auto p = ph + 56 * i;
+      const auto type = r.Word(p);
+      if (type == 2) has_dynamic = true;
+      if (type != 1) continue;
+      auto off = r.Get(p + 8, 8), va = r.Get(p + 16, 8), fs = r.Get(p + 32, 8),
+           ms = r.Get(p + 40, 8), align = r.Get(p + 48, 8);
+      Require(fs <= ms && Contains(UINT64_MAX, va, ms), "load_range");
+      Require(
+          !align || (std::has_single_bit(align) && va % align == off % align),
+          "load_alignment");
+      r.Range(off, fs);
+      if (ms)
+        Require(loads.emplace(va, Segment{off, fs, ms, r.Word(p + 4)}).second,
+                "ambiguous_load");
+    }
+    U64 end = 0;
+    for (auto [va, seg] : loads) {
+      Require(va >= end, "overlapping_loads");
+      end = va + seg.memsz;
+    }
+    Require(Relative() || !loads.empty(), "missing_load");
+    sections.resize(ns);
+    for (U64 i = 1; i < ns; ++i) {
+      auto p = sh + 64 * i;
+      auto& s = sections[i];
+      s = {r.Word(p + 4),    r.Get(p + 8, 8),  r.Get(p + 16, 8),
+           r.Get(p + 24, 8), r.Get(p + 32, 8), r.Word(p + 40),
+           r.Word(p + 44),   r.Get(p + 56, 8)};
+      auto align = r.Get(p + 48, 8);
+      Require(!align || (std::has_single_bit(align) && s.addr % align == 0),
+              "section_alignment");
+      Require(Contains(UINT64_MAX, s.addr, s.size), "section_range");
+      if (s.type != 8 && s.type != 0) r.Range(s.file, s.size);
+    }
+    Require(!names || sections[names].type == 3, "section_name_table");
+  }
+
+  Bytes Code(U64 va, U64 size) const {
+    auto it = loads.upper_bound(va);
+    if (it == loads.begin()) return {};
+    auto [base, seg] = *--it;
+    if ((seg.flags & 3) != 1 || !Contains(seg.filesz, va - base, size))
+      return {};
+    return r.Range(seg.file + (va - base), size);
+  }
+
+  void Symbols() {
+    for (const auto& s : sections) {
+      if (s.type != 2 && s.type != 11) continue;
+      Require(s.stride == 24 && s.size % 24 == 0 && s.link < sections.size(),
+              "symbol_table");
+      const auto& str = sections[s.link];
+      Require(
+          str.type == 3 && str.size && r.Get(str.file + str.size - 1, 1) == 0,
+          "symbol_strings");
+      for (U64 off = 0; off < s.size; off += 24) {
+        const auto p = s.file + off;
+        const auto index = static_cast<U32>(r.Get(p + 6, 2));
+        if (index == 0 || (index >= 0xff00 && index != 0xffff)) continue;
+        Require(index < sections.size() && index != 0xffff, "symbol_section");
+        const auto& target = sections[index];
+        if (!(target.flags & 4)) continue;
+        auto value = r.Get(p + 8, 8), length = r.Get(p + 16, 8);
+        const auto type = r.Get(p + 4, 1) & 15;
+        auto pos = r.Word(p);
+        Require(pos < str.size, "symbol_name");
+        const auto* name_ptr =
+            reinterpret_cast<const char*>(r.bytes.data() + str.file + pos);
+        const std::string_view name(name_ptr);
+        const U64 base = Relative() ? 0 : target.addr;
+        if (value < base || value - base > target.size) continue;
+        const Key key{index, value - base};
+        if (type == 0 && (name == "$d" || name == "$x" ||
+                          name.starts_with("$x.") || name.starts_with("$d."))) {
+          const bool code = name[1] == 'x';
+          Require(mappings.emplace(key, code).first->second == code,
+                  "mapping_conflict");
+        }
+        if (type != 2 || !length) continue;
+        auto [it, inserted] =
+            definitions.emplace(key, Symbol{index, value - base, length, name});
+        if (!inserted && it->second.size != length) it->second.size = 0;
+      }
+    }
+  }
+
+  void Relocations() {
+    for (const auto& s : sections) {
+      if (s.type != 4 && s.type != 9 && s.type != 19) continue;
+      const U64 width = s.type == 4 ? 24 : s.type == 9 ? 16 : 8;
+      Require(
+          s.stride == width && s.size % width == 0 && s.info < sections.size(),
+          "relocation_table");
+      if (s.type == 19) {
+        has_dynamic = true;
+        continue;
+      }
+      for (U64 off = 0; off < s.size; off += width) {
+        const auto at = r.Get(s.file + off, 8);
+        if (Relative()) {
+          Require(s.info && at < sections[s.info].size, "relocation_target");
+          relocations.emplace(s.info, at);
+        } else
+          relocations.emplace(0, at);
+      }
+    }
+  }
+
+  void Functions() {
+    U32 previous_section = 0;
+    U64 previous_end = 0;
+    for (auto it = definitions.begin(); it != definitions.end(); ++it) {
+      const auto& [key, sym] = *it;
+      const auto& sec = sections[sym.section];
+      const U64 start = Relative() ? sym.offset : sec.addr + sym.offset;
+      artifact::Address address = artifact::VirtualAddress{start};
+      if (Relative()) address = artifact::SectionOffset{sym.section, start};
+      artifact::Function f{
+          address, artifact::Evidence::kDefinedFunction, sym.name, {}, {}};
+      auto refuse = [&](std::string_view why) {
+        f.refusal = why;
+        out.image.functions.push_back(f);
+      };
+      if (!sym.size || !Contains(sec.size, sym.offset, sym.size) || start % 4 ||
+          sym.size % 4) {
+        refuse("function_range");
+        continue;
+      }
+      const auto next = std::next(it);
+      const bool overlap =
+          previous_section == sym.section && previous_end > sym.offset;
+      previous_end =
+          std::max(previous_section == sym.section ? previous_end : U64{0},
+                   sym.offset + sym.size);
+      previous_section = sym.section;
+      if (overlap ||
+          (next != definitions.end() && next->second.section == sym.section &&
+           next->second.offset < sym.offset + sym.size)) {
+        refuse("overlapping_functions");
+        continue;
+      }
+      if (sec.type != 1 || (sec.flags & 0x801) != 0) {
+        refuse("non_code_storage");
+        continue;
+      }
+      auto map = mappings.upper_bound(key);
+      if ((map != mappings.begin() &&
+           std::prev(map)->first.first == sym.section &&
+           !std::prev(map)->second) ||
+          (map != mappings.end() && map->first.first == sym.section &&
+           map->first.second < sym.offset + sym.size)) {
+        refuse("mixed_mapping");
+        continue;
+      }
+      const U32 domain = Relative() ? sym.section : 0;
+      auto rel = relocations.lower_bound({domain, start});
+      if (rel != relocations.end() && rel->first == domain &&
+          rel->second - start < sym.size) {
+        refuse("unresolved_relocation");
+        continue;
+      }
+      if (has_dynamic) {
+        refuse("dynamic_binding_unverified");
+        continue;
+      }
+      auto bytes = r.Range(sec.file + sym.offset, sym.size);
+      if (!Relative() && Code(start, sym.size).data() != bytes.data()) {
+        refuse("load_mismatch");
+        continue;
+      }
+      f.code = bytes;
+      out.image.functions.push_back(f);
+    }
+  }
+};
+}  // namespace
+
+bool Matches(artifact::Bytes bytes) {
+  constexpr std::uint8_t magic[]{127, 'E', 'L', 'F'};
+  return !bytes.empty() &&
+         std::equal(bytes.begin(),
+                    bytes.begin() + std::min<std::size_t>(4, bytes.size()),
+                    magic);
+}
+std::variant<Object, Error> Parse(artifact::Bytes bytes) {
+  if (!Matches(bytes) || bytes.size() < 64) return Error{"truncated_elf"};
+  if (bytes[4] != 2 || bytes[6] != 1 || (bytes[5] != 1 && bytes[5] != 2))
+    return Error{"unsupported_ident"};
+  Reader r{bytes, bytes[5] == 2};
+  if ((bytes[7] != 0 && bytes[7] != 3) || bytes[8] || r.Word(48))
+    return Error{"unsupported_abi"};
+  Parser parser{
+      r,
+      {static_cast<Kind>(r.Get(16, 2)),
+       r.Get(24, 8),
+       {artifact::Architecture::kArm64,
+        r.big ? artifact::ByteOrder::kBig : artifact::ByteOrder::kLittle,
+        {}}},
+      {},
+      {},
+      {},
+      {},
+      {},
+      false};
+  try {
+    parser.Headers();
+    parser.Relocations();
+    parser.Symbols();
+    parser.Functions();
+    return std::move(parser.out);
+  } catch (const Error& error) {
+    return error;
+  }
+}
+}  // namespace abcd::elf
