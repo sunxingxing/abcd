@@ -68,6 +68,37 @@ void TestDecoder() {
       std::holds_alternative<native::Failure>(arm64::Baseline(0xd503201f, 2)));
 }
 
+void TestFlagEncodings() {
+  for (unsigned width : {0u, 0x80000000u}) {
+    for (unsigned sub : {0u, 0x40000000u}) {
+      for (unsigned flags : {0u, 0x20000000u}) {
+        auto word = width | sub | flags | 0x1a1f03ffu;
+        auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+        CHECK(op.op == (sub ? Op::kSubCarry : Op::kAddCarry));
+        CHECK(op.flags == bool(flags) && op.dst == 31 && op.left == 31 &&
+              op.right == 31 && op.bits == (width ? 64u : 32u));
+      }
+      for (unsigned immediate : {0u, 0x800u}) {
+        for (unsigned cond = 0; cond < 16; ++cond) {
+          for (unsigned fallback = 0; fallback < 16; ++fallback) {
+            auto word =
+                width | sub | 0x3a5f03e0u | immediate | (cond << 12) | fallback;
+            auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+            CHECK(op.op == (sub ? Op::kCompareSub : Op::kCompareAdd));
+            CHECK(op.flags && op.dst == 31 && op.condition == cond &&
+                  op.fallback_flags == fallback && op.left == 31);
+            CHECK(op.immediate == bool(immediate) &&
+                  (immediate ? op.value : op.right) == 31);
+            for (auto reserved : {0x10u, 0x400u})
+              CHECK(std::holds_alternative<native::Failure>(
+                  arm64::Baseline(word | reserved, 0)));
+          }
+        }
+      }
+    }
+  }
+}
+
 void TestRanges() {
   std::vector<std::uint8_t> input(64);
   input[0] = 127;
@@ -102,6 +133,7 @@ void TestRanges() {
 
 int main() {
   TestDecoder();
+  TestFlagEncodings();
   TestRanges();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};
   static_assert(roles.Valid());

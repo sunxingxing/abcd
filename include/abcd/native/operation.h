@@ -20,6 +20,10 @@ enum class Op {
   kConstant,
   kAdd,
   kSub,
+  kAddCarry,
+  kSubCarry,
+  kCompareAdd,
+  kCompareSub,
   kAnd,
   kOr,
   kXor,
@@ -91,6 +95,8 @@ struct Operation {
   unsigned distance = 0;
   std::int64_t displacement = 0;
   unsigned condition = 0;
+  std::uint8_t fallback_flags =
+      0;  // Conditional compare, N Z C V in bits 3..0.
   // Memory operands: left is the base, dst and right are transfer registers
   // in address order (sources for stores). Displacement is in bytes.
   MemoryAccess memory{};
