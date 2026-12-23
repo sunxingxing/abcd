@@ -9,13 +9,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {
     "base": set(),
+    "artifact": {"base"},
+    "elf": {"artifact"},
+    "native": {"artifact"},
+    "arm64": {"native"},
+    "abi": {"native"},
+    "factory": {"artifact", "arm64", "native", "abi", "elf"},
     "file": {"base"},
     "abc": {"base", "file"},
     "analysis": {"base", "file", "abc"},
     "source": {"base", "file", "abc", "analysis"},
     "structure": {"base", "file", "abc", "analysis", "source"},
     "corpus": {"base", "file", "abc"},
-    "tools": {"base", "file", "abc", "analysis", "source", "structure", "corpus"},
+    "tools": {"artifact", "base", "file", "abc", "analysis", "source", "structure", "corpus"},
 }
 # Preserve include strings while masking comments, ordinary strings and raw literals.
 TOKENS = re.compile(
@@ -30,6 +36,8 @@ ANALYSIS = re.compile(r'\b(?:BuildControlPlan|BuildControlSkeleton|BuildRecovery
 
 
 def layer(path):
+    if path == "src/artifact/factory.cc":
+        return "factory"
     if path.startswith(("tools/", "tests/")):
         return path.split("/")[0]
     for prefix in ("include/abcd/", "src/"):

@@ -1,0 +1,110 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "native_export.h"
+
+#include <fstream>
+#include <iostream>
+#include <nlohmann/json.hpp>
+#include <system_error>
+
+#include "abcd/artifact/frontend.h"
+
+namespace abcd::tools {
+namespace {
+using Json = nlohmann::json;
+std::string Dump(const Json& value) {
+  return value.dump(-1, ' ', false, Json::error_handler_t::replace);
+}
+bool Write(const std::filesystem::path& path, const std::string& value) {
+  std::ofstream stream(path, std::ios::binary);
+  stream << value;
+  stream.close();
+  return !stream.fail();
+}
+}  // namespace
+
+std::optional<int> TryNative(const corpus::AbcFile& file,
+                             const std::filesystem::path* output, bool json,
+                             bool strict) {
+  const auto bytes = file.Snapshot();
+  const auto* factory = artifact::SelectFrontend(bytes);
+  if (!factory) return std::nullopt;
+  auto fail = [&](const std::string_view reason) {
+    if (json)
+      std::cout << Dump({{"format", factory->Format()}, {"error", reason}})
+                << '\n';
+    else
+      std::cerr << "abcd: " << factory->Format() << ": " << reason << '\n';
+    return 1;
+  };
+  auto visit = factory->Visit(bytes, [&](const artifact::Backend& backend) {
+    const auto description = backend.Describe();
+    const auto functions = backend.Functions();
+    Json report = {
+        {"format", factory->Format()},
+        {"machine", description.machine},
+        {"class", description.bits},
+        {"type", description.type},
+        {"byte_order",
+         description.order == artifact::ByteOrder::kBig ? "big" : "little"},
+        {"entry", description.entry},
+        {"functions", functions.size()}};
+    if (file.CheckUnchanged()) return fail("input_changed");
+    if (!output) {
+      if (json)
+        std::cout << Dump(report) << '\n';
+      else
+        std::cout << description.format << " " << description.machine << ", "
+                  << functions.size() << " function ranges\n";
+      return 0;
+    }
+    std::error_code ec;
+    if (!std::filesystem::create_directories(*output, ec) || ec)
+      return fail("new_output_required");
+    std::size_t emitted = 0;
+    Json entries = Json::array();
+    for (const auto& f : functions) {
+      const auto id = "function_" + std::to_string(entries.size());
+      Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
+      if (const auto* rel = std::get_if<artifact::SectionOffset>(&f.start)) {
+        row["section"] = rel->section;
+        row["offset"] = rel->offset;
+      } else
+        row["va"] = std::get<artifact::VirtualAddress>(f.start).value;
+      const auto recovered = backend.Recover(entries.size());
+      if (const auto* source = std::get_if<artifact::Source>(&recovered)) {
+        const auto path = id + ".pseudo.c";
+        if (!Write(*output / path, source->text)) return fail("write_source");
+        row["source"] = path;
+        row["instructions"] = source->instructions;
+        ++emitted;
+      } else {
+        auto failure = std::get<artifact::Failure>(recovered);
+        row["refused"] = failure.reason;
+        row["byte_offset"] = failure.offset;
+        row["stage"] = static_cast<unsigned>(failure.stage);
+      }
+      entries.push_back(std::move(row));
+    }
+    report["written"] = emitted;
+    report["refused"] = functions.size() - emitted;
+    report["coverage"] = description.coverage;
+    if (file.CheckUnchanged()) return fail("input_changed");
+    auto manifest = report;
+    manifest["entries"] = std::move(entries);
+    if (!Write(*output / "manifest.json", Dump(manifest) + "\n"))
+      return fail("write_manifest");
+    if (json)
+      std::cout << Dump(report) << '\n';
+    else
+      std::cout << description.format << " " << description.machine << ": "
+                << emitted << " of " << functions.size()
+                << " function ranges recovered\n";
+    return !emitted || (strict && emitted != functions.size()) ? 3 : 0;
+  });
+  if (auto* error = std::get_if<artifact::Failure>(&visit))
+    return fail(error->reason);
+  return std::get<int>(visit);
+}
+}  // namespace abcd::tools

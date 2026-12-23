@@ -11,6 +11,23 @@ from check_architecture import check
 
 
 class Architecture(unittest.TestCase):
+    def test_native_boundaries(self):
+        for layer, allowed, forbidden in [
+                ("native", "artifact", "elf"), ("elf", "artifact", "arm64"),
+                ("arm64", "native", "abc"), ("analysis", "abc", "arm64"),
+                ("abi", "native", "arm64"), ("arm64", "native", "abi"),
+                ("artifact", "base", "source")]:
+            self.assertFalse(list(check(f"src/{layer}/probe.cc", f'#include "abcd/{allowed}/types.h"')))
+            self.assertTrue(list(check(f"src/{layer}/probe.cc", f'#include "abcd/{forbidden}/types.h"')))
+
+    def test_factory_is_sole_composition_root(self):
+        for layer in ("elf", "abi", "arm64", "native"):
+            include = f'#include "abcd/{layer}/details.h"'
+            self.assertFalse(list(check("src/artifact/factory.cc", include)))
+            for other in ("tools/export.cc", "include/abcd/artifact/frontend.h",
+                          "src/artifact/other.cc"):
+                self.assertTrue(list(check(other, include)))
+
     def test_pgo_archive_boundaries(self):
         guard = Path(__file__).resolve().parents[2] / "cmake/Architecture.cmake"
         with tempfile.TemporaryDirectory() as folder:
@@ -18,7 +35,7 @@ class Architecture(unittest.TestCase):
             (root / "CMakeLists.txt").write_text("""
 cmake_minimum_required(VERSION 3.20)
 project(check_links NONE)
-foreach(name file abc analysis source source_part2 structure corpus json)
+foreach(name native file abc analysis source source_part2 structure corpus json)
   add_library(abcd_${name} INTERFACE)
 endforeach()
 target_link_libraries(abcd_source INTERFACE abcd_source_part2)

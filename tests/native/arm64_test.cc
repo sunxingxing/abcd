@@ -1,0 +1,93 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <array>
+#include <cstdlib>
+#include <iostream>
+#include <vector>
+
+#include "abcd/abi/aapcs64.h"
+#include "abcd/arm64/decode.h"
+#include "abcd/elf/image.h"
+
+namespace {
+using namespace abcd;
+using native::Op;
+void Check(bool condition, int line) {
+  if (!condition) {
+    std::cerr << "failed at line " << line << '\n';
+    std::exit(1);
+  }
+}
+#define CHECK(test) Check((test), __LINE__)
+
+void TestDecoder() {
+  struct Example {
+    std::uint32_t word;
+    Op op;
+  };
+  for (const auto& e : std::array{Example{0xdac02020, Op::kAbs},
+                                  Example{0x5ac01c20, Op::kPopcount},
+                                  Example{0x9ac26020, Op::kMaxSigned},
+                                  Example{0x9ac26420, Op::kMaxUnsigned},
+                                  Example{0x9ac26820, Op::kMinSigned},
+                                  Example{0x9ac26c20, Op::kMinUnsigned},
+                                  Example{0xdac01820, Op::kCtz}}) {
+    for (auto mask : {0u, 0x80000000u}) {
+      const auto w = e.word ^ mask;
+      CHECK(std::get<native::Failure>(arm64::Decode(w, 0, {})).reason ==
+            "requires_cssc");
+      const auto decoded =
+          std::get<native::Operation>(arm64::Decode(w, 0, {true}));
+      CHECK(decoded.op == e.op);
+      CHECK(decoded.bits == ((w >> 31) ? 64u : 32u));
+    }
+  }
+  CHECK(std::get<native::Operation>(arm64::Baseline(0x17ffffff, 4))
+            .displacement == -4);
+  CHECK(std::get<native::Operation>(arm64::Baseline(0x92401c00, 0)).value ==
+        255);
+  for (auto word : {0x52800000u | (2u << 21), 0xd503233fu, 0x0b008000u,
+                    0x1200fc00u, 0xd503245fu, 0xffffffffu, 0x910003ffu})
+    CHECK(std::holds_alternative<native::Failure>(arm64::Baseline(word, 0)));
+  CHECK(
+      std::holds_alternative<native::Failure>(arm64::Baseline(0xd503201f, 2)));
+}
+
+void TestRanges() {
+  std::vector<std::uint8_t> input(64);
+  input[0] = 127;
+  input[1] = 'E';
+  input[2] = 'L';
+  input[3] = 'F';
+  input[4] = 2;
+  input[5] = 1;
+  input[6] = 1;
+  input[16] = 1;
+  input[18] = 183;
+  input[20] = 1;
+  input[52] = 64;
+  input[58] = 64;
+  input[60] = 1;
+  for (unsigned i = 40; i < 48; ++i) input[i] = 255;
+  for (unsigned n = 0; n <= 64; ++n) {
+    const auto result = elf::Parse(artifact::Bytes(input).first(n));
+    CHECK(std::holds_alternative<elf::Error>(result));
+  }
+  for (unsigned size : {200, 201, 402, 804, 1608}) {
+    std::vector<std::uint8_t> code;
+    for (unsigned i = 1; i < size; ++i)
+      code.insert(code.end(), {0x00, 0x04, 0x00, 0x91});
+    code.insert(code.end(), {0xc0, 0x03, 0x5f, 0xd6});
+    const auto result = native::Recover(
+        code,
+        {arm64::Baseline, arm64::kRegisters, abi::ValidateLeaf, arm64::Render});
+    CHECK(std::get<native::Source>(result).instructions == size);
+  }
+}
+}  // namespace
+
+int main() {
+  TestDecoder();
+  TestRanges();
+}

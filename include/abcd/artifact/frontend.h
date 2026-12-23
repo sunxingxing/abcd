@@ -1,0 +1,58 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+#include <functional>
+#include <optional>
+#include <string>
+
+#include "abcd/artifact/image.h"
+
+namespace abcd::artifact {
+enum class Stage {
+  kFormat,
+  kRange,
+  kDecode,
+  kControl,
+  kCallingConvention,
+  kRender
+};
+struct Failure {
+  std::size_t offset;
+  std::string_view reason;  // Static diagnostic key.
+  Stage stage = Stage::kDecode;
+};
+struct Source {
+  std::string text;
+  std::size_t instructions;
+};
+using Result = std::variant<Source, Failure>;
+struct Description {
+  std::string_view format, machine, coverage;
+  unsigned bits, type;
+  ByteOrder order;
+  std::uint64_t entry;
+};
+class Backend {
+ public:
+  Backend() = default;
+  Backend(const Backend&) = delete;
+  Backend& operator=(const Backend&) = delete;
+  virtual ~Backend() = default;
+  virtual Description Describe() const = 0;
+  virtual std::span<const Function> Functions() const = 0;
+  virtual Result Recover(std::size_t index) const = 0;
+};
+using Visitor = std::function<int(const Backend&)>;
+using VisitResult = std::variant<int, Failure>;
+class FrontendFactory {
+ public:
+  virtual ~FrontendFactory() = default;
+  virtual std::string_view Format() const = 0;
+  // Caller pins immutable bytes until return. Backend and views cannot escape
+  // the synchronous callback. Concurrent readers must join before it returns.
+  virtual VisitResult Visit(Bytes input, const Visitor& visitor) const = 0;
+};
+// Static lifetime. nullptr delegates to the existing validating ABC reader.
+const FrontendFactory* SelectFrontend(Bytes input);
+}  // namespace abcd::artifact

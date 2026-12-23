@@ -42,6 +42,17 @@ option(ABCD_SOURCE_REGRESSION "Build the fixed source regression with optimizati
 include(cmake/RegressionBuild.cmake)
 include(cmake/IsaDependency.cmake)
 
+add_library(abcd_native
+  src/artifact/factory.cc src/elf/image.cc src/abi/aapcs64.cc
+  src/arm64/decode.cc src/arm64/render.cc src/native/recover.cc)
+target_compile_features(abcd_native PUBLIC cxx_std_20)
+target_include_directories(abcd_native PUBLIC include)
+if(BUILD_TESTING)
+  add_executable(native_arm64_test tests/native/arm64_test.cc)
+  target_link_libraries(native_arm64_test PRIVATE abcd_native)
+  add_test(NAME native_arm64_test COMMAND native_arm64_test)
+endif()
+
 add_library(abcd_abc
   src/abc/byte_reader.cc
   src/abc/call_type.cc
@@ -583,7 +594,7 @@ if(ABCD_BUILD_TOOLS)
   add_executable(abc_semantic tools/abc_semantic.cc
     tools/value_source_inspect.cc tools/record_failure_json.cc tools/family_value_inspect.cc tools/tree_position_json.cc)
   target_link_libraries(abc_semantic PRIVATE abcd_structure abcd_json abcd_process)
-  add_executable(abc_structure tools/abc_structure.cc tools/record_failure_json.cc tools/cpu_policy.cc tools/record_pipeline.cc
+  add_executable(abc_structure tools/abc_structure.cc tools/native_export.cc tools/record_failure_json.cc tools/cpu_policy.cc tools/record_pipeline.cc
     tools/record_source_cache.cc)
   set_target_properties(abc_structure PROPERTIES OUTPUT_NAME abcd)
   include(cmake/ReleasePgo.cmake)
@@ -606,7 +617,7 @@ if(ABCD_BUILD_TOOLS)
   install(FILES LICENSE NOTICE DESTINATION .)
   install(FILES docs/licenses/llvm-19.1.7.txt docs/licenses/nlohmann-json-MIT.txt
           DESTINATION licenses)
-  target_link_libraries(abc_structure PRIVATE abcd_structure abcd_corpus abcd_json abcd_process Threads::Threads)
+  target_link_libraries(abc_structure PRIVATE abcd_native abcd_structure abcd_corpus abcd_json abcd_process Threads::Threads)
   if(MSVC)
     # Match the reserve used by secondary record workers for the caller.
     target_link_options(abc_structure PRIVATE /STACK:8388608)
@@ -5586,6 +5597,12 @@ if(BUILD_TESTING)
     target_link_libraries(record_pipeline_test PRIVATE Threads::Threads)
     add_test(NAME record_pipeline_test COMMAND record_pipeline_test)
     set_tests_properties(record_pipeline_test PROPERTIES TIMEOUT 20)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+      add_test(NAME native_elf_cli_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/elf_cli.py
+        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+      set_tests_properties(native_elf_cli_test PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
     add_test(NAME abcd_cli_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/abcd_cli.py
       $<TARGET_FILE:abc_structure>

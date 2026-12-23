@@ -1,0 +1,64 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "abcd/abi/aapcs64.h"
+#include "abcd/arm64/decode.h"
+#include "abcd/artifact/frontend.h"
+#include "abcd/elf/image.h"
+
+namespace abcd::artifact {
+namespace {
+class NativeBackend final : public Backend {
+ public:
+  NativeBackend(const Image& image, Description description,
+                native::Target target)
+      : image_(image), description_(description), target_(target) {}
+  Description Describe() const override { return description_; }
+  std::span<const Function> Functions() const override {
+    return image_.functions;
+  }
+  Result Recover(std::size_t index) const override {
+    if (index >= Functions().size())
+      return Failure{0, "invalid_function", Stage::kRange};
+    const auto& function = Functions()[index];
+    if (!function.refusal.empty())
+      return Failure{0, function.refusal, Stage::kRange};
+    auto result = native::Recover(function.code, target_);
+    if (auto* source = std::get_if<Source>(&result)) {
+      source->text = "// Unsigned register-state semantics.\nvoid function_" +
+                     std::to_string(index) + "(RegisterState& s) {\n" +
+                     source->text + "}\n";
+    }
+    return result;
+  }
+
+ private:
+  const Image& image_;
+  const Description description_;
+  const native::Target target_;
+};
+class ElfFactory final : public FrontendFactory {
+ public:
+  std::string_view Format() const override { return "elf"; }
+  VisitResult Visit(Bytes input, const Visitor& visitor) const override {
+    const auto parsed = elf::Parse(input);
+    if (const auto* error = std::get_if<elf::Error>(&parsed))
+      return Failure{0, error->reason, Stage::kFormat};
+    const auto& object = std::get<elf::Object>(parsed);
+    if (object.image.architecture != Architecture::kArm64)
+      return Failure{0, "unsupported_machine", Stage::kFormat};
+    const NativeBackend backend(
+        object.image,
+        {Format(), "arm64", "sized_function_symbols", 64,
+         static_cast<unsigned>(object.kind), object.image.data_order,
+         object.entry},
+        {arm64::Baseline, arm64::kRegisters, abi::ValidateLeaf, arm64::Render});
+    return visitor(backend);
+  }
+};
+}  // namespace
+const FrontendFactory* SelectFrontend(Bytes input) {
+  static const ElfFactory factory;
+  return elf::Matches(input) ? &factory : nullptr;
+}
+}  // namespace abcd::artifact

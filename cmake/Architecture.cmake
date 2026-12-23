@@ -15,6 +15,7 @@ function(abcd_check_links target)
   endforeach()
 endfunction()
 
+abcd_check_links(abcd_native)
 abcd_check_links(abcd_file)
 abcd_check_links(abcd_abc abcd_file)
 abcd_check_links(abcd_analysis abcd_abc)
