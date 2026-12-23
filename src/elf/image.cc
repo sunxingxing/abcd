@@ -107,7 +107,7 @@ struct Parser {
     for (U64 i = 0; i < np; ++i) {
       auto p = ph + 56 * i;
       const auto type = r.Word(p);
-      if (type == 2) has_dynamic = true;
+      if (type == 2 || type == 3) has_dynamic = true;
       if (type != 1) continue;
       auto off = r.Get(p + 8, 8), va = r.Get(p + 16, 8), fs = r.Get(p + 32, 8),
            ms = r.Get(p + 40, 8), align = r.Get(p + 48, 8);

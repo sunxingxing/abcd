@@ -1,0 +1,186 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+"""Self-built statically linked calls. Compare return addresses as data too."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import elf_cli as cli
+
+
+def link(name, program):
+    cli.assemble(name, program)
+    cli.call("aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", name, name+".o")
+
+
+def execute():
+    # The top-level link is 0x400004. Inner links depend on layout and must
+    # come from each BL's PC, including the backwards call to worker.
+    start = """.text
+.global _start
+_start:
+    b setup
+finished:
+    mov x9,sp
+    cmp x9,x21
+    b.ne fail
+    adr x9,finished
+    cmp x30,x9
+    b.ne fail
+    adr x9,results
+    stp x0,x1,[x9]
+    stp x2,x19,[x9,#16]
+    stp x29,x30,[x9,#32]
+    mov x0,#1
+    mov x1,x9
+    mov x2,#176
+    mov x8,#64
+    svc #0
+    mov x0,#0
+    b exit
+fail:
+    mov x0,#1
+exit:
+    mov x8,#93
+    svc #0
+setup:
+    adr x21,stack_top
+    mov sp,x21
+    mov x0,#41
+    mov x1,#1
+    mov x2,#0
+    mov x19,#19
+    mov x29,#29
+    adr x30,finished
+    b outer
+.bss
+.balign 16
+results:
+    .skip 176
+stack_top:
+"""
+    bodies = {
+        "outer": """stp x29,x30,[sp,#-16]!
+mov x29,sp
+bl middle
+cbz x0,1f
+bl middle
+1:
+ldp x29,x30,[sp],#16
+ret""",
+        "worker": """str x19,[sp,#-16]!
+mov x19,x30
+add x2,x2,x19
+add x0,x0,x1
+cmp x0,#42
+ldr x19,[sp],#16
+ret""",
+        "middle": """str x30,[sp,#-16]!
+bl worker
+csel x1,x0,x1,eq
+ldr x30,[sp],#16
+ret""",
+    }
+    # Both declaration orders exercise cold and previously summarized targets.
+    for i, order in enumerate((list(bodies), list(reversed(bodies)))):
+        name = f"calls{i}"
+        link(name, start+"".join(cli.function(k, bodies[k]) for k in order))
+        output = name+"-out"
+        rows = cli.export(name, output)
+        assert [r["symbol"] for r in rows] == order
+        expected = subprocess.check_output(["qemu-aarch64", name], cwd=cli.root)
+        assert len(expected) == 176
+        code = (Path(__file__).parent/"memory_state.inc").read_text()
+        code += """
+void sub_flags(RegisterState& s, u64 a, u64 b) {
+    u64 value = a-b;
+    s.n = value >> 63;
+    s.z = value == 0;
+    s.c = a >= b;
+    s.v = ((a^b) & (a^value)) >> 63;
+}
+"""
+        code += "\n".join((cli.root/output/r["source"]).read_text() for r in rows)
+        outer = next(r["id"] for r in rows if r["symbol"] == "outer")
+        code += """
+int main() {
+    RegisterState s;
+    s.x0=41; s.x1=1; s.x30=0x400004;
+    """+outer+"""(s);
+    if (s.sp!=128) return 1;
+    u64 regs[]{s.x0,s.x1,s.x2,s.x19,s.x29,s.x30};
+    std::fwrite(regs, sizeof(regs), 1, stdout);
+    std::fwrite(s.memory.data(), 1, s.memory.size(), stdout);
+}
+"""
+        (cli.root/"host.cc").write_text(code)
+        cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","host.cc","-o","host.o")
+        cli.call(sys.argv[2],"host.o","-o","host")
+        actual = subprocess.check_output([cli.root/"host"],cwd=cli.root)
+        assert actual == expected, (order,actual.hex(),expected.hex())
+    print("Direct call QEMU differential: 2 layouts, repeated nested calls, registers and stack")
+
+
+def refusals():
+    safe = "str x30,[sp,#-16]!\nbl leaf\nldr x30,[sp],#16\nret"
+    cases = {
+        "zero": ("stp x29,xzr,[sp,#-16]!\nmov x29,sp\nbl leaf\nldp x29,x30,[sp],#16\nret", "ret"),
+        "overwrite": ("stp x29,x30,[sp,#-16]!\nstr x0,[sp,#8]\nbl leaf\nldp x29,x30,[sp],#16\nret", "ret"),
+        "wrong": ("sub sp,sp,#32\nstr x30,[sp,#8]\nstr x0,[sp,#16]\nbl leaf\nldr x30,[sp,#16]\nadd sp,sp,#32\nret", "ret"),
+        "after": (safe.replace("\nret", "\nmov x30,x0\nret"), "ret"),
+        "cycle": (safe, safe.replace("leaf","caller")),
+        "nonstack": (safe, "str x0,[x1]\nret"),
+        "caller_area": (safe,"str x0,[sp]\nret"),
+        "straddle": (safe,"sub sp,sp,#16\nstp x0,x1,[sp,#8]\nadd sp,sp,#16\nret"),
+        "post": (safe,"str x0,[sp],#-16\nadd sp,sp,#16\nret"),
+        "pre": (safe,"sub sp,sp,#16\nstr x0,[sp,#16]!\nret"),
+        "atomic": (safe,"stlr x0,[x1]\nret"),
+        "self": ("str x30,[sp,#-16]!\nbl caller\nldr x30,[sp],#16\nret", "ret"),
+        "interior": ("str x30,[sp,#-16]!\nbl leaf+4\nldr x30,[sp],#16\nret", "nop\nret"),
+        "terminal": ("str x30,[sp,#-16]!\nbl leaf", "ret"),
+        "link": ("bl leaf\nret", "ret"),
+        "bad_leaf": ("str x30,[sp,#-16]!\nbl leaf\nldr x30,[sp],#16\nret", "br x0"),
+    }
+    program = ".text\n.global _start\n_start:\nret\n"
+    for key, (caller, leaf) in cases.items():
+        for role, body in (("caller",caller),("leaf",leaf)):
+            body = body.replace("caller",key+"_caller").replace("leaf",key+"_leaf")
+            program += cli.function(key+"_"+role,body)
+    program += cli.function("raised",safe.replace("leaf","above"))
+    program += cli.function("above","str x30,[sp,#-16]!\nadd sp,sp,#32\nbl lower\nsub sp,sp,#32\nldr x30,[sp],#16\nret")
+    program += cli.function("lower","str x0,[sp,#-16]!\nadd sp,sp,#16\nret")
+    program += cli.function("diamond",safe.replace("bl leaf","cbz x0,1f\nbl left\nb 2f\n1: bl right\n2:"))
+    for name in ("left","right"):
+        program += cli.function(name,safe.replace("leaf","nonstack_leaf"))
+    link("negative",program)
+    rows = cli.export("negative","negative-out",3)
+    by_name = {r["symbol"]:r for r in rows}
+    for key in cases:
+        entry = by_name[key+"_caller"]
+        assert "refused" in entry and "source" not in entry, entry
+    assert by_name["interior_caller"]["refused"] == "unresolved_call_target"
+    assert by_name["terminal_caller"]["refused"] == "fallthrough_outside"
+    assert by_name["link_caller"]["refused"] == "link_register_modified"
+    assert by_name["self_caller"]["refused"] == "unproven_callee"
+    for key in ("nonstack","caller_area","straddle","post","pre"):
+        assert "source" in by_name[key+"_leaf"]
+        assert by_name[key+"_caller"]["refused"] == "unproven_callee"
+    assert by_name["above"]["refused"] == "stack_above_entry"
+    assert "source" in by_name["lower"]
+    for key in ("raised","diamond","left","right"):
+        assert by_name[key]["refused"] == "unproven_callee"
+    print("Rejected unsafe call paths:", len(cases)+4)
+
+
+if __name__ == "__main__":
+    cli.cli = Path(sys.argv[1]).resolve()
+    for tool in ("ccache","aarch64-linux-gnu-gcc","aarch64-linux-gnu-ld","qemu-aarch64"):
+        if not shutil.which(tool):
+            print("missing", tool)
+            sys.exit(77)
+    with tempfile.TemporaryDirectory() as work:
+        cli.root = Path(work)
+        execute()
+        refusals()

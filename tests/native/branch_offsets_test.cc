@@ -51,6 +51,8 @@ int main() {
   // Signed 26-bit imm26 boundaries for B.
   if (!DecodesTo(EncodeB(0x01FFFFFF), 134217724)) ++failures;
   if (!DecodesTo(EncodeB(-0x02000000), -134217728)) ++failures;
+  if (!DecodesTo(0x95ffffffu, 134217724)) ++failures;
+  if (!DecodesTo(0x96000000u, -134217728)) ++failures;
   // Signed 19-bit imm19 boundaries for B.cond and CBZ.
   if (!DecodesTo(EncodeBCond(0x0u, 0x0003FFFF), 1048572)) ++failures;
   if (!DecodesTo(EncodeBCond(0x1u, -0x00040000), -1048576)) ++failures;
@@ -59,9 +61,16 @@ int main() {
   // Signed 14-bit imm14 boundaries for TBZ.
   if (!DecodesTo(EncodeTbz(0x00001FFF), 32764)) ++failures;
   if (!DecodesTo(EncodeTbz(-0x00002000), -32768)) ++failures;
-  // BL is not part of the baseline, even at aligned addresses.
-  if (!Rejects(0x94000000u, 0)) ++failures;
-  if (!Rejects(0x97FFFFFFu, 4096)) ++failures;
+  // BL is distinct from a branch. The image proves its target later.
+  for (auto word : {0x94000000u, 0x97ffffffu}) {
+    auto decoded = abcd::arm64::Baseline(word, 4096);
+    auto* call = std::get_if<Operation>(&decoded);
+    if (!call || call->op != abcd::native::Op::kCall ||
+        call->displacement != (word == 0x94000000u ? 0 : -4))
+      ++failures;
+  }
+  if (!Rejects(0xd63f0000u, 0)) ++failures;  // BLR x0
+  if (!Rejects(0x94000000u, 2)) ++failures;
   // Unaligned instruction addresses are rejected for every branch form.
   if (!Rejects(EncodeB(4), 2)) ++failures;
   if (!Rejects(EncodeBCond(0x0u, 8), 1)) ++failures;

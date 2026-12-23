@@ -108,8 +108,8 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     op.op = Op::kReturn;
     return op;
   }
-  if ((w & 0xfc000000) == 0x14000000) {
-    op.op = Op::kBranch;
+  if ((w & 0x7c000000) == 0x14000000) {
+    op.op = (w >> 31) ? Op::kCall : Op::kBranch;
     op.displacement = Relative(w & 0x3ffffff, 26);
     return op;
   }

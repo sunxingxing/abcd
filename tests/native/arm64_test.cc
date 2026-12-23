@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdlib>
+#include <future>
 #include <iostream>
 #include <vector>
 
@@ -99,6 +100,55 @@ void TestFlagEncodings() {
   }
 }
 
+void TestCallIndex() {
+  using namespace artifact;
+  // str x30,[sp,#-16]!; bl next; ldr x30,[sp],#16; ret
+  constexpr std::uint8_t call[] = {0xfe, 0x0f, 0x1f, 0xf8, 3,    0, 0,    0x94,
+                                   0xfe, 0x07, 0x41, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+  constexpr std::uint8_t ret[] = {0xc0, 3, 0x5f, 0xd6};
+  const native::Target target{arm64::Baseline, arm64::kRegisters,
+                              arm64::Render};
+  constexpr auto solve = native::detail::Solve<abi::Aapcs64>;
+  auto isolated = native::Recover<abi::Aapcs64>(call, target);
+  CHECK(std::get<Failure>(isolated).reason == "unresolved_call");
+  std::vector<Function> functions;
+  for (unsigned i = 0; i < 4096; ++i)
+    functions.push_back(
+        {VirtualAddress{16u * i}, Evidence::kDefinedFunction, {}, call, {}});
+  functions.push_back(
+      {VirtualAddress{65536}, Evidence::kDefinedFunction, {}, ret, {}});
+  {
+    const native::CallIndex index(functions, true, target, solve);
+    auto run = [&] { return std::get<Source>(index.Recover(0)).text; };
+    auto reader = std::async(std::launch::async, run);
+    auto result = run();
+    CHECK(reader.get() == result &&
+          result.find("function_1(s)") != std::string::npos);
+    CHECK(run() == result);
+  }
+  functions.resize(2);
+  functions.back().code = ret;
+  auto rejected = [&](bool fixed) {
+    native::CallIndex index(functions, fixed, target, solve);
+    return std::get<Failure>(index.Recover(0)).reason;
+  };
+  CHECK(rejected(false) == "unverified_call_address");
+  functions.push_back(functions.back());
+  CHECK(rejected(true) == "unresolved_call_target");
+  functions.pop_back();
+  functions.front().start = VirtualAddress{UINT64_MAX - 19};
+  CHECK(rejected(true) == "unresolved_call_target");
+  functions.front().start = VirtualAddress{UINT64_MAX - 15};
+  CHECK(rejected(true) == "unverified_call_address");
+  auto backwards = std::to_array(call);
+  backwards[4] = 0xfe;
+  backwards[5] = backwards[6] = 0xff;
+  backwards[7] = 0x97;
+  functions.front().start = VirtualAddress{0};
+  functions.front().code = backwards;
+  CHECK(rejected(true) == "call_address_overflow");
+}
+
 void TestRanges() {
   std::vector<std::uint8_t> input(64);
   input[0] = 127;
@@ -124,7 +174,7 @@ void TestRanges() {
     for (unsigned i = 1; i < size; ++i)
       code.insert(code.end(), {0x00, 0x04, 0x00, 0x91});
     code.insert(code.end(), {0xc0, 0x03, 0x5f, 0xd6});
-    const auto result = native::Recover<abi::Aapcs64Leaf>(
+    const auto result = native::Recover<abi::Aapcs64>(
         code, {arm64::Baseline, arm64::kRegisters, arm64::Render});
     CHECK(std::get<native::Source>(result).instructions == size);
   }
@@ -135,24 +185,23 @@ int main() {
   TestDecoder();
   TestFlagEncodings();
   TestRanges();
+  TestCallIndex();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};
   static_assert(roles.Valid());
-  auto stack = abi::Aapcs64Leaf::Entry();
+  auto stack = abi::Aapcs64::Entry();
   native::Operation ret{Op::kReturn, 64, 0, roles.link};
-  CHECK(abi::Aapcs64Leaf::Transfer(ret, roles, stack).empty());
+  CHECK(abi::Aapcs64::Transfer(ret, roles, stack).empty());
   ret.bits = 32;
-  CHECK(abi::Aapcs64Leaf::Transfer(ret, roles, stack) == "nonstandard_return");
+  CHECK(abi::Aapcs64::Transfer(ret, roles, stack) == "nonstandard_return");
   native::Operation load{Op::kLoad, 64};
   load.memory.stack = true;
   load.memory.bits = 64;
   load.displacement = INT64_MAX;
-  CHECK(abi::Aapcs64Leaf::Transfer(load, roles, stack) ==
-        "stack_range_overflow");
+  CHECK(abi::Aapcs64::Transfer(load, roles, stack) == "stack_range_overflow");
   stack.offset = INT64_MIN;
   load.memory.mode = native::AddressMode::kPreIndex;
   load.displacement = -16;
-  CHECK(abi::Aapcs64Leaf::Transfer(load, roles, stack) ==
-        "stack_offset_overflow");
+  CHECK(abi::Aapcs64::Transfer(load, roles, stack) == "stack_offset_overflow");
   CHECK(stack.offset == INT64_MIN);
   auto invalid = roles;
   invalid.platform = roles.link;

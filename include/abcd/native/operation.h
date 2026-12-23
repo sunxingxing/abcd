@@ -38,6 +38,7 @@ enum class Op {
   kLsr,
   kAsr,
   kRor,
+  kCall,
   kBranch,
   kZero,
   kNonzero,

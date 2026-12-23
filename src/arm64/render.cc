@@ -290,6 +290,15 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
     if (!point.operation) continue;
     if (point.label) body += "block_" + to_string(i) + ":\n";
     const auto& o = *point.operation;
+    if (o.op == Op::kCall) {
+      if (!o.value)
+        return Failure{i * 4, "unresolved_call", artifact::Stage::kRender};
+      const auto name = "function_" + to_string(point.target);
+      body += "  {\n    void " + name +
+              "(RegisterState&);\n    s.x30 = " + Constant(o.value, 64) +
+              ";\n    " + name + "(s);\n  }\n";
+      continue;
+    }
     if (o.op == Op::kReturn) {
       body += "  return;\n";
       continue;

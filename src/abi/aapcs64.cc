@@ -12,13 +12,13 @@
 namespace abcd::abi {
 using native::Op;
 using Offset = std::int64_t;
-struct Aapcs64Leaf::State::Saves {
+struct Aapcs64::State::Saves {
   // Distinct entry values cannot both occupy the same aligned doubleword.
   std::map<Offset, unsigned> origins;
   std::array<std::size_t, 32> counts{};
 };
 
-Aapcs64Leaf::State::Saves& Aapcs64Leaf::State::Edit() {
+Aapcs64::State::Saves& Aapcs64::State::Edit() {
   // States are local to one synchronous solve. Never edit a predecessor.
   if (!slots)
     slots = std::make_shared<Saves>();
@@ -27,13 +27,13 @@ Aapcs64Leaf::State::Saves& Aapcs64Leaf::State::Edit() {
   return *slots;
 }
 
-bool Aapcs64Leaf::State::Matches(Offset start, unsigned id) const {
+bool Aapcs64::State::Matches(Offset start, unsigned id) const {
   if (!slots) return false;
   auto it = slots->origins.find(start);
   return it != slots->origins.end() && it->second == id;
 }
 
-void Aapcs64Leaf::State::Invalidate(Offset start, Offset end) {
+void Aapcs64::State::Invalidate(Offset start, Offset end) {
   if (!slots || start >= end || start >= 0) return;
   // Each tracked interval occupies exactly 8 aligned bytes.
   const auto first = start & ~Offset{7};
@@ -48,7 +48,7 @@ void Aapcs64Leaf::State::Invalidate(Offset start, Offset end) {
   if (saves.origins.empty()) slots.reset();
 }
 
-native::JoinResult Aapcs64Leaf::Join(State& previous, const State& incoming) {
+native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {
   if (previous.offset != incoming.offset)
     return {false, "inconsistent_stack_join"};
   bool changed = (incoming.dirty & ~previous.dirty) != 0;
@@ -111,9 +111,9 @@ std::string_view Locate(const native::Operation& op, Offset stack,
   return {};
 }
 }  // namespace
-std::string_view Aapcs64Leaf::Transfer(const native::Operation& op,
-                                       const native::RegisterRoles& roles,
-                                       State& state) {
+std::string_view Aapcs64::Transfer(const native::Operation& op,
+                                   const native::RegisterRoles& roles,
+                                   State& state, bool* private_writes) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.op == Op::kReturn) {
     if (op.bits != 64 || op.left != roles.link) return "nonstandard_return";
@@ -154,10 +154,23 @@ std::string_view Aapcs64Leaf::Transfer(const native::Operation& op,
     }
     return {};
   };
+  if (op.op == Op::kCall) {
+    // The callee summary guarantees balanced stack, private writes and
+    // preserved registers. The call itself replaces the link register.
+    if (!op.value) return "unresolved_call";
+    if (state.offset > 0 || state.offset % 16 ||
+        (state.slots && !state.slots->origins.empty() &&
+         (state.slots->origins.begin()->first < state.offset ||
+          state.slots->origins.rbegin()->first > -8)))
+      return "invalid_call_frame";
+    return write(roles.link, 0, false);
+  }
   if (access.Writeback() && !access.stack) {
     if (auto error = write(op.left, 0, false); !error.empty()) return error;
   }
   if (op.op == Op::kStore) {
+    if (private_writes && (!access.stack || location.end > 0))
+      *private_writes = false;
     if (!access.stack)
       state.slots.reset();
     else {
