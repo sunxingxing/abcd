@@ -38,6 +38,7 @@ struct RegisterState {
   u64 x0 = 0xabcd1234cafe8123ull, x1 = 0x0123456789abcdefull, x2 = 0, x3 = 16,
       x4 = 16, x8 = 0, x9 = 0, x10 = 0, x19 = 19, x20 = 20, x29 = 29, x30 = 30,
       sp = 128;
+  std::array<std::array<u64, 2>, 32> vectors{};
   std::array<unsigned char, 128> memory{};
   bool n = false, z = false, c = false, v = false;
   bool last_tag_check = false;

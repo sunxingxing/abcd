@@ -60,7 +60,20 @@ int main() {
     if (!DecodesTo(literal | (0x3ffffu << 5), 1048572)) ++failures;
     if (!DecodesTo(literal | (0x40000u << 5), -1048576)) ++failures;
   }
-  for (auto unsupported : {0xd8000000u, 0x1c000000u, 0x5c000000u, 0x9c000000u})
+  for (auto literal : {0x1c000000u, 0x5c000000u}) {
+    const auto bits = literal == 0x1c000000u ? 32u : 64u;
+    for (auto imm : {0x3ffffu, 0x40000u}) {
+      const auto decoded = abcd::arm64::Baseline(literal | (imm << 5) | 31, 0);
+      auto* op = std::get_if<Operation>(&decoded);
+      if (!op || op->op != abcd::native::Op::kRelativeLoad ||
+          op->data_view != abcd::native::RegisterView::kVectorLow ||
+          op->dst != 31 || op->bits != bits || op->memory.bits != bits ||
+          op->memory.sign ||
+          op->displacement != (imm == 0x3ffffu ? 1048572 : -1048576))
+        ++failures;
+    }
+  }
+  for (auto unsupported : {0xd8000000u, 0xdc000000u, 0x9c000000u})
     if (!Rejects(unsupported, 0)) ++failures;
   // Signed 26-bit imm26 boundaries for B.
   if (!DecodesTo(EncodeB(0x01FFFFFF), 134217724)) ++failures;

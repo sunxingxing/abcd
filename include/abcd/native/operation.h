@@ -84,8 +84,10 @@ enum class Op {
   kMaxSigned,
   kMaxUnsigned,
   kMinSigned,
-  kMinUnsigned
+  kMinUnsigned,
+  kBitMove
 };
+enum class RegisterView : std::uint8_t { kGeneral, kVectorLow, kVectorHigh };
 enum class Shift { kLeft, kRight, kArithmetic, kRotate };
 // Width is nonzero for field operations. Both ranges fit the operand width.
 struct BitField {
@@ -163,6 +165,11 @@ struct Operation {
   bool relocated_call = false;
   // Read left before any link write. Both jumps and calls require target proof.
   bool register_target = false;
+  // The data view also applies to a store source and the second pair member.
+  // Memory bases and indices remain in the general register file.
+  RegisterView data_view = RegisterView::kGeneral;
+  RegisterView left_view = RegisterView::kGeneral;
+  bool GeneralData() const { return data_view == RegisterView::kGeneral; }
   std::uint64_t value = 0;
   Shift shift = Shift::kLeft;
   unsigned distance = 0;

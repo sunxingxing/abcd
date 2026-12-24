@@ -104,6 +104,8 @@ blr x9""", 1).replace("bl middle", "adr x30,middle\nblr x30")
             # Each BR reveals more code, skipping invalid words. The last
             # destination contains a call that must enter the dependency index.
             selected["outer"] = """adr x8,5f
+fmov d18,x8
+fmov v8.d[1],x8
 br x8
 .inst 0xffffffff
 5: adr x9,6f
@@ -113,6 +115,12 @@ br x9
 """ + selected["outer"]
             selected["middle"] = selected["middle"].replace(
                 "bl worker", "adr x10,worker+4\nsub x10,x10,#4\nmov x4,#3\n4: sub x4,x4,#1\ncbnz x4,4b\nblr x10")
+            # Low D8 survives a nested call despite a temporary overwrite.
+            selected["outer"] = selected["outer"].replace(
+                "stp x29,x30,[sp,#-16]!", "stp x29,x30,[sp,#-16]!\nstr d8,[sp,#-16]!\nfmov d8,x0").replace(
+                "ldp x29,x30,[sp],#16", "fmov x1,d8\nldr d8,[sp],#16\nldp x29,x30,[sp],#16")
+            selected["worker"] = "stp d8,d9,[sp,#-16]!\nfmov d8,x2\n" + selected["worker"].replace(
+                "ret", "ldp d8,d9,[sp],#16\nret")
         link(name, start+"".join(cli.function(k, selected[k]) for k in order))
         output = name+"-out"
         rows = cli.export(name, output)
@@ -784,6 +792,7 @@ def refusals():
     }
     unknown = {
         "unbound": "blr x8",
+        "float_alias": "adr x8,leaf\nfmov x8,d8\nblr x8",
         "alias_write": "adr x8,leaf\nmov w8,w0\nblr x8",
         "merge": "adr x8,leaf\ncbz x0,1f\nadr x8,caller\n1: blr x8",
         "loop_loss": "adr x8,leaf\n1: blr x8\ncbnz x0,1b",
