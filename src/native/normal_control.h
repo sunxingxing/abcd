@@ -6,7 +6,7 @@
 #include "abcd/graph/dominator_builder.h"
 #include "abcd/graph/region_tree.h"
 #include "abcd/graph/structural_recovery.h"
-#include "abcd/native/operation.h"
+#include "abcd/native/control_layout.h"
 
 namespace abcd::native::detail {
 // An instruction's index in a compacted run differs from its physical
@@ -59,11 +59,24 @@ class NormalControl {
            postdominators_->nodes[inner].parent == exit;
   }
 
-  std::vector<graph::StructuredBlock> RecoverOrder() {
+  std::vector<graph::StructuredBlock> RecoverOrder(
+      std::span<const LayoutPoint> layout) {
     if (!built_) Build();
     if (!postdominators_) return {};
+    const auto term = [&](std::size_t id) -> const LayoutPoint& {
+      const auto& block = blocks_[id];
+      return layout[block.first_instruction + block.instruction_count - 1];
+    };
+    // No computation or embedded data can be skipped between leaves.
+    for (std::size_t i = 0; i < blocks_.size(); ++i) {
+      if (term(i).after == PredicateJoin::kLeaf) continue;
+      if (i + 1 == blocks_.size() || blocks_[i + 1].instruction_count != 1 ||
+          blocks_[i + 1].first_instruction !=
+              blocks_[i].first_instruction + blocks_[i].instruction_count)
+        return {};
+    }
     return graph::RecoverAcyclic(ir::ControlFlow<Block>{blocks_}, *dominators_,
-                                 *postdominators_);
+                                 *postdominators_, term);
   }
   const Block& Original(std::uint32_t id) const { return blocks_[id]; }
 

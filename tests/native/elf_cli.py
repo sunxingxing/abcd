@@ -105,6 +105,18 @@ def compare_integer_execution():
         # a shared suffix stored before either arm's final instruction.
         ("cbz x0,1f\nadd x0,x0,#1\nb 2f\n3: eor x0,x0,x1\nb 4f\n1: sub x0,x0,#3\nb 3b\n2: add x0,x0,#17\nb 3b\n4: add x0,x0,#5",
          ("if (", "} else {"), ("goto ", "block_", "while (", "for (;;)")),
+        # Reorder both arms without breaking short-circuit evaluation.
+        ("cbz x0,1f\ncbz x1,1f\nadd x0,x0,#1\nb 2f\n3: eor x0,x0,x1\nb 4f\n1: sub x0,x0,#3\nb 3b\n2: add x0,x0,#17\nb 3b\n4: add x0,x0,#5",
+         (" && ", "} else {"), ("goto ", "block_", "    if (")),
+        ("add x0,x0,#2\ncbz x0,5f\ncbz x1,1f\n5: tbz x0,#3,1f\nadd x0,x0,#1\nb 2f\n3: eor x0,x0,x1\nb 4f\n1: sub x0,x0,#3\nb 3b\n2: add x0,x0,#17\nb 3b\n4: add x0,x0,#5",
+         (" && ", " || ", "} else {"), ("goto ", "block_", "    if (")),
+        # The reordered early return selects the opposite predicate polarity.
+        ("cbz x0,1f\ncbz x1,1f\nadd x0,x0,#1\nb 2f\n3: eor x0,x0,x1\nb 4f\n1: ret\n2: add x0,x0,#17\nb 3b\n4: add x0,x0,#5",
+         (" || ", "    return;"), ("goto ", "block_", "} else {")),
+        # A compound exit from the inner loop cannot become a local
+        # break. Both original conditional jumps must survive fallback.
+        ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nb.mi 4f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9",
+         ("    while (", "if (s.z) goto block_", "if (s.n) goto block_"), ("break;", " || ", " && ")),
         # Physical permutation of one straight path, with noncommuting
         # operations so the wrong traversal changes execution.
         ("b 2f\n1: eor x0,x0,x1\nb 3f\n2: add x0,x0,#1\nb 1b\n3: sub x0,x0,#3",
