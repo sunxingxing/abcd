@@ -101,6 +101,7 @@ enum class ControlForm {
   kConditionalBranch,
   kConsistentBranch,
   kCompareBranch,
+  kCompareOperands,
   kTestBranch,
   kBarrier,
   kClearExclusive,
@@ -119,6 +120,7 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0xff000010, 0x54000000, ControlForm::kConditionalBranch},
     {0xff000010, 0x54000010, ControlForm::kConsistentBranch},
     {0x7e000000, 0x34000000, ControlForm::kCompareBranch},
+    {0x7e000000, 0x74000000, ControlForm::kCompareOperands},
     {0x7e000000, 0x36000000, ControlForm::kTestBranch},
     {0xfffff09f, 0xd503309f, ControlForm::kBarrier},
     {0xfffff0ff, 0xd503305f, ControlForm::kClearExclusive},
@@ -208,6 +210,36 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
       op.op = (w & 15) >= 14 ? Op::kBranch : Op::kConditional;
       op.condition = w & 15;
       op.displacement = Relative((w >> 5) & 0x7ffff, 19);
+      return op;
+    }
+    case ControlForm::kCompareOperands: {
+      using Relation = native::IntegerRelation;
+      const unsigned code = (w >> 21) & 7;
+      op.immediate = (w >> 24) & 1;
+      if (code == 4 || code == 5) return fail("unknown_encoding");
+      if (op.immediate) {
+        if (w & (1u << 14)) return fail("unknown_encoding");
+        op.value = (w >> 15) & 63;
+      } else {
+        const unsigned narrow = (w >> 14) & 3;
+        if (narrow == 1 || (narrow && op.bits == 64))
+          return fail("unknown_encoding");
+        if (narrow) op.bits = narrow == 2 ? 8 : 16;
+      }
+      if (!features.compare_branch) return fail("requires_cmpbr");
+      op.op = Op::kCompareBranch;
+      op.left = w & 31;
+      op.displacement = Relative((w >> 5) & 511, 9);
+      // Odd ordering codes mean >= for register pairs but < for immediates.
+      // The assembler implements the other relations by exchanging operands
+      // or adjusting the immediate. Preserve the encoded comparison.
+      op.unsigned_integer = code >= 2;
+      if (code >= 6)
+        op.relation = code == 6 ? Relation::kEqual : Relation::kNotEqual;
+      else if (!(code & 1))
+        op.relation = Relation::kGreater;
+      else
+        op.relation = op.immediate ? Relation::kLess : Relation::kGreaterEqual;
       return op;
     }
     case ControlForm::kCompareBranch:
@@ -513,7 +545,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kComplexArithmetic = 32768,
     kJavascriptConversion = 65536,
     kWideningFloatMultiply = 131072,
-    kPolynomialMultiply64 = 262144
+    kPolynomialMultiply64 = 262144,
+    kCompareBranch = 524288
   };
   struct Extension {
     std::string_view name;
@@ -530,6 +563,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"fp16", kFp16},
                                       {"frintts", kFrintts},
                                       {"hbc", kHbc},
+                                      {"cmpbr", kCompareBranch},
                                       {"crc", kCrc},
                                       {"dotprod", kDotProduct},
                                       {"i8mm", kIntegerMatrix},
@@ -565,6 +599,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .fp16 = bool(bits & kFp16),
              .frintts = bool(bits & kFrintts),
              .hbc = bool(bits & kHbc),
+             .compare_branch = bool(bits & kCompareBranch),
              .crc = bool(bits & kCrc),
              .dot_product = bool(bits & kDotProduct),
              .integer_matrix = bool(bits & kIntegerMatrix),

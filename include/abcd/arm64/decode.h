@@ -19,6 +19,7 @@ struct Features {
   bool fp16 = false;
   bool frintts = false;
   bool hbc = false;
+  bool compare_branch = false;
   bool crc = false;
   bool dot_product = false;
   bool integer_matrix = false;

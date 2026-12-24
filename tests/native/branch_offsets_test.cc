@@ -48,6 +48,30 @@ bool Rejects(std::uint32_t word, std::size_t byte_offset) {
 
 int main() {
   int failures = 0;
+  const auto decoder = abcd::arm64::SelectDecoder("arm64+cmpbr");
+  if (!decoder || abcd::arm64::SelectDecoder("arm64+cmpbr+cmpbr"))
+    return EXIT_FAILURE;
+  for (unsigned offset = 0; offset < 512; ++offset) {
+    const int displacement =
+        (static_cast<int>(offset) - (offset >= 256 ? 512 : 0)) * 4;
+    for (unsigned opcode : {0x74010000u, 0xf4010000u, 0x74018000u, 0x7401c000u,
+                            0x751f8000u, 0xf51f8000u}) {
+      const auto word = opcode | (offset << 5) | 31;
+      const auto decoded = (*decoder)(word, 4);
+      const auto* branch = std::get_if<Operation>(&decoded);
+      if (!branch || branch->op != abcd::native::Op::kCompareBranch ||
+          branch->displacement != displacement || branch->flags ||
+          branch->left != 31 || !abcd::native::Branch(branch->op) ||
+          (branch->immediate ? branch->value != 63 : branch->right != 1))
+        ++failures;
+    }
+  }
+  for (auto word : {0x74004000u, 0xf4008000u, 0xf400c000u, 0x75004000u,
+                    0x74800000u, 0x75a00000u}) {
+    const auto decoded = (*decoder)(word, 4);
+    const auto* error = std::get_if<Failure>(&decoded);
+    if (!error || error->reason != "unknown_encoding") ++failures;
+  }
   // ADR and ADRP split the low two immediate bits away from immhi.
   for (auto imm : {0u, 1u, 2u, 3u, 0xfffffu, 0x100000u, 0x1fffffu}) {
     const auto signed_imm =

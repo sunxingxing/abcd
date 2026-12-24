@@ -870,7 +870,7 @@ ret
 .byte 255,255,1,4,4,4,16,0
 """
     outcomes = refusals = 0
-    def export(name, source, failure=None, failure_pc=4):
+    def export(name, source, failure=None, failure_pc=4, profile=None):
         nonlocal refusals
         path = prefix+"-"+name
         (cli.root/"pad.S").write_text(source)
@@ -878,7 +878,7 @@ ret
                  "-c","pad.S","-o","pad.o")
         cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","--eh-frame-hdr",
                  "-o",path,"pad.o")
-        rows = cli.export(path,path+"-out",3 if failure else 0)
+        rows = cli.export(path,path+"-out",3 if failure else 0,profile=profile)
         assert rows[0]["symbol"] == "_start" and rows[0].get("refused") == failure, rows
         if failure:
             assert "source" not in rows[0] and rows[0]["byte_offset"] == failure_pc, rows
@@ -1011,6 +1011,15 @@ int main() {
         cli.call("./pad-host")
         outcomes += modes
     execute(rows,body,"28",5)
+    # Landing flags are unknown. A compare branch reads only its explicit
+    # operands, each of which must be defined along every incoming edge.
+    compare = ".arch armv9.6-a\n"+program.replace("add x2,x0,x1",
+        "cbeq x1,xzr,1f\nmov x2,#104\nb 2f\n1: mov x2,#109\n2:")
+    entries,code = export("compare_branch",compare,profile="arm64+cmpbr")
+    execute(entries,code,"40")
+    for name,operands in [("left","x9,xzr"),("right","x1,x9")]:
+        export("compare_missing_"+name,compare.replace("x1,xzr",operands),
+               "unmodeled_exception_cleanup",profile="arm64+cmpbr")
     # Action offsets are one-based; each signed link is relative to
     # the link field itself. Type entries grow back from the type base.
     def action_program(actions, sites=(4,4,16,1), slots=None, encoding=0x9b):
