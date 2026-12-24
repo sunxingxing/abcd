@@ -27,6 +27,7 @@ struct Aapcs64 {
       const native::Operation& operation, const native::RegisterRoles& roles,
       State& state, bool* private_writes = nullptr,
       artifact::ByteOrder data_order = artifact::ByteOrder::kLittle,
-      std::optional<std::uint64_t> stack_index = std::nullopt);
+      std::optional<std::uint64_t> stack_index = std::nullopt,
+      std::optional<std::uint64_t> frame_base = std::nullopt);
 };
 }  // namespace abcd::abi

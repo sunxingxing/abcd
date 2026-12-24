@@ -2,10 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/analysis/operation_effects.h"
+#include "abcd/ir/memory_range.h"
 #include "abcd/native/operation.h"
 
 namespace {
 using namespace abcd;
+using Range = ir::MemoryRange;
+static_assert(!Range::Shift(INT64_MIN, -1));
+static_assert(!Range::Shift(INT64_MAX, 1));
+static_assert(Range::Shift(0, INT64_MIN) == INT64_MIN);
+static_assert(!Range::Project(-16, {}));
+static_assert(!Range::Project(INT64_MAX - 15, {2, 8}));
+static_assert(Range::Project(INT64_MAX - 16, {2, 8})->end == INT64_MAX);
+static_assert(Range{-32, 0}.Contains(*Range::Project(-32, {4, 8})));
+static_assert(!Range{-32, 0}.Contains(*Range::Project(-33, {4, 8})));
+static_assert(!Range{-32, 0}.Contains(*Range::Project(-31, {4, 8})));
+static_assert(!Range{-32, 0}.Contains({-16, -16}));
+
 bool CheckLanguage() {
   using E = analysis::LanguageEffect;
   using C = analysis::ExceptionalCompletion;

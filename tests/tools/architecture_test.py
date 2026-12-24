@@ -19,6 +19,7 @@ class Architecture(unittest.TestCase):
                 ("source", "graph", "native"),
                 ("native", "artifact", "elf"), ("elf", "artifact", "arm64"),
                 ("arm64", "native", "abc"), ("analysis", "abc", "arm64"),
+                ("abi", "native", "ir"),
                 ("abi", "native", "arm64"), ("arm64", "native", "abi"),
                 ("artifact", "base", "source")]:
             self.assertFalse(list(check(f"src/{layer}/probe.cc", f'#include "abcd/{allowed}/types.h"')))

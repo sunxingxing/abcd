@@ -16,15 +16,18 @@ struct FlowStorage {
   Graph graph;
   std::vector<std::size_t> calls;
   std::uint32_t stack_indices = 0;
+  bool derives_stack = false, indirect_memory = false;
+  bool TrackBases() const { return derives_stack && indirect_memory; }
+  bool NeedsMemoryFacts() const { return stack_indices || TrackBases(); }
   bool has_register_targets = false;
   bool has_register_jumps = false;
   bool has_exit = false;
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };
-// One observation per instruction, taken before any writes or call clobbers.
+// Observations are ordered by instruction, before writes or call clobbers.
 struct RegisterFacts {
-  enum class Purpose { kStackIndex, kCallTarget };
+  enum class Purpose { kStackIndex, kCallTarget, kFrameBase };
   struct Read {
     std::size_t instruction;
     std::uint64_t value;
@@ -131,17 +134,22 @@ Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
   if (!target.roles.Valid())
     return Failure{0, "invalid_register_roles",
                    artifact::Stage::kCallingConvention};
-  const auto local = flow.stack_indices && !flow.sealed_reads
+  const auto local = flow.NeedsMemoryFacts() && !flow.sealed_reads
                          ? ProveRegisterReads(flow, target.roles)
                          : RegisterFacts{};
   const auto& reads = flow.sealed_reads ? *flow.sealed_reads : local;
   auto transfer = [&](std::size_t i, const Operation& op,
                       typename Policy::State& state) {
-    const auto index = op.memory.stack && op.memory.Indexed()
-                           ? reads.At(i, RegisterFacts::Purpose::kStackIndex)
+    using Purpose = RegisterFacts::Purpose;
+    const auto base =
+        flow.TrackBases() && op.AccessesMemory() && !op.memory.stack
+            ? reads.At(i, Purpose::kFrameBase)
+            : std::nullopt;
+    const auto index = (op.memory.stack || base) && op.memory.Indexed()
+                           ? reads.At(i, Purpose::kStackIndex)
                            : std::nullopt;
     return Policy::Transfer(op, target.roles, state, &private_writes,
-                            target.data_order, index);
+                            target.data_order, index, base);
   };
   if (auto failure = Propagate(flow, Policy::Entry(), Policy::Join, transfer,
                                artifact::Stage::kCallingConvention))

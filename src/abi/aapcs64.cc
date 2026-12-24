@@ -5,38 +5,15 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
-#include <limits>
 #include <map>
 #include <utility>
 
+#include "abcd/native/address_projection.h"
 #include "abcd/native/register_access.h"
 
 namespace abcd::abi {
 using native::Op;
 using Offset = std::int64_t;
-namespace {
-bool IndexOffset(const native::Operation& op,
-                 const native::RegisterRoles& roles,
-                 std::optional<std::uint64_t> index, Offset& delta) {
-  delta = 0;
-  if (op.right == roles.zero) return true;
-  if (op.right >= roles.size || !index ||
-      op.distance > (op.memory.bits == 128 ? 4u : 3u))
-    return false;
-  auto value = *index;
-  if (op.right_extension.width == 32) {
-    value &= UINT32_MAX;
-    if (op.right_extension.sign && (value >> 31))
-      value |= ~std::uint64_t{UINT32_MAX};
-  } else if (op.right_extension.width != 64)
-    return false;
-  delta = std::bit_cast<Offset>(value << op.distance);
-  return true;
-}
-
-}  // namespace
-
 struct Aapcs64::State::Saves {
   // Distinct entry values cannot both occupy the same aligned doubleword.
   std::map<Offset, unsigned> origins;
@@ -105,16 +82,14 @@ struct StackAccess {
   Offset start = 0;
   Offset end = 0;
 };
-std::string_view Locate(const native::Operation& op, Offset stack, Offset delta,
+std::string_view Locate(const native::Operation& op, Offset stack,
+                        const native::AddressProjection& address,
                         const ir::MemoryEffect& transfer,
                         StackAccess& location) {
   const auto& access = op.memory;
-  using Bounds = std::numeric_limits<Offset>;
   if (stack % 16) return "unaligned_stack_access";
-  if ((delta < 0 && stack < Bounds::min() - delta) ||
-      (delta > 0 && stack > Bounds::max() - delta))
-    return "stack_offset_overflow";
-  const auto adjusted = stack + delta;
+  if (!address.adjusted) return "stack_offset_overflow";
+  const auto adjusted = *address.adjusted;
   if (access.Writeback() || op.op == Op::kAdjustStack) {
     if (adjusted > 0) return "stack_above_entry";
     if (adjusted % 16) return "unaligned_stack_adjustment";
@@ -134,8 +109,8 @@ std::string_view Locate(const native::Operation& op, Offset stack, Offset delta,
   const auto active =
       access.mode == native::AddressMode::kPreIndex ? adjusted : stack;
   if (location.start < active) return "below_stack_pointer";
-  if (location.start > Bounds::max() - span) return "stack_range_overflow";
-  location.end = location.start + span;
+  if (!address.bytes) return "stack_range_overflow";
+  location.end = address.bytes->end;
   return {};
 }
 }  // namespace
@@ -143,7 +118,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    const native::RegisterRoles& roles,
                                    State& state, bool* private_writes,
                                    artifact::ByteOrder data_order,
-                                   std::optional<std::uint64_t> stack_index) {
+                                   std::optional<std::uint64_t> stack_index,
+                                   std::optional<std::uint64_t> frame_base) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.op == Op::kReturn || op.op == Op::kTailCall) {
     if (op.op == Op::kReturn && (op.bits != 64 || op.left != roles.link))
@@ -155,19 +131,27 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   if (op.op == Op::kNop || op.Barrier() || op.op == Op::kClearExclusive ||
       native::Branch(op.op))
     return {};
-  if (op.op == Op::kStackAddress && op.dst != roles.frame)
-    return "stack_pointer_operand";
   const auto& access = op.memory;
   const auto transfer =
       op.AccessesMemory() ? op.DirectMemory() : ir::MemoryEffect{};
   StackAccess location{state.offset};
+  bool stack_access = access.stack;
   if (access.stack || op.op == Op::kAdjustStack) {
-    auto delta = op.displacement;
-    if (access.Indexed() && !IndexOffset(op, roles, stack_index, delta))
-      return "unproven_stack_index";
-    if (auto error = Locate(op, state.offset, delta, transfer, location);
+    const auto address = native::AddressProjection::Project(
+        op, roles, transfer, state.offset, stack_index);
+    if (!address) return "unproven_stack_index";
+    if (auto error = Locate(op, state.offset, *address, transfer, location);
         !error.empty())
       return error;
+  } else if (frame_base && transfer.Accesses()) {
+    // Refine only the footprint. General addressing keeps its original
+    // tag checks and never updates the stack pointer.
+    if (auto range = native::AddressProjection::InFrame(
+            op, roles, transfer, *frame_base, stack_index, state.offset)) {
+      location.start = range->begin;
+      location.end = range->end;
+      stack_access = true;
+    }
   }
   const bool pre =
       access.stack && access.mode == native::AddressMode::kPreIndex;
@@ -194,9 +178,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                     op.data_view == native::RegisterView::kVectorFull;
   const auto slot =
       location.start +
-      (quad && access.stack && data_order == artifact::ByteOrder::kBig ? 8 : 0);
+      (quad && stack_access && data_order == artifact::ByteOrder::kBig ? 8 : 0);
   const bool full =
-      access.stack && location.start % 8 == 0 &&
+      stack_access && location.start % 8 == 0 &&
       (quad || (access.bits == 64 &&
                 (structure ? (op.GeneralData() || vector_access.Touches(0))
                            : op.bits == 64)));
@@ -236,9 +220,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (auto error = write(op.left, 0, false); !error.empty()) return error;
   }
   if (transfer.Writes()) {
-    if (private_writes && (!access.stack || location.end > 0))
+    if (private_writes && (!stack_access || location.end > 0))
       *private_writes = false;
-    if (!access.stack)
+    if (!stack_access)
       state.slots.reset();
     else {
       state.Invalidate(location.start, location.end);
