@@ -270,6 +270,9 @@ struct Operation {
   std::uint8_t input_element_bits = 0;
   LanePattern lane_pattern = LanePattern::kIndependent;
   bool upper_half = false;
+  // A selected right operand reads source_lane from the full register,
+  // independently of the active width or the left operand's source half.
+  bool indexed_right = false;
   std::uint8_t source_lane = 0, destination_lane = 0;
   std::uint8_t register_count = 1;
   bool round_shift = false, accumulate_shift = false, insert_shift = false;
