@@ -8,16 +8,16 @@
 
 namespace abcd::native {
 using artifact::Stage;
-CallIndex::CallIndex(std::span<const artifact::Function> functions, bool fixed,
-                     Target target, Solver solve)
-    : functions_(functions), fixed_(fixed), target_(target), solve_(solve) {
+CallIndex::CallIndex(std::span<const artifact::Function> functions,
+                     AddressModel model, Target target, Solver solve)
+    : functions_(functions), model_(model), target_(target), solve_(solve) {
   addresses_.reserve(functions.size());
   for (std::size_t i = 0; i < functions.size(); ++i) {
     const auto& address = functions[i].start;
     if (auto* section = std::get_if<artifact::SectionOffset>(&address)) {
       if (section->section)
         addresses_.push_back({{section->section, section->offset}, i});
-    } else if (fixed_)
+    } else if (model_ != AddressModel::kSections)
       addresses_.push_back(
           {{0, std::get<artifact::VirtualAddress>(address).value}, i});
   }
@@ -104,8 +104,10 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
           op.op == Op::kTailCall ? "external_target" : "unresolved_call_target",
           Stage::kControl};
     point.target = callee->index;
-    op.symbolic_pc = section != nullptr;
-    op.value = section ? index : pc + 4;
+    if (functions_[callee->index].preemptible)
+      return Failure{at, "preemptible_call_target", Stage::kControl};
+    op.symbolic_pc = section != nullptr || model_ == AddressModel::kRebased;
+    op.value = op.symbolic_pc ? index : pc + 4;
   }
   return {};
 }
@@ -130,8 +132,10 @@ Result CallIndex::Recover(std::size_t index) const {
     if (auto* section = std::get_if<artifact::SectionOffset>(&fn.start)) {
       if (section->section && fn.code.size() <= UINT64_MAX - section->offset)
         base = FunctionBase{id};
-    } else if (fixed_)
+    } else if (model_ == AddressModel::kFixed)
       base = std::get<artifact::VirtualAddress>(fn.start);
+    else if (model_ == AddressModel::kRebased)
+      base = FunctionBase{id};
     if (auto failure =
             DecodeFlow(fn.code, target_.decode, frame.flow, base, fn.calls))
       return failure;

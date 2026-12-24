@@ -31,6 +31,7 @@ struct Function {
   Bytes code;
   std::string_view refusal;
   std::vector<DirectCallFixup> calls{};
+  bool preemptible = false;
 };
 enum class Architecture { kArm64 };
 enum class ByteOrder { kLittle, kBig };

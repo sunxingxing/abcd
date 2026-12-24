@@ -3,6 +3,7 @@
 """Self-built statically linked calls. Compare return addresses as data too."""
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -347,6 +348,140 @@ only_b:
     print("Relocatable PC and call differential: two load addresses, isolated sections")
 
 
+def dynamic_images():
+    # The guest reports its runtime anchor separately from the computed PCs.
+    program = """.text
+.global _start
+_start:
+    bl outer
+    adr x3,outer
+    sub sp,sp,#32
+    stp x0,x1,[sp]
+    stp x2,x3,[sp,#16]
+    mov x0,#1
+    mov x1,sp
+    mov x2,#32
+    mov x8,#64
+    svc #0
+    mov x0,#0
+    mov x8,#93
+    svc #0
+.global outer
+.protected outer
+.type outer,%function
+outer:
+    str x30,[sp,#-16]!
+    adr x0,inner
+    adrp x1,inner
+    bl inner
+    ldr x30,[sp],#16
+    ret
+.size outer,.-outer
+.type inner,%function
+inner:
+    mov x2,x30
+    ret
+.size inner,.-inner
+.data
+.balign 8
+.quad inner
+"""
+    cli.assemble("rebased",program)
+    cli.call("aarch64-linux-gnu-ld","-pie","--no-dynamic-linker","--no-relax","rebased.o","-o","pie")
+    cli.call("aarch64-linux-gnu-ld","-shared","--no-relax","rebased.o","-o","shared")
+    for name in ("pie","shared"):
+        rows=cli.export(name,name+"-out")
+        assert [r["symbol"] for r in rows]==["outer","inner"],rows
+        source="\n".join((cli.root/(name+"-out")/r["source"]).read_text() for r in rows)
+        assert "s.function_address(0)" in source and "function_1(s);" in source,source
+        if name=="pie":
+            recovered=source
+            outer,inner=[r["va"] for r in rows]
+    host="""#include <cstdlib>
+#include <cstdio>
+using u64=unsigned long long;
+struct RegisterState {
+  u64 x0=0,x1=0,x2=0,x30=42,sp=16,slot=0,anchor=0;
+  u64 function_address(unsigned id) const {if(id)std::abort();return anchor;}
+  template<unsigned bits> void store_le(u64 a,u64 v,bool stack,bool tag){
+    if(bits!=64 || a || !stack || !tag) std::abort();
+    slot=v;
+  }
+  template<unsigned bits> u64 load_le(u64 a,bool stack,bool tag){
+    if(bits!=64 || a || !stack || !tag) std::abort();
+    return slot;
+  }
+};
+"""+recovered+"""
+int main(int argc,char** argv){
+  RegisterState s;
+  s.anchor=std::strtoull(argv[1],nullptr,10);
+  function_0(s);
+  if(s.sp!=16 || s.x30!=42)return 1;
+  u64 data[]={s.x0,s.x1,s.x2,s.anchor};
+  return std::fwrite(data,8,4,stdout)!=4;
+}
+"""
+    (cli.root/"pie.cc").write_text(host)
+    cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","pie.cc","-o","pie-host.o")
+    cli.call(sys.argv[2],"pie-host.o","-o","pie-host")
+    expected=subprocess.check_output(["qemu-aarch64","pie"],cwd=cli.root)
+    anchor=struct.unpack("<4Q",expected)[3]
+    for base in (anchor,outer+0x200000,outer+0x180000000):
+        result=subprocess.check_output([cli.root/"pie-host",str(base)],cwd=cli.root)
+        if base==anchor:
+            assert result==expected,(result,expected)
+        address=base+inner-outer
+        assert struct.unpack("<4Q",result)==(address,address&~4095,base+16,base)
+
+    # Preserve section metadata while corrupting only the loader's view.
+    raw=(cli.root/"pie").read_bytes()
+    def read(at):
+        return struct.unpack_from("<Q",raw,at)[0]
+    ph=read(32)
+    headers=range(ph,ph+56*struct.unpack_from("<H",raw,56)[0],56)
+    dynamic=next(p for p in headers if read(p)&0xffffffff==2)
+    start=read(dynamic+8)
+    tags={}
+    for p in range(start,start+read(dynamic+32),16):
+        if not read(p):
+            break
+        tags[read(p)]=p
+    table=read(tags[7]+8)
+    load=next(p for p in headers if read(p)&0xffffffff==1 and
+              read(p+16)<=table<read(p+16)+read(p+32))
+    reloc=read(load+8)+table-read(load+16)
+    for name,at,value in (("bad_dynamic",dynamic+16,read(dynamic+16)+16),
+                          ("dynamic_write",reloc,read(dynamic+16)),
+                          ("bad_table",tags[7]+8,table+8),
+                          ("bad_entry",tags[9]+8,16),
+                          ("text_tag",tags[7],22),
+                          ("text_write",reloc,outer),
+                          ("unknown_write",reloc+8,0xdead)):
+        changed=bytearray(raw)
+        struct.pack_into("<Q",changed,at,value)
+        (cli.root/name).write_bytes(changed)
+        refused=cli.export(name,name+"-out",3)
+        assert len(refused)==2 and all(r.get("refused") in
+            ("dynamic_binding_unverified","unresolved_relocation") for r in refused),refused
+
+    # Leave the target default-visible even though the link resolved a local BL.
+    public=program.replace(".type inner", ".global inner\n.type inner")
+    cli.assemble("public",public)
+    cli.call("aarch64-linux-gnu-ld","-shared","-Bsymbolic","public.o","-o","public")
+    results=cli.export("public","public-out",3)
+    assert results[0]["refused"]=="preemptible_call_target" and "source" in results[1],results
+    # A PLT entry has no direct function proof. Its relocation is confined to
+    # writable data and must not poison the unrelated caller or leaf.
+    mixed=program+cli.function("importer","str x30,[sp,#-16]!\nbl imported\nldr x30,[sp],#16\nret")
+    cli.assemble("mixed",mixed)
+    cli.call("aarch64-linux-gnu-ld","-shared","mixed.o","-o","mixed")
+    entries={r["symbol"]:r for r in cli.export("mixed","mixed-out",3)}
+    assert "source" in entries["outer"] and "source" in entries["inner"],entries
+    assert entries["importer"]["refused"]=="unresolved_call_target",entries
+    print("Dynamic images: PIE guest, 3 runtime anchors, DSO, isolated PLT and 8 refusal paths")
+
+
 def relocation_boundaries():
     def caller(name, site):
         return cli.function(name, "str x30,[sp,#-16]!\n"+site+"\nldr x30,[sp],#16\nret")
@@ -469,5 +604,6 @@ if __name__ == "__main__":
         relocatable(True)
         relocatable(False, True)
         relocatable(True, True)
+        dynamic_images()
         relocation_boundaries()
         refusals()
