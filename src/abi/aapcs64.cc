@@ -136,8 +136,8 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
       current.defined |= std::uint32_t{1} << id;
       return true;
     };
-    // Ordered hints preserve the landing frame, register file and NZCV.
-    if (op.OrderedHint()) return {};
+    // Ordered and execution hints preserve the landing frame, register file and NZCV.
+    if (op.OrderedHint() || op.ExecutionHint()) return {};
     if (op.Prefetch()) {
       if (op.memory.mode == native::AddressMode::kLiteral) return {};
       if ((!op.memory.stack && !available(op.left)) ||

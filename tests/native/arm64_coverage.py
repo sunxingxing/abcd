@@ -24,7 +24,13 @@ STAGES = ("decode", "lift", "effects", "output", "negative", "execution",
 HINT = dict(decode="native_arm64_test", lift="native_memory_execution_test",
             effects="common_effects_test", output="native_memory_execution_test",
             negative="native_arm64_test")
-EVIDENCE = {"DGH_HI_hints": HINT, "CSDB_HI_hints": HINT}
+EVIDENCE = {name + "_HI_hints": HINT for name in
+            ("DGH", "CSDB", "YIELD", "SEV", "SEVL", "NOP")}
+for form in ("CLREX_BN", "DMB_BO", "DSB_BO", "ISB_BI", "SB_only"):
+    EVIDENCE[form + "_barriers"] = dict(
+        decode="native_arm64_test", effects="common_effects_test",
+        lift="native_memory_execution_test", output="native_memory_execution_test",
+        negative="native_arm64_test")
 # Host callbacks check addresses and ordering. They provide no independent
 # evidence about a processor's implementation-defined cache behavior.
 for form in ("PRFM_P_ldst_pos", "PRFM_P_ldst_regoff", "PRFM_P_loadlit",
@@ -282,6 +288,11 @@ def link_probes(rows, patterns, directory):
                           for name in values.get(word & mask, ())
                           if not any(word & excluded == bits
                                      for excluded, bits in patterns[name][2])]
+            # Arm's HINT page covers the entire allocation space. Only
+            # discard that fallback for a uniquely allocated hint.
+            if len(candidates) == 2 and "HINT_HM_hints" in candidates and all(
+                    key.endswith("_hints") for key in candidates):
+                candidates.remove("HINT_HM_hints")
             if len(candidates) != 1:
                 unmatched.append(dict(case, test=test, candidates=candidates))
                 continue
@@ -294,9 +305,16 @@ def link_probes(rows, patterns, directory):
                          re.fullmatch(r"F(?:CVT[NPMZA][SU]|JCVTZS)", operation)) or
                         (direction == "from_integer" and operation in ("SCVTF", "UCVTF")),
                         (operation, case))
+            # Register/memory equality cannot observe event delivery,
+            # speculation, ordering or the exclusive monitor itself.
+            state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
+            if state_only:
+                case["scope"] = "architectural_snapshot"
             rows[name].setdefault("probes", []).append(dict(case, test=test))
             stages = evidence.setdefault(name, {})
-            for stage in ("decode", "lift", "output", "execution"):
+            if not state_only:
+                stages.setdefault("execution", test)
+            for stage in ("decode", "lift", "output"):
                 stages.setdefault(stage, test)
             if case["disabled"]:
                 require(case["disabled"].startswith("requires_"), case)

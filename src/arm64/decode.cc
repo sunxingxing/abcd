@@ -109,6 +109,9 @@ enum class ControlForm {
   kNop,
   kConsumptionOfSpeculativeDataBarrier,
   kDataGatheringHint,
+  kYieldHint,
+  kSendEvent,
+  kSendLocalEvent,
   kReadFlags,
   kWriteFlags,
   kInvertCarry,
@@ -129,6 +132,9 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0xfffff0ff, 0xd503305f, ControlForm::kClearExclusive},
     {0xffe0001f, 0xd4200000, ControlForm::kSoftwareBreakpoint},
     {0xffffffff, 0xd503201f, ControlForm::kNop},
+    {0xffffffff, 0xd503203f, ControlForm::kYieldHint},
+    {0xffffffff, 0xd503209f, ControlForm::kSendEvent},
+    {0xffffffff, 0xd50320bf, ControlForm::kSendLocalEvent},
     {0xffffffff, 0xd503229f, ControlForm::kConsumptionOfSpeculativeDataBarrier},
     {0xffffffff, 0xd50320df, ControlForm::kDataGatheringHint},
     {0xffffffe0, 0xd53b4200, ControlForm::kReadFlags},
@@ -160,6 +166,12 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
     case ControlForm::kConsumptionOfSpeculativeDataBarrier:
       return Operation{Op::kConsumptionOfSpeculativeDataBarrier, 64,
                        kRegisters.zero};
+    case ControlForm::kYieldHint:
+      return Operation{Op::kYieldHint, 64, kRegisters.zero};
+    case ControlForm::kSendEvent:
+      return Operation{Op::kSendEvent, 64, kRegisters.zero};
+    case ControlForm::kSendLocalEvent:
+      return Operation{Op::kSendLocalEvent, 64, kRegisters.zero};
     case ControlForm::kDataGatheringHint:
       return Operation{Op::kDataGatheringHint, 64, kRegisters.zero};
     case ControlForm::kReadFlags:

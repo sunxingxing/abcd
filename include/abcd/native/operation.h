@@ -37,6 +37,9 @@ enum class Op {
   kSpeculationBarrier,
   kConsumptionOfSpeculativeDataBarrier,
   kDataGatheringHint,
+  kYieldHint,
+  kSendEvent,
+  kSendLocalEvent,
   kAdjustStack,
   kSetStack,
   kStackAddress,
@@ -300,6 +303,10 @@ struct Operation {
   bool Prefetch() const {
     return op == Op::kPrefetch || op == Op::kRangePrefetch;
   }
+  bool ExecutionHint() const {
+    return op == Op::kYieldHint || op == Op::kSendEvent ||
+           op == Op::kSendLocalEvent;
+  }
   bool OrderedHint() const {
     return op == Op::kConsumptionOfSpeculativeDataBarrier ||
            op == Op::kDataGatheringHint;
@@ -312,7 +319,7 @@ struct Operation {
   // These operations preserve data registers and flags. Their ordering,
   // exclusive monitor and hint effects are still observable.
   bool PreservesRegisterFile() const {
-    return op == Op::kNop || Prefetch() || Barrier() ||
+    return op == Op::kNop || Prefetch() || Barrier() || ExecutionHint() ||
            op == Op::kClearExclusive || SynchronousTrap(op);
   }
   // Direct operands only. A call may touch memory but has no transfer
@@ -496,7 +503,8 @@ struct NativePhase {
   ir::Completion Completion() const {
     if (SynchronousTrap(op.op)) return ir::Completion::kAlwaysFault;
     if (op.AccessesMemory()) return ir::Completion::kMayFault;
-    if (op.op == Op::kNop || LocalControl() || op.OrderedHint() || op.Prefetch())
+    if (op.op == Op::kNop || LocalControl() || op.OrderedHint() ||
+        op.ExecutionHint() || op.Prefetch())
       return ir::Completion::kImpossible;
     if (!op.GeneralData() || op.left_view != RegisterView::kGeneral ||
         op.element_bits || op.input_element_bits)
@@ -546,8 +554,8 @@ struct NativePhase {
       phase.calls = true;
       phase.memory.reads = phase.memory.writes = ir::Storage::kAny;
     } else {
-      phase.other =
-          !abrupt && (LocalControl() || op.flags || op.op == Op::kReadFlags);
+      phase.other = !abrupt && (LocalControl() || op.ExecutionHint() ||
+                                op.flags || op.op == Op::kReadFlags);
       phase.prefetch = !abrupt && op.Prefetch();
       phase.memory = op.DirectMemory();
       phase.barrier = !abrupt && (op.Barrier() || op.op == Op::kClearExclusive);

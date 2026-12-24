@@ -162,6 +162,23 @@ class Coverage(unittest.TestCase):
         self.assertEqual(evidence.keys() & patterns.keys(), {"C"})
         self.assertNotIn("feature_gate", evidence["C"])
 
+    def test_hint_fallback_and_snapshot_scope(self):
+        broad, specific = "HINT_HM_hints", "SEV_HI_hints"
+        probes = [dict(word=1, probe="event", disabled=None, executions=1,
+                       byte_order="le", oracle="qemu")]
+        patterns = {broad: (0, 0, ()), specific: (3, 1, ())}
+        rows = {name: {} for name in patterns}
+        with patch.object(matrix, "PROBES", {"object.le": "test"}), patch.object(
+                Path, "read_text", return_value=matrix.json.dumps(probes)):
+            evidence, gaps = matrix.link_probes(rows, patterns, Path("."))
+            self.assertFalse(gaps)
+            self.assertNotIn(broad, evidence)
+            self.assertNotIn("execution", evidence[specific])
+            self.assertEqual(rows[specific]["probes"][0]["scope"], "architectural_snapshot")
+            patterns["another_HI_hints"] = (3, 1, ())
+            _, gaps = matrix.link_probes(rows, patterns, Path("."))
+            self.assertEqual(len(gaps), 1)
+
     def test_stage_loss_despite_equal_totals(self):
         def snapshot(first, second):
             return {"sha256": "same", "forms": {

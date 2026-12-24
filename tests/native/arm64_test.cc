@@ -778,13 +778,29 @@ void TestPrefetch() {
 void TestDecoder() {
   const auto barriers = *arm64::SelectDecoder("arm64+sb");
   for (const auto decode : {*arm64::SelectDecoder("arm64"), barriers}) {
+    for (auto [hint, expected] : {std::pair{0u, Op::kNop},
+                                  std::pair{1u, Op::kYieldHint},
+                                  std::pair{4u, Op::kSendEvent},
+                                  std::pair{5u, Op::kSendLocalEvent}}) {
+      const auto word = 0xd503201fu | (hint << 5);
+      const auto op = std::get<native::Operation>(decode(word, 0));
+      CHECK(op.op == expected && op.ExecutionHint() == (hint != 0));
+      CHECK(op.PreservesRegisterFile() && !op.Barrier() && !op.AccessesMemory());
+      CHECK(std::holds_alternative<native::Failure>(decode(word ^ 1, 0)));
+    }
+    // Waiting may block or trap. Never treat it as sending an event.
+    for (auto word : {0xd503205fu, 0xd503207fu})
+      CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
     for (unsigned hint : {6u, 20u}) {
       const auto word = 0xd503201fu | (hint << 5);
       const auto op = std::get<native::Operation>(decode(word, 0));
       CHECK(op.op == (hint == 6 ? Op::kDataGatheringHint
                                 : Op::kConsumptionOfSpeculativeDataBarrier));
       CHECK(op.Barrier() && !op.AccessesMemory());
-      for (auto other : {word - 32, word + 32, word ^ 1})
+      // The predecessor of DGH is SEVL, checked above.
+      if (hint == 20)
+        CHECK(std::holds_alternative<native::Failure>(decode(word - 32, 0)));
+      for (auto other : {word + 32, word ^ 1, word ^ 2})
         CHECK(std::holds_alternative<native::Failure>(decode(other, 0)));
     }
   }
@@ -947,6 +963,8 @@ void TestDecoder() {
     auto op = std::get<native::Operation>(
         arm64::Baseline(0xd503305fu | (option << 8), 0));
     CHECK(op.op == Op::kClearExclusive && op.value == option);
+    CHECK(std::holds_alternative<native::Failure>(
+        arm64::Baseline(0xd503305eu | (option << 8), 0)));
   }
   for (auto invalid :
        {"arm64+", "arm64++cssc", "arm64+flagm+flagm2", "arm64+cssc+cssc",

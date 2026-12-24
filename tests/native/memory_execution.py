@@ -332,6 +332,12 @@ def execute():
         "fmov d31,x0\nstr h31,[x3,#2]\nldr h19,[x3,#2]\nfmov x0,d19",
         "fmov d31,x0\nstr b31,[x3],#1\nldur b19,[x3,#-1]\nfmov x0,d19",
     ])
+    # Standalone probes bind QEMU observations to one instruction word.
+    # Separate surrounded probes below enforce callback identity and order.
+    execution_hints = [("yield","yield_hint()"), ("sev","send_event()"),
+                       ("sevl","send_local_event()")]
+    bodies.extend(["nop", "clrex #3", "dmb ish", "dsb sy", "isb", "sb",
+                   "csdb", "dgh", *(name for name,_ in execution_hints)])
     first_barrier=len(bodies)
     barriers=[]
     for name,call in (("dsb","data_sync_barrier"),("dmb","data_memory_barrier")):
@@ -345,6 +351,7 @@ def execute():
                      ("dgh","data_gathering_hint()"),
                      ("ssbb","speculative_store_bypass_barrier()"),
                      ("pssbb","physical_speculative_store_bypass_barrier()")])
+    barriers.extend(execution_hints)
     bodies.extend(f"str x1,[x3]\n{instruction}\nldr x0,[x3]" for instruction,_ in barriers)
     # Address values are read before writes to the same register. Exercise
     # both arms, entry and backedge inputs, and same-register W truncation.
@@ -684,6 +691,7 @@ def execute():
         assert text.index("store_pair_non_temporal_le") < text.index("load_pair_non_temporal_le")
     for index,(instruction,call) in enumerate(barriers,first_barrier):
         text=(root/"memory-out"/rows[index]["source"]).read_text()
+        assert text.count("s."+call) == 1, (instruction,text)
         assert text.index("s.store_le")<text.index("s."+call)<text.index("s.load_le"),(instruction,text)
     for index,(body,acquire,release,pair) in enumerate(exclusive,first_exclusive):
         text = (root/"memory-out"/rows[index]["source"]).read_text()
