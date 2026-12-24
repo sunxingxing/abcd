@@ -201,6 +201,23 @@ struct RegisterProjection {
   bool track_inputs = false;
 };
 
+// Control reads participate in the same definition webs as arithmetic.
+// A predicate consumes the original values even after layout reordering.
+ScalarTransfer PredicateInputs(const Operation& op) {
+  switch (op.op) {
+    case Op::kCompareBranch:
+      if (!op.immediate) return {{op.left, op.right}, 2};
+      [[fallthrough]];
+    case Op::kZero:
+    case Op::kNonzero:
+    case Op::kBitClear:
+    case Op::kBitSet:
+      return {{op.left}, 1};
+    default:
+      return {};
+  }
+}
+
 std::optional<ScalarTransfer> LocalInputs(const Operation& op,
                                           const RegisterRoles& roles) {
   // Describe owns the complete logical operand list. Effects independently
@@ -962,12 +979,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
       return;
     }
     if (Branch(op.op)) {
-      // Predicates still read architectural state. A definition visible
-      // there must remain materialized on every contributing edge.
-      if (op.op != Op::kBranch && op.op != Op::kConditional)
-        exposed.push_back(read(block, op.left));
-      if (op.op == Op::kCompareBranch && !op.immediate)
-        exposed.push_back(read(block, op.right));
+      const auto inputs = PredicateInputs(op);
+      if (inputs.count) plan[i].left = read(block, inputs.inputs[0]);
+      if (inputs.count > 1) plan[i].right = read(block, inputs.inputs[1]);
       return;
     }
     if (op.op == Op::kNop) return;
@@ -1067,9 +1081,10 @@ ResultWidths TraceResult(std::span<const Point> graph, unsigned result,
     if (origin == entry && op.op != Op::kBranch && op.op != Op::kNop &&
         op.op != Op::kConstant) {
       if (branch) {
-        if (op.left == result || (op.op == Op::kCompareBranch &&
-                                  !op.immediate && op.right == result))
-          widths.input = std::max<unsigned>(widths.input, op.bits);
+        const auto inputs = PredicateInputs(op);
+        for (unsigned j = 0; j < inputs.count; ++j)
+          if (inputs.inputs[j] == result)
+            widths.input = std::max<unsigned>(widths.input, op.bits);
       } else {
         const auto inputs = ScalarTransfer::Describe(op, roles);
         for (unsigned j = 0; j < inputs->count; ++j)
@@ -1115,13 +1130,23 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     }
     if (op.op == Op::kNop || op.op == Op::kBranch) continue;
     if (Branch(op.op)) {
-      if (op.op == Op::kConditional || op.op == Op::kLandingIs ||
-          op.left_view != RegisterView::kGeneral ||
+      const auto inputs = PredicateInputs(op);
+      if (!inputs.count) {
+        // Flags and cleanup state remain external to the scalar interface.
+        if (op.op != Op::kConditional && op.op != Op::kLandingIs) return {};
+        pure = false;
+        continue;
+      }
+      if (op.left_view != RegisterView::kGeneral ||
           (op.bits != 32 && op.bits != 64 &&
            !(op.op == Op::kCompareBranch && (op.bits == 8 || op.bits == 16))))
-        pure = false;
-      input(op.left, op.bits);
-      if (op.op == Op::kCompareBranch && !op.immediate) input(op.right, op.bits);
+        return {};
+      for (unsigned j = 0; j < inputs.count; ++j) {
+        const auto reg = inputs.inputs[j];
+        if (reg >= roles.size) return {};
+        consumed |= std::uint32_t{1} << reg;
+        input(reg, op.bits);
+      }
       continue;
     }
     const auto inputs = LocalInputs(op, roles);

@@ -565,6 +565,37 @@ void TestJoinedBindings() {
   CHECK(plan[1].destination == 4 && plan[3].destination == 4);
   CHECK(plan[4].left == 4 && plan[4].right == 4 && plan[4].destination == 5);
   CHECK(plan[5].left == 5 && !plan[5].destination);
+  // The branch is now the sole user of the mixed-width join. Its
+  // second operand is a live-in. Swapping operands must swap the binding.
+  p.resize(8);
+  p[4].operation.emplace(Op::kCompareBranch, 8, 0, 0, 1);
+  p[4].target = 7;
+  p[5].leader = 4;
+  p[5].operation.emplace(Op::kConstant, 32, 0);
+  p[6].leader = 5;
+  p[6].operation.emplace(Op::kConstant, 64, 0);
+  p[7].leader = 6;
+  p[7].operation.emplace(Op::kReturn, 64);
+  flow.leaders = 7;
+  // One edge returns the original value. No definition may be privatized.
+  CHECK(project().bindings.empty());
+  p[4].target = 6;
+  auto predicate = project();
+  CHECK(predicate.bindings.size() == p.size());
+  CHECK(predicate.bindings[4].left == 4 && !predicate.bindings[4].right);
+  p[4].operation.emplace(Op::kCompareBranch, 16, 0, 1, 0);
+  predicate = project();
+  CHECK(predicate.bindings.size() == p.size());
+  CHECK(!predicate.bindings[4].left && predicate.bindings[4].right == 4);
+  p[4].operation->immediate = true;
+  CHECK(project().bindings.empty());
+  p[4].operation.emplace(Op::kXor, 64, 0, 0, 0);
+  p[4].target = 0;
+  p[5].operation.emplace(Op::kAdd, 64, 0, 0, 1);
+  p.resize(7);
+  p[6].operation.emplace(Op::kReturn, 64);
+  p[5].leader = p[6].leader = 0;
+  flow.leaders = 4;
   // Reject just the web with an uncovered entry. The following unrelated
   // definition of the same register still has a closed lifetime.
   p[3].operation->op = Op::kNop;
