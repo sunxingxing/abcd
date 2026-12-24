@@ -15,6 +15,7 @@ struct Features {
   bool lor = false;
   bool rcpc = false;
   bool rcpc2 = false;
+  bool rcpc3 = false;
   bool lse = false;
   bool speculation_barrier = false;
   bool fp16 = false;

@@ -949,31 +949,6 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   string call = atomic ? "s.atomic" : load ? "s.load" : "s.store";
-  if (access.layout != native::StructureLayout::kNone) {
-    using native::StructureLayout;
-    const auto layout =
-        access.layout == StructureLayout::kContiguous    ? "kContiguous"
-        : access.layout == StructureLayout::kInterleaved ? "kInterleaved"
-        : access.layout == StructureLayout::kLane        ? "kLane"
-                                                         : "kReplicate";
-    call += order == artifact::ByteOrder::kLittle ? "_le" : "_be";
-    call += "<" + to_string(access.bits) + ">(" + base + " + offset";
-    if (!load) call += ", value";
-    call += access.stack ? ", true" : ", false";
-    call += tagged ? ", true)" : ", false)";
-    auto result =
-        "abcd::native::TransferStructure<" + to_string(op.bits) + ", " +
-        to_string(access.bits) + ", " + to_string(op.register_count) +
-        ", abcd::native::StructureLayout::" + layout +
-        (load ? ", true" : ", false") + ">(s.vectors, " + to_string(op.dst) +
-        ", " + to_string(load ? op.destination_lane : op.source_lane) +
-        (term.width ? ", [&" : named ? ", [&s, " + InputAddress(input) : ", [&s") +
-        "](unsigned offset" +
-        (load ? ") { return " : ", auto value) { ") +
-        call + "; });";
-    if (access.Writeback()) result += "\n  " + writeback() + " = " + adjusted + ";";
-    return result;
-  }
   if (memory.unprivileged_request) call += "_unprivileged";
   if (memory.exclusive) call += "_exclusive";
   if (access.pair) call += "_pair";
@@ -1001,7 +976,32 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       call += "_acquire_rcpc";
       break;
   }
+  if (memory.highest_address_first) call += "_high_first";
   call += order == artifact::ByteOrder::kLittle ? "_le" : "_be";
+  if (access.layout != native::StructureLayout::kNone) {
+    using native::StructureLayout;
+    const auto layout =
+        access.layout == StructureLayout::kContiguous    ? "kContiguous"
+        : access.layout == StructureLayout::kInterleaved ? "kInterleaved"
+        : access.layout == StructureLayout::kLane        ? "kLane"
+                                                         : "kReplicate";
+    call += "<" + to_string(access.bits) + ">(" + base + " + offset";
+    if (!load) call += ", value";
+    call += access.stack ? ", true" : ", false";
+    call += tagged ? ", true)" : ", false)";
+    auto result =
+        "abcd::native::TransferStructure<" + to_string(op.bits) + ", " +
+        to_string(access.bits) + ", " + to_string(op.register_count) +
+        ", abcd::native::StructureLayout::" + layout +
+        (load ? ", true" : ", false") + ">(s.vectors, " + to_string(op.dst) +
+        ", " + to_string(load ? op.destination_lane : op.source_lane) +
+        (term.width ? ", [&" : named ? ", [&s, " + InputAddress(input) : ", [&s") +
+        "](unsigned offset" +
+        (load ? ") { return " : ", auto value) { ") +
+        call + "; });";
+    if (access.Writeback()) result += "\n  " + writeback() + " = " + adjusted + ";";
+    return result;
+  }
   call += "<" + to_string(access.bits) + ">(";
   const bool post = access.mode == native::AddressMode::kPostIndex;
   const auto* field = [&]() -> const artifact::AddressField* {

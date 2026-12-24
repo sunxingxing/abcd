@@ -13,7 +13,8 @@ inline std::uint64_t ExpandFloatImmediate(unsigned imm, unsigned bits) {
          (std::uint64_t{imm & 15} << (fraction - 4));
 }
 
-native::Decoded DecodeStructure(std::uint32_t word, std::size_t pc);
+native::Decoded DecodeStructure(std::uint32_t word, std::size_t pc,
+                               Features features);
 native::Decoded DecodeVector(std::uint32_t word, std::size_t pc,
                              Features features);
 }  // namespace abcd::arm64

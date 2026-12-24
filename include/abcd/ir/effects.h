@@ -47,6 +47,8 @@ struct MemoryEffect {
   bool exclusive = false;
   // The target execution context determines the effective access privilege.
   bool unprivileged_request = false;
+  // Direction within one request. It does not imply multiple fault sites.
+  bool highest_address_first = false;
 
   constexpr bool Reads() const { return reads != Storage::kNone; }
   constexpr bool Writes() const { return writes != Storage::kNone; }

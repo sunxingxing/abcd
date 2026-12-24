@@ -567,7 +567,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kPolynomialMultiply64 = 262144,
     kCompareBranch = 524288,
     kRangePrefetch = 1u << 20,
-    kPrefetchIntentRead = 1u << 21
+    kPrefetchIntentRead = 1u << 21,
+    kRcpc3 = 1u << 22
   };
   struct Extension {
     std::string_view name;
@@ -579,6 +580,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"lor", kLor},
                                       {"rcpc", kRcpc},
                                       {"rcpc2", kRcpc | kRcpc2},
+                                      {"rcpc3", kRcpc | kRcpc2 | kRcpc3},
                                       {"lse", kLse},
                                       {"sb", kSpeculationBarrier},
                                       {"fp16", kFp16},
@@ -617,6 +619,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .lor = bool(bits & kLor),
              .rcpc = bool(bits & kRcpc),
              .rcpc2 = bool(bits & kRcpc2),
+             .rcpc3 = bool(bits & kRcpc3),
              .lse = bool(bits & kLse),
              .speculation_barrier = bool(bits & kSpeculationBarrier),
              .fp16 = bool(bits & kFp16),

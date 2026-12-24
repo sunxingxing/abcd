@@ -23,6 +23,9 @@ enum class MemoryForm {
   kAcquireRcpc,
   kOrdered,
   kUnscaledOrdered,
+  kVectorOrdered,
+  kOrderedWriteback,
+  kOrderedPair,
   kPair,
   kSingle
 };
@@ -40,6 +43,9 @@ constexpr Encoding<MemoryForm> kMemoryPatterns[]{
     {0x3ffffc00, 0x38bfc000, MemoryForm::kAcquireRcpc},
     {0x3fbf7c00, 0x089f7c00, MemoryForm::kOrdered},
     {0x3f200c00, 0x19000000, MemoryForm::kUnscaledOrdered},
+    {0x3f200c00, 0x1d000800, MemoryForm::kVectorOrdered},
+    {0xbfbffc00, 0x99800800, MemoryForm::kOrderedWriteback},
+    {0xbfa0ec00, 0x99000800, MemoryForm::kOrderedPair},
     {0x3a000000, 0x28000000, MemoryForm::kPair},
     {0x3b000000, 0x39000000, MemoryForm::kSingle},
     {0x3b200000, 0x38000000, MemoryForm::kSingle},
@@ -111,7 +117,11 @@ native::Decoded DecodeMemory(
       access.sign = !vector && kind >= 2;
     }
     op.bits = vector ? access.bits : (size == 3 || kind == 2 ? 64 : 32);
-    if (scaled)
+    // Ordered unscaled transfers encode a fixed class selector in bits
+    // 11:10. Only ordinary transfers use those bits as an addressing mode.
+    if (order != native::MemoryOrder::kPlain)
+      op.displacement = SignedField((word >> 12) & 511, 9);
+    else if (scaled)
       op.displacement = ((word >> 10) & 4095) << scale;
     else if (word & (1u << 21)) {
       const auto option = (word >> 13) & 7;
@@ -131,7 +141,7 @@ native::Decoded DecodeMemory(
     } else {
       const auto mode = (word >> 10) & 3;
       if (mode == 2) {
-        if (vector || order != native::MemoryOrder::kPlain)
+        if (vector)
           return native::Failure{pc, "reserved_memory_mode"};
         access.unprivileged_request = true;
       }
@@ -159,7 +169,7 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
   Operation op{Op::kNop, bits, d, n, m, a};
   switch (form) {
     case MemoryForm::kStructure:
-      return DecodeStructure(w, pc);
+      return DecodeStructure(w, pc, features);
     case MemoryForm::kLiteral: {
       const bool vector = w & (1u << 26);
       const auto kind = w >> 30;
@@ -257,7 +267,7 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       const bool load = acquire_rcpc || (w & (1u << 22));
       const bool limited = !acquire_rcpc && !(w & 0x8000);
       if (limited && !features.lor) return fail("requires_lor");
-      if (acquire_rcpc && !features.rcpc && !features.rcpc2)
+      if (acquire_rcpc && !features.rcpc && !features.rcpc2 && !features.rcpc3)
         return fail("requires_rcpc");
       op.op = load ? Op::kLoad : Op::kStore;
       op.bits = (w >> 30) == 3 ? 64 : 32;
@@ -272,8 +282,38 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
         op.memory.order = load ? MemoryOrder::kAcquire : MemoryOrder::kRelease;
       return op;
     }
+    case MemoryForm::kOrderedPair:
+    case MemoryForm::kOrderedWriteback: {
+      if (!features.rcpc3) return fail("requires_rcpc3");
+      const bool pair = form == MemoryForm::kOrderedPair;
+      const bool writeback = !pair || !(w & (1u << 12));
+      const bool load = w & (1u << 22);
+      if (writeback && n != kRegisters.zero && (n == d || (pair && n == m)))
+        return fail("overlapping_writeback");
+      if (pair && load && d == m) return fail("duplicate_load_destination");
+      op.memory.pair = pair;
+      op.memory.combined_pair = pair;
+      if (pair) op.memory.second = m;
+      op.op = load ? Op::kLoad : Op::kStore;
+      op.bits = (w >> 30) == 3 ? 64 : 32;
+      op.memory.bits = static_cast<std::uint8_t>(op.bits);
+      op.memory.stack = n == kRegisters.zero;
+      op.memory.order = load ? MemoryOrder::kAcquireRcpc : MemoryOrder::kRelease;
+      if (!writeback) return op;
+      op.memory.mode = load ? native::AddressMode::kPostIndex
+                            : native::AddressMode::kPreIndex;
+      const auto bytes = static_cast<int>(op.TransferBytes());
+      op.displacement = load ? bytes : -bytes;
+      return op;
+    }
+    case MemoryForm::kVectorOrdered: {
+      if (!features.rcpc3) return fail("requires_rcpc3");
+      const auto order = (w & (1u << 22)) ? MemoryOrder::kAcquireRcpc
+                                          : MemoryOrder::kRelease;
+      return DecodeMemory(op, w, pc, false, order);
+    }
     case MemoryForm::kUnscaledOrdered: {
-      if (!features.rcpc2) return fail("requires_rcpc2");
+      if (!features.rcpc2 && !features.rcpc3) return fail("requires_rcpc2");
       const auto order = ((w >> 22) & 3) == 0 ? MemoryOrder::kRelease
                                               : MemoryOrder::kAcquireRcpc;
       return DecodeMemory(op, w, pc, false, order);

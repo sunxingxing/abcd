@@ -11,6 +11,100 @@ from pathlib import Path
 import elf_cli as cli
 
 
+def rcpc3():
+    # Register state, data byte order and fault sequencing only. These
+    # probes do not model concurrent visibility or claim QEMU execution.
+    cases = []
+    for load in (False, True):
+        for width in (4, 8):
+            word = (0x99c00860 if load else 0x99800860) + ((width == 8) << 30)
+            delta = width if load else -width
+            cases.append((word, load, width, "scalar", 0 if load else delta, delta))
+            for wb in (False,True):
+                pair = (0x99410860 if load else 0x99010860) + ((width == 8) << 30)
+                cases.append((pair | ((not wb) << 12), load, width, "pair",
+                              0 if load or not wb else delta*2, delta*2 if wb else 0))
+        for lane in (0,1):
+            cases.append((0x0d018460 | (load << 22) | (lane << 30), load, 8, "lane", 0, 0))
+        for width,word in zip((1,2,4,8,16),
+                              (0x1d000860,0x5d000860,0x9d000860,0xdd000860,0x1d800860)):
+            for offset in (-16,16):
+                cases.append((word | (load << 22) | ((offset & 511) << 12),
+                              load, width, "vector", offset, 0))
+    program = "".join(cli.function(f"ordered{i}", f".inst {word:#x}\nret")
+                      for i,(word,*_) in enumerate(cases))
+    (cli.root/"rcpc3.S").write_text(program)
+    for order in ("le","be"):
+        cli.call("ccache","aarch64-linux-gnu-gcc",
+                 "-mbig-endian" if order=="be" else "-mlittle-endian",
+                 "-c","rcpc3.S","-o","rcpc3.o")
+        off = cli.export("rcpc3.o","prior-"+order,3,profile="arm64+rcpc2")
+        assert len(off)==len(cases) and all(r.get("refused")=="requires_rcpc3" for r in off)
+        rows = cli.export("rcpc3.o","ordered-"+order,profile="arm64+rcpc3")
+        assert [r["symbol"] for r in rows]==[f"ordered{i}" for i in range(len(cases))]
+        code = Path(__file__).with_name("memory_state.inc").read_text()
+        checks = []
+        code += '\n#include "abcd/native/vector.h"\n'
+        for row,(word,load,width,kind,offset,delta) in zip(rows,cases):
+            text = (cli.root/("ordered-"+order)/row["source"]).read_text()
+            callback = "load" if load else "store"
+            if kind=="pair":
+                callback += "_pair"
+            callback += "_acquire_rcpc" if load else "_release"
+            if kind=="pair" and delta<0:
+                callback += "_high_first"
+            assert text.count(f"s.{callback}_{order}<{8*width}>(")==1, text
+            code += "\n"+text
+            lane = word >> 30 if kind=="lane" else -1
+            checks.append(f"check({row['id']},{int(load)},{width},{int(kind=='vector')},"
+                          f"{offset},{delta},{int(kind=='pair')},{lane});")
+        code += r"""
+void check(void (*run)(RegisterState&), bool load, int width, bool vector, int offset, int delta, bool pair, int lane) {
+    RegisterState before;
+    before.x3=64;
+    before.vectors[0]={0x0123456789abcdefull,0xffaabbccddeeff33ull};
+    for(unsigned i=0;i<128;++i) before.memory[i]=255-i;
+    auto failed=before;
+    failed.fault=0;
+    try { run(failed); std::abort(); } catch(int) {
+        if(failed.accesses!=1 || !failed.last_tag_check || failed.x3!=before.x3 ||
+           failed.x0!=before.x0 || failed.x1!=before.x1 || failed.vectors!=before.vectors ||
+           failed.memory!=before.memory) std::abort();
+    }
+    auto actual=before;
+    run(actual);
+    auto expected=before;
+    expected.x3+=delta;
+    if(load) {
+        if(vector) expected.vectors[0]={};
+        else if(lane>=0) expected.vectors[0][lane]=0;
+        else {
+            expected.x0=0;
+            if(pair) expected.x1=0;
+        }
+    }
+    for(int n=0;n<=int(pair);++n) for(int i=0;i<width;++i) {
+        const auto pos=64+offset+n*width+(BIG_ENDIAN_DATA ? width-1-i : i);
+        auto& reg=vector ? expected.vectors[0][i/8] :
+                  lane>=0 ? expected.vectors[0][lane] : n ? expected.x1 : expected.x0;
+        const int shift=8*(i%8);
+        if(load) reg|=u64(before.memory[pos])<<shift;
+        else expected.memory[pos]=reg>>shift;
+    }
+    if(actual.accesses!=1 || !actual.last_tag_check || actual.x3!=expected.x3 ||
+       actual.x0!=expected.x0 || actual.x1!=expected.x1 || actual.vectors!=expected.vectors ||
+       actual.memory!=expected.memory) std::abort();
+}
+int main() {
+""".replace("BIG_ENDIAN_DATA",str(int(order=="be")))
+        (cli.root/"rcpc3.cc").write_text(code+"\n".join(checks)+"\n}\n")
+        cli.call("ccache",sys.argv[2],"-std=c++20","-I",str(Path(__file__).resolve().parents[2]/"include"),
+                 "-c","rcpc3.cc","-o","ordered.o")
+        cli.call(sys.argv[2],"ordered.o","-o","ordered")
+        cli.call(cli.root/"ordered")
+    print("RCpc3 host checks:",len(cases),"per byte order")
+
+
 def prefetch():
     # An unchanged register file cannot prove a hint survived. Observe the
     # ordered requests, including the original PC and the full range payload.
@@ -1168,6 +1262,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
         prefetch()
+        rcpc3()
         flag_indices()
         scalar_indices()
         vector_indices()

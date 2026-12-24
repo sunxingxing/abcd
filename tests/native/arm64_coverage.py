@@ -43,6 +43,28 @@ for form in ("LDTRB_32", "LDTRH_32", "LDTRSB_32", "LDTRSB_64",
         effects="native_arm64_test")
 
 
+# The RCpc3 host tests check emitted callback contracts. They do not
+# demonstrate guest execution or interprocessor memory ordering.
+def rcpc3_transfers():
+    for lane, vector, scalar, pair, direction in (
+            ("LDAP1", "LDAPUR", "LDAPR", "LDIAPP", "L"),
+            ("STL1", "STLUR", "STLR", "STILP", "S")):
+        yield f"{lane}_asisdlso_D1"
+        for width in "BHSDQ":
+            yield f"{vector}_{width}_ldapstl_simd"
+        for width, suffix in ((32,"E"), (64,"S")):
+            yield f"{scalar}_{width}{direction}_ldapstl_writeback"
+            yield f"{pair}_{width}{direction}_ldiappstilp"
+            yield f"{pair}_{width}{direction}{suffix}_ldiappstilp"
+
+
+for form in rcpc3_transfers():
+    EVIDENCE[form] = dict(decode="native_arm64_test", effects="native_arm64_test",
+                          negative="native_arm64_test", lift="native_memory_execution_test",
+                          output="native_memory_execution_test",
+                          feature_gate="native_memory_execution_test")
+
+
 def vector_transfers():
     # The byte register-offset form has distinct LSL and extension encodings.
     for op in ("LD", "ST"):

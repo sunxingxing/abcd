@@ -271,6 +271,9 @@ struct MemoryAccess {
   AddressMode mode = AddressMode::kOffset;
   bool stack = false;
   bool pair = false;
+  // A pair can be a single wide request or two independently faulting
+  // transfers. Ordering alone never determines the number of requests.
+  bool combined_pair = false;
   bool non_temporal = false;
   bool exclusive = false;
   // The target execution context determines the effective access privilege.
@@ -322,6 +325,8 @@ struct Operation {
     if (!effect.Accesses()) return effect;
     effect.sequence = TransferSequence();
     effect.order = memory.order;
+    effect.highest_address_first =
+        memory.combined_pair && op == Op::kStore && displacement < 0;
     effect.exclusive = memory.exclusive;
     effect.unprivileged_request = memory.unprivileged_request;
     effect.atomic_update = op == Op::kAtomic;
@@ -442,10 +447,11 @@ struct Operation {
     if (memory.layout != StructureLayout::kNone)
       return StructureSequence(memory.layout, bits, memory.bits,
                                register_count);
-    // Pair compare-exchange and the conditional exclusive pair store are
-    // indivisible callbacks. Ordinary pair accesses can fail on either half.
+    // RCpc ordered pairs request the full width once. This describes the
+    // callback boundary, not a guarantee of hardware atomicity.
     const unsigned bytes = memory.bits / 8;
-    if (memory.pair && (op == Op::kAtomic || ConditionalStore()))
+    if (memory.pair && (op == Op::kAtomic || ConditionalStore() ||
+                        memory.combined_pair))
       return {1, 2 * bytes};
     return {memory.pair ? 2u : 1u, bytes};
   }
