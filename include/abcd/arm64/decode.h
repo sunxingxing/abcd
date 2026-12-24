@@ -21,6 +21,8 @@ struct Features {
   bool frintts = false;
   bool hbc = false;
   bool crc = false;
+  bool dot_product = false;
+  bool integer_matrix = false;
 };
 std::optional<native::Decoder> SelectDecoder(std::string_view profile);
 native::Decoded Decode(std::uint32_t word, std::size_t offset,

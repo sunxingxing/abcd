@@ -496,7 +496,9 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kFp16 = 256,
     kFrintts = 512,
     kHbc = 1024,
-    kCrc = 2048
+    kCrc = 2048,
+    kDotProduct = 4096,
+    kIntegerMatrix = 8192
   };
   struct Extension {
     std::string_view name;
@@ -513,7 +515,9 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"fp16", kFp16},
                                       {"frintts", kFrintts},
                                       {"hbc", kHbc},
-                                      {"crc", kCrc}};
+                                      {"crc", kCrc},
+                                      {"dotprod", kDotProduct},
+                                      {"i8mm", kIntegerMatrix}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
@@ -540,7 +544,9 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                        .fp16 = bool(bits & kFp16),
                        .frintts = bool(bits & kFrintts),
                        .hbc = bool(bits & kHbc),
-                       .crc = bool(bits & kCrc)});
+                       .crc = bool(bits & kCrc),
+                       .dot_product = bool(bits & kDotProduct),
+                       .integer_matrix = bool(bits & kIntegerMatrix)});
       },
       mask};
 }

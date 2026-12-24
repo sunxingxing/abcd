@@ -158,6 +158,41 @@ void TestChecksums() {
   }
 }
 
+void TestMatrixOperands() {
+  using Vector = std::array<std::uint64_t, 2>;
+  // One active byte in each operand isolates every input pairing and
+  // distinguishes unsigned 255 times signed -2 from signed -1 times 254.
+  for (unsigned a = 0; a < 16; ++a) {
+    for (unsigned b = 0; b < 16; ++b) {
+      Vector left{}, right{};
+      left[a / 8] = 255ull << (8 * (a % 8));
+      right[b / 8] = 254ull << (8 * (b % 8));
+      Vector initial{1ull | (2ull << 32), 3ull | (4ull << 32)};
+      const auto result =
+          native::AccumulateByteProducts<128, true, false, true>(left, right,
+                                                                 initial);
+      for (unsigned i = 0; i < 4; ++i) {
+        const bool match = i / 2 == a / 8 && i % 2 == b / 8 && a % 8 == b % 8;
+        const auto expected = std::uint32_t(i + 1 - (match ? 510 : 0));
+        CHECK(native::ReadLane<32>(result, i) == expected);
+      }
+    }
+  }
+  CHECK(!arm64::SelectDecoder("arm64+dotprod+dotprod"));
+  CHECK(!arm64::SelectDecoder("arm64+i8mm+i8mm"));
+  const auto dot = *arm64::SelectDecoder("arm64+dotprod");
+  const auto matrix = *arm64::SelectDecoder("arm64+i8mm");
+  for (const auto word : {0x4e829c20u, 0x4f02f020u, 0x4e82ac20u}) {
+    CHECK(std::get<native::Failure>(dot(word, 0)).reason == "requires_i8mm");
+    CHECK(std::holds_alternative<native::Operation>(matrix(word, 0)));
+  }
+  for (const auto word : {0x0e829420u, 0x0fbfe820u}) {
+    CHECK(std::get<native::Failure>(matrix(word, 0)).reason ==
+          "requires_dotprod");
+    CHECK(std::holds_alternative<native::Operation>(dot(word, 0)));
+  }
+}
+
 void TestIndexedRegisters() {
   // Assemble the encoded operand from the desired physical register and
   // lane. Include preserved registers as sources without writing to them.
@@ -527,6 +562,7 @@ int main() {
   TestSharedReturnPath();
   TestDataRanges();
   TestChecksums();
+  TestMatrixOperands();
   TestIndexedRegisters();
   TestDecoder();
   TestFlagEncodings();

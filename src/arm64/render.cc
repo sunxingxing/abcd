@@ -88,8 +88,9 @@ string PackedExpression(const Operation& op) {
   const auto shape = to_string(op.bits) + ", " + to_string(element);
   auto right = reg(op.right);
   if (op.indexed_right) {
-    const auto width =
-        to_string(op.input_element_bits ? op.input_element_bits : element);
+    const auto width = to_string(op.op == Op::kDotProduct ? 32
+                                 : op.input_element_bits ? op.input_element_bits
+                                                         : element);
     right = "abcd::native::SelectedLane<" + width +
             ">{abcd::native::ReadLane<" + width + ">(" + right + ", " +
             to_string(op.source_lane) + ")}";
@@ -106,6 +107,13 @@ string PackedExpression(const Operation& op) {
   };
   string index;
   switch (op.op) {
+    case Op::kDotProduct:
+    case Op::kMatrixProduct:
+      return prefix + "AccumulateByteProducts<" + to_string(op.bits) +
+             (op.unsigned_integer ? ", true" : ", false") +
+             (op.unsigned_right ? ", true" : ", false") +
+             (op.op == Op::kMatrixProduct ? ", true" : ", false") + ">(" +
+             sources + ", " + reg(op.extra) + ");";
     case Op::kReverseGroups:
       return prefix + "ReverseGroups<" + shape + ", " + to_string(op.distance) +
              ">(" + reg(op.left) + ");";
