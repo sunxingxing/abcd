@@ -316,8 +316,15 @@ struct RegisterState {
   }
 };
 using Procedure = void (*)(RegisterState&);
-void compare(Procedure run) {
+void compare(Procedure run, bool seed = false) {
   RegisterState state;
+  if (seed) {
+    state.x2 = 1;
+    for (unsigned i = 0; i < 8; ++i) {
+      state.memory[16 + i] = state.x1 >> (8 * i);
+      state.memory[24 + i] = ~state.x0 >> (8 * i);
+    }
+  }
   run(state);
   if (state.sp != 128 || state.x19 != 19 || state.x20 != 20 ||
       state.x29 != 29 || state.x30 != 30)

@@ -84,12 +84,27 @@ class Coverage(unittest.TestCase):
             self.assertEqual(conflict, not word & 1 or
                              (word >> 4 == 2 and (word >> 1) & 7 in (0, 1, 5)))
 
+    def test_field_inequality_requires_conjunction(self):
+        group = ET.fromstring("""<iclass><regdiagram>
+          <box hibit="20" width="5" name="index"><c colspan="5"/></box>
+          <box hibit="4" width="2" name="mode"><c colspan="2"/></box>
+        </regdiagram></iclass>""")
+        form = ET.Element("encoding")
+        for term in ("index != 11111", "index != 11111 && mode == 01",
+                     "mode == 01 && index != 11111"):
+            form.set("bitdiffs", term)
+            self.assertEqual(matrix.pattern(group, form)[2], ((31 << 16, 31 << 16),))
+        for term in ("index != 11111 || mode == 01", "!(index != 11111)"):
+            form.set("bitdiffs", term)
+            self.assertFalse(matrix.pattern(group, form)[2])
+
     def test_no_credit_for_collision_or_missing(self):
-        probes = [{"word": word, "probe": str(word), "disabled": None, "executions": 2}
+        probes = [{"word": word, "probe": str(word), "disabled": None, "executions": 2,
+                   "byte_order": "le", "oracle": "qemu"}
                   for word in (1, 2, 3)]
         patterns = {"A": (3, 1, ()), "B": (3, 1, ()), "C": (3, 2, ())}
         rows = {name: {} for name in patterns}
-        with patch.object(matrix, "PROBES", {"object": "test"}), \
+        with patch.object(matrix, "PROBES", {"object.le": "test"}), \
                 patch.object(Path, "read_text", return_value=matrix.json.dumps(probes)):
             evidence, gaps = matrix.link_probes(rows, patterns, Path("."))
         self.assertEqual([g["candidates"] for g in gaps], [["A", "B"], []])
@@ -104,6 +119,19 @@ class Coverage(unittest.TestCase):
         matrix.check_regression(old, old)
         with self.assertRaises(ValueError):
             matrix.check_regression(old, snapshot("output", "decode"))
+
+    def test_order_and_oracle_loss(self):
+        def snapshot(*probes):
+            row = {"evidence": {"execution": "run"}, "probes": [
+                dict(test="run", byte_order=order, oracle=oracle) for order, oracle in probes]}
+            return {"sha256": "same", "forms": {"A": row}}
+
+        old = snapshot(("le", "qemu"), ("be", "qemu"))
+        matrix.check_regression(old, old)
+        for changed in (snapshot(("le", "qemu")),
+                        snapshot(("le", "qemu"), ("be", "integer_model"))):
+            with self.assertRaises(ValueError):
+                matrix.check_regression(old, changed)
 
     @patch.object(matrix.subprocess, "run")
     def test_skipped_is_not_evidence(self, run):

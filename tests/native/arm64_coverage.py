@@ -32,7 +32,15 @@ def require(condition, detail):
         raise ValueError(detail)
 
 
-PROBES = {"integer.o": "native_elf_cli_test", "packed.o": "native_vector_execution_test"}
+PROBES = {
+    "integer.o.le": "native_elf_cli_test",
+    "direct.o.le": "native_elf_cli_test",
+    "packed.o.le": "native_vector_execution_test",
+    "floating.o.le": "native_floating_execution_test",
+    "memory.o.le": "native_memory_execution_test",
+    "structures.o.le": "native_structure_execution_test",
+    "structures.o.be": "native_structure_big_endian_test",
+}
 
 
 def field_bits(box, digits):
@@ -47,6 +55,15 @@ def exclusions(diagram, form):
         constraint = re.fullmatch(r"!= ([01x]+)", box.get("constraint", ""))
         if constraint:
             yield field_bits(box, constraint[1])
+    # A field inequality is independently necessary only in a flat AND.
+    # Split neither disjunctions nor nested or negated predicates.
+    terms = form.get("bitdiffs", "").split(" && ")
+    if all(re.fullmatch(r"\w+ (?:==|!=) [01x]+", term) for term in terms):
+        fields = {box.get("name"): box for box in diagram.findall("box")}
+        for term in terms:
+            name, operator, digits = term.split()
+            if operator == "!=" and name in fields:
+                yield field_bits(fields[name], digits)
     # A negated conjunction excludes each joint pattern, not each field.
     joint = re.fullmatch(r"!\((\w+) == ([01x]+) && (\w+) IN \{([01x]+(?:, [01x]+)*)\}\)",
                          form.get("bitdiffs", ""))
@@ -189,6 +206,8 @@ def link_probes(rows, patterns, directory):
         for case in cases:
             word = case["word"]
             require(0 <= word < 2**32 and case["executions"] > 0, case)
+            require(obj.endswith("." + case["byte_order"]), case)
+            require(case["oracle"] in ("qemu", "integer_model"), case)
             require(case["probe"] not in seen, case)
             seen.add(case["probe"])
             candidates = [name for mask, values in by_mask.items()
@@ -212,12 +231,18 @@ def link_probes(rows, patterns, directory):
 def check_regression(previous, current):
     require(previous["sha256"] == current["sha256"], "different Arm release")
     require(previous["forms"].keys() == current["forms"].keys(), "different inventory")
+    def dimensions(row):
+        # Reports predating byte-order capture only attest to stages.
+        return {(p["test"], p["byte_order"], p["oracle"]) for p in row.get("probes", [])
+                if "byte_order" in p and "oracle" in p}
+
     lost = {}
     for name, old in previous["forms"].items():
         new = current["forms"][name]
         missing = old["evidence"].keys() - new["evidence"].keys()
-        if missing:
-            lost[name] = sorted(missing)
+        removed = dimensions(old) - dimensions(new)
+        if missing or removed:
+            lost[name] = (sorted(missing), sorted(removed))
     require(not lost, f"lost stage evidence: {lost}")
 
 

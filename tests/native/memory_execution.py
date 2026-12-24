@@ -249,6 +249,26 @@ def execute():
         "mov x9,x8\nstr x1,[x9,#16]!\nldr x19,[x8]\nadd sp,sp,#32",
     ]
     root = cli.root
+    # Seed the backing bytes outside each measured function. A load cannot
+    # hide an incorrect store, and a missing write differs from initial data.
+    isolated = len(bodies)
+    for suffix, reg in (("b","w"), ("h","w"), ("","w"), ("","x")):
+        for op in ("str", "ldr"):
+            for address in ("[x3,#8]", "[x3,#1]!", "[x3],#-8", "[x3,x2]"):
+                bodies.append(f"{op}{suffix} {reg}0,{address}")
+        for op in ("stur", "ldur"):
+            bodies.append(f"{op}{suffix} {reg}0,[x3,#1]")
+        for op in ("ldar", "stlr", "ldlar", "stllr", "ldapr", "ldapur", "stlur"):
+            bodies.append(f"{op}{suffix} {reg}0,[x3]")
+    for suffix, reg in (("b","w"), ("b","x"), ("h","w"), ("h","x"), ("w","x")):
+        for op in ("ldurs", "ldapurs"):
+            bodies.append(f"{op}{suffix} {reg}0,[x3]")
+        for address in ("[x3,#8]", "[x3,#1]!", "[x3],#-8", "[x3,x2]"):
+            bodies.append(f"ldrs{suffix} {reg}0,{address}")
+    for reg in ("w","x"):
+        for op in ("ldp","stp"):
+            for address in ("[x3]", "[x3,#8]!", "[x3],#-8"):
+                bodies.append(f"{op} {reg}0,{reg}1,{address}")
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
     cli.assemble("memory", program,"armv8.5-a+fp16")
     rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse+sb+fp16")
@@ -275,8 +295,9 @@ def execute():
     assert [r["symbol"] for r in rows] == [f"memory{i}" for i in range(len(bodies))]
     setup = [".text", ".global _start", "_start:", "adr x20,results", "mov x21,sp"]
     for i in range(len(bodies)):
+        seed = ["mvn x2,x0", "stp x1,x2,[x3]", "mov x2,#1"] if i >= isolated else []
         setup.extend(["ldr x0,=0xabcd1234cafe8123", "ldr x1,=0x0123456789abcdef",
-                      "mov x19,#19", "mov x29,#29", "mov x2,#0", "add x3,x20,#48", "mov x4,x3", f"bl memory{i}",
+                      "mov x19,#19", "mov x29,#29", "mov x2,#0", "add x3,x20,#48", "mov x4,x3", *seed, f"bl memory{i}",
                       "cmp sp,x21", "b.ne fail", "cmp x19,#19", "b.ne fail",
                       "cmp x29,#29", "b.ne fail", "sub x3,x3,x4",
                       "stp x0,x1,[x20]", "stp x2,x3,[x20,#16]", "add x20,x20,#80"])
@@ -311,8 +332,8 @@ int main(){
     compiled::function_0(check);
     if(check.sp!=128 || check.x0!=expected || check.accesses!=4) return 1;
 """
-    for row in rows:
-        code += "  compare(" + row["id"] + ");\n"
+    for i,row in enumerate(rows):
+        code += "  compare(" + row["id"] + (", true" if i >= isolated else "") + ");\n"
     # Inject synchronous faults in the test memory interface. No guest code
     # is executed for these cases; check the recovered effect ordering.
     code += """
@@ -354,6 +375,7 @@ int main(){
     for i, body in enumerate(bodies):
         region = slice(i*80, (i+1)*80)
         assert expected[region] == actual[region], body
+    cli.record_differential("memory.o", rows, None, 1)
     print("Memory differential:", len(bodies), "functions")
     cases = {
         "overlap_second": ".inst 0xc8210400",
