@@ -398,11 +398,19 @@ Result CallIndex::Recover(std::size_t index) const {
       base = std::get<artifact::VirtualAddress>(fn.start);
     else if (model_ == AddressModel::kRebased)
       base = FunctionBase{id};
-    // Select frame reads before indirect-call observations are sealed.
+    // A landing can address the frame via the preserved frame pointer
+    // even when the canonical frame address uses SP. Select these reads
+    // before indirect-call observations are sealed.
     if (fn.exceptions && fn.exceptions->verified)
-      frame.flow.unwind_frame = std::any_of(
-          fn.exceptions->frames.begin(), fn.exceptions->frames.end(),
-          [&](const auto& row) { return row.base == target_.roles.frame; });
+      frame.flow.unwind_frame =
+          std::any_of(fn.exceptions->frames.begin(),
+                      fn.exceptions->frames.end(),
+                      [&](const auto& row) {
+                        return row.base == target_.roles.frame;
+                      }) ||
+          std::any_of(fn.exceptions->routes.begin(),
+                      fn.exceptions->routes.end(),
+                      [](const auto& route) { return route.target != 0; });
     if (fn.fragmented_instructions) {
       const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
       if (!address || !fn.calls.empty() || !fn.embedded_data.empty())
