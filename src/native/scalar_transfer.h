@@ -53,7 +53,11 @@ struct ScalarTransfer {
       return ScalarTransfer{{op.left, op.right, op.extra},
                             op.extra == roles.zero ? 2u : 3u};
     }
-    if (op.left_extension.width) return {};
+    if (op.stack_sources) return {};
+    if (op.left_extension.width &&
+        (op.op != Op::kSub || op.immediate || op.distance ||
+         op.left_extension.width > op.bits))
+      return {};
     if (BitFieldTransfer(op.op)) {
       const auto [source, destination, width] = op.field;
       if (!width || source + width > op.bits || destination + width > op.bits ||
@@ -216,18 +220,24 @@ struct ScalarTransfer {
             (op.op == Op::kAdd || op.op == Op::kSub) && op.left != roles.zero);
   }
 
+  static std::uint64_t Extend(std::uint64_t x, unsigned width, bool sign) {
+    const auto high = std::uint64_t{1} << (width - 1);
+    x &= high | (high - 1);
+    return sign ? (x ^ high) - high : x;
+  }
+
+  static std::uint64_t LeftOperand(const Operation& op, std::uint64_t left) {
+    const auto ext = op.left_extension;
+    return ext.width ? Extend(left, ext.width, ext.sign) : left;
+  }
+
   static std::uint64_t RightOperand(const Operation& op, std::uint64_t right) {
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
-    const auto extend = [](std::uint64_t x, unsigned width, bool sign) {
-      const auto high = std::uint64_t{1} << (width - 1);
-      x &= high | (high - 1);
-      return sign ? (x ^ high) - high : x;
-    };
     const auto shift = op.distance;
     if (op.immediate)
       right = op.value;
     else if (const auto ext = op.right_extension; ext.width)
-      right = extend(right, ext.width, ext.sign) << shift;
+      right = Extend(right, ext.width, ext.sign) << shift;
     else if (shift) {
       right &= mask;
       switch (op.shift) {
@@ -238,7 +248,7 @@ struct ScalarTransfer {
           right >>= shift;
           break;
         case Shift::kArithmetic:
-          right = extend(right >> shift, op.bits - shift, true);
+          right = Extend(right >> shift, op.bits - shift, true);
           break;
         case Shift::kRotate:
           right = (right >> shift) | (right << (op.bits - shift));
@@ -391,7 +401,7 @@ struct ScalarTransfer {
       case Op::kAdd:
         return (left + right) & mask;
       case Op::kSub:
-        return (left - right) & mask;
+        return (LeftOperand(op, left) - right) & mask;
       case Op::kOr:
         return (left | right) & mask;
       case Op::kAnd:

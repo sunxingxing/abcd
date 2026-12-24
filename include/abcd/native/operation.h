@@ -498,6 +498,9 @@ struct Operation {
   BitField field{};
   Extension left_extension{}, right_extension{};
   bool subtract_offset = false;
+  // In this operand form a source in the zero-register slot reads SP.
+  // The destination retains its ordinary discard semantics.
+  bool stack_sources = false;
 };
 constexpr ir::NormalPath LocalPath(Op op) {
   if (SynchronousTrap(op)) return ir::NormalPath::kTerminal;

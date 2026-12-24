@@ -324,6 +324,7 @@ enum class IntegerForm {
   kAddCarry,
   kCompare,
   kSelect,
+  kPointerDifference,
   kRegisterData
 };
 constexpr unsigned IntegerIndex(unsigned word) { return (word >> 21) & 31; }
@@ -348,6 +349,7 @@ constexpr Encoding<IntegerForm> kRegisterPatterns[] = {
     {0x1fe0fc00, 0x1a000000, IntegerForm::kAddCarry},
     {0x3fe00410, 0x3a400000, IntegerForm::kCompare},
     {0x3fe00800, 0x1a800000, IntegerForm::kSelect},
+    {0xffe0fc00, 0xbac00000, IntegerForm::kPointerDifference},
     {0x3fe00000, 0x1ac00000, IntegerForm::kRegisterData},
 };
 using RegisterEncodings =
@@ -557,7 +559,16 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
       return op;
     }
     case IntegerForm::kRegisterData:
-      return DecodeRegisterData(w, op, pc, features);
+      if ((w & 0xffe0fc00) != 0x9ac00000)
+        return DecodeRegisterData(w, op, pc, features);
+      [[fallthrough]];
+    case IntegerForm::kPointerDifference:
+      if (!features.memory_tagging) return fail("requires_mte");
+      op.op = Op::kSub;
+      op.flags = opc & 1;
+      op.stack_sources = n == kRegisters.zero || m == kRegisters.zero;
+      op.left_extension = op.right_extension = {56, true};
+      return op;
     case IntegerForm::kInvalid:
       break;
   }
@@ -566,7 +577,7 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
 // These register forms use ZR throughout. Run after encoding and feature
 // checks, before discovery, so address facts and SSA see the same inputs.
 void FoldRegisterInputs(Operation& op) {
-  if (op.flags) return;
+  if (op.flags || (op.op == Op::kSub && op.left_extension.width)) return;
   constexpr auto zero = kRegisters.zero;
   const bool left_zero = op.left == zero, right_zero = op.right == zero;
   const bool same = !op.distance && op.left == op.right;
@@ -692,7 +703,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kBf16 = 1u << 29,
     kF16F32Dot = 1u << 30,
     kF16Matrix = 1ull << 31,
-    kF16F32Matrix = 1ull << 32
+    kF16F32Matrix = 1ull << 32,
+    kMemoryTagging = 1ull << 33
   };
   struct Extension {
     std::string_view name;
@@ -730,6 +742,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"fp16fml", kWideningFloatMultiply},
                                       {"pmull", kPolynomialMultiply64},
                                       {"rprfm", kRangePrefetch},
+                                      {"mte", kMemoryTagging},
                                       {"pcdphint", kPrefetchIntentRead}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
@@ -779,7 +792,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .widening_float_multiply = bool(bits & kWideningFloatMultiply),
              .polynomial_multiply_64 = bool(bits & kPolynomialMultiply64),
              .range_prefetch = bool(bits & kRangePrefetch),
-             .prefetch_intent_read = bool(bits & kPrefetchIntentRead)},
+             .prefetch_intent_read = bool(bits & kPrefetchIntentRead),
+             .memory_tagging = bool(bits & kMemoryTagging)},
             true);
       },
       mask};

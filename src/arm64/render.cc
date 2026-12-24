@@ -1175,7 +1175,9 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   auto operand = [&](unsigned id, native::Extension extension,
                      std::uint32_t definition, unsigned bits) {
     string value;
-    if (extension.sign && extension.width && extension.width < bits) {
+    if (o.stack_sources && id == kRegisters.zero) {
+      value = "s.sp";
+    } else if (extension.sign && extension.width && extension.width < bits) {
       value = definition ? "value" + to_string(definition)
                          : ScalarStorage(&function.layout.scalars, id);
     } else if (definition) {
