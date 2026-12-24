@@ -555,16 +555,52 @@ def vector_indices():
         assert row.get("refused") == "unproven_stack_index", (form,row)
 
 
-def check_indices(name, forms):
+def scalar_indices():
+    def constant(reg, value):
+        return "\n".join(f"{'movk' if n else 'movz'} x{reg},#{(value >> n) & 65535},lsl #{n}"
+                         for n in range(0, 64, 16))
+
+    forms = []
+    for reg, bits in (("w",32), ("x",64)):
+        for a,b in ((0,0), (1 << (bits-1),-1), (-7,3), (0x0123456789abcdef,bits),
+                    (0x8877665544332211,bits+1), (-1,bits-1)):
+            setup = constant(2,a)+"\n"+constant(3,b)+"\n"
+            for op in "lslv lsrv asrv rorv sdiv udiv smax umax smin umin".split():
+                forms.append(setup+f"{op} {reg}2,{reg}2,{reg}3")
+            for op in "clz cls ctz cnt abs rev rev16 rbit".split()+(["rev32"] if bits == 64 else []):
+                forms.append(setup+f"{op} {reg}2,{reg}2")
+            for op in ("smax","smin","umax","umin"):
+                forms.append(setup+f"{op} {reg}2,{reg}2,#{-128 if op[0]=='s' else 255}")
+            for shift in (0,1,bits-1):
+                forms.append(setup+f"extr {reg}2,{reg}2,{reg}3,#{shift}")
+    arch = "armv8.5-a+cssc"
+    # Compare all 64 result bits, including zero extension after W writes.
+    results = index_results(forms, arch)
+    offsets = [8*(i%2) for i in range(len(forms))]
+    probes = [form+"\n"+constant(4,value ^ offset)+"\neor x2,x2,x4"
+              for form,value,offset in zip(forms,results,offsets)]
+    check_restores("scalar", probes, offsets, arch, "arm64+cssc")
+
+
+def index_results(forms, arch):
     setup = "mov x8,#0\nmov x9,#8\n"
     oracle = ".text\n.global _start\n_start:\nmov x0,#1\nadr x10,results\n"+setup
     oracle += "".join(form+"\nstr x2,[x10],#8\n" for form in forms)
     oracle += (f"mov x0,#1\nadr x1,results\nmov x2,#{8*len(forms)}\nmov x8,#64\nsvc #0\n"
                f"mov x0,#0\nmov x8,#93\nsvc #0\n.bss\nresults: .skip {8*len(forms)}\n")
-    cli.assemble("flags_oracle", oracle, "armv8.5-a")
+    cli.assemble("flags_oracle", oracle, arch)
     cli.call("aarch64-linux-gnu-ld", "-o", "flags_oracle", "flags_oracle.o")
     data = subprocess.check_output(["qemu-aarch64", "-cpu", "max", "flags_oracle"], cwd=cli.root)
-    offsets = struct.unpack(f"<{len(forms)}Q", data)
+    return struct.unpack(f"<{len(forms)}Q", data)
+
+
+def check_indices(name, forms):
+    arch = "armv8.5-a"
+    check_restores(name, forms, index_results(forms, arch), arch, "arm64+flagm2")
+
+
+def check_restores(name, forms, offsets, arch, profile):
+    setup = "mov x8,#0\nmov x9,#8\n"
     assert len(offsets) == len(forms) and set(offsets) == {0, 8}
     program = []
     for i,(form, offset) in enumerate(zip(forms, offsets)):
@@ -572,8 +608,8 @@ def check_indices(name, forms):
             body = ("sub sp,sp,#16\n"+setup+form+"\nstr x19,[sp,x2]\nmov x19,x0\n"
                     f"ldr x19,[sp,#{offset ^ wrong}]\nadd sp,sp,#16\nret")
             program.append(cli.function(f"index{i}_{wrong}", body))
-    cli.assemble("flag_indices", "".join(program), "armv8.5-a")
-    rows = cli.export("flag_indices.o", name+"-out", 3, profile="arm64+flagm2")
+    cli.assemble("flag_indices", "".join(program), arch)
+    rows = cli.export("flag_indices.o", name+"-out", 3, profile=profile)
     assert len(rows) == len(program)
     for i,row in enumerate(rows):
         assert row["symbol"] == f"index{i//2}_{8*(i%2)}"
@@ -711,6 +747,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
         flag_indices()
+        scalar_indices()
         vector_indices()
         check_paths()
         execute()
