@@ -39,6 +39,8 @@ std::optional<Failure> DecodeFlow(artifact::Bytes code, Decoder decode,
     if (auto* failure = std::get_if<Failure>(&decoded)) return *failure;
     const auto& o = point.operation.emplace(std::get<Operation>(decoded));
     ++flow.instructions;
+    if (o.memory.stack && o.memory.Indexed() && o.right < 32)
+      flow.stack_indices |= std::uint32_t{1} << o.right;
     if (o.op == Op::kCall) flow.calls.push_back(i);
     if (o.op == Op::kReturn) {
       has_return = true;

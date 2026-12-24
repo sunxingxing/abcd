@@ -30,7 +30,36 @@ def execute():
         "str x19,[sp,#-16]!\nmov x19,x1\nmov x2,x19\nldr x19,[sp],#16",
         "str x19,[sp,#-16]!\nsub sp,sp,#16\nmov x19,x0\nldr x19,[sp,#16]!\nadd sp,sp,#16",
         "sub sp,sp,#16\nstr x19,[sp],#-16\nmov x19,x0\nldr x19,[sp,#16]\nadd sp,sp,#32",
+        # Rm is read before the destination changes. Never use x4 as a
+        # scratch index: the harness keeps the initial buffer pointer there.
+        "mov x2,#16\nstr x0,[x3,x2]\nldr x2,[x3,x2]",
+        "mov x2,#24\nstr x2,[x3,x2]\nldr x0,[x3,#24]",
+        "str x1,[x3,#8]\nmov x2,#8\nldr w2,[x3,x2]",
+        "mov x2,#4\nstr w2,[x3,x2]\nldr w0,[x3,#4]",
+        "mov x2,#-8\nstr x1,[x3,x2]\nldr x2,[x3,x2]",
+        "str x0,[x3,#24]\nmov x2,#24\nldr w2,[x3,x2]\nstr w2,[x3,#-16]\nldr x2,[x3,#-16]",
+        "str x0,[x3,xzr]\nldr x1,[x3,wzr,uxtw #3]\nldr xzr,[x3,xzr]",
+        "str x0,[x3]\nstr wzr,[x3,wzr,sxtw #2]\nldr x2,[x3]",
+        "sub sp,sp,#16\nstr x0,[sp,xzr]\nldr x2,[sp,wzr,uxtw]\nadd sp,sp,#16",
+        "sub sp,sp,#16\nmov x2,#1\nstr x0,[sp,x2,lsl #3]\nldr x2,[sp,w2,sxtw #3]\nadd sp,sp,#16",
+        "sub sp,sp,#16\nmov x2,#8\nmovk x2,#65535,lsl #48\nstr x0,[sp,w2,uxtw]\nldr x2,[sp,#8]\nadd sp,sp,#16",
+        "sub sp,sp,#16\nmov x2,#1\nstr x19,[sp,x2,lsl #3]\nmov x19,x0\nldr x19,[sp,#8]\nadd sp,sp,#16",
     ]
+    # Include nonzero upper bits for W indices and negative signed offsets.
+    for extend, index, init in (("uxtw","w2","mov x2,#1\nmovk x2,#65535,lsl #48"),
+                                ("sxtw","w2","mov w2,#-1"), ("lsl","x2","mov x2,#1"),
+                                ("sxtx","x2","mov x2,#-1")):
+        for scale, store, source, loads in (
+            (0,"strb","w1",("ldrb w0","ldrsb w0","ldrsb x0")),
+            (1,"strh","w1",("ldrh w0","ldrsh w0","ldrsh x0")),
+            (2,"str","w1",("ldr w0","ldrsw x0")),
+            (3,"str","x1",("ldr x0",))):
+            for shift in sorted({0,scale}):
+                address = f"[x3,{index},{extend} #{shift}]"
+                for load in loads:
+                    bodies.append(f"{init}\n{store} {source},{address}\n{load},{address}")
+    tag_probe = len(bodies)
+    bodies.append("sub sp,sp,#16\nldr xzr,[sp,xzr]\nadd sp,sp,#16")
     root = cli.root
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
     cli.assemble("memory", program)
@@ -91,6 +120,8 @@ int main(){
     if(load.sp!=112 || load.x0!=RegisterState{}.x0 || load.x1!=RegisterState{}.x1) return 3;
     if(trap(function_4,0).x3!=16 || trap(function_4,1).x3!=0) return 4;
     if(trap(function_9,1).accesses!=2) return 5;
+    if(!trap(function_""" + str(tag_probe) + """,0).last_tag_check) return 6;
+    if(trap(function_0,0).last_tag_check) return 7;
     }
     """
     (root/"memory_host.cc").write_text(code)
@@ -170,6 +201,22 @@ def check_paths():
         "sub sp,sp,#16\nstur x19,[sp,#1]\nmov x19,x0\nldur x19,[sp,#1]\nadd sp,sp,#16\nret",
         "str x19,[sp,#-16]!\nstr x0,[x19,#8]!\nldr x19,[sp],#16\nret",
         "1:\nsub sp,sp,#16\ncbnz x0,1b\nadd sp,sp,#16\nret",
+    ])
+    # Equal incoming values survive joins. A conflicting late predecessor
+    # or backedge retracts the slot proof.
+    valid.extend([
+        "sub sp,sp,#16\ncbz x0,1f\nmov x2,#8\nb 2f\n1: mov w2,#8\n2: str x19,[sp,x2]\nmov x19,x0\nldr x19,[sp,#8]\nadd sp,sp,#16\nret",
+        "sub sp,sp,#16\nmov x2,#8\n1: str x0,[sp,x2]\ncbnz x1,1b\nadd sp,sp,#16\nret",
+    ])
+    invalid.extend([
+        "sub sp,sp,#16\nldr x0,[sp,x2]\nadd sp,sp,#16\nret",
+        "sub sp,sp,#16\nmov w2,#-1\nldr x0,[sp,w2,sxtw #3]\nadd sp,sp,#16\nret",
+        "sub sp,sp,#16\nmov x2,#8\ncbz x1,1f\nmov w2,#0\n1: ldr x0,[sp,x2]\nadd sp,sp,#16\nret",
+        "sub sp,sp,#16\nmov x2,#8\n1: ldr x0,[sp,x2]\nmov x2,#0\ncbnz x1,1b\nadd sp,sp,#16\nret",
+        "sub sp,sp,#16\nmov x2,#8\nldr x2,[sp,x2]\nldr x0,[sp,x2]\nadd sp,sp,#16\nret",
+        "sub sp,sp,#16\nmov x2,#8\nldp x0,x2,[sp]\nldr x0,[sp,x2]\nadd sp,sp,#16\nret",
+        "sub sp,sp,#16\nmov x2,#8\nldr x0,[x2],#8\nldr x0,[sp,x2]\nadd sp,sp,#16\nret",
+        "str x19,[sp,#-16]!\nmov x2,#7\nstrb w0,[sp,x2]\nmov x19,x0\nldr x19,[sp],#16\nret",
     ])
     # Paired restores, register aliases, conditional and loop paths.
     valid.extend([

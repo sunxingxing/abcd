@@ -139,6 +139,8 @@ def refusals():
         "atomic": (safe,"stlr x0,[x1]\nret"),
         "self": ("str x30,[sp,#-16]!\nbl caller\nldr x30,[sp],#16\nret", "ret"),
         "interior": ("str x30,[sp,#-16]!\nbl leaf+4\nldr x30,[sp],#16\nret", "nop\nret"),
+        "lostindex": ("str x30,[sp,#-16]!\nmov x2,#8\nbl leaf\nldr x0,[sp,x2]\nldr x30,[sp],#16\nret","mov x2,#1\nret"),
+        "indexed": (safe,"mov x2,#0\nstr x0,[sp,x2]\nret"),
         "terminal": ("str x30,[sp,#-16]!\nbl leaf", "ret"),
         "link": ("bl leaf\nret", "ret"),
         "bad_leaf": ("str x30,[sp,#-16]!\nbl leaf\nldr x30,[sp],#16\nret", "br x0"),
@@ -161,6 +163,8 @@ def refusals():
         entry = by_name[key+"_caller"]
         assert "refused" in entry and "source" not in entry, entry
     assert by_name["interior_caller"]["refused"] == "unresolved_call_target"
+    assert by_name["lostindex_caller"]["refused"] == "unproven_stack_index"
+    assert by_name["indexed_caller"]["refused"] == "unproven_callee"
     assert by_name["terminal_caller"]["refused"] == "fallthrough_outside"
     assert by_name["link_caller"]["refused"] == "link_register_modified"
     assert by_name["self_caller"]["refused"] == "unproven_callee"

@@ -3,6 +3,7 @@
 
 #include "abcd/arm64/decode.h"
 
+#include <array>
 #include <bit>
 #include <limits>
 
@@ -11,6 +12,64 @@ namespace {
 using native::Op;
 using native::Operation;
 using native::Shift;
+
+// For these two families bit 30 selects the operand layout, and bits
+// 15:10 select the operation. Keep the descriptor private to this decoder.
+enum class Layout : unsigned { kBinary, kUnary };
+enum class Requirement { kBase, kCssc };
+struct RegisterForm {
+  Op narrow;
+  Op wide;
+  Requirement feature;
+};
+
+consteval auto RegisterTable() {
+  std::array<RegisterForm, 128> table{};
+  using enum Layout;
+  using enum Requirement;
+  auto define = [&](Layout layout, unsigned code, Op narrow, Op wide,
+                    Requirement feature = kBase) {
+    if (code >= 64 || wide == Op::kNop) throw "invalid register form";
+    auto& slot = table[static_cast<unsigned>(layout) * 64 + code];
+    if (slot.wide != Op::kNop) throw "overlapping register encodings";
+    slot = {narrow, wide, feature};
+  };
+  define(kBinary, 2, Op::kUDiv, Op::kUDiv);
+  define(kBinary, 3, Op::kSDiv, Op::kSDiv);
+  define(kBinary, 8, Op::kLsl, Op::kLsl);
+  define(kBinary, 9, Op::kLsr, Op::kLsr);
+  define(kBinary, 10, Op::kAsr, Op::kAsr);
+  define(kBinary, 11, Op::kRor, Op::kRor);
+  define(kBinary, 24, Op::kMaxSigned, Op::kMaxSigned, kCssc);
+  define(kBinary, 25, Op::kMaxUnsigned, Op::kMaxUnsigned, kCssc);
+  define(kBinary, 26, Op::kMinSigned, Op::kMinSigned, kCssc);
+  define(kBinary, 27, Op::kMinUnsigned, Op::kMinUnsigned, kCssc);
+  define(kUnary, 0, Op::kRbit, Op::kRbit);
+  define(kUnary, 1, Op::kReverse16, Op::kReverse16);
+  define(kUnary, 2, Op::kRev, Op::kReverse32);
+  define(kUnary, 3, Op::kNop, Op::kRev);
+  define(kUnary, 4, Op::kClz, Op::kClz);
+  define(kUnary, 5, Op::kCountLeadingSign, Op::kCountLeadingSign);
+  define(kUnary, 6, Op::kCtz, Op::kCtz, kCssc);
+  define(kUnary, 7, Op::kPopcount, Op::kPopcount, kCssc);
+  define(kUnary, 8, Op::kAbs, Op::kAbs, kCssc);
+  return table;
+}
+
+native::Decoded DecodeRegisterData(unsigned word, Operation op, std::size_t pc,
+                                   Features features) {
+  static constexpr auto forms = RegisterTable();
+  const unsigned unary = (word >> 30) & 1;
+  if ((word & 0x3fe00000) != 0x1ac00000 || (unary && op.right))
+    return native::Failure{pc, "unknown_encoding"};
+  const auto& form = forms[unary * 64 + ((word >> 10) & 63)];
+  if (form.wide == Op::kNop) return native::Failure{pc, "unknown_encoding"};
+  op.op = op.bits == 64 ? form.wide : form.narrow;
+  if (op.op == Op::kNop) return native::Failure{pc, "reserved_reverse"};
+  if (form.feature == Requirement::kCssc && !features.cssc)
+    return native::Failure{pc, "requires_cssc"};
+  return op;
+}
 
 std::int64_t SignedField(unsigned field, unsigned width) {
   const auto sign = 1u << (width - 1);
@@ -56,7 +115,14 @@ native::Decoded DecodeMemory(Operation op, unsigned word, std::size_t pc,
     op.bits = size == 3 || kind == 2 ? 64 : 32;
     if (scaled)
       op.displacement = ((word >> 10) & 4095) << size;
-    else {
+    else if (word & (1u << 21)) {
+      const auto option = (word >> 13) & 7;
+      if (!(option & 2)) return native::Failure{pc, "reserved_memory_index"};
+      access.mode = AddressMode::kRegisterOffset;
+      op.right_extension.width = (option & 1) ? 64 : 32;
+      op.right_extension.sign = (option & 4) != 0;
+      op.distance = (word & (1u << 12)) ? size : 0;
+    } else {
       const auto mode = (word >> 10) & 3;
       if (mode == 2) return native::Failure{pc, "unprivileged_access"};
       access.mode = mode == 1   ? AddressMode::kPostIndex
@@ -101,7 +167,8 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   const unsigned opc = (w >> 29) & 3;
   Operation op{Op::kNop, bits, d, n, m, a};
   if ((w & 0x3e000000) == 0x28000000) return DecodeMemory(op, w, pc, true);
-  if ((w & 0x3f000000) == 0x39000000 || (w & 0x3f200000) == 0x38000000)
+  if ((w & 0x3f000000) == 0x39000000 || (w & 0x3f200000) == 0x38000000 ||
+      (w & 0x3f200c00) == 0x38200800)
     return DecodeMemory(op, w, pc, false);
   if (w == 0xd503201f) return op;
   if ((w & 0xfffffc1f) == 0xd65f0000) {
@@ -262,73 +329,7 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     op.condition = (w >> 12) & 15;
     return op;
   }
-  switch (w & 0x7fe0fc00) {
-    case 0x1ac00800:
-      op.op = Op::kUDiv;
-      return op;
-    case 0x1ac00c00:
-      op.op = Op::kSDiv;
-      return op;
-    case 0x1ac02000:
-      op.op = Op::kLsl;
-      return op;
-    case 0x1ac02400:
-      op.op = Op::kLsr;
-      return op;
-    case 0x1ac02800:
-      op.op = Op::kAsr;
-      return op;
-    case 0x1ac02c00:
-      op.op = Op::kRor;
-      return op;
-    case 0x1ac06000:
-      op.op = Op::kMaxSigned;
-      break;
-    case 0x1ac06400:
-      op.op = Op::kMaxUnsigned;
-      break;
-    case 0x1ac06800:
-      op.op = Op::kMinSigned;
-      break;
-    case 0x1ac06c00:
-      op.op = Op::kMinUnsigned;
-      break;
-    default:
-      switch (w & 0x7ffffc00) {
-        case 0x5ac00000:
-          op.op = Op::kRbit;
-          return op;
-        case 0x5ac01000:
-          op.op = Op::kClz;
-          return op;
-        case 0x5ac01400:
-          op.op = Op::kCountLeadingSign;
-          return op;
-        case 0x5ac00400:
-          op.op = Op::kReverse16;
-          return op;
-        case 0x5ac00800:
-          op.op = bits == 64 ? Op::kReverse32 : Op::kRev;
-          return op;
-        case 0x5ac00c00:
-          if (bits == 32) return fail("reserved_reverse");
-          op.op = Op::kRev;
-          return op;
-        case 0x5ac01800:
-          op.op = Op::kCtz;
-          break;
-        case 0x5ac01c00:
-          op.op = Op::kPopcount;
-          break;
-        case 0x5ac02000:
-          op.op = Op::kAbs;
-          break;
-        default:
-          return fail("unknown_encoding");
-      }
-  }
-  if (!features.cssc) return fail("requires_cssc");
-  return op;
+  return DecodeRegisterData(w, op, pc, features);
 }
 
 native::Decoded Baseline(std::uint32_t word, std::size_t offset) {
