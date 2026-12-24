@@ -36,6 +36,8 @@ enum class Op {
   kXorNot,
   kMultiplyAdd,
   kMultiplySub,
+  kSignedMultiplyHigh,
+  kUnsignedMultiplyHigh,
   kUDiv,
   kSDiv,
   kLsl,

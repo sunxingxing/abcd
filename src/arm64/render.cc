@@ -115,6 +115,10 @@ string Expression(const Operation& o, const string& left, const string& right) {
              left + " * " + right;
     case Op::kMultiplySub:
       return Reg(o.extra, o.bits) + " - " + left + " * " + right;
+    case Op::kSignedMultiplyHigh:
+      return binary("signed_multiply_high");
+    case Op::kUnsignedMultiplyHigh:
+      return binary("unsigned_multiply_high");
     case Op::kUDiv:
       return right + " == 0 ? " + Constant(0, o.bits) + " : " + left + " / " +
              right;

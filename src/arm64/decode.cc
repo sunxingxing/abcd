@@ -315,13 +315,35 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     op.flags = opc == 3;
     return op;
   }
-  if ((w & 0xff600000) == 0x9b200000) {
-    op.op = (w & 0x8000) ? Op::kMultiplySub : Op::kMultiplyAdd;
-    op.left_extension = op.right_extension = {32, !(w & (1u << 23))};
-    return op;
-  }
-  if ((w & 0x7fe00000) == 0x1b000000) {
-    op.op = (w & 0x8000) ? Op::kMultiplySub : Op::kMultiplyAdd;
+  if ((w & 0x7f000000) == 0x1b000000) {
+    // op31 selects the product width and signedness. High products
+    // reserve the subtract bit and require the accumulator field to be 31.
+    enum class Product {
+      kLow,
+      kSignedLong,
+      kUnsignedLong,
+      kSignedHigh,
+      kUnsignedHigh,
+      kReserved
+    };
+    constexpr Product forms[]{Product::kLow,          Product::kSignedLong,
+                              Product::kSignedHigh,   Product::kReserved,
+                              Product::kReserved,     Product::kUnsignedLong,
+                              Product::kUnsignedHigh, Product::kReserved};
+    const auto form = forms[(w >> 21) & 7];
+    const bool subtract = w & 0x8000;
+    if (form == Product::kReserved || (bits == 32 && form != Product::kLow))
+      return fail("unknown_encoding");
+    if (form == Product::kSignedHigh || form == Product::kUnsignedHigh) {
+      if (subtract || a != 31) return fail("unknown_encoding");
+      op.op = form == Product::kSignedHigh ? Op::kSignedMultiplyHigh
+                                           : Op::kUnsignedMultiplyHigh;
+    } else {
+      op.op = subtract ? Op::kMultiplySub : Op::kMultiplyAdd;
+      if (form != Product::kLow)
+        op.left_extension =
+            op.right_extension = {32, form == Product::kSignedLong};
+    }
     return op;
   }
   if ((w & 0x1fe0fc00) == 0x1a000000) {
