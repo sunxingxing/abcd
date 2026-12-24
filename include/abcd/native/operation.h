@@ -85,7 +85,12 @@ enum class Op {
   kMaxUnsigned,
   kMinSigned,
   kMinUnsigned,
-  kBitMove
+  kBitMove,
+  kFloatCompare,
+  kFloatConditionalCompare,
+  kFloatSelect,
+  kFloatAbs,
+  kFloatNegate
 };
 enum class RegisterView : std::uint8_t { kGeneral, kVectorLow, kVectorHigh };
 enum class Shift { kLeft, kRight, kArithmetic, kRotate };
@@ -165,6 +170,7 @@ struct Operation {
   bool relocated_call = false;
   // Read left before any link write. Both jumps and calls require target proof.
   bool register_target = false;
+  bool signal_all_nans = false;
   // The data view also applies to a store source and the second pair member.
   // Memory bases and indices remain in the general register file.
   RegisterView data_view = RegisterView::kGeneral;

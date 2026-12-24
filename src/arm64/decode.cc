@@ -243,6 +243,33 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   }
   Operation op{Op::kNop, bits, d, n, m, a};
   using native::MemoryOrder;
+  // Scalar floating point. Bit 22 selects S/D. Keep half precision,
+  // reserved types and vector arithmetic outside these encoding classes.
+  const bool compare = (w & 0xffa0fc07u) == 0x1e202000u;
+  const bool conditional = (w & 0xffa00c00u) == 0x1e200400u;
+  const bool select = (w & 0xffa00c00u) == 0x1e200c00u;
+  const bool absolute = (w & 0xffbffc00u) == 0x1e20c000u;
+  const bool negate = (w & 0xffbffc00u) == 0x1e214000u;
+  if (compare || conditional || select || absolute || negate) {
+    op.bits = (w & (1u << 22)) ? 64 : 32;
+    op.left_view = RegisterView::kVectorLow;
+    if (conditional || select) op.condition = (w >> 12) & 15;
+    if (compare || conditional) {
+      op.op = conditional ? Op::kFloatConditionalCompare : Op::kFloatCompare;
+      op.dst = kRegisters.zero;
+      op.flags = true;
+      op.signal_all_nans = (w & 16) != 0;
+      op.immediate = compare && (w & 8);
+      if (op.immediate && m) return fail("reserved_float_compare");
+      if (conditional) op.fallback_flags = w & 15;
+    } else {
+      op.data_view = RegisterView::kVectorLow;
+      op.op = select     ? Op::kFloatSelect
+              : absolute ? Op::kFloatAbs
+                         : Op::kFloatNegate;
+    }
+    return op;
+  }
   // Bit transfers never route through host floating point. Keep the upper
   // lane distinct from a scalar destination, which clears the other bits.
   const auto transfer = w & 0xfffefc00u;
