@@ -215,6 +215,19 @@ def execute():
         "sub sp,sp,#16\nmov x2,#0\nstr x0,[sp,x2]\nmov x2,#8\nstr x1,[sp,x2]\n"
         "ldp x1,x0,[sp]\nadd sp,sp,#16",
     ])
+    # All paths compute byte offset eight. Check the concrete read as well
+    # as admission, including a destination alias and two uses of one value.
+    for expression in (
+        "mov x8,#4\nadd x2,x8,x8",
+        "mov x8,#11\nmov x2,#3\nsub x2,x8,x2",
+        "mov x8,#-1\nadd w2,w8,#9",
+        "mov x8,#12\neor x2,x8,#4",
+        "mov x8,#12\nand x2,x8,#8",
+        "mov x8,#4\nmov x9,#3\n1: add x8,x8,#0\nsub x9,x9,#1\ncbnz x9,1b\nadd x2,x8,x8",
+        "mov x8,#3\ncbz x0,1f\nmov x9,#5\nb 2f\n1: mov x9,#6\nsub x9,x9,#1\n2: add x2,x8,x9",
+    ):
+        bodies.append("sub sp,sp,#16\n"+expression+
+                      "\nstr x0,[sp,x2]\nldr x1,[sp,#8]\nadd sp,sp,#16")
     root = cli.root
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
     cli.assemble("memory", program,"armv8.5-a+fp16")
@@ -326,6 +339,9 @@ int main(){
         "overlap_second": ".inst 0xc8210400",
         "duplicate_pair": ".inst 0xc87f0060",
         "exclusive_status": "stxr w19,x1,[x0]",
+        "left_loss": "sub sp,sp,#16\nmov x8,#4\nmov x9,#4\n1: add x2,x8,x9\nldr x1,[sp,x2]\nmov x8,#0\ncbnz x0,1b\nadd sp,sp,#16",
+        "right_loss": "sub sp,sp,#16\nmov x8,#4\nmov x9,#4\n1: sub x2,x8,x9\nldr x1,[sp,x2]\nmov x9,#0\ncbnz x0,1b\nadd sp,sp,#16",
+        "unknown_operand": "sub sp,sp,#16\nmov x8,#4\nadd x2,x8,x0\nldr x1,[sp,x2]\nadd sp,sp,#16",
         "different_phi": "sub sp,sp,#16\nmov x2,#0\ncbz x0,1f\nmov x2,#8\n1: ldr x1,[sp,x2]\nadd sp,sp,#16",
         "incoming_unknown": "sub sp,sp,#16\ncbz x0,1f\nmov x2,#8\n1: ldr x1,[sp,x2]\nadd sp,sp,#16",
         "backedge_loss": "sub sp,sp,#16\nmov x2,#0\n1: ldr x1,[sp,x2]\nmov x2,#8\ncbnz x0,1b\nadd sp,sp,#16",
@@ -366,7 +382,7 @@ ret
     assert paths["overlap_second"]["refused"]=="overlapping_exclusive_status"
     assert paths["duplicate_pair"]["refused"]=="duplicate_load_destination"
     assert paths["exclusive_status"]["refused"]=="preserved_register_modified"
-    for name in ("different_phi", "incoming_unknown", "backedge_loss", "copy_loss", "call_loss"):
+    for name in ("left_loss", "right_loss", "unknown_operand", "different_phi", "incoming_unknown", "backedge_loss", "copy_loss", "call_loss"):
         assert paths[name]["refused"] == "unproven_stack_index", paths[name]
     assert paths["exclusive_index"]["refused"]=="unproven_stack_index"
     assert paths["exclusive_slot"]["refused"]=="preserved_register_modified"

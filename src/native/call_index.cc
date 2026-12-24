@@ -9,6 +9,7 @@
 #include "abcd/graph/strong_components.h"
 #include "abcd/native/recover.h"
 #include "discovery.h"
+#include "scalar_transfer.h"
 
 namespace abcd::native {
 using artifact::Stage;
@@ -129,22 +130,22 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     auto& dst = state.address[op.dst];
     if (op.op == Op::kRelativeAddress && op.symbolic_pc && !op.distance) {
       dst = start + i * 4 + static_cast<std::uint64_t>(op.displacement);
-    } else if (fixed && op.op == Op::kConstant) {
-      dst = op.bits == 32 ? op.value & UINT32_MAX : op.value;
-    } else if (fixed && op.op == Op::kInsert && known(op.dst) &&
-               op.distance < 64) {
-      dst = (dst & ~(std::uint64_t{0xffff} << op.distance)) | op.value;
-      if (op.bits == 32) dst &= UINT32_MAX;
-    } else if (op.bits == 64 && op.immediate && known(op.left) &&
-               (op.op == Op::kAdd || op.op == Op::kSub)) {
-      dst = state.address[op.left] +
-            (op.op == Op::kAdd ? op.value : 0 - op.value);
-    } else if (op.bits == 64 && op.op == Op::kOr && !op.immediate &&
-               op.left == roles.zero && !op.distance && known(op.right)) {
-      dst = state.address[op.right];
     } else {
-      state.known &= ~bit(op.dst);
-      return {};
+      const auto rule = ScalarTransfer::Describe(op, roles);
+      const auto available = [&](unsigned reg) {
+        return reg == roles.zero || known(reg);
+      };
+      if (!rule || (!fixed && !ScalarTransfer::PreservesBase(op, roles)) ||
+          (rule->count && !available(rule->first)) ||
+          (rule->count == 2 && !available(rule->second))) {
+        state.known &= ~bit(op.dst);
+        return {};
+      }
+      const auto read = [&](unsigned reg) -> std::uint64_t {
+        return reg == roles.zero ? 0 : state.address[reg];
+      };
+      dst = ScalarTransfer::Evaluate(op, rule->count ? read(rule->first) : 0,
+                                     rule->count == 2 ? read(rule->second) : 0);
     }
     state.known |= bit(op.dst);
     return {};
