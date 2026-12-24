@@ -335,7 +335,8 @@ def execute():
     for address in ("[x3]", "[x3,#8]!", "[x3],#8"):
         bodies.append(f"ldpsw x0,x1,{address}")
     for op in ("ldrb w0", "strb w0", "ldrsb w0", "ldrsb x0"):
-        bodies.append(f"{op},[x3,x2]")
+        for index in ("x2", "w2,uxtw", "w2,sxtw", "x2,sxtx"):
+            bodies.append(f"{op},[x3,{index}]")
     for suffix, reg in (("b","w"), ("h","w"), ("","w"), ("","x")):
         for op in ("ldxr","ldaxr"):
             bodies.append(f"{op}{suffix} {reg}0,[x3]")

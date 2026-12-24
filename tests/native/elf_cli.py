@@ -36,7 +36,7 @@ def export(path, output, rc=0, profile=None):
     return manifest["entries"]
 
 
-def record_differential(obj, rows, baseline, executions, *, branch=False):
+def record_differential(obj, rows, baseline, executions, *, branch=False, decisions=()):
     """Join the executed probes to assembler words without trusting abcd offsets."""
     output = os.environ.get("ABCD_ARM64_EVIDENCE")
     if not output:
@@ -55,6 +55,7 @@ def record_differential(obj, rows, baseline, executions, *, branch=False):
             assert name not in symbols
             symbols[name] = int(offset, 16), int(size, 16)
     cases = []
+    pending = set(decisions)
     for index, row in enumerate(rows):
         off = baseline[index] if baseline is not None else row
         name = row["symbol"]
@@ -62,9 +63,10 @@ def record_differential(obj, rows, baseline, executions, *, branch=False):
         start, size = symbols.pop(name)
         # Longer programs may contain dead code or overwrite a result.
         # Instruction bytes remain little endian under both data orders.
-        if branch:
+        if branch or name in pending:
+            pending.discard(name)
             # The first instruction is the only decision. Each exit returns
-            # a distinct constant, checked against the independent model.
+            # a distinct constant, checked against the model or QEMU.
             assert size == 20
             word, *arms = struct.unpack_from("<5I", text, start)
             assert arms == [0xd2800000, 0xd65f03c0, 0xd2800020, 0xd65f03c0]
@@ -76,7 +78,14 @@ def record_differential(obj, rows, baseline, executions, *, branch=False):
         cases.append(dict(word=word, probe=name, executions=executions,
                           byte_order=order, oracle="integer_model" if branch else "qemu",
                           disabled=off.get("refused")))
-    assert cases and not symbols
+    assert cases and not symbols and not pending
+    write_evidence(obj, order, cases)
+
+
+def write_evidence(obj, order, cases):
+    output = os.environ["ABCD_ARM64_EVIDENCE"]
+    if not __debug__ or not cases:
+        raise RuntimeError("coverage requires checked cases")
     with (Path(output)/(obj + "." + order + ".json")).open("x") as stream:
         json.dump(cases, stream)
 
@@ -444,6 +453,14 @@ def compare_integer_execution():
         ("cbnz x1,1f\nmov x0,#2\nret\n1: mov x0,#4",
          ("(u64 input1)", "return result;"), ("input0",)),
     ])
+    decisions = ["b", *(f"b.{cc}" for cc in
+                  "eq ne cs cc mi pl vs vc hi ls ge lt gt le".split())]
+    for op in ("cbz", "cbnz"):
+        decisions.extend(f"{op} {reg}0," for reg in ("w", "x"))
+    for op in ("tbz", "tbnz"):
+        decisions.extend(f"{op} x0,#{bit}," for bit in (0, 31, 32, 63))
+    first_decision = len(forms)
+    forms.extend(f"{op} 1f\nmov x0,#0\nret\n1: mov x0,#1" for op in decisions)
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
     base_count = len(forms)
@@ -659,7 +676,12 @@ template<class T> void sub_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,T
     for offset in range(0, size, 24):
         i, j = divmod(offset//24, len(vectors))
         assert expected[offset:offset+24] == actual[offset:offset+24], (forms[i], vectors[j])
-    record_differential("integer.o", rows, baseline, len(vectors))
+    for i, op in enumerate(decisions, first_decision):
+        outcomes = {struct.unpack_from("<Q", expected, 24*(i*len(vectors)+j))[0]
+                    for j in range(len(vectors))}
+        assert outcomes == ({1} if op == "b" else {0, 1}), (op, outcomes)
+    record_differential("integer.o", rows, baseline, len(vectors),
+                        decisions=[f"probe{i}" for i in range(first_decision, first_layout)])
     print("QEMU integer differential:", len(forms), "forms,", size//24, "X0, X1 and NZCV comparisons")
 
 

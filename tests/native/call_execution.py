@@ -1,8 +1,10 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 """Self-built statically linked calls. Compare return addresses as data too."""
+from collections import Counter
 from pathlib import Path
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -15,6 +17,41 @@ import elf_cli as cli
 def link(name, program):
     cli.assemble(name, program)
     cli.call("aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", name, name+".o")
+
+
+def run_guest(name, *, trace=False):
+    args = ["qemu-aarch64"]
+    if trace and os.environ.get("ABCD_ARM64_EVIDENCE"):
+        help_text = cli.call("qemu-aarch64", "-help")
+        step = "-one-insn-per-tb" if "-one-insn-per-tb" in help_text else "-singlestep"
+        args.extend([step, "-d", "cpu", "-D", name+".trace"])
+    return subprocess.check_output([*args, name], cwd=cli.root)
+
+
+def record_linked(name, symbol, sites, skipped=()):
+    # Only selected observable sites in the compared function qualify.
+    # Linker relaxation and unexecuted alternatives cannot earn credit.
+    if not os.environ.get("ABCD_ARM64_EVIDENCE"):
+        return
+    counts = Counter(int(line.split()[0][3:], 16)
+                     for line in (cli.root/(name+".trace")).read_text().splitlines()
+                     if line.lstrip().startswith("PC="))
+    entries = [line.split() for line in cli.call(
+        "aarch64-linux-gnu-nm", "-S", "--defined-only", name).splitlines()]
+    [(start, size)] = [(int(p[0],16), int(p[1],16)) for p in entries
+                       if len(p) == 4 and p[2:] == ["T", symbol]]
+    cli.call("aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", name, "linked.bin")
+    text = (cli.root/"linked.bin").read_bytes()
+    assert all(counts[start+4*i] == 0 for i in skipped)
+    cases = []
+    for i, mask, opcode in sites:
+        pc = start + 4*i
+        assert 0 <= 4*i <= size-4 and counts[pc] == 1, (name, i, counts[pc])
+        word, = struct.unpack_from("<I", text, pc-0x400000)
+        assert word & mask == opcode, (name, i, hex(word))
+        cases.append(dict(word=word, probe=f"{symbol}+{4*i}", executions=counts[pc],
+                          byte_order="le", oracle="qemu", disabled=None))
+    cli.write_evidence(name, "le", cases)
 
 
 def execute():
@@ -192,7 +229,7 @@ br x9
                         assert f"return scalar_{target}(input0, input1);" in text, text
         elif 4 <= i < 12:
             assert all("scalar_projection" not in row for row in rows)
-        expected = subprocess.check_output(["qemu-aarch64", name], cwd=cli.root)
+        expected = run_guest(name, trace=i in (0, 2))
         assert len(expected) == 176
         code = (Path(__file__).parent/"memory_state.inc").read_text()
         code += """
@@ -222,6 +259,14 @@ int main() {
         cli.call(sys.argv[2],"host.o","-o","host")
         actual = subprocess.check_output([cli.root/"host"],cwd=cli.root)
         assert actual == expected, (order,actual.hex(),expected.hex())
+        if i == 0:
+            record_linked(name, "outer", [(2, 0xfc000000, 0x94000000),
+                                           (6, 0xffffffff, 0xd65f03c0)])
+        elif i == 2:
+            # BR skips invalid words. X1 is nonzero so the ADRP arm is dead.
+            record_linked(name, "outer", [(3, 0xffffffff, 0xd61f0100),
+                                           (18, 0xffffffff, 0xd63f0120)],
+                          skipped=(4, 7, 16, 17))
     print("QEMU calls:", i+1, "layouts including extended stack offsets, rebased frames, direct, register, tail and recursive calls, registers and stack")
 
 
@@ -265,7 +310,7 @@ ret"""
     link("pc", start+cli.function("probe", probe)+".org 8200\nafter: .quad 0xfedcba9876543210\n")
     [row] = cli.export("pc", "pc-out")
     assert row["va"] == 0x400ffc
-    expected = subprocess.check_output(["qemu-aarch64", "pc"], cwd=cli.root)
+    expected = run_guest("pc", trace=True)
     assert len(expected)==64
     host = """
 #include <cstdio>
@@ -299,6 +344,13 @@ int main(){
     cli.call(sys.argv[2],"pc-host.o","-o","pc-host")
     actual = subprocess.check_output([cli.root/"pc-host"],cwd=cli.root)
     assert expected==actual, (expected.hex(),actual.hex())
+    # X0..X7 each hold their original result through return. The discarded
+    # load to XZR contributes to the effect count only.
+    record_linked("pc", "probe", [
+        (0, 0x9f00001f, 0x90000000), (1, 0x9f00001f, 0x90000001),
+        (2, 0x9f00001f, 0x10000002), (3, 0x9f00001f, 0x10000003),
+        (4, 0xff00001f, 0x18000004), (5, 0xff00001f, 0x98000005),
+        (6, 0xff00001f, 0x58000006), (7, 0x9f00001f, 0x10000007)])
     cli.assemble("relative",cli.function("unknown_pc","adr x0,.\nret")+
                  cli.function("unknown_literal","ldr x1,.\nret")+
                  cli.function("unreachable","ret\nadr x0,."))
