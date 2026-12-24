@@ -896,6 +896,15 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     return op;
   }
   if (form == VectorForm::kFloatConvert) {
+    if ((w & 0xbffffc00) == 0x0ea16800) {
+      if (!features.bf16) return native::Failure{pc, "requires_bf16"};
+      op.op = Op::kBFloatConvert;
+      op.bits = 64;
+      op.element_bits = 16;
+      op.input_element_bits = 32;
+      op.data_view = q ? RegisterView::kVectorHigh : RegisterView::kVectorLow;
+      return op;
+    }
     // Conversion to/from half precision is part of base SIMD. Q selects
     // the source half for widening, the destination half for narrowing.
     const unsigned size = (w >> 22) & 3;

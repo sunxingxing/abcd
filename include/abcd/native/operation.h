@@ -186,6 +186,7 @@ enum class Op {
   kFloatMinNumber,
   kFloatRound,
   kFloatConvert,
+  kBFloatConvert,
   kIntegerToFloat,
   kFloatToInteger,
   kFloatToInt32Modulo,

@@ -120,6 +120,7 @@ PROBES = {
     "integer.o.le": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
     "absolute.o.le": "native_vector_execution_test",
+    "bfloat.o.le": "native_vector_execution_test",
     "lookup.o.le": "native_vector_execution_test",
     "packed.o.le": "native_vector_execution_test",
     "mixed.o.le": "native_floating_execution_test",
@@ -349,6 +350,10 @@ def link_probes(rows, patterns, directory):
                 case["scope"] = "architectural_snapshot"
             rows[name].setdefault("probes", []).append(dict(case, test=test))
             stages = evidence.setdefault(name, {})
+            if obj == "bfloat.o.le":
+                require(rows[name]["features"] == "FEAT_BF16" and case["oracle"] == "qemu", case)
+                stages["negative"] = "native_arm64_test"
+                stages["effects"] = test
             if sequence:
                 stages["negative"] = "native_arm64_test"
                 stages["effects"] = test
@@ -388,6 +393,23 @@ def check_mixed_conversions(rows):
         require(len(probes) == 2 and {p["word"] & 1023 for p in probes} == {31, 1023}
                 and all(p["disabled"] == "requires_fprcvt" for p in probes),
                 ("mixed conversion alias or gate", name))
+
+
+def check_bfloat_conversions(rows):
+    forms = {"BFCVT_BS_floatdp1": (0x1e634020,),
+             "BFCVTN_asimdmisc_4S": (0x0ea16820, 0x4ea16820)}
+    expected = {name for name, row in rows.items()
+                if row["features"] == "FEAT_BF16" and name.startswith("BFCVT")}
+    require(expected == set(forms), ("BF16 conversion inventory", expected))
+    for name, bases in forms.items():
+        required = {base | dst for base in bases for dst in (0, 1)}
+        for probe in rows[name].get("probes", []):
+            word = probe["word"]
+            require(word in required and probe["oracle"] == "qemu" and
+                    probe["disabled"] == "requires_bf16" and probe["executions"] == 4096,
+                    ("BF16 operands, gate or samples", name, probe))
+            required.remove(word)
+        require(not required, ("BF16 missing cases", name, required))
 
 
 def check_absolute_extrema(rows):
@@ -548,6 +570,7 @@ if __name__ == "__main__":
             check_floating_atomics(rows)
             check_packed_lookup(rows)
             check_absolute_extrema(rows)
+            check_bfloat_conversions(rows)
             check_atomic_pairs(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)
