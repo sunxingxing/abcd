@@ -256,6 +256,19 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
 }
 
 string Assignment(const Operation& o) {
+  if (o.op == Op::kInvertCarry) return "s.c = !s.c;";
+  if (o.op == Op::kToExternalFlags)
+    return "s.c = s.c && !s.v;\n  s.z = s.z || s.v;\n  s.n = s.v = false;";
+  if (o.op == Op::kFromExternalFlags)
+    return "{\n    const bool carry = s.c, zero = s.z;\n    s.n = !(carry || "
+           "zero);\n    s.z = carry && zero;\n    s.c = carry || zero;\n    "
+           "s.v = zero && !carry;\n  }";
+  if (o.op == Op::kRotateFlags)
+    return "merge_nzcv(s, ror_masked(" + Reg(o.left, 64) + ", " +
+           Constant(o.distance, 64) + "), " + Constant(o.value, 32) + ");";
+  if (o.op == Op::kEvaluateFlags)
+    return "evaluate_flags<" + to_string(o.field.width) + ">(s, " +
+           Reg(o.left, 32) + ");";
   auto operand = [&](unsigned id, native::Extension extension) {
     auto value = Reg(id, o.bits);
     if (!extension.width) return value;
