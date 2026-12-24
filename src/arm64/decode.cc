@@ -588,7 +588,9 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kLut = 1u << 27,
     kFaminmax = 1u << 28,
     kBf16 = 1u << 29,
-    kF16F32Dot = 1u << 30
+    kF16F32Dot = 1u << 30,
+    kF16Matrix = 1ull << 31,
+    kF16F32Matrix = 1ull << 32
   };
   struct Extension {
     std::string_view name;
@@ -609,6 +611,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"faminmax", kFaminmax},
                                       {"bf16", kBf16},
                                       {"f16f32dot", kF16F32Dot},
+                                      {"f16mm", kF16Matrix},
+                                      {"f16f32mm", kF16F32Matrix},
                                       {"sb", kSpeculationBarrier},
                                       {"fp16", kFp16},
                                       {"frintts", kFrintts},
@@ -656,6 +660,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .faminmax = bool(bits & kFaminmax),
              .bf16 = bool(bits & kBf16),
              .f16f32dot = bool(bits & kF16F32Dot),
+             .f16mm = bool(bits & kF16Matrix),
+             .f16f32mm = bool(bits & kF16F32Matrix),
              .speculation_barrier = bool(bits & kSpeculationBarrier),
              .fp16 = bool(bits & kFp16),
              .frintts = bool(bits & kFrintts),

@@ -923,26 +923,46 @@ std::uint64_t WidenHalfOperand(State& s, std::uint64_t raw) {
 }
 
 template <class State>
-std::uint32_t HalfDotAdd(State& s, std::uint32_t left, std::uint32_t right,
-                         std::uint32_t sum) {
+std::uint32_t HalfDot(State& s, std::uint32_t left, std::uint32_t right) {
   using Single = detail::ScalarFloat<32>;
   const auto a = WidenHalfOperand(s, left), b = WidenHalfOperand(s, left >> 16);
   const auto c = WidenHalfOperand(s, right), d = WidenHalfOperand(s, right >> 16);
   // Select across all four operands before invalid products such as 0 * inf.
   // A finite binary16 product has at most 22 significant bits and lies
-  // within the normal binary32 range. Only the two additions can round.
-  const auto dot = [&]() -> std::uint64_t {
-    if (Single::Nan(a) || Single::Nan(b) || Single::Nan(c) || Single::Nan(d)) {
-      for (auto v : {a, b, c, d})
-        if (Single::Signaling(v)) return Single::PropagateNan(s, v, v);
-      return Single::Nan(a) || Single::Nan(b) ? Single::PropagateNan(s, a, b)
-                                               : Single::PropagateNan(s, c, d);
-    }
-    const auto first = Single::Multiply(s, a, c);
-    const auto second = Single::Multiply(s, b, d);
-    return Single::Add(s, first, second, false);
+  // within the normal binary32 range. Round the sum once before accumulation.
+  if (Single::Nan(a) || Single::Nan(b) || Single::Nan(c) || Single::Nan(d)) {
+    for (auto v : {a, b, c, d})
+      if (Single::Signaling(v)) return Single::PropagateNan(s, v, v);
+    return Single::Nan(a) || Single::Nan(b) ? Single::PropagateNan(s, a, b)
+                                             : Single::PropagateNan(s, c, d);
+  }
+  const auto first = Single::Multiply(s, a, c);
+  const auto second = Single::Multiply(s, b, d);
+  return Single::Add(s, first, second, false);
+}
+
+template <class State>
+std::uint32_t HalfDotAdd(State& s, std::uint32_t left, std::uint32_t right,
+                         std::uint32_t sum) {
+  return detail::ScalarFloat<32>::Add(s, sum, HalfDot(s, left, right), false);
+}
+
+// Each partial product is rounded before combining the two terms.
+// The original accumulator is added last, including in the widening form.
+template <unsigned Element, class State>
+std::uint64_t HalfMatrixElement(State& s, std::uint64_t a, std::uint64_t b,
+                                std::uint64_t c, std::uint64_t d, std::uint64_t sum) {
+  static_assert(Element == 16 || Element == 32);
+  using Float = detail::ScalarFloat<Element>;
+  const auto product = [&](auto x, auto y) {
+    if constexpr (Element == 32)
+      return HalfDot(s, x, y);
+    else
+      return Float::Multiply(s, x, y);
   };
-  return Single::Add(s, sum, dot(), false);
+  const auto first = product(a, c);
+  const auto second = product(b, d);
+  return Float::Add(s, sum, Float::Add(s, first, second, false), false);
 }
 
 template <bool Subtract, class State>

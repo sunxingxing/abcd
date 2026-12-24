@@ -124,6 +124,8 @@ PROBES = {
     "direct.o.le": "native_elf_cli_test",
     "absolute.o.le": "native_vector_execution_test",
     "half_dot.o.le": "native_vector_execution_test",
+    "f16mm.o.le": "native_vector_execution_test",
+    "f16f32mm.o.le": "native_vector_execution_test",
     "bfloat.o.le": "native_vector_execution_test",
     "lookup.o.le": "native_vector_execution_test",
     "packed.o.le": "native_vector_execution_test",
@@ -291,6 +293,8 @@ def report(rows, reserved, evidence, passed):
 
 REFERENCE_SEQUENCES = {
     "half_dot.o.le": "FEAT_F16F32DOT",
+    "f16mm.o.le": "FEAT_F16MM",
+    "f16f32mm.o.le": "FEAT_F16F32MM",
     "mixed.o.le": "FEAT_FPRCVT",
     "lookup.o.le": "FEAT_AdvSIMD && FEAT_LUT",
     "absolute.o.le": "FEAT_AdvSIMD && FEAT_FAMINMAX",
@@ -424,6 +428,22 @@ def check_bfloat(rows):
                     ("BF16 operands, gate or samples", name, probe))
             required.remove(word)
         require(not required, ("BF16 missing cases", name, required))
+
+
+def check_half_matrix(rows):
+    for suffix, feature, base in (("FP16", "f16mm", 0x4ec2ec20),
+                                  ("FP32", "f16f32mm", 0x4e42ec20)):
+        name = "FMMLA_asimd_FP16" + suffix
+        require({k for k, row in rows.items() if row["features"] == "FEAT_" + feature.upper()}
+                == {name}, ("FMMLA inventory", feature))
+        words = {base | dst for dst in range(3)}
+        for probe in rows[name].get("probes", []):
+            if probe["oracle"] != "qemu_sequence":
+                continue
+            require(probe["word"] in words and probe["disabled"] == "requires_" + feature
+                    and probe["executions"] == 256, ("FMMLA operands, gate or samples", probe))
+            words.remove(probe["word"])
+        require(not words, ("FMMLA missing cases", name, words))
 
 
 def check_half_dot(rows):
@@ -618,6 +638,7 @@ if __name__ == "__main__":
             check_unprivileged_transfers(rows)
             check_floating_atomics(rows)
             check_packed_lookup(rows)
+            check_half_matrix(rows)
             check_half_dot(rows)
             check_absolute_extrema(rows)
             check_bfloat(rows)
