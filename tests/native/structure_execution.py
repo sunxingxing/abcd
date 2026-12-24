@@ -45,6 +45,10 @@ def compare(big):
         forms.append(f"{prefix}ur q1,[x3,#3]")
         for mode in ("x4,lsl", "x4,sxtx", "w4,uxtw", "w4,sxtw"):
             forms.append(f"mov x4,#2\n{prefix}r q1,[x3,{mode} #4]")
+    non_temporal_start=len(forms)
+    for reg in "sdq":
+        for prefix in ("ld","st"):
+            forms.append(f"{prefix}np {reg}0,{reg}2,[x3]")
     literal = len(forms)
     pool = "1: .byte " + ",".join(map(str,range(16))) + "\n"
     # Same PC-relative displacement, inside and outside the function extent.
@@ -53,6 +57,9 @@ def compare(big):
                                       for i,body in enumerate(forms)) + pool)
     rows = cli.export("structures.o","out")
     assert [r["symbol"] for r in rows] == [f"transfer{i}" for i in range(len(forms))]
+    for row in rows[non_temporal_start:literal]:
+        text=(cli.root/"out"/row["source"]).read_text()
+        assert "_pair_non_temporal_"+("be" if big else "le") in text
     rng = random.Random(0x57a64)
     data = rng.randbytes(128)
     (cli.root/"inputs").write_bytes(data)
@@ -88,6 +95,9 @@ def compare(big):
     cpp += f"constexpr unsigned read_case={load}, write_case={store};\n"
     quad_load=forms.index("ldp q0,q2,[x3],#32")
     quad_store=forms.index("stp q0,q2,[x3],#32")
+    hinted_load=forms.index("ldnp q0,q2,[x3]")
+    hinted_store=forms.index("stnp q0,q2,[x3]")
+    cpp += f"constexpr unsigned hinted_load={hinted_load},hinted_store={hinted_store};\n"
     cpp += f"constexpr unsigned literal_case={literal},quad_load={quad_load},quad_store={quad_store};\n"
     cpp += """
 int main() {
@@ -109,14 +119,14 @@ int main() {
     u64 base[]{s.x3,0};
     std::fwrite(base,8,2,stdout);
   }
-  for(auto index:{quad_load,quad_store}){
+  for(auto index:{quad_load,quad_store,hinted_load,hinted_store}){
     auto s=initial;
     s.fault=1;
     try {run[index](s); return 8;}
     catch(int){
       if(s.x3!=64 || s.vectors!=initial.vectors || s.accesses!=2) return 9;
-      if(index==quad_load && s.memory!=initial.memory) return 10;
-      if(index==quad_store){
+      if((index==quad_load || index==hinted_load) && s.memory!=initial.memory) return 10;
+      if(index==quad_store || index==hinted_store){
         if(s.memory==initial.memory) return 11;
         for(unsigned i=80;i<128;++i) if(s.memory[i]!=initial.memory[i]) return 12;
       }
@@ -197,7 +207,7 @@ int main() {
             assert row.get("refused")==cases[name][1],row
             if name in bad_offsets:
                 assert row["byte_offset"]==bad_offsets[name],row
-    print("Structure differential:",emulator,structure_count,"structures,",len(forms)-structure_count,"quad functions,",len(cases),"ABI and encoding cases")
+    print("Structure differential:",emulator,structure_count,"structures,",len(forms)-structure_count,"register transfer functions,",len(cases),"ABI and encoding cases")
 
 
 if __name__=="__main__":

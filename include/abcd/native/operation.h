@@ -208,6 +208,7 @@ struct MemoryAccess {
   AddressMode mode = AddressMode::kOffset;
   bool stack = false;
   bool pair = false;
+  bool non_temporal = false;
   bool exclusive = false;
   std::uint8_t status =
       0;  // Conditional store result, independent of the data width.

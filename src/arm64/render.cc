@@ -571,6 +571,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   }
   if (access.exclusive) call += "_exclusive";
   if (access.pair) call += "_pair";
+  if (access.non_temporal) call += "_non_temporal";
   using native::MemoryOrder;
   switch (access.order) {
     case MemoryOrder::kPlain:

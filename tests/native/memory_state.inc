@@ -294,6 +294,24 @@ struct RegisterState {
     store_be<bits>(address, first, stack, tag);
     store_be<bits>(address + bits / 8, second, stack, tag);
   }
+  // Value/fault oracle only. The source assertions check that the
+  // non-temporal hint survives independently of these memory bytes.
+  template <unsigned bits, class... Args>
+  auto load_pair_non_temporal_le(Args... args) {
+    return load_pair_le<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto load_pair_non_temporal_be(Args... args) {
+    return load_pair_be<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  void store_pair_non_temporal_le(Args... args) {
+    store_pair_le<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  void store_pair_non_temporal_be(Args... args) {
+    store_pair_be<bits>(args...);
+  }
 };
 using Procedure = void (*)(RegisterState&);
 void compare(Procedure run) {

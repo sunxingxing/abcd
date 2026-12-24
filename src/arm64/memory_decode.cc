@@ -1,0 +1,255 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "decode_internal.h"
+#include "encoding_table.h"
+#include "vector_decode.h"
+
+namespace abcd::arm64 {
+namespace {
+using native::Op;
+using native::Operation;
+using native::RegisterView;
+
+enum class MemoryForm {
+  kInvalid,
+  kLiteral,
+  kStructure,
+  kExclusivePair,
+  kExclusive,
+  kComparePair,
+  kCompare,
+  kAtomic,
+  kAcquireRcpc,
+  kOrdered,
+  kUnscaledOrdered,
+  kPair,
+  kSingle
+};
+constexpr Encoding<MemoryForm> kMemoryPatterns[]{
+    {0x3b000000, 0x18000000, MemoryForm::kLiteral},
+    {0xbe000000, 0x0c000000, MemoryForm::kStructure},
+    {0xbfa00000, 0x88200000, MemoryForm::kExclusivePair},
+    {0x3fa07c00, 0x08007c00, MemoryForm::kExclusive},
+    {0xbfa07c00, 0x08207c00, MemoryForm::kComparePair},
+    {0x3fa07c00, 0x08a07c00, MemoryForm::kCompare},
+    // RMW operations 0..7 and exchange 8. Leave 9..15 out of the
+    // atomic group, in particular LDAPR in slot 12.
+    {0x3f208c00, 0x38200000, MemoryForm::kAtomic},
+    {0x3f20fc00, 0x38208000, MemoryForm::kAtomic},
+    {0x3ffffc00, 0x38bfc000, MemoryForm::kAcquireRcpc},
+    {0x3fbf7c00, 0x089f7c00, MemoryForm::kOrdered},
+    {0x3f200c00, 0x19000000, MemoryForm::kUnscaledOrdered},
+    {0x3a000000, 0x28000000, MemoryForm::kPair},
+    {0x3b000000, 0x39000000, MemoryForm::kSingle},
+    {0x3b200000, 0x38000000, MemoryForm::kSingle},
+    {0x3b200c00, 0x38200800, MemoryForm::kSingle},
+};
+constexpr unsigned MemoryIndex(unsigned w) {
+  return ((w >> 25) & 24) | ((w >> 24) & 4) | ((w >> 23) & 2) | ((w >> 21) & 1);
+}
+using MemoryTable =
+    EncodingTable<kMemoryMask, kMemoryBits, MemoryIndex, kMemoryPatterns>;
+native::Decoded DecodeMemory(
+    Operation op, unsigned word, std::size_t pc, bool pair,
+    native::MemoryOrder order = native::MemoryOrder::kPlain) {
+  using native::AddressMode;
+  const auto size = word >> 30;
+  const bool scaled =
+      order == native::MemoryOrder::kPlain && !pair && (word & (1u << 24));
+  const bool vector = (word & (1u << 26)) != 0;
+  if (vector) op.data_view = RegisterView::kVectorLow;
+  auto& access = op.memory;
+  access.stack =
+      op.left == kRegisters.zero;  // Encoding 31 denotes SP only as base.
+  access.pair = pair;
+  access.order = order;
+  if (pair) {
+    const auto mode = (word >> 23) & 3;
+    const bool load = (word >> 22) & 1;
+    if (vector ? size > 2 : size == 3 || (size == 1 && (!load || !mode)))
+      return native::Failure{pc, "unsupported_pair"};
+    op.op = load ? Op::kLoad : Op::kStore;
+    access.second = (word >> 10) & 31;
+    if (load && op.dst == access.second)
+      return native::Failure{pc, "duplicate_load_destination"};
+    access.non_temporal = mode == 0;
+    access.sign = !vector && size == 1;
+    op.bits = vector ? 32u << size : size == 0 ? 32 : 64;
+    access.bits = vector ? op.bits : size == 2 ? 64 : 32;
+    if (vector && size == 2) op.data_view = RegisterView::kVectorFull;
+    access.mode = mode == 1   ? AddressMode::kPostIndex
+                  : mode == 3 ? AddressMode::kPreIndex
+                              : AddressMode::kOffset;
+    op.displacement = SignedField((word >> 15) & 127, 7) * (access.bits / 8);
+  } else {
+    const auto kind = (word >> 22) & 3;
+    const bool quad = vector && kind >= 2;
+    if (quad && size != 0) return native::Failure{pc, "reserved_vector_width"};
+    const unsigned scale = quad ? 4 : size;
+    if (quad) op.data_view = RegisterView::kVectorFull;
+    if ((size == 3 && kind >= 2) || (size == 2 && kind == 3))
+      return native::Failure{pc, "unsupported_memory_kind"};
+    op.op = (kind == 0 || (quad && kind == 2)) ? Op::kStore : Op::kLoad;
+    access.bits = static_cast<std::uint8_t>(8u << scale);
+    access.sign = !vector && kind >= 2;
+    op.bits = vector ? access.bits : (size == 3 || kind == 2 ? 64 : 32);
+    if (scaled)
+      op.displacement = ((word >> 10) & 4095) << scale;
+    else if (word & (1u << 21)) {
+      const auto option = (word >> 13) & 7;
+      if (!(option & 2)) return native::Failure{pc, "reserved_memory_index"};
+      access.mode = AddressMode::kRegisterOffset;
+      op.right_extension.width = (option & 1) ? 64 : 32;
+      op.right_extension.sign = (option & 4) != 0;
+      op.distance = (word & (1u << 12)) ? scale : 0;
+    } else {
+      const auto mode = (word >> 10) & 3;
+      if (mode == 2) return native::Failure{pc, "unprivileged_access"};
+      access.mode = mode == 1   ? AddressMode::kPostIndex
+                    : mode == 3 ? AddressMode::kPreIndex
+                                : AddressMode::kOffset;
+      op.displacement = SignedField((word >> 12) & 511, 9);
+    }
+  }
+  if (!vector && access.Writeback() && !access.stack &&
+      (op.left == op.dst || (pair && op.left == access.second)))
+    return native::Failure{pc, "overlapping_writeback"};
+  return op;
+}
+
+}  // namespace
+native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
+                                  Features features) {
+  using native::MemoryOrder;
+  const auto form = MemoryTable::Classify(w);
+  auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
+  const unsigned bits = (w >> 31) ? 64 : 32;
+  const unsigned d = w & 31, n = (w >> 5) & 31, m = (w >> 16) & 31,
+                 a = (w >> 10) & 31;
+  Operation op{Op::kNop, bits, d, n, m, a};
+  switch (form) {
+    case MemoryForm::kStructure:
+      return DecodeStructure(w, pc);
+    case MemoryForm::kLiteral: {
+      const bool vector = w & (1u << 26);
+      const auto kind = w >> 30;
+      if (kind == 3)
+        return fail(vector ? "reserved_vector_width"
+                           : "unsupported_literal_prefetch");
+      Operation load{Op::kRelativeLoad,
+                     vector      ? 32u << kind
+                     : kind == 0 ? 32u
+                                 : 64u,
+                     d};
+      load.displacement = Relative((w >> 5) & 0x7ffffu, 19);
+      load.memory.bits = vector ? load.bits : kind == 1 ? 64 : 32;
+      load.memory.sign = !vector && kind == 2;
+      if (vector)
+        load.data_view =
+            kind == 2 ? RegisterView::kVectorFull : RegisterView::kVectorLow;
+      load.memory.mode = native::AddressMode::kLiteral;
+      return load;
+    }
+    case MemoryForm::kExclusivePair:
+    case MemoryForm::kExclusive: {
+      const bool exclusive_pair = form == MemoryForm::kExclusivePair;
+      const bool load = w & (1u << 22);
+      if (load && m != kRegisters.zero)
+        return fail("reserved_exclusive_status");
+      if (load && exclusive_pair && d == a)
+        return fail("duplicate_load_destination");
+      if (!load && (m == d || (exclusive_pair && m == a) ||
+                    (n != kRegisters.zero && m == n)))
+        return fail("overlapping_exclusive_status");
+      op.op = load ? Op::kLoad : Op::kStore;
+      op.bits = (w >> 30) == 3 ? 64 : 32;
+      auto& access = op.memory;
+      access.bits = static_cast<std::uint8_t>(8u << (w >> 30));
+      access.stack = n == kRegisters.zero;
+      access.exclusive = true;
+      access.pair = exclusive_pair;
+      if (exclusive_pair) access.second = static_cast<std::uint8_t>(a);
+      if (!load) access.status = static_cast<std::uint8_t>(m);
+      if (w & 0x8000)
+        access.order = load ? MemoryOrder::kAcquire : MemoryOrder::kRelease;
+      return op;
+    }
+    case MemoryForm::kComparePair:
+    case MemoryForm::kCompare:
+    case MemoryForm::kAtomic: {
+      const bool pair_exchange = form == MemoryForm::kComparePair;
+      const bool compare_exchange = form != MemoryForm::kAtomic;
+      const auto action = (w >> 12) & 15;
+      if (!features.lse) return fail("requires_lse");
+      using native::AtomicAction;
+      constexpr AtomicAction actions[] = {
+          AtomicAction::kAdd,         AtomicAction::kClear,
+          AtomicAction::kXor,         AtomicAction::kSet,
+          AtomicAction::kSignedMax,   AtomicAction::kSignedMin,
+          AtomicAction::kUnsignedMax, AtomicAction::kUnsignedMin,
+          AtomicAction::kExchange};
+      op.op = Op::kAtomic;
+      if (pair_exchange) {
+        if ((m | d) & 1) return fail("unaligned_atomic_register_pair");
+        op.memory.pair = true;
+        op.memory.second = static_cast<std::uint8_t>(m + 1);
+        op.extra = d + 1;
+        op.bits = (w & (1u << 30)) ? 64 : 32;
+        op.memory.bits = static_cast<std::uint8_t>(op.bits);
+      } else {
+        op.bits = (w >> 30) == 3 ? 64 : 32;
+        op.memory.bits = static_cast<std::uint8_t>(8u << (w >> 30));
+      }
+      op.memory.stack = n == kRegisters.zero;
+      op.memory.action =
+          compare_exchange ? AtomicAction::kCompareExchange : actions[action];
+      op.dst = compare_exchange ? m : d;
+      op.right = compare_exchange ? d : m;
+      const bool acquire = compare_exchange
+                               ? (w & (1u << 22))
+                               : (d != kRegisters.zero && (w & (1u << 23)));
+      const bool release = w & (1u << (compare_exchange ? 15 : 22));
+      op.memory.order =
+          acquire
+              ? (release ? MemoryOrder::kAcquireRelease : MemoryOrder::kAcquire)
+              : (release ? MemoryOrder::kRelease : MemoryOrder::kPlain);
+      return op;
+    }
+    case MemoryForm::kAcquireRcpc:
+    case MemoryForm::kOrdered: {
+      const bool acquire_rcpc = form == MemoryForm::kAcquireRcpc;
+      const bool load = acquire_rcpc || (w & (1u << 22));
+      const bool limited = !acquire_rcpc && !(w & 0x8000);
+      if (limited && !features.lor) return fail("requires_lor");
+      if (acquire_rcpc && !features.rcpc && !features.rcpc2)
+        return fail("requires_rcpc");
+      op.op = load ? Op::kLoad : Op::kStore;
+      op.bits = (w >> 30) == 3 ? 64 : 32;
+      op.memory.bits = static_cast<std::uint8_t>(8u << (w >> 30));
+      op.memory.stack = n == kRegisters.zero;
+      if (acquire_rcpc)
+        op.memory.order = MemoryOrder::kAcquireRcpc;
+      else if (limited)
+        op.memory.order =
+            load ? MemoryOrder::kLimitedAcquire : MemoryOrder::kLimitedRelease;
+      else
+        op.memory.order = load ? MemoryOrder::kAcquire : MemoryOrder::kRelease;
+      return op;
+    }
+    case MemoryForm::kUnscaledOrdered: {
+      if (!features.rcpc2) return fail("requires_rcpc2");
+      const auto order = ((w >> 22) & 3) == 0 ? MemoryOrder::kRelease
+                                              : MemoryOrder::kAcquireRcpc;
+      return DecodeMemory(op, w, pc, false, order);
+    }
+    case MemoryForm::kPair:
+      return DecodeMemory(op, w, pc, true);
+    case MemoryForm::kSingle:
+      return DecodeMemory(op, w, pc, false);
+    case MemoryForm::kInvalid:
+      break;
+  }
+  return fail("unknown_encoding");
+}
+}  // namespace abcd::arm64
