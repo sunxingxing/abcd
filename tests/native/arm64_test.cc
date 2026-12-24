@@ -975,6 +975,47 @@ void TestUnprivilegedTransfers() {
     CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
 }
 
+void TestFloatingAtomics() {
+  using enum native::AtomicAction;
+  using native::MemoryOrder;
+  const auto decode = *arm64::SelectDecoder("arm64+lsfe");
+  const auto prior = *arm64::SelectDecoder("arm64+lse128+lsui+fp16");
+  CHECK(!arm64::SelectDecoder("arm64+lsfe+lsfe"));
+  constexpr MemoryOrder orders[]{MemoryOrder::kPlain, MemoryOrder::kRelease,
+                                 MemoryOrder::kAcquire, MemoryOrder::kAcquireRelease};
+  constexpr native::AtomicAction actions[][2]{
+      {kFloatAdd, kBFloatAdd}, {kFloatMax, kBFloatMax}, {kFloatMin, kBFloatMin},
+      {kFloatMaxNumber, kBFloatMaxNumber}, {kFloatMinNumber, kBFloatMinNumber}};
+  for (unsigned size = 0; size < 4; ++size)
+    for (unsigned mode = 0; mode < 4; ++mode)
+      for (unsigned code = 0; code < 16; ++code)
+        for (unsigned dst = 0; dst < 32; ++dst)
+          for (unsigned base : {0u, 31u}) {
+            const auto word = 0x3c3f0000u | (size << 30) | (mode << 22) |
+                              (code << 12) | (base << 5) | dst;
+            const bool discard = code >= 8;
+            const unsigned action = code & 7;
+            const auto decoded = decode(word, 12);
+            if ((action && action < 4) || (discard && (mode >= 2 || dst != 31))) {
+              CHECK(std::holds_alternative<native::Failure>(decoded));
+              continue;
+            }
+            CHECK(std::get<native::Failure>(prior(word, 12)).reason == "requires_lsfe");
+            const auto& op = std::get<native::Operation>(decoded);
+            CHECK(op.op == Op::kAtomic && !op.GeneralData() && op.left == base);
+            CHECK(op.right == 31 && op.dst == dst && op.NoDataResult() == discard);
+            CHECK(op.bits == (size ? 8u << size : 16) && op.memory.bits == op.bits);
+            CHECK(op.memory.stack == (base == 31) && op.memory.order == orders[mode]);
+            CHECK(op.memory.action == actions[action ? action - 3 : 0][size == 0]);
+            const auto effect = native::ProjectEffects(op);
+            for (auto mem : {effect.Normal().memory, effect.BeforeAbrupt().memory})
+              CHECK(mem.Reads() && mem.Writes() && mem.atomic_update &&
+                    !mem.conditional && !mem.exclusive && mem.order == orders[mode]);
+            CHECK(effect.FaultAt(0) && effect.FaultAt(0)->bytes == op.bits / 8 &&
+                  !effect.FaultAt(1));
+          }
+}
+
 void TestAtomicPairs() {
   using native::AtomicAction;
   using native::MemoryOrder;
@@ -1706,6 +1747,7 @@ int main() {
   TestPrefetch();
   TestMixedScalarConversions();
   TestUnprivilegedTransfers();
+  TestFloatingAtomics();
   TestAtomicPairs();
   TestDecoder();
   TestFlagEncodings();

@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise LSUI callback arguments and fault boundaries without guest support."""
 from pathlib import Path
-import struct
-import subprocess
 
 import elf_cli as cli
 
@@ -89,29 +87,10 @@ void check(void (*run)(RegisterState&), std::vector<u64> args, u64 base,
 """
 
 
-def check_assembler(cases):
-    # Keep .inst coverage on older toolchains. If the assembler advertises
-    # LSUI, every mnemonic must independently produce the exact probe word.
-    assembler = "aarch64-linux-gnu-as"
-    arch = "-march=armv9.6-a+lsui"
-    (cli.root/"empty.s").write_text(".text\n")
-    support = subprocess.run([assembler, arch, "empty.s", "-o", "empty.o"],
-                             cwd=cli.root, capture_output=True)
-    if support.returncode:
-        print("LSUI assembler cross-check unavailable", support.stderr.decode())
-        return
-    (cli.root/"cross.s").write_text(".text\n" + "".join(asm+"\n" for _, asm, *_ in cases))
-    cli.call(assembler, arch, "cross.s", "-o", "cross.o")
-    cli.call("aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", "cross.o", "cross.bin")
-    words = struct.unpack("<64I", (cli.root/"cross.bin").read_bytes())
-    for (word, asm, *_), ref in zip(cases, words):
-        assert word == ref, (asm, hex(word), hex(ref))
-
-
 def verify(compiler):
     cases = list(transfers())
     assert len({word for word, *_ in cases}) == len(cases) == 64
-    check_assembler(cases)
+    cli.check_assembler(cases, "armv9.6-a+lsui")
     (cli.root/"lsui.S").write_text("".join(
         cli.function(f"transfer{i}", f".inst {word:#x}\nret")
         for i, (word, *_) in enumerate(cases)))

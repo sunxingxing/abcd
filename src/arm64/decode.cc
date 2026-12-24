@@ -583,7 +583,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kRcpc3 = 1u << 22,
     kLse128 = 1u << 23,
     kLsui = 1u << 24,
-    kFprcvt = 1u << 25
+    kFprcvt = 1u << 25,
+    kLsfe = 1u << 26
   };
   struct Extension {
     std::string_view name;
@@ -599,6 +600,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"lse", kLse},
                                       {"lse128", kLse | kLse128},
                                       {"lsui", kLsui},
+                                      {"lsfe", kLsfe},
                                       {"sb", kSpeculationBarrier},
                                       {"fp16", kFp16},
                                       {"frintts", kFrintts},
@@ -641,6 +643,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .lse = bool(bits & kLse),
              .lse128 = bool(bits & kLse128),
              .lsui = bool(bits & kLsui),
+             .lsfe = bool(bits & kLsfe),
              .speculation_barrier = bool(bits & kSpeculationBarrier),
              .fp16 = bool(bits & kFp16),
              .frintts = bool(bits & kFrintts),

@@ -21,6 +21,7 @@ enum class MemoryForm {
   kCompare,
   kAtomic,
   kAtomicPair,
+  kFloatingAtomic,
   kUnprivilegedAtomic,
   kAcquireRcpc,
   kOrdered,
@@ -52,6 +53,11 @@ constexpr Encoding<MemoryForm> kMemoryPatterns[]{
     // atomic group, in particular LDAPR in slot 12.
     {0x3f208c00, 0x38200000, MemoryForm::kAtomic},
     {0x3f20fc00, 0x38208000, MemoryForm::kAtomic},
+    // LSFE: ADD or MAX/MIN/MAXNM/MINNM. Store forms fix A=0 and Rt=31.
+    {0x3f20fc00, 0x3c200000, MemoryForm::kFloatingAtomic},
+    {0x3f20cc00, 0x3c204000, MemoryForm::kFloatingAtomic},
+    {0x3fa0fc1f, 0x3c20801f, MemoryForm::kFloatingAtomic},
+    {0x3fa0cc1f, 0x3c20c01f, MemoryForm::kFloatingAtomic},
     // LSE128 reuses the clear, set and exchange action fields only.
     {0xff20fc00, 0x19201000, MemoryForm::kAtomicPair},
     {0xff20fc00, 0x19203000, MemoryForm::kAtomicPair},
@@ -67,6 +73,12 @@ constexpr Encoding<MemoryForm> kMemoryPatterns[]{
     {0x3b200000, 0x38000000, MemoryForm::kSingle},
     {0x3b200c00, 0x38200800, MemoryForm::kSingle},
 };
+constexpr native::MemoryOrder AtomicOrder(bool acquire, bool release) {
+  using native::MemoryOrder;
+  return acquire ? (release ? MemoryOrder::kAcquireRelease : MemoryOrder::kAcquire)
+                 : (release ? MemoryOrder::kRelease : MemoryOrder::kPlain);
+}
+
 constexpr unsigned MemoryIndex(unsigned w) {
   return ((w >> 25) & 24) | ((w >> 24) & 4) | ((w >> 23) & 2) | ((w >> 21) & 1);
 }
@@ -245,6 +257,26 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
         access.order = load ? MemoryOrder::kAcquire : MemoryOrder::kRelease;
       return op;
     }
+    case MemoryForm::kFloatingAtomic: {
+      if (!features.lsfe) return fail("requires_lsfe");
+      using enum native::AtomicAction;
+      constexpr native::AtomicAction floating[]{
+          kFloatAdd, kFloatMax, kFloatMin, kFloatMaxNumber, kFloatMinNumber};
+      constexpr native::AtomicAction bfloat[]{
+          kBFloatAdd, kBFloatMax, kBFloatMin, kBFloatMaxNumber, kBFloatMinNumber};
+      const auto size = w >> 30;
+      const auto action = (w >> 12) & 7;
+      const auto index = action ? action - 3 : 0;
+      op.op = Op::kAtomic;
+      op.bits = op.memory.bits = size ? 8u << size : 16u;
+      op.data_view = RegisterView::kVectorLow;
+      op.memory.stack = n == kRegisters.zero;
+      op.memory.discard_result = (w & (1u << 15)) != 0;
+      op.memory.action = size ? floating[index] : bfloat[index];
+      // V31 is a normal destination and does not suppress acquire.
+      op.memory.order = AtomicOrder(w & (1u << 23), w & (1u << 22));
+      return op;
+    }
     case MemoryForm::kComparePair:
     case MemoryForm::kCompare:
     case MemoryForm::kUnprivilegedAtomic:
@@ -305,10 +337,7 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       const bool acquire = op.dst != kRegisters.zero &&
                            (w & (1u << (compare_exchange ? 22 : 23)));
       const bool release = w & (1u << (compare_exchange ? 15 : 22));
-      op.memory.order =
-          acquire
-              ? (release ? MemoryOrder::kAcquireRelease : MemoryOrder::kAcquire)
-              : (release ? MemoryOrder::kRelease : MemoryOrder::kPlain);
+      op.memory.order = AtomicOrder(acquire, release);
       return op;
     }
     case MemoryForm::kAcquireRcpc:

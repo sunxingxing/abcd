@@ -25,7 +25,7 @@ struct VectorAccess {
   }
 };
 inline VectorAccess VectorDataAccess(const Operation& op) {
-  if (op.GeneralData()) return {0, 0};
+  if (op.GeneralData() || op.memory.discard_result) return {0, 0};
   if (op.memory.layout == StructureLayout::kLane || op.op == Op::kInsertLane) {
     const unsigned bytes =
         (op.op == Op::kInsertLane ? op.element_bits : op.memory.bits) / 8;

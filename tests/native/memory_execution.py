@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import elf_cli as cli
+import floating_atomics
 import unprivileged_transfers
 
 
@@ -1284,6 +1285,7 @@ if __name__ == "__main__":
         prefetch()
         rcpc3()
         unprivileged_transfers.verify(sys.argv[2])
+        floating_atomics.verify(sys.argv[2])
         flag_indices()
         scalar_indices()
         vector_indices()

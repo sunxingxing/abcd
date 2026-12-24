@@ -262,13 +262,23 @@ enum class AtomicAction : std::uint8_t {
   kUnsignedMax,
   kUnsignedMin,
   kExchange,
-  kCompareExchange
+  kCompareExchange,
+  kFloatAdd,
+  kFloatMax,
+  kFloatMin,
+  kFloatMaxNumber,
+  kFloatMinNumber,
+  kBFloatAdd,
+  kBFloatMax,
+  kBFloatMin,
+  kBFloatMaxNumber,
+  kBFloatMinNumber
 };
 struct MemoryAccess {
   StructureLayout layout = StructureLayout::kNone;
   bool register_post_index = false;
   // For kAtomic, left is the address, right the new input, and dst receives
-  // the old memory value. Compare-exchange also reads dst before the access.
+  // the old value unless discarded. Compare-exchange also reads dst.
   AtomicAction action = AtomicAction::kAdd;
   std::uint8_t bits = 0;  // Per element, independent of the destination width.
   AddressMode mode = AddressMode::kOffset;
@@ -281,6 +291,9 @@ struct MemoryAccess {
   bool exclusive = false;
   // The target execution context determines the effective access privilege.
   bool unprivileged_request = false;
+  // A result-less atomic still reads and writes memory. It does not define
+  // a register, even on targets where every vector register is writable.
+  bool discard_result = false;
   std::uint8_t prefetch_code = 0;
   std::uint8_t status =
       0;  // Conditional store result, independent of the data width.
@@ -344,6 +357,9 @@ struct Operation {
   }
   bool ReadsMemory() const {
     return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad;
+  }
+  bool NoDataResult() const {
+    return op == Op::kStore || (op == Op::kAtomic && memory.discard_result);
   }
   bool ConditionalStore() const { return op == Op::kStore && memory.exclusive; }
   bool WritesMemory() const { return op == Op::kStore || op == Op::kAtomic; }
