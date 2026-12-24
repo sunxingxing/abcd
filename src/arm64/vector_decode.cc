@@ -36,6 +36,7 @@ enum class VectorForm {
   kFloatSign,
   kFloatRoot,
   kFloatRound,
+  kFloatInteger,
   kFloatLimitedRound,
   kFullWidthShift,
   kNarrow,
@@ -80,6 +81,14 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0x9ffffc00, 0x0ef8f800, VectorForm::kFloatSign},
     {0xbfbffc00, 0x2ea1f800, VectorForm::kFloatRoot},
     {0xbffffc00, 0x2ef9f800, VectorForm::kFloatRoot},
+    {0x9f3fec00, 0x0e21a800, VectorForm::kFloatInteger},
+    {0x9fbfec00, 0x0e21c800, VectorForm::kFloatInteger},
+    {0x9f7fec00, 0x0e79a800, VectorForm::kFloatInteger},
+    {0x9fffec00, 0x0e79c800, VectorForm::kFloatInteger},
+    {0xdf3fec00, 0x5e21a800, VectorForm::kFloatInteger},
+    {0xdfbfec00, 0x5e21c800, VectorForm::kFloatInteger},
+    {0xdf7fec00, 0x5e79a800, VectorForm::kFloatInteger},
+    {0xdfffec00, 0x5e79c800, VectorForm::kFloatInteger},
     {0x9f3fec00, 0x0e218800, VectorForm::kFloatRound},
     {0x9f7fec00, 0x0e798800, VectorForm::kFloatRound},
     {0x9fbfec00, 0x0e21e800, VectorForm::kFloatLimitedRound},
@@ -756,12 +765,20 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     return RoundedProduct(op, w & (1u << 11), pc, features);
   }
   if (form == VectorForm::kFloatSign || form == VectorForm::kFloatRoot ||
-      form == VectorForm::kFloatRound ||
+      form == VectorForm::kFloatInteger || form == VectorForm::kFloatRound ||
       form == VectorForm::kFloatLimitedRound) {
     const bool half = w & (1u << 19);
     op.element_bits = half ? 16 : (w & (1u << 22)) ? 64 : 32;
     if (!q && op.element_bits == 64) return unknown;
-    if (form == VectorForm::kFloatSign) {
+    if (form == VectorForm::kFloatInteger) {
+      if (scalar) op.bits = op.element_bits;
+      const unsigned code = (w >> 12) & 15;
+      const auto rounding = code == 12
+                                ? native::Rounding::kNearestAway
+                                : static_cast<native::Rounding>(
+                                      ((code & 1) << 1) | ((w >> 23) & 1));
+      SetIntegerConversion(op, code == 13, u, op.element_bits, 0, rounding);
+    } else if (form == VectorForm::kFloatSign) {
       op.op = u ? Op::kFloatNegate : Op::kFloatAbs;
     } else if (form == VectorForm::kFloatRoot) {
       op.op = Op::kFloatSquareRoot;
@@ -800,6 +817,15 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     const bool odd = w & (1u << 11);
     if (element >= width) return unknown;
     if (scalar) op.bits = element;
+    if ((!odd && code == 14) || (odd && code == 15)) {
+      if (element < 16) return unknown;
+      if (element == 16 && !features.fp16)
+        return native::Failure{pc, "requires_fp16"};
+      op.element_bits = element;
+      SetIntegerConversion(op, code == 14, u, element, 2 * element - imm,
+                           native::Rounding::kZero);
+      return op;
+    }
     if (!odd && (code == 7 || (code == 6 && u))) {
       op.op = code == 6 ? Op::kSaturatingShiftToUnsigned : Op::kSaturatingShift;
       op.unsigned_integer = code == 7 && u;

@@ -166,7 +166,7 @@ struct ScalarFloat {
 
   template <unsigned Width, bool Unsigned, class State>
   static Word FromInteger(State& s, Word value, unsigned scale) {
-    static_assert(Width == 32 || Width == 64);
+    static_assert(Width == 16 || Width == 32 || Width == 64);
     constexpr Word mask = ~Word{0} >> (64 - Width);
     value &= mask;
     if (!value) return 0;
@@ -181,7 +181,7 @@ struct ScalarFloat {
 
   template <unsigned Width, bool Unsigned, class State>
   static Word ToInteger(State& s, Word value, unsigned scale, unsigned mode) {
-    static_assert(Width == 32 || Width == 64);
+    static_assert(Width == 16 || Width == 32 || Width == 64);
     constexpr Word mask = ~Word{0} >> (64 - Width);
     constexpr Word minimum_bits = Unsigned ? 0 : Word{1} << (Width - 1);
     constexpr Word maximum_bits = mask ^ minimum_bits;
