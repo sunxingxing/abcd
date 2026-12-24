@@ -277,6 +277,30 @@ void TestRegisterExitEdges() {
   }
 }
 
+void TestScalarBindings() {
+  constexpr native::RegisterRoles roles{30, 18, 19, 29, 31, 32, 29};
+  std::array<native::Point, 4> graph{};
+  graph[0].operation.emplace(Op::kAdd, 32, 0, 1, 0);
+  graph[1].operation.emplace(Op::kXor, 64, 1, 0, 0);
+  graph[2].operation.emplace(Op::kSub, 64, 0, 1, 0);
+  graph[3].operation.emplace(Op::kReturn, 64);
+  auto plan = native::PlanScalarLocals(graph, roles);
+  CHECK(plan.size() == graph.size() && plan[0].local && !plan[1].local);
+  CHECK(plan[1].left == 1 && plan[1].right == 1);
+  CHECK(plan[2].left == 0 && plan[2].right == 1 && !plan[2].local);
+  graph[1].leader = 1;
+  CHECK(native::PlanScalarLocals(graph, roles).empty());
+  graph[1].leader = 0;
+  graph[1].operation->flags = true;
+  CHECK(native::PlanScalarLocals(graph, roles).empty());
+  graph[1].operation->flags = false;
+  for (auto boundary : {Op::kLoad, Op::kStore, Op::kCall, Op::kInsert,
+                        Op::kConditional, Op::kDataMemoryBarrier}) {
+    graph[1].operation->op = boundary;
+    CHECK(native::PlanScalarLocals(graph, roles).empty());
+  }
+}
+
 void TestPermutationShape() {
   constexpr native::RegisterRoles roles{30, 18, 19, 29, 31, 32, 29};
   native::Flow flow;
@@ -981,6 +1005,7 @@ int main() {
   TestSharedReturnPath();
   TestJoinOwnership();
   TestRegisterExitEdges();
+  TestScalarBindings();
   TestPermutationShape();
   TestDataRanges();
   TestChecksums();

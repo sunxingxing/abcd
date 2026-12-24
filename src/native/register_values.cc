@@ -812,6 +812,68 @@ class RegisterValues {
 };
 }  // namespace
 
+std::vector<ScalarBinding> PlanScalarLocals(std::span<const Point> graph,
+                                           const RegisterRoles& roles) {
+  // In a single straight-line block the instruction ordinal already is the
+  // definition identity. Reuse the SSA transfer contract without allocating
+  // a second graph. All architectural registers are live at the return.
+  if (graph.size() < 3 || graph.size() > UINT32_MAX || !roles.Valid() ||
+      roles.size > 32 || !graph.back().operation ||
+      graph.back().operation->op != Op::kReturn)
+    return {};
+  std::vector<ScalarBinding> plan;
+  std::uint32_t overwritten = 0, read = 0;
+  for (auto i = graph.size() - 1; i-- > 0;) {
+    if (!graph[i].operation || graph[i].leader) return {};
+    const auto& op = *graph[i].operation;
+    // Only explicit binary operands and constants. Hidden reads of Rd,
+    // flags, a third operand or a different register bank need separate uses.
+    switch (op.op) {
+      case Op::kConstant:
+      case Op::kAdd:
+      case Op::kSub:
+      case Op::kOr:
+      case Op::kAnd:
+      case Op::kXor:
+      case Op::kAndNot:
+      case Op::kOrNot:
+      case Op::kXorNot:
+      case Op::kLsl:
+      case Op::kLsr:
+      case Op::kAsr:
+      case Op::kRor:
+        break;
+      default:
+        return {};
+    }
+    if (op.dst >= roles.size || op.dst == roles.zero || op.flags ||
+        ProjectEffects(op).abrupt != ir::Completion::kImpossible)
+      return {};
+    const auto inputs = ScalarTransfer::Describe(op, roles);
+    if (!inputs) return {};
+    const auto bit = std::uint32_t{1} << op.dst;
+    if (overwritten & read & bit) {
+      if (plan.empty()) plan.resize(graph.size());
+      plan[i].local = true;
+    }
+    overwritten |= bit;
+    read &= ~bit;
+    for (unsigned j = 0; j < inputs->count; ++j)
+      read |= std::uint32_t{1} << inputs->inputs[j];
+  }
+  if (plan.empty()) return {};
+  std::array<std::uint32_t, 32> current{};
+  for (std::size_t i = 0; i + 1 < graph.size(); ++i) {
+    const auto& op = *graph[i].operation;
+    if (op.op != Op::kConstant) {
+      plan[i].left = current[op.left];
+      if (!op.immediate) plan[i].right = current[op.right];
+    }
+    current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
+  }
+  return plan;
+}
+
 RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                                  std::optional<CallDomain> calls) {
   if (!roles.Valid() || roles.size > 32) return {};
