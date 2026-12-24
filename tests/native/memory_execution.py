@@ -306,6 +306,20 @@ def execute():
         # Closed loop, one static load and store even when executed repeatedly.
         "sub sp,sp,#16\nmov x9,#3\n1: str x0,[sp]\nldr x2,[sp]\nsub x9,x9,#1\ncbnz x9,1b\nadd sp,sp,#16",
     ])
+    address_start = len(bodies)
+    bodies.extend([
+        "str x0,[x3,x2]\nldr x1,[x3]",
+        # The two ABI slots contain the same address. Never infer no-alias.
+        "str x1,[x3]\nldr x0,[x4]",
+        "cbz x0,1f\nstr x0,[x3]\nb 2f\n1: str x1,[x3]\n2: ldr x2,[x3]",
+        "mov x9,#2\n1: str x0,[x3]\nsub x9,x9,#1\ncbnz x9,1b",
+        # A late predecessor and a backedge must revoke earlier observations.
+        "cbz x0,1f\nadd x3,x3,#8\n1: str x1,[x3]",
+        "mov x9,#2\n1: str x1,[x3],#8\nsub x9,x9,#1\ncbnz x9,1b",
+        "str x0,[x3],#8\nldr x1,[x3]",
+        "mov x3,x4\nldr x0,[x3]",
+        "sub sp,sp,#16\nmov x3,sp\nstr x1,[x3]\nldr x0,[x3]\nadd sp,sp,#16\nmov x3,x4",
+    ])
     root = cli.root
     # Seed the backing bytes outside each measured function. A load cannot
     # hide an incorrect store, and a missing write differs from initial data.
@@ -398,6 +412,27 @@ def execute():
         assert text.count("s.load_le<") == 1 and view+"s.load_le<" in text, text
         if "sxtw" in body:
             assert "u64(int(s.x2))" in text, text
+    def address(reg, read=False, write=False, indexed=False):
+        return dict(register=reg, read=read, write=write, indexed=indexed)
+    expected_addresses = [
+        [address(3, True, True, True)],
+        [address(3, write=True), address(4, read=True)],
+        [address(3, read=True, write=True)],
+        [address(3, write=True)],
+        [], [], [], [], [],
+    ]
+    assert address_start + len(expected_addresses) == isolated
+    for i, facts in enumerate(expected_addresses, address_start):
+        assert rows[i].get("address_inputs", []) == facts, (bodies[i], rows[i])
+        text = (root/"memory-out"/rows[i]["source"]).read_text()
+        assert text.count("const u64 address") == len(facts), text
+        for item in facts:
+            name = "address"+str(item["register"])
+            assert text.count(name) >= 2, text
+    post = bodies.index("ldr x0,[x3],#-8")
+    assert rows[post]["address_inputs"] == [address(3, read=True)]
+    text = check_slots(post, [])
+    assert text.index("load_le<64>(address3") < text.index("s.x3 = address3 -"), text
     check_slots(3, [slot(-16,64)])
     check_slots(14, [])  # Callee-saved register.
     check_slots(slot_start, [slot(-16,64),slot(-8,32)])

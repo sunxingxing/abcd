@@ -36,12 +36,19 @@ struct FrameSlot {
   unsigned bits;
   std::size_t loads, stores;
 };
+// A use as an address at every observed memory-base read of the ABI slot.
+// This does not prove an object type, disjointness or a host pointer.
+struct AddressInputs {
+  std::uint32_t reads = 0, writes = 0, indexed = 0;
+  std::uint32_t Registers() const { return reads | writes; }
+};
 struct Source {
   std::string text;
   std::size_t instructions;
   std::size_t cleanup_calls = 0;
   ScalarInterface scalar{};
   std::vector<FrameSlot> frame_slots{};
+  AddressInputs addresses{};
 };
 using Result = std::variant<Source, Failure>;
 struct Description {

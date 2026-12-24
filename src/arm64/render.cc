@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <algorithm>
+#include <bit>
 #include <utility>
 
 #include "abcd/arm64/decode.h"
@@ -879,10 +880,18 @@ string SlotAddress(std::int64_t offset) {
          "_address";
 }
 
+string InputAddress(unsigned reg) { return "address" + to_string(reg); }
+
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
-                       std::size_t offset, const native::FrameAccess* slot) {
+                       std::size_t offset, const native::FrameAccess* slot,
+                       std::uint32_t inputs) {
   const auto& access = op.memory;
-  const auto base = access.stack ? string("s.sp") : Reg(op.left, 64);
+  const bool named = inputs && op.AccessesMemory() && op.ReadsAddressBase() &&
+                     op.left < 32 && (inputs & (std::uint32_t{1} << op.left));
+  const auto base = named ? InputAddress(op.left)
+                    : access.stack ? string("s.sp")
+                                   : Reg(op.left, 64);
+  auto writeback = [&] { return named ? Reg(op.left, 64) : base; };
   const bool literal = access.mode == native::AddressMode::kLiteral;
   auto adjusted =
       literal ? ProgramAddress(op, offset) : Adjusted(base, op.displacement);
@@ -918,9 +927,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
         ", abcd::native::StructureLayout::" + layout +
         (load ? ", true" : ", false") + ">(s.vectors, " + to_string(op.dst) +
         ", " + to_string(load ? op.destination_lane : op.source_lane) +
-        ", [&s](unsigned offset" + (load ? ") { return " : ", auto value) { ") +
+        (named ? ", [&s, " + base : ", [&s") + "](unsigned offset" +
+        (load ? ") { return " : ", auto value) { ") +
         call + "; });";
-    if (access.Writeback()) result += "\n  " + base + " = " + adjusted + ";";
+    if (access.Writeback()) result += "\n  " + writeback() + " = " + adjusted + ";";
     return result;
   }
   if (memory.unprivileged_request) call += "_unprivileged";
@@ -999,7 +1009,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     statement = load ? assign(op.dst, call) : call + ";";
   // Keep the faulting access before writeback. Aliasing a writeback
   // register with a transfer register was ruled out by the decoder.
-  if (access.Writeback()) statement += "\n  " + base + " = " + adjusted + ";";
+  if (access.Writeback()) statement += "\n  " + writeback() + " = " + adjusted + ";";
   return statement;
 }
 
@@ -1188,6 +1198,10 @@ native::Result Render(const native::StructuredFunction& function) {
     if (scalar.inputs & (std::uint32_t{1} << scalar.result_register))
       declaration += " = input" + to_string(scalar.result_register);
     emit(declaration + ";\n");
+  }
+  for (auto mask = plan.addresses.Registers(); mask; mask &= mask - 1) {
+    const unsigned reg = std::countr_zero(mask);
+    emit("  const u64 " + InputAddress(reg) + " = " + Reg(reg, 64) + ";\n");
   }
   for (const auto& slot : plan.frame.slots)
     emit("  const auto " + SlotAddress(slot.offset) + " = " +
@@ -1508,7 +1522,8 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto it =
           std::ranges::lower_bound(accesses, i, {}, &native::FrameAccess::site);
       const auto* slot = it != accesses.end() && it->site == i ? &*it : nullptr;
-      emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot) + "\n");
+      emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot,
+                                   plan.addresses.Registers()) + "\n");
       continue;
     }
     if (o.op == Op::kRelativeAddress) {

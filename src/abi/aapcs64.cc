@@ -230,6 +230,8 @@ native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {
     return {false, "inconsistent_stack_join"};
   bool changed = (incoming.dirty & ~previous.dirty) != 0;
   previous.dirty |= incoming.dirty;
+  changed |= (previous.entry_inputs & ~incoming.entry_inputs) != 0;
+  previous.entry_inputs &= incoming.entry_inputs;
   const auto coverage = previous.initialized.Join(incoming.initialized);
   if (!coverage.failure.empty()) return coverage;
   changed |= coverage.changed;
@@ -378,6 +380,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   };
   const unsigned count = structure ? op.register_count : 1;
   auto write = [&](unsigned id, Offset from, bool reload) -> std::string_view {
+    if (id < 32) state.entry_inputs &= ~(std::uint32_t{1} << id);
     if (id == roles.platform) return "platform_register_modified";
     if (!protected_id(id)) return {};
     const auto bit = std::uint64_t{1} << id;
@@ -400,6 +403,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
          (state.slots->origins.begin()->first < state.offset ||
           state.slots->origins.rbegin()->first > -8)))
       return "invalid_call_frame";
+    state.entry_inputs = 0;  // X0-X7 are caller-saved.
     return write(roles.link, 0, false);
   }
   if (access.Writeback() && !access.stack) {

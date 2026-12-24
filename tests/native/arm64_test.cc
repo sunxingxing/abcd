@@ -1007,6 +1007,23 @@ void TestCallIndex() {
   constexpr auto solve = native::detail::Solve<abi::Aapcs64>;
   auto isolated = native::Recover<abi::Aapcs64>(call, target);
   CHECK(std::get<Failure>(isolated).reason == "unresolved_call");
+  // Only the X3 load precedes the call. A private-write proof does not
+  // preserve incoming X4, even when the particular leaf just returns.
+  constexpr std::uint8_t around[] = {
+      0xfe, 0x0f, 0x1f, 0xf8, 0x60, 0, 0x40, 0xf9, 4, 0, 0, 0x94,
+      0x80, 0, 0x40, 0xf9, 0xfe, 0x07, 0x41, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+  {
+    Function pair[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, around, {}},
+        {VirtualAddress{24}, Evidence::kDefinedFunction, {}, ret, {}}};
+    const native::CallIndex index(pair, native::AddressModel::kFixed, target, solve);
+    for (unsigned run = 0; run < 2; ++run) {
+      const auto caller = std::get<Source>(index.Recover(0));
+      CHECK(caller.addresses.reads == (1u << 3) && !caller.addresses.writes);
+      CHECK(caller.text.find("load_le<64>(address3,") != std::string::npos);
+      CHECK(caller.text.find("load_le<64>(s.x4,") != std::string::npos);
+    }
+  }
   // Two simultaneous readers must see the same scalar proof on the cold
   // and cached paths. A bare tail can forward the contract through a chain.
   constexpr std::uint8_t tail[] = {4, 0, 0, 0x14};  // b .+16
