@@ -144,6 +144,26 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
   const bool fixed = form == FloatingForm::kFixed;
   if (type != 2 && (fixed || form == FloatingForm::kIntegerOrTransfer)) {
     const unsigned kind = m & ~1u;
+    // Mixed-width scalar conversions keep both operands in the vector
+    // register file. Equal widths belong to a separate SIMD encoding.
+    if (!fixed && (kind == 10 || kind == 18 || kind == 20 || kind == 22 ||
+                   kind == 26 || kind == 28)) {
+      if (bits == scalar_bits) return fail("unknown_encoding");
+      if (!features.fprcvt) return fail("requires_fprcvt");
+      using native::Rounding;
+      const auto rounding = kind == 10   ? Rounding::kNearestEven
+                            : kind == 18 ? Rounding::kPositive
+                            : kind == 20 ? Rounding::kNegative
+                            : kind == 22 ? Rounding::kZero
+                            : kind == 26 ? Rounding::kNearestAway
+                                         : Rounding::kCurrent;
+      const bool from_integer = kind == 28;
+      op.bits = from_integer ? scalar_bits : bits;
+      op.left_view = op.data_view = RegisterView::kVectorLow;
+      SetIntegerConversion(op, from_integer, m & 1,
+                           from_integer ? bits : scalar_bits, 0, rounding);
+      return op;
+    }
     const bool from_integer = kind == 2;
     const bool to_integer =
         kind == 24 ||

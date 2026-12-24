@@ -150,4 +150,4 @@ def verify(compiler):
                  "-c", "lsui.cc", "-o", "lsui-host.o")
         cli.call(compiler, "lsui-host.o", "-o", "lsui-host")
         cli.call(cli.root/"lsui-host")
-        cli.record_differential("lsui.o", rows, off, 2, host_callback=True)
+        cli.record_differential("lsui.o", rows, off, 2, oracle="callback")

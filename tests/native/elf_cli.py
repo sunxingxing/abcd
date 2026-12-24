@@ -49,7 +49,7 @@ def conversion_word(words, to_integer):
 
 
 def record_differential(obj, rows, baseline, executions, *, branch=False,
-                        decisions=(), conversions=None, host_callback=False):
+                        decisions=(), conversions=None, oracle=None):
     """Join the executed probes to assembler words without trusting abcd offsets."""
     output = os.environ.get("ABCD_ARM64_EVIDENCE")
     if not output:
@@ -95,8 +95,7 @@ def record_differential(obj, rows, baseline, executions, *, branch=False,
             word, end = struct.unpack_from("<II", text, start)
             assert end == 0xd65f03c0
         cases.append(dict(word=word, probe=name, executions=executions,
-                          byte_order=order, oracle="callback" if host_callback else
-                          "integer_model" if branch else "qemu",
+                          byte_order=order, oracle=oracle or ("integer_model" if branch else "qemu"),
                           disabled=off.get("refused")))
         if conversion is not None:
             cases[-1]["transfer"] = "to_integer" if conversion else "from_integer"
