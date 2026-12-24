@@ -848,7 +848,7 @@ ret
 .byte 255,255,1,4,4,4,16,0
 """
     outcomes = refusals = 0
-    def export(name, source, failure=None):
+    def export(name, source, failure=None, failure_pc=4):
         nonlocal refusals
         path = prefix+"-"+name
         (cli.root/"pad.S").write_text(source)
@@ -859,7 +859,7 @@ ret
         rows = cli.export(path,path+"-out",3 if failure else 0)
         assert rows[0]["symbol"] == "_start" and rows[0].get("refused") == failure, rows
         if failure:
-            assert "source" not in rows[0] and rows[0]["byte_offset"] == 4, rows
+            assert "source" not in rows[0] and rows[0]["byte_offset"] == failure_pc, rows
             refusals += 1
             return
         return rows, "\n".join((cli.root/(path+"-out")/r["source"]).read_text() for r in rows)
@@ -883,16 +883,19 @@ struct Fault {};
 struct WrongBinding {};
 struct RegisterState {
     struct Unwind { u64 object,selector; };
-    u64 x0=64,x1=0,x2=0,x3=0,x4=0,x19=99,x30=55,sp=128,slot=0;
+    u64 x0=64,x1=0,x2=0,x3=0,x4=0,x19=99,x29=88,x30=55,sp=128,slot=0,fp_slot=0;
     unsigned mode=0,step=0,saves=0;
     bool z=false;
     const Unwind* original=nullptr;
     template<unsigned bits> void store_le(u64 address,u64 value,bool stack,bool tag) {
         assert(bits==64 && stack);
         if (!step) {
-            assert(address==112 && tag && value==55);
+            assert(address==(FP ? 96 : 112) && tag && value==55);
             slot=value;
             step=1;
+        } else if (FP && step==1) {
+            assert(address==104 && value==88 && !tag);
+            fp_slot=value;
         } else {
             assert(step==2 && address==120 && !tag);
             if (value==99) { assert(SAVES && !saves); ++saves; return; }
@@ -902,30 +905,32 @@ struct RegisterState {
         }
     }
     template<unsigned bits> u64 load_le(u64 address,bool stack,bool tag) {
-        assert(bits==64 && tag && step==1);
+        assert(bits==64 && (tag || (FP && stack && address==104)) && step==1);
         if(stack) {
-            assert(address==112);
+            if (FP && address==104) return fp_slot;
+            assert(address==(FP ? 96 : 112));
             return slot;
         }
         if (SECOND && x30==START+8 && (mode==0 || mode==5)) {
             assert(address==64);
             return 64;
         }
-        assert(address==64 && x30==START+(SECOND && (mode==0 || mode==5) ? 12 : 8));
+        assert(address==64 && x30==START+(SECOND && (mode==0 || mode==5) ? 12 : (FP ? 16 : 8)));
         if(mode==2) throw Fault{};
         if(mode) throw Unwind{101,mode==5 ? 0ull : 3ull};
         return 77;
     }
     void enter_cleanup(const Unwind& token,u64 landing,u64 destination) {
-        assert(step==1 && sp==112 && destination==RESUME);
-        assert(landing==START+(SECOND ? (mode==5 ? SECOND : 20) : 16));
+        assert(step==1 && sp==(FP ? 96 : 112) && destination==RESUME);
+        assert(!FP || (x29==112 && fp_slot==88));
+        assert(landing==START+(SECOND ? (mode==5 ? SECOND : 20) : (FP ? 28 : 16)));
         if(mode==3) throw WrongBinding{};
         original=&token;
         step=2;
     }
     void prepare_resume(const Unwind& token,u64 destination) {
         assert(step==3 && &token==original && x0==101 && x1==token.selector && x2==EXPECTED);
-        assert(x30==START+LINK && destination==RESUME && slot==55 && sp==112);
+        assert(x30==START+LINK && destination==RESUME && slot==55 && sp==(FP ? 96 : 112));
         step=4;
     }
 };
@@ -940,7 +945,7 @@ int main() {
         state.mode=mode;
         try {
             function_0(state);
-            assert(mode==0 && state.step==1 && state.sp==128 && state.x30==55 && state.x0==77);
+            assert(mode==0 && state.step==1 && state.sp==128 && state.x30==55 && state.x29==88 && state.x0==77);
         } catch(const RegisterState::Unwind& ex) {
             assert((mode==1 || mode==5) && state.step==4 && state.original==&ex);
         } catch(const Fault&) {
@@ -951,17 +956,43 @@ int main() {
     }
 }
 """
-    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)", second=0, saves=0):
+    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)", second=0, saves=0, fp=False):
         nonlocal outcomes
         source = (host.replace("START",str(entries[0]["va"])).replace("RESUME",str(entries[3]["va"]))
                   .replace("EXPECTED",expected).replace("LINK",link).replace("SECOND",str(second))
-                  .replace("SAVES",str(saves)))
+                  .replace("SAVES",str(saves)).replace("FP",str(int(fp))))
         (cli.root/"pad.cc").write_text(source + code + driver.replace("MODES",str(modes)))
         cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","pad.cc","-o","pad-host.o")
         cli.call(sys.argv[2],"pad-host.o","-o","pad-host")
         cli.call("./pad-host")
         outcomes += modes
     execute(rows,body,"28",5)
+    # X29 is sixteen bytes above the current SP. The saved X29 is
+    # the caller's register, not the current frame address.
+    framed = (program.replace("str x30,[sp,#-16]!", "str x30,[sp,#-32]!\nstr x29,[sp,#8]\nadd x29,sp,#16")
+              .replace(".cfi_def_cfa_offset 16\n.cfi_offset 30,-16",
+                       ".cfi_def_cfa 29,16\n.cfi_offset 30,-32\n.cfi_offset 29,-24")
+              .replace("ldr x30,[sp],#16","ldr x29,[sp,#8]\nldr x30,[sp],#32")
+              .replace("str x2,[sp,#8]","str x2,[sp,#24]").replace("4,4,16,0","12,4,28,0"))
+    entries,code = export("frame_pointer",framed)
+    execute(entries,code,"40",expected="(mode==5 ? 101ull : 104ull)",fp=True)
+    for name,definition in [("constant","mov x29,#112"),("wrong_depth","mov x29,sp")]:
+        export(name,framed.replace("add x29,sp,#16",definition),"unverified_unwind_frame",12)
+    for name,other in [("same_origin","add x29,sp,#16"),("mixed_origin","mov x29,sp")]:
+        joined = framed.replace("bl worker","cbz x0,1f\n"+other+"\n1: bl worker").replace("12,4,28,0","20,4,36,0")
+        export(name,joined,None if name=="same_origin" else "unverified_unwind_frame",20)
+    indirect = framed.replace("bl worker","adr x9,worker\nblr x9").replace("12,4,28,0","16,4,32,0")
+    export("sealed_frame",indirect)
+    # The two calls use SP rules. Only the shared landing requires X29.
+    # The first callee preserves the origin, but an intervening write
+    # must withdraw the shared proof even when both call rows are valid.
+    multi = (framed.replace(".cfi_def_cfa 29,16",".cfi_def_cfa 31,32")
+             .replace(".Lcleanup:",".Lcleanup:\n.cfi_def_cfa 29,16")
+             .replace("bl worker","bl worker\nnop\nbl worker")
+             .replace("12,4,28,0","12,12,36,0"))
+    entries,code = export("shared_origin",multi)
+    assert entries[0]["cleanup_calls"]==2 and code.count("s.enter_cleanup(")==1,code
+    export("lost_origin",multi.replace("nop","mov x29,sp"),"unmodeled_exception_cleanup",12)
     # A real saved-register rule can be introduced and retired inside
     # the cleanup. A contradictory row is harmless only if unreachable.
     save = "str x19,[sp,#8]\n.cfi_offset 19,-8\nadd x2,x0,x1\n.cfi_restore 19"

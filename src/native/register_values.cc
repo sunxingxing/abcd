@@ -194,7 +194,9 @@ class RegisterValues {
       auto expected = Kind::kExact;
       if (read.purpose == Purpose::kCallTarget && !calls_->fixed)
         expected = Kind::kRelative;
-      if (read.purpose == Purpose::kFrameBase) expected = Kind::kFrame;
+      if (read.purpose == Purpose::kFrameBase ||
+          read.purpose == Purpose::kUnwindFrame)
+        expected = Kind::kFrame;
       if (fact.kind == expected)
         result.reads.push_back({read.instruction, fact.bits, read.purpose});
     }
@@ -212,6 +214,7 @@ class RegisterValues {
           tracked_.Add(op.left);
       }
     }
+    if (flow_.unwind_frame) tracked_.Add(roles_.frame);
     if (tracked_.Empty() && !flow_.TrackBases()) return;
     std::array<RegisterSet, detail::location_count> dependencies{};
     for (const auto& point : flow_.graph) {
@@ -307,6 +310,9 @@ class RegisterValues {
       if (!point.operation) continue;
       if (point.leader) block = static_cast<Id>(point.leader);
       const auto& op = *point.operation;
+      if (flow_.unwind_frame && op.op == Op::kCall)
+        reads_.push_back(
+            {i, ReadValue(block, roles_.frame), Purpose::kUnwindFrame});
       const bool indirect = flow_.TrackBases() && ReadsBase(op);
       if (indirect)
         reads_.push_back({i, ReadValue(block, op.left), Purpose::kFrameBase});

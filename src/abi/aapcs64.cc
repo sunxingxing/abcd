@@ -53,13 +53,21 @@ void Aapcs64::State::Invalidate(Offset start, Offset end) {
 
 bool Aapcs64::VerifyUnwind(const State& state,
                            const native::RegisterRoles& roles,
-                           const artifact::FrameRow& row) {
+                           const artifact::FrameRow& row,
+                           std::optional<std::uint64_t> frame_origin) {
   // At the call instruction the incoming link is about to be replaced.
   // Even a currently clean LR must be recoverable from its saved slot.
-  if (row.base != 31 || row.displacement < 0 ||
-      state.offset != -row.displacement || state.offset % 16 ||
-      roles.link != 30)
+  if (row.displacement < 0 || state.offset % 16 || roles.link != 30)
     return false;
+  // The canonical frame address is the entry SP. A saved incoming X29
+  // proves preservation, not the location of the current frame pointer.
+  if (row.base == 31) {
+    if (state.offset != -row.displacement) return false;
+  } else if (row.base != roles.frame || !frame_origin ||
+             *frame_origin != static_cast<std::uint64_t>(-row.displacement) ||
+             -row.displacement < state.offset) {
+    return false;
+  }
   auto required = state.dirty | (std::uint64_t{1} << roles.link);
   std::uint64_t seen = 0;
   for (const auto& save : row.saves) {
@@ -78,7 +86,8 @@ bool Aapcs64::VerifyUnwind(const State& state,
 
 bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
                             const native::CleanupPath& path,
-                            artifact::ByteOrder order) {
+                            artifact::ByteOrder order,
+                            std::optional<std::uint64_t> frame_origin) {
   // Phase two installs the exception object and selector. The incoming
   // volatile registers, flags and link are not normal call results.
   state.dirty |= std::uint64_t{1} << roles.link;
@@ -106,7 +115,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
     // Recheck the incoming state even when the unwind rules are unchanged.
     if (index >= path.first_machine) {
       row = path.FrameAt(index, row);
-      if (!row || !VerifyUnwind(current.frame, roles, *row))
+      if (!row || !VerifyUnwind(current.frame, roles, *row, frame_origin))
         return "cleanup_frame";
     }
     auto available = [&](unsigned id) {
@@ -144,7 +153,9 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
           return "cleanup_operand";
         [[fallthrough]];
       case Op::kConstant:
-        if (!op.dst || (op.dst >= 18 && op.dst != roles.zero))
+        // The caller's frame origin stays valid throughout this cleanup.
+        if (!op.dst || op.dst == roles.frame ||
+            (op.dst >= 18 && op.dst != roles.zero))
           return "cleanup_destination";
         current.defined |= std::uint32_t{1} << op.dst;
         current.flags |= op.flags;

@@ -27,10 +27,12 @@ struct Aapcs64 {
   static State Entry() { return {}; }
   static bool VerifyCleanup(State state, const native::RegisterRoles& roles,
                             const native::CleanupPath& path,
-                            artifact::ByteOrder order);
+                            artifact::ByteOrder order,
+                            std::optional<std::uint64_t> frame_origin);
   static bool VerifyUnwind(const State& state,
                            const native::RegisterRoles& roles,
-                           const artifact::FrameRow& row);
+                           const artifact::FrameRow& row,
+                           std::optional<std::uint64_t> frame_origin);
   static native::JoinResult Join(State& previous, const State& incoming);
   static std::string_view Transfer(
       const native::Operation& operation, const native::RegisterRoles& roles,
