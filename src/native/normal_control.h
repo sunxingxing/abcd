@@ -17,7 +17,8 @@ enum class NormalTransfer : unsigned char {
   kJump,
   kBranch,
   kReturn,
-  kTailCall
+  kTailCall,
+  kResume
 };
 using Block = ir::BasicBlock<std::size_t, NormalTransfer, std::size_t>;
 
@@ -142,6 +143,8 @@ class NormalControl {
       const auto op = p.operation->op;
       if (op == Op::kReturn)
         block.transfer = NormalTransfer::kReturn;
+      else if (op == Op::kResume)
+        block.transfer = NormalTransfer::kResume;
       else if (op == Op::kTailCall)
         block.transfer = NormalTransfer::kTailCall;
       else if (op == Op::kBranch)
@@ -153,7 +156,8 @@ class NormalControl {
     for (auto& block : blocks) {
       const auto next = block.first_instruction + block.instruction_count;
       const auto kind = block.transfer;
-      if (kind == NormalTransfer::kReturn || kind == NormalTransfer::kTailCall)
+      if (kind == NormalTransfer::kReturn ||
+          kind == NormalTransfer::kTailCall || kind == NormalTransfer::kResume)
         continue;
       if (kind != NormalTransfer::kFallthrough) {
         const auto target = points_[next - 1].target;

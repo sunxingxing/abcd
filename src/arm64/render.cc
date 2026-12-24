@@ -884,7 +884,7 @@ string Assignment(const Operation& o) {
 
 native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
-  const auto& [graph, plan, count, order, cleanups] = function;
+  const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
   const auto& layout = plan.points;
   string body;
   std::size_t indent = 0;
@@ -904,11 +904,31 @@ native::Result Render(const native::StructuredFunction& function) {
       lines.remove_prefix(newline + 1);
     }
   };
+  if (cleanups) {
+    // One lexical scope per landing point also keeps residual labels local.
+    for (const auto& [offset, path] : cleanups->paths) {
+      const auto landing = path.landing;
+      auto nested = Render(
+          {path.graph, path.layout, path.instructions, order, nullptr, &path});
+      if (auto* failure = std::get_if<Failure>(&nested)) return *failure;
+      emit("  const auto cleanup_" + to_string(landing) +
+           " = [&s](const RegisterState::Unwind& unwind) {\n"
+           "    s.enter_cleanup(unwind, " +
+           Constant(landing, 64) + ", " + Constant(path.resume, 64) +
+           ");\n"
+           "    s.x0 = unwind.object;\n    s.x1 = unwind.selector;\n");
+      indent += 2;
+      emit(std::get<Source>(nested).text);
+      indent -= 2;
+      emit("  };\n");
+    }
+  }
   std::size_t range = 0, end = plan.ranges.empty() ? graph.size() : 0;
   for (std::size_t i = 0;; ++i) {
     while (i == end) {
       if (range == plan.ranges.size())
-        return Source{std::move(body), count, cleanups ? cleanups->size() : 0};
+        return Source{std::move(body), count,
+                      cleanups ? cleanups->edges.size() : 0};
       const auto& part = plan.ranges[range++];
       if (part.kind == native::LayoutRange::Kind::kBlock) {
         i = part.first;
@@ -1022,8 +1042,8 @@ native::Result Render(const native::StructuredFunction& function) {
            ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
       const native::CleanupPath* cleanup = nullptr;
       if (cleanups) {
-        auto it = cleanups->find(i);
-        if (it != cleanups->end()) cleanup = it->second;
+        auto it = cleanups->edges.find(i);
+        if (it != cleanups->edges.end()) cleanup = it->second;
       }
       if (!cleanup) {
         emit("    " + name + "(s);\n  }\n");
@@ -1032,27 +1052,20 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("    try {\n      " + name +
            "(s);\n"
            "    } catch (const RegisterState::Unwind& unwind) {\n"
-           "      s.enter_cleanup(unwind, " +
-           Constant(cleanup->landing, 64) + ", " +
-           Constant(cleanup->resume, 64) +
-           ");\n"
-           "      s.x0 = unwind.object;\n      s.x1 = unwind.selector;\n");
-      for (const auto& operation : cleanup->body) {
-        if (operation.op == Op::kNop) continue;
-        const auto statement = operation.AccessesMemory()
-                                   ? MemoryStatement(operation, order, 0)
-                                   : Assignment(operation);
-        if (statement.empty())
-          return Failure{point.Word(i) * 4, "missing_cleanup_effect",
-                         artifact::Stage::kRender};
-        emit("      " + statement + "\n");
-      }
-      emit("      s.x30 = " + Constant(cleanup->return_pc, 64) +
+           "      cleanup_" +
+           to_string(cleanup->landing) + "(unwind);\n    }\n  }\n");
+      continue;
+    }
+    if (o.op == Op::kResume) {
+      if (!cleanup_body)
+        return Failure{point.Word(i) * 4, "unexpected_resume",
+                       artifact::Stage::kRender};
+      emit("  s.x30 = " + Constant(o.value, 64) +
            ";\n"
-           "      s.prepare_resume(unwind, " +
-           Constant(cleanup->resume, 64) +
+           "  s.prepare_resume(unwind, " +
+           Constant(cleanup_body->resume, 64) +
            ");\n"
-           "      throw;\n    }\n  }\n");
+           "  throw;\n");
       continue;
     }
     if (o.op == Op::kReturn) {

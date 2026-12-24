@@ -9,7 +9,7 @@
 #include <utility>
 
 #include "abcd/native/address_projection.h"
-#include "abcd/native/control_layout.h"
+#include "abcd/native/recover.h"
 #include "abcd/native/register_access.h"
 
 namespace abcd::abi {
@@ -82,27 +82,54 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
   // Phase two installs the exception object and selector. The incoming
   // volatile registers, flags and link are not normal call results.
   state.dirty |= std::uint64_t{1} << roles.link;
-  std::array<bool, 32> defined{};
-  defined[0] = defined[1] = defined[31] = true;
-  for (unsigned id = 19; id <= 29; ++id) defined[id] = true;
-  auto available = [&](unsigned id) {
-    return id < defined.size() && defined[id];
+  if (!path.row || path.graph.empty() || !VerifyUnwind(state, roles, *path.row))
+    return false;
+  struct LandingState {
+    State frame;
+    std::uint32_t defined;
+    bool flags;
   };
-  if (!path.row || !VerifyUnwind(state, roles, *path.row)) return false;
-  for (const auto& op : path.body) {
+  // Do not propagate volatile register contents or NZCV from the normal
+  // continuation. A use at a join needs a definition on every incoming edge.
+  std::uint32_t inputs = 3u | (std::uint32_t{1} << 31);
+  for (unsigned id = 19; id <= 29; ++id) inputs |= std::uint32_t{1} << id;
+  auto join = [](LandingState& old, const LandingState& next) {
+    auto result = Join(old.frame, next.frame);
+    const auto common = old.defined & next.defined;
+    result.changed |= old.defined != common || (old.flags && !next.flags);
+    old.defined = common;
+    old.flags &= next.flags;
+    return result;
+  };
+  auto transfer = [&](std::size_t, const native::Operation& op,
+                      LandingState& current) -> std::string_view {
+    auto available = [&](unsigned id) {
+      return id < 32 && (current.defined & (std::uint32_t{1} << id));
+    };
     if (!op.GeneralData() || op.element_bits ||
-        op.left_view != native::RegisterView::kGeneral || op.flags)
-      return false;
-    bool assign = false;
+        op.left_view != native::RegisterView::kGeneral)
+      return "cleanup_register_view";
     switch (op.op) {
+      case Op::kResume:
+        return VerifyUnwind(current.frame, roles, *path.row)
+                   ? std::string_view{}
+                   : "cleanup_frame";
       case Op::kNop:
-        break;
+      case Op::kBranch:
+        return {};
+      case Op::kConditional:
+        return current.flags ? std::string_view{} : "cleanup_flags";
+      case Op::kZero:
+      case Op::kNonzero:
+      case Op::kBitClear:
+      case Op::kBitSet:
+        return available(op.left) ? std::string_view{} : "cleanup_condition";
       case Op::kStore:
         if (!op.memory.stack ||
             op.memory.mode != native::AddressMode::kOffset ||
             op.memory.exclusive || !available(op.dst) ||
             (op.memory.pair && !available(op.memory.second)))
-          return false;
+          return "cleanup_store";
         break;
       case Op::kAdd:
       case Op::kSub:
@@ -110,24 +137,25 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
       case Op::kOr:
       case Op::kXor:
         if (!available(op.left) || (!op.immediate && !available(op.right)))
-          return false;
+          return "cleanup_operand";
         [[fallthrough]];
       case Op::kConstant:
-        assign = true;
+        if (!op.dst || (op.dst >= 18 && op.dst != roles.zero))
+          return "cleanup_destination";
+        current.defined |= std::uint32_t{1} << op.dst;
+        current.flags |= op.flags;
         break;
       default:
-        return false;
-    }
-    if (assign) {
-      // X0 must still be the original exception at the resume call.
-      if (!op.dst || op.dst >= 18) return false;
-      defined[op.dst] = true;
+        return "cleanup_operation";
     }
     bool local = true;
-    if (!Transfer(op, roles, state, &local, order).empty() || !local)
-      return false;
-  }
-  return VerifyUnwind(state, roles, *path.row);
+    auto failure = Transfer(op, roles, current.frame, &local, order);
+    if (!local) return "cleanup_escape";
+    return failure;
+  };
+  return !native::detail::Propagate(
+      path, LandingState{std::move(state), inputs, false}, join, transfer,
+      artifact::Stage::kCallingConvention);
 }
 
 native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {

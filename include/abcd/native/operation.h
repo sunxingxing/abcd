@@ -101,6 +101,8 @@ enum class Op {
   kRor,
   kCall,
   kTailCall,
+  // Verified non-returning unwind transfer. value holds its physical link.
+  kResume,
   kBranch,
   kZero,
   kNonzero,

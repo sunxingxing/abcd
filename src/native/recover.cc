@@ -201,7 +201,7 @@ std::optional<Failure> DecodeFlow(
   return {};
 }
 
-template <class Graph>
+template <bool StopAtCall, class Graph>
 std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
                                           FlowStorage<Graph>& flow,
                                           const CodeBase& base,
@@ -269,6 +269,9 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
     if (o.op == Op::kCall) {
       flow.calls.push_back(i);
       flow.has_register_targets |= o.register_target;
+      // Exceptional regions have no ordinary successor after the call.
+      // The owner must still verify its destination before accepting it.
+      if constexpr (StopAtCall) continue;
     }
     if (o.op == Op::kReturn) {
       flow.has_exit = true;
@@ -307,6 +310,9 @@ template std::optional<Failure> detail::ExtendFlow(
     artifact::Bytes, Decoder, FlowStorage<std::vector<Point>>&, const CodeBase&,
     std::size_t, std::vector<std::size_t>*);
 template std::optional<Failure> detail::ExtendFlow(
+    artifact::Bytes, Decoder, FlowStorage<detail::DiscoveryGraph>&,
+    const CodeBase&, std::size_t, std::vector<std::size_t>*);
+template std::optional<Failure> detail::ExtendFlow<true>(
     artifact::Bytes, Decoder, FlowStorage<detail::DiscoveryGraph>&,
     const CodeBase&, std::size_t, std::vector<std::size_t>*);
 }  // namespace abcd::native

@@ -70,7 +70,7 @@ std::optional<Failure> ProveRegisterTargets(FlowStorage<Graph>& flow,
 
 // Extend only the newly reachable portion. Existing instruction slots never
 // move. Record splits so the original fallthrough is not lost at a new join.
-template <class Graph>
+template <bool StopAtCall = false, class Graph>
 std::optional<Failure> ExtendFlow(artifact::Bytes code, Decoder decode,
                                   FlowStorage<Graph>& flow,
                                   const CodeBase& base, std::size_t first,
@@ -80,9 +80,8 @@ std::optional<Failure> ExtendFlow(artifact::Bytes code, Decoder decode,
 // withdraw facts and a failed transfer must remain invalid after withdrawal.
 template <bool Growing = false, class State, class Join, class Transfer,
           class Graph>
-std::optional<Failure> Propagate(const FlowStorage<Graph>& flow, State initial,
-                                 Join join, Transfer transfer,
-                                 artifact::Stage stage,
+std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
+                                 Transfer transfer, artifact::Stage stage,
                                  std::vector<std::size_t>* splits = nullptr) {
   graph::BlockFlow<State> propagation(flow.leaders, {0, 0}, std::move(initial));
   auto enqueue = [&](std::size_t index,
@@ -118,7 +117,9 @@ std::optional<Failure> Propagate(const FlowStorage<Graph>& flow, State initial,
           splits->clear();
         }
       }
-      if (operation.op == Op::kReturn || operation.op == Op::kTailCall) break;
+      if (operation.op == Op::kReturn || operation.op == Op::kTailCall ||
+          operation.op == Op::kResume)
+        break;
       if (Branch(operation.op)) {
         if (auto failure = enqueue(point.target, state)) return *failure;
         if (operation.op == Op::kBranch) break;
@@ -131,15 +132,11 @@ std::optional<Failure> Propagate(const FlowStorage<Graph>& flow, State initial,
   }
   return {};
 }
-struct CleanupAnalysis {
-  std::map<std::size_t, CleanupPath> paths;
-  CleanupEdges edges;
-};
 struct CallEffects {
   bool private_writes = true;
   bool no_abrupt = true;
   const artifact::ExceptionTable* table = nullptr;
-  std::unique_ptr<CleanupAnalysis> cleanup;
+  std::unique_ptr<CleanupPlan> cleanup;
   // Only protected calls need an entry. Revisited blocks can revoke it.
   std::unique_ptr<std::map<std::size_t, bool>> frames;
   bool FrameVerified(std::size_t site) const {
@@ -157,6 +154,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                          ? ProveRegisterReads(flow, target.roles)
                          : RegisterFacts{};
   const auto& reads = flow.sealed_reads ? *flow.sealed_reads : local;
+  std::optional<Failure> rejected_cleanup;
   auto transfer = [&](std::size_t i, const Operation& op,
                       typename Policy::State& state) {
     using Purpose = RegisterFacts::Purpose;
@@ -189,8 +187,14 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
             if (edge != edges.end() &&
                 (!verified ||
                  !Policy::VerifyCleanup(state, target.roles, *edge->second,
-                                        target.data_order)))
+                                        target.data_order))) {
               edges.erase(edge);
+              rejected_cleanup =
+                  Failure{pc,
+                          verified ? "unmodeled_exception_cleanup"
+                                   : "unverified_unwind_frame",
+                          artifact::Stage::kControl};
+            }
           }
         }
       }
@@ -201,14 +205,17 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (auto failure = Propagate(flow, Policy::Entry(), Policy::Join, transfer,
                                artifact::Stage::kCallingConvention))
     return *failure;
+  if (rejected_cleanup) return *rejected_cleanup;
   const auto layout = PlanControl(flow.graph);
   std::size_t instructions = flow.instructions;
   if (effects.cleanup) {
-    for (const auto& [offset, path] : effects.cleanup->paths)
-      instructions += path.body.size() + 1;
+    for (auto& [offset, path] : effects.cleanup->paths) {
+      path.layout = PlanControl(path.graph);
+      instructions += path.instructions;
+    }
   }
   return target.render({flow.graph, layout, instructions, target.data_order,
-                        effects.cleanup ? &effects.cleanup->edges : nullptr});
+                        effects.cleanup.get()});
 }
 }  // namespace detail
 

@@ -868,20 +868,21 @@ ret
         "4,4,16,0", "4,8,20,0")
     entries, text = export("shared",shared)
     assert entries[0]["instructions"] == 8 and entries[0]["cleanup_calls"] == 2
-    assert text.count("s.enter_cleanup(") == 2 and text.count("throw;") == 2
-    start = rows[0]["va"]
-    resume = rows[3]["va"]
+    assert text.count("s.enter_cleanup(") == 1 and text.count("throw;") == 1
+    assert text.count("catch (const RegisterState::Unwind&") == 2
     # The test host supplies the installed phase-two context. The ELF
     # symbols are relocation anchors only and never run on the host.
     host = """
 #include <cassert>
 using u64 = unsigned long long;
+using u32 = unsigned;
 struct Fault {};
 struct WrongBinding {};
 struct RegisterState {
     struct Unwind { u64 object,selector; };
     u64 x0=64,x1=0,x2=0,x30=55,sp=128,slot=0;
     unsigned mode=0,step=0;
+    bool z=false;
     const Unwind* original=nullptr;
     template<unsigned bits> void store_le(u64 address,u64 value,bool stack,bool tag) {
         assert(bits==64 && stack);
@@ -890,7 +891,7 @@ struct RegisterState {
             slot=value;
             step=1;
         } else {
-            assert(step==2 && address==120 && !tag && value==104);
+            assert(step==2 && address==120 && !tag && value==EXPECTED);
             if(mode==4) throw Fault{};
             step=3;
         }
@@ -903,7 +904,7 @@ struct RegisterState {
         }
         assert(address==64 && x30==START+8);
         if(mode==2) throw Fault{};
-        if(mode) throw Unwind{101,3};
+        if(mode) throw Unwind{101,mode==5 ? 0ull : 3ull};
         return 77;
     }
     void enter_cleanup(const Unwind& token,u64 landing,u64 destination) {
@@ -913,24 +914,25 @@ struct RegisterState {
         step=2;
     }
     void prepare_resume(const Unwind& token,u64 destination) {
-        assert(step==3 && &token==original && x0==101 && x1==3 && x2==104);
-        assert(x30==START+28 && destination==RESUME && slot==55 && sp==112);
+        assert(step==3 && &token==original && x0==101 && x1==token.selector && x2==EXPECTED);
+        assert(x30==START+LINK && destination==RESUME && slot==55 && sp==112);
         step=4;
     }
 };
-""".replace("START",str(start)).replace("RESUME",str(resume))
+void sub_flags(RegisterState& s,u64 left,u64 right) { s.z=left==right; }
+"""
     if big:
         host = host.replace("_le(", "_be(")
-    host += body + """
+    driver = """
 int main() {
-    for (unsigned mode=0;mode<5;++mode) {
+    for (unsigned mode=0;mode<MODES;++mode) {
         RegisterState state;
         state.mode=mode;
         try {
             function_0(state);
             assert(mode==0 && state.step==1 && state.sp==128 && state.x30==55 && state.x0==77);
         } catch(const RegisterState::Unwind& ex) {
-            assert(mode==1 && state.step==4 && state.original==&ex);
+            assert((mode==1 || mode==5) && state.step==4 && state.original==&ex);
         } catch(const Fault&) {
             assert((mode==2 && state.step==1) || (mode==4 && state.step==2));
         } catch(const WrongBinding&) {
@@ -939,11 +941,37 @@ int main() {
     }
 }
 """
-    (cli.root/"pad.cc").write_text(host)
-    cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","pad.cc","-o","pad-host.o")
-    cli.call(sys.argv[2],"pad-host.o","-o","pad-host")
-    cli.call("./pad-host")
+    def execute(entries, code, link, modes=6):
+        source = (host.replace("START",str(entries[0]["va"])).replace("RESUME",str(entries[3]["va"]))
+                  .replace("EXPECTED","(mode==5 ? 109ull : 104ull)").replace("LINK",link))
+        (cli.root/"pad.cc").write_text(source + code + driver.replace("MODES",str(modes)))
+        cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","pad.cc","-o","pad-host.o")
+        cli.call(sys.argv[2],"pad-host.o","-o","pad-host")
+        cli.call("./pad-host")
+    execute(rows,body,"28",5)
+    for case, branch, link in [
+            ("join","cbz x1,1f\nadd x2,x0,x1\nb 2f\n1: add x2,x0,#8\n2:", "40"),
+            ("compare","cmp x1,#0\nb.eq 1f\nadd x2,x0,x1\nb 2f\n1: add x2,x0,#8\n2:", "44"),
+            ("sparse","b 3f\n.inst 0xffffffff\n3: cbz x1,1f\nadd x2,x0,x1\n"
+                      "b 2f\n1: add x2,x0,#8\n2:", "48"),
+            ("exits","tbz x1,#0,1f\nadd x2,x0,x1\nstr x2,[sp,#8]\nbl _Unwind_Resume\n"
+                     "1: add x2,x0,#8", "(mode==5 ? 44 : 32)")]:
+        entries,code = export(case,program.replace("add x2,x0,x1",branch))
+        assert "if (" in code, code
+        if case == "sparse":
+            assert entries[0]["instructions"] == 11
+        else:
+            assert "goto " not in code, code
+        execute(entries,code,link)
     for name, old, new in [
+            ("partial", "add x2,x0,x1", "cbz x1,1f\nadd x2,x0,x1\n1: nop"),
+            ("late", "add x2,x0,x1", "cbz x1,1f\nb 2f\n1: add x2,x0,x1\n2: nop"),
+            ("flags", "add x2,x0,x1", "b.eq 1f\nnop\n1: add x2,x0,x1"),
+            ("flags_join", "add x2,x0,x1", "cbz x0,1f\ncmp x1,#0\n1: b.eq 2f\nnop\n2: add x2,x0,x1"),
+            ("condition", "add x2,x0,x1", "cbz x9,1f\nnop\n1: add x2,x0,x1"),
+            ("return", "add x2,x0,x1", "cbz x1,1f\nret\n1: add x2,x0,x1"),
+            ("mixed", "add x2,x0,x1", "cbz x1,1f\nbl worker\n1: add x2,x0,x1"),
+            ("one_slot", "add x2,x0,x1", "cbz x1,1f\nstr x0,[sp]\n1: add x2,x0,x1"),
             ("overwrite", "str x2,[sp,#8]", "str w2,[sp,#4]"),
             ("escape", "str x2,[sp,#8]", "str x2,[sp,#16]"),
             ("payload", "add x2,x0,x1", "add x0,x0,x1"),
@@ -953,7 +981,7 @@ int main() {
             ("wrong_runtime", "_Unwind_Resume", "different_function"),
             ("wrong_frame", "bl _Unwind_Resume", ".cfi_def_cfa_offset 32\nbl _Unwind_Resume")]:
         export(name,program.replace(old,new),"unmodeled_exception_cleanup")
-    print("Cleanup execution:",prefix,"5 host outcomes, 8 refusals")
+    print("Cleanup execution:",prefix,"29 host outcomes, 16 refusals")
 
 
 def exception_sites(big):

@@ -350,29 +350,52 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
   };
   auto decode = [&](std::size_t landing) -> std::optional<CleanupPath> {
     const auto* row = ir::ExceptionRouteAt(table.frames, landing);
-    if (!row || landing % 4) return {};
-    CleanupPath path{start->value + landing, 0, 0, row, {}};
-    for (auto pc = landing; pc < row->end && pc / 4 < flow.graph.size();
-         pc += 4) {
-      // A normal entry, shared suffix or second branch requires its own
-      // region proof. Do not silently linearize these paths.
-      if (flow.graph[pc / 4].operation) return {};
-      auto decoded = DecodeWord(fn.code, pc, target_.decode);
-      const auto* op = std::get_if<Operation>(&decoded);
-      if (!op || op->register_target || Branch(op->op) ||
-          op->op == Op::kReturn || op->op == Op::kTailCall)
+    if (!row || landing % 4 || row->end > fn.code.size() || row->end % 4)
+      return {};
+    const auto entry = start->value + landing;
+    const auto bytes =
+        fn.code.subspan(landing, static_cast<std::size_t>(row->end) - landing);
+    detail::SparseFlow sparse;
+    sparse.graph.SetLimit(bytes.size() / 4);
+    if (detail::ExtendFlow<true>(bytes, target_.decode, sparse,
+                                 artifact::VirtualAddress{entry}, 0, nullptr) ||
+        sparse.has_register_targets || sparse.has_exit || sparse.calls.empty())
+      return {};
+    // Discovery is relative to the landing point. Keep dense indices for
+    // analysis and physical offsets for ownership and resume-link values.
+    Flow dense;
+    sparse.graph.Compact(dense, sparse.calls);
+    CleanupPath path{entry,
+                     0,
+                     entry + sparse.graph.extent() * 4,
+                     row,
+                     std::move(dense.graph),
+                     sparse.leaders,
+                     sparse.instructions,
+                     {}};
+    bool bound = false;
+    for (std::size_t i = 0; i < path.graph.size(); ++i) {
+      auto& point = path.graph[i];
+      if (!point.operation) continue;
+      const auto word = point.Word(i) + landing / 4;
+      if (word >= flow.graph.size() || flow.graph[word].operation) return {};
+      point.original_word = word;
+      auto& op = *point.operation;
+      // Acyclic closure: all paths must terminate at the same runtime
+      // binding. An ordinary return or external jump failed discovery.
+      if (Branch(op.op) && point.target <= i) return {};
+      if (op.op != Op::kCall) continue;
+      const auto pc = start->value + word * 4;
+      const auto target = detail::RelativeTarget(pc, op.displacement);
+      if (!target || (bound ? *target != path.resume : !resume(*target)))
         return {};
-      if (op->op == Op::kCall) {
-        auto target =
-            detail::RelativeTarget(start->value + pc, op->displacement);
-        if (!target || !resume(*target)) return {};
-        path.resume = *target;
-        path.return_pc = start->value + pc + 4;
-        return path;
-      }
-      path.body.push_back(*op);
+      bound = true;
+      path.resume = *target;
+      op.op = Op::kResume;
+      op.value = pc + 4;
     }
-    return {};
+    if (!bound) return {};
+    return path;
   };
   for (const auto site : flow.calls) {
     const auto& point = flow.graph[site];
@@ -381,18 +404,19 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
             Summary::kPrivate)
       continue;
     const auto* route = ir::ExceptionRouteAt(table.routes, site * 4);
-    if (!route || !route->target || route->target >= fn.code.size()) continue;
+    if (!route || !route->target || route->target >= fn.code.size() ||
+        !ir::ExceptionRouteAt(table.frames, site * 4))
+      continue;
     const auto landing = static_cast<std::size_t>(route->target);
-    if (!effects.cleanup)
-      effects.cleanup = std::make_unique<detail::CleanupAnalysis>();
+    if (!effects.cleanup) effects.cleanup = std::make_unique<CleanupPlan>();
     auto& paths = effects.cleanup->paths;
     auto it = paths.lower_bound(landing);
     if (it == paths.end() || it->first != landing) {
       if (it != paths.begin() &&
-          std::prev(it)->second.return_pc > start->value + landing)
+          std::prev(it)->second.end > start->value + landing)
         return;
       auto path = decode(landing);
-      if (!path || (it != paths.end() && it->second.landing < path->return_pc))
+      if (!path || (it != paths.end() && it->second.landing < path->end))
         return;
       it = paths.emplace_hint(it, landing, std::move(*path));
     }
