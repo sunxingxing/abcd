@@ -453,11 +453,11 @@ struct ScalarFloat {
     return Pack(s, polarity, exponent, (quotient << 1) | (remainder != 0));
   }
 };
-}  // namespace detail
 
+enum class FloatOrder { kLess, kEqual, kGreater, kUnordered };
 template <unsigned Bits, class State>
-void CompareFloat(State& s, std::uint64_t a, std::uint64_t b,
-                  bool signal_all_nans) {
+FloatOrder CompareValues(State& s, std::uint64_t a, std::uint64_t b,
+                         bool signal_all_nans) {
   using Format = detail::ScalarFloat<Bits>;
   a = Format::Unpack(s, a);
   b = Format::Unpack(s, b);
@@ -465,12 +465,45 @@ void CompareFloat(State& s, std::uint64_t a, std::uint64_t b,
   if (unordered &&
       (signal_all_nans || Format::Signaling(a) || Format::Signaling(b)))
     Format::Raise(s, 1);
-  const bool equal = !unordered && Format::Equal(a, b);
-  const bool less = !unordered && !equal && Format::Less(a, b);
-  s.n = less;
-  s.z = equal;
-  s.c = !less;
-  s.v = unordered;
+  if (unordered) return FloatOrder::kUnordered;
+  if (Format::Equal(a, b)) return FloatOrder::kEqual;
+  return Format::Less(a, b) ? FloatOrder::kLess : FloatOrder::kGreater;
+}
+}  // namespace detail
+
+template <unsigned Bits, class State>
+void CompareFloat(State& s, std::uint64_t a, std::uint64_t b,
+                  bool signal_all_nans) {
+  using Order = detail::FloatOrder;
+  const auto order = detail::CompareValues<Bits>(s, a, b, signal_all_nans);
+  s.n = order == Order::kLess;
+  s.z = order == Order::kEqual;
+  s.c = order != Order::kLess;
+  s.v = order == Order::kUnordered;
+}
+
+enum class FloatRelation { kEqual, kGreater, kGreaterEqual, kLess, kLessEqual };
+
+// SIMD comparisons return a lane mask and never publish NZCV. Equality
+// signals only signaling NaNs. All ordered comparisons signal any NaN.
+template <unsigned Bits, FloatRelation Relation, bool Magnitude = false,
+          class State>
+std::uint64_t FloatMask(State& s, std::uint64_t a, std::uint64_t b) {
+  if constexpr (Magnitude) {
+    a &= detail::ScalarFloat<Bits>::magnitude;
+    b &= detail::ScalarFloat<Bits>::magnitude;
+  }
+  using Order = detail::FloatOrder;
+  using enum FloatRelation;
+  const auto order = detail::CompareValues<Bits>(s, a, b, Relation != kEqual);
+  const bool match = order == Order::kEqual
+                         ? Relation == kEqual || Relation == kGreaterEqual ||
+                               Relation == kLessEqual
+                     : order == Order::kGreater
+                         ? Relation == kGreater || Relation == kGreaterEqual
+                         : order == Order::kLess &&
+                               (Relation == kLess || Relation == kLessEqual);
+  return match ? UINT64_MAX >> (64 - Bits) : 0;
 }
 
 template <unsigned Bits, class State>
