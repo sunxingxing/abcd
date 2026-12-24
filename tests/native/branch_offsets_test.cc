@@ -87,6 +87,32 @@ int main() {
   if (!DecodesTo(EncodeBCond(0x1u, -0x00040000), -1048576)) ++failures;
   if (!DecodesTo(EncodeCbz(0x0003FFFF), 1048572)) ++failures;
   if (!DecodesTo(EncodeCbz(-0x00040000), -1048576)) ++failures;
+  const auto hinted = abcd::arm64::SelectDecoder("arm64+hbc");
+  if (!hinted || abcd::arm64::SelectDecoder("arm64+hbc+hbc"))
+    return EXIT_FAILURE;
+  for (unsigned condition = 0; condition < 16; ++condition) {
+    for (int delta : {-262144, -1, 0, 1, 262143}) {
+      const auto plain = EncodeBCond(condition, delta);
+      const auto consistent = plain | 16u;
+      const auto off = abcd::arm64::Baseline(consistent, 12);
+      const auto* failure = std::get_if<Failure>(&off);
+      if (!failure || failure->reason != "requires_hbc" ||
+          failure->offset != 12)
+        ++failures;
+      for (auto word : {plain, consistent}) {
+        const auto decoded = (*hinted)(word, 12);
+        const auto* op = std::get_if<Operation>(&decoded);
+        const auto expected = condition >= 14 ? abcd::native::Op::kBranch
+                                              : abcd::native::Op::kConditional;
+        if (!op || op->op != expected || op->condition != condition ||
+            op->displacement != 4 * delta)
+          ++failures;
+      }
+    }
+  }
+  // Check nearby unassigned and exception encodings cannot alias branches.
+  for (auto word : {0x55000010u, 0xd4000001u, 0xd65f0001u, 0xd503201eu})
+    if (!std::holds_alternative<Failure>((*hinted)(word, 0))) ++failures;
   // Signed 14-bit imm14 boundaries for TBZ.
   if (!DecodesTo(EncodeTbz(0x00001FFF), 32764)) ++failures;
   if (!DecodesTo(EncodeTbz(-0x00002000), -32768)) ++failures;

@@ -83,6 +83,175 @@ std::int64_t Relative(unsigned field, unsigned width) {
   return SignedField(field, width) * 4;
 }
 
+// All branch, exception and system encodings have bits 28:26 = 101.
+// Use the other five high bits to index only compatible forms. Overlap is
+// an error even when two patterns have different specificity.
+constexpr unsigned kControlMask = 0x1c000000;
+constexpr unsigned kControlBits = 0x14000000;
+
+enum class ControlForm {
+  kInvalid,
+  kImmediateBranch,
+  kRegisterBranch,
+  kReturn,
+  kConditionalBranch,
+  kConsistentBranch,
+  kCompareBranch,
+  kTestBranch,
+  kBarrier,
+  kClearExclusive,
+  kNop,
+  kInvertCarry,
+  kFromExternalFlags,
+  kToExternalFlags
+};
+
+struct ControlPattern {
+  unsigned mask;
+  unsigned bits;
+  ControlForm form;
+};
+constexpr ControlPattern kControlPatterns[] = {
+    {0x7c000000, 0x14000000, ControlForm::kImmediateBranch},
+    {0xffdffc1f, 0xd61f0000, ControlForm::kRegisterBranch},
+    {0xfffffc1f, 0xd65f0000, ControlForm::kReturn},
+    {0xff000010, 0x54000000, ControlForm::kConditionalBranch},
+    {0xff000010, 0x54000010, ControlForm::kConsistentBranch},
+    {0x7e000000, 0x34000000, ControlForm::kCompareBranch},
+    {0x7e000000, 0x36000000, ControlForm::kTestBranch},
+    {0xfffff09f, 0xd503309f, ControlForm::kBarrier},
+    {0xfffff0ff, 0xd503305f, ControlForm::kClearExclusive},
+    {0xffffffff, 0xd503201f, ControlForm::kNop},
+    {0xffffffff, 0xd500401f, ControlForm::kInvertCarry},
+    {0xffffffff, 0xd500403f, ControlForm::kFromExternalFlags},
+    {0xffffffff, 0xd500405f, ControlForm::kToExternalFlags},
+};
+
+constexpr unsigned ControlIndex(unsigned word) {
+  return ((word >> 27) & 28) | ((word >> 24) & 3);
+}
+
+consteval auto ControlTable() {
+  struct Bucket {
+    std::array<std::uint8_t, std::size(kControlPatterns)> indices{};
+    unsigned count = 0;
+  };
+  std::array<Bucket, 32> buckets{};
+  static_assert(std::size(kControlPatterns) <= 256);
+  for (unsigned i = 0; i < std::size(kControlPatterns); ++i) {
+    const auto& p = kControlPatterns[i];
+    if ((p.bits & ~p.mask) || (p.mask & kControlMask) != kControlMask ||
+        (p.bits & kControlMask) != kControlBits)
+      throw "invalid control pattern";
+    for (unsigned j = 0; j < i; ++j) {
+      const auto& q = kControlPatterns[j];
+      if (((p.bits ^ q.bits) & p.mask & q.mask) == 0)
+        throw "overlapping control encodings";
+    }
+    for (unsigned key = 0; key < buckets.size(); ++key) {
+      if ((key & ControlIndex(p.mask)) != ControlIndex(p.bits)) continue;
+      auto& bucket = buckets[key];
+      bucket.indices[bucket.count++] = static_cast<std::uint8_t>(i);
+    }
+  }
+  return buckets;
+}
+
+ControlForm ClassifyControl(unsigned word) {
+  static constexpr auto table = ControlTable();
+  const auto& bucket = table[ControlIndex(word)];
+  for (unsigned i = 0; i < bucket.count; ++i) {
+    const auto& p = kControlPatterns[bucket.indices[i]];
+    if ((word & p.mask) == p.bits) return p.form;
+  }
+  return ControlForm::kInvalid;
+}
+
+native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
+  auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
+  Operation op{Op::kNop,      (w >> 31) ? 64u : 32u, w & 31,
+               (w >> 5) & 31, (w >> 16) & 31,        (w >> 10) & 31};
+  const auto form = ClassifyControl(w);
+  switch (form) {
+    case ControlForm::kNop:
+      return op;
+    case ControlForm::kInvertCarry:
+    case ControlForm::kFromExternalFlags:
+    case ControlForm::kToExternalFlags:
+      op.dst = kRegisters.zero;
+      op.flags = true;
+      if (form == ControlForm::kInvertCarry) {
+        if (!features.flagm && !features.flagm2) return fail("requires_flagm");
+        op.op = Op::kInvertCarry;
+      } else {
+        if (!features.flagm2) return fail("requires_flagm2");
+        op.op = form == ControlForm::kFromExternalFlags ? Op::kFromExternalFlags
+                                                        : Op::kToExternalFlags;
+      }
+      return op;
+    case ControlForm::kBarrier: {
+      const unsigned option = (w >> 8) & 15;
+      const unsigned kind = (w >> 5) & 3;
+      if (kind == 3 && option == 0 && !features.speculation_barrier)
+        return fail("requires_sb");
+      if ((kind == 3 && option != 0) || (kind == 2 && option != 15) ||
+          (kind < 2 && !(option & 3) &&
+           !(kind == 0 && (option == 0 || option == 4))))
+        return fail("unsupported_barrier_option");
+      constexpr Op barriers[] = {Op::kDataSyncBarrier, Op::kDataMemoryBarrier,
+                                 Op::kInstructionSyncBarrier,
+                                 Op::kSpeculationBarrier};
+      Operation barrier{barriers[kind], 0};
+      barrier.value = option;
+      return barrier;
+    }
+    case ControlForm::kClearExclusive: {
+      op.op = Op::kClearExclusive;
+      op.value = (w >> 8) & 15;
+      return op;
+    }
+    case ControlForm::kRegisterBranch: {
+      op.op = (w & (1u << 21)) ? Op::kCall : Op::kBranch;
+      op.register_target = true;
+      return op;
+    }
+    case ControlForm::kReturn: {
+      op.op = Op::kReturn;
+      return op;
+    }
+    case ControlForm::kImmediateBranch: {
+      op.op = (w >> 31) ? Op::kCall : Op::kBranch;
+      op.displacement = Relative(w & 0x3ffffff, 26);
+      return op;
+    }
+    case ControlForm::kConsistentBranch:
+      if (!features.hbc) return fail("requires_hbc");
+      [[fallthrough]];
+    case ControlForm::kConditionalBranch: {
+      // AL and NV both always pass. Do not invent a fallthrough edge.
+      op.op = (w & 15) >= 14 ? Op::kBranch : Op::kConditional;
+      op.condition = w & 15;
+      op.displacement = Relative((w >> 5) & 0x7ffff, 19);
+      return op;
+    }
+    case ControlForm::kCompareBranch:
+    case ControlForm::kTestBranch: {
+      const bool test = form == ControlForm::kTestBranch;
+      const bool nonzero = w & (1u << 24);
+      op.op = test ? (nonzero ? Op::kBitSet : Op::kBitClear)
+                   : (nonzero ? Op::kNonzero : Op::kZero);
+      op.left = w & 31;
+      op.value = ((w >> 26) & 32) | ((w >> 19) & 31);
+      op.displacement = test ? Relative((w >> 5) & 0x3fff, 14)
+                             : Relative((w >> 5) & 0x7ffff, 19);
+      return op;
+    }
+    case ControlForm::kInvalid:
+      break;
+  }
+  return fail("unknown_encoding");
+}
+
 native::Decoded DecodeMemory(
     Operation op, unsigned word, std::size_t pc, bool pair,
     native::MemoryOrder order = native::MemoryOrder::kPlain) {
@@ -184,7 +353,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kLse = 64,
     kSpeculationBarrier = 128,
     kFp16 = 256,
-    kFrintts = 512
+    kFrintts = 512,
+    kHbc = 1024
   };
   struct Extension {
     std::string_view name;
@@ -199,7 +369,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"lse", kLse},
                                       {"sb", kSpeculationBarrier},
                                       {"fp16", kFp16},
-                                      {"frintts", kFrintts}};
+                                      {"frintts", kFrintts},
+                                      {"hbc", kHbc}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
@@ -219,7 +390,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
             {bool(bits & kCssc), bool(bits & kFlagM), bool(bits & kFlagM2),
              bool(bits & kLor), bool(bits & kRcpc), bool(bits & kRcpc2),
              bool(bits & kLse), bool(bits & kSpeculationBarrier),
-             bool(bits & kFp16), bool(bits & kFrintts)});
+             bool(bits & kFp16), bool(bits & kFrintts), bool(bits & kHbc)});
       },
       mask};
 }
@@ -227,6 +398,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
 native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
   if (pc % 4) return fail("unaligned_pc");
+  if ((w & kControlMask) == kControlBits) return DecodeControl(w, pc, features);
   const unsigned bits = (w >> 31) ? 64 : 32;
   const unsigned d = w & 31, n = (w >> 5) & 31, m = (w >> 16) & 31,
                  a = (w >> 10) & 31;
@@ -406,27 +578,6 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
       op.left_view = RegisterView::kVectorLow;
     return op;
   }
-  if ((w & 0xfffff09f) == 0xd503309f) {
-    const unsigned option = (w >> 8) & 15;
-    const unsigned kind = (w >> 5) & 3;
-    if (kind == 3 && option == 0 && !features.speculation_barrier)
-      return fail("requires_sb");
-    if ((kind == 3 && option != 0) || (kind == 2 && option != 15) ||
-        (kind < 2 && !(option & 3) &&
-         !(kind == 0 && (option == 0 || option == 4))))
-      return fail("unsupported_barrier_option");
-    constexpr Op barriers[] = {Op::kDataSyncBarrier, Op::kDataMemoryBarrier,
-                               Op::kInstructionSyncBarrier,
-                               Op::kSpeculationBarrier};
-    Operation barrier{barriers[kind], 0};
-    barrier.value = option;
-    return barrier;
-  }
-  if ((w & 0xfffff0ff) == 0xd503305f) {
-    op.op = Op::kClearExclusive;
-    op.value = (w >> 8) & 15;
-    return op;
-  }
   const bool exclusive_pair = (w & 0xbfa00000) == 0x88200000;
   if (exclusive_pair || (w & 0x3fa07c00) == 0x08007c00) {
     const bool load = w & (1u << 22);
@@ -518,60 +669,20 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   if ((w & 0x3b000000) == 0x39000000 || (w & 0x3b200000) == 0x38000000 ||
       (w & 0x3b200c00) == 0x38200800)
     return DecodeMemory(op, w, pc, false);
-  if (w == 0xd503201f) return op;
   const bool rotate_flags = (w & 0xffe07c10) == 0xba000400;
   const bool evaluate_flags = (w & 0xffffbc1f) == 0x3a00080d;
-  if (rotate_flags || evaluate_flags || w == 0xd500401f || w == 0xd500403f ||
-      w == 0xd500405f) {
-    // These instructions only write NZCV. The low bits are not Rd.
+  if (rotate_flags || evaluate_flags) {
     op.dst = kRegisters.zero;
     op.flags = true;
-    if (w == 0xd500403f || w == 0xd500405f) {
-      if (!features.flagm2) return fail("requires_flagm2");
-      op.op = w == 0xd500403f ? Op::kFromExternalFlags : Op::kToExternalFlags;
-      return op;
-    }
     if (!features.flagm && !features.flagm2) return fail("requires_flagm");
     if (rotate_flags) {
       op.op = Op::kRotateFlags;
       op.distance = (w >> 15) & 63;
       op.value = w & 15;
-    } else if (evaluate_flags) {
+    } else {
       op.op = Op::kEvaluateFlags;
       op.field.width = (w & 0x4000) ? 16 : 8;
-    } else
-      op.op = Op::kInvertCarry;
-    return op;
-  }
-  if ((w & 0xffdffc1f) == 0xd61f0000) {
-    op.op = (w & (1u << 21)) ? Op::kCall : Op::kBranch;
-    op.register_target = true;
-    return op;
-  }
-  if ((w & 0xfffffc1f) == 0xd65f0000) {
-    op.op = Op::kReturn;
-    return op;
-  }
-  if ((w & 0x7c000000) == 0x14000000) {
-    op.op = (w >> 31) ? Op::kCall : Op::kBranch;
-    op.displacement = Relative(w & 0x3ffffff, 26);
-    return op;
-  }
-  if ((w & 0xff000010) == 0x54000000) {
-    op.op = Op::kConditional;
-    op.condition = w & 15;
-    op.displacement = Relative((w >> 5) & 0x7ffff, 19);
-    return op;
-  }
-  if ((w & 0x7e000000) == 0x34000000 || (w & 0x7e000000) == 0x36000000) {
-    const bool test = w & (1u << 25);
-    const bool nonzero = w & (1u << 24);
-    op.op = test ? (nonzero ? Op::kBitSet : Op::kBitClear)
-                 : (nonzero ? Op::kNonzero : Op::kZero);
-    op.left = d;
-    op.value = ((w >> 26) & 32) | ((w >> 19) & 31);
-    op.displacement = test ? Relative((w >> 5) & 0x3fff, 14)
-                           : Relative((w >> 5) & 0x7ffff, 19);
+    }
     return op;
   }
   if ((w & 0x1f800000) == 0x13000000) {

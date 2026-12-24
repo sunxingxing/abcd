@@ -303,7 +303,28 @@ def check():
 1:  ret""")
     versions = ["armv8-a"] + [f"armv8.{i}-a" for i in range(1,10)]
     versions += ["armv9-a"] + [f"armv9.{i}-a" for i in range(1,8)]
+    # HBC was introduced on separate minor releases of the two architecture lines.
+    def branches(prefix):
+        conditions = "eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv".split()
+        return "".join(function("branch_"+cc, f"{prefix}.{cc} 1f\n"+
+                                (" .byte 192,3,95,214" if cc in ("al","nv") else "add x0,x0,#1")+
+                                "\n1: ret") for cc in conditions)
+    assemble("regular",branches("b"),versions[0])
+    regular = export("regular.o","regular-out")
+    branch_reference = [(root/"regular-out"/r["source"]).read_bytes() for r in regular]
+    assert len(branch_reference)==16
+    (root/"consistent.S").write_text(branches("bc"))
     for index, arch in enumerate(versions):
+        supports_hbc = arch in ("armv8.8-a","armv8.9-a") or arch.startswith("armv9.") and arch not in ("armv9.1-a","armv9.2-a")
+        call("ccache","aarch64-linux-gnu-gcc","-Wa,-march="+arch,
+             "-c","consistent.S","-o","consistent.o",code=0 if supports_hbc else 1)
+        if supports_hbc:
+            off=export("consistent.o",f"hbc-off{index}",3)
+            assert len(off)==16 and all(r["refused"]=="requires_hbc" for r in off)
+            directory=f"hbc-on{index}"
+            on=export("consistent.o",directory,profile="arm64+hbc")
+            assert [(root/directory/r["source"]).read_bytes() for r in on]==branch_reference
+
         flags = function("flag_probe", "adcs w0,w0,w1\nccmn x0,x1,#15,ne\nccmp w1,#31,#0,eq\nsbc x0,x0,x1\nldaxr x0,[x3]\nstlxr w2,x1,[x3]\ndmb ish\ndsb sy\nisb\nldxp x0,x1,[x3]\nstxp w2,x0,x1,[x3]\nclrex\nret")
         indexed = function("indexed_probe", "str x0,[x3,w2,uxtw #3]\nldrsh x1,[x3,w2,sxtw #1]\nldr w0,[x3,x2,lsl #2]\nldrb w2,[x3,x2,sxtx]\nret")
         assemble("mix", code+flags+indexed, arch)
@@ -365,7 +386,7 @@ def check():
                     previous = "arm64+rcpc" if suffix=="rcpc2" else "arm64"
                     [off]=export("flags.o",name+"-"+suffix+"-off",3,profile=previous)
                     assert off["refused"]=="requires_"+suffix
-    print("Base, FP16, CSSC, FlagM, FlagM2, SB, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
+    print("Base, FP16, CSSC, FlagM, FlagM2, SB, HBC, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
     assemble("start", """.text
 .global _start
 _start:
