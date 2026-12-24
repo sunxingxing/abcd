@@ -33,6 +33,7 @@ enum class VectorForm {
   kMixedWidth,
   kPairSum,
   kIntegerMisc,
+  kFloatZeroMask,
   kFloatSign,
   kFloatRoot,
   kFloatRound,
@@ -70,7 +71,7 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0x9f3ffc00, 0x0e30f800, VectorForm::kFloatMinMax},
     {0xdf3ffc00, 0x5e30f800, VectorForm::kFloatMinMax},
     {0xdf3ffc00, 0x5e30d800, VectorForm::kFloatPairAdd},
-    {0x9f60c400, 0x0e400400, VectorForm::kPackedHalf},
+    {0x8f60c400, 0x0e400400, VectorForm::kPackedHalf},
     {0x9f200400, 0x0e200400, VectorForm::kPacked},
     {0xbfe08400, 0x2e000000, VectorForm::kExtract},
     {0xbf208c00, 0x0e000800, VectorForm::kPermute},
@@ -96,7 +97,12 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0x9f3fec00, 0x0e218800, VectorForm::kFloatRound},
     {0x9f7fec00, 0x0e798800, VectorForm::kFloatRound},
     {0x9fbfec00, 0x0e21e800, VectorForm::kFloatLimitedRound},
-    {0xdf3f0c00, 0x5e200800, VectorForm::kIntegerMisc},
+    {0xdf3f8c00, 0x5e200800, VectorForm::kIntegerMisc},
+    {0xdf3fcc00, 0x5e208800, VectorForm::kIntegerMisc},
+    {0x8fbfec00, 0x0ea0c800, VectorForm::kFloatZeroMask},
+    {0xaffffc00, 0x0ef8e800, VectorForm::kFloatZeroMask},
+    {0x8fffec00, 0x0ef8c800, VectorForm::kFloatZeroMask},
+    {0xafbffc00, 0x0ea0e800, VectorForm::kFloatZeroMask},
     {0xbf3ffc00, 0x2e213800, VectorForm::kFullWidthShift},
     {0x9f3ffc00, 0x0e212800, VectorForm::kNarrow},
     {0x9f3ffc00, 0x0e214800, VectorForm::kSaturatingNarrow},
@@ -126,6 +132,22 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
   const auto unknown = native::Failure{pc, "unknown_encoding"};
   const unsigned code = ((word >> 11) & 31) + (half ? 24 : 0);
   const bool scalar = word & (1u << 28);
+  if (code == 28 || code == 29) {
+    const bool strict = size & 2;
+    if (!alternate && (strict || code == 29)) return unknown;
+    op.element_bits = half ? 16 : (size & 1) ? 64 : 32;
+    if (op.element_bits == 64 && width == 64) return unknown;
+    if (half && !features.fp16) return native::Failure{pc, "requires_fp16"};
+    if (scalar) op.bits = op.element_bits;
+    if (!alternate)
+      op.op = Op::kFloatEqualMask;
+    else if (code == 29)
+      op.op = strict ? Op::kFloatMagnitudeGreaterMask
+                     : Op::kFloatMagnitudeGreaterEqualMask;
+    else
+      op.op = strict ? Op::kFloatGreaterMask : Op::kFloatGreaterEqualMask;
+    return op;
+  }
   if (scalar) {
     // Saturation is available at all widths. Ordinary arithmetic, shifts
     // and masks in this scalar encoding require doubleword operands.
@@ -762,6 +784,22 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   Operation op{Op::kNop, width, w & 31, (w >> 5) & 31};
   op.left_view = op.data_view = RegisterView::kVectorFull;
   const auto form = VectorTable::Classify(w);
+  if (form == VectorForm::kFloatZeroMask) {
+    const bool half = w & (1u << 19);
+    op.element_bits = half ? 16 : (w & (1u << 22)) ? 64 : 32;
+    if (op.element_bits == 64 && width == 64) return unknown;
+    if (half && !features.fp16) return native::Failure{pc, "requires_fp16"};
+    if (scalar) op.bits = op.element_bits;
+    op.immediate = true;
+    const auto code = (w >> 12) & 15;
+    if (code == 12)
+      op.op = u ? Op::kFloatGreaterEqualMask : Op::kFloatGreaterMask;
+    else if (code == 13)
+      op.op = u ? Op::kFloatLessEqualMask : Op::kFloatEqualMask;
+    else
+      op.op = Op::kFloatLessMask;
+    return op;
+  }
   if (form == VectorForm::kFloatConvert) {
     // Conversion to/from half precision is part of base SIMD. Q selects
     // the source half for widening, the destination half for narrowing.

@@ -73,6 +73,25 @@ string FloatingUnary(const Operation& op, unsigned bits, const string& input) {
   return {};
 }
 
+const char* FloatingRelationName(Op op) {
+  switch (op) {
+    case Op::kFloatEqualMask:
+      return "kEqual";
+    case Op::kFloatGreaterMask:
+    case Op::kFloatMagnitudeGreaterMask:
+      return "kGreater";
+    case Op::kFloatGreaterEqualMask:
+    case Op::kFloatMagnitudeGreaterEqualMask:
+      return "kGreaterEqual";
+    case Op::kFloatLessMask:
+      return "kLess";
+    case Op::kFloatLessEqualMask:
+      return "kLessEqual";
+    default:
+      return nullptr;
+  }
+}
+
 const char* FloatingBinaryName(Op op) {
   switch (op) {
     case Op::kFloatMin:
@@ -114,6 +133,17 @@ string PackedExpression(const Operation& op) {
   };
   const auto prefix = reg(op.dst) + " = abcd::native::";
   const auto shape = to_string(op.bits) + ", " + to_string(element);
+  if (const auto* relation = FloatingRelationName(op.op)) {
+    const bool magnitude = op.op == Op::kFloatMagnitudeGreaterMask ||
+                           op.op == Op::kFloatMagnitudeGreaterEqualMask;
+    return prefix + "MapLanes<" + shape + ">([&s](auto a" +
+           (op.immediate ? "" : ", auto b") +
+           ") { return abcd::arm64::FloatMask<" + to_string(element) +
+           ", abcd::arm64::FloatRelation::" + relation +
+           (magnitude ? ", true" : "") + ">(s, a, " +
+           (op.immediate ? "0" : "b") + "); }, " + reg(op.left) +
+           (op.immediate ? "" : ", " + reg(op.right)) + ");";
+  }
   if (op.op == Op::kFloatConvert) {
     const auto widths =
         to_string(element) + ", " + to_string(op.input_element_bits);

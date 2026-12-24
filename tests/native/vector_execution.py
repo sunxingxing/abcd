@@ -226,6 +226,17 @@ def shifts_and_copies():
                     yield f"smov {dest},v1.{letter}[{lane}]\nfmov d0,x0"
 
 
+def floating_masks(shapes):
+    for shape in shapes:
+        dst, a, b = [f"{shape}{i}" if len(shape) == 1 else f"v{i}.{shape}" for i in range(3)]
+        for opcode in ("fcmeq", "fcmge", "fcmgt", "facge", "facgt"):
+            for left, right in ((a,b), (dst,a), (a,dst)):
+                yield f"{opcode} {dst},{left},{right}"
+        for opcode in ("fcmeq", "fcmge", "fcmgt", "fcmle", "fcmlt"):
+            for left in (a,dst):
+                yield f"{opcode} {dst},{left},#0.0"
+
+
 def floating_conversions(shapes):
     for shape in shapes:
         width = {"h": 16, "s": 32, "d": 64}[shape[-1]]
@@ -295,6 +306,7 @@ def compare():
             if wide == "2d":
                 forms.append(f"fcvtxn{half} v0.{narrow},v{src}.{wide}")
         forms.append(f"fcvtxn s0,d{src}")
+    forms.extend(floating_masks(("s","d","2s","4s","2d")))
     first_rdm = len(forms)
     forms.extend(rounding_products())
     first_dot = len(forms)
@@ -307,6 +319,7 @@ def compare():
             for source in (0,1):
                 forms.append(f"{opcode} v0.{shape},v{source}.{shape}")
     first_half = len(forms)
+    forms.extend(floating_masks(("h","4h","8h")))
     forms.extend(floating_conversions(("h","4h","8h")))
     forms.extend(indexed_float("h"))
     forms.extend(floating_operations(("4h","8h")))
@@ -370,6 +383,11 @@ def compare():
     # reduction from a left fold when selecting a NaN.
     vectors.append((0,0,0x7fc000027fc00001,0x7fc000047f800003,0,0))
     vectors.append((0,0,0x7e047c037e027e01,0x7e087e077c067e05,0,0))
+    # Signed zero, opposite signs with equal magnitudes, quiet and signaling NaNs.
+    vectors.extend([(42,77,0x8000000000000000,0x3f800000bf800000,0,0xbf8000003f800000),
+                    (42,77,0x7fc000007f800001,0xff8000007f800000,0,0),
+                    (42,77,0x7e007c0180000000,0x3c00bc007c00fc00,0,0),
+                    (42,77,0x7ff8000000000001,0x8000000000000000,0,0)])
     # Odd rounding must retain exact even results and force inexact low
     # bits, including tiny nonzero inputs and overflow in every FPCR mode.
     for lo,hi in ((0x3ff0000000000000,0x3ff0000000000001),
@@ -413,6 +431,9 @@ struct RegisterState {
     cpp += f"constexpr unsigned convert_index = {convert}, root_index = {root}, precise_index = {precise};\n"
     narrow = forms.index("fcvtxn2 v0.4s,v1.2d")
     cpp += f"constexpr unsigned narrow_index = {narrow};\n"
+    equal = forms.index("fcmeq v0.4s,v1.4s,#0.0")
+    greater = forms.index("fcmgt v0.4s,v1.4s,#0.0")
+    cpp += f"constexpr unsigned eq_index = {equal}, gt_index = {greater};\n"
     division = forms.index("fdiv v0.4s,v1.4s,v2.4s")
     cpp += f"constexpr unsigned divide = {division}, count = {len(vectors)};\n"
     cpp += """
@@ -432,6 +453,14 @@ int main() {
         }
     }
     trap.fpcr=1u<<8;
+    trap.vectors[1]={0,0x7fc0000000000000ull};
+    run[eq_index](trap);
+    if(trap.vectors[0][0]!=~0ull || trap.vectors[0][1]!=0xffffffffull) return 7;
+    trap.vectors[0]={42,77};
+    try {run[gt_index](trap); return 8;}
+    catch(unsigned reason) {
+        if(reason!=1 || trap.vectors[0][0]!=42 || trap.vectors[0][1]!=77) return 9;
+    }
     trap.vectors[1]={0x3ff0000000000000ull,0x7ff0000000000001ull};
     try {run[narrow_index](trap); return 5;}
     catch(unsigned reason) {
@@ -473,6 +502,12 @@ int main() {
         raise AssertionError((forms[i], vectors[j], struct.unpack_from("<3Q", expected, pos*24),
                               struct.unpack_from("<3Q", actual, pos*24)))
     boundaries = {
+        "mask_bad_double": (".inst 0x0e62e420", "unknown_encoding"),
+        "mask_bad_zero": (".inst 0x0ee0c820", "unknown_encoding"),
+        "mask_bad_abs": (".inst 0x0e22ec20", "unknown_encoding"),
+        "mask_bad_equal": (".inst 0x0ea2e420", "unknown_encoding"),
+        "mask_preserved": ("facgt v8.2d,v1.2d,v2.2d", "preserved_register_modified"),
+        "mask_scalar_preserved": ("fcmle s8,s1,#0.0", "preserved_register_modified"),
         "reserved_fcvtl": (".inst 0x0ea17820", "unknown_encoding"),
         "reserved_fcvtn": (".inst 0x0ee16820", "unknown_encoding"),
         "reserved_fcvtxn": (".inst 0x2e216820", "unknown_encoding"),
