@@ -1,0 +1,148 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+"""Cross-check vector register lists, memory bytes and base writeback."""
+from pathlib import Path
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import elf_cli as cli
+
+
+def transfers():
+    for count in range(1,5):
+        def registers(shape):
+            return "{" + ",".join(f"v{(31+i)%32}.{shape}" for i in range(count)) + "}"
+
+        for unit, letter in ((1,"b"), (2,"h"), (4,"s"), (8,"d")):
+            for operation in ("ld","st"):
+                for lane in (0, 16//unit-1):
+                    yield f"{operation}{count} {registers(letter)}[{lane}],[x3]", count*unit
+                for width in (8,16):
+                    group = registers(str(width//unit)+letter)
+                    yield f"{operation}1 {group},[x3]", count*width
+                    if count > 1 and unit < width:
+                        yield f"{operation}{count} {group},[x3]", count*width
+                    if operation=="ld":
+                        yield f"ld{count}r {group},[x3]", count*unit
+
+
+def compare(big):
+    def assemble(name, source):
+        (cli.root/(name+".S")).write_text(source,encoding="ascii")
+        cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
+                 "-c",name+".S","-o",name+".o")
+    forms = [instruction+suffix for instruction, size in transfers()
+             for suffix in ("",f",#{size}",",x4")]
+    assemble("structures", "".join(cli.function(f"transfer{i}", body+"\nret")
+                                      for i,body in enumerate(forms)))
+    rows = cli.export("structures.o","out")
+    assert [r["symbol"] for r in rows] == [f"transfer{i}" for i in range(len(forms))]
+    rng = random.Random(0x57a64)
+    data = rng.randbytes(128)
+    (cli.root/"inputs").write_bytes(data)
+    guest = [".text", ".global _start", "_start:", "adr x20,results", "adr x21,inputs"]
+    for i in range(len(forms)):
+        guest.extend(["ldp q31,q0,[x21]", "ldp q1,q2,[x21,#32]",
+                      "ldp q3,q4,[x21,#64]", "ldp q5,q6,[x21,#96]",
+                      "add x3,x20,#64", "mov x4,#23", "stp q3,q4,[x3]", "stp q5,q6,[x3,#32]",
+                      f"bl transfer{i}", "stp q31,q0,[x20]", "stp q1,q2,[x20,#32]",
+                      "sub x3,x3,x20", "str x3,[x20,#128]", "add x20,x20,#144"])
+    size = len(forms)*144
+    guest.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size}", "mov x8,#64",
+                  "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", ".ltorg", ".balign 16",
+                  "inputs:", '.incbin "inputs"', ".bss", ".balign 16", "results:", f".skip {size}"])
+    assemble("guest","\n".join(guest)+"\n")
+    cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-o","app","guest.o","structures.o")
+    expected = subprocess.check_output([emulator,"-cpu","max","app"],cwd=cli.root)
+    if big:
+        # Q-register snapshots and X3 are serialized by STP/STR in guest
+        # byte order. Leave the actual structure bytes untouched.
+        def reverse_words(chunk):
+            return b"".join(chunk[i:i+16][::-1] for i in range(0,64,16))
+        data=reverse_words(data[:64])+data[64:]
+        expected=b"".join(reverse_words(expected[i:i+64])+expected[i+64:i+128]
+                          +expected[i+128:i+136][::-1]+expected[i+136:i+144]
+                          for i in range(0,size,144))
+    cpp = Path(__file__).with_name("memory_state.inc").read_text()
+    cpp += '\n#include "abcd/native/vector.h"\n'
+    cpp += "\n".join((cli.root/"out"/row["source"]).read_text() for row in rows)
+    cpp += "\nvoid (*run[])(RegisterState&)={" + ",".join(r["id"] for r in rows) + "};\n"
+    load = forms.index("ld4 {v31.16b,v0.16b,v1.16b,v2.16b},[x3],#64")
+    store = forms.index("st4 {v31.16b,v0.16b,v1.16b,v2.16b},[x3],#64")
+    cpp += f"constexpr unsigned read_case={load}, write_case={store};\n"
+    cpp += """
+int main() {
+  RegisterState initial;
+  initial.x3=64;
+  initial.x4=23;
+  for (auto i : {31,0,1,2})
+    if (std::fread(initial.vectors[i].data(),8,2,stdin)!=2) return 1;
+  if (std::fread(initial.memory.data()+64,1,64,stdin)!=64) return 2;
+  for (auto fn:run) {
+    auto s=initial;
+    fn(s);
+    for (auto i : {31,0,1,2}) std::fwrite(s.vectors[i].data(),8,2,stdout);
+    std::fwrite(s.memory.data()+64,1,64,stdout);
+    u64 base[]{s.x3,0};
+    std::fwrite(base,8,2,stdout);
+  }
+  for(auto index:{read_case,write_case}) {
+    auto s=initial;
+    s.fault=5;
+    try {run[index](s); return 3;}
+    catch(int) {
+      if(s.x3!=64 || s.vectors!=initial.vectors || s.accesses!=6) return 4;
+      if(index==read_case && s.memory!=initial.memory) return 5;
+      if(index==write_case) {
+        if(s.memory[64]!=(initial.vectors[31][0]&255)) return 6;
+        for(unsigned i=69;i<128;++i) if(s.memory[i]!=initial.memory[i]) return 7;
+      }
+    }
+  }
+}
+"""
+    (cli.root/"host.cc").write_text(cpp)
+    cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-I",str(Path(__file__).resolve().parents[2]/"include"),
+             "-c","host.cc","-o","host.o")
+    cli.call(sys.argv[2],"host.o","-o","host")
+    actual=subprocess.check_output([cli.root/"host"],input=data,cwd=cli.root)
+    assert len(expected)==len(actual)==size
+    if actual!=expected:
+        pos=next(i for i in range(size) if expected[i]!=actual[i])
+        raise AssertionError((forms[pos//144],pos%144,expected[pos],actual[pos]))
+    cases = {
+        "dirty_wrap": ("ld4 {v6.8h-v9.8h},[x3]", "preserved_register_modified"),
+        "overwritten": ("sub sp,sp,#32\nstr d8,[sp,#24]\nst1 {v0.2d,v1.2d},[sp]\n"
+                        "fmov d8,x0\nldr d8,[sp,#24]\nadd sp,sp,#32","preserved_register_modified"),
+        "saved_interleaved": ("sub sp,sp,#32\nst2 {v8.2d,v9.2d},[sp]\nld2 {v8.4s,v9.4s},[x3]\n"
+                              "ld2 {v8.2d,v9.2d},[sp],#32",None),
+        "dirty_second": ("ld2 {v7.4s,v8.4s},[x3]","preserved_register_modified"),
+        "high_only": ("ld2 {v7.d,v8.d}[1],[x3]",None),
+        "saved": ("sub sp,sp,#32\nst1 {v8.2d,v9.2d},[sp]\nld2 {v8.4s,v9.4s},[x3]\n"
+                  "ld1 {v8.2d,v9.2d},[sp],#32",None),
+        "stack_index": ("sub sp,sp,#16\nmov x4,#16\nld1 {v0.16b},[sp],x4",None),
+        "unknown_index": ("ld1 {v0.16b},[sp],x4","unproven_stack_index"),
+        "reserved": (".inst 0x0c408c60","unknown_encoding"),
+    }
+    assemble("bounds","".join(cli.function(name,body+"\nret") for name,(body,_) in cases.items()))
+    bounds=cli.export("bounds.o","proof",3)
+    assert len(bounds)==len(cases)
+    for row in bounds:
+        assert row.get("refused")==cases[row["symbol"]][1],row
+    print("Structure differential:",emulator,len(forms),"functions,",len(cases),"ABI and encoding cases")
+
+
+if __name__=="__main__":
+    cli.cli=Path(sys.argv[1]).resolve()
+    big="--big" in sys.argv[3:]
+    emulator="qemu-aarch64_be" if big else "qemu-aarch64"
+    for tool in ("ccache","aarch64-linux-gnu-gcc","aarch64-linux-gnu-ld",emulator):
+        if not shutil.which(tool):
+            print("missing",tool)
+            sys.exit(77)
+    with tempfile.TemporaryDirectory() as work:
+        cli.root=Path(work)
+        compare(big)

@@ -85,6 +85,12 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
       op.op = code == 1 ? Op::kSaturatingAdd : Op::kSaturatingSubtract;
       op.unsigned_integer = alternate;
       break;
+    case 9:
+    case 11:
+      op.op = Op::kSaturatingShift;
+      op.round_shift = code == 11;
+      op.unsigned_integer = alternate;
+      break;
     case 8:
     case 10:
       op.op = Op::kShiftLanes;
@@ -246,6 +252,120 @@ native::Decoded CrossLane(unsigned word, std::size_t pc) {
 }
 
 }  // namespace
+// Expand the modified immediate once. Keep only the destination element
+// and its width, independent of the original encoding.
+static native::Decoded ModifiedImmediate(Operation op, unsigned word,
+                                         std::size_t pc, Features features) {
+  const bool invert = word & (1u << 29), half = word & (1u << 11);
+  const unsigned mode = (word >> 12) & 15;
+  const unsigned imm = ((word >> 11) & 0xe0) | ((word >> 5) & 31);
+  const auto unknown = native::Failure{pc, "unknown_encoding"};
+  op.op = Op::kBroadcast;
+  op.left = 0;
+  op.immediate = true;
+  if (half && (mode != 15 || invert)) return unknown;
+  if (mode == 15) {
+    if (invert && op.bits == 64) return unknown;
+    if (half && !features.fp16) return native::Failure{pc, "requires_fp16"};
+    op.element_bits = half ? 16 : invert ? 64 : 32;
+    op.value = ExpandFloatImmediate(imm, op.element_bits);
+  } else if (mode == 14) {
+    op.element_bits = invert ? 64 : 8;
+    if (invert) {
+      for (unsigned i = 0; i < 8; ++i)
+        if (imm & (1u << i)) op.value |= std::uint64_t{255} << (8 * i);
+    } else
+      op.value = imm;
+  } else {
+    op.element_bits = mode >= 8 && mode < 12 ? 16 : 32;
+    const unsigned shift = mode >= 12 ? 8 * (mode - 11) : 8 * ((mode >> 1) & 3);
+    op.value = std::uint64_t{imm} << shift;
+    if (mode >= 12) op.value |= (1u << shift) - 1;
+    if (mode < 12 && (mode & 1)) {
+      op.op = invert ? Op::kAndNot : Op::kOr;
+      op.left = op.dst;
+    } else if (invert)
+      op.value ^= (std::uint64_t{1} << op.element_bits) - 1;
+  }
+  return op;
+}
+
+native::Decoded DecodeStructure(std::uint32_t w, std::size_t pc) {
+  using native::StructureLayout;
+  const bool single = w & (1u << 24), post = w & (1u << 23),
+             load = w & (1u << 22);
+  const bool q = w & (1u << 30), extra = w & (1u << 21);
+  const unsigned index = (w >> 16) & 31, size = (w >> 10) & 3;
+  const auto unknown = native::Failure{pc, "unknown_encoding"};
+  if (!post && index) return unknown;
+  Operation op{load ? Op::kLoad : Op::kStore, q ? 128u : 64u, w & 31,
+               (w >> 5) & 31};
+  auto& access = op.memory;
+  op.data_view = RegisterView::kVectorFull;
+  access.stack = op.left == 31;
+  access.bits = 8u << size;
+  if (!single) {
+    if (extra) return unknown;
+    const unsigned code = (w >> 12) & 15;
+    switch (code) {
+      case 7:
+        op.register_count = 1;
+        break;
+      case 10:
+      case 8:
+        op.register_count = 2;
+        break;
+      case 6:
+      case 4:
+        op.register_count = 3;
+        break;
+      case 2:
+      case 0:
+        op.register_count = 4;
+        break;
+      default:
+        return unknown;
+    }
+    const bool interleaved = code == 0 || code == 4 || code == 8;
+    if (interleaved && !q && size == 3) return unknown;
+    access.layout = interleaved ? StructureLayout::kInterleaved
+                                : StructureLayout::kContiguous;
+  } else {
+    const unsigned scale = (w >> 14) & 3;
+    op.register_count = 1 + unsigned(extra) + ((w >> 12) & 2);
+    const bool s = w & (1u << 12);
+    if (scale == 3) {
+      if (!load || s) return unknown;
+      access.layout = StructureLayout::kReplicate;
+    } else {
+      if ((scale == 1 && (size & 1)) ||
+          (scale == 2 && (size > 1 || (size == 1 && s))))
+        return unknown;
+      access.layout = StructureLayout::kLane;
+      const unsigned log_bytes = scale == 2 ? 2 + size : scale;
+      access.bits = 8u << log_bytes;
+      const unsigned lane = ((q ? 8 : 0) + (s ? 4 : 0) + size) >> log_bytes;
+      if (load)
+        op.destination_lane = lane;
+      else
+        op.source_lane = lane;
+      op.data_view = q ? RegisterView::kVectorHigh : RegisterView::kVectorLow;
+      op.bits = 128;
+    }
+  }
+  if (post) {
+    access.mode = native::AddressMode::kPostIndex;
+    if (index == 31)
+      op.displacement = op.TransferBytes();
+    else {
+      access.register_post_index = true;
+      op.right = index;
+      op.right_extension.width = 64;
+    }
+  }
+  return op;
+}
+
 native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
                              Features features) {
   const auto unknown = native::Failure{pc, "unknown_encoding"};
@@ -257,10 +377,19 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   if (w & (1u << 24)) {
     if ((w & 0x9f800400u) != 0x0f000400u) return unknown;
     const unsigned imm = (w >> 16) & 127;
+    if (imm < 8) return ModifiedImmediate(op, w, pc, features);
     const unsigned element = std::bit_floor(imm);
     const unsigned code = (w >> 12) & 15;
     const bool odd = w & (1u << 11);
     if (element < 8 || element >= width) return unknown;
+    if (!odd && (code == 7 || (code == 6 && u))) {
+      op.op = code == 6 ? Op::kSaturatingShiftToUnsigned : Op::kSaturatingShift;
+      op.unsigned_integer = code == 7 && u;
+      op.element_bits = element;
+      op.immediate = true;
+      op.distance = imm - element;
+      return op;
+    }
     if (code == 8 || code == 9) {
       if (element == 64) return unknown;
       op.element_bits = element;
@@ -292,6 +421,14 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     op.round_shift = code == 2 || code == 3;
     op.accumulate_shift = code == 1 || code == 3;
     if (op.insert_shift || op.accumulate_shift) op.right = op.dst;
+    return op;
+  }
+  if ((w & 0xbfe08c00u) == 0x0e000000u) {
+    op.op = (w & (1u << 12)) ? Op::kTableExtend : Op::kTableLookup;
+    op.register_count = 1 + ((w >> 13) & 3);
+    op.right = (w >> 16) & 31;
+    if (op.op == Op::kTableExtend) op.extra = op.dst;
+    op.element_bits = 8;
     return op;
   }
   // Copy encoding: the lowest set bit gives the element width, and

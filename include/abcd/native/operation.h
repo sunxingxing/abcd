@@ -8,6 +8,7 @@
 #include <variant>
 
 #include "abcd/artifact/frontend.h"
+#include "abcd/native/vector_layout.h"
 
 namespace abcd::native {
 enum class Rounding : std::uint8_t {
@@ -53,6 +54,10 @@ enum class Op {
   kAndNot,
   kOrNot,
   kXorNot,
+  kTableLookup,
+  kTableExtend,
+  kSaturatingShift,
+  kSaturatingShiftToUnsigned,
   kBroadcast,
   kInsertLane,
   kExtractLane,
@@ -192,6 +197,8 @@ enum class AtomicAction : std::uint8_t {
   kCompareExchange
 };
 struct MemoryAccess {
+  StructureLayout layout = StructureLayout::kNone;
+  bool register_post_index = false;
   // For kAtomic, left is the address, right the new input, and dst receives
   // the old memory value. Compare-exchange also reads dst before the access.
   AtomicAction action = AtomicAction::kAdd;
@@ -205,7 +212,9 @@ struct MemoryAccess {
   std::uint8_t second = 0;  // Second transfer register in address order.
   bool sign = false;
   MemoryOrder order = MemoryOrder::kPlain;
-  bool Indexed() const { return mode == AddressMode::kRegisterOffset; }
+  bool Indexed() const {
+    return register_post_index || mode == AddressMode::kRegisterOffset;
+  }
   bool Writeback() const {
     return mode == AddressMode::kPreIndex || mode == AddressMode::kPostIndex;
   }
@@ -238,6 +247,7 @@ struct Operation {
   LanePattern lane_pattern = LanePattern::kIndependent;
   bool upper_half = false;
   std::uint8_t source_lane = 0, destination_lane = 0;
+  std::uint8_t register_count = 1;
   bool round_shift = false, accumulate_shift = false, insert_shift = false;
   bool signal_all_nans = false;
   std::uint8_t source_bits = 0;      // Conversions retain both operand widths.
@@ -264,6 +274,12 @@ struct Operation {
   // For register offsets, right is instead the index. Extend it to 64 bits
   // using right_extension before scaling by 2^distance.
   MemoryAccess memory{};
+  unsigned TransferBytes() const {
+    if (memory.layout == StructureLayout::kNone)
+      return (memory.bits / 8) * (memory.pair ? 2 : 1);
+    const bool single = SingleElement(memory.layout);
+    return register_count * ((single ? memory.bits : bits) / 8);
+  }
   BitField field{};
   Extension left_extension{}, right_extension{};
 };

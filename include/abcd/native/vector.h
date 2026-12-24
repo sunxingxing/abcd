@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <array>
 #include <cstdint>
+#include <type_traits>
+
+#include "abcd/native/vector_layout.h"
 
 namespace abcd::native {
 namespace detail {
@@ -70,6 +74,62 @@ void InsertLane(Vector& target, unsigned index, std::uint64_t value) {
   word = (word & ~(mask << offset)) | ((value & mask) << offset);
 }
 
+// One callback per element, in memory order. The caller supplies the
+// artifact byte order and access checks. All load results are staged until
+// the final callback succeeds. Stores retain earlier successful writes.
+template <unsigned Bits, unsigned Element, unsigned Count,
+          StructureLayout Layout, bool Load, class Registers, class Access>
+void TransferStructure(Registers& registers, unsigned first, unsigned lane,
+                       Access access) {
+  static_assert(Count >= 1 && Count <= 4);
+  constexpr unsigned lanes = Bits / Element;
+  static_assert(Layout != StructureLayout::kNone);
+  constexpr bool single = SingleElement(Layout);
+  constexpr unsigned transfers = single ? Count : Count * lanes;
+  using Vector = std::remove_reference_t<decltype(registers[first])>;
+  std::array<Vector, Load ? Count : 0> pending{};
+  for (unsigned i = 0; i < transfers; ++i) {
+    const unsigned reg =
+        Layout == StructureLayout::kContiguous ? i / lanes : i % Count;
+    const unsigned position = single ? lane
+                              : Layout == StructureLayout::kContiguous
+                                  ? i % lanes
+                                  : i / Count;
+    const unsigned offset = i * (Element / 8);
+    if constexpr (Load) {
+      const auto value = access(offset);
+      if constexpr (Layout == StructureLayout::kLane)
+        pending[reg] = registers[(first + reg) % 32];
+      if constexpr (Layout == StructureLayout::kReplicate)
+        BroadcastLane<Bits, Element>(pending[reg], value);
+      else
+        InsertLane<Element>(pending[reg], position, value);
+    } else
+      access(offset,
+             ReadLane<Element>(registers[(first + reg) % 32], position));
+  }
+  if constexpr (Load)
+    for (unsigned i = 0; i < Count; ++i)
+      registers[(first + i) % 32] = pending[i];
+}
+
+// Tables consist of full 16-byte registers even for an 8-byte result.
+// Delay the write until all indices have been resolved, including aliases.
+template <unsigned Bits, unsigned Count, bool Extend, class Registers>
+void LookupBytes(Registers& registers, unsigned destination, unsigned first,
+                 unsigned indices) {
+  static_assert(Count >= 1 && Count <= 4);
+  using Vector = std::remove_reference_t<decltype(registers[destination])>;
+  registers[destination] =
+      detail::BuildLanes<Bits, 8, Vector>([&](unsigned i) -> std::uint64_t {
+        const auto index = detail::Lane<8>(registers[indices], i);
+        if (index >= Count * 16)
+          return Extend ? detail::Lane<8>(registers[destination], i) : 0;
+        return detail::Lane<8>(registers[(first + index / 16) % 32],
+                               index % 16);
+      });
+}
+
 // Variable shifts interpret only the low byte of the shift operand.
 inline int SignedShiftCount(std::uint64_t value) {
   return int(value & 127) - int(value & 128);
@@ -86,6 +146,24 @@ std::uint64_t ShiftLane(std::uint64_t value, int count) {
       shift == Element ? fill : (value >> shift) | (fill << (Element - shift));
   // The discarded top bit performs rounding without overflowing a full word.
   return base + (Round ? ((value >> (shift - 1)) & 1) : 0);
+}
+
+template <unsigned Element, bool Unsigned, bool ToUnsigned, bool Round,
+          class Notify>
+std::uint64_t SaturatingShift(std::uint64_t value, int count, Notify notify) {
+  constexpr auto mask = detail::lane_mask<Element>;
+  constexpr auto sign = std::uint64_t{1} << (Element - 1);
+  if (count < 0) return ShiftLane<Element, Unsigned, Round>(value, count);
+  if (!value) return 0;
+  const bool negative = !Unsigned && (value & sign);
+  const auto limit = negative ? (ToUnsigned ? 0 : sign)
+                              : (Unsigned || ToUnsigned ? mask : sign - 1);
+  const auto magnitude = negative ? (-value & mask) : value;
+  if (unsigned(count) >= Element || magnitude > (limit >> count)) {
+    notify();
+    return limit;
+  }
+  return value << count;
 }
 
 template <unsigned Element>

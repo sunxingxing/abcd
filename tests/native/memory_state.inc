@@ -66,6 +66,21 @@ struct RegisterState {
     for (unsigned i = 0; i < bits / 8; ++i)
       memory.at(address + i) = static_cast<unsigned char>(value >> (8 * i));
   }
+  template <unsigned bits>
+  u64 load_be(u64 address, bool stack, bool tag) {
+    check(address, bits / 8, stack, tag);
+    u64 value = 0;
+    for (unsigned i = 0; i < bits / 8; ++i)
+      value = (value << 8) | memory.at(address + i);
+    return value;
+  }
+  template <unsigned bits>
+  void store_be(u64 address, u64 value, bool stack, bool tag) {
+    check(address, bits / 8, stack, tag);
+    for (unsigned i = 0; i < bits / 8; ++i)
+      memory.at(address + i) =
+          static_cast<unsigned char>(value >> (bits - 8 - 8 * i));
+  }
   // Deterministic local monitor for the single-threaded execution fixtures.
   u64 reserved_address = 0;
   unsigned reserved_bytes = 0;
