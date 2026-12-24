@@ -246,6 +246,17 @@ bool CheckNative() {
     if (!step || step->offset != i * 8 || step->bytes != 8) return false;
   }
   if (pair.FaultAt(2)) return false;
+  op.memory.combined_pair = true;
+  op.displacement = -16;
+  const auto combined = native::ProjectEffects(op);
+  if (!combined.FaultAt(0) || combined.FaultAt(0)->bytes != 16 ||
+      combined.FaultAt(1) || !combined.Normal().memory.highest_address_first ||
+      !combined.BeforeAbrupt().memory.highest_address_first ||
+      combined.Normal().memory.atomic_update)
+    return false;
+  op.displacement = 0;
+  if (op.DirectMemory().highest_address_first) return false;
+  op.memory.combined_pair = false;
   op.op = Op::kAtomic;
   op.memory.exclusive = false;
   op.memory.action = native::AtomicAction::kCompareExchange;

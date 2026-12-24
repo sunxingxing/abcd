@@ -25,6 +25,94 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void TestRcpc3() {
+  using native::MemoryOrder;
+  const auto profile = arm64::SelectDecoder("arm64+rcpc3");
+  CHECK(profile && !arm64::SelectDecoder("arm64+rcpc3+rcpc2"));
+  const auto older = *arm64::SelectDecoder("arm64+rcpc2");
+  for (unsigned word : {0xf8bfc060u, 0xd9400060u})
+    CHECK(std::holds_alternative<native::Operation>((*profile)(word, 0)));
+  auto check = [&](unsigned word, unsigned bytes, bool load, int offset,
+                   native::AddressMode mode, bool vector) {
+    CHECK(std::get<native::Failure>(older(word, 0)).reason == "requires_rcpc3");
+    const auto decoded = (*profile)(word, 0);
+    const auto* op = std::get_if<native::Operation>(&decoded);
+    CHECK(op && op->GeneralData() != vector && op->bits == bytes * 8);
+    CHECK(op->memory.stack == (((word >> 5) & 31) == 31));
+    CHECK(op->memory.mode == mode && op->displacement == offset);
+    CHECK(!op->memory.unprivileged_request && !op->memory.sign);
+    const auto effects = native::ProjectEffects(*op);
+    for (const auto& memory : {effects.Normal().memory, effects.BeforeAbrupt().memory}) {
+      CHECK(memory.Reads() == load && memory.Writes() != load);
+      CHECK(memory.order == (load ? MemoryOrder::kAcquireRcpc : MemoryOrder::kRelease));
+    }
+    CHECK(effects.FaultAt(0) && effects.FaultAt(0)->bytes == bytes &&
+          !effects.FaultAt(1));
+  };
+  for (unsigned load : {0u, 1u}) {
+    for (unsigned lane : {0u, 1u}) {
+      const auto word = 0x0d018460u | (load << 22) | (lane << 30);
+      const auto op = std::get<native::Operation>((*profile)(word, 0));
+      CHECK(op.memory.layout == native::StructureLayout::kLane &&
+            op.register_count == 1 && op.memory.bits == 64);
+      CHECK((load ? op.destination_lane : op.source_lane) == lane);
+      CHECK(std::get<native::Failure>(older(word, 0)).reason == "requires_rcpc3");
+      CHECK(std::holds_alternative<native::Failure>((*profile)(word | 0x1000, 0)));
+      const auto effects = native::ProjectEffects(op);
+      CHECK(effects.Normal().memory.order ==
+            (load ? MemoryOrder::kAcquireRcpc : MemoryOrder::kRelease));
+      CHECK(effects.FaultAt(0) && effects.FaultAt(0)->bytes == 8 && !effects.FaultAt(1));
+    }
+    for (unsigned size : {2u, 3u})
+      for (unsigned wb : {0u, 1u}) {
+        const auto word = 0x19010860u | (size << 30) | (load << 22) | ((1-wb) << 12);
+        const auto op = std::get<native::Operation>((*profile)(word, 0));
+        CHECK(std::get<native::Failure>(older(word, 0)).reason == "requires_rcpc3");
+        CHECK(op.memory.pair && op.memory.second == 1 && op.memory.Writeback() == bool(wb));
+        const int bytes = 2 << size;
+        CHECK(op.displacement == (wb ? (load ? bytes : -bytes) : 0));
+        const auto effects = native::ProjectEffects(op);
+        CHECK(effects.Normal().memory.order ==
+              (load ? MemoryOrder::kAcquireRcpc : MemoryOrder::kRelease));
+        CHECK(effects.FaultAt(0) && effects.FaultAt(0)->bytes == unsigned(bytes) &&
+              !effects.FaultAt(1));
+        CHECK(std::holds_alternative<native::Failure>((*profile)(word & ~(1u << 16), 0))
+              == bool(load));
+        for (unsigned base : {0u, 1u})
+          CHECK(std::holds_alternative<native::Failure>(
+                    (*profile)((word & ~0x60u) | (base << 5), 0)) == bool(wb));
+      }
+    for (unsigned size : {2u, 3u})
+      for (unsigned inputs = 0; inputs < 1024; ++inputs) {
+        const unsigned word = 0x19800800u | (size << 30) | (load << 22) | inputs;
+        if ((inputs >> 5) == (inputs & 31) && (inputs & 31) != 31) {
+          CHECK(std::get<native::Failure>((*profile)(word, 0)).reason ==
+                "overlapping_writeback");
+          continue;
+        }
+        const int bytes = 1 << size;
+        check(word, bytes, load, load ? bytes : -bytes,
+              load ? native::AddressMode::kPostIndex : native::AddressMode::kPreIndex,
+              false);
+      }
+    for (unsigned size = 0; size < 4; ++size)
+      for (unsigned quad : {0u, 1u})
+        for (unsigned imm = 0; imm < 512; ++imm)
+          for (unsigned base : {3u, 31u}) {
+            const auto word = 0x1d00081fu | (size << 30) | (quad << 23) |
+                              (load << 22) | (imm << 12) | (base << 5);
+            if (quad && size) {
+              CHECK(std::get<native::Failure>((*profile)(word, 0)).reason ==
+                    "reserved_vector_width");
+              continue;
+            }
+            check(word, quad ? 16 : 1u << size, load,
+                  imm < 256 ? int(imm) : int(imm) - 512,
+                  native::AddressMode::kOffset, true);
+          }
+  }
+}
+
 void TestVectorMemoryEffects() {
   using native::AddressMode;
   auto verify = [](unsigned word, unsigned bytes, unsigned count, bool load,
@@ -1309,6 +1397,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestRcpc3();
   TestVectorMemoryEffects();
   TestScalarLane();
   TestScalarSaturation();

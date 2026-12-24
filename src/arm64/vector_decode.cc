@@ -776,20 +776,27 @@ static native::Decoded ModifiedImmediate(Operation op, unsigned word,
   return op;
 }
 
-native::Decoded DecodeStructure(std::uint32_t w, std::size_t pc) {
+native::Decoded DecodeStructure(std::uint32_t w, std::size_t pc,
+                                Features features) {
   using native::StructureLayout;
   const bool single = w & (1u << 24), post = w & (1u << 23),
              load = w & (1u << 22);
   const bool q = w & (1u << 30), extra = w & (1u << 21);
   const unsigned index = (w >> 16) & 31, size = (w >> 10) & 3;
   const auto unknown = native::Failure{pc, "unknown_encoding"};
-  if (!post && index) return unknown;
+  // LDAP1/STL1 use the otherwise reserved o2 bit of the D lane form.
+  const bool ordered = (w & 0xbfbffc00u) == 0x0d018400u;
+  if (!post && index && !ordered) return unknown;
+  if (ordered && !features.rcpc3) return native::Failure{pc, "requires_rcpc3"};
   Operation op{load ? Op::kLoad : Op::kStore, q ? 128u : 64u, w & 31,
                (w >> 5) & 31};
   auto& access = op.memory;
   op.data_view = RegisterView::kVectorFull;
   access.stack = op.left == 31;
   access.bits = 8u << size;
+  if (ordered)
+    access.order = load ? native::MemoryOrder::kAcquireRcpc
+                        : native::MemoryOrder::kRelease;
   if (!single) {
     if (extra) return unknown;
     const unsigned code = (w >> 12) & 15;

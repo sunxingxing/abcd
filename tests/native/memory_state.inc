@@ -276,13 +276,49 @@ struct RegisterState {
     return load_le<bits>(a, stack, tag);
   }
   template <unsigned bits>
-  u64 load_acquire_rcpc_le(u64 a, bool stack, bool tag) {
+  Data<bits> load_acquire_rcpc_le(u64 a, bool stack, bool tag) {
     return load_le<bits>(a, stack, tag);
   }
   template <unsigned bits>
-  void store_release_le(u64 a, u64 value, bool stack, bool tag) {
+  void store_release_le(u64 a, Data<bits> value, bool stack, bool tag) {
     store_le<bits>(a, value, stack, tag);
   }
+  template <unsigned bits>
+  Data<bits> load_acquire_rcpc_be(u64 a, bool stack, bool tag) {
+    return load_be<bits>(a, stack, tag);
+  }
+  template <unsigned bits>
+  void store_release_be(u64 a, Data<bits> value, bool stack, bool tag) {
+    store_be<bits>(a, value, stack, tag);
+  }
+  template <unsigned bits, bool Big>
+  std::array<u64, 2> ordered_pair_read(u64 address, bool stack, bool tag) {
+    const auto data = read<bits*2, Big>(address, stack, tag);
+    if constexpr (bits == 64)
+      return {data[Big],data[!Big]};
+    else
+      return {u32(data >> (Big ? 32 : 0)),u32(data >> (Big ? 0 : 32))};
+  }
+  template <unsigned bits, bool Big>
+  void ordered_pair_write(u64 address, u64 a, u64 b, bool stack, bool tag) {
+    if constexpr (Big) std::swap(a,b);
+    if constexpr (bits == 64)
+      write<128,Big>(address, {a,b}, stack, tag);
+    else
+      write<64,Big>(address, u32(a) | (b << 32), stack, tag);
+  }
+  template <unsigned bits, class... Args>
+  auto load_pair_acquire_rcpc_le(Args... args) { return ordered_pair_read<bits,false>(args...); }
+  template <unsigned bits, class... Args>
+  auto load_pair_acquire_rcpc_be(Args... args) { return ordered_pair_read<bits,true>(args...); }
+  template <unsigned bits, class... Args>
+  void store_pair_release_le(Args... args) { ordered_pair_write<bits,false>(args...); }
+  template <unsigned bits, class... Args>
+  void store_pair_release_be(Args... args) { ordered_pair_write<bits,true>(args...); }
+  template <unsigned bits, class... Args>
+  void store_pair_release_high_first_le(Args... args) { ordered_pair_write<bits,false>(args...); }
+  template <unsigned bits, class... Args>
+  void store_pair_release_high_first_be(Args... args) { ordered_pair_write<bits,true>(args...); }
   template <unsigned bits>
   void store_limited_release_le(u64 a, u64 value, bool stack, bool tag) {
     store_le<bits>(a, value, stack, tag);
