@@ -38,7 +38,8 @@ void Aapcs64::State::UpdateIndices(const native::Operation& op,
   auto forget = [&](unsigned id) { known &= ~(std::uint32_t{1} << id); };
   if (op.memory.Writeback() && !op.memory.stack) forget(op.left);
   if (op.ConditionalStore()) forget(op.memory.status);
-  if (op.op == Op::kStore || op.op == Op::kAdjustStack) return;
+  if (!op.GeneralData() || op.op == Op::kStore || op.op == Op::kAdjustStack)
+    return;
   if (op.memory.pair) forget(op.memory.second);
   if (op.dst == roles.zero) return;
   const auto bit = std::uint32_t{1} << op.dst;
@@ -82,7 +83,7 @@ bool Aapcs64::State::IndexOffset(const native::Operation& op,
 struct Aapcs64::State::Saves {
   // Distinct entry values cannot both occupy the same aligned doubleword.
   std::map<Offset, unsigned> origins;
-  std::array<std::size_t, 32> counts{};
+  std::array<std::size_t, 40> counts{};
 };
 
 Aapcs64::State::Saves& Aapcs64::State::Edit() {
@@ -206,8 +207,17 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       access.stack && access.mode == native::AddressMode::kPreIndex;
   if (pre && location.next > state.offset)
     state.Invalidate(state.offset, location.next);
+  // Slots 32..39 represent the preserved low halves of V8..V15.
+  // An upper-lane insert does not modify the preserved value.
+  const auto data_id = [&](unsigned reg) {
+    if (op.GeneralData()) return reg;
+    return op.data_view == native::RegisterView::kVectorLow && reg >= 8 &&
+                   reg <= 15
+               ? 32u + (reg - 8)
+               : 40u;
+  };
   const auto protected_id = [&](unsigned id) {
-    return id == roles.link ||
+    return (id >= 32 && id < 40) || id == roles.link ||
            (id >= roles.first_preserved && id <= roles.last_preserved);
   };
   const auto full = access.stack && access.bits == 64 && op.bits == 64 &&
@@ -215,7 +225,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   auto write = [&](unsigned id, Offset from, bool reload) -> std::string_view {
     if (id == roles.platform) return "platform_register_modified";
     if (!protected_id(id)) return {};
-    const auto bit = std::uint32_t{1} << id;
+    const auto bit = std::uint64_t{1} << id;
     if (reload && full && state.Matches(from, id))
       state.dirty &= ~bit;
     else {
@@ -251,7 +261,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       state.Invalidate(location.start, location.end);
       const auto save = [&](unsigned id, Offset at) {
         if (full && at < 0 && protected_id(id) &&
-            !(state.dirty & (std::uint32_t{1} << id))) {
+            !(state.dirty & (std::uint64_t{1} << id))) {
           auto& slots = state.Edit();
           slots.origins.emplace(at, id);
           ++slots.counts[id];
@@ -259,8 +269,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       };
       // Neither a computed value nor a conditional write establishes a save.
       if (!atomic && !op.ConditionalStore()) {
-        save(op.dst, location.start);
-        if (access.pair) save(access.second, location.start + access.bits / 8);
+        save(data_id(op.dst), location.start);
+        if (access.pair)
+          save(data_id(access.second), location.start + access.bits / 8);
       }
     }
   }
@@ -268,12 +279,13 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (auto error = write(access.status, 0, false); !error.empty())
       return error;
   } else if (op.op != Op::kStore && op.op != Op::kAdjustStack) {
-    if (auto error = write(op.dst, location.start, op.op == Op::kLoad);
+    if (auto error = write(data_id(op.dst), location.start, op.op == Op::kLoad);
         !error.empty())
       return error;
     if (access.pair) {
-      if (auto error = write(access.second, location.start + access.bits / 8,
-                             op.op == Op::kLoad);
+      if (auto error =
+              write(data_id(access.second), location.start + access.bits / 8,
+                    op.op == Op::kLoad);
           !error.empty())
         return error;
     }

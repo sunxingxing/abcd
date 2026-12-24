@@ -21,6 +21,20 @@ int main() {
                             (load << 22) |
                             ((static_cast<unsigned>(offset) & 127u) << 15) |
                             (2u << 10) | (3u << 5) | 1u;
+          const auto vector = arm64::Baseline(word | (1u << 26), 0);
+          auto* data = std::get_if<native::Operation>(&vector);
+          if (size == 2) {
+            if (data) return 5;  // Q-register pairs are not scalar.
+          } else {
+            const unsigned width = size == 0 ? 32u : 64u;
+            if (!data || data->data_view != native::RegisterView::kVectorLow ||
+                data->op != (load ? native::Op::kLoad : native::Op::kStore) ||
+                !data->memory.pair || data->memory.sign ||
+                data->memory.mode != modes[mode - 1] || data->bits != width ||
+                data->memory.bits != width ||
+                data->displacement != offset * int(width / 8))
+              return 6;
+          }
           const auto result = arm64::Baseline(word, 0);
           auto* op = std::get_if<native::Operation>(&result);
           if (!load && size == 1) {

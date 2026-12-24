@@ -21,6 +21,19 @@ string Reg(unsigned reg, unsigned bits) {
   return "u32(" + name + ")";
 }
 
+string ReadBits(native::RegisterView view, unsigned reg, unsigned bits) {
+  if (view == native::RegisterView::kGeneral) return Reg(reg, bits);
+  auto lane = "s.vectors[" + to_string(reg) + "]" +
+              (view == native::RegisterView::kVectorHigh ? "[1]" : "[0]");
+  return bits == 32 ? "u32(" + lane + ")" : lane;
+}
+string WriteVector(native::RegisterView view, unsigned reg,
+                   const string& value) {
+  auto name = "s.vectors[" + to_string(reg) + "]";
+  if (view == native::RegisterView::kVectorHigh)
+    return name + "[1] = " + value + ";";
+  return name + " = {" + value + ", 0ull};";
+}
 string Constant(std::uint64_t value, unsigned bits) {
   return to_string(value) + (bits == 32 ? "u" : "ull");
 }
@@ -282,16 +295,18 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       if (access.pair) call += ", " + Reg(access.second, op.bits);
     }
   } else if (!load) {
-    call += ", " + Reg(op.dst, op.bits);
-    if (access.pair) call += ", " + Reg(access.second, op.bits);
+    call += ", " + ReadBits(op.data_view, op.dst, op.bits);
+    if (access.pair)
+      call += ", " + ReadBits(op.data_view, access.second, op.bits);
   }
   call += access.stack ? ", true" : ", false";
   call += tagged ? ", true)" : ", false)";
   auto assign = [&](unsigned id, string value) {
-    if (id == kRegisters.zero) return value + ";";
+    if (op.GeneralData() && id == kRegisters.zero) return value + ";";
     if (access.sign)
       value = Transfer(op.bits, {0, 0, access.bits}, true, std::move(value));
     if (op.bits == 32) value = "u32(" + value + ")";
+    if (!op.GeneralData()) return WriteVector(op.data_view, id, value);
     return Reg(id, 64) + " = " + value + ";";
   };
   string statement;
@@ -299,9 +314,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     statement = Reg(access.status, 64) + " = u32(" + call + ");";
   } else if (load && access.pair) {
     statement = "{\n    const auto pair = " + call + ";";
-    if (op.dst != kRegisters.zero)
+    if (!op.GeneralData() || op.dst != kRegisters.zero)
       statement += "\n    " + assign(op.dst, "pair[0]");
-    if (access.second != kRegisters.zero)
+    if (!op.GeneralData() || access.second != kRegisters.zero)
       statement += "\n    " + assign(access.second, "pair[1]");
     statement += "\n  }";
   } else
@@ -486,6 +501,15 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
     }
     if (o.op == Op::kClearExclusive) {
       emit("  s.clear_exclusive(" + Constant(o.value, 32) + ");\n");
+      continue;
+    }
+    if (o.op == Op::kBitMove) {
+      const auto value = o.immediate ? Constant(o.value, o.bits)
+                                     : ReadBits(o.left_view, o.left, o.bits);
+      if (!o.GeneralData())
+        emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+      else if (o.dst != kRegisters.zero)
+        emit("  " + Reg(o.dst, 64) + " = " + value + ";\n");
       continue;
     }
     if (o.AccessesMemory()) {

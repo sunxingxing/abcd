@@ -157,6 +157,25 @@ def execute():
                    "ldaxr xzr,[x3]\nstlxr wzr,x1,[x3]",
                    "ldxp x0,x1,[x3]\nclrex\nstxp w2,x0,x1,[x3]",
                    "sub sp,sp,#16\nstr x0,[sp]\nldxr x0,[sp]\nstxr w2,x1,[sp]\nldr x0,[sp]\nadd sp,sp,#16"])
+    # Exercise both encodings of every expanded immediate against the guest.
+    # Round-trip through D and the high lane to expose stale scalar upper bits.
+    for imm in range(256):
+        bodies.append(f"fmov v31.d[1],x0\n.inst {0x1e20101f | (imm << 13):#x}\n"
+                      f".inst {0x1e601000 | (imm << 13):#x}\n"
+                      "fmov x0,d31\nfmov x1,d0\nfmov x2,v31.d[1]")
+    bodies.extend([
+        "fmov d31,x0\nfmov v31.d[1],x1\nfmov x1,d31\nfmov x0,v31.d[1]",
+        "fmov d2,x0\nfmov s31,s2\nfmov w0,s31\nfmov x1,d31\nfmov x2,v31.d[1]",
+        "fmov d2,x0\nfmov d31,d2\nfmov x0,d31\nfmov s31,w1\nfmov x2,d31",
+        "fmov d18,xzr\nfmov s19,wzr\nfmov x0,d18\nfmov w1,s19",
+        "fmov d3,x0\nfmov d31,x1\nstp d3,d31,[x3],#16\nldp d31,d3,[x3,#-16]!\nfmov x0,d3\nfmov x1,d31",
+        "fmov s31,w0\nfmov s0,w1\nstp s31,s0,[x3]\nldp s0,s31,[x3]\nfmov x0,d31\nfmov x1,d0",
+        "fmov d1,x1\nstr d1,[x3,x2,lsl #3]\nldr d31,[x3],#8\nfmov x0,d31",
+        "fmov s0,w0\nstur s0,[x3,#-4]\nldur s31,[x3,#-4]\nfmov x1,d31",
+        "stp d8,d15,[sp,#-16]!\nfmov d8,x0\nfmov d15,x1\nfmov x0,d15\nfmov x1,d8\nldp d8,d15,[sp],#16",
+        "sub sp,sp,#16\nmov x2,#8\nfmov d2,x0\nstr d2,[sp,x2]\nldr d31,[sp,x2]\nfmov x1,d31\nadd sp,sp,#16",
+        "mov x0,#0x7ff0000000000000\nadd x0,x0,#1\nfmov d1,x0\nfmov d0,d1\nfmov x2,d0",
+    ])
     first_barrier=len(bodies)
     barriers=[]
     for name,call in (("dsb","data_sync_barrier"),("dmb","data_memory_barrier")):
@@ -357,6 +376,9 @@ def path_oracle(valid, invalid):
 
 def check_paths():
     valid = [
+        "fmov v8.d[1],x0\nret",
+        "str d8,[sp,#-16]!\nfmov s8,w1\nldr d8,[sp],#16\nret",
+        "stp d8,d9,[sp,#-16]!\ncbz x0,1f\nfmov d9,x1\n1: ldp d8,d9,[sp],#16\nret",
         "sub sp,sp,#16\ncbz x0,1f\nstr x0,[sp]\n1: add sp,sp,#16\nret",
         "sub sp,sp,#16\n1: str x0,[sp]\nsub x0,x0,#1\ncbnz x0,1b\nadd sp,sp,#16\nret",
         "cbz x0,1f\nsub sp,sp,#16\nadd sp,sp,#16\nret\n1: ret",
@@ -364,6 +386,14 @@ def check_paths():
         "str x30,[sp,#-16]!\nldr xzr,[sp],#16\nret",
     ]
     invalid = [
+        "fmov d8,x0\nret",
+        "fmov s15,w0\nret",
+        "str x8,[sp,#-16]!\nfmov d8,x0\nldr d8,[sp],#16\nret",
+        "str d8,[sp,#-16]!\nfmov d8,x0\nldr x8,[sp],#16\nret",
+        "str d8,[sp,#-16]!\nfmov d8,x0\nldr s8,[sp],#16\nret",
+        "str d8,[sp,#-16]!\nfmov d8,x0\nstr w0,[sp,#4]\nldr d8,[sp],#16\nret",
+        "stp d8,d9,[sp,#-16]!\nfmov d8,x0\nldp d9,d8,[sp],#16\nret",
+        "sub sp,sp,#16\nmov x2,#0\nfmov x2,d0\nldr x0,[sp,x2]\nadd sp,sp,#16\nret",
         "sub sp,sp,#16\nret",
         "sub sp,sp,#8\nstr x0,[sp]\nadd sp,sp,#8\nret",
         "add sp,sp,#16\nsub sp,sp,#16\nret",

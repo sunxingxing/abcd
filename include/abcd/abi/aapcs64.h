@@ -24,7 +24,7 @@ struct Aapcs64 {
                      const native::RegisterRoles& roles,
                      std::int64_t& delta) const;
     std::shared_ptr<Saves> slots;
-    std::uint32_t dirty = 0;
+    std::uint64_t dirty = 0;
     Saves& Edit();
     void Invalidate(std::int64_t start, std::int64_t end);
     bool Matches(std::int64_t start, unsigned id) const;

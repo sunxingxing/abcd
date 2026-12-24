@@ -32,7 +32,8 @@ bool Accepts(const Form& form, std::uint32_t word, std::int64_t displacement) {
     return false;
   }
   const auto& operation = std::get<abcd::native::Operation>(decoded);
-  return !operation.memory.stack && !operation.memory.pair &&
+  return operation.GeneralData() == !(word & kSimd) &&
+         !operation.memory.stack && !operation.memory.pair &&
          !operation.memory.Writeback() && operation.memory.bits == form.bits &&
          operation.op == ((word & (1u << 22)) ? abcd::native::Op::kLoad
                                               : abcd::native::Op::kStore) &&
@@ -50,20 +51,23 @@ int main() {
   for (const Form form : kForms) {
     for (std::uint32_t immediate = 0; immediate < 4096; ++immediate) {
       const auto word = form.scaled | (immediate << 10) | (kRn << 5) | kRt;
-      if (!Accepts(form, word, std::int64_t{immediate} * (form.bits / 8))) {
+      if (!Accepts(form, word, std::int64_t{immediate} * (form.bits / 8)) ||
+          !Accepts(form, word | kSimd,
+                   std::int64_t{immediate} * (form.bits / 8))) {
         return 1;
       }
     }
     for (int offset = -256; offset <= 255; ++offset) {
       const auto immediate = static_cast<std::uint32_t>(offset) & 0x1ffU;
       const auto word = form.unscaled | (immediate << 12) | (kRn << 5) | kRt;
-      if (!Accepts(form, word, offset)) {
+      if (!Accepts(form, word, offset) ||
+          !Accepts(form, word | kSimd, offset)) {
         return 2;
       }
     }
     const auto registers = (kRn << 5) | kRt;
-    if (!Rejects(form.scaled | registers | kSimd) ||
-        !Rejects(form.unscaled | registers | kSimd) ||
+    if (!Accepts(form, form.scaled | registers | kSimd, 0) ||
+        !Rejects(form.unscaled | registers | kSimd | kUnprivileged) ||
         !Rejects(form.unscaled | registers | kUnprivileged)) {
       return 3;
     }
