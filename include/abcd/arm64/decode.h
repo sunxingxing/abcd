@@ -42,6 +42,7 @@ struct Features {
   bool polynomial_multiply_64 = false;
   bool range_prefetch = false;
   bool prefetch_intent_read = false;
+  bool memory_tagging = false;
 };
 std::optional<native::Decoder> SelectDecoder(std::string_view profile);
 native::Decoded Decode(std::uint32_t word, std::size_t offset,

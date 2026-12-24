@@ -1384,6 +1384,52 @@ void TestAtomicPairs() {
   }
 }
 
+void TestPointerDifference() {
+  const auto decoder = arm64::SelectDecoder("arm64+mte");
+  CHECK(decoder && !arm64::SelectDecoder("arm64+mte+mte"));
+  // Disagreeing tags must not reach either the value or flag fact.
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {4};
+  auto& p = flow.graph;
+  p.resize(6);
+  p[0].operation.emplace(Op::kConstant, 64, 0).value = 0x1280000000000000ull;
+  p[1].operation.emplace(Op::kConstant, 64, 1).value = 0xee80000000000000ull;
+  p[2].operation = std::get<native::Operation>((*decoder)(0xbac10000, 0));
+  p[3].operation.emplace(Op::kReadFlags, 64, 2);
+  p[4].operation.emplace(Op::kCall, 64, 0, 0).register_target = true;
+  p[5].operation.emplace(Op::kReturn, 64);
+  auto value = [&](unsigned reg) {
+    p[4].operation->left = reg;
+    return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, true})
+        .At(4, native::RegisterFacts::Purpose::kCallTarget);
+  };
+  CHECK(value(0) == 0);
+  CHECK(value(2) == 0x60000000);
+  p[1].operation->value = 0;
+  CHECK(value(0) == 0xff80000000000000ull);
+  CHECK(value(2) == 0xa0000000);
+  p[2].operation = std::get<native::Operation>((*decoder)(0xbac103e0, 0));
+  CHECK(!value(0) && !value(2));
+  for (unsigned flags : {0u, 1u}) {
+    for (unsigned n : {0u, 31u}) {
+      for (unsigned m : {1u, 31u}) {
+        const auto word = 0x9ac0001fu | (flags << 29) | (m << 16) | (n << 5);
+        CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
+              "requires_mte");
+        const auto op = std::get<native::Operation>((*decoder)(word, 0));
+        CHECK(op.op == Op::kSub && op.flags == bool(flags) && op.bits == 64);
+        CHECK(op.left == n && op.right == m && op.dst == 31);
+        CHECK(op.stack_sources == (n == 31 || m == 31));
+        CHECK(op.left_extension.width == 56 && op.left_extension.sign &&
+              op.right_extension.width == 56 && op.right_extension.sign);
+        CHECK(std::holds_alternative<native::Failure>((*decoder)(word ^ (1u << 31), 0)));
+        CHECK(std::holds_alternative<native::Failure>((*decoder)(word | 0x400, 0)));
+      }
+    }
+  }
+}
+
 void TestDecoder() {
   const auto barriers = *arm64::SelectDecoder("arm64+sb");
   for (const auto decode : {*arm64::SelectDecoder("arm64"), barriers}) {
@@ -2084,6 +2130,7 @@ int main() {
   TestPackedLookup();
   TestFloatingAtomics();
   TestAtomicPairs();
+  TestPointerDifference();
   TestDecoder();
   TestFlagEncodings();
   TestRanges();

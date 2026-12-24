@@ -368,6 +368,19 @@ class Coverage(unittest.TestCase):
                 with patch.dict(probes[-1], change), self.assertRaises(ValueError):
                     matrix.check_half_dot(rows)
 
+    def test_pointer_difference_roles(self):
+        rows = {}
+        for name, base in (("SUBP", 0x9ac00000), ("SUBPS", 0xbac00000)):
+            probes = [dict(test="native_elf_cli_test", oracle="qemu", executions=256,
+                           word=base | m << 16 | n << 5 | d, disabled="requires_mte")
+                      for n, m in ((0,1), (1,0), (31,1), (0,31), (31,31)) for d in (0,31)]
+            rows[name + "_64S_dp_2src"] = dict(features="FEAT_MTE", probes=probes)
+        matrix.check_pointer_differences(rows)
+        for change in (dict(word=probes[0]["word"]), dict(oracle="integer_model"),
+                       dict(disabled=None), dict(executions=255)):
+            with patch.dict(probes[-1], change), self.assertRaises(ValueError):
+                matrix.check_pointer_differences(rows)
+
     def test_consistent_branch_conditions(self):
         probes = [dict(test="native_elf_cli_test", oracle="qemu", executions=256,
                        word=0x54000070 | cc, disabled="requires_hbc") for cc in range(16)]

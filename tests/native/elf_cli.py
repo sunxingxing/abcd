@@ -718,6 +718,15 @@ def compare_integer_execution():
     hbc_start = len(forms)
     conditions = "eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv".split()
     forms.extend(f"bc.{cc} 1f\nmov x0,#0\nret\n1: mov x0,#1" for cc in conditions)
+    mte_start = len(forms)
+    for op in ("subp", "subps"):
+        for lhs, rhs in (("x0","x1"), ("x1","x0"), ("sp","x1"), ("x0","sp"), ("sp","sp")):
+            for dst in ("x0", "xzr"):
+                forms.append(f"{op} {dst},{lhs},{rhs}")
+        # Equal low 56 bits under distinct tags, then opposite sides of bit 55.
+        forms.extend([f"mov x0,#0x1200000000000000\nmov x1,#0xee00000000000000\n{op} x0,x0,x1",
+                      f"mov x0,#0x80000000000000\nmov x1,#0x7fffffffffffff\n{op} x0,x0,x1"])
+    forms.extend(["cmpp x0,x1", "cmpp sp,x1", "cmpp x0,sp"])
     # Hold both low halves fixed while independently changing each high
     # half, including a carry across bit 31 and a masked shift distance.
     data.extend((a | 0xffffffff, b | 33)
@@ -725,23 +734,25 @@ def compare_integer_execution():
                 for b in (0, 0xfedcba9800000000))
     vectors = [(a, b, flags) for a, b in data for flags in range(16)]
     program = "".join(function(f"probe{i}", form+"\nret") for i, form in enumerate(forms))
-    assemble("integer", program, "armv8.8-a+cssc")
+    assemble("integer", program, "armv8.8-a+cssc+memtag")
     baseline = export("integer.o", "integer-base", 3)
     assert all("source" in row for row in baseline[:base_count])
     assert all(row["refused"] == "requires_cssc" for row in baseline[base_count:flag_start])
     assert all(row["refused"] == "requires_flagm" for row in baseline[flag_start:flag2_start])
     assert all(row["refused"] == "requires_flagm2" for row in baseline[flag2_start:crc_start])
     assert all(row["refused"] == "requires_crc" for row in baseline[crc_start:hbc_start])
-    assert all(row["refused"] == "requires_hbc" for row in baseline[hbc_start:])
+    assert all(row["refused"] == "requires_hbc" for row in baseline[hbc_start:mte_start])
+    assert all(row["refused"] == "requires_mte" for row in baseline[mte_start:])
     partial = export("integer.o", "integer-partial", 3, profile="arm64+cssc+flagm")
     assert all("source" in row for row in partial[:flag2_start])
     assert all(row["refused"] == "requires_flagm2" for row in partial[flag2_start:crc_start])
     assert all(row["refused"] == "requires_crc" for row in partial[crc_start:hbc_start])
-    assert all(row["refused"] == "requires_hbc" for row in partial[hbc_start:])
+    assert all(row["refused"] == "requires_hbc" for row in partial[hbc_start:mte_start])
+    assert all(row["refused"] == "requires_mte" for row in partial[mte_start:])
     invalid = call(cli,"d","--json","--target-profile=unknown","integer.o","-o","invalid-profile",code=1)
     assert json.loads(invalid)["error"] == "unsupported_profile"
     assert not (root/"invalid-profile").exists()
-    rows = export("integer.o", "integer-output", profile="arm64+flagm2+cssc+crc+hbc")
+    rows = export("integer.o", "integer-output", profile="arm64+flagm2+cssc+crc+hbc+mte")
     assert [r["symbol"] for r in rows] == [f"probe{i}" for i in range(len(forms))]
     projections = {
         "add w0,w0,w1\neor x0,x0,x1": ([(0,32),(1,64)],64),
@@ -779,6 +790,9 @@ def compare_integer_execution():
     for op in ("smulh", "umulh"):
         projections[f"{op} x0,xzr,x1"] = ([],64)
         projections[f"{op} x0,x0,xzr"] = ([],64)
+    projections["subp x0,x0,x1"] = ([(0,64),(1,64)],64)
+    for body in ("subp x0,sp,x1", "subp x0,x0,sp", "subps x0,x0,x1"):
+        assert "scalar_projection" not in rows[forms.index(body)]
     projections.update(widths)
     for reg, bits in (("w", 32), ("x", 64)):
         for op in ("csel", "csinc", "csinv", "csneg"):
@@ -955,8 +969,8 @@ template<class T> void sub_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,T
                     for j in range(len(vectors))}
         assert outcomes == ({1} if cc in ("al", "nv") else {0, 1}), (cc, outcomes)
     record_differential("integer.o", rows, baseline, len(vectors),
-                        decisions=[f"probe{i}" for indices in (range(first_decision, first_layout),
-                                                               range(hbc_start, len(forms)))
+                        decisions=[f"probe{i}" for indices in (range(first_decision, first_decision + len(decisions)),
+                                                               range(hbc_start, hbc_start + len(conditions)))
                                    for i in indices])
     print("QEMU integer differential:", len(forms), "forms,", size//24, "X0, X1 and NZCV comparisons")
 

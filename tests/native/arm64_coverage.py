@@ -359,6 +359,8 @@ def link_probes(rows, patterns, directory):
                 case["scope"] = "architectural_snapshot"
             rows[name].setdefault("probes", []).append(dict(case, test=test))
             stages = evidence.setdefault(name, {})
+            if name in ("SUBP_64S_dp_2src", "SUBPS_64S_dp_2src"):
+                stages["negative"] = "native_arm64_test"
             if obj == "bfloat.o.le":
                 require(rows[name]["features"] == "FEAT_BF16" and case["oracle"] == "qemu", case)
                 stages["negative"] = "native_arm64_test"
@@ -554,6 +556,23 @@ def check_atomic_pairs(rows):
                 ("atomic pair execution", name, modes))
 
 
+def check_pointer_differences(rows):
+    for mnemonic in ("SUBP", "SUBPS"):
+        row = rows[mnemonic + "_64S_dp_2src"]
+        require(row["features"] == "FEAT_MTE", row["features"])
+        sources = set()
+        for probe in row.get("probes", []):
+            if probe["test"] != "native_elf_cli_test":
+                continue
+            require(probe["oracle"] == "qemu" and probe["disabled"] == "requires_mte"
+                    and probe["executions"] >= 256, probe)
+            word = probe["word"]
+            sources.add(((word >> 5) & 31, (word >> 16) & 31, word & 31))
+        expected = {(n, m, d) for n, m in ((0,1), (1,0), (31,1), (0,31), (31,31))
+                    for d in (0,31)}
+        require(expected <= sources, (mnemonic, "missing register roles", expected - sources))
+
+
 def check_consistent_branches(rows):
     # The integer runner compares X0, X1 and NZCV for every flag combination.
     # The hint's prediction behavior is outside the architectural comparison.
@@ -644,6 +663,7 @@ if __name__ == "__main__":
             check_bfloat(rows)
             check_atomic_pairs(rows)
             check_consistent_branches(rows)
+            check_pointer_differences(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)
     data["unmatched_probes"] = unmatched

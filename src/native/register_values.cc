@@ -865,7 +865,8 @@ class RegisterValues {
       }
     }
     if (flow_.track_inputs && !node.flag_set && op.bits == 64 &&
-        !op.immediate && (op.op == Op::kAdd || op.op == Op::kSub) &&
+        !op.immediate && !op.left_extension.width &&
+        (op.op == Op::kAdd || op.op == Op::kSub) &&
         node.input_count == 2) {
       auto base = values_[uses_[node.first_use].definition].fact;
       const auto index = values_[uses_[node.first_use + 1].definition].fact;
@@ -1048,8 +1049,8 @@ class RegisterValues {
       if (!sub && op.op != Op::kAdd && op.op != Op::kCompareAdd)
         return {0, Kind::kUnknown};
       const auto rhs = ScalarTransfer::RightOperand(op, right.bits);
-      auto sum =
-          detail::AddWithFlags(op.bits, left.bits, sub ? ~rhs : rhs, sub);
+      const auto lhs = ScalarTransfer::LeftOperand(op, left.bits);
+      auto sum = detail::AddWithFlags(op.bits, lhs, sub ? ~rhs : rhs, sub);
       if (no) sum.flags |= detail::Tuple(op.fallback_flags);
       return {sum.flags, Kind::kExact};
     }
