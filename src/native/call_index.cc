@@ -357,7 +357,7 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
             Summary::kPrivate)
       continue;
     const auto* route = ir::ExceptionRouteAt(table.routes, site * 4);
-    if (!route || !route->target || route->requires_matching ||
+    if (!route || !route->target || table.RequiresMatching(*route) ||
         route->target >= fn.code.size() ||
         !ir::ExceptionRouteAt(table.frames, site * 4))
       continue;
@@ -543,15 +543,15 @@ Result CallIndex::Recover(std::size_t index) const {
             member.effects.cleanup->edges.contains(site))
           continue;
         if (!current && !recursive)
-          route_failure =
-              Failure{offset,
-                      !table->verified           ? "unverified_exception_table"
-                      : !route                   ? "uncovered_exception_call"
-                      : route->requires_matching ? "unmodeled_exception_handler"
-                      : !member.effects.FrameVerified(site)
-                          ? "unverified_unwind_frame"
-                          : "unmodeled_exception_cleanup",
-                      Stage::kControl};
+          route_failure = Failure{
+              offset,
+              !table->verified                  ? "unverified_exception_table"
+              : !route                          ? "uncovered_exception_call"
+              : table->RequiresMatching(*route) ? "unmodeled_exception_handler"
+              : !member.effects.FrameVerified(site)
+                  ? "unverified_unwind_frame"
+                  : "unmodeled_exception_cleanup",
+              Stage::kControl};
         return false;
       }
     }

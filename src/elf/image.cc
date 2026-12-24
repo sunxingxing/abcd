@@ -914,10 +914,26 @@ struct Parser {
       if (boundary->second != 1) return {};
       if (++boundary != boundaries.end())
         limit = std::min(limit, boundary->first);
+      const auto file_start = language->file + (start_address - language->addr);
+      auto read_type = [&](artifact::ExceptionAction& item, U64 offset,
+                           unsigned encoding) {
+        const auto at = file_start + offset;
+        const auto raw = r.Get(at, encoding ? 4 : 8);
+        // A null encoded pointer is catch-all even for PC-relative encodings.
+        if (!raw) {
+          item.kind = artifact::HandlerKind::kCatchAll;
+          return true;
+        }
+        const auto target = encoding ? relative(start_address + offset, at)
+                                     : std::optional<U64>{raw};
+        if (!target || !*target) return false;
+        item.kind = encoding == 0x9b ? artifact::HandlerKind::kIndirect
+                                     : artifact::HandlerKind::kDirect;
+        item.address = *target;
+        return true;
+      };
       auto table = detail::CallSiteTable(
-          r.Range(language->file + (start_address - language->addr),
-                  limit - start_address),
-          range.span);
+          r.Range(file_start, limit - start_address), range.span, read_type);
       if (table.verified)
         table.frames = detail::UnwindRows(
             range.format->initial, range.instructions, range.span, r.big);

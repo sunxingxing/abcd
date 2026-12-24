@@ -16,6 +16,45 @@ using Json = nlohmann::json;
 std::string Dump(const Json& value) {
   return value.dump(-1, ' ', false, Json::error_handler_t::replace);
 }
+// Describe the rejected call alone. Never look up RTTI through a target
+// address in the host, or infer a match from an address alone.
+void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
+                     std::size_t offset) {
+  using enum artifact::HandlerKind;
+  for (const auto& route : table.routes) {
+    if (offset < route.begin || offset >= route.end) continue;
+    Json chain = Json::array();
+    for (auto id = route.action; id;) {
+      const auto& item = table.actions[id - 1];
+      Json action = {{"selector", item.selector}};
+      switch (item.kind) {
+        case kCleanup:
+          action["kind"] = "cleanup";
+          break;
+        case kCatchAll:
+          action["kind"] = "catch_all";
+          break;
+        case kDirect:
+          action["kind"] = "type";
+          action["type_va"] = item.address;
+          break;
+        case kIndirect:
+          action["kind"] = "type_slot";
+          action["slot_va"] = item.address;
+          break;
+      }
+      chain.push_back(std::move(action));
+      id = item.next;
+    }
+    auto selected =
+        table.Select(route, [](const auto&) { return std::optional<bool>{}; });
+    row["landing_offset"] = route.target;
+    row["exception_actions"] = std::move(chain);
+    if (selected.decision == artifact::ExceptionDecision::kCatch)
+      row["unconditional_selector"] = selected.selector;
+    return;
+  }
+}
 bool Write(const std::filesystem::path& path, const std::string& value) {
   std::ofstream stream(path, std::ios::binary);
   stream << value;
@@ -106,6 +145,8 @@ std::optional<int> TryNative(const corpus::AbcFile& file,
           } else {
             auto failure = std::get<artifact::Failure>(recovered);
             row["refused"] = failure.reason;
+            if (failure.reason == "unmodeled_exception_handler" && f.exceptions)
+              DescribeHandler(row, *f.exceptions, failure.offset);
             row["byte_offset"] = failure.offset;
             row["stage"] = static_cast<unsigned>(failure.stage);
           }
