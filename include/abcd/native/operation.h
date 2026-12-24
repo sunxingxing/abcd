@@ -42,6 +42,8 @@ enum class Op {
   kSub,
   kAddCarry,
   kSubCarry,
+  kReadFlags,
+  kWriteFlags,
   kInvertCarry,
   kRotateFlags,
   kEvaluateFlags,
@@ -373,6 +375,8 @@ struct NativePhase {
       case Op::kRelativeAddress:
       case Op::kAdd:
       case Op::kSub:
+      case Op::kReadFlags:
+      case Op::kWriteFlags:
       case Op::kAddCarry:
       case Op::kSubCarry:
       case Op::kCompareAdd:
@@ -410,7 +414,8 @@ struct NativePhase {
       phase.calls = true;
       phase.memory.reads = phase.memory.writes = ir::Storage::kAny;
     } else {
-      phase.other = !abrupt && (LocalControl() || op.flags);
+      phase.other =
+          !abrupt && (LocalControl() || op.flags || op.op == Op::kReadFlags);
       phase.memory = op.DirectMemory();
       phase.barrier = !abrupt && (op.Barrier() || op.op == Op::kClearExclusive);
     }

@@ -815,6 +815,12 @@ string ConditionalCompare(const Operation& o, const string& compare) {
          "u);\n  }";
 }
 string Assignment(const Operation& o) {
+  if (o.op == Op::kReadFlags)
+    return Reg(o.dst, 64) +
+           " = (u64(s.n) << 31) | (u64(s.z) << 30) | (u64(s.c) << 29) | "
+           "(u64(s.v) << 28);";
+  if (o.op == Op::kWriteFlags)
+    return "set_nzcv(s, u32((" + Reg(o.left, 64) + " >> 28) & 15u));";
   if (o.op == Op::kInvertCarry) return "s.c = !s.c;";
   if (o.op == Op::kToExternalFlags)
     return "s.c = s.c && !s.v;\n  s.z = s.z || s.v;\n  s.n = s.v = false;";

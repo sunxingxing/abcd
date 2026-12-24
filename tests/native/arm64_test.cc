@@ -536,6 +536,19 @@ void TestDecoder() {
 }
 
 void TestFlagEncodings() {
+  for (unsigned reg = 0; reg < 32; ++reg) {
+    const auto read =
+        std::get<native::Operation>(arm64::Baseline(0xd53b4200u | reg, 0));
+    const auto write =
+        std::get<native::Operation>(arm64::Baseline(0xd51b4200u | reg, 0));
+    CHECK(read.op == Op::kReadFlags && read.dst == reg && read.bits == 64 &&
+          !read.flags);
+    CHECK(write.op == Op::kWriteFlags && write.left == reg &&
+          write.bits == 64 && write.flags && write.dst == 31);
+    for (unsigned adjacent : {0xd53b4220u, 0xd51b4220u})
+      CHECK(std::holds_alternative<native::Failure>(
+          arm64::Baseline(adjacent | reg, 0)));
+  }
   for (unsigned width : {0u, 0x80000000u}) {
     for (unsigned sub : {0u, 0x40000000u}) {
       for (unsigned flags : {0u, 0x20000000u}) {

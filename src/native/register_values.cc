@@ -34,6 +34,11 @@ using detail::ScalarTransfer;
 
 std::optional<ScalarTransfer> Describe(const Operation& op,
                                        const RegisterRoles& roles) {
+  // Full transfers have one explicit SSA input. Unlike partial flag
+  // updates, an MSR does not depend on the prior flag tuple.
+  if (op.op == Op::kReadFlags) return ScalarTransfer{flags, 0, 1};
+  if (op.op == Op::kWriteFlags && op.left < roles.size)
+    return ScalarTransfer{op.left, 0, 1};
   if (detail::UpdatesFlags(op.op)) {
     if (op.op == Op::kEvaluateFlags && op.field.width != 8 &&
         op.field.width != 16)
@@ -517,6 +522,18 @@ class RegisterValues {
       return TransferBits(op, input(0),
                           lane ? input(1) : Fact{0, Kind::kUnknown});
     }
+    if (op.op == Op::kWriteFlags || op.op == Op::kReadFlags) {
+      const auto source = input(0);
+      if (source.kind == Kind::kPending) return {};
+      if (source.kind != Kind::kExact) return {0, Kind::kUnknown};
+      if (op.op == Op::kWriteFlags)
+        return {detail::Tuple(static_cast<unsigned>(source.bits >> 28)),
+                Kind::kExact};
+      // A union of distinct flag tuples cannot prove one integer.
+      if (!std::has_single_bit(source.bits)) return {0, Kind::kUnknown};
+      return {static_cast<std::uint64_t>(std::countr_zero(source.bits)) << 28,
+              Kind::kExact};
+    }
     if (detail::UpdatesFlags(op.op)) {
       const bool source = detail::UsesFlagSource(op.op);
       const auto left = source ? input(0) : Fact{0, Kind::kUnknown};
@@ -534,7 +551,9 @@ class RegisterValues {
     const auto left = input(0);
     if (left.kind == Kind::kRelative || left.kind == Kind::kFrame)
       return {ScalarTransfer::Evaluate(op, left.bits, 0), left.kind};
-    const bool binary = !op.immediate && op.op != Op::kInsert;
+    const bool binary = ScalarTransfer::BitFieldTransfer(op.op)
+                            ? ScalarTransfer::ReadsOldField(op)
+                            : !op.immediate && op.op != Op::kInsert;
     const auto right = binary ? input(1) : Fact{op.value, Kind::kExact};
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
     bool yes = true, no = false;
