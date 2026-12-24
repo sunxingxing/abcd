@@ -108,6 +108,10 @@ const char* FloatingBinaryName(Op op) {
       return "MultiplyExtended";
     case Op::kFloatAbsoluteDifference:
       return "AbsoluteDifference";
+    case Op::kFloatReciprocalStep:
+      return "ReciprocalStep";
+    case Op::kFloatReciprocalSquareRootStep:
+      return "ReciprocalSquareRootStep";
     case Op::kFloatDivide:
       return "Divide";
     case Op::kFloatAdd:

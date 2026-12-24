@@ -353,6 +353,15 @@ struct ScalarFloat {
     const Word cancellation = ((s.fpcr >> 22) & 3) == 2 ? sign : 0;
     if (zero) return !(c & magnitude) && opposite ? cancellation : c;
     if (!(c & magnitude)) return Multiply(s, a, b);
+    return FusedFinite(s, a, b, c, 0);
+  }
+
+  // All three inputs have been unpacked and are finite and nonzero.
+  // Fold power-of-two scaling into the exponent before the sole rounding.
+  template <class State>
+  static Word FusedFinite(State& s, Word a, Word b, Word c, int scale) {
+    Word polarity = (a ^ b) & sign;
+    const bool opposite = (c & sign) != polarity;
     const auto x = Normalize(a), y = Normalize(b), z = Normalize(c);
     Wide lhs = ExactProduct(x.significand, y.significand);
     Wide rhs{z.significand << (62 - fraction), 0};
@@ -368,14 +377,28 @@ struct ScalarFloat {
     if (opposite) {
       lhs.high -= rhs.high + (lhs.low < rhs.low);
       lhs.low -= rhs.low;
-      if (!(lhs.high | lhs.low)) return cancellation;
+      if (!(lhs.high | lhs.low)) return ((s.fpcr >> 22) & 3) == 2 ? sign : 0;
     } else {
       lhs.low += rhs.low;
       lhs.high += rhs.high + (lhs.low < rhs.low);
     }
     exponent -= lhs.NormalizeWide();
-    return Pack(s, polarity, exponent,
+    return Pack(s, polarity, exponent + scale,
                 ShiftSticky(lhs.high, 62 - fraction - 3) | Word(lhs.low != 0));
+  }
+  template <bool SquareRoot, class State>
+  static Word ReciprocalStep(State& s, Word a, Word b) {
+    a = Unpack(s, a ^ sign);
+    b = Unpack(s, b);
+    if (Nan(a) || Nan(b)) return PropagateNan(s, a, b);
+    constexpr Word two = sign >> 1;
+    constexpr Word three = two | (unit >> 1);
+    // A zero factor returns the constant, even if the other is infinite.
+    if (!(a & magnitude) || !(b & magnitude))
+      return SquareRoot ? three - unit : two;
+    if ((a & magnitude) == infinity || (b & magnitude) == infinity)
+      return ((a ^ b) & sign) | infinity;
+    return FusedFinite(s, a, b, SquareRoot ? three : two, SquareRoot ? -1 : 0);
   }
   template <class State>
   static Word Multiply(State& s, Word a, Word b, bool extended = false) {
@@ -573,6 +596,15 @@ std::uint64_t FloatFusedMultiplyAdd(State& s, std::uint64_t a, std::uint64_t b,
 template <unsigned Bits, class State>
 std::uint64_t FloatMultiply(State& s, std::uint64_t a, std::uint64_t b) {
   return detail::ScalarFloat<Bits>::Multiply(s, a, b);
+}
+template <unsigned Bits, class State>
+std::uint64_t FloatReciprocalStep(State& s, std::uint64_t a, std::uint64_t b) {
+  return detail::ScalarFloat<Bits>::template ReciprocalStep<false>(s, a, b);
+}
+template <unsigned Bits, class State>
+std::uint64_t FloatReciprocalSquareRootStep(State& s, std::uint64_t a,
+                                            std::uint64_t b) {
+  return detail::ScalarFloat<Bits>::template ReciprocalStep<true>(s, a, b);
 }
 template <unsigned Bits, class State>
 std::uint64_t FloatMultiplyExtended(State& s, std::uint64_t a,

@@ -153,6 +153,9 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
       op.op = Op::kFloatAbsoluteDifference;
     } else if (!alternate && code == 27 && !subtract) {
       op.op = Op::kFloatMultiplyExtended;
+    } else if (!alternate && code == 31) {
+      op.op = subtract ? Op::kFloatReciprocalSquareRootStep
+                       : Op::kFloatReciprocalStep;
     } else if (scalar) {
       // Other three-same floating forms are packed only.
       return unknown;

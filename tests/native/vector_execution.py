@@ -229,7 +229,8 @@ def shifts_and_copies():
 def floating_binary_and_masks(shapes):
     for shape in shapes:
         dst, a, b = [f"{shape}{i}" if len(shape) == 1 else f"v{i}.{shape}" for i in range(3)]
-        for opcode in ("fcmeq", "fcmge", "fcmgt", "facge", "facgt", "fmulx", "fabd"):
+        for opcode in ("fcmeq", "fcmge", "fcmgt", "facge", "facgt", "fmulx", "fabd",
+                       "frecps", "frsqrts"):
             for left, right in ((a,b), (dst,a), (a,dst)):
                 yield f"{opcode} {dst},{left},{right}"
         for opcode in ("fcmeq", "fcmge", "fcmgt", "fcmle", "fcmlt"):
@@ -388,6 +389,15 @@ def compare():
     for width, infinity in ((16,0x7c00),(32,0x7f800000),(64,0x7ff0000000000000)):
         sign = 1 << (width-1)
         repeat = ((1<<64)-1)//((1<<width)-1)
+        # Exact cancellation, near cancellation and a product too large
+        # for the destination until the reciprocal square-root step halves it.
+        unit = 1 << {16:10,32:23,64:52}[width]
+        two = sign >> 1
+        one, three = two-unit, two+unit//2
+        for left, right in ((two,one),(three,one),(one+1,three-2),
+                            (infinity-1, two), (sign | (infinity-1), one+unit//2)):
+            a,b = left*repeat,right*repeat
+            vectors.extend([(42,77,a,b,b,a)]*4)
         for zero in (0, sign):
             for inf in (infinity, infinity | sign):
                 z, x = zero*repeat, inf*repeat
@@ -569,6 +579,11 @@ int main() {
         "dirty_round_high": ("sqrdmlsh h15,h1,v0.h[7]", "preserved_register_modified"),
         "dirty_matrix": ("usmmla v8.4s,v0.16b,v1.16b", "preserved_register_modified"),
         "dirty_dot": ("udot v12.2s,v0.8b,v1.4b[3]", "preserved_register_modified"),
+        "reserved_short_frecps": (".inst 0x0e62fc20", "unknown_encoding"),
+        "reserved_short_frsqrts": (".inst 0x0ee2fc20", "unknown_encoding"),
+        "reserved_scalar_divide": (".inst 0x7e22fc20", "unknown_encoding"),
+        "reciprocal_dirty": ("frecps d8,d1,d2", "preserved_register_modified"),
+        "root_step_dirty": ("frsqrts v8.4s,v1.4s,v2.4s", "preserved_register_modified"),
         "reserved_short_fmulx": (".inst 0x0e62dc20", "unknown_encoding"),
         "reserved_short_fabd": (".inst 0x2ee2d420", "unknown_encoding"),
         "reserved_indexed_fmulx_lane": (".inst 0x7fe29020", "unknown_encoding"),
