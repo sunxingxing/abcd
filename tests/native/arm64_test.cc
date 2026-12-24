@@ -10,6 +10,7 @@
 #include "abcd/abi/aapcs64.h"
 #include "abcd/arm64/decode.h"
 #include "abcd/elf/image.h"
+#include "abcd/native/control_layout.h"
 #include "abcd/native/recover.h"
 
 namespace {
@@ -22,6 +23,26 @@ void Check(bool condition, int line) {
   }
 }
 #define CHECK(test) Check((test), __LINE__)
+
+void TestSharedReturnPath() {
+  // All points are reachable: 0 -> 2 -> 1 -> 3 -> 2. A cycle of
+  // transparent jumps is not a return. Do not execute it in the guest.
+  std::vector<native::Point> graph(4);
+  for (auto& point : graph) point.operation.emplace().op = Op::kBranch;
+  graph[0].target = 2;
+  graph[2].target = 1;
+  graph[1].target = 3;
+  graph[3].target = 2;
+  auto layout = native::PlanControl(graph);
+  CHECK(layout[0].transfer == native::Transfer::kOriginal);
+  CHECK(layout[2].label);
+  for (const auto& step : layout)
+    CHECK(step.transfer != native::Transfer::kReturn);
+  graph[3].operation->op = Op::kReturn;
+  layout = native::PlanControl(graph);
+  CHECK(layout[0].transfer == native::Transfer::kReturn);
+  CHECK(!layout[2].label);
+}
 
 void TestDataRanges() {
   const auto decoder = *arm64::SelectDecoder("arm64");
@@ -414,6 +435,7 @@ void TestRanges() {
 }  // namespace
 
 int main() {
+  TestSharedReturnPath();
   TestDataRanges();
   TestChecksums();
   TestDecoder();

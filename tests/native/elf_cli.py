@@ -132,6 +132,10 @@ def compare_integer_execution():
         # The conditional exit belongs to the outer loop. A plain break
         # would run the outer continuation and change x0.
         ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: nop",
+         ("    while (", "if ((s.z)) return;"), ("goto ", "break;")),
+        ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\ntbz x0,#1,5f\nb.mi 4f\n5: nop\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: nop\nb 6f\n6: nop",
+         ("    while (", " || ", " && ", ") return;"), ("goto ", "break;")),
+        ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9",
          ("    while (", "goto block_"), ("break;",)),
         # The early jump must execute the latch even when the latch is false.
         ("mov x1,#2\n1: sub x1,x1,#1\nb.eq 3f\nadd x0,x0,#1\nb.ne 3f\nsub x0,x0,#3\n3: cbnz x1,1b",
@@ -146,7 +150,7 @@ def compare_integer_execution():
          ("for (;;)", " || ", " && ", "break;"), ("goto ",)),
         # An intervening flags write must stay inside its original path.
         ("b.eq 1f\nadds x0,x0,#1\nb.mi 2f\n1: sub x0,x0,#7\n2: nop",
-         ("add_flags(", "goto block_"), (" && ", " || ")),
+         ("add_flags(", ") return;"), (" && ", " || ", "goto ")),
         ("mov x1,#3\ncbz x0,2f\n1: add x0,x0,#1\n2: sub x1,x1,#1\ncbnz x1,1b",
          ("goto block_",), ("do {",)),
         ("b 1f\n1: add x0,x0,x1", (), ("goto ", "block_")),
