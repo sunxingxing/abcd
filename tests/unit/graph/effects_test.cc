@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/analysis/operation_effects.h"
+#include "abcd/ir/defined_bytes.h"
 #include "abcd/ir/memory_range.h"
 #include "abcd/native/operation.h"
+#include "abcd/native/stack_definitions.h"
 
 namespace {
 using namespace abcd;
@@ -18,6 +20,44 @@ static_assert(Range{-32, 0}.Contains(*Range::Project(-32, {4, 8})));
 static_assert(!Range{-32, 0}.Contains(*Range::Project(-33, {4, 8})));
 static_assert(!Range{-32, 0}.Contains(*Range::Project(-31, {4, 8})));
 static_assert(!Range{-32, 0}.Contains({-16, -16}));
+
+bool CheckDefinedBytes() {
+  // An independent byte mask checks holes, adjacent fragments, idempotent
+  // joins and releases without assuming how the intervals are stored.
+  auto from_mask = [](unsigned mask) {
+    ir::DefinedBytes bytes;
+    for (int bit : {3, 0, 4, 2, 1, 5})
+      if (mask & (1u << bit)) bytes.Define({bit - 6, bit - 5});
+    return bytes;
+  };
+  for (unsigned a = 0; a < 64; ++a) {
+    for (unsigned b = 0; b < 64; ++b) {
+      auto bytes = from_mask(a);
+      const auto other = from_mask(b);
+      auto narrowed = bytes.NarrowedBy(other);
+      if (narrowed.has_value() != ((a & b) != a)) return false;
+      if (narrowed) bytes = std::move(*narrowed);
+      if (bytes.NarrowedBy(other)) return false;
+      for (int cut = 0; cut <= 6; ++cut) {
+        bytes.DropBefore(cut - 6);
+        for (int i = 0; i < 6; ++i) {
+          for (int j = i + 1; j <= 6; ++j) {
+            const auto mask = (1u << j) - (1u << i);
+            if (bytes.Covers({i - 6, j - 6}) !=
+                (i >= cut && (a & b & mask) == mask))
+              return false;
+          }
+        }
+      }
+    }
+  }
+  ir::DefinedBytes sparse;
+  sparse.Define({INT64_MIN, -16});
+  sparse.Define({-8, INT64_MAX});
+  if (sparse.Covers({-17, -7})) return false;
+  sparse.Define({-16, -8});
+  return sparse.Covers({INT64_MIN, INT64_MAX}) && !sparse.Covers({0, 0});
+}
 
 bool CheckLanguage() {
   using E = analysis::LanguageEffect;
@@ -116,6 +156,34 @@ bool CheckCompletion() {
   return true;
 }
 
+bool CheckStackSnapshots() {
+  ir::MemoryEffect write{};
+  write.writes = ir::Storage::kStack;
+  write.sequence = {1, 8};
+  native::StackDefinitions entry;
+  entry.Enable();
+  entry.Commit(0, -16, true, -16, -8, write);
+  auto arm = entry;
+  arm.Commit(-16, -16, true, -8, 0, write);
+  if (entry.CanRead(-16, -16, 0) || !arm.CanRead(-16, -16, 0)) return false;
+  auto saved = arm;
+  const auto delta = arm.Join(entry);
+  if (!delta.changed || !delta.failure.empty() || arm.CanRead(-16, -16, 0) ||
+      !saved.CanRead(-16, -16, 0) || arm.Join(entry).changed)
+    return false;
+  write.conditional = true;
+  arm.Commit(-16, -16, true, -8, 0, write);
+  write.conditional = false;
+  write.atomic_update = true;
+  arm.Commit(-16, -16, true, -8, 0, write);
+  if (arm.CanRead(-16, -8, 0)) return false;
+  saved.Commit(-16, 0, false, 0, 0, {});
+  saved.Commit(0, -16, false, 0, 0, {});
+  native::StackDefinitions disabled;
+  return !saved.CanRead(-16, -16, -8) && arm.CanRead(-16, -16, -8) &&
+         !disabled.CanRead(-16, -16, -8) && !disabled.Join(entry).failure.empty();
+}
+
 bool CheckNative() {
   using native::Op;
   native::Operation op{};
@@ -173,5 +241,7 @@ int main() {
   if (!CheckNative()) return 2;
   if (!CheckStructures()) return 3;
   if (!CheckCompletion()) return 4;
+  if (!CheckDefinedBytes()) return 5;
+  if (!CheckStackSnapshots()) return 6;
   return 0;
 }

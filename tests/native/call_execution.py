@@ -926,7 +926,21 @@ struct RegisterState {
             step=3;
         }
     }
+    struct Pair {
+        u64 values[2];
+        u64 operator[](unsigned i) const { assert(i<2); return values[i]; }
+    };
+    template<unsigned bits> Pair load_pair_le(u64 address,bool stack,bool tag) {
+        assert(bits==64 && stack && !tag && address==112 && step==2 && saves==1);
+        return {{slot,99}};
+    }
     template<unsigned bits> u64 load_le(u64 address,bool stack,bool tag) {
+        if (step==2 && stack) {
+            assert(bits==64 && !FP && tag==bool(READ_INDEXED));
+            if (saves) { assert(address==120); return 99; }
+            assert(address==112);
+            return slot;
+        }
         assert(bits==64 && (tag || (FP && stack && address==104)) && step==1);
         if(stack) {
             if (FP && address==104) return fp_slot;
@@ -978,11 +992,12 @@ int main() {
     }
 }
 """
-    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)", second=0, saves=0, fp=False, indexed=False):
+    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)", second=0, saves=0, fp=False, indexed=False, read_indexed=False):
         nonlocal outcomes
         source = (host.replace("START",str(entries[0]["va"])).replace("RESUME",str(entries[3]["va"]))
                   .replace("EXPECTED",expected).replace("LINK",link).replace("SECOND",str(second))
                   .replace("SAVES",str(saves)).replace("FP",str(int(fp)))
+                  .replace("READ_INDEXED",str(int(read_indexed)))
                   .replace("INDEXED",str(int(indexed))))
         (cli.root/"pad.cc").write_text(source + code + driver.replace("MODES",str(modes)))
         cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","pad.cc","-o","pad-host.o")
@@ -1126,6 +1141,41 @@ int main() {
             ("defined_select","cmp x0,#0\ncsel x2,x0,x1,eq"),
             ("defined_field","mov x2,x0\nbfi x2,x1,#8,#8")]:
         export(name,program.replace("add x2,x0,x1",ops))
+    # Read the normal frame snapshot or a slot defined by the cleanup.
+    # The store and resume must still observe the original exception.
+    for name,ops,link,expected,saves,tag in [
+            ("read_link","ldr x3,[sp]\nadd x2,x0,x3","32","156ull",0,False),
+            ("read_local","str x19,[sp,#8]\nmov x3,#8\nldr x3,[sp,x3]\nadd x2,x0,x3",
+             "40","200ull",1,True),
+            ("read_pair","str x19,[sp,#8]\nldp x3,x4,[sp]\nsub x2,x4,x3",
+             "36","44ull",1,False)]:
+        entries,code = export(name,program.replace("add x2,x0,x1",ops))
+        execute(entries,code,link,expected=expected,saves=saves,read_indexed=tag)
+    for name,ops,valid in [
+            ("two_parts","str w0,[sp,#8]\nstr w1,[sp,#12]",True),
+            ("one_part","str w0,[sp,#8]",False),
+            ("one_arm","cbz x1,1f\nstr x1,[sp,#8]\n1:",False),
+            ("both_arms","cbz x1,1f\nstr x1,[sp,#8]\nb 2f\n1: str x0,[sp,#8]\n2:",True),
+            ("loop_only","cbz x1,2f\n1: str x1,[sp,#8]\nsub x1,x1,#1\ncbnz x1,1b\n2:",False)]:
+        export(name,program.replace("add x2,x0,x1",ops+"\nldr x2,[sp,#8]"),
+               None if valid else "unmodeled_exception_cleanup")
+    for name,load in [
+            ("undefined_pair","ldp x2,x3,[sp]"),
+            ("outside_read","ldr x2,[sp,#16]"),
+            ("overlap_link","ldur x2,[sp,#1]"),
+            ("replace_token","ldr x0,[sp]"),
+            ("replace_frame","ldr x29,[sp]"),
+            ("unknown_read","ldr x2,[sp,x1]"),
+            ("heap_read","ldr x2,[x0]")]:
+        export(name,program.replace("add x2,x0,x1",load),"unmodeled_exception_cleanup")
+    read = program.replace("add x2,x0,x1","ldr x2,[sp,#8]")
+    export("before_call",read.replace("bl worker","str x1,[sp,#8]\nbl worker")
+           .replace("4,4,16,0","8,4,20,0"))
+    export("released_frame",read.replace("str x30,[sp,#-16]!",
+           "sub sp,sp,#16\nstr x1,[sp,#8]\nadd sp,sp,#16\nstr x30,[sp,#-16]!")
+           .replace("4,4,16,0","16,4,28,0"),"unmodeled_exception_cleanup",16)
+    export("late_store",read.replace("bl worker","bl worker\nstr x1,[sp,#8]\nbl worker")
+           .replace("4,4,16,0","4,12,24,0"),"unmodeled_exception_cleanup")
     # Different landing prefixes must receive their own runtime address.
     # The common store and resume instruction have one physical owner.
     def overlap(operations,second):

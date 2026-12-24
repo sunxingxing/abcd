@@ -90,6 +90,7 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
       op.value = *target;
       continue;
     }
+    if (op.op == Op::kLoad && op.memory.stack) plan.reads_stack = true;
     if (!multiple) continue;
     const auto path = LocalPath(op.op);
     if (ir::HasTaken(path)) groups.Connect(i, point.target);

@@ -6,6 +6,7 @@
 #include <optional>
 
 #include "abcd/native/operation.h"
+#include "abcd/native/stack_definitions.h"
 namespace abcd::native {
 struct CleanupPath;
 }
@@ -19,12 +20,13 @@ struct Aapcs64 {
     friend struct Aapcs64;
     struct Saves;
     std::shared_ptr<Saves> slots;
+    native::StackDefinitions initialized;
     std::uint64_t dirty = 0;
     Saves& Edit();
     void Invalidate(std::int64_t start, std::int64_t end);
     bool Matches(std::int64_t start, unsigned id) const;
   };
-  static State Entry() { return {}; }
+  static State Entry(bool track_stack_reads = false);
   static bool VerifyCleanup(State state, const native::RegisterRoles& roles,
                             const native::CleanupPath& path,
                             artifact::ByteOrder order,
@@ -39,6 +41,7 @@ struct Aapcs64 {
       State& state, bool* private_writes = nullptr,
       artifact::ByteOrder data_order = artifact::ByteOrder::kLittle,
       std::optional<std::uint64_t> stack_index = std::nullopt,
-      std::optional<std::uint64_t> frame_base = std::nullopt);
+      std::optional<std::uint64_t> frame_base = std::nullopt,
+      bool require_defined_load = false);
 };
 }  // namespace abcd::abi
