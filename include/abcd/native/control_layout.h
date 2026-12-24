@@ -74,10 +74,16 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             const RegisterRoles& roles,
                             ScalarConvention convention);
 
+struct ScalarCall {
+  std::size_t site;
+  artifact::ScalarInterface scalar;
+};
 struct ControlLayout {
   std::vector<LayoutPoint> points;
   std::vector<LayoutRange> ranges;
   ScalarPlan scalars;
+  // Only proven calls, ordered by instruction identity, not emission order.
+  std::vector<ScalarCall> scalar_calls;
 };
 // A protected call owns an exceptional edge, not another normal successor.
 // Calls sharing a landing address borrow one decoded cleanup body.

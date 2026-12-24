@@ -98,10 +98,18 @@ ldr x30,[sp],#16
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
     extensions = ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx")
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 12):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 15):
         name = f"calls{i}"
         selected = bodies.copy()
-        if i >= 12:
+        if i >= 24:
+            # The only mutable slot in the leaf is W0. Forward through a
+            # tail, with both declaration orders and three incoming edges.
+            selected["worker"] = "add w0,w0,w1\nret"
+            selected["middle"] = "b worker"
+            site = "bl middle" if i < 26 else "adr x8,middle\nblr x8"
+            selected["outer"] = ("str x30,[sp,#-16]!\n" + site +
+                                 "\nldr x30,[sp],#16\nret") if i < 28 else "b middle"
+        elif i >= 12:
             # The callee clobbers temporary addresses. Restore SP using
             # the preserved frame base, then recompute a fresh SP alias.
             allocate = "sub x8,sp,#32\nmov sp,x8" if i < 14 else "sub sp,x29,#32"
@@ -166,6 +174,24 @@ br x9
         output = name+"-out"
         rows = cli.export(name, output)
         assert [r["symbol"] for r in rows] == order
+        if i >= 24:
+            scalar = {"inputs": [{"register": n, "bits": 32} for n in (0, 1)],
+                      "result_register": 0, "result_bits": 32}
+            for row in rows:
+                symbol = row["symbol"]
+                text = (cli.root/output/row["source"]).read_text()
+                if symbol == "outer" and i < 28:
+                    assert "scalar_projection" not in row
+                    assert "s.x30 = " in text
+                    target = order.index("middle")
+                    assert f"s.x0 = scalar_{target}(u32(s.x0), u32(s.x1));" in text, text
+                else:
+                    assert row.get("scalar_projection") == scalar, row
+                    if symbol != "worker":
+                        target = order.index("worker" if symbol == "middle" else "middle")
+                        assert f"return scalar_{target}(input0, input1);" in text, text
+        elif 4 <= i < 12:
+            assert all("scalar_projection" not in row for row in rows)
         expected = subprocess.check_output(["qemu-aarch64", name], cwd=cli.root)
         assert len(expected) == 176
         code = (Path(__file__).parent/"memory_state.inc").read_text()
@@ -520,7 +546,10 @@ def tail_entry_ranges(big):
             cli.call(*link)
             rows = cli.export(name,name+"-symbols")
             expected = [(r["va"],r["size"],(cli.root/(name+"-symbols")/r["source"]).read_bytes()) for r in rows]
-            assert sum(b"return function_" in text for _,_,text in expected)>=2,expected
+            shared_id = next(r["id"] for r in rows if r["symbol"] == "shared")
+            target = shared_id.replace("function_", "scalar_")
+            tail = f"s.x0 = {target}(s.x0);\n    return;".encode()
+            assert sum(tail in text for _,_,text in expected) == 2, expected
         cli.call(*link,"-s")
         raw = (cli.root/name).read_bytes()
         for suffix,image in (("-sections",raw),("-bare",without_sections(raw,order))):
@@ -1978,11 +2007,13 @@ local_target:
     for name,(_,reason) in tails.items():
         assert entries[name].get("refused")==reason,entries[name]
     mixed = (cli.root/"relocations-out"/entries["mixed_tail"]["source"]).read_text()
-    assert "return "+entries["local_target"]["id"]+"(s);" in mixed
+    target = entries["local_target"]["id"].replace("function_", "scalar_")
+    assert "scalar_projection" not in entries["mixed_tail"]
+    assert "s.require_direct_jump(" in mixed and "s.x0 = "+target+"(s.x0);" in mixed, mixed
     for name,count in (("two_calls",2),("placeholder",1)):
         source = (cli.root/"relocations-out"/entries[name]["source"]).read_text()
         assert source.count("s.require_direct_call(")==count
-        assert source.count(entries["local_target"]["id"]+"(s);")==count
+        assert source.count("s.x0 = "+target+"(s.x0);")==count
     print("CALL26 boundaries: immediate and register opcode checks, 2 resolved callers")
 
 

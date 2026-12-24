@@ -132,7 +132,7 @@ int main() {
   bytes[2] = 'X';
   CHECK(!SelectFrontend(bytes));
   const auto source = Run(false);
-  CHECK(source.find("static u32 scalar_0(u32 input0)") != std::string::npos);
+  CHECK(source.find("u32 scalar_0(u32 input0)") != std::string::npos);
   CHECK(source.find("return input0 + 1u;") != std::string::npos);
   CHECK(source.find("s.x0 = scalar_0(u32(s.x0));") != std::string::npos);
   CHECK(source == Run(true));

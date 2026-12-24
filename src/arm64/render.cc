@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <utility>
 
 #include "abcd/arm64/decode.h"
@@ -1053,6 +1054,29 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   }
   return result;
 }
+
+struct ScalarSyntax {
+  string declaration, expression;
+};
+ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
+                            std::size_t index, bool forwarding = false) {
+  string parameters, arguments;
+  for (unsigned id = 0; id < kRegisters.size; ++id) {
+    const auto bit = std::uint32_t{1} << id;
+    if (!(scalar.inputs & bit)) continue;
+    if (!parameters.empty()) {
+      parameters += ", ";
+      arguments += ", ";
+    }
+    const bool wide = scalar.wide_inputs & bit;
+    parameters += (wide ? "u64 input" : "u32 input") + to_string(id);
+    arguments += forwarding ? "input" + to_string(id) : Reg(id, wide ? 64 : 32);
+  }
+  const auto name = "scalar_" + to_string(index);
+  return {(scalar.result_bits == 32 ? "u32 " : "u64 ") + name + "(" +
+              parameters + ")",
+          name + "(" + arguments + ")"};
+}
 }  // namespace
 
 void DefineFunction(Source& source, std::size_t index) {
@@ -1064,24 +1088,10 @@ void DefineFunction(Source& source, std::size_t index) {
                   source.text + "}\n";
     return;
   }
-  string parameters, arguments;
-  for (unsigned id = 0; id < kRegisters.size; ++id) {
-    const auto bit = std::uint32_t{1} << id;
-    if (!(scalar.inputs & bit)) continue;
-    if (!parameters.empty()) {
-      parameters += ", ";
-      arguments += ", ";
-    }
-    const bool wide = scalar.wide_inputs & bit;
-    parameters += (wide ? "u64 input" : "u32 input") + to_string(id);
-    arguments += Reg(id, wide ? 64 : 32);
-  }
-  const auto name = "scalar_" + suffix;
-  source.text = string("// Observed integer inputs and result, unsigned bit patterns.\n") +
-                (scalar.result_bits == 32 ? "static u32 " : "static u64 ") +
-                name + "(" + parameters + ") {\n" + source.text + "}\n" +
-                adapter + "  " + Reg(scalar.result_register, 64) + " = " +
-                name + "(" + arguments + ");\n}\n";
+  auto [declaration, expression] = ScalarFunction(scalar, index);
+  source.text = "// Observed integer inputs and result, unsigned bit patterns.\n" +
+                declaration + " {\n" + source.text + "}\n" + adapter + "  " +
+                Reg(scalar.result_register, 64) + " = " + expression + ";\n}\n";
 }
 
 native::Result Render(const native::StructuredFunction& function) {
@@ -1254,6 +1264,24 @@ native::Result Render(const native::StructuredFunction& function) {
                                           : "  s.require_direct_call(") +
              ProgramAddress(o, point.Word(i) * 4) + ", s.function_address(" +
              to_string(point.target) + "));\n");
+      const auto call = std::ranges::lower_bound(
+          plan.scalar_calls, i, {}, &native::ScalarCall::site);
+      if (call != plan.scalar_calls.end() && call->site == i) {
+        const bool forwarding = scalar.result_bits != 0;
+        const auto syntax = ScalarFunction(call->scalar, point.target, forwarding);
+        emit("  {\n    " + syntax.declaration + ";\n");
+        if (o.op == Op::kCall)
+          emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+        if (forwarding) {
+          emit("    return " + syntax.expression + ";\n");
+        } else {
+          emit("    " + Reg(call->scalar.result_register, 64) + " = " +
+               syntax.expression + ";\n");
+          if (o.op == Op::kTailCall) emit("    return;\n");
+        }
+        emit("  }\n");
+        continue;
+      }
       if (o.op == Op::kTailCall) {
         emit("  {\n    void " + name + "(RegisterState&);\n    return " + name +
              "(s);\n  }\n");

@@ -409,20 +409,20 @@ def compare_integer_execution():
          ("(u32 input0, u64 input1)", "input0 + u32(input1);",
           "return u64(value1) ^ input1;"), ()),
         ("add x0,x0,x1\neor w0,w0,w1",
-         ("static u32 scalar_", "(u64 input0, u64 input1)",
+         ("u32 scalar_", "(u64 input0, u64 input1)",
           "return u32(value1) ^ u32(input1);"), ()),
-        ("mov w0,#42", ("static u32 scalar_", "return 42u;"), ("input0",)),
+        ("mov w0,#42", ("u32 scalar_", "return 42u;"), ("input0",)),
         ("add x0,x1,#1", ("(u64 input1)", "return input1 + 1ull;"), ("input0",)),
     ])
     layouts.extend([
         ("add x0,x0,#1\ncbz x0,1f\nmov w0,#8\nb 2f\n1: mov w0,#6\n2: nop",
-         ("static u32 scalar_", "(u64 input0)", "u64 result = input0;"), ()),
+         ("u32 scalar_", "(u64 input0)", "u64 result = input0;"), ()),
         # An untouched exit returns the entire entry value, including high bits.
         ("cbz w1,1f\nmov w0,#9\n1: nop",
          ("(u64 input0, u32 input1)", "u64 result = input0;", "return result;"), ()),
         # Neither arm reads the entry result. The condition reads only W1.
         ("cbz w1,1f\nmov w0,#11\nb 2f\n1: mov w0,#7\n2: nop",
-         ("static u32 scalar_", "(u32 input1)", "u32 result;"), ("input0",)),
+         ("u32 scalar_", "(u32 input1)", "u32 result;"), ("input0",)),
         ("and x0,x0,#7\n1: cbz x0,2f\nsub x0,x0,#1\nb 1b\n2: nop",
          ("u64 result = input0;", "while (", "return result;"), ("goto ",)),
         ("cbnz x1,1f\nmov x0,#2\nret\n1: mov x0,#4",

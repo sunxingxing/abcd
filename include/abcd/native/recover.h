@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -152,6 +153,7 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
   return {};
 }
 struct CallEffects {
+  std::vector<ScalarCall> scalar_calls;
   bool private_writes = true;
   bool no_abrupt = true;
   const artifact::ExceptionTable* table = nullptr;
@@ -251,6 +253,18 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;
   auto layout = PlanControl(flow.graph);
+  if (!effects.cleanup && !effects.scalar_calls.empty()) {
+    layout.scalar_calls = std::move(effects.scalar_calls);
+    if (layout.scalar_calls.size() > 1)
+      std::ranges::sort(layout.scalar_calls, {}, &ScalarCall::site);
+    // A bare local jump forwards the entire proven interface. A relocation
+    // guard or register-target computation still requires architectural state.
+    const auto& point = flow.graph.front();
+    if (flow.instructions == 1 && layout.scalar_calls.front().site == 0 &&
+        point.operation->op == Op::kTailCall && !point.operation->relocated_call &&
+        !point.operation->register_target)
+      layout.scalars.interface_facts = layout.scalar_calls.front().scalar;
+  }
   if (!effects.cleanup && flow.calls.empty()) {
     if (layout.points.empty())
       layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar);
@@ -321,7 +335,30 @@ class CallIndex {
   Target target_;
   Solver solve_;
   std::vector<AddressEntry> addresses_;
-  std::unique_ptr<std::atomic<Summary>[]> summaries_;
+  // One atomic snapshot. The ABI proof and its optional integer projection
+  // must never be observed from different traversals. Large register banks
+  // can still use the original state call when a mask does not fit.
+  struct Published {
+    Summary status = Summary::kUnknown;
+    std::uint8_t bits = 0;
+    std::uint16_t result = 0, inputs = 0, wide = 0;
+    static Published From(Summary status, artifact::ScalarInterface scalar) {
+      if (status != Summary::kPrivateNoAbrupt || !scalar.result_bits ||
+          (scalar.inputs | scalar.wide_inputs) > UINT16_MAX ||
+          scalar.result_register >= 32)
+        return {status};
+      return {status, static_cast<std::uint8_t>(scalar.result_bits),
+              static_cast<std::uint16_t>(scalar.result_register),
+              static_cast<std::uint16_t>(scalar.inputs),
+              static_cast<std::uint16_t>(scalar.wide_inputs)};
+    }
+    void Attach(detail::CallEffects& effects, std::size_t site) const {
+      if (bits)
+        effects.scalar_calls.push_back({site, {inputs, wide, result, bits}});
+    }
+  };
+  static_assert(sizeof(Published) == 8);
+  std::unique_ptr<std::atomic<Published>[]> summaries_;
   const AddressEntry* FindAddress(Location key) const;
   void PlanCleanups(std::size_t index, const Flow& flow,
                     detail::CallEffects& effects) const;
