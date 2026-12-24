@@ -462,6 +462,41 @@ def execute():
         dict(register=3, read=True, write=False, indexed=True)], direct
     assert "address3 + s.x8" in (root/"outside-out"/direct["source"]).read_text()
     assert "address_inputs" not in split and "indexed_accesses" not in split, split
+    # The constant can be on either side of addition. A conditional
+    # definition can name an address only for identical reachable results.
+    cases = [
+        ("mov x9,#1\nadd x8,x3,x9,lsl #3", 8),
+        ("mov x9,#2\nsub x8,x3,x9,lsl #2", -8),
+        ("mov w9,#-1\nadd x8,x3,w9,sxtw #3", -8),
+        ("mov x9,#8\nadd x8,x9,x3", 8),
+        ("mov x9,#8\nadd x8,x9,w3,uxtw", None),
+        ("mov x9,#8\nsub x8,x9,x3", None),
+        ("mov x9,#8\nadd x8,x9,x3,lsl #1", None),
+        ("mov x9,#8\nadd w8,w3,w9", None),
+        ("add x8,x3,#1\ncsinc x8,x8,x3,eq", 1),
+        ("mov x8,x3\ncsel x8,x8,x3,eq", 0),
+        ("cmp xzr,xzr\ncsel x8,x3,x4,eq", 0),
+        ("cmp xzr,xzr\ncsinc x8,x4,x3,ne", 1),
+        ("csel x8,x3,x4,eq", None),
+        ("add x8,x3,#1\ncsel x8,x8,x3,eq", None),
+        ("csel w8,w3,w3,eq", None),
+        ("csneg x8,x3,x3,eq", None),
+        ("csinv x8,x3,x3,eq", None),
+        ("cbz x0,1f\nmov x9,#8\nb 2f\n1: mov x9,#4\n2: add x8,x3,x9", None),
+    ]
+    cli.assemble("derived", "".join(cli.function(f"derived{i}", body+"\nldr x0,[x8]\nret")
+                                    for i, (body, _) in enumerate(cases)))
+    derived = cli.export("derived.o", "derived-out")
+    assert len(derived) == len(cases)
+    for row, (body, delta) in zip(derived, cases):
+        text = (root/"derived-out"/row["source"]).read_text()
+        if delta is None:
+            assert "address_inputs" not in row and "load_le<64>(s.x8," in text, (body, text)
+        else:
+            addr = "address3"
+            if delta:
+                addr += (" + " if delta > 0 else " - ") + f"{abs(delta)}ull"
+            assert f"load_le<64>({addr}," in text, (body, text)
     # Seed the backing bytes outside each measured function. A load cannot
     # hide an incorrect store, and a missing write differs from initial data.
     isolated = len(bodies)
@@ -480,6 +515,16 @@ def execute():
         ("cbz x0,1f\nadd x8,x3,w2,uxtw #3\nb 2f\n1: add x8,x3,w2,sxtw #3\n2: str x0,[x8]", 1, None),
         ("add x8,x3,x2,lsl #3\nadd x8,x8,x2,lsl #3\nstr x0,[x8]", 1, None),
     ]
+    indexed.extend([
+        ("mov x9,#1\nadd x8,x3,x2,lsl #3\nadd x8,x8,x9,lsl #3\nstr x0,[x8]",
+         0, (12, 8, 64, False, False, 8)),
+        ("mov x9,#8\nadd x8,x3,x2,lsl #3\nsub x8,x8,x9\nstr x0,[x8]",
+         1, (12, -8, 64, False, False, 8)),
+        ("add x8,x3,x2,lsl #3\nadd x9,x3,x2,lsl #3\ncsel x8,x8,x9,eq\nstr x0,[x8]",
+         1, (12, 0, 64, False, False, 8)),
+        ("add x8,x3,x2,lsl #3\nadd x9,x3,x2,lsl #2\ncsel x8,x8,x9,eq\nstr x0,[x8]",
+         0, None),
+    ])
     bodies.extend(body for body, _, _ in indexed)
     for suffix, reg in (("b","w"), ("h","w"), ("","w"), ("","x")):
         for op in ("str", "ldr"):
