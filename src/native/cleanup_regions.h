@@ -91,8 +91,9 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
       continue;
     }
     if (!multiple) continue;
-    if (Branch(op.op)) groups.Connect(i, point.target);
-    if (op.op != Op::kBranch) groups.Connect(i, i + 1);
+    const auto path = LocalPath(op.op);
+    if (ir::HasTaken(path)) groups.Connect(i, point.target);
+    if (ir::HasNext(path)) groups.Connect(i, i + 1);
   }
   auto bind = [&](Point& point) {
     return std::exchange(point.operation->value,

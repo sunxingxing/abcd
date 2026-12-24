@@ -137,6 +137,39 @@ void Extensions() {
   unknown.Allocate(); unknown.Connect(unknown_dispatch, kProfile, 16, &extension);
   test::Check(unknown.Nodes()[0].unknown && unknown.Nodes()[1].count == 0);
 }
+void NormalProjection() {
+  // All legal conditional targets among instruction boundaries, including
+  // a loop backedge and parallel edges to the next instruction.
+  for (std::uint8_t delta : {0, 2, 3, 4}) {
+    const auto body = test::Body({0x4f, delta, 0x00, 0x01, 0x65});
+    const auto flow = std::get<NormalFlow>(BuildNormalFlow(body));
+    RawEventArena arena;
+    RawEventGraph graph(body, arena);
+    const auto dispatch = graph.Select(kProfile);
+    graph.Allocate();
+    graph.Connect(dispatch, kProfile, 16);
+    const auto nodes = graph.Nodes();
+    const auto phases = RawEventGraph::kPhases;
+    const auto taken = delta ? delta - 1 : 0;
+    test::Check(nodes[1].count == 2 && nodes[1].next[0] == taken * phases &&
+                nodes[1].next[1] == phases);
+    for (const auto& block : flow.blocks) {
+      const auto last = block.first_instruction + block.instruction_count - 1;
+      const auto& commit = nodes[last * phases + 1];
+      if (block.transfer == abc::ControlTransfer::kReturn) {
+        test::Check(!block.successor_count && commit.count == 1 &&
+                    commit.next[0] == last * phases + 3);
+        continue;
+      }
+      test::Check(commit.count == block.successor_count);
+      for (unsigned i = 0; i < commit.count; ++i) {
+        const auto& target = flow.blocks[block.successors[i].target.value];
+        test::Check(commit.next[i] == target.first_instruction * phases);
+      }
+    }
+  }
+}
+
 void GraphScaling() {
   for (const auto count : {0u, 200u, 201u, 400u, 800u}) {
     std::vector<std::uint8_t> bytes(count, static_cast<std::uint8_t>(abc::Opcode::kNOP));
@@ -154,4 +187,4 @@ void GraphScaling() {
   }
 }
 }
-int main() { Events(); Extensions(); GraphScaling(); }
+int main() { Events(); Extensions(); NormalProjection(); GraphScaling(); }

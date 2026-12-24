@@ -9,6 +9,8 @@
 #include <optional>
 #include <span>
 
+#include "normal_path.h"
+
 namespace abcd::analysis {
 namespace {
 using abc::CodeOffset;
@@ -19,10 +21,19 @@ FlowFailure Failure(FlowError kind, CodeOffset offset = {}) {
   return {kind, offset};
 }
 
+// Keep the validated transfer in the existing one-byte leader map.
+struct SiteLayout {
+  ControlTransfer transfer : 7 = ControlTransfer::kFallthrough;
+  std::uint8_t leader : 1 = 0;
+};
+static_assert(sizeof(SiteLayout) == 1);
+
 std::optional<FlowFailure> CheckLayout(const MethodBody& body,
+                                       std::span<SiteLayout> sites,
                                        std::uint32_t* code_bytes) {
   std::uint64_t next = 0;
-  for (const auto& instruction : body.instructions) {
+  for (std::size_t i = 0; i < body.instructions.size(); ++i) {
+    const auto& instruction = body.instructions[i];
     const auto& decoded = instruction.decoded;
     const auto transfer = abc::GetControlTransfer(decoded.opcode);
     if (!transfer || instruction.offset.value != next || decoded.size == 0 ||
@@ -31,10 +42,12 @@ std::optional<FlowFailure> CheckLayout(const MethodBody& body,
     next += decoded.size;
     if (next > std::numeric_limits<std::uint32_t>::max())
       return Failure(FlowError::kMalformedBody, instruction.offset);
-    const bool jump = *transfer == ControlTransfer::kJump ||
-                      *transfer == ControlTransfer::kBranch;
+    sites[i].transfer = *transfer;
+    const auto path = ProjectNormalPath(*transfer);
+    sites[i + 1].leader = path != ir::NormalPath::kFallthrough;
+    const bool jump = ir::HasTaken(path);
     if (jump != decoded.jump ||
-        (*transfer == ControlTransfer::kBranch) != decoded.conditional ||
+        (path == ir::NormalPath::kBranch) != decoded.conditional ||
         jump != instruction.branch_target.has_value() ||
         jump != decoded.branch_delta.has_value())
       return Failure(FlowError::kMalformedBody, instruction.offset);
@@ -54,13 +67,13 @@ std::optional<FlowFailure> CheckLayout(const MethodBody& body,
 class BlockLeaders {
  public:
   BlockLeaders(const MethodBody& body, std::uint32_t code_bytes,
-               std::span<std::uint8_t> marked)
+               std::span<SiteLayout> marked)
       : body_(body), code_bytes_(code_bytes), marked_(marked) {}
 
   bool Mark(CodeOffset offset, bool allow_end) {
     if (offset.value == code_bytes_) {
       if (!allow_end) return false;
-      marked_.back() = true;
+      marked_.back().leader = true;
       return true;
     }
     const auto& instructions = body_.instructions;
@@ -70,7 +83,7 @@ class BlockLeaders {
                            return instruction.offset < pc;
                          });
     if (found == instructions.end() || found->offset != offset) return false;
-    marked_[found - instructions.begin()] = true;
+    marked_[found - instructions.begin()].leader = true;
     return true;
   }
 
@@ -84,20 +97,16 @@ class BlockLeaders {
  private:
   const MethodBody& body_;
   std::uint32_t code_bytes_;
-  std::span<std::uint8_t> marked_;
+  std::span<SiteLayout> marked_;
 };
 
 std::optional<FlowFailure> MarkLeaders(const MethodBody& body,
                                        std::uint32_t code_bytes,
-                                       std::span<std::uint8_t> marked) {
-  marked.front() = true;
-  marked.back() = true;
+                                       std::span<SiteLayout> marked) {
+  marked.front().leader = true;
+  marked.back().leader = true;
   BlockLeaders leaders(body, code_bytes, marked);
-  for (std::size_t i = 0; i < body.instructions.size(); ++i) {
-    const auto& instruction = body.instructions[i];
-    if (*abc::GetControlTransfer(instruction.decoded.opcode) !=
-        ControlTransfer::kFallthrough)
-      marked[i + 1] = true;
+  for (const auto& instruction : body.instructions) {
     if (instruction.branch_target &&
         !leaders.Mark(*instruction.branch_target, false))
       return Failure(FlowError::kInvalidTarget, instruction.offset);
@@ -133,36 +142,19 @@ std::optional<FlowFailure> ConnectBlocks(const MethodBody& body,
     auto& block = graph->blocks[i];
     const auto& last = body.instructions[block.first_instruction +
                                          block.instruction_count - 1];
-    const auto append_next = [&](FlowEdgeKind kind) {
-      if (i + 1 == graph->blocks.size()) return false;
-      block.successors[block.successor_count++] = {
-          BlockId{static_cast<std::uint32_t>(i + 1)}, kind};
-      return true;
-    };
-    switch (block.transfer) {
-      case ControlTransfer::kJump:
-      case ControlTransfer::kBranch: {
-        const auto target = FindBlock(*graph, *last.branch_target);
-        if (!target) return Failure(FlowError::kInvalidTarget, last.offset);
-        block.successors[block.successor_count++] = {*target,
-                                                     FlowEdgeKind::kTaken};
-        // Preserve both alternatives even when they share a destination.
-        if (block.transfer == ControlTransfer::kBranch &&
-            !append_next(FlowEdgeKind::kFallthrough))
-          return Failure(FlowError::kFallthroughPastEnd, last.offset);
-        break;
-      }
-      case ControlTransfer::kFallthrough:
-      case ControlTransfer::kSuspend:
-        if (!append_next(block.transfer == ControlTransfer::kSuspend
-                             ? FlowEdgeKind::kResume
-                             : FlowEdgeKind::kFallthrough))
-          return Failure(FlowError::kFallthroughPastEnd, last.offset);
-        break;
-      case ControlTransfer::kReturn:
-      case ControlTransfer::kThrow:
-        break;
-    }
+    const auto path = ProjectNormalPath(block.transfer);
+    const auto error = ir::ConnectNormal(
+        block, path, [&](FlowEdgeKind kind) -> std::optional<BlockId> {
+          if (kind == FlowEdgeKind::kTaken)
+            return FindBlock(*graph, *last.branch_target);
+          if (i + 1 == graph->blocks.size()) return std::nullopt;
+          return BlockId{static_cast<std::uint32_t>(i + 1)};
+        });
+    if (error)
+      return Failure(*error == FlowEdgeKind::kTaken
+                         ? FlowError::kInvalidTarget
+                         : FlowError::kFallthroughPastEnd,
+                     last.offset);
   }
   return std::nullopt;
 }
@@ -172,27 +164,28 @@ FlowResult Build(const MethodBody& body) {
   if (body.instructions.size() >= std::numeric_limits<std::uint32_t>::max())
     return Failure(FlowError::kResourceLimit);
   std::uint32_t code_bytes = 0;
-  if (const auto failure = CheckLayout(body, &code_bytes)) return *failure;
   const auto count = body.instructions.size();
-  std::vector<std::uint8_t> marked(count + 1);
+  std::vector<SiteLayout> marked(count + 1);
+  if (const auto failure = CheckLayout(body, marked, &code_bytes))
+    return *failure;
   if (const auto failure = MarkLeaders(body, code_bytes, marked))
     return *failure;
-  const std::size_t blocks = std::count(marked.begin(), marked.end() - 1, true);
+  const std::size_t blocks = std::count_if(
+      marked.begin(), marked.end() - 1, [](SiteLayout site) { return site.leader; });
   NormalFlow graph;
   // Count before reserve: no old/new graph buffers coexist, and untrusted
   // branch density cannot cause unaccounted geometric reallocation peaks.
   graph.blocks.reserve(blocks);
   std::uint32_t first = 0;
   for (std::uint32_t i = 1; i <= count; ++i) {
-    if (!marked[i]) continue;
+    if (!marked[i].leader) continue;
     FlowBlock block;
     block.begin = body.instructions[first].offset;
     block.end =
         i == count ? CodeOffset{code_bytes} : body.instructions[i].offset;
     block.first_instruction = first;
     block.instruction_count = i - first;
-    block.transfer =
-        *abc::GetControlTransfer(body.instructions[i - 1].decoded.opcode);
+    block.transfer = marked[i - 1].transfer;
     graph.blocks.push_back(block);
     first = i;
   }

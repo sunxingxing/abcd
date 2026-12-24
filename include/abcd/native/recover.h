@@ -120,13 +120,12 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
           splits->clear();
         }
       }
-      if (operation.op == Op::kReturn || operation.op == Op::kTailCall ||
-          operation.op == Op::kResume)
-        break;
-      if (Branch(operation.op)) {
+      // A growing transfer may have just resolved a jump to a tail call.
+      const auto path = LocalPath(operation.op);
+      if (ir::HasTaken(path)) {
         if (auto failure = enqueue(point.target, state)) return *failure;
-        if (operation.op == Op::kBranch) break;
       }
+      if (!ir::HasNext(path)) break;
       if (flow.graph[i + 1].leader) {
         if (auto failure = enqueue(i + 1, state)) return *failure;
         break;

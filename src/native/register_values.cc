@@ -330,10 +330,11 @@ class RegisterValues {
       if (calls_ && op.register_target && op.op == Op::kCall &&
           op.left < roles_.size && op.left != roles_.zero)
         reads_.push_back({i, ReadValue(block, op.left), Purpose::kCallTarget});
-      if (op.op == Op::kReturn || op.op == Op::kTailCall) continue;
-      if (Branch(op.op)) {
+      const auto path = LocalPath(op.op);
+      if (path == ir::NormalPath::kTerminal) continue;
+      if (ir::HasTaken(path)) {
         Edge(block, 0, point.target);
-        if (op.op == Op::kBranch) continue;
+        if (!ir::HasNext(path)) continue;
       } else {
         if (calls_ && !calls_->fixed && op.op == Op::kRelativeAddress &&
             op.symbolic_pc && !op.distance && op.dst < roles_.size &&
@@ -347,7 +348,7 @@ class RegisterValues {
         }
       }
       if (i + 1 < points.size() && points[i + 1].leader)
-        Edge(block, Branch(op.op) ? 1 : 0, i + 1);
+        Edge(block, ir::HasTaken(path) ? 1 : 0, i + 1);
     }
   }
 

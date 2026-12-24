@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/analysis/raw_event_graph.h"
-#include "abcd/abc/control_transfer.h"
+#include "normal_path.h"
 #include "abcd/ir/exception_routes.h"
 #include <algorithm>
 #include <bit>
@@ -96,28 +96,22 @@ void RawEventGraph::Connect(const ExceptionDispatch& dispatch, abc::ProfileId pr
     }
     const auto transfer = abc::GetControlTransfer(site.decoded.opcode);
     if (!transfer) { before.unknown = true; continue; }
-    const auto next = [&] {
+    const auto path = ProjectNormalPath(*transfer);
+    if (ir::HasTaken(path)) {
+      if (!site.branch_target) Fail(RawEventError::kTarget, site.offset);
+      Add(commit, static_cast<std::uint32_t>(Site(*site.branch_target) * kPhases));
+    }
+    if (path == ir::NormalPath::kSuspend && (!extension || !extension->Resume(i))) {
+      before.unknown = true;
+      continue;
+    }
+    if (ir::HasNext(path)) {
       if (i + 1 >= count) Fail(RawEventError::kTarget, site.offset);
       Add(commit, static_cast<std::uint32_t>((i + 1) * kPhases));
-    };
-    switch (*transfer) {
-      case abc::ControlTransfer::kFallthrough: next(); break;
-      case abc::ControlTransfer::kJump:
-      case abc::ControlTransfer::kBranch:
-        if (!site.branch_target) Fail(RawEventError::kTarget, site.offset);
-        Add(commit, static_cast<std::uint32_t>(Site(*site.branch_target) * kPhases));
-        if (*transfer == abc::ControlTransfer::kBranch) next();
-        break;
-      case abc::ControlTransfer::kReturn: Add(commit, Exit(i)); break;
-      case abc::ControlTransfer::kThrow: break;
-      case abc::ControlTransfer::kSuspend:
-        if (!extension || !extension->Resume(i)) before.unknown = true;
-        else {
-          next();
-          if (extension->SuspensionIsExit()) Add(commit, Exit(i));
-        }
-        break;
     }
+    if (*transfer == abc::ControlTransfer::kReturn ||
+        (path == ir::NormalPath::kSuspend && extension->SuspensionIsExit()))
+      Add(commit, Exit(i));
   }
   if (semantics && !semantics->Complete()) Fail(RawEventError::kCorrespondence);
   state_ = State::kReady;

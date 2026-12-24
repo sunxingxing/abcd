@@ -10,12 +10,6 @@
 #include "discovery.h"
 
 namespace abcd::native {
-bool Branch(Op op) {
-  return op == Op::kBranch || op == Op::kZero || op == Op::kNonzero ||
-         op == Op::kBitClear || op == Op::kBitSet || op == Op::kConditional ||
-         op == Op::kLandingIs;
-}
-
 Decoded DecodeWord(artifact::Bytes code, std::size_t at, Decoder decode) {
   if (at > code.size() || code.size() - at < 4)
     return Failure{at, "instruction_extent", artifact::Stage::kControl};
@@ -274,11 +268,12 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
       // The owner must still verify its destination before accepting it.
       if constexpr (StopAtCall) continue;
     }
-    if (o.op == Op::kReturn) {
+    const auto path = LocalPath(o.op);
+    if (path == ir::NormalPath::kTerminal) {
       flow.has_exit = true;
       continue;
     }
-    if (Branch(o.op)) {
+    if (ir::HasTaken(path)) {
       if (o.displacement % 4)
         return Failure{at, "misaligned_target", artifact::Stage::kControl};
       const auto delta = o.displacement / 4;
@@ -298,11 +293,11 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
 
       mark(point.target);
       work.push_back(point.target);
-      if (o.op == Op::kBranch) continue;
+      if (!ir::HasNext(path)) continue;
     }
     if (i + 1 == graph.size())
       return Failure{at, "fallthrough_outside", artifact::Stage::kControl};
-    if (Branch(o.op)) mark(i + 1);
+    if (ir::HasTaken(path)) mark(i + 1);
     work.push_back(i + 1);
   }
   return {};

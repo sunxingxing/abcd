@@ -12,15 +12,7 @@ namespace abcd::native::detail {
 // An instruction's index in a compacted run differs from its physical
 // word offset. Keep both in the projection. Call destinations are functions,
 // never local successors. Only resolved transfers reach this stage.
-enum class NormalTransfer : unsigned char {
-  kFallthrough,
-  kJump,
-  kBranch,
-  kReturn,
-  kTailCall,
-  kResume
-};
-using Block = ir::BasicBlock<std::size_t, NormalTransfer, std::size_t>;
+using Block = ir::BasicBlock<std::size_t, ir::NormalPath, std::size_t>;
 
 class NormalControl {
  public:
@@ -92,7 +84,9 @@ class NormalControl {
     for (std::size_t i = 0; i < blocks_.size(); ++i) {
       const auto& block = blocks_[i];
       if (!dominance_->reverse.nodes[i].begin ||
-          (!block.successor_count && block.transfer != NormalTransfer::kResume))
+          (!block.successor_count &&
+           points_[block.first_instruction + block.instruction_count - 1]
+                   .operation->op != Op::kResume))
         return false;
     }
     return true;
@@ -155,34 +149,20 @@ class NormalControl {
       auto& block = blocks.back();
       ++block.instruction_count;
       block.end = p.Word(i) + 1;
-      const auto op = p.operation->op;
-      if (op == Op::kReturn)
-        block.transfer = NormalTransfer::kReturn;
-      else if (op == Op::kResume)
-        block.transfer = NormalTransfer::kResume;
-      else if (op == Op::kTailCall)
-        block.transfer = NormalTransfer::kTailCall;
-      else if (op == Op::kBranch)
-        block.transfer = NormalTransfer::kJump;
-      else if (Branch(op))
-        block.transfer = NormalTransfer::kBranch;
-      begin = block.transfer != NormalTransfer::kFallthrough;
+      block.transfer = LocalPath(p.operation->op);
+      begin = block.transfer != ir::NormalPath::kFallthrough;
     }
     for (auto& block : blocks) {
       const auto next = block.first_instruction + block.instruction_count;
-      const auto kind = block.transfer;
-      if (kind == NormalTransfer::kReturn ||
-          kind == NormalTransfer::kTailCall || kind == NormalTransfer::kResume)
-        continue;
-      if (kind != NormalTransfer::kFallthrough) {
-        const auto target = points_[next - 1].target;
-        block.successors[block.successor_count++] = {owner_[target],
-                                                     ir::FlowEdgeKind::kTaken};
-        if (kind == NormalTransfer::kJump) continue;
-      }
-      if (next >= points_.size() || !points_[next].operation) return;
-      block.successors[block.successor_count++] = {
-          owner_[next], ir::FlowEdgeKind::kFallthrough};
+      const auto resolve =
+          [&](ir::FlowEdgeKind kind) -> std::optional<ir::BlockId> {
+        if (kind == ir::FlowEdgeKind::kTaken)
+          return owner_[points_[next - 1].target];
+        if (next >= points_.size() || !points_[next].operation)
+          return std::nullopt;
+        return owner_[next];
+      };
+      if (ir::ConnectNormal(block, block.transfer, resolve)) return;
     }
     const ir::ControlFlow<Block> flow{blocks};
     // One inverse index serves forward dominance, the transposed graph
