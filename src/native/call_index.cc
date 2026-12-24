@@ -251,6 +251,8 @@ bool HasReturnPaths(const CallFrame& root, std::span<const CallFrame> frames,
           }
         }
         i = next;
+      } else if (LocalPath(op) == ir::NormalPath::kTerminal) {
+        break;
       } else if (op == Op::kBranch) {
         i = point.target;
       } else {
@@ -520,7 +522,8 @@ Result CallIndex::Recover(std::size_t index) const {
     if (frame.effects.table) PlanCleanups(frame.id, frame.flow, frame.effects);
     auto result = solve_(frame.flow, target_, frame.effects);
     const bool proven =
-        frame.effects.private_writes && std::holds_alternative<Source>(result);
+        frame.effects.has_return_path && frame.effects.private_writes &&
+        std::holds_alternative<Source>(result);
     // An open component's ABI contract is conditional on all its members.
     if (!closes) return proven;
     const bool recursive = frame.self_edge || current < frames.size();

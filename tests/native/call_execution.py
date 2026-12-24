@@ -5,7 +5,9 @@ from collections import Counter
 from pathlib import Path
 import json
 import os
+import resource
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -2224,6 +2226,65 @@ br x9"""
     print("Register jumps: split joins, loop invalidation, tail and target checks", len(cases))
 
 
+def undefined_instruction():
+    # Select an entry in the same static image. Both fault paths must
+    # terminate before the following instruction. No guest core files.
+    def no_core():
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    setup = """.text
+.global _start, bad, mixed
+_start:
+    mov x0,#0
+    bl choose
+    mov x8,#93
+    svc #0
+mixed:
+    mov x0,#1
+    b choose
+bad:
+    b stop
+"""
+    body = cli.function("choose", "cbz x0,1f\nudf #65535\n1: mov x0,#42\nret")
+    body += cli.function("stop", "udf #0\nmov x8,#93\nsvc #0")
+    link("trap", setup+body)
+    rows = cli.export("trap", "trap-out")
+    assert [r["symbol"] for r in rows] == ["choose", "stop"]
+    assert not any("scalar_projection" in r for r in rows)
+    cli.call("qemu-aarch64", "trap", code=42)
+    for entry in ("bad", "mixed"):
+        cli.call("aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000",
+                 "-e", entry, "-o", entry, "trap.o")
+        result = subprocess.run(["qemu-aarch64", entry], cwd=cli.root,
+                                capture_output=True, preexec_fn=no_core)
+        assert result.returncode == -signal.SIGILL, (entry, result)
+    host = """
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct RegisterState {
+    u64 x0 = 0;
+    [[noreturn]] void undefined_instruction(u32 imm) { throw imm; }
+};
+"""
+    host += "\n".join((cli.root/"trap-out"/r["source"]).read_text() for r in rows)
+    host += """
+int main() {
+    RegisterState s;
+    function_0(s);
+    if (s.x0 != 42) return 1;
+    s.x0 = 1;
+    try { function_0(s); return 2; }
+    catch (unsigned imm) { if (imm != 65535 || s.x0 != 1) return 3; }
+    try { function_1(s); return 4; }
+    catch (unsigned imm) { if (imm || s.x0 != 1) return 5; }
+}
+"""
+    (cli.root/"trap.cc").write_text(host)
+    cli.call("ccache",sys.argv[2],"-std=c++20","-c","trap.cc","-o","trap-host.o")
+    cli.call(sys.argv[2],"trap-host.o","-o","trap-host")
+    cli.call(cli.root/"trap-host")
+
+
 def refusals():
     safe = "str x30,[sp,#-16]!\nbl leaf\nldr x30,[sp],#16\nret"
     cases = {
@@ -2231,6 +2292,8 @@ def refusals():
         "overwrite": ("stp x29,x30,[sp,#-16]!\nstr x0,[sp,#8]\nbl leaf\nldp x29,x30,[sp],#16\nret", "ret"),
         "wrong": ("sub sp,sp,#32\nstr x30,[sp,#8]\nstr x0,[sp,#16]\nbl leaf\nldr x30,[sp,#16]\nadd sp,sp,#32\nret", "ret"),
         "after": (safe.replace("\nret", "\nmov x30,x0\nret"), "ret"),
+        "fault": (safe, "udf #31\nret"),
+        "fault_cycle": ("cbnz x0,1f\nudf #1\n1: "+safe, safe.replace("leaf","caller")),
         "cycle": (safe, safe.replace("leaf","caller")),
         # A base path in one member cannot release an unconditional self-call
         # in another. Neither call order may publish a partial proof.
@@ -2290,6 +2353,9 @@ def refusals():
         assert by_name[key+"_caller"]["refused"] == "unproven_register_target", by_name[key+"_caller"]
     for key in ("partial","dirty_cycle","broken_cycle","tail_cycle"):
         assert "refused" in by_name[key+"_leaf"], by_name[key+"_leaf"]
+    assert "source" in by_name["fault_leaf"]
+    for site in ("fault_caller", "fault_cycle_caller", "fault_cycle_leaf"):
+        assert by_name[site]["refused"] == "unproven_callee", by_name[site]
     assert by_name["register_cycle_caller"]["refused"] == "unproven_callee"
     assert by_name["register_interior_caller"]["refused"] == "unresolved_call_target"
     assert by_name["interior_caller"]["refused"] == "unresolved_call_target"
@@ -2353,4 +2419,5 @@ if __name__ == "__main__":
         frame_aliases()
         sealed_reads()
         register_jumps()
+        undefined_instruction()
         refusals()
