@@ -53,7 +53,7 @@ std::optional<ScalarTransfer> Describe(const Operation& op,
 
 // A value can lose precision but cannot regain it in this immutable view.
 // Pending is distinct from an unknown input on a reachable path.
-enum class Kind : unsigned char { kPending, kExact, kUnknown };
+enum class Kind : unsigned char { kPending, kExact, kRelative, kUnknown };
 struct Fact {
   std::uint64_t bits = 0;
   Kind kind = Kind::kPending;
@@ -79,7 +79,7 @@ struct Fact {
     if (kind == Kind::kUnknown || input.kind == Kind::kPending) return false;
     if (kind == Kind::kPending)
       *this = input;
-    else if (input.kind == Kind::kUnknown || input.bits != bits)
+    else if (input.kind != kind || input.bits != bits)
       kind = Kind::kUnknown;
     else
       return false;
@@ -148,20 +148,22 @@ struct Use {
   Id definition;
   Id consumer;
 };
+using Purpose = RegisterFacts::Purpose;
 struct Read {
   std::size_t instruction;
   Id value;
+  Purpose purpose;
 };
 
-// Build the register slice used for addressing after all indirect edges
-// are resolved. The ABI consumes immutable results, not a register file
-// copied at every worklist step.
+// Slice all requested reads together once local edges are sealed. A call
+// reads its target before killing the outgoing register file.
 class RegisterValues {
  public:
-  RegisterValues(const Flow& flow, const RegisterRoles& roles)
-      : flow_(flow), roles_(roles) {}
+  RegisterValues(const Flow& flow, const RegisterRoles& roles,
+                 std::optional<CallDomain> calls)
+      : flow_(flow), roles_(roles), calls_(calls) {}
 
-  StackIndexFacts Run() {
+  RegisterFacts Run() {
     SelectRegisters();
     if (tracked_.Empty()) return {};
     auto needed = tracked_;
@@ -176,12 +178,14 @@ class RegisterValues {
     Lift();
     Seal();
     Solve();
-    StackIndexFacts result;
+    RegisterFacts result;
     result.reads.reserve(reads_.size());
     for (const auto& read : reads_) {
       const auto fact = values_[read.value].fact;
-      if (fact.kind == Kind::kExact)
-        result.reads.push_back({read.instruction, fact.bits});
+      const bool relative =
+          read.purpose == Purpose::kCallTarget && !calls_->fixed;
+      if (fact.kind == (relative ? Kind::kRelative : Kind::kExact))
+        result.reads.push_back({read.instruction, fact.bits, read.purpose});
     }
     return result;
   }
@@ -189,6 +193,14 @@ class RegisterValues {
  private:
   void SelectRegisters() {
     tracked_.core = flow_.stack_indices & ~(std::uint64_t{1} << roles_.zero);
+    if (calls_) {
+      for (const auto i : flow_.calls) {
+        const auto& op = *flow_.graph[i].operation;
+        if (op.register_target && op.left < roles_.size &&
+            op.left != roles_.zero)
+          tracked_.Add(op.left);
+      }
+    }
     if (tracked_.Empty()) return;
     std::array<RegisterSet, detail::location_count> dependencies{};
     for (const auto& point : flow_.graph) {
@@ -269,13 +281,25 @@ class RegisterValues {
       if (point.leader) block = static_cast<Id>(point.leader);
       const auto& op = *point.operation;
       if (op.memory.stack && op.memory.Indexed() && op.right != roles_.zero)
-        reads_.push_back({i, ReadValue(block, op.right)});
+        reads_.push_back({i, ReadValue(block, op.right), Purpose::kStackIndex});
+      if (calls_ && op.register_target && op.op == Op::kCall &&
+          op.left < roles_.size && op.left != roles_.zero)
+        reads_.push_back({i, ReadValue(block, op.left), Purpose::kCallTarget});
       if (op.op == Op::kReturn || op.op == Op::kTailCall) continue;
       if (Branch(op.op)) {
         Edge(block, 0, point.target);
         if (op.op == Op::kBranch) continue;
       } else {
-        Write(block, op);
+        if (calls_ && !calls_->fixed && op.op == Op::kRelativeAddress &&
+            op.symbolic_pc && !op.distance && op.dst < roles_.size &&
+            tracked_.Has(op.dst)) {
+          const auto pc = calls_->start + point.Word(i) * 4;
+          Slot(block, op.dst) =
+              Define({pc + static_cast<std::uint64_t>(op.displacement),
+                      Kind::kRelative});
+        } else {
+          Write(block, op);
+        }
       }
       if (i + 1 < points.size() && points[i + 1].leader)
         Edge(block, Branch(op.op) ? 1 : 0, i + 1);
@@ -402,7 +426,14 @@ class RegisterValues {
   Fact Evaluate(const Definition& node) const {
     const auto& op = *node.transform;
     const auto input = [&](Id n) {
-      return values_[uses_[node.first_use + n].definition].fact;
+      auto value = values_[uses_[node.first_use + n].definition].fact;
+      // A translated address is not an integer constant. Copies alias the
+      // original definition. Only full-width immediate offsets retain its
+      // base, never flags, vector bytes or an index into the stack.
+      if (value.kind == Kind::kRelative &&
+          (node.flag_set || !ScalarTransfer::PreservesBase(op, roles_)))
+        return Fact{0, Kind::kUnknown};
+      return value;
     };
     if (detail::TransfersBits(op.op) || op.op == Op::kLoad) {
       const bool lane = op.op == Op::kInsertLane || op.op == Op::kLoad;
@@ -424,6 +455,8 @@ class RegisterValues {
               Kind::kExact};
     }
     const auto left = input(0);
+    if (left.kind == Kind::kRelative)
+      return {ScalarTransfer::Evaluate(op, left.bits, 0), Kind::kRelative};
     const bool binary = !op.immediate && op.op != Op::kInsert;
     const auto right = binary ? input(1) : Fact{op.value, Kind::kExact};
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
@@ -536,6 +569,7 @@ class RegisterValues {
 
   const Flow& flow_;
   const RegisterRoles& roles_;
+  std::optional<CallDomain> calls_;
   RegisterSet tracked_;
   unsigned width_ = 0;
   std::array<unsigned char, detail::location_count> columns_;
@@ -550,19 +584,21 @@ class RegisterValues {
 };
 }  // namespace
 
-StackIndexFacts ProveStackIndices(const Flow& flow,
-                                  const RegisterRoles& roles) {
+RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
+                                 std::optional<CallDomain> calls) {
   if (!roles.Valid() || roles.size > 32) return {};
-  return RegisterValues(flow, roles).Run();
+  return RegisterValues(flow, roles, calls).Run();
 }
 
-std::optional<std::uint64_t> StackIndexFacts::At(
-    std::size_t instruction) const {
+std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
+                                               Purpose purpose) const {
   const auto found = std::lower_bound(reads.begin(), reads.end(), instruction,
                                       [](const Read& read, std::size_t index) {
                                         return read.instruction < index;
                                       });
-  if (found == reads.end() || found->instruction != instruction) return {};
+  if (found == reads.end() || found->instruction != instruction ||
+      found->purpose != purpose)
+    return {};
   return found->value;
 }
 }  // namespace abcd::native
