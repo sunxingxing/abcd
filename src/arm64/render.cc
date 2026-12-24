@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "abcd/arm64/decode.h"
+#include "abcd/native/control_layout.h"
 namespace abcd::arm64 {
 using native::Failure;
 using native::Op;
@@ -310,67 +311,109 @@ string Assignment(const Operation& o) {
 
 native::Result Render(std::span<const Point> graph, std::size_t count,
                       artifact::ByteOrder order) {
+  using native::Transfer;
+  const auto layout = native::PlanControl(graph);
   string body;
+  std::size_t indent = 0;
+  auto emit = [&](std::string_view lines) {
+    if (!indent) {
+      body += lines;
+      return;
+    }
+    while (!lines.empty()) {
+      body.append(indent, ' ');
+      const auto newline = lines.find('\n');
+      if (newline == lines.npos) {
+        body += lines;
+        break;
+      }
+      body += lines.substr(0, newline + 1);
+      lines.remove_prefix(newline + 1);
+    }
+  };
   for (std::size_t i = 0; i < graph.size(); ++i) {
     const auto& point = graph[i];
+    const auto step = layout.empty() ? native::LayoutPoint{} : layout[i];
+    for (auto n = step.closes; n; --n) {
+      indent -= 2;
+      emit("  }\n");
+    }
     if (!point.operation) continue;
-    if (point.label) body += "block_" + to_string(i) + ":\n";
+    if (step.label) emit("block_" + to_string(i) + ": ;\n");
+    if (step.loop) {
+      emit("  do {\n");
+      indent += 2;
+    }
     const auto& o = *point.operation;
+    if (step.transfer == Transfer::kGuard) {
+      emit("  if (!(" + Predicate(o) + ")) {\n");
+      indent += 2;
+      continue;
+    }
+    if (step.transfer == Transfer::kElse) {
+      indent -= 2;
+      emit("  } else {\n");
+      indent += 2;
+      continue;
+    }
+    if (step.transfer == Transfer::kRepeat) {
+      indent -= 2;
+      emit("  } while (" + Predicate(o) + ");\n");
+      continue;
+    }
     if (o.op == Op::kCall || o.op == Op::kTailCall) {
       if (!o.symbolic_pc && !o.value)
         return Failure{i * 4, "unresolved_call", artifact::Stage::kRender};
       const auto name = "function_" + to_string(point.target);
       if (o.relocated_call)
-        body += string(o.op == Op::kTailCall ? "  s.require_direct_jump("
-                                             : "  s.require_direct_call(") +
-                ProgramAddress(o, i * 4) + ", s.function_address(" +
-                to_string(point.target) + "));\n";
+        emit(string(o.op == Op::kTailCall ? "  s.require_direct_jump("
+                                          : "  s.require_direct_call(") +
+             ProgramAddress(o, i * 4) + ", s.function_address(" +
+             to_string(point.target) + "));\n");
       if (o.op == Op::kTailCall) {
-        body += "  {\n    void " + name + "(RegisterState&);\n    return " +
-                name + "(s);\n  }\n";
+        emit("  {\n    void " + name + "(RegisterState&);\n    return " + name +
+             "(s);\n  }\n");
         continue;
       }
-      body += "  {\n    void " + name +
-              "(RegisterState&);\n    s.x30 = " + ProgramAddress(o, i * 4 + 4) +
-              ";\n    " + name + "(s);\n  }\n";
+      emit("  {\n    void " + name + "(RegisterState&);\n    s.x30 = " +
+           ProgramAddress(o, i * 4 + 4) + ";\n    " + name + "(s);\n  }\n");
       continue;
     }
     if (o.op == Op::kReturn) {
-      body += "  return;\n";
+      emit("  return;\n");
       continue;
     }
     if (o.op == Op::kLoad || o.op == Op::kStore) {
-      body += "  " + MemoryStatement(o, order, i * 4) + "\n";
+      emit("  " + MemoryStatement(o, order, i * 4) + "\n");
       continue;
     }
     if (o.op == Op::kRelativeAddress) {
       if (o.dst != kRegisters.zero)
-        body +=
-            "  " + Reg(o.dst, 64) + " = " + ProgramAddress(o, i * 4) + ";\n";
+        emit("  " + Reg(o.dst, 64) + " = " + ProgramAddress(o, i * 4) + ";\n");
       continue;
     }
     if (o.op == Op::kStackAddress) {
-      body += "  " + Reg(o.dst, 64) + " = " + Adjusted("s.sp", o.displacement) +
-              ";\n";
+      emit("  " + Reg(o.dst, 64) + " = " + Adjusted("s.sp", o.displacement) +
+           ";\n");
       continue;
     }
     if (o.op == Op::kAdjustStack) {
-      body += "  s.sp = " + Adjusted("s.sp", o.displacement) + ";\n";
+      emit("  s.sp = " + Adjusted("s.sp", o.displacement) + ";\n");
       continue;
     }
     if (o.op == Op::kNop) continue;
     if (Branch(o.op)) {
       if (point.target == i + 1) continue;
-      body += "  ";
-      if (o.op != Op::kBranch) body += "if (" + Predicate(o) + ") ";
-      body += "goto block_" + to_string(point.target) + ";\n";
+      const auto prefix =
+          o.op == Op::kBranch ? string{} : "if (" + Predicate(o) + ") ";
+      emit("  " + prefix + "goto block_" + to_string(point.target) + ";\n");
       continue;
     }
     if (o.dst == kRegisters.zero && !o.flags) continue;
     auto statement = Assignment(o);
     if (statement.empty())
       return Failure{i * 4, "missing_effect", artifact::Stage::kRender};
-    body += "  " + statement + "\n";
+    emit("  " + statement + "\n");
   }
   return Source{std::move(body), count};
 }
