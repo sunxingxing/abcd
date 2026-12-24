@@ -97,15 +97,16 @@ Result Recover(artifact::Bytes code, const Target& target) {
 }
 
 // Owned by a single backend with a fixed image, decoder and calling convention.
+enum class AddressModel { kSections, kFixed, kRebased };
 class CallIndex {
  public:
   using Solver = Result (*)(const Flow&, const Target&, bool&);
-  CallIndex(std::span<const artifact::Function> functions, bool fixed,
+  CallIndex(std::span<const artifact::Function> functions, AddressModel model,
             Target target, Solver solve);
   Result Recover(std::size_t index) const;
 
  private:
-  // Domain zero denotes fixed virtual addresses. Section IDs are nonzero.
+  // Domain zero denotes linked virtual addresses. Section IDs are nonzero.
   using Location = std::pair<std::uint32_t, std::uint64_t>;
   struct AddressEntry {
     Location location;
@@ -114,7 +115,7 @@ class CallIndex {
   };
   enum class Summary : unsigned char { kUnknown, kPrivate, kUnproven };
   std::span<const artifact::Function> functions_;
-  bool fixed_;
+  AddressModel model_;
   Target target_;
   Solver solve_;
   std::vector<AddressEntry> addresses_;

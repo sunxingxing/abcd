@@ -294,7 +294,8 @@ void TestCallIndex() {
   functions.push_back(
       {VirtualAddress{65536}, Evidence::kDefinedFunction, {}, ret, {}});
   {
-    const native::CallIndex index(functions, true, target, solve);
+    const native::CallIndex index(functions, native::AddressModel::kFixed,
+                                  target, solve);
     auto run = [&] { return std::get<Source>(index.Recover(0)).text; };
     auto reader = std::async(std::launch::async, run);
     auto result = run();
@@ -305,7 +306,10 @@ void TestCallIndex() {
   functions.resize(2);
   functions.back().code = ret;
   auto rejected = [&](bool fixed) {
-    native::CallIndex index(functions, fixed, target, solve);
+    native::CallIndex index(
+        functions,
+        fixed ? native::AddressModel::kFixed : native::AddressModel::kSections,
+        target, solve);
     return std::get<Failure>(index.Recover(0)).reason;
   };
   CHECK(rejected(false) == "unverified_call_address");

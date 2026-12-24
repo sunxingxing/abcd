@@ -15,18 +15,18 @@ template <class Policy>
 class NativeBackend final : public Backend {
  public:
   NativeBackend(const Image& image, Description description,
-                native::Target target, bool fixed)
+                native::Target target, native::AddressModel model)
       : image_(image),
         description_(description),
         target_(target),
-        fixed_(fixed) {}
+        model_(model) {}
   Description Describe() const override { return description_; }
   std::span<const Function> Functions() const override {
     return image_.functions;
   }
   Result Recover(std::size_t index) const override {
     std::call_once(initialize_, [&] {
-      calls_.emplace(image_.functions, fixed_, target_,
+      calls_.emplace(image_.functions, model_, target_,
                      native::detail::Solve<Policy>);
     });
     auto result = calls_->Recover(index);
@@ -42,7 +42,7 @@ class NativeBackend final : public Backend {
   const Image& image_;
   const Description description_;
   const native::Target target_;
-  const bool fixed_;
+  const native::AddressModel model_;
   mutable std::once_flag initialize_;
   mutable std::optional<native::CallIndex> calls_;
 };
@@ -66,7 +66,9 @@ class ElfFactory final : public FrontendFactory {
          static_cast<unsigned>(object.kind), object.image.data_order,
          object.entry},
         {*decode, arm64::kRegisters, arm64::Render, object.image.data_order},
-        object.kind == elf::Kind::kExecutable);
+        object.kind == elf::Kind::kExecutable ? native::AddressModel::kFixed
+        : object.kind == elf::Kind::kShared   ? native::AddressModel::kRebased
+                                            : native::AddressModel::kSections);
     return visitor(backend);
   }
 };

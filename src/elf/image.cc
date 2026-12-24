@@ -61,6 +61,7 @@ struct Symbol {
   U32 section;
   U64 offset, size;
   std::string_view name;
+  bool preemptible;
 };
 struct Parser {
   Reader r;
@@ -119,7 +120,150 @@ struct Parser {
     entry.tail = type == 282;
     entry.span = std::max(entry.span, size);
   }
-  bool has_dynamic = false;
+  bool unverified_dynamic = false;
+  bool interpreter = false;
+  std::optional<U64> dynamic_header{};
+  // Dynamic table addresses are linked VAs. Translate only file-backed
+  // ranges fully contained in a single validated load segment.
+  std::optional<U64> FileOffset(U64 va, U64 size) const {
+    auto it = loads.upper_bound(va);
+    if (it == loads.begin()) return {};
+    const auto& [base, seg] = *--it;
+    if (!Contains(seg.filesz, va - base, size)) return {};
+    return seg.file + (va - base);
+  }
+  bool DataTarget(U64 va, U64 width = 8) const {
+    auto it = loads.upper_bound(va);
+    if (it == loads.begin()) return false;
+    const auto& [base, seg] = *--it;
+    return (seg.flags & 3) == 2 && Contains(seg.memsz, va - base, width);
+  }
+  bool DynamicCodeStable() const {
+    if (unverified_dynamic) return false;
+    const Section* dynamic_section = nullptr;
+    for (const auto& section : sections) {
+      if (section.type != 6) continue;
+      if (dynamic_section) return false;
+      dynamic_section = &section;
+    }
+    if (!dynamic_header) return !interpreter && !dynamic_section;
+    const auto p = *dynamic_header;
+    const U64 file = r.Get(p + 8, 8), va = r.Get(p + 16, 8),
+              size = r.Get(p + 32, 8);
+    if (Relative() || size % 16 || size > r.Get(p + 40, 8) ||
+        FileOffset(va, size) != file)
+      return false;
+    if (dynamic_section &&
+        (dynamic_section->addr != va || dynamic_section->file != file ||
+         dynamic_section->size != size || dynamic_section->stride != 16))
+      return false;
+    enum Tag : U64 {
+      kPltSize = 2,
+      kPltGot = 3,
+      kRela = 7,
+      kRelaSize = 8,
+      kRelaEntry = 9,
+      kPltKind = 20,
+      kJumpRel = 23,
+      kRelativeCount = 0x6ffffff9
+    };
+    std::map<U64, U64> tags;
+    bool terminated = false;
+    for (U64 off = 0; off < size; off += 16) {
+      const U64 tag = r.Get(file + off, 8), value = r.Get(file + off + 8, 8);
+      if (!tag) {
+        terminated = true;
+        break;
+      }
+      switch (tag) {
+        case kPltSize:
+        case kPltGot:
+        case kRela:
+        case kRelaSize:
+        case kRelaEntry:
+        case kPltKind:
+        case kJumpRel:
+        case kRelativeCount:
+          if (!tags.emplace(tag, value).second) return false;
+          break;
+        case 30:
+          if (value & 4) return false;
+          break;  // DF_TEXTREL
+        // Metadata without additional relocation streams.
+        case 1:
+        case 4:
+        case 5:
+        case 6:
+        case 10:
+        case 11:
+        case 12:
+        case 13:
+        case 14:
+        case 15:
+        case 16:
+        case 21:
+        case 24:
+        case 25:
+        case 26:
+        case 27:
+        case 28:
+        case 29:
+        case 32:
+        case 33:
+        case 0x6ffffef5:
+        case 0x6ffffff0:
+        case 0x6ffffffb:
+        case 0x6ffffffc:
+        case 0x6ffffffd:
+        case 0x6ffffffe:
+        case 0x6fffffff:
+          break;
+        default:
+          return false;  // Includes TEXTREL, REL, RELR and packed streams.
+      }
+    }
+    if (!terminated) return false;
+    if (tags.contains(kPltGot) && !DataTarget(tags.at(kPltGot), 24))
+      return false;
+    const auto count = tags[kRelativeCount];
+    if (count && (!tags.contains(kRelaSize) || count > tags.at(kRelaSize) / 24))
+      return false;
+    // Match each loader-selected table to exactly the bytes checked by
+    // Relocations(). A section alone never establishes loader coverage.
+    auto table = [&](U64 address, U64 bytes, U64 descriptor, U64 expected) {
+      if (!tags.contains(address) && !tags.contains(bytes) &&
+          !tags.contains(descriptor))
+        return true;
+      if (!tags.contains(address) || !tags.contains(bytes) ||
+          !tags.contains(descriptor) || tags.at(descriptor) != expected)
+        return false;
+      const auto start = tags.at(address), length = tags.at(bytes);
+      if (!length) return true;
+      const auto offset = FileOffset(start, length);
+      if (!offset || length % 24) return false;
+      const auto match =
+          std::find_if(sections.begin(), sections.end(), [&](const Section& s) {
+            return s.type == 4 && (s.flags & 2) && s.addr == start &&
+                   s.file == *offset && s.size == length;
+          });
+      if (match == sections.end()) return false;
+      for (U64 pos = 0; pos < length; pos += 24) {
+        const auto at = r.Get(*offset + pos, 8),
+                   info = r.Get(*offset + pos + 8, 8);
+        const auto type = static_cast<U32>(info);
+        if (address == kRela && pos / 24 < count && type != 1027) return false;
+        if (!type || type == 256) continue;
+        if (at >= va ? at - va < size : va - at < 8) return false;
+        // ABS64, GLOB_DAT, JUMP_SLOT, RELATIVE. Do not resolve their values.
+        if ((type != 257 && type != 1025 && type != 1026 && type != 1027) ||
+            (type == 1027 && (info >> 32)) || !DataTarget(at))
+          return false;
+      }
+      return true;
+    };
+    return table(kRela, kRelaSize, kRelaEntry, 24) &&
+           table(kJumpRel, kPltSize, kPltKind, kRela);
+  }
 
   bool Relative() const { return out.kind == Kind::kObject; }
   void Headers() {
@@ -148,7 +292,11 @@ struct Parser {
     for (U64 i = 0; i < np; ++i) {
       auto p = ph + 56 * i;
       const auto type = r.Word(p);
-      if (type == 2 || type == 3) has_dynamic = true;
+      if (type == 3) interpreter = true;
+      if (type == 2) {
+        if (dynamic_header) unverified_dynamic = true;
+        dynamic_header = p;
+      }
       if (type != 1) continue;
       auto off = r.Get(p + 8, 8), va = r.Get(p + 16, 8), fs = r.Get(p + 32, 8),
            ms = r.Get(p + 40, 8), align = r.Get(p + 48, 8);
@@ -230,8 +378,12 @@ struct Parser {
                   "mapping_conflict");
         }
         if (type != 2 || !length) continue;
-        auto [it, inserted] =
-            definitions.emplace(key, Symbol{index, value - base, length, name});
+        const bool preemptible = out.kind == Kind::kShared &&
+                                 (r.Get(p + 4, 1) >> 4) != 0 &&
+                                 (r.Get(p + 5, 1) & 3) == 0;
+        auto [it, inserted] = definitions.emplace(
+            key, Symbol{index, value - base, length, name, preemptible});
+        it->second.preemptible |= preemptible;
         if (!inserted && it->second.size != length) it->second.size = 0;
       }
     }
@@ -245,7 +397,7 @@ struct Parser {
           s.stride == width && s.size % width == 0 && s.info < sections.size(),
           "relocation_table");
       if (s.type == 19) {
-        has_dynamic = true;
+        unverified_dynamic = true;
         continue;
       }
       Require(s.link < sections.size(), "relocation_link");
@@ -279,6 +431,7 @@ struct Parser {
   }
 
   void Functions() {
+    const bool stable = DynamicCodeStable();
     U32 previous_section = 0;
     U64 previous_end = 0;
     for (auto it = definitions.begin(); it != definitions.end(); ++it) {
@@ -289,6 +442,7 @@ struct Parser {
       if (Relative()) address = artifact::SectionOffset{sym.section, start};
       artifact::Function f{
           address, artifact::Evidence::kDefinedFunction, sym.name, {}, {}};
+      f.preemptible = sym.preemptible;
       auto refuse = [&](std::string_view why) {
         f.refusal = why;
         out.image.functions.push_back(std::move(f));
@@ -326,7 +480,7 @@ struct Parser {
       }
       const U32 domain = Relative() ? sym.section : 0;
       // Ordinary fixups may begin before a function and cover its first
-      // instruction. Dynamic relocations remain unsupported as a group.
+      // instruction. Dynamic writes are checked against PT_LOAD separately.
       auto rel = relocations.lower_bound({domain, start >= 7 ? start - 7 : 0});
       while (rel != relocations.end() && rel->first.first == domain &&
              rel->first.second < start &&
@@ -349,7 +503,7 @@ struct Parser {
         refuse("unresolved_relocation");
         continue;
       }
-      if (has_dynamic) {
+      if (!stable) {
         refuse("dynamic_binding_unverified");
         continue;
       }
