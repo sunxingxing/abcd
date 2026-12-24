@@ -178,6 +178,8 @@ enum class Op {
   kFloatMultiply,
   kFloatMultiplyExtended,
   kFloatAbsoluteDifference,
+  kFloatReciprocalStep,
+  kFloatReciprocalSquareRootStep,
   kFloatDivide,
   kFloatAdd,
   kFloatSubtract,
