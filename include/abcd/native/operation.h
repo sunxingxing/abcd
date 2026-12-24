@@ -90,7 +90,11 @@ enum class Op {
   kFloatConditionalCompare,
   kFloatSelect,
   kFloatAbs,
-  kFloatNegate
+  kFloatNegate,
+  kFloatMax,
+  kFloatMin,
+  kFloatMaxNumber,
+  kFloatMinNumber
 };
 enum class RegisterView : std::uint8_t { kGeneral, kVectorLow, kVectorHigh };
 enum class Shift { kLeft, kRight, kArithmetic, kRotate };

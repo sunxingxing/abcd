@@ -336,6 +336,19 @@ def check():
         assert disabled["refused"] == "requires_cssc"
         [enabled] = export("count.o", name+"-on", profile="arm64+cssc")
         assert "popcount(s.x1)" in (root/(name+"-on")/enabled["source"]).read_text()
+        half = function("half", "fmov h31,w0\nfmin h1,h31,h0\nfcmp h1,#0.0\nret")
+        (root/"half.S").write_text(half)
+        call("ccache", "aarch64-linux-gnu-gcc", "-Wa,-march="+arch,
+             "-c", "half.S", "-o", "half.o", code=0 if arch.startswith("armv9") else 1)
+        if not arch.startswith("armv9"):
+            assemble("half", half, arch+"+fp16")
+        [off] = export("half.o",name+"-half-off",3)
+        assert off["refused"] == "requires_fp16"
+        [on] = export("half.o",name+"-half-on",profile="arm64+fp16")
+        half_code=(root/(name+"-half-on")/on["source"]).read_bytes()
+        if index == 0:
+            reference_half=half_code
+        assert half_code == reference_half
         for suffix,body,first in (("sb","sb",5),("lse","ldadd x0,x1,[x2]\ncasal x0,x1,[x2]\ncaspal x0,x1,x2,x3,[x4]",1),
                                   ("lor","ldlar x0,[x1]\nstllr x0,[x1]",1),
                                   ("rcpc","ldapr x0,[x1]",3),
@@ -352,7 +365,7 @@ def check():
                     previous = "arm64+rcpc" if suffix=="rcpc2" else "arm64"
                     [off]=export("flags.o",name+"-"+suffix+"-off",3,profile=previous)
                     assert off["refused"]=="requires_"+suffix
-    print("Base, CSSC, FlagM, FlagM2, SB, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
+    print("Base, FP16, CSSC, FlagM, FlagM2, SB, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
     assemble("start", """.text
 .global _start
 _start:

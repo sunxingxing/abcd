@@ -13,10 +13,14 @@ import elf_cli as cli
 
 def compare():
     forms = []
-    for reg in ("s", "d"):
+    for reg in ("s", "d", "h"):
+        if reg == "h":
+            first_half = len(forms)
         left, right = reg + "0", reg + "1"
         forms.extend([f"fabs {left},{right}", f"fneg {left},{left}",
                       f"fcmp {left},{right}\nb.vs 1f\nfneg {left},{right}\n1: nop"])
+        for opcode in ("fmin", "fmax", "fminnm", "fmaxnm"):
+            forms.append(f"{opcode} {left},{left},{right}")
         for suffix in ("", "e"):
             forms.extend([f"fcmp{suffix} {left},{right}", f"fcmp{suffix} {left},#0.0"])
         for i, cond in enumerate("eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv".split()):
@@ -28,7 +32,7 @@ def compare():
     forms.extend(["fccmpe d0,d1,#9,eq", "fcmp d0,d1\nb.lt 1f\nfabs d0,d1\n1: nop",
                   "fcmp s0,s1\nfcsel s0,s1,s0,gt"])
     vectors = []
-    for bits, frac in ((32, 23), (64, 52)):
+    for bits, frac in ((16, 10), (32, 23), (64, 52)):
         sign = 1 << (bits-1)
         inf = sign - (1 << frac)
         one = (sign >> 1) - (1 << frac)
@@ -37,15 +41,20 @@ def compare():
                   inf+(1 << (frac-1))+7, sign+inf+1)
         for i, a in enumerate(values):
             for j, b in enumerate(values):
-                for flush in (0, 1):
-                    vectors.append((a, b, ((i+j*3) % 16) << 28, flush << 24))
+                for control in (0, 1 << 19, 1 << 24, 1 << 25):
+                    vectors.append((a, b, ((i+j*3) % 16) << 28, control))
     # Force every condition through both flag outcomes with a signaling NaN.
     for flags in range(16):
-        vectors.append((0x7ff000007f800001, 0, flags << 28, 0))
+        vectors.append((0x7ff000007f807c01, 0, flags << 28, 0))
     (cli.root / "vectors").write_bytes(b"".join(struct.pack("<4Q", *v) for v in vectors))
     cli.assemble("floating", "".join(cli.function(f"fp{i}", body+"\nret")
-                                     for i, body in enumerate(forms)))
-    rows = cli.export("floating.o", "sources")
+                                     for i, body in enumerate(forms)), "armv8.2-a+fp16")
+    baseline = cli.export("floating.o", "baseline", 3)
+    assert len(baseline) == len(forms)
+    for i, entry in enumerate(baseline):
+        reason = "requires_fp16" if first_half <= i < guarded else None
+        assert entry.get("refused") == reason, (forms[i], entry)
+    rows = cli.export("floating.o", "sources", profile="arm64+fp16")
     assert [r["symbol"] for r in rows] == [f"fp{i}" for i in range(len(forms))]
     # The two lanes, NZCV and sticky FPSR are raw bytes, never host floats.
     setup = [".text", ".global _start", "_start:", "adr x20,results", "mov x23,#0x10"]
