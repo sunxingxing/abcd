@@ -22,13 +22,22 @@ string Reg(unsigned reg, unsigned bits) {
   return "u32(" + name + ")";
 }
 
+// The consumer may apply its own narrowing cast directly to the storage.
+string ScalarStorage(const native::ScalarPlan* plan, unsigned id) {
+  if (id == kRegisters.zero) return "0";
+  if (!plan || !plan->interface_facts.result_bits) return Reg(id, 64);
+  if (plan->result_storage_bits && id == plan->interface_facts.result_register)
+    return "result";
+  return "input" + to_string(id);
+}
+
 string ScalarRead(const native::ScalarPlan& plan, unsigned id, unsigned bits) {
   const auto& scalar = plan.interface_facts;
   if (!scalar.result_bits || id == kRegisters.zero) return Reg(id, bits);
   const bool result = plan.result_storage_bits && id == scalar.result_register;
   const bool wide = result ? plan.result_storage_bits == 64
                            : (scalar.wide_inputs & (std::uint32_t{1} << id)) != 0;
-  auto value = result ? string("result") : "input" + to_string(id);
+  auto value = ScalarStorage(&plan, id);
   if (wide != (bits == 64)) value = (wide ? "u32(" : "u64(") + value + ")";
   return value;
 }
@@ -594,20 +603,37 @@ string PackedExpression(const Operation& op) {
          "; }, " + inputs + ");";
 }
 
+// C++20 conversions narrow modulo the destination width. The rendering
+// contract uses 8/16/32/64-bit char/short/int/long long on supported hosts.
+string SignedView(unsigned width, const string& value) {
+  switch (width) {
+    case 8:
+      return "static_cast<signed char>(" + value + ")";
+    case 16:
+      return "short(" + value + ")";
+    case 32:
+      return "int(" + value + ")";
+    case 64:
+      return "static_cast<long long>(" + value + ")";
+    default:
+      return {};
+  }
+}
+
 string Predicate(const Operation& o, const native::ScalarPlan* plan = nullptr) {
   auto read = [&](unsigned reg) {
     return ReadBits(o.left_view, reg, o.bits, plan);
   };
   if (o.op == Op::kCompareBranch) {
-    const auto operand = [&](string value) {
-      if (o.unsigned_integer) return value;
-      // Bias the sign bit after truncating to the machine operand width.
-      const auto sign = Constant(std::uint64_t{1} << (o.bits - 1), o.bits);
-      return "(" + value + " ^ " + sign + ")";
+    const auto operand = [&](unsigned reg) {
+      if (o.unsigned_integer) return read(reg);
+      return SignedView(o.bits, ScalarStorage(plan, reg));
     };
-    const auto left = operand(read(o.left));
-    const auto right =
-        operand(o.immediate ? Constant(o.value, o.bits) : read(o.right));
+    const auto left = operand(o.left);
+    // Encoded immediates are nonnegative six-bit quantities.
+    const auto right = !o.immediate ? operand(o.right)
+                       : o.unsigned_integer ? Constant(o.value, o.bits)
+                                            : to_string(o.value);
     using Relation = native::IntegerRelation;
     switch (o.relation) {
       case Relation::kEqual:
@@ -658,14 +684,22 @@ string Transfer(unsigned bits, native::BitField range, bool sign_extend,
                 string field) {
   const auto [source, destination, width] = range;
   if (width == bits) return field;
-  const auto mask = (std::uint64_t{1} << width) - 1;
   if (source) field = "(" + field + " >> " + to_string(source) + ")";
-  if (source + width != bits)
-    field = "(" + field + " & " + Constant(mask, bits) + ")";
-  if (sign_extend && width + destination < bits) {
-    // Unsigned modular arithmetic, including the most negative input.
-    auto sign = Constant(std::uint64_t{1} << (width - 1), bits);
-    field = "((" + field + " ^ " + sign + ") - " + sign + ")";
+  const bool extend = sign_extend && width + destination < bits;
+  if (auto view = extend ? SignedView(width, field) : string{}; !view.empty()) {
+    // Widen before shifting or multiplying. Doing the arithmetic in
+    // the signed type would lose the machine's modular semantics.
+    field = (bits == 32 ? "u32(" : "u64(") + view + ")";
+  } else {
+    if (source + width != bits) {
+      const auto mask = (std::uint64_t{1} << width) - 1;
+      field = "(" + field + " & " + Constant(mask, bits) + ")";
+    }
+    if (extend) {
+      // Arbitrary-width fields have no corresponding host integer type.
+      auto sign = Constant(std::uint64_t{1} << (width - 1), bits);
+      field = "((" + field + " ^ " + sign + ") - " + sign + ")";
+    }
   }
   if (destination) field = "(" + field + " << " + to_string(destination) + ")";
   return field;
@@ -946,7 +980,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (op.GeneralData() && id == kRegisters.zero) return value + ";";
     if (access.sign)
       value = Transfer(op.bits, {0, 0, access.bits}, true, std::move(value));
-    if (op.bits == 32) value = "u32(" + value + ")";
+    if (op.bits == 32 && (!access.sign || access.bits == 32))
+      value = "u32(" + value + ")";
     if (!op.GeneralData()) return WriteVector(op.data_view, id, value);
     return Reg(id, 64) + " = " + value + ";";
   };
@@ -1000,7 +1035,10 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   auto operand = [&](unsigned id, native::Extension extension,
                      std::uint32_t definition) {
     string value;
-    if (definition) {
+    if (extension.sign && extension.width && extension.width < o.bits) {
+      value = definition ? "value" + to_string(definition)
+                         : ScalarStorage(&function.layout.scalars, id);
+    } else if (definition) {
       value = "value" + to_string(definition);
       if (function.graph[definition - 1].operation->bits != o.bits)
         value = (o.bits == 32 ? "u32(" : "u64(") + value + ")";

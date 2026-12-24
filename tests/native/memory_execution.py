@@ -391,6 +391,13 @@ def execute():
             address = f"stack_{-item['entry_sp_offset']}_address"
             assert text.count(address) == 1 + item["stores"] + item["loads"], text
         return text
+    for body, view in (("ldrsb w0,[x3,w2,sxtw]", "u32(static_cast<signed char>("),
+                       ("ldrsh x0,[x3,#8]", "u64(short("),
+                       ("ldrsw x0,[x3,#8]", "u64(int(")):
+        text = check_slots(bodies.index(body), [])
+        assert text.count("s.load_le<") == 1 and view+"s.load_le<" in text, text
+        if "sxtw" in body:
+            assert "u64(int(s.x2))" in text, text
     check_slots(3, [slot(-16,64)])
     check_slots(14, [])  # Callee-saved register.
     check_slots(slot_start, [slot(-16,64),slot(-8,32)])

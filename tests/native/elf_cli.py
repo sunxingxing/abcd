@@ -114,7 +114,12 @@ def compare_operand_branches():
     assert len(off)==len(cases) and all(r.get("refused")=="requires_cmpbr" for r in off)
     rows = export("direct.o","direct-on",profile="arm64+cmpbr")
     assert [r["symbol"] for r in rows] == [f"direct{i}" for i in range(len(cases))]
-    for row, (text, width, _, immediate) in zip(rows, cases):
+    for row, (text, width, relation, immediate) in zip(rows, cases):
+        if relation in ("gt", "ge", "lt", "le"):
+            source = (root/"direct-on"/row["source"]).read_text()
+            cast = {8: "static_cast<signed char>", 16: "short",
+                    32: "int", 64: "static_cast<long long>"}[width]
+            assert cast+"(" in source and " ^ " not in source, (text, source)
         registers = (0, 1) if immediate is None else (0,)
         assert row.get("scalar_projection") == {
             "inputs": [{"register": reg, "bits": max(32, width)} for reg in registers],
@@ -471,6 +476,15 @@ def compare_integer_execution():
          ("(u64 input0, u32 input1)", "u64 result = input0;", "result & ~"), ()),
         ("and x0,x0,#7\n1: sub x0,x0,#1\nubfx x0,x0,#0,#3\ncbnz x0,1b",
          ("u64 result = input0;", "return result;"), ()),
+    ])
+    layouts.extend([
+        ("smaddl x0,w0,w1,x0",
+         ("return input0 + u64(int(input0)) * u64(int(input1));",), (" ^ ",)),
+        ("add w0,w0,#1\nsmsubl x0,w0,w1,x1",
+         ("u64(int(value1)) * u64(int(input1))",), (" ^ ",)),
+        ("add x0,x0,w1,sxth #4", ("u64(short(input1)) << 4",), (" ^ ",)),
+        ("sbfiz x0,x1,#4,#8", ("static_cast<signed char>", "<< 4"), (" ^ ",)),
+        ("sbfx x0,x1,#7,#13", (" ^ 4096ull", " - 4096ull"), ("short(",)),
     ])
     decisions = ["b", *(f"b.{cc}" for cc in
                   "eq ne cs cc mi pl vs vc hi ls ge lt gt le".split())]
