@@ -1273,7 +1273,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
 // Union the bits demanded by all continuations. A syntactic read still
 // needs a binding even when the consumer masks away every bit.
 struct ResultWidths {
-  unsigned input = 0, output = 0;
+  unsigned input = 0, output = 0, storage = 0;
   std::uint32_t inputs = 0, wide_inputs = 0;
 };
 
@@ -1308,30 +1308,36 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     state.returned |= incoming.returned;
     return true;
   };
-  auto roots = [&](auto schedule, auto) {
-    // Keep one fact per sealed block. A block has at most one taken exit
-    // and one physical predecessor, so no separate edge storage is needed.
-    pending.reserve(flow.leaders);
-    Id block = 0;
-    for (Id i = 0; i < graph.size(); ++i) {
-      const auto& point = graph[i];
-      if (!point.operation) continue;
-      if (point.leader || !i) {
-        const auto previous = block;
-        block = static_cast<Id>(point.leader);
-        if (i && graph[i - 1].operation &&
-            ir::HasNext(LocalPath(graph[i - 1].operation->op)))
-          states[block].fallthrough = previous;
-        // Include control reads in loops with no path to a return.
-        schedule(block);
-      }
-      states[block].last = i;
-      if (Branch(point.operation->op)) {
-        auto& head = states[graph[point.target].leader].first;
-        states[block].next = head;
-        head = block;
-      }
+  // Keep one fact per sealed block. A block has at most one taken exit
+  // and one physical predecessor, so no separate edge storage is needed.
+  Id block = 0;
+  for (Id i = 0; i < graph.size(); ++i) {
+    const auto& point = graph[i];
+    if (!point.operation) continue;
+    // Check the sealed slice, not all decoded writes. A dead select or
+    // carry expression never reads the incoming flags. A live one still
+    // requires the state interface, even when its result is a private local.
+    if (ReadsFlags(point.operation->op) && (bindings.empty() || !bindings[i].dead))
+      return {};
+    if (point.leader || !i) {
+      const auto previous = block;
+      block = static_cast<Id>(point.leader);
+      if (i && graph[i - 1].operation &&
+          ir::HasNext(LocalPath(graph[i - 1].operation->op)))
+        states[block].fallthrough = previous;
     }
+    states[block].last = i;
+    if (Branch(point.operation->op)) {
+      auto& head = states[graph[point.target].leader].first;
+      states[block].next = head;
+      head = block;
+    }
+  }
+  auto roots = [&](auto schedule, auto) {
+    // Include control reads in loops with no path to a return.
+    pending.reserve(flow.leaders);
+    for (Id id = 0; id < states.size(); ++id)
+      if (states[id].last != absent) schedule(id);
   };
   auto transfer = [&](Id i, Demand after) {
     if (!bindings.empty() && bindings[i].dead) return after;
@@ -1350,6 +1356,10 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
       const bool branch = Branch(op.op);
       const auto inputs = branch ? PredicateInputs(op) : *ScalarTransfer::Describe(op, roles);
       if (!branch) {
+        // A private definition has its own storage. Only writes to the
+        // shared result determine its width, independently of return width.
+        if (bindings.empty() || !bindings[i].destination)
+          widths.storage = std::max(widths.storage, unsigned(op.bits));
         if (after.returned) widths.output = std::max(widths.output, unsigned(op.bits));
         before = {};
       }
@@ -1463,8 +1473,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       pure = false;
       continue;
     }
-    pure &= !inputs->reads_flags && op.dst == convention.result;
-    facts.result_bits = std::max<unsigned>(facts.result_bits, op.bits);
+    pure &= op.dst == convention.result;
     const auto bit = std::uint32_t{1} << op.dst;
     repeated |= written & bit;
     written |= bit;
@@ -1483,7 +1492,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (widths.input) facts.inputs |= bit;
     facts.wide_inputs = widths.wide_inputs;
     if (widths.output && !(facts.inputs & ~convention.inputs)) {
-      plan.result_storage_bits = std::max(facts.result_bits, widths.input);
+      plan.result_storage_bits = std::max(widths.storage, widths.input);
       facts.result_bits = widths.output;
       plan.interface_facts = facts;
     }
