@@ -28,7 +28,7 @@ enum class VectorForm {
   kPermute,
   kMixedWidth,
   kPairSum,
-  kWidenPairs,
+  kIntegerMisc,
   kNarrow,
   kSaturatingNarrow,
   kAddAcross,
@@ -52,7 +52,8 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0xbf208c00, 0x0e000800, VectorForm::kPermute},
     {0x9f200c00, 0x0e200000, VectorForm::kMixedWidth},
     {0xfffffc00, 0x5ef1b800, VectorForm::kPairSum},
-    {0x9f3fbc00, 0x0e202800, VectorForm::kWidenPairs},
+    {0x9f3f0c00, 0x0e200800, VectorForm::kIntegerMisc},
+    {0xdf3f0c00, 0x5e200800, VectorForm::kIntegerMisc},
     {0x9f3ffc00, 0x0e212800, VectorForm::kNarrow},
     {0x9f3ffc00, 0x0e214800, VectorForm::kSaturatingNarrow},
     {0x9f3ffc00, 0x0e31b800, VectorForm::kAddAcross},
@@ -228,6 +229,77 @@ void SetNarrow(Operation& op, bool q, bool u, bool same_sign) {
                      : (u ? Op::kNarrowUnsigned : Op::kNarrowSigned);
 }
 
+// Two-register integer forms share fields, but the scalar subset has
+// distinct size constraints. Never evaluate inactive lanes for saturation.
+native::Decoded IntegerMisc(unsigned word, std::size_t pc) {
+  const bool scalar = word & (1u << 28), u = word & (1u << 29);
+  const unsigned size = (word >> 22) & 3, code = (word >> 12) & 15;
+  const unsigned element = 8u << size;
+  const auto unknown = native::Failure{pc, "unknown_encoding"};
+  Operation op{Op::kNop, scalar ? element : (word & (1u << 30) ? 128u : 64u),
+               word & 31, (word >> 5) & 31};
+  op.left_view = op.data_view = RegisterView::kVectorFull;
+  op.element_bits = element;
+  if (scalar && code != 3 && code != 7 && (code < 8 || size != 3))
+    return unknown;
+  if (!scalar && size == 3 && op.bits == 64) return unknown;
+  switch (code) {
+    case 0:
+    case 1:
+      if (code && u) return unknown;
+      op.op = Op::kReverseGroups;
+      op.distance = code ? 16 : u ? 32 : 64;
+      if (element >= op.distance) return unknown;
+      break;
+    case 2:
+    case 6:
+      if (size == 3) return unknown;
+      op.lane_pattern = native::LanePattern::kWidenPairs;
+      op.unsigned_integer = u;
+      op.input_element_bits = element;
+      op.element_bits *= 2;
+      op.op = code == 6 ? Op::kAccumulateSum : Op::kAdd;
+      if (code == 6) op.extra = op.dst;
+      break;
+    case 3:
+      op.op = Op::kMixedSaturatingAdd;
+      op.unsigned_integer = u;
+      op.right = op.left;
+      op.left = op.dst;
+      break;
+    case 4:
+      if (size == 3) return unknown;
+      op.op = u ? Op::kClz : Op::kCountLeadingSign;
+      break;
+    case 5:
+      if (size > unsigned(u)) return unknown;
+      op.element_bits = 8;
+      op.op = !u ? Op::kPopcount : size ? Op::kRbit : Op::kComplement;
+      break;
+    case 7:
+      op.op = u ? Op::kSaturatingNegate : Op::kSaturatingAbs;
+      break;
+    case 8:
+    case 9:
+    case 10:
+      if (code == 10 && u) return unknown;
+      op.immediate = true;
+      if (code == 8)
+        op.op = u ? Op::kGreaterEqualSignedMask : Op::kGreaterSignedMask;
+      else if (code == 9)
+        op.op = u ? Op::kLessEqualSignedMask : Op::kEqualMask;
+      else
+        op.op = Op::kLessSignedMask;
+      break;
+    case 11:
+      op.op = u ? Op::kNegate : Op::kAbs;
+      break;
+    default:
+      return unknown;
+  }
+  return op;
+}
+
 // Decode cross-lane operations separately from same-width arithmetic.
 // Q selects a source half, destination half or vector width by form.
 native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
@@ -270,16 +342,6 @@ native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
     return op;
   }
   if (size == 3) return unknown;
-  if (form == VectorForm::kWidenPairs) {
-    op.lane_pattern = native::LanePattern::kWidenPairs;
-    op.unsigned_integer = u;
-    op.input_element_bits = op.element_bits;
-    op.element_bits *= 2;
-    op.right = 0;
-    op.op = word & (1u << 14) ? Op::kAccumulateSum : Op::kAdd;
-    if (op.op == Op::kAccumulateSum) op.extra = op.dst;
-    return op;
-  }
   if (form == VectorForm::kMixedWidth) {
     const unsigned code = (word >> 12) & 15;
     if (code == 4 || code == 6) {
@@ -486,6 +548,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   Operation op{Op::kNop, width, w & 31, (w >> 5) & 31};
   op.left_view = op.data_view = RegisterView::kVectorFull;
   const auto form = VectorTable::Classify(w);
+  if (form == VectorForm::kIntegerMisc) return IntegerMisc(w, pc);
   if (form == VectorForm::kImmediate) {
     const unsigned imm = (w >> 16) & 127;
     if (imm < 8) return ModifiedImmediate(op, w, pc, features);

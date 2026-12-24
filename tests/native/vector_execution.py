@@ -12,7 +12,29 @@ import tempfile
 import elf_cli as cli
 
 
+def integer_misc():
+    for shape in ("8b","16b","4h","8h","2s","4s","2d","b","h","s","d"):
+        scalar = len(shape) == 1
+        width = 8 << "bhsd".index(shape[-1])
+        def operand(i):
+            return f"{shape}{i}" if scalar else f"v{i}.{shape}"
+        ops = ["sqabs","sqneg","suqadd","usqadd"]
+        if not scalar:
+            ops.extend(f"rev{group}" for group in (16,32,64) if width < group)
+            if width == 8:
+                ops.extend(("cnt","not","rbit"))
+            if width < 64:
+                ops.extend(("clz","cls"))
+        if not scalar or width == 64:
+            ops.extend(("abs","neg","cmgt","cmge","cmeq","cmle","cmlt"))
+        for op in ops:
+            for source in (0,1):
+                zero = ",#0" if op.startswith("cm") else ""
+                yield f"{op} {operand(0)},{operand(source)}{zero}"
+
+
 def operations():
+    yield from integer_misc()
     for source in (0,1):
         yield f"addp d0,v{source}.2d"
     for shape in ("8b", "16b", "4h", "8h", "2s", "4s", "2d"):
@@ -153,6 +175,8 @@ def compare():
     for width in (8, 16, 32, 64):
         unit = ((1 << 64)-1)//((1 << width)-1)
         sign = unit << (width-1)
+        # Inactive lanes must neither survive nor set QC in a scalar operation.
+        vectors.append((0,0,sign & ~((1<<width)-1),sign,0,0))
         for a in (0, unit, sign-unit, sign, sign+unit, (1 << 64)-1):
             for b in (0, unit, sign, (1 << 64)-1):
                 vectors.append((sign, unit, a, b, b, a))
@@ -259,6 +283,16 @@ int main() {
         "reserved_ext": (".inst 0x2e024020", "unknown_encoding"),
         "reserved_reduce": (".inst 0x0eb1b820", "unknown_encoding"),
         "reserved_wide": (".inst 0x0ee20020", "unknown_encoding"),
+        "reserved_scalar_abs": (".inst 0x5ea0b820", "unknown_encoding"),
+        "reserved_scalar_compare": (".inst 0x7ea09820", "unknown_encoding"),
+        "reserved_short_abs": (".inst 0x0ee0b820", "unknown_encoding"),
+        "reserved_rev16": (".inst 0x4e601820", "unknown_encoding"),
+        "reserved_rev32": (".inst 0x6ea00820", "unknown_encoding"),
+        "reserved_cnt": (".inst 0x4e605820", "unknown_encoding"),
+        "reserved_clz": (".inst 0x6ee04820", "unknown_encoding"),
+        "reserved_less": (".inst 0x6e20a820", "unknown_encoding"),
+        "dirty_scalar": ("sqneg b8,b1", "preserved_register_modified"),
+        "dirty_mixed_add": ("usqadd v15.4s,v3.4s", "preserved_register_modified"),
         "reserved_pair_sum": (".inst 0x5eb1b820", "unknown_encoding"),
         "reserved_widen_pair": (".inst 0x4ee02820", "unknown_encoding"),
         "reserved_add_high": (".inst 0x4ee24020", "unknown_encoding"),
