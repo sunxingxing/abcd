@@ -330,10 +330,12 @@ std::uint64_t NarrowHigh(Function apply, const Vector& left,
 }
 
 template <unsigned Input, bool Unsigned, bool Upper, bool WideLeft = false,
-          class Function, class Vector, class... Accumulator>
+          unsigned Bits = 128, class Function, class Vector,
+          class... Accumulator>
 Vector WidenLanes(Function apply, const Vector& left, const Vector& right,
                   const Accumulator&... accumulator) {
-  return detail::BuildLanes<128, 2 * Input, Vector>([&](unsigned i) {
+  static_assert(Bits == 128 || (Bits == 2 * Input && !Upper));
+  return detail::BuildLanes<Bits, 2 * Input, Vector>([&](unsigned i) {
     const unsigned source = i + (Upper ? 64 / Input : 0);
     const auto a = WideLeft ? detail::Lane<2 * Input>(left, i)
                             : ReadLane<Input, Unsigned>(left, source);
@@ -355,7 +357,8 @@ enum class Narrowing { kTruncate, kSigned, kUnsigned, kSignedToUnsigned };
 // The caller commits this word to the selected register half. Compare
 // magnitudes in unsigned arithmetic even for the most negative input.
 template <unsigned Output, Narrowing Mode, unsigned Shift = 0,
-          bool Round = false, class Vector, class OnSaturation>
+          bool Round = false, unsigned Bits = 64, class Vector,
+          class OnSaturation>
 std::uint64_t NarrowLanes(const Vector& source, OnSaturation notify) {
   static_assert(Output == 8 || Output == 16 || Output == 32);
   constexpr unsigned input = 2 * Output;
@@ -365,7 +368,8 @@ std::uint64_t NarrowLanes(const Vector& source, OnSaturation notify) {
       Mode == Narrowing::kSigned ? negative_limit - 1 : mask;
   bool saturated = false;
   std::uint64_t result = 0;
-  for (unsigned i = 0; i < 64 / Output; ++i) {
+  static_assert(Bits == 64 || Bits == Output);
+  for (unsigned i = 0; i < Bits / Output; ++i) {
     auto value = detail::Lane<input>(source, i);
     if constexpr (Shift) {
       static_assert(Shift <= Output);
@@ -394,6 +398,50 @@ std::uint64_t NarrowLanes(const Vector& source, OnSaturation notify) {
   return result;
 }
 
+template <unsigned Element, bool Subtract, class Notify>
+std::uint64_t SignedSaturatingSum(std::uint64_t a, std::uint64_t b,
+                                  Notify notify) {
+  constexpr auto sign = std::uint64_t{1} << (Element - 1);
+  const auto value = Subtract ? a - b : a + b;
+  if ((a ^ value) & (Subtract ? (a ^ b) : ~(a ^ b)) & sign) {
+    notify();
+    return (a & sign) ? sign : sign - 1;
+  }
+  return value;
+}
+
+// Only minimum times minimum overflows a signed doubled product. Handle
+// it before rounding or accumulation, even if the final sum fits.
+template <unsigned Input, bool Round, class Notify>
+std::uint64_t DoubleMultiplyHigh(std::uint64_t a, std::uint64_t b,
+                                 Notify notify) {
+  static_assert(Input == 16 || Input == 32);
+  constexpr auto sign = std::uint64_t{1} << (Input - 1);
+  if (a == sign && b == sign) {
+    notify();
+    return sign - 1;
+  }
+  const auto product =
+      detail::ExtendLane<Input, false>(a) * detail::ExtendLane<Input, false>(b);
+  return (2 * product + (Round ? sign : 0)) >> Input;
+}
+
+// WidenLanes supplies sign-extended inputs. Saturate twice for an
+// accumulating operation, preserving both contributions to the sticky flag.
+template <unsigned Input, bool Subtract, class Notify, class... Accumulator>
+std::uint64_t DoubleMultiplyLong(std::uint64_t a, std::uint64_t b,
+                                 Notify notify, Accumulator... accumulator) {
+  static_assert(Input == 16 || Input == 32);
+  static_assert(sizeof...(accumulator) <= 1);
+  const auto product = a * b;
+  const auto doubled =
+      SignedSaturatingSum<2 * Input, false>(product, product, notify);
+  if constexpr (sizeof...(accumulator))
+    return SignedSaturatingSum<2 * Input, Subtract>(accumulator..., doubled,
+                                                    notify);
+  return doubled;
+}
+
 // Detect signed overflow using the sign bits of inputs and result. No
 // signed host overflow or wider-than-64-bit arithmetic is required.
 template <unsigned Bits, unsigned Element, bool Unsigned, bool Subtract,
@@ -404,18 +452,16 @@ Vector SaturatingLanes(const Vector& left, const Vector& right,
   auto result = MapLanes<Bits, Element>(
       [&](std::uint64_t a, std::uint64_t b) -> std::uint64_t {
         constexpr auto mask = detail::lane_mask<Element>;
-        constexpr auto sign = std::uint64_t{1} << (Element - 1);
-        const auto value = Subtract ? a - b : a + b;
         if constexpr (Unsigned) {
           if (Subtract ? a < b : a > mask - b) {
             saturated = true;
             return Subtract ? 0 : mask;
           }
-        } else if ((a ^ value) & (Subtract ? (a ^ b) : ~(a ^ b)) & sign) {
-          saturated = true;
-          return (a & sign) ? sign : sign - 1;
+          return Subtract ? a - b : a + b;
+        } else {
+          return SignedSaturatingSum<Element, Subtract>(
+              a, b, [&] { saturated = true; });
         }
-        return value;
       },
       left, right);
   if (saturated) notify();

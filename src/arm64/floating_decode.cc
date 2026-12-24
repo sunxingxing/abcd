@@ -31,7 +31,7 @@ enum class FloatingForm {
 };
 constexpr Encoding<FloatingForm> kFloatingPatterns[]{
     {0x9e000000, 0x0e000000, FloatingForm::kVector},
-    {0xdf000000, 0x5e000000, FloatingForm::kVector},
+    {0xde000000, 0x5e000000, FloatingForm::kVector},
     {0xff000000, 0x1f000000, FloatingForm::kFused},
     {0xff3e7c00, 0x1e224000, FloatingForm::kConvert},
     {0xff3e7c00, 0x1e284000, FloatingForm::kRoundLimited},

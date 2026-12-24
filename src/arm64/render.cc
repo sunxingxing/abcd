@@ -71,7 +71,7 @@ const char* FloatingBinaryName(Op op) {
 }
 string PackedExpression(const Operation& op) {
   string expr;
-  bool third = false;
+  bool third = false, writes_status = false;
   unsigned element = op.element_bits;
   const auto* floating = FloatingBinaryName(op.op);
   const bool fused =
@@ -228,9 +228,16 @@ string PackedExpression(const Operation& op) {
                          "abcd::native::NarrowLanes<" + to_string(element) +
                              ", abcd::native::Narrowing::" + mode + ", " +
                              to_string(op.distance) +
-                             (op.round_shift ? ", true" : ", false") + ">(" +
-                             reg(op.left) + ", " + notify + ")");
+                             (op.round_shift ? ", true" : ", false") +
+                             (op.bits == 64 ? "" : ", " + to_string(op.bits)) +
+                             ">(" + reg(op.left) + ", " + notify + ")");
     }
+    case Op::kSaturatingDoubleMultiplyHigh:
+      return prefix + "MapLanes<" + shape +
+             ">([&s](auto a, auto b) { return "
+             "abcd::native::DoubleMultiplyHigh<" +
+             to_string(element) + (op.round_shift ? ", true" : ", false") +
+             ">(a, b, [&s] { s.fpsr |= 1u << 27; }); }, " + sources + ");";
     case Op::kSaturatingAdd:
     case Op::kSaturatingSubtract:
       return prefix + "SaturatingLanes<" + shape +
@@ -254,6 +261,17 @@ string PackedExpression(const Operation& op) {
            ", false>(s, a, b, c)";
   } else
     switch (op.op) {
+      case Op::kSaturatingDoubleMultiply:
+      case Op::kSaturatingDoubleMultiplyAdd:
+      case Op::kSaturatingDoubleMultiplySub:
+        third = op.op != Op::kSaturatingDoubleMultiply;
+        writes_status = true;
+        expr =
+            "abcd::native::DoubleMultiplyLong<" +
+            to_string(op.input_element_bits) +
+            (op.op == Op::kSaturatingDoubleMultiplySub ? ", true" : ", false") +
+            ">(a, b, [&s] { s.fpsr |= 1u << 27; }" + (third ? ", c)" : ")");
+        break;
       case Op::kAccumulateSum:
         third = true;
         expr = "c + a + b";
@@ -387,6 +405,8 @@ string PackedExpression(const Operation& op) {
                    (op.upper_half ? ", true" : ", false");
       if (op.lane_pattern == native::LanePattern::kWidenRight)
         parameters += ", true";
+      else if (op.bits != 128)
+        parameters += ", false, " + to_string(op.bits);
       break;
     case native::LanePattern::kTreeReduction:
       helper = "TreeReduceLanes";
@@ -404,9 +424,9 @@ string PackedExpression(const Operation& op) {
       break;
   }
   return prefix + helper + "<" + parameters + ">(" +
-         (floating || fused ? "[&s]" : "[]") + "(auto a, auto b" +
-         (third ? ", auto c" : "") + ") { return " + expr + "; }, " + inputs +
-         ");";
+         (floating || fused || writes_status ? "[&s]" : "[]") +
+         "(auto a, auto b" + (third ? ", auto c" : "") + ") { return " + expr +
+         "; }, " + inputs + ");";
 }
 
 string Predicate(const Operation& o) {
