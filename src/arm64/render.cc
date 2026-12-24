@@ -803,6 +803,9 @@ string ProgramAddress(const Operation& op, std::size_t offset) {
 }
 
 string BarrierStatement(const Operation& op) {
+  if (op.op == Op::kConsumptionOfSpeculativeDataBarrier)
+    return "s.consumption_of_speculative_data_barrier();";
+  if (op.op == Op::kDataGatheringHint) return "s.data_gathering_hint();";
   if (op.op == Op::kInstructionSyncBarrier)
     return "s.instruction_sync_barrier();";
   if (op.op == Op::kSpeculationBarrier) return "s.speculation_barrier();";

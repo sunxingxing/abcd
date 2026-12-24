@@ -34,6 +34,8 @@ struct RegisterState {
   void data_memory_barrier(BarrierDomain, BarrierAccess) {}
   void instruction_sync_barrier() {}
   void speculation_barrier() {}
+  void consumption_of_speculative_data_barrier() {}
+  void data_gathering_hint() {}
   void speculative_store_bypass_barrier() {}
   void physical_speculative_store_bypass_barrier() {}
   u64 x0 = 0xabcd1234cafe8123ull, x1 = 0x0123456789abcdefull, x2 = 0, x3 = 16,

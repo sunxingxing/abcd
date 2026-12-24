@@ -32,6 +32,8 @@ enum class Op {
   kDataSyncBarrier,
   kInstructionSyncBarrier,
   kSpeculationBarrier,
+  kConsumptionOfSpeculativeDataBarrier,
+  kDataGatheringHint,
   kAdjustStack,
   kSetStack,
   kStackAddress,
@@ -280,9 +282,14 @@ struct MemoryAccess {
 };
 struct Operation {
   Op op;
+  bool OrderedHint() const {
+    return op == Op::kConsumptionOfSpeculativeDataBarrier ||
+           op == Op::kDataGatheringHint;
+  }
   bool Barrier() const {
     return op == Op::kDataMemoryBarrier || op == Op::kDataSyncBarrier ||
-           op == Op::kInstructionSyncBarrier || op == Op::kSpeculationBarrier;
+           op == Op::kInstructionSyncBarrier || op == Op::kSpeculationBarrier ||
+           OrderedHint();
   }
   // Direct operands only. A call may touch memory but has no transfer
   // width, base or stack slot of its own.
@@ -444,7 +451,8 @@ struct NativePhase {
   bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
     if (op.AccessesMemory()) return ir::Completion::kMayFault;
-    if (op.op == Op::kNop || LocalControl()) return ir::Completion::kImpossible;
+    if (op.op == Op::kNop || LocalControl() || op.OrderedHint())
+      return ir::Completion::kImpossible;
     if (!op.GeneralData() || op.left_view != RegisterView::kGeneral ||
         op.element_bits || op.input_element_bits)
       return ir::Completion::kUnknown;

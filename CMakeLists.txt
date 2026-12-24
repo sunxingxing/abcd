@@ -5617,6 +5617,8 @@ if(BUILD_TESTING)
     add_test(NAME record_pipeline_test COMMAND record_pipeline_test)
     set_tests_properties(record_pipeline_test PROPERTIES TIMEOUT 20)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+      add_test(NAME native_arm64_coverage_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/arm64_coverage_test.py)
       add_test(NAME native_elf_cli_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/elf_cli.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})

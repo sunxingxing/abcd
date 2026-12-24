@@ -106,6 +106,8 @@ enum class ControlForm {
   kBarrier,
   kClearExclusive,
   kNop,
+  kConsumptionOfSpeculativeDataBarrier,
+  kDataGatheringHint,
   kReadFlags,
   kWriteFlags,
   kInvertCarry,
@@ -125,6 +127,8 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0xfffff09f, 0xd503309f, ControlForm::kBarrier},
     {0xfffff0ff, 0xd503305f, ControlForm::kClearExclusive},
     {0xffffffff, 0xd503201f, ControlForm::kNop},
+    {0xffffffff, 0xd503229f, ControlForm::kConsumptionOfSpeculativeDataBarrier},
+    {0xffffffff, 0xd50320df, ControlForm::kDataGatheringHint},
     {0xffffffe0, 0xd53b4200, ControlForm::kReadFlags},
     {0xffffffe0, 0xd51b4200, ControlForm::kWriteFlags},
     {0xffffffff, 0xd500401f, ControlForm::kInvertCarry},
@@ -147,6 +151,11 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
   switch (form) {
     case ControlForm::kNop:
       return op;
+    case ControlForm::kConsumptionOfSpeculativeDataBarrier:
+      return Operation{Op::kConsumptionOfSpeculativeDataBarrier, 64,
+                       kRegisters.zero};
+    case ControlForm::kDataGatheringHint:
+      return Operation{Op::kDataGatheringHint, 64, kRegisters.zero};
     case ControlForm::kReadFlags:
       return Operation{Op::kReadFlags, 64, w & 31};
     case ControlForm::kWriteFlags:

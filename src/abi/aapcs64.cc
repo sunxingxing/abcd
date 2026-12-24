@@ -136,6 +136,8 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
       current.defined |= std::uint32_t{1} << id;
       return true;
     };
+    // Ordered hints preserve the landing frame, register file and NZCV.
+    if (op.OrderedHint()) return {};
     if (!op.GeneralData() || op.element_bits ||
         op.left_view != native::RegisterView::kGeneral)
       return "cleanup_register_view";

@@ -450,6 +450,17 @@ void TestIndexedRegisters() {
 
 void TestDecoder() {
   const auto barriers = *arm64::SelectDecoder("arm64+sb");
+  for (const auto decode : {*arm64::SelectDecoder("arm64"), barriers}) {
+    for (unsigned hint : {6u, 20u}) {
+      const auto word = 0xd503201fu | (hint << 5);
+      const auto op = std::get<native::Operation>(decode(word, 0));
+      CHECK(op.op == (hint == 6 ? Op::kDataGatheringHint
+                                : Op::kConsumptionOfSpeculativeDataBarrier));
+      CHECK(op.Barrier() && !op.AccessesMemory());
+      for (auto other : {word - 32, word + 32, word ^ 1})
+        CHECK(std::holds_alternative<native::Failure>(decode(other, 0)));
+    }
+  }
   for (unsigned option = 0; option < 16; ++option)
     for (unsigned kind = 0; kind < 4; ++kind) {
       const auto word = 0xd503309fu | (kind << 5) | (option << 8);

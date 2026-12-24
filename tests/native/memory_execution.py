@@ -200,6 +200,8 @@ def execute():
                 option=(prefix+suffix) or "sy"
                 barriers.append((f"{name} {option}",f"{call}(BarrierDomain::{domain}, BarrierAccess::{access})"))
     barriers.extend([("isb","instruction_sync_barrier()"),("sb","speculation_barrier()"),
+                     ("csdb","consumption_of_speculative_data_barrier()"),
+                     ("dgh","data_gathering_hint()"),
                      ("ssbb","speculative_store_bypass_barrier()"),
                      ("pssbb","physical_speculative_store_bypass_barrier()")])
     bodies.extend(f"str x1,[x3]\n{instruction}\nldr x0,[x3]" for instruction,_ in barriers)

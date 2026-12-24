@@ -945,7 +945,7 @@ struct RegisterState {
         } else {
             assert(step==2 && address==120 && tag==bool(INDEXED || !stack));
             if (value==99) { assert(SAVES && !saves); ++saves; return; }
-            assert(value==EXPECTED && saves==SAVES);
+            assert(value==EXPECTED && saves==SAVES && hints==HINT_COUNT);
             if(mode==4) throw Fault{};
             step=3;
         }
@@ -984,6 +984,15 @@ struct RegisterState {
         if(mode) throw Unwind{101,mode==5 ? 0ull : 3ull};
         return 77;
     }
+    unsigned hints=0;
+    void consumption_of_speculative_data_barrier() {
+        assert(step==2 && hints==0 && z);
+        ++hints;
+    }
+    void data_gathering_hint() {
+        assert(step==2 && hints==1 && z);
+        ++hints;
+    }
     void enter_cleanup(const Unwind& token,u64 landing,u64 destination) {
         assert(step==1 && sp==(FP ? 96 : 112) && destination==RESUME);
         assert(!FP || (x29==112 && fp_slot==88));
@@ -1020,11 +1029,12 @@ int main() {
     }
 }
 """
-    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)", second=0, saves=0, fp=False, indexed=False, read_indexed=False):
+    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)", second=0, saves=0, fp=False, indexed=False, read_indexed=False, hints=0):
         nonlocal outcomes
         source = (host.replace("START",str(entries[0]["va"])).replace("RESUME",str(entries[3]["va"]))
                   .replace("EXPECTED",expected).replace("LINK",link).replace("SECOND",str(second))
                   .replace("SAVES",str(saves)).replace("FP",str(int(fp)))
+                  .replace("HINT_COUNT",str(hints))
                   .replace("READ_INDEXED",str(int(read_indexed)))
                   .replace("INDEXED",str(int(indexed))))
         (cli.root/"pad.cc").write_text(source + code + driver.replace("MODES",str(modes)))
@@ -1038,6 +1048,10 @@ int main() {
         "cmp sp,#112\nb.eq 1f\nmov x2,#99\nb 2f\n1: mov x2,#104\n2:")
     entries,code = export("stack_compare",cmp_sp)
     execute(entries,code,"44",expected="104ull")
+    entries,code = export("landing_hints",cmp_sp.replace("b.eq 1f","hint #20\nhint #6\nb.eq 1f"))
+    assert code.count("s.consumption_of_speculative_data_barrier();")==1,code
+    assert code.count("s.data_gathering_hint();")==1,code
+    execute(entries,code,"52",expected="104ull",hints=2)
     export("stack_unknown_rhs",cmp_sp.replace("cmp sp,#112","cmp sp,x9"),
            "unmodeled_exception_cleanup")
     # Landing flags are unknown. A compare branch reads only its explicit
