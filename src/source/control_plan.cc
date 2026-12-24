@@ -5,6 +5,7 @@
 #include "../analysis/method_analysis_context.h"
 #include "forward_control.h"
 #include "control_plan.h"
+#include "abcd/graph/region_tree.h"
 
 #include <algorithm>
 #include <array>
@@ -305,72 +306,17 @@ struct ControlSite {
 };
 static_assert(sizeof(ControlSite) == 4 * sizeof(std::uint32_t));
 
-// Conservative, node-bounded SESE regions of the acyclic control view.
-// The real exit is excluded. Mutual immediate dominance/postdominance
-// proves there can be no second entry into the interior: it could reach
-// the exit without crossing the header. A virtual exit proves no such fact.
-class RegionTree {
+// ABC suffix completion is independent of the common region boundary.
+// An abrupt suffix has no physical stop, even with a shared virtual exit.
+class RegionTree final : public graph::RegionTree<AncestorIndex, std::pmr::vector<ControlSite>> {
  public:
-  RegionTree(const AncestorIndex& dom, const AncestorIndex& post,
-             std::pmr::vector<ControlSite>& sites)
-      : dom_(dom), post_(post), sites_(sites) {}
-
-  // Both dominator trees are final for this vertex at attachment.
-  // A distinct successor other than stop must be immediately dominated
-  // by header: any outside entry could otherwise reach stop without
-  // passing through header. Equal targets give an empty interior.
-  void Open(std::uint32_t header, std::uint32_t stop, bool distinct) {
-    sites_[header].opens_region = distinct && stop != sites_.size() &&
-        dom_.Parent(stop) == header;
-  }
-  void Build(std::span<const std::uint32_t> order) {
-    root_ = static_cast<std::uint32_t>(sites_.size());
-    // Pop at the exclusive boundary. An entry has no enclosing region.
-    for (const auto id : order) {
-      const auto parent = dom_.Parent(id);
-      sites_[id].enclosing = parent == root_ ? root_ :
-          (sites_[parent].opens_region && post_.Parent(parent) != id
-              ? parent : sites_[parent].enclosing);
-    }
-  }
-  // Observe each physical arc in the terminal sweep, including those
-  // of projected entries. Reject the shortcut for the whole view if a
-  // crossing is unproved. The ordinary layout remains available.
-  void ObserveSite(std::uint32_t id, bool linear) {
-    // Reverse order seals nested interiors first. The exclusive stop
-    // belongs to its enclosing region and is always visited separately.
-    auto& site = sites_[id];
-    site.blocked |= !linear;
-    if (site.blocked && site.enclosing != root_) sites_[site.enclosing].blocked = true;
-  }
-  std::optional<std::uint32_t> LinearJoin(std::uint32_t id) const {
-    return sites_[id].blocked ? std::nullopt : Join(id);
-  }
-  // Unlike a SESE interior, an abrupt suffix has no common physical
-  // stop. Check every descendant, including those beyond nested joins.
+  using graph::RegionTree<AncestorIndex, std::pmr::vector<ControlSite>>::RegionTree;
   void SealSuffix(std::uint32_t id, bool linear, bool closed, ControlCompletions exits) {
     auto& site = sites_[id];
     site.linear_suffix = linear;
     site.closed_bypass = closed && linear && exits.AllAbrupt() && !exits.Contains(AbruptKind::kOpaque);
   }
   bool ClosedBypass(std::uint32_t id) const { return sites_[id].closed_bypass; }
-  void ObserveArc(std::uint32_t source, std::uint32_t target) {
-    const auto from = sites_[source].enclosing;
-    const auto to = sites_[target].enclosing;
-    if (from == to || to == source) return;
-    if (from == root_ || post_.Parent(from) != target || sites_[from].enclosing != to)
-      closed_ = false;
-  }
-  std::optional<std::uint32_t> Join(std::uint32_t header) const {
-    if (!closed_ || !sites_[header].opens_region) return {};
-    return post_.Parent(header);
-  }
- private:
-  const AncestorIndex& dom_;
-  const AncestorIndex& post_;
-  std::pmr::vector<ControlSite>& sites_;
-  std::uint32_t root_ = 0;
-  bool closed_ = true;
 };
 
 // The entry of a predicate prefix has exactly one incoming arc. Store its
@@ -823,7 +769,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     const auto& roots = roots_;
     // The exit can follow the header in topological order. Its entry
     // dominator must already be final before opening a region.
-    boundaries_.Build(std::span(order_).first(exit_));
+    for (const auto id : std::span(order_).first(exit_)) boundaries_.Attach(id);
     scopes_.Initialize(scope_demands_, static_cast<std::uint32_t>(exit_), dominance_);
     for (std::size_t i = exit_; i-- > 0;) {
       const auto id = order_[i]; const auto block = graph_.Node({id});
@@ -900,6 +846,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         else if (suffix_[b].private_terminal && dominance_.Common(id, meet[a]) != id) suffix_[id].follow_first = true;
       }
     }
+    boundaries_.Seal();
     return overrides;
   }
   bool RefineSharedTerminals(std::uint32_t continuation) {
@@ -1343,13 +1290,14 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto id = order_[i]; const auto node = graph_.Successors({id});
       auto parent = static_cast<std::uint32_t>(exit_);
       if (node.arc_count) parent = graph_.Arc(node.first_arc).target.value;
+      bool distinct = false;
       if (node.arc_count == analysis::kMaxNormalSuccessors) {
         const auto second = graph_.Arc({node.first_arc.value + 1}).target.value;
-        const bool distinct = parent != second;
+        distinct = parent != second;
         if (distinct) parent = post_.Common(parent, second);
-        boundaries_.Open(id, parent, distinct);
       }
       post_.Attach(id, parent);
+      if (node.arc_count == analysis::kMaxNormalSuccessors) boundaries_.Open(id, distinct);
       // All paths pass through a real postdominator and inherit its
       // sink set. A nonterminal with only a virtual join reaches at
       // least two distinct sinks, irrespective of completion kind.

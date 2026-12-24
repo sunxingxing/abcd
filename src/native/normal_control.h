@@ -4,6 +4,7 @@
 #pragma once
 
 #include "abcd/graph/dominator_builder.h"
+#include "abcd/graph/region_tree.h"
 #include "abcd/native/operation.h"
 
 namespace abcd::native::detail {
@@ -32,6 +33,23 @@ class NormalControl {
     const auto header = owner_[test];
     return dominators_->Dominates(header, owner_[delimiter]) &&
            postdominators_->Dominates(owner_[join], header);
+  }
+
+  // The inner taken edge bypasses a suffix of the first arm. Closing a
+  // guard at the outer delimiter must reach exactly the same continuation.
+  // A lexical interval alone cannot prove this in a multi-entry graph.
+  bool SharesContinuation(std::size_t outer, std::size_t test,
+                          std::size_t delimiter, std::size_t join) {
+    if (!built_) Build();
+    if (regions_.empty()) return false;
+    const auto header = owner_[outer].value;
+    const auto inner = owner_[test].value;
+    const auto exit = owner_[join];
+    return regions_[header].opens_region &&
+           regions_[inner].enclosing == header &&
+           regions_[owner_[delimiter].value].enclosing == header &&
+           postdominators_->nodes[header].parent == exit &&
+           postdominators_->nodes[inner].parent == exit;
   }
 
  private:
@@ -97,10 +115,14 @@ class NormalControl {
     auto reverse = graph::BuildPostdominators(flow);
     if (auto* tree = std::get_if<graph::DominatorTree>(&reverse))
       postdominators_.emplace(std::move(*tree));
+    if (postdominators_)
+      regions_ =
+          graph::IndexForwardRegions(flow, *dominators_, *postdominators_);
   }
 
   std::span<const Point> points_;
   std::vector<ir::BlockId> owner_;
+  std::vector<graph::RegionSite> regions_;
   bool built_ = false;
   std::optional<graph::DominatorTree> dominators_, postdominators_;
 };

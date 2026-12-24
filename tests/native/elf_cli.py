@@ -101,6 +101,16 @@ def compare_integer_execution():
     # Verify the selected layout as well as its executable effects. Every
     # loop has a bounded input in the assembly itself.
     layouts = [
+        # The early taken edge and the first-arm delimiter reach the same
+        # exclusive stop. The untaken path must still execute the suffix.
+        ("cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\nb 2f\n1: mov x0,#9\n2: add x0,x0,#5",
+         ("} else {", "    if ("), ("goto ", "block_")),
+        ("tbnz x0,#1,1f\nadd x0,x0,#2\ntbz x1,#0,2f\ncbz x0,2f\nsub x0,x0,#5\nb 2f\n1: mov x0,#3\n2: eor x0,x0,x1",
+         ("} else {", " && "), ("goto ", "block_")),
+        # A terminal sibling has a different completion. The lexical
+        # delimiter alone cannot justify redirecting the inner edge.
+        ("cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\nb 2f\n1: ret\n2: add x0,x0,#5",
+         ("goto ",), ()),
         # Both paths of the nested decision end at the outer closing jump.
         ("cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\n2: b 3f\n1: mov x0,#9\n3: add x0,x0,#5",
          ("} else {", "    if ("), ("goto ", "block_")),
