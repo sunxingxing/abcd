@@ -45,6 +45,8 @@ struct Function {
   std::vector<DirectCallFixup> calls{};
   bool preemptible = false;
   std::vector<DataRange> embedded_data{};
+  // Nonzero for inferred disjoint runs. code retains the original byte span.
+  std::size_t fragmented_instructions = 0;
 };
 enum class Architecture { kArm64 };
 enum class ByteOrder { kLittle, kBig };

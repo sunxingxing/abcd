@@ -559,7 +559,9 @@ br x10
         ("conflict",split.replace("OTHER","2b"),None),
         ("lost","adr x8,1f\n2: br x8\n1: mov x8,x0\ncbnz x1,2b\nblr x9",None),
         ("jump-cycle","adr x8,1f\n1: br x8",None),
-        ("jump-gap","adr x8,1f\nbr x8\nnop\n1: bl helper",None),
+        ("jump-gap","adr x8,1f\nbr x8\nnop\n1: bl helper","direct_call"),
+        ("runs","b 1f\n.quad 0xffffffffffffffff\n1: adr x8,2f\nbr x8\n.fill 5,4,-1\n2: bl helper","direct_call"),
+        ("enters-gap","b 1f\n.quad 0xffffffffffffffff\n1: b 1b-4",None),
         ("jump-bad","adr x8,1f\nbr x8\n1: .inst 0xffffffff",None),
         ("jump-unknown","br x0",None),
         ("jump-escape","adr x8,_start+4096\nbr x8",None),
@@ -593,6 +595,24 @@ br x10
     print("Register entry differential:",prefix,"joins, clobbers, backedges and ownership")
 
 
+def sparse_offsets(big):
+    prefix = "sparse-be" if big else "sparse-le"
+    gap = 1024*1024
+    for tag,body in (("valid","ret"),("bad","sub sp,sp,#16\nret")):
+        name = prefix+"-"+tag
+        (cli.root/"runs.S").write_text(
+            f".text\n.global _start\n_start:\nb 1f\n.space {gap},255\n1: {body}\n")
+        cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
+                 "-c","runs.S","-o","runs.o")
+        cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","--no-eh-frame-hdr","-o",name,"runs.o","-s")
+        [row] = cli.export(name,name+"-out",0 if tag=="valid" else 3)
+        if tag=="valid":
+            assert row["size"]==gap+8 and row["instructions"]==2,row
+        else:
+            assert row["refused"]=="unbalanced_stack" and row["byte_offset"]==gap+8,row
+    print("Sparse offsets:",prefix,"1 MiB gap, reachable count and physical diagnostic")
+
+
 def entry_ranges(big):
     order = ">" if big else "<"
     prefix = "entry-be" if big else "entry-le"
@@ -624,7 +644,7 @@ ret
                  "-c","seed.S","-o","seed.o")
         path = prefix+"-"+tag
         link = ["aarch64-linux-gnu-ld","-EB" if big else "-EL","--no-eh-frame-hdr","-o",path,"seed.o"]
-        if tag=="intact":
+        if tag in ("intact","gap"):
             cli.call(*link)
             rows = cli.export(path,path+"-symbols")
             expected = [(cli.root/(path+"-symbols")/r["source"]).read_bytes() for r in rows]
@@ -632,11 +652,12 @@ ret
         raw = (cli.root/path).read_bytes()
         for suffix,data in (("-sections",raw),("-bare",without_sections(raw,order))):
             (cli.root/path).write_bytes(data)
-            if tag!="intact":
+            if tag not in ("intact","gap"):
                 assert not cli.export(path,path+suffix,3)
                 continue
             rows = cli.export(path,path+suffix)
             assert [(r["size"],r["evidence"]) for r in rows]==[(12,"direct_call"),(16,"entry")],rows
+            assert rows[0]["instructions"]==(2 if tag=="gap" else 3)
             assert [(cli.root/(path+suffix)/r["source"]).read_bytes() for r in rows]==expected
     print("Entry range differential:",prefix,"backward call, branch, sectionless and invalid closures")
 
@@ -964,7 +985,7 @@ inner:
 .quad inner
 """
     if register_call:
-        program = program.replace("bl inner", "adr x9,1f\n    br x9\n1:  blr x0")
+        program = program.replace("bl inner", "adr x9,1f\n    br x9\n    .quad 0xffffffffffffffff\n1:  adr x0,inner\n    blr x0")
     cli.assemble("rebased",program)
     cli.call("aarch64-linux-gnu-ld","-pie","--no-dynamic-linker","--no-relax","rebased.o","-o","pie")
     cli.call("aarch64-linux-gnu-ld","-shared","--no-relax","rebased.o","-o","shared")
@@ -1020,7 +1041,7 @@ int main(int argc,char** argv){
         if base==anchor:
             assert result==expected,(result,expected)
         address=base+inner-outer
-        assert struct.unpack("<4Q",result)==(address,address&~4095,base+(24 if register_call else 16),base)
+        assert struct.unpack("<4Q",result)==(address,address&~4095,base+(36 if register_call else 16),base)
 
     # Preserve section metadata while corrupting only the loader's view.
     raw=(cli.root/"pie").read_bytes()
@@ -1271,6 +1292,8 @@ if __name__ == "__main__":
         tail_entry_ranges(True)
         register_entry_ranges(False)
         register_entry_ranges(True)
+        sparse_offsets(False)
+        sparse_offsets(True)
         entry_ranges(False)
         entry_ranges(True)
         frame_ranges(False)

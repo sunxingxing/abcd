@@ -266,12 +266,12 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
   };
   auto* caller = find({domain, start});
   if (!caller || caller->index != index)
-    return Failure{flow.calls.front() * 4, "unverified_call_address",
-                   Stage::kControl};
+    return Failure{flow.graph[flow.calls.front()].Word(flow.calls.front()) * 4,
+                   "unverified_call_address", Stage::kControl};
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
     auto& op = *point.operation;
-    const auto at = i * 4;
+    const auto at = point.Word(i) * 4;
     const auto pc = start + at;  // Entire function checked by the index.
     const auto fixup = std::lower_bound(
         fixups.begin(), fixups.end(), at,
@@ -329,20 +329,38 @@ Result CallIndex::Recover(std::size_t index) const {
       base = std::get<artifact::VirtualAddress>(fn.start);
     else if (model_ == AddressModel::kRebased)
       base = FunctionBase{id};
-    if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,
-                                  fn.calls, fn.embedded_data))
-      return failure;
-    if (frame.flow.has_register_targets) {
-      const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
-      const auto start =
-          section ? section->offset
-                  : std::get<artifact::VirtualAddress>(fn.start).value;
-      if (std::holds_alternative<std::monostate>(base) ||
-          fn.code.size() > UINT64_MAX - start)
-        return Failure{0, "unverified_call_address", Stage::kControl};
-      if (auto failure = detail::ProveRegisterTargets(frame.flow, start, base,
-                                                      fn.code, target_))
+    if (fn.fragmented_instructions) {
+      const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
+      if (!address || !fn.calls.empty() || !fn.embedded_data.empty())
+        return Failure{0, "invalid_fragmented_range", Stage::kRange};
+      detail::SparseFlow sparse;
+      if (auto failure = detail::DecodeSparse(fn.code, address->value, base,
+                                              target_, sparse))
         return failure;
+      if (sparse.instructions != fn.fragmented_instructions ||
+          sparse.graph.extent() != sparse.graph.size())
+        return Failure{0, "fragmented_range_mismatch", Stage::kControl};
+      sparse.graph.Compact(frame.flow, sparse.calls);
+      frame.flow.instructions = sparse.instructions;
+      frame.flow.leaders = sparse.leaders;
+      frame.flow.stack_indices = sparse.stack_indices;
+      frame.flow.has_exit = true;
+    } else {
+      if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,
+                                    fn.calls, fn.embedded_data))
+        return failure;
+      if (frame.flow.has_register_targets) {
+        const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
+        const auto start =
+            section ? section->offset
+                    : std::get<artifact::VirtualAddress>(fn.start).value;
+        if (std::holds_alternative<std::monostate>(base) ||
+            fn.code.size() > UINT64_MAX - start)
+          return Failure{0, "unverified_call_address", Stage::kControl};
+        if (auto failure = detail::ProveRegisterTargets(frame.flow, start, base,
+                                                        fn.code, target_))
+          return failure;
+      }
     }
     if (auto failure = Resolve(id, frame.flow)) return failure;
     frame.low = current;
@@ -367,7 +385,8 @@ Result CallIndex::Recover(std::size_t index) const {
         break;
       }
     }
-    return Failure{site * 4, "unproven_callee", Stage::kControl};
+    return Failure{root.flow.graph[site].Word(site) * 4, "unproven_callee",
+                   Stage::kControl};
   };
   if (auto failure = enter(root)) {
     publish(index, Summary::kUnproven);

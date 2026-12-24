@@ -19,8 +19,40 @@ class DiscoveryGraph {
     return points_.empty() ? 0 : points_.rbegin()->first + 1;
   }
 
+  // Collapse each gap to one empty layout delimiter. No edge can fall
+  // through a gap, and all address calculations retain physical word IDs.
+  void Compact(Flow& output, std::vector<std::size_t>& calls) {
+    std::size_t previous = 0;
+    auto& dense = output.graph;
+    std::size_t slots = points_.size();
+    for (const auto& [word, point] : points_) {
+      if (word > previous + 1) ++slots;
+      previous = word;
+    }
+    dense.reserve(slots);
+    previous = 0;
+    for (auto& [word, point] : points_) {
+      if (word > previous + 1) dense.emplace_back();
+      previous = word;
+      point.original_word = word;
+      dense.push_back(std::move(point));
+      // The source node is no longer used by propagation. Reuse its
+      // target field for the old-to-new index without another map.
+      point.target = dense.size() - 1;
+    }
+    for (auto& point : dense)
+      if (point.operation && Branch(point.operation->op))
+        point.target = points_.at(point.target).target;
+    for (auto& site : calls) site = points_.at(site).target;
+    output.calls = std::move(calls);
+  }
+
  private:
   std::size_t limit_ = 0;
   std::map<std::size_t, Point> points_;
 };
+using SparseFlow = FlowStorage<DiscoveryGraph>;
+std::optional<Failure> DecodeSparse(artifact::Bytes code, std::uint64_t address,
+                                    const CodeBase& base, const Target& target,
+                                    SparseFlow& flow);
 }  // namespace abcd::native::detail

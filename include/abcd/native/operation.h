@@ -354,6 +354,11 @@ struct Point {
   bool target_observed = false;
   bool overlaps_data = false;
   std::size_t leader = 0;
+  // Physical word index for compacted runs. Dense graphs use their index.
+  std::size_t original_word = 0;
+  std::size_t Word(std::size_t index) const {
+    return original_word ? original_word : index;
+  }
 };
 bool Branch(Op op);
 struct Target {
