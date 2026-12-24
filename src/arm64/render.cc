@@ -671,18 +671,20 @@ string Transfer(unsigned bits, native::BitField range, bool sign_extend,
   return field;
 }
 
-string FieldExpression(const Operation& op, const string& input) {
+string FieldExpression(const Operation& op, const string& input,
+                       const string& previous) {
   const auto [source, destination, width] = op.field;
   if (width == op.bits) return input;
   auto field = Transfer(op.bits, op.field, op.op == Op::kSignedField, input);
   const auto mask = (std::uint64_t{1} << width) - 1;
   if (op.op == Op::kMergeField)
-    return "(" + Reg(op.dst, op.bits) + " & ~" +
+    return "(" + previous + " & ~" +
            Constant(mask << destination, op.bits) + ") | " + field;
   return field;
 }
 
-string Expression(const Operation& o, const string& left, const string& right) {
+string Expression(const Operation& o, const string& left, const string& right,
+                  const string& accumulator) {
   auto binary = [&](const string& fn) {
     return fn + "(" + left + ", " + right + ")";
   };
@@ -690,7 +692,7 @@ string Expression(const Operation& o, const string& left, const string& right) {
     case Op::kConstant:
       return Constant(o.value, o.bits);
     case Op::kInsert:
-      return "(" + Reg(o.dst, o.bits) + " & ~" +
+      return "(" + left + " & ~" +
              Constant(std::uint64_t{65535} << o.distance, o.bits) + ") | " +
              Constant(o.value, o.bits);
     case Op::kStackAddress:
@@ -712,10 +714,10 @@ string Expression(const Operation& o, const string& left, const string& right) {
     case Op::kXorNot:
       return left + " ^ ~" + right;
     case Op::kMultiplyAdd:
-      return (o.extra == kRegisters.zero ? "" : Reg(o.extra, o.bits) + " + ") +
+      return (o.extra == kRegisters.zero ? "" : accumulator + " + ") +
              left + " * " + right;
     case Op::kMultiplySub:
-      return Reg(o.extra, o.bits) + " - " + left + " * " + right;
+      return accumulator + " - " + left + " * " + right;
     case Op::kSignedMultiplyHigh:
       return binary("signed_multiply_high");
     case Op::kUnsignedMultiplyHigh:
@@ -736,7 +738,7 @@ string Expression(const Operation& o, const string& left, const string& right) {
     case Op::kUnsignedField:
     case Op::kSignedField:
     case Op::kMergeField:
-      return FieldExpression(o, left);
+      return FieldExpression(o, left, right);
     case Op::kExtractPair:
       if (!o.symbolic_pc && !o.value) return right;
       return "(" + left + " << " + to_string(o.bits - o.value) + ") | (" +
@@ -1013,8 +1015,12 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   };
   const auto left = o.op == Op::kStackAddress
                         ? (o.bits == 32 ? "u32(s.sp)" : "s.sp")
-                        : operand(o.left, o.left_extension, binding.left);
-  auto right = o.immediate ? Constant(o.value, o.bits)
+                        : operand(o.op == Op::kInsert ? o.dst : o.left,
+                                  o.left_extension, binding.left);
+  auto right = o.op == Op::kMergeField ? operand(o.dst, {}, binding.right)
+               : o.op == Op::kExtractPair && !o.value
+                   ? operand(o.right, {}, binding.left)
+               : o.immediate ? Constant(o.value, o.bits)
                : (o.op == Op::kCrc32 || o.op == Op::kCrc32Castagnoli) &&
                        o.source_bits == 64
                    ? Reg(o.right, 64)
@@ -1042,7 +1048,10 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     return "s.x" + to_string(o.dst) + " = " +
            (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   }
-  auto value = Expression(o, left, right);
+  const auto accumulator = o.op == Op::kMultiplyAdd || o.op == Op::kMultiplySub
+                               ? operand(o.extra, {}, binding.accumulator)
+                               : string{};
+  auto value = Expression(o, left, right, accumulator);
   if (value.empty()) return {};
   if (binding.destination)
     return "value" + to_string(binding.destination) + " = " +

@@ -188,9 +188,15 @@ struct RegisterProjection {
 
 std::optional<ScalarTransfer> LocalInputs(const Operation& op,
                                           const RegisterRoles& roles) {
-  // Only explicit binary operands and constants. Hidden reads of Rd,
-  // flags, a third operand or a different register bank need separate uses.
+  // Projection requires a complete input list and a register-only result.
   switch (op.op) {
+    case Op::kInsert:
+    case Op::kSignedField:
+    case Op::kUnsignedField:
+    case Op::kMergeField:
+    case Op::kExtractPair:
+    case Op::kMultiplyAdd:
+    case Op::kMultiplySub:
     case Op::kConstant:
     case Op::kAdd:
     case Op::kSub:
@@ -212,6 +218,17 @@ std::optional<ScalarTransfer> LocalInputs(const Operation& op,
       ProjectEffects(op).abrupt != ir::Completion::kImpossible)
     return {};
   return ScalarTransfer::Describe(op, roles);
+}
+
+// Both binding paths have already validated LocalInputs. Use the transfer's
+// logical sources, including implicit old destinations and zero-shift extracts.
+template <class Read>
+void BindInputs(ScalarBinding& binding, const Operation& op,
+                const RegisterRoles& roles, Read read) {
+  const auto inputs = ScalarTransfer::Describe(op, roles);
+  if (inputs->count) binding.left = read(inputs->inputs[0]);
+  if (inputs->count > 1) binding.right = read(inputs->inputs[1]);
+  if (inputs->count > 2) binding.accumulator = read(inputs->inputs[2]);
 }
 
 // Slice all requested reads together once local edges are sealed. A call
@@ -894,10 +911,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
     }
     if (op.op == Op::kNop) return;
     auto& binding = plan[i];
-    if (op.op != Op::kConstant) {
-      binding.left = read(block, op.left);
-      if (!op.immediate) binding.right = read(block, op.right);
-    }
+    BindInputs(binding, op, roles_, [&](unsigned reg) { return read(block, reg); });
     if (tracked_.Has(op.dst))
       binding.destination = Slot(block, op.dst) = fresh();
   });
@@ -917,6 +931,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
   for (std::size_t i = 0; i < plan.size(); ++i) {
     const auto& binding = plan[i];
     web(binding.left).consumed = web(binding.right).consumed = true;
+    if (binding.accumulator) web(binding.accumulator).consumed = true;
     if (!binding.destination) continue;
     auto& group = web(binding.destination);
     if (!group.name || flow_.graph[group.name - 1].operation->bits <
@@ -931,6 +946,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
   for (auto& binding : plan) {
     binding.left = resolve(binding.left);
     binding.right = resolve(binding.right);
+    if (binding.accumulator) binding.accumulator = resolve(binding.accumulator);
     binding.destination = resolve(binding.destination);
     changed |= binding.destination != 0;
   }
@@ -939,8 +955,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
 }
 
 unsigned InputWidth(const Operation& op, unsigned index) {
-  return index == 1 && op.right_extension.width ? op.right_extension.width
-                                               : op.bits;
+  if (!index) {
+    if (op.left_extension.width) return op.left_extension.width;
+    if (ScalarTransfer::BitFieldTransfer(op.op) &&
+        op.field.source + op.field.width <= 32)
+      return 32;
+  }
+  if (index == 1 && op.right_extension.width) return op.right_extension.width;
+  return op.bits;
 }
 
 // The result slot is the only mutable register. Propagate its three possible
@@ -950,7 +972,8 @@ struct ResultWidths {
   unsigned input = 0, output = 0;
 };
 
-ResultWidths TraceResult(std::span<const Point> graph, unsigned result) {
+ResultWidths TraceResult(std::span<const Point> graph, unsigned result,
+                         const RegisterRoles& roles) {
   enum Origin : unsigned char { entry = 1, narrow = 2, wide = 4 };
   struct Step {
     Id index;
@@ -980,11 +1003,16 @@ ResultWidths TraceResult(std::span<const Point> graph, unsigned result) {
     const bool branch = Branch(op.op);
     if (origin == entry && op.op != Op::kBranch && op.op != Op::kNop &&
         op.op != Op::kConstant) {
-      if (op.left == result)
-        widths.input = std::max<unsigned>(widths.input, op.bits);
-      if ((!branch || op.op == Op::kCompareBranch) && !op.immediate &&
-          op.right == result)
-        widths.input = std::max(widths.input, InputWidth(op, 1));
+      if (branch) {
+        if (op.left == result || (op.op == Op::kCompareBranch &&
+                                  !op.immediate && op.right == result))
+          widths.input = std::max<unsigned>(widths.input, op.bits);
+      } else {
+        const auto inputs = ScalarTransfer::Describe(op, roles);
+        for (unsigned j = 0; j < inputs->count; ++j)
+          if (inputs->inputs[j] == result)
+            widths.input = std::max(widths.input, InputWidth(op, j));
+      }
     }
     if (!branch && op.op != Op::kNop)
       origin = op.bits == 32 ? narrow : wide;
@@ -1048,7 +1076,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   ScalarPlan plan;
   if (pure && written && returns && !(facts.inputs & ~convention.inputs)) {
     facts.result_register = convention.result;
-    const auto widths = TraceResult(flow.graph, convention.result);
+    const auto widths = TraceResult(flow.graph, convention.result, roles);
     const auto bit = std::uint32_t{1} << convention.result;
     if (widths.input) facts.inputs |= bit;
     if (widths.input > 32) facts.wide_inputs |= bit;
@@ -1112,10 +1140,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   std::array<std::uint32_t, 32> current{};
   for (std::size_t i = 0; i + 1 < graph.size(); ++i) {
     const auto& op = *graph[i].operation;
-    if (op.op != Op::kConstant) {
-      plan[i].left = current[op.left];
-      if (!op.immediate) plan[i].right = current[op.right];
-    }
+    BindInputs(plan[i], op, roles, [&](unsigned reg) { return current[reg]; });
     current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
   }
   return result;

@@ -453,6 +453,25 @@ def compare_integer_execution():
         ("cbnz x1,1f\nmov x0,#2\nret\n1: mov x0,#4",
          ("(u64 input1)", "return result;"), ("input0",)),
     ])
+    # Logical inputs include old destinations and accumulators. Check
+    # definition identity as well as the independently executed results.
+    layouts.extend([
+        ("movz x0,#7\nmovk x0,#3,lsl #48\nbfi x0,x1,#9,#8",
+         ("const u64 value1", "value1 & ~", "value2 & ~", "(u32 input1)"),
+         ("input0",)),
+        ("add w0,w0,#1\nmsub x0,x1,x1,x0",
+         ("const u32 value1", "return u64(value1) - input1 * input1;"), ()),
+        ("add x0,x0,#1\nextr x0,x1,x0,#0",
+         ("return value1;",), ("input1",)),
+        ("cbz w1,1f\nmov w0,#5\nb 2f\n1: mov x0,#7\n2: madd x0,x1,x1,x0",
+         ("u64 value4;", "result = value4 + input1 * input1;"), ("input0",)),
+        ("cbz w1,1f\nmov w0,#5\nb 2f\n1: mov x0,#7\n2: bfi x0,x1,#4,#8",
+         ("u64 value4;", "result = (value4 & ~", "(u32 input1)"), ("input0",)),
+        ("cbz w1,1f\nmovk x0,#1\nb 2f\n1: smaddl x0,w1,w1,x0\n2: nop",
+         ("(u64 input0, u32 input1)", "u64 result = input0;", "result & ~"), ()),
+        ("and x0,x0,#7\n1: sub x0,x0,#1\nubfx x0,x0,#0,#3\ncbnz x0,1b",
+         ("u64 result = input0;", "return result;"), ()),
+    ])
     decisions = ["b", *(f"b.{cc}" for cc in
                   "eq ne cs cc mi pl vs vc hi ls ge lt gt le".split())]
     for op in ("cbz", "cbnz"):
@@ -515,6 +534,13 @@ def compare_integer_execution():
         "add w0,w0,w1\neor x0,x0,x1": ([(0,32),(1,64)],64),
         "add x0,x0,x1\neor w0,w0,w1": ([(0,64),(1,64)],32),
         "mov w0,#42": ([],32),
+        "smaddl x0,w0,w1,x0": ([(0,64),(1,32)],64),
+        "bfm x0,x1,#0,#63": ([(1,64)],64),
+        "bfm x0,x1,#4,#11": ([(0,64),(1,32)],64),
+        "sbfm x0,x1,#63,#63": ([(1,64)],64),
+        "sbfm x0,x1,#4,#11": ([(1,32)],64),
+        "extr x0,x0,x1,#0": ([(1,64)],64),
+        "movk w0,#0x8123,lsl #0": ([(0,32)],32),
         "add x0,x1,#1": ([(1,64)],64),
         "add x0,x0,w1,sxtw #4": ([(0,64),(1,32)],64),
     }

@@ -60,7 +60,9 @@ struct LayoutRange {
 // A nonzero operand names its defining instruction plus one. Width belongs
 // to the definition. The consumer can read a different architectural view.
 struct ScalarBinding {
-  std::uint32_t left = 0, right = 0;
+  // In transfer order. A read-modify-write consumes the prior destination
+  // as its first (insert) or second (merge) source, before defining a value.
+  std::uint32_t left = 0, right = 0, accumulator = 0;
   // A shared destination names the widest contributing definition.
   std::uint32_t destination = 0;
   bool local = false;
