@@ -98,11 +98,14 @@ struct AddressUse {
   unsigned input;
   std::uint64_t displacement;
   artifact::AddressIndex index{};
+  // The physical index is already included in displacement, even when
+  // its contribution is zero. An independent base index may still exist.
+  bool folded_offset = false;
   // A direct register-offset access can still use its physical index when
   // the origin is outside the ABI. A split calculation cannot drop a term.
   bool CanNameBase(const Operation& op, std::uint32_t inputs) const {
     return !index.width || (inputs & (std::uint32_t{1} << index.input)) ||
-           op.memory.mode == AddressMode::kRegisterOffset;
+           (!folded_offset && op.memory.mode == AddressMode::kRegisterOffset);
   }
 };
 struct ControlLayout {

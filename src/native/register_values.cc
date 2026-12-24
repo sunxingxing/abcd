@@ -274,18 +274,22 @@ class RegisterValues {
       result.reads.reserve(reads_.size());
     for (const auto& read : reads_) {
       const auto fact = values_[read.value].fact;
-      if (read.purpose == Purpose::kAddressIndex) {
-        // Base and index are observed in order, before any writeback.
-        if (fact.kind == Kind::kInput && !fact.index.width && !fact.bits &&
-            !result.address_uses.empty() &&
-            result.address_uses.back().site == read.instruction)
-          result.address_uses.back().index =
-              IndexTerm(*flow_.graph[read.instruction].operation, fact.origin);
-        continue;
+      if (read.purpose == Purpose::kAddressIndex ||
+          read.purpose == Purpose::kStackIndex) {
+        // An indirect stack candidate and an input use share one observation
+        // of the pre-writeback index. Only the stack consumer needs raw bits.
+        if (!result.address_uses.empty() &&
+            result.address_uses.back().site == read.instruction) {
+          const auto& op = *flow_.graph[read.instruction].operation;
+          if (op.memory.mode == AddressMode::kRegisterOffset)
+            ResolveOffset(result.address_uses, op, fact);
+        }
+        if (read.purpose == Purpose::kAddressIndex) continue;
       }
       if (fact.kind == Kind::kInput && read.purpose == Purpose::kFrameBase) {
         const auto& op = *flow_.graph[read.instruction].operation;
-        if (op.AccessesMemory() && !(fact.index.width && op.memory.Indexed()))
+        if (op.AccessesMemory() &&
+            !(fact.index.width && op.memory.register_post_index))
           result.address_uses.push_back(
               {read.instruction, fact.origin, fact.bits, fact.index});
       }
@@ -302,6 +306,22 @@ class RegisterValues {
   }
 
  private:
+  void ResolveOffset(std::vector<AddressUse>& uses, const Operation& op,
+                     Fact index) const {
+    auto& base = uses.back();
+    std::int64_t delta;
+    if (index.kind == Kind::kExact &&
+        AddressProjection::IndexOffset(op, roles_, index.bits, delta)) {
+      base.displacement += static_cast<std::uint64_t>(delta);
+      base.folded_offset = true;
+    } else if (base.index.width) {
+      // Two dynamic terms cannot be represented by a single affine index.
+      uses.pop_back();
+    } else if (index.kind == Kind::kInput && !index.index.width && !index.bits) {
+      base.index = IndexTerm(op, index.origin);
+    }
+  }
+
   void Initialize() {
     auto needed = tracked_;
     while (!needed.Empty()) columns_[needed.Pop()] = width_++;
@@ -453,12 +473,12 @@ class RegisterValues {
     const bool indirect = flow_.track_bases && ReadsBase(op);
     if (indirect || (flow_.track_inputs && ReadsBase(op)))
       reads_.push_back({i, ReadValue(block, op.left), Purpose::kFrameBase});
-    if (flow_.track_inputs && ReadsBase(op) &&
-        op.memory.mode == AddressMode::kRegisterOffset &&
-        op.right < roles_.size && op.right != roles_.zero)
-      reads_.push_back({i, ReadValue(block, op.right), Purpose::kAddressIndex});
     if (op.NeedsStackIndex(indirect) && op.right != roles_.zero)
       reads_.push_back({i, ReadValue(block, op.right), Purpose::kStackIndex});
+    else if (flow_.track_inputs && ReadsBase(op) &&
+             op.memory.mode == AddressMode::kRegisterOffset)
+      reads_.push_back({i, op.right < roles_.size ? ReadValue(block, op.right) : unknown,
+                        Purpose::kAddressIndex});
     if (calls_ && op.register_target && op.op == Op::kCall &&
         op.left < roles_.size && op.left != roles_.zero)
       reads_.push_back({i, ReadValue(block, op.left), Purpose::kCallTarget});

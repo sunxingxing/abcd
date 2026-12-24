@@ -956,7 +956,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
           ? Adjusted(origin,
                      std::bit_cast<std::int64_t>(displacement + op.displacement))
           : Adjusted(base, op.displacement);
-  if (access.Indexed() && !term.width)
+  if (access.Indexed() && !term.width && !(named && use && use->folded_offset))
     adjusted = IndexedAddress(op, std::move(adjusted));
   if (op.Prefetch()) {
     const auto code = to_string(access.prefetch_code);
