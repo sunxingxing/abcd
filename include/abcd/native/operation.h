@@ -33,6 +33,7 @@ enum class Op {
   kInstructionSyncBarrier,
   kSpeculationBarrier,
   kAdjustStack,
+  kSetStack,
   kStackAddress,
   kReturn,
   // Align PC by clearing distance low bits before adding the displacement.
@@ -357,6 +358,13 @@ struct Operation {
       default:
         return {};
     }
+  }
+  bool AdjustsStack() const {
+    return op == Op::kAdjustStack || op == Op::kSetStack;
+  }
+  bool ReadsAddressBase() const {
+    return op == Op::kSetStack || (AccessesMemory() && !memory.stack &&
+                                   memory.mode != AddressMode::kLiteral);
   }
   bool GeneralData() const { return data_view == RegisterView::kGeneral; }
   std::uint64_t value = 0;

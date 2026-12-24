@@ -18,10 +18,10 @@ struct FlowStorage {
   Graph graph;
   std::vector<std::size_t> calls;
   std::uint32_t stack_indices = 0;
-  bool derives_stack = false, indirect_memory = false;
+  bool derives_stack = false, reads_address_base = false;
   bool unwind_frame = false;
   bool TrackBases() const {
-    return derives_stack && (indirect_memory || unwind_frame);
+    return derives_stack && (reads_address_base || unwind_frame);
   }
   bool NeedsMemoryFacts() const { return stack_indices || TrackBases(); }
   bool has_register_targets = false;
@@ -71,12 +71,12 @@ std::optional<Failure> DecodeFlow(
 
 namespace detail {
 template <class Projection>
-void ObserveMemory(Projection& flow, const Operation& op) {
+void ObserveAddress(Projection& flow, const Operation& op) {
   if (op.memory.stack) {
     if (op.memory.Indexed() && op.right < 32)
       flow.stack_indices |= std::uint32_t{1} << op.right;
-  } else if (op.AccessesMemory() && op.memory.mode != AddressMode::kLiteral) {
-    flow.indirect_memory = true;
+  } else if (op.ReadsAddressBase()) {
+    flow.reads_address_base = true;
   }
 }
 template <class Graph>
@@ -185,7 +185,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                       typename Policy::State& state) {
     using Purpose = RegisterFacts::Purpose;
     const auto base =
-        flow.TrackBases() && op.AccessesMemory() && !op.memory.stack
+        flow.TrackBases() && op.ReadsAddressBase()
             ? reads.At(i, Purpose::kFrameBase)
             : std::nullopt;
     const auto index = (op.memory.stack || base) && op.memory.Indexed()

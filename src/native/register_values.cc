@@ -343,8 +343,7 @@ class RegisterValues {
   }
 
   bool ReadsBase(const Operation& op) const {
-    return op.AccessesMemory() && !op.memory.stack &&
-           op.memory.mode != AddressMode::kLiteral && op.left < roles_.size &&
+    return op.ReadsAddressBase() && op.left < roles_.size &&
            op.left != roles_.zero;
   }
 
@@ -502,6 +501,11 @@ class RegisterValues {
         Slot(block, op.dst) = Unary(op, ReadValue(block, stack_pointer), true);
         return;
       }
+      if (op.op == Op::kSetStack) {
+        // Rebase on the source's incoming definition, never on the old SP.
+        Slot(block, stack_pointer) = Unary(op, ReadValue(block, op.left), true);
+        return;
+      }
       if (op.op == Op::kAdjustStack ||
           (op.memory.stack && op.memory.Writeback())) {
         // A register post-index is not the immediate displacement.
@@ -512,7 +516,7 @@ class RegisterValues {
       }
     }
     if (op.op == Op::kNop || op.Barrier() || op.op == Op::kClearExclusive ||
-        op.op == Op::kAdjustStack)
+        op.AdjustsStack())
       return;
     if (op.memory.Writeback() && !op.memory.stack) forget(op.left);
     if (op.ConditionalStore()) forget(op.memory.status);
@@ -797,12 +801,12 @@ RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
 
 RegisterFacts ProveCleanupReads(const CleanupPath& path,
                                 const RegisterRoles& roles, FrameEntry entry) {
-  if ((!path.stack_indices && !path.indirect_memory) || !roles.Valid() ||
+  if ((!path.stack_indices && !path.reads_address_base) || !roles.Valid() ||
       roles.size > 32)
     return {};
   const RegisterProjection projection{
       path.graph,           path.leaders, path.stack_indices, {}, false,
-      path.indirect_memory, entry};
+      path.reads_address_base, entry};
   return RegisterValues(projection, roles, {}).Run();
 }
 

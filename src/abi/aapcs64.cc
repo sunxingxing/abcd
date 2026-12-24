@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <map>
 #include <utility>
 
@@ -254,7 +255,7 @@ std::string_view Locate(const native::Operation& op, Offset stack,
   if (stack % 16) return "unaligned_stack_access";
   if (!address.adjusted) return "stack_offset_overflow";
   const auto adjusted = *address.adjusted;
-  if (access.Writeback() || op.op == Op::kAdjustStack) {
+  if (access.Writeback() || op.AdjustsStack()) {
     if (adjusted > 0) return "stack_above_entry";
     if (adjusted % 16) return "unaligned_stack_adjustment";
     location.next = adjusted;
@@ -301,9 +302,13 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       op.AccessesMemory() ? op.DirectMemory() : ir::MemoryEffect{};
   StackAccess location{state.offset};
   bool stack_access = access.stack;
-  if (access.stack || op.op == Op::kAdjustStack) {
-    const auto address = native::AddressProjection::Project(
-        op, roles, transfer, state.offset, stack_index);
+  if (access.stack || op.AdjustsStack()) {
+    if (op.op == Op::kSetStack && !frame_base) return "unproven_stack_base";
+    const auto base = op.op == Op::kSetStack
+                          ? std::bit_cast<Offset>(*frame_base)
+                          : state.offset;
+    const auto address = native::AddressProjection::Project(op, roles, transfer,
+                                                            base, stack_index);
     if (!address) return "unproven_stack_index";
     if (auto error = Locate(op, state.offset, *address, transfer, location);
         !error.empty())
@@ -414,7 +419,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   if (op.ConditionalStore()) {
     if (auto error = write(access.status, 0, false); !error.empty())
       return error;
-  } else if (op.op != Op::kStore && op.op != Op::kAdjustStack) {
+  } else if (op.op != Op::kStore && !op.AdjustsStack()) {
     for (unsigned i = 0; i < count; ++i)
       if (auto error =
               write(data_register(i), slot + i * stride, op.op == Op::kLoad);

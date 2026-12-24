@@ -11,6 +11,33 @@ namespace {
 using namespace abcd;
 using native::Op;
 using native::Operation;
+bool CheckFrameAddresses() {
+  for (unsigned n : {7u, 31u})
+    for (unsigned d : {9u, 31u})
+      for (unsigned sub : {0u, 1u})
+        for (unsigned shift : {0u, 1u})
+          for (unsigned imm = 0; imm < 4096; ++imm) {
+            const auto word = 0x91000000u | (sub << 30) | (shift << 22) |
+                              (imm << 10) | (n << 5) | d;
+            const auto decoded = arm64::Baseline(word, 0);
+            const auto* op = std::get_if<Operation>(&decoded);
+            if (!op || op->bits != 64 || op->flags || op->left != n ||
+                op->dst != d)
+              return false;
+            if (n != 31 && d != 31) {
+              if (op->op != (sub ? Op::kSub : Op::kAdd)) return false;
+              continue;
+            }
+            const auto delta = std::int64_t(imm) * (shift ? 4096 : 1);
+            const auto expected = d != 31   ? Op::kStackAddress
+                                  : n == 31 ? Op::kAdjustStack
+                                            : Op::kSetStack;
+            if (op->op != expected ||
+                op->displacement != (sub ? -delta : delta))
+              return false;
+          }
+  return true;
+}
 bool CheckWide(unsigned bits) {
   const auto mask = bits == 64 ? UINT64_MAX : UINT32_MAX;
   for (unsigned kind = 0; kind < 4; ++kind) {
@@ -87,6 +114,7 @@ bool CheckScalarExtensions(unsigned bits) {
 }
 }  // namespace
 int main() {
+  if (!CheckFrameAddresses()) return 5;
   for (unsigned bits : {32u, 64u}) {
     if (!CheckWide(bits)) return 1;
     if (!CheckField(bits)) return 2;
