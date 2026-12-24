@@ -1208,7 +1208,8 @@ struct ScalarSyntax {
   string declaration, expression;
 };
 ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
-                            std::size_t index, bool forwarding = false) {
+                            std::size_t index,
+                            const native::ScalarPlan* caller = nullptr) {
   string parameters, arguments;
   for (unsigned id = 0; id < kRegisters.size; ++id) {
     const auto bit = std::uint32_t{1} << id;
@@ -1219,7 +1220,8 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
     }
     const bool wide = scalar.wide_inputs & bit;
     parameters += (wide ? "u64 input" : "u32 input") + to_string(id);
-    arguments += forwarding ? "input" + to_string(id) : Reg(id, wide ? 64 : 32);
+    arguments += caller ? ScalarRead(*caller, id, wide ? 64 : 32)
+                        : Reg(id, wide ? 64 : 32);
   }
   const auto name = "scalar_" + to_string(index);
   return {(scalar.result_bits == 32 ? "u32 " : "u64 ") + name + "(" +
@@ -1452,7 +1454,8 @@ native::Result Render(const native::StructuredFunction& function) {
           plan.scalar_calls, i, {}, &native::ScalarCall::site);
       if (call != plan.scalar_calls.end() && call->site == i) {
         const bool forwarding = scalar.result_bits != 0;
-        const auto syntax = ScalarFunction(call->scalar, point.target, forwarding);
+        const auto syntax = ScalarFunction(
+            call->scalar, point.target, forwarding ? &plan.scalars : nullptr);
         emit("  {\n    " + syntax.declaration + ";\n");
         if (o.op == Op::kCall)
           emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");

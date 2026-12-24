@@ -535,6 +535,44 @@ void TestScalarInterface() {
   CHECK(!project().result_bits);
 }
 
+void TestScalarTailContract() {
+  native::Flow flow;
+  flow.graph.resize(4);
+  flow.leaders = 3;
+  flow.calls = {1, 3};
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kZero, 32, 0, 1);
+  p[0].target = 2;
+  p[1].leader = 1;
+  p[1].operation.emplace(Op::kTailCall, 64);
+  p[2].leader = 2;
+  p[2].operation.emplace(Op::kConstant, 32, 0);
+  auto& last = p[3].operation.emplace(Op::kTailCall, 64);
+  std::vector<native::ScalarCall> tails{{1, {1, 0, 0, 32}}, {3, {5, 5, 0, 64}}};
+  auto project = [&] {
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar,
+                                    tails).interface_facts;
+  };
+  const auto facts = project();
+  CHECK(facts.inputs == 7 && facts.wide_inputs == 4 && facts.result_bits == 64);
+  last.register_target = true;
+  CHECK(!project().result_bits);
+  last.register_target = false;
+  last.relocated_call = true;
+  CHECK(!project().result_bits);
+  last.relocated_call = false;
+  std::swap(tails[0], tails[1]);
+  CHECK(!project().result_bits);
+  std::swap(tails[0], tails[1]);
+  tails[1].scalar.wide_inputs |= 2;
+  CHECK(!project().result_bits);
+  tails[1].scalar.wide_inputs = 5;
+  tails[1].scalar.result_register = 1;
+  CHECK(!project().result_bits);
+  tails.pop_back();
+  CHECK(!project().result_bits);
+}
+
 void TestJoinedBindings() {
   constexpr native::RegisterRoles roles{30, 18, 19, 29, 31, 32, 29};
   native::Flow flow;
@@ -1442,6 +1480,28 @@ void TestCallIndex() {
     CHECK(forward.text.find("return scalar_2(input0, input1);") !=
           std::string::npos);
   }
+  // add x0,x2,#1; b sum. Only W0 reaches sum, so the entry X0 is
+  // killed and both upstream readers must request W1 and W2.
+  constexpr std::uint8_t prepared[] = {0x40, 4, 0, 0x91, 3, 0, 0, 0x14};
+  for (bool warm : {false, true}) {
+    Function chain[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
+        {VirtualAddress{16}, Evidence::kDefinedFunction, {}, prepared, {}},
+        {VirtualAddress{32}, Evidence::kDefinedFunction, {}, sum, {}}};
+    const native::CallIndex index(chain, native::AddressModel::kFixed,
+                                  target, solve);
+    if (warm) CHECK(std::get<Source>(index.Recover(1)).scalar.inputs == 6);
+    auto caller = [&] { return std::get<Source>(index.Recover(0)); };
+    auto reader = std::async(std::launch::async, caller);
+    const auto first = caller();
+    CHECK(first.text == reader.get().text && first.text == caller().text);
+    CHECK(first.text.find("scalar_1(u32(s.x1), u32(s.x2))") != std::string::npos);
+    const auto wrapper = std::get<Source>(index.Recover(1));
+    CHECK(wrapper.scalar.inputs == 6 && !wrapper.scalar.wide_inputs);
+    CHECK(wrapper.scalar.result_bits == 32);
+    CHECK(wrapper.text.find("return scalar_2(u32(result), input1);") !=
+          std::string::npos);
+  }
   // Same caller and private-write result, different completion proofs.
   // A cleanup target after RET is not reachable through ordinary flow.
   constexpr std::uint8_t protected_call[] = {
@@ -1635,6 +1695,7 @@ int main() {
   TestScalarBindings();
   TestScalarRuns();
   TestScalarInterface();
+  TestScalarTailContract();
   TestJoinedBindings();
   TestPermutationShape();
   TestDataRanges();

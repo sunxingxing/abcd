@@ -55,7 +55,8 @@ struct Flow : FlowStorage<std::vector<Point>> {
 };
 // Requires sealed leader identities and a validated control projection.
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
-                           ScalarConvention convention);
+                           ScalarConvention convention,
+                           std::span<const ScalarCall> tails = {});
 struct CallDomain {
   std::uint64_t start;
   bool fixed;
@@ -349,6 +350,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         point.operation->op == Op::kTailCall && !point.operation->relocated_call &&
         !point.operation->register_target)
       layout.scalars.interface_facts = layout.scalar_calls.front().scalar;
+    else if (layout.scalar_calls.size() == flow.calls.size())
+      layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar,
+                                       layout.scalar_calls);
   }
   if (!effects.cleanup && flow.calls.empty()) {
     if (layout.points.empty())
