@@ -1,0 +1,213 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "decode_internal.h"
+#include "encoding_table.h"
+#include "vector_decode.h"
+
+namespace abcd::arm64 {
+namespace {
+using native::Op;
+using native::Operation;
+using native::RegisterView;
+enum class FloatingForm {
+  kInvalid,
+  kVector,
+  kFused,
+  kConvert,
+  kRoundLimited,
+  kRound,
+  kCompare,
+  kConditional,
+  kSelect,
+  kAbsolute,
+  kNegate,
+  kSquareRoot,
+  kBinary,
+  kFixed,
+  kIntegerOrTransfer,
+  kMove,
+  kImmediate
+};
+constexpr Encoding<FloatingForm> kFloatingPatterns[]{
+    {0x9e000000, 0x0e000000, FloatingForm::kVector},
+    {0xdf000000, 0x5e000000, FloatingForm::kVector},
+    {0xff000000, 0x1f000000, FloatingForm::kFused},
+    {0xff3e7c00, 0x1e224000, FloatingForm::kConvert},
+    {0xff3e7c00, 0x1e284000, FloatingForm::kRoundLimited},
+    {0xff3c7c00, 0x1e244000, FloatingForm::kRound},
+    {0xff20fc07, 0x1e202000, FloatingForm::kCompare},
+    {0xff200c00, 0x1e200400, FloatingForm::kConditional},
+    {0xff200c00, 0x1e200c00, FloatingForm::kSelect},
+    {0xff3ffc00, 0x1e20c000, FloatingForm::kAbsolute},
+    {0xff3ffc00, 0x1e214000, FloatingForm::kNegate},
+    {0xff3ffc00, 0x1e21c000, FloatingForm::kSquareRoot},
+    {0xff200c00, 0x1e200800, FloatingForm::kBinary},
+    {0x7f200000, 0x1e000000, FloatingForm::kFixed},
+    {0x7f20fc00, 0x1e200000, FloatingForm::kIntegerOrTransfer},
+    {0xff3ffc00, 0x1e204000, FloatingForm::kMove},
+    {0xff201fe0, 0x1e201000, FloatingForm::kImmediate},
+};
+constexpr unsigned FloatingIndex(unsigned w) {
+  return ((w >> 26) & 16) | ((w >> 25) & 8) | ((w >> 22) & 4) | ((w >> 10) & 3);
+}
+using FloatingTable = EncodingTable<kFloatingMask, kFloatingBits, FloatingIndex,
+                                    kFloatingPatterns>;
+}  // namespace
+native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
+                                    Features features) {
+  const auto form = FloatingTable::Classify(w);
+  if (form == FloatingForm::kVector) return DecodeVector(w, pc, features);
+  auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
+  const unsigned bits = (w >> 31) ? 64 : 32;
+  const unsigned d = w & 31, n = (w >> 5) & 31, m = (w >> 16) & 31,
+                 a = (w >> 10) & 31;
+  Operation op{Op::kNop, bits, d, n, m, a};
+  // Scalar FP type 10 is reserved here. The upper-lane transfer below
+  // has its own encoding class and uses those same bits differently.
+  const unsigned type = (w >> 22) & 3;
+  const unsigned scalar_bits = type == 3 ? 16 : type == 1 ? 64 : 32;
+  if (type != 2 && form == FloatingForm::kFused) {
+    if (type == 3 && !features.fp16) return fail("requires_fp16");
+    constexpr Op fused[] = {Op::kFloatMultiplyAdd, Op::kFloatMultiplySubtract,
+                            Op::kFloatNegatedMultiplyAdd,
+                            Op::kFloatNegatedMultiplySubtract};
+    op.op = fused[((w >> 20) & 2) | ((w >> 15) & 1)];
+    op.bits = scalar_bits;
+    op.left_view = op.data_view = RegisterView::kVectorLow;
+    return op;
+  }
+  // FCVT with a half operand predates the optional FP16 arithmetic feature.
+  if (type != 2 && form == FloatingForm::kConvert) {
+    const unsigned dest = (w >> 15) & 3;
+    if (dest == 2 || dest == type) return fail("unknown_encoding");
+    op.op = Op::kFloatConvert;
+    op.source_bits = scalar_bits;
+    op.bits = dest == 3 ? 16 : dest == 1 ? 64 : 32;
+    op.left_view = op.data_view = RegisterView::kVectorLow;
+    return op;
+  }
+  if (type < 2 && form == FloatingForm::kRoundLimited) {
+    if (!features.frintts) return fail("requires_frintts");
+    op.op = Op::kFloatRound;
+    op.bits = scalar_bits;
+    op.rounding =
+        (w & (1u << 15)) ? native::Rounding::kCurrent : native::Rounding::kZero;
+    op.signal_inexact = true;
+    op.signed_range_bits = (w & (1u << 16)) ? 64 : 32;
+    op.left_view = op.data_view = RegisterView::kVectorLow;
+    return op;
+  }
+  if (type != 2 && form == FloatingForm::kRound) {
+    const unsigned mode = (w >> 15) & 7;
+    if (mode == 5) return fail("unknown_encoding");
+    if (type == 3 && !features.fp16) return fail("requires_fp16");
+    op.op = Op::kFloatRound;
+    op.bits = scalar_bits;
+    op.rounding = mode < 5 ? static_cast<native::Rounding>(mode)
+                           : native::Rounding::kCurrent;
+    op.signal_inexact = mode == 6;
+    op.left_view = op.data_view = RegisterView::kVectorLow;
+    return op;
+  }
+  const bool compare = form == FloatingForm::kCompare;
+  const bool conditional = form == FloatingForm::kConditional;
+  const bool select = form == FloatingForm::kSelect;
+  const bool absolute = form == FloatingForm::kAbsolute;
+  const bool negate = form == FloatingForm::kNegate;
+  constexpr Op binary_ops[] = {
+      Op::kFloatMultiply,  Op::kFloatDivide,    Op::kFloatAdd,
+      Op::kFloatSubtract,  Op::kFloatMax,       Op::kFloatMin,
+      Op::kFloatMaxNumber, Op::kFloatMinNumber, Op::kFloatNegatedMultiply};
+  const unsigned opcode = (w >> 12) & 15;
+  const bool square_root = form == FloatingForm::kSquareRoot;
+  const bool binary =
+      form == FloatingForm::kBinary && opcode < std::size(binary_ops);
+  if (type != 2 && (compare || conditional || select || absolute || negate ||
+                    square_root || binary)) {
+    if (type == 3 && !features.fp16) return fail("requires_fp16");
+    op.bits = scalar_bits;
+    op.left_view = RegisterView::kVectorLow;
+    if (conditional || select) op.condition = (w >> 12) & 15;
+    if (compare || conditional) {
+      op.op = conditional ? Op::kFloatConditionalCompare : Op::kFloatCompare;
+      op.dst = kRegisters.zero;
+      op.flags = true;
+      op.signal_all_nans = (w & 16) != 0;
+      op.immediate = compare && (w & 8);
+      if (op.immediate && m) return fail("reserved_float_compare");
+      if (conditional) op.fallback_flags = w & 15;
+    } else {
+      op.data_view = RegisterView::kVectorLow;
+      op.op = square_root ? Op::kFloatSquareRoot
+              : binary    ? binary_ops[opcode]
+              : select    ? Op::kFloatSelect
+              : absolute  ? Op::kFloatAbs
+                          : Op::kFloatNegate;
+    }
+    return op;
+  }
+  // Integer and fixed-point conversions share the same register views.
+  // Only round-toward-zero is defined for a fixed-point destination.
+  const bool fixed = form == FloatingForm::kFixed;
+  if (type != 2 && (fixed || form == FloatingForm::kIntegerOrTransfer)) {
+    const unsigned kind = m & ~1u;
+    const bool from_integer = kind == 2;
+    const bool to_integer =
+        kind == 24 ||
+        (!fixed && (kind == 0 || kind == 4 || kind == 8 || kind == 16));
+    if (from_integer || to_integer) {
+      const unsigned fractional = fixed ? 64 - ((w >> 10) & 63) : 0;
+      if (fractional > bits) return fail("reserved_fixed_scale");
+      if (type == 3 && !features.fp16) return fail("requires_fp16");
+      op.op = from_integer ? Op::kIntegerToFloat : Op::kFloatToInteger;
+      op.bits = from_integer ? scalar_bits : bits;
+      op.source_bits = from_integer ? bits : scalar_bits;
+      op.unsigned_integer = m & 1;
+      op.fractional_bits = fractional;
+      if (from_integer) {
+        op.data_view = RegisterView::kVectorLow;
+      } else {
+        op.left_view = RegisterView::kVectorLow;
+        op.rounding = kind == 4 ? native::Rounding::kNearestAway
+                                : static_cast<native::Rounding>(kind >> 3);
+        op.signal_inexact = true;
+      }
+      return op;
+    }
+  }
+  // Bit transfers never route through host floating point. Keep the upper
+  // lane distinct from a scalar destination, which clears the other bits.
+  if (form == FloatingForm::kIntegerOrTransfer) {
+    const auto transfer = w & 0xfffefc00u;
+    const bool half_transfer = (transfer & 0x7fffffffu) == 0x1ee60000;
+    if (half_transfer || transfer == 0x1e260000 || transfer == 0x9e660000 ||
+        transfer == 0x9eae0000) {
+      op.op = Op::kBitMove;
+      if (half_transfer) {
+        if (!features.fp16) return fail("requires_fp16");
+        op.bits = 16;
+      }
+      const auto view = transfer == 0x9eae0000 ? RegisterView::kVectorHigh
+                                               : RegisterView::kVectorLow;
+      ((w & (1u << 16)) ? op.data_view : op.left_view) = view;
+      return op;
+    }
+  }
+  if (type != 2 &&
+      (form == FloatingForm::kMove || form == FloatingForm::kImmediate)) {
+    if (type == 3 && !features.fp16) return fail("requires_fp16");
+    op.op = Op::kBitMove;
+    op.bits = scalar_bits;
+    op.data_view = RegisterView::kVectorLow;
+    if (form == FloatingForm::kImmediate) {
+      op.immediate = true;
+      const unsigned imm = (w >> 13) & 255;
+      op.value = ExpandFloatImmediate(imm, op.bits);
+    } else
+      op.left_view = RegisterView::kVectorLow;
+    return op;
+  }
+  return fail("unknown_encoding");
+}
+}  // namespace abcd::arm64

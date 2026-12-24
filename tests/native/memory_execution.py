@@ -86,6 +86,11 @@ def execute():
                 address = f"[x3,{index},{extend} #{shift}]"
                 for load in loads:
                     bodies.append(f"{init}\n{store} {source},{address}\n{load},{address}")
+    non_temporal_start=len(bodies)
+    for reg in ("w","x"):
+        for offset in (-16,0):
+            bodies.append(f"stnp {reg}0,{reg}1,[x3,#{offset}]\nldnp {reg}1,{reg}0,[x3,#{offset}]")
+    bodies.append("sub sp,sp,#16\nstnp x19,x20,[sp]\nmov x19,x0\nmov x20,x1\nldnp x19,x20,[sp]\nadd sp,sp,#16")
     tag_probe = len(bodies)
     bodies.append("sub sp,sp,#16\nldr xzr,[sp,xzr]\nadd sp,sp,#16")
     ordered = []
@@ -201,6 +206,9 @@ def execute():
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
     cli.assemble("memory", program,"armv8.5-a+fp16")
     rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse+sb+fp16")
+    for row in rows[non_temporal_start:tag_probe]:
+        text=(root/"memory-out"/row["source"]).read_text()
+        assert text.index("store_pair_non_temporal_le") < text.index("load_pair_non_temporal_le")
     for index,(instruction,call) in enumerate(barriers,first_barrier):
         text=(root/"memory-out"/rows[index]["source"]).read_text()
         assert text.index("s.store_le")<text.index("s."+call)<text.index("s.load_le"),(instruction,text)

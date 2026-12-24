@@ -7,14 +7,13 @@
 #include <bit>
 #include <limits>
 
+#include "decode_internal.h"
 #include "encoding_table.h"
-#include "vector_decode.h"
 
 namespace abcd::arm64 {
 namespace {
 using native::Op;
 using native::Operation;
-using native::RegisterView;
 using native::Shift;
 
 // For these two families bit 30 selects the operand layout, and bits
@@ -86,15 +85,6 @@ native::Decoded DecodeRegisterData(unsigned word, Operation op, std::size_t pc,
   if (form.feature == Requirement::kCssc && !features.cssc)
     return native::Failure{pc, "requires_cssc"};
   return op;
-}
-
-std::int64_t SignedField(unsigned field, unsigned width) {
-  const auto sign = 1u << (width - 1);
-  return static_cast<std::int64_t>(field ^ sign) - sign;
-}
-
-std::int64_t Relative(unsigned field, unsigned width) {
-  return SignedField(field, width) * 4;
 }
 
 // All branch, exception and system encodings have bits 28:26 = 101.
@@ -226,73 +216,6 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
       break;
   }
   return fail("unknown_encoding");
-}
-
-native::Decoded DecodeMemory(
-    Operation op, unsigned word, std::size_t pc, bool pair,
-    native::MemoryOrder order = native::MemoryOrder::kPlain) {
-  using native::AddressMode;
-  const auto size = word >> 30;
-  const bool scaled =
-      order == native::MemoryOrder::kPlain && !pair && (word & (1u << 24));
-  const bool vector = (word & (1u << 26)) != 0;
-  if (vector) op.data_view = RegisterView::kVectorLow;
-  auto& access = op.memory;
-  access.stack =
-      op.left == kRegisters.zero;  // Encoding 31 denotes SP only as base.
-  access.pair = pair;
-  access.order = order;
-  if (pair) {
-    const auto mode = (word >> 23) & 3;
-    const bool load = (word >> 22) & 1;
-    if (!mode || (vector ? size > 2 : size == 3 || (size == 1 && !load)))
-      return native::Failure{pc, "unsupported_pair"};
-    op.op = load ? Op::kLoad : Op::kStore;
-    access.second = (word >> 10) & 31;
-    if (load && op.dst == access.second)
-      return native::Failure{pc, "duplicate_load_destination"};
-    access.sign = !vector && size == 1;
-    op.bits = vector ? 32u << size : size == 0 ? 32 : 64;
-    access.bits = vector ? op.bits : size == 2 ? 64 : 32;
-    if (vector && size == 2) op.data_view = RegisterView::kVectorFull;
-    access.mode = mode == 1   ? AddressMode::kPostIndex
-                  : mode == 3 ? AddressMode::kPreIndex
-                              : AddressMode::kOffset;
-    op.displacement = SignedField((word >> 15) & 127, 7) * (access.bits / 8);
-  } else {
-    const auto kind = (word >> 22) & 3;
-    const bool quad = vector && kind >= 2;
-    if (quad && size != 0) return native::Failure{pc, "reserved_vector_width"};
-    const unsigned scale = quad ? 4 : size;
-    if (quad) op.data_view = RegisterView::kVectorFull;
-    if ((size == 3 && kind >= 2) || (size == 2 && kind == 3))
-      return native::Failure{pc, "unsupported_memory_kind"};
-    op.op = (kind == 0 || (quad && kind == 2)) ? Op::kStore : Op::kLoad;
-    access.bits = static_cast<std::uint8_t>(8u << scale);
-    access.sign = !vector && kind >= 2;
-    op.bits = vector ? access.bits : (size == 3 || kind == 2 ? 64 : 32);
-    if (scaled)
-      op.displacement = ((word >> 10) & 4095) << scale;
-    else if (word & (1u << 21)) {
-      const auto option = (word >> 13) & 7;
-      if (!(option & 2)) return native::Failure{pc, "reserved_memory_index"};
-      access.mode = AddressMode::kRegisterOffset;
-      op.right_extension.width = (option & 1) ? 64 : 32;
-      op.right_extension.sign = (option & 4) != 0;
-      op.distance = (word & (1u << 12)) ? scale : 0;
-    } else {
-      const auto mode = (word >> 10) & 3;
-      if (mode == 2) return native::Failure{pc, "unprivileged_access"};
-      access.mode = mode == 1   ? AddressMode::kPostIndex
-                    : mode == 3 ? AddressMode::kPreIndex
-                                : AddressMode::kOffset;
-      op.displacement = SignedField((word >> 12) & 511, 9);
-    }
-  }
-  if (!vector && access.Writeback() && !access.stack &&
-      (op.left == op.dst || (pair && op.left == access.second)))
-    return native::Failure{pc, "overlapping_writeback"};
-  return op;
 }
 
 // DecodeBitMasks with immediate=true. Never shift a host value by its full
@@ -630,268 +553,10 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     return DecodeInteger(w, pc, features, ImmediateEncodings::Classify(w));
   if (RegisterEncodings::Matches(w))
     return DecodeInteger(w, pc, features, RegisterEncodings::Classify(w));
-  const unsigned bits = (w >> 31) ? 64 : 32;
-  const unsigned d = w & 31, n = (w >> 5) & 31, m = (w >> 16) & 31,
-                 a = (w >> 10) & 31;
-  if ((w & 0x3b000000) == 0x18000000) {
-    const bool vector = w & (1u << 26);
-    const auto kind = w >> 30;
-    if (kind == 3)
-      return fail(vector ? "reserved_vector_width"
-                         : "unsupported_literal_prefetch");
-    Operation load{Op::kRelativeLoad,
-                   vector      ? 32u << kind
-                   : kind == 0 ? 32u
-                               : 64u,
-                   d};
-    load.displacement = Relative((w >> 5) & 0x7ffffu, 19);
-    load.memory.bits = vector ? load.bits : kind == 1 ? 64 : 32;
-    load.memory.sign = !vector && kind == 2;
-    if (vector)
-      load.data_view =
-          kind == 2 ? RegisterView::kVectorFull : RegisterView::kVectorLow;
-    load.memory.mode = native::AddressMode::kLiteral;
-    return load;
-  }
-  if ((w & 0xbe000000u) == 0x0c000000u) return DecodeStructure(w, pc);
-  if ((w & 0x9e000000u) == 0x0e000000u || (w & 0xdf000000u) == 0x5e000000u)
-    return DecodeVector(w, pc, features);
-  Operation op{Op::kNop, bits, d, n, m, a};
-  using native::MemoryOrder;
-  // Scalar FP type 10 is reserved here. The upper-lane transfer below
-  // has its own encoding class and uses those same bits differently.
-  const unsigned type = (w >> 22) & 3;
-  const unsigned scalar_bits = type == 3 ? 16 : type == 1 ? 64 : 32;
-  if (type != 2 && (w & 0xff000000u) == 0x1f000000u) {
-    if (type == 3 && !features.fp16) return fail("requires_fp16");
-    constexpr Op fused[] = {Op::kFloatMultiplyAdd, Op::kFloatMultiplySubtract,
-                            Op::kFloatNegatedMultiplyAdd,
-                            Op::kFloatNegatedMultiplySubtract};
-    op.op = fused[((w >> 20) & 2) | ((w >> 15) & 1)];
-    op.bits = scalar_bits;
-    op.left_view = op.data_view = RegisterView::kVectorLow;
-    return op;
-  }
-  // FCVT with a half operand predates the optional FP16 arithmetic feature.
-  if (type != 2 && (w & 0xff3e7c00u) == 0x1e224000u) {
-    const unsigned dest = (w >> 15) & 3;
-    if (dest == 2 || dest == type) return fail("unknown_encoding");
-    op.op = Op::kFloatConvert;
-    op.source_bits = scalar_bits;
-    op.bits = dest == 3 ? 16 : dest == 1 ? 64 : 32;
-    op.left_view = op.data_view = RegisterView::kVectorLow;
-    return op;
-  }
-  if (type < 2 && (w & 0xff3e7c00u) == 0x1e284000u) {
-    if (!features.frintts) return fail("requires_frintts");
-    op.op = Op::kFloatRound;
-    op.bits = scalar_bits;
-    op.rounding =
-        (w & (1u << 15)) ? native::Rounding::kCurrent : native::Rounding::kZero;
-    op.signal_inexact = true;
-    op.signed_range_bits = (w & (1u << 16)) ? 64 : 32;
-    op.left_view = op.data_view = RegisterView::kVectorLow;
-    return op;
-  }
-  if (type != 2 && (w & 0xff3c7c00u) == 0x1e244000u) {
-    const unsigned mode = (w >> 15) & 7;
-    if (mode == 5) return fail("unknown_encoding");
-    if (type == 3 && !features.fp16) return fail("requires_fp16");
-    op.op = Op::kFloatRound;
-    op.bits = scalar_bits;
-    op.rounding = mode < 5 ? static_cast<native::Rounding>(mode)
-                           : native::Rounding::kCurrent;
-    op.signal_inexact = mode == 6;
-    op.left_view = op.data_view = RegisterView::kVectorLow;
-    return op;
-  }
-  const bool compare = (w & 0xff20fc07u) == 0x1e202000u;
-  const bool conditional = (w & 0xff200c00u) == 0x1e200400u;
-  const bool select = (w & 0xff200c00u) == 0x1e200c00u;
-  const bool absolute = (w & 0xff3ffc00u) == 0x1e20c000u;
-  const bool negate = (w & 0xff3ffc00u) == 0x1e214000u;
-  constexpr Op binary_ops[] = {
-      Op::kFloatMultiply,  Op::kFloatDivide,    Op::kFloatAdd,
-      Op::kFloatSubtract,  Op::kFloatMax,       Op::kFloatMin,
-      Op::kFloatMaxNumber, Op::kFloatMinNumber, Op::kFloatNegatedMultiply};
-  const unsigned opcode = (w >> 12) & 15;
-  const bool square_root = (w & 0xff3ffc00u) == 0x1e21c000u;
-  const bool binary =
-      (w & 0xff200c00u) == 0x1e200800u && opcode < std::size(binary_ops);
-  if (type != 2 && (compare || conditional || select || absolute || negate ||
-                    square_root || binary)) {
-    if (type == 3 && !features.fp16) return fail("requires_fp16");
-    op.bits = scalar_bits;
-    op.left_view = RegisterView::kVectorLow;
-    if (conditional || select) op.condition = (w >> 12) & 15;
-    if (compare || conditional) {
-      op.op = conditional ? Op::kFloatConditionalCompare : Op::kFloatCompare;
-      op.dst = kRegisters.zero;
-      op.flags = true;
-      op.signal_all_nans = (w & 16) != 0;
-      op.immediate = compare && (w & 8);
-      if (op.immediate && m) return fail("reserved_float_compare");
-      if (conditional) op.fallback_flags = w & 15;
-    } else {
-      op.data_view = RegisterView::kVectorLow;
-      op.op = square_root ? Op::kFloatSquareRoot
-              : binary    ? binary_ops[opcode]
-              : select    ? Op::kFloatSelect
-              : absolute  ? Op::kFloatAbs
-                          : Op::kFloatNegate;
-    }
-    return op;
-  }
-  // Integer and fixed-point conversions share the same register views.
-  // Only round-toward-zero is defined for a fixed-point destination.
-  const bool fixed = (w & 0x7f200000u) == 0x1e000000u;
-  if (type != 2 && (fixed || (w & 0x7f20fc00u) == 0x1e200000u)) {
-    const unsigned kind = m & ~1u;
-    const bool from_integer = kind == 2;
-    const bool to_integer =
-        kind == 24 ||
-        (!fixed && (kind == 0 || kind == 4 || kind == 8 || kind == 16));
-    if (from_integer || to_integer) {
-      const unsigned fractional = fixed ? 64 - ((w >> 10) & 63) : 0;
-      if (fractional > bits) return fail("reserved_fixed_scale");
-      if (type == 3 && !features.fp16) return fail("requires_fp16");
-      op.op = from_integer ? Op::kIntegerToFloat : Op::kFloatToInteger;
-      op.bits = from_integer ? scalar_bits : bits;
-      op.source_bits = from_integer ? bits : scalar_bits;
-      op.unsigned_integer = m & 1;
-      op.fractional_bits = fractional;
-      if (from_integer) {
-        op.data_view = RegisterView::kVectorLow;
-      } else {
-        op.left_view = RegisterView::kVectorLow;
-        op.rounding = kind == 4 ? native::Rounding::kNearestAway
-                                : static_cast<native::Rounding>(kind >> 3);
-        op.signal_inexact = true;
-      }
-      return op;
-    }
-  }
-  // Bit transfers never route through host floating point. Keep the upper
-  // lane distinct from a scalar destination, which clears the other bits.
-  const auto transfer = w & 0xfffefc00u;
-  const bool half_transfer = (transfer & 0x7fffffffu) == 0x1ee60000;
-  if (half_transfer || transfer == 0x1e260000 || transfer == 0x9e660000 ||
-      transfer == 0x9eae0000) {
-    op.op = Op::kBitMove;
-    if (half_transfer) {
-      if (!features.fp16) return fail("requires_fp16");
-      op.bits = 16;
-    }
-    const auto view = transfer == 0x9eae0000 ? RegisterView::kVectorHigh
-                                             : RegisterView::kVectorLow;
-    ((w & (1u << 16)) ? op.data_view : op.left_view) = view;
-    return op;
-  }
-  if (type != 2 &&
-      ((w & 0xff3ffc00u) == 0x1e204000 || (w & 0xff201fe0u) == 0x1e201000)) {
-    if (type == 3 && !features.fp16) return fail("requires_fp16");
-    op.op = Op::kBitMove;
-    op.bits = scalar_bits;
-    op.data_view = RegisterView::kVectorLow;
-    if (w & (1u << 12)) {
-      op.immediate = true;
-      const unsigned imm = (w >> 13) & 255;
-      op.value = ExpandFloatImmediate(imm, op.bits);
-    } else
-      op.left_view = RegisterView::kVectorLow;
-    return op;
-  }
-  const bool exclusive_pair = (w & 0xbfa00000) == 0x88200000;
-  if (exclusive_pair || (w & 0x3fa07c00) == 0x08007c00) {
-    const bool load = w & (1u << 22);
-    if (load && m != kRegisters.zero) return fail("reserved_exclusive_status");
-    if (load && exclusive_pair && d == a)
-      return fail("duplicate_load_destination");
-    if (!load && (m == d || (exclusive_pair && m == a) ||
-                  (n != kRegisters.zero && m == n)))
-      return fail("overlapping_exclusive_status");
-    op.op = load ? Op::kLoad : Op::kStore;
-    op.bits = (w >> 30) == 3 ? 64 : 32;
-    auto& access = op.memory;
-    access.bits = static_cast<std::uint8_t>(8u << (w >> 30));
-    access.stack = n == kRegisters.zero;
-    access.exclusive = true;
-    access.pair = exclusive_pair;
-    if (exclusive_pair) access.second = static_cast<std::uint8_t>(a);
-    if (!load) access.status = static_cast<std::uint8_t>(m);
-    if (w & 0x8000)
-      access.order = load ? MemoryOrder::kAcquire : MemoryOrder::kRelease;
-    return op;
-  }
-  const bool pair_exchange = (w & 0xbfa07c00) == 0x08207c00;
-  const bool compare_exchange = pair_exchange || (w & 0x3fa07c00) == 0x08a07c00;
-  const auto action = (w >> 12) & 15;
-  if (compare_exchange || ((w & 0x3f200c00) == 0x38200000 && action <= 8)) {
-    if (!features.lse) return fail("requires_lse");
-    using native::AtomicAction;
-    constexpr AtomicAction actions[] = {
-        AtomicAction::kAdd,         AtomicAction::kClear,
-        AtomicAction::kXor,         AtomicAction::kSet,
-        AtomicAction::kSignedMax,   AtomicAction::kSignedMin,
-        AtomicAction::kUnsignedMax, AtomicAction::kUnsignedMin,
-        AtomicAction::kExchange};
-    op.op = Op::kAtomic;
-    if (pair_exchange) {
-      if ((m | d) & 1) return fail("unaligned_atomic_register_pair");
-      op.memory.pair = true;
-      op.memory.second = static_cast<std::uint8_t>(m + 1);
-      op.extra = d + 1;
-      op.bits = (w & (1u << 30)) ? 64 : 32;
-      op.memory.bits = static_cast<std::uint8_t>(op.bits);
-    } else {
-      op.bits = (w >> 30) == 3 ? 64 : 32;
-      op.memory.bits = static_cast<std::uint8_t>(8u << (w >> 30));
-    }
-    op.memory.stack = n == kRegisters.zero;
-    op.memory.action =
-        compare_exchange ? AtomicAction::kCompareExchange : actions[action];
-    op.dst = compare_exchange ? m : d;
-    op.right = compare_exchange ? d : m;
-    const bool acquire = compare_exchange
-                             ? (w & (1u << 22))
-                             : (d != kRegisters.zero && (w & (1u << 23)));
-    const bool release = w & (1u << (compare_exchange ? 15 : 22));
-    op.memory.order =
-        acquire
-            ? (release ? MemoryOrder::kAcquireRelease : MemoryOrder::kAcquire)
-            : (release ? MemoryOrder::kRelease : MemoryOrder::kPlain);
-    return op;
-  }
-  const bool acquire_rcpc = (w & 0x3ffffc00) == 0x38bfc000;
-  if ((w & 0x3fbf7c00) == 0x089f7c00 || acquire_rcpc) {
-    const bool load = acquire_rcpc || (w & (1u << 22));
-    const bool limited = !acquire_rcpc && !(w & 0x8000);
-    if (limited && !features.lor) return fail("requires_lor");
-    if (acquire_rcpc && !features.rcpc && !features.rcpc2)
-      return fail("requires_rcpc");
-    op.op = load ? Op::kLoad : Op::kStore;
-    op.bits = (w >> 30) == 3 ? 64 : 32;
-    op.memory.bits = static_cast<std::uint8_t>(8u << (w >> 30));
-    op.memory.stack = n == kRegisters.zero;
-    if (acquire_rcpc)
-      op.memory.order = MemoryOrder::kAcquireRcpc;
-    else if (limited)
-      op.memory.order =
-          load ? MemoryOrder::kLimitedAcquire : MemoryOrder::kLimitedRelease;
-    else
-      op.memory.order = load ? MemoryOrder::kAcquire : MemoryOrder::kRelease;
-    return op;
-  }
-  if ((w & 0x3f200c00) == 0x19000000) {
-    if (!features.rcpc2) return fail("requires_rcpc2");
-    const auto order = ((w >> 22) & 3) == 0 ? MemoryOrder::kRelease
-                                            : MemoryOrder::kAcquireRcpc;
-    return DecodeMemory(op, w, pc, false, order);
-  }
-  if ((w & 0x3a000000) == 0x28000000) return DecodeMemory(op, w, pc, true);
-  if ((w & 0x3b000000) == 0x39000000 || (w & 0x3b200000) == 0x38000000 ||
-      (w & 0x3b200c00) == 0x38200800)
-    return DecodeMemory(op, w, pc, false);
+  if ((w & kMemoryMask) == kMemoryBits)
+    return DecodeMemoryGroup(w, pc, features);
+  if ((w & kFloatingMask) == kFloatingBits)
+    return DecodeFloatingGroup(w, pc, features);
   return fail("unknown_encoding");
 }
 
