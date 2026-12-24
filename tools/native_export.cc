@@ -151,6 +151,19 @@ std::optional<int> TryNative(const corpus::AbcFile& file,
                   {"result_register", scalar.result_register},
                   {"result_bits", scalar.result_bits}};
             }
+            const auto& addresses = source->addresses;
+            if (addresses.Registers()) {
+              auto inputs = Json::array();
+              for (unsigned id = 0; id < 32; ++id) {
+                const auto bit = std::uint32_t{1} << id;
+                if (!(addresses.Registers() & bit)) continue;
+                inputs.push_back({{"register", id},
+                                  {"read", bool(addresses.reads & bit)},
+                                  {"write", bool(addresses.writes & bit)},
+                                  {"indexed", bool(addresses.indexed & bit)}});
+              }
+              row["address_inputs"] = std::move(inputs);
+            }
             if (!source->frame_slots.empty()) {
               auto slots = Json::array();
               for (const auto& slot : source->frame_slots)

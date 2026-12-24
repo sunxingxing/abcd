@@ -17,6 +17,8 @@ struct Aapcs64 {
   static constexpr native::ScalarConvention scalar{0xff, 0};
   struct State {
     std::int64_t offset = 0;
+    // Demand-selected incoming values still intact on every predecessor.
+    std::uint32_t entry_inputs = 0;
 
    private:
     friend struct Aapcs64;

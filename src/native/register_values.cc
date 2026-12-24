@@ -1157,12 +1157,12 @@ RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
 
 RegisterFacts ProveCleanupReads(const CleanupPath& path,
                                 const RegisterRoles& roles, FrameEntry entry) {
-  if ((!path.stack_indices && !path.reads_address_base) || !roles.Valid() ||
+  if ((!path.stack_indices && !path.address_bases) || !roles.Valid() ||
       roles.size > 32)
     return {};
   const RegisterProjection projection{
       path.graph,           path.leaders, path.stack_indices, {}, false,
-      path.reads_address_base, entry};
+      path.address_bases != 0, entry};
   return RegisterValues(projection, roles, {}).Run();
 }
 

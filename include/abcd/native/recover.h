@@ -19,10 +19,11 @@ struct FlowStorage {
   Graph graph;
   std::vector<std::size_t> calls;
   std::uint32_t stack_indices = 0;
-  bool derives_stack = false, reads_address_base = false;
+  std::uint32_t address_bases = 0;
+  bool derives_stack = false;
   bool unwind_frame = false;
   bool TrackBases() const {
-    return derives_stack && (reads_address_base || unwind_frame);
+    return derives_stack && (address_bases || unwind_frame);
   }
   bool NeedsMemoryFacts() const { return stack_indices || TrackBases(); }
   bool has_register_targets = false;
@@ -78,9 +79,8 @@ template <class Projection>
 void ObserveAddress(Projection& flow, const Operation& op) {
   if (op.NeedsStackIndex(false) && op.right < 32)
     flow.stack_indices |= std::uint32_t{1} << op.right;
-  if (op.ReadsAddressBase()) {
-    flow.reads_address_base = true;
-  }
+  if (op.ReadsAddressBase() && op.left < 32)
+    flow.address_bases |= std::uint32_t{1} << op.left;
 }
 template <class Graph>
 std::optional<Failure> ProveRegisterTargets(FlowStorage<Graph>& flow,
@@ -186,11 +186,25 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::vector<LandingInput> landings;
   if (effects.cleanup) landings.resize(effects.cleanup->paths.size());
   std::optional<Failure> rejected_cleanup;
+  // One stable alias per ABI input. A conflicting use anywhere (including
+  // a replay after a backedge) revokes that alias for the whole method.
+  auto candidates = effects.cleanup ? 0u : flow.address_bases & Policy::scalar.inputs;
+  artifact::AddressInputs addresses;
   std::vector<FrameAccess> frame_accesses;
   std::vector<bool> observed;
   auto transfer = [&](std::size_t i, const Operation& op,
                       typename Policy::State& state) {
     using Purpose = RegisterFacts::Purpose;
+    if (candidates && op.AccessesMemory() && op.ReadsAddressBase() && op.left < 32) {
+      const auto bit = candidates & (std::uint32_t{1} << op.left);
+      if (!(state.entry_inputs & bit)) {
+        candidates &= ~bit;
+      } else {
+        if (op.ReadsMemory()) addresses.reads |= bit;
+        if (op.WritesMemory()) addresses.writes |= bit;
+        if (op.memory.Indexed()) addresses.indexed |= bit;
+      }
+    }
     const auto base =
         flow.TrackBases() && op.ReadsAddressBase()
             ? reads.At(i, Purpose::kFrameBase)
@@ -270,11 +284,14 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return failure;
   };
   auto entry = Policy::Entry(effects.cleanup && effects.cleanup->reads_stack);
+  entry.entry_inputs = candidates;
   if (auto failure = Propagate(flow, std::move(entry), Policy::Join, transfer,
                                artifact::Stage::kCallingConvention))
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;
   auto layout = PlanControl(flow.graph);
+  layout.addresses = {addresses.reads & candidates, addresses.writes & candidates,
+                      addresses.indexed & candidates};
   if (frame_accesses.size() > 1 &&
       std::ranges::none_of(layout.ranges, [](const LayoutRange& part) {
         return part.kind == LayoutRange::Kind::kBeginScope;
@@ -314,8 +331,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   }
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
-  if (auto* source = std::get_if<Source>(&result))
+  if (auto* source = std::get_if<Source>(&result)) {
     source->frame_slots = std::move(layout.frame.slots);
+    source->addresses = layout.addresses;
+  }
   return result;
 }
 }  // namespace detail

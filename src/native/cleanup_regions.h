@@ -89,7 +89,7 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
     path.instructions = sparse.instructions;
     path.leaders = sparse.leaders;
     path.stack_indices = sparse.stack_indices;
-    path.reads_address_base = sparse.reads_address_base;
+    path.address_bases = sparse.address_bases;
     path.resume = points[dense.calls.front()].operation->value;
     for (auto site : dense.calls)
       if (bind(points[site]) != path.resume) return false;

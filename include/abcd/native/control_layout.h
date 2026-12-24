@@ -100,6 +100,7 @@ struct ControlLayout {
   FramePlan frame;
   // Only proven calls, ordered by instruction identity, not emission order.
   std::vector<ScalarCall> scalar_calls;
+  artifact::AddressInputs addresses{};
 };
 // A protected call owns an exceptional edge, not another normal successor.
 // Calls sharing a landing address borrow one decoded cleanup body.
@@ -114,7 +115,7 @@ struct CleanupPath {
   bool has_backward_edge;
   // Physical index operands only. A shared landing has its own SSA entry.
   std::uint32_t stack_indices = 0;
-  bool reads_address_base = false;
+  std::uint32_t address_bases = 0;
   ControlLayout layout;
 
   auto FrameRows() const {
