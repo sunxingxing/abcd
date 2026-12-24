@@ -15,13 +15,35 @@ import elf_cli as cli
 def operations():
     for shape in ("8b", "16b", "4h", "8h", "2s", "4s", "2d"):
         opcodes = "add sub cmeq cmgt cmge cmhi cmhs cmtst"
+        opcodes += " zip1 zip2 uzp1 uzp2 trn1 trn2 addp sqadd uqadd sqsub uqsub"
         if shape != "2d":
+            opcodes += " smaxp sminp umaxp uminp"
             opcodes += " mul mla mls smin smax umin umax"
         if shape.endswith("b"):
             opcodes += " and orr eor bic orn bsl bit bif"
         for opcode in opcodes.split():
             for n, m in ((1, 2), (0, 2), (1, 0), (0, 0)):
                 yield f"{opcode} v0.{shape},v{n}.{shape},v{m}.{shape}"
+        if shape.endswith("b"):
+            for offset in range(int(shape[:-1])):
+                yield f"ext v0.{shape},v1.{shape},v2.{shape},#{offset}"
+                yield f"ext v0.{shape},v0.{shape},v1.{shape},#{offset}"
+        if shape not in ("2d", "2s"):
+            dest = shape[-1]
+            for opcode in ("addv","sminv","smaxv","uminv","umaxv","saddlv","uaddlv"):
+                target = {"b":"h","h":"s","s":"d"}[dest] if opcode.endswith("lv") else dest
+                for source in (0,1):
+                    yield f"{opcode} {target}0,v{source}.{shape}"
+    for lower, upper, wide in (("8b","16b","8h"),("4h","8h","4s"),("2s","4s","2d")):
+        for opcode in ("xtn","sqxtn","uqxtn","sqxtun"):
+            for suffix, target in (("",lower),("2",upper)):
+                for source in (0,1):
+                    yield f"{opcode}{suffix} v0.{target},v{source}.{wide}"
+        for kind in "su":
+            for operation in ("addl","subl","mull","mlal","mlsl"):
+                for suffix, source in (("",lower),("2",upper)):
+                    for n,m in ((1,2),(0,2),(1,0),(0,0)):
+                        yield f"{kind}{operation}{suffix} v0.{wide},v{n}.{source},v{m}.{source}"
     yield "orr v31.16b,v1.16b,v2.16b\nadd v0.2d,v31.2d,v0.2d"
 
 
@@ -52,6 +74,12 @@ def compare():
         for a in (0, unit, sign-unit, sign, sign+unit, (1 << 64)-1):
             for b in (0, unit, sign, (1 << 64)-1):
                 vectors.append((sign, unit, a, b, b, a))
+    for width in (8,16,32):
+        repeat = ((1<<64)-1)//((1<<(2*width))-1)
+        for edge in (0, -(1<<(width-1)), (1<<(width-1))-1, (1<<width)-1):
+            for delta in (-1,0,1):
+                value = ((edge+delta) % (1<<(2*width))) * repeat
+                vectors.append((1,2,value,value,0,0))
     (cli.root/"vectors").write_bytes(b"".join(struct.pack("<6Q", *row) for row in vectors))
     size = len(forms)*len(vectors)*24
     guest = [".text", ".global _start", "_start:", "adr x20,results"]
@@ -59,7 +87,7 @@ def compare():
         guest.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
                       "ldp q0,q1,[x21],#32", "ldr q2,[x21],#16",
                       "and x23,x22,#3", "lsl x23,x23,#22", "msr fpcr,x23",
-                      "mov x23,#0x8000000", "msr fpsr,x23", f"bl packed{i}",
+                      "and x23,x22,#4", "lsl x23,x23,#25", "msr fpsr,x23", f"bl packed{i}",
                       "mrs x23,fpsr",
                       "str q0,[x20],#16", "str x23,[x20],#8", "subs x22,x22,#1", "b.ne 1b"])
     guest.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size}", "mov x8,#64",
@@ -101,6 +129,7 @@ int main() {
         u64 x[6];
         while(std::fread(x,8,6,stdin)==6) {
             RegisterState s;
+            s.fpsr=(remaining & 4)<<25;
             s.fpcr=(remaining-- & 3)<<22;
             for(unsigned i=0;i<3;++i) s.vectors[i]={x[2*i],x[2*i+1]};
             fn(s);
@@ -125,6 +154,15 @@ int main() {
                               struct.unpack_from("<3Q", actual, pos*24)))
     boundaries = {
         "reserved_float": (".inst 0x0e62d420", "unknown_encoding"),
+        "reserved_zip": (".inst 0x0ec23820", "unknown_encoding"),
+        "reserved_ext": (".inst 0x2e024020", "unknown_encoding"),
+        "reserved_reduce": (".inst 0x0eb1b820", "unknown_encoding"),
+        "reserved_wide": (".inst 0x0ee20020", "unknown_encoding"),
+        "dirty_reduce": ("addv b15,v0.8b", "preserved_register_modified"),
+        "dirty_wide": ("smull2 v10.2d,v1.4s,v2.4s", "preserved_register_modified"),
+        "narrow_high": ("sqxtn2 v8.16b,v1.8h", None),
+        "narrow_low": ("sqxtn v8.8b,v1.8h", "preserved_register_modified"),
+        "reserved_narrow": (".inst 0x0ee12820", "unknown_encoding"),
         "reserved_single": (".inst 0x0ee28420", "unknown_encoding"),
         "reserved_multiply": (".inst 0x4ee29c20", "unknown_encoding"),
         "reserved_max": (".inst 0x4ee26420", "unknown_encoding"),
