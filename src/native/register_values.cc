@@ -66,6 +66,7 @@ enum class Kind : unsigned char {
   kPending,
   kExact,
   kRelative,
+  kInput,
   kFrame,
   kUnknown
 };
@@ -73,6 +74,7 @@ struct Fact {
   std::uint64_t bits = 0;
   Kind kind = Kind::kPending;
   std::uint8_t known = 0xff;
+  std::uint8_t origin = 0;  // Only for kInput. bits is a modular displacement.
   unsigned Bytes() const { return kind == Kind::kExact ? known : 0; }
   bool Merge(Fact input, bool flag_set, bool vector) {
     if (vector && kind == Kind::kExact && input.kind == Kind::kExact) {
@@ -94,7 +96,8 @@ struct Fact {
     if (kind == Kind::kUnknown || input.kind == Kind::kPending) return false;
     if (kind == Kind::kPending)
       *this = input;
-    else if (input.kind != kind || input.bits != bits)
+    else if (input.kind != kind || input.bits != bits ||
+             (kind == Kind::kInput && input.origin != origin))
       kind = Kind::kUnknown;
     else
       return false;
@@ -184,6 +187,7 @@ struct RegisterProjection {
   bool unwind_frame;
   bool track_bases;
   FrameEntry entry{};
+  bool track_inputs = false;
 };
 
 std::optional<ScalarTransfer> LocalInputs(const Operation& op,
@@ -259,9 +263,16 @@ class RegisterValues {
     Seal([&](Id block, unsigned reg) { return ReadValue(block, reg); });
     Solve();
     RegisterFacts result;
-    result.reads.reserve(reads_.size());
+    if (flow_.track_inputs && !flow_.track_bases && !flow_.stack_indices &&
+        !flow_.unwind_frame && !calls_)
+      result.address_uses.reserve(reads_.size());
+    else
+      result.reads.reserve(reads_.size());
     for (const auto& read : reads_) {
       const auto fact = values_[read.value].fact;
+      if (fact.kind == Kind::kInput && read.purpose == Purpose::kFrameBase &&
+          flow_.graph[read.instruction].operation->AccessesMemory())
+        result.address_uses.push_back({read.instruction, fact.origin, fact.bits});
       auto expected = Kind::kExact;
       if (read.purpose == Purpose::kCallTarget && !calls_->fixed)
         expected = Kind::kRelative;
@@ -296,11 +307,12 @@ class RegisterValues {
       }
     }
     if (flow_.unwind_frame) tracked_.Add(roles_.frame);
-    if (tracked_.Empty() && !flow_.track_bases) return true;
+    if (tracked_.Empty() && !flow_.track_bases && !flow_.track_inputs) return true;
     std::array<RegisterSet, detail::location_count> dependencies{};
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
+      if (flow_.track_inputs && ReadsBase(op)) tracked_.Add(op.left);
       if (flow_.track_bases) {
         if (op.DerivesFrameAddress() && op.dst < roles_.size &&
             op.dst != roles_.zero) {
@@ -418,7 +430,7 @@ class RegisterValues {
       reads_.push_back(
           {i, ReadValue(block, roles_.frame), Purpose::kUnwindFrame});
     const bool indirect = flow_.track_bases && ReadsBase(op);
-    if (indirect)
+    if (indirect || (flow_.track_inputs && ReadsBase(op)))
       reads_.push_back({i, ReadValue(block, op.left), Purpose::kFrameBase});
     if (op.NeedsStackIndex(indirect) && op.right != roles_.zero)
       reads_.push_back({i, ReadValue(block, op.right), Purpose::kStackIndex});
@@ -562,7 +574,8 @@ class RegisterValues {
         const auto reg = killed.Pop();
         // Only validated, stack-balanced callees can reach publication.
         if (reg == stack_pointer) continue;
-        if (flow_.track_bases && reg >= roles_.first_preserved &&
+        if ((flow_.track_bases || flow_.track_inputs) &&
+            reg >= roles_.first_preserved &&
             reg <= roles_.last_preserved)
           Slot(block, reg) = FrameValue(op, ReadValue(block, reg), block);
         else
@@ -653,6 +666,7 @@ class RegisterValues {
     if (node.stack_delta || op.op == Op::kCall) {
       auto source = values_[uses_[node.first_use].definition].fact;
       if (source.kind == Kind::kPending) return {};
+      if (source.kind == Kind::kInput && op.op == Op::kCall) return source;
       if (source.kind != Kind::kFrame) return {0, Kind::kUnknown};
       if (node.stack_delta) {
         auto delta = op.displacement;
@@ -672,7 +686,8 @@ class RegisterValues {
       // A translated address is not an integer constant. Copies alias the
       // original definition. Only full-width immediate offsets retain its
       // base, never flags, vector bytes or an index into the stack.
-      if ((value.kind == Kind::kRelative || value.kind == Kind::kFrame) &&
+      if ((value.kind == Kind::kRelative || value.kind == Kind::kFrame ||
+           value.kind == Kind::kInput) &&
           (node.flag_set || !ScalarTransfer::PreservesBase(op, roles_)))
         return Fact{0, Kind::kUnknown};
       return value;
@@ -729,8 +744,10 @@ class RegisterValues {
               Kind::kExact};
     }
     const auto left = input(0);
-    if (left.kind == Kind::kRelative || left.kind == Kind::kFrame)
-      return {ScalarTransfer::Evaluate(op, left.bits, 0), left.kind};
+    if (left.kind == Kind::kRelative || left.kind == Kind::kFrame ||
+        left.kind == Kind::kInput)
+      return {ScalarTransfer::Evaluate(op, left.bits, 0), left.kind, 0xff,
+              left.origin};
     const auto right =
         node.input_count >= 2 ? input(1) : Fact{op.value, Kind::kExact};
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
@@ -815,6 +832,9 @@ class RegisterValues {
           source = read(arc.source.value, phi.reg);
         } else if (phi.reg == stack_pointer) {
           source = entry_stack_;
+        } else if (flow_.track_inputs && phi.reg < roles_.size) {
+          source = Define({0, Kind::kInput, 0xff,
+                           static_cast<std::uint8_t>(phi.reg)});
         } else if (phi.reg == roles_.frame) {
           source = entry_frame_;
         }
@@ -1150,7 +1170,8 @@ RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                                  std::optional<CallDomain> calls) {
   if (!roles.Valid() || roles.size > 32) return {};
   return RegisterValues({flow.graph, flow.leaders, flow.stack_indices,
-                         flow.calls, flow.unwind_frame, flow.TrackBases()},
+                         flow.calls, flow.unwind_frame, flow.TrackBases(), {},
+                         flow.TrackInputs()},
                         roles, calls)
       .Run();
 }

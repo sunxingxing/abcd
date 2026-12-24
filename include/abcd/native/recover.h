@@ -19,13 +19,16 @@ struct FlowStorage {
   Graph graph;
   std::vector<std::size_t> calls;
   std::uint32_t stack_indices = 0;
-  std::uint32_t address_bases = 0;
+  std::uint32_t address_bases = 0, address_definitions = 0;
   bool derives_stack = false;
   bool unwind_frame = false;
   bool TrackBases() const {
     return derives_stack && (address_bases || unwind_frame);
   }
-  bool NeedsMemoryFacts() const { return stack_indices || TrackBases(); }
+  bool TrackInputs() const { return address_bases & address_definitions; }
+  bool NeedsMemoryFacts() const {
+    return stack_indices || TrackBases() || TrackInputs();
+  }
   bool has_register_targets = false;
   bool has_register_jumps = false;
   bool has_exit = false;
@@ -41,6 +44,7 @@ struct RegisterFacts {
     Purpose purpose;
   };
   std::vector<Read> reads;
+  std::vector<AddressUse> address_uses;
   std::optional<std::uint64_t> At(std::size_t instruction,
                                   Purpose purpose) const;
 };
@@ -188,7 +192,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::optional<Failure> rejected_cleanup;
   // One stable alias per ABI input. A conflicting use anywhere (including
   // a replay after a backedge) revokes that alias for the whole method.
-  auto candidates = effects.cleanup ? 0u : flow.address_bases & Policy::scalar.inputs;
+  const bool derived = !effects.cleanup && flow.TrackInputs();
+  auto candidates = effects.cleanup || derived
+                        ? 0u
+                        : flow.address_bases & Policy::scalar.inputs;
   artifact::AddressInputs addresses;
   std::vector<FrameAccess> frame_accesses;
   std::vector<bool> observed;
@@ -292,6 +299,16 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   auto layout = PlanControl(flow.graph);
   layout.addresses = {addresses.reads & candidates, addresses.writes & candidates,
                       addresses.indexed & candidates};
+  if (derived) {
+    layout.address_uses = reads.address_uses;
+    for (const auto& use : reads.address_uses) {
+      const auto bit = Policy::scalar.inputs & (std::uint32_t{1} << use.input);
+      const auto& op = *flow.graph[use.site].operation;
+      if (op.ReadsMemory()) layout.addresses.reads |= bit;
+      if (op.WritesMemory()) layout.addresses.writes |= bit;
+      if (op.memory.Indexed()) layout.addresses.indexed |= bit;
+    }
+  }
   if (frame_accesses.size() > 1 &&
       std::ranges::none_of(layout.ranges, [](const LayoutRange& part) {
         return part.kind == LayoutRange::Kind::kBeginScope;

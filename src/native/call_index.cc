@@ -430,6 +430,7 @@ Result CallIndex::Recover(std::size_t index) const {
       frame.flow.stack_indices = sparse.stack_indices;
       frame.flow.derives_stack = sparse.derives_stack;
       frame.flow.address_bases = sparse.address_bases;
+      frame.flow.address_definitions = sparse.address_definitions;
       frame.flow.has_exit = true;
     } else {
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,

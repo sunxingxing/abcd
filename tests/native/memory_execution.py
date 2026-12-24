@@ -318,6 +318,19 @@ def execute():
         "mov x9,#2\n1: str x1,[x3],#8\nsub x9,x9,#1\ncbnz x9,1b",
         "str x0,[x3],#8\nldr x1,[x3]",
         "mov x3,x4\nldr x0,[x3]",
+        "mov x8,x3\nadd x9,x8,#16\nsub x8,x9,#8\nstr x0,[x8]\nldr x1,[x8,x2]",
+        "cbz x0,1f\nadd x8,x3,#8\nb 2f\n1: mov x8,x3\nadd x8,x8,#8\n2: str x1,[x8]",
+        "cbz x0,1f\nmov x8,x3\nb 2f\n1: mov x8,x4\n2: ldr x1,[x8]",
+        "cbz x0,1f\nadd x8,x3,#8\nb 2f\n1: mov x8,x3\n2: ldr x1,[x8]",
+        "mov x8,x3\nmov x9,#2\n1: str x1,[x8]\nadd x8,x8,#8\nsub x9,x9,#1\ncbnz x9,1b",
+        "mov x8,x3\nmov x9,#2\n1: str x1,[x8]\nadd x8,x8,#0\nsub x9,x9,#1\ncbnz x9,1b",
+        "mov x8,x3\nstr x0,[x8],#8\nldr x1,[x8]",
+        "mov x8,x3\nstr x0,[x8]\nmov x8,x4\nldr x1,[x8]",
+        "mov x8,x3\nmov w8,w3\ncbz x2,1f\nldr x0,[x8]\n1: nop",
+        "sub x8,x3,#8\nldr x0,[x8,#8]",
+        "mov x8,x3\nmov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\n"
+        "cbnz x2,4f\nstr x0,[x8]\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\n"
+        "add x0,x0,#5\nb 1b\n4: ldr x0,[x8]",
         "sub sp,sp,#16\nmov x3,sp\nstr x1,[x3]\nldr x0,[x3]\nadd sp,sp,#16\nmov x3,x4",
     ])
     root = cli.root
@@ -419,7 +432,11 @@ def execute():
         [address(3, write=True), address(4, read=True)],
         [address(3, read=True, write=True)],
         [address(3, write=True)],
-        [], [], [], [], [],
+        [], [], [], [address(4, read=True)],
+        [address(3, True, True, True)], [address(3, write=True)],
+        [], [], [], [address(3, write=True)], [address(3, write=True)],
+        [address(3, write=True), address(4, read=True)],
+        [], [address(3, read=True)], [address(3, True, True)], [],
     ]
     assert address_start + len(expected_addresses) == isolated
     for i, facts in enumerate(expected_addresses, address_start):
@@ -429,6 +446,14 @@ def execute():
         for item in facts:
             name = "address"+str(item["register"])
             assert text.count(name) >= 2, text
+    chain = check_slots(address_start+8, [])
+    assert chain.count("address3 + 8ull") == 2, chain
+    folded = check_slots(address_start+17, [])
+    assert "load_le<64>(address3," in folded, folded
+    nested = check_slots(address_start+18, [])
+    assert "[&] {" in nested and "store_le<64>(address3," in nested, nested
+    post_copy = check_slots(address_start+14, [])
+    assert "s.x8 = address3 + 8ull;" in post_copy and "load_le<64>(s.x8," in post_copy, post_copy
     post = bodies.index("ldr x0,[x3],#-8")
     assert rows[post]["address_inputs"] == [address(3, read=True)]
     text = check_slots(post, [])

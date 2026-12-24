@@ -93,6 +93,11 @@ struct FramePlan {
 // entry SP can overlap local storage.
 FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& roles,
                          std::vector<FrameAccess> accesses);
+struct AddressUse {
+  std::size_t site;
+  unsigned input;
+  std::uint64_t displacement;
+};
 struct ControlLayout {
   std::vector<LayoutPoint> points;
   std::vector<LayoutRange> ranges;
@@ -101,6 +106,8 @@ struct ControlLayout {
   // Only proven calls, ordered by instruction identity, not emission order.
   std::vector<ScalarCall> scalar_calls;
   artifact::AddressInputs addresses{};
+  // Borrowed from the sealed register facts until rendering completes.
+  std::span<const AddressUse> address_uses{};
 };
 // A protected call owns an exceptional edge, not another normal successor.
 // Calls sharing a landing address borrow one decoded cleanup body.
