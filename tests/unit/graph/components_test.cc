@@ -10,6 +10,7 @@
 #include "abcd/graph/dense_components.h"
 #include "abcd/graph/incremental_joins.h"
 #include "abcd/graph/value_components.h"
+#include "abcd/graph/value_dependents.h"
 #include "abcd/graph/value_flow.h"
 
 namespace {
@@ -222,6 +223,49 @@ bool CheckValues() {
   return inputs.First(0) == 0 && inputs.Next(0) == ir::UseChains::end;
 }
 
+bool CheckDependents() {
+  using namespace abcd::graph;
+  struct Use {
+    unsigned source, target;
+    bool filter;
+  };
+  const Use uses[]{{2, 3, true}, {1, 1, false}, {2, 0, false}, {2, 3, false}};
+  const auto source = [](const Use& use) { return use.source; };
+  auto& memory = *std::pmr::new_delete_resource();
+  const ValueDependents<Use> forward(
+      4, std::span<const Use>{uses}, source, [](const Use& use) { return use; },
+      memory);
+  const ValueDependents<unsigned, unsigned, OccurrenceOrder::kReverse> reverse(
+      4, std::span<const Use>{uses}, source,
+      [](const Use& use) { return use.target + (use.filter ? 4 : 0); }, memory);
+  const auto row = forward.Users(2);
+  const auto back = reverse.Users(2);
+  if (row.size() != 3 || row[0].target != 3 || !row[0].filter ||
+      row[1].target != 0 || row[2].target != 3 || row[2].filter ||
+      back.size() != 3 || back[0] != 3 || back[1] != 0 || back[2] != 7 ||
+      forward.HasUsers(0) || reverse.HasUsers(3) ||
+      forward.Users(1).size() != 1 || forward.Users(1)[0].target != 1)
+    return false;
+  const auto target = [](const Use& use) { return use.target; };
+  const ValueDependents<unsigned> empty(1, std::span<const Use>{}, source,
+                                        target, memory);
+  if (!empty.Users(0).empty() || empty.HasUsers(0)) return false;
+  try {
+    ValueDependents<unsigned> invalid(2, std::span<const Use>{uses}, source,
+                                      target, memory);
+    return false;
+  } catch (const std::out_of_range&) {
+  }
+  const std::array<Use, 256> many{};
+  try {
+    ValueDependents<unsigned, std::uint8_t> overflow(
+        1, std::span<const Use>{many}, source, target, memory);
+    return false;
+  } catch (const std::length_error&) {
+  }
+  return true;
+}
+
 // A queued definition must accept both contributions before expansion.
 // A self-edge that widens it requires one further visit. Repeated inputs
 // and the unchanged cycle must stop without an iteration limit.
@@ -270,7 +314,7 @@ struct Ring {
 
 int main() {
   if (!CheckValues()) return 3;
-  if (!CheckFlow()) return 4;
+  if (!CheckFlow() || !CheckDependents()) return 4;
   if (!CheckRetraction()) return 5;
   Joins joins;
   for (unsigned mask = 0; mask < 65536; ++mask)
