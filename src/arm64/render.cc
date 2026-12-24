@@ -922,9 +922,9 @@ string AddressExpression(unsigned input, const artifact::AddressIndex& term) {
     index = "u64(u32(" + index + "))";
   else
     index = Transfer(64, {0, 0, term.width}, term.sign, std::move(index));
-  if (term.shift)
+  if (term.Stride() != 1)
     index += " * " + Constant(term.Stride(), 64);
-  return address + (term.subtract ? " - " : " + ") + index;
+  return address + (term.Subtract() ? " - " : " + ") + index;
 }
 
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,

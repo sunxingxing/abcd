@@ -76,10 +76,16 @@ struct Fact {
   Kind kind = Kind::kPending;
   std::uint8_t known = 0xff;
   std::uint8_t origin = 0;  // Entry input. bits is a modular displacement.
-  artifact::AddressIndex index{};
+  Id index = 0;  // One-based in the current projection. Zero means no term.
   bool InputExpression() const { return kind == Kind::kInput || kind == Kind::kIndex; }
+  bool SameInput(const Fact& other, std::span<const artifact::AddressIndex> terms) const {
+    if (origin != other.origin) return false;
+    if (index == other.index) return true;
+    return index && other.index && terms[index - 1] == terms[other.index - 1];
+  }
   unsigned Bytes() const { return kind == Kind::kExact ? known : 0; }
-  bool Merge(Fact input, bool flag_set, bool vector) {
+  bool Merge(Fact input, bool flag_set, bool vector,
+             std::span<const artifact::AddressIndex> terms) {
     if (vector && kind == Kind::kExact && input.kind == Kind::kExact) {
       const auto old = known;
       known &= input.known;
@@ -100,7 +106,7 @@ struct Fact {
     if (kind == Kind::kPending)
       *this = input;
     else if (input.kind != kind || input.bits != bits ||
-             (InputExpression() && (input.origin != origin || input.index != index)))
+             (InputExpression() && !SameInput(input, terms)))
       kind = Kind::kUnknown;
     else
       return false;
@@ -109,70 +115,6 @@ struct Fact {
 };
 
 static_assert(sizeof(Fact) <= 16);
-
-// Normalize a separately computed index and a fused address operand alike.
-// Full-width scaling distributes over offsets in modular arithmetic. Narrow
-// extensions must see the original low bits, before any offset or scaling.
-Fact ScaleIndex(Fact value, unsigned width, bool sign, unsigned shift,
-                bool subtract = false) {
-  if (value.kind == Kind::kPending) return {};
-  if (!value.InputExpression() || shift >= 64) return {0, Kind::kUnknown};
-  if (value.kind == Kind::kInput) {
-    if (value.index.width || (width < 64 && value.bits))
-      return {0, Kind::kUnknown};
-    value.index = {value.origin, static_cast<std::uint8_t>(width), 0,
-                   width < 64 && sign, false};
-    value.kind = Kind::kIndex;
-  } else if (width < 64 || value.index.shift + shift >= 64) {
-    return {0, Kind::kUnknown};
-  }
-  value.index.shift = static_cast<std::uint8_t>(value.index.shift + shift);
-  value.index.subtract ^= subtract;
-  value.bits <<= shift;
-  if (subtract) value.bits = 0 - value.bits;
-  return value;
-}
-
-Fact IndexOperand(const Operation& op, Fact value) {
-  const auto width = op.right_extension.width;
-  return ScaleIndex(value, width ? width : 64, op.right_extension.sign,
-                    op.distance, op.op == Op::kSub || op.subtract_offset);
-}
-
-// A multiply can define a standalone index or add it to an address.
-// Long forms extend both factors but never the accumulator.
-Fact ProductAddress(const Operation& op, Fact a, Fact b, Fact sum) {
-  if (a.kind == Kind::kPending || b.kind == Kind::kPending ||
-      sum.kind == Kind::kPending)
-    return {};
-  if (a.kind == Kind::kExact && b.kind == Kind::kExact) {
-    sum.bits = ScalarTransfer::Evaluate(op, a.bits, b.bits, sum.bits);
-    return sum;
-  }
-  if (a.kind == Kind::kExact) std::swap(a, b);
-  if (b.kind != Kind::kExact ||
-      (sum.kind != Kind::kExact && sum.kind != Kind::kInput) ||
-      sum.index.width)
-    return {0, Kind::kUnknown};
-  auto stride = ScalarTransfer::RightOperand(op, b.bits);
-  bool subtract = op.op == Op::kMultiplySub;
-  if (!std::has_single_bit(stride)) {
-    stride = 0 - stride;
-    if (!std::has_single_bit(stride)) return {0, Kind::kUnknown};
-    subtract = !subtract;
-  }
-  const auto ext = op.right_extension;
-  auto term = ScaleIndex(a, ext.width ? ext.width : 64, ext.sign,
-                         std::countr_zero(stride), subtract);
-  if (term.kind != Kind::kIndex) return term;
-  if (sum.kind == Kind::kExact) {
-    term.bits += sum.bits;
-    return term;
-  }
-  sum.index = term.index;
-  sum.bits += term.bits;
-  return sum;
-}
 
 // A vector definition carries byte knowledge for one 64-bit half. Only
 // complete scalar reads may leave the vector domain.
@@ -347,9 +289,9 @@ class RegisterValues {
       if (fact.kind == Kind::kInput && read.purpose == Purpose::kFrameBase) {
         const auto& op = *flow_.graph[read.instruction].operation;
         if (op.AccessesMemory() &&
-            !(fact.index.width && op.memory.register_post_index))
+            !(fact.index && op.memory.register_post_index))
           result.address_uses.push_back(
-              {read.instruction, fact.origin, fact.bits, fact.index});
+              {read.instruction, fact.origin, fact.bits, Term(fact.index)});
       }
       auto expected = Kind::kExact;
       if (read.purpose == Purpose::kCallTarget && !calls_->fixed)
@@ -364,8 +306,86 @@ class RegisterValues {
   }
 
  private:
+  // Only symbolic indices need wide coefficients. Facts carry stable IDs,
+  // and joins compare the actual terms even when created on different paths.
+  artifact::AddressIndex Term(Id id) const {
+    return id ? terms_[id - 1] : artifact::AddressIndex{};
+  }
+
+  artifact::AddressIndex ScaledTerm(Fact value, unsigned width, bool sign,
+                                    std::uint64_t scale) const {
+    if (!value.InputExpression() || !scale) return {};
+    auto term = Term(value.index);
+    if (value.kind == Kind::kInput) {
+      if (width < 64 && (value.bits || value.index)) return {};
+      if (value.index) {
+        // i + (i << n) can be a stride when used as a subscript. Never
+        // combine different origins or a truncated second copy of i.
+        if (term.input != value.origin || term.width != 64)
+          return {};
+        ++term.coefficient;
+      } else {
+        term = {value.origin, static_cast<std::uint8_t>(width), width < 64 && sign, 1};
+      }
+    } else if (width < 64) {
+      return {};
+    }
+    term.coefficient *= scale;
+    return term.coefficient ? term : artifact::AddressIndex{};
+  }
+
+  Fact ScaleIndex(Fact value, unsigned width, bool sign, std::uint64_t scale) {
+    if (value.kind == Kind::kPending) return {};
+    if (value.kind == Kind::kIndex && width == 64 && scale == 1) return value;
+    const auto term = ScaledTerm(value, width, sign, scale);
+    if (!term.width) return {0, Kind::kUnknown};
+    value.kind = Kind::kIndex;
+    value.bits *= scale;
+    if (terms_.empty() || terms_.back() != term) {
+      if (terms_.size() >= absent) throw std::length_error("index term overflow");
+      terms_.push_back(term);
+    }
+    value.index = static_cast<Id>(terms_.size());
+    return value;
+  }
+
+  static std::uint64_t IndexScale(const Operation& op) {
+    if (op.distance >= 64) return 0;
+    const auto scale = std::uint64_t{1} << op.distance;
+    return op.op == Op::kSub || op.subtract_offset ? 0 - scale : scale;
+  }
+
+  // A multiply can define a standalone index or add it to an address.
+  // Long forms extend both factors but never the accumulator.
+  Fact ProductAddress(const Operation& op, Fact a, Fact b, Fact sum) {
+    if (a.kind == Kind::kPending || b.kind == Kind::kPending ||
+        sum.kind == Kind::kPending)
+      return {};
+    if (a.kind == Kind::kExact && b.kind == Kind::kExact) {
+      sum.bits = ScalarTransfer::Evaluate(op, a.bits, b.bits, sum.bits);
+      return sum;
+    }
+    if (a.kind == Kind::kExact) std::swap(a, b);
+    if (b.kind != Kind::kExact ||
+        (sum.kind != Kind::kExact && sum.kind != Kind::kInput) ||
+        sum.index)
+      return {0, Kind::kUnknown};
+    auto coefficient = ScalarTransfer::RightOperand(op, b.bits);
+    if (op.op == Op::kMultiplySub) coefficient = 0 - coefficient;
+    const auto ext = op.right_extension;
+    auto term = ScaleIndex(a, ext.width ? ext.width : 64, ext.sign, coefficient);
+    if (term.kind != Kind::kIndex) return term;
+    if (sum.kind == Kind::kExact) {
+      term.bits += sum.bits;
+      return term;
+    }
+    sum.index = term.index;
+    sum.bits += term.bits;
+    return sum;
+  }
+
   void ResolveOffset(std::vector<AddressUse>& uses, const Operation& op,
-                     Fact index) const {
+                     Fact index) {
     auto& base = uses.back();
     std::int64_t delta;
     if (index.kind == Kind::kExact &&
@@ -375,11 +395,16 @@ class RegisterValues {
     } else if (base.index.width) {
       // Two dynamic terms cannot be represented by a single affine index.
       uses.pop_back();
-    } else if (const auto term = IndexOperand(op, index); term.kind == Kind::kIndex) {
-      base.index = term.index;
-      base.displacement += term.bits;
+    } else {
+      // This observation is already final. Do not allocate a solver term.
+      const auto ext = op.right_extension;
+      const auto scale = IndexScale(op);
+      base.index = ScaledTerm(index, ext.width ? ext.width : 64, ext.sign, scale);
+      if (!base.index.width) return;
+      const auto offset = index.bits * scale;
+      base.displacement += offset;
       // Falling back to the physical register would count this delta twice.
-      base.folded_offset = term.bits != 0;
+      base.folded_offset = offset != 0;
     }
   }
 
@@ -774,7 +799,7 @@ class RegisterValues {
 
   // Phi inputs contribute independently. A scalar operation instead reads
   // all operands on either notification, including loss of precision.
-  Fact Evaluate(const Definition& node) const {
+  Fact Evaluate(const Definition& node) {
     const auto& op = *node.transform;
     if (node.address_delta || op.op == Op::kCall) {
       auto source = values_[uses_[node.first_use].definition].fact;
@@ -808,7 +833,7 @@ class RegisterValues {
       if (op.op == Op::kLsl) {
         if (b.kind == Kind::kPending) return {};
         if (a.InputExpression() && b.kind == Kind::kExact)
-          return ScaleIndex(a, 64, false, b.bits & 63);
+          return ScaleIndex(a, 64, false, std::uint64_t{1} << (b.bits & 63));
       } else {
         const auto sum = node.input_count == 3
                              ? values_[uses_[node.first_use + 2].definition].fact
@@ -828,7 +853,8 @@ class RegisterValues {
         const auto width = op.field.width + shift == 64 ? 64 : op.field.width;
         if (width == 64 && !shift) return value;
         if (width == 64 || width == 32 || width == 16 || width == 8)
-          return ScaleIndex(value, width, op.op == Op::kSignedField, shift);
+          return ScaleIndex(value, width, op.op == Op::kSignedField,
+                            std::uint64_t{1} << shift);
       }
     }
     if (flow_.track_inputs && !node.flag_set && op.bits == 64 &&
@@ -849,15 +875,17 @@ class RegisterValues {
             (!op.right_extension.width || op.right_extension.width == 64)) {
           auto result = index;
           if (base.kind == Kind::kIndex) {
-            if (result.index.width) return {0, Kind::kUnknown};
+            if (result.index) return {0, Kind::kUnknown};
             result.index = base.index;
           }
           result.bits += base.bits;
           return result;
         }
-        if (op.shift != Shift::kLeft || base.kind != Kind::kInput || base.index.width)
+        if (op.shift != Shift::kLeft || base.kind != Kind::kInput || base.index)
           return {0, Kind::kUnknown};
-        const auto term = IndexOperand(op, index);
+        const auto ext = op.right_extension;
+        const auto term = ScaleIndex(index, ext.width ? ext.width : 64, ext.sign,
+                                     IndexScale(op));
         if (term.kind != Kind::kIndex) return {0, Kind::kUnknown};
         base.index = term.index;
         base.bits += term.bits;
@@ -966,7 +994,7 @@ class RegisterValues {
             if (!yes) return b;
             if (!no) return a;
             if (a.kind == Kind::kPending || b.kind == Kind::kPending) return {};
-            b.Merge(a, false, false);
+            b.Merge(a, false, false, terms_);
             return b;
           }
         }
@@ -1069,7 +1097,7 @@ class RegisterValues {
         [&](Id id) { return values_[id].fact.kind != Kind::kPending; },
         [&](Id id, Fact input) {
           return values_[id].fact.Merge(input, values_[id].flag_set,
-                                        values_[id].vector);
+                                        values_[id].vector, terms_);
         },
         [&](Id source, std::span<const Id> row, const auto& offer) {
           Id previous = absent;
@@ -1102,6 +1130,7 @@ class RegisterValues {
   std::pmr::vector<Phi> phis_{&memory_};
   std::pmr::vector<Use> uses_{&memory_};
   std::pmr::vector<Read> reads_{&memory_};
+  std::pmr::vector<artifact::AddressIndex> terms_{&memory_};
 };
 
 // This projection keeps the identity of each write, even a move or a
