@@ -164,29 +164,36 @@ std::optional<int> TryNative(const corpus::AbcFile& file,
               }
               row["address_inputs"] = std::move(inputs);
             }
+            auto address = [](const auto& use) {
+              Json item = {{"base_register", use.base},
+                           {"displacement", use.displacement}};
+              if (const auto index = use.index; index.width) {
+                item["index_register"] = index.input;
+                item["index_bits"] = index.width;
+                item["sign_extend"] = index.sign;
+                item["subtract"] = index.subtract;
+                item["stride_bytes"] = index.Stride();
+              }
+              return item;
+            };
             if (!source->address_fields.empty()) {
               auto fields = Json::array();
-              for (const auto& field : source->address_fields)
-                fields.push_back({{"base_register", field.base},
-                                  {"displacement", field.displacement},
-                                  {"bits", field.bits},
-                                  {"loads", field.loads},
-                                  {"stores", field.stores}});
+              for (const auto& field : source->address_fields) {
+                auto item = address(field);
+                item["bits"] = field.bits;
+                item["loads"] = field.loads;
+                item["stores"] = field.stores;
+                fields.push_back(std::move(item));
+              }
               row["address_fields"] = std::move(fields);
             }
             if (!source->indexed_accesses.empty()) {
               auto sites = Json::array();
               for (const auto& use : source->indexed_accesses) {
-                const auto index = use.index;
-                sites.push_back({{"offset", use.offset},
-                                 {"base_register", use.base},
-                                 {"displacement", use.displacement},
-                                 {"index_register", index.input},
-                                 {"index_bits", index.width},
-                                 {"sign_extend", index.sign},
-                                 {"subtract", index.subtract},
-                                 {"stride_bytes", std::uint64_t{1} << index.shift},
-                                 {"element_bits", use.element_bits}});
+                auto item = address(use);
+                item["offset"] = use.offset;
+                item["element_bits"] = use.element_bits;
+                sites.push_back(std::move(item));
               }
               row["indexed_accesses"] = std::move(sites);
             }

@@ -48,6 +48,9 @@ struct AddressIndex {
   std::uint8_t input = 0, width = 0, shift = 0;
   bool sign = false, subtract = false;
   bool operator==(const AddressIndex&) const = default;
+  constexpr std::uint64_t Stride() const {
+    return width && shift < 64 ? std::uint64_t{1} << shift : 0;
+  }
 };
 // Distinct stable byte ranges relative to one entry value. These are
 // observations, not a declaration of object bounds or alias freedom.
@@ -55,6 +58,7 @@ struct AddressField {
   unsigned base, bits;
   std::int64_t displacement;
   std::size_t loads, stores;
+  AddressIndex index{};
 };
 struct IndexedAccess {
   std::size_t offset;

@@ -4,7 +4,7 @@
 #include "abcd/native/control_layout.h"
 
 #include <algorithm>
-#include <bit>
+#include <array>
 #include <utility>
 
 namespace abcd::native {
@@ -74,16 +74,33 @@ void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
     unsigned base;
     bool scalar, load;
   };
-  auto eligible = layout.addresses.Registers() & ~layout.addresses.indexed;
+  auto eligible = layout.addresses.Registers();
+  std::array<artifact::AddressIndex, 32> terms{};
+  std::uint32_t seen = 0;
   std::vector<Access> accesses;
-  auto observe = [&](const Operation& op, unsigned base, std::uint64_t delta) {
-    if (base >= 32 || !(eligible & (std::uint32_t{1} << base))) return;
+  auto observe = [&](const Operation& op, unsigned base, std::uint64_t delta,
+                     artifact::AddressIndex term) {
+    if (base >= terms.size()) return;
+    const auto bit = std::uint32_t{1} << base;
+    if (!(eligible & bit)) return;
     const auto& memory = op.memory;
-    if (memory.mode != AddressMode::kPostIndex) delta += op.displacement;
-    const auto range = ir::MemoryRange::Project(
-        std::bit_cast<std::int64_t>(delta), op.TransferSequence());
-    if (!range) {
-      eligible &= ~(std::uint32_t{1} << base);
+    // Keep one coordinate system per origin. Missing physical indices and
+    // mixed terms cannot be treated as a displacement of the same element.
+    if ((memory.Indexed() && !term.width) ||
+        (term.width && (term.input >= 32 ||
+                        !(layout.index_inputs & (std::uint32_t{1} << term.input)))) ||
+        ((seen & bit) && terms[base] != term)) {
+      eligible &= ~bit;
+      return;
+    }
+    terms[base] = term;
+    seen |= bit;
+    const auto range = ir::MemoryRange::Project(op.AccessDisplacement(delta),
+                                                op.TransferSequence());
+    if (!range ||
+        (term.width && (range->begin < 0 ||
+                        static_cast<std::uint64_t>(range->end) > term.Stride()))) {
+      eligible &= ~bit;
       return;
     }
     const bool scalar = op.GeneralData() && !memory.pair && !memory.exclusive &&
@@ -93,18 +110,13 @@ void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
     accesses.push_back({*range, base, scalar, op.op == Op::kLoad});
   };
   if (derived) {
-    for (const auto& use : layout.address_uses) {
-      // A split index outside the ABI cannot be named, but can alias fields.
-      if (use.index.width)
-        eligible &= ~(std::uint32_t{1} << use.input);
-      else
-        observe(*graph[use.site].operation, use.input, use.displacement);
-    }
+    for (const auto& use : layout.address_uses)
+      observe(*graph[use.site].operation, use.input, use.displacement, use.index);
   } else {
     for (const auto& point : graph)
       if (const auto& op = point.operation;
           op && op->AccessesMemory() && op->ReadsAddressBase())
-        observe(*op, op->left, 0);
+        observe(*op, op->left, 0, {});
   }
   if (accesses.size() < 2 || !eligible) return;
   std::ranges::sort(accesses, {}, [](const Access& use) {
@@ -133,7 +145,7 @@ void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
       }
       if (valid)
         fields.push_back({base, unsigned(range.end - range.begin) * 8,
-                          range.begin, loads, next - loads});
+                          range.begin, loads, next - loads, terms[base]});
       group = group.subspan(next);
     }
     if (fields.size() == before + 1) fields.pop_back();

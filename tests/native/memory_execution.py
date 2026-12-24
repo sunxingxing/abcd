@@ -414,6 +414,22 @@ def execute():
         "ldr w0,[x3]\nldar w1,[x3]\nldr w1,[x3,#8]",
         "ldr x0,[x3]\nldr w1,[x3]\nldrh w1,[x3,#8]\nldrb w0,[x3,#10]",
     ])
+    element_start = len(bodies)
+    # X2 is one on entry. Distinguish static origin proofs from accidental
+    # runtime agreement of extension modes, base values and offsets.
+    bodies.extend([
+        "add x8,x3,x2,lsl #3\nstr w1,[x8,#4]\nldr w0,[x8]\nldr w1,[x8,#4]",
+        "add x8,x3,w2,sxtw #3\nmov x2,#0\nstr w1,[x8,#4]\nldr w0,[x8]\nldr w1,[x8,#4]",
+        "sub x8,x3,x2,lsl #3\nstr w1,[x8,#4]\nldr w0,[x8]\nldr w1,[x8,#4]",
+        "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldrh w1,[x8,#4]\nldrh w2,[x8,#6]",
+        "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x8,#4]\nldrb w2,[x8,#8]",
+        "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x8,#4]\nldurh w2,[x8,#7]",
+        "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x8,#4]\nldrb w2,[x3]",
+        "add x8,x3,w2,sxtw #3\nadd x9,x3,w2,uxtw #3\nldr w0,[x8]\nldr w1,[x9,#4]",
+        "add x8,x3,x2,lsl #3\nsub x9,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x9,#4]",
+        "add x8,x3,x2,lsl #3\nadd x9,x3,x2,lsl #2\nldr w0,[x8]\nldr w1,[x9,#4]",
+        "add x8,x3,x2,lsl #3\nldr w0,[x8]\nldr w1,[x8,#4]\nldur w2,[x8,#1]",
+    ])
     cleared = len(bodies)
     for reg in ("w", "x"):
         for op in ("stxp", "stlxp"):
@@ -469,7 +485,7 @@ def execute():
     def field(offset, bits, stores=0):
         return dict(base_register=3, displacement=offset, bits=bits,
                     loads=1, stores=stores)
-    for i in range(field_start, cleared):
+    for i in range(field_start, element_start):
         row = rows[i]
         text = (root/"memory-out"/row["source"]).read_text()
         if i < field_start + 4:
@@ -478,10 +494,25 @@ def execute():
             assert text.index("store_le<32>") < text.index("load_le<32>"), text
         elif i == field_start + 4:
             assert "address_fields" not in row and "load_le<32>(s.x8," in text, text
-        elif i == cleared - 1:
+        elif i == element_start - 1:
             assert row.get("address_fields") == [field(8,16),field(10,8)], row
         else:
             assert "address_fields" not in row and "field3_at_" not in text, row
+    for case, row in enumerate(rows[element_start:cleared]):
+        text = (root/"memory-out"/row["source"]).read_text()
+        if case >= 4:
+            assert "address_fields" not in row and "element3_address" not in text, row
+            continue
+        term = dict(index_register=2, index_bits=32 if case == 1 else 64,
+                    sign_extend=case == 1, subtract=case == 2, stride_bytes=8)
+        offsets = [field(0,32), field(4,32,1)] if case < 3 else [
+            field(0,32), field(4,16), field(6,16)]
+        assert row.get("address_fields") == [dict(x, **term) for x in offsets], row
+        assert text.count("const u64 element3_address = ") == 1, text
+        assert "load_le<32>(element3_address," in text, text
+        if case < 3:
+            assert text.count("field3_at_4_address") == 3, text
+            assert "field3_at_4_address = element3_address + 4ull;" in text, text
     def address(reg, read=False, write=False, indexed=False):
         return dict(register=reg, read=read, write=write, indexed=indexed)
     expected_addresses = [

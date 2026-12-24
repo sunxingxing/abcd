@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <bit>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -416,6 +417,12 @@ struct Operation {
   // For register offsets, right is instead the index. Extend it to 64 bits
   // using right_extension before scaling by 2^distance.
   MemoryAccess memory{};
+  // Constant part of the effective address in machine arithmetic.
+  // A post-index displacement updates the base only after the transfer.
+  std::int64_t AccessDisplacement(std::uint64_t origin = 0) const {
+    if (memory.mode != AddressMode::kPostIndex) origin += displacement;
+    return std::bit_cast<std::int64_t>(origin);
+  }
   ir::MemorySequence TransferSequence() const {
     if (!AccessesMemory()) return {};
     if (memory.layout != StructureLayout::kNone)
