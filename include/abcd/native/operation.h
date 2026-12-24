@@ -75,6 +75,7 @@ enum class Op {
   kHalvingSubtract,
   kAbsoluteDifference,
   kAccumulateAbsoluteDifference,
+  kAccumulateSum,
   kSaturatingAdd,
   kSaturatingSubtract,
   kMultiply,
@@ -158,7 +159,10 @@ enum class LanePattern : std::uint8_t {
   kPairs,
   kReduction,
   kTreeReduction,
-  kWiden
+  kWiden,
+  kWidenRight,
+  kWidenPairs,
+  kNarrowHigh
 };
 enum class RegisterView : std::uint8_t {
   kGeneral,

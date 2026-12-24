@@ -13,6 +13,8 @@ import elf_cli as cli
 
 
 def operations():
+    for source in (0,1):
+        yield f"addp d0,v{source}.2d"
     for shape in ("8b", "16b", "4h", "8h", "2s", "4s", "2d"):
         opcodes = "add sub cmeq cmgt cmge cmhi cmhs cmtst"
         opcodes += " zip1 zip2 uzp1 uzp2 trn1 trn2 addp sqadd uqadd sqsub uqsub"
@@ -48,6 +50,16 @@ def operations():
             for suffix, target in (("",lower),("2",upper)):
                 for source in (0,1):
                     yield f"{opcode}{suffix} v0.{target},v{source}.{wide}"
+        for suffix, narrow in (("",lower),("2",upper)):
+            for n,m in ((1,2),(0,2),(1,0),(0,0)):
+                for opcode in ("addhn","subhn","raddhn","rsubhn"):
+                    yield f"{opcode}{suffix} v0.{narrow},v{n}.{wide},v{m}.{wide}"
+                for opcode in ("saddw","ssubw","uaddw","usubw"):
+                    yield f"{opcode}{suffix} v0.{wide},v{n}.{wide},v{m}.{narrow}"
+        for narrow, target in ((lower,str(int(wide[:-1])//2)+wide[-1]),(upper,wide)):
+            for opcode in ("saddlp","uaddlp","sadalp","uadalp"):
+                for source in (0,1):
+                    yield f"{opcode} v0.{target},v{source}.{narrow}"
         for kind in "su":
             for operation in ("addl","subl","mull","mlal","mlsl","abdl","abal"):
                 for suffix, source in (("",lower),("2",upper)):
@@ -247,6 +259,14 @@ int main() {
         "reserved_ext": (".inst 0x2e024020", "unknown_encoding"),
         "reserved_reduce": (".inst 0x0eb1b820", "unknown_encoding"),
         "reserved_wide": (".inst 0x0ee20020", "unknown_encoding"),
+        "reserved_pair_sum": (".inst 0x5eb1b820", "unknown_encoding"),
+        "reserved_widen_pair": (".inst 0x4ee02820", "unknown_encoding"),
+        "reserved_add_high": (".inst 0x4ee24020", "unknown_encoding"),
+        "reserved_sub_wide": (".inst 0x6ee23020", "unknown_encoding"),
+        "dirty_pair": ("sadalp v10.2d,v1.4s", "preserved_register_modified"),
+        "dirty_wide_left": ("usubw2 v11.8h,v2.8h,v1.16b", "preserved_register_modified"),
+        "high_only": ("raddhn2 v8.16b,v8.8h,v2.8h", None),
+        "dirty_low": ("rsubhn v8.2s,v8.2d,v2.2d", "preserved_register_modified"),
         "dirty_reduce": ("addv b15,v0.8b", "preserved_register_modified"),
         "dirty_wide": ("smull2 v10.2d,v1.4s,v2.4s", "preserved_register_modified"),
         "narrow_high": ("sqxtn2 v8.16b,v1.8h", None),

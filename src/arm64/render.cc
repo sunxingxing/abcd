@@ -219,6 +219,10 @@ string PackedExpression(const Operation& op) {
            ", false>(s, a, b, c)";
   } else
     switch (op.op) {
+      case Op::kAccumulateSum:
+        third = true;
+        expr = "c + a + b";
+        break;
       case Op::kAdd:
         expr = "a + b";
         break;
@@ -315,11 +319,27 @@ string PackedExpression(const Operation& op) {
     case native::LanePattern::kPairs:
       helper = "PairLanes";
       break;
+    case native::LanePattern::kNarrowHigh:
+      return WriteVector(op.data_view, op.dst,
+                         "abcd::native::NarrowHigh<" + to_string(element) +
+                             (op.round_shift ? ", true" : ", false") +
+                             ">([](auto a, auto b) { return " + expr + "; }, " +
+                             sources + ")");
+    case native::LanePattern::kWidenPairs:
+      helper = "WidenPairs";
+      parameters = to_string(op.bits) + ", " +
+                   to_string(op.input_element_bits) +
+                   (op.unsigned_integer ? ", true" : ", false");
+      inputs = reg(op.left) + (third ? ", " + reg(op.extra) : "");
+      break;
+    case native::LanePattern::kWidenRight:
     case native::LanePattern::kWiden:
       helper = "WidenLanes";
       parameters = to_string(op.input_element_bits) +
                    (op.unsigned_integer ? ", true" : ", false") +
                    (op.upper_half ? ", true" : ", false");
+      if (op.lane_pattern == native::LanePattern::kWidenRight)
+        parameters += ", true";
       break;
     case native::LanePattern::kTreeReduction:
       helper = "TreeReduceLanes";
