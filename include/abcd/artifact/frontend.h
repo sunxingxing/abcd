@@ -42,14 +42,17 @@ struct AddressInputs {
   std::uint32_t reads = 0, writes = 0, indexed = 0;
   std::uint32_t Registers() const { return reads | writes; }
 };
-// The observed address is base + displacement +/- (extend(index) << shift).
+// Observed address = base + displacement + extend(index) * coefficient.
 // Width zero denotes no dynamic term. All arithmetic is machine-width.
 struct AddressIndex {
-  std::uint8_t input = 0, width = 0, shift = 0;
-  bool sign = false, subtract = false;
+  std::uint8_t input = 0, width = 0;
+  bool sign = false;
+  std::uint64_t coefficient = 0;
   bool operator==(const AddressIndex&) const = default;
+  // The high bit alone is its own additive inverse. Prefer positive there.
+  constexpr bool Subtract() const { return coefficient > (std::uint64_t{1} << 63); }
   constexpr std::uint64_t Stride() const {
-    return width && shift < 64 ? std::uint64_t{1} << shift : 0;
+    return Subtract() ? 0 - coefficient : coefficient;
   }
 };
 // Distinct stable byte ranges relative to one entry value. These are

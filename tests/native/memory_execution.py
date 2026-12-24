@@ -582,9 +582,40 @@ def execute():
          1, (8, 0, 64, False, False, 8)),
         ("mov x9,#8\nadd x8,x2,#1\nmadd x8,x8,x9,x3\nstr x0,[x8]",
          0, (12, 8, 64, False, False, 8)),
-        ("mov x9,#3\nmadd x8,x2,x9,x3\nstr x0,[x8]", 1, None),
+        ("mov x9,#3\nmadd x8,x2,x9,x3\nstr x0,[x8]", 1, (8, 0, 64, False, False, 3)),
         ("madd x8,x2,x1,x3\nstr x0,[x8]", 0, None),
         ("mov x9,#8\nadd x8,x3,x2,lsl #3\nmadd x8,x2,x9,x8\nstr x0,[x8]", 0, None),
+    ])
+    # A stride need not be a power of two. Keep the full coefficient
+    # through widening, subtraction, modulo arithmetic and joins.
+    indexed.extend([
+        ("mov x9,#12\nmadd x8,x2,x9,x3\nstr x0,[x8]", 1, (8, 0, 64, False, False, 12)),
+        ("mov x9,#0x100000000\nadd x9,x9,#12\nmadd x8,x2,x9,x3\nstr x0,[x8]",
+         0, (12, 0, 64, False, False, 0x10000000c)),
+        ("mov x9,#0x8000000000000000\nmadd x8,x2,x9,x3\nstr x0,[x8]",
+         2, (8, 0, 64, False, False, 1 << 63)),
+        ("mov x9,#0x8000000000000000\nadd x9,x9,#3\nmul x8,x2,x9\n"
+         "add x8,x3,x8,lsl #2\nstr x0,[x8]", 1, (16, 0, 64, False, False, 12)),
+        ("mov x9,#24\nmsub x8,x9,x2,x3\nstr x0,[x8]", 0, (8, 0, 64, False, True, 24)),
+        ("mov w9,#-12\nsmaddl x8,w2,w9,x3\nstr x0,[x8]",
+         0xffffffff, (8, 0, 32, True, True, 12)),
+        ("mov w9,#12\numaddl x8,w2,w9,x3\nstr x0,[x8]",
+         0x100000001, (8, 0, 32, False, False, 12)),
+        ("add x8,x2,x2,lsl #1\nadd x8,x3,x8,lsl #2\nstr x0,[x8]",
+         1, (8, 0, 64, False, False, 12)),
+        ("add x8,x2,x2,lsl #1\nstr x0,[x3,x8,lsl #3]",
+         1, (4, 0, 64, False, False, 24)),
+        ("sub x8,x2,x2,lsl #2\nadd x8,x3,x8,lsl #2\nstr x0,[x8]",
+         1, (8, 0, 64, False, True, 12)),
+        ("mov x9,#3\nadd x8,x2,#1\nmul x8,x8,x9\nadd x8,x3,x8,lsl #2\nstr x0,[x8]",
+         0xffffffffffffffff, (16, 12, 64, False, False, 12)),
+        ("cbz x0,1f\nmov x9,#12\nmadd x8,x2,x9,x3\nb 2f\n"
+         "1: add x8,x2,x2,lsl #1\nadd x8,x3,x8,lsl #2\n2: str x0,[x8]",
+         1, (24, 0, 64, False, False, 12)),
+        ("cbz x0,1f\nmov x9,#12\nb 2f\n1: mov x9,#20\n2: madd x8,x2,x9,x3\nstr x0,[x8]",
+         1, None),
+        ("mov x9,#0\nmadd x8,x2,x9,x3\nstr x0,[x8]", 1, None),
+        ("add x8,x2,w2,sxtw #1\nstr x0,[x3,x8,lsl #3]", 1, None),
     ])
     bodies.extend(body for body, _, _ in indexed)
     for suffix, reg in (("b","w"), ("h","w"), ("","w"), ("","x")):
@@ -658,6 +689,11 @@ def execute():
         "ldr w0,[x3]\nldar w1,[x3]\nldr w1,[x3,#8]",
         "ldr x0,[x3]\nldr w1,[x3]\nldrh w1,[x3,#8]\nldrb w0,[x3,#10]",
     ])
+    record_start = len(bodies)
+    for calculate in ("mov x9,#12\nmadd x8,x2,x9,x3",
+                      "add x8,x2,x2,lsl #1\nadd x8,x3,x8,lsl #2"):
+        bodies.append(calculate+"\nstr w1,[x8,#8]\nldr x0,[x8]\nldr w1,[x8,#8]")
+    bodies.append("mov x9,#12\nmadd x8,x2,x9,x3\nldr x0,[x8]\nldr x1,[x8,#8]")
     element_start = len(bodies)
     # X2 is one on entry. Distinguish static origin proofs from accidental
     # runtime agreement of extension modes, base values and offsets.
@@ -741,7 +777,7 @@ def execute():
         text = check_slots(i, [])
         assert "address_fields" not in rows[i], rows[i]
         assert "store_le<32>(" + ("s.x8 + " if i == field_start-1 else "address3 + ") in text, text
-    for i in range(field_start, element_start):
+    for i in range(field_start, record_start):
         row = rows[i]
         text = (root/"memory-out"/row["source"]).read_text()
         if i < field_start + 4:
@@ -750,10 +786,18 @@ def execute():
             assert text.index("store_le<32>") < text.index("load_le<32>"), text
         elif i == field_start + 4:
             assert "address_fields" not in row and "load_le<32>(s.x8," in text, text
-        elif i == element_start - 1:
+        elif i == record_start - 1:
             assert row.get("address_fields") == [field(8,16),field(10,8)], row
         else:
             assert "address_fields" not in row and "field3_at_" not in text, row
+    term = dict(index_register=2, index_bits=64, sign_extend=False,
+                subtract=False, stride_bytes=12)
+    for row in rows[record_start:element_start-1]:
+        fields = [field(0,64),field(8,32,1)]
+        assert row.get("address_fields") == [dict(item, **term) for item in fields], row
+        text = (root/"memory-out"/row["source"]).read_text()
+        assert text.count("field3_at_8_address") == 3 and "index2 * 12ull" in text, text
+    assert "address_fields" not in rows[element_start-1]  # Extends past byte 12.
     for case, row in enumerate(rows[element_start:cleared]):
         text = (root/"memory-out"/row["source"]).read_text()
         if case >= 4:
@@ -808,7 +852,7 @@ def execute():
             offset=offset, displacement=displacement, base_register=3,
             index_register=2, index_bits=width, sign_extend=sign,
             subtract=subtract, stride_bytes=stride, element_bits=64)], (body,row)
-        assert "const u64 index2 = s.x2;" in text and " * 8ull" in text, text
+        assert "const u64 index2 = s.x2;" in text and f" * {stride}ull" in text, text
         assert text.count("s.store_le<64>(") == 1, text
     folded = check_slots(address_start+17, [])
     assert "load_le<64>(address3," in folded, folded

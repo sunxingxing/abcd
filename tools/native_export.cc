@@ -171,7 +171,7 @@ std::optional<int> TryNative(const corpus::AbcFile& file,
                 item["index_register"] = index.input;
                 item["index_bits"] = index.width;
                 item["sign_extend"] = index.sign;
-                item["subtract"] = index.subtract;
+                item["subtract"] = index.Subtract();
                 item["stride_bytes"] = index.Stride();
               }
               return item;
