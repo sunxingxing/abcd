@@ -255,9 +255,16 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   const bool select = (w & 0xff200c00u) == 0x1e200c00u;
   const bool absolute = (w & 0xff3ffc00u) == 0x1e20c000u;
   const bool negate = (w & 0xff3ffc00u) == 0x1e214000u;
-  const bool extremum = (w & 0xff20cc00u) == 0x1e204800u;
-  if (type != 2 &&
-      (compare || conditional || select || absolute || negate || extremum)) {
+  constexpr Op binary_ops[] = {
+      Op::kFloatMultiply,  Op::kFloatDivide,    Op::kFloatAdd,
+      Op::kFloatSubtract,  Op::kFloatMax,       Op::kFloatMin,
+      Op::kFloatMaxNumber, Op::kFloatMinNumber, Op::kFloatNegatedMultiply};
+  const unsigned opcode = (w >> 12) & 15;
+  const bool square_root = (w & 0xff3ffc00u) == 0x1e21c000u;
+  const bool binary =
+      (w & 0xff200c00u) == 0x1e200800u && opcode < std::size(binary_ops);
+  if (type != 2 && (compare || conditional || select || absolute || negate ||
+                    square_root || binary)) {
     if (type == 3 && !features.fp16) return fail("requires_fp16");
     op.bits = scalar_bits;
     op.left_view = RegisterView::kVectorLow;
@@ -272,14 +279,11 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
       if (conditional) op.fallback_flags = w & 15;
     } else {
       op.data_view = RegisterView::kVectorLow;
-      if (extremum) {
-        constexpr Op choices[] = {Op::kFloatMax, Op::kFloatMin,
-                                  Op::kFloatMaxNumber, Op::kFloatMinNumber};
-        op.op = choices[(w >> 12) & 3];
-      } else
-        op.op = select     ? Op::kFloatSelect
-                : absolute ? Op::kFloatAbs
-                           : Op::kFloatNegate;
+      op.op = square_root ? Op::kFloatSquareRoot
+              : binary    ? binary_ops[opcode]
+              : select    ? Op::kFloatSelect
+              : absolute  ? Op::kFloatAbs
+                          : Op::kFloatNegate;
     }
     return op;
   }

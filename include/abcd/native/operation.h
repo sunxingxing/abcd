@@ -94,7 +94,13 @@ enum class Op {
   kFloatMax,
   kFloatMin,
   kFloatMaxNumber,
-  kFloatMinNumber
+  kFloatMinNumber,
+  kFloatSquareRoot,
+  kFloatMultiply,
+  kFloatDivide,
+  kFloatAdd,
+  kFloatSubtract,
+  kFloatNegatedMultiply
 };
 enum class RegisterView : std::uint8_t { kGeneral, kVectorLow, kVectorHigh };
 enum class Shift { kLeft, kRight, kArithmetic, kRotate };
