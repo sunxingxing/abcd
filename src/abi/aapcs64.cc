@@ -37,6 +37,7 @@ void Aapcs64::State::UpdateIndices(const native::Operation& op,
                                    const native::RegisterRoles& roles) {
   auto forget = [&](unsigned id) { known &= ~(std::uint32_t{1} << id); };
   if (op.memory.Writeback() && !op.memory.stack) forget(op.left);
+  if (op.ConditionalStore()) forget(op.memory.status);
   if (op.op == Op::kStore || op.op == Op::kAdjustStack) return;
   if (op.memory.pair) forget(op.memory.second);
   if (op.dst == roles.zero) return;
@@ -187,7 +188,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (state.dirty) return "unrestored_register";
     return {};
   }
-  if (op.op == Op::kNop || native::Branch(op.op)) return {};
+  if (op.op == Op::kNop || op.op == Op::kClearExclusive ||
+      native::Branch(op.op))
+    return {};
   if (op.op == Op::kStackAddress && op.dst != roles.frame)
     return "stack_pointer_operand";
   const auto& access = op.memory;
@@ -255,13 +258,16 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
         }
       };
       // Neither a computed value nor a conditional write establishes a save.
-      if (!atomic) {
+      if (!atomic && !op.ConditionalStore()) {
         save(op.dst, location.start);
         if (access.pair) save(access.second, location.start + access.bits / 8);
       }
     }
   }
-  if (op.op != Op::kStore && op.op != Op::kAdjustStack) {
+  if (op.ConditionalStore()) {
+    if (auto error = write(access.status, 0, false); !error.empty())
+      return error;
+  } else if (op.op != Op::kStore && op.op != Op::kAdjustStack) {
     if (auto error = write(op.dst, location.start, op.op == Op::kLoad);
         !error.empty())
       return error;

@@ -230,6 +230,33 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   }
   Operation op{Op::kNop, bits, d, n, m, a};
   using native::MemoryOrder;
+  if ((w & 0xfffff0ff) == 0xd503305f) {
+    op.op = Op::kClearExclusive;
+    op.value = (w >> 8) & 15;
+    return op;
+  }
+  const bool exclusive_pair = (w & 0xbfa00000) == 0x88200000;
+  if (exclusive_pair || (w & 0x3fa07c00) == 0x08007c00) {
+    const bool load = w & (1u << 22);
+    if (load && m != kRegisters.zero) return fail("reserved_exclusive_status");
+    if (load && exclusive_pair && d == a)
+      return fail("duplicate_load_destination");
+    if (!load && (m == d || (exclusive_pair && m == a) ||
+                  (n != kRegisters.zero && m == n)))
+      return fail("overlapping_exclusive_status");
+    op.op = load ? Op::kLoad : Op::kStore;
+    op.bits = (w >> 30) == 3 ? 64 : 32;
+    auto& access = op.memory;
+    access.bits = static_cast<std::uint8_t>(8u << (w >> 30));
+    access.stack = n == kRegisters.zero;
+    access.exclusive = true;
+    access.pair = exclusive_pair;
+    if (exclusive_pair) access.second = static_cast<std::uint8_t>(a);
+    if (!load) access.status = static_cast<std::uint8_t>(m);
+    if (w & 0x8000)
+      access.order = load ? MemoryOrder::kAcquire : MemoryOrder::kRelease;
+    return op;
+  }
   const bool pair_exchange = (w & 0xbfa07c00) == 0x08207c00;
   const bool compare_exchange = pair_exchange || (w & 0x3fa07c00) == 0x08a07c00;
   const auto action = (w >> 12) & 15;

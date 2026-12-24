@@ -113,10 +113,33 @@ def execute():
         ("stp x0,x1,[sp,#-16]!\nmov x2,#99\nmov x3,#55\ncaspal x0,x1,x2,x3,[sp]\nldp x0,x1,[sp],#16\nmov x3,x4","CompareExchange","_pair_acquire_release"),
     ])
     bodies.extend(body for body,_,_ in atomics)
+    first_exclusive=len(bodies)
+    exclusive=[]
+    for acquire,release in (("",""),("a",""),("","l"),("a","l")):
+        for suffix,reg in (("b","w"),("h","w"),("","w"),("","x")):
+            body=(f"str x1,[x3]\n1: ld{acquire}xr{suffix} {reg}0,[x3]\n"
+                  f"add {reg}0,{reg}0,#1\nst{release}xr{suffix} w2,{reg}0,[x3]\ncbnz w2,1b")
+            exclusive.append((body,acquire,release,False))
+        for reg in ("w","x"):
+            body=(f"stp {reg}0,{reg}1,[x3]\n1: ld{acquire}xp {reg}0,{reg}1,[x3]\n"
+                  f"add {reg}1,{reg}1,#1\nst{release}xp w2,{reg}1,{reg}0,[x3]\ncbnz w2,1b")
+            exclusive.append((body,acquire,release,True))
+    bodies.extend(body for body,_,_,_ in exclusive)
+    bodies.extend(["str x1,[x3]\nldxr x0,[x3]\nclrex #3\nstxr w2,x1,[x3]",
+                   "ldaxr xzr,[x3]\nstlxr wzr,x1,[x3]",
+                   "ldxp x0,x1,[x3]\nclrex\nstxp w2,x0,x1,[x3]",
+                   "sub sp,sp,#16\nstr x0,[sp]\nldxr x0,[sp]\nstxr w2,x1,[sp]\nldr x0,[sp]\nadd sp,sp,#16"])
     root = cli.root
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
     cli.assemble("memory", program,"armv8.4-a")
     rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse")
+    for index,(body,acquire,release,pair) in enumerate(exclusive,first_exclusive):
+        text = (root/"memory-out"/rows[index]["source"]).read_text()
+        shape="_pair" if pair else ""
+        load="s.load_exclusive"+shape+("_acquire" if acquire else "")+"_le"
+        store="s.store_exclusive"+shape+("_release" if release else "")+"_le"
+        assert text.index("do {") < text.index(load) < text.index(store) < text.index("} while ("), text
+        assert "goto " not in text and "s.x2 = u32(" in text
     for index,(body,action,order) in enumerate(atomics,first_atomic):
         text = (root/"memory-out"/rows[index]["source"]).read_text()
         assert text.count("s.atomic")==1 and f"s.atomic{order}_le<" in text, (body,text)
@@ -171,6 +194,7 @@ int main(){
     auto trap=[](Procedure run, int ordinal) {
         RegisterState s;
         s.fault=ordinal;
+        s.x2=~0ull;
         try {run(s);} catch(int){return s;}
         std::abort();
     };
@@ -182,6 +206,12 @@ int main(){
     if(trap(function_9,1).accesses!=2) return 5;
     if(!trap(function_""" + str(tag_probe) + """,0).last_tag_check) return 6;
     if(trap(function_0,0).last_tag_check) return 7;
+    RegisterState retry;
+    retry.lose_once=true;
+    function_""" + str(first_exclusive) + """(retry);
+    if(retry.x0!=0xf0 || retry.x2 || retry.accesses!=4 || retry.memory[16]!=0xf0) return 11;
+    auto interrupted=trap(function_""" + str(first_exclusive) + """,2);
+    if(interrupted.memory[16]!=0xef || interrupted.x0!=0xf0 || interrupted.x2!=~0ull) return 12;
     auto failed = trap(function_""" + str(first_ordered) + """,1);
     auto pair_fault=trap(function_""" + str(first_pair) + """,2);
     if(pair_fault.x0!=RegisterState{}.x0 || pair_fault.x1!=RegisterState{}.x1 ||
@@ -201,6 +231,11 @@ int main(){
         assert expected[region] == actual[region], body
     print("Memory differential:", len(bodies), "functions")
     cases = {
+        "overlap_second": ".inst 0xc8210400",
+        "duplicate_pair": ".inst 0xc87f0060",
+        "exclusive_status": "stxr w19,x1,[x0]",
+        "exclusive_index": "sub sp,sp,#16\nmov x2,#0\nstxr w2,x1,[sp]\nldr x0,[sp,x2]\nadd sp,sp,#16",
+        "exclusive_slot": "str x19,[sp,#-16]!\nmov x19,x0\nstxr w2,x1,[sp]\nldr x19,[sp],#16",
         "pair_slot": "sub sp,sp,#16\nstr x19,[sp,#8]\nmov x19,x0\ncasp x0,x1,x2,x3,[sp]\nldr x19,[sp,#8]\nadd sp,sp,#16",
         "pair_index": "sub sp,sp,#16\nmov x1,#0\ncasp x0,x1,x2,x3,[sp]\nldr x0,[sp,x1]\nadd sp,sp,#16",
         "pair_link": "casp x30,xzr,x2,x3,[x4]",
@@ -231,6 +266,11 @@ ret
     paths={r["symbol"]:r for r in cli.export("atomic_paths.o","atomic-out",3,profile="arm64+lse")}
     for name in ("overwrite","conditional","not_a_save","dirty"):
         assert paths[name]["refused"]=="preserved_register_modified",paths[name]
+    assert paths["overlap_second"]["refused"]=="overlapping_exclusive_status"
+    assert paths["duplicate_pair"]["refused"]=="duplicate_load_destination"
+    assert paths["exclusive_status"]["refused"]=="preserved_register_modified"
+    assert paths["exclusive_index"]["refused"]=="unproven_stack_index"
+    assert paths["exclusive_slot"]["refused"]=="preserved_register_modified"
     assert paths["pair_slot"]["refused"]=="preserved_register_modified"
     assert paths["pair_index"]["refused"]=="unproven_stack_index"
     assert paths["pair_link"]["refused"]=="link_register_modified"

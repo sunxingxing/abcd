@@ -111,8 +111,34 @@ void TestDecoder() {
         CHECK(op.memory.sign == (kind >= 2) && op.memory.bits == (8u << size));
       }
   }
-  for (auto word : {0xc85f7c20u, 0xc85ffc20u, 0xc8007c20u, 0xc800fc20u})
-    CHECK(std::holds_alternative<native::Failure>(ordered(word, 0)));
+  for (unsigned size = 0; size < 4; ++size)
+    for (unsigned mode = 0; mode < 4; ++mode)
+      for (unsigned status = 0; status < 32; ++status)
+        for (unsigned data = 0; data < 32; ++data) {
+          const bool load = mode & 2;
+          const unsigned word = 0x08007c20u | (size << 30) |
+                                ((mode & 2) << 21) | ((mode & 1) << 15) |
+                                (status << 16) | data;
+          const auto decoded = arm64::Baseline(word, 0);
+          if (load ? status != 31 : status == data || status == 1) {
+            CHECK(std::holds_alternative<native::Failure>(decoded));
+            continue;
+          }
+          const auto op = std::get<native::Operation>(decoded);
+          CHECK(op.memory.exclusive && !op.memory.pair &&
+                op.memory.bits == (8u << size));
+          CHECK(op.dst == data && op.left == 1 &&
+                op.ConditionalStore() == !load);
+          CHECK(load || op.memory.status == status);
+          CHECK(op.memory.order == ((mode & 1) ? (load ? MemoryOrder::kAcquire
+                                                       : MemoryOrder::kRelease)
+                                               : MemoryOrder::kPlain));
+        }
+  for (unsigned option = 0; option < 16; ++option) {
+    auto op = std::get<native::Operation>(
+        arm64::Baseline(0xd503305fu | (option << 8), 0));
+    CHECK(op.op == Op::kClearExclusive && op.value == option);
+  }
   for (auto invalid :
        {"arm64+", "arm64++cssc", "arm64+flagm+flagm2", "arm64+cssc+cssc",
         "arm64+flagm2+flagm", "arm64+unknown"})

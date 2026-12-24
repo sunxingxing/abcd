@@ -304,7 +304,7 @@ def check():
     versions = ["armv8-a"] + [f"armv8.{i}-a" for i in range(1,10)]
     versions += ["armv9-a"] + [f"armv9.{i}-a" for i in range(1,8)]
     for index, arch in enumerate(versions):
-        flags = function("flag_probe", "adcs w0,w0,w1\nccmn x0,x1,#15,ne\nccmp w1,#31,#0,eq\nsbc x0,x0,x1\nret")
+        flags = function("flag_probe", "adcs w0,w0,w1\nccmn x0,x1,#15,ne\nccmp w1,#31,#0,eq\nsbc x0,x0,x1\nldaxr x0,[x3]\nstlxr w2,x1,[x3]\nldxp x0,x1,[x3]\nstxp w2,x0,x1,[x3]\nclrex\nret")
         indexed = function("indexed_probe", "str x0,[x3,w2,uxtw #3]\nldrsh x1,[x3,w2,sxtw #1]\nldr w0,[x3,x2,lsl #2]\nldrb w2,[x3,x2,sxtx]\nret")
         assemble("mix", code+flags+indexed, arch)
         name = f"obj{index}"
