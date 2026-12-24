@@ -4,7 +4,6 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
-#include <bit>
 #include <map>
 #include <memory>
 #include <utility>
@@ -198,7 +197,15 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                         ? 0u
                         : flow.address_bases & Policy::scalar.inputs;
   artifact::AddressInputs addresses;
-  bool has_displacement = false;
+  // One offset across all sites cannot form distinct fields for any base.
+  std::optional<std::int64_t> first_offset;
+  bool distinct_offsets = false;
+  auto observe_offset = [&](std::int64_t offset) {
+    if (!first_offset)
+      first_offset = offset;
+    else
+      distinct_offsets |= *first_offset != offset;
+  };
   std::vector<FrameAccess> frame_accesses;
   std::vector<bool> observed;
   auto transfer = [&](std::size_t i, const Operation& op,
@@ -209,7 +216,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (!(state.entry_inputs & bit)) {
         candidates &= ~bit;
       } else {
-        has_displacement |= op.displacement != 0;
+        if (!distinct_offsets) observe_offset(op.AccessDisplacement());
         if (op.ReadsMemory()) addresses.reads |= bit;
         if (op.WritesMemory()) addresses.writes |= bit;
         if (op.memory.Indexed()) addresses.indexed |= bit;
@@ -311,22 +318,19 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (!bit || !use.CanNameBase(op, Policy::scalar.inputs)) continue;
       const auto index = Policy::scalar.inputs &
                          (std::uint32_t{1} << use.index.input);
+      const auto offset = op.AccessDisplacement(use.displacement);
+      if (!distinct_offsets) observe_offset(offset);
       if (use.index.width && index) {
         layout.index_inputs |= index;
-        const auto offset = op.memory.mode == AddressMode::kPostIndex
-                                ? 0 : op.displacement;
         layout.indexed_accesses.push_back(
-            {point.Word(use.site) * 4,
-             std::bit_cast<std::int64_t>(use.displacement + offset),
-             use.input, op.memory.bits, use.index});
+            {point.Word(use.site) * 4, offset, use.input, op.memory.bits, use.index});
       }
       if (op.ReadsMemory()) layout.addresses.reads |= bit;
       if (op.WritesMemory()) layout.addresses.writes |= bit;
       if (op.memory.Indexed() || use.index.width) layout.addresses.indexed |= bit;
     }
   }
-  if ((derived ? reads.address_uses.size() > 1 : has_displacement) &&
-      (layout.addresses.Registers() & ~layout.addresses.indexed))
+  if (distinct_offsets && layout.addresses.Registers())
     PlanAddressFields(flow.graph, layout, derived);
   if (frame_accesses.size() > 1 &&
       std::ranges::none_of(layout.ranges, [](const LayoutRange& part) {
