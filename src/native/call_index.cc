@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "abcd/graph/strong_components.h"
+#include "abcd/ir/exception_routes.h"
 #include "abcd/native/recover.h"
 #include "discovery.h"
 #include "scalar_transfer.h"
@@ -299,6 +300,18 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
     auto& point = flow.graph[i];
     auto& op = *point.operation;
     const auto at = point.Word(i) * 4;
+    // A tail transfer has no return PC in this frame. Never publish a
+    // private-write summary that ignores a possible local cleanup.
+    if (const auto& table = functions_[index].exceptions;
+        table && op.op == Op::kCall) {
+      if (!table->verified)
+        return Failure{at, "unverified_exception_table", Stage::kControl};
+      const auto* route = ir::ExceptionRouteAt(table->routes, at);
+      if (!route)
+        return Failure{at, "uncovered_exception_call", Stage::kControl};
+      if (route->target)
+        return Failure{at, "unmodeled_exception_cleanup", Stage::kControl};
+    }
     const auto pc = start + at;  // Entire function checked by the index.
     const auto fixup = std::lower_bound(
         fixups.begin(), fixups.end(), at,

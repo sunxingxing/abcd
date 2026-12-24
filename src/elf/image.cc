@@ -13,6 +13,8 @@
 #include <tuple>
 #include <utility>
 
+#include "exception_table.h"
+
 namespace abcd::elf {
 namespace {
 using artifact::Bytes;
@@ -127,6 +129,8 @@ struct Parser {
   std::optional<U64> dynamic_header{};
   U64 frame_header = 0;
   U32 frame_section = 0;
+  U32 language_section = 0;
+  std::map<Key, artifact::ExceptionTable> exception_tables{};
   bool position_independent_executable = false;
   bool has_code_symbol = false;
 
@@ -578,6 +582,11 @@ struct Parser {
           !std::memcmp(r.bytes.data() + strings.file + offset, name,
                        sizeof(name)))
         frame_section = frame_section ? UINT32_MAX : i;
+      constexpr char language[] = ".gcc_except_table";
+      if (Contains(strings.size, offset, sizeof(language)) &&
+          !std::memcmp(r.bytes.data() + strings.file + offset, language,
+                       sizeof(language)))
+        language_section = language_section ? UINT32_MAX : i;
     }
   }
 
@@ -765,8 +774,18 @@ struct Parser {
     }
     // Walk record boundaries in file order. Table order is by code address,
     // which need not be the order in which the linker wrote the records.
-    std::map<U64, bool> common;
-    std::vector<std::pair<U64, U64>> ranges;
+    struct FrameFormat {
+      bool supported, language;
+      std::optional<U64> personality;
+    };
+    struct FrameRange {
+      U64 pc, span;
+      const FrameFormat* format;
+      std::optional<U64> table;
+    };
+    std::map<U64, FrameFormat> common;
+    std::vector<FrameRange> ranges;
+    std::map<U64, unsigned> boundaries;
     auto entry = entries.begin();
     U64 va = start;
     while (section ? va - start < section->size : entry != entries.end()) {
@@ -801,20 +820,40 @@ struct Parser {
             r.Get(p + 12, 1) > 0 && r.Get(p + 12, 1) < 128 &&
             r.Get(p + 13, 1) < 128 && r.Get(p + 14, 1) == 30 &&
             r.Get(p + 15, 1) == 1 && r.Get(p + 16, 1) == 0x1b;
-        common.emplace(va, supported);
+        // v1 zPLR. Decode the pointer format independently of whether
+        // the personality contract is known. Never invoke image code.
+        const bool language = length >= 21 && r.Get(p + 8, 1) == 1 &&
+                              !std::memcmp(r.bytes.data() + p + 9, "zPLR", 5) &&
+                              r.Get(p + 14, 1) > 0 && r.Get(p + 14, 1) < 128 &&
+                              r.Get(p + 15, 1) < 128 &&
+                              r.Get(p + 16, 1) == 30 && r.Get(p + 17, 1) == 7 &&
+                              r.Get(p + 24, 1) == 0x1b;
+        const bool direct =
+            language && r.Get(p + 18, 1) == 0x1b && r.Get(p + 23, 1) == 0x1b;
+        common.emplace(
+            va, FrameFormat{supported || language, language,
+                            direct && r.Word(p + 19) ? relative(va + 19, p + 19)
+                                                     : std::nullopt});
       } else {
         if ((frame_header && (entry == entries.end() || va != entry->first)) ||
             id > va + 4)
           return;
         auto cie = common.find(va + 4 - id);
         if (cie == common.end()) return;
-        if (cie->second) {
-          if (length < 13 || r.Get(p + 16, 1)) return;
+        if (cie->second.supported) {
+          const auto augmentation = cie->second.language ? 4u : 0u;
+          if (length < 13 + augmentation || r.Get(p + 16, 1) != augmentation)
+            return;
           const auto pc = relative(va + 8, p + 8);
           const U64 span = r.Word(p + 12);
           if (!pc || (frame_header && *pc != entry->second) || span > INT32_MAX)
             return;
-          if (span && !(*pc % 4) && !(span % 4)) ranges.emplace_back(*pc, span);
+          const auto table = augmentation && r.Word(p + 17)
+                                 ? relative(va + 17, p + 17)
+                                 : std::nullopt;
+          if (table) ++boundaries[*table];
+          if (span && !(*pc % 4) && !(span % 4))
+            ranges.push_back({*pc, span, &cie->second, table});
         }
         if (frame_header) ++entry;
       }
@@ -839,7 +878,42 @@ struct Parser {
       if (base < end) return;
       end = base + sections[index].size;
     }
-    for (auto [pc, span] : ranges) {
+    const Section* language = nullptr;
+    if (language_section && language_section != UINT32_MAX) {
+      const auto& s = sections[language_section];
+      if (s.type == 1 && s.flags == 2 && s.size &&
+          s.size <= UINT64_MAX - s.addr &&
+          immutable(s.addr, s.size) == s.file &&
+          (s.file >= frame_end || s.file + s.size <= *frame_file) &&
+          (s.file >= file + size || s.file + s.size <= file))
+        language = &s;
+    }
+    auto cleanup = [&](const FrameRange& range) -> artifact::ExceptionTable {
+      if (!language || !range.format->personality || !range.table) return {};
+      const auto personality = *range.format->personality;
+      auto section_it = executable.upper_bound(personality);
+      if (section_it == executable.begin()) return {};
+      const auto [address, id] = *std::prev(section_it);
+      auto handler = definitions.find({id, personality - address});
+      if (handler == definitions.end() || handler->second.preemptible ||
+          handler->second.conflict || !handler->second.size ||
+          handler->second.name != "__gxx_personality_v0" ||
+          Code(personality, handler->second.size).empty())
+        return {};
+      const auto start_address = *range.table;
+      auto limit = language->addr + language->size;
+      if (start_address < language->addr || start_address >= limit) return {};
+      auto boundary = boundaries.find(start_address);
+      if (boundary->second != 1) return {};
+      if (++boundary != boundaries.end())
+        limit = std::min(limit, boundary->first);
+      return detail::CleanupTable(
+          r.Range(language->file + (start_address - language->addr),
+                  limit - start_address),
+          range.span);
+    };
+    for (const auto& range : ranges) {
+      const auto pc = range.pc, span = range.span;
       const auto bytes = Code(pc, span);
       if (bytes.empty()) continue;
       const U64 code = bytes.data() - r.bytes.data();
@@ -858,7 +932,12 @@ struct Parser {
             code != sec.file + offset)
           continue;
       }
-      auto& symbol = definitions[{index, offset}];
+      const Key key{index, offset};
+      if (range.format->language) {
+        auto [position, added] = exception_tables.try_emplace(key);
+        position->second = added ? cleanup(range) : artifact::ExceptionTable{};
+      }
+      auto& symbol = definitions[key];
       if (symbol.size) {
         if (symbol.size != span) symbol.conflict = true;
       } else {
@@ -1031,6 +1110,13 @@ struct Parser {
            r.Range(sec->file + sym.offset, sym.size).data() != bytes.data())) {
         refuse("load_mismatch");
         continue;
+      }
+      if (!exception_tables.empty()) {
+        if (auto table = exception_tables.find(key);
+            table != exception_tables.end()) {
+          f.exceptions = std::move(table->second);
+          if (!f.embedded_data.empty()) f.exceptions->verified = false;
+        }
       }
       f.code = bytes;
       out.image.functions.push_back(std::move(f));
