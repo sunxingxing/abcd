@@ -149,6 +149,20 @@ string PackedExpression(const Operation& op) {
   };
   const auto prefix = reg(op.dst) + " = abcd::native::";
   const auto shape = to_string(op.bits) + ", " + to_string(element);
+  if (op.op == Op::kComplexAdd || op.op == Op::kComplexMultiplyAdd) {
+    const bool add = op.op == Op::kComplexAdd;
+    const auto pair = op.indexed_right ? ", " + to_string(op.source_lane) : "";
+    const auto action =
+        add ? "[&s](auto a, auto b) { return abcd::arm64::FloatAdd<" +
+                  to_string(element) + ">(s, a, b); }"
+            : "[&s](auto a, auto b, auto c) { return "
+              "abcd::arm64::FloatFusedMultiplyAdd<" +
+                  to_string(element) + ", false, false>(s, a, b, c); }";
+    return prefix + "ComplexLanes<" + shape + ", " +
+           to_string(op.quarter_turns) + pair + ">(" + action + ", " +
+           reg(op.left) + ", " + reg(op.right) +
+           (add ? "" : ", " + reg(op.extra)) + ");";
+  }
   if (const auto* relation = FloatingRelationName(op.op)) {
     const bool magnitude = op.op == Op::kFloatMagnitudeGreaterMask ||
                            op.op == Op::kFloatMagnitudeGreaterEqualMask;
