@@ -189,25 +189,35 @@ std::uint64_t MixedSaturatingAdd(std::uint64_t a, std::uint64_t b,
 
 // Each accumulator combines one row of the left input and one column
 // of the right. A plain dot product uses corresponding four-byte groups.
+template <unsigned Bits, bool Matrix, class Function, class Vector, class Right>
+Vector AccumulateGroups(Function apply, const Vector& left, const Right& right,
+                        const Vector& accumulator) {
+  static_assert(!Matrix || Bits == 128);
+  return detail::BuildLanes<Bits, 32, Vector>([&](unsigned i) {
+    auto sum = detail::Lane<32>(accumulator, i);
+    for (unsigned k = 0; k < (Matrix ? 2u : 1u); ++k) {
+      const auto a = detail::Lane<32>(left, Matrix ? 2 * (i / 2) + k : i);
+      const auto b = detail::Lane<32>(right, Matrix ? 2 * (i % 2) + k : i);
+      sum = apply(a, b, sum);
+    }
+    return sum;
+  });
+}
+
 // Unsigned arithmetic preserves the low 32 bits even for negative sums.
 template <unsigned Bits, bool UnsignedLeft, bool UnsignedRight, bool Matrix,
           class Vector, class Right>
 Vector AccumulateByteProducts(const Vector& left, const Right& right,
                               const Vector& accumulator) {
-  static_assert(!Matrix || Bits == 128);
-  constexpr unsigned group = Matrix ? 64 : 32;
-  return detail::BuildLanes<Bits, 32, Vector>([&](unsigned i) {
-    auto a = detail::Lane<group>(left, Matrix ? i / 2 : i);
-    auto b = detail::Lane<group>(right, Matrix ? i % 2 : i);
-    auto sum = detail::Lane<32>(accumulator, i);
-    for (unsigned j = 0; j < group / 8; ++j) {
+  return AccumulateGroups<Bits, Matrix>([](auto a, auto b, auto sum) {
+    for (unsigned j = 0; j < 4; ++j) {
       sum += detail::ExtendLane<8, UnsignedLeft>(a & 255) *
              detail::ExtendLane<8, UnsignedRight>(b & 255);
       a >>= 8;
       b >>= 8;
     }
     return sum;
-  });
+  }, left, right, accumulator);
 }
 
 // These operations consume at most 32-bit lanes. Preserve the extra bit

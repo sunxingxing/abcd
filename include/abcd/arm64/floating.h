@@ -69,9 +69,16 @@ unsigned Estimate(unsigned index) {
   return estimate_table<Root>[slot];
 }
 
-// Floating values stay in their original encoding, including NaN payloads.
+// BF16 dot products suppress traps and status updates in both modes.
 struct QuietBFloatState;
+struct BFloatDotState {
+  unsigned fpcr;
+  bool standard;
+  unsigned fpsr = 0;
+  void fp_trap(unsigned) { std::terminate(); }
+};
 
+// Floating values stay in their original encoding, including NaN payloads.
 template <unsigned Bits, bool BFloat = false>
 struct ScalarFloat {
   static_assert(!BFloat || Bits == 16);
@@ -102,7 +109,10 @@ struct ScalarFloat {
   template <class State>
   static Word Unpack(State& s, Word value) {
     value &= sign | magnitude;
-    if ((s.fpcr & (1u << flush)) && (value & magnitude) &&
+    bool flush_input = s.fpcr & (1u << flush);
+    if constexpr (std::is_same_v<State, BFloatDotState>)
+      flush_input = s.standard || (s.fpcr & 1u) || (flush_input && !(s.fpcr & 2u));
+    if (flush_input && (value & magnitude) &&
         !(value & infinity)) {
       if constexpr (Bits != 16) Raise(s, 1u << 7);
       return value & sign;
@@ -172,16 +182,20 @@ struct ScalarFloat {
     const bool alternative = half_conversion && (s.fpcr & (1u << 26));
     // Round-to-odd truncates first, including after gradual underflow.
     // Overflow saturates to the largest finite value, as for round-to-zero.
+    if constexpr (std::is_same_v<State, BFloatDotState>) odd = s.standard;
     const unsigned mode = odd ? 3 : (s.fpcr >> 22) & 3;
     const bool away = (mode == 1 && !polarity) || (mode == 2 && polarity);
     if (exponent < minimum) {
       if (!half_conversion && (s.fpcr & (1u << flush))) {
         // AH tests tininess after rounding with an unbounded exponent.
         // Rounding a subnormal first would accept twice the correct gap.
-        if constexpr (std::is_same_v<State, QuietBFloatState>) {
-          if (exponent == minimum - 1 && extended >= (unit << 4) - 4)
-            return polarity | unit;
-        }
+        bool after_rounding = std::is_same_v<State, QuietBFloatState>;
+        if constexpr (std::is_same_v<State, BFloatDotState>)
+          after_rounding = !s.standard && (s.fpcr & 2u);
+        if (after_rounding && exponent == minimum - 1 &&
+            (extended >> 3) == 2 * unit - 1 &&
+            RoundUp(mode, polarity, extended & 7, extended >> 3))
+          return polarity | unit;
         s.fpsr |= 8;
         return polarity;
       }
@@ -205,6 +219,9 @@ struct ScalarFloat {
       }
       Raise(s, 4);
       Raise(s, 16);
+      // Standard BF16 dot products overflow to infinity even in odd mode.
+      if constexpr (std::is_same_v<State, BFloatDotState>)
+        if (s.standard) return polarity | infinity;
       return polarity | ((mode == 0 || away) ? infinity : infinity - 1);
     }
     if (tail) Raise(s, 16);
@@ -356,7 +373,12 @@ struct ScalarFloat {
     if (opposite && (a & magnitude) == (b & magnitude))
       return ((s.fpcr >> 22) & 3) == 2 ? sign : 0;
     if (!(b & magnitude)) return a;
-    auto x = Normalize(a), y = Normalize(b);
+    return AddFinite(s, Normalize(a), Normalize(b), a & sign, opposite);
+  }
+
+  // Magnitudes are ordered and exact cancellation was handled by the caller.
+  template <class State>
+  static Word AddFinite(State& s, Finite x, Finite y, Word polarity, bool opposite) {
     const Word smaller =
         ShiftSticky(y.significand << 3, x.exponent - y.exponent);
     Word result = x.significand << 3;
@@ -366,7 +388,7 @@ struct ScalarFloat {
       result += smaller;
     const int shift = std::countl_zero(result) - std::countl_zero(unit << 3);
     result = shift < 0 ? ShiftSticky(result, 1) : result << shift;
-    return Pack(s, a & sign, x.exponent - shift, result);
+    return Pack(s, polarity, x.exponent - shift, result);
   }
 
   // A double precision product can have 106 significant bits. Preserve
@@ -756,7 +778,68 @@ struct QuietBFloatState {
 inline std::uint32_t FlushSingle(std::uint32_t value) {
   return value & 0x7f800000u ? value : value & 0x80000000u;
 }
+// Two eight-bit significands multiply exactly in a 24-bit significand.
+// Keep the exponent unbounded until the two products have been summed.
+inline ScalarFloat<32>::Finite BFloatProductExact(std::uint32_t a, std::uint32_t b) {
+  using Float = ScalarFloat<32>;
+  const auto x = Float::Normalize(a), y = Float::Normalize(b);
+  const auto product = x.significand * y.significand;
+  const int shift = int(std::bit_width(product)) - 1 - int(Float::fraction);
+  return {product >> shift, x.exponent + y.exponent + shift - int(Float::fraction)};
+}
+
+inline std::uint32_t ExtendedDot(BFloatDotState& state, std::uint32_t a,
+                                 std::uint32_t b, std::uint32_t c, std::uint32_t d) {
+  using Float = ScalarFloat<32>;
+  a = Float::Unpack(state, a);
+  b = Float::Unpack(state, b);
+  c = Float::Unpack(state, c);
+  d = Float::Unpack(state, d);
+  const auto special = [](auto value) { return (value & Float::magnitude) >= Float::infinity; };
+  if (special(a) || special(b) || special(c) || special(d)) {
+    // A finite product must not overflow to a spurious opposite infinity.
+    const auto product = [&](auto x, auto y) {
+      return special(x) || special(y) ? Float::Multiply(state, x, y) : 0;
+    };
+    return Float::Add(state, product(a, b), product(c, d), false);
+  }
+  const bool first_zero = !(a & Float::magnitude) || !(b & Float::magnitude);
+  const bool second_zero = !(c & Float::magnitude) || !(d & Float::magnitude);
+  if (first_zero && second_zero)
+    return Float::Add(state, (a ^ b) & Float::sign, (c ^ d) & Float::sign, false);
+  if (first_zero) return Float::Multiply(state, c, d);
+  if (second_zero) return Float::Multiply(state, a, b);
+  auto x = BFloatProductExact(a, b), y = BFloatProductExact(c, d);
+  auto polarity = (a ^ b) & Float::sign;
+  const bool opposite = polarity != ((c ^ d) & Float::sign);
+  if (opposite && x.exponent == y.exponent && x.significand == y.significand)
+    return ((state.fpcr >> 22) & 3) == 2 ? Float::sign : 0;
+  if (x.exponent < y.exponent ||
+      (x.exponent == y.exponent && x.significand < y.significand)) {
+    std::swap(x, y);
+    polarity = (c ^ d) & Float::sign;
+  }
+  return Float::AddFinite(state, x, y, polarity, opposite);
+}
 }  // namespace detail
+
+inline std::uint32_t BFloatDotAdd(unsigned fpcr, std::uint32_t left,
+                                  std::uint32_t right, std::uint32_t sum) {
+  using Float = detail::ScalarFloat<32>;
+  const bool standard = !(fpcr & (1u << 13));
+  // Standard dots flush and round each operation to odd. Extended dots
+  // round the fused pair once, then perform a separate FP32 accumulation.
+  const auto control = standard ? 1u << 24 : fpcr & ((7u << 22) | 3u);
+  detail::BFloatDotState local{control | (1u << 25), standard};
+  const auto a = left << 16, b = right << 16;
+  const auto c = left & 0xffff0000u, d = right & 0xffff0000u;
+  const auto pair = standard
+      ? Float::Add(local, Float::Multiply(local, a, b), Float::Multiply(local, c, d), false)
+      : detail::ExtendedDot(local, a, b, c, d);
+  const auto result = Float::Add(local, sum, pair, false);
+  if (Float::Nan(result)) return fpcr & 2u ? 0xffc00000u : 0x7fc00000u;
+  return control & (1u << 24) ? detail::FlushSingle(result) : result;
+}
 
 template <class State>
 std::uint64_t BFloatMultiplyAdd(State& s, std::uint16_t left, std::uint16_t right,

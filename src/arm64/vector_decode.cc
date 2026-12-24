@@ -23,6 +23,8 @@ enum class VectorForm {
   kComplex,
   kByteProduct,
   kBFloatProduct,
+  kBFloatDot,
+  kBFloatMatrix,
   kTable,
   kPackedLookup,
   kCopy,
@@ -60,6 +62,8 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0xbf20ec00, 0x2e00e400, VectorForm::kComplex},
     {0xff20f400, 0x7e008400, VectorForm::kRoundedProduct},
     {0xbfe0fc00, 0x2ec0fc00, VectorForm::kBFloatProduct},
+    {0xbfe0fc00, 0x2e40fc00, VectorForm::kBFloatDot},
+    {0xffe0fc00, 0x6e40ec00, VectorForm::kBFloatMatrix},
     {0x9fe0fc00, 0x0e809400, VectorForm::kByteProduct},
     {0xbfe0fc00, 0x0e809c00, VectorForm::kByteProduct},
     {0xdfe0fc00, 0x4e80a400, VectorForm::kByteProduct},
@@ -468,6 +472,20 @@ Operation WidenShift(Operation op, unsigned element, bool upper,
   return op;
 }
 
+// Both integer and BF16 products use a 32-bit accumulator and H:L
+// selects one complete 32-bit group. M remains part of the register.
+Operation GroupProduct(unsigned word, Op kind, unsigned input, bool indexed) {
+  Operation op{kind, word & (1u << 30) ? 128u : 64u, word & 31,
+               (word >> 5) & 31, (word >> 16) & 31};
+  op.left_view = op.data_view = RegisterView::kVectorFull;
+  op.element_bits = 32;
+  op.input_element_bits = input;
+  op.extra = op.dst;
+  op.indexed_right = indexed;
+  if (indexed) op.source_lane = ((word >> 10) & 2) | ((word >> 21) & 1);
+  return op;
+}
+
 // Indexed products select a four-byte group, never an individual byte.
 // SUDOT keeps the operand order because only the right input is indexed.
 native::Decoded ByteProduct(unsigned word, std::size_t pc, Features features,
@@ -484,17 +502,10 @@ native::Decoded ByteProduct(unsigned word, std::size_t pc, Features features,
   } else if (!features.dot_product) {
     return native::Failure{pc, "requires_dotprod"};
   }
-  Operation op{matrix ? Op::kMatrixProduct : Op::kDotProduct,
-               word & (1u << 30) ? 128u : 64u, word & 31, (word >> 5) & 31,
-               (word >> 16) & 31};
-  op.left_view = op.data_view = RegisterView::kVectorFull;
-  op.element_bits = 32;
-  op.input_element_bits = 8;
-  op.extra = op.dst;
+  auto op = GroupProduct(word, matrix ? Op::kMatrixProduct : Op::kDotProduct,
+                         8, indexed);
   op.unsigned_integer = mixed ? size == 2 : u;
   op.unsigned_right = mixed ? size == 0 : u;
-  op.indexed_right = indexed;
-  if (indexed) op.source_lane = ((word >> 10) & 2) | ((word >> 21) & 1);
   return op;
 }
 
@@ -544,6 +555,10 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
   const bool u = word & (1u << 29);
   const unsigned size = (word >> 22) & 3, code = (word >> 12) & 15;
   const auto unknown = native::Failure{pc, "unknown_encoding"};
+  if ((word & 0xbfc0f400) == 0x0f40f000) {
+    if (!features.bf16) return native::Failure{pc, "requires_bf16"};
+    return GroupProduct(word, Op::kBFloatDotProduct, 16, true);
+  }
   if ((word & 0xbfc0f400) == 0x0fc0f000)
     return BFloatProduct(word, pc, features, true);
   if (code == 14 || (code == 15 && !u))
@@ -1008,6 +1023,12 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     return WidenShift(op, element, q, true, element);
   }
   if (form == VectorForm::kIntegerMisc) return IntegerMisc(w, pc);
+  if (form == VectorForm::kBFloatDot || form == VectorForm::kBFloatMatrix) {
+    if (!features.bf16) return native::Failure{pc, "requires_bf16"};
+    return GroupProduct(w, form == VectorForm::kBFloatMatrix
+                               ? Op::kBFloatMatrixProduct : Op::kBFloatDotProduct,
+                        16, false);
+  }
   if (form == VectorForm::kBFloatProduct)
     return BFloatProduct(w, pc, features, false);
   if (form == VectorForm::kByteProduct)

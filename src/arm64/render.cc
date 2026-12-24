@@ -231,7 +231,8 @@ string PackedExpression(const Operation& op) {
   }
   auto right = reg(op.right);
   if (op.indexed_right) {
-    const auto width = to_string(op.op == Op::kDotProduct ? 32
+    const bool dot = op.op == Op::kDotProduct || op.op == Op::kBFloatDotProduct;
+    const auto width = to_string(dot ? 32
                                  : op.input_element_bits ? op.input_element_bits
                                                          : element);
     right = "abcd::native::SelectedLane<" + width +
@@ -275,6 +276,13 @@ string PackedExpression(const Operation& op) {
       return unary("abcd::arm64::UnsignedEstimate<false>(a)");
     case Op::kUnsignedReciprocalSquareRootEstimate:
       return unary("abcd::arm64::UnsignedEstimate<true>(a)");
+    case Op::kBFloatDotProduct:
+    case Op::kBFloatMatrixProduct:
+      return prefix + "AccumulateGroups<" + to_string(op.bits) +
+             (op.op == Op::kBFloatMatrixProduct ? ", true" : ", false") +
+             ">([&s](auto a, auto b, auto sum) { return "
+             "abcd::arm64::BFloatDotAdd(s.fpcr, a, b, sum); }, " +
+             sources + ", " + reg(op.extra) + ");";
     case Op::kDotProduct:
     case Op::kMatrixProduct:
       return prefix + "AccumulateByteProducts<" + to_string(op.bits) +

@@ -188,6 +188,8 @@ enum class Op {
   kFloatConvert,
   kBFloatConvert,
   kBFloatMultiplyAdd,
+  kBFloatDotProduct,
+  kBFloatMatrixProduct,
   kIntegerToFloat,
   kFloatToInteger,
   kFloatToInt32Modulo,

@@ -402,16 +402,20 @@ def check_bfloat(rows):
     forms["BFMLAL_asimdelem_F"] = tuple(
         base | high | low for base in (0x0fc2f020, 0x4fc2f020)
         for high in (0, 0x800) for low in (0, 0x100000, 0x200000, 0x300000))
-    expected = {name for name, row in rows.items()
-                if row["features"] == "FEAT_BF16" and name.startswith(("BFCVT", "BFMLAL"))}
-    require(expected == set(forms), ("BF16 conversion and product inventory", expected))
+    forms["BFDOT_asimdsame2_D"] = (0x2e42fc20, 0x6e42fc20)
+    forms["BFDOT_asimdelem_E"] = tuple(
+        base | high | low for base in (0x0f42f020, 0x4f42f020)
+        for high in (0, 0x800) for low in (0, 0x200000))
+    forms["BFMMLA_asimdsame2_E"] = (0x6e42ec20,)
+    expected = {name for name, row in rows.items() if row["features"] == "FEAT_BF16"}
+    require(expected == set(forms), ("BF16 inventory", expected))
     for name, bases in forms.items():
         destinations = (0, 1) if name.startswith("BFCVT") else (0, 1, 2)
         required = {base | dst for base in bases for dst in destinations}
         for probe in rows[name].get("probes", []):
             word = probe["word"]
             require(word in required and probe["oracle"] == "qemu" and
-                    probe["disabled"] == "requires_bf16" and probe["executions"] == 4096,
+                    probe["disabled"] == "requires_bf16" and probe["executions"] == 8192,
                     ("BF16 operands, gate or samples", name, probe))
             required.remove(word)
         require(not required, ("BF16 missing cases", name, required))
