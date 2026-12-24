@@ -112,7 +112,9 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
           }
         }
       } else {
-        const auto split = destination(region.start);
+        // A guard may use an earlier lexical stop if the delimiter
+        // transfers unconditionally to the original destination.
+        const auto split = std::min(i, destination(region.start));
         if (region.valid &&
             region.arm.Inside(split == i ? region.start : split, i)) {
           layout[region.start].transfer = Transfer::kGuard;
@@ -153,7 +155,13 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
     // No interior test can be an entry, a delimiter or a backward latch.
     i = last_test(start);
     const auto split = graph[i].target;
-    if (split > limit) continue;
+    if (split > limit) {
+      if (!stack.empty() && !stack.back().loop && split == stack.back().end &&
+          i + 1 < limit &&
+          control.SharesContinuation(stack.back().start, start, limit, split))
+        stack.push_back({start, limit, limit, false});
+      continue;
+    }
     const auto& jump = graph[split - 1];
     const auto sources = edges[split].sources;
     if (jump.operation && jump.operation->op == Op::kBranch &&
