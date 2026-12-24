@@ -842,10 +842,22 @@ ret
 """
     invalid = "unverified_exception_table"
     cleanup = "unmodeled_exception_cleanup"
+    unverified = "unverified_unwind_frame"
     cases = [
         ("protected", [4,4,16,0], None),
         ("inside", [0,8,16,0], None),
         ("load", [4,4,16,0], cleanup),
+        ("frame_missing", [4,4,16,0], unverified),
+        ("frame_slot", [4,4,16,0], unverified),
+        ("frame_base", [4,4,16,0], unverified),
+        ("frame_depth", [4,4,16,0], unverified),
+        ("frame_late", [4,4,16,0], unverified),
+        ("frame_signed", [4,4,16,0], unverified),
+        ("frame_restore", [4,4,16,0], cleanup),
+        ("frame_pair", [4,4,16,0], cleanup),
+        ("frame_swap", [4,4,16,0], unverified),
+        ("frame_join", [16,4,28,0], cleanup),
+        ("frame_revoke", [16,4,28,0], unverified),
         ("floating", [4,4,16,0], cleanup),
         ("branch_load", [4,4,16,0], cleanup),
         ("forward", [4,4,16,0], None),
@@ -870,6 +882,38 @@ ret
             source = source.replace("__gxx_personality_v0", "other_personality")
         if name == "tail":
             source = source.replace("str x30,[sp,#-16]!\nbl helper", "nop\nb helper")
+        if name.startswith("frame_"):
+            source = source.replace("add x0,x0,#7", "ldr x0,[x0]")
+        if reason in (cleanup, unverified):
+            rules = ".cfi_def_cfa_offset 16\n.cfi_offset 30,-16\n"
+            if name == "frame_slot":
+                rules = rules.replace("-16", "-8")
+            elif name == "frame_base":
+                rules += ".cfi_def_cfa_register 29\n"
+            elif name == "frame_depth":
+                rules = rules.replace("offset 16", "offset 32")
+            elif name == "frame_signed":
+                rules += ".cfi_escape 0x2d\n"
+            elif name == "frame_restore":
+                rules += ".cfi_remember_state\n.cfi_restore 30\n.cfi_restore_state\n"
+            elif name in ("frame_join", "frame_revoke"):
+                # Normal return always reloads the first copy. Only the
+                # second copy is named by the unwind rule at the join.
+                alternate = "str w0,[sp,#8]" if name == "frame_revoke" else "nop"
+                source = source.replace("bl helper",
+                    "str x30,[sp,#8]\ncbz x1,1f\n"+alternate+"\n1: bl helper")
+                rules = rules.replace("-16", "-8")
+            elif name in ("frame_pair", "frame_swap"):
+                source = source.replace("str x30,[sp,#-16]!", "stp x29,x30,[sp,#-16]!")
+                source = source.replace("ldr x30,[sp],#16", "ldp x29,x30,[sp],#16")
+                if name == "frame_pair":
+                    rules = rules.replace("30,-16", "29,-16\n.cfi_offset 30,-8")
+                else:
+                    rules += ".cfi_offset 29,-8\n"
+            if name == "frame_late":
+                source = source.replace("bl helper\n", "bl helper\n"+rules)
+            elif name != "frame_missing":
+                source = source.replace("bl helper", rules+"bl helper")
         extra = name.startswith(("forward", "cycle"))
         if extra:
             # A finite return is reachable from either member. A single
@@ -892,7 +936,8 @@ ret
         root = next(row for row in rows if row["symbol"] == "_start")
         assert len(rows) == 3 + extra and root.get("refused") == reason, (name, rows)
         if reason:
-            assert root["byte_offset"] == 4 and "source" not in root, root
+            call_offset = 16 if name in ("frame_join", "frame_revoke") else 4
+            assert root["byte_offset"] == call_offset and "source" not in root, root
         assert all("source" in r for r in rows if r is not root), rows
     print("Exception sites:", prefix, len(cases))
 

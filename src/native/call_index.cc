@@ -457,6 +457,7 @@ Result CallIndex::Recover(std::size_t index) const {
   auto finish = [&](std::size_t current, bool closes, std::size_t& parent) {
     auto& frame = at(current);
     parent = frame.parent;
+    frame.effects.table = functions_[frame.id].exceptions.get();
     auto result = solve_(frame.flow, target_, frame.effects);
     const bool proven =
         frame.effects.private_writes && std::holds_alternative<Source>(result);
@@ -495,7 +496,9 @@ Result CallIndex::Recover(std::size_t index) const {
               Failure{offset,
                       !table->verified ? "unverified_exception_table"
                       : !route         ? "uncovered_exception_call"
-                                       : "unmodeled_exception_cleanup",
+                      : !member.effects.FrameVerified(site)
+                          ? "unverified_unwind_frame"
+                          : "unmodeled_exception_cleanup",
                       Stage::kControl};
         return false;
       }

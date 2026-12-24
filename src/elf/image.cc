@@ -13,7 +13,7 @@
 #include <tuple>
 #include <utility>
 
-#include "exception_table.h"
+#include "unwind_rows.h"
 
 namespace abcd::elf {
 namespace {
@@ -777,11 +777,13 @@ struct Parser {
     struct FrameFormat {
       bool supported, language;
       std::optional<U64> personality;
+      Bytes initial;
     };
     struct FrameRange {
       U64 pc, span;
       const FrameFormat* format;
       std::optional<U64> table;
+      Bytes instructions;
     };
     std::map<U64, FrameFormat> common;
     std::vector<FrameRange> ranges;
@@ -831,9 +833,13 @@ struct Parser {
         const bool direct =
             language && r.Get(p + 18, 1) == 0x1b && r.Get(p + 23, 1) == 0x1b;
         common.emplace(
-            va, FrameFormat{supported || language, language,
-                            direct && r.Word(p + 19) ? relative(va + 19, p + 19)
-                                                     : std::nullopt});
+            va, FrameFormat{
+                    supported || language, language,
+                    direct && r.Word(p + 19) ? relative(va + 19, p + 19)
+                                             : std::nullopt,
+                    direct && r.Get(p + 14, 1) == 4 && r.Get(p + 15, 1) == 0x78
+                        ? r.Range(p + 25, length - 21)
+                        : Bytes{}});
       } else {
         if ((frame_header && (entry == entries.end() || va != entry->first)) ||
             id > va + 4)
@@ -853,7 +859,8 @@ struct Parser {
                                  : std::nullopt;
           if (table) ++boundaries[*table];
           if (span && !(*pc % 4) && !(span % 4))
-            ranges.push_back({*pc, span, &cie->second, table});
+            ranges.push_back({*pc, span, &cie->second, table,
+                              table ? r.Range(p + 21, length - 17) : Bytes{}});
         }
         if (frame_header) ++entry;
       }
@@ -907,10 +914,14 @@ struct Parser {
       if (boundary->second != 1) return {};
       if (++boundary != boundaries.end())
         limit = std::min(limit, boundary->first);
-      return detail::CleanupTable(
+      auto table = detail::CleanupTable(
           r.Range(language->file + (start_address - language->addr),
                   limit - start_address),
           range.span);
+      if (table.verified)
+        table.frames = detail::UnwindRows(
+            range.format->initial, range.instructions, range.span, r.big);
+      return table;
     };
     for (const auto& range : ranges) {
       const auto pc = range.pc, span = range.span;
@@ -1114,8 +1125,9 @@ struct Parser {
       if (!exception_tables.empty()) {
         if (auto table = exception_tables.find(key);
             table != exception_tables.end()) {
-          f.exceptions = std::move(table->second);
-          if (!f.embedded_data.empty()) f.exceptions->verified = false;
+          if (!f.embedded_data.empty()) table->second.verified = false;
+          f.exceptions = std::make_shared<const artifact::ExceptionTable>(
+              std::move(table->second));
         }
       }
       f.code = bytes;

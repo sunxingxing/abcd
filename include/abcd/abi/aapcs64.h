@@ -22,6 +22,9 @@ struct Aapcs64 {
     bool Matches(std::int64_t start, unsigned id) const;
   };
   static State Entry() { return {}; }
+  static bool VerifyUnwind(const State& state,
+                           const native::RegisterRoles& roles,
+                           const artifact::FrameRow& row);
   static native::JoinResult Join(State& previous, const State& incoming);
   static std::string_view Transfer(
       const native::Operation& operation, const native::RegisterRoles& roles,
