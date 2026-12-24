@@ -5,6 +5,8 @@
 
 #include <cstdint>
 
+#include "abcd/ir/memory_sequence.h"
+
 namespace abcd::ir {
 // May-access sets, never a proof of disjointness. A stack-derived address
 // can escape and alias an unclassified pointer. Zero bytes means unknown
@@ -38,7 +40,7 @@ enum class Ordering : std::uint8_t {
 struct MemoryEffect {
   Storage reads = Storage::kNone;
   Storage writes = Storage::kNone;
-  unsigned bytes = 0;
+  MemorySequence sequence;
   Ordering order = Ordering::kPlain;
   bool conditional = false;
   bool atomic_update = false;
@@ -79,6 +81,16 @@ struct EffectView {
     return before_abrupt.Describe();
   }
   Completion abrupt = Completion::kUnknown;
+
+  // The preceding callbacks completed, but the current one failed. A
+  // prefix of memory accesses never certifies register results, a base
+  // writeback or even that a conditional store actually wrote anything.
+  constexpr std::optional<MemoryStep> FaultAt(unsigned ordinal) const {
+    if (abrupt != Completion::kMayFault) return {};
+    const auto memory = BeforeAbrupt().memory;
+    if (!memory.Accesses()) return {};
+    return memory.sequence.At(ordinal);
+  }
 
   constexpr bool Observable() const {
     return abrupt != Completion::kImpossible || normal.Observable() ||

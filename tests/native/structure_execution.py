@@ -19,14 +19,14 @@ def transfers():
         for unit, letter in ((1,"b"), (2,"h"), (4,"s"), (8,"d")):
             for operation in ("ld","st"):
                 for lane in (0, 16//unit-1):
-                    yield f"{operation}{count} {registers(letter)}[{lane}],[x3]", count*unit
+                    yield f"{operation}{count} {registers(letter)}[{lane}],[x3]", count*unit, unit
                 for width in (8,16):
                     group = registers(str(width//unit)+letter)
-                    yield f"{operation}1 {group},[x3]", count*width
+                    yield f"{operation}1 {group},[x3]", count*width, unit
                     if count > 1 and unit < width:
-                        yield f"{operation}{count} {group},[x3]", count*width
+                        yield f"{operation}{count} {group},[x3]", count*width, unit
                     if operation=="ld":
-                        yield f"ld{count}r {group},[x3]", count*unit
+                        yield f"ld{count}r {group},[x3]", count*unit, unit
 
 
 def compare(big):
@@ -34,8 +34,10 @@ def compare(big):
         (cli.root/(name+".S")).write_text(source,encoding="ascii")
         cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
                  "-c",name+".S","-o",name+".o")
-    forms = [instruction+suffix for instruction, size in transfers()
-             for suffix in ("",f",#{size}",",x4")]
+    structures = [(instruction+suffix, size // unit, unit)
+                  for instruction, size, unit in transfers()
+                  for suffix in ("",f",#{size}",",x4")]
+    forms = [instruction for instruction, _, _ in structures]
     structure_count = len(forms)
     for prefix in ("ld","st"):
         for address in ("[x3]", "[x3,#48]", "[x3,#16]!", "[x3],#16", "[x3,x4]"):
@@ -92,9 +94,10 @@ def compare(big):
     cpp += '\n#include "abcd/native/vector.h"\n'
     cpp += "\n".join((cli.root/"out"/row["source"]).read_text() for row in rows)
     cpp += "\nvoid (*run[])(RegisterState&)={" + ",".join(r["id"] for r in rows) + "};\n"
-    load = forms.index("ld4 {v31.16b,v0.16b,v1.16b,v2.16b},[x3],#64")
-    store = forms.index("st4 {v31.16b,v0.16b,v1.16b,v2.16b},[x3],#64")
-    cpp += f"constexpr unsigned read_case={load}, write_case={store};\n"
+    # The reference comes from the assembler forms, independently of the
+    # decoder and the common IR sequence. Check every possible cutoff.
+    cpp += "struct Shape { unsigned count, bytes; }; constexpr Shape shapes[] = {"
+    cpp += ",".join(f"{{{count},{unit}}}" for _,count,unit in structures)+"};\n"
     quad_load=forms.index("ldp q0,q2,[x3],#32")
     quad_store=forms.index("stp q0,q2,[x3],#32")
     hinted_load=forms.index("ldnp q0,q2,[x3]")
@@ -134,16 +137,20 @@ int main() {
       }
     }
   }
-  for(auto index:{read_case,write_case}) {
-    auto s=initial;
-    s.fault=5;
-    try {run[index](s); return 3;}
-    catch(int) {
-      if(s.x3!=64 || s.vectors!=initial.vectors || s.accesses!=6) return 4;
-      if(index==read_case && s.memory!=initial.memory) return 5;
-      if(index==write_case) {
-        if(s.memory[64]!=(initial.vectors[31][0]&255)) return 6;
-        for(unsigned i=69;i<128;++i) if(s.memory[i]!=initial.memory[i]) return 7;
+  for(unsigned i=0; i<sizeof(shapes)/sizeof(Shape); ++i) {
+    auto final=initial;
+    run[i](final);
+    if(final.accesses!=shapes[i].count) return 3;
+    for(unsigned ordinal=0; ordinal<shapes[i].count; ++ordinal) {
+      auto s=initial;
+      s.fault=ordinal;
+      try {run[i](s); return 4;}
+      catch(int) {
+        if(s.x3!=initial.x3 || s.vectors!=initial.vectors || s.accesses!=ordinal+1) return 5;
+        for(unsigned j=0; j<s.memory.size(); ++j) {
+          const bool completed=j>=64 && j<64+ordinal*shapes[i].bytes;
+          if(s.memory[j]!=(completed ? final.memory[j] : initial.memory[j])) return 6;
+        }
       }
     }
   }
@@ -154,6 +161,7 @@ int main() {
              "-c","host.cc","-o","host.o")
     cli.call(sys.argv[2],"host.o","-o","host")
     actual=subprocess.check_output([cli.root/"host"],input=data,cwd=cli.root)
+    print("Injected structure faults:", sum(count for _,count,_ in structures), "big" if big else "little")
     assert len(expected)==len(actual)==size
     if actual!=expected:
         pos=next(i for i in range(size) if expected[i]!=actual[i])

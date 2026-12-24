@@ -254,7 +254,7 @@ struct Operation {
     if (ReadsMemory()) effect.reads = storage;
     if (WritesMemory()) effect.writes = storage;
     if (!effect.Accesses()) return effect;
-    effect.bytes = TransferBytes();
+    effect.sequence = TransferSequence();
     effect.order = memory.order;
     effect.exclusive = memory.exclusive;
     effect.atomic_update = op == Op::kAtomic;
@@ -318,12 +318,18 @@ struct Operation {
   // For register offsets, right is instead the index. Extend it to 64 bits
   // using right_extension before scaling by 2^distance.
   MemoryAccess memory{};
-  unsigned TransferBytes() const {
-    if (memory.layout == StructureLayout::kNone)
-      return (memory.bits / 8) * (memory.pair ? 2 : 1);
-    const bool single = SingleElement(memory.layout);
-    return register_count * ((single ? memory.bits : bits) / 8);
+  ir::MemorySequence TransferSequence() const {
+    if (!AccessesMemory()) return {};
+    if (memory.layout != StructureLayout::kNone)
+      return StructureSequence(memory.layout, bits, memory.bits, register_count);
+    // Pair compare-exchange and the conditional exclusive pair store are
+    // indivisible callbacks. Ordinary pair accesses can fail on either half.
+    const unsigned bytes = memory.bits / 8;
+    if (memory.pair && (op == Op::kAtomic || ConditionalStore()))
+      return {1, 2 * bytes};
+    return {memory.pair ? 2u : 1u, bytes};
   }
+  unsigned TransferBytes() const { return TransferSequence().Bytes(); }
   BitField field{};
   Extension left_extension{}, right_extension{};
 };
