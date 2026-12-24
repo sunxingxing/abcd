@@ -17,6 +17,7 @@ def operations():
         opcodes = "add sub cmeq cmgt cmge cmhi cmhs cmtst"
         opcodes += " zip1 zip2 uzp1 uzp2 trn1 trn2 addp sqadd uqadd sqsub uqsub"
         if shape != "2d":
+            opcodes += " shadd uhadd srhadd urhadd shsub uhsub sabd uabd saba uaba"
             opcodes += " smaxp sminp umaxp uminp"
             opcodes += " mul mla mls smin smax umin umax"
         if shape.endswith("b"):
@@ -48,7 +49,7 @@ def operations():
                 for source in (0,1):
                     yield f"{opcode}{suffix} v0.{target},v{source}.{wide}"
         for kind in "su":
-            for operation in ("addl","subl","mull","mlal","mlsl"):
+            for operation in ("addl","subl","mull","mlal","mlsl","abdl","abal"):
                 for suffix, source in (("",lower),("2",upper)):
                     for n,m in ((1,2),(0,2),(1,0),(0,0)):
                         yield f"{kind}{operation}{suffix} v0.{wide},v{n}.{source},v{m}.{source}"
@@ -149,6 +150,14 @@ def compare():
             for delta in (-1,0,1):
                 value = ((edge+delta) % (1<<(2*width))) * repeat
                 vectors.append((1,2,value,value,0,0))
+    for width in (8,16,32):
+        unit = ((1 << 64)-1)//((1 << width)-1)
+        low = (1 << (width-1))*unit
+        high = low-unit
+        # Negative odd differences, unsigned borrow and carry, and the
+        # largest signed distance. Swap the upper and lower source halves.
+        for a,b in ((low,high),(unit,low),(0,unit),(high,high),(low,low)):
+            vectors.append(((1<<64)-1,unit,a,b,b,a))
     for count in (-128,-65,-64,-33,-32,-17,-16,-9,-8,-1,0,1,8,16,32,64,127):
         shifted = (count & 255)*0x0101010101010101
         vectors.append((0,0,0x8080808080808080,0xffffffffffffffff,shifted,shifted))
@@ -256,6 +265,10 @@ int main() {
         "dirty_table": ("tbl v15.8b,{v1.16b},v2.8b", "preserved_register_modified"),
         "reserved_single": (".inst 0x0ee28420", "unknown_encoding"),
         "reserved_multiply": (".inst 0x4ee29c20", "unknown_encoding"),
+        "reserved_halving": (".inst 0x4ee20420", "unknown_encoding"),
+        "reserved_difference": (".inst 0x6ee27420", "unknown_encoding"),
+        "reserved_accumulate": (".inst 0x4ee25020", "unknown_encoding"),
+        "dirty_accumulate": ("sabal2 v8.8h,v1.16b,v2.16b", "preserved_register_modified"),
         "reserved_max": (".inst 0x4ee26420", "unknown_encoding"),
         "dirty": ("add v8.2d,v0.2d,v1.2d", "preserved_register_modified"),
         "saved": ("str d8,[sp,#-16]!\nadd v8.2d,v0.2d,v1.2d\nldr d8,[sp],#16", None),
