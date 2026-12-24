@@ -35,9 +35,9 @@ struct Aapcs64 {
     return state;
   }
   static native::JoinResult Join(State& previous, const State& incoming);
-  static std::string_view Transfer(const native::Operation& operation,
-                                   const native::RegisterRoles& roles,
-                                   State& state,
-                                   bool* private_writes = nullptr);
+  static std::string_view Transfer(
+      const native::Operation& operation, const native::RegisterRoles& roles,
+      State& state, bool* private_writes = nullptr,
+      artifact::ByteOrder data_order = artifact::ByteOrder::kLittle);
 };
 }  // namespace abcd::abi

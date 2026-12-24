@@ -22,6 +22,8 @@ string Reg(unsigned reg, unsigned bits) {
 }
 
 string ReadBits(native::RegisterView view, unsigned reg, unsigned bits) {
+  if (view == native::RegisterView::kVectorFull)
+    return "s.vectors[" + to_string(reg) + "]";
   if (bits < 32)
     return "(" + ReadBits(view, reg, 32) + " & " + to_string((1u << bits) - 1) +
            "u)";
@@ -33,6 +35,8 @@ string ReadBits(native::RegisterView view, unsigned reg, unsigned bits) {
 string WriteVector(native::RegisterView view, unsigned reg,
                    const string& value) {
   auto name = "s.vectors[" + to_string(reg) + "]";
+  if (view == native::RegisterView::kVectorFull)
+    return name + " = " + value + ";";
   if (view == native::RegisterView::kVectorHigh)
     return name + "[1] = " + value + ";";
   return name + " = {" + value + ", 0ull};";

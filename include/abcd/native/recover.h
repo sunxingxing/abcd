@@ -117,7 +117,8 @@ Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
                    artifact::Stage::kCallingConvention};
   auto transfer = [&](std::size_t, const Operation& op,
                       typename Policy::State& state) {
-    return Policy::Transfer(op, target.roles, state, &private_writes);
+    return Policy::Transfer(op, target.roles, state, &private_writes,
+                            target.data_order);
   };
   if (auto failure =
           Propagate(flow, Policy::Entry(flow.stack_indices), Policy::Join,

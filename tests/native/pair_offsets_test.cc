@@ -23,11 +23,12 @@ int main() {
                             (2u << 10) | (3u << 5) | 1u;
           const auto vector = arm64::Baseline(word | (1u << 26), 0);
           auto* data = std::get_if<native::Operation>(&vector);
-          if (size == 2) {
-            if (data) return 5;  // Q-register pairs are not scalar.
-          } else {
-            const unsigned width = size == 0 ? 32u : 64u;
-            if (!data || data->data_view != native::RegisterView::kVectorLow ||
+          {
+            const unsigned width = 32u << size;
+            const auto view = size == 2 ? native::RegisterView::kVectorFull
+                                        : native::RegisterView::kVectorLow;
+            if (!data || data->data_view != view ||
+                data->TransferBytes() != width / 4 ||
                 data->op != (load ? native::Op::kLoad : native::Op::kStore) ||
                 !data->memory.pair || data->memory.sign ||
                 data->memory.mode != modes[mode - 1] || data->bits != width ||
@@ -55,8 +56,8 @@ int main() {
       }
     }
   }
-  for (auto word : {0xa9400020u, 0xa8c10400u, 0xa9810420u, 0xad400440u,
-                    0xa8400440u, 0xe9400440u}) {
+  for (auto word : {0xa9400020u, 0xa8c10400u, 0xa9810420u, 0xad400040u,
+                    0xed400440u, 0xa8400440u, 0xe9400440u}) {
     if (!std::holds_alternative<native::Failure>(arm64::Baseline(word, 0)))
       return 4;
   }
