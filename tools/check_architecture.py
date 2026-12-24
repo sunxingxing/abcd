@@ -11,15 +11,16 @@ ALLOWED = {
     "base": set(),
     "artifact": {"base"},
     "elf": {"artifact"},
-    "graph": set(),
-    "native": {"artifact", "graph"},
+    "ir": set(),
+    "graph": {"ir"},
+    "native": {"ir", "artifact", "graph"},
     "arm64": {"native"},
     "abi": {"native"},
     "factory": {"artifact", "arm64", "native", "abi", "elf"},
     "file": {"base"},
     "abc": {"base", "file"},
-    "analysis": {"graph", "base", "file", "abc"},
-    "source": {"graph", "base", "file", "abc", "analysis"},
+    "analysis": {"ir", "graph", "base", "file", "abc"},
+    "source": {"ir", "graph", "base", "file", "abc", "analysis"},
     "structure": {"base", "file", "abc", "analysis", "source"},
     "corpus": {"base", "file", "abc"},
     "tools": {"artifact", "base", "file", "abc", "analysis", "source", "structure", "corpus"},
@@ -30,7 +31,7 @@ TOKENS = re.compile(
     r'|//[^\n]*|/\*.*?\*/|R"(?P<delimiter>[^ ()\\\s]{0,16})\(.*?\)(?P=delimiter)"'
     r'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\\n])*\'', re.M | re.S)
 BUDGET = re.compile(r'\b\w*budget\w*\b', re.I)
-ANALYSIS = re.compile(r'\b(?:BuildControlPlan|BuildControlSkeleton|BuildRecoveryFlow|'
+ANALYSIS = re.compile(r'\b(?:PlanControl|BuildPostdominators|BuildControlPlan|BuildControlSkeleton|BuildRecoveryFlow|'
                       r'BuildDominators|Build(?:Value|Exception)?EdgeDominance|'
                       r'SolveFlowNormalKinds|AnalyzeFlowNormalKinds|'
                       r'SolveProjectionDomains)\s*\(')
@@ -92,7 +93,7 @@ def check(path, text):
     for number, line in enumerate(code.splitlines(), 1):
         if source != "tools" and BUDGET.search(line):
             yield number, "resource budget in engine code"
-    if path == "src/source/tree_printer.cc":
+    if path in ("src/source/tree_printer.cc", "src/arm64/render.cc"):
         for call in ANALYSIS.finditer(code):
             yield code.count("\n", 0, call.start()) + 1, "printer starts analysis: " + call[0]
 

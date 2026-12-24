@@ -12,32 +12,15 @@
 
 #include "abcd/abc/control_transfer.h"
 #include "abcd/abc/method_body.h"
+#include "abcd/ir/control_flow.h"
 
 namespace abcd::analysis {
 
-struct BlockId {
-  std::uint32_t value = 0;
-  auto operator<=>(const BlockId&) const = default;
-};
-
-enum class FlowEdgeKind : std::uint8_t { kTaken, kFallthrough, kResume, kException };
-
-struct FlowEdge {
-  BlockId target;
-  FlowEdgeKind kind = FlowEdgeKind::kFallthrough;
-};
-
-inline constexpr std::size_t kMaxNormalSuccessors = 2;
-
-struct FlowBlock {
-  abc::CodeOffset begin;
-  abc::CodeOffset end;
-  std::uint32_t first_instruction = 0;
-  std::uint32_t instruction_count = 0;
-  abc::ControlTransfer transfer = abc::ControlTransfer::kFallthrough;
-  std::uint8_t successor_count = 0;
-  std::array<FlowEdge, kMaxNormalSuccessors> successors{};
-};
+using ir::BlockId;
+using ir::FlowEdge;
+using ir::FlowEdgeKind;
+using ir::kMaxNormalSuccessors;
+using FlowBlock = ir::BasicBlock<abc::CodeOffset, abc::ControlTransfer>;
 
 struct NormalFlow {
   std::vector<FlowBlock> blocks;

@@ -13,6 +13,8 @@ from check_architecture import check
 class Architecture(unittest.TestCase):
     def test_native_boundaries(self):
         for layer, allowed, forbidden in [
+                ("graph", "ir", "analysis"), ("native", "ir", "abc"),
+                ("analysis", "ir", "native"),
                 ("native", "graph", "analysis"), ("analysis", "graph", "native"),
                 ("source", "graph", "native"),
                 ("native", "artifact", "elf"), ("elf", "artifact", "arm64"),
@@ -21,6 +23,16 @@ class Architecture(unittest.TestCase):
                 ("artifact", "base", "source")]:
             self.assertFalse(list(check(f"src/{layer}/probe.cc", f'#include "abcd/{allowed}/types.h"')))
             self.assertTrue(list(check(f"src/{layer}/probe.cc", f'#include "abcd/{forbidden}/types.h"')))
+
+    def test_native_renderer_consumes_layout(self):
+        path = "src/arm64/render.cc"
+        self.assertTrue(list(check(path, "native::PlanControl(graph);")))
+        self.assertFalse(list(check(path, "auto layout = function.layout;")))
+
+    def test_ir_has_no_engine_dependencies(self):
+        for layer in ("graph", "abc", "native", "artifact", "analysis", "arm64", "source"):
+            self.assertTrue(list(check("include/abcd/ir/probe.h",
+                                       f'#include "abcd/{layer}/types.h"')))
 
     def test_graph_has_no_frontend_dependencies(self):
         for layer in ("abc", "native", "artifact", "analysis", "arm64", "source"):

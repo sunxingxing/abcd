@@ -33,6 +33,14 @@ struct LayoutPoint {
   PredicateLink link = PredicateLink::kEnd;
   bool label = false;
 };
+// Borrowed for the duration of one backend emission. A backend cannot
+// ask the analysis engine to choose a different layout while printing.
+struct StructuredFunction {
+  std::span<const Point> graph;
+  std::span<const LayoutPoint> layout;
+  std::size_t instructions;
+  artifact::ByteOrder data_order;
+};
 // Empty for straight-line functions. Input has passed DecodeFlow and ABI
 // checks.
 std::vector<LayoutPoint> PlanControl(std::span<const Point> graph);
