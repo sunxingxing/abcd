@@ -621,18 +621,40 @@ string SignedView(unsigned width, const string& value) {
   }
 }
 
-string Predicate(const Operation& o, const native::ScalarPlan* plan = nullptr) {
-  auto read = [&](unsigned reg) {
-    return ReadBits(o.left_view, reg, o.bits, plan);
+// A joined value uses the widest contributing definition as its storage.
+// Each consumer still reads its own architectural view.
+string LocalRead(const native::StructuredFunction& function,
+                 std::uint32_t definition, unsigned bits) {
+  string value = "value" + to_string(definition);
+  const auto width = function.graph[definition - 1].operation->bits;
+  const auto container = bits < 32 ? 32u : bits;
+  if (width != container)
+    value = (container == 32 ? "u32(" : "u64(") + value + ")";
+  if (bits < 32)
+    value = "(" + value + " & " + to_string((1u << bits) - 1) + "u)";
+  return value;
+}
+
+string Predicate(const Operation& o,
+                 const native::StructuredFunction* function = nullptr,
+                 std::size_t index = 0) {
+  const auto* plan = function ? &function->layout.scalars : nullptr;
+  const auto binding = plan && !plan->bindings.empty()
+                           ? plan->bindings[index]
+                           : native::ScalarBinding{};
+  auto read = [&](unsigned reg, std::uint32_t definition) {
+    return definition ? LocalRead(*function, definition, o.bits)
+                      : ReadBits(o.left_view, reg, o.bits, plan);
   };
   if (o.op == Op::kCompareBranch) {
-    const auto operand = [&](unsigned reg) {
-      if (o.unsigned_integer) return read(reg);
-      return SignedView(o.bits, ScalarStorage(plan, reg));
+    const auto operand = [&](unsigned reg, std::uint32_t definition) {
+      if (o.unsigned_integer) return read(reg, definition);
+      return SignedView(o.bits, definition ? "value" + to_string(definition)
+                                           : ScalarStorage(plan, reg));
     };
-    const auto left = operand(o.left);
+    const auto left = operand(o.left, binding.left);
     // Encoded immediates are nonnegative six-bit quantities.
-    const auto right = !o.immediate ? operand(o.right)
+    const auto right = !o.immediate ? operand(o.right, binding.right)
                        : o.unsigned_integer ? Constant(o.value, o.bits)
                                             : to_string(o.value);
     using Relation = native::IntegerRelation;
@@ -673,7 +695,7 @@ string Predicate(const Operation& o, const native::ScalarPlan* plan = nullptr) {
                                      "true"};
     return tests[o.condition];
   }
-  auto value = read(o.left);
+  auto value = read(o.left, binding.left);
   if (o.op == Op::kBitClear || o.op == Op::kBitSet)
     value = "(" + value + " & " +
             Constant(std::uint64_t{1} << o.value, o.bits) + ")";
@@ -1107,9 +1129,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
       value = definition ? "value" + to_string(definition)
                          : ScalarStorage(&function.layout.scalars, id);
     } else if (definition) {
-      value = "value" + to_string(definition);
-      if (function.graph[definition - 1].operation->bits != bits)
-        value = (bits == 32 ? "u32(" : "u64(") + value + ")";
+      value = LocalRead(function, definition, bits);
     } else if (scalar.result_bits && o.op != Op::kConstant) {
       value = ScalarRead(function.layout.scalars, id, bits);
     } else {
@@ -1326,7 +1346,10 @@ native::Result Render(const native::StructuredFunction& function) {
         i = part.first;
         end = part.end;
       } else if (part.kind == native::LayoutRange::Kind::kBeginScope) {
-        emit(plan.addresses.Registers() ? "  [&] {\n" : "  [&s] {\n");
+        emit(plan.addresses.Registers() || scalar.result_bits ||
+                     !plan.scalars.bindings.empty()
+                 ? "  [&] {\n"
+                 : "  [&s] {\n");
         indent += 2;
       } else if (part.kind == native::LayoutRange::Kind::kEndScope) {
         indent -= 2;
@@ -1368,7 +1391,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (step.transfer == Transfer::kLoopEnd ||
         step.transfer == Transfer::kExitTest) {
       if (step.transfer == Transfer::kExitTest)
-        emit("  if (!(" + Predicate(o, &plan.scalars) + ")) break;\n");
+        emit("  if (!(" + Predicate(o, &function, i) + ")) break;\n");
       indent -= 2;
       emit("  }\n");
       continue;
@@ -1384,7 +1407,7 @@ native::Result Render(const native::StructuredFunction& function) {
         for (;;) {
           const auto& leaf = layout[i];
           if (leaf.grouping > 0) line.append(leaf.grouping, '(');
-          const auto test = Predicate(*graph[i].operation, &plan.scalars);
+          const auto test = Predicate(*graph[i].operation, &function, i);
           line += leaf.negated ? "!(" + test + ")" : "(" + test + ")";
           if (leaf.grouping < 0) line.append(-leaf.grouping, ')');
           if (leaf.after == native::PredicateJoin::kLeaf) break;
@@ -1412,7 +1435,7 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     if (step.transfer == Transfer::kRepeat) {
       indent -= 2;
-      emit("  } while (" + Predicate(o, &plan.scalars) + ");\n");
+      emit("  } while (" + Predicate(o, &function, i) + ");\n");
       continue;
     }
     if (o.op == Op::kCall || o.op == Op::kTailCall) {
@@ -1571,7 +1594,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kFloatSelect) {
-      const auto value = "(" + Predicate(o, &plan.scalars) + ") ? " +
+      const auto value = "(" + Predicate(o, &function, i) + ") ? " +
                          ReadBits(o.left_view, o.left, o.bits) + " : " +
                          ReadBits(o.left_view, o.right, o.bits);
       emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
@@ -1641,7 +1664,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (Branch(o.op)) {
       if (point.target == i + 1) continue;
       const auto prefix =
-          o.op == Op::kBranch ? string{} : "if (" + Predicate(o, &plan.scalars) + ") ";
+          o.op == Op::kBranch ? string{} : "if (" + Predicate(o, &function, i) + ") ";
       emit("  " + prefix + "goto block_" +
            to_string(graph[point.target].Word(point.target)) + ";\n");
       continue;

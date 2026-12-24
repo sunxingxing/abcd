@@ -111,7 +111,7 @@ def write_evidence(obj, order, cases):
         json.dump(cases, stream)
 
 
-def compare_operand_branches():
+def compare_operand_branches(*, local=False):
     # Independent source-level oracle. Do not recode the immediate aliases
     # or exchange source registers as the assembler does.
     relations = dict(eq=operator.eq, ne=operator.ne, gt=operator.gt,
@@ -128,22 +128,29 @@ def compare_operand_branches():
                 operands.extend(("#"+str(n),n) for n in (*limits,31))
             for operand,value in operands:
                 cases.append((f"{prefix}{name} {reg}0,{operand},1f",width,name,value))
-    code = "".join(function(f"direct{i}", text+"\nmov x0,#0\nret\n1: mov x0,#1\nret")
+    # In the second run the branch is the only consumer of the
+    # temporary. Aliases may place it in either encoded operand.
+    stem = "local" if local else "direct"
+    prefix = "add x0,x0,#1\n" if local else ""
+    code = "".join(function(f"direct{i}", prefix+text+"\nmov x0,#0\nret\n1: mov x0,#1\nret")
                    for i,(text,*_) in enumerate(cases))
-    assemble("direct",code,"armv9.6-a")
-    off = export("direct.o","direct-off",3,profile="arm64+hbc")
+    assemble(stem,code,"armv9.6-a")
+    off = export(stem+".o",stem+"-off",3,profile="arm64+hbc")
     assert len(off)==len(cases) and all(r.get("refused")=="requires_cmpbr" for r in off)
-    rows = export("direct.o","direct-on",profile="arm64+cmpbr")
+    rows = export(stem+".o",stem+"-on",profile="arm64+cmpbr")
     assert [r["symbol"] for r in rows] == [f"direct{i}" for i in range(len(cases))]
     for row, (text, width, relation, immediate) in zip(rows, cases):
+        source = (root/(stem+"-on")/row["source"]).read_text()
+        if local:
+            assert "value1 = result + 1ull;" in source and "value1" in source.split("if (")[1], source
         if relation in ("gt", "ge", "lt", "le"):
-            source = (root/"direct-on"/row["source"]).read_text()
             cast = {8: "static_cast<signed char>", 16: "short",
                     32: "int", 64: "static_cast<long long>"}[width]
             assert cast+"(" in source and " ^ " not in source, (text, source)
         registers = (0, 1) if immediate is None else (0,)
         assert row.get("scalar_projection") == {
-            "inputs": [{"register": reg, "bits": max(32, width)} for reg in registers],
+            "inputs": [{"register": reg, "bits": 64 if local and reg == 0 else max(32, width)}
+                       for reg in registers],
             "result_register": 0, "result_bits": 64,
         }, (text, row)
     inputs = sorted({0,1,30,31,32,62,63,64,65,0x8000000080008080,
@@ -154,7 +161,7 @@ using u32=unsigned;
 using u64=unsigned long long;
 struct RegisterState { u64 x0,x1; bool n,z,c,v; };
 """
-    cpp += "\n".join((root/"direct-on"/row["source"]).read_text() for row in rows)
+    cpp += "\n".join((root/(stem+"-on")/row["source"]).read_text() for row in rows)
     cpp += "\nint main(){void (*cases[])(RegisterState&)={"+",".join(r["id"] for r in rows)+"};\n"
     cpp += "const u64 inputs[]={"+",".join(str(x)+"ull" for x in inputs)+"};\n"
     cpp += """for(auto run:cases) for(auto a:inputs) for(auto b:inputs) {
@@ -178,12 +185,13 @@ struct RegisterState { u64 x0,x1; bool n,z,c,v; };
             return n
         for a in inputs:
             for b in inputs:
-                expected = relations[name](narrow(a), narrow(b) if value is None else value)
+                expected = relations[name](narrow(a + int(local)), narrow(b) if value is None else value)
                 assert actual[count] == expected, (text,a,b,expected)
                 count += 1
     assert count == len(actual)
-    record_differential("direct.o", rows, off, len(inputs)**2, branch=True)
-    print("Compare branches:",len(cases),"forms,",count,"integer model comparisons")
+    if not local:
+        record_differential("direct.o", rows, off, len(inputs)**2, branch=True)
+    print("Compare branches:",stem,len(cases),"forms,",count,"integer model comparisons")
 
 
 def compare_integer_execution():
@@ -280,7 +288,7 @@ def compare_integer_execution():
          (" && ", " || ", "} else {"), ("goto ", "block_", "    if (")),
         # The reordered early return selects the opposite predicate polarity.
         ("cbz x0,1f\ncbz x1,1f\nadd x0,x0,#1\nb 2f\n3: eor x0,x0,x1\nb 4f\n1: ret\n2: add x0,x0,#17\nb 3b\n4: add x0,x0,#5",
-         (" || ", "    return;"), ("goto ", "block_", "} else {")),
+         (" || ", "    return result;", "value5 = value8 ^ input1;"), ("goto ", "block_", "} else {")),
         # The compound exit skips the outer latch but still reaches adds.
         # A local break or a return from the function would both be wrong.
         ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nb.mi 4f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9",
@@ -289,7 +297,8 @@ def compare_integer_execution():
         # Physical permutation of one straight path, with noncommuting
         # operations so the wrong traversal changes execution.
         ("b 2f\n1: eor x0,x0,x1\nb 3f\n2: add x0,x0,#1\nb 1b\n3: sub x0,x0,#3",
-         ("s.x0 + 1ull",), ("if (", "goto ", "block_", "while (", "for (;;)")),
+         ("value4 = result + 1ull;", "value2 = value4 ^ input1;", "result = value2 - 3ull;"),
+         ("if (", "goto ", "block_", "while (", "for (;;)")),
         # The early taken edge and the first-arm delimiter reach the same
         # exclusive stop. The untaken path must still execute the suffix.
         ("cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\nb 2f\n1: mov x0,#9\n2: add x0,x0,#5",
@@ -299,7 +308,7 @@ def compare_integer_execution():
         # A terminal sibling has a different completion. It must remain
         # a private early return, never an else arm with a normal join.
         ("cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\nb 2f\n1: ret\n2: add x0,x0,#5",
-         ("if ((s.x0 == 0)) {", "    return;"), ("goto ", "block_", "} else {")),
+         ("if ((result == 0)) {", "    return result;"), ("goto ", "block_", "} else {")),
         # Both paths of the nested decision end at the outer closing jump.
         ("cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\n2: b 3f\n1: mov x0,#9\n3: add x0,x0,#5",
          ("} else {", "    if ("), ("goto ", "block_")),
@@ -436,8 +445,8 @@ def compare_integer_execution():
         ("add x0,x0,#1\ncbz x1,1f\nsub x0,x0,#2\n1: nop", ("result = ",), ("const u64 value",)),
         ("add x0,x0,#1\nmov x0,#5", ("s.x0 = ",), ("const u64 value",)),
     ])
-    # The final use overwrites the joined location. Neither an entry
-    # value nor a value visible to a predicate may be silently privatized.
+    # Predicate consumers share the joined value. An exposed entry or
+    # return must still keep its complete architectural definition.
     layouts.extend([
         ("cbz x1,1f\nadd x0,x0,#5\nb 2f\n1: sub x0,x0,#3\n2: eor x0,x0,x1",
          ("u64 value2;", "value2 = result + ", "value2 = result - ", "result = value2 ^ input1;"),
@@ -449,7 +458,19 @@ def compare_integer_execution():
         ("cbz x1,1f\nadd x0,x0,#5\n1: eor x0,x0,x1",
          ("result = result ^ input1;",), ("u64 value",)),
         ("add x0,x0,#1\ncbz x0,1f\nsub x0,x0,#1\n1: eor x0,x0,x1",
-         ("result = result ^ input1;",), ("u64 value",)),
+         ("value1 = result + 1ull;", "value1 == 0", "result = value1 ^ input1;"),
+         ("if (!(result == 0))",)),
+        # A predicate can be the only use. Both arms overwrite the result.
+        ("add w0,w1,#1\ncbz x0,1f\nmov w0,#7\nret\n1: mov w0,#9",
+         ("u32 value1;", "u64(value1) == 0", "return result;"), ("input0",)),
+        ("add x0,x1,#1\ntbz x0,#7,1f\nmov x0,#3\nret\n1: mov x0,#4",
+         ("u64 value1;", "u32(value1) & 128u"), ("input0",)),
+        # An exit that returns the tested value pins its entire web.
+        ("add x0,x1,#1\ncbnz x0,1f\nmov x0,#3\n1: nop",
+         ("result = input1 + ", "result != 0", "return result;"), ("u64 value",)),
+        # A local leave exits the enclosing loop, then executes the suffix.
+        ("and x0,x0,#7\n1: cbz x0,4f\n2: tbz x0,#0,3f\ncbz x1,4f\nsub x0,x0,#1\nb 2b\n3: cbz x0,4f\nsub x0,x0,#1\nb 1b\n4: add x0,x0,#9",
+         ("[&] {", "return;", "}();", "return result;"), ("goto ", "block_")),
         ("add x0,x0,#1\ncbz x1,1f\nsub x0,x0,#1\n1: nop",
          ("result = result + ",), ("u64 value",)),
         ("mov x1,#3\nadd x0,x0,#1\n1: eor x0,x0,x1\nsub x1,x1,#1\ncbnz x1,1b\nadd x0,x0,#2",
@@ -1006,5 +1027,6 @@ if __name__ == "__main__":
         root = Path(tmp)
         check()
         compare_operand_branches()
+        compare_operand_branches(local=True)
         if sys.byteorder == 'little':
             compare_integer_execution()

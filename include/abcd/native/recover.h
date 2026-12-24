@@ -353,7 +353,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!effects.cleanup && flow.calls.empty()) {
     if (layout.points.empty())
       layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar);
-    else if (layout.ranges.empty())
+    else
+      // A verified range schedule preserves original instruction identities.
+      // Seal definitions on the execution graph, never in printing order.
       layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar);
   }
   std::size_t instructions = flow.instructions;
