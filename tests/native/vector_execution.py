@@ -857,6 +857,7 @@ int main() {
     assert len(results) == len(boundaries)
     for row in results:
         assert row.get("refused") == boundaries[row["symbol"]][1], row
+    cli.record_differential("packed.o", rows, baseline, len(vectors))
     print("Vector differential:", len(forms), "functions,", size//24, "executions")
 
 
