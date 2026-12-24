@@ -967,6 +967,48 @@ int main() {
         cli.call("./pad-host")
         outcomes += modes
     execute(rows,body,"28",5)
+    # Action offsets are one-based; each signed link is relative to
+    # the link field itself. Type entries grow back from the type base.
+    def action_program(actions, sites=(4,4,16,1), slots=None, encoding=0x9b):
+        payload = [1,len(sites),*sites,*actions]
+        if slots is None:
+            header = [255,255]
+        else:
+            payload += [0]*slots
+            assert len(payload)<128
+            header = [255,encoding,len(payload)]
+        return program.replace("255,255,1,4,4,4,16,0",",".join(map(str,header+payload)))
+    clean = action_program([0,1,0,0])
+    entries,code = export("linked_cleanup",clean)
+    assert code==body
+    execute(entries,code,"28",5)
+    # First record is a handler followed by a cleanup. A call pointing
+    # only at its cached suffix must still recover as pure cleanup.
+    _,code = export("cached_suffix",action_program([1,1,0,0],(0,4,16,1,4,4,16,3),4))
+    assert code==body
+    _,code = export("reverse_chain",action_program([0,0,0,125],(4,4,16,3)))
+    assert code==body
+    handler = "unmodeled_exception_handler"
+    matched = action_program([0,1,1,0],slots=4)
+    export("mixed_handler",matched,handler)
+    export("handler_no_throw",matched.replace("ldr x0,[x0]","add x0,x0,#1"))
+    export("handler_abs",action_program([1,0],slots=8,encoding=0),handler)
+    export("back_handler",action_program([1,0,0,125],(4,4,16,3),4,0x1b),handler)
+    for name,source in [
+            ("cycle_action",action_program([0,1,0,125])),
+            ("self_action",action_program([0,127])),
+            ("past_action",action_program([0,1])),
+            ("before_action",action_program([0,126])),
+            ("inside_action",action_program([0,0,0,0],(0,4,16,1,4,4,16,2))),
+            ("late_overlap",action_program([0,0,0,0],(0,4,16,2,4,4,16,1))),
+            ("bad_signed",action_program([128]*9+[1,0])),
+            ("min_signed",action_program([0]+[128]*9+[127])),
+            ("negative_filter",action_program([127,0])),
+            ("no_types",action_program([1,0])),
+            ("short_types",action_program([2,0],slots=4)),
+            ("late_types",action_program([1,0,0,0],(0,4,16,3,4,4,16,1),2)),
+            ("no_pad",action_program([0,0],(4,4,0,1)))]:
+        export(name,source,"unverified_exception_table")
     # X29 is sixteen bytes above the current SP. The saved X29 is
     # the caller's register, not the current frame address.
     framed = (program.replace("str x30,[sp,#-16]!", "str x30,[sp,#-32]!\nstr x29,[sp,#8]\nadd x29,sp,#16")

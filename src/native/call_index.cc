@@ -357,7 +357,8 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
             Summary::kPrivate)
       continue;
     const auto* route = ir::ExceptionRouteAt(table.routes, site * 4);
-    if (!route || !route->target || route->target >= fn.code.size() ||
+    if (!route || !route->target || route->requires_matching ||
+        route->target >= fn.code.size() ||
         !ir::ExceptionRouteAt(table.frames, site * 4))
       continue;
     sites.push_back({static_cast<std::size_t>(route->target), site});
@@ -544,8 +545,9 @@ Result CallIndex::Recover(std::size_t index) const {
         if (!current && !recursive)
           route_failure =
               Failure{offset,
-                      !table->verified ? "unverified_exception_table"
-                      : !route         ? "uncovered_exception_call"
+                      !table->verified           ? "unverified_exception_table"
+                      : !route                   ? "uncovered_exception_call"
+                      : route->requires_matching ? "unmodeled_exception_handler"
                       : !member.effects.FrameVerified(site)
                           ? "unverified_unwind_frame"
                           : "unmodeled_exception_cleanup",

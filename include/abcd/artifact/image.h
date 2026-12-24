@@ -46,6 +46,8 @@ struct DataRange {
 // table conveys no information about whether a call can unwind.
 struct ExceptionRoute {
   std::uint64_t begin, end, target;
+  // A mixed catch/cleanup chain must not be lowered as unconditional cleanup.
+  bool requires_matching = false;
 };
 // Offsets are relative to the caller's canonical frame address. Register
 // numbers belong to the target ABI, never to the decoder's operand IDs.

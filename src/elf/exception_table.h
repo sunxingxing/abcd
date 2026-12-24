@@ -3,6 +3,10 @@
 
 #pragma once
 
+#include <algorithm>
+#include <bit>
+#include <iterator>
+#include <map>
 #include <optional>
 
 #include "abcd/artifact/image.h"
@@ -20,27 +24,136 @@ inline std::optional<std::uint64_t> TakeUnsigned(artifact::Bytes& bytes) {
   return {};
 }
 
-// Itanium language-specific data area, implicit landing base, no type
-// table, unsigned LEB128 call sites. Never publish a partial prefix.
-inline artifact::ExceptionTable CleanupTable(artifact::Bytes bytes,
-                                             std::uint64_t size) {
-  if (bytes.size() < 3 || bytes[0] != 255 || bytes[1] != 255 || bytes[2] != 1)
-    return {};
-  bytes = bytes.subspan(3);
+inline std::optional<std::int64_t> TakeSigned(artifact::Bytes& bytes) {
+  std::uint64_t value = 0;
+  for (unsigned shift = 0; shift < 64 && !bytes.empty(); shift += 7) {
+    const auto byte = bytes.front();
+    bytes = bytes.subspan(1);
+    if (shift == 63 && byte != 0 && byte != 127) return {};
+    value |= std::uint64_t(byte & 127) << shift;
+    if (byte & 128) continue;
+    if ((byte & 64) && shift < 63) value |= UINT64_MAX << (shift + 7);
+    return std::bit_cast<std::int64_t>(value);
+  }
+  return {};
+}
+
+// Offset links can point backwards and many calls can share a suffix.
+// Resolve each reachable record once. Disjoint byte ranges prevent links
+// into the middle of a signed operand, independent of discovery order.
+class ActionIndex {
+ public:
+  explicit ActionIndex(artifact::Bytes bytes, unsigned width)
+      : bytes_(bytes), limit_(bytes.size()), width_(width) {}
+
+  std::optional<bool> RequiresMatching(std::uint64_t action) {
+    if (!action) return false;
+    if (action > limit_) return {};
+    std::size_t at = action - 1;
+    bool matching = false;
+    path_.clear();
+    for (;;) {
+      if (at >= limit_) return {};
+      const auto next = records_.lower_bound(at);
+      if (next != records_.end() && next->first == at) {
+        if (!next->second.matching) return {};  // Cycle on this path.
+        matching = *next->second.matching;
+        break;
+      }
+      if (next != records_.begin() && std::prev(next)->second.end > at)
+        return {};
+      auto tail = bytes_.subspan(at, limit_ - at);
+      const auto filter = TakeSigned(tail);
+      const auto link = limit_ - tail.size();
+      const auto delta = TakeSigned(tail);
+      const auto end = limit_ - tail.size();
+      if (!filter || *filter < 0 || !delta ||
+          (next != records_.end() && end > next->first))
+        return {};
+      if (*filter) {
+        // Fixed-width type slots grow backwards from the type base.
+        // Validate extent only. Runtime type identity is not inferred.
+        const auto slot = static_cast<std::uint64_t>(*filter);
+        if (!width_ || slot > bytes_.size() / width_) return {};
+        limit_ = std::min(
+            limit_, bytes_.size() - static_cast<std::size_t>(slot) * width_);
+        if (end > limit_ ||
+            (!records_.empty() && records_.rbegin()->second.end > limit_))
+          return {};
+      }
+      auto record =
+          records_.emplace_hint(next, at, Record{end, *filter != 0, {}});
+      path_.push_back(&record->second);
+      if (!*delta) break;
+      if (*delta < 0) {
+        const auto back = 0 - static_cast<std::uint64_t>(*delta);
+        if (back > link) return {};
+        at = link - back;
+      } else {
+        if (static_cast<std::uint64_t>(*delta) >= limit_ - link) return {};
+        at = link + *delta;
+      }
+    }
+    while (!path_.empty()) {
+      auto& record = *path_.back();
+      path_.pop_back();
+      matching |= record.handler;
+      record.matching = matching;
+    }
+    return matching;
+  }
+
+ private:
+  struct Record {
+    std::size_t end;
+    bool handler;
+    std::optional<bool> matching;
+  };
+  artifact::Bytes bytes_;
+  std::size_t limit_;
+  unsigned width_;
+  std::map<std::size_t, Record> records_;
+  std::vector<Record*> path_;
+};
+
+// Itanium LSDA with implicit landing base and ULEB128 call sites.
+// Publish only after every referenced action chain is validated.
+inline artifact::ExceptionTable CallSiteTable(artifact::Bytes bytes,
+                                              std::uint64_t size) {
+  if (bytes.size() < 3 || bytes[0] != 255) return {};
+  const auto encoding = bytes[1];
+  bytes = bytes.subspan(2);
+  unsigned width = 0;
+  if (encoding != 255) {
+    if (encoding == 0)
+      width = 8;
+    else if (encoding == 0x1b || encoding == 0x9b)
+      width = 4;
+    else
+      return {};
+    const auto type_base = TakeUnsigned(bytes);
+    if (!type_base || *type_base > bytes.size()) return {};
+    bytes = bytes.first(static_cast<std::size_t>(*type_base));
+  }
+  if (bytes.empty() || bytes.front() != 1) return {};
+  bytes = bytes.subspan(1);
   const auto length = TakeUnsigned(bytes);
   if (!length || *length > bytes.size()) return {};
+  ActionIndex actions(bytes.subspan(static_cast<std::size_t>(*length)), width);
   bytes = bytes.first(static_cast<std::size_t>(*length));
   artifact::ExceptionTable table;
   std::uint64_t end = 0;
   while (!bytes.empty()) {
     const auto begin = TakeUnsigned(bytes), span = TakeUnsigned(bytes),
                landing = TakeUnsigned(bytes), action = TakeUnsigned(bytes);
-    if (!begin || !span || !landing || !action || *action || !*span ||
-        *begin < end || *begin >= size || *span > size - *begin ||
+    if (!begin || !span || !landing || !action || (*action && !*landing) ||
+        !*span || *begin < end || *begin >= size || *span > size - *begin ||
         *landing >= size || ((*begin | *span | *landing) & 3))
       return {};
     end = *begin + *span;
-    table.routes.push_back({*begin, end, *landing});
+    const auto matching = actions.RequiresMatching(*action);
+    if (!matching) return {};
+    table.routes.push_back({*begin, end, *landing, *matching});
   }
   table.verified = true;
   return table;
