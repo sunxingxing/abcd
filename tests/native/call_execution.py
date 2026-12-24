@@ -590,6 +590,19 @@ b 2b
         ("product-accumulate","mov x10,#3\nmov x11,#5\nmadd x9,x10,x11,x9\nsub x9,x9,#15\nblr x9","register_call"),
         ("product-widen","mov w10,#-1\nmov w11,#7\nsmsubl x9,w10,w11,x9\nsub x9,x9,#7\nblr x9","register_call"),
         ("product-high","mov x10,#-1\nsmulh x11,x10,x9\nadd x9,x9,x11\nadd x9,x9,#1\nblr x9","register_call"),
+        # The low word followed by the high word must match one X update,
+        # even when the ELF stores data in big-endian order.
+        ("checksum", """.arch_extension crc
+mov x10,#1
+movk x10,#0x8000,lsl #48
+crc32cx w11,wzr,x10
+crc32cw w12,wzr,w10
+lsr x10,x10,#32
+crc32cw w12,w12,w10
+sub w11,w11,w12
+add x9,x9,x11
+blr x9""","register_call"),
+        ("checksum-unknown",".arch_extension crc\ncrc32x w10,wzr,x0\nadd x9,x9,x10\nblr x9",None),
         ("product-unknown","mov x10,#1\nmadd x9,x9,x10,x0\nblr x9",None),
         ("unknown-shift","lsl x9,x9,x0\nblr x9",None),
         ("unknown-add","add x9,x9,x0\nblr x9",None),
@@ -603,6 +616,7 @@ b 2b
         ("unaligned","add x9,x9,#1\nblr x9",None),
     ]
     for tag,transfer,evidence in cases:
+        profile = "arm64+crc" if tag.startswith("checksum") else None
         path = prefix+"-"+tag
         (cli.root/"reg.S").write_text(program.format(transfer=transfer))
         cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
@@ -610,13 +624,13 @@ b 2b
         link = ["aarch64-linux-gnu-ld","-EB" if big else "-EL","--no-eh-frame-hdr","-o",path,"reg.o"]
         if evidence:
             cli.call(*link)
-            rows = cli.export(path,path+"-full")
+            rows = cli.export(path,path+"-full",profile=profile)
             expected = [(cli.root/(path+"-full")/r["source"]).read_bytes() for r in rows]
         cli.call(*link,"-s")
         if not evidence:
-            assert not cli.export(path,path+"-out",3)
+            assert not cli.export(path,path+"-out",3,profile=profile)
             continue
-        rows = cli.export(path,path+"-out")
+        rows = cli.export(path,path+"-out",profile=profile)
         assert [r["evidence"] for r in rows]==["entry",evidence],rows
         assert [(cli.root/(path+"-out")/r["source"]).read_bytes() for r in rows]==expected
     print("Register entry differential:",prefix,"joins, clobbers, backedges and ownership")

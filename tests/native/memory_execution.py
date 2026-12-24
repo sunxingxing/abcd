@@ -555,11 +555,12 @@ def vector_indices():
         assert row.get("refused") == "unproven_stack_index", (form,row)
 
 
-def scalar_indices():
-    def constant(reg, value):
-        return "\n".join(f"{'movk' if n else 'movz'} x{reg},#{(value >> n) & 65535},lsl #{n}"
-                         for n in range(0, 64, 16))
+def constant(reg, value):
+    return "\n".join(f"{'movk' if n else 'movz'} x{reg},#{(value >> n) & 65535},lsl #{n}"
+                     for n in range(0, 64, 16))
 
+
+def scalar_indices():
     forms = []
     for reg, bits in (("w",32), ("x",64)):
         for a,b in ((0,0), (1 << (bits-1),-1), (-7,3), (0x0123456789abcdef,bits),
@@ -582,13 +583,30 @@ def scalar_indices():
                     forms.append(setup+f"{op} x2,x2,x2")
             for shift in (0,1,bits-1):
                 forms.append(setup+f"extr {reg}2,{reg}2,{reg}3,#{shift}")
-    arch = "armv8.5-a+cssc"
+    check_scalar_results("scalar", forms, "armv8.5-a+cssc", "arm64+cssc")
+
+    checksums = []
+    for op in ("crc32","crc32c"):
+        for size in ("b","h","w","x"):
+            data = "x" if size == "x" else "w"
+            for seed,value in ((0,0),(-1,-1),(0xfeedface12345678,0x8000000000000000),
+                               (0x12345678,0x0123456789abcdef),(1,0x100)):
+                setup = constant(2,seed)+"\n"+constant(3,value)+"\n"
+                checksums.append(setup+f"{op}{size} w2,w2,{data}3")
+            setup = constant(2,0xfedcba9876543210)+"\n"
+            checksums.append(setup+f"{op}{size} w2,w2,{data}2")
+            checksums.append(setup+f"{op}{size} w2,wzr,{data}2")
+            checksums.append(setup+f"{op}{size} w2,w2,{data}zr")
+    check_scalar_results("checksum", checksums, "armv8-a+crc", "arm64+crc")
+
+
+def check_scalar_results(name, forms, arch, profile):
     # Compare all 64 result bits, including zero extension after W writes.
     results = index_results(forms, arch)
     offsets = [8*(i%2) for i in range(len(forms))]
     probes = [form+"\n"+constant(4,value ^ offset)+"\neor x2,x2,x4"
               for form,value,offset in zip(forms,results,offsets)]
-    check_restores("scalar", probes, offsets, arch, "arm64+cssc")
+    check_restores(name, probes, offsets, arch, profile)
 
 
 def index_results(forms, arch):

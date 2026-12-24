@@ -64,6 +64,14 @@ struct ScalarTransfer {
     switch (op.op) {
       case Op::kConstant:
         return ScalarTransfer{};
+      case Op::kCrc32:
+      case Op::kCrc32Castagnoli:
+        if (op.bits != 32 || op.left >= roles.size || op.right >= roles.size ||
+            op.immediate || op.distance || op.right_extension.width ||
+            (op.source_bits != 8 && op.source_bits != 16 &&
+             op.source_bits != 32 && op.source_bits != 64))
+          return {};
+        return ScalarTransfer{{op.left, op.right}, 2};
       case Op::kInsert:
         return ScalarTransfer{{op.dst}, 1};
       case Op::kClz:
@@ -234,6 +242,28 @@ struct ScalarTransfer {
     return high;
   }
 
+  // Raw reflected CRC state, with no implicit initial or final complement.
+  // Each nibble is taken from the register, independent of memory byte order.
+  template <std::uint32_t polynomial>
+  static std::uint32_t UpdateChecksum(std::uint32_t state, std::uint64_t data,
+                                      unsigned width) {
+    static constexpr auto feedback = [] {
+      std::array<std::uint32_t, 16> table{};
+      for (unsigned i = 0; i < table.size(); ++i) {
+        auto value = static_cast<std::uint32_t>(i);
+        for (unsigned j = 0; j < 4; ++j)
+          value = (value >> 1) ^ ((value & 1) ? polynomial : 0);
+        table[i] = value;
+      }
+      return table;
+    }();
+    for (unsigned bit = 0; bit < width; bit += 4) {
+      state = (state >> 4) ^ feedback[(state ^ data) & 15];
+      data >>= 4;
+    }
+    return state;
+  }
+
   static std::uint64_t Evaluate(const Operation& op, std::uint64_t left,
                                 std::uint64_t right,
                                 std::uint64_t accumulator = 0) {
@@ -263,6 +293,13 @@ struct ScalarTransfer {
     }
     if (op.op == Op::kSignedMultiplyHigh || op.op == Op::kUnsignedMultiplyHigh)
       return ProductHigh(left, right, op.op == Op::kSignedMultiplyHigh);
+    // CRC32X and CRC32CX consume all 64 data bits despite writing Wd.
+    if (op.op == Op::kCrc32)
+      return UpdateChecksum<0xedb88320u>(static_cast<std::uint32_t>(left),
+                                         right, op.source_bits);
+    if (op.op == Op::kCrc32Castagnoli)
+      return UpdateChecksum<0x82f63b78u>(static_cast<std::uint32_t>(left),
+                                         right, op.source_bits);
     right = RightOperand(op, right);
     switch (op.op) {
       case Op::kAdd:
