@@ -26,7 +26,9 @@ enum class VectorForm {
   kPacked,
   kExtract,
   kPermute,
-  kWiden,
+  kMixedWidth,
+  kPairSum,
+  kWidenPairs,
   kNarrow,
   kSaturatingNarrow,
   kAddAcross,
@@ -48,7 +50,9 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0x9f200400, 0x0e200400, VectorForm::kPacked},
     {0xbfe08400, 0x2e000000, VectorForm::kExtract},
     {0xbf208c00, 0x0e000800, VectorForm::kPermute},
-    {0x9f200c00, 0x0e200000, VectorForm::kWiden},
+    {0x9f200c00, 0x0e200000, VectorForm::kMixedWidth},
+    {0xfffffc00, 0x5ef1b800, VectorForm::kPairSum},
+    {0x9f3fbc00, 0x0e202800, VectorForm::kWidenPairs},
     {0x9f3ffc00, 0x0e212800, VectorForm::kNarrow},
     {0x9f3ffc00, 0x0e214800, VectorForm::kSaturatingNarrow},
     {0x9f3ffc00, 0x0e31b800, VectorForm::kAddAcross},
@@ -225,7 +229,7 @@ void SetNarrow(Operation& op, bool q, bool u, bool same_sign) {
 }
 
 // Decode cross-lane operations separately from same-width arithmetic.
-// The Q bit selects a source half for widening and a width otherwise.
+// Q selects a source half, destination half or vector width by form.
 native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
   const bool q = word & (1u << 30);
   const bool u = word & (1u << 29);
@@ -259,15 +263,46 @@ native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
     }
     return op;
   }
+  if (form == VectorForm::kPairSum) {
+    op.op = Op::kAdd;
+    op.right = 0;
+    op.lane_pattern = native::LanePattern::kReduction;
+    return op;
+  }
   if (size == 3) return unknown;
-  if (form == VectorForm::kWiden) {
+  if (form == VectorForm::kWidenPairs) {
+    op.lane_pattern = native::LanePattern::kWidenPairs;
+    op.unsigned_integer = u;
+    op.input_element_bits = op.element_bits;
+    op.element_bits *= 2;
+    op.right = 0;
+    op.op = word & (1u << 14) ? Op::kAccumulateSum : Op::kAdd;
+    if (op.op == Op::kAccumulateSum) op.extra = op.dst;
+    return op;
+  }
+  if (form == VectorForm::kMixedWidth) {
+    const unsigned code = (word >> 12) & 15;
+    if (code == 4 || code == 6) {
+      op.op = code == 4 ? Op::kAdd : Op::kSub;
+      op.lane_pattern = native::LanePattern::kNarrowHigh;
+      op.input_element_bits = 2 * op.element_bits;
+      op.round_shift = u;
+      op.bits = 64;
+      op.data_view = q ? RegisterView::kVectorHigh : RegisterView::kVectorLow;
+      return op;
+    }
     op.lane_pattern = native::LanePattern::kWiden;
     op.unsigned_integer = u;
     op.upper_half = q;
     op.bits = 128;
     op.input_element_bits = op.element_bits;
     op.element_bits *= 2;
-    switch ((word >> 12) & 15) {
+    switch (code) {
+      case 1:
+      case 3:
+        op.lane_pattern = native::LanePattern::kWidenRight;
+        op.op = code == 1 ? Op::kAdd : Op::kSub;
+        break;
       case 0:
         op.op = Op::kAdd;
         break;

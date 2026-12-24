@@ -249,16 +249,41 @@ Vector ReduceLanes(Function apply, const Vector& source) {
   return result;
 }
 
-template <unsigned Input, bool Unsigned, bool Upper, class Function,
+template <unsigned Bits, unsigned Input, bool Unsigned, class Function,
           class Vector, class... Accumulator>
+Vector WidenPairs(Function apply, const Vector& source,
+                  const Accumulator&... accumulator) {
+  return detail::BuildLanes<Bits, 2 * Input, Vector>([&](unsigned i) {
+    return apply(ReadLane<Input, Unsigned>(source, 2 * i),
+                 ReadLane<Input, Unsigned>(source, 2 * i + 1),
+                 detail::Lane<2 * Input>(accumulator, i)...);
+  });
+}
+
+// Unsigned wrap followed by the output mask also handles a carry out of
+// the widest input lane. The caller commits only the selected register half.
+template <unsigned Output, bool Round, class Function, class Vector>
+std::uint64_t NarrowHigh(Function apply, const Vector& left,
+                         const Vector& right) {
+  constexpr auto bias = Round ? std::uint64_t{1} << (Output - 1) : 0;
+  return detail::BuildLanes<64, Output, Vector>([&](unsigned i) {
+    return (apply(detail::Lane<2 * Output>(left, i),
+                  detail::Lane<2 * Output>(right, i)) +
+            bias) >>
+           Output;
+  })[0];
+}
+
+template <unsigned Input, bool Unsigned, bool Upper, bool WideLeft = false,
+          class Function, class Vector, class... Accumulator>
 Vector WidenLanes(Function apply, const Vector& left, const Vector& right,
                   const Accumulator&... accumulator) {
   return detail::BuildLanes<128, 2 * Input, Vector>([&](unsigned i) {
     const unsigned source = i + (Upper ? 64 / Input : 0);
-    return apply(
-        detail::ExtendLane<Input, Unsigned>(detail::Lane<Input>(left, source)),
-        detail::ExtendLane<Input, Unsigned>(detail::Lane<Input>(right, source)),
-        detail::Lane<2 * Input>(accumulator, i)...);
+    const auto a = WideLeft ? detail::Lane<2 * Input>(left, i)
+                            : ReadLane<Input, Unsigned>(left, source);
+    return apply(a, ReadLane<Input, Unsigned>(right, source),
+                 detail::Lane<2 * Input>(accumulator, i)...);
   });
 }
 
