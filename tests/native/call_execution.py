@@ -1080,6 +1080,9 @@ struct RegisterState {
         assert(step==2 && hints==1 && z);
         ++hints;
     }
+    void yield_hint() { assert(step==2 && hints==2 && z); ++hints; }
+    void send_event() { assert(step==2 && hints==3 && z); ++hints; }
+    void send_local_event() { assert(step==2 && hints==4 && z); ++hints; }
     void enter_cleanup(const Unwind& token,u64 landing,u64 destination) {
         assert(step==1 && sp==(FP ? 96 : 112) && destination==RESUME);
         assert(!FP || (x29==112 && fp_slot==88));
@@ -1135,10 +1138,12 @@ int main() {
         "cmp sp,#112\nb.eq 1f\nmov x2,#99\nb 2f\n1: mov x2,#104\n2:")
     entries,code = export("stack_compare",cmp_sp)
     execute(entries,code,"44",expected="104ull")
-    entries,code = export("landing_hints",cmp_sp.replace("b.eq 1f","hint #20\nhint #6\nb.eq 1f"))
+    entries,code = export("landing_hints",cmp_sp.replace("b.eq 1f","hint #20\nhint #6\nyield\nsev\nsevl\nb.eq 1f"))
     assert code.count("s.consumption_of_speculative_data_barrier();")==1,code
     assert code.count("s.data_gathering_hint();")==1,code
-    execute(entries,code,"52",expected="104ull",hints=2)
+    for name in ("yield_hint", "send_event", "send_local_event"):
+        assert code.count(f"s.{name}();")==1,code
+    execute(entries,code,"64",expected="104ull",hints=5)
     export("stack_unknown_rhs",cmp_sp.replace("cmp sp,#112","cmp sp,x9"),
            "unmodeled_exception_cleanup")
     # Landing flags are unknown. A compare branch reads only its explicit

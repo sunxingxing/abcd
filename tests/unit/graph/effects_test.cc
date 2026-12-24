@@ -139,6 +139,14 @@ bool CheckCompletion() {
         effects.abrupt != ir::Completion::kImpossible)
       return false;
   }
+  for (auto hint : {Op::kYieldHint, Op::kSendEvent, Op::kSendLocalEvent}) {
+    op.op = hint;
+    const auto effects = native::ProjectEffects(op);
+    if (!effects.Observable() || !effects.Normal().other ||
+        effects.BeforeAbrupt().other || effects.Normal().barrier ||
+        op.AccessesMemory() || effects.abrupt != ir::Completion::kImpossible)
+      return false;
+  }
   for (auto hint : {Op::kConsumptionOfSpeculativeDataBarrier,
                     Op::kDataGatheringHint}) {
     op.op = hint;
@@ -275,9 +283,15 @@ bool CheckNative() {
       call.Normal().memory.writes != ir::Storage::kAny ||
       !call.BeforeAbrupt().calls || call.Normal().memory.sequence.Bytes())
     return false;
-  op.op = Op::kDataMemoryBarrier;
-  if (!native::ProjectEffects(op).Normal().barrier || op.AccessesMemory())
-    return false;
+  for (auto barrier : {Op::kDataMemoryBarrier, Op::kDataSyncBarrier,
+                       Op::kInstructionSyncBarrier, Op::kSpeculationBarrier,
+                       Op::kClearExclusive}) {
+    op.op = barrier;
+    const auto effects = native::ProjectEffects(op);
+    if (!effects.Normal().barrier || effects.BeforeAbrupt().barrier ||
+        op.AccessesMemory() || !op.PreservesRegisterFile())
+      return false;
+  }
   op.op = Op::kNop;
   return !native::ProjectEffects(op).Observable() && ir::Effects{}.Observable();
 }

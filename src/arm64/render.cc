@@ -1496,6 +1496,12 @@ native::Result Render(const native::StructuredFunction& function) {
         emit("  " + return_statement);
       continue;
     }
+    if (o.ExecutionHint()) {
+      emit(o.op == Op::kYieldHint   ? "  s.yield_hint();\n"
+           : o.op == Op::kSendEvent ? "  s.send_event();\n"
+                                    : "  s.send_local_event();\n");
+      continue;
+    }
     if (o.Barrier()) {
       emit("  " + BarrierStatement(o) + "\n");
       continue;
