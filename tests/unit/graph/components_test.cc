@@ -8,6 +8,7 @@
 
 #include "abcd/graph/block_flow.h"
 #include "abcd/graph/dense_components.h"
+#include "abcd/graph/incremental_joins.h"
 #include "abcd/graph/value_components.h"
 #include "abcd/graph/value_flow.h"
 
@@ -75,7 +76,83 @@ bool CheckGrowth(const Adjacency& graph, const std::array<unsigned, 4>& reach) {
   return rejected.failure == "conflict" && flow.Empty();
 }
 
-bool Check(unsigned mask) {
+struct Witnesses {
+  unsigned bits = 0;
+  bool operator==(const Witnesses&) const = default;
+  bool Saturated() const { return bits == 15; }
+  Witnesses Join(Witnesses other) const { return {bits | other.bits}; }
+};
+using Joins = abcd::graph::IncrementalJoins<Witnesses>;
+
+// Gray order changes one arc per revision. Compare the result to an
+// independent closure for both all seeds and a narrowed subset of seeds.
+bool CheckRevisions(Joins& joins, const Adjacency& graph,
+                    const std::array<unsigned, 4>& reach, unsigned subset) {
+  for (unsigned enabled : {15u, subset}) {
+    joins.Begin(4);
+    for (unsigned i = 0; i < 4; ++i) {
+      joins.Seed(i, {enabled & (1u << i)});
+      for (unsigned j = 0; j < 4; ++j)
+        if (graph.rows[i] & (1u << j)) joins.Connect(i, j);
+    }
+    joins.Solve();
+    for (unsigned i = 0; i < 4; ++i) {
+      unsigned expected = 1u << i;
+      for (unsigned j = 0; j < 4; ++j)
+        if (reach[j] & (1u << i)) expected |= 1u << j;
+      if (joins.Value(i).bits != (expected & enabled)) return false;
+    }
+  }
+  return true;
+}
+
+bool CheckRetraction() {
+  Joins joins;
+  auto build = [&](unsigned inputs) {
+    joins.Begin(6);
+    joins.Seed(0, {1});
+    joins.Seed(4, {2});
+    for (unsigned i = 0; i < inputs; ++i) joins.Connect(0, 1);
+    joins.Connect(1, 2);
+    joins.Connect(2, 1);
+    joins.Connect(2, 3);
+    joins.Connect(4, 5);
+  };
+  build(2);
+  joins.Solve();
+  build(1);
+  bool invalidated = false;
+  joins.Solve([](auto a, auto b) { return a == b; },
+              [&](unsigned id) { invalidated |= id == 1; });
+  if (!invalidated || joins.Value(3).bits != 1) return false;
+  build(0);
+  joins.Solve();
+  if (joins.Value(1).bits || joins.Value(2).bits || joins.Value(3).bits ||
+      joins.Value(5).bits != 2 || joins.Recomputed(5))
+    return false;
+  build(1);
+  struct Interrupted {};
+  try {
+    joins.Solve([](auto, auto) { return false; },
+                [](unsigned) { throw Interrupted{}; });
+    return false;
+  } catch (const Interrupted&) {
+  }
+  build(1);
+  joins.Solve();
+  if (joins.Value(3).bits != 1 || joins.Value(5).bits != 2) return false;
+  build(0);
+  try {
+    joins.Connect(6, 1);
+    return false;
+  } catch (const std::out_of_range&) {
+  }
+  build(1);
+  joins.Solve();
+  return !joins.Recomputed(3) && joins.Value(3).bits == 1;
+}
+
+bool Check(unsigned mask, Joins& joins) {
   Adjacency graph{};
   for (unsigned i = 0; i < 4; ++i) graph.rows[i] = (mask >> (4 * i)) & 15;
   auto reachable = graph.rows;
@@ -83,7 +160,9 @@ bool Check(unsigned mask) {
     for (auto& row : reachable)
       if (row & (1u << k)) row |= reachable[k];
 
-  if (!CheckGrowth(graph, reachable)) return false;
+  if (!CheckGrowth(graph, reachable) ||
+      !CheckRevisions(joins, graph, reachable, (mask ^ (mask >> 8)) & 15))
+    return false;
   std::array<std::byte, 512> buffer;
   std::pmr::monotonic_buffer_resource memory(buffer.data(), buffer.size());
   unsigned retired = 0;
@@ -192,9 +271,12 @@ struct Ring {
 int main() {
   if (!CheckValues()) return 3;
   if (!CheckFlow()) return 4;
+  if (!CheckRetraction()) return 5;
+  Joins joins;
   for (unsigned mask = 0; mask < 65536; ++mask)
-    if (!Check(mask)) {
-      std::fprintf(stderr, "component mismatch for graph %04x\n", mask);
+    if (!Check(mask ^ (mask >> 1), joins)) {
+      std::fprintf(stderr, "component mismatch for graph %04x\n",
+                   mask ^ (mask >> 1));
       return 1;
     }
   Ring ring;
