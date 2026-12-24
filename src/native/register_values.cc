@@ -11,6 +11,7 @@
 #include "abcd/ir/value_inputs.h"
 #include "abcd/native/recover.h"
 #include "condition_values.h"
+#include "register_locations.h"
 #include "scalar_transfer.h"
 
 namespace abcd::native {
@@ -20,9 +21,8 @@ constexpr Id absent = ir::UseChains::end;
 constexpr Id unknown = 0;
 constexpr Id zero = 1;
 
-using Locations = std::uint64_t;
-constexpr unsigned flags = 32;
-Locations Bit(unsigned reg) { return reg <= flags ? Locations{1} << reg : 0; }
+using detail::flags;
+using detail::RegisterSet;
 
 bool ReadsFlags(Op op) {
   return detail::UpdatesFlags(op) || detail::Selects(op) ||
@@ -57,7 +57,20 @@ enum class Kind : unsigned char { kPending, kExact, kUnknown };
 struct Fact {
   std::uint64_t bits = 0;
   Kind kind = Kind::kPending;
-  bool Merge(Fact input, bool flag_set = false) {
+  std::uint8_t known = 0xff;
+  unsigned Bytes() const { return kind == Kind::kExact ? known : 0; }
+  bool Merge(Fact input, bool flag_set, bool vector) {
+    if (vector && kind == Kind::kExact && input.kind == Kind::kExact) {
+      const auto old = known;
+      known &= input.known;
+      for (auto changed = bits ^ input.bits; changed;) {
+        const auto byte = std::countr_zero(changed) / 8;
+        known &= ~(1u << byte);
+        changed &= ~(std::uint64_t{255} << (byte * 8));
+      }
+      if (!known) kind = Kind::kUnknown;
+      return known != old;
+    }
     if (flag_set && kind == Kind::kExact && input.kind == Kind::kExact) {
       const auto old = bits;
       bits |= input.bits;
@@ -74,11 +87,52 @@ struct Fact {
   }
 };
 
+// A vector definition carries byte knowledge for one 64-bit half. Only
+// complete scalar reads may leave the vector domain.
+Fact TransferBits(const Operation& op, Fact source, Fact prior) {
+  if (source.kind == Kind::kPending || prior.kind == Kind::kPending) return {};
+  const bool lane_load = op.op == Op::kLoad;
+  const unsigned width =
+      lane_load ? op.memory.bits
+                : (op.op == Op::kBitMove ? op.bits : op.element_bits);
+  if (width != 8 && width != 16 && width != 32 && width != 64)
+    return {0, Kind::kUnknown};
+  const auto shift = (op.source_lane * width) % 64;
+  const auto mask = UINT64_MAX >> (64 - width);
+  const auto bytes = (1u << (width / 8)) - 1;
+  auto value = (source.bits >> shift) & mask;
+  unsigned known = (source.Bytes() >> (shift / 8)) & bytes;
+  if (op.GeneralData()) {
+    if (known != bytes) return {0, Kind::kUnknown};
+    if (op.op == Op::kExtractLane && !op.unsigned_integer) {
+      const auto sign = std::uint64_t{1} << (width - 1);
+      value = (value ^ sign) - sign;
+    }
+    if (op.bits == 32) value &= UINT32_MAX;
+    return {value, Kind::kExact};
+  }
+  if (op.op == Op::kInsertLane || lane_load) {
+    const auto offset = (op.destination_lane * width) % 64;
+    value = (prior.bits & ~(mask << offset)) | (value << offset);
+    known =
+        (prior.Bytes() & ~(bytes << (offset / 8))) | (known << (offset / 8));
+  } else if (op.op == Op::kBroadcast && op.bits > width) {
+    for (auto n = width; n < 64; n *= 2) {
+      value |= value << n;
+      known |= known << (n / 8);
+    }
+  } else {
+    known |= 0xffu & ~bytes;
+  }
+  return {value, known ? Kind::kExact : Kind::kUnknown,
+          static_cast<std::uint8_t>(known)};
+}
+
 struct Definition {
   Fact fact;
   // The first use indexes the original ordered operand occurrences.
   Id first_use = absent;
-  bool flag_set = false;
+  bool flag_set = false, vector = false;
   const Operation* transform = nullptr;
 };
 struct Incoming {
@@ -109,8 +163,10 @@ class RegisterValues {
 
   StackIndexFacts Run() {
     SelectRegisters();
-    if (!tracked_) return {};
-    const auto width = std::popcount(tracked_);
+    if (tracked_.Empty()) return {};
+    auto needed = tracked_;
+    while (!needed.Empty()) columns_[needed.Pop()] = width_++;
+    const auto width = width_;
     if (flow_.leaders >= absent || flow_.leaders > outgoing_.max_size() / width)
       throw std::length_error("register projection overflow");
     outgoing_.assign(flow_.leaders * width, absent);
@@ -132,52 +188,65 @@ class RegisterValues {
 
  private:
   void SelectRegisters() {
-    tracked_ = flow_.stack_indices & ~Bit(roles_.zero);
-    if (!tracked_) return;
-    // Include both operands transitively, even across later backedges.
-    std::array<Locations, flags + 1> dependencies{};
+    tracked_.core = flow_.stack_indices & ~(std::uint64_t{1} << roles_.zero);
+    if (tracked_.Empty()) return;
+    std::array<RegisterSet, detail::location_count> dependencies{};
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
+      if (detail::TransfersBits(op.op)) {
+        if (op.immediate || op.dst >= 32 || op.left >= 32) continue;
+        const auto source = detail::SourceLocation(op);
+        if (source == roles_.zero) continue;
+        if (op.GeneralData()) {
+          if (op.dst != roles_.zero) dependencies[op.dst].Add(source);
+        } else {
+          const auto access = VectorDataAccess(op);
+          for (unsigned half = 0; half < 2; ++half)
+            if (access.Touches(half))
+              dependencies[detail::Half(op.dst, half)].Add(source);
+        }
+        continue;
+      }
       const auto transfer = Describe(op, roles_);
       if (!transfer || !transfer->count) continue;
-      auto sources = Bit(transfer->first);
-      if (transfer->count == 2) sources |= Bit(transfer->second);
-      if (ReadsFlags(op.op)) sources |= Bit(flags);
-      sources &= ~Bit(roles_.zero);
+      RegisterSet sources;
+      if (transfer->first != roles_.zero) sources.Add(transfer->first);
+      if (transfer->count == 2 && transfer->second != roles_.zero)
+        sources.Add(transfer->second);
+      if (ReadsFlags(op.op)) sources.Add(flags);
       if (op.dst < roles_.size && op.dst != roles_.zero)
-        dependencies[op.dst] |= sources;
-      if (op.flags) dependencies[flags] |= sources;
+        dependencies[op.dst].Include(sources);
+      if (op.flags) dependencies[flags].Include(sources);
     }
     auto pending = tracked_;
-    while (pending) {
-      const auto sources = dependencies[std::countr_zero(pending)];
-      pending &= pending - 1;
-      pending |= sources & ~tracked_;
-      tracked_ |= sources;
+    while (!pending.Empty()) {
+      const auto sources = dependencies[pending.Pop()];
+      pending.core |= sources.core & ~tracked_.core;
+      pending.vectors |= sources.vectors & ~tracked_.vectors;
+      tracked_.Include(sources);
     }
   }
 
   Id Define(Fact fact = {}, const Operation* transform = nullptr,
-            bool flag_set = false) {
+            bool flag_set = false, bool vector = false) {
     if (values_.size() >= absent)
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
     values_.push_back(
-        {fact, static_cast<Id>(uses_.size()), flag_set, transform});
+        {fact, static_cast<Id>(uses_.size()), flag_set, vector, transform});
     return id;
   }
 
   Id& Slot(Id block, unsigned reg) {
-    return outgoing_[std::size_t{block} * std::popcount(tracked_) +
-                     std::popcount(tracked_ & (Bit(reg) - 1))];
+    return outgoing_[std::size_t{block} * width_ + columns_[reg]];
   }
   Id ReadValue(Id block, unsigned reg) {
     if (reg == roles_.zero) return zero;
-    if (!(tracked_ & Bit(reg))) return unknown;
+    if (!tracked_.Has(reg)) return unknown;
     auto& slot = Slot(block, reg);
     if (slot == absent) {
-      slot = Define({}, nullptr, reg == flags);
+      slot = Define({}, nullptr, reg == flags, reg >= detail::vector_start);
       phis_.push_back({block, reg, slot});
     }
     return slot;
@@ -213,13 +282,65 @@ class RegisterValues {
     }
   }
 
+  void WriteVector(Id block, const Operation& op) {
+    const bool move = detail::TransfersBits(op.op);
+    const bool lane =
+        op.op == Op::kInsertLane || op.memory.layout == StructureLayout::kLane;
+    // Read first. The old source may alias the destination or its other half.
+    const auto source = move && !op.immediate
+                            ? ReadValue(block, detail::SourceLocation(op))
+                            : unknown;
+    auto project = [&](unsigned dest) {
+      const auto prior = lane ? ReadValue(block, dest) : absent;
+      if (op.immediate)
+        return Define(
+            TransferBits(op, {op.value, Kind::kExact}, {0, Kind::kUnknown}),
+            nullptr, false, true);
+      if (uses_.size() > absent - 1 - lane)
+        throw std::length_error("register use overflow");
+      const auto result = Define({}, &op, false, !op.GeneralData());
+      uses_.push_back({source, result});
+      if (lane) uses_.push_back({prior, result});
+      return result;
+    };
+    if (op.GeneralData()) {
+      if (op.dst < roles_.size && tracked_.Has(op.dst))
+        Slot(block, op.dst) = project(op.dst);
+      return;
+    }
+    const auto access = VectorDataAccess(op);
+    const unsigned count = op.memory.pair ? 2
+                           : op.memory.layout != StructureLayout::kNone
+                               ? op.register_count
+                               : 1;
+    for (unsigned i = 0; i < count; ++i) {
+      const auto reg =
+          i && op.memory.pair ? op.memory.second : (op.dst + i) % 32;
+      Id broadcast = absent;
+      for (unsigned half = 0; half < 2; ++half) {
+        const auto dest = detail::Half(reg, half);
+        if (!tracked_.Has(dest) || !access.Touches(half)) continue;
+        auto& slot = Slot(block, dest);
+        if (!move && !lane)
+          slot = unknown;
+        else if (half && !lane && op.data_view != RegisterView::kVectorHigh &&
+                 op.bits <= 64)
+          slot = zero;
+        else if (broadcast != absent)
+          slot = broadcast;
+        else
+          slot = broadcast = project(dest);
+      }
+    }
+  }
+
   void Write(Id block, const Operation& op) {
     const auto forget = [&](unsigned reg) {
-      if (tracked_ & Bit(reg)) Slot(block, reg) = unknown;
+      if (tracked_.Has(reg)) Slot(block, reg) = unknown;
     };
     if (op.op == Op::kCall) {
-      for (auto bits = tracked_; bits; bits &= bits - 1)
-        forget(std::countr_zero(bits));
+      auto killed = tracked_;
+      while (!killed.Empty()) forget(killed.Pop());
       return;
     }
     if (op.op == Op::kNop || op.Barrier() || op.op == Op::kClearExclusive ||
@@ -227,11 +348,18 @@ class RegisterValues {
       return;
     if (op.memory.Writeback() && !op.memory.stack) forget(op.left);
     if (op.ConditionalStore()) forget(op.memory.status);
-    const bool writes_flags = op.flags && (tracked_ & Bit(flags));
+    if (op.op != Op::kStore &&
+        (!op.GeneralData() || detail::TransfersBits(op.op))) {
+      if (tracked_.vectors || (op.GeneralData() && tracked_.Has(op.dst)))
+        WriteVector(block, op);
+      if (op.flags) forget(flags);
+      return;
+    }
+    const bool writes_flags = op.flags && tracked_.Has(flags);
     const bool writes_data = op.GeneralData() && op.op != Op::kStore;
     if (writes_data && op.memory.pair) forget(op.memory.second);
     const bool writes_dst =
-        writes_data && op.dst < roles_.size && (tracked_ & Bit(op.dst));
+        writes_data && op.dst < roles_.size && tracked_.Has(op.dst);
     if (!writes_dst && !writes_flags) return;
     const auto transfer = Describe(op, roles_);
     if (!transfer) {
@@ -276,6 +404,11 @@ class RegisterValues {
     const auto input = [&](Id n) {
       return values_[uses_[node.first_use + n].definition].fact;
     };
+    if (detail::TransfersBits(op.op) || op.op == Op::kLoad) {
+      const bool lane = op.op == Op::kInsertLane || op.op == Op::kLoad;
+      return TransferBits(op, input(0),
+                          lane ? input(1) : Fact{0, Kind::kUnknown});
+    }
     if (detail::UpdatesFlags(op.op)) {
       const bool source = detail::UsesFlagSource(op.op);
       const auto left = source ? input(0) : Fact{0, Kind::kUnknown};
@@ -382,7 +515,8 @@ class RegisterValues {
     graph::PropagateValues(
         pending,
         [&](Id id, Fact input) {
-          return values_[id].fact.Merge(input, values_[id].flag_set);
+          return values_[id].fact.Merge(input, values_[id].flag_set,
+                                        values_[id].vector);
         },
         [&](const auto& schedule, const auto&) {
           for (Id id = 0; id < values_.size(); ++id)
@@ -402,7 +536,9 @@ class RegisterValues {
 
   const Flow& flow_;
   const RegisterRoles& roles_;
-  Locations tracked_ = 0;
+  RegisterSet tracked_;
+  unsigned width_ = 0;
+  std::array<unsigned char, detail::location_count> columns_;
   std::array<std::byte, 2048> local_;
   std::pmr::monotonic_buffer_resource memory_{local_.data(), local_.size()};
   std::pmr::vector<Id> outgoing_{&memory_}, first_{&memory_};

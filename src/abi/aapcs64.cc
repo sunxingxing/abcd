@@ -10,6 +10,8 @@
 #include <map>
 #include <utility>
 
+#include "abcd/native/register_access.h"
+
 namespace abcd::abi {
 using native::Op;
 using Offset = std::int64_t;
@@ -172,13 +174,11 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     state.Invalidate(state.offset, location.next);
   // Slots 32..39 represent the preserved low halves of V8..V15.
   // An upper-lane insert does not modify the preserved value.
+  const auto vector_access = native::VectorDataAccess(op);
   const auto data_id = [&](unsigned reg) {
     if (op.GeneralData()) return reg;
-    return (op.data_view == native::RegisterView::kVectorLow ||
-            op.data_view == native::RegisterView::kVectorFull) &&
-                   reg >= 8 && reg <= 15
-               ? 32u + (reg - 8)
-               : 40u;
+    return vector_access.Touches(0) && reg >= 8 && reg <= 15 ? 32u + (reg - 8)
+                                                             : 40u;
   };
   const auto protected_id = [&](unsigned id) {
     return (id >= 32 && id < 40) || id == roles.link ||
@@ -197,7 +197,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   const bool full =
       access.stack && location.start % 8 == 0 &&
       (quad || (access.bits == 64 &&
-                (structure ? op.data_view != native::RegisterView::kVectorHigh
+                (structure ? (op.GeneralData() || vector_access.Touches(0))
                            : op.bits == 64)));
   const unsigned stride = access.layout == native::StructureLayout::kContiguous
                               ? op.bits / 8
