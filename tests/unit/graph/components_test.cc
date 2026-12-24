@@ -4,7 +4,9 @@
 #include <array>
 #include <bit>
 #include <cstdio>
+#include <string_view>
 
+#include "abcd/graph/block_flow.h"
 #include "abcd/graph/dense_components.h"
 #include "abcd/graph/value_components.h"
 #include "abcd/graph/value_flow.h"
@@ -27,6 +29,52 @@ struct Adjacency {
   }
 };
 
+// Add one vertex at a time. A sparse position is deliberately unrelated
+// to its dense slot. The reference solution uses transitive closure of
+// the final graph, independent of the incremental queue and its order.
+bool CheckGrowth(const Adjacency& graph, const std::array<unsigned, 4>& reach) {
+  using namespace abcd::graph;
+  struct Change {
+    bool changed;
+    std::string_view failure;
+  };
+  auto join = [](unsigned& value, unsigned incoming) {
+    const auto before = value;
+    value |= incoming;
+    return Change{value != before, {}};
+  };
+  auto key = [](unsigned id) { return BlockEntry{id, 37 + 19 * id}; };
+  BlockFlow<unsigned> flow(1, key(0), 0);
+  unsigned observed[4]{};
+  for (unsigned added = 0; added < 4; ++added) {
+    flow.Grow(added + 1);
+    for (unsigned i = 0; i < added; ++i) {
+      if (graph.rows[i] & (1u << added)) {
+        flow.Replay(key(i));
+        flow.Replay(key(i));
+      }
+    }
+    while (!flow.Empty()) {
+      auto [pos, value] = flow.Next();
+      const unsigned id = (pos - 37) / 19;
+      if (id > added || key(id).position != pos) return false;
+      observed[id] = value | (1u << id);
+      for (unsigned j = 0; j <= added; ++j)
+        if (graph.rows[id] & (1u << j)) flow.Offer(key(j), observed[id], join);
+    }
+  }
+  for (unsigned i = 0; i < 4; ++i) {
+    unsigned expected = 0;
+    for (unsigned j = 0; j < 4; ++j)
+      if ((!j || (reach[0] & (1u << j))) && (j == i || (reach[j] & (1u << i))))
+        expected |= 1u << j;
+    if (observed[i] != expected) return false;
+  }
+  const auto rejected = flow.Offer(
+      key(0), 0, [](auto&, auto) { return Change{true, "conflict"}; });
+  return rejected.failure == "conflict" && flow.Empty();
+}
+
 bool Check(unsigned mask) {
   Adjacency graph{};
   for (unsigned i = 0; i < 4; ++i) graph.rows[i] = (mask >> (4 * i)) & 15;
@@ -35,6 +83,7 @@ bool Check(unsigned mask) {
     for (auto& row : reachable)
       if (row & (1u << k)) row |= reachable[k];
 
+  if (!CheckGrowth(graph, reachable)) return false;
   std::array<std::byte, 512> buffer;
   std::pmr::monotonic_buffer_resource memory(buffer.data(), buffer.size());
   unsigned retired = 0;
