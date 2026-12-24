@@ -884,17 +884,24 @@ string InputAddress(unsigned reg) { return "address" + to_string(reg); }
 
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
-                       std::uint32_t inputs) {
+                       std::uint32_t inputs, const native::AddressUse* use) {
   const auto& access = op.memory;
+  const auto input = use ? use->input : op.left;
+  const auto displacement = use ? use->displacement : std::uint64_t{0};
   const bool named = inputs && op.AccessesMemory() && op.ReadsAddressBase() &&
-                     op.left < 32 && (inputs & (std::uint32_t{1} << op.left));
-  const auto base = named ? InputAddress(op.left)
+                     input < 32 && (inputs & (std::uint32_t{1} << input));
+  const auto base = named ? Adjusted(InputAddress(input),
+                                     std::bit_cast<std::int64_t>(displacement))
                     : access.stack ? string("s.sp")
                                    : Reg(op.left, 64);
   auto writeback = [&] { return named ? Reg(op.left, 64) : base; };
   const bool literal = access.mode == native::AddressMode::kLiteral;
   auto adjusted =
-      literal ? ProgramAddress(op, offset) : Adjusted(base, op.displacement);
+      literal ? ProgramAddress(op, offset)
+      : named && displacement && op.displacement
+          ? Adjusted(InputAddress(input),
+                     std::bit_cast<std::int64_t>(displacement + op.displacement))
+          : Adjusted(base, op.displacement);
   if (access.Indexed()) adjusted = IndexedAddress(op, std::move(adjusted));
   if (op.Prefetch()) {
     const auto code = to_string(access.prefetch_code);
@@ -927,7 +934,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
         ", abcd::native::StructureLayout::" + layout +
         (load ? ", true" : ", false") + ">(s.vectors, " + to_string(op.dst) +
         ", " + to_string(load ? op.destination_lane : op.source_lane) +
-        (named ? ", [&s, " + base : ", [&s") + "](unsigned offset" +
+        (named ? ", [&s, " + InputAddress(input) : ", [&s") + "](unsigned offset" +
         (load ? ") { return " : ", auto value) { ") +
         call + "; });";
     if (access.Writeback()) result += "\n  " + writeback() + " = " + adjusted + ";";
@@ -1233,6 +1240,7 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  };\n");
     }
   }
+  auto uses = plan.address_uses;
   std::size_t range = 0, end = plan.ranges.empty() ? graph.size() : 0;
   for (std::size_t i = 0;; ++i) {
     while (i == end) {
@@ -1242,10 +1250,16 @@ native::Result Render(const native::StructuredFunction& function) {
                       plan.scalars.interface_facts};
       const auto& part = plan.ranges[range++];
       if (part.kind == native::LayoutRange::Kind::kBlock) {
+        if (!plan.address_uses.empty() && i != part.first) {
+          const auto all = plan.address_uses;
+          uses = all.subspan(std::ranges::lower_bound(
+                                 all, part.first, {}, &native::AddressUse::site) -
+                             all.begin());
+        }
         i = part.first;
         end = part.end;
       } else if (part.kind == native::LayoutRange::Kind::kBeginScope) {
-        emit("  [&s] {\n");
+        emit(plan.addresses.Registers() ? "  [&] {\n" : "  [&s] {\n");
         indent += 2;
       } else if (part.kind == native::LayoutRange::Kind::kEndScope) {
         indent -= 2;
@@ -1522,8 +1536,17 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto it =
           std::ranges::lower_bound(accesses, i, {}, &native::FrameAccess::site);
       const auto* slot = it != accesses.end() && it->site == i ? &*it : nullptr;
-      emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot,
-                                   plan.addresses.Registers()) + "\n");
+      // In a projected method each use needs its own proof. A different
+      // use of the same physical register may have a different origin.
+      while (!uses.empty() && uses.front().site < i) uses = uses.subspan(1);
+      const auto* use = !uses.empty() && uses.front().site == i
+                            ? &uses.front()
+                            : nullptr;
+      const auto inputs = use || plan.address_uses.empty()
+                              ? plan.addresses.Registers()
+                              : 0u;
+      emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot, inputs, use) +
+           "\n");
       continue;
     }
     if (o.op == Op::kRelativeAddress) {

@@ -2347,9 +2347,25 @@ def refusals():
     program += cli.function("diamond",safe.replace("bl leaf","cbz x0,1f\nbl left\nb 2f\n1: bl right\n2:"))
     for name in ("left","right"):
         program += cli.function(name,safe.replace("leaf","nonstack_leaf"))
+    # X19 preserves the incoming X3 address. X8 also starts as X3 but the
+    # ABI gives no guarantee that its value survives the same call.
+    program += cli.function("copied_base", """stp x19,x30,[sp,#-16]!
+mov x19,x3
+mov x8,x3
+bl private_leaf
+ldr x0,[x19]
+ldr x1,[x8]
+ldp x19,x30,[sp],#16
+ret""")
+    program += cli.function("private_leaf", "ret")
     link("negative",program)
     rows = cli.export("negative","negative-out",3)
     by_name = {r["symbol"]:r for r in rows}
+    copied = by_name["copied_base"]
+    assert copied.get("address_inputs") == [
+        dict(register=3, read=True, write=False, indexed=False)], copied
+    text = (cli.root/"negative-out"/copied["source"]).read_text()
+    assert "load_le<64>(address3," in text and "load_le<64>(s.x8," in text, text
     for key in cases:
         entry = by_name[key+"_caller"]
         assert "refused" in entry and "source" not in entry, entry
