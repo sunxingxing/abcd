@@ -411,6 +411,54 @@ def without_sections(raw, order):
     return image
 
 
+def entry_ranges(big):
+    order = ">" if big else "<"
+    prefix = "entry-be" if big else "entry-le"
+    program = """.text
+.type helper,%function
+helper:
+cbz x0,done
+add x0,x0,#1
+done:
+ret
+.size helper,.-helper
+.balign 64
+.global _start
+.type _start,%function
+_start:
+str x30,[sp,#-16]!
+bl helper
+ldr x30,[sp],#16
+ret
+.size _start,.-_start
+"""
+    for tag,text in (("intact",program),("interior",program.replace("bl helper","bl _start+8")),
+                     ("gap",program.replace("cbz x0,done","b done")),
+                     ("indirect",program.replace("bl helper","blr x0")),
+                     ("cycle",program.replace("cbz x0,done","b helper")),
+                     ("outside",program.replace("bl helper","bl _start+4096"))):
+        (cli.root/"seed.S").write_text(text)
+        cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
+                 "-c","seed.S","-o","seed.o")
+        path = prefix+"-"+tag
+        link = ["aarch64-linux-gnu-ld","-EB" if big else "-EL","--no-eh-frame-hdr","-o",path,"seed.o"]
+        if tag=="intact":
+            cli.call(*link)
+            rows = cli.export(path,path+"-symbols")
+            expected = [(cli.root/(path+"-symbols")/r["source"]).read_bytes() for r in rows]
+        cli.call(*link,"-s")
+        raw = (cli.root/path).read_bytes()
+        for suffix,data in (("-sections",raw),("-bare",without_sections(raw,order))):
+            (cli.root/path).write_bytes(data)
+            if tag!="intact":
+                assert not cli.export(path,path+suffix,3)
+                continue
+            rows = cli.export(path,path+suffix)
+            assert [(r["size"],r["evidence"]) for r in rows]==[(12,"direct_call"),(16,"entry")],rows
+            assert [(cli.root/(path+suffix)/r["source"]).read_bytes() for r in rows]==expected
+    print("Entry range differential:",prefix,"backward call, branch, sectionless and invalid closures")
+
+
 def frame_ranges(big):
     order = ">" if big else "<"
     name = "frame-be" if big else "frame-le"
@@ -469,7 +517,7 @@ ret
     first = start+4+get("I",start)
     last = first+4+get("I",first)
     assert last+4+get("I",last)<=start+size
-    for tag,fmt,pos,value in (("unnamed","I",section,0),("flags","Q",section+8,3),
+    for tag,fmt,pos,value in (("flags","Q",section+8,3),
                               ("short","Q",section+32,last-start+8),
                               ("broken","I",last+4,1),("early-end","I",last,0)):
         image = bytearray(raw)
@@ -483,8 +531,12 @@ ret
     (cli.root/name).write_bytes(image)
     rows = cli.export(name,name+"-plain-terminator",3)
     assert len(rows)==1 and rows[0]["refused"]=="unresolved_call_target",rows
-    (cli.root/name).write_bytes(without_sections(raw,order))
-    assert not cli.export(name,name+"-no-metadata",3)
+    for tag,image in (("no-metadata",without_sections(raw,order)),("unnamed",bytearray(raw))):
+        if tag=="unnamed":
+            struct.pack_into(order+"I",image,section,0)
+        (cli.root/name).write_bytes(image)
+        rows = cli.export(name,name+"-"+tag)
+        assert [(r["size"],r["evidence"]) for r in rows]==[(16,"entry"),(8,"direct_call")],rows
 
     full, expected, indexed = link_variants(name,"--eh-frame-hdr")
     raw = without_sections(indexed,order)
@@ -1022,6 +1074,8 @@ if __name__ == "__main__":
             cli.root = Path(indirect)
             dynamic_images(True)
         cli.root = Path(work)
+        entry_ranges(False)
+        entry_ranges(True)
         frame_ranges(False)
         frame_ranges(True)
         dynamic_symbols()

@@ -20,6 +20,12 @@ struct Flow {
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };
+// Recover only closed, disjoint instruction ranges rooted in a known entry.
+std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
+                                                  std::uint64_t base,
+                                                  std::uint64_t entry,
+                                                  Decoder decode);
+
 struct FunctionBase {
   std::size_t index;
 };

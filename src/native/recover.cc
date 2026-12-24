@@ -3,6 +3,9 @@
 
 #include "abcd/native/recover.h"
 
+#include <algorithm>
+#include <map>
+
 namespace abcd::native {
 bool Branch(Op op) {
   return op == Op::kBranch || op == Op::kZero || op == Op::kNonzero ||
@@ -16,6 +19,76 @@ Decoded DecodeWord(artifact::Bytes code, std::size_t at, Decoder decode) {
   for (unsigned j = 0; j < 4; ++j)
     word |= std::uint32_t{code[at + j]} << (8 * j);
   return decode(word, at);
+}
+
+std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
+                                                  std::uint64_t base,
+                                                  std::uint64_t entry,
+                                                  Decoder decode) {
+  if (entry < base || entry % 4 || base % 4 ||
+      code.size() > UINT64_MAX - base || entry - base >= code.size())
+    return {};
+  const auto root = static_cast<std::size_t>(entry - base);
+  std::map<std::size_t, std::size_t> extents{{root, 0}};
+  std::vector<std::size_t> seeds{root}, work;
+  // One owner per reachable instruction. A call into the interior, shared
+  // suffix or second entry invalidates the tentative partition as a whole.
+  std::map<std::size_t, std::size_t> owners;
+  while (!seeds.empty()) {
+    const auto start = seeds.back();
+    seeds.pop_back();
+    work.push_back(start);
+    std::size_t end = start, count = 0;
+    bool returns = false;
+    while (!work.empty()) {
+      const auto at = work.back();
+      work.pop_back();
+      if (at < start || (at != start && extents.contains(at))) return {};
+      const auto [it, fresh] = owners.emplace(at, start);
+      if (!fresh) {
+        if (it->second != start) return {};
+        continue;
+      }
+      const auto instruction = DecodeWord(code, at, decode);
+      const auto* op = std::get_if<Operation>(&instruction);
+      if (!op || op->register_target) return {};
+      end = std::max(end, at + 4);
+      ++count;
+      if (op->op == Op::kReturn) {
+        returns = true;
+        continue;
+      }
+      if (Branch(op->op) || op->op == Op::kCall) {
+        const auto d = op->displacement;
+        const auto magnitude = d < 0 ? 0 - std::uint64_t(d) : std::uint64_t(d);
+        if (d % 4 || (d < 0 ? magnitude > at : magnitude >= code.size() - at))
+          return {};
+        const auto target =
+            static_cast<std::size_t>(d < 0 ? at - magnitude : at + magnitude);
+        if (op->op == Op::kCall) {
+          if (extents.emplace(target, 0).second) seeds.push_back(target);
+        } else {
+          work.push_back(target);
+          if (op->op == Op::kBranch) continue;
+        }
+      }
+      work.push_back(at + 4);
+    }
+    if (!returns || end - start != count * 4) return {};
+    extents[start] = end - start;
+  }
+  std::vector<artifact::Function> functions;
+  functions.reserve(extents.size());
+  for (const auto& [at, size] : extents) {
+    const auto evidence = at == root ? artifact::Evidence::kEntry
+                                     : artifact::Evidence::kDirectCall;
+    functions.push_back({artifact::VirtualAddress{base + at},
+                         evidence,
+                         {},
+                         code.subspan(at, size),
+                         {}});
+  }
+  return functions;
 }
 
 std::optional<Failure> DecodeFlow(
