@@ -231,12 +231,10 @@ std::optional<ScalarTransfer> LocalInputs(const Operation& op,
 // Both binding paths have already validated LocalInputs. Use the transfer's
 // logical sources, including implicit old destinations and zero-shift extracts.
 template <class Read>
-void BindInputs(ScalarBinding& binding, const Operation& op,
-                const RegisterRoles& roles, Read read) {
-  const auto inputs = ScalarTransfer::Describe(op, roles);
-  if (inputs->count) binding.left = read(inputs->inputs[0]);
-  if (inputs->count > 1) binding.right = read(inputs->inputs[1]);
-  if (inputs->count > 2) binding.accumulator = read(inputs->inputs[2]);
+void BindInputs(ScalarBinding& binding, const ScalarTransfer& inputs, Read read) {
+  if (inputs.count) binding.left = read(inputs.inputs[0]);
+  if (inputs.count > 1) binding.right = read(inputs.inputs[1]);
+  if (inputs.count > 2) binding.accumulator = read(inputs.inputs[2]);
 }
 
 // Slice all requested reads together once local edges are sealed. A call
@@ -1150,15 +1148,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
   };
   std::vector<ScalarBinding> plan(flow_.graph.size());
   std::pmr::vector<Id> exposed(&memory_);
+  RegisterSet pending = tracked_;
   Lift([&](Id block, std::size_t i, const Operation& op) {
-    if (op.op == Op::kReturn || op.op == Op::kTailCall) {
-      // The tail consumes the current architectural result just like a
-      // return. Never hide its reaching definition in a private binding.
-      auto remaining = tracked_;
-      while (!remaining.Empty())
-        exposed.push_back(read(block, remaining.Pop()));
-      return;
-    }
+    if (flow_.graph[i].leader) pending = tracked_;
     if (Branch(op.op)) {
       const auto inputs = PredicateInputs(op);
       if (inputs.count) plan[i].left = read(block, inputs.inputs[0]);
@@ -1166,10 +1158,24 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
       return;
     }
     if (op.op == Op::kNop) return;
+    const auto inputs = LocalInputs(op, roles_);
+    if (!inputs) {
+      // An effect may observe the whole architectural file, including on
+      // failure. Pin reaching definitions before forgetting outgoing values.
+      // Adjacent effects only need to expose intervening scalar writes.
+      while (!pending.Empty()) {
+        const auto reg = pending.Pop();
+        exposed.push_back(read(block, reg));
+        Slot(block, reg) = unknown;
+      }
+      return;
+    }
     auto& binding = plan[i];
-    BindInputs(binding, op, roles_, [&](unsigned reg) { return read(block, reg); });
-    if (tracked_.Has(op.dst))
+    BindInputs(binding, *inputs, [&](unsigned reg) { return read(block, reg); });
+    if (tracked_.Has(op.dst)) {
       binding.destination = Slot(block, op.dst) = fresh();
+      pending.Add(op.dst);
+    }
   });
   Seal(read);
   graph::DisjointSets webs(count, &memory_);
@@ -1339,11 +1345,12 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   if (!roles.Valid() || roles.size > 32 || flow.graph.empty() ||
       flow.graph.size() > UINT32_MAX || !flow.leaders ||
       flow.leaders > flow.graph.size() || flow.has_register_jumps ||
-      (flow.leaders < 2 && tails.empty()) || tails.size() != flow.calls.size())
+      (flow.leaders < 2 && flow.calls.empty()))
     return {};
   std::uint32_t written = 0, repeated = 0, consumed = 0;
   artifact::ScalarInterface facts{};
-  bool pure = convention.result < roles.size, returns = false;
+  bool pure = convention.result < roles.size && tails.size() == flow.calls.size();
+  bool returns = false;
   auto input = [&](unsigned reg) {
     if (reg == roles.zero || reg == convention.result) return;
     if (reg >= roles.size) {
@@ -1364,15 +1371,19 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                           (point.target && !flow.graph[point.target].leader)))
       return {};
     if (op.op == Op::kTailCall) {
-      if (tail == tails.end() || tail->site != i || op.relocated_call ||
-          op.register_target || convention.result >= roles.size)
-        return {};
+      if (!pure || tail == tails.end() || tail->site != i || op.relocated_call ||
+          op.register_target) {
+        pure = false;
+        continue;
+      }
       const auto& callee = (tail++)->scalar;
       if (callee.result_register != convention.result ||
           (callee.result_bits != 32 && callee.result_bits != 64) ||
           (callee.wide_inputs & ~callee.inputs) ||
-          (callee.inputs & ~convention.inputs))
-        return {};
+          (callee.inputs & ~convention.inputs)) {
+        pure = false;
+        continue;
+      }
       facts.inputs |= callee.inputs & ~(std::uint32_t{1} << convention.result);
       returns = true;
       continue;
@@ -1403,7 +1414,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       continue;
     }
     const auto inputs = LocalInputs(op, roles);
-    if (!inputs) return {};
+    if (!inputs) {
+      pure = false;
+      continue;
+    }
     pure &= op.dst == convention.result;
     facts.result_bits = std::max<unsigned>(facts.result_bits, op.bits);
     for (unsigned i = 0; i < inputs->count; ++i) {
@@ -1415,8 +1429,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     written |= bit;
   }
   ScalarPlan plan;
-  if (tail != tails.end()) return {};
-  if (pure && (written || !tails.empty()) && returns &&
+  if (pure && tail == tails.end() && (written || !tails.empty()) && returns &&
       !(facts.inputs & ~convention.inputs)) {
     facts.result_register = convention.result;
     const auto widths = TraceResult(flow, convention.result, roles, tails);
@@ -1429,7 +1442,6 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       plan.interface_facts = facts;
     }
   }
-  if (!tails.empty() && !plan.interface_facts.result_bits) return {};
   if (repeated & consumed)
     plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
                                    roles, std::nullopt)
@@ -1459,7 +1471,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     for (auto i = first_local; i < end; ++i) {
       const auto& op = *graph[i].operation;
       if (op.op == Op::kNop) continue;
-      BindInputs(plan[i], op, roles, [&](unsigned reg) { return current[reg]; });
+      BindInputs(plan[i], *ScalarTransfer::Describe(op, roles),
+                 [&](unsigned reg) { return current[reg]; });
       current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
     }
   };

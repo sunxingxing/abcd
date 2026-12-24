@@ -230,10 +230,20 @@ ldr x30,[sp],#16
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
     extensions = ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx")
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 16):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 18):
         name = f"calls{i}"
         selected = bodies.copy()
-        if i >= 24:
+        if i >= 32:
+            # A private join feeds the architectural argument. The call may
+            # overwrite X0. Later private values must read the new X0.
+            branch = "cbz" if i % 2 else "cbnz"
+            selected["outer"] = (
+                f"str x30,[sp,#-16]!\n{branch} x1,1f\nadd x0,x0,#1\nb 2f\n"
+                "1: sub x0,x0,#1\n2: add x0,x0,#2\nbl middle\n"
+                "add x0,x0,#7\nsub x0,x0,x1\nldr x30,[sp],#16\nret")
+            if i >= 34:
+                selected["middle"] = "add x0,x0,x1\nret"
+        elif i >= 24:
             # The only mutable slot in the leaf is W0/X0. Forward through a
             # tail, with both declaration orders and three incoming edges.
             selected["worker"] = ("add w0,w0,w1\nret" if i < 30 else
@@ -307,7 +317,15 @@ br x9
         output = name+"-out"
         rows = cli.export(name, output)
         assert [r["symbol"] for r in rows] == order
-        if i >= 24:
+        if i >= 32:
+            row = rows[order.index("outer")]
+            assert "scalar_projection" not in row
+            text = (cli.root/output/row["source"]).read_text()
+            assert text.count("value3 = ") == 2, text
+            assert (text.index("s.x0 = value3 + 2ull;") < text.index("s.x30 = ")
+                    < text.index("value8 = s.x0 + 7ull;") < text.index("s.x0 = value8 - s.x1;")), text
+            assert ("s.x0 = scalar_" in text) == (i >= 34), text
+        elif i >= 24:
             width = 32 if i < 30 else 64
             scalar = {"inputs": [{"register": 0, "bits": width},
                                  {"register": 1, "bits": 32}],

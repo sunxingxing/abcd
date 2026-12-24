@@ -343,6 +343,19 @@ def execute():
     scalar_fault = len(bodies)
     bodies.append("add w0,w0,w1\neor x0,x0,x1\nstr x0,[x3]\n"
                   "sub x0,x0,#3\nadd x0,x0,x1")
+    # Private definition groups may surround a memory effect, but never
+    # hide a reaching write from a fault or forward through a load.
+    mixed_start = len(bodies)
+    for branch in ("cbz", "cbnz"):
+        bodies.append(f"{branch} x2,1f\nadd w0,w0,#1\nb 2f\n1: sub x0,x0,#1\n"
+                      "2: eor x0,x0,x1\nstr x0,[x3]\nadd x0,x0,#3\nsub x0,x0,x1")
+    bodies.extend([
+        "add x0,x0,#7\ncbnz x2,1f\nstr x1,[x3]\n1: sub x0,x0,#1\nadd x0,x0,x1",
+        "str x1,[x3]\ncbnz x2,1f\nadd x0,x0,#1\nb 2f\n1: ldr x0,[x3]\n"
+        "2: sub x0,x0,#1\nadd x0,x0,x1",
+        "mov x2,#3\n1: sub x2,x2,#1\ncbnz x2,1b\nmov x2,#7\nstr x2,[x3]",
+        "mov x2,#3\n1: sub x2,x2,#1\nstr x2,[x3]\ncbnz x2,1b\nmov x2,#7",
+    ])
     first_barrier=len(bodies)
     barriers=[]
     for name,call in (("dsb","data_sync_barrier"),("dmb","data_memory_barrier")):
@@ -880,6 +893,17 @@ def execute():
     assert (text.index("const u32 value1") < text.index("s.x0 = u64(value1) ^ s.x1;")
             < text.index("s.store_le") < text.index("const u64 value4")
             < text.index("s.x0 = value4 + s.x1;")), text
+    mixed = rows[mixed_start:first_barrier]
+    assert all("scalar_projection" not in r for r in mixed)
+    texts = [(root/"memory-out"/r["source"]).read_text() for r in mixed]
+    for text in texts[:2]:
+        assert text.count("value4 = ") == 2 and "u64 value4;" in text, text
+        assert (text.index("s.x0 = value4 ^ s.x1;") < text.index("s.store_le")
+                < text.index("value7 = s.x0 + 3ull;") < text.index("s.x0 = value7 - s.x1;")), text
+    assert "s.x0 = s.x0 + 7ull;" in texts[2] and "value4 = s.x0 - 1ull;" in texts[2]
+    assert "s.x0 = s.load_le" in texts[3] and "value6 = s.x0 - 1ull;" in texts[3]
+    assert "value1 = value1 - 1ull;" in texts[4]
+    assert "s.x2 = s.x2 - 1ull;" in texts[5] and "value1" not in texts[5]
     for index,(instruction,call) in enumerate(barriers,first_barrier):
         text=(root/"memory-out"/rows[index]["source"]).read_text()
         assert text.count("s."+call) == 1, (instruction,text)
@@ -976,6 +1000,13 @@ int main(){
     auto before_store=trap(function_""" + str(scalar_fault) + """,0);
     if(before_store.x0!=(u32(RegisterState{}.x0 + RegisterState{}.x1) ^ RegisterState{}.x1)
        || before_store.memory[16]!=0) return 15;
+    auto narrow_fault=trap(function_""" + str(mixed_start) + """,0);
+    auto wide_fault=trap(function_""" + str(mixed_start+1) + """,0);
+    if(narrow_fault.x0!=(u32(RegisterState{}.x0+1)^RegisterState{}.x1) ||
+       wide_fault.x0!=((RegisterState{}.x0-1)^RegisterState{}.x1) ||
+       narrow_fault.memory[16] || wide_fault.memory[16]) return 16;
+    auto loop_fault=trap(function_""" + str(mixed_start+5) + """,1);
+    if(loop_fault.x2!=1 || loop_fault.memory[16]!=2) return 17;
     auto partial=trap(function_1,1);
     if(partial.sp!=128 || partial.memory[112]!=0x23 || partial.memory[120]!=0) return 2;
     auto load=trap(function_1,3);

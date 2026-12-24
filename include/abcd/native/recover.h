@@ -340,28 +340,25 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       }))
     layout.frame =
         PlanFrameSlots(flow.graph, target.roles, std::move(frame_accesses));
-  if (!effects.cleanup && !effects.scalar_calls.empty()) {
+  if (!effects.cleanup) {
     layout.scalar_calls = std::move(effects.scalar_calls);
     if (layout.scalar_calls.size() > 1)
       std::ranges::sort(layout.scalar_calls, {}, &ScalarCall::site);
     // A bare local jump forwards the entire proven interface. A relocation
     // guard or register-target computation still requires architectural state.
     const auto& point = flow.graph.front();
-    if (flow.instructions == 1 && layout.scalar_calls.front().site == 0 &&
+    if (flow.instructions == 1 && !layout.scalar_calls.empty() &&
+        layout.scalar_calls.front().site == 0 &&
         point.operation->op == Op::kTailCall && !point.operation->relocated_call &&
         !point.operation->register_target)
       layout.scalars.interface_facts = layout.scalar_calls.front().scalar;
-    else if (layout.scalar_calls.size() == flow.calls.size())
-      layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar,
-                                       layout.scalar_calls);
-  }
-  if (!effects.cleanup && flow.calls.empty()) {
-    if (layout.points.empty())
+    else if (layout.points.empty() && flow.calls.empty())
       layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar);
     else
-      // A verified range schedule preserves original instruction identities.
-      // Seal definitions on the execution graph, never in printing order.
-      layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar);
+      // Local bindings can survive even when the whole function cannot
+      // publish a scalar interface. Always seal on the execution graph.
+      layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar,
+                                       layout.scalar_calls);
   }
   std::size_t instructions = flow.instructions;
   if (effects.cleanup) {

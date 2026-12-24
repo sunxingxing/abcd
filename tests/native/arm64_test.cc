@@ -689,9 +689,19 @@ void TestJoinedBindings() {
   CHECK(plan.size() == p.size());
   CHECK(!plan[1].destination && !plan[4].left && !plan[4].right);
   CHECK(plan[4].destination == 5 && plan[5].left == 5);
-  p[3].operation->op = Op::kLoad;
-  CHECK(project().bindings.empty());
-  CHECK(!project().interface_facts.result_bits);
+  // The effect on one arm pins the entire incoming web, but an
+  // independent definition after the join still has a closed lifetime.
+  for (auto effect : {Op::kLoad, Op::kStore, Op::kCall, Op::kCompareSub}) {
+    p[3].operation->op = effect;
+    if (effect == Op::kCall) flow.calls = {3};
+    const auto mixed = project();
+    CHECK(!mixed.interface_facts.result_bits);
+    CHECK(mixed.bindings.size() == p.size());
+    CHECK(!mixed.bindings[1].destination && !mixed.bindings[3].destination);
+    CHECK(!mixed.bindings[4].left && !mixed.bindings[4].right);
+    CHECK(mixed.bindings[4].destination == 5 && mixed.bindings[5].left == 5);
+    flow.calls.clear();
+  }
   p[3].operation->op = Op::kNop;
   p[0].operation->op = Op::kConditional;
   CHECK(!project().interface_facts.result_bits);
