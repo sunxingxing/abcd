@@ -126,6 +126,10 @@ struct Parser {
   bool interpreter = false;
   std::optional<U64> dynamic_header{};
   U64 frame_header = 0;
+  U32 frame_section = 0;
+
+  bool HasFrameMetadata() const { return frame_header || frame_section; }
+
   // Dynamic table addresses are linked VAs. Translate only file-backed
   // ranges fully contained in a single validated load segment.
   std::optional<U64> FileOffset(U64 va, U64 size) const {
@@ -508,6 +512,16 @@ struct Parser {
       if (s.type != 8 && s.type != 0) r.Range(s.file, s.size);
     }
     Require(!names || sections[names].type == 3, "section_name_table");
+    if (!names || Relative()) return;
+    const auto& strings = sections[names];
+    constexpr char name[] = ".eh_frame";
+    for (U32 i = 1; i < ns; ++i) {
+      const U64 offset = r.Word(sh + U64(i) * 64);
+      if (Contains(strings.size, offset, sizeof(name)) &&
+          !std::memcmp(r.bytes.data() + strings.file + offset, name,
+                       sizeof(name)))
+        frame_section = frame_section ? UINT32_MAX : i;
+    }
   }
 
   Bytes Code(U64 va, U64 size) const {
@@ -567,7 +581,7 @@ struct Parser {
         Require(mappings.emplace(key, code).first->second == code,
                 "mapping_conflict");
       }
-      if (type != 2 || (!length && !frame_header)) continue;
+      if (type != 2 || (!length && !HasFrameMetadata())) continue;
       const bool preemptible = out.kind == Kind::kShared &&
                                (r.Get(p + 4, 1) >> 4) != 0 &&
                                (r.Get(p + 5, 1) & 3) == 0;
@@ -623,15 +637,13 @@ struct Parser {
     }
   }
 
-  // PT_GNU_EH_FRAME v1, signed 32-bit PC-relative frame pointer and
-  // data-relative table. Optional metadata must never invent a boundary
-  // from the distance to the next entry. Validate the complete index before
-  // merging any ranges, even when the section table has been removed.
+  // A named section bounds the entire stream. Without sections the GNU
+  // index provides the last record to visit. When both exist they must agree.
   void FrameRanges() {
-    if (!frame_header || frame_header == UINT64_MAX || Relative()) return;
-    const U64 header = r.Get(frame_header + 16, 8);
-    const U64 file = r.Get(frame_header + 8, 8);
-    const U64 size = r.Get(frame_header + 32, 8);
+    if (!HasFrameMetadata() || frame_header == UINT64_MAX ||
+        frame_section == UINT32_MAX || Relative())
+      return;
+    const auto* section = frame_section ? &sections[frame_section] : nullptr;
     auto immutable = [&](U64 address, U64 length) -> std::optional<U64> {
       const auto offset = FileOffset(address, length);
       if (!offset || (std::prev(loads.upper_bound(address))->second.flags & 2))
@@ -645,13 +657,6 @@ struct Parser {
           return {};
       return offset;
     };
-    if (size < 12 || size > r.Get(frame_header + 40, 8) ||
-        immutable(header, size) != file || r.Get(file, 1) != 1 ||
-        r.Get(file + 1, 1) != 0x1b || r.Get(file + 2, 1) != 3 ||
-        r.Get(file + 3, 1) != 0x3b)
-      return;
-    const U64 count = r.Word(file + 8);
-    if (!count || size != 12 + count * 8) return;
     auto relative = [&](U64 base, U64 at) -> std::optional<U64> {
       const auto delta = static_cast<std::int32_t>(r.Word(at));
       if (delta < 0) {
@@ -662,34 +667,70 @@ struct Parser {
       if (U64(delta) > UINT64_MAX - base) return {};
       return base + delta;
     };
-    const auto start = relative(header + 4, file + 4);
-    if (!start || *start % 4) return;
-    std::map<U64, U64> entries;
-    U64 previous = 0;
-    for (U64 i = 0; i < count; ++i) {
-      const auto pos = file + 12 + i * 8;
-      const auto pc = relative(header, pos), frame = relative(header, pos + 4);
-      if (!pc || !frame || (i && *pc <= previous) || *frame <= *start ||
-          *frame % 4 || !entries.emplace(*frame, *pc).second)
+    U64 start = 0, file = 0, size = 0;
+    if (section) {
+      if (section->type != 1 || section->flags != 2 || !section->size ||
+          section->size % 4 || section->addr % 4 ||
+          immutable(section->addr, section->size) != section->file)
         return;
-      previous = *pc;
+      start = section->addr;
+    }
+    std::map<U64, U64> entries;
+    if (frame_header) {
+      const U64 header = r.Get(frame_header + 16, 8);
+      file = r.Get(frame_header + 8, 8);
+      size = r.Get(frame_header + 32, 8);
+      if (size < 12 || size > r.Get(frame_header + 40, 8) ||
+          immutable(header, size) != file || r.Get(file, 1) != 1 ||
+          r.Get(file + 1, 1) != 0x1b || r.Get(file + 2, 1) != 3 ||
+          r.Get(file + 3, 1) != 0x3b)
+        return;
+      const U64 count = r.Word(file + 8);
+      if (!count || size != 12 + count * 8) return;
+      const auto pointer = relative(header + 4, file + 4);
+      if (!pointer || *pointer % 4 || (section && start != *pointer)) return;
+      start = *pointer;
+      U64 previous = 0;
+      for (U64 i = 0; i < count; ++i) {
+        const auto pos = file + 12 + i * 8;
+        const auto pc = relative(header, pos),
+                   frame = relative(header, pos + 4);
+        if (!pc || !frame || (i && *pc <= previous) || *frame <= start ||
+            *frame % 4 || !entries.emplace(*frame, *pc).second)
+          return;
+        previous = *pc;
+      }
     }
     // Walk record boundaries in file order. Table order is by code address,
     // which need not be the order in which the linker wrote the records.
     std::map<U64, bool> common;
     std::vector<std::pair<U64, U64>> ranges;
     auto entry = entries.begin();
-    U64 va = *start;
-    while (entry != entries.end()) {
-      if (va > entry->first) return;
-      const auto offset = immutable(va, 4);
+    U64 va = start;
+    while (section ? va - start < section->size : entry != entries.end()) {
+      if (entry != entries.end() && va > entry->first) return;
+      const auto offset = section
+                              ? std::optional<U64>(section->file + (va - start))
+                              : immutable(va, 4);
       if (!offset) return;
       const auto p = *offset;
       const U64 length = r.Word(p);
-      if (length < 4 || length % 4 || immutable(va, length + 4) != p) return;
+      if (!length && section) {
+        // A zero terminator cannot hide additional records.
+        const auto end = section->file + section->size;
+        if (std::any_of(r.bytes.data() + p, r.bytes.data() + end,
+                        [](auto byte) { return byte != decltype(byte){}; }))
+          return;
+        va = start + section->size;
+        break;
+      }
+      if (length < 4 || length % 4) return;
+      if (section ? !Contains(section->size, va - start, length + 4)
+                  : immutable(va, length + 4) != p)
+        return;
       const U64 id = r.Word(p + 4);
       if (!id) {
-        if (va == entry->first) return;
+        if (entry != entries.end() && va == entry->first) return;
         // Version 1 zR, single-byte alignment factors, link register 30,
         // one augmentation byte specifying PC-relative signed data.
         const bool supported =
@@ -700,26 +741,30 @@ struct Parser {
             r.Get(p + 15, 1) == 1 && r.Get(p + 16, 1) == 0x1b;
         common.emplace(va, supported);
       } else {
-        if (va != entry->first || id > va + 4) return;
+        if ((frame_header && (entry == entries.end() || va != entry->first)) ||
+            id > va + 4)
+          return;
         auto cie = common.find(va + 4 - id);
         if (cie == common.end()) return;
         if (cie->second) {
           if (length < 13 || r.Get(p + 16, 1)) return;
           const auto pc = relative(va + 8, p + 8);
           const U64 span = r.Word(p + 12);
-          if (!pc || *pc != entry->second || span > INT32_MAX) return;
+          if (!pc || (frame_header && *pc != entry->second) || span > INT32_MAX)
+            return;
           if (span && !(*pc % 4) && !(span % 4)) ranges.emplace_back(*pc, span);
         }
-        ++entry;
+        if (frame_header) ++entry;
       }
       va += length + 4;
     }
 
+    if (entry != entries.end()) return;
     // A read-only executable segment can also contain the unwind tables.
     // Reject aliasing file ranges even if mapped at different addresses.
-    const auto frame_file = FileOffset(*start, va - *start);
+    const auto frame_file = FileOffset(start, va - start);
     if (!frame_file) return;
-    const auto frame_end = *frame_file + (va - *start);
+    const auto frame_end = *frame_file + (va - start);
     if (*frame_file < file + size && file < frame_end) return;
     std::map<U64, U32> executable;
     for (U32 i = 1; i < sections.size(); ++i) {
@@ -903,7 +948,7 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     parser.Symbols();
     const bool stable = parser.IndexDynamicImage();
     if (stable) parser.FrameRanges();
-    if (parser.frame_header)
+    if (parser.HasFrameMetadata())
       std::erase_if(parser.definitions,
                     [](const auto& item) { return !item.second.size; });
     Require(stable || !parser.sections.empty() || !parser.definitions.empty(),

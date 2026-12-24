@@ -434,36 +434,82 @@ ret
 .cfi_endproc
 .size helper,.-helper
 """
-    for variant in ("full","zero","stripped"):
-        path = name+"-"+variant
-        source = program.replace(".size helper,.-helper",".size helper,0") if variant=="zero" else program
-        (cli.root/"unwind.S").write_text(source)
-        cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
-                 "-c","unwind.S","-o","unwind.o")
-        cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","--eh-frame-hdr",
-                 *(["-s"] if variant=="stripped" else []),"-o",path,"unwind.o")
-        rows = cli.export(path,path+"-out")
-        assert [row["size"] for row in rows]==[16,8], rows
-        sources = [(cli.root/(path+"-out")/row["source"]).read_bytes() for row in rows]
-        if variant=="full":
-            expected = sources
-            full = (cli.root/path).read_bytes()
-        else:
-            assert sources==expected
-            assert rows[1]["evidence"]=="frame_range"
-            assert rows[1]["symbol"]==("helper" if variant=="zero" else "")
-    raw = without_sections((cli.root/path).read_bytes(),order)
+    def link_variants(prefix, option):
+        for variant in ("full","zero","stripped"):
+            path = prefix+"-"+variant
+            source = program.replace(".size helper,.-helper",".size helper,0") if variant=="zero" else program
+            (cli.root/"unwind.S").write_text(source)
+            cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
+                     "-c","unwind.S","-o","unwind.o")
+            cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL",option,
+                     *(["-s"] if variant=="stripped" else []),"-o",path,"unwind.o")
+            rows = cli.export(path,path+"-out")
+            assert [row["size"] for row in rows]==[16,8], rows
+            sources = [(cli.root/(path+"-out")/row["source"]).read_bytes() for row in rows]
+            if variant=="full":
+                expected = sources
+                full = (cli.root/path).read_bytes()
+            else:
+                assert sources==expected
+                assert rows[1]["evidence"]=="frame_range"
+                assert rows[1]["symbol"]==("helper" if variant=="zero" else "")
+        return full, expected, (cli.root/path).read_bytes()
+
+    _, _, raw = link_variants(name+"-plain","--no-eh-frame-hdr")
+
+    def get(fmt, pos):
+        return struct.unpack_from(order+fmt,raw,pos)[0]
+
+    sh = get("Q",40)
+    strings = get("Q",sh+64*get("H",62)+24)
+    section = next(i for i in range(sh,sh+64*get("H",60),64)
+                   if raw.startswith(b".eh_frame\0",strings+get("I",i)))
+    start = get("Q",section+24)
+    size = get("Q",section+32)
+    first = start+4+get("I",start)
+    last = first+4+get("I",first)
+    assert last+4+get("I",last)<=start+size
+    for tag,fmt,pos,value in (("unnamed","I",section,0),("flags","Q",section+8,3),
+                              ("short","Q",section+32,last-start+8),
+                              ("broken","I",last+4,1),("early-end","I",last,0)):
+        image = bytearray(raw)
+        struct.pack_into(order+fmt,image,pos,value)
+        (cli.root/name).write_bytes(image)
+        assert not cli.export(name,name+"-plain-"+tag,3)
+    # A clean terminator keeps the preceding frame, but cannot supply
+    # the callee that was removed from the stream.
+    image = bytearray(raw)
+    image[last:start+size] = bytes(start+size-last)
+    (cli.root/name).write_bytes(image)
+    rows = cli.export(name,name+"-plain-terminator",3)
+    assert len(rows)==1 and rows[0]["refused"]=="unresolved_call_target",rows
+    (cli.root/name).write_bytes(without_sections(raw,order))
+    assert not cli.export(name,name+"-no-metadata",3)
+
+    full, expected, indexed = link_variants(name,"--eh-frame-hdr")
+    raw = without_sections(indexed,order)
     (cli.root/name).write_bytes(raw)
     rows = cli.export(name,name+"-out")
     assert [row["size"] for row in rows]==[16,8]
     assert all(row["evidence"]=="frame_range" for row in rows)
     assert [(cli.root/(name+"-out")/row["source"]).read_bytes() for row in rows]==expected
 
-    def get(fmt, pos):
-        return struct.unpack_from(order+fmt,raw,pos)[0]
     ph = get("Q",32)
     header = next(i for i in range(ph,ph+56*get("H",56),56) if get("I",i)==0x6474e550)
     table = get("Q",header+8)
+    sh = struct.unpack_from(order+"Q",indexed,40)[0]
+    count = struct.unpack_from(order+"H",indexed,60)[0]
+    frame_start = table+4+get("i",table+4)
+    section = next(i for i in range(sh,sh+64*count,64)
+                   if struct.unpack_from(order+"Q",indexed,i+24)[0]==frame_start)
+    image = bytearray(indexed)
+    struct.pack_into(order+"Q",image,section+32,table+get("i",table+24)-frame_start)
+    (cli.root/name).write_bytes(image)
+    assert not cli.export(name,name+"-index-outside-section",3)
+    image = bytearray(indexed)
+    struct.pack_into(order+"I",image,table+8,0xffffffff)
+    (cli.root/name).write_bytes(image)
+    assert not cli.export(name,name+"-invalid-index",3)
     frame = table+get("i",table+16)
     # A bogus pointer to a record interior, a mismatched table key or
     # malformed CIE must not contribute even a partial index.
@@ -493,7 +539,7 @@ ret
     (cli.root/name).write_bytes(image)
     rows = cli.export(name,name+"-fallback")
     assert [row["size"] for row in rows]==[16,8]
-    print("Frame range differential:",name,"symbols, zero size, stripped, sectionless, conflicts")
+    print("Frame range differential:",name,"indexed and unindexed, symbols, zero size, stripped, sectionless, conflicts")
 
 
 def dynamic_symbols():
