@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/analysis/exception_dispatch.h"
+#include "abcd/ir/exception_routes.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -173,6 +174,27 @@ void RandomOracle() {
   }
 }
 
+void CursorOracle() {
+  struct Route { std::uint64_t begin, end; };
+  std::vector<Route> routes;
+  std::mt19937_64 random(1729);
+  for (unsigned n : {0u, 1u, 2u, 127u, 1024u}) {
+    const auto base = UINT64_MAX - 8 * (n + 1);
+    routes.clear();
+    for (unsigned i = 0; i < n; ++i)
+      routes.push_back({base + 8*i, base + 8*i + 1 + random()%8});
+    ir::ExceptionRouteCursor<Route> cursor(routes);
+    auto check = [&](std::uint64_t pc) {
+      Check(cursor.Find(pc) == ir::ExceptionRouteAt(routes, pc));
+    };
+    check(0);
+    check(UINT64_MAX);
+    for (unsigned i = 0; i <= n * 8; ++i) check(base+i);
+    for (unsigned i = 0; i <= n * 8; ++i) check(UINT64_MAX-i);
+    for (unsigned i = 0; i < 10000; ++i) check(base + random()%(8*(n+1)));
+  }
+}
+
 void Scaling() {
   for (std::uint32_t count : {200u, 201u, 1024u, 8192u}) {
     auto body = Body(count + 2);
@@ -208,5 +230,6 @@ int main() {
   BasicCases();
   InvalidCases();
   RandomOracle();
+  CursorOracle();
   Scaling();
 }

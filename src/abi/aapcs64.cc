@@ -92,7 +92,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
   // volatile registers, flags and link are not normal call results.
   state.dirty |= std::uint64_t{1} << roles.link;
   if (path.first_machine >= path.graph.size()) return false;
-  const artifact::FrameRow* row = nullptr;
+  auto rows = path.FrameRows();
   struct LandingState {
     State frame;
     std::uint32_t defined;
@@ -114,7 +114,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
                       LandingState& current) -> std::string_view {
     // Recheck the incoming state even when the unwind rules are unchanged.
     if (index >= path.first_machine) {
-      row = path.FrameAt(index, row);
+      const auto* row = rows.Find(path.graph[index].original_word * 4);
       if (!row || !VerifyUnwind(current.frame, roles, *row, frame_origin))
         return "cleanup_frame";
     }

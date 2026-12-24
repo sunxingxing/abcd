@@ -350,16 +350,17 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
            callee.refusal.empty() && !callee.code.empty();
   };
   std::vector<detail::LandingSite> sites;
+  ir::ExceptionRouteCursor<artifact::ExceptionRoute> routes(table.routes);
+  ir::ExceptionRouteCursor<artifact::FrameRow> rows(table.frames);
   for (const auto site : flow.calls) {
     const auto& point = flow.graph[site];
     if (point.operation->op != Op::kCall ||
         summaries_[point.target].load(std::memory_order_relaxed) !=
             Summary::kPrivate)
       continue;
-    const auto* route = ir::ExceptionRouteAt(table.routes, site * 4);
+    const auto* route = routes.Find(site * 4);
     if (!route || !route->target || table.RequiresMatching(*route) ||
-        route->target >= fn.code.size() ||
-        !ir::ExceptionRouteAt(table.frames, site * 4))
+        route->target >= fn.code.size() || !rows.Find(site * 4))
       continue;
     sites.push_back({static_cast<std::size_t>(route->target), site});
   }
@@ -525,13 +526,12 @@ Result CallIndex::Recover(std::size_t index) const {
       const auto& member = at(slot);
       const auto& table = functions_[member.id].exceptions;
       if (!table) continue;
+      ir::ExceptionRouteCursor<artifact::ExceptionRoute> routes(table->routes);
       for (const auto site : member.flow.calls) {
         const auto& point = member.flow.graph[site];
         if (point.operation->op != Op::kCall) continue;
         const auto offset = point.Word(site) * 4;
-        const auto* route = table->verified
-                                ? ir::ExceptionRouteAt(table->routes, offset)
-                                : nullptr;
+        const auto* route = table->verified ? routes.Find(offset) : nullptr;
         if (route && (!route->target || no_abrupt)) continue;
         // A may-fault caller can still have a non-throwing callee.
         if (route && !active.contains(point.target) &&

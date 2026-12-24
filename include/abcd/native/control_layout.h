@@ -73,13 +73,8 @@ struct CleanupPath {
   bool has_backward_edge;
   ControlLayout layout;
 
-  // Cache only the interval lookup. A back edge can reenter any row.
-  const artifact::FrameRow* FrameAt(std::size_t index,
-                                    const artifact::FrameRow* previous) const {
-    const auto pc = graph[index].original_word * 4;
-    if (previous && previous->begin <= pc && pc < previous->end)
-      return previous;
-    return ir::ExceptionRouteAt(frames, pc);
+  auto FrameRows() const {
+    return ir::ExceptionRouteCursor<artifact::FrameRow>(frames);
   }
 };
 struct CleanupEdge {

@@ -3,6 +3,7 @@
 
 #include "abcd/analysis/raw_event_graph.h"
 #include "abcd/abc/control_transfer.h"
+#include "abcd/ir/exception_routes.h"
 #include <algorithm>
 #include <bit>
 
@@ -54,6 +55,9 @@ void RawEventGraph::Connect(const ExceptionDispatch& dispatch, abc::ProfileId pr
   // This is a one-shot builder; a partially failed graph is never consumable.
   if (state_ != State::kAllocated || nodes_.size() != count * kPhases) Fail(RawEventError::kCorrespondence);
   state_ = State::kConnecting;
+  ir::ExceptionRouteCursor<DispatchSpan> routes(dispatch.spans);
+  const DispatchSpan* previous = nullptr;
+  std::uint32_t catch_node = 0;
   for (std::size_t i = 0; i < count; ++i) {
     const auto& site = body_.instructions[i];
     auto& before = nodes_[i * kPhases];
@@ -83,8 +87,12 @@ void RawEventGraph::Connect(const ExceptionDispatch& dispatch, abc::ProfileId pr
     commit.registers.write = before.registers.write; before.registers.write.reset();
     if (exceptional != ExceptionalCompletion::kAlwaysThrow) Add(before, static_cast<std::uint32_t>(i * kPhases + 1));
     if (exceptional != ExceptionalCompletion::kImpossible) {
-      const auto target = dispatch.Find(site.offset);
-      Add(before, target ? static_cast<std::uint32_t>(Site(target->handler_pc) * kPhases + 2) : Exit(i));
+      const auto* route = routes.Find(site.offset);
+      if (route && route != previous) {
+        catch_node = static_cast<std::uint32_t>(Site(route->target.handler_pc) * kPhases + 2);
+        previous = route;
+      }
+      Add(before, route ? catch_node : Exit(i));
     }
     const auto transfer = abc::GetControlTransfer(site.decoded.opcode);
     if (!transfer) { before.unknown = true; continue; }

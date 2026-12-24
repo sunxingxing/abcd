@@ -15,6 +15,7 @@
 #include "abcd/analysis/branch_condition.h"
 #include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/exception_dispatch.h"
+#include "abcd/ir/exception_routes.h"
 #include "abcd/analysis/normal_flow.h"
 #include "abcd/analysis/register_effect.h"
 #include "capture_flow.h"
@@ -340,16 +341,23 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
   std::vector<std::optional<BlockId>> catch_targets;
   if (!dispatch->spans.empty()) {
     catch_targets.resize(body.instructions.size());
+    ir::ExceptionRouteCursor<DispatchSpan> routes(dispatch->spans);
+    const DispatchSpan* previous = nullptr;
+    std::optional<BlockId> destination;
     for (std::size_t i = 0; i < body.instructions.size(); ++i) {
       const auto& site = body.instructions[i];
-      const auto target = dispatch->Find(site.offset);
-      if (!target) continue;
+      const auto* route = routes.Find(site.offset);
+      if (!route) continue;
       const auto lifted = LiftSemanticInstruction(site, profile, frame_size);
       if (const auto* semantic = std::get_if<SemanticInstruction>(&lifted);
           semantic && semantic->effects.exceptional == ExceptionalCompletion::kImpossible)
         continue;
-      catch_targets[i] = handler_block(target->handler_pc);
-      if (!catch_targets[i]) return false;
+      if (route != previous) {
+        destination = handler_block(route->target.handler_pc);
+        if (!destination) return false;
+        previous = route;
+      }
+      catch_targets[i] = destination;
     }
   }
   while (!work.empty()) {
