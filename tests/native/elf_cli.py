@@ -121,7 +121,10 @@ def compare_integer_execution():
         ("mov x1,#3\n1: cbz x1,2f\nsub x1,x1,#1\ntbz x0,#4,1b\nadd x0,x0,#1\nb 1b\n2: nop",
          ("while (", "continue;"), ("goto ",)),
         ("mov x1,#3\n1: sub x1,x1,#1\ntbnz x1,#1,1b\nadd x0,x0,#1\ntbnz x1,#0,1b",
-         ("do {", "goto block_"), ("continue;",)),
+         ("for (;;)", "continue;", "break;"), ("goto ", "do {")),
+        # The incoming branch to the final test must not bypass it.
+        ("mov x1,#4\n1: sub x1,x1,#1\ntbnz x1,#1,1b\ncbz x0,2f\nadd x0,x0,#1\n2: cbnz x1,1b",
+         ("do {", "goto block_"), ("continue;",)) ,
         ("mov x1,#3\n1: sub x1,x1,#1\ncbz x0,2f\nadd x0,x0,#1\n2: cbnz x1,1b",
          ("do {", "if ("), ("goto ",)),
         ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nb 1b\n4: nop",
@@ -136,12 +139,35 @@ def compare_integer_execution():
         ("cbz x0,1f\nadds x0,x0,#1\nb.eq 1f\nsub x0,x0,#1\n1: nop",
          ("    if (",), (" && ", "goto ")),
         ("cbz x0,1f\ncbz x1,2f\n1: tbz x0,#3,2f\nadd x0,x0,#1\n2: nop",
-         ("goto block_",), (" && ",)),
+         (" || ", "    if ("), (" && ", "goto ")),
+        ("mov x1,#3\n1: cbz x1,3f\ncbz x0,2f\ntbz x0,#1,3f\n2: sub x1,x1,#1\nadd x0,x0,#1\nb 1b\n3: nop",
+         ("while (", " && ", " || "), ("goto ", "break;")),
+        ("mov x1,#4\n1: subs x1,x1,#1\nb.eq 3f\ncbz x0,2f\ntbz x0,#1,3f\n2: sub x0,x0,#1\nb 1b\n3: nop",
+         ("for (;;)", " || ", " && ", "break;"), ("goto ",)),
+        # An intervening flags write must stay inside its original path.
+        ("b.eq 1f\nadds x0,x0,#1\nb.mi 2f\n1: sub x0,x0,#7\n2: nop",
+         ("add_flags(", "goto block_"), (" && ", " || ")),
         ("mov x1,#3\ncbz x0,2f\n1: add x0,x0,#1\n2: sub x1,x1,#1\ncbnz x1,1b",
          ("goto block_",), ("do {",)),
         ("b 1f\n1: add x0,x0,x1", (), ("goto ", "block_")),
         ("b.eq 1f\nret\n1: add x0,x0,#1", ("if (",), ("goto ",)),
     ]
+    # Enumerate the two possible taken destinations for every test
+    # except the final one. Compare both layouts and dynamic behavior.
+    tests = ("b.eq", "b.mi", "b.cs", "b.vs", "cbz x0,")
+    for length in range(2,len(tests)+1):
+        for mask in range(1 << (length-1)):
+            chain = [f"{test} {1 if mask & (1<<i) else 2}f"
+                     for i,test in enumerate(tests[:length])]
+            operators = ((" || ",) if mask else ()) + ((" && ",) if mask!=(1<<(length-1))-1 else ())
+            for alternative in (False,True):
+                tail = ["1: add x0,x0,#17"]
+                if alternative:
+                    tail.extend(("b 3f","2: sub x0,x0,#9","3: nop"))
+                else:
+                    tail.append("2: nop")
+                required = ("if (",)+operators+(("} else {",) if alternative else ())
+                layouts.append(("\n".join(chain+tail), required, ("goto ", "block_", "    if (")))
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
     base_count = len(forms)

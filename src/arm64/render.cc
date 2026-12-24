@@ -773,7 +773,10 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       indent += 2;
     }
     const auto& o = *point.operation;
-    if (step.transfer == Transfer::kLoopEnd) {
+    if (step.transfer == Transfer::kLoopEnd ||
+        step.transfer == Transfer::kExitTest) {
+      if (step.transfer == Transfer::kExitTest)
+        emit("  if (!(" + Predicate(o) + ")) break;\n");
       indent -= 2;
       emit("  }\n");
       continue;
@@ -785,13 +788,25 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       string line = "  ";
       if (o.op != Op::kBranch) {
         line += step.transfer == Transfer::kWhile ? "while (" : "if (";
+        // A taken edge that reaches the requested outcome ends the
+        // expression with OR. Otherwise the next test is gated by AND.
+        // Group each change of operator without recursive rendering.
+        std::size_t groups = 0;
         for (;;) {
+          const auto link = layout[i].link;
+          const bool positive =
+              (link == native::PredicateLink::kToBody) == guard;
           const auto test = Predicate(*graph[i].operation);
-          line += guard ? "!(" + test + ")" : "(" + test + ")";
-          if (!layout[i].more_conditions) break;
-          line += guard ? " && " : " || ";
-          ++i;
+          line += positive ? "(" + test + ")" : "!(" + test + ")";
+          if (link == native::PredicateLink::kEnd) break;
+          line += positive ? " || " : " && ";
+          const auto next = layout[++i].link;
+          if (next != native::PredicateLink::kEnd && next != link) {
+            line += '(';
+            ++groups;
+          }
         }
+        line.append(groups, ')');
         line += ") ";
       }
       if (guard) {
