@@ -47,6 +47,9 @@ struct Flow : FlowStorage<std::vector<Point>> {
   // register reads and call clobbers. No edge changes are legal afterwards.
   std::optional<RegisterFacts> sealed_reads;
 };
+// Requires sealed leader identities and a validated control projection.
+std::vector<ScalarBinding> PlanScalarJoins(const Flow& flow,
+                                           const RegisterRoles& roles);
 struct CallDomain {
   std::uint64_t start;
   bool fixed;
@@ -248,8 +251,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;
   auto layout = PlanControl(flow.graph);
-  if (layout.points.empty() && !effects.cleanup && flow.calls.empty())
-    layout.scalars = PlanScalarLocals(flow.graph, target.roles);
+  if (!effects.cleanup && flow.calls.empty()) {
+    if (layout.points.empty())
+      layout.scalars = PlanScalarLocals(flow.graph, target.roles);
+    else if (layout.ranges.empty())
+      layout.scalars = PlanScalarJoins(flow, target.roles);
+  }
   std::size_t instructions = flow.instructions;
   if (effects.cleanup) {
     for (auto& [offset, path] : effects.cleanup->paths) {

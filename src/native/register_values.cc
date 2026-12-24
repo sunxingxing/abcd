@@ -6,6 +6,7 @@
 #include <bit>
 #include <memory_resource>
 
+#include "abcd/graph/disjoint_sets.h"
 #include "abcd/graph/value_dependents.h"
 #include "abcd/graph/value_flow.h"
 #include "abcd/ir/control_flow.h"
@@ -185,6 +186,34 @@ struct RegisterProjection {
   FrameEntry entry{};
 };
 
+std::optional<ScalarTransfer> LocalInputs(const Operation& op,
+                                          const RegisterRoles& roles) {
+  // Only explicit binary operands and constants. Hidden reads of Rd,
+  // flags, a third operand or a different register bank need separate uses.
+  switch (op.op) {
+    case Op::kConstant:
+    case Op::kAdd:
+    case Op::kSub:
+    case Op::kOr:
+    case Op::kAnd:
+    case Op::kXor:
+    case Op::kAndNot:
+    case Op::kOrNot:
+    case Op::kXorNot:
+    case Op::kLsl:
+    case Op::kLsr:
+    case Op::kAsr:
+    case Op::kRor:
+      break;
+    default:
+      return {};
+  }
+  if (op.dst >= roles.size || op.dst == roles.zero || op.flags ||
+      ProjectEffects(op).abrupt != ir::Completion::kImpossible)
+    return {};
+  return ScalarTransfer::Describe(op, roles);
+}
+
 // Slice all requested reads together once local edges are sealed. A call
 // reads its target before killing the outgoing register file.
 class RegisterValues {
@@ -193,15 +222,11 @@ class RegisterValues {
                  std::optional<CallDomain> calls)
       : flow_(flow), roles_(roles), calls_(calls) {}
 
+  std::vector<ScalarBinding> BindJoins(std::uint32_t candidates);
+
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
-    auto needed = tracked_;
-    while (!needed.Empty()) columns_[needed.Pop()] = width_++;
-    const auto width = width_;
-    if (flow_.leaders >= absent || flow_.leaders > outgoing_.max_size() / width)
-      throw std::length_error("register projection overflow");
-    outgoing_.assign(flow_.leaders * width, absent);
-    first_.assign(flow_.leaders, absent);
+    Initialize();
     Define({0, Kind::kUnknown});
     Define({0, Kind::kExact});
     // Both offsets refer to the original function entry SP. At a landing
@@ -211,8 +236,10 @@ class RegisterValues {
           {static_cast<std::uint64_t>(flow_.entry.stack_offset), Kind::kFrame});
     if (flow_.entry.frame_origin && tracked_.Has(roles_.frame))
       entry_frame_ = Define({*flow_.entry.frame_origin, Kind::kFrame});
-    Lift();
-    Seal();
+    Lift([&](Id block, std::size_t i, const Operation& op) {
+      LiftOperation(block, i, op);
+    });
+    Seal([&](Id block, unsigned reg) { return ReadValue(block, reg); });
     Solve();
     RegisterFacts result;
     result.reads.reserve(reads_.size());
@@ -231,6 +258,16 @@ class RegisterValues {
   }
 
  private:
+  void Initialize() {
+    auto needed = tracked_;
+    while (!needed.Empty()) columns_[needed.Pop()] = width_++;
+    const auto width = width_;
+    if (flow_.leaders >= absent || flow_.leaders > outgoing_.max_size() / width)
+      throw std::length_error("register projection overflow");
+    outgoing_.assign(flow_.leaders * width, absent);
+    first_.assign(flow_.leaders, absent);
+  }
+
   bool SelectRegisters() {
     tracked_.core = flow_.stack_indices & ~(std::uint64_t{1} << roles_.zero);
     if (calls_) {
@@ -330,11 +367,17 @@ class RegisterValues {
     return outgoing_[std::size_t{block} * width_ + columns_[reg]];
   }
   Id ReadValue(Id block, unsigned reg) {
+    return ReadValue(block, reg, [&] {
+      return Define({}, nullptr, reg == flags, reg >= detail::vector_start);
+    });
+  }
+  template <class NewPhi>
+  Id ReadValue(Id block, unsigned reg, NewPhi create) {
     if (reg == roles_.zero) return zero;
     if (!tracked_.Has(reg)) return unknown;
     auto& slot = Slot(block, reg);
     if (slot == absent) {
-      slot = Define({}, nullptr, reg == flags, reg >= detail::vector_start);
+      slot = create();
       phis_.push_back({block, reg, slot});
     }
     return slot;
@@ -353,7 +396,36 @@ class RegisterValues {
            op.left != roles_.zero;
   }
 
-  void Lift() {
+  void LiftOperation(Id block, std::size_t i, const Operation& op) {
+    if (flow_.unwind_frame && op.op == Op::kCall)
+      reads_.push_back(
+          {i, ReadValue(block, roles_.frame), Purpose::kUnwindFrame});
+    const bool indirect = flow_.track_bases && ReadsBase(op);
+    if (indirect)
+      reads_.push_back({i, ReadValue(block, op.left), Purpose::kFrameBase});
+    if (op.NeedsStackIndex(indirect) && op.right != roles_.zero)
+      reads_.push_back({i, ReadValue(block, op.right), Purpose::kStackIndex});
+    if (calls_ && op.register_target && op.op == Op::kCall &&
+        op.left < roles_.size && op.left != roles_.zero)
+      reads_.push_back({i, ReadValue(block, op.left), Purpose::kCallTarget});
+    const auto path = LocalPath(op.op);
+    if (path == ir::NormalPath::kTerminal) return;
+    if (!ir::HasTaken(path)) {
+      if (calls_ && !calls_->fixed && op.op == Op::kRelativeAddress &&
+          op.symbolic_pc && !op.distance && op.dst < roles_.size &&
+          tracked_.Has(op.dst)) {
+        const auto pc = calls_->start + flow_.graph[i].Word(i) * 4;
+        Slot(block, op.dst) =
+            Define({pc + static_cast<std::uint64_t>(op.displacement),
+                    Kind::kRelative});
+      } else {
+        Write(block, op);
+      }
+    }
+  }
+
+  template <class Visit>
+  void Lift(Visit visit) {
     Id block = 0;
     const auto& points = flow_.graph;
     for (std::size_t i = 0; i < points.size(); ++i) {
@@ -361,31 +433,8 @@ class RegisterValues {
       if (!point.operation) continue;
       if (point.leader) block = static_cast<Id>(point.leader);
       const auto& op = *point.operation;
-      if (flow_.unwind_frame && op.op == Op::kCall)
-        reads_.push_back(
-            {i, ReadValue(block, roles_.frame), Purpose::kUnwindFrame});
-      const bool indirect = flow_.track_bases && ReadsBase(op);
-      if (indirect)
-        reads_.push_back({i, ReadValue(block, op.left), Purpose::kFrameBase});
-      if (op.NeedsStackIndex(indirect) && op.right != roles_.zero)
-        reads_.push_back({i, ReadValue(block, op.right), Purpose::kStackIndex});
-      if (calls_ && op.register_target && op.op == Op::kCall &&
-          op.left < roles_.size && op.left != roles_.zero)
-        reads_.push_back({i, ReadValue(block, op.left), Purpose::kCallTarget});
+      visit(block, i, op);
       const auto path = LocalPath(op.op);
-      if (path == ir::NormalPath::kTerminal) continue;
-      if (!ir::HasTaken(path)) {
-        if (calls_ && !calls_->fixed && op.op == Op::kRelativeAddress &&
-            op.symbolic_pc && !op.distance && op.dst < roles_.size &&
-            tracked_.Has(op.dst)) {
-          const auto pc = calls_->start + point.Word(i) * 4;
-          Slot(block, op.dst) =
-              Define({pc + static_cast<std::uint64_t>(op.displacement),
-                      Kind::kRelative});
-        } else {
-          Write(block, op);
-        }
-      }
       ir::VisitNormalEdges(path, [&](Id ordinal, ir::FlowEdgeKind kind) {
         if (kind == ir::FlowEdgeKind::kTaken)
           Edge(block, ordinal, point.target);
@@ -732,7 +781,8 @@ class RegisterValues {
     return {ScalarTransfer::Evaluate(op, left.bits, right.bits), Kind::kExact};
   }
 
-  void Seal() {
+  template <class ReadIncoming>
+  void Seal(ReadIncoming read) {
     // Reading an untouched predecessor can append another phi, including
     // a loop header. Publish its ID before following any predecessor.
     for (std::size_t i = 0; i < phis_.size(); ++i) {
@@ -747,7 +797,7 @@ class RegisterValues {
         Id source = unknown;
         if (input.edge) {
           const auto& arc = incoming_[*input.edge].edge;
-          source = ReadValue(arc.source.value, phi.reg);
+          source = read(arc.source.value, phi.reg);
         } else if (phi.reg == stack_pointer) {
           source = entry_stack_;
         } else if (phi.reg == roles_.frame) {
@@ -810,7 +860,110 @@ class RegisterValues {
   std::pmr::vector<Use> uses_{&memory_};
   std::pmr::vector<Read> reads_{&memory_};
 };
+
+// This projection keeps the identity of each write, even a move or a
+// constant. Only Phi inputs may join definitions of the same location.
+std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
+  tracked_.core = candidates;
+  Initialize();
+  // Reserve only identities for unknown and zero. This projection never
+  // evaluates values or allocates a Definition payload per assignment.
+  Id count = zero + 1;
+  auto fresh = [&] {
+    if (count == absent) throw std::length_error("register identity overflow");
+    return count++;
+  };
+  auto read = [&](Id block, unsigned reg) {
+    return ReadValue(block, reg, fresh);
+  };
+  std::vector<ScalarBinding> plan(flow_.graph.size());
+  std::pmr::vector<Id> exposed(&memory_);
+  Lift([&](Id block, std::size_t i, const Operation& op) {
+    if (op.op == Op::kReturn) {
+      auto remaining = tracked_;
+      while (!remaining.Empty())
+        exposed.push_back(read(block, remaining.Pop()));
+      return;
+    }
+    if (Branch(op.op)) {
+      // Predicates still read architectural state. A definition visible
+      // there must remain materialized on every contributing edge.
+      if (op.op != Op::kBranch && op.op != Op::kConditional)
+        exposed.push_back(read(block, op.left));
+      if (op.op == Op::kCompareBranch && !op.immediate)
+        exposed.push_back(read(block, op.right));
+      return;
+    }
+    if (op.op == Op::kNop) return;
+    auto& binding = plan[i];
+    if (op.op != Op::kConstant) {
+      binding.left = read(block, op.left);
+      if (!op.immediate) binding.right = read(block, op.right);
+    }
+    if (tracked_.Has(op.dst))
+      binding.destination = Slot(block, op.dst) = fresh();
+  });
+  Seal(read);
+  graph::DisjointSets webs(count, &memory_);
+  for (const auto use : uses_) webs.Connect(use.definition, use.consumer);
+  // Unknown includes the uninitialized entry of a loop, even if a backedge
+  // has a concrete definition. Propagate exclusions after all edges join.
+  struct Web {
+    Id name = 0;
+    bool consumed = false, pinned = false;
+  };
+  std::pmr::vector<Web> info(count, &memory_);
+  auto web = [&](Id id) -> Web& { return info[webs.Root(id)]; };
+  web(unknown).pinned = web(zero).pinned = true;
+  for (auto id : exposed) web(id).pinned = true;
+  for (std::size_t i = 0; i < plan.size(); ++i) {
+    const auto& binding = plan[i];
+    web(binding.left).consumed = web(binding.right).consumed = true;
+    if (!binding.destination) continue;
+    auto& group = web(binding.destination);
+    if (!group.name || flow_.graph[group.name - 1].operation->bits <
+                           flow_.graph[i].operation->bits)
+      group.name = static_cast<Id>(i + 1);
+  }
+  auto resolve = [&](Id id) -> Id {
+    const auto& group = web(id);
+    return group.consumed && !group.pinned ? group.name : 0;
+  };
+  bool changed = false;
+  for (auto& binding : plan) {
+    binding.left = resolve(binding.left);
+    binding.right = resolve(binding.right);
+    binding.destination = resolve(binding.destination);
+    changed |= binding.destination != 0;
+  }
+  if (!changed) return {};
+  return plan;
+}
 }  // namespace
+
+std::vector<ScalarBinding> PlanScalarJoins(const Flow& flow,
+                                           const RegisterRoles& roles) {
+  if (!roles.Valid() || roles.size > 32 || flow.graph.size() > UINT32_MAX ||
+      flow.leaders < 2 || flow.has_register_jumps)
+    return {};
+  std::uint32_t written = 0, repeated = 0, consumed = 0;
+  for (const auto& point : flow.graph) {
+    if (!point.operation) continue;
+    const auto& op = *point.operation;
+    if (op.op == Op::kReturn || op.op == Op::kNop || Branch(op.op)) continue;
+    const auto inputs = LocalInputs(op, roles);
+    if (!inputs) return {};
+    for (unsigned i = 0; i < inputs->count; ++i)
+      consumed |= std::uint32_t{1} << inputs->inputs[i];
+    const auto bit = std::uint32_t{1} << op.dst;
+    repeated |= written & bit;
+    written |= bit;
+  }
+  if (!(repeated & consumed)) return {};
+  return RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
+                        roles, std::nullopt)
+      .BindJoins(repeated & consumed);
+}
 
 std::vector<ScalarBinding> PlanScalarLocals(std::span<const Point> graph,
                                            const RegisterRoles& roles) {
@@ -826,30 +979,7 @@ std::vector<ScalarBinding> PlanScalarLocals(std::span<const Point> graph,
   for (auto i = graph.size() - 1; i-- > 0;) {
     if (!graph[i].operation || graph[i].leader) return {};
     const auto& op = *graph[i].operation;
-    // Only explicit binary operands and constants. Hidden reads of Rd,
-    // flags, a third operand or a different register bank need separate uses.
-    switch (op.op) {
-      case Op::kConstant:
-      case Op::kAdd:
-      case Op::kSub:
-      case Op::kOr:
-      case Op::kAnd:
-      case Op::kXor:
-      case Op::kAndNot:
-      case Op::kOrNot:
-      case Op::kXorNot:
-      case Op::kLsl:
-      case Op::kLsr:
-      case Op::kAsr:
-      case Op::kRor:
-        break;
-      default:
-        return {};
-    }
-    if (op.dst >= roles.size || op.dst == roles.zero || op.flags ||
-        ProjectEffects(op).abrupt != ir::Completion::kImpossible)
-      return {};
-    const auto inputs = ScalarTransfer::Describe(op, roles);
+    const auto inputs = LocalInputs(op, roles);
     if (!inputs) return {};
     const auto bit = std::uint32_t{1} << op.dst;
     if (overwritten & read & bit) {

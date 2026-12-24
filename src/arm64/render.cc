@@ -1004,6 +1004,9 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   }
   auto value = Expression(o, left, right);
   if (value.empty()) return {};
+  if (binding.destination)
+    return "value" + to_string(binding.destination) + " = " +
+           (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if (binding.local)
     return string(o.bits == 32 ? "const u32 " : "const u64 ") + "value" +
            to_string(index + 1) + " = " + value + ";";
@@ -1048,6 +1051,12 @@ native::Result Render(const native::StructuredFunction& function) {
       lines.remove_prefix(newline + 1);
     }
   };
+  for (std::size_t i = 0; i < plan.scalars.size(); ++i) {
+    const auto name = plan.scalars[i].destination;
+    if (name != i + 1) continue;
+    emit(string(graph[i].operation->bits == 32 ? "  u32 " : "  u64 ") +
+         "value" + to_string(name) + ";\n");
+  }
   if (cleanups) {
     // One lexical scope per connected cleanup region keeps labels local.
     for (const auto& [offset, path] : cleanups->paths) {

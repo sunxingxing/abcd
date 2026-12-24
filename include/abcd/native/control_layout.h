@@ -60,6 +60,8 @@ struct LayoutRange {
 // to the definition. The consumer can read a different architectural view.
 struct ScalarBinding {
   std::uint32_t left = 0, right = 0;
+  // A shared destination names the widest contributing definition.
+  std::uint32_t destination = 0;
   bool local = false;
 };
 std::vector<ScalarBinding> PlanScalarLocals(std::span<const Point> graph,
