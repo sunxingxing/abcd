@@ -86,10 +86,29 @@ ldr x30,[sp],#16
 ret""",
     }
     # Both declaration orders exercise cold and previously summarized targets.
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 2):
+    recursive = {
+        "outer": "str x30,[sp,#-16]!\nmov x0,#3\nbl middle\nldr x30,[sp],#16\nret",
+        "middle": """cbz x0,1f
+str x30,[sp,#-16]!
+sub x0,x0,#1
+bl worker
+add x2,x2,#3
+ldr x30,[sp],#16
+1: ret""",
+        "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
+    }
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 6):
         name = f"calls{i}"
         selected = bodies.copy()
-        if i >= 2:
+        if i >= 4:
+            selected = recursive.copy()
+            if i >= 10:
+                selected["worker"] = "add x1,x1,#1\nb middle"
+            elif i >= 8:
+                selected["worker"] = selected["worker"].replace("bl middle","adr x8,middle\nblr x8")
+            elif i >= 6:
+                selected["middle"] = selected["middle"].replace("bl worker","bl middle")
+        elif i >= 2:
             # Two independent definitions agree at the merge. Read x30 as
             # the second target before BLR overwrites it with the return PC.
             selected["outer"] = selected["outer"].replace("bl middle", """cbz x1,2f
@@ -155,7 +174,7 @@ int main() {
         cli.call(sys.argv[2],"host.o","-o","host")
         actual = subprocess.check_output([cli.root/"host"],cwd=cli.root)
         assert actual == expected, (order,actual.hex(),expected.hex())
-    print("Direct and register call QEMU differential: 2 layouts each, repeated nested calls, registers and stack")
+    print("QEMU calls: 12 layouts including direct, register, tail and recursive calls, registers and stack")
 
 
 def relative_addresses():
@@ -776,6 +795,14 @@ def refusals():
         "wrong": ("sub sp,sp,#32\nstr x30,[sp,#8]\nstr x0,[sp,#16]\nbl leaf\nldr x30,[sp,#16]\nadd sp,sp,#32\nret", "ret"),
         "after": (safe.replace("\nret", "\nmov x30,x0\nret"), "ret"),
         "cycle": (safe, safe.replace("leaf","caller")),
+        # A base path in one member cannot release an unconditional self-call
+        # in another. Neither call order may publish a partial proof.
+        "partial": ("cbz x0,1f\n"+safe+"\n1: ret",safe.replace("bl leaf","bl leaf\nbl caller")),
+        "dirty_cycle": ("cbz x0,1f\n"+safe+"\n1: ret",
+                        "str x0,[x1]\n"+safe.replace("leaf","caller")),
+        "broken_cycle": ("cbz x0,1f\n"+safe+"\n1: ret",
+                         "mov x19,x0\n"+safe.replace("leaf","caller")),
+        "tail_cycle": ("b leaf","b caller"),
         "nonstack": (safe, "str x0,[x1]\nret"),
         "caller_area": (safe,"str x0,[sp]\nret"),
         "straddle": (safe,"sub sp,sp,#16\nstp x0,x1,[sp,#8]\nadd sp,sp,#16\nret"),
@@ -824,6 +851,8 @@ def refusals():
         assert "refused" in entry and "source" not in entry, entry
     for key in unknown:
         assert by_name[key+"_caller"]["refused"] == "unproven_register_target", by_name[key+"_caller"]
+    for key in ("partial","dirty_cycle","broken_cycle","tail_cycle"):
+        assert "refused" in by_name[key+"_leaf"], by_name[key+"_leaf"]
     assert by_name["register_cycle_caller"]["refused"] == "unproven_callee"
     assert by_name["register_interior_caller"]["refused"] == "unresolved_call_target"
     assert by_name["interior_caller"]["refused"] == "unresolved_call_target"

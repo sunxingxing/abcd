@@ -528,6 +528,51 @@ void TestCallIndex() {
           result.find("function_1(s)") != std::string::npos);
     CHECK(run() == result);
   }
+  // Close the 4097-member component with a conditional return and a tail
+  // edge back to address zero. Both readers start at different members.
+  for (bool base_case : {true, false}) {
+    std::array<std::uint8_t, 12> last{0x40, 0,    0,    0xb4, 0xff, 0xbf,
+                                      0xff, 0x17, 0xc0, 3,    0x5f, 0xd6};
+    if (!base_case) {
+      // NOP removes the only reachable return independent of the cycle.
+      last[0] = 0x1f;
+      last[1] = 0x20;
+      last[2] = 0x03;
+      last[3] = 0xd5;
+    }
+    functions.back().code = last;
+    const native::CallIndex index(functions, native::AddressModel::kFixed,
+                                  target, solve);
+    auto check = [&](std::size_t entry) {
+      const auto result = index.Recover(entry);
+      if (base_case)
+        CHECK(std::holds_alternative<Source>(result));
+      else
+        CHECK(std::get<Failure>(result).reason == "unproven_callee");
+    };
+    auto reader = std::async(std::launch::async, check, 2048);
+    check(0);
+    reader.get();
+    check(4096);
+    check(0);
+  }
+  {
+    // BL self, then BL leaf. The failure belongs to the recursive call
+    // regardless of whether the leaf was already proven.
+    constexpr std::uint8_t recursive[] = {
+        0xfe, 0x0f, 0x1f, 0xf8, 0xff, 0xff, 0xff, 0x97, 6,    0,
+        0,    0x94, 0xfe, 7,    0x41, 0xf8, 0xc0, 3,    0x5f, 0xd6};
+    const Function pair[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, recursive, {}},
+        {VirtualAddress{32}, Evidence::kDefinedFunction, {}, ret, {}}};
+    const native::CallIndex index(pair, native::AddressModel::kFixed, target,
+                                  solve);
+    for (int pass = 0; pass < 2; ++pass) {
+      auto failure = std::get<Failure>(index.Recover(0));
+      CHECK(failure.reason == "unproven_callee" && failure.offset == 4);
+      CHECK(std::holds_alternative<Source>(index.Recover(1)));
+    }
+  }
   functions.resize(2);
   functions.back().code = ret;
   auto rejected = [&](bool fixed) {
