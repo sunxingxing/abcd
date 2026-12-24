@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <unordered_set>
+#include <unordered_map>
 
 #include "abcd/native/recover.h"
 
@@ -151,6 +151,81 @@ std::optional<Failure> ProveRegisterTargets(Flow& flow, std::uint64_t start,
   if (!flow.has_exit) return Failure{0, "no_proven_return", Stage::kControl};
   return {};
 }
+// Only recursive components need a second reachability question. A call
+// can reach its continuation once its target has some finite return path.
+// This is a structural witness, not a termination claim for all inputs.
+struct CallFrame {
+  std::size_t id;
+  Flow flow{};
+  std::size_t cursor = 0;
+  std::size_t parent = 0, low = 0;
+  bool self_edge = false;
+};
+
+using ActiveCalls = std::unordered_map<std::size_t, std::size_t>;
+
+bool HasReturnPaths(const CallFrame& root, std::span<const CallFrame> frames,
+                    const ActiveCalls& active, std::size_t first) {
+  struct Position {
+    std::size_t member, instruction;
+  };
+  struct Reachability {
+    std::vector<unsigned char> seen;
+    std::vector<Position> waiting;
+    bool returns = false;
+  };
+  const auto count = frames.size() + 1 - first;
+  std::vector<Reachability> state(count);
+  std::vector<Position> work;
+  for (std::size_t i = 0; i < count; ++i) work.push_back({i, 0});
+  std::size_t remaining = count;
+  while (!work.empty()) {
+    auto [member, i] = work.back();
+    work.pop_back();
+    auto& local = state[member];
+    if (local.returns) continue;
+    const auto slot = first + member;
+    const auto& graph = (slot ? frames[slot - 1] : root).flow.graph;
+    if (local.seen.empty()) local.seen.resize(graph.size());
+    // graph.size() is the continuation of a returning tail call.
+    while (i < graph.size()) {
+      if (local.seen[i]) break;
+      local.seen[i] = 1;
+      const auto& point = graph[i];
+      const auto op = point.operation->op;
+      if (op == Op::kReturn) {
+        i = graph.size();
+        break;
+      }
+      if (op == Op::kCall || op == Op::kTailCall) {
+        const auto next = op == Op::kCall ? i + 1 : graph.size();
+        const auto target = active.find(point.target);
+        if (target != active.end()) {
+          // An edge to an earlier active component would have lowered
+          // this component's root. External callees are already proven.
+          if (target->second < first) return false;
+          auto& callee = state[target->second - first];
+          if (!callee.returns) {
+            callee.waiting.push_back({member, next});
+            break;
+          }
+        }
+        i = next;
+      } else if (op == Op::kBranch) {
+        i = point.target;
+      } else {
+        if (Branch(op)) work.push_back({member, point.target});
+        ++i;
+      }
+    }
+    if (i == graph.size()) {
+      local.returns = true;
+      if (!--remaining) return true;
+      work.insert(work.end(), local.waiting.begin(), local.waiting.end());
+    }
+  }
+  return false;
+}
 }  // namespace
 
 std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
@@ -224,16 +299,16 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
 Result CallIndex::Recover(std::size_t index) const {
   if (index >= functions_.size())
     return Failure{0, "invalid_function", Stage::kRange};
-  struct Frame {
-    std::size_t id;
-    Flow flow{};
-    std::size_t cursor = 0;
+  // Iterative Tarjan traversal. Completed children of an open component
+  // retain their graph until its root closes. Ordinary leaves stay local.
+  CallFrame root{index};
+  std::vector<CallFrame> frames;
+  ActiveCalls active;
+  std::size_t current = 0;
+  auto at = [&](std::size_t slot) -> CallFrame& {
+    return slot ? frames[slot - 1] : root;
   };
-  // Leaf functions never allocate a traversal stack.
-  Frame root{index};
-  std::vector<Frame> frames;
-  std::unordered_set<std::size_t> active;
-  auto enter = [&](Frame& frame) -> std::optional<Failure> {
+  auto enter = [&](CallFrame& frame) -> std::optional<Failure> {
     const auto id = frame.id;
     auto& fn = functions_[id];
     if (!fn.refusal.empty()) return Failure{0, fn.refusal, Stage::kRange};
@@ -261,7 +336,8 @@ Result CallIndex::Recover(std::size_t index) const {
         return failure;
     }
     if (auto failure = Resolve(id, frame.flow)) return failure;
-    if (!frame.flow.calls.empty()) active.insert(id);
+    frame.low = current;
+    if (!frame.flow.calls.empty()) active.emplace(id, current);
     return {};
   };
   auto publish = [&](std::size_t id, Summary result) {
@@ -272,15 +348,24 @@ Result CallIndex::Recover(std::size_t index) const {
     // regardless of whether the callee was solved here or by another reader.
     for (auto& frame : frames) publish(frame.id, Summary::kUnproven);
     publish(root.id, Summary::kUnproven);
-    return Failure{root.flow.calls[root.cursor - 1] * 4, "unproven_callee",
-                   Stage::kControl};
+    // A recursive edge may have been deferred before a later call failed.
+    // A warm traversal would reject at the first such edge.
+    auto site = root.flow.calls[root.cursor - 1];
+    for (std::size_t n = 0; n + 1 < root.cursor; ++n) {
+      const auto earlier = root.flow.calls[n];
+      if (active.contains(root.flow.graph[earlier].target)) {
+        site = earlier;
+        break;
+      }
+    }
+    return Failure{site * 4, "unproven_callee", Stage::kControl};
   };
   if (auto failure = enter(root)) {
     publish(index, Summary::kUnproven);
     return *failure;
   }
   for (;;) {
-    auto& frame = frames.empty() ? root : frames.back();
+    auto& frame = at(current);
     if (frame.cursor < frame.flow.calls.size()) {
       const auto site = frame.flow.calls[frame.cursor++];
       auto id = frame.flow.graph[site].target;
@@ -288,8 +373,15 @@ Result CallIndex::Recover(std::size_t index) const {
       // dependency in another reader (including mutually recursive roots).
       const auto summary = summaries_[id].load(std::memory_order_relaxed);
       if (summary == Summary::kPrivate) continue;
-      if (summary == Summary::kUnproven || active.contains(id)) return reject();
-      frames.push_back(Frame{id});
+      if (summary == Summary::kUnproven) return reject();
+      if (const auto it = active.find(id); it != active.end()) {
+        frame.low = std::min(frame.low, it->second);
+        frame.self_edge |= current == it->second;
+        continue;
+      }
+      frames.push_back(CallFrame{id});
+      frames.back().parent = current;
+      current = frames.size();
       if (enter(frames.back())) return reject();
       continue;
     }
@@ -297,11 +389,28 @@ Result CallIndex::Recover(std::size_t index) const {
     auto result = solve_(frame.flow, target_, private_writes);
     const bool proven =
         private_writes && std::holds_alternative<Source>(result);
-    publish(frame.id, proven ? Summary::kPrivate : Summary::kUnproven);
-    if (frames.empty()) return result;
-    if (!proven) return reject();
-    active.erase(frame.id);
-    frames.pop_back();
+    const auto parent = frame.parent;
+    if (frame.low < current) {
+      // The local ABI proof is conditional on every member satisfying
+      // the same contract. Never publish it while the component is open.
+      if (!proven) return reject();
+      at(parent).low = std::min(at(parent).low, frame.low);
+      current = parent;
+      continue;
+    }
+    const bool recursive = frame.self_edge || current < frames.size();
+    if (recursive &&
+        (!proven || !HasReturnPaths(root, frames, active, current)))
+      return reject();
+    if (current && !proven) return reject();
+    for (auto slot = current; slot <= frames.size(); ++slot) {
+      const auto id = at(slot).id;
+      publish(id, proven ? Summary::kPrivate : Summary::kUnproven);
+      if (current) active.erase(id);
+    }
+    if (!current) return result;
+    frames.resize(current - 1);
+    current = parent;
   }
 }
 }  // namespace abcd::native
