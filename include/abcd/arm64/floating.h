@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <bit>
 #include <cstdint>
 #include <exception>
+#include <utility>
 
 namespace abcd::arm64 {
 namespace detail {
@@ -45,19 +47,197 @@ struct ScalarFloat {
   }
 
   template <class State>
+  static Word PropagateNan(State& s, Word a, Word b) {
+    if (Signaling(a) || Signaling(b)) Raise(s, 1);
+    if (s.fpcr & (1u << 25)) return infinity | quiet;
+    // Signaling inputs take priority over quiet inputs, then operand order.
+    return (Signaling(a) || (!Signaling(b) && Nan(a)) ? a : b) | quiet;
+  }
+  template <class State>
   static Word Extremum(State& s, Word a, Word b, bool minimum, bool number) {
     a = Unpack(s, a);
     b = Unpack(s, b);
     if (Nan(a) || Nan(b)) {
-      const bool invalid = Signaling(a) || Signaling(b);
-      if (invalid) Raise(s, 1);
-      if (number && !invalid && Nan(a) != Nan(b)) return Nan(a) ? b : a;
-      if (s.fpcr & (1u << 25)) return infinity | quiet;
-      // Signaling inputs take priority over quiet inputs, then operand order.
-      return (Signaling(a) || (!Signaling(b) && Nan(a)) ? a : b) | quiet;
+      if (number && !Signaling(a) && !Signaling(b) && Nan(a) != Nan(b))
+        return Nan(a) ? b : a;
+      return PropagateNan(s, a, b);
     }
     if (Equal(a, b)) return minimum ? a | b : a & b;
     return Less(a, b) == minimum ? a : b;
+  }
+  static constexpr Word unit = Word{1} << fraction;
+  static constexpr int bias = (infinity >> fraction) / 2;
+  static constexpr int minimum = 1 - bias;
+  struct Finite {
+    Word significand;
+    int exponent;
+  };
+  // Nonzero finite operands have a leading one at bit fraction.
+  static Finite Normalize(Word value) {
+    const int exponent = static_cast<int>((value & infinity) >> fraction);
+    const Word mantissa = value & (unit - 1);
+    if (exponent) return {unit | mantissa, exponent - bias};
+    const int shift = std::countl_zero(mantissa) - std::countl_zero(unit);
+    return {mantissa << shift, minimum - shift};
+  }
+  static Word ShiftSticky(Word value, unsigned distance) {
+    if (!distance) return value;
+    if (distance >= 64) return value != 0;
+    return (value >> distance) | ((value << (64 - distance)) != 0);
+  }
+  // The leading bit is at fraction+3. Keep guard, round and sticky until
+  // after denormalization, so tiny results are rounded only once.
+  template <class State>
+  static Word Pack(State& s, Word polarity, int exponent, Word extended) {
+    const unsigned mode = (s.fpcr >> 22) & 3;
+    const bool away = (mode == 1 && !polarity) || (mode == 2 && polarity);
+    if (exponent < minimum) {
+      if (s.fpcr & (1u << (Bits == 16 ? 19 : 24))) {
+        s.fpsr |= 8;
+        return polarity;
+      }
+      extended =
+          ShiftSticky(extended, static_cast<unsigned>(minimum - exponent));
+      if ((extended & 7) || (s.fpcr & (8u << 8))) Raise(s, 8);
+      exponent = minimum;
+    }
+    const Word tail = extended & 7;
+    Word rounded = extended >> 3;
+    if (mode == 0 ? tail > 4 || (tail == 4 && (rounded & 1)) : away && tail)
+      ++rounded;
+    if (rounded == 2 * unit) {
+      rounded = unit;
+      ++exponent;
+    }
+    if (exponent > bias) {
+      Raise(s, 4);
+      Raise(s, 16);
+      return polarity | ((mode == 0 || away) ? infinity : infinity - 1);
+    }
+    if (tail) Raise(s, 16);
+    return polarity | ((Word(exponent - minimum) << fraction) + rounded);
+  }
+  template <class State>
+  static Word Invalid(State& s) {
+    Raise(s, 1);
+    return infinity | quiet;
+  }
+  template <class State>
+  static Word Add(State& s, Word a, Word b, bool subtract) {
+    a = Unpack(s, a);
+    b = Unpack(s, b);
+    if (Nan(a) || Nan(b)) return PropagateNan(s, a, b);
+    if (subtract) b ^= sign;
+    if ((a & magnitude) < (b & magnitude)) std::swap(a, b);
+    const bool opposite = ((a ^ b) & sign) != 0;
+    if ((a & magnitude) == infinity)
+      return opposite && (b & magnitude) == infinity ? Invalid(s) : a;
+    if (opposite && (a & magnitude) == (b & magnitude))
+      return ((s.fpcr >> 22) & 3) == 2 ? sign : 0;
+    if (!(b & magnitude)) return a;
+    auto x = Normalize(a), y = Normalize(b);
+    const Word smaller =
+        ShiftSticky(y.significand << 3, x.exponent - y.exponent);
+    Word result = x.significand << 3;
+    if (opposite)
+      result -= smaller;
+    else
+      result += smaller;
+    const int shift = std::countl_zero(result) - std::countl_zero(unit << 3);
+    result = shift < 0 ? ShiftSticky(result, 1) : result << shift;
+    return Pack(s, a & sign, x.exponent - shift, result);
+  }
+
+  // Exact product of two at-most-53-bit significands, using portable
+  // 32-bit limbs. Compress the low part only after collecting both carries.
+  static Word Product(Word a, Word b) {
+    constexpr unsigned shift = fraction - 3;
+    if constexpr (Bits < 64)
+      return ShiftSticky(a * b, shift);
+    else {
+      const Word mask = 0xffffffffu;
+      const Word lo = (a & mask) * (b & mask);
+      const Word middle =
+          (a >> 32) * (b & mask) + (b >> 32) * (a & mask) + (lo >> 32);
+      const Word hi = (a >> 32) * (b >> 32) + (middle >> 32);
+      return (hi << (64 - shift)) |
+             ShiftSticky((middle << 32) | (lo & mask), shift);
+    }
+  }
+  template <class State>
+  static Word Multiply(State& s, Word a, Word b) {
+    a = Unpack(s, a);
+    b = Unpack(s, b);
+    if (Nan(a) || Nan(b)) return PropagateNan(s, a, b);
+    const Word polarity = (a ^ b) & sign;
+    const bool zero = !(a & magnitude) || !(b & magnitude);
+    if ((a & magnitude) == infinity || (b & magnitude) == infinity)
+      return zero ? Invalid(s) : polarity | infinity;
+    if (zero) return polarity;
+    auto x = Normalize(a), y = Normalize(b);
+    auto product = Product(x.significand, y.significand);
+    const bool carry = product >= (unit << 4);
+    return Pack(s, polarity, x.exponent + y.exponent + carry,
+                ShiftSticky(product, carry));
+  }
+  template <class State>
+  static Word SquareRoot(State& s, Word a) {
+    a = Unpack(s, a);
+    if (Nan(a)) return PropagateNan(s, a, a);
+    if (!(a & magnitude) || a == infinity) return a;
+    if (a & sign) return Invalid(s);
+    const auto x = Normalize(a);
+    const bool odd = x.exponent % 2 != 0;
+    // Consume two bits per root digit. Make the exponent even before
+    // extracting the leading digit, then retain the remainder as sticky.
+    Word digits = x.significand << (62 - fraction + unsigned(odd));
+    Word remainder = 0, root = 0;
+    for (unsigned i = 0; i < fraction + 3; ++i) {
+      remainder = (remainder << 2) | (digits >> 62);
+      digits <<= 2;
+      const Word trial = (root << 2) | 1;
+      root <<= 1;
+      if (remainder >= trial) {
+        remainder -= trial;
+        ++root;
+      }
+    }
+    return Pack(s, 0, (x.exponent - int(odd)) / 2,
+                (root << 1) | (remainder != 0));
+  }
+  template <class State>
+  static Word Divide(State& s, Word a, Word b) {
+    a = Unpack(s, a);
+    b = Unpack(s, b);
+    if (Nan(a) || Nan(b)) return PropagateNan(s, a, b);
+    const Word polarity = (a ^ b) & sign;
+    a &= magnitude;
+    b &= magnitude;
+    if ((!a && !b) || (a == infinity && b == infinity)) return Invalid(s);
+    if (a == infinity) return polarity | infinity;
+    if (!b) {
+      Raise(s, 2);
+      return polarity | infinity;
+    }
+    if (!a || b == infinity) return polarity;
+    auto x = Normalize(a), y = Normalize(b);
+    int exponent = x.exponent - y.exponent;
+    Word remainder = x.significand;
+    if (remainder < y.significand) {
+      remainder <<= 1;
+      --exponent;
+    }
+    Word quotient = 0;
+    // Generate through the round bit. Any nonzero remainder is sticky.
+    for (unsigned i = 0; i < fraction + 3; ++i) {
+      quotient <<= 1;
+      if (remainder >= y.significand) {
+        remainder -= y.significand;
+        ++quotient;
+      }
+      remainder <<= 1;
+    }
+    return Pack(s, polarity, exponent, (quotient << 1) | (remainder != 0));
   }
 };
 }  // namespace detail
@@ -98,5 +278,30 @@ std::uint64_t FloatMinNumber(State& s, std::uint64_t a, std::uint64_t b) {
 template <unsigned Bits, class State>
 std::uint64_t FloatMaxNumber(State& s, std::uint64_t a, std::uint64_t b) {
   return detail::ScalarFloat<Bits>::Extremum(s, a, b, false, true);
+}
+template <unsigned Bits, class State>
+std::uint64_t FloatAdd(State& s, std::uint64_t a, std::uint64_t b) {
+  return detail::ScalarFloat<Bits>::Add(s, a, b, false);
+}
+template <unsigned Bits, class State>
+std::uint64_t FloatSubtract(State& s, std::uint64_t a, std::uint64_t b) {
+  return detail::ScalarFloat<Bits>::Add(s, a, b, true);
+}
+template <unsigned Bits, class State>
+std::uint64_t FloatSquareRoot(State& s, std::uint64_t a) {
+  return detail::ScalarFloat<Bits>::SquareRoot(s, a);
+}
+template <unsigned Bits, class State>
+std::uint64_t FloatMultiply(State& s, std::uint64_t a, std::uint64_t b) {
+  return detail::ScalarFloat<Bits>::Multiply(s, a, b);
+}
+template <unsigned Bits, class State>
+std::uint64_t FloatNegatedMultiply(State& s, std::uint64_t a, std::uint64_t b) {
+  return detail::ScalarFloat<Bits>::Multiply(s, a, b) ^
+         detail::ScalarFloat<Bits>::sign;
+}
+template <unsigned Bits, class State>
+std::uint64_t FloatDivide(State& s, std::uint64_t a, std::uint64_t b) {
+  return detail::ScalarFloat<Bits>::Divide(s, a, b);
 }
 }  // namespace abcd::arm64

@@ -41,6 +41,30 @@ string Constant(std::uint64_t value, unsigned bits) {
   return to_string(value) + (bits == 32 ? "u" : "ull");
 }
 
+const char* FloatingBinaryName(Op op) {
+  switch (op) {
+    case Op::kFloatMin:
+      return "Min";
+    case Op::kFloatMax:
+      return "Max";
+    case Op::kFloatMinNumber:
+      return "MinNumber";
+    case Op::kFloatMaxNumber:
+      return "MaxNumber";
+    case Op::kFloatMultiply:
+      return "Multiply";
+    case Op::kFloatDivide:
+      return "Divide";
+    case Op::kFloatAdd:
+      return "Add";
+    case Op::kFloatSubtract:
+      return "Subtract";
+    case Op::kFloatNegatedMultiply:
+      return "NegatedMultiply";
+    default:
+      return nullptr;
+  }
+}
 string Predicate(const Operation& o) {
   if (o.op == Op::kFloatConditionalCompare || o.op == Op::kFloatSelect ||
       o.op == Op::kConditional || o.op == Op::kCompareAdd ||
@@ -524,12 +548,13 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
            "\n");
       continue;
     }
-    if (o.op == Op::kFloatMin || o.op == Op::kFloatMax ||
-        o.op == Op::kFloatMinNumber || o.op == Op::kFloatMaxNumber) {
-      const auto name = o.op == Op::kFloatMin         ? "Min"
-                        : o.op == Op::kFloatMax       ? "Max"
-                        : o.op == Op::kFloatMinNumber ? "MinNumber"
-                                                      : "MaxNumber";
+    if (o.op == Op::kFloatSquareRoot) {
+      const auto value = "abcd::arm64::FloatSquareRoot<" + to_string(o.bits) +
+                         ">(s, " + ReadBits(o.left_view, o.left, o.bits) + ")";
+      emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+      continue;
+    }
+    if (const auto* name = FloatingBinaryName(o.op)) {
       const auto value = string("abcd::arm64::Float") + name + "<" +
                          to_string(o.bits) + ">(s, " +
                          ReadBits(o.left_view, o.left, o.bits) + ", " +

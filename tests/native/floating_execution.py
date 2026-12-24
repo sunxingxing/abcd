@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compare recovered scalar FP effects with our freestanding ARM64 guest."""
 from pathlib import Path
+import random
 import shutil
 import struct
 import subprocess
@@ -19,7 +20,8 @@ def compare():
         left, right = reg + "0", reg + "1"
         forms.extend([f"fabs {left},{right}", f"fneg {left},{left}",
                       f"fcmp {left},{right}\nb.vs 1f\nfneg {left},{right}\n1: nop"])
-        for opcode in ("fmin", "fmax", "fminnm", "fmaxnm"):
+        forms.append(f"fsqrt {left},{left}")
+        for opcode in ("fmin", "fmax", "fminnm", "fmaxnm", "fadd", "fsub", "fmul", "fdiv", "fnmul"):
             forms.append(f"{opcode} {left},{left},{right}")
         for suffix in ("", "e"):
             forms.extend([f"fcmp{suffix} {left},{right}", f"fcmp{suffix} {left},#0.0"])
@@ -32,6 +34,7 @@ def compare():
     forms.extend(["fccmpe d0,d1,#9,eq", "fcmp d0,d1\nb.lt 1f\nfabs d0,d1\n1: nop",
                   "fcmp s0,s1\nfcsel s0,s1,s0,gt"])
     vectors = []
+    rng = random.Random(0xabc64)
     for bits, frac in ((16, 10), (32, 23), (64, 52)):
         sign = 1 << (bits-1)
         inf = sign - (1 << frac)
@@ -43,6 +46,16 @@ def compare():
             for j, b in enumerate(values):
                 for control in (0, 1 << 19, 1 << 24, 1 << 25):
                     vectors.append((a, b, ((i+j*3) % 16) << 28, control))
+        # Halfway cases, cancellation, gradual underflow, directed overflow.
+        half_ulp = one - ((frac+1) << frac)
+        for mode in range(4):
+            for a, b in ((one, half_ulp), (one+1, half_ulp), (sign+one, sign+half_ulp),
+                         (one+1, one), (inf-1, one+(1<<frac)), (1<<frac, one-1),
+                         ((1<<frac)+1, one+1), (sign+1, one+(1<<frac)), (one, 0)):
+                vectors.append((a, b, 0, mode << 22))
+            for _ in range(256):
+                control = (mode << 22) | rng.choice((0, 1<<19, 1<<24, 1<<25))
+                vectors.append((rng.getrandbits(bits), rng.getrandbits(bits), 0, control))
     # Force every condition through both flag outcomes with a signaling NaN.
     for flags in range(16):
         vectors.append((0x7ff000007f807c01, 0, flags << 28, 0))
@@ -57,11 +70,11 @@ def compare():
     rows = cli.export("floating.o", "sources", profile="arm64+fp16")
     assert [r["symbol"] for r in rows] == [f"fp{i}" for i in range(len(forms))]
     # The two lanes, NZCV and sticky FPSR are raw bytes, never host floats.
-    setup = [".text", ".global _start", "_start:", "adr x20,results", "mov x23,#0x10"]
+    setup = [".text", ".global _start", "_start:", "adr x20,results", "mov x23,#0x10", "mov x24,#0x8000000"]
     for i in range(len(forms)):
         setup.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
                       "ldp d0,d1,[x21],#16", "fmov v0.d[1],x23", "ldp x2,x3,[x21],#16",
-                      "msr nzcv,x2", "msr fpcr,x3", "msr fpsr,x23", f"bl fp{i}",
+                      "msr nzcv,x2", "msr fpcr,x3", "msr fpsr,x24", f"bl fp{i}",
                       "mrs x2,nzcv", "mrs x3,fpsr", "str q0,[x20],#16",
                       "stp x2,x3,[x20],#16", "subs x22,x22,#1", "b.ne 1b"])
     size = len(forms)*len(vectors)*32
@@ -108,13 +121,26 @@ int main() {
     trap.fpcr=1<<8; trap.z=true;
     try { abcd::arm64::CompareFloat<32>(trap,0x7f800001,0,false); return 1; }
     catch(unsigned reason) { if(reason!=1 || !trap.z || trap.v || trap.fpsr!=16) return 2; }
+    RegisterState divide;
+    divide.fpcr=1u<<9;
+    try {abcd::arm64::FloatDivide<32>(divide,0x3f800000,0); return 8;}
+    catch(unsigned reason) {if(reason!=2 || divide.fpsr!=16) return 9;}
+    RegisterState arithmetic;
+    arithmetic.fpcr=(4u|8u|16u)<<8;
+    arithmetic.fpsr=0;
+    try {abcd::arm64::FloatMultiply<32>(arithmetic,0x7f7fffff,0x40000000); return 10;}
+    catch(unsigned reason) {if(reason!=4 || arithmetic.fpsr) return 11;}
+    try {abcd::arm64::FloatDivide<32>(arithmetic,1,0x40000000); return 12;}
+    catch(unsigned reason) {if(reason!=8 || arithmetic.fpsr) return 13;}
+    try {abcd::arm64::FloatSquareRoot<32>(arithmetic,0x40000000); return 14;}
+    catch(unsigned reason) {if(reason!=16 || arithmetic.fpsr) return 15;}
     for(auto fn:run) {
         std::rewind(stdin);
         u64 x[4];
         while(std::fread(x,8,4,stdin)==4) {
             RegisterState s;
             s.vectors[0]={x[0],16}; s.vectors[1]={x[1],0};
-            set_nzcv(s,x[2]>>28); s.fpcr=x[3];
+            set_nzcv(s,x[2]>>28); s.fpcr=x[3]; s.fpsr=1u<<27;
             fn(s);
             u64 flags=(s.n<<3)|(s.z<<2)|(s.c<<1)|s.v;
             u64 out[]{s.vectors[0][0],s.vectors[0][1],flags<<28,s.fpsr};
