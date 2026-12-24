@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cstdio>
+#include <deque>
 #include <string_view>
 
 #include "abcd/graph/block_flow.h"
@@ -301,6 +302,77 @@ bool CheckFlow() {
          pending.empty();
 }
 
+bool CheckFifo() {
+  using namespace abcd::graph;
+  std::pmr::vector<unsigned> slots;
+  slots.reserve(7);
+  const auto initial = slots.capacity();
+  PropagationQueue<PropagationOrder::kFirstInFirstOut, decltype(slots),
+                   std::nullptr_t>
+      queue(slots, nullptr);
+  std::deque<unsigned> reference;
+  unsigned next = 0;
+  const auto push = [&] {
+    queue.Schedule(next);
+    reference.push_back(next++);
+  };
+  const auto pop = [&] {
+    if (queue.Empty() || queue.Next() != reference.front()) return false;
+    reference.pop_front();
+    return queue.Empty() == reference.empty();
+  };
+  // Constant occupancy across many wraps must not allocate more slots.
+  for (unsigned i = 0; i < 7; ++i) push();
+  for (unsigned i = 0; i < 100000; ++i) {
+    if (!pop()) return false;
+    push();
+  }
+  if (slots.capacity() != initial) return false;
+  // Force repeated growth with a nonzero head, then drain and reuse.
+  for (unsigned i = 0; i < 5000; ++i) {
+    if (!pop()) return false;
+    push();
+    push();
+  }
+  while (!reference.empty())
+    if (!pop()) return false;
+  push();
+  return pop();
+}
+
+template <abcd::graph::PropagationOrder order>
+bool CheckDefinitions() {
+  using namespace abcd::graph;
+  struct Edge {
+    unsigned source, target, filter;
+  };
+  constexpr Edge edges[] = {{0, 1, 1}, {0, 1, 2}, {1, 1, 4}, {1, 2, 7}};
+  std::pmr::monotonic_buffer_resource memory;
+  const ValueDependents<Edge> users(
+      4, std::span<const Edge>{edges}, [](Edge e) { return e.source; },
+      [](Edge e) { return e; }, memory);
+  std::pmr::vector<std::uint32_t> pending(&memory);
+  std::uint8_t marked[] = {1, 1, 1, 1};
+  unsigned facts[] = {3, 0, 0, 8};
+  unsigned visits[4] = {};
+  PropagateDefinitions<order>(
+      users, pending, marked, [&](unsigned id) { return facts[id] != 0; },
+      [&](unsigned id, unsigned bits) {
+        const auto prior = facts[id];
+        facts[id] |= bits;
+        return prior != facts[id];
+      },
+      [&](unsigned id, auto row, const auto& offer) {
+        ++visits[id];
+        const auto input = facts[id];
+        for (auto edge : row)
+          offer(edge.target, edge.target == id ? 4u : input & edge.filter);
+      });
+  return facts[1] == 7 && facts[2] == 7 && facts[3] == 8 && visits[0] == 1 &&
+         visits[1] == 2 && !visits[2] && !visits[3] && !marked[0] &&
+         !marked[1] && !marked[2] && !marked[3] && pending.empty();
+}
+
 // Wide cursors and a long cycle exercise both non-recursive stacks.
 struct Ring {
   unsigned Size() const { return 100000; }
@@ -313,6 +385,10 @@ struct Ring {
 }  // namespace
 
 int main() {
+  if (!CheckFifo() ||
+      !CheckDefinitions<abcd::graph::PropagationOrder::kFirstInFirstOut>() ||
+      !CheckDefinitions<abcd::graph::PropagationOrder::kDepthFirst>())
+    return 6;
   if (!CheckValues()) return 3;
   if (!CheckFlow() || !CheckDependents()) return 4;
   if (!CheckRetraction()) return 5;
