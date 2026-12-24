@@ -51,6 +51,7 @@ enum class Structure : std::uint8_t {
   kLoopEnd,
   kBreak,
   kContinue,
+  kLeave,  // Exit a specified enclosing loop, never the nearest one.
   kEnd
 };
 
@@ -87,14 +88,25 @@ bool VerifyStructure(ir::ControlFlow<Block> flow,
     std::size_t depth;
   };
   std::vector<LoopScope> loops;
+  std::vector<std::uint32_t> active;
   std::vector<std::uint8_t> owned(flow.Size());
   std::size_t covered = 0;
   auto next = static_cast<std::uint32_t>(flow.Size());
   for (auto it = plan.rbegin(); it != plan.rend(); ++it) {
     if (it->kind == Structure::kLoopEnd) {
       if (it->block >= flow.Size()) return false;
+      if (active.empty()) active.resize(flow.Size(), UINT32_MAX);
+      if (active[it->block] != UINT32_MAX) return false;
+      active[it->block] = next;
       loops.push_back({it->block, next, scopes.size()});
       next = it->block;
+      continue;
+    }
+    if (it->kind == Structure::kLeave) {
+      if (loops.size() < 2 || loops.back().header == it->block ||
+          it->block >= flow.Size() || active[it->block] >= flow.Size())
+        return false;
+      next = active[it->block];
       continue;
     }
     if (it->kind == Structure::kLoop || it->kind == Structure::kBreak ||
@@ -105,6 +117,7 @@ bool VerifyStructure(ir::ControlFlow<Block> flow,
         if (loop.depth != scopes.size() || next != loop.header ||
             !owned[loop.header])
           return false;
+        active[it->block] = UINT32_MAX;
         loops.pop_back();
       } else {
         next = it->kind == Structure::kBreak ? loop.follow : loop.header;
@@ -227,10 +240,11 @@ std::vector<StructuredBlock> RecoverStructured(ir::ControlFlow<Block> flow,
       row.incoming = true;
     }
   }
-  std::vector<std::uint32_t> follows, loops;
+  std::vector<std::uint32_t> follows, loops, destination_owner, shadowed;
   if (dominance.entry_reaches_cycle) {
     follows = LoopContinuations(dominance, post, incoming);
     if (follows.empty()) return {};
+    destination_owner.assign(flow.Size() + 1, UINT32_MAX);
   }
   struct Task {
     Structure kind;
@@ -244,7 +258,11 @@ std::vector<StructuredBlock> RecoverStructured(ir::ControlFlow<Block> flow,
     const auto task = tasks.back();
     tasks.pop_back();
     if (task.kind != Structure::kSequence) {
-      if (task.kind == Structure::kLoopEnd) loops.pop_back();
+      if (task.kind == Structure::kLoopEnd) {
+        destination_owner[follows[task.first]] = shadowed.back();
+        shadowed.pop_back();
+        loops.pop_back();
+      }
       result.push_back({task.kind, task.first});
       continue;
     }
@@ -254,6 +272,11 @@ std::vector<StructuredBlock> RecoverStructured(ir::ControlFlow<Block> flow,
       if (!opening) {
         if (!loops.empty()) {
           const auto header = loops.back();
+          if (id != header && destination_owner[id] != UINT32_MAX &&
+              destination_owner[id] != header) {
+            result.push_back({Structure::kLeave, destination_owner[id]});
+            break;
+          }
           if (id == header || id == follows[header]) {
             result.push_back(
                 {id == header ? Structure::kContinue : Structure::kBreak,
@@ -268,6 +291,8 @@ std::vector<StructuredBlock> RecoverStructured(ir::ControlFlow<Block> flow,
             tasks.push_back({Structure::kSequence, follow, task.stop});
           tasks.push_back({Structure::kLoopEnd, id, exit});
           tasks.push_back({Structure::kSequence, id, exit, true});
+          shadowed.push_back(destination_owner[follow]);
+          destination_owner[follow] = id;
           loops.push_back(id);
           result.push_back({Structure::kLoop, id});
           break;
@@ -298,12 +323,12 @@ std::vector<StructuredBlock> RecoverStructured(ir::ControlFlow<Block> flow,
       if (!loops.empty()) {
         const auto header = loops.back();
         auto abrupt = [&](std::uint32_t arm) {
-          return arm == header || arm == follows[header];
+          return arm == header || destination_owner[arm] != UINT32_MAX;
         };
         // When both arms leave this iteration, prefer falling into the
         // next iteration. Its final continue is implicit in a loop body.
         if (abrupt(a) && abrupt(b))
-          join = header;
+          join = a == header ? a : b;
         else if (abrupt(a) || abrupt(b))
           join = abrupt(a) ? b : a;
       } else if (join == exit && task.stop == exit) {

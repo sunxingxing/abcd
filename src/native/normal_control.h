@@ -75,13 +75,43 @@ class NormalControl {
               blocks_[i].first_instruction + blocks_[i].instruction_count)
         return {};
     }
-    return graph::RecoverStructured(ir::ControlFlow<Block>{blocks_},
-                                    *dominators_, *postdominators_,
-                                    {offsets_, predecessors_}, term);
+    auto plan = graph::RecoverStructured(ir::ControlFlow<Block>{blocks_},
+                                         *dominators_, *postdominators_,
+                                         {offsets_, predecessors_}, term);
+    if (!BindLocalExits(plan)) return {};
+    return plan;
+  }
+  bool LocalScope(std::uint32_t id) const {
+    return !local_scopes_.empty() && local_scopes_[id];
   }
   const Block& Original(std::uint32_t id) const { return blocks_[id]; }
 
  private:
+  // A native local return can encode an enclosing-loop exit only if
+  // the scope contains no actual function completions, and no return
+  // would be captured by another local scope on its way out.
+  bool BindLocalExits(std::span<const graph::StructuredBlock> plan) {
+    using Action = graph::Structure;
+    local_scopes_.clear();
+    for (const auto& step : plan) {
+      if (step.kind != Action::kLeave) continue;
+      if (local_scopes_.empty()) local_scopes_.resize(blocks_.size());
+      local_scopes_[step.block] = true;
+    }
+    if (local_scopes_.empty()) return true;
+    std::vector<std::uint32_t> scopes;
+    for (const auto& [kind, id] : plan) {
+      if (kind == Action::kLoop && LocalScope(id)) scopes.push_back(id);
+      if (kind == Action::kLoopEnd && LocalScope(id)) scopes.pop_back();
+      if (kind == Action::kLeave && (scopes.empty() || id != scopes.back()))
+        return false;
+      if (kind == Action::kSequence && !scopes.empty() &&
+          !blocks_[id].successor_count)
+        return false;
+    }
+    return scopes.empty();
+  }
+
   void Build() {
     built_ = true;
     owner_.resize(points_.size(), ir::BlockId{UINT32_MAX});
@@ -174,6 +204,7 @@ class NormalControl {
 
   std::span<const Point> points_;
   std::vector<Block> blocks_;
+  std::vector<std::uint8_t> local_scopes_;
   std::vector<ir::BlockId> owner_, predecessors_;
   std::vector<std::uint32_t> offsets_;
   std::vector<graph::RegionSite> regions_;

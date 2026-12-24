@@ -113,10 +113,11 @@ def compare_integer_execution():
         # The reordered early return selects the opposite predicate polarity.
         ("cbz x0,1f\ncbz x1,1f\nadd x0,x0,#1\nb 2f\n3: eor x0,x0,x1\nb 4f\n1: ret\n2: add x0,x0,#17\nb 3b\n4: add x0,x0,#5",
          (" || ", "    return;"), ("goto ", "block_", "} else {")),
-        # A compound exit from the inner loop cannot become a local
-        # break. Both original conditional jumps must survive fallback.
+        # The compound exit skips the outer latch but still reaches adds.
+        # A local break or a return from the function would both be wrong.
         ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nb.mi 4f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9",
-         ("    while (", "if (s.z) goto block_", "if (s.n) goto block_"), ("break;", " || ", " && ")),
+         ("[&s] {", "while (", "(s.z) || (s.n)", "}();", "add_flags("),
+         ("goto ", "block_", "break;")),
         # Physical permutation of one straight path, with noncommuting
         # operations so the wrong traversal changes execution.
         ("b 2f\n1: eor x0,x0,x1\nb 3f\n2: add x0,x0,#1\nb 1b\n3: sub x0,x0,#3",
@@ -165,9 +166,9 @@ def compare_integer_execution():
         # Physical order puts the body before the header. Both exits
         # preserve the effects between the ordinary exit and the join.
         ("mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\n2: cbnz x1,1b\nadds x0,x0,#9",
-         ("for (;;)", "break;"), ("goto ", "block_")),
+         ("while ((s.x1 != 0))",), ("goto ", "block_", "break;")),
         ("mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\ncbz x0,3f\n2: cbnz x1,1b\n3: adds x0,x0,#9",
-         ("for (;;)", "break;", "s.x0 == 0"), ("goto ", "block_")),
+         ("while ((s.x1 != 0))", "break;", "s.x0 == 0"), ("goto ", "block_")),
         ("mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\ncbz x0,3f\n2: cbnz x1,1b\nsub x0,x0,#5\n3: adds x0,x0,#9",
          ("for (;;)", "break;", "s.x0 - 5ull", "continue;"), ("goto ", "block_")),
         ("mov x1,#3\n1: sub x1,x1,#1\ncbz x0,2f\nadd x0,x0,#1\n2: cbnz x1,1b",
@@ -181,7 +182,17 @@ def compare_integer_execution():
         ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\ntbz x0,#1,5f\nb.mi 4f\n5: nop\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: nop\nb 6f\n6: nop",
          ("    while (", " || ", " && ", ") return;"), ("goto ", "break;")),
         ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9",
-         ("    while (", "goto block_"), ("break;",)),
+         ("[&s] {", "while (", "if ((s.z))", "}();"), ("goto ", "block_", "break;")),
+        # Two distinct completion targets, local break and enclosing exit.
+        ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nb.mi 3f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9",
+         ("[&s] {", "break;", "if ((s.z))", "if ((s.n))", "}();"), ("goto ", "block_")),
+        # A single exit may skip more than one enclosing latch.
+        ("mov x1,#3\n1: cbz x1,9f\n2: tbz x1,#0,4f\n3: tbz x1,#1,5f\nb.eq 9f\nsub x1,x1,#2\nb 3b\n5: sub x1,x1,#1\nadd x0,x0,#2\nb 2b\n4: mov x1,#0\nadd x0,x0,#3\nb 1b\n9: adds x0,x0,#9",
+         ("[&s] {", "        while (", "}();"), ("goto ", "block_")),
+        # Independent completions with distinct side effects must not be
+        # captured by a local return to the shared suffix.
+        ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nb.eq 4f\nb.mi 5f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nadd x0,x0,#5\nb 1b\n4: adds x0,x0,#9\nret\n5: sub x0,x0,#1",
+         ("if (s.z) goto block_", "if (s.n) goto block_"), ("[&s]",)),
         # The early jump must execute the latch even when the latch is false.
         ("mov x1,#2\n1: sub x1,x1,#1\nb.eq 3f\nadd x0,x0,#1\nb.ne 3f\nsub x0,x0,#3\n3: cbnz x1,1b",
          ("do {", "if ("), ("goto ",)),
@@ -281,6 +292,9 @@ def compare_integer_execution():
         source = (root/"integer-output"/rows[index]["source"]).read_text()
         assert all(token in source for token in required), (body,source)
         assert all(token not in source for token in excluded), (body,source)
+        if "[&s] {" in required:
+            assert source.count("[&s] {") == source.count("}();") == 1, source
+            assert source.index("[&s] {") < source.index("return;") < source.index("}();") < source.index("add_flags("), source
     # The freestanding harness sets NZCV immediately before each call.
     setup = [".text", ".global _start", "_start:", "adr x20,results"]
     for i in range(len(forms)):

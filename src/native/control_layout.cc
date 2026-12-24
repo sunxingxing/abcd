@@ -273,9 +273,35 @@ ControlLayout PlanControl(std::span<const Point> graph) {
     const auto plan = control.RecoverOrder(layout);
     if (!plan.empty()) {
       result.ranges.reserve(plan.size());
-      for (const auto& event : plan) {
+      for (std::size_t at = 0; at < plan.size(); ++at) {
+        auto event = plan[at];
         using Kind = LayoutRange::Kind;
         using Action = graph::Structure;
+        if (event.kind == Action::kLeave) {
+          result.ranges.push_back({Kind::kLeave});
+          continue;
+        }
+        bool pretest = false;
+        if (event.kind == Action::kLoop) {
+          if (control.LocalScope(event.block))
+            result.ranges.push_back({Kind::kBeginScope});
+          // A verified header with only a predicate and a direct local
+          // exit can express its complementary arm as the loop condition.
+          // Never move a computation prefix or an enclosing-loop exit.
+          if (plan.size() - at >= 4 &&
+              control.Original(event.block).instruction_count == 1 &&
+              (plan[at + 1].kind == Action::kIfTaken ||
+               plan[at + 1].kind == Action::kIfFallthrough) &&
+              plan[at + 1].block == event.block &&
+              plan[at + 2].kind == Action::kBreak &&
+              plan[at + 2].block == event.block &&
+              plan[at + 3].kind == Action::kEnd &&
+              plan[at + 3].block == event.block) {
+            event = plan[at + 1];
+            at += 3;
+            pretest = true;
+          }
+        }
         if (event.kind == Action::kLoop || event.kind == Action::kBreak ||
             event.kind == Action::kContinue) {
           result.ranges.push_back({event.kind == Action::kLoop ? Kind::kLoop
@@ -289,6 +315,8 @@ ControlLayout PlanControl(std::span<const Point> graph) {
           if (result.ranges.back().kind == Kind::kContinue)
             result.ranges.pop_back();
           result.ranges.push_back({Kind::kEnd});
+          if (control.LocalScope(event.block))
+            result.ranges.push_back({Kind::kEndScope});
           continue;
         }
         if (event.kind == graph::Structure::kEnd ||
@@ -313,8 +341,8 @@ ControlLayout PlanControl(std::span<const Point> graph) {
         } else {
           // Reverse the whole expression by De Morgan without changing
           // grouping, evaluation order or the set of leaves evaluated.
-          const bool flip = layout[last].negated !=
-                            (event.kind == graph::Structure::kIfFallthrough);
+          const bool negate = (event.kind == Action::kIfFallthrough) != pretest;
+          const bool flip = layout[last].negated != negate;
           for (auto j = test; j <= last; ++j) {
             auto& leaf = layout[j];
             leaf.label = false;
@@ -327,7 +355,7 @@ ControlLayout PlanControl(std::span<const Point> graph) {
                                ? PredicateJoin::kOr
                                : PredicateJoin::kAnd;
           }
-          layout[test].transfer = Transfer::kGuard;
+          layout[test].transfer = pretest ? Transfer::kWhile : Transfer::kGuard;
         }
       }
     }
