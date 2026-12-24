@@ -398,6 +398,22 @@ def execute():
             bodies.append(f"{op}{suffix} {reg}0,[x3,#1]")
     for suffix, reg in (("b","w"), ("b","x"), ("h","w"), ("h","x"), ("w","x")):
         bodies.append(f"ldtrs{suffix} {reg}0,[x3,#7]")
+    # Static offsets are relative to a proven entry, even if the machine
+    # registers agree at runtime. All accesses execute in the original order.
+    field_start = len(bodies)
+    bodies.extend([
+        "str w1,[x3,#8]\nldr x1,[x3]\nldr w0,[x3,#8]",
+        "add x8,x3,#8\nstr w1,[x8]\nldr x1,[x3]\nldr w0,[x3,#8]",
+        "mov x8,x3\nldr x1,[x8],#8\nstr w1,[x8]\nldr w0,[x3,#8]",
+        "mov x8,x3\nldr x1,[x3]\nstr w1,[x8,#8]!\nldr w0,[x8]",
+        "mov x8,x3\nmov x2,#2\n1: ldr w0,[x8],#4\nsub x2,x2,#1\ncbnz x2,1b\nldr w1,[x3]",
+        "ldr w0,[x3]\nldur w1,[x3,#3]\nldur w2,[x3,#6]\nldr w0,[x3,#12]",
+        "ldr w0,[x3]\nldr w1,[x3,#8]\nldp x0,x1,[x3]",
+        "ldr w0,[x3]\nldr w1,[x3,#8]\nldrb w0,[x3,x2]",
+        "ldr w0,[x3]\nldr w1,[x4,#8]",
+        "ldr w0,[x3]\nldar w1,[x3]\nldr w1,[x3,#8]",
+        "ldr x0,[x3]\nldr w1,[x3]\nldrh w1,[x3,#8]\nldrb w0,[x3,#10]",
+    ])
     cleared = len(bodies)
     for reg in ("w", "x"):
         for op in ("stxp", "stlxp"):
@@ -427,7 +443,7 @@ def execute():
     cli.assemble("memory", program,"armv8.5-a+fp16")
     rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse+sb+fp16")
     off = cli.export("memory.o", "memory-no-lse", 3, profile="arm64+lor+rcpc2+sb+fp16")
-    for row in rows[unprivileged:cleared]:
+    for row in rows[unprivileged:field_start]:
         text = (root/"memory-out"/row["source"]).read_text()
         assert "_unprivileged_le<" in text and ", false, true)" in text, text
     assert len(off) == len(bodies)
@@ -450,6 +466,22 @@ def execute():
         assert text.count("s.load_le<") == 1 and view+"s.load_le<" in text, text
         if "sxtw" in body:
             assert "u64(int(index2))" in text, text
+    def field(offset, bits, stores=0):
+        return dict(base_register=3, displacement=offset, bits=bits,
+                    loads=1, stores=stores)
+    for i in range(field_start, cleared):
+        row = rows[i]
+        text = (root/"memory-out"/row["source"]).read_text()
+        if i < field_start + 4:
+            assert row.get("address_fields") == [field(0,64),field(8,32,1)], row
+            assert text.count("field3_at_8_address") == 3, text
+            assert text.index("store_le<32>") < text.index("load_le<32>"), text
+        elif i == field_start + 4:
+            assert "address_fields" not in row and "load_le<32>(s.x8," in text, text
+        elif i == cleared - 1:
+            assert row.get("address_fields") == [field(8,16),field(10,8)], row
+        else:
+            assert "address_fields" not in row and "field3_at_" not in text, row
     def address(reg, read=False, write=False, indexed=False):
         return dict(register=reg, read=read, write=write, indexed=indexed)
     expected_addresses = [
@@ -459,7 +491,7 @@ def execute():
         [address(3, write=True)],
         [], [], [], [address(4, read=True)],
         [address(3, True, True, True)], [address(3, write=True)],
-        [], [], [], [address(3, write=True)], [address(3, write=True)],
+        [], [], [], [address(3, write=True)], [address(3, True, True)],
         [address(3, write=True), address(4, read=True)],
         [], [address(3, read=True)], [address(3, True, True)], [],
     ]
@@ -491,7 +523,7 @@ def execute():
     nested = check_slots(address_start+18, [])
     assert "[&] {" in nested and "store_le<64>(address3," in nested, nested
     post_copy = check_slots(address_start+14, [])
-    assert "s.x8 = address3 + 8ull;" in post_copy and "load_le<64>(s.x8," in post_copy, post_copy
+    assert "s.x8 = address3 + 8ull;" in post_copy and "load_le<64>(address3 + 8ull," in post_copy, post_copy
     post = bodies.index("ldr x0,[x3],#-8")
     assert rows[post]["address_inputs"] == [address(3, read=True)]
     text = check_slots(post, [])

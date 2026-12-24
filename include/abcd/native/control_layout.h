@@ -113,11 +113,14 @@ struct ControlLayout {
   // Only proven calls, ordered by instruction identity, not emission order.
   std::vector<ScalarCall> scalar_calls;
   artifact::AddressInputs addresses{};
+  std::vector<artifact::AddressField> address_fields;
   std::uint32_t index_inputs = 0;
   std::vector<artifact::IndexedAccess> indexed_accesses;
   // Borrowed from the sealed register facts until rendering completes.
   std::span<const AddressUse> address_uses{};
 };
+void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
+                       bool derived);
 // A protected call owns an exceptional edge, not another normal successor.
 // Calls sharing a landing address borrow one decoded cleanup body.
 struct CleanupPath {

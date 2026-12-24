@@ -198,6 +198,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                         ? 0u
                         : flow.address_bases & Policy::scalar.inputs;
   artifact::AddressInputs addresses;
+  bool has_displacement = false;
   std::vector<FrameAccess> frame_accesses;
   std::vector<bool> observed;
   auto transfer = [&](std::size_t i, const Operation& op,
@@ -208,6 +209,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (!(state.entry_inputs & bit)) {
         candidates &= ~bit;
       } else {
+        has_displacement |= op.displacement != 0;
         if (op.ReadsMemory()) addresses.reads |= bit;
         if (op.WritesMemory()) addresses.writes |= bit;
         if (op.memory.Indexed()) addresses.indexed |= bit;
@@ -323,6 +325,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (op.memory.Indexed() || use.index.width) layout.addresses.indexed |= bit;
     }
   }
+  if ((derived ? reads.address_uses.size() > 1 : has_displacement) &&
+      (layout.addresses.Registers() & ~layout.addresses.indexed))
+    PlanAddressFields(flow.graph, layout, derived);
   if (frame_accesses.size() > 1 &&
       std::ranges::none_of(layout.ranges, [](const LayoutRange& part) {
         return part.kind == LayoutRange::Kind::kBeginScope;
@@ -365,6 +370,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (auto* source = std::get_if<Source>(&result)) {
     source->frame_slots = std::move(layout.frame.slots);
     source->addresses = layout.addresses;
+    source->address_fields = std::move(layout.address_fields);
     source->indexed_accesses = std::move(layout.indexed_accesses);
   }
   return result;

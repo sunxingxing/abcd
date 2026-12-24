@@ -881,6 +881,11 @@ string SlotAddress(std::int64_t offset) {
 }
 
 string InputAddress(unsigned reg) { return "address" + to_string(reg); }
+string FieldAddress(const artifact::AddressField& field) {
+  return "field" + to_string(field.base) + "_at_" +
+         to_string(field.displacement) + "_address";
+}
+
 string InputIndex(unsigned reg) { return "index" + to_string(reg); }
 
 string AddressExpression(unsigned input, const artifact::AddressIndex& term) {
@@ -994,10 +999,25 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   }
   call += order == artifact::ByteOrder::kLittle ? "_le" : "_be";
   call += "<" + to_string(access.bits) + ">(";
+  const bool post = access.mode == native::AddressMode::kPostIndex;
+  const auto* field = [&]() -> const artifact::AddressField* {
+    if (!named || slot || plan.address_fields.empty()) return nullptr;
+    const auto delta = displacement + (post ? 0 : op.displacement);
+    const auto key = std::pair{input, std::bit_cast<std::int64_t>(delta)};
+    const auto& fields = plan.address_fields;
+    const auto it = std::ranges::lower_bound(fields, key, {}, [](const auto& f) {
+      return std::pair{f.base, f.displacement};
+    });
+    if (it == fields.end() || it->base != input || it->displacement != key.second ||
+        it->loads + it->stores < 2) return nullptr;
+    return &*it;
+  }();
   if (slot)
     call += SlotAddress(slot->range.begin);
+  else if (field)
+    call += FieldAddress(*field);
   else
-    call += access.mode == native::AddressMode::kPostIndex ? base : adjusted;
+    call += post ? base : adjusted;
   if (atomic) {
     constexpr const char* actions[] = {
         "Add",       "Clear",          "Xor",         "Set",
@@ -1239,6 +1259,10 @@ native::Result Render(const native::StructuredFunction& function) {
     const unsigned reg = std::countr_zero(mask);
     emit("  const u64 " + InputIndex(reg) + " = " + Reg(reg, 64) + ";\n");
   }
+  for (const auto& field : plan.address_fields)
+    if (field.loads + field.stores > 1)
+      emit("  const u64 " + FieldAddress(field) + " = " +
+           Adjusted(InputAddress(field.base), field.displacement) + ";\n");
   for (const auto& slot : plan.frame.slots)
     emit("  const auto " + SlotAddress(slot.offset) + " = " +
          Adjusted("s.sp", slot.offset) + ";\n");
