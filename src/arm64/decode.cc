@@ -113,14 +113,14 @@ native::Decoded DecodeMemory(
     op.displacement = SignedField((word >> 15) & 127, 7) * (access.bits / 8);
   } else {
     const auto kind = (word >> 22) & 3;
-    if (vector && (size < 2 || kind >= 2))
+    if (vector && kind >= 2)
       return native::Failure{pc, "unsupported_vector_width"};
     if ((size == 3 && kind >= 2) || (size == 2 && kind == 3))
       return native::Failure{pc, "unsupported_memory_kind"};
     op.op = kind == 0 ? Op::kStore : Op::kLoad;
     access.bits = static_cast<std::uint8_t>(8u << size);
     access.sign = kind >= 2;
-    op.bits = size == 3 || kind == 2 ? 64 : 32;
+    op.bits = vector ? access.bits : (size == 3 || kind == 2 ? 64 : 32);
     if (scaled)
       op.displacement = ((word >> 10) & 4095) << size;
     else if (word & (1u << 21)) {
@@ -177,7 +177,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kRcpc = 16,
     kRcpc2 = 32,
     kLse = 64,
-    kSpeculationBarrier = 128
+    kSpeculationBarrier = 128,
+    kFp16 = 256
   };
   struct Extension {
     std::string_view name;
@@ -190,7 +191,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"rcpc", kRcpc},
                                       {"rcpc2", kRcpc | kRcpc2},
                                       {"lse", kLse},
-                                      {"sb", kSpeculationBarrier}};
+                                      {"sb", kSpeculationBarrier},
+                                      {"fp16", kFp16}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
@@ -209,7 +211,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
             word, at,
             {bool(bits & kCssc), bool(bits & kFlagM), bool(bits & kFlagM2),
              bool(bits & kLor), bool(bits & kRcpc), bool(bits & kRcpc2),
-             bool(bits & kLse), bool(bits & kSpeculationBarrier)});
+             bool(bits & kLse), bool(bits & kSpeculationBarrier),
+             bool(bits & kFp16)});
       },
       mask};
 }
@@ -243,15 +246,20 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   }
   Operation op{Op::kNop, bits, d, n, m, a};
   using native::MemoryOrder;
-  // Scalar floating point. Bit 22 selects S/D. Keep half precision,
-  // reserved types and vector arithmetic outside these encoding classes.
-  const bool compare = (w & 0xffa0fc07u) == 0x1e202000u;
-  const bool conditional = (w & 0xffa00c00u) == 0x1e200400u;
-  const bool select = (w & 0xffa00c00u) == 0x1e200c00u;
-  const bool absolute = (w & 0xffbffc00u) == 0x1e20c000u;
-  const bool negate = (w & 0xffbffc00u) == 0x1e214000u;
-  if (compare || conditional || select || absolute || negate) {
-    op.bits = (w & (1u << 22)) ? 64 : 32;
+  // Scalar FP type 10 is reserved here. The upper-lane transfer below
+  // has its own encoding class and uses those same bits differently.
+  const unsigned type = (w >> 22) & 3;
+  const unsigned scalar_bits = type == 3 ? 16 : type == 1 ? 64 : 32;
+  const bool compare = (w & 0xff20fc07u) == 0x1e202000u;
+  const bool conditional = (w & 0xff200c00u) == 0x1e200400u;
+  const bool select = (w & 0xff200c00u) == 0x1e200c00u;
+  const bool absolute = (w & 0xff3ffc00u) == 0x1e20c000u;
+  const bool negate = (w & 0xff3ffc00u) == 0x1e214000u;
+  const bool extremum = (w & 0xff20cc00u) == 0x1e204800u;
+  if (type != 2 &&
+      (compare || conditional || select || absolute || negate || extremum)) {
+    if (type == 3 && !features.fp16) return fail("requires_fp16");
+    op.bits = scalar_bits;
     op.left_view = RegisterView::kVectorLow;
     if (conditional || select) op.condition = (w >> 12) & 15;
     if (compare || conditional) {
@@ -264,32 +272,44 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
       if (conditional) op.fallback_flags = w & 15;
     } else {
       op.data_view = RegisterView::kVectorLow;
-      op.op = select     ? Op::kFloatSelect
-              : absolute ? Op::kFloatAbs
-                         : Op::kFloatNegate;
+      if (extremum) {
+        constexpr Op choices[] = {Op::kFloatMax, Op::kFloatMin,
+                                  Op::kFloatMaxNumber, Op::kFloatMinNumber};
+        op.op = choices[(w >> 12) & 3];
+      } else
+        op.op = select     ? Op::kFloatSelect
+                : absolute ? Op::kFloatAbs
+                           : Op::kFloatNegate;
     }
     return op;
   }
   // Bit transfers never route through host floating point. Keep the upper
   // lane distinct from a scalar destination, which clears the other bits.
   const auto transfer = w & 0xfffefc00u;
-  if (transfer == 0x1e260000 || transfer == 0x9e660000 ||
+  const bool half_transfer = (transfer & 0x7fffffffu) == 0x1ee60000;
+  if (half_transfer || transfer == 0x1e260000 || transfer == 0x9e660000 ||
       transfer == 0x9eae0000) {
     op.op = Op::kBitMove;
+    if (half_transfer) {
+      if (!features.fp16) return fail("requires_fp16");
+      op.bits = 16;
+    }
     const auto view = transfer == 0x9eae0000 ? RegisterView::kVectorHigh
                                              : RegisterView::kVectorLow;
     ((w & (1u << 16)) ? op.data_view : op.left_view) = view;
     return op;
   }
-  if ((w & 0xffbffc00u) == 0x1e204000 || (w & 0xffa01fe0u) == 0x1e201000) {
+  if (type != 2 &&
+      ((w & 0xff3ffc00u) == 0x1e204000 || (w & 0xff201fe0u) == 0x1e201000)) {
+    if (type == 3 && !features.fp16) return fail("requires_fp16");
     op.op = Op::kBitMove;
-    op.bits = (w & (1u << 22)) ? 64 : 32;
+    op.bits = scalar_bits;
     op.data_view = RegisterView::kVectorLow;
     if (w & (1u << 12)) {
       op.immediate = true;
       const unsigned imm = (w >> 13) & 255;
-      const unsigned fraction = op.bits == 64 ? 52 : 23;
-      const unsigned bias = op.bits == 64 ? 1023 : 127;
+      const unsigned fraction = op.bits == 64 ? 52 : op.bits == 16 ? 10 : 23;
+      const unsigned bias = op.bits == 64 ? 1023 : op.bits == 16 ? 15 : 127;
       const unsigned exponent =
           bias + ((imm >> 4) & 3) + ((imm & 64) ? 0 : 4) - 3;
       op.value = (std::uint64_t{imm >> 7} << (op.bits - 1)) |

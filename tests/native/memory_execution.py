@@ -176,6 +176,15 @@ def execute():
         "sub sp,sp,#16\nmov x2,#8\nfmov d2,x0\nstr d2,[sp,x2]\nldr d31,[sp,x2]\nfmov x1,d31\nadd sp,sp,#16",
         "mov x0,#0x7ff0000000000000\nadd x0,x0,#1\nfmov d1,x0\nfmov d0,d1\nfmov x2,d0",
     ])
+    for imm in range(256):
+        bodies.append(f"fmov v31.d[1],x0\n.inst {0x1ee0101f | (imm << 13):#x}\n"
+                      "fmov x0,h31\nfmov x1,d31\nfmov x2,v31.d[1]")
+    bodies.extend([
+        "fmov h2,x0\nfmov h31,h2\nfmov w0,h31\nfmov x1,d31",
+        "fmov h31,w1\nfmov x0,h31\nfmov x2,d31",
+        "fmov d31,x0\nstr h31,[x3,#2]\nldr h19,[x3,#2]\nfmov x0,d19",
+        "fmov d31,x0\nstr b31,[x3],#1\nldur b19,[x3,#-1]\nfmov x0,d19",
+    ])
     first_barrier=len(bodies)
     barriers=[]
     for name,call in (("dsb","data_sync_barrier"),("dmb","data_memory_barrier")):
@@ -190,8 +199,8 @@ def execute():
     bodies.extend(f"str x1,[x3]\n{instruction}\nldr x0,[x3]" for instruction,_ in barriers)
     root = cli.root
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
-    cli.assemble("memory", program,"armv8.5-a")
-    rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse+sb")
+    cli.assemble("memory", program,"armv8.5-a+fp16")
+    rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse+sb+fp16")
     for index,(instruction,call) in enumerate(barriers,first_barrier):
         text=(root/"memory-out"/rows[index]["source"]).read_text()
         assert text.index("s.store_le")<text.index("s."+call)<text.index("s.load_le"),(instruction,text)
@@ -217,7 +226,7 @@ def execute():
                       "cmp sp,x21", "b.ne fail", "cmp x19,#19", "b.ne fail",
                       "cmp x29,#29", "b.ne fail", "sub x3,x3,x4",
                       "stp x0,x1,[x20]", "stp x2,x3,[x20,#16]", "add x20,x20,#80"])
-    setup.extend(["mov x0,#1", "adr x1,results", f"mov x2,#{len(bodies)*80}", "mov x8,#64",
+    setup.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={len(bodies)*80}", "mov x8,#64",
                   "svc #0", "mov x0,#0", "b exit", "fail:", "mov x0,#1",
                   "exit:", "mov x8,#93", "svc #0", ".ltorg", ".bss", ".balign 16",
                   "results:", f".skip {len(bodies)*80}"])
@@ -376,6 +385,7 @@ def path_oracle(valid, invalid):
 
 def check_paths():
     valid = [
+        "ldr h31,[x0]\nstr b31,[x1]\nret",
         "fmov v8.d[1],x0\nret",
         "str d8,[sp,#-16]!\nfmov s8,w1\nldr d8,[sp],#16\nret",
         "stp d8,d9,[sp,#-16]!\ncbz x0,1f\nfmov d9,x1\n1: ldp d8,d9,[sp],#16\nret",
@@ -386,6 +396,8 @@ def check_paths():
         "str x30,[sp,#-16]!\nldr xzr,[sp],#16\nret",
     ]
     invalid = [
+        "ldr h8,[x0]\nret",
+        "str d8,[sp,#-16]!\nfmov d8,x1\nstr b31,[sp,#7]\nldr d8,[sp],#16\nret",
         "fmov d8,x0\nret",
         "fmov s15,w0\nret",
         "str x8,[sp,#-16]!\nfmov d8,x0\nldr d8,[sp],#16\nret",

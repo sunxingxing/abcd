@@ -22,6 +22,9 @@ string Reg(unsigned reg, unsigned bits) {
 }
 
 string ReadBits(native::RegisterView view, unsigned reg, unsigned bits) {
+  if (bits < 32)
+    return "(" + ReadBits(view, reg, 32) + " & " + to_string((1u << bits) - 1) +
+           "u)";
   if (view == native::RegisterView::kGeneral) return Reg(reg, bits);
   auto lane = "s.vectors[" + to_string(reg) + "]" +
               (view == native::RegisterView::kVectorHigh ? "[1]" : "[0]");
@@ -519,6 +522,19 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
            (o.op == Op::kFloatCompare ? compare
                                       : ConditionalCompare(o, compare)) +
            "\n");
+      continue;
+    }
+    if (o.op == Op::kFloatMin || o.op == Op::kFloatMax ||
+        o.op == Op::kFloatMinNumber || o.op == Op::kFloatMaxNumber) {
+      const auto name = o.op == Op::kFloatMin         ? "Min"
+                        : o.op == Op::kFloatMax       ? "Max"
+                        : o.op == Op::kFloatMinNumber ? "MinNumber"
+                                                      : "MaxNumber";
+      const auto value = string("abcd::arm64::Float") + name + "<" +
+                         to_string(o.bits) + ">(s, " +
+                         ReadBits(o.left_view, o.left, o.bits) + ", " +
+                         ReadBits(o.left_view, o.right, o.bits) + ")";
+      emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       continue;
     }
     if (o.op == Op::kFloatSelect || o.op == Op::kFloatAbs ||
