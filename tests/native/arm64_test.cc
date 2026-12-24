@@ -24,6 +24,26 @@ void Check(bool condition, int line) {
 #define CHECK(test) Check((test), __LINE__)
 
 void TestDecoder() {
+  // Enumerate width, op54, op31, subtract and all accumulator fields.
+  for (unsigned prefix = 0; prefix < 8; ++prefix)
+    for (unsigned family = 0; family < 8; ++family)
+      for (unsigned lower = 0; lower < 64; ++lower) {
+        const auto word =
+            0x1b020020u | (prefix << 29) | (family << 21) | (lower << 10);
+        const auto decoded = arm64::Decode(word, 0, {});
+        const bool low = family == 0 && (prefix == 0 || prefix == 4);
+        const bool wide = prefix == 4 && (family == 1 || family == 5);
+        const bool high =
+            prefix == 4 && (family == 2 || family == 6) && lower == 31;
+        CHECK(std::holds_alternative<native::Operation>(decoded) ==
+              (low || wide || high));
+        if (!high) continue;
+        const auto& op = std::get<native::Operation>(decoded);
+        CHECK(op.op == (family == 2 ? Op::kSignedMultiplyHigh
+                                    : Op::kUnsignedMultiplyHigh));
+        CHECK(op.bits == 64 && op.dst == 0 && op.left == 1 && op.right == 2 &&
+              !op.flags);
+      }
   struct Example {
     std::uint32_t word;
     Op op;

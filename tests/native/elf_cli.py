@@ -68,6 +68,10 @@ def compare_integer_execution():
                     forms.append(f"{op} {reg}0,{reg}0,w1,{extension} #{distance}")
     for op in ("smaddl", "smsubl", "umaddl", "umsubl"):
         forms.append(f"{op} x0,w0,w1,x0")
+    for op in ("smulh", "umulh"):
+        forms.extend([f"{op} x0,x0,x1", f"{op} x0,x1,x0", f"{op} x0,x0,x0",
+                      f"{op} x0,xzr,x1", f"{op} x0,x0,xzr", f"{op} xzr,x0,x1",
+                      f"{op} x0,x0,x1\nlsr x0,x0,#3"])
     # Chains consume the previous flags, including writes to the zero register.
     forms.extend([
         "ngcs w0, w1",
@@ -158,6 +162,15 @@ template<class T> T reverse_bytes_per_16(T x){return reverse_groups<2>(x);}
 template<class T> T reverse_bytes_per_32(T x){return reverse_groups<4>(x);}
 template<class T> T asr_masked(T x,T n){return signed_value(x)>>(n%(sizeof(T)*8));}
 template<class T> T ror_masked(T x,T n){return std::rotr(x,int(n%(sizeof(T)*8)));}
+template<class T> T unsigned_multiply_high(T a,T b){
+    const T mask=0xffffffffULL;
+    const T x=a>>32,y=b>>32,u=a&mask,v=b&mask;
+    const T middle=x*v+((u*v)>>32);
+    return x*y+(middle>>32)+(((middle&mask)+u*y)>>32);
+}
+template<class T> T signed_multiply_high(T a,T b){
+    return unsigned_multiply_high(a,b)-((a>>63)?b:0)-((b>>63)?a:0);
+}
 template<class T> T sdiv_wrap_zero(T a,T b){
     if(!b) return 0;
     if(b==~T(0)) return T(0)-a;
