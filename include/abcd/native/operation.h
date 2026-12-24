@@ -53,6 +53,16 @@ enum class Op {
   kAndNot,
   kOrNot,
   kXorNot,
+  kZip,
+  kUnzip,
+  kTranspose,
+  kExtractBytes,
+  kNarrow,
+  kNarrowSigned,
+  kNarrowUnsigned,
+  kNarrowSignedToUnsigned,
+  kSaturatingAdd,
+  kSaturatingSubtract,
   kMultiply,
   kBitSelect,  // extra is the mask, selecting left when set, right otherwise.
   kEqualMask,
@@ -126,6 +136,12 @@ enum class Op {
   kFloatMultiplySubtract,
   kFloatNegatedMultiplyAdd,
   kFloatNegatedMultiplySubtract
+};
+enum class LanePattern : std::uint8_t {
+  kIndependent,
+  kPairs,
+  kReduction,
+  kWiden
 };
 enum class RegisterView : std::uint8_t {
   kGeneral,
@@ -210,9 +226,12 @@ struct Operation {
   bool relocated_call = false;
   // Read left before any link write. Both jumps and calls require target proof.
   bool register_target = false;
-  // Packed operations use bits for the full active width. Each element
-  // wraps independently. An inactive upper half is zeroed on write.
+  // Packed operations use bits for the active vector width (input width
+  // for reductions). Widening names the narrower inputs explicitly.
   std::uint8_t element_bits = 0;
+  std::uint8_t input_element_bits = 0;
+  LanePattern lane_pattern = LanePattern::kIndependent;
+  bool upper_half = false;
   bool signal_all_nans = false;
   std::uint8_t source_bits = 0;      // Conversions retain both operand widths.
   std::uint8_t fractional_bits = 0;  // Zero denotes an unscaled integer.

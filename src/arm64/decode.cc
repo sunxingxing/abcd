@@ -208,6 +208,23 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
   }
   if (size == 3 && width == 64) return unknown;
   switch (code) {
+    case 1:
+    case 5:
+      op.op = code == 1 ? Op::kSaturatingAdd : Op::kSaturatingSubtract;
+      op.unsigned_integer = alternate;
+      break;
+    case 23:
+      if (alternate) return unknown;
+      op.lane_pattern = native::LanePattern::kPairs;
+      op.op = Op::kAdd;
+      break;
+    case 20:
+    case 21:
+      if (size == 3) return unknown;
+      op.lane_pattern = native::LanePattern::kPairs;
+      op.op = code == 20 ? (alternate ? Op::kMaxUnsigned : Op::kMaxSigned)
+                         : (alternate ? Op::kMinUnsigned : Op::kMinSigned);
+      break;
     case 6:
       op.op = alternate ? Op::kGreaterUnsignedMask : Op::kGreaterSignedMask;
       break;
@@ -235,6 +252,111 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
     case 19:
       if (size == 3 || alternate) return unknown;
       op.op = Op::kMultiply;
+      break;
+    default:
+      return unknown;
+  }
+  return op;
+}
+
+// Decode cross-lane operations separately from same-width arithmetic.
+// The Q bit selects a source half for widening and a width otherwise.
+native::Decoded CrossLane(unsigned word, std::size_t pc) {
+  const bool q = word & (1u << 30);
+  const bool u = word & (1u << 29);
+  const unsigned size = (word >> 22) & 3;
+  const auto unknown = native::Failure{pc, "unknown_encoding"};
+  Operation op{Op::kNop, q ? 128u : 64u, word & 31, (word >> 5) & 31,
+               (word >> 16) & 31};
+  op.left_view = op.data_view = RegisterView::kVectorFull;
+  op.element_bits = 8u << size;
+  if ((word & 0xbfe08400u) == 0x2e000000u) {
+    op.op = Op::kExtractBytes;
+    op.distance = (word >> 11) & 15;
+    if (op.distance >= op.bits / 8) return unknown;
+    return op;
+  }
+  if ((word & 0xbf208c00u) == 0x0e000800u) {
+    if (size == 3 && !q) return unknown;
+    op.upper_half = word & (1u << 14);
+    switch ((word >> 12) & 3) {
+      case 1:
+        op.op = Op::kUnzip;
+        break;
+      case 2:
+        op.op = Op::kTranspose;
+        break;
+      case 3:
+        op.op = Op::kZip;
+        break;
+      default:
+        return unknown;
+    }
+    return op;
+  }
+  if (size == 3) return unknown;
+  if ((word & 0x9f200c00u) == 0x0e200000u) {
+    op.lane_pattern = native::LanePattern::kWiden;
+    op.unsigned_integer = u;
+    op.upper_half = q;
+    op.bits = 128;
+    op.input_element_bits = op.element_bits;
+    op.element_bits *= 2;
+    switch ((word >> 12) & 15) {
+      case 0:
+        op.op = Op::kAdd;
+        break;
+      case 2:
+        op.op = Op::kSub;
+        break;
+      case 8:
+        op.op = Op::kMultiplyAdd;
+        op.extra = op.dst;
+        break;
+      case 10:
+        op.op = Op::kMultiplySub;
+        op.extra = op.dst;
+        break;
+      case 12:
+        op.op = Op::kMultiply;
+        break;
+      default:
+        return unknown;
+    }
+    return op;
+  }
+  const auto narrow = word & 0x9f3ffc00u;
+  if (narrow == 0x0e212800u || narrow == 0x0e214800u) {
+    // The upper form updates only bits 127:64. Keep that distinction
+    // visible to the ABI pass even when the input aliases the destination.
+    op.data_view = q ? RegisterView::kVectorHigh : RegisterView::kVectorLow;
+    op.bits = 64;
+    op.input_element_bits = 2 * op.element_bits;
+    op.right = 0;
+    op.op = narrow == 0x0e212800u
+                ? (u ? Op::kNarrowSignedToUnsigned : Op::kNarrow)
+                : (u ? Op::kNarrowUnsigned : Op::kNarrowSigned);
+    return op;
+  }
+  if (!q && size == 2) return unknown;
+  op.lane_pattern = native::LanePattern::kReduction;
+  op.right = 0;
+  switch (word & 0x9f3ffc00u) {
+    case 0x0e31b800u:
+      if (u) return unknown;
+      op.op = Op::kAdd;
+      break;
+    case 0x0e303800u:
+      op.op = Op::kAdd;
+      op.unsigned_integer = u;
+      op.input_element_bits = op.element_bits;
+      op.element_bits *= 2;
+      break;
+    case 0x0e30a800u:
+      op.op = u ? Op::kMaxUnsigned : Op::kMaxSigned;
+      break;
+    case 0x0e31a800u:
+      op.op = u ? Op::kMinUnsigned : Op::kMinSigned;
       break;
     default:
       return unknown;
@@ -346,6 +468,7 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   const bool packed_half = (w & 0x9f60c400u) == 0x0e400400u;
   if (packed_half || (w & 0x9f200400u) == 0x0e200400u)
     return PackedOperation(w, pc, packed_half, features);
+  if ((w & 0x9f000000u) == 0x0e000000u) return CrossLane(w, pc);
   Operation op{Op::kNop, bits, d, n, m, a};
   using native::MemoryOrder;
   // Scalar FP type 10 is reserved here. The upper-lane transfer below

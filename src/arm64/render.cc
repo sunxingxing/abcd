@@ -77,6 +77,55 @@ string PackedExpression(const Operation& op) {
     const auto bias = to_string(std::uint64_t{1} << (element - 1)) + "ull";
     return "(a ^ " + bias + ") " + relation + " (b ^ " + bias + ")";
   };
+  const auto reg = [](unsigned id) {
+    return "s.vectors[" + to_string(id) + "]";
+  };
+  const auto prefix = reg(op.dst) + " = abcd::native::";
+  const auto shape = to_string(op.bits) + ", " + to_string(element);
+  const auto sources = reg(op.left) + ", " + reg(op.right);
+  const string half = op.upper_half ? "1" : "0";
+  string index;
+  switch (op.op) {
+    case Op::kZip:
+      index = "(i % 2) * n + i / 2 + " + half + " * (n / 2)";
+      break;
+    case Op::kUnzip:
+      index = "2 * i + " + half;
+      break;
+    case Op::kTranspose:
+      index = "(i % 2) * n + (i / 2) * 2 + " + half;
+      break;
+    case Op::kExtractBytes:
+      index = "i + " + to_string(op.distance);
+      break;
+    case Op::kNarrow:
+    case Op::kNarrowSigned:
+    case Op::kNarrowUnsigned:
+    case Op::kNarrowSignedToUnsigned: {
+      const auto mode = op.op == Op::kNarrow           ? "kTruncate"
+                        : op.op == Op::kNarrowSigned   ? "kSigned"
+                        : op.op == Op::kNarrowUnsigned ? "kUnsigned"
+                                                       : "kSignedToUnsigned";
+      const auto notify =
+          op.op == Op::kNarrow ? "[] {}" : "[&s] { s.fpsr |= 1u << 27; }";
+      return WriteVector(op.data_view, op.dst,
+                         "abcd::native::NarrowLanes<" + to_string(element) +
+                             ", abcd::native::Narrowing::" + mode + ">(" +
+                             reg(op.left) + ", " + notify + ")");
+    }
+    case Op::kSaturatingAdd:
+    case Op::kSaturatingSubtract:
+      return prefix + "SaturatingLanes<" + shape +
+             (op.unsigned_integer ? ", true" : ", false") +
+             (op.op == Op::kSaturatingSubtract ? ", true" : ", false") + ">(" +
+             sources + ", [&s] { s.fpsr |= 1u << 27; });";
+    default:
+      break;
+  }
+  if (!index.empty())
+    return prefix + "ShuffleLanes<" + shape + ">([](unsigned i, unsigned" +
+           (op.op == Op::kZip || op.op == Op::kTranspose ? " n" : "") +
+           ") { return " + index + "; }, " + sources + ");";
   if (floating) {
     expr = string("abcd::arm64::Float") + floating + "<" + to_string(element) +
            ">(s, a, b)";
@@ -156,15 +205,37 @@ string PackedExpression(const Operation& op) {
       default:
         return {};
     }
-  const auto reg = [](unsigned id) {
-    return "s.vectors[" + to_string(id) + "]";
-  };
-  return reg(op.dst) + " = abcd::native::MapLanes<" + to_string(op.bits) +
-         ", " + to_string(element) + ">(" +
+  string parameters = to_string(op.bits) + ", " + to_string(element);
+  string inputs = sources + (third ? ", " + reg(op.extra) : "");
+  string helper;
+  switch (op.lane_pattern) {
+    case native::LanePattern::kIndependent:
+      helper = "MapLanes";
+      break;
+    case native::LanePattern::kPairs:
+      helper = "PairLanes";
+      break;
+    case native::LanePattern::kWiden:
+      helper = "WidenLanes";
+      parameters = to_string(op.input_element_bits) +
+                   (op.unsigned_integer ? ", true" : ", false") +
+                   (op.upper_half ? ", true" : ", false");
+      break;
+    case native::LanePattern::kReduction:
+      helper = "ReduceLanes";
+      inputs = reg(op.left);
+      parameters =
+          to_string(op.bits) + ", " +
+          to_string(op.input_element_bits ? op.input_element_bits : element) +
+          ", " + to_string(element) +
+          (!op.input_element_bits || op.unsigned_integer ? ", true"
+                                                         : ", false");
+      break;
+  }
+  return prefix + helper + "<" + parameters + ">(" +
          (floating || fused ? "[&s]" : "[]") + "(auto a, auto b" +
-         (third ? ", auto c" : "") + ") { return " + expr + "; }, " +
-         reg(op.left) + ", " + reg(op.right) +
-         (third ? ", " + reg(op.extra) : "") + ");";
+         (third ? ", auto c" : "") + ") { return " + expr + "; }, " + inputs +
+         ");";
 }
 
 string Predicate(const Operation& o) {
