@@ -607,6 +607,28 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       continue;
     }
+    if (o.op == Op::kIntegerToFloat || o.op == Op::kFloatToInteger) {
+      const bool to_integer = o.op == Op::kFloatToInteger;
+      const auto value =
+          string("abcd::arm64::") +
+          (to_integer ? "FloatToInteger<" : "IntegerToFloat<") +
+          to_string(o.bits) + ", " + to_string(o.source_bits) +
+          (o.unsigned_integer ? ", true" : ", false") + ">(s, " +
+          ReadBits(o.left_view, o.left, o.source_bits) + ", " +
+          to_string(o.fractional_bits) +
+          (to_integer ? ", " + to_string(static_cast<unsigned>(o.rounding))
+                      : "") +
+          ")";
+      // A zero-register destination discards only the result, not FP
+      // exceptions.
+      if (!to_integer)
+        emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+      else
+        emit("  " +
+             (o.dst == kRegisters.zero ? string{} : Reg(o.dst, 64) + " = ") +
+             value + ";\n");
+      continue;
+    }
     if (o.op == Op::kBitMove) {
       const auto value = o.immediate ? Constant(o.value, o.bits)
                                      : ReadBits(o.left_view, o.left, o.bits);

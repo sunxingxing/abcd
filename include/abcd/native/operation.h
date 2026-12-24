@@ -105,6 +105,8 @@ enum class Op {
   kFloatMinNumber,
   kFloatRound,
   kFloatConvert,
+  kIntegerToFloat,
+  kFloatToInteger,
   kFloatSquareRoot,
   kFloatMultiply,
   kFloatDivide,
@@ -196,7 +198,9 @@ struct Operation {
   // Read left before any link write. Both jumps and calls require target proof.
   bool register_target = false;
   bool signal_all_nans = false;
-  std::uint8_t source_bits = 0;  // Nonzero for width-changing conversions.
+  std::uint8_t source_bits = 0;      // Conversions retain both operand widths.
+  std::uint8_t fractional_bits = 0;  // Zero denotes an unscaled integer.
+  bool unsigned_integer = false;
   Rounding rounding = Rounding::kCurrent;
   bool signal_inexact = false;
   std::uint8_t signed_range_bits = 0;  // Optional signed range after rounding.

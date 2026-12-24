@@ -12,7 +12,7 @@ import tempfile
 import elf_cli as cli
 
 
-def compare():
+def compare(all_scales=False):
     forms = []
     for reg in ("s", "d", "h"):
         if reg == "h":
@@ -21,6 +21,18 @@ def compare():
         forms.extend([f"fabs {left},{right}", f"fneg {left},{left}",
                       f"fcmp {left},{right}\nb.vs 1f\nfneg {left},{right}\n1: nop"])
         forms.append(f"fsqrt {left},{left}")
+        for integer, width in (("w0",32), ("x0",64)):
+            scales = range(1,width+1) if all_scales else (1,width//2,width)
+            for kind in "su":
+                for rounding in "npmza":
+                    forms.append(f"fcvt{rounding}{kind} {integer},{left}\nfmov d0,x0")
+                for scale in scales:
+                    forms.append(f"fcvtz{kind} {integer},{left},#{scale}\nfmov d0,x0")
+                for scale in (0,*scales):
+                    suffix = f",#{scale}" if scale else ""
+                    forms.append(f"fmov x0,d0\n{kind}cvtf {left},{integer}{suffix}")
+        forms.extend([f"fcvtzs xzr,{left}", f"fcvtzu wzr,{left},#32",
+                      f"scvtf {left},xzr", f"ucvtf {left},wzr,#1"])
         for suffix in "npmzaxi":
             forms.append(f"frint{suffix} {left},{left}")
         for opcode in ("fmadd", "fmsub", "fnmadd", "fnmsub"):
@@ -96,10 +108,20 @@ def compare():
             for _ in range(256):
                 control = (mode << 22) | rng.choice((0, 1<<19, 1<<24, 1<<25))
                 vectors.append((rng.getrandbits(bits), rng.getrandbits(bits), 0, control))
+    integer_start = len(vectors)
+    for width in (32,64):
+        for mode in range(4):
+            for x in (1, (1<<width)-1, 1<<(width-1), (1<<(width-1))-1, (1<<(width-1))+1):
+                vectors.append((x,0,0,mode<<22))
+    integer_end = len(vectors)
     # Force every condition through both flag outcomes with a signaling NaN.
     for flags in range(16):
         vectors.append((0x7ff000007f807c01, 0, flags << 28, 0))
     vectors = [(*v, rng.getrandbits(64)) for v in vectors] + triples
+    if all_scales:
+        # Exercise every encoding on the same deterministic subset, including
+        # all directed rounding modes and integer sign boundaries.
+        vectors = vectors[::16] + vectors[integer_start:integer_end]
     (cli.root / "vectors").write_bytes(b"".join(struct.pack("<5Q", *v) for v in vectors))
     cli.assemble("floating", "".join(cli.function(f"fp{i}", body+"\nret")
                                      for i, body in enumerate(forms)), "armv8.5-a+fp16")
@@ -136,7 +158,7 @@ using u32=unsigned;
 using u64=unsigned long long;
 struct RegisterState {
     std::array<std::array<u64,2>,32> vectors{};
-    u64 fpcr=0,fpsr=16;
+    u64 x0=0,fpcr=0,fpsr=16;
     bool n=false,z=false,c=false,v=false;
     void fp_trap(unsigned mask) { throw mask; }
 };
@@ -184,6 +206,10 @@ int main() {
     catch(unsigned reason) {if(reason!=1 || limit.fpsr) return 17;}
     try {abcd::arm64::FloatRound<32,0>(limit,0x3fc00000,0,true); return 18;}
     catch(unsigned reason) {if(reason!=16 || limit.fpsr) return 19;}
+    try {abcd::arm64::FloatToInteger<32,32,true>(limit,0xbf000000,0,3); return 20;}
+    catch(unsigned reason) {if(reason!=16 || limit.fpsr) return 21;}
+    try {abcd::arm64::FloatToInteger<32,32,true>(limit,0xbf000000,0,4); return 22;}
+    catch(unsigned reason) {if(reason!=1 || limit.fpsr) return 23;}
     for(auto fn:run) {
         std::rewind(stdin);
         u64 x[5];
@@ -215,6 +241,10 @@ int main() {
     boundaries = {
         "zero_with_register": (".inst 0x1e212008", "reserved_float_compare"),
         "reserved_limited_half": (".inst 0x1ee84000", "unknown_encoding"),
+        "bad_fixed_input": (".inst 0x1e027c00", "reserved_fixed_scale"),
+        "bad_fixed_output": (".inst 0x1e187c00", "reserved_fixed_scale"),
+        "unsaved_integer": ("fcvtzs x19,d0", "preserved_register_modified"),
+        "unsaved_from_integer": ("scvtf d8,x0", "preserved_register_modified"),
         "reserved_round": (".inst 0x1e26c000", "unknown_encoding"),
         "reserved_conversion": (".inst 0x1e234000", "unknown_encoding"),
         "same_precision": (".inst 0x1e224000", "unknown_encoding"),
@@ -246,4 +276,4 @@ if __name__ == "__main__":
             sys.exit(77)
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
-        compare()
+        compare("--all-scales" in sys.argv[3:])
