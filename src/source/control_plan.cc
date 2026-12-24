@@ -6,6 +6,7 @@
 #include "forward_control.h"
 #include "control_plan.h"
 #include "abcd/graph/region_tree.h"
+#include "abcd/graph/structural_recovery.h"
 #include "abcd/graph/predicate_graph.h"
 
 #include <algorithm>
@@ -417,6 +418,7 @@ using namespace abcd::source;
 // and exception components never borrow a normal graph's vertex IDs.
 class MethodAnalysisContext::StructuralRecovery final {
  public:
+  using Structure = graph::StructuralRecovery<std::uint32_t>;
   StructuralRecovery(ControlGraphView graph, std::span<const ControlId> entries, std::span<const ControlScopeDemand> scopes = {})
       : graph_(graph), entries_(entries), exit_(graph.NodeCount()),
         levels_(std::bit_width(exit_)), scope_demands_(scopes) {}
@@ -942,7 +944,8 @@ class MethodAnalysisContext::StructuralRecovery final {
       };
       const bool left = early(a, b), right = early(b, a);
       // Two early arms still meet at their real common ancestor.
-      join = left == right ? regions_.Common(a, b) : (left ? b : a);
+      join = Structure::Follow(a, b, left, right,
+          [&](auto lhs, auto rhs) { return regions_.Common(lhs, rhs); });
       // A concrete choice is frozen for this proposal. Only its own
       // parent chain can change the lifting row, never the other arm.
       // A virtual choice needs another meet only if a child can change.
@@ -1666,6 +1669,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       }
       // Scheduling children can relocate the backing storage.
       const auto task = tasks_[active_];
+      const Structure::Region scope{task.stop, task.retain_stop};
       auto cursor = resume.value_or(task.first);
       auto incoming = resume ? std::optional<ControlArcId>{} : task.incoming;
       resume.reset();
@@ -1755,7 +1759,7 @@ class MethodAnalysisContext::StructuralRecovery final {
               part = next;
             }
             Schedule({shared, join, false, ControlArcId{block.first_arc.value + (first.evaluate_on_taken ? 1U : 0U)}});
-            if (join != exit_ && (join != task.stop || task.retain_stop)) node.next = ControlId{join};
+            if (join != exit_ && scope.Follows(join)) node.next = ControlId{join};
             cursor = join; incoming.reset();
             continue;
           }
@@ -1763,40 +1767,40 @@ class MethodAnalysisContext::StructuralRecovery final {
           // force the continuing arm under another if. Compute this summary
           // once in reverse order, not with a graph walk at each guard. Keep
           // bounded-region joins and equal-depth terminal arms unchanged.
+          const auto first = graph_.Arc(block.first_arc);
+          const auto second = graph_.Arc({block.first_arc.value + 1});
+          const auto a = first.target.value, b = second.target.value;
           if (join == exit_ && task.stop == exit_) {
-            const auto a = graph_.Arc(block.first_arc).target.value;
-            const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
-            if (suffix_[a].straight_terminal != suffix_[b].straight_terminal)
-              join = suffix_[a].straight_terminal ? b : a;
-            else if (GuardedModuleTail(a, b)) join = a;
-            else if (GuardedModuleTail(b, a)) join = b;
-            else {
-              using Follow = PredicateGraph::Slot::Follow;
-              const auto preference = predicates_.slots[cursor].terminal_follow;
-              if (preference == Follow::kFirst) join = a;
-              if (preference == Follow::kSecond) join = b;
-            }
+            join = Structure::Follow(a, b, suffix_[a].straight_terminal,
+                suffix_[b].straight_terminal, [&](auto left, auto right) {
+                  if (GuardedModuleTail(left, right)) return left;
+                  if (GuardedModuleTail(right, left)) return right;
+                  using Follow = PredicateGraph::Slot::Follow;
+                  const auto preference = predicates_.slots[cursor].terminal_follow;
+                  if (preference == Follow::kFirst) return left;
+                  if (preference == Follow::kSecond) return right;
+                  return join;
+                });
           }
           ControlArms arms;
-          for (std::uint8_t e = 0; e < block.arc_count; ++e) {
+          const auto taken = [&](unsigned ordinal) {
+            return (ordinal ? second : first).kind == analysis::FlowEdgeKind::kTaken;
+          };
+          for (unsigned e = 0; e < 2; ++e) {
             const auto edge_id = block.first_arc.value + e;
-            const auto& edge = graph_.Arc({edge_id});
-            const bool taken = edge.kind == analysis::FlowEdgeKind::kTaken;
-            plan_.edges[edge_id] = {{edge_id}, {cursor}, taken ? EdgePlacement::kTaken : EdgePlacement::kFallthrough};
-            if (edge.target.value != join) {
-              const ControlId child{edge.target.value};
-              if (taken) arms.taken = child; else arms.fallthrough = child;
-              Schedule({child.value, join, false, ControlArcId{edge_id}});
-            }
+            plan_.edges[edge_id] = {{edge_id}, {cursor}, taken(e) ? EdgePlacement::kTaken : EdgePlacement::kFallthrough};
           }
+          Structure::Branch{a,b,join}.PlaceArms([&](unsigned ordinal, auto child) {
+            (taken(ordinal) ? arms.taken : arms.fallthrough) = ControlId{child};
+            Schedule({child, join, false, ControlArcId{block.first_arc.value + ordinal}});
+          });
           node.arms = arms;
-          if ((join != task.stop || task.retain_stop) && join != exit_) node.next = ControlId{join};
+          if (scope.Follows(join) && join != exit_) node.next = ControlId{join};
           cursor = join; incoming.reset();
         } else if (block.arc_count == 1) {
           const auto edge_id = block.first_arc.value;
           const auto target = graph_.Arc({edge_id}).target.value;
-          const bool joins = target == task.stop;
-          const bool follow = !joins || task.retain_stop;
+          const bool follow = scope.Follows(target);
           plan_.edges[edge_id] = {{edge_id}, {cursor}, follow ? EdgePlacement::kNext : EdgePlacement::kJoin};
           if (follow) node.next = ControlId{target};
           cursor = target; incoming = ControlArcId{edge_id};

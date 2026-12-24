@@ -883,7 +883,8 @@ string Assignment(const Operation& o) {
 
 native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
-  const auto& [graph, layout, count, order] = function;
+  const auto& [graph, plan, count, order] = function;
+  const auto& layout = plan.points;
   string body;
   std::size_t indent = 0;
   auto emit = [&](std::string_view lines) {
@@ -902,7 +903,23 @@ native::Result Render(const native::StructuredFunction& function) {
       lines.remove_prefix(newline + 1);
     }
   };
-  for (std::size_t i = 0; i < graph.size(); ++i) {
+  std::size_t range = 0, end = plan.ranges.empty() ? graph.size() : 0;
+  for (std::size_t i = 0;; ++i) {
+    while (i == end) {
+      if (range == plan.ranges.size()) return Source{std::move(body), count};
+      const auto& part = plan.ranges[range++];
+      if (part.kind == native::LayoutRange::Kind::kBlock) {
+        i = part.first;
+        end = part.end;
+      } else {
+        indent -= 2;
+        if (part.kind == native::LayoutRange::Kind::kElse) {
+          emit("  } else {\n");
+          indent += 2;
+        } else
+          emit("  }\n");
+      }
+    }
     const auto& point = graph[i];
     const auto step = layout.empty() ? native::LayoutPoint{} : layout[i];
     for (auto n = step.closes; n; --n) {
@@ -1126,6 +1143,5 @@ native::Result Render(const native::StructuredFunction& function) {
                      artifact::Stage::kRender};
     emit("  " + statement + "\n");
   }
-  return Source{std::move(body), count};
 }
 }  // namespace abcd::arm64

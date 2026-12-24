@@ -39,7 +39,7 @@ struct Region {
 };
 }  // namespace
 
-std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
+ControlLayout PlanControl(std::span<const Point> graph) {
   std::vector<Boundary> edges;
   for (std::size_t i = 0; i < graph.size(); ++i) {
     const auto& p = graph[i];
@@ -53,7 +53,9 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
     }
   }
   if (edges.empty()) return {};
-  std::vector<LayoutPoint> layout(graph.size());
+  ControlLayout result;
+  auto& layout = result.points;
+  layout.resize(graph.size());
   auto forward = [&](std::size_t i) {
     const auto& p = graph[i];
     return p.operation && Branch(p.operation->op) &&
@@ -175,9 +177,13 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
   // Only the nearest enclosing loop can own an unlabelled transfer.
   // A post-test continue executes the latch predicate, not the header.
   std::vector<std::size_t> loops;
+  bool has_loop = false;
   for (std::size_t i = 0; i < graph.size(); i = last_test(i) + 1) {
     if (!loops.empty() && edges[loops.back()].latch == i) loops.pop_back();
-    if (layout[i].loop != LoopKind::kNone) loops.push_back(i);
+    if (layout[i].loop != LoopKind::kNone) {
+      has_loop = true;
+      loops.push_back(i);
+    }
     const auto& p = graph[i];
     if (!p.operation || !Branch(p.operation->op) || p.target == i + 1 ||
         layout[i].transfer != Transfer::kOriginal || loops.empty())
@@ -219,6 +225,7 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
       edges[j].path = done ? ReturnPath::kReturns : ReturnPath::kOther;
     return done;
   };
+  bool labelled = false, combined = false;
   for (std::size_t i = 0; i < graph.size(); i = last_test(i) + 1) {
     auto& step = layout[i];
     if (step.transfer == Transfer::kOriginal) {
@@ -234,6 +241,7 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
       } else if (returns(destination(i))) {
         step.transfer = Transfer::kReturn;
       } else {
+        labelled = true;
         // Reject a predicate group atomically, retaining all original targets.
         for (auto j = i; j <= last_test(i); ++j) {
           layout[j].negated = false;
@@ -243,6 +251,7 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
       }
       if (step.transfer != Transfer::kReturn) continue;
     }
+    combined |= last_test(i) != i;
     if (last_test(i) != i || step.transfer == Transfer::kGuard ||
         step.transfer == Transfer::kWhile)
       graph::OrientPredicate(i, last_test(i),
@@ -258,6 +267,36 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
         graph[i].operation->op != Op::kBranch)
       layout[i - 1].after = PredicateJoin::kOr;
   }
-  return layout;
+  // The incumbent owns its original instructions until a complete
+  // alternative has passed edge replay. Never split an accepted predicate.
+  if (labelled && !combined && !has_loop) {
+    const auto plan = control.RecoverOrder();
+    if (!plan.empty()) {
+      result.ranges.reserve(plan.size());
+      std::fill(layout.begin(), layout.end(), LayoutPoint{});
+      for (const auto& event : plan) {
+        using Kind = LayoutRange::Kind;
+        if (event.kind == graph::Structure::kEnd ||
+            event.kind == graph::Structure::kElse) {
+          result.ranges.push_back({event.kind == graph::Structure::kEnd
+                                       ? Kind::kEnd
+                                       : Kind::kElse});
+          continue;
+        }
+        const auto& block = control.Original(event.block);
+        const auto end = block.first_instruction + block.instruction_count;
+        result.ranges.push_back({Kind::kBlock, block.first_instruction, end});
+        auto& last = layout[end - 1];
+        if (event.kind == graph::Structure::kSequence) {
+          if (Branch(graph[end - 1].operation->op))
+            last.transfer = Transfer::kFallthrough;
+        } else {
+          last.transfer = Transfer::kGuard;
+          last.negated = event.kind == graph::Structure::kIfFallthrough;
+        }
+      }
+    }
+  }
+  return result;
 }
 }  // namespace abcd::native

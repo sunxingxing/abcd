@@ -127,13 +127,13 @@ void TestSharedReturnPath() {
   graph[2].target = 1;
   graph[1].target = 3;
   graph[3].target = 2;
-  auto layout = native::PlanControl(graph);
+  auto layout = native::PlanControl(graph).points;
   CHECK(layout[0].transfer == native::Transfer::kOriginal);
   CHECK(layout[2].label);
   for (const auto& step : layout)
     CHECK(step.transfer != native::Transfer::kReturn);
   graph[3].operation->op = Op::kReturn;
-  layout = native::PlanControl(graph);
+  layout = native::PlanControl(graph).points;
   CHECK(layout[0].transfer == native::Transfer::kReturn);
   CHECK(!layout[2].label);
 }
@@ -153,7 +153,7 @@ void TestJoinOwnership() {
   graph[4].operation->op = Op::kBranch;
   graph[4].target = 6;
   graph[7].operation->op = Op::kReturn;
-  const auto structured = native::PlanControl(graph);
+  const auto structured = native::PlanControl(graph).points;
   CHECK(structured[0].transfer == native::Transfer::kGuard);
   CHECK(structured[2].transfer == native::Transfer::kGuard);
   CHECK(structured[4].transfer == native::Transfer::kElse);
@@ -161,14 +161,14 @@ void TestJoinOwnership() {
   // An early exit bypasses the proposed join, even when all lexical
   // incoming edges of the closing jump are still internal.
   graph[5].operation->op = Op::kReturn;
-  CHECK(native::PlanControl(graph)[4].transfer != native::Transfer::kElse);
+  CHECK(native::PlanControl(graph).points[4].transfer != native::Transfer::kElse);
   graph[5].operation->op = Op::kTailCall;
-  CHECK(native::PlanControl(graph)[4].transfer != native::Transfer::kElse);
+  CHECK(native::PlanControl(graph).points[4].transfer != native::Transfer::kElse);
   // The common destination is in a component with no path to an exit.
   graph[5].operation->op = Op::kNop;
   graph[7].operation->op = Op::kBranch;
   graph[7].target = 6;
-  CHECK(native::PlanControl(graph)[4].transfer != native::Transfer::kElse);
+  CHECK(native::PlanControl(graph).points[4].transfer != native::Transfer::kElse);
 }
 
 void TestDataRanges() {
