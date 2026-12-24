@@ -722,13 +722,27 @@ class RegisterValues {
     // be an unmodified input, not a displaced address or a second index.
     if (flow_.track_inputs && !node.flag_set && op.bits == 64 &&
         !op.immediate && (op.op == Op::kAdd || op.op == Op::kSub) &&
-        op.shift == Shift::kLeft && node.input_count == 2) {
+        node.input_count == 2) {
       auto base = values_[uses_[node.first_use].definition].fact;
       const auto index = values_[uses_[node.first_use + 1].definition].fact;
       if (base.kind == Kind::kInput || index.kind == Kind::kInput) {
         if (base.kind == Kind::kPending || index.kind == Kind::kPending) return {};
-        if (base.kind != Kind::kInput || index.kind != Kind::kInput ||
-            base.index.width || index.index.width || index.bits)
+        // Apply the encoded extension and shift to a proven constant before
+        // adjusting the offset. A dynamic index already on the base survives.
+        if (base.kind == Kind::kInput && index.kind == Kind::kExact) {
+          base.bits = ScalarTransfer::Evaluate(op, base.bits, index.bits);
+          return base;
+        }
+        if (base.kind == Kind::kExact && index.kind == Kind::kInput &&
+            op.op == Op::kAdd && !op.distance &&
+            (!op.right_extension.width || op.right_extension.width == 64)) {
+          auto result = index;
+          result.bits += base.bits;
+          return result;
+        }
+        if (op.shift != Shift::kLeft || base.kind != Kind::kInput ||
+            index.kind != Kind::kInput || base.index.width || index.index.width ||
+            index.bits)
           return {0, Kind::kUnknown};
         base.index = IndexTerm(op, index.origin);
         return base;
@@ -820,6 +834,26 @@ class RegisterValues {
       yes = possible & test;
       no = possible & ~test;
       if (detail::Selects(op.op)) {
+        // Selects merge only feasible alternatives. Keep the identity of an
+        // intact input (including its affine index), never its numeric bits
+        // alone. Narrowing, negation and inversion lose the address proof.
+        if (flow_.track_inputs && op.bits == 64) {
+          const auto a = values_[uses_[node.first_use].definition].fact;
+          auto b = values_[uses_[node.first_use + 1].definition].fact;
+          if ((yes && a.kind == Kind::kInput) || (no && b.kind == Kind::kInput)) {
+            if (no && b.kind == Kind::kInput) {
+              if (op.op == Op::kSelectIncrement)
+                ++b.bits;
+              else if (op.op != Op::kSelect)
+                return {0, Kind::kUnknown};
+            }
+            if (!yes) return b;
+            if (!no) return a;
+            if (a.kind == Kind::kPending || b.kind == Kind::kPending) return {};
+            b.Merge(a, false, false);
+            return b;
+          }
+        }
         if (yes && left.kind != Kind::kExact) return left;
         if (no && right.kind != Kind::kExact) return right;
         auto other = right.bits;
