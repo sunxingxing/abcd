@@ -52,7 +52,8 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
     const auto site = fixup.offset / 4;
     if (fixup.offset % 4 || site >= flow.graph.size() ||
         !flow.graph[site].operation ||
-        flow.graph[site].operation->op != Op::kCall)
+        flow.graph[site].operation->op !=
+            (fixup.tail ? Op::kTailCall : Op::kCall))
       return Failure{static_cast<std::size_t>(fixup.offset),
                      "invalid_call_fixup", Stage::kControl};
   }
@@ -98,7 +99,10 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
       callee = find({domain, delta < 0 ? pc - magnitude : pc + magnitude});
     }
     if (!callee || !functions_[callee->index].refusal.empty())
-      return Failure{at, "unresolved_call_target", Stage::kControl};
+      return Failure{
+          at,
+          op.op == Op::kTailCall ? "external_target" : "unresolved_call_target",
+          Stage::kControl};
     point.target = callee->index;
     op.symbolic_pc = section != nullptr;
     op.value = section ? index : pc + 4;
@@ -128,7 +132,8 @@ Result CallIndex::Recover(std::size_t index) const {
         base = FunctionBase{id};
     } else if (fixed_)
       base = std::get<artifact::VirtualAddress>(fn.start);
-    if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base))
+    if (auto failure =
+            DecodeFlow(fn.code, target_.decode, frame.flow, base, fn.calls))
       return failure;
     if (auto failure = Resolve(id, frame.flow)) return failure;
     if (!frame.flow.calls.empty()) active.insert(id);

@@ -181,8 +181,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    const native::RegisterRoles& roles,
                                    State& state, bool* private_writes) {
   if (roles.size > 32) return "invalid_register_roles";
-  if (op.op == Op::kReturn) {
-    if (op.bits != 64 || op.left != roles.link) return "nonstandard_return";
+  if (op.op == Op::kReturn || op.op == Op::kTailCall) {
+    if (op.op == Op::kReturn && (op.bits != 64 || op.left != roles.link))
+      return "nonstandard_return";
     if (state.offset != 0) return "unbalanced_stack";
     if (state.dirty) return "unrestored_register";
     return {};

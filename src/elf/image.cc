@@ -71,6 +71,7 @@ struct Parser {
   std::map<Key, bool> mappings;
   struct Relocation {
     unsigned span = 0;
+    bool tail = false;
     std::optional<artifact::SectionOffset> call;
   };
   std::map<Key, Relocation> relocations;
@@ -115,6 +116,7 @@ struct Parser {
                                                                    : 8;
     auto& entry = relocations[{domain, address}];
     entry.call = entry.span ? std::nullopt : call;
+    entry.tail = type == 282;
     entry.span = std::max(entry.span, size);
   }
   bool has_dynamic = false;
@@ -260,7 +262,7 @@ struct Parser {
         if (Relative()) {
           Require(s.info && at < sections[s.info].size, "relocation_target");
           std::optional<artifact::SectionOffset> call;
-          if (type == 283 && s.type == 4 && !(at % 4) &&
+          if ((type == 282 || type == 283) && s.type == 4 && !(at % 4) &&
               Contains(sections[s.info].size, at, 4))
             call = LocalCall(symbols, info >> 32, r.Get(s.file + off + 16, 8));
           AddRelocation(s.info, at, type, call);
@@ -341,7 +343,7 @@ struct Parser {
           unresolved = true;
           break;
         }
-        f.calls.push_back({at - start, *fixup.call});
+        f.calls.push_back({at - start, *fixup.call, fixup.tail});
       }
       if (unresolved) {
         refuse("unresolved_relocation");

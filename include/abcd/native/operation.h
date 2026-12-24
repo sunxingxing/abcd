@@ -43,6 +43,7 @@ enum class Op {
   kAsr,
   kRor,
   kCall,
+  kTailCall,
   kBranch,
   kZero,
   kNonzero,
@@ -148,6 +149,8 @@ struct Point {
   std::optional<Operation> operation;
   std::size_t target = 0;
   bool label = false;
+  enum class Fixup : unsigned char { kNone, kCall, kTail };
+  Fixup fixup = Fixup::kNone;
   std::size_t leader = 0;
 };
 bool Branch(Op op);

@@ -22,8 +22,9 @@ struct FunctionBase {
 };
 using CodeBase =
     std::variant<std::monostate, artifact::VirtualAddress, FunctionBase>;
-std::optional<Failure> DecodeFlow(artifact::Bytes code, Decoder decode,
-                                  Flow& flow, CodeBase base = {});
+std::optional<Failure> DecodeFlow(
+    artifact::Bytes code, Decoder decode, Flow& flow, CodeBase base = {},
+    std::span<const artifact::DirectCallFixup> fixups = {});
 
 namespace detail {
 template <class Policy>
@@ -69,7 +70,7 @@ Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
               Policy::Transfer(operation, target.roles, state, &private_writes);
           !reason.empty())
         return Failure{i * 4, reason, artifact::Stage::kCallingConvention};
-      if (operation.op == Op::kReturn) break;
+      if (operation.op == Op::kReturn || operation.op == Op::kTailCall) break;
       if (Branch(operation.op)) {
         if (auto failure = enqueue(point.target, state)) return *failure;
         if (operation.op == Op::kBranch) break;
