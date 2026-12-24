@@ -162,7 +162,7 @@ struct Definition {
   // The first use indexes the original ordered operand occurrences.
   Id first_use = absent;
   bool flag_set = false, vector = false;
-  bool stack_delta : 1 = false;
+  bool address_delta : 1 = false;
   bool upper : 1 = false;
   std::uint8_t input_count =
       0;  // Explicit operands only, excluding prior NZCV.
@@ -585,12 +585,12 @@ class RegisterValues {
     }
   }
 
-  Id FrameValue(const Operation& op, Id source, Id block) {
+  Id AddressValue(const Operation& op, Id source, Id block) {
     const bool indexed = op.StackRegisterOffset();
     if (uses_.size() >= absent - static_cast<Id>(indexed))
       throw std::length_error("register use overflow");
     const auto result = Define({}, &op);
-    values_[result].stack_delta = op.op != Op::kCall;
+    values_[result].address_delta = op.op != Op::kCall;
     uses_.push_back({source, result});
     if (indexed) uses_.push_back({ReadValue(block, op.right), result});
     return result;
@@ -609,7 +609,7 @@ class RegisterValues {
         if ((flow_.track_bases || flow_.track_inputs) &&
             reg >= roles_.first_preserved &&
             reg <= roles_.last_preserved)
-          Slot(block, reg) = FrameValue(op, ReadValue(block, reg), block);
+          Slot(block, reg) = AddressValue(op, ReadValue(block, reg), block);
         else
           forget(reg);
       }
@@ -621,13 +621,13 @@ class RegisterValues {
         // The absolute stack pointer at method entry is unknown.
         if (op.flags) forget(flags);
         Slot(block, op.dst) =
-            FrameValue(op, ReadValue(block, stack_pointer), block);
+            AddressValue(op, ReadValue(block, stack_pointer), block);
         return;
       }
       if (op.op == Op::kSetStack) {
         // Rebase on the source's incoming definition, never on the old SP.
         Slot(block, stack_pointer) =
-            FrameValue(op, ReadValue(block, op.left), block);
+            AddressValue(op, ReadValue(block, op.left), block);
         return;
       }
       if (op.op == Op::kAdjustStack ||
@@ -636,11 +636,18 @@ class RegisterValues {
         Slot(block, stack_pointer) =
             op.memory.Indexed()
                 ? unknown
-                : FrameValue(op, ReadValue(block, stack_pointer), block);
+                : AddressValue(op, ReadValue(block, stack_pointer), block);
       }
     }
     if (op.PreservesRegisterFile() || op.AdjustsStack()) return;
-    if (op.memory.Writeback() && !op.memory.stack) forget(op.left);
+    if (op.memory.Writeback() && !op.memory.stack && tracked_.Has(op.left)) {
+      // The access observes the old base. Publish the translated definition
+      // only on the normal continuation. Register post-index remains opaque.
+      Slot(block, op.left) =
+          flow_.track_inputs && !op.memory.Indexed()
+              ? AddressValue(op, ReadValue(block, op.left), block)
+              : unknown;
+    }
     if (op.ConditionalStore()) forget(op.memory.status);
     if (op.op != Op::kStore &&
         (!op.GeneralData() || detail::TransfersBits(op.op))) {
@@ -695,12 +702,17 @@ class RegisterValues {
   // all operands on either notification, including loss of precision.
   Fact Evaluate(const Definition& node) const {
     const auto& op = *node.transform;
-    if (node.stack_delta || op.op == Op::kCall) {
+    if (node.address_delta || op.op == Op::kCall) {
       auto source = values_[uses_[node.first_use].definition].fact;
       if (source.kind == Kind::kPending) return {};
+      if (op.memory.Writeback() && !op.memory.stack) {
+        if (source.kind != Kind::kInput) return {0, Kind::kUnknown};
+        source.bits += static_cast<std::uint64_t>(op.displacement);
+        return source;
+      }
       if (source.kind == Kind::kInput && op.op == Op::kCall) return source;
       if (source.kind != Kind::kFrame) return {0, Kind::kUnknown};
-      if (node.stack_delta) {
+      if (node.address_delta) {
         auto delta = op.displacement;
         if (op.StackRegisterOffset()) {
           const auto index = values_[uses_[node.first_use + 1].definition].fact;

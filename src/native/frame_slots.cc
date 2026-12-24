@@ -4,8 +4,25 @@
 #include "abcd/native/control_layout.h"
 
 #include <algorithm>
+#include <bit>
+#include <utility>
 
 namespace abcd::native {
+namespace {
+// Input is sorted by start within one origin. Extend the frontier even
+// through rejected accesses so chained aliases invalidate the whole group.
+template <class Access>
+std::size_t OverlapEnd(std::span<const Access> uses, std::size_t first) {
+  auto end = uses[first].range.end;
+  auto next = first + 1;
+  while (next < uses.size() && uses[next].range.begin < end) {
+    end = std::max(end, uses[next].range.end);
+    ++next;
+  }
+  return next;
+}
+}  // namespace
+
 FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& roles,
                          std::vector<FrameAccess> accesses) {
   std::ranges::sort(accesses, {}, [](const FrameAccess& use) {
@@ -15,15 +32,11 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
   std::size_t kept = 0;
   for (std::size_t first = 0; first < accesses.size();) {
     const auto range = accesses[first].range;
-    auto end = range.end;
-    auto next = first;
+    const auto next = OverlapEnd<FrameAccess>(accesses, first);
     std::size_t loads = 0, stores = 0;
-    bool valid = end <= 0;
-    // Sweep the entire overlap component, including chained partial aliases.
-    // Rejected views must still block other interpretations of those bytes.
-    do {
-      const auto& use = accesses[next++];
-      end = std::max(end, use.range.end);
+    bool valid = range.end <= 0;
+    for (auto i = first; i < next; ++i) {
+      const auto& use = accesses[i];
       const auto& op = *graph[use.site].operation;
       const auto& access = op.memory;
       if (use.range.begin != range.begin || use.range.end != range.end ||
@@ -37,7 +50,7 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
         ++loads;
       else
         ++stores;
-    } while (next < accesses.size() && accesses[next].range.begin < end);
+    }
     if (valid && loads && stores) {
       plan.slots.push_back({range.begin,
                             static_cast<unsigned>(range.end - range.begin) * 8,
@@ -52,5 +65,78 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
     plan.accesses = std::move(accesses);
   }
   return plan;
+}
+
+void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
+                       bool derived) {
+  struct Access {
+    ir::MemoryRange range;
+    unsigned base;
+    bool scalar, load;
+  };
+  auto eligible = layout.addresses.Registers() & ~layout.addresses.indexed;
+  std::vector<Access> accesses;
+  auto observe = [&](const Operation& op, unsigned base, std::uint64_t delta) {
+    if (base >= 32 || !(eligible & (std::uint32_t{1} << base))) return;
+    const auto& memory = op.memory;
+    if (memory.mode != AddressMode::kPostIndex) delta += op.displacement;
+    const auto range = ir::MemoryRange::Project(
+        std::bit_cast<std::int64_t>(delta), op.TransferSequence());
+    if (!range) {
+      eligible &= ~(std::uint32_t{1} << base);
+      return;
+    }
+    const bool scalar = op.GeneralData() && !memory.pair && !memory.exclusive &&
+                        !memory.unprivileged_request &&
+                        memory.order == MemoryOrder::kPlain &&
+                        (op.op == Op::kLoad || op.op == Op::kStore);
+    accesses.push_back({*range, base, scalar, op.op == Op::kLoad});
+  };
+  if (derived) {
+    for (const auto& use : layout.address_uses) {
+      // A split index outside the ABI cannot be named, but can alias fields.
+      if (use.index.width)
+        eligible &= ~(std::uint32_t{1} << use.input);
+      else
+        observe(*graph[use.site].operation, use.input, use.displacement);
+    }
+  } else {
+    for (const auto& point : graph)
+      if (const auto& op = point.operation;
+          op && op->AccessesMemory() && op->ReadsAddressBase())
+        observe(*op, op->left, 0);
+  }
+  if (accesses.size() < 2 || !eligible) return;
+  std::ranges::sort(accesses, {}, [](const Access& use) {
+    return std::pair{use.base, use.range.begin};
+  });
+  auto& fields = layout.address_fields;
+  std::span<const Access> rest = accesses;
+  while (!rest.empty()) {
+    const auto base = rest.front().base;
+    const auto count = std::ranges::find_if(rest, [base](const Access& use) {
+      return use.base != base;
+    }) - rest.begin();
+    auto group = rest.first(count);
+    rest = rest.subspan(count);
+    if (count < 2 || !(eligible & (std::uint32_t{1} << base))) continue;
+    const auto before = fields.size();
+    while (!group.empty()) {
+      const auto next = OverlapEnd(group, 0);
+      const auto range = group.front().range;
+      bool valid = range.begin >= 0;
+      std::size_t loads = 0;
+      for (const auto& use : group.first(next)) {
+        valid &= use.scalar && use.range.begin == range.begin &&
+                 use.range.end == range.end;
+        loads += use.load;
+      }
+      if (valid)
+        fields.push_back({base, unsigned(range.end - range.begin) * 8,
+                          range.begin, loads, next - loads});
+      group = group.subspan(next);
+    }
+    if (fields.size() == before + 1) fields.pop_back();
+  }
 }
 }  // namespace abcd::native

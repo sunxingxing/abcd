@@ -49,6 +49,13 @@ struct AddressIndex {
   bool sign = false, subtract = false;
   bool operator==(const AddressIndex&) const = default;
 };
+// Distinct stable byte ranges relative to one entry value. These are
+// observations, not a declaration of object bounds or alias freedom.
+struct AddressField {
+  unsigned base, bits;
+  std::int64_t displacement;
+  std::size_t loads, stores;
+};
 struct IndexedAccess {
   std::size_t offset;
   std::int64_t displacement;
@@ -63,6 +70,7 @@ struct Source {
   std::vector<FrameSlot> frame_slots{};
   AddressInputs addresses{};
   std::vector<IndexedAccess> indexed_accesses{};
+  std::vector<AddressField> address_fields{};
 };
 using Result = std::variant<Source, Failure>;
 struct Description {
