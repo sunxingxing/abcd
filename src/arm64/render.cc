@@ -84,8 +84,31 @@ string PackedExpression(const Operation& op) {
   const auto shape = to_string(op.bits) + ", " + to_string(element);
   const auto sources = reg(op.left) + ", " + reg(op.right);
   const string half = op.upper_half ? "1" : "0";
+  if (op.immediate && (op.op == Op::kOr || op.op == Op::kAndNot))
+    return prefix + "MapLanes<" + shape + ">([](auto a) { return a " +
+           (op.op == Op::kOr ? "| " : "& ~") + Constant(op.value, 64) +
+           "; }, " + reg(op.left) + ");";
   string index;
   switch (op.op) {
+    case Op::kTableLookup:
+    case Op::kTableExtend:
+      return "abcd::native::LookupBytes<" + to_string(op.bits) + ", " +
+             to_string(op.register_count) +
+             (op.op == Op::kTableExtend ? ", true" : ", false") +
+             ">(s.vectors, " + to_string(op.dst) + ", " + to_string(op.left) +
+             ", " + to_string(op.right) + ");";
+    case Op::kSaturatingShift:
+    case Op::kSaturatingShiftToUnsigned:
+      return prefix + "MapLanes<" + shape + ">([&s](auto a" +
+             (op.immediate ? "" : ", auto b") +
+             ") { return abcd::native::SaturatingShift<" + to_string(element) +
+             (op.unsigned_integer ? ", true" : ", false") +
+             (op.op == Op::kSaturatingShiftToUnsigned ? ", true" : ", false") +
+             (op.round_shift ? ", true" : ", false") + ">(a, " +
+             (op.immediate ? to_string(op.distance)
+                           : "abcd::native::SignedShiftCount(b)") +
+             ", [&s] { s.fpsr |= 1u << 27; }); }, " +
+             (op.immediate ? reg(op.left) : sources) + ");";
     case Op::kBroadcast:
     case Op::kInsertLane:
     case Op::kExtractLane: {
@@ -107,6 +130,9 @@ string PackedExpression(const Operation& op) {
         return "abcd::native::InsertLane<" + to_string(element) + ">(" +
                reg(op.dst) + ", " + to_string(op.destination_lane) + ", " +
                operand + ");";
+      if (op.immediate)
+        return "abcd::native::BroadcastLane<" + shape + ">(" + reg(op.dst) +
+               ", " + Constant(op.value, 64) + ");";
       if (op.bits == element) return WriteVector(op.data_view, op.dst, operand);
       return "abcd::native::BroadcastLane<" + shape + ">(" + reg(op.dst) +
              ", " + operand + ");";
@@ -511,6 +537,29 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   string call = atomic ? "s.atomic" : load ? "s.load" : "s.store";
+  if (access.layout != native::StructureLayout::kNone) {
+    using native::StructureLayout;
+    const auto layout =
+        access.layout == StructureLayout::kContiguous    ? "kContiguous"
+        : access.layout == StructureLayout::kInterleaved ? "kInterleaved"
+        : access.layout == StructureLayout::kLane        ? "kLane"
+                                                         : "kReplicate";
+    call += order == artifact::ByteOrder::kLittle ? "_le" : "_be";
+    call += "<" + to_string(access.bits) + ">(" + base + " + offset";
+    if (!load) call += ", value";
+    call += access.stack ? ", true" : ", false";
+    call += tagged ? ", true)" : ", false)";
+    auto result =
+        "abcd::native::TransferStructure<" + to_string(op.bits) + ", " +
+        to_string(access.bits) + ", " + to_string(op.register_count) +
+        ", abcd::native::StructureLayout::" + layout +
+        (load ? ", true" : ", false") + ">(s.vectors, " + to_string(op.dst) +
+        ", " + to_string(load ? op.destination_lane : op.source_lane) +
+        ", [&s](unsigned offset" + (load ? ") { return " : ", auto value) { ") +
+        call + "; });";
+    if (access.Writeback()) result += "\n  " + base + " = " + adjusted + ";";
+    return result;
+  }
   if (access.exclusive) call += "_exclusive";
   if (access.pair) call += "_pair";
   using native::MemoryOrder;

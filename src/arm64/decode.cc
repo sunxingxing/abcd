@@ -248,6 +248,7 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     load.memory.mode = native::AddressMode::kLiteral;
     return load;
   }
+  if ((w & 0xbe000000u) == 0x0c000000u) return DecodeStructure(w, pc);
   if ((w & 0x9e000000u) == 0x0e000000u || (w & 0xdf000000u) == 0x5e000000u)
     return DecodeVector(w, pc, features);
   Operation op{Op::kNop, bits, d, n, m, a};
@@ -390,13 +391,7 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     if (w & (1u << 12)) {
       op.immediate = true;
       const unsigned imm = (w >> 13) & 255;
-      const unsigned fraction = op.bits == 64 ? 52 : op.bits == 16 ? 10 : 23;
-      const unsigned bias = op.bits == 64 ? 1023 : op.bits == 16 ? 15 : 127;
-      const unsigned exponent =
-          bias + ((imm >> 4) & 3) + ((imm & 64) ? 0 : 4) - 3;
-      op.value = (std::uint64_t{imm >> 7} << (op.bits - 1)) |
-                 (std::uint64_t{exponent} << fraction) |
-                 (std::uint64_t{imm & 15} << (fraction - 4));
+      op.value = ExpandFloatImmediate(imm, op.bits);
     } else
       op.left_view = RegisterView::kVectorLow;
     return op;

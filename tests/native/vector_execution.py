@@ -65,7 +65,10 @@ def shifts_and_copies():
             left = opcode in ("shl","sli")
             for amount in (0 if left else 1,width//2,width-1 if left else width):
                 yield f"{opcode} v0.{shape},v1.{shape},#{amount}"
-        for opcode in ("sshl","ushl","srshl","urshl"):
+        for opcode in ("sqshlu","sqshl","uqshl"):
+            for distance in (0,1,width-1):
+                yield f"{opcode} v0.{shape},v1.{shape},#{distance}"
+        for opcode in ("sshl","ushl","srshl","urshl","sqshl","uqshl","sqrshl","uqrshl"):
             for source in (0,2):
                 yield f"{opcode} v0.{shape},v1.{shape},v{source}.{shape}"
         yield f"fmov x0,d1\ndup v0.{shape},{reg}"
@@ -96,10 +99,34 @@ def floating_operations(shapes):
                 yield f"{opcode} v0.{shape},v{n}.{shape},v{m}.{shape}"
 
 
+def tables_and_constants():
+    for shape in ("8b","16b"):
+        for length in range(1,5):
+            table = ",".join(f"v{(31+i)%32}.16b" for i in range(length))
+            for index in (0,2):
+                for opcode in ("tbl","tbx"):
+                    yield f"mov v31.16b,v1.16b\n{opcode} v0.{shape},{{{table}}},v{index}.{shape}"
+        yield f"movi v0.{shape},#171"
+    for shape in ("4h","8h","2s","4s"):
+        for shift in range(0,16 if shape.endswith("h") else 32,8):
+            for op in ("movi","mvni","orr","bic"):
+                yield f"{op} v0.{shape},#165,lsl #{shift}"
+        if shape.endswith("s"):
+            for op in ("movi","mvni"):
+                for shift in (8,16):
+                    yield f"{op} v0.{shape},#165,msl #{shift}"
+    for dest in ("d0","v0.2d"):
+        yield f"movi {dest},#0xff0000ffff00ff00"
+    for shape in ("2s","4s","2d"):
+        for value in ("1.0","-0.125","31.0"):
+            yield f"fmov v0.{shape},#{value}"
+
+
 def compare():
-    forms = list(operations()) + list(shifts_and_copies()) + list(floating_operations(("2s","4s","2d")))
+    forms = list(tables_and_constants()) + list(operations()) + list(shifts_and_copies()) + list(floating_operations(("2s","4s","2d")))
     first_half = len(forms)
     forms.extend(floating_operations(("4h","8h")))
+    forms.extend(["fmov v0.4h,#-0.125","fmov v0.8h,#31.0"])
     cli.assemble("packed", "".join(cli.function(f"packed{i}", body+"\nret")
                                    for i, body in enumerate(forms)), "armv8.2-a+fp16")
     baseline = cli.export("packed.o", "baseline", 3)
@@ -125,6 +152,9 @@ def compare():
     for count in (-128,-65,-64,-33,-32,-17,-16,-9,-8,-1,0,1,8,16,32,64,127):
         shifted = (count & 255)*0x0101010101010101
         vectors.append((0,0,0x8080808080808080,0xffffffffffffffff,shifted,shifted))
+    for index in range(0,256,16):
+        lo,hi = struct.unpack("<2Q",bytes(range(index,index+16)))
+        vectors.append((0x1122334455667788,0x8877665544332211,1,2,lo,hi))
     # Signaling and quiet payloads in different pairs distinguish a tree
     # reduction from a left fold when selecting a NaN.
     vectors.append((0,0,0x7fc000027fc00001,0x7fc000047f800003,0,0))
@@ -221,6 +251,9 @@ int main() {
         "low_narrow_shift": ("sqrshrun v9.8b,v1.8h,#8", "preserved_register_modified"),
         "shift_neighbor": (".inst 0x0f085c20", "unknown_encoding"),
         "reserved_shift": (".inst 0x0f405420", "unknown_encoding"),
+        "reserved_double_immediate": (".inst 0x2f03f600", "unknown_encoding"),
+        "reserved_half_immediate": (".inst 0x6f03fe00", "unknown_encoding"),
+        "dirty_table": ("tbl v15.8b,{v1.16b},v2.8b", "preserved_register_modified"),
         "reserved_single": (".inst 0x0ee28420", "unknown_encoding"),
         "reserved_multiply": (".inst 0x4ee29c20", "unknown_encoding"),
         "reserved_max": (".inst 0x4ee26420", "unknown_encoding"),

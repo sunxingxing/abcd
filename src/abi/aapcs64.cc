@@ -167,7 +167,7 @@ std::string_view Locate(const native::Operation& op, Offset stack, Offset delta,
   if (!op.AccessesMemory() || (access.bits != 8 && access.bits != 16 &&
                                access.bits != 32 && access.bits != 64))
     return "unsupported_stack_access";
-  const auto span = (access.bits / 8) * (access.pair ? 2 : 1);
+  const auto span = op.TransferBytes();
   location.start =
       access.mode == native::AddressMode::kPostIndex ? stack : adjusted;
   const auto active =
@@ -221,8 +221,20 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     return (id >= 32 && id < 40) || id == roles.link ||
            (id >= roles.first_preserved && id <= roles.last_preserved);
   };
-  const auto full = access.stack && access.bits == 64 && op.bits == 64 &&
-                    location.start % 8 == 0;
+  const bool structure = access.layout != native::StructureLayout::kNone;
+  // Only contiguous doublewords prove the origin of a saved D register.
+  // For interleaved .2d transfers the low words precede the high words.
+  const auto full =
+      access.stack && access.bits == 64 && location.start % 8 == 0 &&
+      (structure ? op.data_view != native::RegisterView::kVectorHigh
+                 : op.bits == 64);
+  const unsigned stride = access.layout == native::StructureLayout::kContiguous
+                              ? op.bits / 8
+                              : access.bits / 8;
+  const auto data_register = [&](unsigned i) {
+    return data_id(i ? (op.dst + i) % 32 : op.dst);
+  };
+  const unsigned count = structure ? op.register_count : 1;
   auto write = [&](unsigned id, Offset from, bool reload) -> std::string_view {
     if (id == roles.platform) return "platform_register_modified";
     if (!protected_id(id)) return {};
@@ -270,7 +282,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       };
       // Neither a computed value nor a conditional write establishes a save.
       if (!atomic && !op.ConditionalStore()) {
-        save(data_id(op.dst), location.start);
+        for (unsigned i = 0; i < count; ++i)
+          save(data_register(i), location.start + i * stride);
         if (access.pair)
           save(data_id(access.second), location.start + access.bits / 8);
       }
@@ -280,9 +293,11 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (auto error = write(access.status, 0, false); !error.empty())
       return error;
   } else if (op.op != Op::kStore && op.op != Op::kAdjustStack) {
-    if (auto error = write(data_id(op.dst), location.start, op.op == Op::kLoad);
-        !error.empty())
-      return error;
+    for (unsigned i = 0; i < count; ++i)
+      if (auto error = write(data_register(i), location.start + i * stride,
+                             op.op == Op::kLoad);
+          !error.empty())
+        return error;
     if (access.pair) {
       if (auto error =
               write(data_id(access.second), location.start + access.bits / 8,
