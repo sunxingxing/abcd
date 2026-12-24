@@ -24,6 +24,25 @@ def assemble(name, program, arch="armv8-a"):
     call("ccache", "aarch64-linux-gnu-gcc", "-Wa,-march=" + arch, "-c", name + ".S", "-o", name + ".o")
 
 
+def check_assembler(cases, architecture):
+    # Keep .inst coverage on older toolchains. If the assembler advertises
+    # the feature, every mnemonic must independently produce the exact probe word.
+    assembler = "aarch64-linux-gnu-as"
+    arch = "-march="+architecture
+    (root/"empty.s").write_text(".text\n")
+    support = subprocess.run([assembler, arch, "empty.s", "-o", "empty.o"],
+                             cwd=root, capture_output=True)
+    if support.returncode:
+        print(architecture, "assembler cross-check unavailable", support.stderr.decode())
+        return
+    (root/"cross.s").write_text(".text\n" + "".join(asm+"\n" for _, asm, *_ in cases))
+    call(assembler, arch, "cross.s", "-o", "cross.o")
+    call("aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", "cross.o", "cross.bin")
+    words = struct.unpack(f"<{len(cases)}I", (root/"cross.bin").read_bytes())
+    for (word, asm, *_), ref in zip(cases, words):
+        assert word == ref, (asm, hex(word), hex(ref))
+
+
 def function(name, body):
     return f".text\n.global {name}\n.type {name}, %function\n{name}:\n{body}\n.size {name}, .-{name}\n"
 

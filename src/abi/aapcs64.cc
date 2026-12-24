@@ -435,7 +435,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   if (op.ConditionalStore()) {
     if (auto error = write(access.status, 0, false); !error.empty())
       return error;
-  } else if (op.op != Op::kStore && !op.AdjustsStack()) {
+  } else if (!op.NoDataResult() && !op.AdjustsStack()) {
     for (unsigned i = 0; i < count; ++i)
       if (auto error =
               write(data_register(i), slot + i * stride, op.op == Op::kLoad);

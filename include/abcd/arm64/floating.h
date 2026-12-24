@@ -69,11 +69,14 @@ unsigned Estimate(unsigned index) {
 }
 
 // Floating values stay in their original encoding, including NaN payloads.
-template <unsigned Bits>
+template <unsigned Bits, bool BFloat = false>
 struct ScalarFloat {
+  static_assert(!BFloat || Bits == 16);
   static_assert(Bits == 16 || Bits == 32 || Bits == 64);
   using Word = std::uint64_t;
-  static constexpr unsigned fraction = Bits == 16 ? 10 : Bits == 32 ? 23 : 52;
+  static constexpr unsigned fraction =
+      BFloat ? 7 : Bits == 16 ? 10 : Bits == 32 ? 23 : 52;
+  static constexpr unsigned flush = Bits == 16 && !BFloat ? 19 : 24;
   static constexpr Word sign = Word{1} << (Bits - 1);
   static constexpr Word magnitude = sign - 1;
   static constexpr Word quiet = Word{1} << (fraction - 1);
@@ -96,7 +99,6 @@ struct ScalarFloat {
   template <class State>
   static Word Unpack(State& s, Word value) {
     value &= sign | magnitude;
-    constexpr unsigned flush = Bits == 16 ? 19 : 24;
     if ((s.fpcr & (1u << flush)) && (value & magnitude) &&
         !(value & infinity)) {
       if constexpr (Bits != 16) Raise(s, 1u << 7);
@@ -161,7 +163,7 @@ struct ScalarFloat {
     const unsigned mode = odd ? 3 : (s.fpcr >> 22) & 3;
     const bool away = (mode == 1 && !polarity) || (mode == 2 && polarity);
     if (exponent < minimum) {
-      if (!half_conversion && (s.fpcr & (1u << (Bits == 16 ? 19 : 24)))) {
+      if (!half_conversion && (s.fpcr & (1u << flush))) {
         s.fpsr |= 8;
         return polarity;
       }
@@ -575,6 +577,33 @@ FloatOrder CompareValues(State& s, std::uint64_t a, std::uint64_t b,
   return Format::Less(a, b) ? FloatOrder::kLess : FloatOrder::kGreater;
 }
 }  // namespace detail
+
+// The memory implementation invokes this pure transform inside the atomic
+// transaction. An exclusive retry must never publish floating exceptions.
+enum class FloatUpdate { Add, Max, Min, MaxNumber, MinNumber };
+
+template <unsigned Bits, bool BFloat>
+struct AtomicFloatUpdate {
+  FloatUpdate action;
+  std::uint64_t fpcr;
+
+  std::uint64_t operator()(std::uint64_t old, std::uint64_t input) const {
+    using Format = detail::ScalarFloat<Bits, BFloat>;
+    // MemAtomicFP forces default NaNs, disables alternative handling and
+    // treats input flush as flush-to-zero. Retain rounding and FZ16.
+    struct Local {
+      std::uint64_t fpcr;
+      unsigned fpsr = 0;
+      void fp_trap(unsigned) { std::terminate(); }
+    } state{(fpcr & ((3u << 22) | (1u << 24) | (1u << 19))) |
+            (1u << 25) | ((fpcr & 1u) << 24)};
+    if (action == FloatUpdate::Add)
+      return Format::Add(state, old, input, false);
+    const bool minimum = action == FloatUpdate::Min || action == FloatUpdate::MinNumber;
+    const bool number = action == FloatUpdate::MaxNumber || action == FloatUpdate::MinNumber;
+    return Format::Extremum(state, old, input, minimum, number);
+  }
+};
 
 template <unsigned Bits, class State>
 void CompareFloat(State& s, std::uint64_t a, std::uint64_t b,

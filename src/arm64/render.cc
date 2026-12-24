@@ -1046,7 +1046,16 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     call += FieldAddress(*field);
   else
     call += post ? base : adjusted;
-  if (atomic) {
+  if (atomic && !op.GeneralData()) {
+    constexpr const char* updates[]{"Add", "Max", "Min", "MaxNumber", "MinNumber"};
+    const bool bfloat = access.action >= native::AtomicAction::kBFloatAdd;
+    const auto first = bfloat ? native::AtomicAction::kBFloatAdd
+                              : native::AtomicAction::kFloatAdd;
+    const auto index = static_cast<unsigned>(access.action) - static_cast<unsigned>(first);
+    call += ", abcd::arm64::AtomicFloatUpdate<" + to_string(access.bits) +
+            (bfloat ? ", true>" : ", false>") + "{abcd::arm64::FloatUpdate::" +
+            updates[index] + ", s.fpcr}, " + ReadBits(op.data_view, op.right, op.bits);
+  } else if (atomic) {
     constexpr const char* actions[] = {
         "Add",       "Clear",          "Xor",         "Set",
         "SignedMax", "SignedMin",      "UnsignedMax", "UnsignedMin",
@@ -1086,7 +1095,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       statement += "\n    " + assign(access.second, "pair[1]");
     statement += "\n  }";
   } else
-    statement = load ? assign(op.dst, call) : call + ";";
+    statement = load && !access.discard_result ? assign(op.dst, call) : call + ";";
   // Keep the faulting access before writeback. Aliasing a writeback
   // register with a transfer register was ruled out by the decoder.
   if (access.Writeback()) statement += "\n  " + writeback() + " = " + adjusted + ";";

@@ -122,6 +122,8 @@ PROBES = {
     "packed.o.le": "native_vector_execution_test",
     "mixed.o.le": "native_floating_execution_test",
     "floating.o.le": "native_floating_execution_test",
+    "lsfe.o.le": "native_memory_execution_test",
+    "lsfe.o.be": "native_memory_execution_test",
     "lsui.o.le": "native_memory_execution_test",
     "lsui.o.be": "native_memory_execution_test",
     "memory.o.le": "native_memory_execution_test",
@@ -294,7 +296,8 @@ def link_probes(rows, patterns, directory):
             word = case["word"]
             require(0 <= word < 2**32 and case["executions"] > 0, case)
             require(obj.endswith("." + case["byte_order"]), case)
-            callback = obj in ("lsui.o.le", "lsui.o.be")
+            floating_atomic = obj in ("lsfe.o.le", "lsfe.o.be")
+            callback = floating_atomic or obj in ("lsui.o.le", "lsui.o.be")
             sequence = obj == "mixed.o.le"
             allowed = (("callback",) if callback else ("qemu_sequence",) if sequence
                        else ("qemu", "integer_model"))
@@ -326,7 +329,9 @@ def link_probes(rows, patterns, directory):
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
             if callback:
-                require("FEAT_LSUI" in rows[name]["features"], (name, case))
+                features = rows[name]["features"]
+                require(features == "FEAT_LSFE" if floating_atomic else "FEAT_LSUI" in features,
+                        (name, case))
                 case["scope"] = "host_callback"
             elif sequence:
                 require(rows[name]["features"] == "FEAT_FPRCVT", (name, case))
@@ -374,6 +379,22 @@ def check_mixed_conversions(rows):
         require(len(probes) == 2 and {p["word"] & 1023 for p in probes} == {31, 1023}
                 and all(p["disabled"] == "requires_fprcvt" for p in probes),
                 ("mixed conversion alias or gate", name))
+
+
+def check_floating_atomics(rows):
+    expected = {k for k, row in rows.items() if row["features"] == "FEAT_LSFE"}
+    require(len(expected) == 120, ("LSFE inventory", len(expected)))
+    for name in sorted(expected):
+        modes = defaultdict(list)
+        for probe in rows[name].get("probes", []):
+            if probe["oracle"] == "callback":
+                require(probe["disabled"] == "requires_lsfe" and probe["executions"] == 4625,
+                        ("LSFE gate and fault checks", name))
+                modes[probe["byte_order"]].append(probe["word"])
+        dest = 31 if rows[name]["mnemonic"].startswith("ST") else 0
+        require(len(modes["le"]) == 2 and sorted(modes["le"]) == sorted(modes["be"]) and
+                {(word >> 16 & 31, word & 31) for word in modes["le"]} == {(1, dest), (31, 31)},
+                ("LSFE register and byte order coverage", name, modes))
 
 
 def check_unprivileged_transfers(rows):
@@ -470,6 +491,7 @@ if __name__ == "__main__":
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
             check_unprivileged_transfers(rows)
+            check_floating_atomics(rows)
             check_atomic_pairs(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)

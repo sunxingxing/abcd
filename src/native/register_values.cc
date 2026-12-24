@@ -642,7 +642,7 @@ class RegisterValues {
               : unknown;
     }
     if (op.ConditionalStore()) forget(op.memory.status);
-    if (op.op != Op::kStore &&
+    if (!op.NoDataResult() &&
         (!op.GeneralData() || detail::TransfersBits(op.op))) {
       if (tracked_.vectors || (op.GeneralData() && tracked_.Has(op.dst)))
         WriteVector(block, op);
@@ -650,7 +650,7 @@ class RegisterValues {
       return;
     }
     const bool writes_flags = op.flags && tracked_.Has(flags);
-    const bool writes_data = op.GeneralData() && op.op != Op::kStore;
+    const bool writes_data = op.GeneralData() && !op.NoDataResult();
     if (writes_data && op.memory.pair) forget(op.memory.second);
     const bool writes_dst =
         writes_data && op.dst < roles_.size && tracked_.Has(op.dst);

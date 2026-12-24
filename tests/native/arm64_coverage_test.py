@@ -214,6 +214,30 @@ class Coverage(unittest.TestCase):
             with patch.dict(rows["access"], features="FEAT_LSE"), self.assertRaises(ValueError):
                 link()
 
+        with patch.object(matrix, "PROBES", {"lsfe.o.le": "test"}), \
+                patch.dict(rows["access"], features="FEAT_LSFE", probes=[]), \
+                patch.dict(probes[0], disabled="requires_lsfe"):
+            evidence, gaps = link()
+            self.assertFalse(gaps)
+            self.assertNotIn("execution", evidence["access"])
+            self.assertEqual(rows["access"]["probes"][0]["scope"], "host_callback")
+            with patch.dict(rows["access"], features="FEAT_LSUI"), self.assertRaises(ValueError):
+                link()
+
+    def test_lsfe_requires_both_register_cases_and_byte_orders(self):
+        modes = [dict(oracle="callback", byte_order=order, word=word,
+                      executions=4625, disabled="requires_lsfe")
+                 for order in ("le", "be") for word in (1 << 16, (31 << 16) | 31)]
+        rows = {i: dict(features="FEAT_LSFE", probes=modes, mnemonic="LDFADD")
+                for i in range(120)}
+        matrix.check_floating_atomics(rows)
+        for change in (dict(oracle="qemu"), dict(byte_order="be"), dict(word=1 << 16),
+                       dict(disabled="requires_lsui"), dict(executions=4624)):
+            with patch.dict(modes[1], change), self.assertRaises(ValueError):
+                matrix.check_floating_atomics(rows)
+        with patch.dict(rows[0], mnemonic="STFADD"), self.assertRaises(ValueError):
+            matrix.check_floating_atomics(rows)
+
     def test_lsui_requires_matching_forms_and_faults(self):
         modes = [dict(oracle="callback", byte_order=order, word=1,
                       executions=2, disabled="requires_lsui") for order in ("le", "be")]
