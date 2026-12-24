@@ -3,9 +3,12 @@
 
 #pragma once
 
+#include <bit>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 
 #include "abcd/native/operation.h"
 
@@ -42,6 +45,32 @@ struct ScalarTransfer {
         return ScalarTransfer{};
       case Op::kInsert:
         return ScalarTransfer{op.dst, 0, 1};
+      case Op::kClz:
+      case Op::kCtz:
+      case Op::kCountLeadingSign:
+      case Op::kPopcount:
+      case Op::kAbs:
+      case Op::kRev:
+      case Op::kReverse16:
+      case Op::kReverse32:
+      case Op::kRbit:
+        if (op.left >= roles.size) return {};
+        return ScalarTransfer{op.left, 0, 1};
+      case Op::kExtractPair:
+        if (op.value >= op.bits || op.right >= roles.size) return {};
+        // Extracting at bit zero reads only the low register.
+        if (!op.value) return ScalarTransfer{op.right, 0, 1};
+        [[fallthrough]];
+      case Op::kLsl:
+      case Op::kLsr:
+      case Op::kAsr:
+      case Op::kRor:
+      case Op::kUDiv:
+      case Op::kSDiv:
+      case Op::kMaxSigned:
+      case Op::kMaxUnsigned:
+      case Op::kMinSigned:
+      case Op::kMinUnsigned:
       case Op::kAdd:
       case Op::kSub:
       case Op::kOr:
@@ -104,6 +133,70 @@ struct ScalarTransfer {
     return right;
   }
 
+  // Truncate both inputs before interpreting sign or reducing the shift.
+  // Keep wrapping arithmetic unsigned, including abs(INT_MIN).
+  template <class Word>
+  static Word WordOperation(const Operation& op, Word a, Word b) {
+    using Signed = std::make_signed_t<Word>;
+    constexpr unsigned bits = std::numeric_limits<Word>::digits;
+    const auto x = std::bit_cast<Signed>(a), y = std::bit_cast<Signed>(b);
+    const unsigned shift = b & (bits - 1);
+    switch (op.op) {
+      case Op::kLsl:
+        return a << shift;
+      case Op::kLsr:
+        return a >> shift;
+      case Op::kAsr:
+        return static_cast<Word>(x >> shift);
+      case Op::kRor:
+        return std::rotr(a, static_cast<int>(shift));
+      case Op::kExtractPair:
+        return op.value ? (a << (bits - op.value)) | (b >> op.value) : a;
+      case Op::kUDiv:
+        return b ? a / b : 0;
+      case Op::kSDiv:
+        if (!y) return 0;
+        if (y == -1) return Word{0} - a;
+        return static_cast<Word>(x / y);
+      case Op::kMaxSigned:
+        return x > y ? a : b;
+      case Op::kMaxUnsigned:
+        return a > b ? a : b;
+      case Op::kMinSigned:
+        return x < y ? a : b;
+      case Op::kMinUnsigned:
+        return a < b ? a : b;
+      case Op::kClz:
+        return std::countl_zero(a);
+      case Op::kCtz:
+        return std::countr_zero(a);
+      case Op::kCountLeadingSign:
+        return (x < 0 ? std::countl_one(a) : std::countl_zero(a)) - 1;
+      case Op::kPopcount:
+        return std::popcount(a);
+      case Op::kAbs:
+        return x < 0 ? Word{0} - a : a;
+      case Op::kRbit:
+      case Op::kReverse16:
+      case Op::kReverse32:
+      case Op::kRev: {
+        const unsigned group = op.op == Op::kReverse16   ? 16
+                               : op.op == Op::kReverse32 ? 32
+                                                         : bits;
+        // Swap progressively larger adjacent fields up to the group width.
+        for (unsigned half = op.op == Op::kRbit ? 1u : 8u; half < group;
+             half *= 2) {
+          const Word low =
+              std::numeric_limits<Word>::max() / ((Word{1} << half) + 1);
+          a = ((a & low) << half) | ((a >> half) & low);
+        }
+        return a;
+      }
+      default:
+        throw std::logic_error("invalid scalar transfer");
+    }
+  }
+
   static std::uint64_t Evaluate(const Operation& op, std::uint64_t left,
                                 std::uint64_t right) {
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
@@ -142,7 +235,10 @@ struct ScalarTransfer {
       case Op::kXorNot:
         return (left ^ ~right) & mask;
       default:
-        throw std::logic_error("invalid scalar transfer");
+        return op.bits == 32 ? WordOperation<std::uint32_t>(
+                                   op, static_cast<std::uint32_t>(left),
+                                   static_cast<std::uint32_t>(right))
+                             : WordOperation(op, left, right);
     }
   }
 };

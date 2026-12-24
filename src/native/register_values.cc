@@ -146,6 +146,7 @@ struct Definition {
   Id first_use = absent;
   bool flag_set = false, vector = false;
   bool stack_delta = false;
+  bool binary = false;  // Explicit operands only, excluding prior NZCV.
   const Operation* transform = nullptr;
 };
 struct Incoming {
@@ -275,7 +276,7 @@ class RegisterValues {
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
     values_.push_back({fact, static_cast<Id>(uses_.size()), flag_set, vector,
-                       false, transform});
+                       false, false, transform});
     return id;
   }
 
@@ -476,6 +477,7 @@ class RegisterValues {
       if (uses_.size() > absent - transfer->count - (prior != absent))
         throw std::length_error("register use overflow");
       const auto result = Define({}, &op, flag_set);
+      values_[result].binary = right != absent;
       if (left != absent) uses_.push_back({left, result});
       if (right != absent) uses_.push_back({right, result});
       if (prior != absent) uses_.push_back({prior, result});
@@ -551,9 +553,7 @@ class RegisterValues {
     const auto left = input(0);
     if (left.kind == Kind::kRelative || left.kind == Kind::kFrame)
       return {ScalarTransfer::Evaluate(op, left.bits, 0), left.kind};
-    const bool binary = ScalarTransfer::BitFieldTransfer(op.op)
-                            ? ScalarTransfer::ReadsOldField(op)
-                            : !op.immediate && op.op != Op::kInsert;
+    const bool binary = node.binary;
     const auto right = binary ? input(1) : Fact{op.value, Kind::kExact};
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
     bool yes = true, no = false;
