@@ -67,10 +67,13 @@ struct RegisterTargets {
   }
 };
 
-std::optional<Failure> ProveRegisterTargets(Flow& flow, std::uint64_t start,
-                                            const CodeBase& base,
-                                            artifact::Bytes code,
-                                            const Target& target) {
+}  // namespace
+
+std::optional<Failure> detail::ProveRegisterTargets(Flow& flow,
+                                                    std::uint64_t start,
+                                                    const CodeBase& base,
+                                                    artifact::Bytes code,
+                                                    const Target& target) {
   const bool fixed = std::holds_alternative<artifact::VirtualAddress>(base);
   const auto& roles = target.roles;
   std::vector<std::size_t> splits;
@@ -151,6 +154,7 @@ std::optional<Failure> ProveRegisterTargets(Flow& flow, std::uint64_t start,
   if (!flow.has_exit) return Failure{0, "no_proven_return", Stage::kControl};
   return {};
 }
+namespace {
 // Only recursive components need a second reachability question. A call
 // can reach its continuation once its target has some finite return path.
 // This is a structural witness, not a termination claim for all inputs.
@@ -331,8 +335,8 @@ Result CallIndex::Recover(std::size_t index) const {
       if (std::holds_alternative<std::monostate>(base) ||
           fn.code.size() > UINT64_MAX - start)
         return Failure{0, "unverified_call_address", Stage::kControl};
-      if (auto failure =
-              ProveRegisterTargets(frame.flow, start, base, fn.code, target_))
+      if (auto failure = detail::ProveRegisterTargets(frame.flow, start, base,
+                                                      fn.code, target_))
         return failure;
     }
     if (auto failure = Resolve(id, frame.flow)) return failure;

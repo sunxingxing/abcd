@@ -481,6 +481,56 @@ ret
     print("PIE entry differential:",prefix,"interpreter, sectionless, rebasing and relocation checks")
 
 
+def register_entry_ranges(big):
+    prefix = "reg-entry-be" if big else "reg-entry-le"
+    program = """.text
+.global _start
+.type _start,%function
+_start:
+str x30,[sp,#-16]!
+adr x9,helper
+{transfer}
+ldr x30,[sp],#16
+ret
+.size _start,.-_start
+.balign 64
+.type helper,%function
+helper:
+add x0,x0,#5
+ret
+.size helper,.-helper
+"""
+    cases = [
+        ("join","cbz x0,1f\nadr x9,helper\n1: blr x9","register_call"),
+        ("copy","mov x10,x9\nblr x10","register_call"),
+        ("mixed","blr x9\nbl helper","direct_call"),
+        ("disagree","cbz x0,1f\nadr x9,helper+4\n1: blr x9",None),
+        ("withdraw","1: cbz x0,2f\nadr x9,helper+4\nb 1b\n2: blr x9",None),
+        ("clobber","bl helper\nblr x9",None),
+        ("inside","adr x9,_start+8\nblr x9",None),
+        ("outside","adr x9,_start+4096\nblr x9",None),
+        ("unaligned","add x9,x9,#1\nblr x9",None),
+    ]
+    for tag,transfer,evidence in cases:
+        path = prefix+"-"+tag
+        (cli.root/"reg.S").write_text(program.format(transfer=transfer))
+        cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
+                 "-c","reg.S","-o","reg.o")
+        link = ["aarch64-linux-gnu-ld","-EB" if big else "-EL","--no-eh-frame-hdr","-o",path,"reg.o"]
+        if evidence:
+            cli.call(*link)
+            rows = cli.export(path,path+"-full")
+            expected = [(cli.root/(path+"-full")/r["source"]).read_bytes() for r in rows]
+        cli.call(*link,"-s")
+        if not evidence:
+            assert not cli.export(path,path+"-out",3)
+            continue
+        rows = cli.export(path,path+"-out")
+        assert [r["evidence"] for r in rows]==["entry",evidence],rows
+        assert [(cli.root/(path+"-out")/r["source"]).read_bytes() for r in rows]==expected
+    print("Register entry differential:",prefix,"joins, clobbers, backedges and ownership")
+
+
 def entry_ranges(big):
     order = ">" if big else "<"
     prefix = "entry-be" if big else "entry-le"
@@ -864,16 +914,15 @@ inner:
         if name=="pie":
             recovered=source
             outer,inner=[r["va"] for r in rows]
-    if not register_call:
-        # Select the guest's returning outer function as discovery root.
-        # Keep the original guest harness for the execution oracle.
-        cli.call("aarch64-linux-gnu-ld","-pie","--no-dynamic-linker","--no-relax",
-                 "-e","outer","-s","rebased.o","-o","pie-entry")
-        rows = cli.export("pie-entry","pie-entry-out")
-        assert [(r["va"],r["evidence"]) for r in rows]==[(outer,"entry"),(inner,"direct_call")]
-        discovered = "\n".join((cli.root/"pie-entry-out"/r["source"]).read_text() for r in rows)
-        assert discovered == recovered
-        recovered = discovered
+    # Select the guest's returning outer function as discovery root.
+    # Keep the original guest harness for the execution oracle.
+    cli.call("aarch64-linux-gnu-ld","-pie","--no-dynamic-linker","--no-relax",
+             "-e","outer","-s","rebased.o","-o","pie-entry")
+    rows = cli.export("pie-entry","pie-entry-out")
+    assert [(r["va"],r["evidence"]) for r in rows]==[(outer,"entry"),(inner,"register_call" if register_call else "direct_call")]
+    discovered = "\n".join((cli.root/"pie-entry-out"/r["source"]).read_text() for r in rows)
+    assert discovered == recovered
+    recovered = discovered
     host="""#include <cstdlib>
 #include <cstdio>
 using u64=unsigned long long;
@@ -1156,6 +1205,8 @@ if __name__ == "__main__":
         cli.root = Path(work)
         pie_entry_ranges(False)
         pie_entry_ranges(True)
+        register_entry_ranges(False)
+        register_entry_ranges(True)
         entry_ranges(False)
         entry_ranges(True)
         frame_ranges(False)

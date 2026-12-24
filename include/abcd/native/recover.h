@@ -20,12 +20,6 @@ struct Flow {
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };
-// Recover only closed, disjoint instruction ranges rooted in a known entry.
-std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
-                                                  std::uint64_t base,
-                                                  std::uint64_t entry,
-                                                  Decoder decode);
-
 struct FunctionBase {
   std::size_t index;
 };
@@ -37,6 +31,11 @@ std::optional<Failure> DecodeFlow(
     std::span<const artifact::DataRange> embedded_data = {});
 
 namespace detail {
+std::optional<Failure> ProveRegisterTargets(Flow& flow, std::uint64_t start,
+                                            const CodeBase& base,
+                                            artifact::Bytes code,
+                                            const Target& target);
+
 // Extend only the newly reachable portion. Existing instruction slots never
 // move. Record splits so the original fallthrough is not lost at a new join.
 std::optional<Failure> ExtendFlow(artifact::Bytes code, Decoder decode,
@@ -150,6 +149,13 @@ Result Recover(artifact::Bytes code, const Target& target) {
 
 // Owned by a single backend with a fixed image, decoder and calling convention.
 enum class AddressModel { kSections, kFixed, kRebased };
+// Recover only closed, disjoint instruction ranges rooted in a known entry.
+std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
+                                                  std::uint64_t base,
+                                                  std::uint64_t entry,
+                                                  const Target& target,
+                                                  AddressModel model);
+
 class CallIndex {
  public:
   using Solver = Result (*)(const Flow&, const Target&, bool&);

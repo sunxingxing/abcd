@@ -83,6 +83,8 @@ std::optional<int> TryNative(const corpus::AbcFile& file,
             row["evidence"] = "entry";
           else if (f.evidence == artifact::Evidence::kDirectCall)
             row["evidence"] = "direct_call";
+          else if (f.evidence == artifact::Evidence::kRegisterCall)
+            row["evidence"] = "register_call";
           if (const auto* rel =
                   std::get_if<artifact::SectionOffset>(&f.start)) {
             row["section"] = rel->section;

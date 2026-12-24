@@ -60,9 +60,15 @@ class ElfFactory final : public FrontendFactory {
     if (profile.empty()) profile = "arm64";
     const auto decode = arm64::SelectDecoder(profile);
     if (!decode) return Failure{0, "unsupported_profile", Stage::kFormat};
+    const native::Target target{*decode, arm64::kRegisters, arm64::Render,
+                                object.image.data_order};
+    const auto model =
+        object.kind == elf::Kind::kExecutable ? native::AddressModel::kFixed
+        : object.kind == elf::Kind::kShared   ? native::AddressModel::kRebased
+                                              : native::AddressModel::kSections;
     if (!object.entry_code.empty())
       object.image.functions = native::DiscoverFunctions(
-          object.entry_code, object.code_base, object.entry, *decode);
+          object.entry_code, object.code_base, object.entry, target, model);
     const NativeBackend<abi::Aapcs64> backend(
         object.image,
         {Format(), "arm64",
@@ -70,10 +76,7 @@ class ElfFactory final : public FrontendFactory {
                                    : "entry_control_flow",
          profile, 64, static_cast<unsigned>(object.kind),
          object.image.data_order, object.entry},
-        {*decode, arm64::kRegisters, arm64::Render, object.image.data_order},
-        object.kind == elf::Kind::kExecutable ? native::AddressModel::kFixed
-        : object.kind == elf::Kind::kShared   ? native::AddressModel::kRebased
-                                            : native::AddressModel::kSections);
+        target, model);
     return visitor(backend);
   }
 };

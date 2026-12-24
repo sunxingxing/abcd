@@ -24,13 +24,29 @@ Decoded DecodeWord(artifact::Bytes code, std::size_t at, Decoder decode) {
 std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
                                                   std::uint64_t base,
                                                   std::uint64_t entry,
-                                                  Decoder decode) {
-  if (entry < base || entry % 4 || base % 4 ||
-      code.size() > UINT64_MAX - base || entry - base >= code.size())
+                                                  const Target& machine,
+                                                  AddressModel model) {
+  if (model == AddressModel::kSections || entry < base || entry % 4 ||
+      base % 4 || code.size() > UINT64_MAX - base ||
+      entry - base >= code.size())
     return {};
   const auto root = static_cast<std::size_t>(entry - base);
-  std::map<std::size_t, std::size_t> extents{{root, 0}};
-  std::vector<std::size_t> seeds{root}, work;
+  using artifact::Evidence;
+  struct Extent {
+    Evidence evidence;
+    std::size_t size = 0;
+  };
+  std::map<std::size_t, Extent> extents;
+  std::vector<std::size_t> seeds, work;
+  auto seed = [&](std::size_t at, Evidence evidence) {
+    auto [it, fresh] = extents.emplace(at, Extent{evidence});
+    if (fresh)
+      seeds.push_back(at);
+    else if (it->second.evidence == Evidence::kRegisterCall &&
+             evidence == Evidence::kDirectCall)
+      it->second.evidence = evidence;
+  };
+  seed(root, Evidence::kEntry);
   // One owner per reachable instruction. A call into the interior, shared
   // suffix or second entry invalidates the tentative partition as a whole.
   std::map<std::size_t, std::size_t> owners;
@@ -39,7 +55,7 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
     seeds.pop_back();
     work.push_back(start);
     std::size_t end = start, count = 0;
-    bool returns = false;
+    bool returns = false, indirect_calls = false;
     while (!work.empty()) {
       const auto at = work.back();
       work.pop_back();
@@ -49,16 +65,21 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
         if (it->second != start) return {};
         continue;
       }
-      const auto instruction = DecodeWord(code, at, decode);
+      const auto instruction = DecodeWord(code, at, machine.decode);
       const auto* op = std::get_if<Operation>(&instruction);
-      if (!op || op->register_target) return {};
+      if (!op) return {};
       end = std::max(end, at + 4);
       ++count;
       if (op->op == Op::kReturn) {
         returns = true;
         continue;
       }
-      if (Branch(op->op) || op->op == Op::kCall) {
+      if (op->register_target) {
+        // A call preserves the local fallthrough. Its target is not a
+        // discovery seed until all incoming paths agree, including loops.
+        if (op->op != Op::kCall) return {};
+        indirect_calls = true;
+      } else if (Branch(op->op) || op->op == Op::kCall) {
         const auto d = op->displacement;
         const auto magnitude = d < 0 ? 0 - std::uint64_t(d) : std::uint64_t(d);
         if (d % 4 || (d < 0 ? magnitude > at : magnitude >= code.size() - at))
@@ -66,7 +87,7 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
         const auto target =
             static_cast<std::size_t>(d < 0 ? at - magnitude : at + magnitude);
         if (op->op == Op::kCall) {
-          if (extents.emplace(target, 0).second) seeds.push_back(target);
+          seed(target, Evidence::kDirectCall);
         } else {
           work.push_back(target);
           if (op->op == Op::kBranch) continue;
@@ -75,13 +96,35 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
       work.push_back(at + 4);
     }
     if (!returns || end - start != count * 4) return {};
-    extents[start] = end - start;
+    const auto body = code.subspan(start, end - start);
+    if (indirect_calls) {
+      Flow flow;
+      const auto address = base + start;
+      // IDs are assigned after discovery. The temporary symbolic anchor
+      // belongs only to this proof and never reaches the published graph.
+      const CodeBase anchor = model == AddressModel::kFixed
+                                  ? CodeBase{artifact::VirtualAddress{address}}
+                                  : CodeBase{FunctionBase{0}};
+      if (DecodeFlow(body, machine.decode, flow, anchor) ||
+          detail::ProveRegisterTargets(flow, address, anchor, body, machine))
+        return {};
+      for (auto i : flow.calls) {
+        const auto& point = flow.graph[i];
+        const auto& call = *point.operation;
+        if (!call.register_target) continue;
+        if (!point.target_observed || call.value < base ||
+            call.value - base >= code.size())
+          return {};
+        seed(static_cast<std::size_t>(call.value - base),
+             Evidence::kRegisterCall);
+      }
+    }
+    extents.at(start).size = body.size();
   }
   std::vector<artifact::Function> functions;
   functions.reserve(extents.size());
-  for (const auto& [at, size] : extents) {
-    const auto evidence = at == root ? artifact::Evidence::kEntry
-                                     : artifact::Evidence::kDirectCall;
+  for (const auto& [at, extent] : extents) {
+    const auto [evidence, size] = extent;
     functions.push_back({artifact::VirtualAddress{base + at},
                          evidence,
                          {},
