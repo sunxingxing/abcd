@@ -10,6 +10,7 @@
 #include "abcd/ir/control_flow.h"
 #include "abcd/ir/value_inputs.h"
 #include "abcd/native/recover.h"
+#include "scalar_transfer.h"
 
 namespace abcd::native {
 namespace {
@@ -20,11 +21,7 @@ constexpr Id zero = 1;
 
 Id Bit(unsigned reg) { return reg < 32 ? Id{1} << reg : 0; }
 
-bool Copy(const Operation& op, const RegisterRoles& roles) {
-  return op.op == Op::kOr && op.GeneralData() && op.left == roles.zero &&
-         !op.immediate && !op.distance && op.right < roles.size &&
-         (op.bits == 32 || op.bits == 64);
-}
+using detail::ScalarTransfer;
 
 // A value can lose precision but cannot regain it in this immutable view.
 // Pending is distinct from an unknown input on a reachable path.
@@ -46,7 +43,8 @@ struct Fact {
 
 struct Definition {
   Fact fact;
-  // Only a non-identity unary transfer needs the original operation.
+  // The first use indexes the original ordered operand occurrences.
+  Id first_use = absent;
   const Operation* transform = nullptr;
 };
 struct Incoming {
@@ -102,17 +100,21 @@ class RegisterValues {
   void SelectRegisters() {
     tracked_ = flow_.stack_indices & ~Bit(roles_.zero);
     if (!tracked_) return;
-    // Copy sources can themselves be defined by earlier or later blocks.
-    std::array<Id, 32> copies{};
+    // Include both operands transitively, even across later backedges.
+    std::array<Id, 32> dependencies{};
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
-      if (Copy(op, roles_) && op.dst < roles_.size && op.right != roles_.zero)
-        copies[op.dst] |= Bit(op.right);
+      if (op.dst >= roles_.size || op.dst == roles_.zero) continue;
+      const auto transfer = ScalarTransfer::Describe(op, roles_);
+      if (!transfer || !transfer->count) continue;
+      auto sources = Bit(transfer->first);
+      if (transfer->count == 2) sources |= Bit(transfer->second);
+      dependencies[op.dst] |= sources & ~Bit(roles_.zero);
     }
     auto pending = tracked_;
     while (pending) {
-      const auto sources = copies[std::countr_zero(pending)];
+      const auto sources = dependencies[std::countr_zero(pending)];
       pending &= pending - 1;
       pending |= sources & ~tracked_;
       tracked_ |= sources;
@@ -123,7 +125,7 @@ class RegisterValues {
     if (values_.size() >= absent)
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
-    values_.push_back({fact, transform});
+    values_.push_back({fact, static_cast<Id>(uses_.size()), transform});
     return id;
   }
 
@@ -190,21 +192,38 @@ class RegisterValues {
     if (op.memory.pair) forget(op.memory.second);
     if (!(tracked_ & Bit(op.dst))) return;
     auto& dst = Slot(block, op.dst);
-    if (op.op == Op::kConstant) {
-      dst = Define(
-          {op.bits == 32 ? op.value & UINT32_MAX : op.value, Kind::kExact});
-    } else if (Copy(op, roles_) ||
-               (op.op == Op::kInsert && op.distance < op.bits)) {
-      const auto source =
-          ReadValue(block, op.op == Op::kInsert ? op.dst : op.right);
-      if (op.bits == 64 && op.op == Op::kOr)
-        dst = source;
-      else {
-        dst = Define({}, &op);
-        uses_.push_back({source, dst});
-      }
-    } else
+    const auto transfer = ScalarTransfer::Describe(op, roles_);
+    if (!transfer) {
       dst = unknown;
+    } else if (!transfer->count) {
+      dst = Define({ScalarTransfer::Evaluate(op, 0, 0), Kind::kExact});
+    } else if (ScalarTransfer::Copy(op, roles_)) {
+      dst = ReadValue(block, transfer->second);
+    } else {
+      const auto left = ReadValue(block, transfer->first);
+      const auto right =
+          transfer->count == 2 ? ReadValue(block, transfer->second) : absent;
+      if (uses_.size() > absent - transfer->count)
+        throw std::length_error("register use overflow");
+      dst = Define({}, &op);
+      uses_.push_back({left, dst});
+      if (right != absent) uses_.push_back({right, dst});
+    }
+  }
+
+  // Phi inputs contribute independently. A scalar operation instead reads
+  // all operands on either notification, including loss of precision.
+  Fact Evaluate(const Definition& node) const {
+    const auto& op = *node.transform;
+    const auto left = values_[uses_[node.first_use].definition].fact;
+    if (left.kind != Kind::kExact) return left;
+    std::uint64_t right = 0;
+    if (!op.immediate && op.op != Op::kInsert) {
+      const auto other = values_[uses_[node.first_use + 1].definition].fact;
+      if (other.kind != Kind::kExact) return other;
+      right = other.bits;
+    }
+    return {ScalarTransfer::Evaluate(op, left.bits, right), Kind::kExact};
   }
 
   void Seal() {
@@ -247,16 +266,10 @@ class RegisterValues {
         [&](Id source, const auto& offer) {
           for (auto u : users.Occurrences(source)) {
             const auto consumer = uses_[u].consumer;
-            auto input = values_[source].fact;
-            if (const auto* op = values_[consumer].transform;
-                op && input.kind == Kind::kExact) {
-              if (op->op == Op::kInsert)
-                input.bits =
-                    (input.bits & ~(std::uint64_t{0xffff} << op->distance)) |
-                    op->value;
-              if (op->bits == 32) input.bits &= UINT32_MAX;
-            }
-            offer(consumer, input);
+            const auto& node = values_[consumer];
+            if (node.fact.kind == Kind::kUnknown) continue;
+            offer(consumer,
+                  node.transform ? Evaluate(node) : values_[source].fact);
           }
         },
         [&](Id id) -> auto& { return queued[id]; });

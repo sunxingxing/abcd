@@ -8,6 +8,7 @@
 #include <memory_resource>
 #include <span>
 #include "abcd/analysis/register_value_flow.h"
+#include "abcd/graph/value_flow.h"
 #include "register_value_rule.h"
 
 namespace abcd::analysis::detail {
@@ -53,12 +54,23 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
     targets[--begin[it->source.value]] = {it->target, it->exclude_hole};
   std::pmr::vector<ValueNodeId> pending{&memory};
   pending.reserve(std::min(count, edges.size()));
-  for (std::size_t i = 0; i < count; ++i) {
-    const bool seeded = !facts[i].IsEmpty();
-    work.changes += seeded;
-    marked[i] = seeded && begin[i] != begin[i + 1];
-    if (marked[i]) pending.push_back({static_cast<std::uint32_t>(i)});
-  }
+  auto seed = [&](const auto& schedule, const auto&) {
+    for (std::size_t i = 0; i < count; ++i) {
+      const bool seeded = !facts[i].IsEmpty();
+      work.changes += seeded;
+      marked[i] = 0;
+      if (seeded && begin[i] != begin[i + 1])
+        schedule(ValueNodeId{static_cast<std::uint32_t>(i)});
+    }
+  };
+  auto merge = [&](ValueNodeId id, ValueKinds propagated) {
+    const auto target = id.value;
+    const auto joined = facts[target].Join(propagated);
+    if (joined == facts[target]) return false;
+    facts[target] = joined;
+    ++work.changes;
+    return begin[target] != begin[std::size_t(target) + 1];
+  };
   // Incremental join propagation is essential: rescanning all inputs of a
   // high-fan-in Phi after each changed source would be quadratic. A fact
   // gains a bounded set of VM atoms and weakens along the fixed-height scalar
@@ -66,11 +78,10 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
   // seeds for an unproved input cycle. Integrality/tag exclusion each weaken
   // once independently; no per-variable CFG scan or interval iteration.
   // Operation nodes have at most two fixed inputs.
-  for (std::size_t head = 0; head < pending.size(); ++head) {
+  auto expand = [&](ValueNodeId id, const auto& offer) {
     ++work.queue_visits;
-    const auto source = pending[head].value;
+    const auto source = id.value;
     const auto incoming = facts[source];
-    marked[source] = 0;
     for (std::size_t edge = begin[source];
          edge < begin[std::size_t(source) + 1]; ++edge) {
       ++work.edge_visits;
@@ -172,16 +183,12 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
         const auto input = facts[nodes[target].inputs[0].value];
         if (!input.IsEmpty()) propagated = SourceUnaryValue(input, propagated);
       }
-      const auto joined = facts[target].Join(propagated);
-      if (joined == facts[target]) continue;
-      facts[target] = joined;
-      ++work.changes;
-      if (!marked[target] && begin[target] != begin[std::size_t(target) + 1]) {
-        marked[target] = 1;
-        pending.push_back({target});
-      }
+      offer(targets[edge].value, propagated);
     }
-  }
+  };
+  graph::PropagateValues<graph::PropagationOrder::kFirstInFirstOut>(
+      pending, merge, seed, expand,
+      [&](ValueNodeId id) -> auto& { return marked[id.value]; });
 }
 }  // namespace abcd::analysis::detail
 #endif
