@@ -218,14 +218,22 @@ ScalarTransfer PredicateInputs(const Operation& op) {
   }
 }
 
-std::optional<ScalarTransfer> LocalInputs(const Operation& op,
-                                          const RegisterRoles& roles) {
-  // Describe owns the complete logical operand list. Effects independently
-  // exclude observable transfers, including flag writes and possible faults.
+// An expression may read the current flags at its original execution point
+// without exposing its destination. A register-only function signature, on
+// the other hand, cannot supply this implicit input.
+struct LocalTransfer : ScalarTransfer {
+  bool reads_flags;
+};
+
+std::optional<LocalTransfer> LocalInputs(const Operation& op,
+                                         const RegisterRoles& roles) {
   if (op.dst >= roles.size || op.dst == roles.zero ||
       ProjectEffects(op).Observable())
     return {};
-  return ScalarTransfer::Describe(op, roles);
+  const bool reads_flags = detail::Selects(op.op) || detail::UsesCarry(op.op);
+  const auto inputs = reads_flags ? Describe(op, roles) : ScalarTransfer::Describe(op, roles);
+  if (!inputs) return {};
+  return LocalTransfer{*inputs, reads_flags};
 }
 
 // Both binding paths have already validated LocalInputs. Use the transfer's
@@ -1418,7 +1426,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       pure = false;
       continue;
     }
-    pure &= op.dst == convention.result;
+    pure &= !inputs->reads_flags && op.dst == convention.result;
     facts.result_bits = std::max<unsigned>(facts.result_bits, op.bits);
     for (unsigned i = 0; i < inputs->count; ++i) {
       consumed |= std::uint32_t{1} << inputs->inputs[i];
@@ -1471,7 +1479,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     for (auto i = first_local; i < end; ++i) {
       const auto& op = *graph[i].operation;
       if (op.op == Op::kNop) continue;
-      BindInputs(plan[i], *ScalarTransfer::Describe(op, roles),
+      BindInputs(plan[i], *Describe(op, roles),
                  [&](unsigned reg) { return current[reg]; });
       current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
     }
@@ -1492,6 +1500,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       pure = false;
       continue;
     }
+    if (inputs->reads_flags) pure = false;
     if (!result_bits) result_bits = op.bits;
     const auto bit = std::uint32_t{1} << op.dst;
     // Only the final result and proven live intermediates may be written.

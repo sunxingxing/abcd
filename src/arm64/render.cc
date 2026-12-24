@@ -792,6 +792,9 @@ string Expression(const Operation& o, const string& left, const string& right,
              Constant(o.value, o.bits);
     case Op::kStackAddress:
       return left + (o.subtract_offset ? " - " : " + ") + right;
+    case Op::kAddCarry:
+    case Op::kSubCarry:
+      return left + (o.op == Op::kSubCarry ? " + ~" : " + ") + right + " + s.c";
     case Op::kAdd:
       return left + " + " + right;
     case Op::kSub:
@@ -1209,12 +1212,10 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     return ConditionalCompare(
         o, string(compare) + "(s, " + left + ", " + right + ");");
   }
-  if (o.op == Op::kAddCarry || o.op == Op::kSubCarry) {
+  if (o.flags && (o.op == Op::kAddCarry || o.op == Op::kSubCarry)) {
     // A single call consumes the incoming carry before writing flags or Rd.
     if (o.op == Op::kSubCarry) right = "~" + right;
-    auto value = o.flags
-                     ? "add_carry_flags(s, " + left + ", " + right + ", s.c)"
-                     : left + " + " + right + " + s.c";
+    auto value = "add_carry_flags(s, " + left + ", " + right + ", s.c)";
     if (o.dst == kRegisters.zero) return value + ";";
     return "s.x" + to_string(o.dst) + " = " +
            (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
@@ -1224,6 +1225,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                                : string{};
   auto value = Expression(o, left, right, accumulator);
   if (value.empty()) return {};
+  if (o.dst == kRegisters.zero && (o.op == Op::kAddCarry || o.op == Op::kSubCarry))
+    return value + ";";
   if (binding.destination)
     return "value" + to_string(binding.destination) + " = " +
            (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
