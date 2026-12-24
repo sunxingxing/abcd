@@ -65,6 +65,108 @@ const char* FloatingBinaryName(Op op) {
       return nullptr;
   }
 }
+string PackedExpression(const Operation& op) {
+  string expr;
+  bool third = false;
+  unsigned element = op.element_bits;
+  const auto* floating = FloatingBinaryName(op.op);
+  const bool fused =
+      op.op == Op::kFloatMultiplyAdd || op.op == Op::kFloatMultiplySubtract;
+  const auto ordered = [&](const string& relation, bool signed_order) {
+    if (!signed_order) return "a " + relation + " b";
+    const auto bias = to_string(std::uint64_t{1} << (element - 1)) + "ull";
+    return "(a ^ " + bias + ") " + relation + " (b ^ " + bias + ")";
+  };
+  if (floating) {
+    expr = string("abcd::arm64::Float") + floating + "<" + to_string(element) +
+           ">(s, a, b)";
+  } else if (fused) {
+    third = true;
+    expr = "abcd::arm64::FloatFusedMultiplyAdd<" + to_string(element) +
+           (op.op == Op::kFloatMultiplySubtract ? ", true" : ", false") +
+           ", false>(s, a, b, c)";
+  } else
+    switch (op.op) {
+      case Op::kAdd:
+        expr = "a + b";
+        break;
+      case Op::kSub:
+        expr = "a - b";
+        break;
+      case Op::kMultiply:
+        expr = "a * b";
+        break;
+      case Op::kMultiplyAdd:
+        third = true;
+        expr = "c + a * b";
+        break;
+      case Op::kMultiplySub:
+        third = true;
+        expr = "c - a * b";
+        break;
+      case Op::kAnd:
+        element = 64;
+        expr = "a & b";
+        break;
+      case Op::kAndNot:
+        element = 64;
+        expr = "a & ~b";
+        break;
+      case Op::kOr:
+        element = 64;
+        expr = "a | b";
+        break;
+      case Op::kOrNot:
+        element = 64;
+        expr = "a | ~b";
+        break;
+      case Op::kXor:
+        element = 64;
+        expr = "a ^ b";
+        break;
+      case Op::kBitSelect:
+        element = 64;
+        third = true;
+        expr = "(a & c) | (b & ~c)";
+        break;
+      case Op::kEqualMask:
+        expr = "a == b ? ~0ull : 0ull";
+        break;
+      case Op::kTestMask:
+        expr = "(a & b) ? ~0ull : 0ull";
+        break;
+      case Op::kGreaterSignedMask:
+      case Op::kGreaterUnsignedMask:
+        expr =
+            ordered(">", op.op == Op::kGreaterSignedMask) + " ? ~0ull : 0ull";
+        break;
+      case Op::kGreaterEqualSignedMask:
+      case Op::kGreaterEqualUnsignedMask:
+        expr = ordered(">=", op.op == Op::kGreaterEqualSignedMask) +
+               " ? ~0ull : 0ull";
+        break;
+      case Op::kMaxSigned:
+      case Op::kMaxUnsigned:
+        expr = ordered(">", op.op == Op::kMaxSigned) + " ? a : b";
+        break;
+      case Op::kMinSigned:
+      case Op::kMinUnsigned:
+        expr = ordered("<", op.op == Op::kMinSigned) + " ? a : b";
+        break;
+      default:
+        return {};
+    }
+  const auto reg = [](unsigned id) {
+    return "s.vectors[" + to_string(id) + "]";
+  };
+  return reg(op.dst) + " = abcd::native::MapLanes<" + to_string(op.bits) +
+         ", " + to_string(element) + ">(" +
+         (floating || fused ? "[&s]" : "[]") + "(auto a, auto b" +
+         (third ? ", auto c" : "") + ") { return " + expr + "; }, " +
+         reg(op.left) + ", " + reg(op.right) +
+         (third ? ", " + reg(op.extra) : "") + ");";
+}
+
 string Predicate(const Operation& o) {
   if (o.op == Op::kFloatConditionalCompare || o.op == Op::kFloatSelect ||
       o.op == Op::kConditional || o.op == Op::kCompareAdd ||
@@ -546,6 +648,14 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
            (o.op == Op::kFloatCompare ? compare
                                       : ConditionalCompare(o, compare)) +
            "\n");
+      continue;
+    }
+    if (o.element_bits) {
+      const auto expression = PackedExpression(o);
+      if (expression.empty())
+        return Failure{i * 4, "unsupported_vector_operation",
+                       artifact::Stage::kRender};
+      emit("  " + expression + "\n");
       continue;
     }
     if (o.op == Op::kFloatMultiplyAdd || o.op == Op::kFloatMultiplySubtract ||

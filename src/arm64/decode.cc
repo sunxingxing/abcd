@@ -145,6 +145,103 @@ native::Decoded DecodeMemory(
   return op;
 }
 
+// Advanced SIMD three-register, same-width operations. Normalize
+// destructive operands here, before either ABI checking or rendering.
+native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
+                                Features features) {
+  const unsigned width = (word & (1u << 30)) ? 128 : 64;
+  const unsigned size = (word >> 22) & 3;
+  const bool alternate = word & (1u << 29);
+  const unsigned dest = word & 31, left = (word >> 5) & 31,
+                 right = (word >> 16) & 31;
+  Operation op{Op::kNop, width, dest, left, right};
+  op.left_view = op.data_view = RegisterView::kVectorFull;
+  op.element_bits = 8u << size;
+  const auto unknown = native::Failure{pc, "unknown_encoding"};
+  const unsigned code = ((word >> 11) & 31) + (half ? 24 : 0);
+  if (code >= 24) {
+    // Half precision uses a different prefix but the same three low
+    // opcode bits. For S/D the low size bit selects the precision.
+    const bool subtract = size & 2;
+    op.element_bits = half ? 16 : (size & 1) ? 64 : 32;
+    if (op.element_bits == 64 && width == 64) return unknown;
+    if (alternate) {
+      if (subtract || (code != 27 && code != 31)) return unknown;
+      op.op = code == 27 ? Op::kFloatMultiply : Op::kFloatDivide;
+    } else {
+      switch (code) {
+        case 24:
+          op.op = subtract ? Op::kFloatMinNumber : Op::kFloatMaxNumber;
+          break;
+        case 25:
+          op.op = subtract ? Op::kFloatMultiplySubtract : Op::kFloatMultiplyAdd;
+          op.extra = dest;
+          break;
+        case 26:
+          op.op = subtract ? Op::kFloatSubtract : Op::kFloatAdd;
+          break;
+        case 30:
+          op.op = subtract ? Op::kFloatMin : Op::kFloatMax;
+          break;
+        default:
+          return unknown;
+      }
+    }
+    if (half && !features.fp16) return native::Failure{pc, "requires_fp16"};
+    return op;
+  }
+  if (code == 3) {
+    op.element_bits = 8;
+    constexpr Op logic[] = {Op::kAnd,       Op::kAndNot,   Op::kOr,
+                            Op::kOrNot,     Op::kXor,      Op::kBitSelect,
+                            Op::kBitSelect, Op::kBitSelect};
+    op.op = logic[alternate * 4 + size];
+    if (op.op == Op::kBitSelect) {
+      op.extra = size == 1 ? dest : right;
+      if (size == 2) op.right = dest;
+      if (size == 3) {
+        op.left = dest;
+        op.right = left;
+      }
+    }
+    return op;
+  }
+  if (size == 3 && width == 64) return unknown;
+  switch (code) {
+    case 6:
+      op.op = alternate ? Op::kGreaterUnsignedMask : Op::kGreaterSignedMask;
+      break;
+    case 7:
+      op.op = alternate ? Op::kGreaterEqualUnsignedMask
+                        : Op::kGreaterEqualSignedMask;
+      break;
+    case 12:
+    case 13:
+      if (size == 3) return unknown;
+      op.op = code == 12 ? (alternate ? Op::kMaxUnsigned : Op::kMaxSigned)
+                         : (alternate ? Op::kMinUnsigned : Op::kMinSigned);
+      break;
+    case 16:
+      op.op = alternate ? Op::kSub : Op::kAdd;
+      break;
+    case 17:
+      op.op = alternate ? Op::kEqualMask : Op::kTestMask;
+      break;
+    case 18:
+      if (size == 3) return unknown;
+      op.op = alternate ? Op::kMultiplySub : Op::kMultiplyAdd;
+      op.extra = dest;
+      break;
+    case 19:
+      if (size == 3 || alternate) return unknown;
+      op.op = Op::kMultiply;
+      break;
+    default:
+      return unknown;
+  }
+  return op;
+}
+
 // DecodeBitMasks with immediate=true. Never shift a host value by its full
 // width.
 bool LogicalMask(Operation& op, unsigned word) {
@@ -246,6 +343,9 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     load.memory.mode = native::AddressMode::kLiteral;
     return load;
   }
+  const bool packed_half = (w & 0x9f60c400u) == 0x0e400400u;
+  if (packed_half || (w & 0x9f200400u) == 0x0e200400u)
+    return PackedOperation(w, pc, packed_half, features);
   Operation op{Op::kNop, bits, d, n, m, a};
   using native::MemoryOrder;
   // Scalar FP type 10 is reserved here. The upper-lane transfer below

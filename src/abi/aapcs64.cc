@@ -211,8 +211,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // An upper-lane insert does not modify the preserved value.
   const auto data_id = [&](unsigned reg) {
     if (op.GeneralData()) return reg;
-    return op.data_view == native::RegisterView::kVectorLow && reg >= 8 &&
-                   reg <= 15
+    return (op.data_view == native::RegisterView::kVectorLow ||
+            op.data_view == native::RegisterView::kVectorFull) &&
+                   reg >= 8 && reg <= 15
                ? 32u + (reg - 8)
                : 40u;
   };
