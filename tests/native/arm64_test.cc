@@ -839,6 +839,43 @@ void TestPrefetch() {
         enabled(0xf8800000u | (mode << 10), 0)));
 }
 
+void TestMixedScalarConversions() {
+  using native::Rounding;
+  const auto decode = *arm64::SelectDecoder("arm64+fprcvt");
+  const auto prior = *arm64::SelectDecoder("arm64+fp16+frintts+jscvt");
+  CHECK(!arm64::SelectDecoder("arm64+fprcvt+fprcvt"));
+  constexpr Rounding modes[]{Rounding::kNearestEven, Rounding::kPositive,
+                             Rounding::kNegative, Rounding::kZero,
+                             Rounding::kNearestAway, Rounding::kCurrent};
+  constexpr unsigned bases[]{0x1e2a0000, 0x1e320000, 0x1e340000,
+                             0x1e360000, 0x1e3a0000, 0x1e3c0000};
+  for (unsigned i = 0; i < 6; ++i)
+    for (unsigned type = 0; type < 4; ++type)
+      for (unsigned wide : {0u, 1u})
+        for (unsigned u : {0u, 1u})
+          for (unsigned regs : {0u, 31u, 992u, 1023u}) {
+            const unsigned word = bases[i] | (wide << 31) | (type << 22) |
+                                  (u << 16) | regs;
+            const auto decoded = decode(word, 0);
+            const unsigned fp = type == 3 ? 16 : type ? 64 : 32;
+            const unsigned integer = wide ? 64 : 32;
+            if (type == 2 || fp == integer) {
+              CHECK(std::holds_alternative<native::Failure>(decoded));
+              continue;
+            }
+            CHECK(std::get<native::Failure>(prior(word, 0)).reason == "requires_fprcvt");
+            const auto& op = std::get<native::Operation>(decoded);
+            const bool from = i == 5;
+            CHECK(op.op == (from ? Op::kIntegerToFloat : Op::kFloatToInteger));
+            CHECK(op.bits == (from ? fp : integer) &&
+                  op.source_bits == (from ? integer : fp));
+            CHECK(op.unsigned_integer == bool(u) && op.rounding == modes[i]);
+            CHECK(op.left == (regs >> 5) && op.dst == (regs & 31));
+            CHECK(op.left_view == native::RegisterView::kVectorLow &&
+                  op.data_view == native::RegisterView::kVectorLow);
+          }
+}
+
 void TestUnprivilegedTransfers() {
   const auto decode = *arm64::SelectDecoder("arm64+lsui");
   const auto prior = *arm64::SelectDecoder("arm64+lse");
@@ -1606,6 +1643,7 @@ int main() {
   TestWidenShifts();
   TestIndexedRegisters();
   TestPrefetch();
+  TestMixedScalarConversions();
   TestUnprivilegedTransfers();
   TestAtomicPairs();
   TestDecoder();

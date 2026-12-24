@@ -9,6 +9,19 @@
 #include <utility>
 
 namespace abcd::arm64 {
+// Invoke only after the conversion completes. The target supplies effective
+// merging state including streaming-mode restrictions, not just raw FPCR.
+template <unsigned Bits, class State>
+void CommitScalarConversion(State& s, unsigned dst, std::uint64_t result) {
+  static_assert(Bits == 16 || Bits == 32 || Bits == 64);
+  constexpr auto mask = ~std::uint64_t{0} >> (64 - Bits);
+  auto& v = s.vectors[dst];
+  if (s.fp_merging())
+    v[0] = (v[0] & ~mask) | (result & mask);
+  else
+    v = {result & mask, 0};
+}
+
 namespace detail {
 // Both fixed-point and floating estimates select a nine-bit significand
 // by the midpoint of an input interval. No host floating-point operations.

@@ -179,6 +179,23 @@ class Coverage(unittest.TestCase):
             _, gaps = matrix.link_probes(rows, patterns, Path("."))
             self.assertEqual(len(gaps), 1)
 
+    def test_reference_sequences_require_alias_and_do_not_count_as_execution(self):
+        probes = [dict(word=w, probe=str(w), disabled="requires_fprcvt",
+                       executions=2, byte_order="le", oracle="qemu_sequence")
+                  for w in (31, 1023)]
+        rows = {"mixed": dict(features="FEAT_FPRCVT")}
+        with patch.object(matrix, "PROBES", {"mixed.o.le": "test"}), patch.object(
+                Path, "read_text", return_value=matrix.json.dumps(probes)):
+            evidence, gaps = matrix.link_probes(rows, {"mixed": (0, 0, ())}, Path("."))
+        self.assertFalse(gaps)
+        self.assertNotIn("execution", evidence["mixed"])
+        self.assertEqual(rows["mixed"]["probes"][0]["scope"], "equivalent_sequence")
+        family = {str(i): rows["mixed"] for i in range(48)}
+        matrix.check_mixed_conversions(family)
+        for change in (dict(word=31), dict(disabled=None), dict(oracle="qemu")):
+            with patch.dict(rows["mixed"]["probes"][1], change), self.assertRaises(ValueError):
+                matrix.check_mixed_conversions(family)
+
     def test_callback_evidence_is_not_guest_execution(self):
         probes = [dict(word=1, probe="access", disabled="requires_lsui",
                        executions=2, byte_order="le", oracle="callback")]

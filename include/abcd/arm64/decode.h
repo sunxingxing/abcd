@@ -22,6 +22,7 @@ struct Features {
   bool speculation_barrier = false;
   bool fp16 = false;
   bool frintts = false;
+  bool fprcvt = false;
   bool hbc = false;
   bool compare_branch = false;
   bool crc = false;

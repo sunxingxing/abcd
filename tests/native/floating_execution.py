@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 import elf_cli as cli
+import mixed_conversions
 
 
 def compare(all_scales=False):
@@ -273,6 +274,7 @@ int main() {
         form, vector = divmod(pos, len(vectors))
         raise AssertionError((forms[form], vectors[vector], struct.unpack_from("<4Q", expected, pos*32),
                               struct.unpack_from("<4Q", actual, pos*32)))
+    mixed_conversions.compare(sys.argv[2], forms, vectors, expected)
     boundaries = {
         "unsaved_modulo": (".inst 0x1e7e0013", "preserved_register_modified"),
         "discard_modulo": (".inst 0x1e7e001f", None),

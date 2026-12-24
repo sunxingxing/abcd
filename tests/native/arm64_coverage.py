@@ -120,6 +120,7 @@ PROBES = {
     "integer.o.le": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
     "packed.o.le": "native_vector_execution_test",
+    "mixed.o.le": "native_floating_execution_test",
     "floating.o.le": "native_floating_execution_test",
     "lsui.o.le": "native_memory_execution_test",
     "lsui.o.be": "native_memory_execution_test",
@@ -294,7 +295,9 @@ def link_probes(rows, patterns, directory):
             require(0 <= word < 2**32 and case["executions"] > 0, case)
             require(obj.endswith("." + case["byte_order"]), case)
             callback = obj in ("lsui.o.le", "lsui.o.be")
-            allowed = ("callback",) if callback else ("qemu", "integer_model")
+            sequence = obj == "mixed.o.le"
+            allowed = (("callback",) if callback else ("qemu_sequence",) if sequence
+                       else ("qemu", "integer_model"))
             require(case["oracle"] in allowed, case)
             require(case["probe"] not in seen, case)
             seen.add(case["probe"])
@@ -325,11 +328,17 @@ def link_probes(rows, patterns, directory):
             if callback:
                 require("FEAT_LSUI" in rows[name]["features"], (name, case))
                 case["scope"] = "host_callback"
+            elif sequence:
+                require(rows[name]["features"] == "FEAT_FPRCVT", (name, case))
+                case["scope"] = "equivalent_sequence"
             elif state_only:
                 case["scope"] = "architectural_snapshot"
             rows[name].setdefault("probes", []).append(dict(case, test=test))
             stages = evidence.setdefault(name, {})
-            if callback:
+            if sequence:
+                stages["negative"] = "native_arm64_test"
+                stages["effects"] = test
+            elif callback:
                 for stage in ("negative", "effects"):
                     stages[stage] = "native_arm64_test"
             elif not state_only:
@@ -355,6 +364,16 @@ def check_vector_transfers(rows):
                                   "native_structure_big_endian_test")
                  and p["oracle"] == "qemu"}
         require(modes == {"le", "be"}, ("missing vector execution", key, modes))
+
+
+def check_mixed_conversions(rows):
+    expected = {k for k, row in rows.items() if row["features"] == "FEAT_FPRCVT"}
+    require(len(expected) == 48, ("mixed conversion inventory", len(expected)))
+    for name in sorted(expected):
+        probes = [p for p in rows[name].get("probes", []) if p["oracle"] == "qemu_sequence"]
+        require(len(probes) == 2 and {p["word"] & 1023 for p in probes} == {31, 1023}
+                and all(p["disabled"] == "requires_fprcvt" for p in probes),
+                ("mixed conversion alias or gate", name))
 
 
 def check_unprivileged_transfers(rows):
@@ -449,6 +468,7 @@ if __name__ == "__main__":
             passed = measure(args.build, Path(tmp) / "results.xml")
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
             check_vector_transfers(rows)
+            check_mixed_conversions(rows)
             check_unprivileged_transfers(rows)
             check_atomic_pairs(rows)
             check_register_execution(rows)

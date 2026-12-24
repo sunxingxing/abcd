@@ -1608,12 +1608,14 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kIntegerToFloat || o.op == Op::kFloatToInteger) {
-      const bool to_integer = o.op == Op::kFloatToInteger;
       const auto value = FloatingUnary(
           o, o.bits, ReadBits(o.left_view, o.left, o.source_bits));
       // A zero-register destination discards only the result, not FP
       // exceptions.
-      if (!to_integer)
+      if (!o.GeneralData() && o.left_view == native::RegisterView::kVectorLow)
+        emit("  abcd::arm64::CommitScalarConversion<" + to_string(o.bits) +
+             ">(s, " + to_string(o.dst) + ", " + value + ");\n");
+      else if (!o.GeneralData())
         emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       else
         emit("  " +
