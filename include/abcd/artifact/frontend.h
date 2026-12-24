@@ -25,6 +25,7 @@ struct Failure {
 struct Source {
   std::string text;
   std::size_t instructions;
+  std::size_t cleanup_calls = 0;
 };
 using Result = std::variant<Source, Failure>;
 struct Description {

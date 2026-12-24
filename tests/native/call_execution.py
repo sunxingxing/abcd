@@ -809,6 +809,153 @@ ret
     print("Entry range differential:",prefix,"backward call, branch, sectionless and invalid closures")
 
 
+def cleanup_execution(big):
+    prefix = "resume-be" if big else "resume-le"
+    program = """.text
+.global _start
+.type _start,%function
+_start:
+.cfi_startproc
+.cfi_personality 0x1b,__gxx_personality_v0
+.cfi_lsda 0x1b,.Ltable
+str x30,[sp,#-16]!
+.cfi_def_cfa_offset 16
+.cfi_offset 30,-16
+bl worker
+ldr x30,[sp],#16
+ret
+.Lcleanup:
+add x2,x0,x1
+str x2,[sp,#8]
+bl _Unwind_Resume
+.cfi_endproc
+.size _start,.-_start
+.type worker,%function
+worker:
+ldr x0,[x0]
+ret
+.size worker,.-worker
+.type __gxx_personality_v0,%function
+__gxx_personality_v0:
+ret
+.size __gxx_personality_v0,.-__gxx_personality_v0
+.type _Unwind_Resume,%function
+_Unwind_Resume:
+ret
+.size _Unwind_Resume,.-_Unwind_Resume
+.section .gcc_except_table,"a",%progbits
+.Ltable:
+.byte 255,255,1,4,4,4,16,0
+"""
+    def export(name, source, failure=None):
+        path = prefix+"-"+name
+        (cli.root/"pad.S").write_text(source)
+        cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
+                 "-c","pad.S","-o","pad.o")
+        cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","--eh-frame-hdr",
+                 "-o",path,"pad.o")
+        rows = cli.export(path,path+"-out",3 if failure else 0)
+        assert rows[0]["symbol"] == "_start" and rows[0].get("refused") == failure, rows
+        if failure:
+            assert "source" not in rows[0] and rows[0]["byte_offset"] == 4, rows
+            return
+        return rows, "\n".join((cli.root/(path+"-out")/r["source"]).read_text() for r in rows)
+    rows, body = export("simple",program)
+    assert rows[0]["instructions"] == 7 and rows[0]["cleanup_calls"] == 1
+    assert rows[0]["unwind_contract"] == "phase2_resume_v1"
+    assert all("unwind_contract" not in r for r in rows[1:])
+    shared = program.replace("bl worker", "bl worker\nbl worker").replace(
+        "4,4,16,0", "4,8,20,0")
+    entries, text = export("shared",shared)
+    assert entries[0]["instructions"] == 8 and entries[0]["cleanup_calls"] == 2
+    assert text.count("s.enter_cleanup(") == 2 and text.count("throw;") == 2
+    start = rows[0]["va"]
+    resume = rows[3]["va"]
+    # The test host supplies the installed phase-two context. The ELF
+    # symbols are relocation anchors only and never run on the host.
+    host = """
+#include <cassert>
+using u64 = unsigned long long;
+struct Fault {};
+struct WrongBinding {};
+struct RegisterState {
+    struct Unwind { u64 object,selector; };
+    u64 x0=64,x1=0,x2=0,x30=55,sp=128,slot=0;
+    unsigned mode=0,step=0;
+    const Unwind* original=nullptr;
+    template<unsigned bits> void store_le(u64 address,u64 value,bool stack,bool tag) {
+        assert(bits==64 && stack);
+        if (!step) {
+            assert(address==112 && tag && value==55);
+            slot=value;
+            step=1;
+        } else {
+            assert(step==2 && address==120 && !tag && value==104);
+            if(mode==4) throw Fault{};
+            step=3;
+        }
+    }
+    template<unsigned bits> u64 load_le(u64 address,bool stack,bool tag) {
+        assert(bits==64 && tag && step==1);
+        if(stack) {
+            assert(address==112);
+            return slot;
+        }
+        assert(address==64 && x30==START+8);
+        if(mode==2) throw Fault{};
+        if(mode) throw Unwind{101,3};
+        return 77;
+    }
+    void enter_cleanup(const Unwind& token,u64 landing,u64 destination) {
+        assert(step==1 && sp==112 && landing==START+16 && destination==RESUME);
+        if(mode==3) throw WrongBinding{};
+        original=&token;
+        step=2;
+    }
+    void prepare_resume(const Unwind& token,u64 destination) {
+        assert(step==3 && &token==original && x0==101 && x1==3 && x2==104);
+        assert(x30==START+28 && destination==RESUME && slot==55 && sp==112);
+        step=4;
+    }
+};
+""".replace("START",str(start)).replace("RESUME",str(resume))
+    if big:
+        host = host.replace("_le(", "_be(")
+    host += body + """
+int main() {
+    for (unsigned mode=0;mode<5;++mode) {
+        RegisterState state;
+        state.mode=mode;
+        try {
+            function_0(state);
+            assert(mode==0 && state.step==1 && state.sp==128 && state.x30==55 && state.x0==77);
+        } catch(const RegisterState::Unwind& ex) {
+            assert(mode==1 && state.step==4 && state.original==&ex);
+        } catch(const Fault&) {
+            assert((mode==2 && state.step==1) || (mode==4 && state.step==2));
+        } catch(const WrongBinding&) {
+            assert(mode==3 && state.step==1);
+        }
+    }
+}
+"""
+    (cli.root/"pad.cc").write_text(host)
+    cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","pad.cc","-o","pad-host.o")
+    cli.call(sys.argv[2],"pad-host.o","-o","pad-host")
+    cli.call("./pad-host")
+    for name, old, new in [
+            ("overwrite", "str x2,[sp,#8]", "str w2,[sp,#4]"),
+            ("escape", "str x2,[sp,#8]", "str x2,[sp,#16]"),
+            ("payload", "add x2,x0,x1", "add x0,x0,x1"),
+            ("undefined", "add x2,x0,x1", "add x2,x0,x7"),
+            ("branch", "add x2,x0,x1", "b .Lcleanup"),
+            ("volatile", "str x2,[sp,#8]", "str x2,[x0]"),
+            ("wrong_runtime", "_Unwind_Resume", "different_function"),
+            ("wrong_frame", "bl _Unwind_Resume", ".cfi_def_cfa_offset 32\nbl _Unwind_Resume")]:
+        export(name,program.replace(old,new),"unmodeled_exception_cleanup")
+    print("Cleanup execution:",prefix,"5 host outcomes, 8 refusals")
+
+
 def exception_sites(big):
     prefix = "cleanup-be" if big else "cleanup-le"
     program = """.text
@@ -1660,6 +1807,8 @@ if __name__ == "__main__":
         frame_ranges(True)
         exception_sites(False)
         exception_sites(True)
+        cleanup_execution(False)
+        cleanup_execution(True)
         dynamic_symbols()
         packed_images(False)
         packed_images(True)

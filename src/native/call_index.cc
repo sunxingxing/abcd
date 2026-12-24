@@ -266,6 +266,15 @@ bool HasReturnPaths(const CallFrame& root, std::span<const CallFrame> frames,
 }
 }  // namespace
 
+const CallIndex::AddressEntry* CallIndex::FindAddress(Location key) const {
+  auto pos = std::lower_bound(addresses_.begin(), addresses_.end(), key,
+                              [](const auto& item, const auto& value) {
+                                return item.location < value;
+                              });
+  if (pos == addresses_.end() || pos->location != key || pos->ambiguous)
+    return nullptr;
+  return &*pos;
+}
 std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
   const auto& fixups = functions_[index].calls;
   for (const auto& fixup : fixups) {
@@ -284,16 +293,7 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
   const auto start = section
                          ? section->offset
                          : std::get<artifact::VirtualAddress>(address).value;
-  const auto find = [&](Location key) -> const AddressEntry* {
-    auto pos = std::lower_bound(addresses_.begin(), addresses_.end(), key,
-                                [](const auto& item, const auto& value) {
-                                  return item.location < value;
-                                });
-    if (pos == addresses_.end() || pos->location != key || pos->ambiguous)
-      return nullptr;
-    return &*pos;
-  };
-  auto* caller = find({domain, start});
+  auto* caller = FindAddress({domain, start});
   if (!caller || caller->index != index)
     return Failure{flow.graph[flow.calls.front()].Word(flow.calls.front()) * 4,
                    "unverified_call_address", Stage::kControl};
@@ -307,16 +307,16 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
         [](const auto& item, auto offset) { return item.offset < offset; });
     const AddressEntry* callee = nullptr;
     if (op.register_target) {
-      callee = find({domain, op.value});
+      callee = FindAddress({domain, op.value});
     } else if (fixup != fixups.end() && fixup->offset == at) {
       if (!section) return Failure{at, "invalid_call_fixup", Stage::kControl};
-      callee = find({fixup->target.section, fixup->target.offset});
+      callee = FindAddress({fixup->target.section, fixup->target.offset});
       op.relocated_call = true;
     } else {
       const auto destination = detail::RelativeTarget(pc, op.displacement);
       if (!destination)
         return Failure{at, "call_address_overflow", Stage::kControl};
-      callee = find({domain, *destination});
+      callee = FindAddress({domain, *destination});
     }
     if (!callee || !functions_[callee->index].refusal.empty())
       return Failure{
@@ -330,6 +330,74 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
     op.value = op.symbolic_pc ? index : pc + 4;
   }
   return {};
+}
+
+void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
+                             detail::CallEffects& effects) const {
+  const auto& fn = functions_[index];
+  const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
+  if (!start || model_ != AddressModel::kFixed || !effects.table->verified ||
+      fn.fragmented_instructions || !fn.embedded_data.empty() ||
+      !fn.calls.empty())
+    return;
+  const auto& table = *effects.table;
+  auto resume = [&](std::uint64_t pc) {
+    const auto* it = FindAddress({0, pc});
+    if (!it) return false;
+    const auto& callee = functions_[it->index];
+    return callee.resume_candidate && !callee.preemptible &&
+           callee.refusal.empty() && !callee.code.empty();
+  };
+  auto decode = [&](std::size_t landing) -> std::optional<CleanupPath> {
+    const auto* row = ir::ExceptionRouteAt(table.frames, landing);
+    if (!row || landing % 4) return {};
+    CleanupPath path{start->value + landing, 0, 0, row, {}};
+    for (auto pc = landing; pc < row->end && pc / 4 < flow.graph.size();
+         pc += 4) {
+      // A normal entry, shared suffix or second branch requires its own
+      // region proof. Do not silently linearize these paths.
+      if (flow.graph[pc / 4].operation) return {};
+      auto decoded = DecodeWord(fn.code, pc, target_.decode);
+      const auto* op = std::get_if<Operation>(&decoded);
+      if (!op || op->register_target || Branch(op->op) ||
+          op->op == Op::kReturn || op->op == Op::kTailCall)
+        return {};
+      if (op->op == Op::kCall) {
+        auto target =
+            detail::RelativeTarget(start->value + pc, op->displacement);
+        if (!target || !resume(*target)) return {};
+        path.resume = *target;
+        path.return_pc = start->value + pc + 4;
+        return path;
+      }
+      path.body.push_back(*op);
+    }
+    return {};
+  };
+  for (const auto site : flow.calls) {
+    const auto& point = flow.graph[site];
+    if (point.operation->op != Op::kCall ||
+        summaries_[point.target].load(std::memory_order_relaxed) !=
+            Summary::kPrivate)
+      continue;
+    const auto* route = ir::ExceptionRouteAt(table.routes, site * 4);
+    if (!route || !route->target || route->target >= fn.code.size()) continue;
+    const auto landing = static_cast<std::size_t>(route->target);
+    if (!effects.cleanup)
+      effects.cleanup = std::make_unique<detail::CleanupAnalysis>();
+    auto& paths = effects.cleanup->paths;
+    auto it = paths.lower_bound(landing);
+    if (it == paths.end() || it->first != landing) {
+      if (it != paths.begin() &&
+          std::prev(it)->second.return_pc > start->value + landing)
+        return;
+      auto path = decode(landing);
+      if (!path || (it != paths.end() && it->second.landing < path->return_pc))
+        return;
+      it = paths.emplace_hint(it, landing, std::move(*path));
+    }
+    effects.cleanup->edges.emplace(site, &it->second);
+  }
 }
 
 Result CallIndex::Recover(std::size_t index) const {
@@ -458,6 +526,7 @@ Result CallIndex::Recover(std::size_t index) const {
     auto& frame = at(current);
     parent = frame.parent;
     frame.effects.table = functions_[frame.id].exceptions.get();
+    if (frame.effects.table) PlanCleanups(frame.id, frame.flow, frame.effects);
     auto result = solve_(frame.flow, target_, frame.effects);
     const bool proven =
         frame.effects.private_writes && std::holds_alternative<Source>(result);
@@ -490,6 +559,10 @@ Result CallIndex::Recover(std::size_t index) const {
         if (route && !active.contains(point.target) &&
             summaries_[point.target].load(std::memory_order_relaxed) ==
                 Summary::kPrivateNoAbrupt)
+          continue;
+        if (route && member.effects.FrameVerified(site) &&
+            member.effects.cleanup &&
+            member.effects.cleanup->edges.contains(site))
           continue;
         if (!current && !recursive)
           route_failure =

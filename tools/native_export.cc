@@ -98,6 +98,10 @@ std::optional<int> TryNative(const corpus::AbcFile& file,
               return fail("write_source");
             row["source"] = path;
             row["instructions"] = source->instructions;
+            if (source->cleanup_calls) {
+              row["cleanup_calls"] = source->cleanup_calls;
+              row["unwind_contract"] = "phase2_resume_v1";
+            }
             ++emitted;
           } else {
             auto failure = std::get<artifact::Failure>(recovered);

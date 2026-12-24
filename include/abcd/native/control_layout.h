@@ -3,6 +3,7 @@
 
 #pragma once
 #include <cstddef>
+#include <map>
 #include <span>
 #include <vector>
 
@@ -58,6 +59,14 @@ struct ControlLayout {
   std::vector<LayoutPoint> points;
   std::vector<LayoutRange> ranges;
 };
+// A protected call owns an exceptional edge, not another normal successor.
+// Calls sharing a landing address borrow one decoded cleanup body.
+struct CleanupPath {
+  std::uint64_t landing, resume, return_pc;
+  const artifact::FrameRow* row;
+  std::vector<Operation> body;
+};
+using CleanupEdges = std::map<std::size_t, const CleanupPath*>;
 // Borrowed for the duration of one backend emission. A backend cannot
 // ask the analysis engine to choose a different layout while printing.
 struct StructuredFunction {
@@ -65,6 +74,7 @@ struct StructuredFunction {
   const ControlLayout& layout;
   std::size_t instructions;
   artifact::ByteOrder data_order;
+  const CleanupEdges* cleanups = nullptr;
 };
 // Empty for straight-line functions. Input has passed DecodeFlow and ABI
 // checks.
