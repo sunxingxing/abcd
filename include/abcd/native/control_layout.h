@@ -97,6 +97,13 @@ struct AddressUse {
   std::size_t site;
   unsigned input;
   std::uint64_t displacement;
+  artifact::AddressIndex index{};
+  // A direct register-offset access can still use its physical index when
+  // the origin is outside the ABI. A split calculation cannot drop a term.
+  bool CanNameBase(const Operation& op, std::uint32_t inputs) const {
+    return !index.width || (inputs & (std::uint32_t{1} << index.input)) ||
+           op.memory.mode == AddressMode::kRegisterOffset;
+  }
 };
 struct ControlLayout {
   std::vector<LayoutPoint> points;
@@ -106,6 +113,8 @@ struct ControlLayout {
   // Only proven calls, ordered by instruction identity, not emission order.
   std::vector<ScalarCall> scalar_calls;
   artifact::AddressInputs addresses{};
+  std::uint32_t index_inputs = 0;
+  std::vector<artifact::IndexedAccess> indexed_accesses;
   // Borrowed from the sealed register facts until rendering completes.
   std::span<const AddressUse> address_uses{};
 };

@@ -330,10 +330,10 @@ struct RegisterState {
 };
 using Procedure = void (*)(RegisterState&);
 void compare(Procedure run, bool seed = false, unsigned pair_bytes = 0,
-             bool cleared = false) {
+             bool cleared = false, u64 index = 1) {
   RegisterState state;
   if (seed) {
-    state.x2 = 1;
+    state.x2 = index;
     for (unsigned i = 0; i < 8; ++i) {
       state.memory[16 + i] = state.x1 >> (8 * i);
       state.memory[24 + i] = ~state.x0 >> (8 * i);

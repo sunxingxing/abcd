@@ -4,6 +4,7 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <map>
 #include <memory>
 #include <utility>
@@ -37,7 +38,7 @@ struct FlowStorage {
 };
 // Observations are ordered by instruction, before writes or call clobbers.
 struct RegisterFacts {
-  enum class Purpose { kStackIndex, kCallTarget, kFrameBase, kUnwindFrame };
+  enum class Purpose { kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex };
   struct Read {
     std::size_t instruction;
     std::uint64_t value;
@@ -303,10 +304,23 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     layout.address_uses = reads.address_uses;
     for (const auto& use : reads.address_uses) {
       const auto bit = Policy::scalar.inputs & (std::uint32_t{1} << use.input);
-      const auto& op = *flow.graph[use.site].operation;
+      const auto& point = flow.graph[use.site];
+      const auto& op = *point.operation;
+      if (!bit || !use.CanNameBase(op, Policy::scalar.inputs)) continue;
+      const auto index = Policy::scalar.inputs &
+                         (std::uint32_t{1} << use.index.input);
+      if (use.index.width && index) {
+        layout.index_inputs |= index;
+        const auto offset = op.memory.mode == AddressMode::kPostIndex
+                                ? 0 : op.displacement;
+        layout.indexed_accesses.push_back(
+            {point.Word(use.site) * 4,
+             std::bit_cast<std::int64_t>(use.displacement + offset),
+             use.input, op.memory.bits, use.index});
+      }
       if (op.ReadsMemory()) layout.addresses.reads |= bit;
       if (op.WritesMemory()) layout.addresses.writes |= bit;
-      if (op.memory.Indexed()) layout.addresses.indexed |= bit;
+      if (op.memory.Indexed() || use.index.width) layout.addresses.indexed |= bit;
     }
   }
   if (frame_accesses.size() > 1 &&
@@ -351,6 +365,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (auto* source = std::get_if<Source>(&result)) {
     source->frame_slots = std::move(layout.frame.slots);
     source->addresses = layout.addresses;
+    source->indexed_accesses = std::move(layout.indexed_accesses);
   }
   return result;
 }

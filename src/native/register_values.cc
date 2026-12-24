@@ -75,6 +75,7 @@ struct Fact {
   Kind kind = Kind::kPending;
   std::uint8_t known = 0xff;
   std::uint8_t origin = 0;  // Only for kInput. bits is a modular displacement.
+  artifact::AddressIndex index{};
   unsigned Bytes() const { return kind == Kind::kExact ? known : 0; }
   bool Merge(Fact input, bool flag_set, bool vector) {
     if (vector && kind == Kind::kExact && input.kind == Kind::kExact) {
@@ -97,13 +98,23 @@ struct Fact {
     if (kind == Kind::kPending)
       *this = input;
     else if (input.kind != kind || input.bits != bits ||
-             (kind == Kind::kInput && input.origin != origin))
+             (kind == Kind::kInput && (input.origin != origin || input.index != index)))
       kind = Kind::kUnknown;
     else
       return false;
     return true;
   }
 };
+
+static_assert(sizeof(Fact) <= 16);
+
+artifact::AddressIndex IndexTerm(const Operation& op, std::uint8_t input) {
+  const auto width = op.right_extension.width;
+  return {input, static_cast<std::uint8_t>(width ? width : 64),
+          static_cast<std::uint8_t>(op.distance),
+          width < 64 && op.right_extension.sign,
+          op.op == Op::kSub || op.subtract_offset};
+}
 
 // A vector definition carries byte knowledge for one 64-bit half. Only
 // complete scalar reads may leave the vector domain.
@@ -270,9 +281,21 @@ class RegisterValues {
       result.reads.reserve(reads_.size());
     for (const auto& read : reads_) {
       const auto fact = values_[read.value].fact;
-      if (fact.kind == Kind::kInput && read.purpose == Purpose::kFrameBase &&
-          flow_.graph[read.instruction].operation->AccessesMemory())
-        result.address_uses.push_back({read.instruction, fact.origin, fact.bits});
+      if (read.purpose == Purpose::kAddressIndex) {
+        // Base and index are observed in order, before any writeback.
+        if (fact.kind == Kind::kInput && !fact.index.width && !fact.bits &&
+            !result.address_uses.empty() &&
+            result.address_uses.back().site == read.instruction)
+          result.address_uses.back().index =
+              IndexTerm(*flow_.graph[read.instruction].operation, fact.origin);
+        continue;
+      }
+      if (fact.kind == Kind::kInput && read.purpose == Purpose::kFrameBase) {
+        const auto& op = *flow_.graph[read.instruction].operation;
+        if (op.AccessesMemory() && !(fact.index.width && op.memory.Indexed()))
+          result.address_uses.push_back(
+              {read.instruction, fact.origin, fact.bits, fact.index});
+      }
       auto expected = Kind::kExact;
       if (read.purpose == Purpose::kCallTarget && !calls_->fixed)
         expected = Kind::kRelative;
@@ -312,7 +335,12 @@ class RegisterValues {
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
-      if (flow_.track_inputs && ReadsBase(op)) tracked_.Add(op.left);
+      if (flow_.track_inputs && ReadsBase(op)) {
+        tracked_.Add(op.left);
+        if (op.memory.mode == AddressMode::kRegisterOffset &&
+            op.right < roles_.size && op.right != roles_.zero)
+          tracked_.Add(op.right);
+      }
       if (flow_.track_bases) {
         if (op.DerivesFrameAddress() && op.dst < roles_.size &&
             op.dst != roles_.zero) {
@@ -432,6 +460,10 @@ class RegisterValues {
     const bool indirect = flow_.track_bases && ReadsBase(op);
     if (indirect || (flow_.track_inputs && ReadsBase(op)))
       reads_.push_back({i, ReadValue(block, op.left), Purpose::kFrameBase});
+    if (flow_.track_inputs && ReadsBase(op) &&
+        op.memory.mode == AddressMode::kRegisterOffset &&
+        op.right < roles_.size && op.right != roles_.zero)
+      reads_.push_back({i, ReadValue(block, op.right), Purpose::kAddressIndex});
     if (op.NeedsStackIndex(indirect) && op.right != roles_.zero)
       reads_.push_back({i, ReadValue(block, op.right), Purpose::kStackIndex});
     if (calls_ && op.register_target && op.op == Op::kCall &&
@@ -681,6 +713,22 @@ class RegisterValues {
       }
       return source;
     }
+    // Keep a single affine index term. A shifted or extended index must
+    // be an unmodified input, not a displaced address or a second index.
+    if (flow_.track_inputs && !node.flag_set && op.bits == 64 &&
+        !op.immediate && (op.op == Op::kAdd || op.op == Op::kSub) &&
+        op.shift == Shift::kLeft && node.input_count == 2) {
+      auto base = values_[uses_[node.first_use].definition].fact;
+      const auto index = values_[uses_[node.first_use + 1].definition].fact;
+      if (base.kind == Kind::kInput || index.kind == Kind::kInput) {
+        if (base.kind == Kind::kPending || index.kind == Kind::kPending) return {};
+        if (base.kind != Kind::kInput || index.kind != Kind::kInput ||
+            base.index.width || index.index.width || index.bits)
+          return {0, Kind::kUnknown};
+        base.index = IndexTerm(op, index.origin);
+        return base;
+      }
+    }
     const auto input = [&](Id n) {
       auto value = values_[uses_[node.first_use + n].definition].fact;
       // A translated address is not an integer constant. Copies alias the
@@ -747,7 +795,7 @@ class RegisterValues {
     if (left.kind == Kind::kRelative || left.kind == Kind::kFrame ||
         left.kind == Kind::kInput)
       return {ScalarTransfer::Evaluate(op, left.bits, 0), left.kind, 0xff,
-              left.origin};
+              left.origin, left.index};
     const auto right =
         node.input_count >= 2 ? input(1) : Fact{op.value, Kind::kExact};
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;

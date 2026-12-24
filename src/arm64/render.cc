@@ -881,28 +881,52 @@ string SlotAddress(std::int64_t offset) {
 }
 
 string InputAddress(unsigned reg) { return "address" + to_string(reg); }
+string InputIndex(unsigned reg) { return "index" + to_string(reg); }
+
+string AddressExpression(unsigned input, const artifact::AddressIndex& term) {
+  auto address = InputAddress(input);
+  if (!term.width) return address;
+  auto index = InputIndex(term.input);
+  if (term.width == 32 && !term.sign)
+    index = "u64(u32(" + index + "))";
+  else
+    index = Transfer(64, {0, 0, term.width}, term.sign, std::move(index));
+  if (term.shift)
+    index += " * " + Constant(std::uint64_t{1} << term.shift, 64);
+  return address + (term.subtract ? " - " : " + ") + index;
+}
 
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
-                       std::uint32_t inputs, const native::AddressUse* use) {
+                       const native::ControlLayout& plan,
+                       const native::AddressUse* use) {
   const auto& access = op.memory;
   const auto input = use ? use->input : op.left;
-  const auto displacement = use ? use->displacement : std::uint64_t{0};
+  const auto inputs = plan.addresses.Registers();
   const bool named = inputs && op.AccessesMemory() && op.ReadsAddressBase() &&
-                     input < 32 && (inputs & (std::uint32_t{1} << input));
-  const auto base = named ? Adjusted(InputAddress(input),
-                                     std::bit_cast<std::int64_t>(displacement))
-                    : access.stack ? string("s.sp")
-                                   : Reg(op.left, 64);
+                     input < 32 && (inputs & (std::uint32_t{1} << input)) &&
+                     (use ? use->CanNameBase(op, plan.index_inputs)
+                          : plan.address_uses.empty());
+  const auto displacement = named && use ? use->displacement : std::uint64_t{0};
+  const bool indexed = named && use && use->index.width &&
+                       (plan.index_inputs & (std::uint32_t{1} << use->index.input));
+  const auto term = indexed ? use->index : artifact::AddressIndex{};
+  auto origin = named ? AddressExpression(input, term)
+                : access.stack ? string("s.sp")
+                               : Reg(op.left, 64);
+  const auto base = displacement
+                        ? Adjusted(origin, std::bit_cast<std::int64_t>(displacement))
+                        : std::move(origin);
   auto writeback = [&] { return named ? Reg(op.left, 64) : base; };
   const bool literal = access.mode == native::AddressMode::kLiteral;
   auto adjusted =
       literal ? ProgramAddress(op, offset)
       : named && displacement && op.displacement
-          ? Adjusted(InputAddress(input),
+          ? Adjusted(origin,
                      std::bit_cast<std::int64_t>(displacement + op.displacement))
           : Adjusted(base, op.displacement);
-  if (access.Indexed()) adjusted = IndexedAddress(op, std::move(adjusted));
+  if (access.Indexed() && !term.width)
+    adjusted = IndexedAddress(op, std::move(adjusted));
   if (op.Prefetch()) {
     const auto code = to_string(access.prefetch_code);
     if (op.op == Op::kRangePrefetch)
@@ -934,7 +958,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
         ", abcd::native::StructureLayout::" + layout +
         (load ? ", true" : ", false") + ">(s.vectors, " + to_string(op.dst) +
         ", " + to_string(load ? op.destination_lane : op.source_lane) +
-        (named ? ", [&s, " + InputAddress(input) : ", [&s") + "](unsigned offset" +
+        (term.width ? ", [&" : named ? ", [&s, " + InputAddress(input) : ", [&s") +
+        "](unsigned offset" +
         (load ? ") { return " : ", auto value) { ") +
         call + "; });";
     if (access.Writeback()) result += "\n  " + writeback() + " = " + adjusted + ";";
@@ -1209,6 +1234,10 @@ native::Result Render(const native::StructuredFunction& function) {
   for (auto mask = plan.addresses.Registers(); mask; mask &= mask - 1) {
     const unsigned reg = std::countr_zero(mask);
     emit("  const u64 " + InputAddress(reg) + " = " + Reg(reg, 64) + ";\n");
+  }
+  for (auto mask = plan.index_inputs; mask; mask &= mask - 1) {
+    const unsigned reg = std::countr_zero(mask);
+    emit("  const u64 " + InputIndex(reg) + " = " + Reg(reg, 64) + ";\n");
   }
   for (const auto& slot : plan.frame.slots)
     emit("  const auto " + SlotAddress(slot.offset) + " = " +
@@ -1542,10 +1571,7 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto* use = !uses.empty() && uses.front().site == i
                             ? &uses.front()
                             : nullptr;
-      const auto inputs = use || plan.address_uses.empty()
-                              ? plan.addresses.Registers()
-                              : 0u;
-      emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot, inputs, use) +
+      emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot, plan, use) +
            "\n");
       continue;
     }
