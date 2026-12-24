@@ -59,6 +59,16 @@ bool CheckTransitions(ir::ControlFlow<Block> flow,
         jump[loops.back()] = i + 1;
         loops.pop_back();
         break;
+      case K::kLeave: {
+        bool found = false;
+        for (auto start : loops)
+          if (plan[start].block == plan[i].block) {
+            jump[i] = start;
+            found = true;
+          }
+        if (!found || jump[i] == loops.back()) return false;
+        break;
+      }
       case K::kBreak:
       case K::kContinue:
         if (loops.empty()) return false;
@@ -96,6 +106,7 @@ bool CheckTransitions(ir::ControlFlow<Block> flow,
         case K::kContinue:
           at = jump[at] + 1;
           break;
+        case K::kLeave:
         case K::kBreak:
           at = jump[jump[at]];
           break;
@@ -172,6 +183,28 @@ bool CheckLoops() {
     action = original;
   }
   if (loops != 2 || breaks != 3 || continues != 3) return false;
+  // A second exit goes straight to the outer continuation. It cannot
+  // execute block 4, which is required on the normal inner exit.
+  branch(3, 1, 5);
+  plan = RecoverLoops(flow);
+  if (plan.empty() || !CheckTransitions(flow, plan)) return false;
+  unsigned leaves = 0;
+  for (auto& action : plan) {
+    if (action.kind != K::kLeave) continue;
+    if (action.block != 0) return false;
+    ++leaves;
+    const auto original = action;
+    action = {K::kBreak, 1};
+    if (graph::VerifyStructure(flow, plan) || CheckTransitions(flow, plan))
+      return false;
+    action = {K::kLeave, 1};
+    if (graph::VerifyStructure(flow, plan)) return false;
+    action = {K::kLeave, 4};
+    if (graph::VerifyStructure(flow, plan)) return false;
+    action = original;
+  }
+  if (leaves != 1) return false;
+  branch(3, 1, 4);
   branch(0, 2, 1);
   branch(4, 0, 5);  // Second entry into the inner cycle.
   return RecoverLoops(flow).empty();

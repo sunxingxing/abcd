@@ -912,6 +912,14 @@ native::Result Render(const native::StructuredFunction& function) {
       if (part.kind == native::LayoutRange::Kind::kBlock) {
         i = part.first;
         end = part.end;
+      } else if (part.kind == native::LayoutRange::Kind::kBeginScope) {
+        emit("  [&s] {\n");
+        indent += 2;
+      } else if (part.kind == native::LayoutRange::Kind::kEndScope) {
+        indent -= 2;
+        emit("  }();\n");
+      } else if (part.kind == native::LayoutRange::Kind::kLeave) {
+        emit("  return;\n");
       } else if (part.kind == native::LayoutRange::Kind::kLoop) {
         emit("  for (;;) {\n");
         indent += 2;

@@ -195,6 +195,38 @@ inline std::vector<std::uint32_t> LoopContinuations(
     }
     follows[header] = at;
   }
+  // A child may leave the whole nest or resume in its immediate parent.
+  // In that case postdominance alone selects the outer exit. Recover the
+  // unique local continuation from the already indexed incoming rows.
+  // Process children first so comparison uses the original postdominators.
+  if (forest.loops.size() > 1) {
+    const auto ambiguous = static_cast<std::uint32_t>(count);
+    std::vector<std::uint32_t> local(forest.loops.size(), UINT32_MAX);
+    for (std::uint32_t target = 0; target < count; ++target) {
+      const auto parent = forest.owners[target];
+      if (!parent) continue;
+      for (auto p = incoming.offsets[target]; p < incoming.offsets[target + 1];
+           ++p) {
+        const auto from = incoming.successors[p].value;
+        if (from >= count) return {};
+        const auto owner = forest.owners[from];
+        if (!owner || forest.loops[owner->value].parent != parent) continue;
+        auto& candidate = local[owner->value];
+        if (candidate == UINT32_MAX)
+          candidate = target;
+        else if (candidate != target)
+          candidate = ambiguous;
+      }
+    }
+    for (std::size_t i = 0; i < forest.loops.size(); ++i) {
+      const auto& loop = forest.loops[i];
+      if (!loop.parent || local[i] >= count) continue;
+      const auto outer = forest.loops[loop.parent->value].header.value;
+      const auto header = loop.header.value;
+      if (follows[header] == follows[outer] && follows[outer] < count)
+        follows[header] = local[i];
+    }
+  }
   return follows;
 }
 }  // namespace abcd::graph
