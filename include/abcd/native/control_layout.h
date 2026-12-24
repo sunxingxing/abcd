@@ -9,11 +9,22 @@
 
 namespace abcd::native {
 // Indexed by the original instruction, never by a copied or reordered graph.
-enum class Transfer { kOriginal, kGuard, kElse, kRepeat };
+enum class Transfer {
+  kOriginal,
+  kGuard,
+  kElse,
+  kRepeat,
+  kLoopEnd,
+  kWhile,
+  kBreak,
+  kContinue
+};
+enum class LoopKind { kNone, kPostTest, kPreTest, kUnconditional };
 struct LayoutPoint {
   std::size_t closes = 0;
   Transfer transfer = Transfer::kOriginal;
-  bool loop = false;
+  LoopKind loop = LoopKind::kNone;
+  bool more_conditions = false;
   bool label = false;
 };
 // Empty for straight-line functions. Input has passed DecodeFlow and ABI

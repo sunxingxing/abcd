@@ -340,14 +340,41 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
     }
     if (!point.operation) continue;
     if (step.label) emit("block_" + to_string(i) + ": ;\n");
-    if (step.loop) {
-      emit("  do {\n");
+    if (step.loop == native::LoopKind::kPostTest ||
+        step.loop == native::LoopKind::kUnconditional) {
+      emit(step.loop == native::LoopKind::kPostTest ? "  do {\n"
+                                                    : "  for (;;) {\n");
       indent += 2;
     }
     const auto& o = *point.operation;
-    if (step.transfer == Transfer::kGuard) {
-      emit("  if (!(" + Predicate(o) + ")) {\n");
-      indent += 2;
+    if (step.transfer == Transfer::kLoopEnd) {
+      indent -= 2;
+      emit("  }\n");
+      continue;
+    }
+    const bool guard =
+        step.transfer == Transfer::kGuard || step.transfer == Transfer::kWhile;
+    if (guard || step.transfer == Transfer::kBreak ||
+        step.transfer == Transfer::kContinue) {
+      string line = "  ";
+      if (o.op != Op::kBranch) {
+        line += step.transfer == Transfer::kWhile ? "while (" : "if (";
+        for (;;) {
+          const auto test = Predicate(*graph[i].operation);
+          line += guard ? "!(" + test + ")" : "(" + test + ")";
+          if (!layout[i].more_conditions) break;
+          line += guard ? " && " : " || ";
+          ++i;
+        }
+        line += ") ";
+      }
+      if (guard) {
+        emit(line + "{\n");
+        indent += 2;
+      } else {
+        emit(line +
+             (step.transfer == Transfer::kBreak ? "break;\n" : "continue;\n"));
+      }
       continue;
     }
     if (step.transfer == Transfer::kElse) {
