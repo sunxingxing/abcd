@@ -104,6 +104,10 @@ const char* FloatingBinaryName(Op op) {
       return "MaxNumber";
     case Op::kFloatMultiply:
       return "Multiply";
+    case Op::kFloatMultiplyExtended:
+      return "MultiplyExtended";
+    case Op::kFloatAbsoluteDifference:
+      return "AbsoluteDifference";
     case Op::kFloatDivide:
       return "Divide";
     case Op::kFloatAdd:

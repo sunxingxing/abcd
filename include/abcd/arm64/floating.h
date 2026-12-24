@@ -378,14 +378,18 @@ struct ScalarFloat {
                 ShiftSticky(lhs.high, 62 - fraction - 3) | Word(lhs.low != 0));
   }
   template <class State>
-  static Word Multiply(State& s, Word a, Word b) {
+  static Word Multiply(State& s, Word a, Word b, bool extended = false) {
     a = Unpack(s, a);
     b = Unpack(s, b);
     if (Nan(a) || Nan(b)) return PropagateNan(s, a, b);
     const Word polarity = (a ^ b) & sign;
     const bool zero = !(a & magnitude) || !(b & magnitude);
-    if ((a & magnitude) == infinity || (b & magnitude) == infinity)
+    if ((a & magnitude) == infinity || (b & magnitude) == infinity) {
+      // FMULX substitutes signed 2.0 for zero times infinity. Test after
+      // unpacking so a flushed subnormal is treated as signed zero too.
+      if (zero && extended) return polarity | (sign >> 1);
       return zero ? Invalid(s) : polarity | infinity;
+    }
     if (zero) return polarity;
     auto x = Normalize(a), y = Normalize(b);
     auto product = Product(x.significand, y.significand);
@@ -569,6 +573,16 @@ std::uint64_t FloatFusedMultiplyAdd(State& s, std::uint64_t a, std::uint64_t b,
 template <unsigned Bits, class State>
 std::uint64_t FloatMultiply(State& s, std::uint64_t a, std::uint64_t b) {
   return detail::ScalarFloat<Bits>::Multiply(s, a, b);
+}
+template <unsigned Bits, class State>
+std::uint64_t FloatMultiplyExtended(State& s, std::uint64_t a,
+                                    std::uint64_t b) {
+  return detail::ScalarFloat<Bits>::Multiply(s, a, b, true);
+}
+template <unsigned Bits, class State>
+std::uint64_t FloatAbsoluteDifference(State& s, std::uint64_t a,
+                                      std::uint64_t b) {
+  return FloatSubtract<Bits>(s, a, b) & detail::ScalarFloat<Bits>::magnitude;
 }
 template <unsigned Bits, class State>
 std::uint64_t FloatNegatedMultiply(State& s, std::uint64_t a, std::uint64_t b) {
