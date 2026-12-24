@@ -193,6 +193,8 @@ enum class Op {
   kFloatMultiply,
   kFloatMultiplyExtended,
   kFloatAbsoluteDifference,
+  kFloatAbsoluteMin,
+  kFloatAbsoluteMax,
   kComplexAdd,
   kComplexMultiplyAdd,
   kFloatReciprocalEstimate,

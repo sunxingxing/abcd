@@ -975,6 +975,30 @@ void TestUnprivilegedTransfers() {
     CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
 }
 
+void TestAbsoluteExtrema() {
+  const auto decode = *arm64::SelectDecoder("arm64+faminmax");
+  const auto prior = *arm64::SelectDecoder("arm64+fp16");
+  CHECK(!arm64::SelectDecoder("arm64+faminmax+faminmax"));
+  for (unsigned bits : {16u, 32u, 64u})
+    for (unsigned width : {64u, 128u})
+      for (unsigned minimum : {0u, 1u}) {
+        const auto word = (bits == 16 ? 0x0ec21c20u
+                            : bits == 32 ? 0x0ea2dc20u : 0x0ee2dc20u) |
+                          (width == 128 ? 1u << 30 : 0u) | (minimum << 29);
+        const auto decoded = decode(word, 0);
+        if (width == bits) {
+          CHECK(std::holds_alternative<native::Failure>(decoded));
+          continue;
+        }
+        CHECK(std::get<native::Failure>(prior(word, 0)).reason == "requires_faminmax");
+        const auto& op = std::get<native::Operation>(decoded);
+        CHECK(op.op == (minimum ? native::Op::kFloatAbsoluteMin : native::Op::kFloatAbsoluteMax));
+        CHECK(op.bits == width && op.element_bits == bits && !op.GeneralData());
+        CHECK(op.dst == 0 && op.left == 1 && op.right == 2);
+        CHECK(!native::ProjectEffects(op).Normal().memory.Accesses());
+      }
+}
+
 void TestPackedLookup() {
   const auto decode = *arm64::SelectDecoder("arm64+lut");
   const auto prior = *arm64::SelectDecoder("arm64+i8mm+dotprod");
@@ -1774,6 +1798,7 @@ int main() {
   TestPrefetch();
   TestMixedScalarConversions();
   TestUnprivilegedTransfers();
+  TestAbsoluteExtrema();
   TestPackedLookup();
   TestFloatingAtomics();
   TestAtomicPairs();

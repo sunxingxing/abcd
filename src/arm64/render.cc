@@ -130,6 +130,10 @@ const char* FloatingBinaryName(Op op) {
       return "Min";
     case Op::kFloatMax:
       return "Max";
+    case Op::kFloatAbsoluteMin:
+      return "AbsoluteMin";
+    case Op::kFloatAbsoluteMax:
+      return "AbsoluteMax";
     case Op::kFloatMinNumber:
       return "MinNumber";
     case Op::kFloatMaxNumber:

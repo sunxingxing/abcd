@@ -119,6 +119,7 @@ PROBES = {
     "pc.le": "native_call_execution_test",
     "integer.o.le": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
+    "absolute.o.le": "native_vector_execution_test",
     "lookup.o.le": "native_vector_execution_test",
     "packed.o.le": "native_vector_execution_test",
     "mixed.o.le": "native_floating_execution_test",
@@ -283,6 +284,13 @@ def report(rows, reserved, evidence, passed):
                 unallocated=reserved)
 
 
+REFERENCE_SEQUENCES = {
+    "mixed.o.le": "FEAT_FPRCVT",
+    "lookup.o.le": "FEAT_AdvSIMD && FEAT_LUT",
+    "absolute.o.le": "FEAT_AdvSIMD && FEAT_FAMINMAX",
+}
+
+
 def link_probes(rows, patterns, directory):
     by_mask = defaultdict(lambda: defaultdict(list))
     for name, (mask, value, _) in patterns.items():
@@ -299,7 +307,7 @@ def link_probes(rows, patterns, directory):
             require(obj.endswith("." + case["byte_order"]), case)
             floating_atomic = obj in ("lsfe.o.le", "lsfe.o.be")
             callback = floating_atomic or obj in ("lsui.o.le", "lsui.o.be")
-            sequence = obj in ("mixed.o.le", "lookup.o.le")
+            sequence = REFERENCE_SEQUENCES.get(obj)
             allowed = (("callback",) if callback else ("qemu_sequence",) if sequence
                        else ("qemu", "integer_model"))
             require(case["oracle"] in allowed, case)
@@ -335,8 +343,7 @@ def link_probes(rows, patterns, directory):
                         (name, case))
                 case["scope"] = "host_callback"
             elif sequence:
-                feature = "FEAT_FPRCVT" if obj == "mixed.o.le" else "FEAT_AdvSIMD && FEAT_LUT"
-                require(rows[name]["features"] == feature, (name, case))
+                require(rows[name]["features"] == sequence, (name, case))
                 case["scope"] = "equivalent_sequence"
             elif state_only:
                 case["scope"] = "architectural_snapshot"
@@ -381,6 +388,28 @@ def check_mixed_conversions(rows):
         require(len(probes) == 2 and {p["word"] & 1023 for p in probes} == {31, 1023}
                 and all(p["disabled"] == "requires_fprcvt" for p in probes),
                 ("mixed conversion alias or gate", name))
+
+
+def check_absolute_extrema(rows):
+    expected = {name for name, row in rows.items()
+                if row["features"] == REFERENCE_SEQUENCES["absolute.o.le"]}
+    require(expected == {op + suffix for op in ("FAMAX", "FAMIN")
+                         for suffix in ("_asimdsame_only", "_asimdsamefp16_only")},
+            ("FAMINMAX inventory", expected))
+    for name in sorted(expected):
+        # Cover both vector lengths, all three precisions and both aliases.
+        shapes = {(0, 3), (1, 3)} if "fp16" in name else {(0, 2), (1, 2), (1, 3)}
+        required = {(q, size, dst) for q, size in shapes for dst in (0, 1, 2)}
+        for probe in rows[name].get("probes", []):
+            if probe["oracle"] != "qemu_sequence":
+                continue
+            word = probe["word"]
+            key = (word >> 30 & 1, word >> 22 & 3, word & 31)
+            require(key in required and (word >> 5 & 31, word >> 16 & 31) == (1, 2)
+                    and probe["disabled"] == "requires_faminmax" and probe["executions"] == 512,
+                    ("FAMINMAX operands, gate or samples", name, probe))
+            required.remove(key)
+        require(not required, ("FAMINMAX missing cases", name, required))
 
 
 def check_packed_lookup(rows):
@@ -518,6 +547,7 @@ if __name__ == "__main__":
             check_unprivileged_transfers(rows)
             check_floating_atomics(rows)
             check_packed_lookup(rows)
+            check_absolute_extrema(rows)
             check_atomic_pairs(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)
