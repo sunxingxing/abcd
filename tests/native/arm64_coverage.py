@@ -43,6 +43,27 @@ for form in ("LDTRB_32", "LDTRH_32", "LDTRSB_32", "LDTRSB_64",
         effects="native_arm64_test")
 
 
+def vector_transfers():
+    # The byte register-offset form has distinct LSL and extension encodings.
+    for op in ("LD", "ST"):
+        for width in "BHSDQ":
+            yield f"{op}UR_{width}_ldst_unscaled"
+            for mode in ("pos", "immpre", "immpost", "regoff"):
+                yield f"{op}R_{width}_ldst_{mode}"
+        yield f"{op}R_BL_ldst_regoff"
+        for width in "SDQ":
+            yield f"{op}NP_{width}_ldstnapair_offs"
+            for mode in ("off", "pre", "post"):
+                yield f"{op}P_{width}_ldstpair_{mode}"
+    for width in "SDQ":
+        yield f"LDR_{width}_loadlit"
+
+
+for form in vector_transfers():
+    EVIDENCE[form] = dict(decode="native_arm64_test", effects="native_arm64_test",
+                          negative="native_arm64_test")
+
+
 def require(condition, detail):
     if not condition:
         raise ValueError(detail)
@@ -261,6 +282,21 @@ def link_probes(rows, patterns, directory):
     return evidence, unmatched
 
 
+def check_vector_transfers(rows):
+    # Validate the generator against the specification, then demand both
+    # execution modes even on the first run without a baseline report.
+    expected = {key for key, row in rows.items()
+                if row["group"] == "fpsimd" and row["features"] == "FEAT_FP"}
+    covered = set(vector_transfers())
+    require(covered == expected, ("vector transfer inventory", sorted(covered ^ expected)))
+    for key in sorted(expected):
+        modes = {p["byte_order"] for p in rows[key].get("probes", [])
+                 if p["test"] in ("native_structure_execution_test",
+                                  "native_structure_big_endian_test")
+                 and p["oracle"] == "qemu"}
+        require(modes == {"le", "be"}, ("missing vector execution", key, modes))
+
+
 def check_regression(previous, current):
     require(previous["sha256"] == current["sha256"], "different Arm release")
     require(previous["forms"].keys() == current["forms"].keys(), "different inventory")
@@ -310,6 +346,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
             passed = measure(args.build, Path(tmp) / "results.xml")
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
+            check_vector_transfers(rows)
     data = report(rows, reserved, evidence, passed)
     data["unmatched_probes"] = unmatched
     if args.baseline:

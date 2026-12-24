@@ -25,6 +25,83 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void TestVectorMemoryEffects() {
+  using native::AddressMode;
+  auto verify = [](unsigned word, unsigned bytes, unsigned count, bool load,
+                   AddressMode mode, int delta) {
+    const auto decoded = arm64::Baseline(word, 0);
+    const auto* op = std::get_if<native::Operation>(&decoded);
+    CHECK(op && !op->GeneralData() && op->memory.bits == bytes * 8);
+    CHECK(op->memory.mode == mode && op->displacement == delta);
+    CHECK(op->AccessDisplacement() == (mode == AddressMode::kPostIndex ? 0 : delta));
+    CHECK(op->memory.Writeback() ==
+          (mode == AddressMode::kPreIndex || mode == AddressMode::kPostIndex));
+    const auto view = native::ProjectEffects(*op);
+    CHECK(view.abrupt == ir::Completion::kMayFault);
+    for (const auto& memory : {view.Normal().memory, view.BeforeAbrupt().memory}) {
+      CHECK(memory.Reads() == load && memory.Writes() != load);
+      CHECK(memory.sequence.count == count && memory.sequence.step_bytes == bytes);
+    }
+    for (unsigned step = 0; step < count; ++step) {
+      const auto fault = view.FaultAt(step);
+      CHECK(fault && fault->offset == step * bytes && fault->bytes == bytes);
+    }
+    CHECK(!view.FaultAt(count));
+  };
+  auto reject = [](unsigned word) {
+    CHECK(std::holds_alternative<native::Failure>(arm64::Baseline(word, 0)));
+  };
+  for (unsigned size = 0; size < 5; ++size) {
+    const int bytes = 1 << size;
+    for (unsigned load : {0u, 1u}) {
+      const auto single = 0x3c000060u | (load << 22) |
+                          (size == 4 ? 0x00800000u : size << 30);
+      for (unsigned imm : {0u, 4095u})
+        verify(single | 0x01000000u | (imm << 10), bytes, 1, load,
+               AddressMode::kOffset, int(imm) * bytes);
+      for (int delta : {-256, -1, 0, 255}) {
+        const auto word = single | ((unsigned(delta) & 511) << 12);
+        verify(word, bytes, 1, load, AddressMode::kOffset, delta);
+        verify(word | 0x400, bytes, 1, load, AddressMode::kPostIndex, delta);
+        verify(word | 0xc00, bytes, 1, load, AddressMode::kPreIndex, delta);
+        reject(word | 0x800);
+      }
+      for (unsigned option = 0; option < 8; ++option)
+        for (unsigned scale : {0u, 1u}) {
+          const auto indexed = single | 0x00240800u | (option << 13) | (scale << 12);
+          if (option & 2)
+            verify(indexed, bytes, 1, load, AddressMode::kRegisterOffset, 0);
+          else
+            reject(indexed);
+        }
+      if (size < 2) continue;
+      const auto pair = 0x2c000860u | ((size - 2) << 30) | (load << 22);
+      for (int imm : {-64, -1, 0, 63}) {
+        const auto word = pair | ((unsigned(imm) & 127) << 15);
+        verify(word, bytes, 2, load, AddressMode::kOffset, imm * bytes);
+        verify(word | 0x00800000, bytes, 2, load, AddressMode::kPostIndex, imm * bytes);
+        verify(word | 0x01000000, bytes, 2, load, AddressMode::kOffset, imm * bytes);
+        verify(word | 0x01800000, bytes, 2, load, AddressMode::kPreIndex, imm * bytes);
+      }
+    }
+    if (size >= 2)
+      for (int imm : {-262144, 0, 262143})
+        verify(0x1c000000u | ((size - 2) << 30) | ((unsigned(imm) & 0x7ffff) << 5),
+               bytes, 1, true, AddressMode::kLiteral, imm * 4);
+  }
+  for (unsigned size = 1; size < 4; ++size)
+    for (unsigned load : {0u, 1u}) {
+      const auto reserved = 0x3c800060u | (load << 22) | (size << 30);
+      for (unsigned mode : {0u, 0x400u, 0xc00u, 0x01000000u, 0x00246800u})
+        reject(reserved | mode);
+    }
+  reject(0xdc000000);  // Reserved literal width.
+  for (unsigned mode = 0; mode < 4; ++mode) {
+    reject(0xec000860u | (mode << 23));  // Reserved pair width.
+    reject(0x2c400060u | (mode << 23));  // Duplicate load destination.
+  }
+}
+
 template <bool UnsignedAccumulator>
 void CheckMixedByteAdd() {
   constexpr int lo = UnsignedAccumulator ? 0 : -128;
@@ -1232,6 +1309,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestVectorMemoryEffects();
   TestScalarLane();
   TestScalarSaturation();
   TestSharedReturnPath();

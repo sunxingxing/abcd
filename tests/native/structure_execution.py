@@ -39,24 +39,42 @@ def compare(big):
                   for suffix in ("",f",#{size}",",x4")]
     forms = [instruction for instruction, _, _ in structures]
     structure_count = len(forms)
-    for prefix in ("ld","st"):
-        for address in ("[x3]", "[x3,#48]", "[x3,#16]!", "[x3],#16", "[x3,x4]"):
-            forms.append(f"{prefix}r q31,{address}")
-        for address in ("[x3,#32]","[x3,#16]!","[x3],#32"):
-            forms.append(f"{prefix}p q0,q2,{address}")
-        forms.append(f"{prefix}ur q1,[x3,#3]")
-        for mode in ("x4,lsl", "x4,sxtx", "w4,uxtw", "w4,sxtw"):
-            forms.append(f"mov x4,#2\n{prefix}r q1,[x3,{mode} #4]")
-    non_temporal_start=len(forms)
-    for reg in "sdq":
+    # Use independent assembler operands for the reference footprints.
+    # Keep initialization outside each probe so that only the transfer
+    # and standard return contribute instruction bytes to its symbol.
+    shapes = [(count, unit, 64) for _,count,unit in structures]
+
+    def transfer(text, width, offset, count=1):
+        forms.append(text)
+        shapes.append((count, width, 64+offset))
+
+    for shift,reg in enumerate("bhsdq"):
+        width = 1 << shift
         for prefix in ("ld","st"):
-            forms.append(f"{prefix}np {reg}0,{reg}2,[x3]")
+            for address,offset in (("[x3]",0), ("[x3,#48]",48), ("[x3,#16]!",16),
+                                   ("[x3],#16",0), ("[x3,x4]",23), ("[x3,w4,sxtw]",23)):
+                transfer(f"{prefix}r {reg}31,{address}", width, offset)
+            transfer(f"{prefix}ur {reg}1,[x3,#3]", width, 3)
+            for mode in ("x5,lsl", "x5,sxtx", "w5,uxtw", "w5,sxtw"):
+                transfer(f"{prefix}r {reg}1,[x3,{mode} #{shift}]", width, 2*width)
+            if width >= 4:
+                for address,offset in (("[x3,#32]",32),("[x3,#16]!",16),("[x3],#32",0)):
+                    transfer(f"{prefix}p {reg}0,{reg}2,{address}", width, offset, 2)
+    non_temporal_start=len(forms)
+    for reg,width in (("s",4), ("d",8), ("q",16)):
+        for prefix in ("ld","st"):
+            transfer(f"{prefix}np {reg}0,{reg}2,[x3]", width, 0, 2)
     literal = len(forms)
     pool = "1: .byte " + ",".join(map(str,range(16))) + "\n"
-    # Same PC-relative displacement, inside and outside the function extent.
-    forms.extend(["ldr q0,1f\nb 2f\n"+pool+"2: nop", "ldr q0,1f"])
+    # Every literal is eight bytes past its load. Only the first pool
+    # belongs to a function. Remaining pools follow the return.
+    forms.append("ldr q0,1f\nb 2f\n"+pool+"2: nop")
+    forms.extend(f"ldr {reg}0,1f" for reg in "qsd")
+    shapes.extend((1,width,16) for width in (16,16,4,8))
+    assert len(shapes)==len(forms)
     assemble("structures", "".join(cli.function(f"transfer{i}", body+"\nret")
-                                      for i,body in enumerate(forms)) + pool)
+                                   + (pool if i > literal else "")
+                                   for i,body in enumerate(forms)))
     rows = cli.export("structures.o","out")
     assert [r["symbol"] for r in rows] == [f"transfer{i}" for i in range(len(forms))]
     source = (cli.root/"out"/rows[literal]["source"]).read_text()
@@ -71,7 +89,7 @@ def compare(big):
     for i in range(len(forms)):
         guest.extend(["ldp q31,q0,[x21]", "ldp q1,q2,[x21,#32]",
                       "ldp q3,q4,[x21,#64]", "ldp q5,q6,[x21,#96]",
-                      "add x3,x20,#64", "mov x4,#23", "stp q3,q4,[x3]", "stp q5,q6,[x3,#32]",
+                      "add x3,x20,#64", "mov x4,#23", "mov x5,#2", "stp q3,q4,[x3]", "stp q5,q6,[x3,#32]",
                       f"bl transfer{i}", "stp q31,q0,[x20]", "stp q1,q2,[x20,#32]",
                       "sub x3,x3,x20", "str x3,[x20,#128]", "add x20,x20,#144"])
     size = len(forms)*144
@@ -96,50 +114,30 @@ def compare(big):
     cpp += "\nvoid (*run[])(RegisterState&)={" + ",".join(r["id"] for r in rows) + "};\n"
     # The reference comes from the assembler forms, independently of the
     # decoder and the common IR sequence. Check every possible cutoff.
-    cpp += "struct Shape { unsigned count, bytes; }; constexpr Shape shapes[] = {"
-    cpp += ",".join(f"{{{count},{unit}}}" for _,count,unit in structures)+"};\n"
-    quad_load=forms.index("ldp q0,q2,[x3],#32")
-    quad_store=forms.index("stp q0,q2,[x3],#32")
-    hinted_load=forms.index("ldnp q0,q2,[x3]")
-    hinted_store=forms.index("stnp q0,q2,[x3]")
-    cpp += f"constexpr unsigned hinted_load={hinted_load},hinted_store={hinted_store};\n"
-    cpp += f"constexpr unsigned literal_case={literal},quad_load={quad_load},quad_store={quad_store};\n"
+    cpp += "struct Shape { unsigned count, bytes, start; }; constexpr Shape shapes[] = {"
+    cpp += ",".join(f"{{{count},{unit},{start}}}" for count,unit,start in shapes)+"};\n"
+    cpp += f"constexpr unsigned literal_case={literal};\n"
     cpp += """
 int main() {
   RegisterState initial;
   initial.x3=64;
   initial.x4=23;
+  initial.x5=2;
   for (auto i : {31,0,1,2})
     if (std::fread(initial.vectors[i].data(),8,2,stdin)!=2) return 1;
   if (std::fread(initial.memory.data()+64,1,64,stdin)!=64) return 2;
-  for (auto fn:run) {
-    auto s=initial;
-    if(fn==run[literal_case] || fn==run[literal_case+1]){
-      s.literal=16;
-      for(unsigned i=0;i<16;++i) s.memory[16+i]=i;
+  static_assert(std::size(shapes)==std::size(run));
+  for(unsigned i=0; i<std::size(run); ++i) {
+    if(i==literal_case){
+      initial.literal=16;
+      for(unsigned j=0;j<16;++j) initial.memory[16+j]=j;
     }
-    fn(s);
-    for (auto i : {31,0,1,2}) std::fwrite(s.vectors[i].data(),8,2,stdout);
-    std::fwrite(s.memory.data()+64,1,64,stdout);
-    u64 base[]{s.x3,0};
-    std::fwrite(base,8,2,stdout);
-  }
-  for(auto index:{quad_load,quad_store,hinted_load,hinted_store}){
-    auto s=initial;
-    s.fault=1;
-    try {run[index](s); return 8;}
-    catch(int){
-      if(s.x3!=64 || s.vectors!=initial.vectors || s.accesses!=2) return 9;
-      if((index==quad_load || index==hinted_load) && s.memory!=initial.memory) return 10;
-      if(index==quad_store || index==hinted_store){
-        if(s.memory==initial.memory) return 11;
-        for(unsigned i=80;i<128;++i) if(s.memory[i]!=initial.memory[i]) return 12;
-      }
-    }
-  }
-  for(unsigned i=0; i<sizeof(shapes)/sizeof(Shape); ++i) {
     auto final=initial;
     run[i](final);
+    for (auto reg : {31,0,1,2}) std::fwrite(final.vectors[reg].data(),8,2,stdout);
+    std::fwrite(final.memory.data()+64,1,64,stdout);
+    u64 base[]{final.x3,0};
+    std::fwrite(base,8,2,stdout);
     if(final.accesses!=shapes[i].count) return 3;
     for(unsigned ordinal=0; ordinal<shapes[i].count; ++ordinal) {
       auto s=initial;
@@ -148,7 +146,8 @@ int main() {
       catch(int) {
         if(s.x3!=initial.x3 || s.vectors!=initial.vectors || s.accesses!=ordinal+1) return 5;
         for(unsigned j=0; j<s.memory.size(); ++j) {
-          const bool completed=j>=64 && j<64+ordinal*shapes[i].bytes;
+          const auto start=shapes[i].start;
+          const bool completed=j>=start && j<start+ordinal*shapes[i].bytes;
           if(s.memory[j]!=(completed ? final.memory[j] : initial.memory[j])) return 6;
         }
       }
@@ -161,7 +160,7 @@ int main() {
              "-c","host.cc","-o","host.o")
     cli.call(sys.argv[2],"host.o","-o","host")
     actual=subprocess.check_output([cli.root/"host"],input=data,cwd=cli.root)
-    print("Injected structure faults:", sum(count for _,count,_ in structures), "big" if big else "little")
+    print("Injected structure faults:", sum(count for count,_,_ in shapes), "big" if big else "little")
     assert len(expected)==len(actual)==size
     if actual!=expected:
         pos=next(i for i in range(size) if expected[i]!=actual[i])

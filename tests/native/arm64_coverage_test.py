@@ -53,6 +53,22 @@ class Coverage(unittest.TestCase):
                     matrix.link_probes({"A": {"mnemonic": mnemonic}},
                                        {"A": (0xffffffff, case["word"], ())}, Path("."))
 
+    def test_vector_transfer_inventory(self):
+        little = dict(byte_order="le", oracle="qemu", test="native_structure_execution_test")
+        big = dict(byte_order="be", oracle="qemu", test="native_structure_big_endian_test")
+        rows = {name: dict(group="fpsimd", features="FEAT_FP", probes=[little, big])
+                for name in matrix.vector_transfers()}
+        self.assertEqual(len(rows), 79)
+        matrix.check_vector_transfers(rows)
+        key = "LDR_BL_ldst_regoff"
+        for replacement in (little, dict(big, oracle="integer_model")):
+            rows[key]["probes"] = [little, replacement]
+            with self.assertRaisesRegex(ValueError, "missing vector execution"):
+                matrix.check_vector_transfers(rows)
+        del rows[key]
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            matrix.check_vector_transfers(rows)
+
     def test_aliases_and_reserved(self):
         rows, reserved = matrix.catalog(documents())
         self.assertEqual(reserved, {"UNALLOCATED_case"})
