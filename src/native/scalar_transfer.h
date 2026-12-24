@@ -116,6 +116,92 @@ struct ScalarTransfer {
     }
   }
 
+  // Inverse data dependencies for a demanded subset of the result.
+  // Unknown transforms conservatively require every bit in the operand.
+  static std::uint64_t RequiredBits(const Operation& op, unsigned index,
+                                    std::uint64_t demand) {
+    const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+    demand &= mask;
+    if (!demand) return 0;
+    if (BitFieldTransfer(op.op)) {
+      const auto [source, destination, width] = op.field;
+      const auto field = UINT64_MAX >> (64 - width);
+      if (index) return demand & ~(field << destination);
+      auto bits = demand >> destination;
+      if (op.op == Op::kSignedField && (bits & ~field))
+        bits |= std::uint64_t{1} << (width - 1);
+      return (bits & field) << source;
+    }
+    switch (op.op) {
+      case Op::kInsert:
+        return demand & ~(std::uint64_t{0xffff} << op.distance);
+      case Op::kExtractPair:
+        if (!op.value) return demand;
+        return index ? (demand << op.value) & mask
+                     : demand >> (op.bits - op.value);
+      case Op::kCrc32:
+      case Op::kCrc32Castagnoli:
+        return index ? UINT64_MAX >> (64 - op.source_bits) : UINT32_MAX;
+      case Op::kRbit:
+      case Op::kRev:
+      case Op::kReverse16:
+      case Op::kReverse32:
+        // The permutation is its own inverse.
+        return op.bits == 32 ? WordOperation<std::uint32_t>(op, demand, 0)
+                             : WordOperation<std::uint64_t>(op, demand, 0);
+      case Op::kLsl:
+      case Op::kLsr:
+      case Op::kAsr:
+      case Op::kRor:
+        if (index) return op.bits - 1;
+        if (op.op != Op::kLsl) return mask;
+        [[fallthrough]];
+      case Op::kMultiplyAdd:
+      case Op::kMultiplySub:
+      case Op::kAdd:
+      case Op::kSub:
+        // Carry and multiplication can only propagate towards higher bits.
+        demand = UINT64_MAX >> std::countl_zero(demand);
+        break;
+      case Op::kOr:
+        if (op.immediate) return demand & ~op.value;
+        break;
+      case Op::kAnd:
+        if (op.immediate) return demand & op.value;
+        break;
+      case Op::kOrNot:
+      case Op::kAndNot:
+      case Op::kXor:
+      case Op::kXorNot:
+        break;
+      default:
+        return mask;
+    }
+    if (index == 2) return demand;
+    const auto extension = index ? op.right_extension : op.left_extension;
+    if (extension.width) {
+      demand >>= op.distance;
+      const auto field = UINT64_MAX >> (64 - extension.width);
+      if (extension.sign && (demand & ~field))
+        demand |= std::uint64_t{1} << (extension.width - 1);
+      return demand & field;
+    }
+    if (!index || !op.distance) return demand;
+    switch (op.shift) {
+      case Shift::kLeft:
+        return demand >> op.distance;
+      case Shift::kArithmetic:
+        if (demand >> (op.bits - op.distance))
+          demand |= std::uint64_t{1} << (op.bits - op.distance - 1);
+        [[fallthrough]];
+      case Shift::kRight:
+        return (demand << op.distance) & mask;
+      case Shift::kRotate:
+        return ((demand << op.distance) & mask) | (demand >> (op.bits - op.distance));
+    }
+    return mask;
+  }
+
   static bool Copy(const Operation& op, const RegisterRoles& roles) {
     return op.op == Op::kOr && !op.immediate && op.bits == 64 &&
            op.left == roles.zero && !op.distance && !op.right_extension.width;

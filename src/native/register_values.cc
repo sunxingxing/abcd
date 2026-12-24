@@ -1210,161 +1210,135 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
   return plan;
 }
 
-// Contract for a single logical operand, after extension and shifting.
-// Forwarded upper bits can change only the upper half of the result.
-// Unknown operations conservatively observe the full operand.
-enum class UpperUse { kIgnored, kForwarded, kObserved };
-
-UpperUse UpperInput(const Operation& op, unsigned index) {
-  using enum UpperUse;
-  if (!index) {
-    if (op.left_extension.width && op.left_extension.width <= 32)
-      return kIgnored;
-    if (ScalarTransfer::BitFieldTransfer(op.op) &&
-        op.field.source + op.field.width <= 32)
-      return kIgnored;
-    if (op.immediate && ((op.op == Op::kAnd && op.value <= UINT32_MAX) ||
-                         (op.op == Op::kOr && (op.value >> 32) == UINT32_MAX)))
-      return kIgnored;
-  }
-  if (index == 1) {
-    if (op.right_extension.width && op.right_extension.width <= 32)
-      return kIgnored;
-    if (op.RightRegisterBits() > op.bits) return kObserved;
-    if (op.distance && op.bits == 64) {
-      if (!op.right_extension.width && op.shift != Shift::kLeft)
-        return kObserved;
-      if (op.distance >= 32) return kIgnored;
-    }
-  }
-  if (op.bits <= 32) return kIgnored;
-  switch (op.op) {
-    case Op::kLsl:
-    case Op::kLsr:
-    case Op::kAsr:
-    case Op::kRor:
-      if (index) return kIgnored;  // The shift count is reduced modulo width.
-      return op.op == Op::kLsl ? kForwarded : kObserved;
-    case Op::kExtractPair:
-      if (!op.value) return kForwarded;
-      if (index) return kObserved;
-      return op.value <= 32 ? kIgnored : kForwarded;
-    case Op::kMergeField:
-    case Op::kSignedField:
-    case Op::kUnsignedField:
-      return index || op.field.source <= op.field.destination ? kForwarded
-                                                             : kObserved;
-    case Op::kInsert:
-    case Op::kReverse16:
-    case Op::kReverse32:
-    case Op::kAdd:
-    case Op::kSub:
-    case Op::kMultiplyAdd:
-    case Op::kMultiplySub:
-    case Op::kAnd:
-    case Op::kAndNot:
-    case Op::kOr:
-    case Op::kOrNot:
-    case Op::kXor:
-    case Op::kXorNot:
-      return kForwarded;
-    default:
-      return kObserved;
-  }
-}
-
 // Only the result register is mutable in a proven scalar interface.
-// Track which entry high halves can still reach its high half. The origin
-// flags also determine whether the initial result is read and the width of
-// returning definitions. Joins union facts, writes replace them on one path.
+// Union the bits demanded by all continuations. A syntactic read still
+// needs a binding even when the consumer masks away every bit.
 struct ResultWidths {
   unsigned input = 0, output = 0;
   std::uint32_t wide_inputs = 0;
 };
 
-ResultWidths TraceResult(std::span<const Point> graph, unsigned result,
+ResultWidths TraceResult(const Flow& flow, unsigned result,
                          const RegisterRoles& roles,
                          std::span<const ScalarCall> tails) {
-  enum Origin : unsigned char { entry = 1, narrow = 2, wide = 4 };
+  const auto& graph = flow.graph;
+  struct Demand {
+    std::uint64_t bits = 0;
+    bool read = false;
+    bool returned = false;
+  };
   struct State {
-    std::uint32_t high = 0;
-    unsigned char origins = 0;
-    bool queued = false;
+    std::uint64_t bits = 0;
+    Id first = absent, next = absent, fallthrough = absent, last = absent;
+    bool read = false, returned = false, queued = false;
   };
   std::array<std::byte, 1024> storage;
   std::pmr::monotonic_buffer_resource memory(storage.data(), storage.size());
-  std::pmr::vector<State> states(graph.size(), &memory);
+  std::pmr::vector<State> states(flow.leaders, &memory);
   std::pmr::vector<Id> pending(&memory);
   ResultWidths widths;
   const auto initial = std::uint32_t{1} << result;
-  auto merge = [&](Id i, State incoming) {
+  auto merge = [&](Id i, Demand incoming) {
     auto& state = states[i];
-    if (!(incoming.high & ~state.high) && !(incoming.origins & ~state.origins))
+    if (!(incoming.bits & ~state.bits) && (!incoming.read || state.read) &&
+        (!incoming.returned || state.returned))
       return false;
-    state.high |= incoming.high;
-    state.origins |= incoming.origins;
+    state.bits |= incoming.bits;
+    state.read |= incoming.read;
+    state.returned |= incoming.returned;
     return true;
   };
-  auto expand = [&](Id i, const auto& offer) {
-    const auto& point = graph[i];
-    const auto& op = *point.operation;
-    auto next = states[i];
+  auto roots = [&](auto schedule, auto) {
+    // Keep one fact per sealed block. A block has at most one taken exit
+    // and one physical predecessor, so no separate edge storage is needed.
+    pending.reserve(flow.leaders);
+    Id block = 0;
+    for (Id i = 0; i < graph.size(); ++i) {
+      const auto& point = graph[i];
+      if (!point.operation) continue;
+      if (point.leader || !i) {
+        const auto previous = block;
+        block = static_cast<Id>(point.leader);
+        if (i && graph[i - 1].operation &&
+            ir::HasNext(LocalPath(graph[i - 1].operation->op)))
+          states[block].fallthrough = previous;
+        // Include control reads in loops with no path to a return.
+        schedule(block);
+      }
+      states[block].last = i;
+      if (Branch(point.operation->op)) {
+        auto& head = states[graph[point.target].leader].first;
+        states[block].next = head;
+        head = block;
+      }
+    }
+  };
+  auto transfer = [&](Id i, Demand after) {
+    const auto& op = *graph[i].operation;
+    auto before = after;
     if (op.op == Op::kTailCall) {
-      // The validation pass matched every terminal to a sealed summary.
-      // Non-result arguments are invariant. Only the result slot can be
-      // computed by this caller, including definitions on loop backedges.
       const auto& callee =
           std::ranges::lower_bound(tails, i, {}, &ScalarCall::site)->scalar;
       widths.output = std::max(widths.output, unsigned(callee.result_bits));
       widths.wide_inputs |= callee.wide_inputs & ~initial;
-      if (callee.inputs & initial) {
-        if (next.origins & entry) widths.input = 32;
-        if (callee.wide_inputs & initial) widths.wide_inputs |= next.high;
-      }
-      return;
-    }
-    if (op.op == Op::kReturn) {
-      if (next.origins & entry) widths.input = 64;
-      widths.output = std::max(widths.output, next.origins & (entry | wide) ? 64u : 32u);
-      widths.wide_inputs |= next.high;
-      return;
-    }
-    const bool branch = Branch(op.op);
-    if (op.op != Op::kBranch && op.op != Op::kNop) {
+      if (callee.inputs & initial)
+        before = {callee.wide_inputs & initial ? UINT64_MAX : UINT32_MAX, true};
+    } else if (op.op == Op::kReturn) {
+      before = {UINT64_MAX, true, true};
+    } else if (op.op != Op::kBranch && op.op != Op::kNop) {
+      const bool branch = Branch(op.op);
       const auto inputs = branch ? PredicateInputs(op) : *ScalarTransfer::Describe(op, roles);
-      std::uint32_t forwarded = 0;
+      if (!branch) {
+        if (after.returned) widths.output = std::max(widths.output, unsigned(op.bits));
+        before = {};
+      }
       for (unsigned j = 0; j < inputs.count; ++j) {
         const auto reg = inputs.inputs[j];
         if (reg == roles.zero) continue;
-        if (reg == result && (next.origins & entry)) widths.input = 32;
-        const auto high = reg == result ? next.high : std::uint32_t{1} << reg;
-        const auto use = branch ? (op.bits > 32 ? UpperUse::kObserved : UpperUse::kIgnored)
-                                : UpperInput(op, j);
-        if (use == UpperUse::kObserved) widths.wide_inputs |= high;
-        if (use == UpperUse::kForwarded) forwarded |= high;
-      }
-      if (!branch) {
-        next.high = forwarded;
-        next.origins = op.bits == 32 ? narrow : wide;
+        auto bits = UINT64_MAX >> (64 - op.bits);
+        if (!branch)
+          bits = ScalarTransfer::RequiredBits(op, j, after.bits);
+        else if ((op.op == Op::kBitClear || op.op == Op::kBitSet) && op.value < 64)
+          bits = std::uint64_t{1} << op.value;
+        if (reg == result) {
+          before.read = true;
+          before.bits |= bits;
+        } else if (bits > UINT32_MAX) {
+          widths.wide_inputs |= std::uint32_t{1} << reg;
+        }
       }
     }
-    ir::VisitNormalEdges(LocalPath(op.op), [&](Id, ir::FlowEdgeKind kind) {
-      offer(kind == ir::FlowEdgeKind::kTaken ? static_cast<Id>(point.target) : i + 1, next);
-    });
+    return before;
   };
-  graph::PropagateValues(pending, merge,
-                         [&](auto, auto offer) { offer(0, State{initial, entry}); },
-                         expand, [&](Id i) -> bool& { return states[i].queued; });
-  if (widths.wide_inputs & initial) widths.input = 64;
+  auto expand = [&](Id block, const auto& offer) {
+    const auto& state = states[block];
+    Demand before{state.bits, state.read, state.returned};
+    for (Id i = state.last;; --i) {
+      before = transfer(i, before);
+      if (!i || graph[i].leader) break;
+    }
+    if (!block) {
+      if (before.returned) widths.output = 64;
+      if (before.read) widths.input = before.bits > UINT32_MAX ? 64 : 32;
+      if (before.bits > UINT32_MAX) widths.wide_inputs |= initial;
+    }
+    if (state.fallthrough != absent) offer(state.fallthrough, before);
+    for (auto pred = state.first; pred != absent; pred = states[pred].next)
+      offer(pred, before);
+  };
+  graph::PropagateValues(pending, merge, roots, expand,
+                         [&](Id i) -> bool& { return states[i].queued; });
   return widths;
 }
+
 }  // namespace
 
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            ScalarConvention convention,
                            std::span<const ScalarCall> tails) {
   if (!roles.Valid() || roles.size > 32 || flow.graph.empty() ||
-      flow.graph.size() > UINT32_MAX || flow.has_register_jumps ||
+      flow.graph.size() > UINT32_MAX || !flow.leaders ||
+      flow.leaders > flow.graph.size() || flow.has_register_jumps ||
       (flow.leaders < 2 && tails.empty()) || tails.size() != flow.calls.size())
     return {};
   std::uint32_t written = 0, repeated = 0, consumed = 0;
@@ -1383,7 +1357,12 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
+    if (point.leader >= flow.leaders) return {};
     const auto& op = *point.operation;
+    if (Branch(op.op) && (point.target >= flow.graph.size() ||
+                          !flow.graph[point.target].operation ||
+                          (point.target && !flow.graph[point.target].leader)))
+      return {};
     if (op.op == Op::kTailCall) {
       if (tail == tails.end() || tail->site != i || op.relocated_call ||
           op.register_target || convention.result >= roles.size)
@@ -1440,7 +1419,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   if (pure && (written || !tails.empty()) && returns &&
       !(facts.inputs & ~convention.inputs)) {
     facts.result_register = convention.result;
-    const auto widths = TraceResult(flow.graph, convention.result, roles, tails);
+    const auto widths = TraceResult(flow, convention.result, roles, tails);
     const auto bit = std::uint32_t{1} << convention.result;
     if (widths.input) facts.inputs |= bit;
     facts.wide_inputs = widths.wide_inputs;
@@ -1486,6 +1465,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   };
   bool pure = true;
   unsigned result_bits = 0;
+  std::uint64_t demand = UINT64_MAX;
   for (auto i = graph.size() - 1; i-- > 0;) {
     if (!graph[i].operation || graph[i].leader) return {};
     const auto& op = *graph[i].operation;
@@ -1510,7 +1490,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       first_local = i;
       plan[i].local = true;
     }
-    const bool needs_high = !(overwritten & bit) || (wide & bit);
+    const auto output = demand;
+    demand = 0;
     overwritten |= bit;
     read &= ~bit;
     wide &= ~bit;
@@ -1519,10 +1500,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (reg == roles.zero) continue;
       const auto source = std::uint32_t{1} << reg;
       read |= source;
-      const auto use = UpperInput(op, j);
-      if (use == UpperUse::kObserved ||
-          (use == UpperUse::kForwarded && needs_high))
-        wide |= source;
+      if (!pure) continue;
+      const auto required = ScalarTransfer::RequiredBits(op, j, output);
+      if (reg == convention.result) demand |= required;
+      if (required > UINT32_MAX) wide |= source;
     }
   }
   bind_run();
