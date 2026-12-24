@@ -935,25 +935,16 @@ native::Result Render(const native::StructuredFunction& function) {
       string line = "  ";
       if (o.op != Op::kBranch) {
         line += step.transfer == Transfer::kWhile ? "while (" : "if (";
-        // A taken edge that reaches the requested outcome ends the
-        // expression with OR. Otherwise the next test is gated by AND.
-        // Group each change of operator without recursive rendering.
-        std::size_t groups = 0;
         for (;;) {
-          const auto link = layout[i].link;
-          const bool positive =
-              (link == native::PredicateLink::kToBody) == guard;
+          const auto& leaf = layout[i];
+          if (leaf.grouping > 0) line.append(leaf.grouping, '(');
           const auto test = Predicate(*graph[i].operation);
-          line += positive ? "(" + test + ")" : "!(" + test + ")";
-          if (link == native::PredicateLink::kEnd) break;
-          line += positive ? " || " : " && ";
-          const auto next = layout[++i].link;
-          if (next != native::PredicateLink::kEnd && next != link) {
-            line += '(';
-            ++groups;
-          }
+          line += leaf.negated ? "!(" + test + ")" : "(" + test + ")";
+          if (leaf.grouping < 0) line.append(-leaf.grouping, ')');
+          if (leaf.after == native::PredicateJoin::kLeaf) break;
+          line += leaf.after == native::PredicateJoin::kAnd ? " && " : " || ";
+          ++i;
         }
-        line.append(groups, ')');
         line += ") ";
       }
       if (guard) {

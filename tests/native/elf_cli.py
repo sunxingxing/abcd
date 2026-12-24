@@ -158,8 +158,18 @@ def compare_integer_execution():
          ("do {", "if ("), ("goto ",)),
         ("cbz x0,1f\nadds x0,x0,#1\nb.eq 1f\nsub x0,x0,#1\n1: nop",
          ("    if (",), (" && ", "goto ")),
+        # The first two tests own every entry into the third. A grouped
+        # left operand can now reach the common suffix by either path.
         ("cbz x0,1f\ncbz x1,2f\n1: tbz x0,#3,2f\nadd x0,x0,#1\n2: nop",
-         (" || ", "    if ("), (" && ", "goto ")),
+         (" || ", " && "), ("    if (", "goto ")),
+        ("b.mi 1f\nb.eq 2f\n1: cbnz x1,2f\nadd x0,x0,#7\nb 3f\n2: sub x0,x0,#9\n3: nop",
+         (" || ", " && ", "} else {"), ("    if (", "goto ")),
+        # Entering the final test from a different path must split the
+        # expression. Neither arithmetic update may cross that boundary.
+        ("b.mi 1f\nadd x0,x0,#3\ncbz x0,1f\ncbz x1,2f\n1: tbz x0,#3,2f\nsub x0,x0,#1\n2: nop",
+         ("    if (", " && ", ") return;", "\n  }\n  if (!((u32(s.x0) & 8u)"), ("goto ",)),
+        ("mov x1,#4\n3: cbz x0,1f\ncbz x1,2f\n1: cbz x1,2f\nadd x0,x0,#1\nsub x1,x1,#1\nb 3b\n2: nop",
+         ("while (", " || ", " && "), ("goto ", "break;")),
         ("mov x1,#3\n1: cbz x1,3f\ncbz x0,2f\ntbz x0,#1,3f\n2: sub x1,x1,#1\nadd x0,x0,#1\nb 1b\n3: nop",
          ("while (", " && ", " || "), ("goto ", "break;")),
         ("mov x1,#4\n1: subs x1,x1,#1\nb.eq 3f\ncbz x0,2f\ntbz x0,#1,3f\n2: sub x0,x0,#1\nb 1b\n3: nop",

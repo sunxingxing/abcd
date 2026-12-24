@@ -6,6 +6,7 @@
 #include "forward_control.h"
 #include "control_plan.h"
 #include "abcd/graph/region_tree.h"
+#include "abcd/graph/predicate_graph.h"
 
 #include <algorithm>
 #include <array>
@@ -1441,44 +1442,42 @@ class MethodAnalysisContext::StructuralRecovery final {
       return {};
     const auto child = graph_.Successors({predicate.value});
     if (child.arc_count != analysis::kMaxNormalSuccessors) return {};
-    for (std::uint8_t c = 0; c < child.arc_count; ++c) {
-      if (graph_.Arc({child.first_arc.value + c}).target.value != shared) continue;
-      const auto other = graph_.Arc({child.first_arc.value + (1 - c)}).target.value;
-      if (other == shared) continue;
-      const auto& nested = predicates_.Reduced(predicate.value);
-      const auto& tail = nested.decision;
-      // Both arms participate here: the lexical early-exit choice may be
-      // the shared arm itself when the other arm terminates privately.
-      // Retain the actual arm LCA, or the private other entry at virtual exit.
-      // A private abrupt fallback cannot become the follow of a shared
-      // continuing arm with an outside entry. Keep this outer guard as
-      // ordinary if/else; the inner shared terminal decision remains one
-      // region. This changes factoring, never the original arcs.
-      if (refined_ && suffix_[other].private_terminal && !suffix_[shared].closed) continue;
-      // The child shares this exact arc iff it evaluates the opposite
-      // edge. Its join already incorporates all downstream preferences.
-      const bool chained = tail && tail->evaluate.value == other &&
-          tail->evaluate_on_taken == (c != 0);
-      const auto join = [&]() -> ControlId {
-        if (chained) return tail->join;
-        const auto common = regions_.Common(shared, other);
-        // A normally completing shared arm cannot fall into the fallback.
-        if (common == exit_ && !exits_[shared].HasNormal()) return {other};
-        return {static_cast<std::uint32_t>(common)};
-      }();
-      if (join.value == shared) continue; // This arm is an unconditional follow, not a decision body.
-      auto end = tail ? nested.tail : DecisionTail{predicate, {other}, false};
-      // The leaf records the two actual targets above. At an interior
-      // predicate, extend only the matching downstream proof. This bit
-      // participates in reduction equality and dirty propagation.
-      end.proven = indegree_[evaluate] == 1 && (!tail || (chained && nested.tail.proven));
-      end.declaration |= candidate.declaration;
-      return {ControlDecision{{evaluate}, e == 0, c == 0, join,
-          predicate.value == evaluate ? std::nullopt : std::optional<ControlId>{predicate},
-          query.resolution == PredicateGraph::Resolution::kLinear ? DecisionPrefix::kLinear : DecisionPrefix::kRegion,
-          end.declaration}, end};
-    }
-    return {};
+    const auto reduction = graph::PredicateGraph<std::uint32_t>::Reduce(
+        shared, e == 0, {graph_.Arc(child.first_arc).target.value,
+                         graph_.Arc({child.first_arc.value + 1}).target.value});
+    if (!reduction) return {};
+    const auto other = reduction->fallback;
+    const auto& nested = predicates_.Reduced(predicate.value);
+    const auto& tail = nested.decision;
+    // Both arms participate here: the lexical early-exit choice may be
+    // the shared arm itself when the other arm terminates privately.
+    // Retain the actual arm LCA, or the private other entry at virtual exit.
+    // A private abrupt fallback cannot become the follow of a shared
+    // continuing arm with an outside entry. Keep this outer guard as
+    // ordinary if/else; the inner shared terminal decision remains one
+    // region. This changes factoring, never the original arcs.
+    if (refined_ && suffix_[other].private_terminal && !suffix_[shared].closed) return {};
+    // The child shares this exact arc iff it evaluates the opposite
+    // edge. Its join already incorporates all downstream preferences.
+    const bool chained = tail && reduction->Extends(tail->evaluate.value, tail->evaluate_on_taken);
+    const auto join = [&]() -> ControlId {
+      if (chained) return tail->join;
+      const auto common = regions_.Common(shared, other);
+      // A normally completing shared arm cannot fall into the fallback.
+      if (common == exit_ && !exits_[shared].HasNormal()) return {other};
+      return {static_cast<std::uint32_t>(common)};
+    }();
+    if (join.value == shared) return {}; // This arm is an unconditional follow, not a decision body.
+    auto end = tail ? nested.tail : DecisionTail{predicate, {other}, false};
+    // The leaf records the two actual targets above. At an interior
+    // predicate, extend only the matching downstream proof. This bit
+    // participates in reduction equality and dirty propagation.
+    end.proven = indegree_[evaluate] == 1 && (!tail || (chained && nested.tail.proven));
+    end.declaration |= candidate.declaration;
+    return {ControlDecision{{evaluate}, reduction->evaluate_on_taken, reduction->shared_on_taken, join,
+        predicate.value == evaluate ? std::nullopt : std::optional<ControlId>{predicate},
+        query.resolution == PredicateGraph::Resolution::kLinear ? DecisionPrefix::kLinear : DecisionPrefix::kRegion,
+        end.declaration}, end};
   }
   void IndexNormalCompletions() {
     // On the verified DAG, a path avoiding stop may end abruptly, but may not
