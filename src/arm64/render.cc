@@ -133,7 +133,7 @@ string Expression(const Operation& o, const string& left, const string& right) {
     case Op::kMergeField:
       return FieldExpression(o, left);
     case Op::kExtractPair:
-      if (!o.value) return right;
+      if (!o.symbolic_pc && !o.value) return right;
       return "(" + left + " << " + to_string(o.bits - o.value) + ") | (" +
              right + " >> " + to_string(o.value) + ")";
     case Op::kSelect:
@@ -188,12 +188,24 @@ string Adjusted(const string& base, std::int64_t delta) {
                   64);
 }
 
-string MemoryStatement(const Operation& op, artifact::ByteOrder order) {
+string ProgramAddress(const Operation& op, std::size_t offset) {
+  if (!op.symbolic_pc) return Constant(op.value, 64);
+  auto address = "s.function_address(" + to_string(op.value) + ")";
+  if (offset) address = "(" + address + " + " + Constant(offset, 64) + ")";
+  if (op.op == Op::kCall) return address;
+  if (op.distance)
+    address =
+        "(" + address + " & " + Constant(UINT64_MAX << op.distance, 64) + ")";
+  return Adjusted(address, op.displacement);
+}
+
+string MemoryStatement(const Operation& op, artifact::ByteOrder order,
+                       std::size_t offset) {
   const auto& access = op.memory;
   const auto base = access.stack ? string("s.sp") : Reg(op.left, 64);
   const bool literal = access.mode == native::AddressMode::kLiteral;
   auto adjusted =
-      literal ? Constant(op.value, 64) : Adjusted(base, op.displacement);
+      literal ? ProgramAddress(op, offset) : Adjusted(base, op.displacement);
   if (access.Indexed() && op.right != kRegisters.zero) {
     auto index = Transfer(64, {0, 0, op.right_extension.width},
                           op.right_extension.sign, Reg(op.right, 64));
@@ -301,11 +313,11 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
     if (point.label) body += "block_" + to_string(i) + ":\n";
     const auto& o = *point.operation;
     if (o.op == Op::kCall) {
-      if (!o.value)
+      if (!o.symbolic_pc && !o.value)
         return Failure{i * 4, "unresolved_call", artifact::Stage::kRender};
       const auto name = "function_" + to_string(point.target);
       body += "  {\n    void " + name +
-              "(RegisterState&);\n    s.x30 = " + Constant(o.value, 64) +
+              "(RegisterState&);\n    s.x30 = " + ProgramAddress(o, i * 4 + 4) +
               ";\n    " + name + "(s);\n  }\n";
       continue;
     }
@@ -314,7 +326,13 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       continue;
     }
     if (o.op == Op::kLoad || o.op == Op::kStore) {
-      body += "  " + MemoryStatement(o, order) + "\n";
+      body += "  " + MemoryStatement(o, order, i * 4) + "\n";
+      continue;
+    }
+    if (o.op == Op::kRelativeAddress) {
+      if (o.dst != kRegisters.zero)
+        body +=
+            "  " + Reg(o.dst, 64) + " = " + ProgramAddress(o, i * 4) + ";\n";
       continue;
     }
     if (o.op == Op::kStackAddress) {

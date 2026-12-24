@@ -10,52 +10,69 @@ namespace abcd::native {
 using artifact::Stage;
 CallIndex::CallIndex(std::span<const artifact::Function> functions, bool fixed,
                      Target target, Solver solve)
-    : functions_(functions), target_(target), solve_(solve) {
-  if (!fixed) return;
+    : functions_(functions), fixed_(fixed), target_(target), solve_(solve) {
   addresses_.reserve(functions.size());
   for (std::size_t i = 0; i < functions.size(); ++i) {
-    if (auto* va = std::get_if<artifact::VirtualAddress>(&functions[i].start))
-      addresses_.push_back({va->value, i});
+    const auto& address = functions[i].start;
+    if (auto* section = std::get_if<artifact::SectionOffset>(&address)) {
+      if (section->section)
+        addresses_.push_back({{section->section, section->offset}, i});
+    } else if (fixed_)
+      addresses_.push_back(
+          {{0, std::get<artifact::VirtualAddress>(address).value}, i});
   }
-  auto less = [](const auto& a, const auto& b) { return a.start < b.start; };
+  if (addresses_.empty()) return;
+  auto less = [](const auto& a, const auto& b) {
+    return a.location < b.location;
+  };
   if (!std::is_sorted(addresses_.begin(), addresses_.end(), less))
     std::sort(addresses_.begin(), addresses_.end(), less);
   std::uint64_t end = 0;
   for (std::size_t i = 0; i < addresses_.size(); ++i) {
     auto& entry = addresses_[i];
     const auto size = functions[entry.index].code.size();
-    if (entry.start < end || (i && addresses_[i - 1].start == entry.start)) {
+    const auto [domain, start] = entry.location;
+    if (i && addresses_[i - 1].location.first != domain) end = 0;
+    if (start < end || (i && addresses_[i - 1].location == entry.location)) {
       entry.ambiguous = true;
       addresses_[i - 1].ambiguous = true;
     }
-    if (size > UINT64_MAX - entry.start) {
+    if (size > UINT64_MAX - start) {
       entry.ambiguous = true;
       end = UINT64_MAX;
     } else
-      end = std::max(end, entry.start + size);
+      end = std::max(end, start + size);
   }
   summaries_ = std::make_unique<std::atomic<Summary>[]>(functions.size());
 }
 
 std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
   if (flow.calls.empty()) return {};
-  const auto find = [&](std::uint64_t va) -> const AddressEntry* {
-    auto pos = std::lower_bound(
-        addresses_.begin(), addresses_.end(), va,
-        [](const auto& item, auto value) { return item.start < value; });
-    if (pos == addresses_.end() || pos->start != va || pos->ambiguous)
+  const auto& address = functions_[index].start;
+  const auto* section = std::get_if<artifact::SectionOffset>(&address);
+  const auto domain = section ? section->section : 0u;
+  const auto start = section
+                         ? section->offset
+                         : std::get<artifact::VirtualAddress>(address).value;
+  const auto find = [&](std::uint64_t offset) -> const AddressEntry* {
+    const Location key{domain, offset};
+    auto pos = std::lower_bound(addresses_.begin(), addresses_.end(), key,
+                                [](const auto& item, const auto& value) {
+                                  return item.location < value;
+                                });
+    if (pos == addresses_.end() || pos->location != key || pos->ambiguous)
       return nullptr;
     return &*pos;
   };
-  auto base = std::get_if<artifact::VirtualAddress>(&functions_[index].start);
-  if (!base || !find(base->value))
+  auto* caller = find(start);
+  if (!caller || caller->index != index)
     return Failure{flow.calls.front() * 4, "unverified_call_address",
                    Stage::kControl};
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
     auto& op = *point.operation;
     const auto at = i * 4;
-    const auto pc = base->value + at;  // Entire function checked by the index.
+    const auto pc = start + at;  // Entire function checked by the index.
     const auto delta = op.displacement;
     const auto magnitude =
         delta < 0 ? 0 - std::uint64_t(delta) : std::uint64_t(delta);
@@ -65,7 +82,8 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
     if (!callee || !functions_[callee->index].refusal.empty())
       return Failure{at, "unresolved_call_target", Stage::kControl};
     point.target = callee->index;
-    op.value = pc + 4;
+    op.symbolic_pc = section != nullptr;
+    op.value = section ? index : pc + 4;
   }
   return {};
 }
@@ -86,11 +104,12 @@ Result CallIndex::Recover(std::size_t index) const {
     const auto id = frame.id;
     auto& fn = functions_[id];
     if (!fn.refusal.empty()) return Failure{0, fn.refusal, Stage::kRange};
-    std::optional<artifact::VirtualAddress> base;
-    if (!addresses_.empty()) {
-      if (auto* va = std::get_if<artifact::VirtualAddress>(&fn.start))
-        base = *va;
-    }
+    CodeBase base;
+    if (auto* section = std::get_if<artifact::SectionOffset>(&fn.start)) {
+      if (section->section && fn.code.size() <= UINT64_MAX - section->offset)
+        base = FunctionBase{id};
+    } else if (fixed_)
+      base = std::get<artifact::VirtualAddress>(fn.start);
     if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base))
       return failure;
     if (auto failure = Resolve(id, frame.flow)) return failure;

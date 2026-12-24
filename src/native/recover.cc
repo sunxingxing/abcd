@@ -18,9 +18,8 @@ Decoded DecodeWord(artifact::Bytes code, std::size_t at, Decoder decode) {
   return decode(word, at);
 }
 
-std::optional<Failure> DecodeFlow(
-    artifact::Bytes code, Decoder decode, Flow& flow,
-    std::optional<artifact::VirtualAddress> base) {
+std::optional<Failure> DecodeFlow(artifact::Bytes code, Decoder decode,
+                                  Flow& flow, CodeBase base) {
   if (code.empty() || code.size() % 4)
     return Failure{0, "instruction_extent", artifact::Stage::kControl};
   auto& graph = flow.graph;
@@ -40,18 +39,24 @@ std::optional<Failure> DecodeFlow(
     if (auto* failure = std::get_if<Failure>(&decoded)) return *failure;
     auto& o = point.operation.emplace(std::get<Operation>(decoded));
     if (o.op == Op::kRelativeAddress || o.op == Op::kRelativeLoad) {
-      if (!base)
-        return Failure{at, "unverified_pc_address", artifact::Stage::kControl};
-      if (at > UINT64_MAX - base->value || o.distance >= 64)
+      if (o.distance >= 64)
         return Failure{at, "invalid_pc_address", artifact::Stage::kControl};
-      // The instruction address must exist. Its computed data address,
-      // however, is a modular 64-bit value and need not point into code.
-      const auto pc = base->value + at;
-      const auto mask = UINT64_MAX << o.distance;
-      o.value = (pc & mask) + static_cast<std::uint64_t>(o.displacement);
-      o.op = o.op == Op::kRelativeAddress ? Op::kConstant : Op::kLoad;
-      o.distance = 0;
-      o.displacement = 0;
+      if (auto* address = std::get_if<artifact::VirtualAddress>(&base)) {
+        if (at > UINT64_MAX - address->value)
+          return Failure{at, "invalid_pc_address", artifact::Stage::kControl};
+        const auto mask = UINT64_MAX << o.distance;
+        o.value = ((address->value + at) & mask) +
+                  static_cast<std::uint64_t>(o.displacement);
+        if (o.op == Op::kRelativeAddress) o.op = Op::kConstant;
+        o.distance = 0;
+        o.displacement = 0;
+      } else if (auto* function = std::get_if<FunctionBase>(&base)) {
+        o.symbolic_pc = true;
+        o.value = function->index;
+      } else {
+        return Failure{at, "unverified_pc_address", artifact::Stage::kControl};
+      }
+      if (o.op == Op::kRelativeLoad) o.op = Op::kLoad;
     }
     ++flow.instructions;
     if (o.memory.stack && o.memory.Indexed() && o.right < 32)
