@@ -97,7 +97,7 @@ def indexed_integer():
 def indexed_float(letter):
     for index in range({"h":8,"s":4,"d":2}[letter]):
         operand = f"v{0 if index%2 else 2}.{letter}[{index}]"
-        for op in ("fmul","fmla","fmls"):
+        for op in ("fmul","fmulx","fmla","fmls"):
             yield f"{op} {letter}0,{letter}1,{operand}"
             for shape in {"h":("4h","8h"),"s":("2s","4s"),"d":("2d",)}[letter]:
                 yield f"{op} v0.{shape},v1.{shape},{operand}"
@@ -226,10 +226,10 @@ def shifts_and_copies():
                     yield f"smov {dest},v1.{letter}[{lane}]\nfmov d0,x0"
 
 
-def floating_masks(shapes):
+def floating_binary_and_masks(shapes):
     for shape in shapes:
         dst, a, b = [f"{shape}{i}" if len(shape) == 1 else f"v{i}.{shape}" for i in range(3)]
-        for opcode in ("fcmeq", "fcmge", "fcmgt", "facge", "facgt"):
+        for opcode in ("fcmeq", "fcmge", "fcmgt", "facge", "facgt", "fmulx", "fabd"):
             for left, right in ((a,b), (dst,a), (a,dst)):
                 yield f"{opcode} {dst},{left},{right}"
         for opcode in ("fcmeq", "fcmge", "fcmgt", "fcmle", "fcmlt"):
@@ -306,7 +306,7 @@ def compare():
             if wide == "2d":
                 forms.append(f"fcvtxn{half} v0.{narrow},v{src}.{wide}")
         forms.append(f"fcvtxn s0,d{src}")
-    forms.extend(floating_masks(("s","d","2s","4s","2d")))
+    forms.extend(floating_binary_and_masks(("s","d","2s","4s","2d")))
     first_rdm = len(forms)
     forms.extend(rounding_products())
     first_dot = len(forms)
@@ -319,7 +319,7 @@ def compare():
             for source in (0,1):
                 forms.append(f"{opcode} v0.{shape},v{source}.{shape}")
     first_half = len(forms)
-    forms.extend(floating_masks(("h","4h","8h")))
+    forms.extend(floating_binary_and_masks(("h","4h","8h")))
     forms.extend(floating_conversions(("h","4h","8h")))
     forms.extend(indexed_float("h"))
     forms.extend(floating_operations(("4h","8h")))
@@ -383,6 +383,15 @@ def compare():
     # reduction from a left fold when selecting a NaN.
     vectors.append((0,0,0x7fc000027fc00001,0x7fc000047f800003,0,0))
     vectors.append((0,0,0x7e047c037e027e01,0x7e087e077c067e05,0,0))
+    # The extended product of zero and infinity is signed two in either
+    # operand order. Also exercise infinity minus itself and NaN sign removal.
+    for width, infinity in ((16,0x7c00),(32,0x7f800000),(64,0x7ff0000000000000)):
+        sign = 1 << (width-1)
+        repeat = ((1<<64)-1)//((1<<width)-1)
+        for zero in (0, sign):
+            for inf in (infinity, infinity | sign):
+                z, x = zero*repeat, inf*repeat
+                vectors.extend([(42,77,z,x,x,z),(42,77,x,x,x,(inf|1)*repeat)])
     # Signed zero, opposite signs with equal magnitudes, quiet and signaling NaNs.
     vectors.extend([(42,77,0x8000000000000000,0x3f800000bf800000,0,0xbf8000003f800000),
                     (42,77,0x7fc000007f800001,0xff8000007f800000,0,0),
@@ -434,10 +443,20 @@ struct RegisterState {
     equal = forms.index("fcmeq v0.4s,v1.4s,#0.0")
     greater = forms.index("fcmgt v0.4s,v1.4s,#0.0")
     cpp += f"constexpr unsigned eq_index = {equal}, gt_index = {greater};\n"
+    extended = forms.index("fmulx v0.4s,v1.4s,v2.4s")
+    cpp += f"constexpr unsigned extended_index = {extended};\n"
     division = forms.index("fdiv v0.4s,v1.4s,v2.4s")
     cpp += f"constexpr unsigned divide = {division}, count = {len(vectors)};\n"
     cpp += """
 int main() {
+    RegisterState flush;
+    flush.fpcr=(1u<<24)|(1u<<8);
+    flush.fpsr=0;
+    flush.vectors[1]={0x8000000100000001ull,0};
+    flush.vectors[2]={0x7f8000007f800000ull,0};
+    run[extended_index](flush);
+    if(flush.vectors[0][0]!=0xc000000040000000ull || flush.vectors[0][1] ||
+       flush.fpsr!=128) return 10;
     RegisterState trap;
     trap.vectors[0]={42,77};
     trap.vectors[1]={0x3f8000003f800000ull,0x3f8000003f800000ull};
@@ -550,6 +569,12 @@ int main() {
         "dirty_round_high": ("sqrdmlsh h15,h1,v0.h[7]", "preserved_register_modified"),
         "dirty_matrix": ("usmmla v8.4s,v0.16b,v1.16b", "preserved_register_modified"),
         "dirty_dot": ("udot v12.2s,v0.8b,v1.4b[3]", "preserved_register_modified"),
+        "reserved_short_fmulx": (".inst 0x0e62dc20", "unknown_encoding"),
+        "reserved_short_fabd": (".inst 0x2ee2d420", "unknown_encoding"),
+        "reserved_indexed_fmulx_lane": (".inst 0x7fe29020", "unknown_encoding"),
+        "reserved_indexed_fmulx_size": (".inst 0x6f429020", "unknown_encoding"),
+        "extended_dirty": ("fmulx s8,s1,v2.s[3]", "preserved_register_modified"),
+        "absolute_dirty": ("fabd v8.2d,v8.2d,v2.2d", "preserved_register_modified"),
         "reserved_indexed_byte": (".inst 0x0f028020", "unknown_encoding"),
         "reserved_indexed_d_mul": (".inst 0x4fc28020", "unknown_encoding"),
         "reserved_indexed_short_fp64": (".inst 0x0fc29020", "unknown_encoding"),

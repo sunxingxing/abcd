@@ -132,39 +132,32 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
   const auto unknown = native::Failure{pc, "unknown_encoding"};
   const unsigned code = ((word >> 11) & 31) + (half ? 24 : 0);
   const bool scalar = word & (1u << 28);
-  if (code == 28 || code == 29) {
-    const bool strict = size & 2;
-    if (!alternate && (strict || code == 29)) return unknown;
-    op.element_bits = half ? 16 : (size & 1) ? 64 : 32;
-    if (op.element_bits == 64 && width == 64) return unknown;
-    if (half && !features.fp16) return native::Failure{pc, "requires_fp16"};
-    if (scalar) op.bits = op.element_bits;
-    if (!alternate)
-      op.op = Op::kFloatEqualMask;
-    else if (code == 29)
-      op.op = strict ? Op::kFloatMagnitudeGreaterMask
-                     : Op::kFloatMagnitudeGreaterEqualMask;
-    else
-      op.op = strict ? Op::kFloatGreaterMask : Op::kFloatGreaterEqualMask;
-    return op;
-  }
-  if (scalar) {
-    // Saturation is available at all widths. Ordinary arithmetic, shifts
-    // and masks in this scalar encoding require doubleword operands.
-    const bool saturating = code == 1 || code == 5 || code == 9 || code == 11;
-    const bool doubleword =
-        size == 3 && (code == 6 || code == 7 || code == 8 || code == 10 ||
-                      code == 16 || code == 17);
-    if (!saturating && !doubleword && code != 22) return unknown;
-    op.bits = op.element_bits;
-  }
   if (code >= 24) {
     // Half precision uses a different prefix but the same three low
     // opcode bits. For S/D the low size bit selects the precision.
     const bool subtract = size & 2;
     op.element_bits = half ? 16 : (size & 1) ? 64 : 32;
     if (op.element_bits == 64 && width == 64) return unknown;
-    if (alternate && (code == 24 || code == 30 || (code == 26 && !subtract))) {
+    if (scalar) op.bits = op.element_bits;
+    if (code == 28 || code == 29) {
+      const bool strict = subtract;
+      if (!alternate && (strict || code == 29)) return unknown;
+      if (!alternate)
+        op.op = Op::kFloatEqualMask;
+      else if (code == 29)
+        op.op = strict ? Op::kFloatMagnitudeGreaterMask
+                       : Op::kFloatMagnitudeGreaterEqualMask;
+      else
+        op.op = strict ? Op::kFloatGreaterMask : Op::kFloatGreaterEqualMask;
+    } else if (alternate && code == 26 && subtract) {
+      op.op = Op::kFloatAbsoluteDifference;
+    } else if (!alternate && code == 27 && !subtract) {
+      op.op = Op::kFloatMultiplyExtended;
+    } else if (scalar) {
+      // Other three-same floating forms are packed only.
+      return unknown;
+    } else if (alternate &&
+               (code == 24 || code == 30 || (code == 26 && !subtract))) {
       op.lane_pattern = native::LanePattern::kPairs;
       if (code == 26)
         op.op = Op::kFloatAdd;
@@ -196,6 +189,16 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
     }
     if (half && !features.fp16) return native::Failure{pc, "requires_fp16"};
     return op;
+  }
+  if (scalar) {
+    // Saturation is available at all widths. Ordinary arithmetic, shifts
+    // and masks in this scalar encoding require doubleword operands.
+    const bool saturating = code == 1 || code == 5 || code == 9 || code == 11;
+    const bool doubleword =
+        size == 3 && (code == 6 || code == 7 || code == 8 || code == 10 ||
+                      code == 16 || code == 17);
+    if (!saturating && !doubleword && code != 22) return unknown;
+    op.bits = op.element_bits;
   }
   if (code == 3) {
     op.element_bits = 8;
@@ -456,7 +459,8 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
     return ByteProduct(word, pc, features, true);
   const bool floating = code == 1 || code == 5 || code == 9;
   if (floating) {
-    if (u || size == 1 || (size == 3 && (!q || (word & (1u << 21)))))
+    if ((u && code != 9) || size == 1 ||
+        (size == 3 && (!q || (word & (1u << 21)))))
       return unknown;
     if (size == 0 && !features.fp16)
       return native::Failure{pc, "requires_fp16"};
@@ -485,7 +489,8 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
     case 1:
     case 5:
     case 9:
-      op.op = code == 9   ? Op::kFloatMultiply
+      op.op = u           ? Op::kFloatMultiplyExtended
+              : code == 9 ? Op::kFloatMultiply
               : code == 1 ? Op::kFloatMultiplyAdd
                           : Op::kFloatMultiplySubtract;
       if (code != 9) op.extra = op.dst;

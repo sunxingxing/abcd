@@ -176,6 +176,8 @@ enum class Op {
   kFloatToInteger,
   kFloatSquareRoot,
   kFloatMultiply,
+  kFloatMultiplyExtended,
+  kFloatAbsoluteDifference,
   kFloatDivide,
   kFloatAdd,
   kFloatSubtract,
