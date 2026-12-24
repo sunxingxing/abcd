@@ -137,13 +137,14 @@ ldr x30,[sp],#16
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
     extensions = ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx")
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 15):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 16):
         name = f"calls{i}"
         selected = bodies.copy()
         if i >= 24:
-            # The only mutable slot in the leaf is W0. Forward through a
+            # The only mutable slot in the leaf is W0/X0. Forward through a
             # tail, with both declaration orders and three incoming edges.
-            selected["worker"] = "add w0,w0,w1\nret"
+            selected["worker"] = ("add w0,w0,w1\nret" if i < 30 else
+                                  "smaddl x0,w0,w1,x0\nret")
             selected["middle"] = "b worker"
             site = "bl middle" if i < 26 else "adr x8,middle\nblr x8"
             selected["outer"] = ("str x30,[sp,#-16]!\n" + site +
@@ -214,8 +215,10 @@ br x9
         rows = cli.export(name, output)
         assert [r["symbol"] for r in rows] == order
         if i >= 24:
-            scalar = {"inputs": [{"register": n, "bits": 32} for n in (0, 1)],
-                      "result_register": 0, "result_bits": 32}
+            width = 32 if i < 30 else 64
+            scalar = {"inputs": [{"register": 0, "bits": width},
+                                 {"register": 1, "bits": 32}],
+                      "result_register": 0, "result_bits": width}
             for row in rows:
                 symbol = row["symbol"]
                 text = (cli.root/output/row["source"]).read_text()
@@ -226,6 +229,7 @@ br x9
                     assert f"s.x0 = scalar_{target}(u32(s.x0), u32(s.x1));" in text, text
                 else:
                     assert row.get("scalar_projection") == scalar, row
+                    assert f"(u{width} input0, u32 input1)" in text, text
                     if symbol != "worker":
                         target = order.index("worker" if symbol == "middle" else "middle")
                         assert f"return scalar_{target}(input0, input1);" in text, text

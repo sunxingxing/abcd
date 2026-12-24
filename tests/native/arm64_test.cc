@@ -297,7 +297,13 @@ void TestScalarBindings() {
   graph[1].operation->flags = true;
   CHECK(analyze().bindings.empty());
   graph[1].operation->flags = false;
-  for (auto boundary : {Op::kLoad, Op::kStore, Op::kCall, Op::kInsert,
+  graph[1].operation.emplace(Op::kInsert, 64, 0);
+  plan = analyze().bindings;
+  CHECK(plan.size() == graph.size() && plan[1].left == 1 && plan[2].right == 2);
+  graph[1].operation.emplace(Op::kMultiplyAdd, 64, 0, 1, 1, 0);
+  plan = analyze().bindings;
+  CHECK(plan.size() == graph.size() && plan[1].accumulator == 1);
+  for (auto boundary : {Op::kLoad, Op::kStore, Op::kCall, Op::kWriteFlags,
                         Op::kConditional, Op::kDataMemoryBarrier}) {
     graph[1].operation->op = boundary;
     CHECK(analyze().bindings.empty());
