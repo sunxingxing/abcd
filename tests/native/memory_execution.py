@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import elf_cli as cli
+import unprivileged_transfers
 
 
 def rcpc3():
@@ -270,7 +271,7 @@ def execute():
     atomics.extend([
         ("str x0,[x3]\nldaddal x1,xzr,[x3]","Add","_release"),
         ("str x0,[x3]\nswpa x1,xzr,[x3]","Exchange",""),
-        ("casal xzr,x1,[x3]","CompareExchange","_acquire_release"),
+        ("casal xzr,x1,[x3]","CompareExchange","_release"),
         ("str x1,[x3]\nswp x0,x0,[x3]","Exchange",""),
         ("str x0,[x3]\nldadd x1,x3,[x3]\nmov x2,x3\nmov x3,x4","Add",""),
         ("sub sp,sp,#16\nstr x0,[sp]\nldadd x1,x0,[sp]\nldr x2,[sp]\nadd sp,sp,#16","Add",""),
@@ -1282,6 +1283,7 @@ if __name__ == "__main__":
         cli.root = Path(work)
         prefetch()
         rcpc3()
+        unprivileged_transfers.verify(sys.argv[2])
         flag_indices()
         scalar_indices()
         vector_indices()

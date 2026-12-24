@@ -21,6 +21,7 @@ enum class MemoryForm {
   kCompare,
   kAtomic,
   kAtomicPair,
+  kUnprivilegedAtomic,
   kAcquireRcpc,
   kOrdered,
   kUnscaledOrdered,
@@ -37,6 +38,16 @@ constexpr Encoding<MemoryForm> kMemoryPatterns[]{
     {0x3fa07c00, 0x08007c00, MemoryForm::kExclusive},
     {0xbfa07c00, 0x08207c00, MemoryForm::kComparePair},
     {0x3fa07c00, 0x08a07c00, MemoryForm::kCompare},
+    // LSUI exclusives and compares share the register layout with
+    // the corresponding privileged encodings. Bit 24 selects the request.
+    {0xbfa07c00, 0x89007c00, MemoryForm::kExclusive},
+    {0xffa07c00, 0x49807c00, MemoryForm::kComparePair},
+    {0xffa07c00, 0xc9807c00, MemoryForm::kCompare},
+    // Only add, clear, set and exchange have unprivileged forms.
+    {0xbf20fc00, 0x19200400, MemoryForm::kUnprivilegedAtomic},
+    {0xbf20fc00, 0x19201400, MemoryForm::kUnprivilegedAtomic},
+    {0xbf20fc00, 0x19203400, MemoryForm::kUnprivilegedAtomic},
+    {0xbf20fc00, 0x19208400, MemoryForm::kUnprivilegedAtomic},
     // RMW operations 0..7 and exchange 8. Leave 9..15 out of the
     // atomic group, in particular LDAPR in slot 12.
     {0x3f208c00, 0x38200000, MemoryForm::kAtomic},
@@ -66,7 +77,12 @@ native::Decoded DecodeMemory(
     native::MemoryOrder order = native::MemoryOrder::kPlain,
     Features features = {}) {
   using native::AddressMode;
-  const auto size = word >> 30;
+  // For pairs only, opc=11 requests unprivileged access with the
+  // same element width and displacement scale as opc=10.
+  const bool unprivileged_pair = pair && (word >> 30) == 3;
+  if (unprivileged_pair && !features.lsui)
+    return native::Failure{pc, "requires_lsui"};
+  const auto size = unprivileged_pair ? 2u : word >> 30;
   const bool scaled =
       order == native::MemoryOrder::kPlain && !pair && (word & (1u << 24));
   const bool vector = (word & (1u << 26)) != 0;
@@ -79,7 +95,8 @@ native::Decoded DecodeMemory(
   if (pair) {
     const auto mode = (word >> 23) & 3;
     const bool load = (word >> 22) & 1;
-    if (vector ? size > 2 : size == 3 || (size == 1 && (!load || !mode)))
+    access.unprivileged_request = unprivileged_pair;
+    if (!vector && size == 1 && (!load || !mode))
       return native::Failure{pc, "unsupported_pair"};
     op.op = load ? Op::kLoad : Op::kStore;
     access.second = (word >> 10) & 31;
@@ -203,6 +220,9 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
     }
     case MemoryForm::kExclusivePair:
     case MemoryForm::kExclusive: {
+      op.memory.unprivileged_request = (w & (1u << 24)) != 0;
+      if (op.memory.unprivileged_request && !features.lsui)
+        return fail("requires_lsui");
       const bool exclusive_pair = form == MemoryForm::kExclusivePair;
       const bool load = w & (1u << 22);
       if (load && m != kRegisters.zero)
@@ -227,6 +247,7 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
     }
     case MemoryForm::kComparePair:
     case MemoryForm::kCompare:
+    case MemoryForm::kUnprivilegedAtomic:
     case MemoryForm::kAtomicPair:
     case MemoryForm::kAtomic: {
       const bool pair_exchange = form == MemoryForm::kComparePair;
@@ -234,7 +255,14 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       const bool in_place_pair = form == MemoryForm::kAtomicPair;
       const auto action = (w >> 12) & 15;
       if (in_place_pair && !features.lse128) return fail("requires_lse128");
-      if (!features.lse && !features.lse128) return fail("requires_lse");
+      const bool unprivileged = form == MemoryForm::kUnprivilegedAtomic ||
+                                (compare_exchange && (w & (1u << 24)));
+      op.memory.unprivileged_request = unprivileged;
+      if (unprivileged) {
+        if (!features.lsui) return fail("requires_lsui");
+      } else if (!features.lse && !features.lse128) {
+        return fail("requires_lse");
+      }
       using native::AtomicAction;
       constexpr AtomicAction actions[] = {
           AtomicAction::kAdd,         AtomicAction::kClear,
@@ -264,15 +292,18 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
         op.bits = (w & (1u << 30)) ? 64 : 32;
         op.memory.bits = static_cast<std::uint8_t>(op.bits);
       } else {
-        op.bits = (w >> 30) == 3 ? 64 : 32;
-        op.memory.bits = static_cast<std::uint8_t>(8u << (w >> 30));
+        const unsigned size = form == MemoryForm::kUnprivilegedAtomic
+                                  ? 2u + (w >> 30)
+                                  : w >> 30;
+        op.bits = size == 3 ? 64 : 32;
+        op.memory.bits = static_cast<std::uint8_t>(8u << size);
       }
       op.memory.stack = n == kRegisters.zero;
       op.memory.action =
           compare_exchange ? AtomicAction::kCompareExchange : actions[action];
-      const bool acquire = compare_exchange
-                               ? (w & (1u << 22))
-                               : (d != kRegisters.zero && (w & (1u << 23)));
+      // CAS returns through Rs, while other operations return through Rt.
+      const bool acquire = op.dst != kRegisters.zero &&
+                           (w & (1u << (compare_exchange ? 22 : 23)));
       const bool release = w & (1u << (compare_exchange ? 15 : 22));
       op.memory.order =
           acquire
@@ -338,7 +369,7 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       return DecodeMemory(op, w, pc, false, order);
     }
     case MemoryForm::kPair:
-      return DecodeMemory(op, w, pc, true);
+      return DecodeMemory(op, w, pc, true, MemoryOrder::kPlain, features);
     case MemoryForm::kSingle:
       return DecodeMemory(op, w, pc, false, MemoryOrder::kPlain, features);
     case MemoryForm::kInvalid:
