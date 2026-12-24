@@ -1243,6 +1243,13 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       continue;
     }
+    if (o.op == Op::kFloatToInt32Modulo) {
+      const auto destination =
+          o.dst == kRegisters.zero ? string{} : Reg(o.dst, 64) + " = ";
+      emit("  " + destination + "abcd::arm64::FloatToInt32Modulo(s, " +
+           ReadBits(o.left_view, o.left, o.source_bits) + ");\n");
+      continue;
+    }
     if (o.op == Op::kIntegerToFloat || o.op == Op::kFloatToInteger) {
       const bool to_integer = o.op == Op::kFloatToInteger;
       const auto value = FloatingUnary(

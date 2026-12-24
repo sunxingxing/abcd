@@ -175,6 +175,7 @@ enum class Op {
   kFloatConvert,
   kIntegerToFloat,
   kFloatToInteger,
+  kFloatToInt32Modulo,
   kFloatSquareRoot,
   kFloatMultiply,
   kFloatMultiplyExtended,

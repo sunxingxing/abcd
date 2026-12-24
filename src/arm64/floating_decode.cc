@@ -165,6 +165,16 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
       return op;
     }
   }
+  // FJCVTZS has one legal width pair, Wd and Dn. Reject neighboring
+  // encodings independently of whether the extension is enabled.
+  if ((w & 0xfffffc00u) == 0x1e7e0000u) {
+    if (!features.javascript_conversion) return fail("requires_jscvt");
+    op.op = Op::kFloatToInt32Modulo;
+    op.source_bits = 64;
+    op.left_view = RegisterView::kVectorLow;
+    op.flags = true;
+    return op;
+  }
   // Bit transfers never route through host floating point. Keep the upper
   // lane distinct from a scalar destination, which clears the other bits.
   if (form == FloatingForm::kIntegerOrTransfer) {
