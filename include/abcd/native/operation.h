@@ -391,7 +391,7 @@ struct Operation {
   bool round_shift = false, accumulate_shift = false, insert_shift = false;
   bool signal_all_nans = false;
   std::uint8_t source_bits =
-      0;  // Input width for conversions and checksum updates.
+      0;  // Input width for conversions, checksums and packed lookup indices.
   std::uint8_t fractional_bits = 0;  // Zero denotes an unscaled integer.
   bool unsigned_integer = false;
   Rounding rounding = Rounding::kCurrent;

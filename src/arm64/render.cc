@@ -305,6 +305,12 @@ string PackedExpression(const Operation& op) {
              ">(a, b, [&s] { s.fpsr |= 1u << 27; }); }, " + sources + ");";
     case Op::kTableLookup:
     case Op::kTableExtend:
+      if (op.source_bits)
+        return "abcd::native::LookupLanes<" + to_string(op.bits) + ", " +
+               to_string(op.register_count) + ", false, " + to_string(element) +
+               ", " + to_string(op.source_bits) + ">(s.vectors, " +
+               to_string(op.dst) + ", " + to_string(op.left) + ", " +
+               to_string(op.right) + ", " + to_string(op.source_lane) + ");";
       return "abcd::native::LookupBytes<" + to_string(op.bits) + ", " +
              to_string(op.register_count) +
              (op.op == Op::kTableExtend ? ", true" : ", false") +
