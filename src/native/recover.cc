@@ -18,17 +18,26 @@ Decoded DecodeWord(artifact::Bytes code, std::size_t at, Decoder decode) {
   return decode(word, at);
 }
 
-std::optional<Failure> DecodeFlow(artifact::Bytes code, Decoder decode,
-                                  Flow& flow, CodeBase base) {
+std::optional<Failure> DecodeFlow(
+    artifact::Bytes code, Decoder decode, Flow& flow, CodeBase base,
+    std::span<const artifact::DirectCallFixup> fixups) {
   if (code.empty() || code.size() % 4)
     return Failure{0, "instruction_extent", artifact::Stage::kControl};
   auto& graph = flow.graph;
   graph.resize(code.size() / 4);
+  // An unresolved branch immediate can point back to itself. Establish its
+  // transfer kind before following any placeholder displacement.
+  for (const auto& fixup : fixups) {
+    if (fixup.offset % 4 || fixup.offset >= code.size())
+      return Failure{0, "invalid_call_fixup", artifact::Stage::kControl};
+    graph[fixup.offset / 4].fixup =
+        fixup.tail ? Point::Fixup::kTail : Point::Fixup::kCall;
+  }
   auto mark = [&](std::size_t i) {
     if (i && !graph[i].leader) graph[i].leader = flow.leaders++;
   };
   std::vector<std::size_t> work{0};
-  bool has_return = false;
+  bool has_exit = false;
   while (!work.empty()) {
     const auto i = work.back();
     work.pop_back();
@@ -38,6 +47,9 @@ std::optional<Failure> DecodeFlow(artifact::Bytes code, Decoder decode,
     const auto decoded = DecodeWord(code, at, decode);
     if (auto* failure = std::get_if<Failure>(&decoded)) return *failure;
     auto& o = point.operation.emplace(std::get<Operation>(decoded));
+    if ((point.fixup == Point::Fixup::kTail && o.op != Op::kBranch) ||
+        (point.fixup == Point::Fixup::kCall && o.op != Op::kCall))
+      return Failure{at, "invalid_call_fixup", artifact::Stage::kControl};
     if (o.op == Op::kRelativeAddress || o.op == Op::kRelativeLoad) {
       if (o.distance >= 64)
         return Failure{at, "invalid_pc_address", artifact::Stage::kControl};
@@ -63,16 +75,24 @@ std::optional<Failure> DecodeFlow(artifact::Bytes code, Decoder decode,
       flow.stack_indices |= std::uint32_t{1} << o.right;
     if (o.op == Op::kCall) flow.calls.push_back(i);
     if (o.op == Op::kReturn) {
-      has_return = true;
+      has_exit = true;
       continue;
     }
     if (Branch(o.op)) {
       if (o.displacement % 4)
         return Failure{at, "misaligned_target", artifact::Stage::kControl};
       const auto delta = o.displacement / 4;
-      if ((delta < 0 && static_cast<std::uint64_t>(-delta) > i) ||
-          (delta >= 0 && static_cast<std::uint64_t>(delta) >= graph.size() - i))
-        return Failure{at, "external_target", artifact::Stage::kControl};
+      const auto magnitude =
+          delta < 0 ? 0 - std::uint64_t(delta) : std::uint64_t(delta);
+      if (point.fixup == Point::Fixup::kTail ||
+          (delta < 0 ? magnitude > i : magnitude >= graph.size() - i)) {
+        if (o.op != Op::kBranch || std::holds_alternative<std::monostate>(base))
+          return Failure{at, "external_target", artifact::Stage::kControl};
+        o.op = Op::kTailCall;
+        flow.calls.push_back(i);
+        has_exit = true;
+        continue;
+      }
       point.target = delta < 0 ? i - static_cast<std::size_t>(-delta)
                                : i + static_cast<std::size_t>(delta);
       graph[point.target].label = true;
@@ -86,7 +106,7 @@ std::optional<Failure> DecodeFlow(artifact::Bytes code, Decoder decode,
     if (Branch(o.op)) mark(i + 1);
     work.push_back(i + 1);
   }
-  if (!has_return)
+  if (!has_exit)
     return Failure{0, "no_proven_return", artifact::Stage::kControl};
   return {};
 }

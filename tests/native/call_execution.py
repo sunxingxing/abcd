@@ -209,7 +209,7 @@ int main(){
     print("PC differential: page crossing, signed offsets, four memory effects")
 
 
-def relocatable(cross_section):
+def relocatable(cross_section, tail=False):
     # Bind a local BL either in the assembler or through a CALL26 relocation.
     # The raw ADRP encodes a zero page displacement without a linker fixup.
     program = """.text
@@ -247,6 +247,10 @@ inner:
     .quad 0xdeadbeefabcdef12
 """
     output = "cross-out" if cross_section else "movable-out"
+    if tail:
+        output = "tail-" + output
+        program = program.replace("    bl inner\n    ldr x30,[sp],#16\n    ret",
+                                  "    ldr x30,[sp],#16\n    b inner\n    nop")
     if cross_section:
         program = program.replace(".type inner", 'nop\nnop\n.section .text.worker,"ax"\n.org 16\n.type inner')
         program = program.replace(".Ldata:", ".text\n.Ldata:")
@@ -262,6 +266,9 @@ struct RegisterState {
     u64 function_address(unsigned id) const {
         if(id>1) std::abort();
         return id ? start+60 : start;
+    }
+    void require_direct_jump(u64 address,u64 target) const {
+        if(address!=start+20 || target!=start+60) std::abort();
     }
     void require_direct_call(u64 address,u64 target) const {
         if(address!=start+16 || target!=start+60) std::abort();
@@ -279,14 +286,17 @@ struct RegisterState {
 };
 """
     recovered = "\n".join((cli.root/output/r["source"]).read_text() for r in rows)
-    assert ("s.require_direct_call(" in recovered) == cross_section
+    assert ("s.require_direct_call(" in recovered) == (cross_section and not tail)
+    assert ("s.require_direct_jump(" in recovered) == (cross_section and tail)
+    assert ("return function_1(s);" in recovered) == tail
     host += recovered
     host += """
 int main(int argc,char** argv){
     RegisterState s;
     s.start=std::strtoull(argv[1],nullptr,10);
+    s.x30=s.start-4088+4;
     function_0(s);
-    if(s.sp!=128 || s.x30!=30) return 1;
+    if(s.sp!=128 || s.x30!=s.start-4088+4) return 1;
     u64 results[]{s.x0,s.x1,s.x2,s.x3};
     return std::fwrite(results,8,4,stdout)!=4;
 }
@@ -299,6 +309,14 @@ int main(int argc,char** argv){
         expected = subprocess.check_output(["qemu-aarch64","movable"],cwd=cli.root)
         actual = subprocess.check_output([cli.root/"movable-host",str(base+4088)],cwd=cli.root)
         assert len(expected)==32 and actual==expected,(base,expected.hex(),actual.hex())
+        if tail:
+            linked = f"{output}-{base}"
+            outer = next(r for r in cli.export("movable",linked) if r["symbol"]=="outer")
+            source = (cli.root/linked/outer["source"]).read_text()
+            assert "return function_1(s);" in source and "require_direct_jump" not in source
+    if tail:
+        print(f"Tail transfer differential: two linked layouts, cross_section={cross_section}")
+        return
     if cross_section:
         print("Local CALL26 differential: two linked layouts")
         return
@@ -343,6 +361,18 @@ def relocation_boundaries():
                caller("partial_case",fix+".reloc .+2,R_AARCH64_ABS16,local_target\n.inst 0x94000000") +
                caller("two_calls","bl local_target\nbl local_target") +
                caller("placeholder",fix+".inst 0x97ffffff"))
+    tails = {
+        "wrong_link": (fix+".inst 0x14000000", "invalid_call_fixup"),
+        "wrong_jump": (fix.replace("CALL26","JUMP26")+".inst 0x94000000", "invalid_call_fixup"),
+        "dirty_stack": ("sub sp,sp,#16\nb local_target", "unbalanced_stack"),
+        "dirty_saved": ("str x19,[sp,#-16]!\nmov x19,x0\nadd sp,sp,#16\nb local_target", "unrestored_register"),
+        "dirty_link": ("str x30,[sp,#-16]!\nbl local_target\nadd sp,sp,#16\nb local_target", "unrestored_register"),
+        "weak_tail": ("b weak_target", "unresolved_relocation"),
+        "missing_tail": ("b absent", "unresolved_relocation"),
+    }
+    for name,(body,_) in tails.items():
+        program += cli.function(name,body)
+    program += cli.function("mixed_tail","cbz x0,1f\nb local_target\n1: ret")
     program += """.section .text.other,"ax"
 .type local_target,%function
 local_target:
@@ -359,6 +389,10 @@ local_target:
         assert entries[name].get("refused")=="unresolved_relocation", entries[name]
     assert entries["wrong_opcode"].get("refused")=="invalid_call_fixup",entries["wrong_opcode"]
     assert entries["interior_case"].get("refused") in ("unresolved_call_target","unresolved_relocation")
+    for name,(_,reason) in tails.items():
+        assert entries[name].get("refused")==reason,entries[name]
+    mixed = (cli.root/"relocations-out"/entries["mixed_tail"]["source"]).read_text()
+    assert "return "+entries["local_target"]["id"]+"(s);" in mixed
     for name,count in (("two_calls",2),("placeholder",1)):
         source = (cli.root/"relocations-out"/entries[name]["source"]).read_text()
         assert source.count("s.require_direct_call(")==count
@@ -433,5 +467,7 @@ if __name__ == "__main__":
         relative_addresses()
         relocatable(False)
         relocatable(True)
+        relocatable(False, True)
+        relocatable(True, True)
         relocation_boundaries()
         refusals()

@@ -192,7 +192,7 @@ string ProgramAddress(const Operation& op, std::size_t offset) {
   if (!op.symbolic_pc) return Constant(op.value, 64);
   auto address = "s.function_address(" + to_string(op.value) + ")";
   if (offset) address = "(" + address + " + " + Constant(offset, 64) + ")";
-  if (op.op == Op::kCall) return address;
+  if (op.op == Op::kCall || op.op == Op::kTailCall) return address;
   if (op.distance)
     address =
         "(" + address + " & " + Constant(UINT64_MAX << op.distance, 64) + ")";
@@ -312,13 +312,20 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
     if (!point.operation) continue;
     if (point.label) body += "block_" + to_string(i) + ":\n";
     const auto& o = *point.operation;
-    if (o.op == Op::kCall) {
+    if (o.op == Op::kCall || o.op == Op::kTailCall) {
       if (!o.symbolic_pc && !o.value)
         return Failure{i * 4, "unresolved_call", artifact::Stage::kRender};
       const auto name = "function_" + to_string(point.target);
       if (o.relocated_call)
-        body += "  s.require_direct_call(" + ProgramAddress(o, i * 4) +
-                ", s.function_address(" + to_string(point.target) + "));\n";
+        body += string(o.op == Op::kTailCall ? "  s.require_direct_jump("
+                                             : "  s.require_direct_call(") +
+                ProgramAddress(o, i * 4) + ", s.function_address(" +
+                to_string(point.target) + "));\n";
+      if (o.op == Op::kTailCall) {
+        body += "  {\n    void " + name + "(RegisterState&);\n    return " +
+                name + "(s);\n  }\n";
+        continue;
+      }
       body += "  {\n    void " + name +
               "(RegisterState&);\n    s.x30 = " + ProgramAddress(o, i * 4 + 4) +
               ";\n    " + name + "(s);\n  }\n";

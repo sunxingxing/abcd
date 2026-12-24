@@ -22,6 +22,7 @@ enum class Evidence { kDefinedFunction, kEntry };
 struct DirectCallFixup {
   std::uint64_t offset;  // Bytes from this function's entry.
   SectionOffset target;
+  bool tail = false;  // Branch without a new return address.
 };
 struct Function {
   Address start;
