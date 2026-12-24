@@ -565,6 +565,22 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       continue;
     }
+    if (o.op == Op::kFloatConvert || o.op == Op::kFloatRound) {
+      const auto value =
+          o.op == Op::kFloatConvert
+              ? "abcd::arm64::FloatConvert<" + to_string(o.bits) + ", " +
+                    to_string(o.source_bits) + ">(s, " +
+                    ReadBits(o.left_view, o.left, o.source_bits) + ")"
+              : "abcd::arm64::FloatRound<" + to_string(o.bits) + ", " +
+                    to_string(o.signed_range_bits) + ">(s, " +
+                    ReadBits(o.left_view, o.left, o.bits) + ", " +
+                    (o.rounding == native::Rounding::kCurrent
+                         ? "((s.fpcr >> 22) & 3)"
+                         : to_string(static_cast<unsigned>(o.rounding))) +
+                    (o.signal_inexact ? ", true)" : ", false)");
+      emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+      continue;
+    }
     if (o.op == Op::kFloatSquareRoot) {
       const auto value = "abcd::arm64::FloatSquareRoot<" + to_string(o.bits) +
                          ">(s, " + ReadBits(o.left_view, o.left, o.bits) + ")";

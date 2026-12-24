@@ -21,6 +21,8 @@ def compare():
         forms.extend([f"fabs {left},{right}", f"fneg {left},{left}",
                       f"fcmp {left},{right}\nb.vs 1f\nfneg {left},{right}\n1: nop"])
         forms.append(f"fsqrt {left},{left}")
+        for suffix in "npmzaxi":
+            forms.append(f"frint{suffix} {left},{left}")
         for opcode in ("fmadd", "fmsub", "fnmadd", "fnmsub"):
             forms.append(f"{opcode} {left},{left},{right},{reg}2")
             forms.append(f"{opcode} {left},{right},{reg}2,{left}")
@@ -36,6 +38,10 @@ def compare():
     guarded = len(forms)
     forms.extend(["fccmpe d0,d1,#9,eq", "fcmp d0,d1\nb.lt 1f\nfabs d0,d1\n1: nop",
                   "fcmp s0,s1\nfcsel s0,s1,s0,gt"])
+    forms.extend(f"fcvt {dest}0,{src}0" for dest in "hsd" for src in "hsd" if dest != src)
+    limited = len(forms)
+    forms.extend(f"frint{width}{suffix} {reg}0,{reg}0"
+                 for reg in "sd" for width in (32,64) for suffix in "zx")
     vectors = []
     triples = []
     rng = random.Random(0xabc64)
@@ -57,6 +63,23 @@ def compare():
                          (one+1, one), (inf-1, one+(1<<frac)), (1<<frac, one-1),
                          ((1<<frac)+1, one+1), (sign+1, one+(1<<frac)), (one, 0)):
                 vectors.append((a, b, 0, mode << 22))
+            for polarity in (0, sign):
+                half = one-(1<<frac)
+                for x in (half-1,half,half+1,one+(1<<(frac-1)),one+(1<<frac)+(1<<(frac-2)),
+                          one+(frac<<frac)-1, one+(frac<<frac)):
+                    vectors.append((polarity+x,0,0,mode<<22))
+                for x in (0,1,inf,inf+1,inf+(1<<(frac-1)),inf-1,one+(16<<frac) if bits>16 else one):
+                    vectors.append((polarity+x,0,0,(mode<<22)|(1<<26)))
+            if bits >= 32:
+                for width in (32,64):
+                    bound = one + ((width-1)<<frac)
+                    for delta in (-1,0,1):
+                        for polarity in (0,sign):
+                            vectors.append((polarity+bound+delta,0,0,mode<<22))
+                if bits == 64:
+                    # Rounding can move a valid value outside the signed range.
+                    for x in (2147483647.5, -2147483648.5, -2147483648.75):
+                        vectors.append((struct.unpack("<Q",struct.pack("<d",x))[0],0,0,mode<<22))
             # (1+ulp)*(1-ulp)-1 retains a nonzero residual only when fused.
             for a,b,c in ((one+1,one-2,sign+one), (one+1,one-2,one),
                           (inf-1,one+(1<<frac),sign+inf-1), (one,one,sign+one),
@@ -79,13 +102,14 @@ def compare():
     vectors = [(*v, rng.getrandbits(64)) for v in vectors] + triples
     (cli.root / "vectors").write_bytes(b"".join(struct.pack("<5Q", *v) for v in vectors))
     cli.assemble("floating", "".join(cli.function(f"fp{i}", body+"\nret")
-                                     for i, body in enumerate(forms)), "armv8.2-a+fp16")
+                                     for i, body in enumerate(forms)), "armv8.5-a+fp16")
     baseline = cli.export("floating.o", "baseline", 3)
     assert len(baseline) == len(forms)
     for i, entry in enumerate(baseline):
-        reason = "requires_fp16" if first_half <= i < guarded else None
+        reason = ("requires_fp16" if first_half <= i < guarded else
+                  "requires_frintts" if i >= limited else None)
         assert entry.get("refused") == reason, (forms[i], entry)
-    rows = cli.export("floating.o", "sources", profile="arm64+fp16")
+    rows = cli.export("floating.o", "sources", profile="arm64+fp16+frintts")
     assert [r["symbol"] for r in rows] == [f"fp{i}" for i in range(len(forms))]
     # The two lanes, NZCV and sticky FPSR are raw bytes, never host floats.
     setup = [".text", ".global _start", "_start:", "adr x20,results", "mov x23,#0x10", "mov x24,#0x8000000"]
@@ -152,6 +176,14 @@ int main() {
     catch(unsigned reason) {if(reason!=8 || arithmetic.fpsr) return 13;}
     try {abcd::arm64::FloatSquareRoot<32>(arithmetic,0x40000000); return 14;}
     catch(unsigned reason) {if(reason!=16 || arithmetic.fpsr) return 15;}
+    RegisterState limit;
+    limit.fpcr=(1u|16u)<<8;
+    limit.fpsr=0;
+    // 2147483647.5 rounds out of range. Invalid takes priority over inexact.
+    try {abcd::arm64::FloatRound<64,32>(limit,0x41dfffffffe00000ull,0,true); return 16;}
+    catch(unsigned reason) {if(reason!=1 || limit.fpsr) return 17;}
+    try {abcd::arm64::FloatRound<32,0>(limit,0x3fc00000,0,true); return 18;}
+    catch(unsigned reason) {if(reason!=16 || limit.fpsr) return 19;}
     for(auto fn:run) {
         std::rewind(stdin);
         u64 x[5];
@@ -182,6 +214,12 @@ int main() {
                               struct.unpack_from("<4Q", actual, pos*32)))
     boundaries = {
         "zero_with_register": (".inst 0x1e212008", "reserved_float_compare"),
+        "reserved_limited_half": (".inst 0x1ee84000", "unknown_encoding"),
+        "reserved_round": (".inst 0x1e26c000", "unknown_encoding"),
+        "reserved_conversion": (".inst 0x1e234000", "unknown_encoding"),
+        "same_precision": (".inst 0x1e224000", "unknown_encoding"),
+        "unsaved_conversion": ("fcvt h8,d1", "preserved_register_modified"),
+        "unsaved_round": ("frintn s15,s1", "preserved_register_modified"),
         "reserved_type": (".inst 0x1ea02000", "unknown_encoding"),
         "unsaved_select": ("fcsel d8,d0,d1,ne", "preserved_register_modified"),
         "unsaved_fused": ("fnmsub s8,s31,s2,s0", "preserved_register_modified"),
