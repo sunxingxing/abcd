@@ -339,6 +339,10 @@ int main(){
         "overlap_second": ".inst 0xc8210400",
         "duplicate_pair": ".inst 0xc87f0060",
         "exclusive_status": "stxr w19,x1,[x0]",
+        "flag_loss": "sub sp,sp,#16\nmov x8,#8\ncmp xzr,xzr\n1: csel x2,x8,xzr,eq\nldr x1,[sp,x2]\ncmp x8,#0\ncbnz x0,1b\nadd sp,sp,#16",
+        "flag_input": "sub sp,sp,#16\nmov x8,#8\ncsel x2,x8,xzr,eq\nldr x1,[sp,x2]\nadd sp,sp,#16",
+        "flag_call": "str x30,[sp,#-16]!\ncmp xzr,xzr\nbl write_private\nmov x8,#8\ncsel x2,x8,xzr,eq\nldr x1,[sp,x2]\nldr x30,[sp],#16",
+        "flag_float": "sub sp,sp,#16\nmov x8,#8\ncmp xzr,xzr\nfcmp d0,d1\ncsel x2,x8,xzr,eq\nldr x1,[sp,x2]\nadd sp,sp,#16",
         "left_loss": "sub sp,sp,#16\nmov x8,#4\nmov x9,#4\n1: add x2,x8,x9\nldr x1,[sp,x2]\nmov x8,#0\ncbnz x0,1b\nadd sp,sp,#16",
         "right_loss": "sub sp,sp,#16\nmov x8,#4\nmov x9,#4\n1: sub x2,x8,x9\nldr x1,[sp,x2]\nmov x9,#0\ncbnz x0,1b\nadd sp,sp,#16",
         "unknown_operand": "sub sp,sp,#16\nmov x8,#4\nadd x2,x8,x0\nldr x1,[sp,x2]\nadd sp,sp,#16",
@@ -382,7 +386,7 @@ ret
     assert paths["overlap_second"]["refused"]=="overlapping_exclusive_status"
     assert paths["duplicate_pair"]["refused"]=="duplicate_load_destination"
     assert paths["exclusive_status"]["refused"]=="preserved_register_modified"
-    for name in ("left_loss", "right_loss", "unknown_operand", "different_phi", "incoming_unknown", "backedge_loss", "copy_loss", "call_loss"):
+    for name in ("flag_loss", "flag_input", "flag_call", "flag_float", "left_loss", "right_loss", "unknown_operand", "different_phi", "incoming_unknown", "backedge_loss", "copy_loss", "call_loss"):
         assert paths[name]["refused"] == "unproven_stack_index", paths[name]
     assert paths["exclusive_index"]["refused"]=="unproven_stack_index"
     assert paths["exclusive_slot"]["refused"]=="preserved_register_modified"
@@ -425,6 +429,65 @@ def path_oracle(valid, invalid):
                         f"{left[0]}\nb 2f\n1: {right[0]}\n"
                         f"2: mov x19,x0\nldr x19,[sp,#{offset}]\nadd sp,sp,#16\nret")
                 (valid if safe else invalid).append(body)
+
+
+def flag_indices():
+    # Derive the reference offset by executing the condition on ARM64.
+    # Restoring from the wrong slot must fail even when both are in-frame.
+    conditions = "eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv".split()
+    forms = [f"cmp xzr,xzr\nccmp xzr,xzr,#{bits},ne\ncsel x2,x8,x9,{cond}"
+             for bits in range(16) for cond in conditions]
+    for width in (32, 64):
+        r = "w" if width == 32 else "x"
+        for initial in (0, -1, (1 << (width - 1)) - 1, 1 << (width - 1)):
+            for op in ("adds", "subs", "adcs", "sbcs", "ands", "bics"):
+                for cond in ("eq", "cs", "mi", "vs"):
+                    forms.append(f"mov {r}2,#{initial}\ncmp xzr,xzr\n"
+                                 f"{op} {r}2,{r}2,{r}9\ncsel x2,x8,x9,{cond}")
+    forms.extend([
+        "cmp xzr,xzr\nadc x2,xzr,xzr\nadd x2,x2,#7",
+        "cmp xzr,xzr\nsbc x2,x9,xzr",
+        "cmp xzr,xzr\ncsinc x2,xzr,xzr,ne\nadd x2,x2,#7",
+        "cmp xzr,xzr\ncsinv x2,xzr,xzr,ne\nadd x2,x2,#9",
+        "cmp xzr,xzr\ncsneg x2,xzr,x9,ne\nadd x2,x2,#16",
+        "cmp xzr,xzr\nccmn x9,#1,#4,eq\ncsel x2,x8,x9,ne",
+        "cmp xzr,xzr\nccmp x9,#8,#0,eq\ncsel x2,x8,x9,eq",
+        # Distinct NZCV tuples both satisfy GE. Preserve N/V correlation.
+        "cmp xzr,xzr\ncbz x0,1f\nccmp xzr,xzr,#9,ne\n1: csel x2,x8,x9,ge",
+        "cmp xzr,xzr\ncsel x2,x9,x1,eq",
+        "csel w2,w9,w9,ne",
+    ])
+    updates = ["cfinv", "axflag", "xaflag", "mov w2,#0x180\nsetf8 w2",
+               "mov w2,#0x8000\nsetf16 w2"]
+    updates += [f"rmif x9,#3,#{mask}" for mask in range(16)]
+    for i,update in enumerate(updates):
+        for cond in ("mi","eq","cs","vs"):
+            forms.append(f"cmp xzr,xzr\nccmp xzr,xzr,#{(i+5)%16},ne\n"
+                         f"{update}\ncsel x2,x8,x9,{cond}")
+    forms += ["cmp xzr,xzr\nsetf8 w1\ncsel x2,x8,x9,cs",
+              "cmp xzr,xzr\nrmif x1,#0,#3\ncsel x2,x8,x9,eq"]
+    setup = "mov x8,#0\nmov x9,#8\n"
+    oracle = ".text\n.global _start\n_start:\nmov x0,#1\nadr x10,results\n"+setup
+    oracle += "".join(form+"\nstrb w2,[x10],#1\n" for form in forms)
+    oracle += (f"mov x0,#1\nadr x1,results\nmov x2,#{len(forms)}\nmov x8,#64\nsvc #0\n"
+               f"mov x0,#0\nmov x8,#93\nsvc #0\n.bss\nresults: .skip {len(forms)}\n")
+    cli.assemble("flags_oracle", oracle, "armv8.5-a")
+    cli.call("aarch64-linux-gnu-ld", "-o", "flags_oracle", "flags_oracle.o")
+    offsets = subprocess.check_output(["qemu-aarch64", "flags_oracle"], cwd=cli.root)
+    assert len(offsets) == len(forms) and set(offsets) == {0, 8}
+    program = []
+    for i,(form, offset) in enumerate(zip(forms, offsets)):
+        for wrong in (0, 8):
+            body = ("sub sp,sp,#16\n"+setup+form+"\nstr x19,[sp,x2]\nmov x19,x0\n"
+                    f"ldr x19,[sp,#{offset ^ wrong}]\nadd sp,sp,#16\nret")
+            program.append(cli.function(f"index{i}_{wrong}", body))
+    cli.assemble("flag_indices", "".join(program), "armv8.5-a")
+    rows = cli.export("flag_indices.o", "flag-out", 3, profile="arm64+flagm2")
+    assert len(rows) == len(program)
+    for i,row in enumerate(rows):
+        assert row["symbol"] == f"index{i//2}_{8*(i%2)}"
+        assert ("source" in row if not i%2 else row.get("refused") == "unrestored_register"), (forms[i//2],row)
+    print("Flag index differential:", len(forms), "QEMU offsets and mismatched restores")
 
 
 def check_paths():
@@ -556,6 +619,7 @@ if __name__ == "__main__":
             sys.exit(77)
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
+        flag_indices()
         check_paths()
         execute()
         concurrent()

@@ -1,0 +1,117 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <optional>
+
+#include "abcd/native/operation.h"
+
+namespace abcd::native::detail {
+// Normalized N,Z,C,V tuples. A set preserves correlations across Phi
+// inputs (e.g. N == V can hold even when neither bit is constant).
+using FlagSet = std::uint16_t;
+constexpr FlagSet Tuple(unsigned flags) { return FlagSet{1} << (flags & 15); }
+inline constexpr auto conditions = [] {
+  std::array<FlagSet, 16> masks{};
+  for (unsigned bits = 0; bits < 16; ++bits) {
+    const bool n = bits & 8, z = bits & 4, c = bits & 2, v = bits & 1;
+    const bool test[]{
+        z,    !z,      c,       !c,     n,      !n,           v,
+        !v,   c && !z, !c || z, n == v, n != v, !z && n == v, z || n != v,
+        true, true};
+    for (unsigned i = 0; i < 16; ++i)
+      if (test[i]) masks[i] |= Tuple(bits);
+  }
+  return masks;
+}();
+
+inline bool Selects(Op op) {
+  return op == Op::kSelect || op == Op::kSelectIncrement ||
+         op == Op::kSelectInvert || op == Op::kSelectNegate;
+}
+inline bool ConditionalCompare(Op op) {
+  return op == Op::kCompareAdd || op == Op::kCompareSub;
+}
+inline bool UsesCarry(Op op) {
+  return op == Op::kAddCarry || op == Op::kSubCarry;
+}
+
+inline bool UsesFlagSource(Op op) {
+  return op == Op::kEvaluateFlags || op == Op::kRotateFlags;
+}
+inline bool UpdatesFlags(Op op) {
+  return op == Op::kInvertCarry || op == Op::kRotateFlags ||
+         op == Op::kEvaluateFlags || op == Op::kToExternalFlags ||
+         op == Op::kFromExternalFlags;
+}
+
+// Only the affected fields lose precision on an unknown source register.
+// The small domain has one bit per possible tuple, not one per path.
+inline FlagSet UpdateFlags(const Operation& op, FlagSet prior,
+                           std::optional<std::uint64_t> value) {
+  FlagSet result = 0;
+  for (unsigned pending = prior; pending; pending &= pending - 1) {
+    const unsigned old = std::countr_zero(pending);
+    const bool c = old & 2, z = old & 4, v = old & 1;
+    switch (op.op) {
+      case Op::kInvertCarry:
+        result |= Tuple(old ^ 2);
+        break;
+      case Op::kToExternalFlags:
+        result |= Tuple(((z || v) ? 4 : 0) | ((c && !v) ? 2 : 0));
+        break;
+      case Op::kFromExternalFlags:
+        result |= Tuple((c || z ? 2 : 8) | (c && z ? 4 : 0) | (z && !c));
+        break;
+      case Op::kRotateFlags:
+      case Op::kEvaluateFlags: {
+        const unsigned mask = op.op == Op::kRotateFlags ? op.value & 15 : 13;
+        const unsigned keep = old & ~mask;
+        if (!value) {
+          for (unsigned bits = mask;; bits = (bits - 1) & mask) {
+            result |= Tuple(keep | bits);
+            if (!bits) break;
+          }
+        } else if (op.op == Op::kRotateFlags) {
+          result |= Tuple(
+              keep | (std::rotr(*value, static_cast<int>(op.distance)) & mask));
+        } else {
+          const unsigned width = op.field.width;
+          const bool negative = (*value >> (width - 1)) & 1;
+          const bool zero = (*value & ((1u << width) - 1)) == 0;
+          const bool overflow = negative != bool((*value >> width) & 1);
+          result |=
+              Tuple(keep | (negative ? 8 : 0) | (zero ? 4 : 0) | overflow);
+        }
+        break;
+      }
+      default:
+        return UINT16_MAX;
+    }
+  }
+  return result;
+}
+
+// Unsigned addition models subtraction as a + ~b + carry. Truncate
+// both operands before computing carry, including W reads of X values.
+struct Sum {
+  std::uint64_t result;
+  FlagSet flags;
+};
+inline Sum AddWithFlags(unsigned width, std::uint64_t left, std::uint64_t right,
+                        bool carry) {
+  const auto mask = width == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+  const auto sign = std::uint64_t{1} << (width - 1);
+  left &= mask;
+  right &= mask;
+  const auto result = (left + right + carry) & mask;
+  const bool out = result < left || (carry && result == left);
+  const bool overflow = (~(left ^ right) & (result ^ left) & sign) != 0;
+  return {result, Tuple((result & sign ? 8 : 0) | (!result ? 4 : 0) |
+                        (out ? 2 : 0) | overflow)};
+}
+}  // namespace abcd::native::detail
