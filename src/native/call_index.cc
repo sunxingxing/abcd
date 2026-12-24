@@ -47,6 +47,15 @@ CallIndex::CallIndex(std::span<const artifact::Function> functions, bool fixed,
 }
 
 std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
+  const auto& fixups = functions_[index].calls;
+  for (const auto& fixup : fixups) {
+    const auto site = fixup.offset / 4;
+    if (fixup.offset % 4 || site >= flow.graph.size() ||
+        !flow.graph[site].operation ||
+        flow.graph[site].operation->op != Op::kCall)
+      return Failure{static_cast<std::size_t>(fixup.offset),
+                     "invalid_call_fixup", Stage::kControl};
+  }
   if (flow.calls.empty()) return {};
   const auto& address = functions_[index].start;
   const auto* section = std::get_if<artifact::SectionOffset>(&address);
@@ -54,8 +63,7 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
   const auto start = section
                          ? section->offset
                          : std::get<artifact::VirtualAddress>(address).value;
-  const auto find = [&](std::uint64_t offset) -> const AddressEntry* {
-    const Location key{domain, offset};
+  const auto find = [&](Location key) -> const AddressEntry* {
     auto pos = std::lower_bound(addresses_.begin(), addresses_.end(), key,
                                 [](const auto& item, const auto& value) {
                                   return item.location < value;
@@ -64,7 +72,7 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
       return nullptr;
     return &*pos;
   };
-  auto* caller = find(start);
+  auto* caller = find({domain, start});
   if (!caller || caller->index != index)
     return Failure{flow.calls.front() * 4, "unverified_call_address",
                    Stage::kControl};
@@ -73,12 +81,22 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
     auto& op = *point.operation;
     const auto at = i * 4;
     const auto pc = start + at;  // Entire function checked by the index.
-    const auto delta = op.displacement;
-    const auto magnitude =
-        delta < 0 ? 0 - std::uint64_t(delta) : std::uint64_t(delta);
-    if (delta < 0 ? magnitude > pc : magnitude > UINT64_MAX - pc)
-      return Failure{at, "call_address_overflow", Stage::kControl};
-    auto callee = find(delta < 0 ? pc - magnitude : pc + magnitude);
+    const auto fixup = std::lower_bound(
+        fixups.begin(), fixups.end(), at,
+        [](const auto& item, auto offset) { return item.offset < offset; });
+    const AddressEntry* callee = nullptr;
+    if (fixup != fixups.end() && fixup->offset == at) {
+      if (!section) return Failure{at, "invalid_call_fixup", Stage::kControl};
+      callee = find({fixup->target.section, fixup->target.offset});
+      op.relocated_call = true;
+    } else {
+      const auto delta = op.displacement;
+      const auto magnitude =
+          delta < 0 ? 0 - std::uint64_t(delta) : std::uint64_t(delta);
+      if (delta < 0 ? magnitude > pc : magnitude > UINT64_MAX - pc)
+        return Failure{at, "call_address_overflow", Stage::kControl};
+      callee = find({domain, delta < 0 ? pc - magnitude : pc + magnitude});
+    }
     if (!callee || !functions_[callee->index].refusal.empty())
       return Failure{at, "unresolved_call_target", Stage::kControl};
     point.target = callee->index;

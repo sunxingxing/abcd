@@ -9,7 +9,9 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <optional>
 #include <tuple>
+#include <utility>
 
 namespace abcd::elf {
 namespace {
@@ -67,16 +69,53 @@ struct Parser {
   std::map<U64, Segment> loads;
   std::map<Key, Symbol> definitions;
   std::map<Key, bool> mappings;
-  std::map<Key, unsigned> relocations;
-  void AddRelocation(U32 domain, U64 address, U32 type) {
+  struct Relocation {
+    unsigned span = 0;
+    std::optional<artifact::SectionOffset> call;
+  };
+  std::map<Key, Relocation> relocations;
+  static bool OrdinaryCode(const Section& section) {
+    // Require allocated executable bytes. Reject writable, mergeable,
+    // grouped, compressed and linker-excluded code on either side.
+    constexpr U64 allocatedExecutable = 0x6;
+    constexpr U64 unsupported = 0x1 | 0x10 | 0x200 | 0x800 | 0x80000000ull;
+    return section.type == 1 &&
+           (section.flags & allocatedExecutable) == allocatedExecutable &&
+           !(section.flags & unsupported);
+  }
+  std::optional<artifact::SectionOffset> LocalCall(const Section& table,
+                                                   U64 symbol,
+                                                   U64 addend) const {
+    // Only STB_LOCAL definitions in ordinary allocated executable sections.
+    if (table.type != 2 || table.info > table.size / 24 || !symbol ||
+        symbol >= table.info)
+      return {};
+    const auto p = table.file + 24 * symbol;
+    const auto info = r.Get(p + 4, 1);
+    const auto section = static_cast<U32>(r.Get(p + 6, 2));
+    if (!section || section >= sections.size() || section >= 0xff00 ||
+        r.Get(p + 5, 1) != 0)
+      return {};
+    const auto& dest = sections[section];
+    if (!OrdinaryCode(dest)) return {};
+    const auto value = r.Get(p + 8, 8);
+    if (info == 2 && !addend && r.Get(p + 16, 8) != 0)
+      return artifact::SectionOffset{section, value};
+    if (info == 3 && !value && addend < dest.size && !(addend % 4))
+      return artifact::SectionOffset{section, addend};
+    return {};
+  }
+  void AddRelocation(U32 domain, U64 address, U32 type,
+                     std::optional<artifact::SectionOffset> call = {}) {
     // Absolute and PC-relative data fields can be narrower than a word.
     // Unclassified ordinary fixups retain the conservative doubleword span.
     const unsigned size =
         type == 259 || type == 262                                 ? 2
         : type == 258 || type == 261 || type == 282 || type == 283 ? 4
                                                                    : 8;
-    auto& span = relocations[{domain, address}];
-    span = std::max(span, size);
+    auto& entry = relocations[{domain, address}];
+    entry.call = entry.span ? std::nullopt : call;
+    entry.span = std::max(entry.span, size);
   }
   bool has_dynamic = false;
 
@@ -220,7 +259,11 @@ struct Parser {
         const auto at = r.Get(s.file + off, 8);
         if (Relative()) {
           Require(s.info && at < sections[s.info].size, "relocation_target");
-          AddRelocation(s.info, at, type);
+          std::optional<artifact::SectionOffset> call;
+          if (type == 283 && s.type == 4 && !(at % 4) &&
+              Contains(sections[s.info].size, at, 4))
+            call = LocalCall(symbols, info >> 32, r.Get(s.file + off + 16, 8));
+          AddRelocation(s.info, at, type, call);
         } else {
           if (s.info) {
             const auto& target = sections[s.info];
@@ -246,7 +289,7 @@ struct Parser {
           address, artifact::Evidence::kDefinedFunction, sym.name, {}, {}};
       auto refuse = [&](std::string_view why) {
         f.refusal = why;
-        out.image.functions.push_back(f);
+        out.image.functions.push_back(std::move(f));
       };
       if (!sym.size || !Contains(sec.size, sym.offset, sym.size) || start % 4 ||
           sym.size % 4) {
@@ -285,10 +328,22 @@ struct Parser {
       auto rel = relocations.lower_bound({domain, start >= 7 ? start - 7 : 0});
       while (rel != relocations.end() && rel->first.first == domain &&
              rel->first.second < start &&
-             start - rel->first.second >= rel->second)
+             start - rel->first.second >= rel->second.span)
         ++rel;
-      if (rel != relocations.end() && rel->first.first == domain &&
-          rel->first.second < start + sym.size) {
+      bool unresolved = false;
+      for (; rel != relocations.end() && rel->first.first == domain &&
+             rel->first.second < start + sym.size;
+           ++rel) {
+        const auto& fixup = rel->second;
+        const auto at = rel->first.second;
+        if (!fixup.call || at < start || !Contains(sym.size, at - start, 4) ||
+            !OrdinaryCode(sec)) {
+          unresolved = true;
+          break;
+        }
+        f.calls.push_back({at - start, *fixup.call});
+      }
+      if (unresolved) {
         refuse("unresolved_relocation");
         continue;
       }
@@ -302,7 +357,7 @@ struct Parser {
         continue;
       }
       f.code = bytes;
-      out.image.functions.push_back(f);
+      out.image.functions.push_back(std::move(f));
     }
   }
 };
