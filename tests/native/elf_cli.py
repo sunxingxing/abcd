@@ -379,6 +379,25 @@ def compare_integer_execution():
         ("add x0,x0,#1\ncbz x1,1f\nsub x0,x0,#2\n1: nop", ("s.x0 = ",), ("const u64 value",)),
         ("add x0,x0,#1\nmov x0,#5", ("s.x0 = ",), ("const u64 value",)),
     ])
+    # The final use overwrites the joined location. Neither an entry
+    # value nor a value visible to a predicate may be silently privatized.
+    layouts.extend([
+        ("cbz x1,1f\nadd x0,x0,#5\nb 2f\n1: sub x0,x0,#3\n2: eor x0,x0,x1",
+         ("u64 value2;", "value2 = s.x0 + ", "value2 = s.x0 - ", "s.x0 = value2 ^ s.x1;"),
+         ("const u64 value",)),
+        ("cbz x1,1f\nsub w0,w0,#1\nb 2f\n1: add x0,x0,#9\n2: add x0,x0,x0",
+         ("u64 value4;", "value4 = u32(", "s.x0 = value4 + value4;"), ()),
+        ("cbz x1,1f\nadd w0,w0,#5\nb 2f\n1: sub w0,w0,#3\n2: eor x0,x0,x1",
+         ("u32 value2;", "s.x0 = u64(value2) ^ s.x1;"), ()),
+        ("cbz x1,1f\nadd x0,x0,#5\n1: eor x0,x0,x1",
+         ("s.x0 = s.x0 ^ s.x1;",), ("u64 value",)),
+        ("add x0,x0,#1\ncbz x0,1f\nsub x0,x0,#1\n1: eor x0,x0,x1",
+         ("s.x0 = s.x0 ^ s.x1;",), ("u64 value",)),
+        ("add x0,x0,#1\ncbz x1,1f\nsub x0,x0,#1\n1: nop",
+         ("s.x0 = s.x0 + ",), ("u64 value",)),
+        ("mov x1,#3\nadd x0,x0,#1\n1: eor x0,x0,x1\nsub x1,x1,#1\ncbnz x1,1b\nadd x0,x0,#2",
+         ("u64 value2;", "value2 = value2 ^ s.x1;", "s.x0 = value2 + "), ()),
+    ])
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
     base_count = len(forms)

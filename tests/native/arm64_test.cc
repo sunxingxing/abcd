@@ -301,6 +301,40 @@ void TestScalarBindings() {
   }
 }
 
+void TestJoinedBindings() {
+  constexpr native::RegisterRoles roles{30, 18, 19, 29, 31, 32, 29};
+  native::Flow flow;
+  flow.graph.resize(7);
+  flow.leaders = 4;
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kZero, 64, 0, 1);
+  p[0].target = 3;
+  p[1].leader = 1;
+  p[1].operation.emplace(Op::kAdd, 32, 0, 0, 1);
+  p[2].operation.emplace(Op::kBranch, 64);
+  p[2].target = 4;
+  p[3].leader = 2;
+  p[3].operation.emplace(Op::kSub, 64, 0, 0, 1);
+  p[4].leader = 3;
+  p[4].operation.emplace(Op::kXor, 64, 0, 0, 0);
+  p[5].operation.emplace(Op::kAdd, 64, 0, 0, 1);
+  p[6].operation.emplace(Op::kReturn, 64);
+  auto plan = native::PlanScalarJoins(flow, roles);
+  CHECK(plan.size() == p.size());
+  CHECK(plan[1].destination == 4 && plan[3].destination == 4);
+  CHECK(plan[4].left == 4 && plan[4].right == 4 && plan[4].destination == 5);
+  CHECK(plan[5].left == 5 && !plan[5].destination);
+  // Reject just the web with an uncovered entry. The following unrelated
+  // definition of the same register still has a closed lifetime.
+  p[3].operation->op = Op::kNop;
+  plan = native::PlanScalarJoins(flow, roles);
+  CHECK(plan.size() == p.size());
+  CHECK(!plan[1].destination && !plan[4].left && !plan[4].right);
+  CHECK(plan[4].destination == 5 && plan[5].left == 5);
+  p[3].operation->op = Op::kLoad;
+  CHECK(native::PlanScalarJoins(flow, roles).empty());
+}
+
 void TestPermutationShape() {
   constexpr native::RegisterRoles roles{30, 18, 19, 29, 31, 32, 29};
   native::Flow flow;
@@ -1006,6 +1040,7 @@ int main() {
   TestJoinOwnership();
   TestRegisterExitEdges();
   TestScalarBindings();
+  TestJoinedBindings();
   TestPermutationShape();
   TestDataRanges();
   TestChecksums();

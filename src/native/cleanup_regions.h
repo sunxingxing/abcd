@@ -4,8 +4,8 @@
 #pragma once
 
 #include <algorithm>
-#include <numeric>
 
+#include "abcd/graph/disjoint_sets.h"
 #include "discovery.h"
 
 namespace abcd::native::detail {
@@ -13,35 +13,6 @@ namespace abcd::native::detail {
 // state, not connectivity. Each call retains its own ABI checks.
 struct LandingSite {
   std::size_t offset, call;
-};
-
-// Partition reachable instructions by connectivity, not by address ranges.
-// A join, including one reached via a backward jump, has just one owner.
-class CleanupComponents {
- public:
-  explicit CleanupComponents(std::size_t size)
-      : parent_(size), weight_(size, 1) {
-    std::iota(parent_.begin(), parent_.end(), std::size_t{});
-  }
-  std::size_t Root(std::size_t i) {
-    while (i != parent_[i]) {
-      parent_[i] = parent_[parent_[i]];
-      i = parent_[i];
-    }
-    return i;
-  }
-  void Connect(std::size_t i, std::size_t j) {
-    i = Root(i);
-    j = Root(j);
-    if (i == j) return;
-    if (weight_[i] < weight_[j]) std::swap(i, j);
-    parent_[j] = i;
-    weight_[i] += weight_[j];
-  }
-  std::size_t Size(std::size_t root) const { return weight_[root]; }
-
- private:
-  std::vector<std::size_t> parent_, weight_;
 };
 
 template <class Resume>
@@ -73,7 +44,7 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
   sparse.graph.Compact(dense, sparse.calls);
   auto& points = dense.graph;
   const bool multiple = entries.size() > 1;
-  CleanupComponents groups(multiple ? points.size() : 0);
+  graph::DisjointSets groups(multiple ? points.size() : 0);
   for (std::size_t i = 0; i < points.size(); ++i) {
     auto& point = points[i];
     if (!point.operation) continue;
