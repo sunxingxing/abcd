@@ -914,7 +914,7 @@ struct Parser {
       if (boundary->second != 1) return {};
       if (++boundary != boundaries.end())
         limit = std::min(limit, boundary->first);
-      auto table = detail::CleanupTable(
+      auto table = detail::CallSiteTable(
           r.Range(language->file + (start_address - language->addr),
                   limit - start_address),
           range.span);
