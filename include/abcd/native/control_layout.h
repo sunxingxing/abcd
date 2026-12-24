@@ -56,9 +56,19 @@ struct LayoutRange {
   Kind kind;
   std::size_t first = 0, end = 0;
 };
+// A nonzero operand names its defining instruction plus one. Width belongs
+// to the definition. The consumer can read a different architectural view.
+struct ScalarBinding {
+  std::uint32_t left = 0, right = 0;
+  bool local = false;
+};
+std::vector<ScalarBinding> PlanScalarLocals(std::span<const Point> graph,
+                                           const RegisterRoles& roles);
+
 struct ControlLayout {
   std::vector<LayoutPoint> points;
   std::vector<LayoutRange> ranges;
+  std::vector<ScalarBinding> scalars;
 };
 // A protected call owns an exceptional edge, not another normal successor.
 // Calls sharing a landing address borrow one decoded cleanup body.

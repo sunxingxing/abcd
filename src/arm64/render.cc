@@ -939,7 +939,10 @@ string ConditionalCompare(const Operation& o, const string& compare) {
          "\n  } else {\n    set_nzcv(s, " + to_string(o.fallback_flags) +
          "u);\n  }";
 }
-string Assignment(const Operation& o) {
+string Assignment(const Operation& o, const native::StructuredFunction& function,
+                  std::size_t index) {
+  const auto& bindings = function.layout.scalars;
+  const auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
   if (o.op == Op::kReadFlags)
     return Reg(o.dst, 64) +
            " = (u64(s.n) << 31) | (u64(s.z) << 30) | (u64(s.c) << 29) | "
@@ -959,20 +962,23 @@ string Assignment(const Operation& o) {
   if (o.op == Op::kEvaluateFlags)
     return "evaluate_flags<" + to_string(o.field.width) + ">(s, " +
            Reg(o.left, 32) + ");";
-  auto operand = [&](unsigned id, native::Extension extension) {
-    auto value = Reg(id, o.bits);
+  auto operand = [&](unsigned id, native::Extension extension,
+                     std::uint32_t definition) {
+    auto value = definition ? "value" + to_string(definition) : Reg(id, o.bits);
+    if (definition && function.graph[definition - 1].operation->bits != o.bits)
+      value = (o.bits == 32 ? "u32(" : "u64(") + value + ")";
     if (!extension.width) return value;
     return Transfer(o.bits, {0, 0, extension.width}, extension.sign,
                     std::move(value));
   };
   const auto left = o.op == Op::kStackAddress
                         ? (o.bits == 32 ? "u32(s.sp)" : "s.sp")
-                        : operand(o.left, o.left_extension);
+                        : operand(o.left, o.left_extension, binding.left);
   auto right = o.immediate ? Constant(o.value, o.bits)
                : (o.op == Op::kCrc32 || o.op == Op::kCrc32Castagnoli) &&
                        o.source_bits == 64
                    ? Reg(o.right, 64)
-                   : operand(o.right, o.right_extension);
+                   : operand(o.right, o.right_extension, binding.right);
   if (o.right_extension.width && o.distance) {
     right = "(" + right + " << " + to_string(o.distance) + ")";
   } else if (!o.immediate && o.distance && o.op != Op::kInsert &&
@@ -998,6 +1004,9 @@ string Assignment(const Operation& o) {
   }
   auto value = Expression(o, left, right);
   if (value.empty()) return {};
+  if (binding.local)
+    return string(o.bits == 32 ? "const u32 " : "const u64 ") + "value" +
+           to_string(index + 1) + " = " + value + ";";
   string result;
   // Flags use the old operands, even if the destination aliases an input.
   if (o.flags) {
@@ -1349,7 +1358,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.dst == kRegisters.zero && !o.flags) continue;
-    auto statement = Assignment(o);
+    auto statement = Assignment(o, function, i);
     if (statement.empty())
       return Failure{point.Word(i) * 4, "missing_effect",
                      artifact::Stage::kRender};

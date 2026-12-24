@@ -146,7 +146,7 @@ struct RegisterState { u64 x0,x1; bool n,z,c,v; };
 
 
 def compare_integer_execution():
-    # Compare X0 (including upper zeros of W writes) and all outgoing flags.
+    # Compare X0, X1 (including upper zeros of W writes) and all outgoing flags.
     forms = []
     for reg, bits in (("w", 32), ("x", 64)):
         for op in ("adc", "adcs", "sbc", "sbcs"):
@@ -366,6 +366,19 @@ def compare_integer_execution():
             for mnemonic in ("adds","subs","add","sub"):
                 forms.append(f"{mnemonic} {reg}0,{sp},{rhs}")
         forms.append(f"cmp {sp},#0\ncsel {reg}0,{reg}1,{reg}0,hi")
+    # Live intermediates become width-specific locals, preserving the
+    # final architectural state even when both operands alias a destination.
+    layouts.extend([
+        ("add w0,w0,w1\nadd x0,x0,x0",
+         ("const u32 value1 = ", "s.x0 = u64(value1) + u64(value1);"), ("s.x0 = u32(",)),
+        ("add x1,x0,x1\neor w0,w1,w0\nsub x1,x1,x0",
+         ("const u64 value1 = ", "u32(value1)", "s.x1 = value1 - s.x0;"), ()),
+        ("add x0,x0,#1\neor x0,x0,x1\nsub w0,w0,#1",
+         ("const u64 value1 = ", "const u64 value2 = value1 ^ s.x1;", "u32(value2)"), ()),
+        ("add x0,x0,#1\nadds x0,x0,x1", ("add_flags(",), ("const u64 value",)),
+        ("add x0,x0,#1\ncbz x1,1f\nsub x0,x0,#2\n1: nop", ("s.x0 = ",), ("const u64 value",)),
+        ("add x0,x0,#1\nmov x0,#5", ("s.x0 = ",), ("const u64 value",)),
+    ])
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
     base_count = len(forms)
@@ -431,8 +444,8 @@ def compare_integer_execution():
     for i in range(len(forms)):
         setup.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
                       "ldp x0,x1,[x21],#16", "ldr x2,[x21],#8", "msr nzcv,x2",
-                      f"bl probe{i}", "mrs x2,nzcv", "stp x0,x2,[x20],#16", "subs x22,x22,#1", "b.ne 1b"])
-    size = 16*len(vectors)*len(forms)
+                      f"bl probe{i}", "mrs x2,nzcv", "stp x0,x1,[x20],#16", "str x2,[x20],#8", "subs x22,x22,#1", "b.ne 1b"])
+    size = 24*len(vectors)*len(forms)
     setup.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size+16}", "mov x8,#64",
                   "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", ".ltorg", ".balign 8", "inputs:"])
     setup.extend(f".quad {a},{b},{flags<<28}" for a, b, flags in vectors)
@@ -539,7 +552,7 @@ template<class T> void sub_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,T
     run(s);
     if(s.sp!=entry_sp) return 2;
     u64 flags=(u64(s.n)<<31)|(u64(s.z)<<30)|(u64(s.c)<<29)|(u64(s.v)<<28);
-    u64 output[]={s.x0,flags};
+    u64 output[]={s.x0,s.x1,flags};
     if(std::fwrite(output,sizeof(output),1,stdout)!=1) return 1;
     }}
 """
@@ -548,11 +561,11 @@ template<class T> void sub_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,T
     call(sys.argv[2], "integer-host.o", "-o", "integer-host")
     actual = subprocess.check_output([root/"integer-host"], cwd=root)
     assert len(actual) == size
-    for offset in range(0, size, 16):
-        i, j = divmod(offset//16, len(vectors))
-        assert expected[offset:offset+16] == actual[offset:offset+16], (forms[i], vectors[j])
+    for offset in range(0, size, 24):
+        i, j = divmod(offset//24, len(vectors))
+        assert expected[offset:offset+24] == actual[offset:offset+24], (forms[i], vectors[j])
     record_differential("integer.o", rows, baseline, len(vectors))
-    print("QEMU integer differential:", len(forms), "forms,", size//16, "register and NZCV pairs")
+    print("QEMU integer differential:", len(forms), "forms,", size//24, "X0, X1 and NZCV comparisons")
 
 
 def check():

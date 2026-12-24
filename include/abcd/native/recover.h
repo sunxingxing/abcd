@@ -247,7 +247,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                                artifact::Stage::kCallingConvention))
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;
-  const auto layout = PlanControl(flow.graph);
+  auto layout = PlanControl(flow.graph);
+  if (layout.points.empty() && !effects.cleanup && flow.calls.empty())
+    layout.scalars = PlanScalarLocals(flow.graph, target.roles);
   std::size_t instructions = flow.instructions;
   if (effects.cleanup) {
     for (auto& [offset, path] : effects.cleanup->paths) {
