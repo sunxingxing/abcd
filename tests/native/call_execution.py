@@ -411,6 +411,91 @@ def without_sections(raw, order):
     return image
 
 
+def frame_ranges(big):
+    order = ">" if big else "<"
+    name = "frame-be" if big else "frame-le"
+    program = """.text
+.global _start
+.type _start,%function
+_start:
+.cfi_startproc
+str x30,[sp,#-16]!
+bl helper
+ldr x30,[sp],#16
+ret
+.cfi_endproc
+.size _start,.-_start
+.balign 64
+.type helper,%function
+helper:
+.cfi_startproc
+add x0,x0,#7
+ret
+.cfi_endproc
+.size helper,.-helper
+"""
+    for variant in ("full","zero","stripped"):
+        path = name+"-"+variant
+        source = program.replace(".size helper,.-helper",".size helper,0") if variant=="zero" else program
+        (cli.root/"unwind.S").write_text(source)
+        cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
+                 "-c","unwind.S","-o","unwind.o")
+        cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","--eh-frame-hdr",
+                 *(["-s"] if variant=="stripped" else []),"-o",path,"unwind.o")
+        rows = cli.export(path,path+"-out")
+        assert [row["size"] for row in rows]==[16,8], rows
+        sources = [(cli.root/(path+"-out")/row["source"]).read_bytes() for row in rows]
+        if variant=="full":
+            expected = sources
+            full = (cli.root/path).read_bytes()
+        else:
+            assert sources==expected
+            assert rows[1]["evidence"]=="frame_range"
+            assert rows[1]["symbol"]==("helper" if variant=="zero" else "")
+    raw = without_sections((cli.root/path).read_bytes(),order)
+    (cli.root/name).write_bytes(raw)
+    rows = cli.export(name,name+"-out")
+    assert [row["size"] for row in rows]==[16,8]
+    assert all(row["evidence"]=="frame_range" for row in rows)
+    assert [(cli.root/(name+"-out")/row["source"]).read_bytes() for row in rows]==expected
+
+    def get(fmt, pos):
+        return struct.unpack_from(order+fmt,raw,pos)[0]
+    ph = get("Q",32)
+    header = next(i for i in range(ph,ph+56*get("H",56),56) if get("I",i)==0x6474e550)
+    table = get("Q",header+8)
+    frame = table+get("i",table+16)
+    # A bogus pointer to a record interior, a mismatched table key or
+    # malformed CIE must not contribute even a partial index.
+    for tag,pos,value in (("count",table+8,0xffffffff),("pointer",table+16,get("I",table+16)+4),
+                          ("start",table+20,get("I",table+20)+4),("link",frame+4,0xfffffffc),
+                          ("length",frame,0xfffffffc)):
+        image = bytearray(raw)
+        struct.pack_into(order+"I",image,pos,value)
+        (cli.root/name).write_bytes(image)
+        assert not cli.export(name,name+"-"+tag,3)
+    # The final entry must not identify the table or CIE as code even
+    # when both share the same executable PT_LOAD as the actual functions.
+    for tag,target in (("header-alias",table),("cie-alias",table+4+get("i",table+4))):
+        image = bytearray(raw)
+        second = table+get("i",table+24)
+        struct.pack_into(order+"i",image,table+20,target-table)
+        struct.pack_into(order+"i",image,second+8,target-(second+8))
+        (cli.root/name).write_bytes(image)
+        rows = cli.export(name,name+"-"+tag,3)
+        assert len(rows)==1 and rows[0]["refused"]=="unresolved_call_target",rows
+    image = bytearray(full)
+    struct.pack_into(order+"I",image,frame+12,12)
+    (cli.root/name).write_bytes(image)
+    rows = cli.export(name,name+"-conflict",3)
+    assert rows[0]["refused"]=="function_range" and "source" in rows[1], rows
+    struct.pack_into(order+"I",image,table+8,0xffffffff)
+    (cli.root/name).write_bytes(image)
+    rows = cli.export(name,name+"-fallback")
+    assert [row["size"] for row in rows]==[16,8]
+    print("Frame range differential:",name,"symbols, zero size, stripped, sectionless, conflicts")
+
+
 def dynamic_symbols():
     functions = [cli.function("export_" + str(i), f"add x0,x0,#{i}\nret")
                  for i in range(35)]
@@ -891,6 +976,8 @@ if __name__ == "__main__":
             cli.root = Path(indirect)
             dynamic_images(True)
         cli.root = Path(work)
+        frame_ranges(False)
+        frame_ranges(True)
         dynamic_symbols()
         packed_images(False)
         packed_images(True)

@@ -62,6 +62,8 @@ struct Symbol {
   U64 offset, size;
   std::string_view name;
   bool preemptible;
+  artifact::Evidence evidence = artifact::Evidence::kDefinedFunction;
+  bool conflict = false;
 };
 struct Parser {
   Reader r;
@@ -123,6 +125,7 @@ struct Parser {
   bool unverified_dynamic = false;
   bool interpreter = false;
   std::optional<U64> dynamic_header{};
+  U64 frame_header = 0;
   // Dynamic table addresses are linked VAs. Translate only file-backed
   // ranges fully contained in a single validated load segment.
   std::optional<U64> FileOffset(U64 va, U64 size) const {
@@ -468,6 +471,7 @@ struct Parser {
       auto p = ph + 56 * i;
       const auto type = r.Word(p);
       if (type == 3) interpreter = true;
+      if (type == 0x6474e550) frame_header = frame_header ? UINT64_MAX : p;
       if (type == 2) {
         if (dynamic_header) unverified_dynamic = true;
         dynamic_header = p;
@@ -563,14 +567,21 @@ struct Parser {
         Require(mappings.emplace(key, code).first->second == code,
                 "mapping_conflict");
       }
-      if (type != 2 || !length) continue;
+      if (type != 2 || (!length && !frame_header)) continue;
       const bool preemptible = out.kind == Kind::kShared &&
                                (r.Get(p + 4, 1) >> 4) != 0 &&
                                (r.Get(p + 5, 1) & 3) == 0;
       auto [it, inserted] = definitions.emplace(
           key, Symbol{index, value - base, length, name, preemptible});
       it->second.preemptible |= preemptible;
-      if (!inserted && it->second.size != length) it->second.size = 0;
+      if (!inserted && length) {
+        auto& symbol = it->second;
+        if (!symbol.size) {
+          symbol.size = length;
+          symbol.name = name;
+        } else if (symbol.size != length)
+          symbol.conflict = true;
+      }
     }
   }
 
@@ -612,6 +623,146 @@ struct Parser {
     }
   }
 
+  // PT_GNU_EH_FRAME v1, signed 32-bit PC-relative frame pointer and
+  // data-relative table. Optional metadata must never invent a boundary
+  // from the distance to the next entry. Validate the complete index before
+  // merging any ranges, even when the section table has been removed.
+  void FrameRanges() {
+    if (!frame_header || frame_header == UINT64_MAX || Relative()) return;
+    const U64 header = r.Get(frame_header + 16, 8);
+    const U64 file = r.Get(frame_header + 8, 8);
+    const U64 size = r.Get(frame_header + 32, 8);
+    auto immutable = [&](U64 address, U64 length) -> std::optional<U64> {
+      const auto offset = FileOffset(address, length);
+      if (!offset || (std::prev(loads.upper_bound(address))->second.flags & 2))
+        return {};
+      auto it = relocations.lower_bound({0, address > 7 ? address - 7 : 0});
+      for (; it != relocations.end() && !it->first.first &&
+             it->first.second < address + length;
+           ++it)
+        if (it->first.second >= address ||
+            address - it->first.second < it->second.span)
+          return {};
+      return offset;
+    };
+    if (size < 12 || size > r.Get(frame_header + 40, 8) ||
+        immutable(header, size) != file || r.Get(file, 1) != 1 ||
+        r.Get(file + 1, 1) != 0x1b || r.Get(file + 2, 1) != 3 ||
+        r.Get(file + 3, 1) != 0x3b)
+      return;
+    const U64 count = r.Word(file + 8);
+    if (!count || size != 12 + count * 8) return;
+    auto relative = [&](U64 base, U64 at) -> std::optional<U64> {
+      const auto delta = static_cast<std::int32_t>(r.Word(at));
+      if (delta < 0) {
+        const auto magnitude = U64(-std::int64_t(delta));
+        if (magnitude > base) return {};
+        return base - magnitude;
+      }
+      if (U64(delta) > UINT64_MAX - base) return {};
+      return base + delta;
+    };
+    const auto start = relative(header + 4, file + 4);
+    if (!start || *start % 4) return;
+    std::map<U64, U64> entries;
+    U64 previous = 0;
+    for (U64 i = 0; i < count; ++i) {
+      const auto pos = file + 12 + i * 8;
+      const auto pc = relative(header, pos), frame = relative(header, pos + 4);
+      if (!pc || !frame || (i && *pc <= previous) || *frame <= *start ||
+          *frame % 4 || !entries.emplace(*frame, *pc).second)
+        return;
+      previous = *pc;
+    }
+    // Walk record boundaries in file order. Table order is by code address,
+    // which need not be the order in which the linker wrote the records.
+    std::map<U64, bool> common;
+    std::vector<std::pair<U64, U64>> ranges;
+    auto entry = entries.begin();
+    U64 va = *start;
+    while (entry != entries.end()) {
+      if (va > entry->first) return;
+      const auto offset = immutable(va, 4);
+      if (!offset) return;
+      const auto p = *offset;
+      const U64 length = r.Word(p);
+      if (length < 4 || length % 4 || immutable(va, length + 4) != p) return;
+      const U64 id = r.Word(p + 4);
+      if (!id) {
+        if (va == entry->first) return;
+        // Version 1 zR, single-byte alignment factors, link register 30,
+        // one augmentation byte specifying PC-relative signed data.
+        const bool supported =
+            length >= 13 && r.Get(p + 8, 1) == 1 && r.Get(p + 9, 1) == 'z' &&
+            r.Get(p + 10, 1) == 'R' && !r.Get(p + 11, 1) &&
+            r.Get(p + 12, 1) > 0 && r.Get(p + 12, 1) < 128 &&
+            r.Get(p + 13, 1) < 128 && r.Get(p + 14, 1) == 30 &&
+            r.Get(p + 15, 1) == 1 && r.Get(p + 16, 1) == 0x1b;
+        common.emplace(va, supported);
+      } else {
+        if (va != entry->first || id > va + 4) return;
+        auto cie = common.find(va + 4 - id);
+        if (cie == common.end()) return;
+        if (cie->second) {
+          if (length < 13 || r.Get(p + 16, 1)) return;
+          const auto pc = relative(va + 8, p + 8);
+          const U64 span = r.Word(p + 12);
+          if (!pc || *pc != entry->second || span > INT32_MAX) return;
+          if (span && !(*pc % 4) && !(span % 4)) ranges.emplace_back(*pc, span);
+        }
+        ++entry;
+      }
+      va += length + 4;
+    }
+
+    // A read-only executable segment can also contain the unwind tables.
+    // Reject aliasing file ranges even if mapped at different addresses.
+    const auto frame_file = FileOffset(*start, va - *start);
+    if (!frame_file) return;
+    const auto frame_end = *frame_file + (va - *start);
+    if (*frame_file < file + size && file < frame_end) return;
+    std::map<U64, U32> executable;
+    for (U32 i = 1; i < sections.size(); ++i) {
+      const auto& s = sections[i];
+      if (!s.size || (s.flags & 6) != 6) continue;
+      if (!executable.emplace(s.addr, i).second) return;
+    }
+    U64 end = 0;
+    for (const auto& [base, index] : executable) {
+      if (base < end) return;
+      end = base + sections[index].size;
+    }
+    for (auto [pc, span] : ranges) {
+      const auto bytes = Code(pc, span);
+      if (bytes.empty()) continue;
+      const U64 code = bytes.data() - r.bytes.data();
+      if ((code < file + size && file < code + span) ||
+          (code < frame_end && *frame_file < code + span))
+        continue;
+      U32 index = 0;
+      U64 offset = pc;
+      if (!sections.empty()) {
+        auto it = executable.upper_bound(pc);
+        if (it == executable.begin()) continue;
+        index = std::prev(it)->second;
+        const auto& sec = sections[index];
+        offset -= sec.addr;
+        if (!OrdinaryCode(sec) || !Contains(sec.size, offset, span) ||
+            code != sec.file + offset)
+          continue;
+      }
+      auto& symbol = definitions[{index, offset}];
+      if (symbol.size) {
+        if (symbol.size != span) symbol.conflict = true;
+      } else {
+        symbol.section = index;
+        symbol.offset = offset;
+        symbol.size = span;
+        symbol.evidence = artifact::Evidence::kFrameRange;
+      }
+    }
+  }
+
   void Functions(bool stable) {
     U32 previous_section = 0;
     U64 previous_end = 0;
@@ -622,14 +773,13 @@ struct Parser {
           Relative() || !sec ? sym.offset : sec->addr + sym.offset;
       artifact::Address address = artifact::VirtualAddress{start};
       if (Relative()) address = artifact::SectionOffset{sym.section, start};
-      artifact::Function f{
-          address, artifact::Evidence::kDefinedFunction, sym.name, {}, {}};
+      artifact::Function f{address, sym.evidence, sym.name, {}, {}};
       f.preemptible = sym.preemptible;
       auto refuse = [&](std::string_view why) {
         f.refusal = why;
         out.image.functions.push_back(std::move(f));
       };
-      if (!sym.size ||
+      if (sym.conflict || !sym.size ||
           !Contains(sec ? sec->size : UINT64_MAX, sym.offset, sym.size) ||
           start % 4 || sym.size % 4) {
         refuse("function_range");
@@ -752,6 +902,10 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     parser.Relocations();
     parser.Symbols();
     const bool stable = parser.IndexDynamicImage();
+    if (stable) parser.FrameRanges();
+    if (parser.frame_header)
+      std::erase_if(parser.definitions,
+                    [](const auto& item) { return !item.second.size; });
     Require(stable || !parser.sections.empty() || !parser.definitions.empty(),
             "dynamic_binding_unverified");
     parser.Functions(stable);

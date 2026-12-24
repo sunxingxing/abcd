@@ -77,6 +77,8 @@ std::optional<int> TryNative(const corpus::AbcFile& file,
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
           Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
+          if (f.evidence == artifact::Evidence::kFrameRange)
+            row["evidence"] = "frame_range";
           if (const auto* rel =
                   std::get_if<artifact::SectionOffset>(&f.start)) {
             row["section"] = rel->section;
