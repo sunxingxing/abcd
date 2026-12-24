@@ -1484,8 +1484,11 @@ native::Result Render(const native::StructuredFunction& function) {
            "  throw;\n");
       continue;
     }
-    if (o.op == Op::kUndefinedInstruction) {
-      emit("  return s.undefined_instruction(" + Constant(o.value, 32) + ");\n");
+    if (native::SynchronousTrap(o.op)) {
+      const auto callback = o.op == Op::kSoftwareBreakpoint
+                                ? "software_breakpoint"
+                                : "undefined_instruction";
+      emit(string("  return s.") + callback + "(" + Constant(o.value, 32) + ");\n");
       continue;
     }
     if (o.op == Op::kReturn) {
