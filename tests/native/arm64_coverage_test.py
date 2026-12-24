@@ -335,6 +335,22 @@ class Coverage(unittest.TestCase):
             with patch.dict(modes[-1], change), self.assertRaises(ValueError):
                 matrix.check_unprivileged_transfers(rows)
 
+    def test_half_matrix_modes(self):
+        rows = {}
+        for output, feature, base in (("FP16", "f16mm", 0x4ec2ec20),
+                                      ("FP32", "f16f32mm", 0x4e42ec20)):
+            probes = [dict(word=base | dst, disabled="requires_"+feature,
+                           oracle="qemu_sequence", executions=256) for dst in range(3)]
+            rows["FMMLA_asimd_FP16"+output] = dict(features="FEAT_"+feature.upper(),
+                                                   probes=probes)
+        matrix.check_half_matrix(rows)
+        for row in rows.values():
+            probes = row["probes"]
+            for change in (dict(word=probes[0]["word"]), dict(oracle="qemu"),
+                           dict(disabled="requires_f16f32dot"), dict(executions=255)):
+                with patch.dict(probes[-1], change), self.assertRaises(ValueError):
+                    matrix.check_half_matrix(rows)
+
     def test_half_dot_modes(self):
         rows = {}
         for name, words in (("FDOT_asimdsame2_FP16FP32", [0x0e82fc20]),

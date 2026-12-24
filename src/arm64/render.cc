@@ -277,6 +277,11 @@ string PackedExpression(const Operation& op) {
       return unary("abcd::arm64::UnsignedEstimate<false>(a)");
     case Op::kUnsignedReciprocalSquareRootEstimate:
       return unary("abcd::arm64::UnsignedEstimate<true>(a)");
+    case Op::kHalfMatrixProduct:
+      return prefix + "MapMatrixTiles<" + to_string(element) +
+             ">([&s](auto a, auto b, auto c, auto d, auto sum) { return "
+             "abcd::arm64::HalfMatrixElement<" + to_string(element) +
+             ">(s, a, b, c, d, sum); }, " + sources + ", " + reg(op.extra) + ");";
     case Op::kHalfDotProduct:
     case Op::kBFloatDotProduct:
     case Op::kBFloatMatrixProduct:

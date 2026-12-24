@@ -24,6 +24,8 @@ struct Features {
   bool faminmax = false;
   bool bf16 = false;
   bool f16f32dot = false;
+  bool f16mm = false;
+  bool f16f32mm = false;
   bool speculation_barrier = false;
   bool fp16 = false;
   bool frintts = false;

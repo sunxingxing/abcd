@@ -1033,6 +1033,36 @@ void TestUnprivilegedTransfers() {
     CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
 }
 
+void TestHalfMatrix() {
+  const auto narrow = *arm64::SelectDecoder("arm64+f16mm");
+  const auto wide = *arm64::SelectDecoder("arm64+f16f32mm");
+  const auto both = *arm64::SelectDecoder("arm64+f16mm+f16f32mm");
+  const auto prior = *arm64::SelectDecoder("arm64+f16f32dot+fp16+bf16");
+  for (auto base : {0x4e40ec00u, 0x4ec0ec00u}) {
+    const bool half = base & (1u << 23);
+    for (auto fields : {0u, 0x1f03ffu, 0x1f0020u, 0x0003e1u}) {
+      const auto word = base | fields;
+      for (auto decode : {prior, half ? wide : narrow}) {
+        const auto result = decode(word, 12);
+        const auto& failure = std::get<native::Failure>(result);
+        CHECK(failure.offset == 12);
+        CHECK(failure.reason == (half ? "requires_f16mm" : "requires_f16f32mm"));
+      }
+      for (auto decode : {both, half ? narrow : wide}) {
+        const auto result = decode(word, 0);
+        const auto& op = std::get<native::Operation>(result);
+        CHECK(op.op == native::Op::kHalfMatrixProduct && op.bits == 128);
+        CHECK(op.input_element_bits == 16 && op.element_bits == (half ? 16u : 32u));
+        CHECK(op.extra == op.dst && op.dst == (fields & 31));
+        CHECK(op.left == ((fields >> 5) & 31) && op.right == (fields >> 16));
+        CHECK(!op.indexed_right);
+        CHECK(std::get<native::Failure>(decode(word & ~(1u << 30), 0)).reason ==
+              "unknown_encoding");
+      }
+    }
+  }
+}
+
 void TestHalfDot() {
   const auto decode = *arm64::SelectDecoder("arm64+f16f32dot");
   const auto prior = *arm64::SelectDecoder("arm64+fp16+bf16");
@@ -1938,6 +1968,7 @@ int main() {
   TestPrefetch();
   TestMixedScalarConversions();
   TestUnprivilegedTransfers();
+  TestHalfMatrix();
   TestHalfDot();
   TestBFloatDot();
   TestBFloatProducts();

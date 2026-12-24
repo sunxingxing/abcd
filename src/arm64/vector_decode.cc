@@ -24,6 +24,7 @@ enum class VectorForm {
   kByteProduct,
   kBFloatProduct,
   kHalfDot,
+  kHalfMatrix,
   kBFloatDot,
   kBFloatMatrix,
   kTable,
@@ -63,6 +64,7 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0xbf20ec00, 0x2e00e400, VectorForm::kComplex},
     {0xff20f400, 0x7e008400, VectorForm::kRoundedProduct},
     {0xbfe0fc00, 0x2ec0fc00, VectorForm::kBFloatProduct},
+    {0xff60fc00, 0x4e40ec00, VectorForm::kHalfMatrix},
     {0xbfe0fc00, 0x0e80fc00, VectorForm::kHalfDot},
     {0xbfe0fc00, 0x2e40fc00, VectorForm::kBFloatDot},
     {0xffe0fc00, 0x6e40ec00, VectorForm::kBFloatMatrix},
@@ -1029,6 +1031,14 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     return WidenShift(op, element, q, true, element);
   }
   if (form == VectorForm::kIntegerMisc) return IntegerMisc(w, pc);
+  if (form == VectorForm::kHalfMatrix) {
+    const bool half = w & (1u << 23);
+    if (half ? !features.f16mm : !features.f16f32mm)
+      return native::Failure{pc, half ? "requires_f16mm" : "requires_f16f32mm"};
+    auto matrix = GroupProduct(w, Op::kHalfMatrixProduct, 16, false);
+    matrix.element_bits = half ? 16 : 32;
+    return matrix;
+  }
   if (form == VectorForm::kHalfDot) {
     if (!features.f16f32dot) return native::Failure{pc, "requires_f16f32dot"};
     return GroupProduct(w, Op::kHalfDotProduct, 16, false);

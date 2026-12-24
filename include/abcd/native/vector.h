@@ -187,6 +187,22 @@ std::uint64_t MixedSaturatingAdd(std::uint64_t a, std::uint64_t b,
   return mask ^ bias;
 }
 
+// A 128-bit register holds one or more independent 2x2 tiles. Each
+// source element may itself represent a packed pair for widening dots.
+template <unsigned Element, class Function, class Vector>
+Vector MapMatrixTiles(Function apply, const Vector& left, const Vector& right,
+                      const Vector& accumulator) {
+  static_assert(Element == 16 || Element == 32);
+  return detail::BuildLanes<128, Element, Vector>([&](unsigned i) {
+    const unsigned tile = i & ~3u;
+    const unsigned row = tile + (i & 2);
+    const unsigned column = tile + 2 * (i & 1);
+    return apply(detail::Lane<Element>(left, row), detail::Lane<Element>(left, row + 1),
+                 detail::Lane<Element>(right, column), detail::Lane<Element>(right, column + 1),
+                 detail::Lane<Element>(accumulator, i));
+  });
+}
+
 // Each accumulator combines one row of the left input and one column
 // of the right. A plain dot product uses corresponding four-byte groups.
 template <unsigned Bits, bool Matrix, class Function, class Vector, class Right>
