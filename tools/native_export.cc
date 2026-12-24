@@ -164,6 +164,22 @@ std::optional<int> TryNative(const corpus::AbcFile& file,
               }
               row["address_inputs"] = std::move(inputs);
             }
+            if (!source->indexed_accesses.empty()) {
+              auto sites = Json::array();
+              for (const auto& use : source->indexed_accesses) {
+                const auto index = use.index;
+                sites.push_back({{"offset", use.offset},
+                                 {"base_register", use.base},
+                                 {"displacement", use.displacement},
+                                 {"index_register", index.input},
+                                 {"index_bits", index.width},
+                                 {"sign_extend", index.sign},
+                                 {"subtract", index.subtract},
+                                 {"stride_bytes", std::uint64_t{1} << index.shift},
+                                 {"element_bits", use.element_bits}});
+              }
+              row["indexed_accesses"] = std::move(sites);
+            }
             if (!source->frame_slots.empty()) {
               auto slots = Json::array();
               for (const auto& slot : source->frame_slots)

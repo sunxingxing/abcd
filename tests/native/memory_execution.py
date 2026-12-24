@@ -334,9 +334,34 @@ def execute():
         "sub sp,sp,#16\nmov x3,sp\nstr x1,[x3]\nldr x0,[x3]\nadd sp,sp,#16\nmov x3,x4",
     ])
     root = cli.root
+    # X8 is outside the argument set. Only a direct access may retain
+    # the X3 name, because the current X8 still provides the index.
+    cli.assemble("outside", cli.function("direct", "ldr x0,[x3,x8]\nret") +
+                 cli.function("split", "add x9,x3,x8\nldr x0,[x9]\nret"))
+    direct, split = cli.export("outside.o", "outside-out")
+    assert direct["address_inputs"] == [
+        dict(register=3, read=True, write=False, indexed=True)], direct
+    assert "address3 + s.x8" in (root/"outside-out"/direct["source"]).read_text()
+    assert "address_inputs" not in split and "indexed_accesses" not in split, split
     # Seed the backing bytes outside each measured function. A load cannot
     # hide an incorrect store, and a missing write differs from initial data.
     isolated = len(bodies)
+    # The guest index has high bits set to distinguish W from X. Compare
+    # equivalent folded and split forms, including negative strides.
+    indexed = [
+        ("str x0,[x3,w2,sxtw #3]", 0xffffffff, (0, 0, 32, True, False, 8)),
+        ("add x8,x3,w2,sxtw #3\nstr x0,[x8]", 0xffffffff, (4, 0, 32, True, False, 8)),
+        ("str x0,[x3,w2,uxtw #3]", 0xf000000000000001, (0, 0, 32, False, False, 8)),
+        ("sub x8,x3,w2,uxtw #3\nstr x0,[x8,#8]", 0xf000000000000001, (4, 8, 32, False, True, 8)),
+        ("add x8,x3,x2,lsl #3\nadd x8,x8,#8\nstr x0,[x8]", 1, (8, 8, 64, False, False, 8)),
+        ("mov x9,x2\nadd x8,x3,w9,sxtw #3\nmov x2,#0\nstr x0,[x8]", 0xffffffff, (12, 0, 32, True, False, 8)),
+        ("cbz x0,1f\nadd x8,x3,x2,lsl #3\nb 2f\n1: add x8,x3,x2,lsl #3\n2: str x0,[x8]",
+         1, (16, 0, 64, False, False, 8)),
+        ("cbz x0,1f\nadd x8,x3,x2,lsl #3\nb 2f\n1: add x8,x3,x2,lsl #2\n2: str x0,[x8]", 1, None),
+        ("cbz x0,1f\nadd x8,x3,w2,uxtw #3\nb 2f\n1: add x8,x3,w2,sxtw #3\n2: str x0,[x8]", 1, None),
+        ("add x8,x3,x2,lsl #3\nadd x8,x8,x2,lsl #3\nstr x0,[x8]", 1, None),
+    ]
+    bodies.extend(body for body, _, _ in indexed)
     for suffix, reg in (("b","w"), ("h","w"), ("","w"), ("","x")):
         for op in ("str", "ldr"):
             for address in ("[x3,#8]", "[x3,#1]!", "[x3],#-8", "[x3,x2]"):
@@ -424,7 +449,7 @@ def execute():
         text = check_slots(bodies.index(body), [])
         assert text.count("s.load_le<") == 1 and view+"s.load_le<" in text, text
         if "sxtw" in body:
-            assert "u64(int(s.x2))" in text, text
+            assert "u64(int(index2))" in text, text
     def address(reg, read=False, write=False, indexed=False):
         return dict(register=reg, read=read, write=write, indexed=indexed)
     expected_addresses = [
@@ -447,7 +472,20 @@ def execute():
             name = "address"+str(item["register"])
             assert text.count(name) >= 2, text
     chain = check_slots(address_start+8, [])
-    assert chain.count("address3 + 8ull") == 2, chain
+    assert "address3 + 8ull" in chain and "address3 + index2 + 8ull" in chain, chain
+    for i, (body, _, desc) in enumerate(indexed, isolated):
+        row = rows[i]
+        text = check_slots(i, [])
+        if desc is None:
+            assert "indexed_accesses" not in row and "const u64 index2" not in text, (body,row)
+            continue
+        offset, displacement, width, sign, subtract, stride = desc
+        assert row.get("indexed_accesses") == [dict(
+            offset=offset, displacement=displacement, base_register=3,
+            index_register=2, index_bits=width, sign_extend=sign,
+            subtract=subtract, stride_bytes=stride, element_bits=64)], (body,row)
+        assert "const u64 index2 = s.x2;" in text and " * 8ull" in text, text
+        assert text.count("s.store_le<64>(") == 1, text
     folded = check_slots(address_start+17, [])
     assert "load_le<64>(address3," in folded, folded
     nested = check_slots(address_start+18, [])
@@ -490,6 +528,8 @@ def execute():
     setup = [".text", ".global _start", "_start:", "adr x20,results", "mov x21,sp"]
     for i in range(len(bodies)):
         seed = ["mvn x2,x0", "stp x1,x2,[x3]", "mov x2,#1"] if i >= isolated else []
+        if isolated <= i < isolated + len(indexed):
+            seed.append(f"ldr x2,={indexed[i-isolated][1]}")
         if cleared <= i < lse_start:
             seed.extend(["clrex", "mov x2,#0"])
         if i >= pair_start:
@@ -510,6 +550,7 @@ def execute():
     expected = subprocess.check_output(["qemu-aarch64","-cpu","max","memory_app"], cwd=root)
     assert len(expected) == len(bodies)*80
     code = (Path(__file__).parent/"memory_state.inc").read_text()
+    code += "\nu64 lsl(u64 x, unsigned n) { return x << n; }\n"
     code += "\n".join((root/"memory-out"/r["source"]).read_text() for r in rows)
     # Independently compiled C, with volatile accesses that must survive.
     (root/"frame.c").write_text("""
@@ -535,6 +576,8 @@ int main(){
 """
     for i,row in enumerate(rows):
         args = f", true, {match.get(i,0)}, {int(cleared <= i < lse_start)}" if i >= isolated else ""
+        if isolated <= i < isolated + len(indexed):
+            args += f", {indexed[i-isolated][1]}ull"
         code += "  compare(" + row["id"] + args + ");\n"
     # Inject synchronous faults in the test memory interface. No guest code
     # is executed for these cases; check the recovered effect ordering.

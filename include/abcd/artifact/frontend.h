@@ -42,6 +42,19 @@ struct AddressInputs {
   std::uint32_t reads = 0, writes = 0, indexed = 0;
   std::uint32_t Registers() const { return reads | writes; }
 };
+// The observed address is base + displacement +/- (extend(index) << shift).
+// Width zero denotes no dynamic term. All arithmetic is machine-width.
+struct AddressIndex {
+  std::uint8_t input = 0, width = 0, shift = 0;
+  bool sign = false, subtract = false;
+  bool operator==(const AddressIndex&) const = default;
+};
+struct IndexedAccess {
+  std::size_t offset;
+  std::int64_t displacement;
+  unsigned base, element_bits;
+  AddressIndex index;
+};
 struct Source {
   std::string text;
   std::size_t instructions;
@@ -49,6 +62,7 @@ struct Source {
   ScalarInterface scalar{};
   std::vector<FrameSlot> frame_slots{};
   AddressInputs addresses{};
+  std::vector<IndexedAccess> indexed_accesses{};
 };
 using Result = std::variant<Source, Failure>;
 struct Description {

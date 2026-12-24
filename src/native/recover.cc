@@ -255,8 +255,11 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
     // zero register, extensions, actual dependencies and all predecessors.
     if (o.bits == 64 && o.dst < 32 && o.GeneralData() &&
         ((o.op == Op::kOr && !o.immediate && !o.distance) ||
-         ((o.op == Op::kAdd || o.op == Op::kSub) && o.immediate)))
+         o.op == Op::kAdd || o.op == Op::kSub))
       flow.address_definitions |= std::uint32_t{1} << o.dst;
+    if (o.memory.mode == AddressMode::kRegisterOffset && o.ReadsAddressBase() &&
+        o.left < 32)
+      flow.address_definitions |= std::uint32_t{1} << o.left;
     if (o.op == Op::kBranch && o.register_target) {
       if (std::holds_alternative<std::monostate>(base))
         return Failure{at, "unproven_register_target",
