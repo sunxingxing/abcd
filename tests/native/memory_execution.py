@@ -248,6 +248,17 @@ def execute():
         "sub sp,sp,#32\nmov x8,sp\nstr x19,[x8]\nmov x19,x0\n"
         "mov x9,x8\nstr x1,[x9,#16]!\nldr x19,[x8]\nadd sp,sp,#32",
     ]
+    slot_start = len(bodies)
+    bodies.extend([
+        # Adjacent storage, including a sign-extending narrow reload.
+        "sub sp,sp,#16\nstr x0,[sp]\nstr w1,[sp,#8]\nldrsw x0,[sp,#8]\nldr x1,[sp]\nadd sp,sp,#16",
+        # A partial alias disqualifies both interpretations of the first slot.
+        "sub sp,sp,#16\nstr x0,[sp]\nstr w1,[sp,#4]\nldr x0,[sp]\nldr w1,[sp,#4]\nadd sp,sp,#16",
+        # Two paths write the same slot, and a register-derived base reads it.
+        "sub sp,sp,#16\nmov x8,sp\ncbz x0,1f\nstr x1,[sp]\nb 2f\n1: str x0,[sp]\n2: ldr x2,[x8]\nadd sp,sp,#16",
+        # Closed loop, one static load and store even when executed repeatedly.
+        "sub sp,sp,#16\nmov x9,#3\n1: str x0,[sp]\nldr x2,[sp]\nsub x9,x9,#1\ncbnz x9,1b\nadd sp,sp,#16",
+    ])
     root = cli.root
     # Seed the backing bytes outside each measured function. A load cannot
     # hide an incorrect store, and a missing write differs from initial data.
@@ -272,6 +283,24 @@ def execute():
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
     cli.assemble("memory", program,"armv8.5-a+fp16")
     rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse+sb+fp16")
+    def slot(offset, bits, stores=1):
+        return dict(entry_sp_offset=offset, bits=bits, stores=stores, loads=1)
+    def check_slots(i, expected):
+        row = rows[i]
+        assert row.get("frame_slots", []) == expected, (bodies[i], row)
+        text = (root/"memory-out"/row["source"]).read_text()
+        for item in expected:
+            address = f"stack_{-item['entry_sp_offset']}_address"
+            assert text.count(address) == 1 + item["stores"] + item["loads"], text
+        return text
+    check_slots(3, [slot(-16,64)])
+    check_slots(14, [])  # Callee-saved register.
+    check_slots(slot_start, [slot(-16,64),slot(-8,32)])
+    check_slots(slot_start+1, [])
+    text = check_slots(slot_start+2, [slot(-16,64,2)])
+    assert "s.load_le<64>(stack_16_address, false, true)" in text, text
+    check_slots(slot_start+3, [slot(-16,64)])
+    check_slots(bodies.index("sub sp,sp,#16\nstr x0,[sp]\nldadd x1,x0,[sp]\nldr x2,[sp]\nadd sp,sp,#16"), [])
     for row in rows[non_temporal_start:tag_probe]:
         text=(root/"memory-out"/row["source"]).read_text()
         assert text.index("store_pair_non_temporal_le") < text.index("load_pair_non_temporal_le")
@@ -324,6 +353,7 @@ unsigned long mix(unsigned long x, unsigned long y) {
              "-fno-stack-protector", "-c", "frame.c", "-o", "frame.o")
     [frame] = cli.export("frame.o", "frame-source")
     assert frame["symbol"] == "mix"
+    assert frame["frame_slots"] == [slot(-16,64), slot(-8,64)], frame
     code += "\nnamespace compiled {\n" + (root/"frame-source"/frame["source"]).read_text() + "}\n"
     code += """
 int main(){
@@ -344,6 +374,7 @@ int main(){
         try {run(s);} catch(int){return s;}
         std::abort();
     };
+    if(trap(function_3,0).sp!=128 || trap(function_3,1).sp!=112) return 8;
     auto partial=trap(function_1,1);
     if(partial.sp!=128 || partial.memory[112]!=0x23 || partial.memory[120]!=0) return 2;
     auto load=trap(function_1,3);

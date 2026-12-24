@@ -838,8 +838,13 @@ string BarrierStatement(const Operation& op) {
          ", BarrierAccess::" + types[op.value & 3] + ");";
 }
 
+string SlotAddress(std::int64_t offset) {
+  return "stack_" + to_string(std::uint64_t{0} - static_cast<std::uint64_t>(offset)) +
+         "_address";
+}
+
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
-                       std::size_t offset) {
+                       std::size_t offset, const native::FrameAccess* slot) {
   const auto& access = op.memory;
   const auto base = access.stack ? string("s.sp") : Reg(op.left, 64);
   const bool literal = access.mode == native::AddressMode::kLiteral;
@@ -903,7 +908,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   }
   call += order == artifact::ByteOrder::kLittle ? "_le" : "_be";
   call += "<" + to_string(access.bits) + ">(";
-  call += access.mode == native::AddressMode::kPostIndex ? base : adjusted;
+  if (slot)
+    call += SlotAddress(slot->range.begin);
+  else
+    call += access.mode == native::AddressMode::kPostIndex ? base : adjusted;
   if (atomic) {
     constexpr const char* actions[] = {
         "Add",       "Clear",          "Xor",         "Set",
@@ -1126,6 +1134,9 @@ native::Result Render(const native::StructuredFunction& function) {
       declaration += " = input" + to_string(scalar.result_register);
     emit(declaration + ";\n");
   }
+  for (const auto& slot : plan.frame.slots)
+    emit("  const auto " + SlotAddress(slot.offset) + " = " +
+         Adjusted("s.sp", slot.offset) + ";\n");
   for (std::size_t i = 0; i < plan.scalars.bindings.size(); ++i) {
     const auto name = plan.scalars.bindings[i].destination;
     if (name != i + 1) continue;
@@ -1434,7 +1445,11 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.AccessesMemory()) {
-      emit("  " + MemoryStatement(o, order, point.Word(i) * 4) + "\n");
+      const auto& accesses = plan.frame.accesses;
+      const auto it =
+          std::ranges::lower_bound(accesses, i, {}, &native::FrameAccess::site);
+      const auto* slot = it != accesses.end() && it->site == i ? &*it : nullptr;
+      emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot) + "\n");
       continue;
     }
     if (o.op == Op::kRelativeAddress) {
