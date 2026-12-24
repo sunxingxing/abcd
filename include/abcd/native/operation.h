@@ -100,7 +100,12 @@ enum class Op {
   kFloatDivide,
   kFloatAdd,
   kFloatSubtract,
-  kFloatNegatedMultiply
+  kFloatNegatedMultiply,
+  // Three vector inputs. extra holds the addend register.
+  kFloatMultiplyAdd,
+  kFloatMultiplySubtract,
+  kFloatNegatedMultiplyAdd,
+  kFloatNegatedMultiplySubtract
 };
 enum class RegisterView : std::uint8_t { kGeneral, kVectorLow, kVectorHigh };
 enum class Shift { kLeft, kRight, kArithmetic, kRotate };

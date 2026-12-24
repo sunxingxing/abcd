@@ -148,21 +148,92 @@ struct ScalarFloat {
     return Pack(s, a & sign, x.exponent - shift, result);
   }
 
-  // Exact product of two at-most-53-bit significands, using portable
-  // 32-bit limbs. Compress the low part only after collecting both carries.
-  static Word Product(Word a, Word b) {
-    constexpr unsigned shift = fraction - 3;
-    if constexpr (Bits < 64)
-      return ShiftSticky(a * b, shift);
-    else {
-      const Word mask = 0xffffffffu;
-      const Word lo = (a & mask) * (b & mask);
-      const Word middle =
-          (a >> 32) * (b & mask) + (b >> 32) * (a & mask) + (lo >> 32);
-      const Word hi = (a >> 32) * (b >> 32) + (middle >> 32);
-      return (hi << (64 - shift)) |
-             ShiftSticky((middle << 32) | (lo & mask), shift);
+  // A double precision product can have 106 significant bits. Preserve
+  // both limbs until after cancellation in a fused operation.
+  struct Wide {
+    Word high, low;
+    Wide Left(unsigned count) const {
+      if (!count) return *this;
+      if (count >= 64) return {low << (count - 64), 0};
+      return {(high << count) | (low >> (64 - count)), low << count};
     }
+    Wide RightSticky(unsigned count) const {
+      if (!count) return *this;
+      if (count >= 64)
+        return {0, ShiftSticky(high, count - 64) | Word(low != 0)};
+      return {high >> count, (high << (64 - count)) | ShiftSticky(low, count)};
+    }
+    // Align the leading bit to bit 126, leaving one carry bit.
+    int NormalizeWide() {
+      const int shift =
+          high ? std::countl_zero(high) - 1 : 63 + std::countl_zero(low);
+      *this = shift < 0 ? RightSticky(1) : Left(shift);
+      return shift;
+    }
+  };
+  static Wide ExactProduct(Word a, Word b) {
+    if constexpr (Bits < 64) return {0, a * b};
+    const Word mask = 0xffffffffu;
+    const Word lo = (a & mask) * (b & mask);
+    const Word middle =
+        (a >> 32) * (b & mask) + (b >> 32) * (a & mask) + (lo >> 32);
+    const Word hi = (a >> 32) * (b >> 32) + (middle >> 32);
+    return {hi, (middle << 32) | (lo & mask)};
+  }
+  static Word Product(Word a, Word b) {
+    return ExactProduct(a, b).RightSticky(fraction - 3).low;
+  }
+  template <class State>
+  static Word Fused(State& s, Word a, Word b, Word c) {
+    c = Unpack(s, c);
+    a = Unpack(s, a);
+    b = Unpack(s, b);
+    const bool infinite =
+        (a & magnitude) == infinity || (b & magnitude) == infinity;
+    const bool zero = !(a & magnitude) || !(b & magnitude);
+    if (infinite && zero && !Signaling(c)) return Invalid(s);
+    if (Nan(c) || Nan(a) || Nan(b)) {
+      // The addend precedes both factors in NaN selection.
+      const Word selected = Signaling(c)   ? c
+                            : Signaling(a) ? a
+                            : Signaling(b) ? b
+                            : Nan(c)       ? c
+                            : Nan(a)       ? a
+                                           : b;
+      return PropagateNan(s, selected, selected);
+    }
+    Word polarity = (a ^ b) & sign;
+    const bool opposite = (c & sign) != polarity;
+    if (infinite)
+      return opposite && (c & magnitude) == infinity ? Invalid(s)
+                                                     : polarity | infinity;
+    if ((c & magnitude) == infinity) return c;
+    const Word cancellation = ((s.fpcr >> 22) & 3) == 2 ? sign : 0;
+    if (zero) return !(c & magnitude) && opposite ? cancellation : c;
+    if (!(c & magnitude)) return Multiply(s, a, b);
+    const auto x = Normalize(a), y = Normalize(b), z = Normalize(c);
+    Wide lhs = ExactProduct(x.significand, y.significand);
+    Wide rhs{z.significand << (62 - fraction), 0};
+    int exponent = x.exponent + y.exponent + (126 - 2 * int(fraction)) -
+                   lhs.NormalizeWide();
+    int other = z.exponent;
+    if (exponent < other || (exponent == other && lhs.high < rhs.high)) {
+      std::swap(lhs, rhs);
+      std::swap(exponent, other);
+      polarity = c & sign;
+    }
+    rhs = rhs.RightSticky(exponent - other);
+    if (opposite) {
+      lhs.high -= rhs.high + (lhs.low < rhs.low);
+      lhs.low -= rhs.low;
+      if (!(lhs.high | lhs.low)) return cancellation;
+    } else {
+      lhs.low += rhs.low;
+      lhs.high += rhs.high + (lhs.low < rhs.low);
+    }
+    exponent -= lhs.NormalizeWide();
+    return Pack(s, polarity, exponent,
+                ShiftSticky(lhs.high, 62 - fraction - 3) | Word(lhs.low != 0));
   }
   template <class State>
   static Word Multiply(State& s, Word a, Word b) {
@@ -290,6 +361,13 @@ std::uint64_t FloatSubtract(State& s, std::uint64_t a, std::uint64_t b) {
 template <unsigned Bits, class State>
 std::uint64_t FloatSquareRoot(State& s, std::uint64_t a) {
   return detail::ScalarFloat<Bits>::SquareRoot(s, a);
+}
+template <unsigned Bits, bool NegateLeft, bool NegateAddend, class State>
+std::uint64_t FloatFusedMultiplyAdd(State& s, std::uint64_t a, std::uint64_t b,
+                                    std::uint64_t c) {
+  using Float = detail::ScalarFloat<Bits>;
+  return Float::Fused(s, a ^ (NegateLeft ? Float::sign : 0), b,
+                      c ^ (NegateAddend ? Float::sign : 0));
 }
 template <unsigned Bits, class State>
 std::uint64_t FloatMultiply(State& s, std::uint64_t a, std::uint64_t b) {

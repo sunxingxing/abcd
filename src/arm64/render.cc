@@ -548,6 +548,23 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
            "\n");
       continue;
     }
+    if (o.op == Op::kFloatMultiplyAdd || o.op == Op::kFloatMultiplySubtract ||
+        o.op == Op::kFloatNegatedMultiplyAdd ||
+        o.op == Op::kFloatNegatedMultiplySubtract) {
+      const bool negate_left = o.op == Op::kFloatMultiplySubtract ||
+                               o.op == Op::kFloatNegatedMultiplyAdd;
+      const bool negate_addend = o.op == Op::kFloatNegatedMultiplyAdd ||
+                                 o.op == Op::kFloatNegatedMultiplySubtract;
+      const auto value = "abcd::arm64::FloatFusedMultiplyAdd<" +
+                         to_string(o.bits) +
+                         (negate_left ? ", true" : ", false") +
+                         (negate_addend ? ", true" : ", false") + ">(s, " +
+                         ReadBits(o.left_view, o.left, o.bits) + ", " +
+                         ReadBits(o.left_view, o.right, o.bits) + ", " +
+                         ReadBits(o.left_view, o.extra, o.bits) + ")";
+      emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+      continue;
+    }
     if (o.op == Op::kFloatSquareRoot) {
       const auto value = "abcd::arm64::FloatSquareRoot<" + to_string(o.bits) +
                          ">(s, " + ReadBits(o.left_view, o.left, o.bits) + ")";
