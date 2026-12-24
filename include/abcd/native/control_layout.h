@@ -66,6 +66,8 @@ struct CleanupPath {
   const artifact::FrameRow* row;
   std::vector<Point> graph;
   std::size_t leaders, instructions;
+  std::size_t entry_slot;
+  bool has_backward_edge;
   ControlLayout layout;
 };
 struct CleanupPlan {
@@ -89,4 +91,6 @@ struct StructuredFunction {
 // Empty for straight-line functions. Input has passed DecodeFlow and ABI
 // checks.
 ControlLayout PlanControl(std::span<const Point> graph);
+// Every reachable block must have a route to a verified resume terminal.
+bool PlanCleanupControl(CleanupPath& path);
 }  // namespace abcd::native

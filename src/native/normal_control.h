@@ -82,6 +82,20 @@ class NormalControl {
     if (!BindLocalExits(plan)) return {};
     return plan;
   }
+  // Reverse DFS starts at a virtual exit connected only to actual
+  // terminals. Check every block: a different arm may enter a sink SCC
+  // even though the entry itself reaches the runtime.
+  bool AllReachResume() {
+    if (!built_) Build();
+    if (!postdominators_ || blocks_.empty()) return false;
+    for (std::size_t i = 0; i < blocks_.size(); ++i) {
+      const auto& block = blocks_[i];
+      if (!postdominators_->nodes[i].begin ||
+          (!block.successor_count && block.transfer != NormalTransfer::kResume))
+        return false;
+    }
+    return true;
+  }
   bool LocalScope(std::uint32_t id) const {
     return !local_scopes_.empty() && local_scopes_[id];
   }

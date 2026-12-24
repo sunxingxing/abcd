@@ -880,7 +880,7 @@ struct Fault {};
 struct WrongBinding {};
 struct RegisterState {
     struct Unwind { u64 object,selector; };
-    u64 x0=64,x1=0,x2=0,x30=55,sp=128,slot=0;
+    u64 x0=64,x1=0,x2=0,x3=0,x4=0,x30=55,sp=128,slot=0;
     unsigned mode=0,step=0;
     bool z=false;
     const Unwind* original=nullptr;
@@ -941,9 +941,9 @@ int main() {
     }
 }
 """
-    def execute(entries, code, link, modes=6):
+    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)"):
         source = (host.replace("START",str(entries[0]["va"])).replace("RESUME",str(entries[3]["va"]))
-                  .replace("EXPECTED","(mode==5 ? 109ull : 104ull)").replace("LINK",link))
+                  .replace("EXPECTED",expected).replace("LINK",link))
         (cli.root/"pad.cc").write_text(source + code + driver.replace("MODES",str(modes)))
         cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","pad.cc","-o","pad-host.o")
         cli.call(sys.argv[2],"pad-host.o","-o","pad-host")
@@ -963,7 +963,24 @@ int main() {
         else:
             assert "goto " not in code, code
         execute(entries,code,link)
+    # Both zero-trip and nonempty loops execute under the same phase-two
+    # contract. Verify the physical link after the loop, not the layout ID.
+    for name, operations, link, result, loops in [
+            ("pre", "mov x2,x0\nmov x3,x1\n1: cbz x3,2f\nadd x2,x2,#1\n"
+                    "sub x3,x3,#1\nb 1b\n2:", "48",104,1),
+            ("post", "mov x2,x0\nmov x3,x1\ncbz x3,2f\n1: add x2,x2,#1\n"
+                     "subs x3,x3,#1\nb.ne 1b\n2:", "48",104,1),
+            ("nested", "mov x2,x0\nmov x3,x1\n1: cbz x3,3f\nmov x4,#2\n"
+                       "2: add x2,x2,#1\nsub x4,x4,#1\ncbnz x4,2b\n"
+                       "sub x3,x3,#1\nb 1b\n3:", "60",107,2)]:
+        entries,code = export(name,program.replace("add x2,x0,x1",operations))
+        assert code.count("while (") == loops and "goto " not in code, code
+        execute(entries,code,link,expected=f"(mode==5 ? 101ull : {result}ull)")
     for name, old, new in [
+            ("sink", "add x2,x0,x1", "cbz x1,1f\n2: b 2b\n1: add x2,x0,x1"),
+            ("closed", "add x2,x0,x1", "cbz x1,1f\n2: nop\nb 2b\n1: add x2,x0,x1"),
+            ("lost_save", "add x2,x0,x1", "1: cbz x1,2f\nstr x0,[sp]\nb 1b\n2: add x2,x0,x1"),
+            ("zero_trip", "add x2,x0,x1", "1: cbz x1,2f\nadd x2,x0,x1\nb 1b\n2: nop"),
             ("partial", "add x2,x0,x1", "cbz x1,1f\nadd x2,x0,x1\n1: nop"),
             ("late", "add x2,x0,x1", "cbz x1,1f\nb 2f\n1: add x2,x0,x1\n2: nop"),
             ("flags", "add x2,x0,x1", "b.eq 1f\nnop\n1: add x2,x0,x1"),
@@ -981,7 +998,7 @@ int main() {
             ("wrong_runtime", "_Unwind_Resume", "different_function"),
             ("wrong_frame", "bl _Unwind_Resume", ".cfi_def_cfa_offset 32\nbl _Unwind_Resume")]:
         export(name,program.replace(old,new),"unmodeled_exception_cleanup")
-    print("Cleanup execution:",prefix,"29 host outcomes, 16 refusals")
+    print("Cleanup execution:",prefix,"47 host outcomes, 20 refusals")
 
 
 def exception_sites(big):

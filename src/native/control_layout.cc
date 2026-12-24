@@ -37,9 +37,8 @@ struct Region {
   Incoming entries{}, arm{};
   bool valid = true;
 };
-}  // namespace
-
-ControlLayout PlanControl(std::span<const Point> graph) {
+ControlLayout BuildLayout(std::span<const Point> graph,
+                          detail::NormalControl& control) {
   std::vector<Boundary> edges;
   for (std::size_t i = 0; i < graph.size(); ++i) {
     const auto& p = graph[i];
@@ -76,7 +75,6 @@ ControlLayout PlanControl(std::span<const Point> graph) {
     return std::max(i, edges[i].test_end);
   };
   auto destination = [&](std::size_t i) { return graph[last_test(i)].target; };
-  detail::NormalControl control(graph);
   std::vector<Region> stack;
   // Each explicit incoming edge contributes to its innermost interval.
   // Propagate extremes to the parent even when the child was rejected.
@@ -373,5 +371,18 @@ ControlLayout PlanControl(std::span<const Point> graph) {
     }
   }
   return result;
+}
+}  // namespace
+
+ControlLayout PlanControl(std::span<const Point> graph) {
+  detail::NormalControl control(graph);
+  return BuildLayout(graph, control);
+}
+
+bool PlanCleanupControl(CleanupPath& path) {
+  detail::NormalControl control(path.graph);
+  if (path.has_backward_edge && !control.AllReachResume()) return false;
+  path.layout = BuildLayout(path.graph, control);
+  return true;
 }
 }  // namespace abcd::native
