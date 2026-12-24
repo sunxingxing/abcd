@@ -509,7 +509,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kCrc = 2048,
     kDotProduct = 4096,
     kIntegerMatrix = 8192,
-    kRoundingDoubleMultiply = 16384
+    kRoundingDoubleMultiply = 16384,
+    kComplexArithmetic = 32768
   };
   struct Extension {
     std::string_view name;
@@ -529,7 +530,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"crc", kCrc},
                                       {"dotprod", kDotProduct},
                                       {"i8mm", kIntegerMatrix},
-                                      {"rdm", kRoundingDoubleMultiply}};
+                                      {"rdm", kRoundingDoubleMultiply},
+                                      {"fcma", kComplexArithmetic}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
@@ -560,7 +562,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .crc = bool(bits & kCrc),
              .dot_product = bool(bits & kDotProduct),
              .integer_matrix = bool(bits & kIntegerMatrix),
-             .rounding_double_multiply = bool(bits & kRoundingDoubleMultiply)});
+             .rounding_double_multiply = bool(bits & kRoundingDoubleMultiply),
+             .complex_arithmetic = bool(bits & kComplexArithmetic)});
       },
       mask};
 }

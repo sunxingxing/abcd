@@ -226,6 +226,21 @@ def shifts_and_copies():
                     yield f"smov {dest},v1.{letter}[{lane}]\nfmov d0,x0"
 
 
+def complex_operations():
+    for shape in ("4h","8h","2s","4s","2d"):
+        for rotation in (0,90,180,270):
+            for left,right in ((1,2),(0,1),(1,0)):
+                args = f"v0.{shape},v{left}.{shape},v{right}.{shape},#{rotation}"
+                yield "fcmla "+args
+                if rotation%180:
+                    yield "fcadd "+args
+            if shape in ("4h","8h","4s"):
+                for pair in range(int(shape[0])//2):
+                    for source in (0,2):
+                        yield f"fcmla v0.{shape},v1.{shape},v{source}.{shape[-1]}[{pair}],#{rotation}"
+    yield "mov v31.16b,v2.16b\nfcmla v0.8h,v0.8h,v31.h[3],#270"
+
+
 def floating_binary_and_masks(shapes):
     for shape in shapes:
         dst, a, b = [f"{shape}{i}" if len(shape) == 1 else f"v{i}.{shape}" for i in range(3)]
@@ -432,18 +447,21 @@ def compare():
     forms.extend(indexed_float("h"))
     forms.extend(floating_operations(("4h","8h")))
     forms.extend(["fmov v0.4h,#-0.125","fmov v0.8h,#31.0"])
+    first_complex = len(forms)
+    forms.extend(complex_operations())
     cli.assemble("packed", "".join(cli.function(f"packed{i}", body+"\nret")
                                    for i, body in enumerate(forms)), "armv8.5-a+fp16+dotprod+i8mm")
     baseline = cli.export("packed.o", "baseline", 3)
     assert len(baseline) == len(forms)
     for i,row in enumerate(baseline):
-        expected = ("requires_fp16" if i >= first_half else
+        expected = ("requires_fcma" if i >= first_complex else
+                    "requires_fp16" if i >= first_half else
                     "requires_frintts" if i >= first_limited else
                     "requires_i8mm" if i >= first_matrix else
                     "requires_dotprod" if i >= first_dot else
                     "requires_rdm" if i >= first_rdm else None)
         assert row.get("refused") == expected, (forms[i],row)
-    rows = cli.export("packed.o", "sources", profile="arm64+fp16+i8mm+dotprod+rdm+frintts")
+    rows = cli.export("packed.o", "sources", profile="arm64+fp16+i8mm+dotprod+rdm+frintts+fcma")
     assert [r["symbol"] for r in rows] == [f"packed{i}" for i in range(len(forms))]
     rng = random.Random(0x5a64)
     vectors = [tuple(rng.getrandbits(64) for _ in range(6)) for _ in range(256)]
@@ -750,6 +768,13 @@ int main() {
         "insert_preserves_low": ("ins v8.h[4],w0", None),
         "insert_low": ("ins v8.h[3],w0", "preserved_register_modified"),
         "extract_preserved": ("smov x19,v0.b[1]", "preserved_register_modified"),
+        "complex_byte": (".inst 0x2e02c420", "unknown_encoding"),
+        "complex_short_double": (".inst 0x2ec2d420", "unknown_encoding"),
+        "complex_half_index": (".inst 0x2f421820", "unknown_encoding"),
+        "complex_short_single": (".inst 0x2f821020", "unknown_encoding"),
+        "complex_single_index": (".inst 0x6fa21020", "unknown_encoding"),
+        "complex_half": (".inst 0x2e42e420", "requires_fp16"),
+        "complex_dirty": ("fcmla v8.4s,v8.4s,v2.s[1],#180", "preserved_register_modified"),
         "reserved_dup": (".inst 0x0e080420", "unknown_encoding"),
         "high_narrow_shift": ("sqrshrun2 v9.16b,v1.8h,#8", None),
         "low_narrow_shift": ("sqrshrun v9.8b,v1.8h,#8", "preserved_register_modified"),
@@ -770,7 +795,7 @@ int main() {
     }
     cli.assemble("boundary", "".join(cli.function(name, body+"\nret")
                                      for name, (body, _) in boundaries.items()), "armv8.6-a")
-    results = cli.export("boundary.o", "bounds", 3, profile="arm64+dotprod+i8mm+rdm")
+    results = cli.export("boundary.o", "bounds", 3, profile="arm64+dotprod+i8mm+rdm+fcma")
     assert len(results) == len(boundaries)
     for row in results:
         assert row.get("refused") == boundaries[row["symbol"]][1], row

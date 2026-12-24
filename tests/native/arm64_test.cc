@@ -88,6 +88,18 @@ void TestRoundedProduct() {
 void TestScalarSaturation() {
   TestRoundedProduct<16>();
   TestRoundedProduct<32>();
+  const auto complex_decoder = arm64::SelectDecoder("arm64+fcma+fp16");
+  CHECK(complex_decoder && !arm64::SelectDecoder("arm64+fcma+fcma"));
+  const auto indexed =
+      std::get<native::Operation>((*complex_decoder)(0x6f7f7820, 4));
+  CHECK(indexed.op == Op::kComplexMultiplyAdd && indexed.indexed_right &&
+        indexed.right == 31 && indexed.source_lane == 3 &&
+        indexed.quarter_turns == 3 && indexed.element_bits == 16 &&
+        indexed.extra == indexed.dst);
+  const auto rotated =
+      std::get<native::Operation>((*complex_decoder)(0x6e82f420, 4));
+  CHECK(rotated.op == Op::kComplexAdd && !rotated.indexed_right &&
+        rotated.quarter_turns == 3 && rotated.element_bits == 32);
   const auto rdm = arm64::SelectDecoder("arm64+rdm");
   CHECK(rdm && !arm64::SelectDecoder("arm64+rdm+rdm"));
   auto baseline = arm64::Baseline(0x6f82f020, 4);

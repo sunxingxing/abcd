@@ -64,6 +64,31 @@ Vector BuildLanes(Function generate) {
 }
 }  // namespace detail
 
+// Each pair is (real, imaginary). A multiply-add instruction contributes
+// one component of the left input, not a full complex multiplication.
+template <unsigned Bits, unsigned Element, unsigned Turns, int Pair = -1,
+          class Function, class Vector, class... Accumulator>
+Vector ComplexLanes(Function apply, const Vector& left, const Vector& right,
+                    const Accumulator&... accumulator) {
+  static_assert(Turns < 4 && Bits >= 2 * Element);
+  static_assert(Pair >= -1 && Pair < int(Bits / (2 * Element)));
+  static_assert(sizeof...(Accumulator) == 1 ||
+                (sizeof...(Accumulator) == 0 && Pair == -1 && (Turns & 1)));
+  constexpr auto sign = std::uint64_t{1} << (Element - 1);
+  return detail::BuildLanes<Bits, Element, Vector>([&](unsigned lane) {
+    const unsigned base = lane & ~1u;
+    const unsigned part = lane & 1;
+    const unsigned source = Pair < 0 ? base : 2 * Pair;
+    const unsigned component = sizeof...(Accumulator) ? Turns & 1 : part;
+    const auto a = detail::Lane<Element>(left, base + component);
+    const auto b = detail::Lane<Element>(right, source + (part ^ (Turns & 1)));
+    const bool negative =
+        Turns == 2 || (Turns == 1 && !part) || (Turns == 3 && part);
+    return apply(a, negative ? b ^ sign : b,
+                 detail::Lane<Element>(accumulator, lane)...);
+  });
+}
+
 // Evaluate exactly the selected input lanes before committing any part of
 // the destination. In particular a later trapping lane leaves it intact.
 template <unsigned Output, unsigned Input, bool Upper, class Function,

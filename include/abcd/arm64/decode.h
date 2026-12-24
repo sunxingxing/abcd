@@ -23,6 +23,7 @@ struct Features {
   bool dot_product = false;
   bool integer_matrix = false;
   bool rounding_double_multiply = false;
+  bool complex_arithmetic = false;
 };
 std::optional<native::Decoder> SelectDecoder(std::string_view profile);
 native::Decoded Decode(std::uint32_t word, std::size_t offset,

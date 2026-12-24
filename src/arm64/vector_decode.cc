@@ -20,6 +20,7 @@ enum class VectorForm {
   kImmediate,
   kIndexedProduct,
   kRoundedProduct,
+  kComplex,
   kByteProduct,
   kTable,
   kCopy,
@@ -53,6 +54,8 @@ enum class VectorForm {
 };
 constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0xbf20f400, 0x2e008400, VectorForm::kRoundedProduct},
+    {0xbf20e400, 0x2e00c400, VectorForm::kComplex},
+    {0xbf20ec00, 0x2e00e400, VectorForm::kComplex},
     {0xff20f400, 0x7e008400, VectorForm::kRoundedProduct},
     {0x9fe0fc00, 0x0e809400, VectorForm::kByteProduct},
     {0xbfe0fc00, 0x0e809c00, VectorForm::kByteProduct},
@@ -460,6 +463,34 @@ native::Decoded RoundedProduct(Operation op, bool subtract, std::size_t pc,
   return op;
 }
 
+native::Decoded ComplexOperation(unsigned word, std::size_t pc,
+                                 Features features, bool indexed) {
+  const unsigned size = (word >> 22) & 3;
+  const bool q = word & (1u << 30);
+  const auto unknown = native::Failure{pc, "unknown_encoding"};
+  if (!size || (size == 3 && (!q || indexed))) return unknown;
+  const bool add = !indexed && (word & (1u << 13));
+  Operation op{add ? Op::kComplexAdd : Op::kComplexMultiplyAdd, q ? 128u : 64u,
+               word & 31, (word >> 5) & 31, (word >> 16) & 31};
+  op.left_view = op.data_view = RegisterView::kVectorFull;
+  op.element_bits = 8u << size;
+  if (!add) op.extra = op.dst;
+  if (indexed) {
+    // H:L indexes a half-precision pair. Single uses H and reserves L.
+    const unsigned h = (word >> 11) & 1, l = (word >> 21) & 1;
+    if (size == 2 && (l || !q)) return unknown;
+    op.indexed_right = true;
+    op.source_lane = size == 1 ? 2 * h + l : h;
+    if (op.source_lane >= op.bits / (2 * op.element_bits)) return unknown;
+    op.quarter_turns = (word >> 13) & 3;
+  } else {
+    op.quarter_turns = add ? 1 + 2 * ((word >> 12) & 1) : (word >> 11) & 3;
+  }
+  if (!features.complex_arithmetic) return native::Failure{pc, "requires_fcma"};
+  if (size == 1 && !features.fp16) return native::Failure{pc, "requires_fp16"};
+  return op;
+}
+
 native::Decoded IndexedProduct(unsigned word, std::size_t pc,
                                Features features) {
   const bool scalar = word & (1u << 28), q = word & (1u << 30);
@@ -468,6 +499,8 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
   const auto unknown = native::Failure{pc, "unknown_encoding"};
   if (code == 14 || (code == 15 && !u))
     return ByteProduct(word, pc, features, true);
+  if (u && !scalar && code < 8 && (code & 1))
+    return ComplexOperation(word, pc, features, true);
   const bool floating = code == 1 || code == 5 || code == 9;
   if (floating) {
     if ((u && code != 9) || size == 1 ||
@@ -839,6 +872,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     }
     return op;
   }
+  if (form == VectorForm::kComplex) return ComplexOperation(w, pc, features, false);
   if (form == VectorForm::kRoundedProduct) {
     op.element_bits = 8u << ((w >> 22) & 3);
     if (scalar) op.bits = op.element_bits;

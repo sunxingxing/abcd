@@ -178,6 +178,8 @@ enum class Op {
   kFloatMultiply,
   kFloatMultiplyExtended,
   kFloatAbsoluteDifference,
+  kComplexAdd,
+  kComplexMultiplyAdd,
   kFloatReciprocalEstimate,
   kFloatReciprocalSquareRootEstimate,
   kFloatReciprocalExponent,
@@ -314,6 +316,8 @@ struct Operation {
   // Dot and matrix products specify each input's signedness separately.
   bool unsigned_right = false;
   std::uint8_t source_lane = 0, destination_lane = 0;
+  // Complex arithmetic selects pairs, not individual real components.
+  std::uint8_t quarter_turns = 0;
   std::uint8_t register_count = 1;
   bool round_shift = false, accumulate_shift = false, insert_shift = false;
   bool signal_all_nans = false;
