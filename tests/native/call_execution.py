@@ -445,7 +445,7 @@ def refusals():
     assert by_name["terminal_caller"]["refused"] == "fallthrough_outside"
     assert by_name["link_caller"]["refused"] == "link_register_modified"
     assert by_name["self_caller"]["refused"] == "unproven_callee"
-    for key in ("nonstack","caller_area","straddle","post","pre"):
+    for key in ("nonstack","atomic","caller_area","straddle","post","pre"):
         assert "source" in by_name[key+"_leaf"]
         assert by_name[key+"_caller"]["refused"] == "unproven_callee"
     assert by_name["above"]["refused"] == "stack_above_entry"

@@ -336,7 +336,10 @@ def check():
         assert disabled["refused"] == "requires_cssc"
         [enabled] = export("count.o", name+"-on", profile="arm64+cssc")
         assert "popcount(s.x1)" in (root/(name+"-on")/enabled["source"]).read_text()
-        for suffix,body,first in (("flagm","cfinv\nrmif x0,#3,#7\nsetf8 w1\nsetf16 w0",4),
+        for suffix,body,first in (("lor","ldlar x0,[x1]\nstllr x0,[x1]",1),
+                                  ("rcpc","ldapr x0,[x1]",3),
+                                  ("rcpc2","ldapur x0,[x1,#8]\nstlur x0,[x1,#8]",4),
+                                  ("flagm","cfinv\nrmif x0,#3,#7\nsetf8 w1\nsetf16 w0",4),
                                   ("flagm2","axflag\nxaflag",5)):
             (root/"flags.S").write_text(function("flags",body+"\nret"))
             call("ccache","aarch64-linux-gnu-gcc","-Wa,-march="+arch,
@@ -344,7 +347,11 @@ def check():
             if index>=first:
                 [entry]=export("flags.o",name+"-"+suffix,profile="arm64+"+suffix)
                 assert "source" in entry
-    print("Base, CSSC, FlagM and FlagM2 feature profiles:", len(versions))
+                if suffix in ("lor","rcpc","rcpc2") and index==first:
+                    previous = "arm64+rcpc" if suffix=="rcpc2" else "arm64"
+                    [off]=export("flags.o",name+"-"+suffix+"-off",3,profile=previous)
+                    assert off["refused"]=="requires_"+suffix
+    print("Base, CSSC, FlagM, FlagM2, LOR, RCpc and RCpc2 feature profiles:", len(versions))
     assemble("start", """.text
 .global _start
 _start:

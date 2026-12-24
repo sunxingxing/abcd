@@ -24,6 +24,48 @@ void Check(bool condition, int line) {
 #define CHECK(test) Check((test), __LINE__)
 
 void TestDecoder() {
+  using native::MemoryOrder;
+  const auto ordered = *arm64::SelectDecoder("arm64+lor+rcpc2");
+  CHECK(!arm64::SelectDecoder("arm64+rcpc+rcpc2"));
+  for (unsigned size = 0; size < 4; ++size) {
+    for (unsigned operands = 0; operands < 1024; ++operands) {
+      for (unsigned mode = 0; mode < 5; ++mode) {
+        const unsigned encodings[] = {0x08dffc00u, 0x089ffc00u, 0x08df7c00u,
+                                      0x089f7c00u, 0x38bfc000u};
+        const MemoryOrder orders[] = {
+            MemoryOrder::kAcquire, MemoryOrder::kRelease,
+            MemoryOrder::kLimitedAcquire, MemoryOrder::kLimitedRelease,
+            MemoryOrder::kAcquireRcpc};
+        const auto word = (size << 30) | encodings[mode] | operands;
+        const auto op = std::get<native::Operation>(ordered(word, 0));
+        CHECK(op.memory.order == orders[mode] &&
+              op.memory.bits == (8u << size));
+        CHECK(op.bits == (size == 3 ? 64u : 32u) &&
+              op.left == (operands >> 5) && op.dst == (operands & 31));
+        CHECK(op.memory.stack == (op.left == 31) && !op.memory.Writeback());
+        CHECK(op.op == (mode % 2 ? Op::kStore : Op::kLoad));
+        CHECK(std::holds_alternative<native::Operation>(
+                  arm64::Baseline(word, 0)) == (mode < 2));
+      }
+    }
+    for (unsigned kind = 0; kind < 4; ++kind)
+      for (unsigned imm = 0; imm < 512; ++imm) {
+        const auto word =
+            (size << 30) | 0x19000000u | (kind << 22) | (imm << 12) | 0x20u;
+        const auto decoded = ordered(word, 0);
+        if ((size == 3 && kind >= 2) || (size == 2 && kind == 3)) {
+          CHECK(std::holds_alternative<native::Failure>(decoded));
+          continue;
+        }
+        const auto op = std::get<native::Operation>(decoded);
+        CHECK(op.displacement == (imm < 256 ? int(imm) : int(imm) - 512));
+        CHECK(op.memory.order ==
+              (kind == 0 ? MemoryOrder::kRelease : MemoryOrder::kAcquireRcpc));
+        CHECK(op.memory.sign == (kind >= 2) && op.memory.bits == (8u << size));
+      }
+  }
+  for (auto word : {0xc85f7c20u, 0xc85ffc20u, 0xc8007c20u, 0xc800fc20u})
+    CHECK(std::holds_alternative<native::Failure>(ordered(word, 0)));
   for (auto invalid :
        {"arm64+", "arm64++cssc", "arm64+flagm+flagm2", "arm64+cssc+cssc",
         "arm64+flagm2+flagm", "arm64+unknown"})

@@ -60,10 +60,32 @@ def execute():
                     bodies.append(f"{init}\n{store} {source},{address}\n{load},{address}")
     tag_probe = len(bodies)
     bodies.append("sub sp,sp,#16\nldr xzr,[sp,xzr]\nadd sp,sp,#16")
+    ordered = []
+    for suffix,reg in (("b","w"),("h","w"),("","w"),("","x")):
+        for store,load,write,read in (
+            ("stlr","ldar","release","acquire"),
+            ("stllr","ldlar","limited_release","limited_acquire"),
+            ("stlr","ldapr","release","acquire_rcpc"),
+            ("stlur","ldapur","release","acquire_rcpc")):
+            address = "[x3,#-8]" if store=="stlur" else "[x3]"
+            ordered.append((f"{store}{suffix} {reg}1,{address}\n{load}{suffix} {reg}0,{address}",write,read))
+    for suffix,reg in (("b","w"),("b","x"),("h","w"),("h","x"),("w","x")):
+        store = "stlur" if suffix=="w" else "stlur"+suffix
+        ordered.append((f"{store} w0,[x3,#8]\nldapurs{suffix} {reg}1,[x3,#8]","release","acquire_rcpc"))
+    ordered.extend([
+        ("sub sp,sp,#16\nstlr x19,[sp]\nmov x19,x0\nldar x19,[sp]\nadd sp,sp,#16","release","acquire"),
+        ("stlr xzr,[x3]\nldar xzr,[x3]","release","acquire"),
+        ("stlr x1,[x3]\nldar x3,[x3]\nmov x2,x3\nmov x3,x4","release","acquire"),
+    ])
+    first_ordered = len(bodies)
+    bodies.extend(body for body,_,_ in ordered)
     root = cli.root
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
-    cli.assemble("memory", program)
-    rows = cli.export("memory.o", "memory-out")
+    cli.assemble("memory", program,"armv8.4-a")
+    rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2")
+    for index,(body,write,read) in enumerate(ordered,first_ordered):
+        text = (root/"memory-out"/rows[index]["source"]).read_text()
+        assert text.index("s.store_"+write+"_le<") < text.index("s.load_"+read+"_le<"),body
     assert [r["symbol"] for r in rows] == [f"memory{i}" for i in range(len(bodies))]
     setup = [".text", ".global _start", "_start:", "adr x20,results", "mov x21,sp"]
     for i in range(len(bodies)):
@@ -78,7 +100,7 @@ def execute():
                   "results:", f".skip {len(bodies)*80}"])
     cli.assemble("memory_start", "\n".join(setup)+"\n")
     cli.call("aarch64-linux-gnu-ld", "-static", "-o", "memory_app", "memory_start.o", "memory.o")
-    expected = subprocess.check_output(["qemu-aarch64", "memory_app"], cwd=root)
+    expected = subprocess.check_output(["qemu-aarch64","-cpu","max","memory_app"], cwd=root)
     assert len(expected) == len(bodies)*80
     code = (Path(__file__).parent/"memory_state.inc").read_text()
     code += "\n".join((root/"memory-out"/r["source"]).read_text() for r in rows)
@@ -122,6 +144,8 @@ int main(){
     if(trap(function_9,1).accesses!=2) return 5;
     if(!trap(function_""" + str(tag_probe) + """,0).last_tag_check) return 6;
     if(trap(function_0,0).last_tag_check) return 7;
+    auto failed = trap(function_""" + str(first_ordered) + """,1);
+    if(failed.x0!=RegisterState{}.x0 || failed.memory[16]!=0xef || !failed.last_tag_check) return 8;
     }
     """
     (root/"memory_host.cc").write_text(code)
