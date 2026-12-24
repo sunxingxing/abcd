@@ -105,6 +105,8 @@ enum class ControlForm {
   kBarrier,
   kClearExclusive,
   kNop,
+  kReadFlags,
+  kWriteFlags,
   kInvertCarry,
   kFromExternalFlags,
   kToExternalFlags
@@ -121,6 +123,8 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0xfffff09f, 0xd503309f, ControlForm::kBarrier},
     {0xfffff0ff, 0xd503305f, ControlForm::kClearExclusive},
     {0xffffffff, 0xd503201f, ControlForm::kNop},
+    {0xffffffe0, 0xd53b4200, ControlForm::kReadFlags},
+    {0xffffffe0, 0xd51b4200, ControlForm::kWriteFlags},
     {0xffffffff, 0xd500401f, ControlForm::kInvertCarry},
     {0xffffffff, 0xd500403f, ControlForm::kFromExternalFlags},
     {0xffffffff, 0xd500405f, ControlForm::kToExternalFlags},
@@ -140,6 +144,12 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
   const auto form = ControlTable::Classify(w);
   switch (form) {
     case ControlForm::kNop:
+      return op;
+    case ControlForm::kReadFlags:
+      return Operation{Op::kReadFlags, 64, w & 31};
+    case ControlForm::kWriteFlags:
+      op = Operation{Op::kWriteFlags, 64, kRegisters.zero, w & 31};
+      op.flags = true;
       return op;
     case ControlForm::kInvertCarry:
     case ControlForm::kFromExternalFlags:

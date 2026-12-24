@@ -484,7 +484,33 @@ def flag_indices():
                          f"{update}\ncsel x2,x8,x9,{cond}")
     forms += ["cmp xzr,xzr\nsetf8 w1\ncsel x2,x8,x9,cs",
               "cmp xzr,xzr\nrmif x1,#0,#3\ncsel x2,x8,x9,eq"]
+    for bits in range(16):
+        setup = f"mov x3,#{bits<<28}\nmsr nzcv,x3\n"
+        forms.append(setup+"mrs x2,nzcv\nlsr x2,x2,#28\nand x2,x2,#8")
+        forms.append(setup+"csel x2,x8,x9,gt")
+    forms += ["msr nzcv,xzr\nmrs x2,nzcv",
+              "msr nzcv,x1\nmsr nzcv,xzr\ncsel x2,x8,x9,eq",
+              "cmp xzr,xzr\nmrs x2,nzcv\nlsr x2,x2,#28\nand x2,x2,#8"]
+    for r,width in (("w",32), ("x",64)):
+        forms.extend([
+            f"mov {r}2,#1\nbfi {r}8,{r}2,#3,#1\nmov x2,x8\nmov x8,#0",
+            f"mov {r}2,#1\nbfi {r}2,{r}2,#3,#1\nand x2,x2,#8",
+            f"mov {r}2,#1\nsbfiz {r}2,{r}2,#3,#1\nand x2,x2,#8",
+            f"mov {r}2,#8\nsbfx {r}2,{r}2,#3,#1\nand x2,x2,#8",
+            f"bfm {r}2,{r}9,#0,#{width-1}",
+            f"mov {r}2,#8\nbfxil {r}2,{r}8,#2,#2",
+            f"mov {r}2,#1\nlsl {r}2,{r}2,#{width-1}\nlsr {r}2,{r}2,#{width-4}",
+        ])
     check_indices("flags", forms)
+    # Distinct flag tuples and an unknown preserved field cannot certify
+    # a unique address, even if one predecessor supplies a known value.
+    lost = ["msr nzcv,xzr\ncbz x0,1f\ncmp xzr,xzr\n1: mrs x2,nzcv",
+            "msr nzcv,x1\nmrs x2,nzcv", "bfi x2,xzr,#3,#1", "ubfx x2,x1,#2,#4"]
+    cli.assemble("lost_fields", "".join(cli.function(f"lost{i}",
+        "sub sp,sp,#16\n"+body+"\nstr x0,[sp,x2]\nadd sp,sp,#16\nret")
+        for i,body in enumerate(lost)), "armv8-a")
+    rows = cli.export("lost_fields.o","lost-field-out",3)
+    assert len(rows)==len(lost) and all(r.get("refused")=="unproven_stack_index" for r in rows),rows
 
 
 def vector_indices():

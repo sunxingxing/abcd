@@ -238,6 +238,10 @@ def compare_integer_execution():
                     tail.append("2: nop")
                 required = ("if (",)+operators+(("} else {",) if alternative else ())
                 layouts.append(("\n".join(chain+tail), required, ("goto ", "block_", "    if (")))
+    forms.extend(["mrs x0,nzcv", "mrs xzr,nzcv", "msr nzcv,x0", "msr nzcv,xzr",
+                  "msr nzcv,x1\nmrs x0,nzcv", "mrs x0,nzcv\nmsr nzcv,x0",
+                  "msr nzcv,x0\nadc x0,x1,xzr", "cmp x1,x0\nmrs x0,nzcv",
+                  "msr nzcv,x1\ncsel x0,x0,x1,ge"])
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
     base_count = len(forms)

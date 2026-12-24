@@ -1049,6 +1049,12 @@ int main() {
     entries,code = export("shared_origin",multi)
     assert entries[0]["cleanup_calls"]==2 and code.count("s.enter_cleanup(")==1,code
     export("lost_origin",multi.replace("nop","mov x29,sp"),"unmodeled_exception_cleanup",12)
+    # Flags are unavailable on landing until a definition on every path.
+    export("pad_flags",program.replace("add x2,x0,x1","msr nzcv,x1\nmrs x2,nzcv"))
+    export("lost_pad_flags",program.replace("add x2,x0,x1","cbz x0,1f\nmsr nzcv,x1\n1: mrs x2,nzcv"),
+           "unmodeled_exception_cleanup")
+    export("unknown_pad_flags",program.replace("add x2,x0,x1","msr nzcv,x9\nmrs x2,nzcv"),
+           "unmodeled_exception_cleanup")
     # A real saved-register rule can be introduced and retired inside
     # the cleanup. A contradictory row is harmless only if unreachable.
     save = "str x19,[sp,#8]\n.cfi_offset 19,-8\nadd x2,x0,x1\n.cfi_restore 19"

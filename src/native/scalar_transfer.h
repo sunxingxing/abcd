@@ -15,6 +15,14 @@ namespace abcd::native::detail {
 struct ScalarTransfer {
   unsigned first = 0, second = 0, count = 0;
 
+  static bool BitFieldTransfer(Op op) {
+    return op == Op::kUnsignedField || op == Op::kSignedField ||
+           op == Op::kMergeField;
+  }
+  static bool ReadsOldField(const Operation& op) {
+    return op.op == Op::kMergeField && op.field.width != op.bits;
+  }
+
   static std::optional<ScalarTransfer> Describe(const Operation& op,
                                                 const RegisterRoles& roles) {
     if (!op.GeneralData() || op.left_view != RegisterView::kGeneral ||
@@ -22,6 +30,13 @@ struct ScalarTransfer {
         op.left_extension.width || op.right_extension.width > op.bits ||
         op.distance >= op.bits)
       return {};
+    if (BitFieldTransfer(op.op)) {
+      const auto [source, destination, width] = op.field;
+      if (!width || source + width > op.bits || destination + width > op.bits ||
+          op.left >= roles.size || op.dst >= roles.size)
+        return {};
+      return ScalarTransfer{op.left, op.dst, ReadsOldField(op) ? 2u : 1u};
+    }
     switch (op.op) {
       case Op::kConstant:
         return ScalarTransfer{};
@@ -96,6 +111,18 @@ struct ScalarTransfer {
     if (op.op == Op::kInsert)
       return ((left & ~(std::uint64_t{0xffff} << op.distance)) | op.value) &
              mask;
+    if (BitFieldTransfer(op.op)) {
+      const auto [source, destination, width] = op.field;
+      const auto field_mask = UINT64_MAX >> (64 - width);
+      auto field = (left >> source) & field_mask;
+      if (op.op == Op::kSignedField) {
+        const auto sign = std::uint64_t{1} << (width - 1);
+        field = (field ^ sign) - sign;
+      }
+      const auto kept =
+          ReadsOldField(op) ? right & ~(field_mask << destination) : 0;
+      return ((field << destination) | kept) & mask;
+    }
     right = RightOperand(op, right);
     switch (op.op) {
       case Op::kAdd:

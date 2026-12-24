@@ -130,6 +130,10 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
       case Op::kBranch:
       case Op::kLandingIs:
         return {};
+      case Op::kWriteFlags:
+        if (!available(op.left)) return "cleanup_operand";
+        current.flags = true;
+        return {};
       case Op::kConditional:
         return current.flags ? std::string_view{} : "cleanup_flags";
       case Op::kZero:
@@ -151,6 +155,10 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
       case Op::kXor:
         if (!available(op.left) || (!op.immediate && !available(op.right)))
           return "cleanup_operand";
+        [[fallthrough]];
+      case Op::kReadFlags:
+        if (op.op == Op::kReadFlags && !current.flags && op.dst != roles.zero)
+          return "cleanup_flags";
         [[fallthrough]];
       case Op::kConstant:
         // The caller's frame origin stays valid throughout this cleanup.
