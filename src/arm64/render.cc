@@ -39,7 +39,8 @@ string Constant(std::uint64_t value, unsigned bits) {
 }
 
 string Predicate(const Operation& o) {
-  if (o.op == Op::kConditional || o.op == Op::kCompareAdd ||
+  if (o.op == Op::kFloatConditionalCompare || o.op == Op::kFloatSelect ||
+      o.op == Op::kConditional || o.op == Op::kCompareAdd ||
       o.op == Op::kCompareSub || o.op == Op::kSelect ||
       o.op == Op::kSelectIncrement || o.op == Op::kSelectInvert ||
       o.op == Op::kSelectNegate) {
@@ -327,6 +328,11 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   return statement;
 }
 
+string ConditionalCompare(const Operation& o, const string& compare) {
+  return "if (" + Predicate(o) + ") {\n    " + compare +
+         "\n  } else {\n    set_nzcv(s, " + to_string(o.fallback_flags) +
+         "u);\n  }";
+}
 string Assignment(const Operation& o) {
   if (o.op == Op::kInvertCarry) return "s.c = !s.c;";
   if (o.op == Op::kToExternalFlags)
@@ -360,9 +366,8 @@ string Assignment(const Operation& o) {
   }
   if (o.op == Op::kCompareAdd || o.op == Op::kCompareSub) {
     const auto compare = o.op == Op::kCompareSub ? "sub_flags" : "add_flags";
-    return "if (" + Predicate(o) + ") {\n    " + compare + "(s, " + left +
-           ", " + right + ");\n  } else {\n    set_nzcv(s, " +
-           to_string(o.fallback_flags) + "u);\n  }";
+    return ConditionalCompare(
+        o, string(compare) + "(s, " + left + ", " + right + ");");
   }
   if (o.op == Op::kAddCarry || o.op == Op::kSubCarry) {
     // A single call consumes the incoming carry before writing flags or Rd.
@@ -501,6 +506,31 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
     }
     if (o.op == Op::kClearExclusive) {
       emit("  s.clear_exclusive(" + Constant(o.value, 32) + ");\n");
+      continue;
+    }
+    if (o.op == Op::kFloatCompare || o.op == Op::kFloatConditionalCompare) {
+      const auto left = ReadBits(o.left_view, o.left, o.bits);
+      const auto right = o.immediate ? Constant(0, o.bits)
+                                     : ReadBits(o.left_view, o.right, o.bits);
+      const auto compare = "abcd::arm64::CompareFloat<" + to_string(o.bits) +
+                           ">(s, " + left + ", " + right +
+                           (o.signal_all_nans ? ", true);" : ", false);");
+      emit("  " +
+           (o.op == Op::kFloatCompare ? compare
+                                      : ConditionalCompare(o, compare)) +
+           "\n");
+      continue;
+    }
+    if (o.op == Op::kFloatSelect || o.op == Op::kFloatAbs ||
+        o.op == Op::kFloatNegate) {
+      const auto left = ReadBits(o.left_view, o.left, o.bits);
+      const auto sign = Constant(std::uint64_t{1} << (o.bits - 1), o.bits);
+      const auto value =
+          o.op == Op::kFloatSelect
+              ? "(" + Predicate(o) + ") ? " + left + " : " +
+                    ReadBits(o.left_view, o.right, o.bits)
+              : left + (o.op == Op::kFloatAbs ? " & ~" : " ^ ") + sign;
+      emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       continue;
     }
     if (o.op == Op::kBitMove) {
