@@ -21,6 +21,9 @@ def compare():
         forms.extend([f"fabs {left},{right}", f"fneg {left},{left}",
                       f"fcmp {left},{right}\nb.vs 1f\nfneg {left},{right}\n1: nop"])
         forms.append(f"fsqrt {left},{left}")
+        for opcode in ("fmadd", "fmsub", "fnmadd", "fnmsub"):
+            forms.append(f"{opcode} {left},{left},{right},{reg}2")
+            forms.append(f"{opcode} {left},{right},{reg}2,{left}")
         for opcode in ("fmin", "fmax", "fminnm", "fmaxnm", "fadd", "fsub", "fmul", "fdiv", "fnmul"):
             forms.append(f"{opcode} {left},{left},{right}")
         for suffix in ("", "e"):
@@ -34,6 +37,7 @@ def compare():
     forms.extend(["fccmpe d0,d1,#9,eq", "fcmp d0,d1\nb.lt 1f\nfabs d0,d1\n1: nop",
                   "fcmp s0,s1\nfcsel s0,s1,s0,gt"])
     vectors = []
+    triples = []
     rng = random.Random(0xabc64)
     for bits, frac in ((16, 10), (32, 23), (64, 52)):
         sign = 1 << (bits-1)
@@ -53,13 +57,27 @@ def compare():
                          (one+1, one), (inf-1, one+(1<<frac)), (1<<frac, one-1),
                          ((1<<frac)+1, one+1), (sign+1, one+(1<<frac)), (one, 0)):
                 vectors.append((a, b, 0, mode << 22))
+            # (1+ulp)*(1-ulp)-1 retains a nonzero residual only when fused.
+            for a,b,c in ((one+1,one-2,sign+one), (one+1,one-2,one),
+                          (inf-1,one+(1<<frac),sign+inf-1), (one,one,sign+one),
+                          (0,inf,inf+1), (inf,0,inf+(1<<(frac-1))),
+                          (inf+1,inf+2,inf+3), (inf,one,sign+inf)):
+                triples.append((a,b,0,mode<<22,c))
+            # Cancel all leading product bits, including products above 2.
+            for _ in range(32):
+                a, b = rng.getrandbits(frac), rng.getrandbits(frac)
+                product = ((1<<frac)+a)*((1<<frac)+b)
+                carry = product.bit_length()-1-2*frac
+                addend = one + (carry<<frac) + (product>>(frac+carry)) - (1<<frac)
+                triples.append((one+a, one+b, 0, mode<<22, sign+addend))
             for _ in range(256):
                 control = (mode << 22) | rng.choice((0, 1<<19, 1<<24, 1<<25))
                 vectors.append((rng.getrandbits(bits), rng.getrandbits(bits), 0, control))
     # Force every condition through both flag outcomes with a signaling NaN.
     for flags in range(16):
         vectors.append((0x7ff000007f807c01, 0, flags << 28, 0))
-    (cli.root / "vectors").write_bytes(b"".join(struct.pack("<4Q", *v) for v in vectors))
+    vectors = [(*v, rng.getrandbits(64)) for v in vectors] + triples
+    (cli.root / "vectors").write_bytes(b"".join(struct.pack("<5Q", *v) for v in vectors))
     cli.assemble("floating", "".join(cli.function(f"fp{i}", body+"\nret")
                                      for i, body in enumerate(forms)), "armv8.2-a+fp16")
     baseline = cli.export("floating.o", "baseline", 3)
@@ -74,7 +92,7 @@ def compare():
     for i in range(len(forms)):
         setup.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
                       "ldp d0,d1,[x21],#16", "fmov v0.d[1],x23", "ldp x2,x3,[x21],#16",
-                      "msr nzcv,x2", "msr fpcr,x3", "msr fpsr,x24", f"bl fp{i}",
+                      "ldr d2,[x21],#8", "msr nzcv,x2", "msr fpcr,x3", "msr fpsr,x24", f"bl fp{i}",
                       "mrs x2,nzcv", "mrs x3,fpsr", "str q0,[x20],#16",
                       "stp x2,x3,[x20],#16", "subs x22,x22,#1", "b.ne 1b"])
     size = len(forms)*len(vectors)*32
@@ -136,10 +154,10 @@ int main() {
     catch(unsigned reason) {if(reason!=16 || arithmetic.fpsr) return 15;}
     for(auto fn:run) {
         std::rewind(stdin);
-        u64 x[4];
-        while(std::fread(x,8,4,stdin)==4) {
+        u64 x[5];
+        while(std::fread(x,8,5,stdin)==5) {
             RegisterState s;
-            s.vectors[0]={x[0],16}; s.vectors[1]={x[1],0};
+            s.vectors[0]={x[0],16}; s.vectors[1]={x[1],0}; s.vectors[2]={x[4],0};
             set_nzcv(s,x[2]>>28); s.fpcr=x[3]; s.fpsr=1u<<27;
             fn(s);
             u64 flags=(s.n<<3)|(s.z<<2)|(s.c<<1)|s.v;
@@ -166,6 +184,8 @@ int main() {
         "zero_with_register": (".inst 0x1e212008", "reserved_float_compare"),
         "reserved_type": (".inst 0x1ea02000", "unknown_encoding"),
         "unsaved_select": ("fcsel d8,d0,d1,ne", "preserved_register_modified"),
+        "unsaved_fused": ("fnmsub s8,s31,s2,s0", "preserved_register_modified"),
+        "fused_addend_only": ("fmadd d31,d1,d2,d8", None),
         "unsaved_abs": ("fabs s15,s0", "preserved_register_modified"),
         "unsaved_neg": ("fneg d9,d31", "preserved_register_modified"),
         "preserved": ("str d8,[sp,#-16]!\nfcsel s8,s31,s0,ge\nldr d8,[sp],#16", None),

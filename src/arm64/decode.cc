@@ -250,6 +250,16 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   // has its own encoding class and uses those same bits differently.
   const unsigned type = (w >> 22) & 3;
   const unsigned scalar_bits = type == 3 ? 16 : type == 1 ? 64 : 32;
+  if (type != 2 && (w & 0xff000000u) == 0x1f000000u) {
+    if (type == 3 && !features.fp16) return fail("requires_fp16");
+    constexpr Op fused[] = {Op::kFloatMultiplyAdd, Op::kFloatMultiplySubtract,
+                            Op::kFloatNegatedMultiplyAdd,
+                            Op::kFloatNegatedMultiplySubtract};
+    op.op = fused[((w >> 20) & 2) | ((w >> 15) & 1)];
+    op.bits = scalar_bits;
+    op.left_view = op.data_view = RegisterView::kVectorLow;
+    return op;
+  }
   const bool compare = (w & 0xff20fc07u) == 0x1e202000u;
   const bool conditional = (w & 0xff200c00u) == 0x1e200400u;
   const bool select = (w & 0xff200c00u) == 0x1e200c00u;
