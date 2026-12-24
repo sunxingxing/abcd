@@ -4,6 +4,7 @@
 #include "../phase_arena.h"
 #include "value_operation.h"
 #include "abcd/ir/value_inputs.h"
+#include "abcd/graph/value_flow.h"
 #include "abcd/analysis/value_simplify.h"
 
 #include <limits>
@@ -214,43 +215,45 @@ void PropagateLiterals(ValueProgram& graph, ValueSimplifyStats& stats) {
 }
 
 void MarkLive(const ValueProgram& graph, BatchScratch& scratch) {
-  scratch.pending.clear();
   for (std::uint32_t i = 0; i < scratch.phi_inputs.UseCount(); ++i) {
     const auto& use = graph.uses[i];
     const auto* phi = std::get_if<ValueId>(&use.owner);
     if (!phi || use.life != ValueLife::kLive) continue;
     scratch.phi_inputs.Link(phi->value, i);
   }
-  const auto mark_value = [&](const ValueOperand& operand) {
-    const auto* value = std::get_if<ValueId>(&operand);
-    if (!value || scratch.live_values[value->value]) return;
-    scratch.live_values[value->value] = 1;
-    scratch.pending.push_back(*value);
+  const auto mark_value = [](const ValueOperand& operand, const auto& offer) {
+    if (const auto* value = std::get_if<ValueId>(&operand)) offer(*value, true);
   };
-  const auto mark_op = [&](OpId id) {
+  const auto mark_op = [&](OpId id, const auto& offer) {
     if (scratch.live_ops[id.value]) return;
     scratch.live_ops[id.value] = 1;
     const auto& op = graph.ops[id.value];
     for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {
-      mark_value(graph.uses[op.first_use.value + ordinal].operand);
+      mark_value(graph.uses[op.first_use.value + ordinal].operand, offer);
     }
   };
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    const auto& op = graph.ops[i];
-    if (op.life == ValueLife::kLive && !CanErasePureOp(op))
-      mark_op(OpId{static_cast<std::uint32_t>(i)});
-  }
-  for (std::size_t i = 0; i < scratch.pending.size(); ++i) {
-    const auto id = scratch.pending[i];
-    const auto& value = graph.values[id.value];
-    if (const auto* result = std::get_if<OpResult>(&value.origin)) {
-      mark_op(result->op);
-    } else if (std::holds_alternative<PhiDefinition>(value.origin)) {
-      for (auto use : scratch.phi_inputs.Occurrences(id.value)) {
-        mark_value(graph.uses[use].operand);
-      }
-    }
-  }
+  graph::PropagateValues(scratch.pending,
+      [&](ValueId id, bool live) {
+        if (scratch.live_values[id.value]) return false;
+        scratch.live_values[id.value] = live;
+        return live;
+      },
+      [&](const auto&, const auto& offer) {
+        for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+          const auto& op = graph.ops[i];
+          if (op.life == ValueLife::kLive && !CanErasePureOp(op))
+            mark_op(OpId{static_cast<std::uint32_t>(i)}, offer);
+        }
+      },
+      [&](ValueId id, const auto& offer) {
+        const auto& value = graph.values[id.value];
+        if (const auto* result = std::get_if<OpResult>(&value.origin)) {
+          mark_op(result->op, offer);
+        } else if (std::holds_alternative<PhiDefinition>(value.origin)) {
+          for (auto use : scratch.phi_inputs.Occurrences(id.value))
+            mark_value(graph.uses[use].operand, offer);
+        }
+      });
 }
 
 // Borrow the pre-rewrite use ordinals. Later appended uses belong to the

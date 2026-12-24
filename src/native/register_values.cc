@@ -6,6 +6,7 @@
 #include <bit>
 #include <memory_resource>
 
+#include "abcd/graph/value_flow.h"
 #include "abcd/ir/control_flow.h"
 #include "abcd/ir/value_inputs.h"
 #include "abcd/native/recover.h"
@@ -235,25 +236,30 @@ class RegisterValues {
     users.Reset(values_.size(), uses_.size());
     for (Id u = 0; u < uses_.size(); ++u) users.Link(uses_[u].definition, u);
     std::pmr::vector<Id> pending(&memory_);
-    for (Id id = 0; id < values_.size(); ++id)
-      if (values_[id].fact.kind != Kind::kPending) pending.push_back(id);
-    while (!pending.empty()) {
-      const Id source = pending.back();
-      pending.pop_back();
-      for (auto u : users.Occurrences(source)) {
-        const auto consumer = uses_[u].consumer;
-        auto& dst = values_[consumer];
-        auto input = values_[source].fact;
-        if (const auto* op = dst.transform; op && input.kind == Kind::kExact) {
-          if (op->op == Op::kInsert)
-            input.bits =
-                (input.bits & ~(std::uint64_t{0xffff} << op->distance)) |
-                op->value;
-          if (op->bits == 32) input.bits &= UINT32_MAX;
-        }
-        if (dst.fact.Merge(input)) pending.push_back(consumer);
-      }
-    }
+    std::pmr::vector<std::uint8_t> queued(values_.size(), 0, &memory_);
+    graph::PropagateValues(
+        pending,
+        [&](Id id, Fact input) { return values_[id].fact.Merge(input); },
+        [&](const auto& schedule, const auto&) {
+          for (Id id = 0; id < values_.size(); ++id)
+            if (values_[id].fact.kind != Kind::kPending) schedule(id);
+        },
+        [&](Id source, const auto& offer) {
+          for (auto u : users.Occurrences(source)) {
+            const auto consumer = uses_[u].consumer;
+            auto input = values_[source].fact;
+            if (const auto* op = values_[consumer].transform;
+                op && input.kind == Kind::kExact) {
+              if (op->op == Op::kInsert)
+                input.bits =
+                    (input.bits & ~(std::uint64_t{0xffff} << op->distance)) |
+                    op->value;
+              if (op->bits == 32) input.bits &= UINT32_MAX;
+            }
+            offer(consumer, input);
+          }
+        },
+        [&](Id id) -> auto& { return queued[id]; });
   }
 
   const Flow& flow_;

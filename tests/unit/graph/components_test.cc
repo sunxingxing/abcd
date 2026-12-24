@@ -7,6 +7,7 @@
 
 #include "abcd/graph/dense_components.h"
 #include "abcd/graph/value_components.h"
+#include "abcd/graph/value_flow.h"
 
 namespace {
 // Exhaust all directed four-node graphs, including self edges. The
@@ -93,6 +94,41 @@ bool CheckValues() {
   return inputs.First(0) == 0 && inputs.Next(0) == ir::UseChains::end;
 }
 
+// A queued definition must accept both contributions before expansion.
+// A self-edge that widens it requires one further visit. Repeated inputs
+// and the unchanged cycle must stop without an iteration limit.
+bool CheckFlow() {
+  std::pmr::vector<unsigned> pending;
+  unsigned facts[] = {0, 0, 0};
+  bool queued[] = {false, false, false};
+  unsigned visits[] = {0, 0, 0};
+  abcd::graph::PropagateValues(
+      pending,
+      [&](unsigned id, unsigned bits) {
+        const auto old = facts[id];
+        facts[id] |= bits;
+        return facts[id] != old;
+      },
+      [](const auto&, const auto& offer) {
+        offer(0, 1u);
+        offer(0, 2u);
+        offer(0, 1u);
+      },
+      [&](unsigned id, const auto& offer) {
+        ++visits[id];
+        if (id == 0) {
+          offer(1, facts[id]);
+          offer(0, 4u);
+        } else {
+          offer(0, facts[id]);
+        }
+      },
+      [&](unsigned id) -> bool& { return queued[id]; });
+  return facts[0] == 7 && facts[1] == 7 && facts[2] == 0 && visits[0] == 2 &&
+         visits[1] == 1 && visits[2] == 0 && !queued[0] && !queued[1] &&
+         pending.empty();
+}
+
 // Wide cursors and a long cycle exercise both non-recursive stacks.
 struct Ring {
   unsigned Size() const { return 100000; }
@@ -106,6 +142,7 @@ struct Ring {
 
 int main() {
   if (!CheckValues()) return 3;
+  if (!CheckFlow()) return 4;
   for (unsigned mask = 0; mask < 65536; ++mask)
     if (!Check(mask)) {
       std::fprintf(stderr, "component mismatch for graph %04x\n", mask);
