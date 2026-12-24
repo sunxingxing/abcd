@@ -500,7 +500,25 @@ add x0,x0,#5
 ret
 .size helper,.-helper
 """
+    split = """cbz x0,1f
+adr x8,3f
+2: nop
+br x8
+1: adr x8,OTHER
+adr x10,2b
+br x10
+3: blr x9"""
     cases = [
+        ("jump","adr x8,1f\nbr x8\n1: bl helper","direct_call"),
+        ("chain","adr x8,1f\nbr x8\n1: adr x8,2f\nbr x8\n2: blr x9","register_call"),
+        ("split",split.replace("OTHER","3f"),"register_call"),
+        ("conflict",split.replace("OTHER","2b"),None),
+        ("lost","adr x8,1f\n2: br x8\n1: mov x8,x0\ncbnz x1,2b\nblr x9",None),
+        ("jump-cycle","adr x8,1f\n1: br x8",None),
+        ("jump-gap","adr x8,1f\nbr x8\nnop\n1: bl helper",None),
+        ("jump-bad","adr x8,1f\nbr x8\n1: .inst 0xffffffff",None),
+        ("jump-unknown","br x0",None),
+        ("jump-escape","adr x8,_start+4096\nbr x8",None),
         ("join","cbz x0,1f\nadr x9,helper\n1: blr x9","register_call"),
         ("copy","mov x10,x9\nblr x10","register_call"),
         ("mixed","blr x9\nbl helper","direct_call"),
@@ -902,7 +920,7 @@ inner:
 .quad inner
 """
     if register_call:
-        program = program.replace("bl inner", "blr x0")
+        program = program.replace("bl inner", "adr x9,1f\n    br x9\n1:  blr x0")
     cli.assemble("rebased",program)
     cli.call("aarch64-linux-gnu-ld","-pie","--no-dynamic-linker","--no-relax","rebased.o","-o","pie")
     cli.call("aarch64-linux-gnu-ld","-shared","--no-relax","rebased.o","-o","shared")
@@ -927,7 +945,7 @@ inner:
 #include <cstdio>
 using u64=unsigned long long;
 struct RegisterState {
-  u64 x0=0,x1=0,x2=0,x30=42,sp=16,slot=0,anchor=0;
+  u64 x0=0,x1=0,x2=0,x9=0,x30=42,sp=16,slot=0,anchor=0;
   u64 function_address(unsigned id) const {if(id)std::abort();return anchor;}
   template<unsigned bits> void store_le(u64 a,u64 v,bool stack,bool tag){
     if(bits!=64 || a || !stack || !tag) std::abort();
@@ -958,7 +976,7 @@ int main(int argc,char** argv){
         if base==anchor:
             assert result==expected,(result,expected)
         address=base+inner-outer
-        assert struct.unpack("<4Q",result)==(address,address&~4095,base+16,base)
+        assert struct.unpack("<4Q",result)==(address,address&~4095,base+(24 if register_call else 16),base)
 
     # Preserve section metadata while corrupting only the loader's view.
     raw=(cli.root/"pie").read_bytes()

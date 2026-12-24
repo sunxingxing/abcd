@@ -10,8 +10,9 @@
 #include "abcd/native/operation.h"
 namespace abcd::native {
 // Decode reachable words once. Only joins and block entries need snapshots.
-struct Flow {
-  std::vector<Point> graph;
+template <class Graph>
+struct FlowStorage {
+  Graph graph;
   std::vector<std::size_t> calls;
   std::uint32_t stack_indices = 0;
   bool has_register_targets = false;
@@ -20,6 +21,7 @@ struct Flow {
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };
+using Flow = FlowStorage<std::vector<Point>>;
 struct FunctionBase {
   std::size_t index;
 };
@@ -31,23 +33,28 @@ std::optional<Failure> DecodeFlow(
     std::span<const artifact::DataRange> embedded_data = {});
 
 namespace detail {
-std::optional<Failure> ProveRegisterTargets(Flow& flow, std::uint64_t start,
+template <class Graph>
+std::optional<Failure> ProveRegisterTargets(FlowStorage<Graph>& flow,
+                                            std::uint64_t start,
                                             const CodeBase& base,
                                             artifact::Bytes code,
                                             const Target& target);
 
 // Extend only the newly reachable portion. Existing instruction slots never
 // move. Record splits so the original fallthrough is not lost at a new join.
+template <class Graph>
 std::optional<Failure> ExtendFlow(artifact::Bytes code, Decoder decode,
-                                  Flow& flow, const CodeBase& base,
-                                  std::size_t first,
+                                  FlowStorage<Graph>& flow,
+                                  const CodeBase& base, std::size_t first,
                                   std::vector<std::size_t>* splits);
 
 // One block worklist for all forward proofs. A state's join must only
 // withdraw facts and a failed transfer must remain invalid after withdrawal.
-template <bool Growing = false, class State, class Join, class Transfer>
-std::optional<Failure> Propagate(const Flow& flow, State initial, Join join,
-                                 Transfer transfer, artifact::Stage stage,
+template <bool Growing = false, class State, class Join, class Transfer,
+          class Graph>
+std::optional<Failure> Propagate(const FlowStorage<Graph>& flow, State initial,
+                                 Join join, Transfer transfer,
+                                 artifact::Stage stage,
                                  std::vector<std::size_t>* splits = nullptr) {
   struct Entry {
     std::optional<State> state;
