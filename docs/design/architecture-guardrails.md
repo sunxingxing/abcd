@@ -25,6 +25,7 @@
 
 * CMake 配置时检查六个核心库直接声明的项目链接依赖。主链为
   `structure → source → analysis → abc → file`，语料扫描库依赖 ABC 读取层。
+* `include/abcd/graph` 是仅依赖标准库的公共算法层。允许 `analysis`、`source` 和 `native` 通过只读适配器使用它。禁止公共层反向包含任一前端，禁止 `native` 直接依赖 ABC 分析。头文件模板随使用者编译，未新增链接依赖。
 * 发布构建前运行 `python3 -B tests/tools/architecture_test.py` 和
   `python3 -B tools/check_architecture.py`。检查生产代码的字面量 include、
   公共头引用私有实现、测试依赖、引擎预算标识符和打印器直接启动分析的已知入口。

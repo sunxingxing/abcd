@@ -13,12 +13,19 @@ from check_architecture import check
 class Architecture(unittest.TestCase):
     def test_native_boundaries(self):
         for layer, allowed, forbidden in [
+                ("native", "graph", "analysis"), ("analysis", "graph", "native"),
+                ("source", "graph", "native"),
                 ("native", "artifact", "elf"), ("elf", "artifact", "arm64"),
                 ("arm64", "native", "abc"), ("analysis", "abc", "arm64"),
                 ("abi", "native", "arm64"), ("arm64", "native", "abi"),
                 ("artifact", "base", "source")]:
             self.assertFalse(list(check(f"src/{layer}/probe.cc", f'#include "abcd/{allowed}/types.h"')))
             self.assertTrue(list(check(f"src/{layer}/probe.cc", f'#include "abcd/{forbidden}/types.h"')))
+
+    def test_graph_has_no_frontend_dependencies(self):
+        for layer in ("abc", "native", "artifact", "analysis", "arm64", "source"):
+            self.assertTrue(list(check("include/abcd/graph/probe.h",
+                                       f'#include "abcd/{layer}/types.h"')))
 
     def test_factory_is_sole_composition_root(self):
         for layer in ("elf", "abi", "arm64", "native"):

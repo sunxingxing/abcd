@@ -5,6 +5,7 @@
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/exception_binding_view.h"
 #include "abcd/analysis/exception_ssa.h"
+#include "abcd/graph/strong_components.h"
 #include "dominator_builder.h"
 #include "capture_flow.h"
 #include "phase_environment.h"
@@ -41,29 +42,35 @@ void VisitPhaseComponents(std::span<PhaseComponentVisit> visits, Stack& active, 
   for (std::uint32_t root = 0; root < roots; ++root) {
     if (visits[root].number != UINT32_MAX) continue;
     push(root, {});
-    while (!dfs.empty()) {
-      const auto phase = dfs.back();
+    using Step = graph::ComponentStep<std::uint32_t>;
+    const auto advance = [&](std::uint32_t phase) -> Step {
       auto& visit = visits[phase];
-      if (visit.edge < edges(phase)) {
+      while (visit.edge < edges(phase)) {
         const auto next = target(phase, visit.edge++);
         if (!next) continue;
         const auto& successor = visits[*next];
-        if (successor.number == UINT32_MAX) push(*next, phase);
-        else if (successor.component == UINT32_MAX)
-          visit.low = std::min(visit.low, successor.number);
-        continue;
+        if (successor.number == UINT32_MAX) {
+          push(*next, phase);
+          return {Step::kChild, *next};
+        }
+        if (successor.component == UINT32_MAX) return {Step::kActive, successor.number};
       }
+      return {Step::kEnd};
+    };
+    const auto finish = [&](std::uint32_t phase, bool closes, std::uint32_t& parent) {
       dfs.pop_back();
-      if (!dfs.empty()) {
-        auto& parent = visits[dfs.back()];
-        parent.low = std::min(parent.low, visit.low);
+      if (!dfs.empty()) parent = dfs.back();
+      if (closes) {
+        auto first = active.size();
+        do { visits[active[--first]].component = phase; } while (active[first] != phase);
+        complete(phase, std::span(active).subspan(first));
+        active.resize(first);
       }
-      if (visit.low != visit.number) continue;
-      auto first = active.size();
-      do { visits[active[--first]].component = phase; } while (active[first] != phase);
-      complete(phase, std::span(active).subspan(first));
-      active.resize(first);
-    }
+      return true;
+    };
+    (void)graph::VisitComponentTree(root, advance,
+        [&](auto id) { return visits[id].number; },
+        [&](auto id) -> auto& { return visits[id].low; }, finish);
   }
 }
 
