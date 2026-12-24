@@ -1176,7 +1176,7 @@ void PrintHelp(std::ostream& out, Command command) {
          "      --cpu-policy <mode>  auto (default), performance, efficiency, balanced\n"
          "                       Auto uses system scheduling. Other modes request compute placement only.\n"
          "      --json          Print a machine-readable result\n"
-         "      --target-profile <name>  ELF profile arm64[+crc][+rdm][+dotprod][+i8mm][+fp16][+frintts][+hbc][+sb][+lse][+cssc][+flagm|+flagm2][+lor][+rcpc|+rcpc2|+rcpc3]\n"
+         "      --target-profile <name>  ELF profile arm64[+crc][+rdm][+dotprod][+i8mm][+fp16][+frintts][+hbc][+sb][+lse|+lse128][+cssc][+flagm|+flagm2][+lor][+rcpc|+rcpc2|+rcpc3]\n"
          "      --require-complete  Exit 3 if source recovery is incomplete or empty\n"
          "      --debug-artifacts   Also write a manifest, structure, and source maps\n"
          "  -h, --help          Show this help\n"

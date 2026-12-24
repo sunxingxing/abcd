@@ -839,6 +839,54 @@ void TestPrefetch() {
         enabled(0xf8800000u | (mode << 10), 0)));
 }
 
+void TestAtomicPairs() {
+  using native::AtomicAction;
+  using native::MemoryOrder;
+  const auto decode = *arm64::SelectDecoder("arm64+lse128");
+  const auto prior = *arm64::SelectDecoder("arm64+lse");
+  CHECK(!arm64::SelectDecoder("arm64+lse128+lse"));
+  CHECK(std::get<native::Operation>(decode(0xf8210060, 0)).memory.action ==
+        AtomicAction::kAdd);
+  constexpr MemoryOrder orders[]{MemoryOrder::kPlain, MemoryOrder::kRelease,
+                                 MemoryOrder::kAcquire, MemoryOrder::kAcquireRelease};
+  for (auto [action, expected] : {std::pair{1u, AtomicAction::kClear},
+                                  std::pair{3u, AtomicAction::kSet},
+                                  std::pair{8u, AtomicAction::kExchange}}) {
+    for (unsigned mode = 0; mode < 4; ++mode) {
+      const auto base = 0x19200000u | (action << 12) | (mode << 22);
+      CHECK(std::get<native::Failure>(prior(base | (1u << 16), 0)).reason ==
+            "requires_lse128");
+      for (unsigned t = 0; t < 32; ++t)
+        for (unsigned t2 = 0; t2 < 32; ++t2)
+          for (unsigned n : {t, t2, 3u, 31u}) {
+            const auto word = base | (t2 << 16) | (n << 5) | t;
+            const auto decoded = decode(word, 0);
+            if (t == t2 || t == 31 || t2 == 31) {
+              CHECK(std::holds_alternative<native::Failure>(decoded));
+              continue;
+            }
+            const auto& op = std::get<native::Operation>(decoded);
+            CHECK(op.op == Op::kAtomic && op.bits == 64 && op.memory.bits == 64);
+            CHECK(op.left == n && op.memory.stack == (n == 31));
+            CHECK(op.memory.pair && op.memory.action == expected);
+            CHECK(op.dst == t && op.right == t && op.extra == t2 &&
+                  op.memory.second == t2);
+            const auto effects = native::ProjectEffects(op);
+            const auto memory = effects.Normal().memory;
+            CHECK(memory.Reads() && memory.Writes() && memory.atomic_update &&
+                  !memory.conditional && memory.order == orders[mode]);
+            CHECK(effects.FaultAt(0) && effects.FaultAt(0)->bytes == 16 &&
+                  !effects.FaultAt(1));
+          }
+    }
+  }
+  for (unsigned action = 0; action < 16; ++action) {
+    if (action == 1 || action == 3 || action == 8) continue;
+    const auto word = 0x19210060u | (action << 12);
+    CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
+  }
+}
+
 void TestDecoder() {
   const auto barriers = *arm64::SelectDecoder("arm64+sb");
   for (const auto decode : {*arm64::SelectDecoder("arm64"), barriers}) {
@@ -1497,6 +1545,7 @@ int main() {
   TestWidenShifts();
   TestIndexedRegisters();
   TestPrefetch();
+  TestAtomicPairs();
   TestDecoder();
   TestFlagEncodings();
   TestRanges();

@@ -20,6 +20,7 @@ enum class MemoryForm {
   kComparePair,
   kCompare,
   kAtomic,
+  kAtomicPair,
   kAcquireRcpc,
   kOrdered,
   kUnscaledOrdered,
@@ -40,6 +41,10 @@ constexpr Encoding<MemoryForm> kMemoryPatterns[]{
     // atomic group, in particular LDAPR in slot 12.
     {0x3f208c00, 0x38200000, MemoryForm::kAtomic},
     {0x3f20fc00, 0x38208000, MemoryForm::kAtomic},
+    // LSE128 reuses the clear, set and exchange action fields only.
+    {0xff20fc00, 0x19201000, MemoryForm::kAtomicPair},
+    {0xff20fc00, 0x19203000, MemoryForm::kAtomicPair},
+    {0xff20fc00, 0x19208000, MemoryForm::kAtomicPair},
     {0x3ffffc00, 0x38bfc000, MemoryForm::kAcquireRcpc},
     {0x3fbf7c00, 0x089f7c00, MemoryForm::kOrdered},
     {0x3f200c00, 0x19000000, MemoryForm::kUnscaledOrdered},
@@ -222,11 +227,14 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
     }
     case MemoryForm::kComparePair:
     case MemoryForm::kCompare:
+    case MemoryForm::kAtomicPair:
     case MemoryForm::kAtomic: {
       const bool pair_exchange = form == MemoryForm::kComparePair;
-      const bool compare_exchange = form != MemoryForm::kAtomic;
+      const bool compare_exchange = pair_exchange || form == MemoryForm::kCompare;
+      const bool in_place_pair = form == MemoryForm::kAtomicPair;
       const auto action = (w >> 12) & 15;
-      if (!features.lse) return fail("requires_lse");
+      if (in_place_pair && !features.lse128) return fail("requires_lse128");
+      if (!features.lse && !features.lse128) return fail("requires_lse");
       using native::AtomicAction;
       constexpr AtomicAction actions[] = {
           AtomicAction::kAdd,         AtomicAction::kClear,
@@ -235,7 +243,20 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
           AtomicAction::kUnsignedMax, AtomicAction::kUnsignedMin,
           AtomicAction::kExchange};
       op.op = Op::kAtomic;
-      if (pair_exchange) {
+      op.dst = compare_exchange ? m : d;
+      op.right = compare_exchange ? d : m;
+      if (in_place_pair) {
+        // Both registers supply inputs and receive the old memory contents.
+        // Unlike CASP they need not be consecutive, or start at an even ID.
+        if (d == kRegisters.zero || m == kRegisters.zero)
+          return fail("invalid_atomic_pair_register");
+        if (d == m) return fail("overlapping_atomic_pair");
+        op.memory.pair = true;
+        op.right = d;
+        op.extra = m;
+        op.memory.second = static_cast<std::uint8_t>(m);
+        op.bits = op.memory.bits = 64;
+      } else if (pair_exchange) {
         if ((m | d) & 1) return fail("unaligned_atomic_register_pair");
         op.memory.pair = true;
         op.memory.second = static_cast<std::uint8_t>(m + 1);
@@ -249,8 +270,6 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       op.memory.stack = n == kRegisters.zero;
       op.memory.action =
           compare_exchange ? AtomicAction::kCompareExchange : actions[action];
-      op.dst = compare_exchange ? m : d;
-      op.right = compare_exchange ? d : m;
       const bool acquire = compare_exchange
                                ? (w & (1u << 22))
                                : (d != kRegisters.zero && (w & (1u << 23)));

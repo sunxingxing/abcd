@@ -5625,6 +5625,9 @@ if(BUILD_TESTING)
       add_test(NAME native_memory_execution_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_execution.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+      add_test(NAME native_atomic_pair_execution_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/atomic_pair_execution.py
+        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
       add_test(NAME native_call_execution_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/call_execution.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
@@ -5642,7 +5645,8 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} --big)
       set_tests_properties(native_elf_cli_test native_memory_execution_test native_call_execution_test
         native_floating_execution_test native_vector_execution_test native_structure_execution_test
-        native_structure_big_endian_test PROPERTIES SKIP_RETURN_CODE 77)
+        native_structure_big_endian_test native_atomic_pair_execution_test
+        PROPERTIES SKIP_RETURN_CODE 77)
     endif()
     add_test(NAME abcd_cli_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/abcd_cli.py

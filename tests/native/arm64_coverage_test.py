@@ -179,6 +179,18 @@ class Coverage(unittest.TestCase):
             _, gaps = matrix.link_probes(rows, patterns, Path("."))
             self.assertEqual(len(gaps), 1)
 
+    def test_atomic_pair_mode_and_gate(self):
+        probes = [dict(test="native_atomic_pair_execution_test", oracle="qemu",
+                       byte_order=order, word=word, disabled="requires_lse128")
+                  for order in ("le", "be") for word in range(4)]
+        rows = {name: dict(features="FEAT_LSE128", probes=probes)
+                for name in matrix.ATOMIC_PAIRS}
+        matrix.check_atomic_pairs(rows)
+        for change in (dict(word=2), dict(word=4), dict(byte_order="le"),
+                       dict(disabled="requires_lse")):
+            with patch.dict(probes[-1], change), self.assertRaises(ValueError):
+                matrix.check_atomic_pairs(rows)
+
     def test_stage_loss_despite_equal_totals(self):
         def snapshot(first, second):
             return {"sha256": "same", "forms": {
