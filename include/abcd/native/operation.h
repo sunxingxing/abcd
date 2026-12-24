@@ -361,10 +361,11 @@ struct Point {
   }
 };
 bool Branch(Op op);
+struct StructuredFunction;
 struct Target {
   Decoder decode;
   RegisterRoles roles;
-  Result (*render)(std::span<const Point>, std::size_t, artifact::ByteOrder);
+  Result (*render)(const StructuredFunction&);
   artifact::ByteOrder data_order = artifact::ByteOrder::kLittle;
 };
 Decoded DecodeWord(artifact::Bytes code, std::size_t offset, Decoder decode);

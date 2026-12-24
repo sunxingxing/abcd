@@ -19,13 +19,7 @@ using detail::DominatorBuilder;
 using detail::ExceptionAdjacency;
 using detail::kAbsent;
 
-struct NormalAdjacency {
-  const NormalFlow& graph;
-  std::size_t Size() const {return graph.blocks.size();}
-  bool Valid(std::size_t node) const {return graph.blocks[node].successor_count<=graph.blocks[node].successors.size();}
-  std::size_t Count(std::size_t node) const {return graph.blocks[node].successor_count;}
-  BlockId Target(std::size_t node,std::size_t edge) const {return graph.blocks[node].successors[edge].target;}
-};
+using NormalAdjacency = ir::ControlFlow<FlowBlock>;
 struct ValueAdjacency {
   const ValueProgram& graph;
   std::size_t Size() const { return graph.blocks.size(); }
@@ -75,37 +69,12 @@ struct GroupedArcAdjacency {
     return arcs[offsets[node]+edge].second;
   }
 };
-template<class Adjacency>
-DominatorResult BuildPostdominators(Adjacency original) try {
-  const auto blocks = original.Size();
-  if (blocks >= kAbsent - 1) return DominatorError::kResourceLimit;
-  const auto size = [](auto& data, std::size_t count) { data.resize(count); };
-  std::vector<std::uint32_t> offsets;
-  std::vector<BlockId> predecessors;
-  {
-    std::vector<std::uint32_t> cursor;
-    detail::IndexDominatorPredecessors(original, true, size,
-                                     offsets, predecessors, cursor);
-  }
-  auto result = DominatorBuilder(detail::TransposedDominatorAdjacency<Adjacency>{original, {offsets, predecessors}},
-      {static_cast<std::uint32_t>(blocks)}).Build();
-  return result;
-} catch (DominatorError error) { return error; }
-  catch (const std::bad_alloc&) { return DominatorError::kResourceLimit; }
-  catch (const std::length_error&) { return DominatorError::kResourceLimit; }
+using detail::BuildPostdominators;
 }  // namespace
-
-bool DominatorTree::Dominates(BlockId ancestor, BlockId descendant) const {
-  if (ancestor.value >= nodes.size() || descendant.value >= nodes.size())
-    return false;
-  const auto& a = nodes[ancestor.value];
-  const auto& b = nodes[descendant.value];
-  return a.begin != 0 && b.begin != 0 && a.begin <= b.begin && b.begin < a.end;
-}
 
 DominatorResult BuildNormalDominators(const NormalFlow& graph, BlockId entry) {
   try {
-    return DominatorBuilder(NormalAdjacency{graph}, entry).Build();
+    return DominatorBuilder(NormalAdjacency{graph.blocks}, entry).Build();
   } catch (DominatorError error) {
     return error;
   } catch (const std::bad_alloc&) {
@@ -151,7 +120,7 @@ DominatorResult BuildGroupedArcDominators(std::span<const std::uint32_t> offsets
 } catch(DominatorError error) { return error; }
   catch(const std::bad_alloc&) { return DominatorError::kResourceLimit; }
 DominatorResult BuildNormalPostdominators(const NormalFlow& graph) {
-  return BuildPostdominators(NormalAdjacency{graph});
+  return BuildPostdominators(NormalAdjacency{graph.blocks});
 }
 DominatorResult BuildValuePostdominators(const ValueProgram& graph) {
   return BuildPostdominators(ValueAdjacency{graph});

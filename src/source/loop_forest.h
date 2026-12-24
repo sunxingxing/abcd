@@ -6,7 +6,8 @@
 
 #include "control_view.h"
 
-namespace abcd::analysis { struct DominatorTree; }
+namespace abcd::graph { struct DominatorTree; }
+namespace abcd::analysis { using graph::DominatorTree; }
 
 namespace abcd::source {
 struct LoopId { std::uint32_t value; auto operator<=>(const LoopId&) const = default; };

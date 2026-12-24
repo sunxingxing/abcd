@@ -5,6 +5,8 @@
 
 #include <algorithm>
 
+#include "normal_control.h"
+
 namespace abcd::native {
 namespace {
 struct Incoming {
@@ -74,6 +76,7 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
     return std::max(i, edges[i].test_end);
   };
   auto destination = [&](std::size_t i) { return graph[last_test(i)].target; };
+  detail::NormalControl control(graph);
   std::vector<Region> stack;
   // Each explicit incoming edge contributes to its innermost interval.
   // Propagate extremes to the parent even when the child was rejected.
@@ -133,15 +136,17 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
     if (!stack.empty()) {
       auto& top = stack.back();
       top.entries.Include(incoming);
+      // The header admits outside entries. For else, the only explicit
+      // predecessor of its first instruction was checked at discovery.
+      if (i != top.start && (top.loop || i != destination(top.start)))
+        top.arm.Include(incoming);
+      // The closing jump still belongs to the first arm. Validate its
+      // incoming edges before resetting the interval for the second arm.
       if (!top.loop && i == top.delimiter) {
         top.valid = top.arm.Inside(top.start, i);
         top.arm = {};
         top.delimiter = top.end;
       }
-      // The header admits outside entries. For else, the only explicit
-      // predecessor of its first instruction was checked at discovery.
-      if (i != top.start && (top.loop || i != destination(top.start)))
-        top.arm.Include(incoming);
     }
     if (!forward(i)) continue;
     const auto start = i;
@@ -153,8 +158,10 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
     const auto sources = edges[split].sources;
     if (jump.operation && jump.operation->op == Op::kBranch &&
         jump.target > split && jump.target <= limit &&
-        edges[split - 1].sources.first == SIZE_MAX &&
-        sources.Inside(start, i + 1))
+        sources.Inside(start, i + 1) &&
+        (edges[split - 1].sources.first == SIZE_MAX ||
+         (edges[split - 1].sources.Inside(i + 1, split - 1) &&
+          control.OwnsJoin(start, split - 1, jump.target))))
       stack.push_back({start, jump.target, split - 1, false});
     else
       stack.push_back({start, split, split, false});

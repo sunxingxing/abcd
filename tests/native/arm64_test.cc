@@ -138,6 +138,39 @@ void TestSharedReturnPath() {
   CHECK(!layout[2].label);
 }
 
+void TestJoinOwnership() {
+  // The outer test owns a jump shared by both paths of a nested guard.
+  // Compacted instruction indices need not match physical word offsets.
+  std::vector<native::Point> graph(8);
+  for (std::size_t i = 0; i < graph.size(); ++i) {
+    graph[i].operation.emplace().op = Op::kNop;
+    graph[i].original_word = 20 + i;
+  }
+  graph[0].operation->op = Op::kZero;
+  graph[0].target = 5;
+  graph[2].operation->op = Op::kNonzero;
+  graph[2].target = 4;
+  graph[4].operation->op = Op::kBranch;
+  graph[4].target = 6;
+  graph[7].operation->op = Op::kReturn;
+  const auto structured = native::PlanControl(graph);
+  CHECK(structured[0].transfer == native::Transfer::kGuard);
+  CHECK(structured[2].transfer == native::Transfer::kGuard);
+  CHECK(structured[4].transfer == native::Transfer::kElse);
+  CHECK(structured[6].closes == 1);
+  // An early exit bypasses the proposed join, even when all lexical
+  // incoming edges of the closing jump are still internal.
+  graph[5].operation->op = Op::kReturn;
+  CHECK(native::PlanControl(graph)[4].transfer != native::Transfer::kElse);
+  graph[5].operation->op = Op::kTailCall;
+  CHECK(native::PlanControl(graph)[4].transfer != native::Transfer::kElse);
+  // The common destination is in a component with no path to an exit.
+  graph[5].operation->op = Op::kNop;
+  graph[7].operation->op = Op::kBranch;
+  graph[7].target = 6;
+  CHECK(native::PlanControl(graph)[4].transfer != native::Transfer::kElse);
+}
+
 void TestDataRanges() {
   const auto decoder = *arm64::SelectDecoder("arm64");
   // Both words encode RET. Data ownership must win over a valid encoding.
@@ -668,6 +701,7 @@ int main() {
   TestScalarLane();
   TestScalarSaturation();
   TestSharedReturnPath();
+  TestJoinOwnership();
   TestDataRanges();
   TestChecksums();
   TestMatrixOperands();

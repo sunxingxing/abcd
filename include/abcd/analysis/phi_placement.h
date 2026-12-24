@@ -12,12 +12,13 @@
 
 #include "abcd/analysis/normal_flow.h"
 
+namespace abcd::graph { struct DominatorTree; }
 namespace abcd::analysis {
 namespace detail {
 class IdfMarks;
 class RegisterFlow;
 }
-struct DominatorTree;
+using graph::DominatorTree;
 enum class IdfError {
   kEmptyGraph,
   kInvalidEntry,

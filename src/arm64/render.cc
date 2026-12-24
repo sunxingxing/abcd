@@ -881,10 +881,9 @@ string Assignment(const Operation& o) {
 }
 }  // namespace
 
-native::Result Render(std::span<const Point> graph, std::size_t count,
-                      artifact::ByteOrder order) {
+native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
-  const auto layout = native::PlanControl(graph);
+  const auto& [graph, layout, count, order] = function;
   string body;
   std::size_t indent = 0;
   auto emit = [&](std::string_view lines) {

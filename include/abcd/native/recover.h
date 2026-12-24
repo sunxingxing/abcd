@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-#include "abcd/native/operation.h"
+#include "abcd/native/control_layout.h"
 namespace abcd::native {
 // Decode reachable words once. Only joins and block entries need snapshots.
 template <class Graph>
@@ -138,7 +138,9 @@ Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
           Propagate(flow, Policy::Entry(flow.stack_indices), Policy::Join,
                     transfer, artifact::Stage::kCallingConvention))
     return *failure;
-  return target.render(flow.graph, flow.instructions, target.data_order);
+  const auto layout = PlanControl(flow.graph);
+  return target.render(
+      {flow.graph, layout, flow.instructions, target.data_order});
 }
 }  // namespace detail
 

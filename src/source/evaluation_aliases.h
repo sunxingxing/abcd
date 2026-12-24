@@ -6,7 +6,8 @@
 
 #include "evaluation_plan.h"
 
-namespace abcd::analysis { struct DominatorTree; }
+namespace abcd::graph { struct DominatorTree; }
+namespace abcd::analysis { using graph::DominatorTree; }
 namespace abcd::source {
 struct EvaluationAliasesBuilt {};
 [[nodiscard]] std::vector<std::optional<analysis::ValueId>> ArrayJoinCopies(

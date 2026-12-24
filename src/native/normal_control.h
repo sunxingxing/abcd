@@ -1,0 +1,108 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include "abcd/graph/dominator_builder.h"
+#include "abcd/native/operation.h"
+
+namespace abcd::native::detail {
+// An instruction's index in a compacted run differs from its physical
+// word offset. Keep both in the projection. Call destinations are functions,
+// never local successors. Only resolved transfers reach this stage.
+enum class NormalTransfer : unsigned char {
+  kFallthrough,
+  kJump,
+  kBranch,
+  kReturn,
+  kTailCall
+};
+using Block = ir::BasicBlock<std::size_t, NormalTransfer, std::size_t>;
+
+class NormalControl {
+ public:
+  explicit NormalControl(std::span<const Point> points) : points_(points) {}
+
+  // Multiple paths through the first arm may enter its closing jump.
+  // Prove it belongs to this decision and rejoins on all exiting paths.
+  // The interval checks at the caller still own lexical edge boundaries.
+  bool OwnsJoin(std::size_t test, std::size_t delimiter, std::size_t join) {
+    if (!built_) Build();
+    if (!dominators_ || !postdominators_) return false;
+    const auto header = owner_[test];
+    return dominators_->Dominates(header, owner_[delimiter]) &&
+           postdominators_->Dominates(owner_[join], header);
+  }
+
+ private:
+  void Build() {
+    built_ = true;
+    owner_.resize(points_.size(), ir::BlockId{UINT32_MAX});
+    // Pre-mark branch targets in the instruction-to-block map itself.
+    for (const auto& p : points_) {
+      if (!p.operation || !Branch(p.operation->op)) continue;
+      if (p.target >= points_.size() || !points_[p.target].operation) return;
+      owner_[p.target] = {};
+    }
+    std::vector<Block> blocks;
+    bool begin = true;
+    for (std::size_t i = 0; i < points_.size(); ++i) {
+      const auto& p = points_[i];
+      if (!p.operation) {
+        begin = true;
+        continue;
+      }
+      if (begin || p.leader || owner_[i].value != UINT32_MAX) {
+        if (blocks.size() >= UINT32_MAX - 2) return;
+        auto& block = blocks.emplace_back();
+        block.begin = p.Word(i);
+        block.first_instruction = i;
+      }
+      owner_[i] = {static_cast<std::uint32_t>(blocks.size() - 1)};
+      auto& block = blocks.back();
+      ++block.instruction_count;
+      block.end = p.Word(i) + 1;
+      const auto op = p.operation->op;
+      if (op == Op::kReturn)
+        block.transfer = NormalTransfer::kReturn;
+      else if (op == Op::kTailCall)
+        block.transfer = NormalTransfer::kTailCall;
+      else if (op == Op::kBranch)
+        block.transfer = NormalTransfer::kJump;
+      else if (Branch(op))
+        block.transfer = NormalTransfer::kBranch;
+      begin = block.transfer != NormalTransfer::kFallthrough;
+    }
+    for (auto& block : blocks) {
+      const auto next = block.first_instruction + block.instruction_count;
+      const auto kind = block.transfer;
+      if (kind == NormalTransfer::kReturn || kind == NormalTransfer::kTailCall)
+        continue;
+      if (kind != NormalTransfer::kFallthrough) {
+        const auto target = points_[next - 1].target;
+        block.successors[block.successor_count++] = {owner_[target],
+                                                     ir::FlowEdgeKind::kTaken};
+        if (kind == NormalTransfer::kJump) continue;
+      }
+      if (next >= points_.size() || !points_[next].operation) return;
+      block.successors[block.successor_count++] = {
+          owner_[next], ir::FlowEdgeKind::kFallthrough};
+    }
+    const ir::ControlFlow<Block> flow{blocks};
+    auto forward = graph::DominatorBuilder(flow, ir::BlockId{}).Build();
+    if (auto* tree = std::get_if<graph::DominatorTree>(&forward))
+      dominators_.emplace(std::move(*tree));
+    else
+      return;
+    auto reverse = graph::BuildPostdominators(flow);
+    if (auto* tree = std::get_if<graph::DominatorTree>(&reverse))
+      postdominators_.emplace(std::move(*tree));
+  }
+
+  std::span<const Point> points_;
+  std::vector<ir::BlockId> owner_;
+  bool built_ = false;
+  std::optional<graph::DominatorTree> dominators_, postdominators_;
+};
+
+}  // namespace abcd::native::detail

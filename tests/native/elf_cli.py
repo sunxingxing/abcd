@@ -101,6 +101,12 @@ def compare_integer_execution():
     # Verify the selected layout as well as its executable effects. Every
     # loop has a bounded input in the assembly itself.
     layouts = [
+        # Both paths of the nested decision end at the outer closing jump.
+        ("cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\n2: b 3f\n1: mov x0,#9\n3: add x0,x0,#5",
+         ("} else {", "    if ("), ("goto ", "block_")),
+        # An entry from outside the arm must still execute the jump.
+        ("cbz x1,2f\ncbz x0,1f\nadd x0,x0,#3\n2: b 3f\n1: mov x0,#9\n3: add x0,x0,#5",
+         ("goto ",), ("} else {",)),
         ("cbz x0,1f\nadd x0,x0,x1\n1: nop", ("if (",), ("goto ", "block_")),
         ("b.eq 1f\nadd x0,x0,#3\nb 2f\n1: sub x0,x0,#7\n2: nop",
          ("} else {",), ("goto ",)),
