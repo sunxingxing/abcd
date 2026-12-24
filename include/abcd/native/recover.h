@@ -14,6 +14,7 @@ struct Flow {
   std::vector<Point> graph;
   std::vector<std::size_t> calls;
   std::uint32_t stack_indices = 0;
+  bool has_register_calls = false;
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };
@@ -27,27 +28,25 @@ std::optional<Failure> DecodeFlow(
     std::span<const artifact::DirectCallFixup> fixups = {});
 
 namespace detail {
-template <class Policy>
-Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
-  if (!target.roles.Valid())
-    return Failure{0, "invalid_register_roles",
-                   artifact::Stage::kCallingConvention};
-  using State = typename Policy::State;
+// One block worklist for all forward proofs. A state's join must only
+// withdraw facts and a failed transfer must remain invalid after withdrawal.
+template <class State, class Join, class Transfer>
+std::optional<Failure> Propagate(const Flow& flow, State initial, Join join,
+                                 Transfer transfer, artifact::Stage stage) {
   struct Entry {
     std::optional<State> state;
     bool queued = false;
   };
   std::vector<Entry> entries(flow.leaders);
   std::vector<std::size_t> pending{0};
-  entries[0] = {Policy::Entry(flow.stack_indices), true};
+  entries[0] = {std::move(initial), true};
   auto enqueue = [&](std::size_t index,
                      const State& state) -> std::optional<Failure> {
     auto& dest = entries[flow.graph[index].leader];
     if (dest.state) {
-      const auto change = Policy::Join(*dest.state, state);
+      const auto change = join(*dest.state, state);
       if (!change.failure.empty())
-        return Failure{index * 4, change.failure,
-                       artifact::Stage::kCallingConvention};
+        return Failure{index * 4, change.failure, stage};
       if (!change.changed) return {};
     } else
       dest.state = state;
@@ -66,10 +65,8 @@ Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
     for (;; ++i) {
       const auto& point = flow.graph[i];
       const auto& operation = *point.operation;
-      if (auto reason =
-              Policy::Transfer(operation, target.roles, state, &private_writes);
-          !reason.empty())
-        return Failure{i * 4, reason, artifact::Stage::kCallingConvention};
+      if (auto reason = transfer(i, operation, state); !reason.empty())
+        return Failure{i * 4, reason, stage};
       if (operation.op == Op::kReturn || operation.op == Op::kTailCall) break;
       if (Branch(operation.op)) {
         if (auto failure = enqueue(point.target, state)) return *failure;
@@ -81,6 +78,21 @@ Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
       }
     }
   }
+  return {};
+}
+template <class Policy>
+Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
+  if (!target.roles.Valid())
+    return Failure{0, "invalid_register_roles",
+                   artifact::Stage::kCallingConvention};
+  auto transfer = [&](std::size_t, const Operation& op,
+                      typename Policy::State& state) {
+    return Policy::Transfer(op, target.roles, state, &private_writes);
+  };
+  if (auto failure =
+          Propagate(flow, Policy::Entry(flow.stack_indices), Policy::Join,
+                    transfer, artifact::Stage::kCallingConvention))
+    return *failure;
   return target.render(flow.graph, flow.instructions, target.data_order);
 }
 }  // namespace detail

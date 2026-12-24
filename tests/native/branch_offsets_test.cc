@@ -83,7 +83,14 @@ int main() {
         call->displacement != (word == 0x94000000u ? 0 : -4))
       ++failures;
   }
-  if (!Rejects(0xd63f0000u, 0)) ++failures;  // BLR x0
+  for (unsigned reg = 0; reg != 32; ++reg) {
+    auto decoded = abcd::arm64::Baseline(0xd63f0000u | (reg << 5), 0);
+    auto* call = std::get_if<Operation>(&decoded);
+    if (!call || call->op != abcd::native::Op::kCall || !call->register_call ||
+        call->left != reg || call->bits != 64)
+      ++failures;
+  }
+  if (!Rejects(0xd63f0001u, 0)) ++failures;
   if (!Rejects(0x94000000u, 2)) ++failures;
   // Unaligned instruction addresses are rejected for every branch form.
   if (!Rejects(EncodeB(4), 2)) ++failures;

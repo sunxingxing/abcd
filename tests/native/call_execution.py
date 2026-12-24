@@ -86,9 +86,24 @@ ldr x30,[sp],#16
 ret""",
     }
     # Both declaration orders exercise cold and previously summarized targets.
-    for i, order in enumerate((list(bodies), list(reversed(bodies)))):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 2):
         name = f"calls{i}"
-        link(name, start+"".join(cli.function(k, bodies[k]) for k in order))
+        selected = bodies.copy()
+        if i >= 2:
+            # Two independent definitions agree at the merge. Read x30 as
+            # the second target before BLR overwrites it with the return PC.
+            selected["outer"] = selected["outer"].replace("bl middle", """cbz x1,2f
+adr x8,middle
+mov x9,x8
+b 3f
+2:
+adrp x9,middle
+add x9,x9,:lo12:middle
+3:
+blr x9""", 1).replace("bl middle", "adr x30,middle\nblr x30")
+            selected["middle"] = selected["middle"].replace(
+                "bl worker", "adr x10,worker+4\nsub x10,x10,#4\nmov x4,#3\n4: sub x4,x4,#1\ncbnz x4,4b\nblr x10")
+        link(name, start+"".join(cli.function(k, selected[k]) for k in order))
         output = name+"-out"
         rows = cli.export(name, output)
         assert [r["symbol"] for r in rows] == order
@@ -122,7 +137,7 @@ int main() {
         cli.call(sys.argv[2],"host.o","-o","host")
         actual = subprocess.check_output([cli.root/"host"],cwd=cli.root)
         assert actual == expected, (order,actual.hex(),expected.hex())
-    print("Direct call QEMU differential: 2 layouts, repeated nested calls, registers and stack")
+    print("Direct and register call QEMU differential: 2 layouts each, repeated nested calls, registers and stack")
 
 
 def relative_addresses():
@@ -505,7 +520,7 @@ def packed_images(big):
     print(name, "RELR vs RELA, 131 relative pointers and", len(cases), "refusal paths")
 
 
-def dynamic_images():
+def dynamic_images(register_call=False):
     # The guest reports its runtime anchor separately from the computed PCs.
     program = """.text
 .global _start
@@ -543,6 +558,8 @@ inner:
 .balign 8
 .quad inner
 """
+    if register_call:
+        program = program.replace("bl inner", "blr x0")
     cli.assemble("rebased",program)
     cli.call("aarch64-linux-gnu-ld","-pie","--no-dynamic-linker","--no-relax","rebased.o","-o","pie")
     cli.call("aarch64-linux-gnu-ld","-shared","--no-relax","rebased.o","-o","shared")
@@ -636,7 +653,7 @@ int main(int argc,char** argv){
     entries={r["symbol"]:r for r in cli.export("mixed","mixed-out",3)}
     assert "source" in entries["outer"] and "source" in entries["inner"],entries
     assert entries["importer"]["refused"]=="unresolved_call_target",entries
-    print("Dynamic images: PIE guest, 3 runtime anchors, DSO, isolated PLT and 8 refusal paths")
+    print("BLR" if register_call else "BL", "dynamic images: PIE guest, 3 runtime anchors, DSO, isolated PLT and 8 refusal paths")
 
 
 def relocation_boundaries():
@@ -654,6 +671,7 @@ def relocation_boundaries():
                caller("two_calls","bl local_target\nbl local_target") +
                caller("placeholder",fix+".inst 0x97ffffff"))
     tails = {
+        "wrong_register": (fix+"blr x8", "invalid_call_fixup"),
         "wrong_link": (fix+".inst 0x14000000", "invalid_call_fixup"),
         "wrong_jump": (fix.replace("CALL26","JUMP26")+".inst 0x94000000", "invalid_call_fixup"),
         "dirty_stack": ("sub sp,sp,#16\nb local_target", "unbalanced_stack"),
@@ -689,7 +707,7 @@ local_target:
         source = (cli.root/"relocations-out"/entries[name]["source"]).read_text()
         assert source.count("s.require_direct_call(")==count
         assert source.count(entries["local_target"]["id"]+"(s);")==count
-    print("CALL26 boundaries: 7 refusals and 2 resolved callers")
+    print("CALL26 boundaries: immediate and register opcode checks, 2 resolved callers")
 
 
 def refusals():
@@ -714,6 +732,20 @@ def refusals():
         "link": ("bl leaf\nret", "ret"),
         "bad_leaf": ("str x30,[sp,#-16]!\nbl leaf\nldr x30,[sp],#16\nret", "br x0"),
     }
+    unknown = {
+        "unbound": "blr x8",
+        "alias_write": "adr x8,leaf\nmov w8,w0\nblr x8",
+        "merge": "adr x8,leaf\ncbz x0,1f\nadr x8,caller\n1: blr x8",
+        "loop_loss": "adr x8,leaf\n1: blr x8\ncbnz x0,1b",
+        "call_loss": "adr x8,leaf\nbl leaf\nblr x8",
+        "pair_loss": "adr x8,leaf\nldp x7,x8,[x0]\nblr x8",
+        "base_loss": "adr x8,leaf\nldr x7,[x8],#8\nblr x8",
+        "status_loss": "adr x8,leaf\nstxr w8,x1,[x0]\nblr x8",
+    }
+    for key, body in unknown.items():
+        cases[key] = (safe.replace("bl leaf", body), "ret")
+    cases["register_interior"] = (safe.replace("bl leaf","adr x8,leaf+4\nblr x8"), "nop\nret")
+    cases["register_cycle"] = (safe.replace("bl leaf","adr x8,caller\nblr x8"), "ret")
     program = ".text\n.global _start\n_start:\nret\n"
     for key, (caller, leaf) in cases.items():
         for role, body in (("caller",caller),("leaf",leaf)):
@@ -731,6 +763,10 @@ def refusals():
     for key in cases:
         entry = by_name[key+"_caller"]
         assert "refused" in entry and "source" not in entry, entry
+    for key in unknown:
+        assert by_name[key+"_caller"]["refused"] == "unproven_register_target", by_name[key+"_caller"]
+    assert by_name["register_cycle_caller"]["refused"] == "unproven_callee"
+    assert by_name["register_interior_caller"]["refused"] == "unresolved_call_target"
     assert by_name["interior_caller"]["refused"] == "unresolved_call_target"
     assert by_name["lostindex_caller"]["refused"] == "unproven_stack_index"
     assert by_name["indexed_caller"]["refused"] == "unproven_callee"
@@ -762,6 +798,10 @@ if __name__ == "__main__":
         relocatable(False, True)
         relocatable(True, True)
         dynamic_images()
+        with tempfile.TemporaryDirectory(dir=work) as indirect:
+            cli.root = Path(indirect)
+            dynamic_images(True)
+        cli.root = Path(work)
         dynamic_symbols()
         packed_images(False)
         packed_images(True)

@@ -48,7 +48,8 @@ std::optional<Failure> DecodeFlow(
     if (auto* failure = std::get_if<Failure>(&decoded)) return *failure;
     auto& o = point.operation.emplace(std::get<Operation>(decoded));
     if ((point.fixup == Point::Fixup::kTail && o.op != Op::kBranch) ||
-        (point.fixup == Point::Fixup::kCall && o.op != Op::kCall))
+        (point.fixup == Point::Fixup::kCall &&
+         (o.op != Op::kCall || o.register_call)))
       return Failure{at, "invalid_call_fixup", artifact::Stage::kControl};
     if (o.op == Op::kRelativeAddress || o.op == Op::kRelativeLoad) {
       if (o.distance >= 64)
@@ -73,7 +74,10 @@ std::optional<Failure> DecodeFlow(
     ++flow.instructions;
     if (o.memory.stack && o.memory.Indexed() && o.right < 32)
       flow.stack_indices |= std::uint32_t{1} << o.right;
-    if (o.op == Op::kCall) flow.calls.push_back(i);
+    if (o.op == Op::kCall) {
+      flow.calls.push_back(i);
+      flow.has_register_calls |= o.register_call;
+    }
     if (o.op == Op::kReturn) {
       has_exit = true;
       continue;
