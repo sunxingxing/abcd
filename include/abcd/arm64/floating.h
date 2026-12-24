@@ -85,6 +85,12 @@ struct ScalarFloat {
     if (distance >= 64) return value != 0;
     return (value >> distance) | ((value << (64 - distance)) != 0);
   }
+  static bool RoundUp(unsigned mode, bool negative, Word tail, Word retained) {
+    if (!tail) return false;
+    if (mode == 0) return tail > 4 || (tail == 4 && (retained & 1));
+    if (mode == 4) return tail >= 4;
+    return (mode == 1 && !negative) || (mode == 2 && negative);
+  }
   // The leading bit is at fraction+3. Keep guard, round and sticky until
   // after denormalization, so tiny results are rounded only once.
   template <class State>
@@ -105,8 +111,7 @@ struct ScalarFloat {
     }
     const Word tail = extended & 7;
     Word rounded = extended >> 3;
-    if (mode == 0 ? tail > 4 || (tail == 4 && (rounded & 1)) : away && tail)
-      ++rounded;
+    if (RoundUp(mode, polarity, tail, rounded)) ++rounded;
     if (rounded == 2 * unit) {
       rounded = unit;
       ++exponent;
@@ -157,6 +162,62 @@ struct ScalarFloat {
         (mode == 4 && tail >= halfway) || (mode == 1 && !polarity) ||
         (mode == 2 && polarity);
     return increment ? base + step : base;
+  }
+
+  template <unsigned Width, bool Unsigned, class State>
+  static Word FromInteger(State& s, Word value, unsigned scale) {
+    static_assert(Width == 32 || Width == 64);
+    constexpr Word mask = ~Word{0} >> (64 - Width);
+    value &= mask;
+    if (!value) return 0;
+    const bool negative = !Unsigned && (value >> (Width - 1));
+    if (negative) value = (-value) & mask;
+    const int leading = 63 - std::countl_zero(value);
+    const int offset = leading - int(fraction + 3);
+    const Word extended =
+        offset > 0 ? ShiftSticky(value, offset) : value << -offset;
+    return Pack(s, negative ? sign : 0, leading - int(scale), extended);
+  }
+
+  template <unsigned Width, bool Unsigned, class State>
+  static Word ToInteger(State& s, Word value, unsigned scale, unsigned mode) {
+    static_assert(Width == 32 || Width == 64);
+    constexpr Word mask = ~Word{0} >> (64 - Width);
+    constexpr Word minimum_bits = Unsigned ? 0 : Word{1} << (Width - 1);
+    constexpr Word maximum_bits = mask ^ minimum_bits;
+    value = Unpack(s, value);
+    if (!(value & magnitude)) return 0;
+    const bool negative = value & sign;
+    const Word limit = negative ? minimum_bits : maximum_bits;
+    // Saturation reports invalid instead of inexact. A negative unsigned
+    // input can still round to zero, so check the range after rounding.
+    if ((value & infinity) == infinity) {
+      Raise(s, 1);
+      return Nan(value) ? 0 : limit;
+    }
+    const auto x = Normalize(value);
+    const int exponent = x.exponent + int(scale);
+    if (exponent >= int(Width)) {
+      Raise(s, 1);
+      return limit;
+    }
+    const int shift = exponent - int(fraction);
+    Word rounded;
+    Word tail = 0;
+    if (shift >= 0)
+      rounded = x.significand << shift;
+    else {
+      const Word extended = ShiftSticky(x.significand << 3, -shift);
+      rounded = extended >> 3;
+      tail = extended & 7;
+      if (RoundUp(mode, negative, tail, rounded)) ++rounded;
+    }
+    if (rounded > limit) {
+      Raise(s, 1);
+      return limit;
+    }
+    if (tail) Raise(s, 16);
+    return negative ? (-rounded & mask) : rounded;
   }
 
   template <unsigned From, class State>
@@ -435,6 +496,17 @@ std::uint64_t FloatAdd(State& s, std::uint64_t a, std::uint64_t b) {
 template <unsigned Bits, class State>
 std::uint64_t FloatSubtract(State& s, std::uint64_t a, std::uint64_t b) {
   return detail::ScalarFloat<Bits>::Add(s, a, b, true);
+}
+template <unsigned Bits, unsigned From, bool Unsigned, class State>
+std::uint64_t IntegerToFloat(State& s, std::uint64_t value, unsigned scale) {
+  return detail::ScalarFloat<Bits>::template FromInteger<From, Unsigned>(
+      s, value, scale);
+}
+template <unsigned Bits, unsigned From, bool Unsigned, class State>
+std::uint64_t FloatToInteger(State& s, std::uint64_t value, unsigned scale,
+                             unsigned mode) {
+  return detail::ScalarFloat<From>::template ToInteger<Bits, Unsigned>(
+      s, value, scale, mode);
 }
 template <unsigned Bits, unsigned Range, class State>
 std::uint64_t FloatRound(State& s, std::uint64_t value, unsigned mode,

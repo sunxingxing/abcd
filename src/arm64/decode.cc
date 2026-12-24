@@ -332,6 +332,35 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     }
     return op;
   }
+  // Integer and fixed-point conversions share the same register views.
+  // Only round-toward-zero is defined for a fixed-point destination.
+  const bool fixed = (w & 0x7f200000u) == 0x1e000000u;
+  if (type != 2 && (fixed || (w & 0x7f20fc00u) == 0x1e200000u)) {
+    const unsigned kind = m & ~1u;
+    const bool from_integer = kind == 2;
+    const bool to_integer =
+        kind == 24 ||
+        (!fixed && (kind == 0 || kind == 4 || kind == 8 || kind == 16));
+    if (from_integer || to_integer) {
+      const unsigned fractional = fixed ? 64 - ((w >> 10) & 63) : 0;
+      if (fractional > bits) return fail("reserved_fixed_scale");
+      if (type == 3 && !features.fp16) return fail("requires_fp16");
+      op.op = from_integer ? Op::kIntegerToFloat : Op::kFloatToInteger;
+      op.bits = from_integer ? scalar_bits : bits;
+      op.source_bits = from_integer ? bits : scalar_bits;
+      op.unsigned_integer = m & 1;
+      op.fractional_bits = fractional;
+      if (from_integer) {
+        op.data_view = RegisterView::kVectorLow;
+      } else {
+        op.left_view = RegisterView::kVectorLow;
+        op.rounding = kind == 4 ? native::Rounding::kNearestAway
+                                : static_cast<native::Rounding>(kind >> 3);
+        op.signal_inexact = true;
+      }
+      return op;
+    }
+  }
   // Bit transfers never route through host floating point. Keep the upper
   // lane distinct from a scalar destination, which clears the other bits.
   const auto transfer = w & 0xfffefc00u;
