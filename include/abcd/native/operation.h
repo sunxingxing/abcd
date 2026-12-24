@@ -333,6 +333,21 @@ struct Operation {
   // Memory bases and indices remain in the general register file.
   RegisterView data_view = RegisterView::kGeneral;
   RegisterView left_view = RegisterView::kGeneral;
+  LanePermutation Permutation() const {
+    using Order = LanePermutation::Order;
+    switch (op) {
+      case Op::kZip:
+        return {Order::kZip, upper_half};
+      case Op::kUnzip:
+        return {Order::kUnzip, upper_half};
+      case Op::kTranspose:
+        return {Order::kTranspose, upper_half};
+      case Op::kExtractBytes:
+        return {Order::kExtract, distance};
+      default:
+        return {};
+    }
+  }
   bool GeneralData() const { return data_view == RegisterView::kGeneral; }
   std::uint64_t value = 0;
   Shift shift = Shift::kLeft;

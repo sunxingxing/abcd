@@ -217,6 +217,35 @@ void TestRegisterExitEdges() {
   }
 }
 
+void TestPermutationShape() {
+  constexpr native::RegisterRoles roles{30, 18, 19, 29, 31, 32, 29};
+  native::Flow flow;
+  flow.graph.resize(4);
+  flow.calls = {2};
+  flow.graph[0].operation = native::Operation{Op::kConstant, 64, 1};
+  auto& shuffle = flow.graph[1].operation.emplace(Op::kExtractBytes, 128);
+  shuffle.data_view = shuffle.left_view = native::RegisterView::kVectorFull;
+  auto& call = flow.graph[2].operation.emplace(Op::kCall, 64, 0, 1);
+  call.register_target = true;
+  flow.graph[3].operation = native::Operation{Op::kReturn, 64};
+  auto proved = [&] {
+    return !native::ProveRegisterReads(flow, roles, native::CallDomain{0, true})
+                .reads.empty();
+  };
+  CHECK(!proved());
+  shuffle.element_bits = 8;
+  CHECK(proved());
+  shuffle.distance = 16;
+  CHECK(!proved());
+  shuffle.distance = 15;
+  shuffle.dst = 32;
+  CHECK(!proved());
+  shuffle.dst = 31;
+  CHECK(proved());
+  shuffle.bits = 256;
+  CHECK(!proved());
+}
+
 void TestDataRanges() {
   const auto decoder = *arm64::SelectDecoder("arm64");
   // Both words encode RET. Data ownership must win over a valid encoding.
@@ -881,6 +910,7 @@ int main() {
   TestSharedReturnPath();
   TestJoinOwnership();
   TestRegisterExitEdges();
+  TestPermutationShape();
   TestDataRanges();
   TestChecksums();
   TestMatrixOperands();
