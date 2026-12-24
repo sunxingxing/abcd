@@ -620,12 +620,46 @@ void TestScalarBitDemand() {
         const auto expected = (changed & mask.value) ? 2u : 0u;
         const auto direct = native::PlanScalarLocals(linear, roles, abi::Aapcs64::scalar);
         const auto joined = native::PlanScalarJoins(flow, roles, abi::Aapcs64::scalar);
+        // The 64-bit test operand is a local, both returned constants are narrow.
+        CHECK(joined.result_storage_bits == 32);
         for (const auto* plan : {&direct, &joined}) {
           CHECK(plan->interface_facts.inputs == 2);
           CHECK(plan->interface_facts.wide_inputs == expected);
         }
       }
     }
+  }
+}
+
+void TestLiveScalarRequirements() {
+  native::Flow flow;
+  flow.graph.resize(5);
+  flow.leaders = 3;
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kZero, 32, 0, 1);
+  p[0].target = 3;
+  p[1].leader = 1;
+  p[2].operation.emplace(Op::kBranch, 64);
+  p[2].target = 3;
+  p[3].leader = 2;
+  p[4].operation.emplace(Op::kReturn, 64);
+  auto project = [&] {
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+  };
+  for (auto kind : {Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert,
+                    Op::kSelectNegate, Op::kAddCarry, Op::kSubCarry}) {
+    p[1].operation.emplace(kind, 64, 0, 9, 1);
+    p[3].operation.emplace(Op::kConstant, 32, 0);
+    const auto plan = project();
+    CHECK(plan.bindings.size() == p.size() && plan.bindings[1].dead);
+    CHECK(plan.interface_facts.inputs == 2 && !plan.interface_facts.wide_inputs);
+    CHECK(plan.interface_facts.result_bits == 32 && plan.result_storage_bits == 32);
+    p[1].operation->flags = true;
+    CHECK(!project().interface_facts.result_bits);
+    p[1].operation->flags = false;
+    p[1].operation->left = 1;
+    p[3].operation.emplace(Op::kAdd, 32, 0, 0, 1);
+    CHECK(!project().interface_facts.result_bits);
   }
 }
 
@@ -2029,6 +2063,7 @@ int main() {
   TestScalarRuns();
   TestScalarInterface();
   TestScalarBitDemand();
+  TestLiveScalarRequirements();
   TestScalarTailContract();
   TestJoinedBindings();
   TestPermutationShape();

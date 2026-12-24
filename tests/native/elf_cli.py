@@ -616,6 +616,13 @@ def compare_integer_execution():
         "add x0,x1,#1\ncbz w1,1f\nmov w0,#7\n1: nop": ([(1,64)],64),
         "add x0,x1,#1\ncbz w0,1f\nmov w0,#7\nret\n1: mov w0,#8": ([(1,32)],32),
     }
+    # A private wide predicate has independent storage from the returned word.
+    narrow_result = "add x0,x1,#1\ntbz x0,#63,1f\nmov w0,#7\nret\n1: mov w0,#8"
+    layouts.append((narrow_result, ("u32 result;", "u64 value1;"), ("u64 result",)))
+    for op in ("csel", "csinc", "csinv", "csneg", "adc", "sbc"):
+        suffix = ",ne" if op.startswith("cs") else ""
+        body = f"cbz w1,1f\n{op} x0,x9,x1{suffix}\n1: mov w0,#8"
+        unused[body] = ([(1,32)],32)
     widths.update(unused)
     for tail in ("mov x0,#7", "add x0,x0,#7"):
         dead = tail.startswith("mov")
@@ -752,6 +759,11 @@ def compare_integer_execution():
         for op in ("csel", "csinc", "csinv", "csneg"):
             for cond in ("al", "nv"):
                 projections[f"{op} {reg}0,{reg}0,{reg}1,{cond}"] = ([(0,bits)],bits)
+    for body in unused:
+        if "x9" in body and "cbz w1" in body:
+            row = rows[forms.index(body)]
+            source = (root/"integer-output"/row["source"]).read_text()
+            assert "u32 result;" in source and "input9" not in source, (body, source)
     for body in conditional_aliases:
         assert "scalar_projection" not in rows[forms.index(body)], body
     for op in ("lslv", "lsrv", "asrv", "rorv"):
