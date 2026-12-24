@@ -68,11 +68,48 @@ class Coverage(unittest.TestCase):
         matrix.report(rows, reserved, {name: {"decode": "probe"}}, set())
         self.assertEqual(rows[name]["status"], "unverified")
 
+    def test_field_matching(self):
+        group = ET.fromstring("""<iclass><regdiagram>
+          <box hibit="31"><c>1</c></box>
+          <box hibit="6" width="3" name="a"><c colspan="3"/></box>
+          <box hibit="3" width="3" name="b"><c colspan="3"/></box>
+          <box hibit="0" constraint="!= 0"><c/></box>
+        </regdiagram></iclass>""")
+        form = ET.fromstring("""<encoding bitdiffs="!(a == 010 &amp;&amp; b IN {00x, 101})">
+          <box hibit="30"><c>0</c></box></encoding>""")
+        mask, value, excluded = matrix.pattern(group, form)
+        self.assertEqual((mask, value), (0xc0000000, 0x80000000))
+        for word in range(128):
+            conflict = any(word & m == bits for m, bits in excluded)
+            self.assertEqual(conflict, not word & 1 or
+                             (word >> 4 == 2 and (word >> 1) & 7 in (0, 1, 5)))
+
+    def test_no_credit_for_collision_or_missing(self):
+        probes = [{"word": word, "probe": str(word), "disabled": None, "executions": 2}
+                  for word in (1, 2, 3)]
+        patterns = {"A": (3, 1, ()), "B": (3, 1, ()), "C": (3, 2, ())}
+        rows = {name: {} for name in patterns}
+        with patch.object(matrix, "PROBES", {"object": "test"}), \
+                patch.object(Path, "read_text", return_value=matrix.json.dumps(probes)):
+            evidence, gaps = matrix.link_probes(rows, patterns, Path("."))
+        self.assertEqual([g["candidates"] for g in gaps], [["A", "B"], []])
+        self.assertEqual(evidence.keys() & patterns.keys(), {"C"})
+        self.assertNotIn("feature_gate", evidence["C"])
+
+    def test_stage_loss_despite_equal_totals(self):
+        def snapshot(first, second):
+            return {"sha256": "same", "forms": {
+                "A": {"evidence": {first: "test"}}, "B": {"evidence": {second: "test"}}}}
+        old = snapshot("decode", "output")
+        matrix.check_regression(old, old)
+        with self.assertRaises(ValueError):
+            matrix.check_regression(old, snapshot("output", "decode"))
+
     @patch.object(matrix.subprocess, "run")
     def test_skipped_is_not_evidence(self, run):
         for failure in ("skipped", "failure", "error"):
             result = ET.Element("testsuite")
-            for name in set(matrix.HINT.values()):
+            for name in set(matrix.HINT.values()) | set(matrix.PROBES.values()):
                 case = ET.SubElement(result, "testcase", name=name, status="run")
             ET.SubElement(case, failure)
             with patch.object(matrix.ET, "parse", return_value=result), self.assertRaises(ValueError):

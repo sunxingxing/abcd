@@ -3,6 +3,7 @@
 """Generate and link all ELF inputs locally. Never load system objects as fixtures."""
 import json
 import operator
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -33,6 +34,40 @@ def export(path, output, rc=0, profile=None):
     manifest = json.loads((root / output / "manifest.json").read_text())
     assert result["written"] == sum("source" in row for row in manifest["entries"])
     return manifest["entries"]
+
+
+def record_differential(obj, rows, baseline, executions):
+    """Join the executed probes to assembler words without trusting abcd offsets."""
+    output = os.environ.get("ABCD_ARM64_EVIDENCE")
+    if not output:
+        return
+    if not __debug__:
+        raise RuntimeError("coverage requires enabled test assertions")
+    assert executions > 0 and len(rows) == len(baseline)
+    call("aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", obj, "words.bin")
+    text = (root/"words.bin").read_bytes()
+    symbols = {}
+    for line in call("aarch64-linux-gnu-nm", "-S", "--defined-only", obj).splitlines():
+        parts = line.split()
+        if len(parts) == 4 and parts[2] == "T":
+            offset, size, _, name = parts
+            assert name not in symbols
+            symbols[name] = int(offset, 16), int(size, 16)
+    cases = []
+    for row, off in zip(rows, baseline):
+        name = row["symbol"]
+        assert name == off["symbol"] and "source" in row
+        start, size = symbols.pop(name)
+        # Longer programs may contain dead code or overwrite a result.
+        if size != 8:
+            continue
+        word, end = struct.unpack_from("<II", text, start)
+        assert end == 0xd65f03c0
+        cases.append(dict(word=word, probe=name, executions=executions,
+                          disabled=off.get("refused")))
+    assert cases and not symbols
+    with (Path(output)/(obj + ".json")).open("x") as stream:
+        json.dump(cases, stream)
 
 
 def compare_operand_branches():
@@ -504,6 +539,7 @@ template<class T> void sub_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,T
     for offset in range(0, size, 16):
         i, j = divmod(offset//16, len(vectors))
         assert expected[offset:offset+16] == actual[offset:offset+16], (forms[i], vectors[j])
+    record_differential("integer.o", rows, baseline, len(vectors))
     print("QEMU integer differential:", len(forms), "forms,", size//16, "register and NZCV pairs")
 
 

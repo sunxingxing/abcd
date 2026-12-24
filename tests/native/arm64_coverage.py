@@ -6,6 +6,8 @@ import argparse
 from collections import Counter, defaultdict
 import hashlib
 import json
+import os
+import re
 from pathlib import Path
 import subprocess
 import tarfile
@@ -30,7 +32,59 @@ def require(condition, detail):
         raise ValueError(detail)
 
 
-def catalog(documents):
+PROBES = {"integer.o": "native_elf_cli_test", "packed.o": "native_vector_execution_test"}
+
+
+def field_bits(box, digits):
+    require(len(digits) == int(box.get("width", 1)), digits)
+    shift = int(box.attrib["hibit"]) + 1 - len(digits)
+    return (int("".join("0" if c == "x" else "1" for c in digits), 2) << shift,
+            int(digits.replace("x", "0"), 2) << shift)
+
+
+def exclusions(diagram, form):
+    for box in diagram.findall("box") + form.findall("box"):
+        constraint = re.fullmatch(r"!= ([01x]+)", box.get("constraint", ""))
+        if constraint:
+            yield field_bits(box, constraint[1])
+    # A negated conjunction excludes each joint pattern, not each field.
+    joint = re.fullmatch(r"!\((\w+) == ([01x]+) && (\w+) IN \{([01x]+(?:, [01x]+)*)\}\)",
+                         form.get("bitdiffs", ""))
+    if joint:
+        fields = {box.get("name"): box for box in diagram.findall("box")}
+        mask, bits = field_bits(fields[joint[1]], joint[2])
+        for digits in joint[4].split(", "):
+            other, value = field_bits(fields[joint[3]], digits)
+            require(not mask & other, form.get("name"))
+            yield mask | other, bits | value
+
+
+def pattern(group, form):
+    # Fixed fields shared by an instruction class plus its encoding selectors.
+    # Uninterpreted field constraints stay wildcarded. This can lose a match
+    # to ambiguity, but cannot turn an ambiguous word into a unique hit.
+    mask = value = 0
+    diagram = group.find("regdiagram")
+    require(diagram is not None, form.get("name"))
+    for box in diagram.findall("box") + form.findall("box"):
+        high = int(box.attrib["hibit"])
+        pos = high + 1
+        for cell in box:
+            width = int(cell.get("colspan", 1))
+            pos -= width
+            require(0 <= pos <= high < 32, "invalid field")
+            if cell.text not in ("0", "1"):
+                continue
+            require(width == 1, "unexpected fixed field")
+            bit = int(cell.text) << pos
+            require(not ((value ^ bit) & mask & (1 << pos)), form.get("name"))
+            mask |= 1 << pos
+            value |= bit
+        require(pos == high + 1 - int(box.get("width", 1)), "field width")
+    return mask, value, tuple(exclusions(diagram, form))
+
+
+def catalog(documents, patterns=None):
     rows, aliases, index = {}, {}, {}
     multiplicity = Counter()
     reserved = set()
@@ -61,6 +115,8 @@ def catalog(documents):
                     require(link is not None, name)
                     aliases[name] = link.attrib["href"]
                     continue
+                if patterns is not None:
+                    patterns[name] = pattern(group, form)
                 fields = {d.attrib["key"]: d.attrib["value"]
                           for d in form.findall("docvars/docvar")}
                 variants = (group.findall("arch_variants/arch_variant") +
@@ -82,7 +138,7 @@ def catalog(documents):
     return rows, reserved
 
 
-def load_spec(path):
+def load_spec(path, patterns=None):
     with path.open("rb") as stream:
         digest = hashlib.sha256()
         for part in iter(lambda: stream.read(1024 * 1024), b""):
@@ -90,10 +146,10 @@ def load_spec(path):
         require(digest.hexdigest() == DIGEST, "unexpected Arm release or file digest")
         stream.seek(0)
         with tarfile.open(fileobj=stream, mode="r|gz") as archive:
-            rows, reserved = catalog(
+            rows, reserved = catalog((
                 (member.name[len(PREFIX):], ET.parse(archive.extractfile(member)).getroot())
                 for member in archive if member.isfile() and
-                member.name.startswith(PREFIX) and member.name.endswith(".xml"))
+                member.name.startswith(PREFIX) and member.name.endswith(".xml")), patterns)
     counts = len(rows), sum(len(r["aliases"]) for r in rows.values()), len(reserved)
     require(counts == (4331, 291, 792), counts)
     return rows, sorted(reserved)
@@ -120,11 +176,59 @@ def report(rows, reserved, evidence, passed):
                 unallocated=reserved)
 
 
+def link_probes(rows, patterns, directory):
+    by_mask = defaultdict(lambda: defaultdict(list))
+    for name, (mask, value, _) in patterns.items():
+        by_mask[mask][value].append(name)
+    evidence = {name: dict(stages) for name, stages in EVIDENCE.items()}
+    unmatched = []
+    for obj, test in PROBES.items():
+        cases = json.loads((directory / (obj + ".json")).read_text())
+        require(cases, obj)
+        seen = set()
+        for case in cases:
+            word = case["word"]
+            require(0 <= word < 2**32 and case["executions"] > 0, case)
+            require(case["probe"] not in seen, case)
+            seen.add(case["probe"])
+            candidates = [name for mask, values in by_mask.items()
+                          for name in values.get(word & mask, ())
+                          if not any(word & excluded == bits
+                                     for excluded, bits in patterns[name][2])]
+            if len(candidates) != 1:
+                unmatched.append(dict(case, test=test, candidates=candidates))
+                continue
+            name = candidates[0]
+            rows[name].setdefault("probes", []).append(dict(case, test=test))
+            stages = evidence.setdefault(name, {})
+            for stage in ("decode", "lift", "output", "execution"):
+                stages.setdefault(stage, test)
+            if case["disabled"]:
+                require(case["disabled"].startswith("requires_"), case)
+                stages.setdefault("feature_gate", test)
+    return evidence, unmatched
+
+
+def check_regression(previous, current):
+    require(previous["sha256"] == current["sha256"], "different Arm release")
+    require(previous["forms"].keys() == current["forms"].keys(), "different inventory")
+    lost = {}
+    for name, old in previous["forms"].items():
+        new = current["forms"][name]
+        missing = old["evidence"].keys() - new["evidence"].keys()
+        if missing:
+            lost[name] = sorted(missing)
+    require(not lost, f"lost stage evidence: {lost}")
+
+
 def measure(build, result):
     requested = {test for stages in EVIDENCE.values() for test in stages.values()}
-    subprocess.run(["ctest", "--test-dir", str(build), "--no-tests=error",
+    requested.update(PROBES.values())
+    subprocess.run(["ctest", "-j2", "--test-dir", str(build), "--no-tests=error",
                     "--output-on-failure", "--output-junit", str(result.resolve()),
-                    "-R", "^(" + "|".join(sorted(requested)) + ")$"], check=True)
+                    "-R", "^(" + "|".join(sorted(requested)) + ")$"], check=True,
+                   env=dict(os.environ, ABCD_ARM64_EVIDENCE=str(result.resolve().parent),
+                            PYTHONOPTIMIZE="0"))
     tests = ET.parse(result).findall(".//testcase")
     passed = {t.attrib["name"] for t in tests if t.get("status") == "run"
               and all(t.find(tag) is None for tag in ("failure", "skipped", "error"))}
@@ -137,13 +241,22 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--build", type=Path, help="run linked tests for evidence")
+    parser.add_argument("--baseline", type=Path, help="reject per-form evidence loss")
     args = parser.parse_args()
-    rows, reserved = load_spec(args.archive)
+    patterns = {}
+    rows, reserved = load_spec(args.archive, patterns)
     require(args.output.resolve() != args.archive.resolve(), "archive is read-only")
-    passed = set()
+    passed, evidence, unmatched = set(), EVIDENCE, []
     if args.build:
         with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
             passed = measure(args.build, Path(tmp) / "results.xml")
-    data = report(rows, reserved, EVIDENCE, passed)
-    args.output.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf8")
+            evidence, unmatched = link_probes(rows, patterns, Path(tmp))
+    data = report(rows, reserved, evidence, passed)
+    data["unmatched_probes"] = unmatched
+    if args.baseline:
+        check_regression(json.loads(args.baseline.read_text(encoding="utf8")), data)
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
+        staged = Path(tmp) / "matrix.json"
+        staged.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf8")
+        staged.replace(args.output)
     print(len(rows), "canonical forms", Counter(r["status"] for r in rows.values()))
