@@ -17,8 +17,8 @@ enum class Op {
   kAdjustStack,
   kStackAddress,
   kReturn,
-  // During decode only. Align PC by clearing distance low bits before
-  // adding the signed byte displacement. Resolve before ABI analysis.
+  // Align PC by clearing distance low bits before adding the displacement.
+  // An unfixed address remains symbolic and cannot establish a constant.
   kRelativeAddress,
   kRelativeLoad,
   kConstant,
@@ -86,7 +86,7 @@ enum class AddressMode : std::uint8_t {
   kPreIndex,
   kPostIndex,
   kRegisterOffset,
-  kLiteral  // Resolved absolute address in Operation::value.
+  kLiteral  // PC-relative load, possibly resolved to an absolute address.
 };
 struct MemoryAccess {
   std::uint8_t bits = 0;  // Per element, independent of the destination width.
@@ -104,6 +104,9 @@ struct Operation {
   unsigned bits;
   unsigned dst = 0, left = 0, right = 0, extra = 0;
   bool immediate = false, flags = false;
+  // When set, value identifies the containing function whose loaded entry
+  // supplies PC. Never use this ID as a literal address or register fact.
+  bool symbolic_pc = false;
   std::uint64_t value = 0;
   Shift shift = Shift::kLeft;
   unsigned distance = 0;

@@ -226,7 +226,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   if (op.op == Op::kCall) {
     // The callee summary guarantees balanced stack, private writes and
     // preserved registers. The call itself replaces the link register.
-    if (!op.value) return "unresolved_call";
+    if (!op.symbolic_pc && !op.value) return "unresolved_call";
     if (state.offset > 0 || state.offset % 16 ||
         (state.slots && !state.slots->origins.empty() &&
          (state.slots->origins.begin()->first < state.offset ||

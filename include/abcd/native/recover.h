@@ -4,6 +4,7 @@
 #pragma once
 #include <atomic>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "abcd/native/operation.h"
@@ -16,9 +17,13 @@ struct Flow {
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };
-std::optional<Failure> DecodeFlow(
-    artifact::Bytes code, Decoder decode, Flow& flow,
-    std::optional<artifact::VirtualAddress> base = {});
+struct FunctionBase {
+  std::size_t index;
+};
+using CodeBase =
+    std::variant<std::monostate, artifact::VirtualAddress, FunctionBase>;
+std::optional<Failure> DecodeFlow(artifact::Bytes code, Decoder decode,
+                                  Flow& flow, CodeBase base = {});
 
 namespace detail {
 template <class Policy>
@@ -99,13 +104,16 @@ class CallIndex {
   Result Recover(std::size_t index) const;
 
  private:
+  // Domain zero denotes fixed virtual addresses. Section IDs are nonzero.
+  using Location = std::pair<std::uint32_t, std::uint64_t>;
   struct AddressEntry {
-    std::uint64_t start;
+    Location location;
     std::size_t index;
     bool ambiguous = false;
   };
   enum class Summary : unsigned char { kUnknown, kPrivate, kUnproven };
   std::span<const artifact::Function> functions_;
+  bool fixed_;
   Target target_;
   Solver solve_;
   std::vector<AddressEntry> addresses_;
