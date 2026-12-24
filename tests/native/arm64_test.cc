@@ -1033,6 +1033,26 @@ void TestUnprivilegedTransfers() {
     CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
 }
 
+void TestHalfDot() {
+  const auto decode = *arm64::SelectDecoder("arm64+f16f32dot");
+  const auto prior = *arm64::SelectDecoder("arm64+fp16+bf16");
+  CHECK(!arm64::SelectDecoder("arm64+f16f32dot+f16f32dot"));
+  for (auto base : {0x0e9ffc20u, 0x4e9ffc20u, 0x0f5f9020u, 0x4f5f9020u}) {
+    const bool indexed = base & (1u << 24);
+    for (unsigned i = 0; i < (indexed ? 4u : 1u); ++i) {
+      const auto word = base | ((i & 1) << 21) | ((i & 2) << 10);
+      CHECK(std::get<native::Failure>(prior(word, 0)).reason == "requires_f16f32dot");
+      const auto decoded = decode(word, 0);
+      const auto& op = std::get<native::Operation>(decoded);
+      CHECK(op.op == native::Op::kHalfDotProduct);
+      CHECK(op.bits == (word & (1u << 30) ? 128u : 64u));
+      CHECK(op.input_element_bits == 16 && op.element_bits == 32);
+      CHECK(op.extra == op.dst && op.right == 31 && op.left == 1);
+      CHECK(op.indexed_right == indexed && op.source_lane == i);
+    }
+  }
+}
+
 void TestBFloatDot() {
   const auto decode = *arm64::SelectDecoder("arm64+bf16");
   const auto prior = *arm64::SelectDecoder("arm64+dotprod+i8mm");
@@ -1918,6 +1938,7 @@ int main() {
   TestPrefetch();
   TestMixedScalarConversions();
   TestUnprivilegedTransfers();
+  TestHalfDot();
   TestBFloatDot();
   TestBFloatProducts();
   TestBFloatConversions();

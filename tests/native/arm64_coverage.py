@@ -123,6 +123,7 @@ PROBES = {
     "integer.o.le": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
     "absolute.o.le": "native_vector_execution_test",
+    "half_dot.o.le": "native_vector_execution_test",
     "bfloat.o.le": "native_vector_execution_test",
     "lookup.o.le": "native_vector_execution_test",
     "packed.o.le": "native_vector_execution_test",
@@ -289,6 +290,7 @@ def report(rows, reserved, evidence, passed):
 
 
 REFERENCE_SEQUENCES = {
+    "half_dot.o.le": "FEAT_F16F32DOT",
     "mixed.o.le": "FEAT_FPRCVT",
     "lookup.o.le": "FEAT_AdvSIMD && FEAT_LUT",
     "absolute.o.le": "FEAT_AdvSIMD && FEAT_FAMINMAX",
@@ -422,6 +424,26 @@ def check_bfloat(rows):
                     ("BF16 operands, gate or samples", name, probe))
             required.remove(word)
         require(not required, ("BF16 missing cases", name, required))
+
+
+def check_half_dot(rows):
+    names = {"FDOT_asimdelem_FP16FP32": True, "FDOT_asimdsame2_FP16FP32": False}
+    require({name for name, row in rows.items() if row["features"] == "FEAT_F16F32DOT"}
+            == names.keys(), "FDOT inventory")
+    for name, indexed in names.items():
+        required = {(q, lane, dst) for q in range(2) for lane in range(4 if indexed else 1)
+                    for dst in range(3)}
+        for probe in rows[name].get("probes", []):
+            if probe["oracle"] != "qemu_sequence":
+                continue
+            word = probe["word"]
+            lane = ((word >> 10 & 2) | (word >> 21 & 1)) if indexed else 0
+            key = (word >> 30 & 1, lane, word & 31)
+            require(key in required and (word >> 5 & 31, word >> 16 & 31) == (1, 2)
+                    and probe["disabled"] == "requires_f16f32dot" and probe["executions"] == 256,
+                    ("FDOT operands, gate or samples", name, probe))
+            required.remove(key)
+        require(not required, ("FDOT missing cases", name, required))
 
 
 def check_absolute_extrema(rows):
@@ -596,6 +618,7 @@ if __name__ == "__main__":
             check_unprivileged_transfers(rows)
             check_floating_atomics(rows)
             check_packed_lookup(rows)
+            check_half_dot(rows)
             check_absolute_extrema(rows)
             check_bfloat(rows)
             check_atomic_pairs(rows)
