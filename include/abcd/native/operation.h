@@ -132,6 +132,8 @@ enum class Op {
   kSaturatingNegate,
   kMixedSaturatingAdd,
   kSaturatingDoubleMultiplyHigh,
+  kRoundedDoubleMultiplyAddHigh,
+  kRoundedDoubleMultiplySubHigh,
   kSaturatingDoubleMultiply,
   kSaturatingDoubleMultiplyAdd,
   kSaturatingDoubleMultiplySub,

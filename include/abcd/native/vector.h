@@ -445,20 +445,26 @@ std::uint64_t SignedSaturatingSum(std::uint64_t a, std::uint64_t b,
   return value;
 }
 
-// Only minimum times minimum overflows a signed doubled product. Handle
-// it before rounding or accumulation, even if the final sum fits.
-template <unsigned Input, bool Round, class Notify>
+// Cancel the factor of two against the shift before multiplying. A
+// 32-bit signed product and its rounding bias then fit in int64_t.
+// Subtraction negates the product BEFORE rounding. An integral accumulator
+// can be added after shifting, but saturation must remain the final step.
+template <unsigned Input, bool Round, bool Subtract = false, class Notify>
 std::uint64_t DoubleMultiplyHigh(std::uint64_t a, std::uint64_t b,
-                                 Notify notify) {
+                                 Notify notify, std::uint64_t accumulator = 0) {
   static_assert(Input == 16 || Input == 32);
-  constexpr auto sign = std::uint64_t{1} << (Input - 1);
-  if (a == sign && b == sign) {
+  constexpr auto sign = std::int64_t{1} << (Input - 1);
+  const auto as_signed = [](std::uint64_t lane) {
+    return static_cast<std::int64_t>(detail::ExtendLane<Input, false>(lane));
+  };
+  const auto product = as_signed(a) * as_signed(b);
+  const auto biased = (Subtract ? -product : product) + (Round ? sign / 2 : 0);
+  const auto value = as_signed(accumulator) + (biased >> (Input - 1));
+  if (value >= sign || value < -sign) {
     notify();
-    return sign - 1;
+    return value < 0 ? sign : sign - 1;
   }
-  const auto product =
-      detail::ExtendLane<Input, false>(a) * detail::ExtendLane<Input, false>(b);
-  return (2 * product + (Round ? sign : 0)) >> Input;
+  return static_cast<std::uint64_t>(value) & detail::lane_mask<Input>;
 }
 
 // WidenLanes supplies sign-extended inputs. Saturate twice for an

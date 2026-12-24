@@ -248,6 +248,16 @@ string PackedExpression(const Operation& op) {
                              (op.bits == 64 ? "" : ", " + to_string(op.bits)) +
                              ">(" + reg(op.left) + ", " + notify + ")");
     }
+    case Op::kRoundedDoubleMultiplyAddHigh:
+    case Op::kRoundedDoubleMultiplySubHigh:
+      return prefix + "MapLanes<" + shape +
+             ">([&s](auto a, auto b, auto c) { return "
+             "abcd::native::DoubleMultiplyHigh<" +
+             to_string(element) +
+             (op.op == Op::kRoundedDoubleMultiplySubHigh ? ", true, true"
+                                                         : ", true") +
+             ">(a, b, [&s] { s.fpsr |= 1u << 27; }, c); }, " + sources + ", " +
+             reg(op.extra) + ");";
     case Op::kSaturatingDoubleMultiplyHigh:
       return prefix + "MapLanes<" + shape +
              ">([&s](auto a, auto b) { return "

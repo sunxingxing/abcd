@@ -498,7 +498,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kHbc = 1024,
     kCrc = 2048,
     kDotProduct = 4096,
-    kIntegerMatrix = 8192
+    kIntegerMatrix = 8192,
+    kRoundingDoubleMultiply = 16384
   };
   struct Extension {
     std::string_view name;
@@ -517,7 +518,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"hbc", kHbc},
                                       {"crc", kCrc},
                                       {"dotprod", kDotProduct},
-                                      {"i8mm", kIntegerMatrix}};
+                                      {"i8mm", kIntegerMatrix},
+                                      {"rdm", kRoundingDoubleMultiply}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
@@ -532,21 +534,23 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
   }
   return native::Decoder{
       [](std::uint32_t word, std::size_t at, std::uint64_t bits) {
-        return Decode(word, at,
-                      {.cssc = bool(bits & kCssc),
-                       .flagm = bool(bits & kFlagM),
-                       .flagm2 = bool(bits & kFlagM2),
-                       .lor = bool(bits & kLor),
-                       .rcpc = bool(bits & kRcpc),
-                       .rcpc2 = bool(bits & kRcpc2),
-                       .lse = bool(bits & kLse),
-                       .speculation_barrier = bool(bits & kSpeculationBarrier),
-                       .fp16 = bool(bits & kFp16),
-                       .frintts = bool(bits & kFrintts),
-                       .hbc = bool(bits & kHbc),
-                       .crc = bool(bits & kCrc),
-                       .dot_product = bool(bits & kDotProduct),
-                       .integer_matrix = bool(bits & kIntegerMatrix)});
+        return Decode(
+            word, at,
+            {.cssc = bool(bits & kCssc),
+             .flagm = bool(bits & kFlagM),
+             .flagm2 = bool(bits & kFlagM2),
+             .lor = bool(bits & kLor),
+             .rcpc = bool(bits & kRcpc),
+             .rcpc2 = bool(bits & kRcpc2),
+             .lse = bool(bits & kLse),
+             .speculation_barrier = bool(bits & kSpeculationBarrier),
+             .fp16 = bool(bits & kFp16),
+             .frintts = bool(bits & kFrintts),
+             .hbc = bool(bits & kHbc),
+             .crc = bool(bits & kCrc),
+             .dot_product = bool(bits & kDotProduct),
+             .integer_matrix = bool(bits & kIntegerMatrix),
+             .rounding_double_multiply = bool(bits & kRoundingDoubleMultiply)});
       },
       mask};
 }
