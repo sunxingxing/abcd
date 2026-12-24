@@ -359,6 +359,9 @@ struct Operation {
         return {};
     }
   }
+  bool DerivesFrameAddress() const {
+    return op == Op::kStackAddress && bits == 64;
+  }
   bool AdjustsStack() const {
     return op == Op::kAdjustStack || op == Op::kSetStack;
   }
@@ -448,6 +451,7 @@ struct NativePhase {
     switch (op.op) {
       case Op::kConstant:
       case Op::kRelativeAddress:
+      case Op::kStackAddress:
       case Op::kAdd:
       case Op::kSub:
       case Op::kReadFlags:

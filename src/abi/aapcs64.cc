@@ -148,6 +148,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
         if (op.StackRegisterOffset() && !available(op.right))
           return "cleanup_operand";
         if (!define(op.dst)) return "cleanup_destination";
+        current.flags |= op.flags;
         break;
       case Op::kResume:
       case Op::kNop:

@@ -677,6 +677,8 @@ string Expression(const Operation& o, const string& left, const string& right) {
       return "(" + Reg(o.dst, o.bits) + " & ~" +
              Constant(std::uint64_t{65535} << o.distance, o.bits) + ") | " +
              Constant(o.value, o.bits);
+    case Op::kStackAddress:
+      return left + (o.subtract_offset ? " - " : " + ") + right;
     case Op::kAdd:
       return left + " + " + right;
     case Op::kSub:
@@ -960,7 +962,9 @@ string Assignment(const Operation& o) {
     return Transfer(o.bits, {0, 0, extension.width}, extension.sign,
                     std::move(value));
   };
-  const auto left = operand(o.left, o.left_extension);
+  const auto left = o.op == Op::kStackAddress
+                        ? (o.bits == 32 ? "u32(s.sp)" : "s.sp")
+                        : operand(o.left, o.left_extension);
   auto right = o.immediate ? Constant(o.value, o.bits)
                : (o.op == Op::kCrc32 || o.op == Op::kCrc32Castagnoli) &&
                        o.source_bits == 64
@@ -994,10 +998,11 @@ string Assignment(const Operation& o) {
   string result;
   // Flags use the old operands, even if the destination aliases an input.
   if (o.flags) {
-    if (o.op == Op::kSub || o.op == Op::kAdd)
-      result = string(o.op == Op::kSub ? "sub_flags" : "add_flags") + "(s, " +
-               left + ", " + right + ");";
-    else
+    if (o.op == Op::kSub || o.op == Op::kAdd || o.op == Op::kStackAddress) {
+      const bool subtract = o.op == Op::kSub || o.subtract_offset;
+      result = string(subtract ? "sub_flags" : "add_flags") + "(s, " + left +
+               ", " + right + ");";
+    } else
       result = "logical_flags(s, " + value + ");";
   }
   if (o.dst != kRegisters.zero) {
@@ -1322,7 +1327,7 @@ native::Result Render(const native::StructuredFunction& function) {
              ProgramAddress(o, point.Word(i) * 4) + ";\n");
       continue;
     }
-    if (o.op == Op::kStackAddress || o.AdjustsStack()) {
+    if ((o.DerivesFrameAddress() && !o.flags) || o.AdjustsStack()) {
       const auto base = o.op == Op::kSetStack ? Reg(o.left, 64) : "s.sp";
       const auto dest = o.AdjustsStack() ? "s.sp" : Reg(o.dst, 64);
       const auto address = o.StackRegisterOffset()
