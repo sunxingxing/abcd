@@ -572,15 +572,18 @@ struct CountingCleanupPolicy : abi::Aapcs64 {
   inline static unsigned frame_checks = 0, solves = 0;
   static bool VerifyUnwind(const State& state,
                            const native::RegisterRoles& roles,
-                           const artifact::FrameRow& row) {
+                           const artifact::FrameRow& row,
+                           std::optional<std::uint64_t> frame_origin) {
     ++frame_checks;
-    return Aapcs64::VerifyUnwind(state, roles, row);
+    return Aapcs64::VerifyUnwind(state, roles, row, frame_origin);
   }
   static bool VerifyCleanup(State state, const native::RegisterRoles& roles,
                             const native::CleanupPath& path,
-                            artifact::ByteOrder order) {
+                            artifact::ByteOrder order,
+                            std::optional<std::uint64_t> frame_origin) {
     ++solves;
-    return Aapcs64::VerifyCleanup(std::move(state), roles, path, order);
+    return Aapcs64::VerifyCleanup(std::move(state), roles, path, order,
+                                  frame_origin);
   }
 };
 

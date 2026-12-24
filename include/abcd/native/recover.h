@@ -19,7 +19,10 @@ struct FlowStorage {
   std::vector<std::size_t> calls;
   std::uint32_t stack_indices = 0;
   bool derives_stack = false, indirect_memory = false;
-  bool TrackBases() const { return derives_stack && indirect_memory; }
+  bool unwind_frame = false;
+  bool TrackBases() const {
+    return derives_stack && (indirect_memory || unwind_frame);
+  }
   bool NeedsMemoryFacts() const { return stack_indices || TrackBases(); }
   bool has_register_targets = false;
   bool has_register_jumps = false;
@@ -29,7 +32,7 @@ struct FlowStorage {
 };
 // Observations are ordered by instruction, before writes or call clobbers.
 struct RegisterFacts {
-  enum class Purpose { kStackIndex, kCallTarget, kFrameBase };
+  enum class Purpose { kStackIndex, kCallTarget, kFrameBase, kUnwindFrame };
   struct Read {
     std::size_t instruction;
     std::uint64_t value;
@@ -159,6 +162,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   struct LandingInput {
     std::optional<typename Policy::State> state;
     std::size_t first_call = 0;
+    std::optional<std::uint64_t> frame_origin;
   };
   std::vector<LandingInput> landings;
   if (effects.cleanup) landings.resize(effects.cleanup->paths.size());
@@ -187,14 +191,23 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         if (const auto* row = ir::ExceptionRouteAt(effects.table->frames, pc)) {
           if (!effects.frames)
             effects.frames = std::make_unique<std::map<std::size_t, bool>>();
-          const bool verified = Policy::VerifyUnwind(state, target.roles, *row);
+          const auto origin = flow.unwind_frame
+                                  ? reads.At(i, Purpose::kUnwindFrame)
+                                  : std::nullopt;
+          const bool verified =
+              Policy::VerifyUnwind(state, target.roles, *row, origin);
           (*effects.frames)[i] = verified;
           if (effects.cleanup) {
             auto& edges = effects.cleanup->edges;
             auto edge = edges.find(i);
             if (edge != edges.end()) {
               auto& input = landings[edge->second.path->entry_slot];
-              if (!input.state) input.first_call = pc;
+              if (!input.state) {
+                input.first_call = pc;
+                input.frame_origin = origin;
+              } else if (input.frame_origin != origin) {
+                input.frame_origin.reset();
+              }
               bool compatible = verified;
               if (compatible && input.state)
                 compatible = Policy::Join(*input.state, state).failure.empty();
@@ -227,7 +240,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       auto& input = landings[path.entry_slot];
       if (!input.state ||
           !Policy::VerifyCleanup(std::move(*input.state), target.roles, path,
-                                 target.data_order) ||
+                                 target.data_order, input.frame_origin) ||
           !PlanCleanupControl(path))
         return Failure{input.first_call, "unmodeled_exception_cleanup",
                        artifact::Stage::kControl};
