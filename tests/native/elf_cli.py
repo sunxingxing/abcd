@@ -604,6 +604,23 @@ def compare_integer_execution():
         "and x0,x0,#3\n1: cbz w0,2f\nsub x0,x0,#1\nadd x0,x0,x1,lsl #32\nb 1b\n2: nop": ([(0,32),(1,32)],64),
         "and x0,x0,#3\n1: cbz w0,2f\nsub x0,x0,#1\neor x0,x0,x1,lsl #32\nb 1b\n2: mov w0,w0": ([(0,32),(1,32)],32),
     }
+    # A dead computation must not invent a parameter. Both the branch
+    # predicate and a value returned along just one path remain live.
+    unused = {
+        "add x0,x9,x1\nmov w0,#7": ([],32),
+        "add x0,x9,x1\nmadd x0,x0,x1,x0\nmov x0,#5": ([],64),
+        "csel x0,x9,x1,hi\nmov w0,#7": ([],32),
+        "add x0,x1,#1\nmov x0,x9\nmov w0,w1": ([(1,32)],32),
+        "cbz w1,1f\nadd x0,x9,x1\nb 2f\n1: sub x0,x9,x1\n2: mov w0,#7": ([(1,32)],32),
+        "add x0,x9,x1\ncbz w1,1f\nmov w0,#7\nret\n1: mov w0,#8": ([(1,32)],32),
+        "add x0,x1,#1\ncbz w1,1f\nmov w0,#7\n1: nop": ([(1,64)],64),
+        "add x0,x1,#1\ncbz w0,1f\nmov w0,#7\nret\n1: mov w0,#8": ([(1,32)],32),
+    }
+    widths.update(unused)
+    for tail in ("mov x0,#7", "add x0,x0,#7"):
+        dead = tail.startswith("mov")
+        body = ("mov x1,#3\n1: add x0,x0,#19\nsub x1,x1,#1\ncbnz x1,1b\n" + tail)
+        layouts.append((body, () if dead else ("19ull",), ("19ull",) if dead else ()))
     # A flag read is evaluated in place. It can consume and define a
     # private local, but its flags are absent from a scalar signature.
     flag_layout = len(layouts)

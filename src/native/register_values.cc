@@ -1186,23 +1186,69 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
     }
   });
   Seal(read);
-  graph::DisjointSets webs(count, &memory_);
-  for (const auto use : uses_) webs.Connect(use.definition, use.consumer);
-  // Unknown includes the uninitialized entry of a loop, even if a backedge
-  // has a concrete definition. Propagate exclusions after all edges join.
-  struct Web {
-    Id name = 0;
-    bool consumed = false, pinned = false;
+  // Trace only the value dependencies of observable roots. Phi operands
+  // are contiguous in Seal order. A cycle with no live user stays dead.
+  struct Value {
+    Id first = absent, name = 0;
+    bool phi = false, live = false, pinned = false;
   };
-  std::pmr::vector<Web> info(count, &memory_);
-  auto web = [&](Id id) -> Web& { return info[webs.Root(id)]; };
+  std::pmr::vector<Value> info(count, &memory_);
+  std::pmr::vector<Id> work(&memory_);
+  auto mark = [&](Id id) {
+    if (id <= zero || info[id].live) return;
+    info[id].live = true;
+    work.push_back(id);
+  };
+  auto operands = [&](const ScalarBinding& binding) {
+    mark(binding.left);
+    mark(binding.right);
+    mark(binding.accumulator);
+  };
+  for (auto id : exposed) mark(id);
+  for (Id i = 0; i < plan.size(); ++i) {
+    const auto& binding = plan[i];
+    if (binding.destination)
+      info[binding.destination].first = i;
+    else
+      operands(binding);  // Control predicates and untracked destinations.
+  }
+  for (std::size_t i = 0; i < uses_.size(); ++i) {
+    auto& phi = info[uses_[i].consumer];
+    if (!phi.phi) {
+      phi.first = static_cast<Id>(i);
+      phi.phi = true;
+    }
+  }
+  graph::DisjointSets webs(count, &memory_);
+  while (!work.empty()) {
+    const auto id = work.back();
+    work.pop_back();
+    const auto& value = info[id];
+    if (value.first == absent) return {};  // Unsealed predecessor domain.
+    if (!value.phi) {
+      operands(plan[value.first]);
+      continue;
+    }
+    for (std::size_t i = value.first; i < uses_.size() && uses_[i].consumer == id; ++i) {
+      const auto input = uses_[i].definition;
+      webs.Connect(input, id);
+      mark(input);
+    }
+  }
+  // Only live Phi edges can constrain variable names or pin a group.
+  auto web = [&](Id id) -> Value& { return info[webs.Root(id)]; };
   web(unknown).pinned = web(zero).pinned = true;
   for (auto id : exposed) web(id).pinned = true;
+  bool changed = false;
   for (std::size_t i = 0; i < plan.size(); ++i) {
-    const auto& binding = plan[i];
-    web(binding.left).consumed = web(binding.right).consumed = true;
-    if (binding.accumulator) web(binding.accumulator).consumed = true;
+    auto& binding = plan[i];
     if (!binding.destination) continue;
+    if (!info[binding.destination].live) {
+      binding = {};
+      binding.dead = true;
+      changed = true;
+      continue;
+    }
     auto& group = web(binding.destination);
     if (!group.name || flow_.graph[group.name - 1].operation->bits <
                            flow_.graph[i].operation->bits)
@@ -1210,9 +1256,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
   }
   auto resolve = [&](Id id) -> Id {
     const auto& group = web(id);
-    return group.consumed && !group.pinned ? group.name : 0;
+    return group.pinned ? 0 : group.name;
   };
-  bool changed = false;
   for (auto& binding : plan) {
     binding.left = resolve(binding.left);
     binding.right = resolve(binding.right);
@@ -1229,12 +1274,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
 // needs a binding even when the consumer masks away every bit.
 struct ResultWidths {
   unsigned input = 0, output = 0;
-  std::uint32_t wide_inputs = 0;
+  std::uint32_t inputs = 0, wide_inputs = 0;
 };
 
 ResultWidths TraceResult(const Flow& flow, unsigned result,
                          const RegisterRoles& roles,
-                         std::span<const ScalarCall> tails) {
+                         std::span<const ScalarCall> tails,
+                         std::span<const ScalarBinding> bindings) {
   const auto& graph = flow.graph;
   struct Demand {
     std::uint64_t bits = 0;
@@ -1288,6 +1334,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     }
   };
   auto transfer = [&](Id i, Demand after) {
+    if (!bindings.empty() && bindings[i].dead) return after;
     const auto& op = *graph[i].operation;
     auto before = after;
     if (op.op == Op::kTailCall) {
@@ -1317,8 +1364,9 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
         if (reg == result) {
           before.read = true;
           before.bits |= bits;
-        } else if (bits > UINT32_MAX) {
-          widths.wide_inputs |= std::uint32_t{1} << reg;
+        } else {
+          widths.inputs |= std::uint32_t{1} << reg;
+          if (bits > UINT32_MAX) widths.wide_inputs |= std::uint32_t{1} << reg;
         }
       }
     }
@@ -1355,19 +1403,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       flow.leaders > flow.graph.size() || flow.has_register_jumps ||
       (flow.leaders < 2 && flow.calls.empty()))
     return {};
-  std::uint32_t written = 0, repeated = 0, consumed = 0;
+  std::uint32_t written = 0, repeated = 0;
   artifact::ScalarInterface facts{};
   bool pure = convention.result < roles.size && tails.size() == flow.calls.size();
   bool returns = false;
-  auto input = [&](unsigned reg) {
-    if (reg == roles.zero || reg == convention.result) return;
-    if (reg >= roles.size) {
-      pure = false;
-      return;
-    }
-    const auto bit = std::uint32_t{1} << reg;
-    facts.inputs |= bit;
-  };
   auto tail = tails.begin();
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
@@ -1416,8 +1455,6 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       for (unsigned j = 0; j < inputs.count; ++j) {
         const auto reg = inputs.inputs[j];
         if (reg >= roles.size) return {};
-        consumed |= std::uint32_t{1} << reg;
-        input(reg);
       }
       continue;
     }
@@ -1428,19 +1465,20 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     }
     pure &= !inputs->reads_flags && op.dst == convention.result;
     facts.result_bits = std::max<unsigned>(facts.result_bits, op.bits);
-    for (unsigned i = 0; i < inputs->count; ++i) {
-      consumed |= std::uint32_t{1} << inputs->inputs[i];
-      input(inputs->inputs[i]);
-    }
     const auto bit = std::uint32_t{1} << op.dst;
     repeated |= written & bit;
     written |= bit;
   }
   ScalarPlan plan;
+  if (repeated)
+    plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
+                                   roles, std::nullopt)
+                        .BindJoins(repeated);
   if (pure && tail == tails.end() && (written || !tails.empty()) && returns &&
       !(facts.inputs & ~convention.inputs)) {
     facts.result_register = convention.result;
-    const auto widths = TraceResult(flow, convention.result, roles, tails);
+    const auto widths = TraceResult(flow, convention.result, roles, tails, plan.bindings);
+    facts.inputs |= widths.inputs;
     const auto bit = std::uint32_t{1} << convention.result;
     if (widths.input) facts.inputs |= bit;
     facts.wide_inputs = widths.wide_inputs;
@@ -1450,10 +1488,6 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       plan.interface_facts = facts;
     }
   }
-  if (repeated & consumed)
-    plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
-                                   roles, std::nullopt)
-                        .BindJoins(repeated & consumed);
   return plan;
 }
 
@@ -1478,7 +1512,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     std::array<std::uint32_t, 32> current{};
     for (auto i = first_local; i < end; ++i) {
       const auto& op = *graph[i].operation;
-      if (op.op == Op::kNop) continue;
+      if (op.op == Op::kNop || plan[i].dead) continue;
       BindInputs(plan[i], *Describe(op, roles),
                  [&](unsigned reg) { return current[reg]; });
       current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
@@ -1500,18 +1534,20 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       pure = false;
       continue;
     }
-    if (inputs->reads_flags) pure = false;
-    if (!result_bits) result_bits = op.bits;
     const auto bit = std::uint32_t{1} << op.dst;
-    // Only the final result and proven live intermediates may be written.
-    // An unused overwrite would leave a register write in a pure body.
-    if (op.dst != convention.result || ((overwritten & bit) && !(read & bit)))
-      pure = false;
-    if (overwritten & read & bit) {
+    if (overwritten & bit) {
       if (plan.empty()) plan.resize(graph.size());
+      // No intervening read or effect observes this definition. Do not
+      // make its operands live just because they occur in the encoding.
+      if (!(read & bit)) {
+        plan[i].dead = true;
+        continue;
+      }
       first_local = i;
       plan[i].local = true;
     }
+    if (inputs->reads_flags || op.dst != convention.result) pure = false;
+    if (!result_bits) result_bits = op.bits;
     const auto output = demand;
     demand = 0;
     overwritten |= bit;
