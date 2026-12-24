@@ -6,6 +6,7 @@
 #include <bit>
 #include <unordered_map>
 
+#include "abcd/graph/strong_components.h"
 #include "abcd/native/recover.h"
 #include "discovery.h"
 
@@ -311,7 +312,6 @@ Result CallIndex::Recover(std::size_t index) const {
   CallFrame root{index};
   std::vector<CallFrame> frames;
   ActiveCalls active;
-  std::size_t current = 0;
   auto at = [&](std::size_t slot) -> CallFrame& {
     return slot ? frames[slot - 1] : root;
   };
@@ -361,8 +361,8 @@ Result CallIndex::Recover(std::size_t index) const {
       }
     }
     if (auto failure = Resolve(id, frame.flow)) return failure;
-    frame.low = current;
-    if (!frame.flow.calls.empty()) active.emplace(id, current);
+    frame.low = frames.size();
+    if (!frame.flow.calls.empty()) active.emplace(id, frame.low);
     return {};
   };
   auto publish = [&](std::size_t id, Summary result) {
@@ -390,53 +390,58 @@ Result CallIndex::Recover(std::size_t index) const {
     publish(index, Summary::kUnproven);
     return *failure;
   }
-  for (;;) {
+  using Step = graph::ComponentStep<std::size_t>;
+  auto advance = [&](std::size_t current) -> Step {
     auto& frame = at(current);
-    if (frame.cursor < frame.flow.calls.size()) {
+    while (frame.cursor < frame.flow.calls.size()) {
       const auto site = frame.flow.calls[frame.cursor++];
-      auto id = frame.flow.graph[site].target;
-      // A summary is one self-contained fact. Never wait for an in-progress
-      // dependency in another reader (including mutually recursive roots).
+      const auto id = frame.flow.graph[site].target;
+      // Never wait for an in-progress dependency in another reader.
       const auto summary = summaries_[id].load(std::memory_order_relaxed);
       if (summary == Summary::kPrivate) continue;
-      if (summary == Summary::kUnproven) return reject();
+      if (summary == Summary::kUnproven) return {Step::kReject};
       if (const auto it = active.find(id); it != active.end()) {
-        frame.low = std::min(frame.low, it->second);
         frame.self_edge |= current == it->second;
-        continue;
+        return {Step::kActive, it->second};
       }
       frames.push_back(CallFrame{id});
       frames.back().parent = current;
-      current = frames.size();
-      if (enter(frames.back())) return reject();
-      continue;
+      if (enter(frames.back())) return {Step::kReject};
+      return {Step::kChild, frames.size()};
     }
+    return {Step::kEnd};
+  };
+  std::optional<Result> output;
+  auto finish = [&](std::size_t current, bool closes, std::size_t& parent) {
+    auto& frame = at(current);
+    parent = frame.parent;
     bool private_writes = true;
     auto result = solve_(frame.flow, target_, private_writes);
     const bool proven =
         private_writes && std::holds_alternative<Source>(result);
-    const auto parent = frame.parent;
-    if (frame.low < current) {
-      // The local ABI proof is conditional on every member satisfying
-      // the same contract. Never publish it while the component is open.
-      if (!proven) return reject();
-      at(parent).low = std::min(at(parent).low, frame.low);
-      current = parent;
-      continue;
-    }
+    // An open component's ABI contract is conditional on all its members.
+    if (!closes) return proven;
     const bool recursive = frame.self_edge || current < frames.size();
     if (recursive &&
         (!proven || !HasReturnPaths(root, frames, active, current)))
-      return reject();
-    if (current && !proven) return reject();
+      return false;
+    if (current && !proven) return false;
     for (auto slot = current; slot <= frames.size(); ++slot) {
       const auto id = at(slot).id;
       publish(id, proven ? Summary::kPrivate : Summary::kUnproven);
       if (current) active.erase(id);
     }
-    if (!current) return result;
-    frames.resize(current - 1);
-    current = parent;
-  }
+    if (!current)
+      output.emplace(std::move(result));
+    else
+      frames.resize(current - 1);
+    return true;
+  };
+  // Active slots are discovery numbers. Retired suffixes can be reused.
+  if (!graph::VisitComponentTree(
+          std::size_t{0}, advance, [](auto slot) { return slot; },
+          [&](auto slot) -> auto& { return at(slot).low; }, finish))
+    return reject();
+  return std::move(*output);
 }
 }  // namespace abcd::native
