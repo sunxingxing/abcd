@@ -3,6 +3,7 @@
 
 #pragma once
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <type_traits>
 
@@ -31,10 +32,14 @@ std::uint64_t ExtendLane(std::uint64_t value) {
 // inactive high half of short vectors and handles every register alias.
 template <unsigned Bits, unsigned Element, class Vector, class Function>
 Vector BuildLanes(Function generate) {
-  static_assert(Bits == 64 || Bits == 128);
+  static_assert(Bits == Element || Bits == 64 || Bits == 128);
   static_assert(Element == 8 || Element == 16 || Element == 32 ||
                 Element == 64);
   Vector result{};
+  if constexpr (Bits == Element) {
+    result[0] = std::uint64_t(generate(0)) & lane_mask<Element>;
+    return result;
+  }
   for (unsigned i = 0; i < Bits / 64; ++i) {
     std::uint64_t word = 0;
     for (unsigned offset = 0; offset < 64; offset += Element) {
@@ -54,6 +59,56 @@ Vector MapLanes(Function apply, const Vector& first, const Other&... other) {
     return apply(detail::Lane<Element>(first, i),
                  detail::Lane<Element>(other, i)...);
   });
+}
+
+template <unsigned Bits, unsigned Element, unsigned Group, class Vector>
+Vector ReverseGroups(const Vector& source) {
+  static_assert(Group <= Bits && Group > Element && std::has_single_bit(Group));
+  return detail::BuildLanes<Bits, Element, Vector>([&](unsigned i) {
+    return detail::Lane<Element>(source, i ^ (Group / Element - 1));
+  });
+}
+
+template <unsigned Element>
+unsigned CountLeadingSign(std::uint64_t value) {
+  // Complement a negative lane within its own width, then omit the sign bit.
+  if (value >> (Element - 1)) value ^= detail::lane_mask<Element>;
+  return std::countl_zero(value) - (65 - Element);
+}
+
+inline unsigned ReverseByte(unsigned value) {
+  value = ((value & 0x55) << 1) | ((value >> 1) & 0x55);
+  value = ((value & 0x33) << 2) | ((value >> 2) & 0x33);
+  return ((value & 15) << 4) | (value >> 4);
+}
+
+template <unsigned Element, bool Negate, class Notify>
+std::uint64_t SaturatingMagnitude(std::uint64_t value, Notify notify) {
+  constexpr auto sign = std::uint64_t{1} << (Element - 1);
+  if (value == sign) {
+    notify();
+    return sign - 1;
+  }
+  return Negate || (value & sign) ? 0 - value : value;
+}
+
+// Bias a signed accumulator to [0, mask]. The operand of the other
+// signedness can then be checked against headroom without a wider type.
+template <unsigned Element, bool UnsignedAccumulator, class Notify>
+std::uint64_t MixedSaturatingAdd(std::uint64_t a, std::uint64_t b,
+                                 Notify notify) {
+  constexpr auto sign = std::uint64_t{1} << (Element - 1);
+  constexpr auto mask = detail::lane_mask<Element>;
+  constexpr auto bias = UnsignedAccumulator ? 0 : sign;
+  if (UnsignedAccumulator && (b & sign)) {
+    const auto magnitude = (0 - b) & mask;
+    if (a >= magnitude) return a - magnitude;
+    notify();
+    return 0;
+  }
+  if (b <= mask - (a ^ bias)) return a + b;
+  notify();
+  return mask ^ bias;
 }
 
 // These operations consume at most 32-bit lanes. Preserve the extra bit

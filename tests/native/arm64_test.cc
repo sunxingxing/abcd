@@ -12,6 +12,7 @@
 #include "abcd/elf/image.h"
 #include "abcd/native/control_layout.h"
 #include "abcd/native/recover.h"
+#include "abcd/native/vector.h"
 
 namespace {
 using namespace abcd;
@@ -23,6 +24,45 @@ void Check(bool condition, int line) {
   }
 }
 #define CHECK(test) Check((test), __LINE__)
+
+template <bool UnsignedAccumulator>
+void CheckMixedByteAdd() {
+  constexpr int lo = UnsignedAccumulator ? 0 : -128;
+  constexpr int hi = lo + 255;
+  for (int a = lo; a <= hi; ++a) {
+    for (int b = -128 - lo; b <= 127 - lo; ++b) {
+      int sum = a + b;
+      bool saturated = false;
+      auto value = native::MixedSaturatingAdd<8, UnsignedAccumulator>(
+          a & 255, b & 255, [&] { saturated = true; });
+      CHECK(saturated == (sum < lo || sum > hi));
+      const int clamped = sum < lo ? lo : sum > hi ? hi : sum;
+      CHECK((value & 255) == static_cast<unsigned>(clamped & 255));
+    }
+  }
+}
+
+void TestScalarLane() {
+  CheckMixedByteAdd<false>();
+  CheckMixedByteAdd<true>();
+  for (unsigned byte = 0; byte < 256; ++byte) {
+    unsigned bits = 0;
+    for (unsigned mask = 64; mask && bool(byte & mask) == bool(byte & 128);
+         mask >>= 1)
+      ++bits;
+    CHECK(native::CountLeadingSign<8>(byte) == bits);
+  }
+  const std::array<std::uint64_t, 2> source{0x8080808080808001ull,
+                                            0x8080808080808080ull};
+  bool saturated = false;
+  auto output = native::MapLanes<8, 8>(
+      [&](auto value) {
+        return native::SaturatingMagnitude<8, false>(value,
+                                                     [&] { saturated = true; });
+      },
+      source);
+  CHECK(!saturated && output[0] == 1 && output[1] == 0);
+}
 
 void TestSharedReturnPath() {
   // All points are reachable: 0 -> 2 -> 1 -> 3 -> 2. A cycle of
@@ -435,6 +475,7 @@ void TestRanges() {
 }  // namespace
 
 int main() {
+  TestScalarLane();
   TestSharedReturnPath();
   TestDataRanges();
   TestChecksums();

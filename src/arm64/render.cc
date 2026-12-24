@@ -92,8 +92,43 @@ string PackedExpression(const Operation& op) {
     return prefix + "MapLanes<" + shape + ">([](auto a) { return a " +
            (op.op == Op::kOr ? "| " : "& ~") + Constant(op.value, 64) +
            "; }, " + reg(op.left) + ");";
+  const auto unary = [&](const string& value) {
+    return prefix + "MapLanes<" + shape + ">([](auto a) { return " + value +
+           "; }, " + reg(op.left) + ");";
+  };
   string index;
   switch (op.op) {
+    case Op::kReverseGroups:
+      return prefix + "ReverseGroups<" + shape + ", " + to_string(op.distance) +
+             ">(" + reg(op.left) + ");";
+    case Op::kComplement:
+      return unary("~a");
+    case Op::kNegate:
+      return unary("0 - a");
+    case Op::kAbs:
+      return unary("a >> " + to_string(element - 1) + " ? 0 - a : a");
+    case Op::kClz:
+      return unary("std::countl_zero(a) - " + to_string(64 - element));
+    case Op::kCountLeadingSign:
+      return unary("abcd::native::CountLeadingSign<" + to_string(element) +
+                   ">(a)");
+    case Op::kPopcount:
+      return unary("std::popcount(a)");
+    case Op::kRbit:
+      return unary("abcd::native::ReverseByte(a)");
+    case Op::kSaturatingAbs:
+    case Op::kSaturatingNegate:
+      return prefix + "MapLanes<" + shape +
+             ">([&s](auto a) { return abcd::native::SaturatingMagnitude<" +
+             to_string(element) +
+             (op.op == Op::kSaturatingNegate ? ", true" : ", false") +
+             ">(a, [&s] { s.fpsr |= 1u << 27; }); }, " + reg(op.left) + ");";
+    case Op::kMixedSaturatingAdd:
+      return prefix + "MapLanes<" + shape +
+             ">([&s](auto a, auto b) { return "
+             "abcd::native::MixedSaturatingAdd<" +
+             to_string(element) + (op.unsigned_integer ? ", true" : ", false") +
+             ">(a, b, [&s] { s.fpsr |= 1u << 27; }); }, " + sources + ");";
     case Op::kTableLookup:
     case Op::kTableExtend:
       return "abcd::native::LookupBytes<" + to_string(op.bits) + ", " +
@@ -288,6 +323,11 @@ string PackedExpression(const Operation& op) {
       case Op::kTestMask:
         expr = "(a & b) ? ~0ull : 0ull";
         break;
+      case Op::kLessSignedMask:
+      case Op::kLessEqualSignedMask:
+        expr = ordered(op.op == Op::kLessSignedMask ? "<" : "<=", true) +
+               " ? ~0ull : 0ull";
+        break;
       case Op::kGreaterSignedMask:
       case Op::kGreaterUnsignedMask:
         expr =
@@ -309,6 +349,13 @@ string PackedExpression(const Operation& op) {
       default:
         return {};
     }
+  if (op.immediate &&
+      (op.op == Op::kEqualMask || op.op == Op::kGreaterSignedMask ||
+       op.op == Op::kGreaterEqualSignedMask || op.op == Op::kLessSignedMask ||
+       op.op == Op::kLessEqualSignedMask))
+    return prefix + "MapLanes<" + shape +
+           ">([](auto a) { constexpr auto b = 0ull; return " + expr + "; }, " +
+           reg(op.left) + ");";
   string parameters = to_string(op.bits) + ", " + to_string(element);
   string inputs = sources + (third ? ", " + reg(op.extra) : "");
   string helper;
