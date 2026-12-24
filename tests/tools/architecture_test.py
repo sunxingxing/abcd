@@ -25,6 +25,21 @@ class Architecture(unittest.TestCase):
             self.assertFalse(list(check(f"src/{layer}/probe.cc", f'#include "abcd/{allowed}/types.h"')))
             self.assertTrue(list(check(f"src/{layer}/probe.cc", f'#include "abcd/{forbidden}/types.h"')))
 
+    def test_shared_analysis_uses_explicit_target_order(self):
+        for path in ("include/abcd/ir/effect.h", "src/graph/view.cc"):
+            for expression in ("std::endian::native", "endian ::\n native",
+                               "__BYTE_ORDER__", "__BYTE_ORDER", "__AARCH64EB__",
+                               "__LITTLE_ENDIAN__"):
+                with self.subTest(path=path, expression=expression):
+                    issues = list(check(path, "// target order\n" + expression))
+                    self.assertEqual(issues, [(2, "host byte order in shared analysis")])
+            for code in ("if (target == std::endian::little) {}",
+                         "/* __AARCH64EB__ */ // std::endian::native",
+                         'auto label = "__BYTE_ORDER__";', "target_endian::native_layout"):
+                self.assertFalse(list(check(path, code)))
+        self.assertFalse(list(check("src/abc/reader.cc",
+                                    "if constexpr (std::endian::native == std::endian::little) {}")))
+
     def test_native_renderer_consumes_layout(self):
         path = "src/arm64/render.cc"
         self.assertTrue(list(check(path, "native::PlanControl(graph);")))

@@ -31,6 +31,9 @@ TOKENS = re.compile(
     r'|//[^\n]*|/\*.*?\*/|R"(?P<delimiter>[^ ()\\\s]{0,16})\(.*?\)(?P=delimiter)"'
     r'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\\n])*\'', re.M | re.S)
 BUDGET = re.compile(r'\b\w*budget\w*\b', re.I)
+HOST_ENDIAN = re.compile(
+    r'\b(?:endian\s*::\s*native|__BYTE_ORDER(?:__)?|__LITTLE_ENDIAN__|'
+    r'__BIG_ENDIAN__|__ARMEB__|__ARMEL__|__AARCH64EB__|__AARCH64EL__)\b')
 ANALYSIS = re.compile(r'\b(?:PlanControl|BuildPostdominators|BuildControlPlan|BuildControlSkeleton|BuildRecoveryFlow|'
                       r'BuildDominators|Build(?:Value|Exception)?EdgeDominance|'
                       r'SolveFlowNormalKinds|AnalyzeFlowNormalKinds|'
@@ -93,6 +96,9 @@ def check(path, text):
     for number, line in enumerate(code.splitlines(), 1):
         if source != "tools" and BUDGET.search(line):
             yield number, "resource budget in engine code"
+    if source in ("ir", "graph"):
+        for match in HOST_ENDIAN.finditer(code):
+            yield code.count("\n", 0, match.start()) + 1, "host byte order in shared analysis"
     if path in ("src/source/tree_printer.cc", "src/arm64/render.cc"):
         for call in ANALYSIS.finditer(code):
             yield code.count("\n", 0, call.start()) + 1, "printer starts analysis: " + call[0]
