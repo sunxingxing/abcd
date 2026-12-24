@@ -1187,6 +1187,18 @@ void TestRanges() {
 }  // namespace
 
 int main() {
+  for (unsigned imm = 0; imm <= 0xffff; ++imm) {
+    const auto decoded = arm64::Baseline(imm, 4);
+    const auto* op = std::get_if<native::Operation>(&decoded);
+    CHECK(op && op->op == Op::kUndefinedInstruction && op->value == imm);
+    CHECK(native::LocalPath(op->op) == ir::NormalPath::kTerminal);
+    const auto effect = native::ProjectEffects(*op);
+    CHECK(effect.abrupt == ir::Completion::kAlwaysFault && effect.Observable());
+    CHECK(!effect.Normal().Observable() && !effect.BeforeAbrupt().Observable());
+    CHECK(!effect.FaultAt(0) && op->PreservesRegisterFile());
+    CHECK(std::holds_alternative<native::Failure>(
+        arm64::Baseline(0x10000 | imm, 4)));
+  }
   TestScalarLane();
   TestScalarSaturation();
   TestSharedReturnPath();

@@ -113,6 +113,7 @@ enum class Op {
   kTailCall,
   // Verified non-returning unwind transfer. value holds its physical link.
   kResume,
+  kUndefinedInstruction,
   // Region-entry predicate over the runtime landing address. No instruction
   // is consumed and no machine register or condition flag is read.
   kLandingIs,
@@ -302,7 +303,8 @@ struct Operation {
   // These operations preserve data registers and flags. Their ordering,
   // exclusive monitor and hint effects are still observable.
   bool PreservesRegisterFile() const {
-    return op == Op::kNop || Prefetch() || Barrier() || op == Op::kClearExclusive;
+    return op == Op::kNop || Prefetch() || Barrier() ||
+           op == Op::kClearExclusive || op == Op::kUndefinedInstruction;
   }
   // Direct operands only. A call may touch memory but has no transfer
   // width, base or stack slot of its own.
@@ -436,6 +438,7 @@ constexpr ir::NormalPath LocalPath(Op op) {
     case Op::kReturn:
     case Op::kTailCall:
     case Op::kResume:
+    case Op::kUndefinedInstruction:
       return ir::NormalPath::kTerminal;
     case Op::kBranch:
       return ir::NormalPath::kJump;
@@ -464,6 +467,7 @@ struct NativePhase {
   // Tail calls and resume are terminal transfers with non-local effects.
   bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
+    if (op.op == Op::kUndefinedInstruction) return ir::Completion::kAlwaysFault;
     if (op.AccessesMemory()) return ir::Completion::kMayFault;
     if (op.op == Op::kNop || LocalControl() || op.OrderedHint() || op.Prefetch())
       return ir::Completion::kImpossible;

@@ -48,6 +48,11 @@ def require(condition, detail):
         raise ValueError(detail)
 
 
+EVIDENCE["UDF_only_perm_undef"] = dict(
+    decode="native_arm64_test", effects="native_arm64_test",
+    negative="native_arm64_test", lift="native_call_execution_test",
+    output="native_call_execution_test", execution="native_call_execution_test")
+
 PROBES = {
     "calls0.le": "native_call_execution_test",
     "calls2.le": "native_call_execution_test",

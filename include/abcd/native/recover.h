@@ -155,6 +155,7 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
 struct CallEffects {
   std::vector<ScalarCall> scalar_calls;
   bool private_writes = true;
+  bool has_return_path = false;
   bool no_abrupt = true;
   const artifact::ExceptionTable* table = nullptr;
   std::unique_ptr<CleanupPlan> cleanup;
@@ -199,6 +200,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                            : std::nullopt;
     // Fold local effects in the existing reachable transfer. The call
     // graph supplies callee effects only after their component closes.
+    // A terminal machine fault closes a block but cannot justify
+    // a call continuation. Recursive components refine this witness.
+    if (op.op == Op::kReturn || op.op == Op::kTailCall)
+      effects.has_return_path = true;
     if (effects.no_abrupt) {
       const auto projected = ProjectEffects(op);
       effects.no_abrupt = projected.normal.Calls() ||

@@ -71,6 +71,7 @@ enum class Completion : std::uint8_t {
   kMayThrow,
   kAlwaysThrow,
   kMayFault,
+  kAlwaysFault,  // No normal successor or language-level throw implied.
   kUnknown
 };
 

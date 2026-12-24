@@ -643,6 +643,13 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     return DecodeMemoryGroup(w, pc, features);
   if ((w & kFloatingMask) == kFloatingBits)
     return DecodeFloatingGroup(w, pc, features);
+  // Permanently undefined encoding. Preserve the ignored immediate as
+  // instruction metadata, without assigning meaning to any other hole.
+  if ((w >> 16) == 0) {
+    Operation trap{Op::kUndefinedInstruction, 32, kRegisters.zero};
+    trap.value = w;
+    return trap;
+  }
   return fail("unknown_encoding");
 }
 

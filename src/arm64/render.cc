@@ -1340,6 +1340,10 @@ native::Result Render(const native::StructuredFunction& function) {
            "  throw;\n");
       continue;
     }
+    if (o.op == Op::kUndefinedInstruction) {
+      emit("  return s.undefined_instruction(" + Constant(o.value, 32) + ");\n");
+      continue;
+    }
     if (o.op == Op::kReturn) {
       if (!scalar.result_bits || plan.scalars.result_storage_bits)
         emit("  " + return_statement);
