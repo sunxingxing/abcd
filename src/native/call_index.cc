@@ -284,12 +284,10 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
       callee = find({fixup->target.section, fixup->target.offset});
       op.relocated_call = true;
     } else {
-      const auto delta = op.displacement;
-      const auto magnitude =
-          delta < 0 ? 0 - std::uint64_t(delta) : std::uint64_t(delta);
-      if (delta < 0 ? magnitude > pc : magnitude > UINT64_MAX - pc)
+      const auto destination = detail::RelativeTarget(pc, op.displacement);
+      if (!destination)
         return Failure{at, "call_address_overflow", Stage::kControl};
-      callee = find({domain, delta < 0 ? pc - magnitude : pc + magnitude});
+      callee = find({domain, *destination});
     }
     if (!callee || !functions_[callee->index].refusal.empty())
       return Failure{

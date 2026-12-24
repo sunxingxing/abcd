@@ -66,14 +66,14 @@ class ElfFactory final : public FrontendFactory {
         object.kind == elf::Kind::kExecutable ? native::AddressModel::kFixed
         : object.kind == elf::Kind::kShared   ? native::AddressModel::kRebased
                                               : native::AddressModel::kSections;
-    if (!object.entry_code.empty())
+    if (!object.code_windows.empty())
       object.image.functions = native::DiscoverFunctions(
-          object.entry_code, object.code_base, object.entry, target, model);
+          object.code_windows, object.entry, target, model);
     const NativeBackend<abi::Aapcs64> backend(
         object.image,
         {Format(), "arm64",
-         object.entry_code.empty() ? "sized_function_symbols"
-                                   : "entry_control_flow",
+         object.code_windows.empty() ? "sized_function_symbols"
+                                     : "entry_control_flow",
          profile, 64, static_cast<unsigned>(object.kind),
          object.image.data_order, object.entry},
         target, model);
