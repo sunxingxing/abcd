@@ -24,6 +24,31 @@ void Check(bool condition, int line) {
 #define CHECK(test) Check((test), __LINE__)
 
 void TestDecoder() {
+  for (auto invalid :
+       {"arm64+", "arm64++cssc", "arm64+flagm+flagm2", "arm64+cssc+cssc",
+        "arm64+flagm2+flagm", "arm64+unknown"})
+    CHECK(!arm64::SelectDecoder(invalid));
+  const auto flags = *arm64::SelectDecoder("arm64+flagm");
+  const auto full = *arm64::SelectDecoder("arm64+flagm2+cssc");
+  for (unsigned reg = 0; reg < 32; ++reg) {
+    for (unsigned rotate = 0; rotate < 64; ++rotate)
+      for (unsigned mask = 0; mask < 16; ++mask) {
+        const auto word = 0xba000400u | (rotate << 15) | (reg << 5) | mask;
+        const auto op = std::get<native::Operation>(flags(word, 0));
+        CHECK(op.op == Op::kRotateFlags && op.flags && op.dst == 31 &&
+              op.left == reg);
+        CHECK(op.distance == rotate && op.value == mask);
+        CHECK(std::holds_alternative<native::Failure>(full(word | 16, 0)));
+      }
+    for (unsigned wide : {0u, 1u}) {
+      const auto word = 0x3a00080du | (wide << 14) | (reg << 5);
+      const auto op = std::get<native::Operation>(full(word, 0));
+      CHECK(op.op == Op::kEvaluateFlags && op.left == reg && op.dst == 31 &&
+            op.flags);
+      CHECK(op.field.width == (wide ? 16 : 8));
+      CHECK(std::holds_alternative<native::Failure>(flags(word ^ 1, 0)));
+    }
+  }
   // Enumerate width, op54, op31, subtract and all accumulator fields.
   for (unsigned prefix = 0; prefix < 8; ++prefix)
     for (unsigned family = 0; family < 8; ++family)
@@ -126,7 +151,7 @@ void TestCallIndex() {
   constexpr std::uint8_t call[] = {0xfe, 0x0f, 0x1f, 0xf8, 3,    0, 0,    0x94,
                                    0xfe, 0x07, 0x41, 0xf8, 0xc0, 3, 0x5f, 0xd6};
   constexpr std::uint8_t ret[] = {0xc0, 3, 0x5f, 0xd6};
-  const native::Target target{arm64::Baseline, arm64::kRegisters,
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters,
                               arm64::Render};
   constexpr auto solve = native::detail::Solve<abi::Aapcs64>;
   auto isolated = native::Recover<abi::Aapcs64>(call, target);
@@ -195,7 +220,8 @@ void TestRanges() {
       code.insert(code.end(), {0x00, 0x04, 0x00, 0x91});
     code.insert(code.end(), {0xc0, 0x03, 0x5f, 0xd6});
     const auto result = native::Recover<abi::Aapcs64>(
-        code, {arm64::Baseline, arm64::kRegisters, arm64::Render});
+        code,
+        {*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render});
     CHECK(std::get<native::Source>(result).instructions == size);
   }
 }

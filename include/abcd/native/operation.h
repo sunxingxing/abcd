@@ -26,6 +26,11 @@ enum class Op {
   kSub,
   kAddCarry,
   kSubCarry,
+  kInvertCarry,
+  kRotateFlags,
+  kEvaluateFlags,
+  kToExternalFlags,
+  kFromExternalFlags,
   kCompareAdd,
   kCompareSub,
   kAnd,
@@ -130,7 +135,14 @@ using artifact::Failure;
 using artifact::Result;
 using artifact::Source;
 using Decoded = std::variant<Operation, Failure>;
-using Decoder = Decoded (*)(std::uint32_t, std::size_t);
+// Target-specific feature bits are opaque to the generic control-flow layer.
+struct Decoder {
+  Decoded (*invoke)(std::uint32_t, std::size_t, std::uint64_t);
+  std::uint64_t features;
+  Decoded operator()(std::uint32_t word, std::size_t at) const {
+    return invoke(word, at, features);
+  }
+};
 struct RegisterRoles {
   unsigned link, platform, first_preserved, last_preserved, zero, size, frame;
   constexpr bool Valid() const {

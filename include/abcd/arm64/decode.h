@@ -10,7 +10,10 @@ native::Result Render(std::span<const native::Point> graph, std::size_t count,
                       artifact::ByteOrder order);
 struct Features {
   bool cssc = false;
+  bool flagm = false;
+  bool flagm2 = false;
 };
+std::optional<native::Decoder> SelectDecoder(std::string_view profile);
 native::Decoded Decode(std::uint32_t word, std::size_t offset,
                        Features features);
 native::Decoded Baseline(std::uint32_t word, std::size_t offset);

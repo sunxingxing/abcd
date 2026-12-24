@@ -158,6 +158,34 @@ bool LogicalMask(Operation& op, unsigned word) {
 }
 }  // namespace
 
+std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
+  if (!profile.starts_with("arm64")) return std::nullopt;
+  profile.remove_prefix(5);
+  enum : std::uint64_t { kCssc = 1, kFlagM = 2, kFlagM2 = 4 };
+  std::uint64_t mask = 0;
+  while (!profile.empty()) {
+    if (profile.front() != '+') return std::nullopt;
+    profile.remove_prefix(1);
+    const auto name = profile.substr(0, profile.find('+'));
+    if (name == "cssc" && !(mask & kCssc))
+      mask |= kCssc;
+    else if (name == "flagm" && !(mask & kFlagM))
+      mask |= kFlagM;
+    else if (name == "flagm2" && !(mask & kFlagM))
+      mask |= kFlagM | kFlagM2;
+    else
+      return std::nullopt;
+    profile.remove_prefix(name.size());
+  }
+  return native::Decoder{
+      [](std::uint32_t word, std::size_t at, std::uint64_t bits) {
+        return Decode(
+            word, at,
+            {bool(bits & kCssc), bool(bits & kFlagM), bool(bits & kFlagM2)});
+      },
+      mask};
+}
+
 native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
   if (pc % 4) return fail("unaligned_pc");
@@ -188,6 +216,30 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
       (w & 0x3f200c00) == 0x38200800)
     return DecodeMemory(op, w, pc, false);
   if (w == 0xd503201f) return op;
+  const bool rotate_flags = (w & 0xffe07c10) == 0xba000400;
+  const bool evaluate_flags = (w & 0xffffbc1f) == 0x3a00080d;
+  if (rotate_flags || evaluate_flags || w == 0xd500401f || w == 0xd500403f ||
+      w == 0xd500405f) {
+    // These instructions only write NZCV. The low bits are not Rd.
+    op.dst = kRegisters.zero;
+    op.flags = true;
+    if (w == 0xd500403f || w == 0xd500405f) {
+      if (!features.flagm2) return fail("requires_flagm2");
+      op.op = w == 0xd500403f ? Op::kFromExternalFlags : Op::kToExternalFlags;
+      return op;
+    }
+    if (!features.flagm && !features.flagm2) return fail("requires_flagm");
+    if (rotate_flags) {
+      op.op = Op::kRotateFlags;
+      op.distance = (w >> 15) & 63;
+      op.value = w & 15;
+    } else if (evaluate_flags) {
+      op.op = Op::kEvaluateFlags;
+      op.field.width = (w & 0x4000) ? 16 : 8;
+    } else
+      op.op = Op::kInvertCarry;
+    return op;
+  }
   if ((w & 0xfffffc1f) == 0xd65f0000) {
     op.op = Op::kReturn;
     return op;

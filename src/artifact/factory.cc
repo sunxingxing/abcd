@@ -57,20 +57,15 @@ class ElfFactory final : public FrontendFactory {
     const auto& object = std::get<elf::Object>(parsed);
     if (object.image.architecture != Architecture::kArm64)
       return Failure{0, "unsupported_machine", Stage::kFormat};
-    native::Decoder decode = arm64::Baseline;
     if (profile.empty()) profile = "arm64";
-    if (profile == "arm64+cssc") {
-      decode = [](std::uint32_t word, std::size_t offset) {
-        return arm64::Decode(word, offset, {.cssc = true});
-      };
-    } else if (profile != "arm64")
-      return Failure{0, "unsupported_profile", Stage::kFormat};
+    const auto decode = arm64::SelectDecoder(profile);
+    if (!decode) return Failure{0, "unsupported_profile", Stage::kFormat};
     const NativeBackend<abi::Aapcs64> backend(
         object.image,
         {Format(), "arm64", "sized_function_symbols", profile, 64,
          static_cast<unsigned>(object.kind), object.image.data_order,
          object.entry},
-        {decode, arm64::kRegisters, arm64::Render, object.image.data_order},
+        {*decode, arm64::kRegisters, arm64::Render, object.image.data_order},
         object.kind == elf::Kind::kExecutable);
     return visitor(backend);
   }

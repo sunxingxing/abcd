@@ -152,20 +152,35 @@ def compare_integer_execution():
             forms.append(f"{op} {reg}0,{reg}0,{reg}1")
             for imm in ((-128, -1, 0, 127) if op[0]=="s" else (0, 127, 128, 255)):
                 forms.append(f"{op} {reg}0,{reg}1,#{imm}")
+    flag_start = len(forms)
+    forms.extend(["cfinv", "cfinv\nadc x0,x0,x1", "setf8 w0", "setf16 w1",
+                  "setf8 wzr", "setf16 wzr", "rmif xzr,#63,#15",
+                  "setf8 w0\nb.vc 1f\nadd x0,x0,#1\n1: nop"])
+    for mask in range(16):
+        for rotate in (0,1,31,60,63):
+            forms.append(f"rmif x0,#{rotate},#{mask}")
+    flag2_start = len(forms)
+    forms.extend(["axflag", "xaflag", "axflag\nxaflag", "xaflag\naxflag",
+                  "xaflag\ncsel x0,x0,x1,mi", "axflag\nadc x0,x1,x0"])
     data = [(0x8000000000000000, 0xffffffffffffffff), (0x80000000, 0xffffffff), (0x7fffffff, 1), (0x7fffffffffffffff, 1), (0xffffffffffffffff, 0),
             (0x8000000000000000, 1), (0x80000000, 1), (0, 0), (1, 0xffffffffffffffff), (0x7fffffff, 0x80000000),
             (0x8000000000000000, 0x7fffffffffffffff),
             (0x0123456789abcdef, 0xfedcba9876543210)]
     vectors = [(a, b, flags) for a, b in data for flags in range(16)]
     program = "".join(function(f"probe{i}", form+"\nret") for i, form in enumerate(forms))
-    assemble("integer", program, "armv8-a+cssc")
+    assemble("integer", program, "armv8.5-a+cssc")
     baseline = export("integer.o", "integer-base", 3)
     assert all("source" in row for row in baseline[:base_count])
-    assert all(row["refused"] == "requires_cssc" for row in baseline[base_count:])
+    assert all(row["refused"] == "requires_cssc" for row in baseline[base_count:flag_start])
+    assert all(row["refused"] == "requires_flagm" for row in baseline[flag_start:flag2_start])
+    assert all(row["refused"] == "requires_flagm2" for row in baseline[flag2_start:])
+    partial = export("integer.o", "integer-partial", 3, profile="arm64+cssc+flagm")
+    assert all("source" in row for row in partial[:flag2_start])
+    assert all(row["refused"] == "requires_flagm2" for row in partial[flag2_start:])
     invalid = call(cli,"d","--json","--target-profile=unknown","integer.o","-o","invalid-profile",code=1)
     assert json.loads(invalid)["error"] == "unsupported_profile"
     assert not (root/"invalid-profile").exists()
-    rows = export("integer.o", "integer-output", profile="arm64+cssc")
+    rows = export("integer.o", "integer-output", profile="arm64+flagm2+cssc")
     assert [r["symbol"] for r in rows] == [f"probe{i}" for i in range(len(forms))]
     for index,(body,required,excluded) in enumerate(layouts, first_layout):
         source = (root/"integer-output"/rows[index]["source"]).read_text()
@@ -236,6 +251,15 @@ using u64 = unsigned long long;
 struct RegisterState { u64 x0,x1; bool n,z,c,v; };
 void set_nzcv(RegisterState& s, unsigned bits){
     s.n=bits&8; s.z=bits&4; s.c=bits&2; s.v=bits&1;
+}
+void merge_nzcv(RegisterState& s,u64 value,unsigned mask){
+    unsigned old=(s.n<<3)|(s.z<<2)|(s.c<<1)|s.v;
+    set_nzcv(s,(old&~mask)|(value&mask));
+}
+template<unsigned width> void evaluate_flags(RegisterState& s,u32 value){
+    s.n=(value>>(width-1))&1;
+    s.z=(value&((1u<<width)-1))==0;
+    s.v=s.n!=bool((value>>width)&1);
 }
 template<class T> T add_carry_flags(RegisterState& s,T a,T b,bool carry){
     T partial=a+b, result=partial+T(carry);
@@ -312,7 +336,15 @@ def check():
         assert disabled["refused"] == "requires_cssc"
         [enabled] = export("count.o", name+"-on", profile="arm64+cssc")
         assert "popcount(s.x1)" in (root/(name+"-on")/enabled["source"]).read_text()
-    print("Base and CSSC feature profiles:", len(versions))
+        for suffix,body,first in (("flagm","cfinv\nrmif x0,#3,#7\nsetf8 w1\nsetf16 w0",4),
+                                  ("flagm2","axflag\nxaflag",5)):
+            (root/"flags.S").write_text(function("flags",body+"\nret"))
+            call("ccache","aarch64-linux-gnu-gcc","-Wa,-march="+arch,
+                 "-c","flags.S","-o","flags.o",code=0 if index>=first else 1)
+            if index>=first:
+                [entry]=export("flags.o",name+"-"+suffix,profile="arm64+"+suffix)
+                assert "source" in entry
+    print("Base, CSSC, FlagM and FlagM2 feature profiles:", len(versions))
     assemble("start", """.text
 .global _start
 _start:
