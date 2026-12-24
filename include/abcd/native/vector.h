@@ -291,21 +291,31 @@ void TransferStructure(Registers& registers, unsigned first, unsigned lane,
       registers[(first + i) % 32] = pending[i];
 }
 
-// Tables consist of full 16-byte registers even for an 8-byte result.
-// Delay the write until all indices have been resolved, including aliases.
+// Table and packed indices may alias the destination. Publish the whole
+// result only after reading every lane, including a wrapped table register.
+template <unsigned Bits, unsigned Count, bool Extend, unsigned Element,
+          unsigned IndexBits, class Registers>
+void LookupLanes(Registers& registers, unsigned destination, unsigned first,
+                 unsigned indices, unsigned part) {
+  static_assert(Count >= 1 && Count <= 4);
+  static_assert(Element == 8 || Element == 16);
+  static_assert(IndexBits == 2 || IndexBits == 4 || IndexBits == 8);
+  constexpr unsigned lanes = 128 / Element;
+  using Vector = std::remove_reference_t<decltype(registers[destination])>;
+  registers[destination] =
+      detail::BuildLanes<Bits, Element, Vector>([&](unsigned i) -> std::uint64_t {
+        const auto index = detail::Lane<IndexBits>(registers[indices], part * lanes + i);
+        if (index >= Count * lanes)
+          return Extend ? detail::Lane<Element>(registers[destination], i) : 0;
+        return detail::Lane<Element>(registers[(first + index / lanes) % 32],
+                                     index % lanes);
+      });
+}
+
 template <unsigned Bits, unsigned Count, bool Extend, class Registers>
 void LookupBytes(Registers& registers, unsigned destination, unsigned first,
                  unsigned indices) {
-  static_assert(Count >= 1 && Count <= 4);
-  using Vector = std::remove_reference_t<decltype(registers[destination])>;
-  registers[destination] =
-      detail::BuildLanes<Bits, 8, Vector>([&](unsigned i) -> std::uint64_t {
-        const auto index = detail::Lane<8>(registers[indices], i);
-        if (index >= Count * 16)
-          return Extend ? detail::Lane<8>(registers[destination], i) : 0;
-        return detail::Lane<8>(registers[(first + index / 16) % 32],
-                               index % 16);
-      });
+  LookupLanes<Bits, Count, Extend, 8, 8>(registers, destination, first, indices, 0);
 }
 
 // Variable shifts interpret only the low byte of the shift operand.

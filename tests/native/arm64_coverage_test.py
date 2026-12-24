@@ -196,6 +196,33 @@ class Coverage(unittest.TestCase):
             with patch.dict(rows["mixed"]["probes"][1], change), self.assertRaises(ValueError):
                 matrix.check_mixed_conversions(family)
 
+    def test_packed_lookup_requires_every_part_and_alias(self):
+        rows, patterns, probes = {}, {}, []
+        for name, base, step, parts in (("LUTI2_asimdtbl_L5", 0x4e801000, 0x2000, 4),
+                                        ("LUTI2_asimdtbl_L6", 0x4ec00000, 0x1000, 8),
+                                        ("LUTI4_asimdtbl_L5", 0x4e402000, 0x4000, 2),
+                                        ("LUTI4_asimdtbl_L7", 0x4e401000, 0x2000, 4)):
+            rows[name] = dict(features="FEAT_AdvSIMD && FEAT_LUT")
+            patterns[name] = (0xffe08c00 | (step - 0x1000), base, ())
+            for part in range(parts):
+                for regs in (0x20020, 0x20021, 0x20022, 0x1f03e0):
+                    word = base + step*part + regs
+                    probes.append(dict(word=word, probe=str(word), disabled="requires_lut",
+                                       executions=80, byte_order="le", oracle="qemu_sequence"))
+        with patch.object(matrix, "PROBES", {"lookup.o.le": "test"}), patch.object(
+                Path, "read_text", return_value=matrix.json.dumps(probes)):
+            evidence, gaps = matrix.link_probes(rows, patterns, Path("."))
+        self.assertFalse(gaps)
+        matrix.check_packed_lookup(rows)
+        for name, row in rows.items():
+            self.assertNotIn("execution", evidence[name])
+            cases = row["probes"]
+            with patch.dict(row, probes=cases[:-1]), self.assertRaises(ValueError):
+                matrix.check_packed_lookup(rows)
+            for change in (dict(disabled=None), dict(oracle="qemu"), dict(word=cases[0]["word"])):
+                with patch.dict(cases[-1], change), self.assertRaises(ValueError):
+                    matrix.check_packed_lookup(rows)
+
     def test_callback_evidence_is_not_guest_execution(self):
         probes = [dict(word=1, probe="access", disabled="requires_lsui",
                        executions=2, byte_order="le", oracle="callback")]

@@ -119,6 +119,7 @@ PROBES = {
     "pc.le": "native_call_execution_test",
     "integer.o.le": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
+    "lookup.o.le": "native_vector_execution_test",
     "packed.o.le": "native_vector_execution_test",
     "mixed.o.le": "native_floating_execution_test",
     "floating.o.le": "native_floating_execution_test",
@@ -298,7 +299,7 @@ def link_probes(rows, patterns, directory):
             require(obj.endswith("." + case["byte_order"]), case)
             floating_atomic = obj in ("lsfe.o.le", "lsfe.o.be")
             callback = floating_atomic or obj in ("lsui.o.le", "lsui.o.be")
-            sequence = obj == "mixed.o.le"
+            sequence = obj in ("mixed.o.le", "lookup.o.le")
             allowed = (("callback",) if callback else ("qemu_sequence",) if sequence
                        else ("qemu", "integer_model"))
             require(case["oracle"] in allowed, case)
@@ -334,7 +335,8 @@ def link_probes(rows, patterns, directory):
                         (name, case))
                 case["scope"] = "host_callback"
             elif sequence:
-                require(rows[name]["features"] == "FEAT_FPRCVT", (name, case))
+                feature = "FEAT_FPRCVT" if obj == "mixed.o.le" else "FEAT_AdvSIMD && FEAT_LUT"
+                require(rows[name]["features"] == feature, (name, case))
                 case["scope"] = "equivalent_sequence"
             elif state_only:
                 case["scope"] = "architectural_snapshot"
@@ -379,6 +381,29 @@ def check_mixed_conversions(rows):
         require(len(probes) == 2 and {p["word"] & 1023 for p in probes} == {31, 1023}
                 and all(p["disabled"] == "requires_fprcvt" for p in probes),
                 ("mixed conversion alias or gate", name))
+
+
+def check_packed_lookup(rows):
+    parts = {"LUTI2_asimdtbl_L5": 4, "LUTI2_asimdtbl_L6": 8,
+             "LUTI4_asimdtbl_L5": 2, "LUTI4_asimdtbl_L7": 4}
+    expected = {key for key, row in rows.items()
+                if row["features"] == "FEAT_AdvSIMD && FEAT_LUT"}
+    require(expected == set(parts), ("LUT inventory", expected))
+    for name, count in parts.items():
+        seen = set()
+        for p in rows[name].get("probes", []):
+            if p["oracle"] != "qemu_sequence":
+                continue
+            require(p["disabled"] == "requires_lut" and p["executions"] == 80,
+                    ("LUT gate or sample count", name))
+            word = p["word"]
+            part = ((word >> 12) & 7) * count // 8
+            key = (part, word & 31, (word >> 5) & 31, (word >> 16) & 31)
+            require(key not in seen, ("duplicate LUT probe", name, key))
+            seen.add(key)
+        require(seen == {(part, *regs) for part in range(count)
+                         for regs in ((0,1,2), (1,1,2), (2,1,2), (0,31,31))},
+                ("LUT register and part coverage", name))
 
 
 def check_floating_atomics(rows):
@@ -492,6 +517,7 @@ if __name__ == "__main__":
             check_mixed_conversions(rows)
             check_unprivileged_transfers(rows)
             check_floating_atomics(rows)
+            check_packed_lookup(rows)
             check_atomic_pairs(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)

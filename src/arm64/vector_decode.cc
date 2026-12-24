@@ -23,6 +23,7 @@ enum class VectorForm {
   kComplex,
   kByteProduct,
   kTable,
+  kPackedLookup,
   kCopy,
   kFloatMinMaxNumber,
   kFloatMinMax,
@@ -70,6 +71,10 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0xff3ffc00, 0x7e212800, VectorForm::kNarrow},
     {0xdf3ffc00, 0x5e214800, VectorForm::kSaturatingNarrow},
     {0xbfe08c00, 0x0e000000, VectorForm::kTable},
+    {0xffe09c00, 0x4e801000, VectorForm::kPackedLookup},
+    {0xffe08c00, 0x4ec00000, VectorForm::kPackedLookup},
+    {0xffe0bc00, 0x4e402000, VectorForm::kPackedLookup},
+    {0xffe09c00, 0x4e401000, VectorForm::kPackedLookup},
     {0x9fe08400, 0x0e000400, VectorForm::kCopy},
     {0xffe0fc00, 0x5e000400, VectorForm::kCopy},
     {0x9f3ffc00, 0x0e30c800, VectorForm::kFloatMinMaxNumber},
@@ -1021,6 +1026,20 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     op.round_shift = code == 2 || code == 3;
     op.accumulate_shift = code == 1 || code == 3;
     if (op.insert_shift || op.accumulate_shift) op.right = op.dst;
+    return op;
+  }
+  if (form == VectorForm::kPackedLookup) {
+    if (!features.lut) return native::Failure{pc, "requires_lut"};
+    const auto encoding = (w >> 22) & 3;
+    const bool four = encoding == 1;
+    const bool half = four ? (w & (1u << 12)) != 0 : encoding == 3;
+    op.op = Op::kTableLookup;
+    op.right = (w >> 16) & 31;
+    op.element_bits = half ? 16 : 8;
+    op.source_bits = four ? 4 : 2;
+    op.register_count = four && half ? 2 : 1;
+    const unsigned parts = op.element_bits / op.source_bits;
+    op.source_lane = ((w >> 12) & 7) / (8 / parts);
     return op;
   }
   if (form == VectorForm::kTable) {

@@ -975,6 +975,33 @@ void TestUnprivilegedTransfers() {
     CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
 }
 
+void TestPackedLookup() {
+  const auto decode = *arm64::SelectDecoder("arm64+lut");
+  const auto prior = *arm64::SelectDecoder("arm64+i8mm+dotprod");
+  CHECK(!arm64::SelectDecoder("arm64+lut+lut"));
+  for (unsigned encoding = 1; encoding <= 3; ++encoding)
+    for (unsigned field = 0; field < 8; ++field) {
+      const auto word = 0x4e1f03e0u | (encoding << 22) | (field << 12);
+      CHECK(std::holds_alternative<native::Failure>(decode(word ^ (1u << 30), 0)));
+      const auto decoded = decode(word, 0);
+      if ((encoding == 1 && !(field & 3)) || (encoding == 2 && !(field & 1))) {
+        CHECK(std::holds_alternative<native::Failure>(decoded));
+        continue;
+      }
+      CHECK(std::get<native::Failure>(prior(word, 0)).reason == "requires_lut");
+      const auto& op = std::get<native::Operation>(decoded);
+      const bool pair = encoding == 1 && (field & 1);
+      CHECK(op.op == Op::kTableLookup && op.bits == 128 && !op.GeneralData());
+      CHECK(op.left == 31 && op.right == 31 && op.dst == 0);
+      CHECK(op.register_count == (pair ? 2 : 1));
+      CHECK(op.element_bits == (pair || encoding == 3 ? 16 : 8));
+      CHECK(op.source_bits == (encoding == 1 ? 4 : 2));
+      CHECK(op.source_lane == (encoding == 3 ? field : field >> (pair || encoding == 2 ? 1 : 2)));
+      const auto effect = native::ProjectEffects(op);
+      CHECK(!effect.Normal().memory.Accesses() && !effect.FaultAt(0));
+    }
+}
+
 void TestFloatingAtomics() {
   using enum native::AtomicAction;
   using native::MemoryOrder;
@@ -1747,6 +1774,7 @@ int main() {
   TestPrefetch();
   TestMixedScalarConversions();
   TestUnprivilegedTransfers();
+  TestPackedLookup();
   TestFloatingAtomics();
   TestAtomicPairs();
   TestDecoder();

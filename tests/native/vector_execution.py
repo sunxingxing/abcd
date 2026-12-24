@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 import elf_cli as cli
+import packed_lookup
 
 
 def integer_misc():
@@ -869,5 +870,6 @@ if __name__ == "__main__":
             sys.exit(77)
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
+        packed_lookup.verify(sys.argv[2])
         estimate_boundaries()
         compare()
