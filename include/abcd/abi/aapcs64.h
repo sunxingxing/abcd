@@ -44,6 +44,7 @@ struct Aapcs64 {
       artifact::ByteOrder data_order = artifact::ByteOrder::kLittle,
       std::optional<std::uint64_t> stack_index = std::nullopt,
       std::optional<std::uint64_t> frame_base = std::nullopt,
-      bool require_defined_load = false);
+      bool require_defined_load = false,
+      ir::MemoryRange* frame_access = nullptr);
 };
 }  // namespace abcd::abi

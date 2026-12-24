@@ -290,7 +290,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    artifact::ByteOrder data_order,
                                    std::optional<std::uint64_t> stack_index,
                                    std::optional<std::uint64_t> frame_base,
-                                   bool require_defined_load) {
+                                   bool require_defined_load,
+                                   ir::MemoryRange* frame_access) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.op == Op::kReturn || op.op == Op::kTailCall) {
     if (op.op == Op::kReturn && (op.bits != 64 || op.left != roles.link))
@@ -440,6 +441,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // A post-index load observes the old frame before its slots expire.
   if (!pre && location.next > state.offset)
     state.Invalidate(state.offset, location.next);
+  if (frame_access && stack_access && transfer.Accesses())
+    *frame_access = {location.start, location.end};
   state.initialized.Commit(state.offset, location.next, stack_access,
                            location.start, location.end, transfer);
   state.offset = location.next;

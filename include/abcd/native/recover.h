@@ -185,6 +185,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::vector<LandingInput> landings;
   if (effects.cleanup) landings.resize(effects.cleanup->paths.size());
   std::optional<Failure> rejected_cleanup;
+  std::vector<FrameAccess> frame_accesses;
+  std::vector<bool> observed;
   auto transfer = [&](std::size_t i, const Operation& op,
                       typename Policy::State& state) {
     using Purpose = RegisterFacts::Purpose;
@@ -244,8 +246,23 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         }
       }
     }
-    return Policy::Transfer(op, target.roles, state, &effects.private_writes,
-                            target.data_order, index, base);
+    if (effects.cleanup || !op.AccessesMemory() || (!op.memory.stack && !base))
+      return Policy::Transfer(op, target.roles, state, &effects.private_writes,
+                              target.data_order, index, base);
+    ir::MemoryRange range{};
+    auto failure = Policy::Transfer(op, target.roles, state, &effects.private_writes,
+                                    target.data_order, index, base, false, &range);
+    if (range.begin < 0) {
+      // Sealed address facts and equal SP at joins make the footprint stable.
+      // Recheck the ABI on replay, but record each memory site only once.
+      if (flow.leaders > 1) {
+        if (observed.empty()) observed.resize(flow.graph.size());
+        if (observed[i]) return failure;
+        observed[i] = true;
+      }
+      frame_accesses.push_back({i, range});
+    }
+    return failure;
   };
   auto entry = Policy::Entry(effects.cleanup && effects.cleanup->reads_stack);
   if (auto failure = Propagate(flow, std::move(entry), Policy::Join, transfer,
@@ -253,6 +270,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;
   auto layout = PlanControl(flow.graph);
+  if (frame_accesses.size() > 1 &&
+      std::ranges::none_of(layout.ranges, [](const LayoutRange& part) {
+        return part.kind == LayoutRange::Kind::kBeginScope;
+      }))
+    layout.frame =
+        PlanFrameSlots(flow.graph, target.roles, std::move(frame_accesses));
   if (!effects.cleanup && !effects.scalar_calls.empty()) {
     layout.scalar_calls = std::move(effects.scalar_calls);
     if (layout.scalar_calls.size() > 1)
@@ -284,8 +307,11 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       instructions += path.instructions;
     }
   }
-  return target.render({flow.graph, layout, instructions, target.data_order,
-                        effects.cleanup.get()});
+  auto result = target.render({flow.graph, layout, instructions, target.data_order,
+                               effects.cleanup.get()});
+  if (auto* source = std::get_if<Source>(&result))
+    source->frame_slots = std::move(layout.frame.slots);
+  return result;
 }
 }  // namespace detail
 

@@ -151,6 +151,15 @@ std::optional<int> TryNative(const corpus::AbcFile& file,
                   {"result_register", scalar.result_register},
                   {"result_bits", scalar.result_bits}};
             }
+            if (!source->frame_slots.empty()) {
+              auto slots = Json::array();
+              for (const auto& slot : source->frame_slots)
+                slots.push_back({{"entry_sp_offset", slot.offset},
+                                 {"bits", slot.bits},
+                                 {"loads", slot.loads},
+                                 {"stores", slot.stores}});
+              row["frame_slots"] = std::move(slots);
+            }
             if (source->cleanup_calls) {
               row["cleanup_calls"] = source->cleanup_calls;
               row["unwind_contract"] = "phase2_resume_v1";

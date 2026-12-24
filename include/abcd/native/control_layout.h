@@ -9,6 +9,7 @@
 
 #include "abcd/graph/predicate_graph.h"
 #include "abcd/ir/exception_routes.h"
+#include "abcd/ir/memory_range.h"
 #include "abcd/native/operation.h"
 
 namespace abcd::native {
@@ -78,10 +79,23 @@ struct ScalarCall {
   std::size_t site;
   artifact::ScalarInterface scalar;
 };
+struct FrameAccess {
+  std::size_t site;
+  ir::MemoryRange range;
+};
+struct FramePlan {
+  std::vector<artifact::FrameSlot> slots;
+  std::vector<FrameAccess> accesses;
+};
+// One validated, nonempty footprint per site. Only intervals starting below
+// entry SP can overlap local storage.
+FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& roles,
+                         std::vector<FrameAccess> accesses);
 struct ControlLayout {
   std::vector<LayoutPoint> points;
   std::vector<LayoutRange> ranges;
   ScalarPlan scalars;
+  FramePlan frame;
   // Only proven calls, ordered by instruction identity, not emission order.
   std::vector<ScalarCall> scalar_calls;
 };

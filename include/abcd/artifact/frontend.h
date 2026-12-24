@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "abcd/artifact/image.h"
 
@@ -29,11 +30,18 @@ struct ScalarInterface {
   std::uint32_t inputs = 0, wide_inputs = 0;
   unsigned result_register = 0, result_bits = 0;
 };
+// Shared storage relative to entry SP. Counts are static sites, not executions.
+struct FrameSlot {
+  std::int64_t offset;
+  unsigned bits;
+  std::size_t loads, stores;
+};
 struct Source {
   std::string text;
   std::size_t instructions;
   std::size_t cleanup_calls = 0;
   ScalarInterface scalar{};
+  std::vector<FrameSlot> frame_slots{};
 };
 using Result = std::variant<Source, Failure>;
 struct Description {
