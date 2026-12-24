@@ -572,6 +572,25 @@ def compare_integer_execution():
     # Distinguish upper bits carried through arithmetic from those observed
     # by control, right shifts, division and a live path around an overwrite.
     widths = {
+        # The high half can die in separate fields, including after a join.
+        "movk x0,#2,lsl #32\nmovk x0,#3,lsl #48": ([(0,32)],64),
+        "movk x0,#2,lsl #32\nmovk x0,#3,lsl #16": ([(0,64)],64),
+        "bfi x0,x1,#32,#32": ([(0,32),(1,32)],64),
+        "bfi x0,x1,#32,#31": ([(0,64),(1,32)],64),
+        "lsr x0,x1,#16\nand x0,x0,#0xffff": ([(1,32)],64),
+        "lsr x0,x1,#16\nand x0,x0,#0x1ffff": ([(1,64)],64),
+        "rev x0,x1\nlsr x0,x0,#32": ([(1,32)],64),
+        "rbit x0,x1\nlsr x0,x0,#31": ([(1,64)],64),
+        "asr x0,x1,#31\nand x0,x0,#1": ([(1,32)],64),
+        "asr x0,x1,#31\nlsr x0,x0,#63": ([(1,64)],64),
+        "eor x0,x0,x1,ror #8\nand x0,x0,#0xffffff": ([(0,32),(1,32)],64),
+        "add x0,x0,x1,asr #8\nand x0,x0,#0x1ffffff": ([(0,32),(1,64)],64),
+        "ubfx x0,x1,#16,#32\ntbz x0,#15,1f\nmov w0,#7\nret\n1: mov w0,#1": ([(1,32)],32),
+        "ubfx x0,x1,#16,#32\ntbz x0,#16,1f\nmov w0,#7\nret\n1: mov w0,#1": ([(1,64)],32),
+        "cbz w1,1f\nmovk x0,#1,lsl #48\nb 2f\n1: movk x0,#3,lsl #48\n2: movk x0,#4,lsl #32": ([(0,32),(1,32)],64),
+        "cbz w1,1f\nmovk x0,#1,lsl #48\nb 2f\n1: movk x0,#3,lsl #16\n2: movk x0,#4,lsl #32": ([(0,64),(1,32)],64),
+        "1: lsr x0,x0,#1\ntbnz x0,#0,1b\nand x0,x0,#1": ([(0,64)],64),
+        "1: lsl x0,x0,#1\ntbnz x0,#31,1b\nand x0,x0,#1": ([(0,32)],64),
         "mov w0,#1\n1: tbz x0,#0,2f\nand x0,x1,#-2\nb 1b\n2: nop": ([(1,64)],64),
         "mov w0,#1\n1: tbz x0,#0,2f\nand x0,x1,#-2\nb 1b\n2: mov w0,w0": ([(1,32)],32),
         "mul x0,x0,x1\nrev16 x0,x0\nadd w0,w0,#1": ([(0,32),(1,32)],32),

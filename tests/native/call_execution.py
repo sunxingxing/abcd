@@ -73,6 +73,14 @@ def scalar_tails():
                    (32,0,64), 64),
         "dispatch": ("cbz x2,1f\nb constant\n1: b narrow", (32,32,64), 32),
         "chain": ("add x0,x0,x1\nb choose", (32,32,64), 64),
+        # The input mask is a callee fact, independent of its return width.
+        "replace_high": ("bfi x0,x1,#32,#32\nret", (32,32,0), 64),
+        "keep_top": ("bfi x0,x1,#32,#31\nret", (64,32,0), 64),
+        "send_low": ("add x0,x0,x2\nb replace_high", (32,32,32), 64),
+        "send_all": ("add x0,x0,x2\nb keep_top", (64,32,64), 64),
+        "split_high": ("movk x0,#1,lsl #48\nmovk x0,#2,lsl #32\nb wide", (32,0,64), 64),
+        "send_split": ("cbz w1,1f\nb send_low\n1: b split_high", (32,32,64), 64),
+        "send_mixed": ("cbz w1,1f\nb send_low\n1: b send_all", (64,32,64), 64),
         "visible": ("add x1,x1,#1\nb narrow", None, 0),
         "flagged": ("adds x0,x0,x2\nb narrow", None, 0),
     }

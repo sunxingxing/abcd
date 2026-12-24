@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <array>
+#include <bit>
 #include <cstdlib>
 #include <future>
 #include <iostream>
@@ -533,6 +534,53 @@ void TestScalarInterface() {
   last.left = 0;
   last.flags = true;
   CHECK(!project().result_bits);
+}
+
+void TestScalarBitDemand() {
+  const auto& roles = arm64::kRegisters;
+  native::Flow flow;
+  flow.graph.resize(6);
+  flow.leaders = 3;
+  auto& p = flow.graph;
+  auto& shift = p[0].operation.emplace(Op::kXor, 64, 0, roles.zero, 1);
+  auto& branch = p[1].operation.emplace(Op::kBitSet, 64, 0, 0);
+  p[1].target = 4;
+  p[2].leader = 2;
+  p[2].operation.emplace(Op::kConstant, 32, 0);
+  p[3].operation.emplace(Op::kReturn, 64);
+  p[4].leader = 1;
+  p[4].operation.emplace(Op::kConstant, 32, 0).value = 1;
+  p[5].operation.emplace(Op::kReturn, 64);
+  std::array<native::Point, 3> linear{};
+  auto& mask = linear[1].operation.emplace(Op::kAnd, 64, 0, 0);
+  mask.immediate = true;
+  linear[2].operation.emplace(Op::kReturn, 64);
+  // Push the high-half difference forward independently of the backward
+  // solver. A mask and a control test of the same bit must agree.
+  for (auto kind : {native::Shift::kLeft, native::Shift::kRight,
+                    native::Shift::kArithmetic, native::Shift::kRotate}) {
+    shift.shift = kind;
+    for (unsigned distance = 0; distance < 64; ++distance) {
+      shift.distance = distance;
+      linear[0] = p[0];
+      constexpr std::uint64_t high = 0xffffffff00000000ull;
+      const auto changed = kind == native::Shift::kLeft ? high << distance
+                         : kind == native::Shift::kRight ? high >> distance
+                         : kind == native::Shift::kRotate ? std::rotr(high, distance)
+                         : ~(std::uint64_t{UINT32_MAX} >> distance);
+      for (unsigned bit = 0; bit < 64; ++bit) {
+        branch.value = bit;
+        mask.value = std::uint64_t{1} << bit;
+        const auto expected = (changed & mask.value) ? 2u : 0u;
+        const auto direct = native::PlanScalarLocals(linear, roles, abi::Aapcs64::scalar);
+        const auto joined = native::PlanScalarJoins(flow, roles, abi::Aapcs64::scalar);
+        for (const auto* plan : {&direct, &joined}) {
+          CHECK(plan->interface_facts.inputs == 2);
+          CHECK(plan->interface_facts.wide_inputs == expected);
+        }
+      }
+    }
+  }
 }
 
 void TestScalarTailContract() {
@@ -1848,6 +1896,7 @@ int main() {
   TestScalarBindings();
   TestScalarRuns();
   TestScalarInterface();
+  TestScalarBitDemand();
   TestScalarTailContract();
   TestJoinedBindings();
   TestPermutationShape();
