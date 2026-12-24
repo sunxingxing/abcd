@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Self-built statically linked calls. Compare return addresses as data too."""
 from pathlib import Path
+import json
 import shutil
 import struct
 import subprocess
@@ -348,6 +349,78 @@ only_b:
     print("Relocatable PC and call differential: two load addresses, isolated sections")
 
 
+def without_sections(raw, order):
+    image = bytearray(raw)
+    struct.pack_into(order + "Q", image, 40, 0)
+    struct.pack_into(order + "HHH", image, 58, 0, 0, 0)
+    return image
+
+
+def dynamic_symbols():
+    functions = [cli.function("export_" + str(i), f"add x0,x0,#{i}\nret")
+                 for i in range(35)]
+    cli.assemble("exports", "".join(functions) + ".data\n.quad external_data\n")
+    for style in ("sysv", "gnu", "both"):
+        cli.call("aarch64-linux-gnu-ld", "-shared", "--hash-style=" + style,
+                 "exports.o", "-o", style)
+        stripped = without_sections((cli.root / style).read_bytes(), "<")
+        (cli.root / (style + "-bare")).write_bytes(stripped)
+
+        def sources(name):
+            rows = cli.export(name, name + "-out")
+            assert len(rows) == len(functions), rows
+            return {(r["symbol"], r["va"]):
+                    (cli.root / (name + "-out") / r["source"]).read_bytes() for r in rows}
+        assert sources(style) == sources(style + "-bare")
+
+    def read(at, fmt="Q"):
+        return struct.unpack_from("<" + fmt, stripped, at)[0]
+    headers = range(read(32), read(32) + 56 * read(56, "H"), 56)
+    dynamic = next(p for p in headers if read(p, "I") == 2)
+    start = read(dynamic + 8)
+    tags = {read(p): p for p in range(start, start + read(dynamic + 32), 16)}
+    def offset(tag):
+        va = read(tags[tag] + 8)
+        base = next(p for p in headers if read(p, "I") == 1 and
+                    0 <= va - read(p + 16) < read(p + 32))
+        return read(base + 8) + va - read(base + 16)
+    gnu = offset(0x6ffffef5)
+    buckets = gnu + 16 + read(gnu + 8, "I") * 8
+    chains = buckets + read(gnu, "I") * 4
+    first = read(gnu + 4, "I")
+    last = chains + 4 * (read(offset(4) + 4, "I") - first - 1)
+    assert read(last, "I") & 1
+    bad = [
+        (last, "I", read(last, "I") & ~1, "gnu_hash_chain"),
+        (tags[11]+8, "Q", 8, "dynamic_symbol_table"),
+        (tags[6]+8, "Q", read(tags[5]+8), "dynamic_symbol_overlap"),
+        (offset(4)+4, "I", 0xffffffff, "sysv_hash_header"),
+        (offset(4)+8, "I", 0xffffffff, "sysv_hash_index"),
+        (gnu+8, "I", 3, "gnu_hash_header"),
+        (buckets, "I", 0xffffffff, "gnu_hash_bucket"),
+        (offset(5), "B", 1, "symbol_strings"),
+        (offset(6)+24*read(gnu+4,"I"), "I", 0xffffffff, "symbol_name"),
+    ]
+    for pos, fmt, value, error in bad:
+        changed = bytearray(stripped)
+        struct.pack_into("<" + fmt, changed, pos, value)
+        (cli.root / "invalid-bare").write_bytes(changed)
+        result = json.loads(cli.call(cli.cli, "i", "--json", "invalid-bare", code=1))
+        assert result["error"] == error, (error, result)
+    # Missing section headers must not weaken loader or code range checks.
+    for label, at, fmt, value in (
+            ("unknown_stream", tags[7], "Q", 17),
+            ("outside_symbols", offset(7) + 12, "I", 0xffffffff),
+            ("executable_write", offset(7), "Q", read(offset(6) + 24 * first + 8))):
+        changed = bytearray(stripped)
+        struct.pack_into("<" + fmt, changed, at, value)
+        (cli.root / label).write_bytes(changed)
+        rows = cli.export(label, label + "-out", 3)
+        assert len(rows) == len(functions) and all(
+            row.get("refused") == "dynamic_binding_unverified" for row in rows), rows
+    print("Sectionless: 35 functions x 3 hash layouts,", len(bad), "metadata errors, 3 unsafe images")
+
+
 def packed_images(big):
     # The local linker packs 130 consecutive pointers and one sparse pointer.
     # An external data symbol keeps a separate ordinary RELA record alive.
@@ -376,6 +449,10 @@ def packed_images(big):
     packed = link(name, "pack-relative-relocs")
     assert packed == link(name + "-plain", "nopack-relative-relocs")
     raw = (cli.root / name).read_bytes()
+    bare = name + "-bare"
+    (cli.root / bare).write_bytes(without_sections(raw, order))
+    rows = cli.export(bare, bare + "-out")
+    assert len(rows) == 1 and (cli.root / (bare + "-out") / rows[0]["source"]).read_bytes() == packed
     def read(at, fmt="Q"):
         return struct.unpack_from(order + fmt, raw, at)[0]
     headers = range(read(32), read(32) + 56 * read(56, "H"), 56)
@@ -422,6 +499,9 @@ def packed_images(big):
         (cli.root / path).write_bytes(changed)
         rows = cli.export(path, path + "-out", 3)
         assert len(rows) == 1 and rows[0].get("refused") == "dynamic_binding_unverified", rows
+        if label in ("bitmap_conflict", "bitmap_overrun", "dynamic", "bad_stride"):
+            (cli.root / (path + "-bare")).write_bytes(without_sections(changed, order))
+            assert cli.export(path + "-bare", path + "-bare-out", 3) == rows
     print(name, "RELR vs RELA, 131 relative pointers and", len(cases), "refusal paths")
 
 
@@ -682,6 +762,7 @@ if __name__ == "__main__":
         relocatable(False, True)
         relocatable(True, True)
         dynamic_images()
+        dynamic_symbols()
         packed_images(False)
         packed_images(True)
         relocation_boundaries()

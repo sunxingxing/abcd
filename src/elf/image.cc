@@ -168,7 +168,107 @@ struct Parser {
     }
     return true;
   }
-  bool DynamicCodeStable() const {
+  enum Tag : U64 {
+    kPltSize = 2,
+    kPltGot = 3,
+    kHash = 4,
+    kStrings = 5,
+    kSymbols = 6,
+    kStringSize = 10,
+    kSymbolEntry = 11,
+    kGnuHash = 0x6ffffef5,
+    kRela = 7,
+    kRelaSize = 8,
+    kRelaEntry = 9,
+    kPltKind = 20,
+    kJumpRel = 23,
+    kRelrSize = 35,
+    kRelr = 36,
+    kRelrEntry = 37,
+    kRelativeCount = 0x6ffffff9
+  };
+
+  U64 MappedTable(U64 address, U64 bytes) const {
+    auto file = FileOffset(address, bytes);
+    Require(file.has_value(), "dynamic_table_range");
+    return *file;
+  }
+
+  // Use the last nonempty bucket's chain terminator to find the end.
+  // Check the boundaries of all preceding chains in a single linear walk.
+  U64 GnuSymbolCount(U64 va, U64 extent, U64 bound) const {
+    const auto file = MappedTable(va, 16);
+    const U64 buckets = r.Word(file), first = r.Word(file + 4),
+              bloom = r.Word(file + 8);
+    Require(buckets && first && std::has_single_bit(bloom) && first <= bound,
+            "gnu_hash_header");
+    const U64 start = 16 + 8 * bloom, chains = start + 4 * buckets;
+    Require(chains <= extent, "gnu_hash_range");
+    const U64 available = (extent - chains) / 4;
+    U64 count = first;
+    for (U64 i = 0; i < buckets; ++i) {
+      U64 index = r.Word(file + start + 4 * i);
+      if (!index) continue;
+      Require(index == count, "gnu_hash_bucket");
+      for (;;) {
+        Require(count < bound && count - first < available, "gnu_hash_chain");
+        auto hash = r.Word(file + chains + 4 * (count - first));
+        ++count;
+        if (hash & 1) break;
+      }
+    }
+    return count;
+  }
+
+  U64 DynamicSymbols(const std::map<U64, U64>& tags) {
+    if (!tags.contains(kSymbols)) return 0;
+    Require(tags.contains(kStrings) && tags.contains(kStringSize) &&
+                tags.contains(kSymbolEntry) && tags.at(kSymbolEntry) == 24,
+            "dynamic_symbol_table");
+    const U64 symbols = tags.at(kSymbols), strings = tags.at(kStrings),
+              length = tags.at(kStringSize);
+    const U64 names = MappedTable(strings, length);
+    Require(length && !r.Get(names, 1) && !r.Get(names + length - 1, 1),
+            "symbol_strings");
+    Require(symbols < strings || symbols - strings >= length,
+            "dynamic_symbol_overlap");
+    // A missing terminator must not let a hash chain consume the next table.
+    auto extent = [&](Tag key) {
+      const auto at = tags.at(key);
+      MappedTable(at, 1);
+      const auto& [base, segment] = *std::prev(loads.upper_bound(at));
+      U64 bytes = segment.filesz - (at - base);
+      for (auto tag :
+           {kSymbols, kStrings, kHash, kGnuHash, kRelr, kRela, kJumpRel}) {
+        if (tag == key || !tags.contains(tag)) continue;
+        const auto next = tags.at(tag);
+        if (next >= at) bytes = std::min(bytes, next - at);
+      }
+      return bytes;
+    };
+    const U64 bound = extent(kSymbols) / 24;
+    U64 count = 0;
+    if (tags.contains(kHash)) {
+      const auto va = tags.at(kHash), file = MappedTable(va, 8);
+      const U64 buckets = r.Word(file);
+      count = r.Word(file + 4);
+      Require(buckets && count && count <= bound, "sysv_hash_header");
+      Require(8 + 4 * (buckets + count) <= extent(kHash), "sysv_hash_range");
+      for (U64 i = 0; i < buckets + count; ++i)
+        Require(r.Word(file + 8 + 4 * i) < count, "sysv_hash_index");
+    }
+    if (tags.contains(kGnuHash)) {
+      const U64 entries =
+          GnuSymbolCount(tags.at(kGnuHash), extent(kGnuHash), bound);
+      Require(!count || count == entries, "dynamic_symbol_count");
+      count = entries;
+    }
+    Require(count, "missing_dynamic_hash");
+    const U64 file = MappedTable(symbols, 24 * count);
+    ReadSymbols(file, 24 * count, names, length);
+    return count;
+  }
+  bool IndexDynamicImage() {
     if (unverified_dynamic) return false;
     const Section* dynamic_section = nullptr;
     const Section* relr = nullptr;
@@ -193,20 +293,8 @@ struct Parser {
         (dynamic_section->addr != va || dynamic_section->file != file ||
          dynamic_section->size != size || dynamic_section->stride != 16))
       return false;
-    enum Tag : U64 {
-      kPltSize = 2,
-      kPltGot = 3,
-      kRela = 7,
-      kRelaSize = 8,
-      kRelaEntry = 9,
-      kPltKind = 20,
-      kJumpRel = 23,
-      kRelrSize = 35,
-      kRelr = 36,
-      kRelrEntry = 37,
-      kRelativeCount = 0x6ffffff9
-    };
     std::map<U64, U64> tags;
+    bool supported = true;
     bool terminated = false;
     for (U64 off = 0; off < size; off += 16) {
       const U64 tag = r.Get(file + off, 8), value = r.Get(file + off + 8, 8);
@@ -216,6 +304,12 @@ struct Parser {
       }
       switch (tag) {
         case kPltSize:
+        case kHash:
+        case kStrings:
+        case kSymbols:
+        case kStringSize:
+        case kSymbolEntry:
+        case kGnuHash:
         case kPltGot:
         case kRela:
         case kRelaSize:
@@ -229,15 +323,10 @@ struct Parser {
           if (!tags.emplace(tag, value).second) return false;
           break;
         case 30:
-          if (value & 4) return false;
+          if (value & 4) supported = false;
           break;  // DF_TEXTREL
         // Metadata without additional relocation streams.
         case 1:
-        case 4:
-        case 5:
-        case 6:
-        case 10:
-        case 11:
         case 12:
         case 13:
         case 14:
@@ -252,7 +341,6 @@ struct Parser {
         case 29:
         case 32:
         case 33:
-        case 0x6ffffef5:
         case 0x6ffffff0:
         case 0x6ffffffb:
         case 0x6ffffffc:
@@ -261,10 +349,22 @@ struct Parser {
         case 0x6fffffff:
           break;
         default:
-          return false;  // Includes TEXTREL, REL and Android packed streams.
+          supported =
+              false;  // Includes TEXTREL, REL and Android packed streams.
       }
     }
     if (!terminated) return false;
+    const U64 symbol_count = sections.empty() ? DynamicSymbols(tags) : 0;
+    if (!supported) return false;
+    Section packed{};
+    if (sections.empty() && tags.contains(kRelr) && tags.contains(kRelrSize) &&
+        tags.at(kRelrSize)) {
+      packed.addr = tags.at(kRelr);
+      packed.size = tags.at(kRelrSize);
+      if (packed.size % 8) return false;
+      packed.file = MappedTable(packed.addr, packed.size);
+      relr = &packed;
+    }
     if (relr || tags.contains(kRelr) || tags.contains(kRelrSize) ||
         tags.contains(kRelrEntry)) {
       if (!tags.contains(kRelr) || !tags.contains(kRelrSize) ||
@@ -318,13 +418,15 @@ struct Parser {
             return s.type == 4 && (s.flags & 2) && s.addr == start &&
                    s.file == *offset && s.size == length;
           });
-      if (match == sections.end()) return false;
+      if (!sections.empty() && match == sections.end()) return false;
       for (U64 pos = 0; pos < length; pos += 24) {
         const auto at = r.Get(*offset + pos, 8),
                    info = r.Get(*offset + pos + 8, 8);
         const auto type = static_cast<U32>(info);
         if (address == kRela && pos / 24 < count && type != 1027) return false;
+        if (sections.empty() && (info >> 32) >= symbol_count) return false;
         if (!type || type == 256) continue;
+        if (sections.empty() && relr) AddRelocation(0, at, type);
         if (!writable(at, 8)) return false;
         // ABS64, GLOB_DAT, JUMP_SLOT, RELATIVE. Do not resolve their values.
         if ((type != 257 && type != 1025 && type != 1026 && type != 1027) ||
@@ -422,43 +524,53 @@ struct Parser {
       Require(
           str.type == 3 && str.size && r.Get(str.file + str.size - 1, 1) == 0,
           "symbol_strings");
-      for (U64 off = 0; off < s.size; off += 24) {
-        const auto p = s.file + off;
-        const auto index = static_cast<U32>(r.Get(p + 6, 2));
-        if (index == 0 || (index >= 0xff00 && index != 0xffff)) continue;
-        Require(index < sections.size() && index != 0xffff, "symbol_section");
-        const auto& target = sections[index];
-        if (!(target.flags & 4)) continue;
-        auto value = r.Get(p + 8, 8), length = r.Get(p + 16, 8);
-        const auto type = r.Get(p + 4, 1) & 15;
-        auto pos = r.Word(p);
-        Require(pos < str.size, "symbol_name");
-        const auto* name_ptr =
-            reinterpret_cast<const char*>(r.bytes.data() + str.file + pos);
-        const std::string_view name(name_ptr);
-        const U64 base = Relative() ? 0 : target.addr;
-        // Linker boundary symbols such as end-of-data are STT_NOTYPE and
-        // may point outside the section. Only code/data markers define ranges.
-        const bool marker =
-            type == 0 && (name == "$d" || name == "$x" ||
-                          name.starts_with("$x.") || name.starts_with("$d."));
-        if (!marker && type != 2) continue;
-        Require(value >= base && value - base <= target.size, "symbol_value");
-        const Key key{index, value - base};
-        if (marker) {
-          const bool code = name[1] == 'x';
-          Require(mappings.emplace(key, code).first->second == code,
-                  "mapping_conflict");
-        }
-        if (type != 2 || !length) continue;
-        const bool preemptible = out.kind == Kind::kShared &&
-                                 (r.Get(p + 4, 1) >> 4) != 0 &&
-                                 (r.Get(p + 5, 1) & 3) == 0;
-        auto [it, inserted] = definitions.emplace(
-            key, Symbol{index, value - base, length, name, preemptible});
-        it->second.preemptible |= preemptible;
-        if (!inserted && it->second.size != length) it->second.size = 0;
+      ReadSymbols(s.file, s.size, str.file, str.size);
+    }
+  }
+  void ReadSymbols(U64 file, U64 size, U64 strings, U64 strings_size) {
+    for (U64 off = 0; off < size; off += 24) {
+      const auto p = file + off;
+      auto index = static_cast<U32>(r.Get(p + 6, 2));
+      if (index == 0 || (index >= 0xff00 && index != 0xffff)) continue;
+      Require(index != 0xffff, "symbol_section");
+      if (sections.empty()) {
+        index = 0;  // Linked VA domain without section identity.
+      } else {
+        Require(index < sections.size(), "symbol_section");
+        if (!(sections[index].flags & 4)) continue;
       }
+      auto value = r.Get(p + 8, 8), length = r.Get(p + 16, 8);
+      const auto type = r.Get(p + 4, 1) & 15;
+      auto pos = r.Word(p);
+      Require(pos < strings_size, "symbol_name");
+      const auto* name_ptr =
+          reinterpret_cast<const char*>(r.bytes.data() + strings + pos);
+      const std::string_view name(name_ptr);
+      const U64 base =
+          Relative() || sections.empty() ? 0 : sections[index].addr;
+      // Linker boundary symbols such as end-of-data are STT_NOTYPE and
+      // may point outside the section. Only code/data markers define ranges.
+      const bool marker =
+          type == 0 && (name == "$d" || name == "$x" ||
+                        name.starts_with("$x.") || name.starts_with("$d."));
+      if (!marker && type != 2) continue;
+      Require(value >= base &&
+                  (sections.empty() || value - base <= sections[index].size),
+              "symbol_value");
+      const Key key{index, value - base};
+      if (marker) {
+        const bool code = name[1] == 'x';
+        Require(mappings.emplace(key, code).first->second == code,
+                "mapping_conflict");
+      }
+      if (type != 2 || !length) continue;
+      const bool preemptible = out.kind == Kind::kShared &&
+                               (r.Get(p + 4, 1) >> 4) != 0 &&
+                               (r.Get(p + 5, 1) & 3) == 0;
+      auto [it, inserted] = definitions.emplace(
+          key, Symbol{index, value - base, length, name, preemptible});
+      it->second.preemptible |= preemptible;
+      if (!inserted && it->second.size != length) it->second.size = 0;
     }
   }
 
@@ -500,14 +612,14 @@ struct Parser {
     }
   }
 
-  void Functions() {
-    const bool stable = DynamicCodeStable();
+  void Functions(bool stable) {
     U32 previous_section = 0;
     U64 previous_end = 0;
     for (auto it = definitions.begin(); it != definitions.end(); ++it) {
       const auto& [key, sym] = *it;
-      const auto& sec = sections[sym.section];
-      const U64 start = Relative() ? sym.offset : sec.addr + sym.offset;
+      const Section* sec = sections.empty() ? nullptr : &sections[sym.section];
+      const U64 start =
+          Relative() || !sec ? sym.offset : sec->addr + sym.offset;
       artifact::Address address = artifact::VirtualAddress{start};
       if (Relative()) address = artifact::SectionOffset{sym.section, start};
       artifact::Function f{
@@ -517,8 +629,9 @@ struct Parser {
         f.refusal = why;
         out.image.functions.push_back(std::move(f));
       };
-      if (!sym.size || !Contains(sec.size, sym.offset, sym.size) || start % 4 ||
-          sym.size % 4) {
+      if (!sym.size ||
+          !Contains(sec ? sec->size : UINT64_MAX, sym.offset, sym.size) ||
+          start % 4 || sym.size % 4) {
         refuse("function_range");
         continue;
       }
@@ -535,7 +648,7 @@ struct Parser {
         refuse("overlapping_functions");
         continue;
       }
-      if (sec.type != 1 || (sec.flags & 0x801) != 0) {
+      if (sec && (sec->type != 1 || (sec->flags & 0x801) != 0)) {
         refuse("non_code_storage");
         continue;
       }
@@ -563,7 +676,7 @@ struct Parser {
         const auto& fixup = rel->second;
         const auto at = rel->first.second;
         if (!fixup.call || at < start || !Contains(sym.size, at - start, 4) ||
-            !OrdinaryCode(sec)) {
+            !sec || !OrdinaryCode(*sec)) {
           unresolved = true;
           break;
         }
@@ -577,8 +690,11 @@ struct Parser {
         refuse("dynamic_binding_unverified");
         continue;
       }
-      auto bytes = r.Range(sec.file + sym.offset, sym.size);
-      if (!Relative() && Code(start, sym.size).data() != bytes.data()) {
+      const auto bytes = Relative() ? r.Range(sec->file + sym.offset, sym.size)
+                                    : Code(start, sym.size);
+      if (bytes.empty() ||
+          (sec && !Relative() &&
+           r.Range(sec->file + sym.offset, sym.size).data() != bytes.data())) {
         refuse("load_mismatch");
         continue;
       }
@@ -620,7 +736,10 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     parser.Headers();
     parser.Relocations();
     parser.Symbols();
-    parser.Functions();
+    const bool stable = parser.IndexDynamicImage();
+    Require(stable || !parser.sections.empty() || !parser.definitions.empty(),
+            "dynamic_binding_unverified");
+    parser.Functions(stable);
     return std::move(parser.out);
   } catch (const Error& error) {
     return error;
