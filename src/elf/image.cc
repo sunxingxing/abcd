@@ -138,15 +138,51 @@ struct Parser {
     const auto& [base, seg] = *--it;
     return (seg.flags & 3) == 2 && Contains(seg.memsz, va - base, width);
   }
+  // Merge increasing RELR writes with ordinary fixups without expanding
+  // the bitmap into one map entry per pointer.
+  template <class Writable>
+  bool CheckRelr(const Section& section, Writable writable) const {
+    auto other = relocations.begin();
+    auto check = [&](U64 at) {
+      if (!writable(at, 8)) return false;
+      while (other != relocations.end() && other->first.second < at) {
+        if (at - other->first.second < other->second.span) return false;
+        ++other;
+      }
+      return other == relocations.end() || other->first.second - at >= 8;
+    };
+    U64 cursor = 0;
+    constexpr auto limit = std::numeric_limits<U64>::max();
+    for (U64 pos = 0; pos < section.size; pos += 8) {
+      const U64 word = r.Get(section.file + pos, 8);
+      if (!(word & 1)) {
+        if (word < cursor || word > limit - 8 || !check(word)) return false;
+        cursor = word + 8;
+        continue;
+      }
+      if (!pos || cursor > limit - 63 * 8) return false;
+      for (U64 bits = word >> 1; bits; bits &= bits - 1) {
+        if (!check(cursor + 8 * std::countr_zero(bits))) return false;
+      }
+      cursor += 63 * 8;
+    }
+    return true;
+  }
   bool DynamicCodeStable() const {
     if (unverified_dynamic) return false;
     const Section* dynamic_section = nullptr;
+    const Section* relr = nullptr;
     for (const auto& section : sections) {
+      if (section.type == 19) {
+        if (relr || !(section.flags & 2) || section.link || section.info)
+          return false;
+        relr = &section;
+      }
       if (section.type != 6) continue;
       if (dynamic_section) return false;
       dynamic_section = &section;
     }
-    if (!dynamic_header) return !interpreter && !dynamic_section;
+    if (!dynamic_header) return !interpreter && !dynamic_section && !relr;
     const auto p = *dynamic_header;
     const U64 file = r.Get(p + 8, 8), va = r.Get(p + 16, 8),
               size = r.Get(p + 32, 8);
@@ -165,6 +201,9 @@ struct Parser {
       kRelaEntry = 9,
       kPltKind = 20,
       kJumpRel = 23,
+      kRelrSize = 35,
+      kRelr = 36,
+      kRelrEntry = 37,
       kRelativeCount = 0x6ffffff9
     };
     std::map<U64, U64> tags;
@@ -183,6 +222,9 @@ struct Parser {
         case kRelaEntry:
         case kPltKind:
         case kJumpRel:
+        case kRelrSize:
+        case kRelr:
+        case kRelrEntry:
         case kRelativeCount:
           if (!tags.emplace(tag, value).second) return false;
           break;
@@ -219,12 +261,42 @@ struct Parser {
         case 0x6fffffff:
           break;
         default:
-          return false;  // Includes TEXTREL, REL, RELR and packed streams.
+          return false;  // Includes TEXTREL, REL and Android packed streams.
       }
     }
     if (!terminated) return false;
-    if (tags.contains(kPltGot) && !DataTarget(tags.at(kPltGot), 24))
-      return false;
+    if (relr || tags.contains(kRelr) || tags.contains(kRelrSize) ||
+        tags.contains(kRelrEntry)) {
+      if (!tags.contains(kRelr) || !tags.contains(kRelrSize) ||
+          !tags.contains(kRelrEntry) || tags.at(kRelrEntry) != 8)
+        return false;
+      if (!relr && tags.at(kRelrSize)) return false;
+      if (relr &&
+          (relr->addr != tags.at(kRelr) || relr->size != tags.at(kRelrSize) ||
+           FileOffset(relr->addr, relr->size) != relr->file))
+        return false;
+    }
+    // Resolve protected ranges once, including for dense RELR bitmaps.
+    struct Range {
+      U64 begin, length;
+    };
+    auto range = [&](Tag address, Tag bytes) {
+      return tags.contains(address) && tags.contains(bytes)
+                 ? Range{tags.at(address), tags.at(bytes)}
+                 : Range{};
+    };
+    const Range metadata[] = {{va, size},
+                              range(kRela, kRelaSize),
+                              range(kJumpRel, kPltSize),
+                              range(kRelr, kRelrSize)};
+    auto writable = [&](U64 at, U64 width) {
+      for (auto [begin, length] : metadata) {
+        if (length && (at >= begin ? at - begin < length : begin - at < width))
+          return false;
+      }
+      return DataTarget(at, width);
+    };
+    if (tags.contains(kPltGot) && !writable(tags.at(kPltGot), 24)) return false;
     const auto count = tags[kRelativeCount];
     if (count && (!tags.contains(kRelaSize) || count > tags.at(kRelaSize) / 24))
       return false;
@@ -253,16 +325,17 @@ struct Parser {
         const auto type = static_cast<U32>(info);
         if (address == kRela && pos / 24 < count && type != 1027) return false;
         if (!type || type == 256) continue;
-        if (at >= va ? at - va < size : va - at < 8) return false;
+        if (!writable(at, 8)) return false;
         // ABS64, GLOB_DAT, JUMP_SLOT, RELATIVE. Do not resolve their values.
         if ((type != 257 && type != 1025 && type != 1026 && type != 1027) ||
-            (type == 1027 && (info >> 32)) || !DataTarget(at))
+            (type == 1027 && (info >> 32)))
           return false;
       }
       return true;
     };
     return table(kRela, kRelaSize, kRelaEntry, 24) &&
-           table(kJumpRel, kPltSize, kPltKind, kRela);
+           table(kJumpRel, kPltSize, kPltKind, kRela) &&
+           (!relr || CheckRelr(*relr, writable));
   }
 
   bool Relative() const { return out.kind == Kind::kObject; }
@@ -396,10 +469,7 @@ struct Parser {
       Require(
           s.stride == width && s.size % width == 0 && s.info < sections.size(),
           "relocation_table");
-      if (s.type == 19) {
-        unverified_dynamic = true;
-        continue;
-      }
+      if (s.type == 19) continue;  // Streamed after indexing ordinary fixups.
       Require(s.link < sections.size(), "relocation_link");
       const auto& symbols = sections[s.link];
       Require((symbols.type == 2 || symbols.type == 11) &&
