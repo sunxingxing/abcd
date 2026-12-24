@@ -411,6 +411,76 @@ def without_sections(raw, order):
     return image
 
 
+def pie_entry_ranges(big):
+    order = ">" if big else "<"
+    prefix = "seed-pie-be" if big else "seed-pie-le"
+    (cli.root/"entry.S").write_text(""".text
+.global _start
+.type _start,%function
+_start:
+str x30,[sp,#-16]!
+adr x0,helper
+bl helper
+ldr x30,[sp],#16
+ret
+.size _start,.-_start
+.balign 32
+.type helper,%function
+helper:
+mov x1,x30
+ret
+.size helper,.-helper
+.data
+.balign 8
+.quad helper
+""")
+    cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
+             "-c","entry.S","-o","entry.o")
+    for mode,flags in (("interp",["--hash-style=gnu"]),
+                       ("static",["--no-dynamic-linker","--hash-style=gnu"]),
+                       ("both",["--hash-style=both"]),("sysv",["--hash-style=sysv"])):
+        name = prefix+"-"+mode
+        link = ["aarch64-linux-gnu-ld","-EB" if big else "-EL","-pie",*flags,
+                "--no-eh-frame-hdr","--no-relax","-o",name,"entry.o"]
+        cli.call(*link)
+        rows = cli.export(name,name+"-symbols")
+        expected = [(cli.root/(name+"-symbols")/r["source"]).read_bytes() for r in rows]
+        assert b"s.function_address(0)" in expected[0]
+        cli.call(*link,"-s")
+        raw = (cli.root/name).read_bytes()
+        def get(fmt,at):
+            return struct.unpack_from(order+fmt,raw,at)[0]
+        ph = get("Q",32)
+        headers = range(ph,ph+56*get("H",56),56)
+        dynamic = next(p for p in headers if get("I",p)==2)
+        start = get("Q",dynamic+8)
+        tags = {get("Q",p):p+8 for p in range(start,start+get("Q",dynamic+32),16)}
+        assert get("Q",tags[0x6ffffffb]) & 0x08000000
+        for suffix,image in (("-sections",raw),("-bare",without_sections(raw,order))):
+            (cli.root/name).write_bytes(image)
+            rows = cli.export(name,name+suffix)
+            assert [(r["size"],r["evidence"]) for r in rows]==[(20,"entry"),(8,"direct_call")],rows
+            assert [(cli.root/(name+suffix)/r["source"]).read_bytes() for r in rows]==expected
+            changed = bytearray(image)
+            struct.pack_into(order+"Q",changed,tags[0x6ffffffb],0)
+            (cli.root/name).write_bytes(changed)
+            assert not cli.export(name,name+suffix+"-not-pie",3)
+        rela = get("Q",tags[7])
+        load = next(p for p in headers if get("I",p)==1 and
+                    get("Q",p+16)<=rela<get("Q",p+16)+get("Q",p+32))
+        reloc = get("Q",load+8)+rela-get("Q",load+16)
+        sh = get("Q",40)
+        symbols = next(p for p in range(sh,sh+64*get("H",60),64) if get("I",p+4)==11)
+        for tag,at,value in (("bad-symbols",tags[6],get("Q",tags[6])+24),
+                             ("short-symbols",symbols+32,get("Q",symbols+32)-24),
+                             ("write-code",reloc,get("Q",24))):
+            changed = bytearray(raw)
+            struct.pack_into(order+"Q",changed,at,value)
+            (cli.root/name).write_bytes(changed)
+            assert not cli.export(name,name+"-"+tag,3)
+    print("PIE entry differential:",prefix,"interpreter, sectionless, rebasing and relocation checks")
+
+
 def entry_ranges(big):
     order = ">" if big else "<"
     prefix = "entry-be" if big else "entry-le"
@@ -794,6 +864,16 @@ inner:
         if name=="pie":
             recovered=source
             outer,inner=[r["va"] for r in rows]
+    if not register_call:
+        # Select the guest's returning outer function as discovery root.
+        # Keep the original guest harness for the execution oracle.
+        cli.call("aarch64-linux-gnu-ld","-pie","--no-dynamic-linker","--no-relax",
+                 "-e","outer","-s","rebased.o","-o","pie-entry")
+        rows = cli.export("pie-entry","pie-entry-out")
+        assert [(r["va"],r["evidence"]) for r in rows]==[(outer,"entry"),(inner,"direct_call")]
+        discovered = "\n".join((cli.root/"pie-entry-out"/r["source"]).read_text() for r in rows)
+        assert discovered == recovered
+        recovered = discovered
     host="""#include <cstdlib>
 #include <cstdio>
 using u64=unsigned long long;
@@ -1074,6 +1154,8 @@ if __name__ == "__main__":
             cli.root = Path(indirect)
             dynamic_images(True)
         cli.root = Path(work)
+        pie_entry_ranges(False)
+        pie_entry_ranges(True)
         entry_ranges(False)
         entry_ranges(True)
         frame_ranges(False)

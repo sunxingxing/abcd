@@ -127,6 +127,8 @@ struct Parser {
   std::optional<U64> dynamic_header{};
   U64 frame_header = 0;
   U32 frame_section = 0;
+  bool position_independent_executable = false;
+  bool has_code_symbol = false;
 
   bool HasFrameMetadata() const { return frame_header || frame_section; }
 
@@ -192,7 +194,8 @@ struct Parser {
     kRelrSize = 35,
     kRelr = 36,
     kRelrEntry = 37,
-    kRelativeCount = 0x6ffffff9
+    kRelativeCount = 0x6ffffff9,
+    kFlags1 = 0x6ffffffb
   };
 
   U64 MappedTable(U64 address, U64 bytes) const {
@@ -203,7 +206,11 @@ struct Parser {
 
   // Use the last nonempty bucket's chain terminator to find the end.
   // Check the boundaries of all preceding chains in a single linear walk.
-  U64 GnuSymbolCount(U64 va, U64 extent, U64 bound) const {
+  struct SymbolCount {
+    U64 minimum;
+    bool exact;
+  };
+  SymbolCount GnuSymbolCount(U64 va, U64 extent, U64 bound) const {
     const auto file = MappedTable(va, 16);
     const U64 buckets = r.Word(file), first = r.Word(file + 4),
               bloom = r.Word(file + 8);
@@ -224,11 +231,13 @@ struct Parser {
         if (hash & 1) break;
       }
     }
-    return count;
+    // With no populated buckets GNU ld can leave symoffset at one even
+    // when additional local section symbols precede the string table.
+    return {count, count != first};
   }
 
-  U64 DynamicSymbols(const std::map<U64, U64>& tags) {
-    if (!tags.contains(kSymbols)) return 0;
+  SymbolCount DynamicSymbolCount(const std::map<U64, U64>& tags) const {
+    if (!tags.contains(kSymbols)) return {0, true};
     Require(tags.contains(kStrings) && tags.contains(kStringSize) &&
                 tags.contains(kSymbolEntry) && tags.at(kSymbolEntry) == 24,
             "dynamic_symbol_table");
@@ -265,16 +274,59 @@ struct Parser {
         Require(r.Word(file + 8 + 4 * i) < count, "sysv_hash_index");
     }
     if (tags.contains(kGnuHash)) {
-      const U64 entries =
+      const auto entries =
           GnuSymbolCount(tags.at(kGnuHash), extent(kGnuHash), bound);
-      Require(!count || count == entries, "dynamic_symbol_count");
-      count = entries;
+      if (!count) return entries;
+      Require(
+          entries.exact ? count == entries.minimum : count >= entries.minimum,
+          "dynamic_symbol_count");
     }
     Require(count, "missing_dynamic_hash");
-    const U64 file = MappedTable(symbols, 24 * count);
-    ReadSymbols(file, 24 * count, names, length);
+    return {count, true};
+  }
+
+  U64 DynamicSymbols(const std::map<U64, U64>& tags) {
+    const U64 count = DynamicSymbolCount(tags).minimum;
+    if (count) {
+      const auto length = tags.at(kStringSize);
+      ReadSymbols(MappedTable(tags.at(kSymbols), 24 * count), 24 * count,
+                  MappedTable(tags.at(kStrings), length), length);
+    }
     return count;
   }
+
+  // Sectionless reads already use the loader's symbol table. With
+  // sections, require the loader and section views to identify the same
+  // bytes before treating the absence of a symbol as evidence.
+  bool EntrySymbolsMatch(const std::map<U64, U64>& tags) const {
+    if (sections.empty()) return true;
+    const Section* symbols = nullptr;
+    for (const auto& section : sections) {
+      if (section.type != 11) continue;
+      if (symbols) return false;
+      symbols = &section;
+    }
+    if (!symbols) return !tags.contains(kSymbols);
+    try {
+      const auto count = DynamicSymbolCount(tags);
+      const auto actual = symbols->size / 24;
+      if (actual < symbols->info || actual < count.minimum ||
+          (count.exact && actual != count.minimum))
+        return false;
+    } catch (const Error&) {
+      // An optional discovery proof must not invalidate independent ranges.
+      return false;
+    }
+    const auto& strings = sections[symbols->link];
+    return tags.contains(kSymbols) && tags.at(kSymbols) == symbols->addr &&
+           tags.contains(kSymbolEntry) &&
+           tags.at(kSymbolEntry) == symbols->stride &&
+           tags.contains(kStrings) && tags.at(kStrings) == strings.addr &&
+           tags.contains(kStringSize) && tags.at(kStringSize) == strings.size &&
+           FileOffset(symbols->addr, symbols->size) == symbols->file &&
+           FileOffset(strings.addr, strings.size) == strings.file;
+  }
+
   bool IndexDynamicImage() {
     if (unverified_dynamic) return false;
     const Section* dynamic_section = nullptr;
@@ -326,6 +378,7 @@ struct Parser {
         case kRelrSize:
         case kRelr:
         case kRelrEntry:
+        case kFlags1:
         case kRelativeCount:
           if (!tags.emplace(tag, value).second) return false;
           break;
@@ -349,7 +402,6 @@ struct Parser {
         case 32:
         case 33:
         case 0x6ffffff0:
-        case 0x6ffffffb:
         case 0x6ffffffc:
         case 0x6ffffffd:
         case 0x6ffffffe:
@@ -361,6 +413,11 @@ struct Parser {
       }
     }
     if (!terminated) return false;
+    constexpr U64 pie = 0x08000000;  // DF_1_PIE
+    position_independent_executable =
+        out.kind == Kind::kShared && tags.contains(kFlags1) &&
+        (tags.at(kFlags1) & pie) && out.entry && !HasFrameMetadata() &&
+        !has_code_symbol && EntrySymbolsMatch(tags);
     const U64 symbol_count = sections.empty() ? DynamicSymbols(tags) : 0;
     if (!supported) return false;
     Section packed{};
@@ -571,6 +628,11 @@ struct Parser {
       const bool marker =
           type == 0 && (name == "$d" || name == "$x" ||
                         name.starts_with("$x.") || name.starts_with("$d."));
+      // Even a zero-sized definition (or an indirect resolver) prevents
+      // entry discovery from assuming local, unambiguous code ownership.
+      if (!has_code_symbol && type != 3 &&
+          (!sections.empty() || !Code(value, 1).empty()))
+        has_code_symbol = true;
       if (!marker && type != 2) continue;
       Require(value >= base &&
                   (sections.empty() || value - base <= sections[index].size),
@@ -809,13 +871,18 @@ struct Parser {
   }
 
   void EntryWindow() {
-    if (out.kind != Kind::kExecutable || !out.entry || out.entry % 4 ||
-        HasFrameMetadata() || dynamic_header || interpreter ||
-        !out.image.functions.empty() || !relocations.empty() ||
-        !mappings.empty())
+    const bool fixed =
+        out.kind == Kind::kExecutable && !dynamic_header && !interpreter;
+    if ((!fixed && !position_independent_executable) || !out.entry ||
+        out.entry % 4 || HasFrameMetadata() || has_code_symbol ||
+        !out.image.functions.empty() || !mappings.empty())
       return;
     for (const auto& s : sections)
-      if (s.type == 2 || s.type == 11) return;
+      if (s.type == 2 || (fixed && s.type == 11)) return;
+    // IndexDynamicImage has already validated loader-selected writes.
+    // Additional section fixups must also be confined to writable data.
+    for (const auto& [key, relocation] : relocations)
+      if (key.first || !DataTarget(key.second, relocation.span)) return;
     const auto it = loads.upper_bound(out.entry);
     if (it == loads.begin()) return;
     const auto& [base, segment] = *std::prev(it);
