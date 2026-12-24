@@ -8,6 +8,7 @@
 #include <variant>
 
 #include "abcd/artifact/frontend.h"
+#include "abcd/ir/effects.h"
 #include "abcd/native/vector_layout.h"
 
 namespace abcd::native {
@@ -202,15 +203,7 @@ enum class AddressMode : std::uint8_t {
   kRegisterOffset,
   kLiteral  // PC-relative load, possibly resolved to an absolute address.
 };
-enum class MemoryOrder : std::uint8_t {
-  kPlain,
-  kAcquire,
-  kRelease,
-  kLimitedAcquire,
-  kLimitedRelease,
-  kAcquireRelease,
-  kAcquireRcpc
-};
+using MemoryOrder = ir::Ordering;
 enum class AtomicAction : std::uint8_t {
   kAdd,
   kClear,
@@ -252,6 +245,23 @@ struct Operation {
   bool Barrier() const {
     return op == Op::kDataMemoryBarrier || op == Op::kDataSyncBarrier ||
            op == Op::kInstructionSyncBarrier || op == Op::kSpeculationBarrier;
+  }
+  // Direct operands only. A call may touch memory but has no transfer
+  // width, base or stack slot of its own.
+  ir::MemoryEffect DirectMemory() const {
+    ir::MemoryEffect effect{};
+    const auto storage = memory.stack ? ir::Storage::kStack : ir::Storage::kAny;
+    if (ReadsMemory()) effect.reads = storage;
+    if (WritesMemory()) effect.writes = storage;
+    if (!effect.Accesses()) return effect;
+    effect.bytes = TransferBytes();
+    effect.order = memory.order;
+    effect.exclusive = memory.exclusive;
+    effect.atomic_update = op == Op::kAtomic;
+    effect.conditional =
+        ConditionalStore() || (effect.atomic_update &&
+                               memory.action == AtomicAction::kCompareExchange);
+    return effect;
   }
   bool ReadsMemory() const {
     return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad;
@@ -317,6 +327,36 @@ struct Operation {
   BitField field{};
   Extension left_extension{}, right_extension{};
 };
+// Borrow the operation for this query. A fault may expose a partial
+// transfer but never proves a completed register or slot write.
+struct NativePhase {
+  const Operation& op;
+  bool abrupt;
+  bool Calls() const { return op.op == Op::kCall || op.op == Op::kTailCall; }
+  ir::EffectPhase Describe() const {
+    ir::EffectPhase phase{};
+    if (Calls()) {
+      phase.calls = true;
+      phase.memory.reads = phase.memory.writes = ir::Storage::kAny;
+    } else {
+      phase.memory = op.DirectMemory();
+      phase.barrier = !abrupt && (op.Barrier() || op.op == Op::kClearExclusive);
+    }
+    return phase;
+  }
+  bool Observable() const { return Describe().Observable(); }
+};
+
+// Machine faults do not imply language-level catch routing. Keep unknown
+// completion for calls and unclassified operations, including FP traps.
+inline ir::EffectView<NativePhase> ProjectEffects(const Operation& op) {
+  auto completion = ir::Completion::kUnknown;
+  if (op.AccessesMemory()) completion = ir::Completion::kMayFault;
+  if (op.op == Op::kNop) completion = ir::Completion::kImpossible;
+  return {{op, false}, {op, true}, completion};
+}
+ir::EffectView<NativePhase> ProjectEffects(const Operation&&) = delete;
+
 using artifact::Failure;
 using artifact::Result;
 using artifact::Source;

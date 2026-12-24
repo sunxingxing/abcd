@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "abcd/analysis/operation_effects.h"
+
 #include "value_heritage.h"
 #include <new>
 #include <stdexcept>
@@ -51,8 +53,7 @@ std::variant<ValueHeritages, ValueHeritageError> AnalyzeValueHeritage(
         const auto& producer = graph.ops[origin->op.value];
         if (!std::holds_alternative<ValueCopy>(producer.operation)) break;
         Require(producer.life == ValueLife::kLive && producer.result == current && producer.use_count == 1 &&
-            producer.first_use.value < graph.uses.size() && producer.normal == LanguageEffect::kNone &&
-            producer.before_throw == LanguageEffect::kNone && producer.exceptional == ExceptionalCompletion::kImpossible);
+            producer.first_use.value < graph.uses.size() && !ProjectEffects(producer).Observable());
         const auto& operand = graph.uses[producer.first_use.value].operand;
         if (const auto* next = std::get_if<ValueId>(&operand)) { current = *next; continue; }
         kind = literal(operand); break;

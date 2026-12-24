@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "abcd/analysis/operation_effects.h"
+
 #include "normalized_raw_semantics.h"
 #include "abcd/analysis/completion_relation.h"
 #include "abcd/analysis/close_outcome_relation.h"
@@ -664,9 +666,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
           Fail(CompletionRelationError::kExit, node);
         const bool pop = IsLexicalScopeExit(instruction);
         if (original.phase == ExceptionPhase::kBefore && !pop && !ExplicitThrow(op) &&
-            (instruction.effects.normal != LanguageEffect::kNone ||
-             instruction.effects.before_throw != LanguageEffect::kNone ||
-             instruction.effects.exceptional != ExceptionalCompletion::kImpossible))
+            ProjectEffects(instruction.effects).Observable())
           Fail(CompletionRelationError::kUnknownEffect, node);
         if (original.phase == ExceptionPhase::kCommit && pop) {
           if (state.trace.popped) Fail(CompletionRelationError::kUnknownEffect, node);
@@ -710,9 +710,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
           Classify(state,node,comparison);
         }
         if (forwarding && !comparison && !ExplicitThrow(op) &&
-            (instruction.effects.normal != LanguageEffect::kNone ||
-             instruction.effects.before_throw != LanguageEffect::kNone ||
-             instruction.effects.exceptional != ExceptionalCompletion::kImpossible))
+            ProjectEffects(instruction.effects).Observable())
           Fail(CompletionRelationError::kUnknownEffect, node);
       }
       const auto& raw_node=nodes_[state.node];
