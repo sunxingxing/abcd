@@ -9,8 +9,8 @@
 #include "discovery.h"
 
 namespace abcd::native::detail {
-// Offsets are relative to the function. Group only entries from the same
-// frame row. Distinct callers of one entry retain their own ABI checks.
+// Offsets are relative to the function. Unwind rows describe machine
+// state, not connectivity. Each call retains its own ABI checks.
 struct LandingSite {
   std::size_t offset, call;
 };
@@ -47,19 +47,17 @@ class CleanupComponents {
 template <class Resume>
 bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
                          Decoder decoder, const Flow& normal,
-                         const artifact::FrameRow& row,
+                         std::span<const artifact::FrameRow> frames,
                          std::span<const LandingSite> sites, CleanupPlan& plan,
                          Resume resume) {
   const auto first = sites.front().offset;
-  if (row.end > code.size() || row.end % 4 || first % 4 || first >= row.end)
-    return false;
-  const auto bytes =
-      code.subspan(first, static_cast<std::size_t>(row.end) - first);
+  if (first % 4 || first >= code.size() || code.size() % 4) return false;
+  const auto bytes = code.subspan(first);
   SparseFlow sparse;
   sparse.graph.SetLimit(bytes.size() / 4);
   std::vector<std::size_t> entries;
   for (const auto& site : sites) {
-    if (site.offset % 4 || site.offset < first || site.offset >= row.end)
+    if (site.offset % 4 || site.offset < first || site.offset >= code.size())
       return false;
     const auto word = (site.offset - first) / 4;
     if (!entries.empty() && entries.back() == word) continue;
@@ -104,7 +102,7 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
     const auto slot = plan.paths.size();
     auto& path = plan.paths.try_emplace(offset).first->second;
     path.landing = base + offset;
-    path.row = &row;
+    path.frames = frames;
     path.entry_slot = slot;
     path.entry_count = count;
     path.leaders = 0;
@@ -175,6 +173,7 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
       jump.target = region.roots.front();
       jump.leader = path.leaders++;
     }
+    if (!region.started) path.first_machine = path.graph.size();
     region.started = true;
     if (point.operation->op == Op::kResume) {
       const auto addr = bind(point);

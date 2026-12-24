@@ -366,19 +366,9 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
   std::sort(sites.begin(), sites.end(),
             [](auto a, auto b) { return a.offset < b.offset; });
   auto plan = std::make_unique<CleanupPlan>();
-  std::span<const detail::LandingSite> pending = sites;
-  while (!pending.empty()) {
-    const auto* row =
-        ir::ExceptionRouteAt(table.frames, pending.front().offset);
-    if (!row) return;
-    std::size_t count = 1;
-    while (count < pending.size() && pending[count].offset < row->end) ++count;
-    if (!detail::BuildCleanupRegions(fn.code, start->value, target_.decode,
-                                     flow, *row, pending.first(count), *plan,
-                                     resume))
-      return;
-    pending = pending.subspan(count);
-  }
+  if (!detail::BuildCleanupRegions(fn.code, start->value, target_.decode, flow,
+                                   table.frames, sites, *plan, resume))
+    return;
   effects.cleanup = std::move(plan);
 }
 
