@@ -372,6 +372,11 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
       op.op = Op::kInvertCarry;
     return op;
   }
+  if ((w & 0xfffffc1f) == 0xd63f0000) {
+    op.op = Op::kCall;
+    op.register_call = true;
+    return op;
+  }
   if ((w & 0xfffffc1f) == 0xd65f0000) {
     op.op = Op::kReturn;
     return op;

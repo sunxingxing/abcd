@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <unordered_set>
 
 #include "abcd/native/recover.h"
@@ -46,6 +48,82 @@ CallIndex::CallIndex(std::span<const artifact::Function> functions,
   summaries_ = std::make_unique<std::atomic<Summary>[]>(functions.size());
 }
 
+namespace {
+// A known value is always in the caller's address domain. For movable
+// images we admit only expressions equivariant under translation.
+struct RegisterTargets {
+  std::array<std::uint64_t, 32> address{};
+  std::uint32_t known = 0;
+  static JoinResult Join(RegisterTargets& dst, const RegisterTargets& src) {
+    auto common = dst.known & src.known;
+    for (auto bits = common; bits; bits &= bits - 1) {
+      const auto reg = std::countr_zero(bits);
+      if (dst.address[reg] != src.address[reg])
+        common &= ~(std::uint32_t{1} << reg);
+    }
+    const bool changed = common != dst.known;
+    dst.known = common;
+    return {changed, {}};
+  }
+};
+
+std::optional<Failure> ProveRegisterCalls(Flow& flow, std::uint64_t start,
+                                          bool fixed,
+                                          const RegisterRoles& roles) {
+  if (!roles.Valid() || roles.size > 32)
+    return Failure{0, "invalid_register_roles", Stage::kControl};
+  auto transfer = [&](std::size_t i, const Operation& op,
+                      RegisterTargets& state) -> std::string_view {
+    auto bit = [](unsigned id) {
+      return id < 32 ? std::uint32_t{1} << id : 0u;
+    };
+    auto known = [&](unsigned id) { return (state.known & bit(id)) != 0; };
+    if (op.op == Op::kCall) {
+      if (op.register_call) {
+        if (!known(op.left)) return "unproven_register_target";
+        // Provisional until the worklist drains. Resolve replaces this
+        // with the return address only after the callee has been checked.
+        flow.graph[i].operation->value = state.address[op.left];
+      }
+      state.known = 0;
+      return {};
+    }
+    if (Branch(op.op) || op.op == Op::kReturn || op.op == Op::kTailCall ||
+        op.op == Op::kNop || op.Barrier() || op.op == Op::kAdjustStack)
+      return {};
+    if (op.memory.Writeback() && !op.memory.stack) state.known &= ~bit(op.left);
+    if (op.ConditionalStore()) state.known &= ~bit(op.memory.status);
+    if (op.op == Op::kStore) return {};
+    if (op.memory.pair) state.known &= ~bit(op.memory.second);
+    if (op.dst == roles.zero || op.dst >= roles.size) return {};
+    auto& dst = state.address[op.dst];
+    if (op.op == Op::kRelativeAddress && op.symbolic_pc && !op.distance) {
+      dst = start + i * 4 + static_cast<std::uint64_t>(op.displacement);
+    } else if (fixed && op.op == Op::kConstant) {
+      dst = op.bits == 32 ? op.value & UINT32_MAX : op.value;
+    } else if (fixed && op.op == Op::kInsert && known(op.dst) &&
+               op.distance < 64) {
+      dst = (dst & ~(std::uint64_t{0xffff} << op.distance)) | op.value;
+      if (op.bits == 32) dst &= UINT32_MAX;
+    } else if (op.bits == 64 && op.immediate && known(op.left) &&
+               (op.op == Op::kAdd || op.op == Op::kSub)) {
+      dst = state.address[op.left] +
+            (op.op == Op::kAdd ? op.value : 0 - op.value);
+    } else if (op.bits == 64 && op.op == Op::kOr && !op.immediate &&
+               op.left == roles.zero && !op.distance && known(op.right)) {
+      dst = state.address[op.right];
+    } else {
+      state.known &= ~bit(op.dst);
+      return {};
+    }
+    state.known |= bit(op.dst);
+    return {};
+  };
+  return detail::Propagate(flow, RegisterTargets{}, RegisterTargets::Join,
+                           transfer, Stage::kControl);
+}
+}  // namespace
+
 std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
   const auto& fixups = functions_[index].calls;
   for (const auto& fixup : fixups) {
@@ -77,6 +155,12 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
   if (!caller || caller->index != index)
     return Failure{flow.calls.front() * 4, "unverified_call_address",
                    Stage::kControl};
+  if (flow.has_register_calls) {
+    if (auto failure = ProveRegisterCalls(
+            flow, start, model_ == AddressModel::kFixed && !section,
+            target_.roles))
+      return failure;
+  }
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
     auto& op = *point.operation;
@@ -86,7 +170,9 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
         fixups.begin(), fixups.end(), at,
         [](const auto& item, auto offset) { return item.offset < offset; });
     const AddressEntry* callee = nullptr;
-    if (fixup != fixups.end() && fixup->offset == at) {
+    if (op.register_call) {
+      callee = find({domain, op.value});
+    } else if (fixup != fixups.end() && fixup->offset == at) {
       if (!section) return Failure{at, "invalid_call_fixup", Stage::kControl};
       callee = find({fixup->target.section, fixup->target.offset});
       op.relocated_call = true;
