@@ -36,7 +36,20 @@ def export(path, output, rc=0, profile=None):
     return manifest["entries"]
 
 
-def record_differential(obj, rows, baseline, executions, *, branch=False, decisions=()):
+def conversion_word(words, to_integer):
+    # FMOV must transfer the result to D0 or initialize X0 from D0.
+    # Validate both register identities, direction, width and fallthrough.
+    first, second, end = words
+    assert end == 0xd65f03c0
+    if to_integer:
+        assert second == 0x9e670000 and first & 1023 == 0
+        return first
+    assert first == 0x9e660000 and second & 1023 == 0
+    return second
+
+
+def record_differential(obj, rows, baseline, executions, *, branch=False,
+                        decisions=(), conversions=None):
     """Join the executed probes to assembler words without trusting abcd offsets."""
     output = os.environ.get("ABCD_ARM64_EVIDENCE")
     if not output:
@@ -56,6 +69,7 @@ def record_differential(obj, rows, baseline, executions, *, branch=False, decisi
             symbols[name] = int(offset, 16), int(size, 16)
     cases = []
     pending = set(decisions)
+    transfers = dict(conversions or {})
     for index, row in enumerate(rows):
         off = baseline[index] if baseline is not None else row
         name = row["symbol"]
@@ -63,7 +77,12 @@ def record_differential(obj, rows, baseline, executions, *, branch=False, decisi
         start, size = symbols.pop(name)
         # Longer programs may contain dead code or overwrite a result.
         # Instruction bytes remain little endian under both data orders.
-        if branch or name in pending:
+        conversion = None
+        if name in transfers:
+            assert size == 12 and not branch and name not in pending
+            conversion = transfers.pop(name)
+            word = conversion_word(struct.unpack_from("<3I", text, start), conversion)
+        elif branch or name in pending:
             pending.discard(name)
             # The first instruction is the only decision. Each exit returns
             # a distinct constant, checked against the model or QEMU.
@@ -78,7 +97,9 @@ def record_differential(obj, rows, baseline, executions, *, branch=False, decisi
         cases.append(dict(word=word, probe=name, executions=executions,
                           byte_order=order, oracle="integer_model" if branch else "qemu",
                           disabled=off.get("refused")))
-    assert cases and not symbols and not pending
+        if conversion is not None:
+            cases[-1]["transfer"] = "to_integer" if conversion else "from_integer"
+    assert cases and not symbols and not pending and not transfers
     write_evidence(obj, order, cases)
 
 

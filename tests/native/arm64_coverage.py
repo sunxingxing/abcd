@@ -48,10 +48,11 @@ def require(condition, detail):
         raise ValueError(detail)
 
 
-EVIDENCE["UDF_only_perm_undef"] = dict(
-    decode="native_arm64_test", effects="native_arm64_test",
-    negative="native_arm64_test", lift="native_call_execution_test",
-    output="native_call_execution_test", execution="native_call_execution_test")
+for form in ("UDF_only_perm_undef", "BRK_EX_exception"):
+    EVIDENCE[form] = dict(
+        decode="native_arm64_test", effects="native_arm64_test",
+        negative="native_arm64_test", lift="native_call_execution_test",
+        output="native_call_execution_test", execution="native_call_execution_test")
 
 PROBES = {
     "calls0.le": "native_call_execution_test",
@@ -242,6 +243,14 @@ def link_probes(rows, patterns, directory):
                 unmatched.append(dict(case, test=test, candidates=candidates))
                 continue
             name = candidates[0]
+            if "transfer" in case:
+                require(obj == "floating.o.le", case)
+                operation = rows[name]["mnemonic"]
+                direction = case["transfer"]
+                require((direction == "to_integer" and
+                         re.fullmatch(r"F(?:CVT[NPMZA][SU]|JCVTZS)", operation)) or
+                        (direction == "from_integer" and operation in ("SCVTF", "UCVTF")),
+                        (operation, case))
             rows[name].setdefault("probes", []).append(dict(case, test=test))
             stages = evidence.setdefault(name, {})
             for stage in ("decode", "lift", "output", "execution"):
@@ -257,7 +266,8 @@ def check_regression(previous, current):
     require(previous["forms"].keys() == current["forms"].keys(), "different inventory")
     def dimensions(row):
         # Reports predating byte-order capture only attest to stages.
-        return {(p["test"], p["byte_order"], p["oracle"]) for p in row.get("probes", [])
+        return {(p["test"], p["byte_order"], p["oracle"], p.get("transfer", ""))
+                for p in row.get("probes", [])
                 if "byte_order" in p and "oracle" in p}
 
     lost = {}

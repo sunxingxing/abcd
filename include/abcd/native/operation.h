@@ -115,6 +115,7 @@ enum class Op {
   // Verified non-returning unwind transfer. value holds its physical link.
   kResume,
   kUndefinedInstruction,
+  kSoftwareBreakpoint,
   // Region-entry predicate over the runtime landing address. No instruction
   // is consumed and no machine register or condition flag is read.
   kLandingIs,
@@ -287,6 +288,10 @@ struct MemoryAccess {
     return mode == AddressMode::kPreIndex || mode == AddressMode::kPostIndex;
   }
 };
+constexpr bool SynchronousTrap(Op op) {
+  return op == Op::kUndefinedInstruction || op == Op::kSoftwareBreakpoint;
+}
+
 struct Operation {
   Op op;
   bool Prefetch() const {
@@ -305,7 +310,7 @@ struct Operation {
   // exclusive monitor and hint effects are still observable.
   bool PreservesRegisterFile() const {
     return op == Op::kNop || Prefetch() || Barrier() ||
-           op == Op::kClearExclusive || op == Op::kUndefinedInstruction;
+           op == Op::kClearExclusive || SynchronousTrap(op);
   }
   // Direct operands only. A call may touch memory but has no transfer
   // width, base or stack slot of its own.
@@ -441,11 +446,11 @@ struct Operation {
   bool subtract_offset = false;
 };
 constexpr ir::NormalPath LocalPath(Op op) {
+  if (SynchronousTrap(op)) return ir::NormalPath::kTerminal;
   switch (op) {
     case Op::kReturn:
     case Op::kTailCall:
     case Op::kResume:
-    case Op::kUndefinedInstruction:
       return ir::NormalPath::kTerminal;
     case Op::kBranch:
       return ir::NormalPath::kJump;
@@ -474,7 +479,7 @@ struct NativePhase {
   // Tail calls and resume are terminal transfers with non-local effects.
   bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
-    if (op.op == Op::kUndefinedInstruction) return ir::Completion::kAlwaysFault;
+    if (SynchronousTrap(op.op)) return ir::Completion::kAlwaysFault;
     if (op.AccessesMemory()) return ir::Completion::kMayFault;
     if (op.op == Op::kNop || LocalControl() || op.OrderedHint() || op.Prefetch())
       return ir::Completion::kImpossible;

@@ -105,6 +105,7 @@ enum class ControlForm {
   kTestBranch,
   kBarrier,
   kClearExclusive,
+  kSoftwareBreakpoint,
   kNop,
   kConsumptionOfSpeculativeDataBarrier,
   kDataGatheringHint,
@@ -126,6 +127,7 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0x7e000000, 0x36000000, ControlForm::kTestBranch},
     {0xfffff09f, 0xd503309f, ControlForm::kBarrier},
     {0xfffff0ff, 0xd503305f, ControlForm::kClearExclusive},
+    {0xffe0001f, 0xd4200000, ControlForm::kSoftwareBreakpoint},
     {0xffffffff, 0xd503201f, ControlForm::kNop},
     {0xffffffff, 0xd503229f, ControlForm::kConsumptionOfSpeculativeDataBarrier},
     {0xffffffff, 0xd50320df, ControlForm::kDataGatheringHint},
@@ -149,6 +151,10 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
                (w >> 5) & 31, (w >> 16) & 31,        (w >> 10) & 31};
   const auto form = ControlTable::Classify(w);
   switch (form) {
+    case ControlForm::kSoftwareBreakpoint:
+      op = Operation{Op::kSoftwareBreakpoint, 32, kRegisters.zero};
+      op.value = (w >> 5) & 0xffff;
+      return op;
     case ControlForm::kNop:
       return op;
     case ControlForm::kConsumptionOfSpeculativeDataBarrier:

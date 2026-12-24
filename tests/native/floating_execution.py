@@ -14,6 +14,14 @@ import elf_cli as cli
 
 def compare(all_scales=False):
     forms = []
+    conversions = {}
+
+    def conversion(text, *, to_integer):
+        # X0 and D0 are tied to the same observed 64 bits by a bitwise move.
+        # Mark only these generated pairs, never arbitrary two-op sequences.
+        conversions[f"fp{len(forms)}"] = to_integer
+        forms.append(text+"\nfmov d0,x0" if to_integer else "fmov x0,d0\n"+text)
+
     for reg in ("s", "d", "h"):
         if reg == "h":
             first_half = len(forms)
@@ -25,12 +33,12 @@ def compare(all_scales=False):
             scales = range(1,width+1) if all_scales else (1,width//2,width)
             for kind in "su":
                 for rounding in "npmza":
-                    forms.append(f"fcvt{rounding}{kind} {integer},{left}\nfmov d0,x0")
+                    conversion(f"fcvt{rounding}{kind} {integer},{left}", to_integer=True)
                 for scale in scales:
-                    forms.append(f"fcvtz{kind} {integer},{left},#{scale}\nfmov d0,x0")
+                    conversion(f"fcvtz{kind} {integer},{left},#{scale}", to_integer=True)
                 for scale in (0,*scales):
                     suffix = f",#{scale}" if scale else ""
-                    forms.append(f"fmov x0,d0\n{kind}cvtf {left},{integer}{suffix}")
+                    conversion(f"{kind}cvtf {left},{integer}{suffix}", to_integer=False)
         forms.extend([f"fcvtzs xzr,{left}", f"fcvtzu wzr,{left},#32",
                       f"scvtf {left},xzr", f"ucvtf {left},wzr,#1"])
         for suffix in "npmzaxi":
@@ -55,7 +63,8 @@ def compare(all_scales=False):
     forms.extend(f"frint{width}{suffix} {reg}0,{reg}0"
                  for reg in "sd" for width in (32,64) for suffix in "zx")
     modulo = len(forms)
-    forms.extend(["fjcvtzs w0,d0\nfmov d0,x0", "fjcvtzs wzr,d0",
+    conversion("fjcvtzs w0,d0", to_integer=True)
+    forms.extend(["fjcvtzs wzr,d0",
                   "fjcvtzs w0,d0\nfcsel d0,d1,d2,eq"])
     vectors = []
     triples = []
@@ -289,7 +298,8 @@ int main() {
     assert len(results) == len(boundaries)
     for row in results:
         assert row.get("refused") == boundaries[row["symbol"]][1], row
-    cli.record_differential("floating.o", rows, baseline, len(vectors))
+    cli.record_differential("floating.o", rows, baseline, len(vectors),
+                            conversions=conversions)
     print("Scalar FP differential:", len(forms), "functions,", size//32, "executions")
 
 

@@ -2230,14 +2230,14 @@ br x9"""
     print("Register jumps: split joins, loop invalidation, tail and target checks", len(cases))
 
 
-def undefined_instruction():
+def synchronous_traps():
     # Select an entry in the same static image. Both fault paths must
     # terminate before the following instruction. No guest core files.
     def no_core():
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
     setup = """.text
-.global _start, bad, mixed
+.global _start, bad, mixed, debug_entry, debug_mixed
 _start:
     mov x0,#0
     bl choose
@@ -2248,26 +2248,38 @@ mixed:
     b choose
 bad:
     b stop
+debug_entry:
+    b breakpoint_stop
+debug_mixed:
+    mov x0,#1
+    b breakpoint_choose
 """
     body = cli.function("choose", "cbz x0,1f\nudf #65535\n1: mov x0,#42\nret")
     body += cli.function("stop", "udf #0\nmov x8,#93\nsvc #0")
+    body += cli.function("breakpoint_choose", "cbz x0,1f\nbrk #65535\n1: mov x0,#43\nret")
+    body += cli.function("breakpoint_stop", "brk #4660\nmov x8,#93\nsvc #0")
     link("trap", setup+body)
     rows = cli.export("trap", "trap-out")
-    assert [r["symbol"] for r in rows] == ["choose", "stop"]
+    assert [r["symbol"] for r in rows] == [
+        "choose", "stop", "breakpoint_choose", "breakpoint_stop"]
     assert not any("scalar_projection" in r for r in rows)
     cli.call("qemu-aarch64", "trap", code=42)
-    for entry in ("bad", "mixed"):
+    for entry, expected in (("bad", signal.SIGILL), ("mixed", signal.SIGILL),
+                            ("debug_entry", signal.SIGTRAP),
+                            ("debug_mixed", signal.SIGTRAP)):
         cli.call("aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000",
                  "-e", entry, "-o", entry, "trap.o")
         result = subprocess.run(["qemu-aarch64", entry], cwd=cli.root,
                                 capture_output=True, preexec_fn=no_core)
-        assert result.returncode == -signal.SIGILL, (entry, result)
+        assert result.returncode == -expected, (entry, result)
     host = """
 using u32 = unsigned;
 using u64 = unsigned long long;
 struct RegisterState {
     u64 x0 = 0;
     [[noreturn]] void undefined_instruction(u32 imm) { throw imm; }
+    struct Breakpoint { u32 comment; };
+    [[noreturn]] void software_breakpoint(u32 imm) { throw Breakpoint{imm}; }
 };
 """
     host += "\n".join((cli.root/"trap-out"/r["source"]).read_text() for r in rows)
@@ -2281,6 +2293,14 @@ int main() {
     catch (unsigned imm) { if (imm != 65535 || s.x0 != 1) return 3; }
     try { function_1(s); return 4; }
     catch (unsigned imm) { if (imm || s.x0 != 1) return 5; }
+    s.x0 = 0;
+    function_2(s);
+    if (s.x0 != 43) return 6;
+    s.x0 = 1;
+    try { function_2(s); return 7; }
+    catch (RegisterState::Breakpoint b) { if (b.comment != 65535 || s.x0 != 1) return 8; }
+    try { function_3(s); return 9; }
+    catch (RegisterState::Breakpoint b) { if (b.comment != 4660 || s.x0 != 1) return 10; }
 }
 """
     (cli.root/"trap.cc").write_text(host)
@@ -2439,5 +2459,5 @@ if __name__ == "__main__":
         frame_aliases()
         sealed_reads()
         register_jumps()
-        undefined_instruction()
+        synchronous_traps()
         refusals()

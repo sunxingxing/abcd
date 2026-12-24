@@ -7,6 +7,7 @@ from unittest.mock import patch
 from pathlib import Path
 
 import arm64_coverage as matrix
+import elf_cli
 
 
 def documents():
@@ -31,6 +32,27 @@ def documents():
 
 
 class Coverage(unittest.TestCase):
+    def test_conversion_observation(self):
+        ret, out, init = 0xd65f03c0, 0x9e670000, 0x9e660000
+        signed, floating = 0x9e780000, 0x9e620000
+        self.assertEqual(elf_cli.conversion_word((signed, out, ret), True), signed)
+        self.assertEqual(elf_cli.conversion_word((init, floating, ret), False), floating)
+        for words, direction in (((signed, init, ret), True), ((out, floating, ret), False),
+                                 ((signed | 1, out, ret), True), ((init, floating | 32, ret), False),
+                                 ((signed, out | 32, ret), True), ((init, floating, 0), False)):
+            with self.assertRaises(AssertionError):
+                elf_cli.conversion_word(words, direction)
+
+    def test_conversion_evidence_direction(self):
+        case = dict(probe="fp0", word=0x9e780000, byte_order="le", oracle="qemu",
+                    transfer="to_integer", executions=1, disabled=None)
+        with patch.object(matrix, "PROBES", {"floating.o.le": "test"}), \
+                patch.object(Path, "read_text", return_value=matrix.json.dumps([case])):
+            for mnemonic in ("SCVTF", "FMOV", "FADD"):
+                with self.assertRaises(ValueError):
+                    matrix.link_probes({"A": {"mnemonic": mnemonic}},
+                                       {"A": (0xffffffff, case["word"], ())}, Path("."))
+
     def test_aliases_and_reserved(self):
         rows, reserved = matrix.catalog(documents())
         self.assertEqual(reserved, {"UNALLOCATED_case"})

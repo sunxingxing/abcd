@@ -1211,17 +1211,27 @@ void TestRanges() {
 
 int main() {
   for (unsigned imm = 0; imm <= 0xffff; ++imm) {
-    const auto decoded = arm64::Baseline(imm, 4);
-    const auto* op = std::get_if<native::Operation>(&decoded);
-    CHECK(op && op->op == Op::kUndefinedInstruction && op->value == imm);
-    CHECK(native::LocalPath(op->op) == ir::NormalPath::kTerminal);
-    const auto effect = native::ProjectEffects(*op);
-    CHECK(effect.abrupt == ir::Completion::kAlwaysFault && effect.Observable());
-    CHECK(!effect.Normal().Observable() && !effect.BeforeAbrupt().Observable());
-    CHECK(!effect.FaultAt(0) && op->PreservesRegisterFile());
+    for (const bool breakpoint : {false, true}) {
+      const auto word = breakpoint ? 0xd4200000u | (imm << 5) : imm;
+      const auto decoded = arm64::Baseline(word, 4);
+      const auto* op = std::get_if<native::Operation>(&decoded);
+      const auto expected = breakpoint ? Op::kSoftwareBreakpoint
+                                       : Op::kUndefinedInstruction;
+      CHECK(op && op->op == expected && op->value == imm);
+      CHECK(native::LocalPath(op->op) == ir::NormalPath::kTerminal);
+      const auto effect = native::ProjectEffects(*op);
+      CHECK(effect.abrupt == ir::Completion::kAlwaysFault && effect.Observable());
+      CHECK(!effect.Normal().Observable() && !effect.BeforeAbrupt().Observable());
+      CHECK(!effect.FaultAt(0) && op->PreservesRegisterFile());
+    }
+    CHECK(std::holds_alternative<native::Failure>(
+        arm64::Baseline(0xd4200001u | (imm << 5), 4)));
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0x10000 | imm, 4)));
   }
+  for (unsigned low = 1; low < 32; ++low)
+    CHECK(std::holds_alternative<native::Failure>(
+        arm64::Baseline(0xd43fffe0u | low, 4)));
   TestScalarLane();
   TestScalarSaturation();
   TestSharedReturnPath();
