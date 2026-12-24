@@ -902,13 +902,18 @@ struct RegisterState {
             assert(address==112);
             return slot;
         }
-        assert(address==64 && x30==START+8);
+        if (SECOND && x30==START+8 && (mode==0 || mode==5)) {
+            assert(address==64);
+            return 64;
+        }
+        assert(address==64 && x30==START+(SECOND && (mode==0 || mode==5) ? 12 : 8));
         if(mode==2) throw Fault{};
         if(mode) throw Unwind{101,mode==5 ? 0ull : 3ull};
         return 77;
     }
     void enter_cleanup(const Unwind& token,u64 landing,u64 destination) {
-        assert(step==1 && sp==112 && landing==START+16 && destination==RESUME);
+        assert(step==1 && sp==112 && destination==RESUME);
+        assert(landing==START+(SECOND ? (mode==5 ? SECOND : 20) : 16));
         if(mode==3) throw WrongBinding{};
         original=&token;
         step=2;
@@ -941,14 +946,35 @@ int main() {
     }
 }
 """
-    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)"):
+    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)", second=0):
         source = (host.replace("START",str(entries[0]["va"])).replace("RESUME",str(entries[3]["va"]))
-                  .replace("EXPECTED",expected).replace("LINK",link))
+                  .replace("EXPECTED",expected).replace("LINK",link).replace("SECOND",str(second)))
         (cli.root/"pad.cc").write_text(source + code + driver.replace("MODES",str(modes)))
         cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","pad.cc","-o","pad-host.o")
         cli.call(sys.argv[2],"pad-host.o","-o","pad-host")
         cli.call("./pad-host")
     execute(rows,body,"28",5)
+    # Different landing prefixes must receive their own runtime address.
+    # The common store and resume instruction have one physical owner.
+    def overlap(operations,second):
+        return shared.replace("4,4,8,20,0",f"8,4,4,20,0,8,4,{second},0").replace(
+            "add x2,x0,x1\nstr x2,[sp,#8]\nbl _Unwind_Resume",operations)
+    common = "1: str x2,[sp,#8]\nbl _Unwind_Resume"
+    for name,operations,second,link,count in [
+            ("prefixes","add x2,x0,x1\nb 1f\nadd x2,x0,#8\n"+common,28,40,10),
+            ("backward","add x2,x0,x1\n"+common+"\nadd x2,x0,#8\nb 1b",32,32,10),
+            ("suffix","nop\nadd x2,x0,x1\n"+common,24,36,9)]:
+        entries,code = export(name,overlap(operations,second))
+        assert entries[0]["cleanup_calls"]==2 and entries[0]["instructions"]==count,entries
+        assert code.count("s.enter_cleanup(")==code.count("s.prepare_resume(")==1,code
+        assert code.count("s.store_")==2,code
+        assert "goto " not in code,code
+        assert ("landing ==" in code) == (name!="suffix"),code
+        expected = "(mode==5 ? 101ull : 104ull)" if name=="suffix" else "(mode==5 ? 109ull : 104ull)"
+        execute(entries,code,str(link),expected=expected,second=second)
+    for name,other in [("undefined_prefix","nop"), ("clobber_prefix","str x0,[sp]")]:
+        export(name,overlap("add x2,x0,x1\nb 1f\n"+other+"\n"+common,28),
+               "unmodeled_exception_cleanup")
     for case, branch, link in [
             ("join","cbz x1,1f\nadd x2,x0,x1\nb 2f\n1: add x2,x0,#8\n2:", "40"),
             ("compare","cmp x1,#0\nb.eq 1f\nadd x2,x0,x1\nb 2f\n1: add x2,x0,#8\n2:", "44"),
@@ -998,7 +1024,7 @@ int main() {
             ("wrong_runtime", "_Unwind_Resume", "different_function"),
             ("wrong_frame", "bl _Unwind_Resume", ".cfi_def_cfa_offset 32\nbl _Unwind_Resume")]:
         export(name,program.replace(old,new),"unmodeled_exception_cleanup")
-    print("Cleanup execution:",prefix,"47 host outcomes, 20 refusals")
+    print("Cleanup execution:",prefix,"65 host outcomes, 22 refusals")
 
 
 def exception_sites(big):

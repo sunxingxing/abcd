@@ -596,19 +596,28 @@ void TestCleanupOwnership() {
   constexpr std::uint8_t resume[] = {0xc0, 3, 0x5f, 0xd6};
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters,
                               arm64::Render};
-  for (bool shared : {true, false}) {
+  enum class Entries { kSame, kSuffix, kIndependent };
+  for (auto entries :
+       {Entries::kSame, Entries::kSuffix, Entries::kIndependent}) {
+    auto code = std::to_array(caller);
+    if (entries == Entries::kSuffix) {
+      // Branch from 24 to 28 instead of transferring directly to runtime.
+      code[24] = 1;
+      code[27] = 0x14;
+    }
     for (bool valid : {true, false}) {
       Function functions[] = {
-          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, caller, {}},
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, code, {}},
           {VirtualAddress{32}, Evidence::kDefinedFunction, {}, worker, {}},
           {VirtualAddress{48}, Evidence::kDefinedFunction, {}, resume, {}}};
       functions[2].resume_candidate = true;
-      functions[0].exceptions = std::make_shared<const ExceptionTable>(
-          ExceptionTable{{{4, 8, 24}, {8, 12, shared ? 24u : 28u}},
-                         true,
-                         {{4, 8, 31, 16, {{30, -16}}},
-                          {8, 12, 31, 16, {{30, valid ? -16 : -8}}},
-                          {24, 32, 31, 16, {{30, -16}}}}});
+      functions[0].exceptions =
+          std::make_shared<const ExceptionTable>(ExceptionTable{
+              {{4, 8, 24}, {8, 12, entries == Entries::kSame ? 24u : 28u}},
+              true,
+              {{4, 8, 31, 16, {{30, -16}}},
+               {8, 12, 31, 16, {{30, valid ? -16 : -8}}},
+               {24, 32, 31, 16, {{30, -16}}}}});
       const native::CallIndex index(
           functions, native::AddressModel::kFixed, target,
           native::detail::Solve<CountingCleanupPolicy>);
@@ -624,8 +633,9 @@ void TestCleanupOwnership() {
         } else {
           const auto* source = std::get_if<Source>(&result);
           CHECK(source && source->cleanup_calls == 2);
-          CHECK(CountingCleanupPolicy::solves == (shared ? 1u : 2u));
-          CHECK(source->instructions == (shared ? 7u : 8u));
+          CHECK(CountingCleanupPolicy::solves ==
+                (entries == Entries::kIndependent ? 2u : 1u));
+          CHECK(source->instructions == (entries == Entries::kSame ? 7u : 8u));
         }
       }
     }

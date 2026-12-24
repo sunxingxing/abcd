@@ -9,6 +9,7 @@
 #include "abcd/graph/strong_components.h"
 #include "abcd/ir/exception_routes.h"
 #include "abcd/native/recover.h"
+#include "cleanup_regions.h"
 #include "discovery.h"
 #include "scalar_transfer.h"
 
@@ -348,58 +349,7 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
     return callee.resume_candidate && !callee.preemptible &&
            callee.refusal.empty() && !callee.code.empty();
   };
-  auto decode = [&](std::size_t landing,
-                    std::size_t slot) -> std::optional<CleanupPath> {
-    const auto* row = ir::ExceptionRouteAt(table.frames, landing);
-    if (!row || landing % 4 || row->end > fn.code.size() || row->end % 4)
-      return {};
-    const auto entry = start->value + landing;
-    const auto bytes =
-        fn.code.subspan(landing, static_cast<std::size_t>(row->end) - landing);
-    detail::SparseFlow sparse;
-    sparse.graph.SetLimit(bytes.size() / 4);
-    if (detail::ExtendFlow<true>(bytes, target_.decode, sparse,
-                                 artifact::VirtualAddress{entry}, 0, nullptr) ||
-        sparse.has_register_targets || sparse.has_exit || sparse.calls.empty())
-      return {};
-    // Discovery is relative to the landing point. Keep dense indices for
-    // analysis and physical offsets for ownership and resume-link values.
-    Flow dense;
-    sparse.graph.Compact(dense, sparse.calls);
-    CleanupPath path{entry,
-                     0,
-                     entry + sparse.graph.extent() * 4,
-                     row,
-                     std::move(dense.graph),
-                     sparse.leaders,
-                     sparse.instructions,
-                     slot,
-                     false,
-                     {}};
-    bool bound = false;
-    for (std::size_t i = 0; i < path.graph.size(); ++i) {
-      auto& point = path.graph[i];
-      if (!point.operation) continue;
-      const auto word = point.Word(i) + landing / 4;
-      if (word >= flow.graph.size() || flow.graph[word].operation) return {};
-      point.original_word = word;
-      auto& op = *point.operation;
-      // Only graphs with backward edges need an additional exit proof.
-      // Ordinary returns and external jumps were rejected at discovery.
-      path.has_backward_edge |= Branch(op.op) && point.target <= i;
-      if (op.op != Op::kCall) continue;
-      const auto pc = start->value + word * 4;
-      const auto target = detail::RelativeTarget(pc, op.displacement);
-      if (!target || (bound ? *target != path.resume : !resume(*target)))
-        return {};
-      bound = true;
-      path.resume = *target;
-      op.op = Op::kResume;
-      op.value = pc + 4;
-    }
-    if (!bound) return {};
-    return path;
-  };
+  std::vector<detail::LandingSite> sites;
   for (const auto site : flow.calls) {
     const auto& point = flow.graph[site];
     if (point.operation->op != Op::kCall ||
@@ -410,21 +360,26 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
     if (!route || !route->target || route->target >= fn.code.size() ||
         !ir::ExceptionRouteAt(table.frames, site * 4))
       continue;
-    const auto landing = static_cast<std::size_t>(route->target);
-    if (!effects.cleanup) effects.cleanup = std::make_unique<CleanupPlan>();
-    auto& paths = effects.cleanup->paths;
-    auto it = paths.lower_bound(landing);
-    if (it == paths.end() || it->first != landing) {
-      if (it != paths.begin() &&
-          std::prev(it)->second.end > start->value + landing)
-        return;
-      auto path = decode(landing, paths.size());
-      if (!path || (it != paths.end() && it->second.landing < path->end))
-        return;
-      it = paths.emplace_hint(it, landing, std::move(*path));
-    }
-    effects.cleanup->edges.emplace(site, &it->second);
+    sites.push_back({static_cast<std::size_t>(route->target), site});
   }
+  if (sites.empty()) return;
+  std::sort(sites.begin(), sites.end(),
+            [](auto a, auto b) { return a.offset < b.offset; });
+  auto plan = std::make_unique<CleanupPlan>();
+  std::span<const detail::LandingSite> pending = sites;
+  while (!pending.empty()) {
+    const auto* row =
+        ir::ExceptionRouteAt(table.frames, pending.front().offset);
+    if (!row) return;
+    std::size_t count = 1;
+    while (count < pending.size() && pending[count].offset < row->end) ++count;
+    if (!detail::BuildCleanupRegions(fn.code, start->value, target_.decode,
+                                     flow, *row, pending.first(count), *plan,
+                                     resume))
+      return;
+    pending = pending.subspan(count);
+  }
+  effects.cleanup = std::move(plan);
 }
 
 Result CallIndex::Recover(std::size_t index) const {

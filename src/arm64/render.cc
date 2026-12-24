@@ -489,6 +489,7 @@ string PackedExpression(const Operation& op) {
 }
 
 string Predicate(const Operation& o) {
+  if (o.op == Op::kLandingIs) return "landing == " + Constant(o.value, 64);
   if (o.op == Op::kFloatConditionalCompare || o.op == Op::kFloatSelect ||
       o.op == Op::kConditional || o.op == Op::kCompareAdd ||
       o.op == Op::kCompareSub || o.op == Op::kSelect ||
@@ -905,16 +906,18 @@ native::Result Render(const native::StructuredFunction& function) {
     }
   };
   if (cleanups) {
-    // One lexical scope per landing point also keeps residual labels local.
+    // One lexical scope per connected cleanup region keeps labels local.
     for (const auto& [offset, path] : cleanups->paths) {
       const auto landing = path.landing;
       auto nested = Render(
           {path.graph, path.layout, path.instructions, order, nullptr, &path});
       if (auto* failure = std::get_if<Failure>(&nested)) return *failure;
       emit("  const auto cleanup_" + to_string(landing) +
-           " = [&s](const RegisterState::Unwind& unwind) {\n"
-           "    s.enter_cleanup(unwind, " +
-           Constant(landing, 64) + ", " + Constant(path.resume, 64) +
+           " = [&s](const RegisterState::Unwind& unwind" +
+           (path.entry_count > 1 ? ", unsigned long long landing" : "") +
+           ") {\n    s.enter_cleanup(unwind, " +
+           (path.entry_count > 1 ? "landing" : Constant(landing, 64)) + ", " +
+           Constant(path.resume, 64) +
            ");\n"
            "    s.x0 = unwind.object;\n    s.x1 = unwind.selector;\n");
       indent += 2;
@@ -1040,10 +1043,10 @@ native::Result Render(const native::StructuredFunction& function) {
       }
       emit("  {\n    void " + name + "(RegisterState&);\n    s.x30 = " +
            ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
-      const native::CleanupPath* cleanup = nullptr;
+      const native::CleanupEdge* cleanup = nullptr;
       if (cleanups) {
         auto it = cleanups->edges.find(i);
-        if (it != cleanups->edges.end()) cleanup = it->second;
+        if (it != cleanups->edges.end()) cleanup = &it->second;
       }
       if (!cleanup) {
         emit("    " + name + "(s);\n  }\n");
@@ -1053,7 +1056,11 @@ native::Result Render(const native::StructuredFunction& function) {
            "(s);\n"
            "    } catch (const RegisterState::Unwind& unwind) {\n"
            "      cleanup_" +
-           to_string(cleanup->landing) + "(unwind);\n    }\n  }\n");
+           to_string(cleanup->path->landing) + "(unwind" +
+           (cleanup->path->entry_count > 1
+                ? ", " + Constant(cleanup->landing, 64)
+                : "") +
+           ");\n    }\n  }\n");
       continue;
     }
     if (o.op == Op::kResume) {
