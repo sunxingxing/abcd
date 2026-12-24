@@ -10,6 +10,7 @@
 #include "abcd/graph/value_flow.h"
 #include "abcd/ir/control_flow.h"
 #include "abcd/ir/value_inputs.h"
+#include "abcd/native/address_projection.h"
 #include "abcd/native/recover.h"
 #include "condition_values.h"
 #include "register_locations.h"
@@ -247,8 +248,12 @@ class RegisterValues {
       if (!point.operation) continue;
       const auto& op = *point.operation;
       if (flow_.track_bases) {
-        if (op.op == Op::kStackAddress && op.dst < roles_.size)
+        if (op.op == Op::kStackAddress && op.dst < roles_.size) {
           dependencies[op.dst].Add(stack_pointer);
+          if (op.StackRegisterOffset() && op.right < roles_.size &&
+              op.right != roles_.zero)
+            dependencies[op.dst].Add(op.right);
+        }
         if (ReadsBase(op)) {
           tracked_.Add(op.left);
           if (op.memory.Indexed() && op.right < roles_.size &&
@@ -361,8 +366,7 @@ class RegisterValues {
       const bool indirect = flow_.track_bases && ReadsBase(op);
       if (indirect)
         reads_.push_back({i, ReadValue(block, op.left), Purpose::kFrameBase});
-      if ((op.memory.stack || indirect) && op.memory.Indexed() &&
-          op.right != roles_.zero)
+      if (op.NeedsStackIndex(indirect) && op.right != roles_.zero)
         reads_.push_back({i, ReadValue(block, op.right), Purpose::kStackIndex});
       if (calls_ && op.register_target && op.op == Op::kCall &&
           op.left < roles_.size && op.left != roles_.zero)
@@ -469,12 +473,14 @@ class RegisterValues {
     }
   }
 
-  Id Unary(const Operation& op, Id source, bool delta) {
-    if (uses_.size() >= absent)
+  Id FrameValue(const Operation& op, Id source, Id block) {
+    const bool indexed = op.StackRegisterOffset();
+    if (uses_.size() >= absent - static_cast<Id>(indexed))
       throw std::length_error("register use overflow");
     const auto result = Define({}, &op);
-    values_[result].stack_delta = delta;
+    values_[result].stack_delta = op.op != Op::kCall;
     uses_.push_back({source, result});
+    if (indexed) uses_.push_back({ReadValue(block, op.right), result});
     return result;
   }
 
@@ -490,7 +496,7 @@ class RegisterValues {
         if (reg == stack_pointer) continue;
         if (flow_.track_bases && reg >= roles_.first_preserved &&
             reg <= roles_.last_preserved)
-          Slot(block, reg) = Unary(op, ReadValue(block, reg), false);
+          Slot(block, reg) = FrameValue(op, ReadValue(block, reg), block);
         else
           forget(reg);
       }
@@ -498,12 +504,14 @@ class RegisterValues {
     }
     if (tracked_.Has(stack_pointer)) {
       if (op.op == Op::kStackAddress && tracked_.Has(op.dst)) {
-        Slot(block, op.dst) = Unary(op, ReadValue(block, stack_pointer), true);
+        Slot(block, op.dst) =
+            FrameValue(op, ReadValue(block, stack_pointer), block);
         return;
       }
       if (op.op == Op::kSetStack) {
         // Rebase on the source's incoming definition, never on the old SP.
-        Slot(block, stack_pointer) = Unary(op, ReadValue(block, op.left), true);
+        Slot(block, stack_pointer) =
+            FrameValue(op, ReadValue(block, op.left), block);
         return;
       }
       if (op.op == Op::kAdjustStack ||
@@ -512,7 +520,7 @@ class RegisterValues {
         Slot(block, stack_pointer) =
             op.memory.Indexed()
                 ? unknown
-                : Unary(op, ReadValue(block, stack_pointer), true);
+                : FrameValue(op, ReadValue(block, stack_pointer), block);
       }
     }
     if (op.op == Op::kNop || op.Barrier() || op.op == Op::kClearExclusive ||
@@ -577,8 +585,17 @@ class RegisterValues {
       auto source = values_[uses_[node.first_use].definition].fact;
       if (source.kind == Kind::kPending) return {};
       if (source.kind != Kind::kFrame) return {0, Kind::kUnknown};
-      if (node.stack_delta)
-        source.bits += static_cast<std::uint64_t>(op.displacement);
+      if (node.stack_delta) {
+        auto delta = op.displacement;
+        if (op.StackRegisterOffset()) {
+          const auto index = values_[uses_[node.first_use + 1].definition].fact;
+          if (index.kind == Kind::kPending) return {};
+          if (index.kind != Kind::kExact ||
+              !AddressProjection::IndexOffset(op, roles_, index.bits, delta))
+            return {0, Kind::kUnknown};
+        }
+        source.bits += static_cast<std::uint64_t>(delta);
+      }
       return source;
     }
     const auto input = [&](Id n) {
