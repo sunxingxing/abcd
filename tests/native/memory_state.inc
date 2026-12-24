@@ -50,6 +50,66 @@ struct RegisterState {
     for (unsigned i = 0; i < bits / 8; ++i)
       memory.at(address + i) = static_cast<unsigned char>(value >> (8 * i));
   }
+  // Deterministic local monitor for the single-threaded execution fixtures.
+  u64 reserved_address = 0;
+  unsigned reserved_bytes = 0;
+  bool lose_once = false;
+  void clear_exclusive(unsigned) { reserved_bytes = 0; }
+  void reserve(u64 address, unsigned bytes) {
+    reserved_address = address;
+    reserved_bytes = bytes;
+  }
+  bool consume(u64 address, unsigned bytes) {
+    const bool success =
+        reserved_bytes == bytes && reserved_address == address && !lose_once;
+    reserved_bytes = 0;
+    lose_once = false;
+    return success;
+  }
+  template <unsigned bits>
+  u64 load_exclusive_le(u64 a, bool stack, bool tag) {
+    auto value = load_le<bits>(a, stack, tag);
+    reserve(a, bits / 8);
+    return value;
+  }
+  template <unsigned bits>
+  auto load_exclusive_pair_le(u64 a, bool stack, bool tag) {
+    auto values = load_pair_le<bits>(a, stack, tag);
+    reserve(a, bits / 4);
+    return values;
+  }
+  template <unsigned bits>
+  unsigned store_exclusive_le(u64 a, u64 value, bool stack, bool tag) {
+    if (!consume(a, bits / 8)) return 1;
+    store_le<bits>(a, value, stack, tag);
+    return 0;
+  }
+  template <unsigned bits>
+  unsigned store_exclusive_pair_le(u64 a, u64 first, u64 second, bool stack,
+                                   bool tag) {
+    if (!consume(a, bits / 4)) return 1;
+    check(a, bits / 4, stack, tag);
+    for (unsigned i = 0; i < bits / 4; ++i)
+      memory.at(a + i) = static_cast<unsigned char>(
+          (i < bits / 8 ? first : second) >> (8 * (i % (bits / 8))));
+    return 0;
+  }
+  template <unsigned bits, class... Args>
+  auto load_exclusive_acquire_le(Args... args) {
+    return load_exclusive_le<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto load_exclusive_pair_acquire_le(Args... args) {
+    return load_exclusive_pair_le<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto store_exclusive_release_le(Args... args) {
+    return store_exclusive_le<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto store_exclusive_pair_release_le(Args... args) {
+    return store_exclusive_pair_le<bits>(args...);
+  }
   // A single fault point and a single access event, including for failed CAS.
   template <unsigned bits>
   u64 atomic_le(u64 a, AtomicAction action, u64 input, u64 expected, bool stack,

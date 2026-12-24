@@ -223,6 +223,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   string call = atomic ? "s.atomic" : load ? "s.load" : "s.store";
+  if (access.exclusive) call += "_exclusive";
   if (access.pair) call += "_pair";
   using native::MemoryOrder;
   switch (access.order) {
@@ -277,7 +278,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     return Reg(id, 64) + " = " + value + ";";
   };
   string statement;
-  if (load && access.pair) {
+  if (op.ConditionalStore() && access.status != kRegisters.zero) {
+    statement = Reg(access.status, 64) + " = u32(" + call + ");";
+  } else if (load && access.pair) {
     statement = "{\n    const auto pair = " + call + ";";
     if (op.dst != kRegisters.zero)
       statement += "\n    " + assign(op.dst, "pair[0]");
@@ -458,6 +461,10 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
     }
     if (o.op == Op::kReturn) {
       emit("  return;\n");
+      continue;
+    }
+    if (o.op == Op::kClearExclusive) {
+      emit("  s.clear_exclusive(" + Constant(o.value, 32) + ");\n");
       continue;
     }
     if (o.AccessesMemory()) {

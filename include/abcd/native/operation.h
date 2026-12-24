@@ -15,6 +15,7 @@ enum class Op {
   kLoad,
   kStore,
   kAtomic,
+  kClearExclusive,
   kAdjustStack,
   kStackAddress,
   kReturn,
@@ -126,6 +127,9 @@ struct MemoryAccess {
   AddressMode mode = AddressMode::kOffset;
   bool stack = false;
   bool pair = false;
+  bool exclusive = false;
+  std::uint8_t status =
+      0;  // Conditional store result, independent of the data width.
   std::uint8_t second = 0;  // Second transfer register in address order.
   bool sign = false;
   MemoryOrder order = MemoryOrder::kPlain;
@@ -139,6 +143,7 @@ struct Operation {
   bool ReadsMemory() const {
     return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad;
   }
+  bool ConditionalStore() const { return op == Op::kStore && memory.exclusive; }
   bool WritesMemory() const { return op == Op::kStore || op == Op::kAtomic; }
   bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
   unsigned bits;
