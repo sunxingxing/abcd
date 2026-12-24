@@ -26,6 +26,9 @@ HINT = dict(decode="native_arm64_test", lift="native_memory_execution_test",
             negative="native_arm64_test")
 EVIDENCE = {name + "_HI_hints": HINT for name in
             ("DGH", "CSDB", "YIELD", "SEV", "SEVL", "NOP")}
+# Signed displacement limits, both decode profiles and AL/NV control edges.
+EVIDENCE["BC_only_condbranch"] = dict(decode="native_branch_offsets_test",
+                                       negative="native_branch_offsets_test")
 for form in ("CLREX_BN", "DMB_BO", "DSB_BO", "ISB_BI", "SB_only"):
     EVIDENCE[form + "_barriers"] = dict(
         decode="native_arm64_test", effects="common_effects_test",
@@ -509,6 +512,21 @@ def check_atomic_pairs(rows):
                 ("atomic pair execution", name, modes))
 
 
+def check_consistent_branches(rows):
+    # The integer runner compares X0, X1 and NZCV for every flag combination.
+    # The hint's prediction behavior is outside the architectural comparison.
+    row = rows["BC_only_condbranch"]
+    require(row["features"] == "FEAT_HBC", row["features"])
+    conditions = set()
+    for probe in row.get("probes", []):
+        if probe["test"] != "native_elf_cli_test":
+            continue
+        require(probe["oracle"] == "qemu" and probe["disabled"] == "requires_hbc"
+                and probe["executions"] >= 256, probe)
+        conditions.add(probe["word"] & 15)
+    require(conditions == set(range(16)), ("missing HBC conditions", conditions))
+
+
 def check_register_execution(rows):
     # Match exact feature expressions. Optional extensions with additional
     # preconditions are measured separately, never inferred from these sets.
@@ -581,6 +599,7 @@ if __name__ == "__main__":
             check_absolute_extrema(rows)
             check_bfloat(rows)
             check_atomic_pairs(rows)
+            check_consistent_branches(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)
     data["unmatched_probes"] = unmatched

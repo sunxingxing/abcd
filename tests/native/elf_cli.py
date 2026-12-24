@@ -640,6 +640,9 @@ def compare_integer_execution():
             (0x8000000000000000, 1), (0x80000000, 1), (0, 0), (1, 0xffffffffffffffff), (0x7fffffff, 0x80000000),
             (0x8000000000000000, 0x7fffffffffffffff),
             (0x0123456789abcdef, 0xfedcba9876543210)]
+    hbc_start = len(forms)
+    conditions = "eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv".split()
+    forms.extend(f"bc.{cc} 1f\nmov x0,#0\nret\n1: mov x0,#1" for cc in conditions)
     # Hold both low halves fixed while independently changing each high
     # half, including a carry across bit 31 and a masked shift distance.
     data.extend((a | 0xffffffff, b | 33)
@@ -647,21 +650,23 @@ def compare_integer_execution():
                 for b in (0, 0xfedcba9800000000))
     vectors = [(a, b, flags) for a, b in data for flags in range(16)]
     program = "".join(function(f"probe{i}", form+"\nret") for i, form in enumerate(forms))
-    assemble("integer", program, "armv8.5-a+cssc")
+    assemble("integer", program, "armv8.8-a+cssc")
     baseline = export("integer.o", "integer-base", 3)
     assert all("source" in row for row in baseline[:base_count])
     assert all(row["refused"] == "requires_cssc" for row in baseline[base_count:flag_start])
     assert all(row["refused"] == "requires_flagm" for row in baseline[flag_start:flag2_start])
     assert all(row["refused"] == "requires_flagm2" for row in baseline[flag2_start:crc_start])
-    assert all(row["refused"] == "requires_crc" for row in baseline[crc_start:])
+    assert all(row["refused"] == "requires_crc" for row in baseline[crc_start:hbc_start])
+    assert all(row["refused"] == "requires_hbc" for row in baseline[hbc_start:])
     partial = export("integer.o", "integer-partial", 3, profile="arm64+cssc+flagm")
     assert all("source" in row for row in partial[:flag2_start])
     assert all(row["refused"] == "requires_flagm2" for row in partial[flag2_start:crc_start])
-    assert all(row["refused"] == "requires_crc" for row in partial[crc_start:])
+    assert all(row["refused"] == "requires_crc" for row in partial[crc_start:hbc_start])
+    assert all(row["refused"] == "requires_hbc" for row in partial[hbc_start:])
     invalid = call(cli,"d","--json","--target-profile=unknown","integer.o","-o","invalid-profile",code=1)
     assert json.loads(invalid)["error"] == "unsupported_profile"
     assert not (root/"invalid-profile").exists()
-    rows = export("integer.o", "integer-output", profile="arm64+flagm2+cssc+crc")
+    rows = export("integer.o", "integer-output", profile="arm64+flagm2+cssc+crc+hbc")
     assert [r["symbol"] for r in rows] == [f"probe{i}" for i in range(len(forms))]
     projections = {
         "add w0,w0,w1\neor x0,x0,x1": ([(0,32),(1,64)],64),
@@ -854,8 +859,14 @@ template<class T> void sub_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,T
         outcomes = {struct.unpack_from("<Q", expected, 24*(i*len(vectors)+j))[0]
                     for j in range(len(vectors))}
         assert outcomes == ({1} if op == "b" else {0, 1}), (op, outcomes)
+    for i, cc in enumerate(conditions, hbc_start):
+        outcomes = {struct.unpack_from("<Q", expected, 24*(i*len(vectors)+j))[0]
+                    for j in range(len(vectors))}
+        assert outcomes == ({1} if cc in ("al", "nv") else {0, 1}), (cc, outcomes)
     record_differential("integer.o", rows, baseline, len(vectors),
-                        decisions=[f"probe{i}" for i in range(first_decision, first_layout)])
+                        decisions=[f"probe{i}" for indices in (range(first_decision, first_layout),
+                                                               range(hbc_start, len(forms)))
+                                   for i in indices])
     print("QEMU integer differential:", len(forms), "forms,", size//24, "X0, X1 and NZCV comparisons")
 
 

@@ -335,6 +335,16 @@ class Coverage(unittest.TestCase):
             with patch.dict(modes[-1], change), self.assertRaises(ValueError):
                 matrix.check_unprivileged_transfers(rows)
 
+    def test_consistent_branch_conditions(self):
+        probes = [dict(test="native_elf_cli_test", oracle="qemu", executions=256,
+                       word=0x54000070 | cc, disabled="requires_hbc") for cc in range(16)]
+        rows = {"BC_only_condbranch": dict(features="FEAT_HBC", probes=probes)}
+        matrix.check_consistent_branches(rows)
+        for change in (dict(word=probes[0]["word"]), dict(oracle="integer_model"),
+                       dict(disabled=None), dict(executions=255)):
+            with patch.dict(probes[-1], change), self.assertRaises(ValueError):
+                matrix.check_consistent_branches(rows)
+
     def test_atomic_pair_mode_and_gate(self):
         probes = [dict(test="native_atomic_pair_execution_test", oracle="qemu",
                        byte_order=order, word=word, disabled="requires_lse128")
