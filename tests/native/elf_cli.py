@@ -336,7 +336,7 @@ def check():
         assert disabled["refused"] == "requires_cssc"
         [enabled] = export("count.o", name+"-on", profile="arm64+cssc")
         assert "popcount(s.x1)" in (root/(name+"-on")/enabled["source"]).read_text()
-        for suffix,body,first in (("lse","ldadd x0,x1,[x2]\ncasal x0,x1,[x2]",1),
+        for suffix,body,first in (("lse","ldadd x0,x1,[x2]\ncasal x0,x1,[x2]\ncaspal x0,x1,x2,x3,[x4]",1),
                                   ("lor","ldlar x0,[x1]\nstllr x0,[x1]",1),
                                   ("rcpc","ldapr x0,[x1]",3),
                                   ("rcpc2","ldapur x0,[x1,#8]\nstlur x0,[x1,#8]",4),

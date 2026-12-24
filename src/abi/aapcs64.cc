@@ -38,7 +38,7 @@ void Aapcs64::State::UpdateIndices(const native::Operation& op,
   auto forget = [&](unsigned id) { known &= ~(std::uint32_t{1} << id); };
   if (op.memory.Writeback() && !op.memory.stack) forget(op.left);
   if (op.op == Op::kStore || op.op == Op::kAdjustStack) return;
-  if (op.memory.pair) forget(op.right);
+  if (op.memory.pair) forget(op.memory.second);
   if (op.dst == roles.zero) return;
   const auto bit = std::uint32_t{1} << op.dst;
   if (!(tracked & bit)) return;
@@ -255,8 +255,10 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
         }
       };
       // Neither a computed value nor a conditional write establishes a save.
-      if (!atomic) save(op.dst, location.start);
-      if (access.pair) save(op.right, location.start + access.bits / 8);
+      if (!atomic) {
+        save(op.dst, location.start);
+        if (access.pair) save(access.second, location.start + access.bits / 8);
+      }
     }
   }
   if (op.op != Op::kStore && op.op != Op::kAdjustStack) {
@@ -264,7 +266,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
         !error.empty())
       return error;
     if (access.pair) {
-      if (auto error = write(op.right, location.start + access.bits / 8, true);
+      if (auto error = write(access.second, location.start + access.bits / 8,
+                             op.op == Op::kLoad);
           !error.empty())
         return error;
     }

@@ -126,6 +126,7 @@ struct MemoryAccess {
   AddressMode mode = AddressMode::kOffset;
   bool stack = false;
   bool pair = false;
+  std::uint8_t second = 0;  // Second transfer register in address order.
   bool sign = false;
   MemoryOrder order = MemoryOrder::kPlain;
   bool Indexed() const { return mode == AddressMode::kRegisterOffset; }
@@ -154,8 +155,9 @@ struct Operation {
   unsigned condition = 0;
   std::uint8_t fallback_flags =
       0;  // Conditional compare, N Z C V in bits 3..0.
-  // Memory operands: left is the base, dst and right are transfer registers
-  // in address order (sources for stores). Displacement is in bytes.
+  // Memory operands: left is the base, dst and memory.second are transfer
+  // registers in address order (sources for stores). Displacement is in bytes.
+  // Atomic replacement inputs are right and (for pairs) extra.
   // For register offsets, right is instead the index. Extend it to 64 bits
   // using right_extension before scaling by 2^distance.
   MemoryAccess memory{};
