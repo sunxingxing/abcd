@@ -9,7 +9,8 @@
 #include <limits>
 #include <type_traits>
 
-#include "../analysis/dominator_builder.h"
+#include "abcd/analysis/dominators.h"
+#include "abcd/graph/dominance_index.h"
 #include "../phase_arena.h"
 
 namespace abcd::source {
@@ -29,22 +30,6 @@ void Require(bool condition) {
 
 template <typename T> std::size_t Bytes(const std::vector<T>& vector) {
   return vector.capacity() * sizeof(T);
-}
-
-template<class Adjacency>
-analysis::DominatorTree Dominators(Adjacency graph, BlockId root) try {
-
-  auto built = analysis::detail::DominatorBuilder(graph, root).Build();
-  if (auto* tree = std::get_if<analysis::DominatorTree>(&built)) {
-    return std::move(*tree);
-  }
-  throw std::get<analysis::DominatorError>(built);
-} catch (analysis::DominatorError error) {
-  if (error == analysis::DominatorError::kResourceLimit) throw Error::kResourceLimit;
-  if (error == analysis::DominatorError::kWorkLimit) throw Error::kWorkLimit;
-  throw Error::kInvalidGraph;
-} catch (const std::bad_alloc&) {
-  throw Error::kResourceLimit;
 }
 
 struct BoundaryAdjacency {
@@ -73,31 +58,6 @@ struct BoundaryAdjacency {
   }
 };
 
-struct EntryAdjacency {
-  BoundaryAdjacency original;
-  std::span<const ControlNodeId> entries;
-  analysis::DominatorAdjacency incoming;
-  std::span<const std::uint32_t> entry_counts;
-
-  std::size_t Size() const { return original.Size() + 1; }
-  bool Valid(std::uint32_t) const { return true; }
-  std::size_t Count(std::uint32_t node) const {
-    return node == original.Size() ? entries.size() : original.Count(node);
-  }
-  BlockId Target(std::uint32_t node, std::size_t ordinal) const {
-    return node == original.Size() ? BlockId{entries[ordinal].value} : original.Target(node, ordinal);
-  }
-  std::size_t PredecessorCount(std::uint32_t node) const {
-    if (node == original.Size()) return 0;
-    return incoming.offsets[node + 1] - incoming.offsets[node] + entry_counts[node];
-  }
-  std::uint32_t PredecessorAt(std::uint32_t node, std::size_t ordinal) const {
-    const auto position = incoming.offsets[node] + ordinal;
-    return position < incoming.offsets[node + 1] ? incoming.successors[position].value :
-                                                   static_cast<std::uint32_t>(original.Size());
-  }
-};
-
 struct Boundaries {
   analysis::DominatorTree entry;
   analysis::DominatorTree exit;
@@ -110,12 +70,10 @@ Boundaries IndexBoundaries(ControlGraphView graph, std::span<const ControlNodeId
   const auto size = graph.NodeCount();
   Require(size && !entries.empty() &&
       size + graph.ArcCount() + entries.size() + transfers.size() < std::numeric_limits<std::uint32_t>::max());
-  const BlockId boundary{static_cast<std::uint32_t>(size)};
-  std::vector<std::uint32_t> offsets, incoming_offsets, entry_counts;
-  std::vector<BlockId> added, incoming;
+  std::vector<std::uint32_t> offsets;
+  std::vector<BlockId> added;
   offsets.resize(size + 1);
   added.resize(transfers.size());
-  entry_counts.resize(size);
   for (const auto& transfer : transfers) {
     Require(transfer.source.value < size && transfer.exit.anchor.value < size && transfer.exit.target.value < size);
     ++offsets[transfer.exit.anchor.value + 1];
@@ -126,23 +84,18 @@ Boundaries IndexBoundaries(ControlGraphView graph, std::span<const ControlNodeId
       added[offsets[transfer.exit.anchor.value + 1]++] = {transfer.exit.target.value};
     }
   }
-  for (const auto entry : entries) {
-    Require(entry.value < size);
-    ++entry_counts[entry.value];
-  }
   const BoundaryAdjacency original{graph, offsets, added};
   try {
-    analysis::detail::IndexDominatorPredecessors(original, true, incoming_offsets, incoming);
+    auto index = abcd::graph::BuildDominanceIndex<PhaseArena>(
+        original, entries, abcd::graph::DominanceMode::kBoth);
+    return {std::move(index.forward), std::move(index.reverse), std::move(index.offsets)};
   } catch (analysis::DominatorError error) {
     if (error == analysis::DominatorError::kResourceLimit) throw Error::kResourceLimit;
+    if (error == analysis::DominatorError::kWorkLimit) throw Error::kWorkLimit;
     throw Error::kInvalidGraph;
+  } catch (const std::bad_alloc&) {
+    throw Error::kResourceLimit;
   }
-  const analysis::DominatorAdjacency inverse{incoming_offsets, incoming};
-  // Entry arcs originate at the forward root only. Reverse analysis borrows
-  // the same physical inverse rows without admitting those synthetic arcs.
-  return {Dominators(EntryAdjacency{original, entries, inverse, entry_counts}, boundary),
-          Dominators(analysis::detail::TransposedDominatorAdjacency<BoundaryAdjacency>{original, inverse}, boundary),
-          std::move(incoming_offsets)};
 }
 
 struct RegionMember { std::uint32_t region; ControlNodeId local; };

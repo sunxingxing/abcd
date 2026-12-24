@@ -4,7 +4,8 @@
 #include "statement_program.h"
 #include <algorithm>
 #include <limits>
-#include "../analysis/dominator_builder.h"
+#include "abcd/graph/dominance_index.h"
+#include "../phase_arena.h"
 namespace abcd::source {
 namespace {
 struct Pending { StmtId statement; StatementSuccessor next; ScopeId bound_scope; };
@@ -36,14 +37,14 @@ struct StatementAdjacency {
   }
 };
 
-template<class Adjacency>
-analysis::DominatorTree IndexDominators(Adjacency graph, StatementProgramId root) {
-
+void IndexDominance(const StatementAdjacency& rows, StatementProgramId root,
+                    bool follow_labels, StatementProgram& program) {
   try {
-    auto analyzed = analysis::detail::DominatorBuilder(graph, {root.value}).Build();
-    if (const auto* error = std::get_if<analysis::DominatorError>(&analyzed)) throw *error;
-    auto tree = std::get<analysis::DominatorTree>(std::move(analyzed));
-    return tree;
+    auto index = graph::BuildDominanceIndex<PhaseArena>(
+        rows, analysis::BlockId{root.value}, follow_labels ? graph::DominanceMode::kBoth
+                                                        : graph::DominanceMode::kForward);
+    program.dominators = std::move(index.forward);
+    program.postdominators = std::move(index.reverse);
   } catch (analysis::DominatorError error) {
     switch (error) {
       case analysis::DominatorError::kWorkLimit: throw TreeStructureError::kWorkLimit;
@@ -58,14 +59,6 @@ analysis::DominatorTree IndexDominators(Adjacency graph, StatementProgramId root
   }
 }
 
-void IndexPredecessors(const StatementAdjacency& graph, bool postdominance, std::vector<std::uint32_t>& offsets, std::vector<analysis::BlockId>& incoming) {
-  try {
-    analysis::detail::IndexDominatorPredecessors(graph, postdominance, offsets, incoming);
-  } catch (analysis::DominatorError error) {
-    if (error == analysis::DominatorError::kResourceLimit) throw TreeStructureError::kResourceLimit;
-    throw TreeStructureError::kOwnership;
-  }
-}
 }
 StatementProgram BuildStatementProgram(const FunctionTree& tree, StatementProgramMode mode) {
   const bool follow_labels = mode == StatementProgramMode::kForwardLabels;
@@ -189,15 +182,8 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, StatementProgra
     // no handler/finalizer or iteration protocol is crossed by this adapter.
   }
   const StatementProgramId root{static_cast<std::uint32_t>(used++)};result.nodes.resize(used);
-  std::vector<std::uint32_t> offsets;
-  std::vector<analysis::BlockId> incoming;
   const StatementAdjacency graph{result.nodes, std::span{roots}.first(root_count)};
-  IndexPredecessors(graph, follow_labels, offsets, incoming);
-  const abcd::graph::IndexedDominatorAdjacency<StatementAdjacency> indexed{graph, {offsets, incoming}};
-  result.dominators = IndexDominators(indexed, root);
-  if (follow_labels)
-    result.postdominators = IndexDominators(analysis::detail::TransposedDominatorAdjacency<StatementAdjacency>{graph, {offsets, incoming}},
-        {static_cast<std::uint32_t>(used)});
+  IndexDominance(graph, root, follow_labels, result);
   std::vector<Visit> visits;std::vector<std::uint8_t> colors;
   visits.resize(2*used);colors.resize(used);result.postorder.resize(used);
   size=0;std::size_t ordered=0;visits[size++]={root,false};

@@ -4,7 +4,7 @@
 #include <array>
 #include <cstdio>
 
-#include "abcd/graph/dominator_builder.h"
+#include "abcd/graph/dominance_index.h"
 #include "abcd/graph/region_tree.h"
 #include "abcd/graph/structural_recovery.h"
 
@@ -268,6 +268,21 @@ bool Check(unsigned code) {
     }
   }
   if (!CheckIndex(view,forward)) return false;
+  // A synthetic entry is never a predecessor of the synthetic exit.
+  // Duplicate roots remain independent edges in the forward view.
+  const std::array<ir::BlockId, 3> roots{{{0}, {2}, {0}}};
+  auto multi = graph::BuildDominanceIndex(view, std::span{roots},
+                                          graph::DominanceMode::kBoth);
+  auto rooted = forward;
+  rooted[3] = 5;
+  if (!Matches(std::move(multi.forward), rooted, 3, 4) ||
+      !Matches(std::move(multi.reverse), reverse, 3, 4))
+    return false;
+  auto single = graph::BuildDominanceIndex(view, ir::BlockId{1},
+                                           graph::DominanceMode::kForward);
+  if (!single.reverse.nodes.empty() || single.Incoming().offsets.size() != 4 ||
+      !Matches(std::move(single.forward), forward, 1, 3))
+    return false;
   for (unsigned entry = 0; entry < blocks.size(); ++entry)
     if (!Matches(graph::DominatorBuilder(view, ir::BlockId{entry}).Build(),
                  forward, entry, 3))
@@ -473,6 +488,41 @@ bool CheckReplay() {
   return recover().empty() && !graph::VerifyStructure(flow, plan);
 }
 
+bool CheckProjection() {
+  // A branch may exit without storing a physical edge for its second arm.
+  struct PartialExit : ir::ControlFlow<Block> {
+    bool Exits(std::size_t node, std::size_t count) const {
+      return node == 0 || count == 0;
+    }
+  };
+  std::array<Block, 2> blocks{};
+  blocks[0].successor_count = 1;
+  blocks[0].successors[0] = {{1}, ir::FlowEdgeKind::kTaken};
+  const PartialExit view{{blocks}};
+  auto index = graph::BuildDominanceIndex(view, ir::BlockId{},
+                                          graph::DominanceMode::kBoth);
+  if (index.reverse.nodes[0].parent != ir::BlockId{2} ||
+      index.reverse.Dominates({1}, {0}) ||
+      index.Incoming().successors.size() != 3)
+    return false;
+  const auto rejects = [&](auto root, graph::DominatorError expected) {
+    try {
+      (void)graph::BuildDominanceIndex(view, root, graph::DominanceMode::kBoth);
+    } catch (graph::DominatorError error) {
+      return error == expected;
+    }
+    return false;
+  };
+  const std::array<ir::BlockId, 2> invalid{{{0}, {2}}};
+  if (!rejects(std::span{invalid}, graph::DominatorError::kInvalidEntry) ||
+      !rejects(std::span<const ir::BlockId>{},
+               graph::DominatorError::kInvalidEntry) ||
+      !rejects(ir::BlockId{2}, graph::DominatorError::kInvalidEntry))
+    return false;
+  blocks[0].successors[0] = {{2}, ir::FlowEdgeKind::kTaken};
+  return rejects(ir::BlockId{}, graph::DominatorError::kInvalidEdge);
+}
+
 bool CheckBoundaries() {
   struct Parents {
     std::array<unsigned, 5> values;
@@ -501,7 +551,7 @@ bool CheckBoundaries() {
 
 int main() {
   if (!CheckLoops()) return 5;
-  if (!CheckBoundaries()) return 2;
+  if (!CheckBoundaries() || !CheckProjection()) return 2;
   if (!CheckReplay() || !CheckPredicateOwnership()) return 4;
   for (unsigned code = 0; code < 21 * 13 * 7 * 3; ++code)
     if (!CheckRegions(code)) {
