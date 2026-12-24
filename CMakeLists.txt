@@ -45,7 +45,7 @@ include(cmake/IsaDependency.cmake)
 add_library(abcd_native
   src/artifact/factory.cc src/elf/image.cc src/abi/aapcs64.cc
   src/arm64/decode.cc src/arm64/memory_decode.cc src/arm64/floating_decode.cc
-  src/arm64/vector_decode.cc src/arm64/render.cc src/native/recover.cc src/native/control_layout.cc src/native/call_index.cc)
+  src/arm64/vector_decode.cc src/arm64/render.cc src/native/recover.cc src/native/register_values.cc src/native/control_layout.cc src/native/call_index.cc)
 target_compile_features(abcd_native PUBLIC cxx_std_20)
 target_include_directories(abcd_native PUBLIC include)
 

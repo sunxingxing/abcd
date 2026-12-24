@@ -22,6 +22,18 @@ struct FlowStorage {
   std::size_t instructions = 0;
 };
 using Flow = FlowStorage<std::vector<Point>>;
+
+// Only materialize proven values for the actual indexed stack reads.
+// Instruction positions, not register numbers, distinguish repeated uses.
+struct StackIndexFacts {
+  struct Read {
+    std::size_t instruction;
+    std::uint64_t value;
+  };
+  std::vector<Read> reads;
+  std::optional<std::uint64_t> At(std::size_t instruction) const;
+};
+StackIndexFacts ProveStackIndices(const Flow& flow, const RegisterRoles& roles);
 struct FunctionBase {
   std::size_t index;
 };
@@ -129,14 +141,18 @@ Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
   if (!target.roles.Valid())
     return Failure{0, "invalid_register_roles",
                    artifact::Stage::kCallingConvention};
-  auto transfer = [&](std::size_t, const Operation& op,
+  const auto indices = flow.stack_indices
+                           ? ProveStackIndices(flow, target.roles)
+                           : StackIndexFacts{};
+  auto transfer = [&](std::size_t i, const Operation& op,
                       typename Policy::State& state) {
+    const auto index =
+        op.memory.stack && op.memory.Indexed() ? indices.At(i) : std::nullopt;
     return Policy::Transfer(op, target.roles, state, &private_writes,
-                            target.data_order);
+                            target.data_order, index);
   };
-  if (auto failure =
-          Propagate(flow, Policy::Entry(flow.stack_indices), Policy::Join,
-                    transfer, artifact::Stage::kCallingConvention))
+  if (auto failure = Propagate(flow, Policy::Entry(), Policy::Join, transfer,
+                               artifact::Stage::kCallingConvention))
     return *failure;
   const auto layout = PlanControl(flow.graph);
   return target.render(

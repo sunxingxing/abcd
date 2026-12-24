@@ -13,63 +13,16 @@
 namespace abcd::abi {
 using native::Op;
 using Offset = std::int64_t;
-// Only methods with an indexed stack access need this domain. Each block
-// tracks the same demanded registers, but carries its own validity mask.
-struct Aapcs64::State::Indices {
-  std::array<std::uint64_t, 32> values{};
-};
-
-bool Aapcs64::State::JoinIndices(const State& incoming) {
-  auto common = known & incoming.known;
-  if (indices != incoming.indices) {
-    for (auto bits = common; bits; bits &= bits - 1) {
-      const auto id = std::countr_zero(bits);
-      if (indices->values[id] != incoming.indices->values[id])
-        common &= ~(std::uint32_t{1} << id);
-    }
-  }
-  if (known == common) return false;
-  known = common;
-  return true;
-}
-
-void Aapcs64::State::UpdateIndices(const native::Operation& op,
-                                   const native::RegisterRoles& roles) {
-  auto forget = [&](unsigned id) { known &= ~(std::uint32_t{1} << id); };
-  if (op.memory.Writeback() && !op.memory.stack) forget(op.left);
-  if (op.ConditionalStore()) forget(op.memory.status);
-  if (!op.GeneralData() || op.op == Op::kStore || op.op == Op::kAdjustStack)
-    return;
-  if (op.memory.pair) forget(op.memory.second);
-  if (op.dst == roles.zero) return;
-  const auto bit = std::uint32_t{1} << op.dst;
-  if (!(tracked & bit)) return;
-  auto value = op.value;
-  if (op.op == Op::kInsert && (known & bit)) {
-    value |= indices->values[op.dst] & ~(std::uint64_t{0xffff} << op.distance);
-  } else if (op.op != Op::kConstant) {
-    forget(op.dst);
-    return;
-  }
-  if (op.bits == 32) value &= UINT32_MAX;
-  if ((known & bit) && indices->values[op.dst] == value) return;
-  if (!indices)
-    indices = std::make_shared<Indices>();
-  else if (indices.use_count() != 1)
-    indices = std::make_shared<Indices>(*indices);
-  indices->values[op.dst] = value;
-  known |= bit;
-}
-
-bool Aapcs64::State::IndexOffset(const native::Operation& op,
-                                 const native::RegisterRoles& roles,
-                                 Offset& delta) const {
+namespace {
+bool IndexOffset(const native::Operation& op,
+                 const native::RegisterRoles& roles,
+                 std::optional<std::uint64_t> index, Offset& delta) {
   delta = 0;
   if (op.right == roles.zero) return true;
-  if (op.right >= roles.size || !(known & (std::uint32_t{1} << op.right)) ||
+  if (op.right >= roles.size || !index ||
       op.distance > (op.memory.bits == 128 ? 4u : 3u))
     return false;
-  auto value = indices->values[op.right];
+  auto value = *index;
   if (op.right_extension.width == 32) {
     value &= UINT32_MAX;
     if (op.right_extension.sign && (value >> 31))
@@ -79,6 +32,8 @@ bool Aapcs64::State::IndexOffset(const native::Operation& op,
   delta = std::bit_cast<Offset>(value << op.distance);
   return true;
 }
+
+}  // namespace
 
 struct Aapcs64::State::Saves {
   // Distinct entry values cannot both occupy the same aligned doubleword.
@@ -121,7 +76,6 @@ native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {
     return {false, "inconsistent_stack_join"};
   bool changed = (incoming.dirty & ~previous.dirty) != 0;
   previous.dirty |= incoming.dirty;
-  if (previous.known && previous.JoinIndices(incoming)) changed = true;
   if (!previous.slots || previous.slots == incoming.slots) return {changed};
   if (!incoming.slots) {
     previous.slots.reset();
@@ -184,7 +138,8 @@ std::string_view Locate(const native::Operation& op, Offset stack, Offset delta,
 std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    const native::RegisterRoles& roles,
                                    State& state, bool* private_writes,
-                                   artifact::ByteOrder data_order) {
+                                   artifact::ByteOrder data_order,
+                                   std::optional<std::uint64_t> stack_index) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.op == Op::kReturn || op.op == Op::kTailCall) {
     if (op.op == Op::kReturn && (op.bits != 64 || op.left != roles.link))
@@ -202,7 +157,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   StackAccess location{state.offset};
   if (access.stack || op.op == Op::kAdjustStack) {
     auto delta = op.displacement;
-    if (access.Indexed() && !state.IndexOffset(op, roles, delta))
+    if (access.Indexed() && !IndexOffset(op, roles, stack_index, delta))
       return "unproven_stack_index";
     if (auto error = Locate(op, state.offset, delta, location); !error.empty())
       return error;
@@ -270,7 +225,6 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
          (state.slots->origins.begin()->first < state.offset ||
           state.slots->origins.rbegin()->first > -8)))
       return "invalid_call_frame";
-    state.known = 0;
     return write(roles.link, 0, false);
   }
   if (access.Writeback() && !access.stack) {
@@ -319,7 +273,6 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // A post-index load observes the old frame before its slots expire.
   if (!pre && location.next > state.offset)
     state.Invalidate(state.offset, location.next);
-  if (state.tracked) state.UpdateIndices(op, roles);
   state.offset = location.next;
   return {};
 }

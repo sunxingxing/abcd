@@ -202,6 +202,19 @@ def execute():
                      ("ssbb","speculative_store_bypass_barrier()"),
                      ("pssbb","physical_speculative_store_bypass_barrier()")])
     bodies.extend(f"str x1,[x3]\n{instruction}\nldr x0,[x3]" for instruction,_ in barriers)
+    # Address values are read before writes to the same register. Exercise
+    # both arms, entry and backedge inputs, and same-register W truncation.
+    for initial in (0, 1):
+        bodies.append(f"sub sp,sp,#16\nmov x9,#{initial}\ncbz x9,1f\nmov x8,#8\nmov x2,x8\nb 2f\n"
+                      "1: mov w2,#8\n2: str x0,[sp,x2]\nldr x2,[sp,x2]\nadd sp,sp,#16")
+    bodies.extend([
+        "sub sp,sp,#16\nmov x8,#8\nmovk x8,#1,lsl #48\nmov w8,w8\nmov x2,x8\n"
+        "str x0,[sp,x2]\nldr x1,[sp,#8]\nadd sp,sp,#16",
+        "sub sp,sp,#16\nmov x2,#8\nmov x9,#3\n1: mov x8,x2\nmov w2,w8\n"
+        "sub x9,x9,#1\ncbnz x9,1b\nstr x0,[sp,x2]\nldr x1,[sp,#8]\nadd sp,sp,#16",
+        "sub sp,sp,#16\nmov x2,#0\nstr x0,[sp,x2]\nmov x2,#8\nstr x1,[sp,x2]\n"
+        "ldp x1,x0,[sp]\nadd sp,sp,#16",
+    ])
     root = cli.root
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
     cli.assemble("memory", program,"armv8.5-a+fp16")
@@ -313,6 +326,11 @@ int main(){
         "overlap_second": ".inst 0xc8210400",
         "duplicate_pair": ".inst 0xc87f0060",
         "exclusive_status": "stxr w19,x1,[x0]",
+        "different_phi": "sub sp,sp,#16\nmov x2,#0\ncbz x0,1f\nmov x2,#8\n1: ldr x1,[sp,x2]\nadd sp,sp,#16",
+        "incoming_unknown": "sub sp,sp,#16\ncbz x0,1f\nmov x2,#8\n1: ldr x1,[sp,x2]\nadd sp,sp,#16",
+        "backedge_loss": "sub sp,sp,#16\nmov x2,#0\n1: ldr x1,[sp,x2]\nmov x2,#8\ncbnz x0,1b\nadd sp,sp,#16",
+        "copy_loss": "sub sp,sp,#16\nmov x2,#8\nmov x2,x0\nldr x1,[sp,x2]\nadd sp,sp,#16",
+        "call_loss": "str x30,[sp,#-16]!\nmov x2,#8\nbl write_private\nldr x1,[sp,x2]\nldr x30,[sp],#16",
         "exclusive_index": "sub sp,sp,#16\nmov x2,#0\nstxr w2,x1,[sp]\nldr x0,[sp,x2]\nadd sp,sp,#16",
         "exclusive_slot": "str x19,[sp,#-16]!\nmov x19,x0\nstxr w2,x1,[sp]\nldr x19,[sp],#16",
         "pair_slot": "sub sp,sp,#16\nstr x19,[sp,#8]\nmov x19,x0\ncasp x0,x1,x2,x3,[sp]\nldr x19,[sp,#8]\nadd sp,sp,#16",
@@ -348,6 +366,8 @@ ret
     assert paths["overlap_second"]["refused"]=="overlapping_exclusive_status"
     assert paths["duplicate_pair"]["refused"]=="duplicate_load_destination"
     assert paths["exclusive_status"]["refused"]=="preserved_register_modified"
+    for name in ("different_phi", "incoming_unknown", "backedge_loss", "copy_loss", "call_loss"):
+        assert paths[name]["refused"] == "unproven_stack_index", paths[name]
     assert paths["exclusive_index"]["refused"]=="unproven_stack_index"
     assert paths["exclusive_slot"]["refused"]=="preserved_register_modified"
     assert paths["pair_slot"]["refused"]=="preserved_register_modified"

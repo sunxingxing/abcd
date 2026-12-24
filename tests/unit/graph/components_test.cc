@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "abcd/graph/dense_components.h"
+#include "abcd/graph/value_components.h"
 
 namespace {
 // Exhaust all directed four-node graphs, including self edges. The
@@ -63,6 +64,35 @@ bool Check(unsigned mask) {
   return valid && retired == 15;
 }
 
+// Uses 0 and 2 have the same producer and consumer. The literal and the
+// external anchor must remain in the IR but not in the equation cycle.
+bool CheckValues() {
+  using namespace abcd;
+  std::pmr::monotonic_buffer_resource scratch;
+  ir::UseChains inputs(scratch);
+  inputs.Reset(4, 6);
+  const unsigned owners[] = {0, 1, 0, 0, 1, 3};
+  const std::optional<std::uint32_t> operands[] = {1, 0, 1, {}, 2, 1};
+  for (unsigned i = 0; i < 6; ++i) inputs.Link(owners[i], i);
+  std::vector<unsigned> seen;
+  for (auto use : inputs.Occurrences(0)) seen.push_back(use);
+  if (seen != std::vector<unsigned>{3, 2, 0}) return false;
+  std::vector<unsigned> groups;
+  graph::VisitValueComponents(
+      inputs, scratch, [](unsigned v) { return v != 2; },
+      [&](unsigned u) { return operands[u]; },
+      [&](auto members, bool cyclic) {
+        unsigned mask = cyclic ? 16 : 0;
+        for (auto id : members) mask |= 1u << id;
+        groups.push_back(mask);
+      });
+  if (groups != std::vector<unsigned>{19, 8}) return false;
+  inputs.Reset(1, 1);
+  if (inputs.First(0) != ir::UseChains::end) return false;
+  inputs.Link(0, 0);
+  return inputs.First(0) == 0 && inputs.Next(0) == ir::UseChains::end;
+}
+
 // Wide cursors and a long cycle exercise both non-recursive stacks.
 struct Ring {
   unsigned Size() const { return 100000; }
@@ -75,6 +105,7 @@ struct Ring {
 }  // namespace
 
 int main() {
+  if (!CheckValues()) return 3;
   for (unsigned mask = 0; mask < 65536; ++mask)
     if (!Check(mask)) {
       std::fprintf(stderr, "component mismatch for graph %04x\n", mask);

@@ -57,6 +57,8 @@ void VisitDenseComponents(const Adjacency& graph,
   };
   for (std::uint32_t root = 0; root < count; ++root) {
     if (nodes[root].index != kAbsent) continue;
+    if constexpr (requires { graph.Includes(root); })
+      if (!graph.Includes(root)) continue;
     push(root);
     using Step = ComponentStep<std::uint32_t>;
     const auto advance = [&](std::uint32_t id) -> Step {
@@ -64,6 +66,8 @@ void VisitDenseComponents(const Adjacency& graph,
       while (frame.edge != kNoEdge) {
         const auto target = graph.Target(id, frame.edge);
         frame.edge = graph.Next(id, frame.edge);
+        if constexpr (requires { graph.Includes(target); })
+          if (target == kAbsent || !graph.Includes(target)) continue;
         if constexpr (report_cycles) nodes[id].self |= target == id;
         const auto& other = nodes[target];
         if (other.index == kAbsent) {
