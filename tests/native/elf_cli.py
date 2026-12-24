@@ -604,6 +604,23 @@ def compare_integer_execution():
         "and x0,x0,#3\n1: cbz w0,2f\nsub x0,x0,#1\nadd x0,x0,x1,lsl #32\nb 1b\n2: nop": ([(0,32),(1,32)],64),
         "and x0,x0,#3\n1: cbz w0,2f\nsub x0,x0,#1\neor x0,x0,x1,lsl #32\nb 1b\n2: mov w0,w0": ([(0,32),(1,32)],32),
     }
+    # A flag read is evaluated in place. It can consume and define a
+    # private local, but its flags are absent from a scalar signature.
+    flag_layout = len(layouts)
+    for op in ("csel", "csinc", "csinv", "csneg", "adc", "sbc"):
+        suffix = ",hi" if op.startswith("cs") else ""
+        condition = "s.c && !s.z" if suffix else " + s.c"
+        for reg in ("w", "x"):
+            body = f"add {reg}0,{reg}0,{reg}1\n{op} {reg}0,{reg}0,{reg}1{suffix}\neor x0,x0,x1"
+            layouts.append((body, ("value1", "value2", condition), ("scalar_",)))
+        joined = f"cbz x1,1f\nadd w0,w0,#1\nb 2f\n1: sub x0,x0,#1\n2: {op} x0,x1,x0{suffix}\neor x0,x0,x1"
+        layouts.append((joined, ("value4", "value5", condition), ("scalar_",)))
+    layouts.extend([
+        ("add x0,x0,x1\nadcs x0,x0,x1\nsub x0,x0,x1",
+         ("add_carry_flags(",), ("value1", "value2", "scalar_")),
+        ("sub x0,x0,x1\nsbcs x0,x0,x1\nadd x0,x0,x1",
+         ("add_carry_flags(",), ("value1", "value2", "scalar_")),
+    ])
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
     forms.extend(widths)
@@ -714,6 +731,8 @@ def compare_integer_execution():
         assert "scalar_projection" not in rows[forms.index(body)]
     print("Scalar projections:", sum("scalar_projection" in r for r in rows), "of", len(rows))
     for index,(body,required,excluded) in enumerate(layouts, first_layout):
+        if index >= first_layout + flag_layout:
+            assert "scalar_projection" not in rows[index], (body, rows[index])
         source = (root/"integer-output"/rows[index]["source"]).read_text()
         assert all(token in source for token in required), (body,source)
         assert all(token not in source for token in excluded), (body,source)

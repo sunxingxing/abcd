@@ -463,6 +463,18 @@ void TestScalarBindings() {
   graph[1].operation->flags = true;
   CHECK(analyze().bindings.empty());
   graph[1].operation->flags = false;
+  for (auto kind : {Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert,
+                    Op::kSelectNegate, Op::kAddCarry, Op::kSubCarry}) {
+    graph[1].operation.emplace(kind, 64, 0, 0, 0);
+    const auto local = analyze();
+    CHECK(!local.interface_facts.result_bits);
+    CHECK(local.bindings.size() == graph.size());
+    CHECK(local.bindings[0].local && local.bindings[1].local);
+    CHECK(local.bindings[1].left == 1 && local.bindings[1].right == 1);
+    CHECK(local.bindings[2].right == 2);
+    graph[1].operation->flags = true;
+    CHECK(analyze().bindings.empty());
+  }
   graph[1].operation.emplace(Op::kInsert, 64, 0);
   plan = analyze().bindings;
   CHECK(plan.size() == graph.size() && plan[1].left == 1 && plan[2].right == 2);
@@ -651,6 +663,20 @@ void TestJoinedBindings() {
   CHECK(plan[1].destination == 4 && plan[3].destination == 4);
   CHECK(plan[4].left == 4 && plan[4].right == 4 && plan[4].destination == 5);
   CHECK(plan[5].left == 5 && !plan[5].destination);
+  for (auto kind : {Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert,
+                    Op::kSelectNegate, Op::kAddCarry, Op::kSubCarry}) {
+    p[4].operation->op = kind;
+    const auto conditional = project();
+    CHECK(!conditional.interface_facts.result_bits && !conditional.result_storage_bits);
+    const auto& bindings = conditional.bindings;
+    CHECK(bindings.size() == p.size());
+    CHECK(bindings[1].destination == 4 && bindings[3].destination == 4);
+    CHECK(bindings[4].left == 4 && bindings[4].right == 4);
+    CHECK(bindings[4].destination == 5 && bindings[5].left == 5);
+    p[4].operation->flags = true;
+    CHECK(project().bindings.empty());
+    p[4].operation->flags = false;
+  }
   // The branch is now the sole user of the mixed-width join. Its
   // second operand is a live-in. Swapping operands must swap the binding.
   p.resize(8);
