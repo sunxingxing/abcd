@@ -201,7 +201,29 @@ string PackedExpression(const Operation& op) {
             to_string(op.source_lane) + ")}";
   }
   const auto sources = reg(op.left) + ", " + right;
-  const string half = op.upper_half ? "1" : "0";
+  if (const auto permutation = op.Permutation()) {
+    using Order = native::LanePermutation::Order;
+    const auto name = [](Order order) {
+      switch (order) {
+        case Order::kZip:
+          return "kZip";
+        case Order::kUnzip:
+          return "kUnzip";
+        case Order::kTranspose:
+          return "kTranspose";
+        case Order::kExtract:
+          return "kExtract";
+        case Order::kNone:
+          return "kNone";
+      }
+      return "kNone";
+    };
+    return prefix + "ShuffleLanes<" + shape +
+           ">(abcd::native::LanePermutation{abcd::native::LanePermutation::"
+           "Order::" +
+           name(permutation.order) + ", " + to_string(permutation.offset) +
+           "}, " + sources + ");";
+  }
   if (op.immediate && (op.op == Op::kOr || op.op == Op::kAndNot))
     return prefix + "MapLanes<" + shape + ">([](auto a) { return a " +
            (op.op == Op::kOr ? "| " : "& ~") + Constant(op.value, 64) +
@@ -210,7 +232,6 @@ string PackedExpression(const Operation& op) {
     return prefix + "MapLanes<" + shape + ">([](auto a) { return " + value +
            "; }, " + reg(op.left) + ");";
   };
-  string index;
   switch (op.op) {
     case Op::kUnsignedReciprocalEstimate:
       return unary("abcd::arm64::UnsignedEstimate<false>(a)");
@@ -327,18 +348,6 @@ string PackedExpression(const Operation& op) {
              (op.accumulate_shift ? "b + " : "") + shift + "; }, " +
              (binary ? sources : reg(op.left)) + ");";
     }
-    case Op::kZip:
-      index = "(i % 2) * n + i / 2 + " + half + " * (n / 2)";
-      break;
-    case Op::kUnzip:
-      index = "2 * i + " + half;
-      break;
-    case Op::kTranspose:
-      index = "(i % 2) * n + (i / 2) * 2 + " + half;
-      break;
-    case Op::kExtractBytes:
-      index = "i + " + to_string(op.distance);
-      break;
     case Op::kNarrow:
     case Op::kNarrowSigned:
     case Op::kNarrowUnsigned:
@@ -382,10 +391,6 @@ string PackedExpression(const Operation& op) {
     default:
       break;
   }
-  if (!index.empty())
-    return prefix + "ShuffleLanes<" + shape + ">([](unsigned i, unsigned" +
-           (op.op == Op::kZip || op.op == Op::kTranspose ? " n" : "") +
-           ") { return " + index + "; }, " + sources + ");";
   if (floating) {
     expr = string("abcd::arm64::Float") + floating + "<" + to_string(element) +
            ">(s, a, b)";

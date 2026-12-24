@@ -44,6 +44,30 @@ struct RegisterSet {
   }
 };
 
+// One output half of ZIP/TRN alternates between two input halves.
+// UZP and EXT read a monotone slice spanning at most two halves. Thus
+// the first and last lanes name every half needed, even under aliasing.
+struct PermutedHalf {
+  const Operation& op;
+  LanePermutation permutation;
+  unsigned half;
+  unsigned Count() const { return 64 / op.element_bits; }
+  struct Lane {
+    unsigned location;
+    unsigned shift;
+  };
+  Lane At(unsigned i) const {
+    const auto lanes = op.bits / op.element_bits;
+    const auto source = permutation(half * Count() + i, lanes);
+    const auto reg = source < lanes ? op.left : op.right;
+    const auto bit = (source % lanes) * op.element_bits;
+    return {Half(reg, bit / 64), bit % 64};
+  }
+  std::array<unsigned, 2> Sources() const {
+    return {At(0).location, At(Count() - 1).location};
+  }
+};
+
 inline bool TransfersBits(Op op) {
   return op == Op::kBitMove || op == Op::kInsertLane ||
          op == Op::kExtractLane || op == Op::kBroadcast;

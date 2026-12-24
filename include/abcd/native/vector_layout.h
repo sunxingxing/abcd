@@ -7,6 +7,30 @@
 #include "abcd/ir/memory_sequence.h"
 
 namespace abcd::native {
+// Source lanes are numbered in the concatenation of the two operands.
+// Shared by the register proof and the executable backend.
+struct LanePermutation {
+  enum class Order : std::uint8_t { kNone, kZip, kUnzip, kTranspose, kExtract };
+  Order order = Order::kNone;
+  unsigned offset = 0;
+  constexpr explicit operator bool() const { return order != Order::kNone; }
+  constexpr unsigned operator()(unsigned i, unsigned lanes) const {
+    switch (order) {
+      case Order::kZip:
+        return (i % 2) * lanes + i / 2 + offset * (lanes / 2);
+      case Order::kUnzip:
+        return 2 * i + offset;
+      case Order::kTranspose:
+        return (i % 2) * lanes + (i / 2) * 2 + offset;
+      case Order::kExtract:
+        return i + offset;
+      case Order::kNone:
+        return i;
+    }
+    return i;
+  }
+};
+
 enum class StructureLayout : std::uint8_t {
   kNone,
   kContiguous,

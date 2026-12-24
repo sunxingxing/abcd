@@ -146,7 +146,8 @@ struct Definition {
   // The first use indexes the original ordered operand occurrences.
   Id first_use = absent;
   bool flag_set = false, vector = false;
-  bool stack_delta = false;
+  bool stack_delta : 1 = false;
+  bool upper : 1 = false;
   std::uint8_t input_count =
       0;  // Explicit operands only, excluding prior NZCV.
   const Operation* transform = nullptr;
@@ -180,8 +181,7 @@ class RegisterValues {
       : flow_(flow), roles_(roles), calls_(calls) {}
 
   RegisterFacts Run() {
-    SelectRegisters();
-    if (tracked_.Empty()) return {};
+    if (!SelectRegisters() || tracked_.Empty()) return {};
     auto needed = tracked_;
     while (!needed.Empty()) columns_[needed.Pop()] = width_++;
     const auto width = width_;
@@ -212,7 +212,7 @@ class RegisterValues {
   }
 
  private:
-  void SelectRegisters() {
+  bool SelectRegisters() {
     tracked_.core = flow_.stack_indices & ~(std::uint64_t{1} << roles_.zero);
     if (calls_) {
       for (const auto i : flow_.calls) {
@@ -223,7 +223,7 @@ class RegisterValues {
       }
     }
     if (flow_.unwind_frame) tracked_.Add(roles_.frame);
-    if (tracked_.Empty() && !flow_.TrackBases()) return;
+    if (tracked_.Empty() && !flow_.TrackBases()) return true;
     std::array<RegisterSet, detail::location_count> dependencies{};
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
@@ -237,6 +237,25 @@ class RegisterValues {
               op.right != roles_.zero)
             tracked_.Add(op.right);
         }
+      }
+      if (const auto permutation = op.Permutation()) {
+        // Check the borrowed operation before forming a register index or
+        // dividing by a lane width. Synthetic flows can bypass decoding.
+        if (op.dst >= 32 || op.left >= 32 || op.right >= 32 ||
+            op.data_view != RegisterView::kVectorFull ||
+            op.left_view != RegisterView::kVectorFull ||
+            (op.bits != 64 && op.bits != 128) ||
+            !std::has_single_bit(op.element_bits) || op.element_bits < 8 ||
+            op.element_bits > 64 || op.element_bits >= op.bits ||
+            (op.op == Op::kExtractBytes &&
+             (op.element_bits != 8 || op.distance >= op.bits / 8)))
+          return false;
+        for (unsigned half = 0; half < op.bits / 64; ++half) {
+          const detail::PermutedHalf view{op, permutation, half};
+          for (auto location : view.Sources())
+            dependencies[detail::Half(op.dst, half)].Add(location);
+        }
+        continue;
       }
       if (detail::TransfersBits(op.op)) {
         if (op.immediate || op.dst >= 32 || op.left >= 32) continue;
@@ -270,6 +289,7 @@ class RegisterValues {
       pending.vectors |= sources.vectors & ~tracked_.vectors;
       tracked_.Include(sources);
     }
+    return true;
   }
 
   Id Define(Fact fact = {}, const Operation* transform = nullptr,
@@ -278,7 +298,7 @@ class RegisterValues {
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
     values_.push_back({fact, static_cast<Id>(uses_.size()), flag_set, vector,
-                       false, 0, transform});
+                       false, false, 0, transform});
     return id;
   }
 
@@ -352,7 +372,35 @@ class RegisterValues {
     }
   }
 
+  void WritePermutation(Id block, const Operation& op,
+                        LanePermutation permutation) {
+    std::array<Id, 2> results{zero, zero};
+    for (unsigned half = 0; half < op.bits / 64; ++half) {
+      if (!tracked_.Has(detail::Half(op.dst, half))) continue;
+      const detail::PermutedHalf view{op, permutation, half};
+      const auto [first, last] = view.Sources();
+      const auto a = ReadValue(block, first);
+      const auto b = first == last ? a : ReadValue(block, last);
+      if (uses_.size() > absent - 1 - (a != b))
+        throw std::length_error("register use overflow");
+      const auto result = Define({}, &op, false, true);
+      values_[result].upper = half != 0;
+      values_[result].input_count = 1 + (a != b);
+      uses_.push_back({a, result});
+      if (a != b) uses_.push_back({b, result});
+      results[half] = result;
+    }
+    // Both definitions must see the original inputs, including the low
+    // half of an overlapping destination. Narrow writes clear the high half.
+    for (unsigned half = 0; half < 2; ++half) {
+      const auto dest = detail::Half(op.dst, half);
+      if (tracked_.Has(dest)) Slot(block, dest) = results[half];
+    }
+  }
+
   void WriteVector(Id block, const Operation& op) {
+    if (const auto permutation = op.Permutation())
+      return WritePermutation(block, op, permutation);
     const bool move = detail::TransfersBits(op.op);
     const bool lane =
         op.op == Op::kInsertLane || op.memory.layout == StructureLayout::kLane;
@@ -521,6 +569,26 @@ class RegisterValues {
         return Fact{0, Kind::kUnknown};
       return value;
     };
+    if (const auto permutation = op.Permutation()) {
+      const auto a = input(0);
+      const auto b = node.input_count == 1 ? a : input(1);
+      if (a.kind == Kind::kPending || b.kind == Kind::kPending) return {};
+      const detail::PermutedHalf view{op, permutation, node.upper};
+      const auto [first, last] = view.Sources();
+      const auto mask = UINT64_MAX >> (64 - op.element_bits);
+      const auto bytes = (1u << (op.element_bits / 8)) - 1;
+      Fact result{0, Kind::kExact, 0};
+      for (unsigned i = 0; i < view.Count(); ++i) {
+        const auto [location, shift] = view.At(i);
+        if (location != first && location != last) return {0, Kind::kUnknown};
+        const auto source = location == first ? a : b;
+        const auto dest = i * op.element_bits;
+        result.bits |= ((source.bits >> shift) & mask) << dest;
+        result.known |= ((source.Bytes() >> (shift / 8)) & bytes) << (dest / 8);
+      }
+      if (!result.known) result.kind = Kind::kUnknown;
+      return result;
+    }
     if (detail::TransfersBits(op.op) || op.op == Op::kLoad) {
       const bool lane = op.op == Op::kInsertLane || op.op == Op::kLoad;
       return TransferBits(op, input(0),

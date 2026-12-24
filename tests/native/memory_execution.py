@@ -513,6 +513,34 @@ def flag_indices():
     assert len(rows)==len(lost) and all(r.get("refused")=="unproven_stack_index" for r in rows),rows
 
 
+def permutation_indices():
+    # Distinguish both halves and operands. Alternate the overlapping
+    # destination and let the guest choose the expected stack offset.
+    setup = ("movi v0.16b,#8\nfmov v0.d[1],x8\n"
+             "movi v1.16b,#0\nins v1.b[7],w9\nins v1.b[8],w9\nins v1.b[15],w9\n")
+    for width in (8,16):
+        for size,element in ((1,"b"), (2,"h"), (4,"s"), (8,"d")):
+            if size == width:
+                continue
+            shape = f"{width//size}{element}"
+            for op in ("zip1","zip2","uzp1","uzp2","trn1","trn2"):
+                for i in range(width):
+                    dst = i%2
+                    yield (setup+f"{op} v{dst}.{shape},v0.{shape},v1.{shape}\n"
+                           f"umov w2,v{dst}.b[{i}]")
+        for distance in range(width):
+            dst = distance%2
+            for i in range(width):
+                yield (setup+f"ext v{dst}.{width}b,v0.{width}b,v1.{width}b,#{distance}\n"
+                       f"umov w2,v{dst}.b[{i}]")
+    yield "ins v0.b[8],w9\nzip2 v0.16b,v0.16b,v1.16b\numov w2,v0.b[0]"
+    yield "ins v1.b[5],w9\ntrn2 v1.4s,v0.4s,v1.4s\numov w2,v1.b[5]"
+    yield "ins v0.b[15],w9\next v0.16b,v0.16b,v0.16b,#1\numov w2,v0.b[14]"
+    yield "movi v0.16b,#8\nuzp1 v0.8b,v0.8b,v0.8b\nfmov x2,v0.d[1]"
+    yield ("movi v0.16b,#8\ncbz x0,1f\nins v0.b[3],w8\n"
+           "1: uzp1 v0.16b,v0.16b,v1.16b\numov w2,v0.b[1]")
+
+
 def vector_indices():
     forms = [
         "fmov d0,x9\nfmov v0.d[1],x8\nfmov x2,d0",
@@ -536,7 +564,12 @@ def vector_indices():
             forms.append(f"ins {elem},{reg}9\numov {reg}2,{elem}")
             forms.append(f"dup v31.{lanes}{size},{reg}8\numov {reg}2,{elem}")
     check_indices("vector", forms)
+    check_indices("permutation", list(permutation_indices()))
     lost = [
+        "ins v0.b[8],w9\nzip2 v0.16b,v0.16b,v1.16b\numov w2,v0.h[0]",
+        "ins v0.b[1],w9\ntrn2 v0.4s,v0.4s,v1.4s\numov w2,v0.b[1]",
+        "ins v0.b[15],w9\next v0.16b,v0.16b,v0.16b,#1\numov w2,v0.b[15]",
+        "movi v0.16b,#8\ncbz x0,1f\nins v0.b[3],w8\n1: uzp2 v0.16b,v0.16b,v1.16b\numov w2,v0.b[1]",
         "ins v0.b[1],w9\numov w2,v0.h[0]",
         "fmov d0,x9\nins v0.b[1],w0\nfmov x2,d0",
         "fmov d0,x9\nld1 {v0.b}[0],[sp]\numov w2,v0.b[0]",
