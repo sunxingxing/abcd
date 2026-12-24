@@ -35,6 +35,14 @@ def operations():
                 for source in (0,1):
                     yield f"{opcode} {target}0,v{source}.{shape}"
     for lower, upper, wide in (("8b","16b","8h"),("4h","8h","4s"),("2s","4s","2d")):
+        width = 64//int(lower[:-1])
+        for suffix, narrow in (("",lower),("2",upper)):
+            for opcode in ("sshll","ushll"):
+                for distance in (0,1,width-1):
+                    yield f"{opcode}{suffix} v0.{wide},v0.{narrow},#{distance}"
+            for opcode in ("shrn","rshrn","sqshrn","uqshrn","sqrshrn","uqrshrn","sqshrun","sqrshrun"):
+                for distance in (1,width//2,width):
+                    yield f"{opcode}{suffix} v0.{narrow},v1.{wide},#{distance}"
         for opcode in ("xtn","sqxtn","uqxtn","sqxtun"):
             for suffix, target in (("",lower),("2",upper)):
                 for source in (0,1):
@@ -47,15 +55,49 @@ def operations():
     yield "orr v31.16b,v1.16b,v2.16b\nadd v0.2d,v31.2d,v0.2d"
 
 
+def shifts_and_copies():
+    for shape in ("8b","16b","4h","8h","2s","4s","2d"):
+        letter = shape[-1]
+        width = {"b":8,"h":16,"s":32,"d":64}[letter]
+        last = 128//width-1
+        reg = "x0" if width==64 else "w0"
+        for opcode in ("shl","sli","sshr","ushr","ssra","usra","srshr","urshr","srsra","ursra","sri"):
+            left = opcode in ("shl","sli")
+            for amount in (0 if left else 1,width//2,width-1 if left else width):
+                yield f"{opcode} v0.{shape},v1.{shape},#{amount}"
+        for opcode in ("sshl","ushl","srshl","urshl"):
+            for source in (0,2):
+                yield f"{opcode} v0.{shape},v1.{shape},v{source}.{shape}"
+        yield f"fmov x0,d1\ndup v0.{shape},{reg}"
+        for lane in (0,last):
+            yield f"dup v0.{shape},v0.{letter}[{lane}]"
+        if int(shape[:-1])*width==64:
+            continue
+        for lane in range(last+1):
+            yield f"dup {letter}0,v0.{letter}[{lane}]"
+            yield f"ins v0.{letter}[{lane}],v0.{letter}[{last-lane}]"
+            yield f"fmov x0,d1\nins v0.{letter}[{lane}],{reg}"
+            yield f"umov {reg},v1.{letter}[{lane}]\nfmov d0,x0"
+            for dest in ("w0","x0"):
+                if width < (32 if dest=="w0" else 64):
+                    yield f"smov {dest},v1.{letter}[{lane}]\nfmov d0,x0"
+
+
 def floating_operations(shapes):
+    for letter in sorted({shape[-1] for shape in shapes}):
+        for opcode in ("faddp","fmaxp","fminp","fmaxnmp","fminnmp"):
+            yield f"{opcode} {letter}0,v1.2{letter}"
     for shape in shapes:
-        for opcode in "fadd fsub fmul fdiv fmin fmax fminnm fmaxnm fmla fmls".split():
+        if shape in ("4h","8h","4s"):
+            for opcode in ("fminv","fmaxv","fminnmv","fmaxnmv"):
+                yield f"{opcode} {shape[-1]}0,v1.{shape}"
+        for opcode in "faddp fminp fmaxp fminnmp fmaxnmp fadd fsub fmul fdiv fmin fmax fminnm fmaxnm fmla fmls".split():
             for n,m in ((1,2),(0,2),(1,0),(0,0)):
                 yield f"{opcode} v0.{shape},v{n}.{shape},v{m}.{shape}"
 
 
 def compare():
-    forms = list(operations()) + list(floating_operations(("2s","4s","2d")))
+    forms = list(operations()) + list(shifts_and_copies()) + list(floating_operations(("2s","4s","2d")))
     first_half = len(forms)
     forms.extend(floating_operations(("4h","8h")))
     cli.assemble("packed", "".join(cli.function(f"packed{i}", body+"\nret")
@@ -80,6 +122,13 @@ def compare():
             for delta in (-1,0,1):
                 value = ((edge+delta) % (1<<(2*width))) * repeat
                 vectors.append((1,2,value,value,0,0))
+    for count in (-128,-65,-64,-33,-32,-17,-16,-9,-8,-1,0,1,8,16,32,64,127):
+        shifted = (count & 255)*0x0101010101010101
+        vectors.append((0,0,0x8080808080808080,0xffffffffffffffff,shifted,shifted))
+    # Signaling and quiet payloads in different pairs distinguish a tree
+    # reduction from a left fold when selecting a NaN.
+    vectors.append((0,0,0x7fc000027fc00001,0x7fc000047f800003,0,0))
+    vectors.append((0,0,0x7e047c037e027e01,0x7e087e077c067e05,0,0))
     (cli.root/"vectors").write_bytes(b"".join(struct.pack("<6Q", *row) for row in vectors))
     size = len(forms)*len(vectors)*24
     guest = [".text", ".global _start", "_start:", "adr x20,results"]
@@ -101,10 +150,11 @@ def compare():
 #include <cstdio>
 #include "abcd/native/vector.h"
 #include "abcd/arm64/floating.h"
+using u32=unsigned;
 using u64=unsigned long long;
 struct RegisterState {
     std::array<std::array<u64,2>,32> vectors{};
-    u64 fpcr=0, fpsr=1u<<27;
+    u64 x0=0,fpcr=0, fpsr=1u<<27;
     void fp_trap(unsigned mask) {throw mask;}
 };
 """
@@ -163,6 +213,14 @@ int main() {
         "narrow_high": ("sqxtn2 v8.16b,v1.8h", None),
         "narrow_low": ("sqxtn v8.8b,v1.8h", "preserved_register_modified"),
         "reserved_narrow": (".inst 0x0ee12820", "unknown_encoding"),
+        "insert_preserves_low": ("ins v8.h[4],w0", None),
+        "insert_low": ("ins v8.h[3],w0", "preserved_register_modified"),
+        "extract_preserved": ("smov x19,v0.b[1]", "preserved_register_modified"),
+        "reserved_dup": (".inst 0x0e080420", "unknown_encoding"),
+        "high_narrow_shift": ("sqrshrun2 v9.16b,v1.8h,#8", None),
+        "low_narrow_shift": ("sqrshrun v9.8b,v1.8h,#8", "preserved_register_modified"),
+        "shift_neighbor": (".inst 0x0f085c20", "unknown_encoding"),
+        "reserved_shift": (".inst 0x0f405420", "unknown_encoding"),
         "reserved_single": (".inst 0x0ee28420", "unknown_encoding"),
         "reserved_multiply": (".inst 0x4ee29c20", "unknown_encoding"),
         "reserved_max": (".inst 0x4ee26420", "unknown_encoding"),

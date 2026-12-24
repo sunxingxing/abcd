@@ -86,6 +86,57 @@ string PackedExpression(const Operation& op) {
   const string half = op.upper_half ? "1" : "0";
   string index;
   switch (op.op) {
+    case Op::kBroadcast:
+    case Op::kInsertLane:
+    case Op::kExtractLane: {
+      const auto operand =
+          op.left_view == native::RegisterView::kGeneral
+              ? Reg(op.left, op.source_bits)
+              : "abcd::native::ReadLane<" + to_string(element) +
+                    (op.op == Op::kExtractLane && !op.unsigned_integer
+                         ? ", false"
+                         : "") +
+                    ">(" + reg(op.left) + ", " + to_string(op.source_lane) +
+                    ")";
+      if (op.op == Op::kExtractLane) {
+        if (op.dst == kRegisters.zero) return "(void)" + operand + ";";
+        return Reg(op.dst, 64) + " = " +
+               (op.bits == 32 ? "u32(" + operand + ")" : operand) + ";";
+      }
+      if (op.op == Op::kInsertLane)
+        return "abcd::native::InsertLane<" + to_string(element) + ">(" +
+               reg(op.dst) + ", " + to_string(op.destination_lane) + ", " +
+               operand + ");";
+      if (op.bits == element) return WriteVector(op.data_view, op.dst, operand);
+      return "abcd::native::BroadcastLane<" + shape + ">(" + reg(op.dst) +
+             ", " + operand + ");";
+    }
+    case Op::kLsl:
+      return prefix + "WidenShift<" + to_string(op.input_element_bits) +
+             (op.unsigned_integer ? ", true" : ", false") +
+             (op.upper_half ? ", true" : ", false") + ">(" + reg(op.left) +
+             ", " + to_string(op.distance) + ");";
+    case Op::kShiftLanes: {
+      const bool binary =
+          !op.immediate || op.insert_shift || op.accumulate_shift;
+      const string count = op.immediate
+                               ? (op.shift == native::Shift::kLeft ? "" : "-") +
+                                     to_string(op.distance)
+                               : "abcd::native::SignedShiftCount(b)";
+      const bool logical = op.immediate ? op.shift != native::Shift::kArithmetic
+                                        : op.unsigned_integer;
+      const string shift =
+          op.insert_shift ? "abcd::native::ShiftInsert<" + to_string(element) +
+                                ">(a, b, " + count + ")"
+                          : "abcd::native::ShiftLane<" + to_string(element) +
+                                (logical ? ", true" : ", false") +
+                                (op.round_shift ? ", true" : ", false") +
+                                ">(a, " + count + ")";
+      return prefix + "MapLanes<" + shape + ">([](auto a" +
+             (binary ? ", auto b" : "") + ") { return " +
+             (op.accumulate_shift ? "b + " : "") + shift + "; }, " +
+             (binary ? sources : reg(op.left)) + ");";
+    }
     case Op::kZip:
       index = "(i % 2) * n + i / 2 + " + half + " * (n / 2)";
       break;
@@ -110,7 +161,9 @@ string PackedExpression(const Operation& op) {
           op.op == Op::kNarrow ? "[] {}" : "[&s] { s.fpsr |= 1u << 27; }";
       return WriteVector(op.data_view, op.dst,
                          "abcd::native::NarrowLanes<" + to_string(element) +
-                             ", abcd::native::Narrowing::" + mode + ">(" +
+                             ", abcd::native::Narrowing::" + mode + ", " +
+                             to_string(op.distance) +
+                             (op.round_shift ? ", true" : ", false") + ">(" +
                              reg(op.left) + ", " + notify + ")");
     }
     case Op::kSaturatingAdd:
@@ -220,6 +273,10 @@ string PackedExpression(const Operation& op) {
       parameters = to_string(op.input_element_bits) +
                    (op.unsigned_integer ? ", true" : ", false") +
                    (op.upper_half ? ", true" : ", false");
+      break;
+    case native::LanePattern::kTreeReduction:
+      helper = "TreeReduceLanes";
+      inputs = reg(op.left);
       break;
     case native::LanePattern::kReduction:
       helper = "ReduceLanes";
