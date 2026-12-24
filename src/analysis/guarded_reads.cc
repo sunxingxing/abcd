@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "abcd/analysis/operation_effects.h"
+
 #include <memory_resource>
 #include "guarded_reads.h"
 #include "value_phi.h"
@@ -32,8 +34,7 @@ bool BindingLoad(const ValueOp& op) {
       std::holds_alternative<SendableLoad>(op.operation);
 }
 bool Event(const ValueOp& op) {
-  return op.life == ValueLife::kLive && (op.normal != LanguageEffect::kNone ||
-      op.before_throw != LanguageEffect::kNone || op.exceptional != ExceptionalCompletion::kImpossible);
+  return op.life == ValueLife::kLive && ProjectEffects(op).Observable();
 }
 }  // namespace
 std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(

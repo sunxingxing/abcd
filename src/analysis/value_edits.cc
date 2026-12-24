@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "abcd/analysis/operation_effects.h"
+
 #include "value_edits.h"
 #include <type_traits>
 
@@ -52,9 +54,7 @@ ValueId CopyRoot(const ValueProgram& graph, ValueId value) {
   return value;
 }
 bool CanErasePureOp(const ValueOp& op) {
-  if (op.normal != LanguageEffect::kNone ||
-      op.before_throw != LanguageEffect::kNone ||
-      op.exceptional != ExceptionalCompletion::kImpossible) return false;
+  if (ProjectEffects(op).Observable()) return false;
   // Explicit admission: new owner/control variants must not become erasable
   // merely because an effects field happened to be empty.
   return std::visit([](const auto& operation) {

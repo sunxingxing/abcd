@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "abcd/analysis/operation_effects.h"
+
 #include "../phase_arena.h"
 #include "value_operation.h"
 #include "abcd/ir/value_inputs.h"
@@ -317,8 +319,7 @@ void SpecializePureTails(ValueProgram& graph, ValueSimplifyStats& stats) {
           graph.values[op.result->value].domain.Join(ValueKinds::Language()) == ValueKinds::Language()) {
         literal = OpId{static_cast<std::uint32_t>(i)};
       } else if (!jump && IsValueOperation<ValueJump>(op.operation) && op.use_count == 0 && !op.result &&
-          op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
-          op.exceptional == ExceptionalCompletion::kImpossible) jump = OpId{static_cast<std::uint32_t>(i)};
+          !ProjectEffects(op).Observable()) jump = OpId{static_cast<std::uint32_t>(i)};
       else { valid = false; break; }
     }
     if (!valid || !jump) continue;
@@ -650,9 +651,7 @@ void RematerializePhiLiterals(ValueProgram& graph,
     const auto& jump = graph.ops[block.first_op.value + block.op_count - 1];
     Require(graph.origins[jump.origin.value].disposition == OriginDisposition::kRetained, Error::kInvalidGraph);
     Require(IsValueOperation<ValueJump>(jump.operation) && !jump.result &&
-                !jump.use_count && jump.normal == LanguageEffect::kNone &&
-                jump.before_throw == LanguageEffect::kNone &&
-                jump.exceptional == ExceptionalCompletion::kImpossible,
+                !jump.use_count && !ProjectEffects(jump).Observable(),
             Error::kInvalidGraph);
     ++verified_edges;
   }

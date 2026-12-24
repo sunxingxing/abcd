@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "abcd/analysis/operation_effects.h"
+
 #include <memory_resource>
 #include "abcd/analysis/exception_regions.h"
 
@@ -21,8 +23,7 @@ bool IsHandlerTransport(const SemanticInstruction& instruction) {
   const auto& effects = instruction.effects;
   // The pattern-record predicate recognizes plain slot copies, including
   // values the VM may carry without reading or changing an environment.
-  return effects.normal == LanguageEffect::kNone && effects.before_throw == LanguageEffect::kNone &&
-      effects.exceptional == ExceptionalCompletion::kImpossible &&
+  return !ProjectEffects(effects).Observable() &&
       (AcceptsPatternRecordCopy(instruction.operation) ||
        std::holds_alternative<JumpOperation>(instruction.operation) ||
        std::holds_alternative<NoOperation>(instruction.operation));
@@ -227,9 +228,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         ordered.resize(count + 1);
         for (std::size_t i = 0; i < count; ++i) {
           const auto& effects = flow.instructions[i].effects;
-          ordered[i + 1] = ordered[i] + (effects.normal != LanguageEffect::kNone ||
-              effects.before_throw != LanguageEffect::kNone ||
-              effects.exceptional != ExceptionalCompletion::kImpossible);
+          ordered[i + 1] = ordered[i] + ProjectEffects(effects).Observable();
         }
       }
       return ordered[first.value] == ordered[end.value];

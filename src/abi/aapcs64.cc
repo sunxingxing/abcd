@@ -104,6 +104,7 @@ struct StackAccess {
   Offset end = 0;
 };
 std::string_view Locate(const native::Operation& op, Offset stack, Offset delta,
+                        const ir::MemoryEffect& transfer,
                         StackAccess& location) {
   const auto& access = op.memory;
   using Bounds = std::numeric_limits<Offset>;
@@ -118,13 +119,13 @@ std::string_view Locate(const native::Operation& op, Offset stack, Offset delta,
     location.next = adjusted;
   }
   if (!access.stack) return {};
-  if (!op.AccessesMemory() ||
+  if (!transfer.Accesses() ||
       (access.bits != 8 && access.bits != 16 && access.bits != 32 &&
        access.bits != 64 &&
        !(access.bits == 128 &&
          op.data_view == native::RegisterView::kVectorFull)))
     return "unsupported_stack_access";
-  const auto span = op.TransferBytes();
+  const auto span = transfer.bytes;
   location.start =
       access.mode == native::AddressMode::kPostIndex ? stack : adjusted;
   const auto active =
@@ -154,12 +155,15 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   if (op.op == Op::kStackAddress && op.dst != roles.frame)
     return "stack_pointer_operand";
   const auto& access = op.memory;
+  const auto transfer =
+      op.AccessesMemory() ? op.DirectMemory() : ir::MemoryEffect{};
   StackAccess location{state.offset};
   if (access.stack || op.op == Op::kAdjustStack) {
     auto delta = op.displacement;
     if (access.Indexed() && !IndexOffset(op, roles, stack_index, delta))
       return "unproven_stack_index";
-    if (auto error = Locate(op, state.offset, delta, location); !error.empty())
+    if (auto error = Locate(op, state.offset, delta, transfer, location);
+        !error.empty())
       return error;
   }
   const bool pre =
@@ -216,7 +220,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     }
     return {};
   };
-  if (op.op == Op::kCall) {
+  if (native::ProjectEffects(op).normal.Calls()) {
     // The callee summary guarantees balanced stack, private writes and
     // preserved registers. The call itself replaces the link register.
     if (!op.symbolic_pc && !op.value) return "unresolved_call";
@@ -230,8 +234,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   if (access.Writeback() && !access.stack) {
     if (auto error = write(op.left, 0, false); !error.empty()) return error;
   }
-  const bool atomic = op.op == Op::kAtomic;
-  if (op.WritesMemory()) {
+  if (transfer.Writes()) {
     if (private_writes && (!access.stack || location.end > 0))
       *private_writes = false;
     if (!access.stack)
@@ -247,7 +250,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
         }
       };
       // Neither a computed value nor a conditional write establishes a save.
-      if (!atomic && !op.ConditionalStore()) {
+      if (!transfer.atomic_update && !transfer.conditional) {
         for (unsigned i = 0; i < count; ++i)
           save(data_register(i), slot + i * stride);
         if (access.pair) save(data_id(access.second), slot + access.bits / 8);

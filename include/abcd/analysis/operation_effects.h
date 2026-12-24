@@ -1,0 +1,62 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include "abcd/analysis/semantic_ir.h"
+#include "abcd/ir/effects.h"
+
+namespace abcd::analysis {
+constexpr ir::EffectPhase ProjectPhase(LanguageEffect flags) {
+  using E = LanguageEffect;
+  using S = ir::Storage;
+  ir::EffectPhase phase{};
+  if (flags == E::kNone) return phase;
+  const auto has = [&](E mask) {
+    return (static_cast<unsigned>(flags) & static_cast<unsigned>(mask)) != 0;
+  };
+  auto& memory = phase.memory;
+  const auto add = [&](E read, E write, S storage) {
+    if (has(read)) memory.reads = memory.reads | storage;
+    if (has(write)) memory.writes = memory.writes | storage;
+  };
+  add(E::kHeapRead, E::kHeapWrite | E::kAllocation, S::kHeap);
+  add(E::kModuleRead, E::kModuleWrite, S::kModule);
+  add(E::kGlobalAccess, E::kGlobalAccess, S::kGlobal);
+  add(E::kLexicalRead, E::kLexicalWrite, S::kLexical);
+  add(E::kEnvironmentRead, E::kEnvironmentWrite, S::kEnvironment);
+  add(E::kArgumentsRead, E::kNone, S::kArguments);
+  phase.calls = has(E::kUserCode);
+  phase.barrier =
+      has(E::kSuspension | E::kDebugger | E::kConcurrentNotification);
+  if (phase.calls || phase.barrier) memory.reads = memory.writes = S::kAny;
+  phase.other = has(E::kGuard | E::kAllocation) || !memory.Accesses();
+  return phase;
+}
+
+// Most passes only ask if a statement is observable. Keep that query
+// on the original bits and expand memory spaces only for a detailed read.
+struct LanguagePhase {
+  LanguageEffect flags;
+  constexpr bool Observable() const { return flags != LanguageEffect::kNone; }
+  constexpr ir::EffectPhase Describe() const { return ProjectPhase(flags); }
+};
+
+// Both lifted instructions and rewritten value operations own the same
+// three fields. Never infer the abrupt path from the normal one.
+constexpr ir::EffectView<LanguagePhase> ProjectEffects(const auto& op) {
+  ir::Completion completion = ir::Completion::kUnknown;
+  switch (op.exceptional) {
+    case ExceptionalCompletion::kImpossible:
+      completion = ir::Completion::kImpossible;
+      break;
+    case ExceptionalCompletion::kMayThrow:
+      completion = ir::Completion::kMayThrow;
+      break;
+    case ExceptionalCompletion::kAlwaysThrow:
+      completion = ir::Completion::kAlwaysThrow;
+      break;
+  }
+  return {{op.normal}, {op.before_throw}, completion};
+}
+}  // namespace abcd::analysis

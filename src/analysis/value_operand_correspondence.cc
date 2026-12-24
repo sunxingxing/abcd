@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "abcd/analysis/operation_effects.h"
+
 #include "../phase_arena.h"
 #include <memory_resource>
 #include "value_operand_correspondence.h"
@@ -46,8 +48,7 @@ std::span<const OperandUse> Operands(const ValueOperandLayout& layout, const Val
 }
 
 bool Pure(const ValueOp& op) {
-  return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
-      op.exceptional == ExceptionalCompletion::kImpossible;
+  return !ProjectEffects(op).Observable();
 }
 
 ValueOperand Normalize(const ValueOperandLayout& layout, ValueOperand operand) {
