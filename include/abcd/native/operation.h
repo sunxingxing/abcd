@@ -28,6 +28,8 @@ enum class Op {
   kStore,
   kAtomic,
   kClearExclusive,
+  kPrefetch,
+  kRangePrefetch,
   kDataMemoryBarrier,
   kDataSyncBarrier,
   kInstructionSyncBarrier,
@@ -270,6 +272,7 @@ struct MemoryAccess {
   bool exclusive = false;
   // The target execution context determines the effective access privilege.
   bool unprivileged_request = false;
+  std::uint8_t prefetch_code = 0;
   std::uint8_t status =
       0;  // Conditional store result, independent of the data width.
   std::uint8_t second = 0;  // Second transfer register in address order.
@@ -284,6 +287,9 @@ struct MemoryAccess {
 };
 struct Operation {
   Op op;
+  bool Prefetch() const {
+    return op == Op::kPrefetch || op == Op::kRangePrefetch;
+  }
   bool OrderedHint() const {
     return op == Op::kConsumptionOfSpeculativeDataBarrier ||
            op == Op::kDataGatheringHint;
@@ -292,6 +298,11 @@ struct Operation {
     return op == Op::kDataMemoryBarrier || op == Op::kDataSyncBarrier ||
            op == Op::kInstructionSyncBarrier || op == Op::kSpeculationBarrier ||
            OrderedHint();
+  }
+  // These operations preserve data registers and flags. Their ordering,
+  // exclusive monitor and hint effects are still observable.
+  bool PreservesRegisterFile() const {
+    return op == Op::kNop || Prefetch() || Barrier() || op == Op::kClearExclusive;
   }
   // Direct operands only. A call may touch memory but has no transfer
   // width, base or stack slot of its own.
@@ -381,7 +392,7 @@ struct Operation {
   // ABI needs an exact index for writes to SP. An address computed into
   // a general register only needs the index if a later proof reads it.
   bool NeedsStackIndex(bool indirect) const {
-    return ((memory.stack || indirect) && memory.Indexed()) ||
+    return (!Prefetch() && (memory.stack || indirect) && memory.Indexed()) ||
            (AdjustsStack() && StackRegisterOffset());
   }
   bool ReadsAddressBase() const {
@@ -454,7 +465,7 @@ struct NativePhase {
   bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
     if (op.AccessesMemory()) return ir::Completion::kMayFault;
-    if (op.op == Op::kNop || LocalControl() || op.OrderedHint())
+    if (op.op == Op::kNop || LocalControl() || op.OrderedHint() || op.Prefetch())
       return ir::Completion::kImpossible;
     if (!op.GeneralData() || op.left_view != RegisterView::kGeneral ||
         op.element_bits || op.input_element_bits)
@@ -506,6 +517,7 @@ struct NativePhase {
     } else {
       phase.other =
           !abrupt && (LocalControl() || op.flags || op.op == Op::kReadFlags);
+      phase.prefetch = !abrupt && op.Prefetch();
       phase.memory = op.DirectMemory();
       phase.barrier = !abrupt && (op.Barrier() || op.op == Op::kClearExclusive);
     }

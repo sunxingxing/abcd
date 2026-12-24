@@ -550,6 +550,60 @@ void TestIndexedRegisters() {
   }
 }
 
+void TestPrefetch() {
+  // Fixed PC address, with an unallocated hint next to a real request.
+  constexpr std::uint8_t code[] = {24, 0, 0, 0xd8, 0xe1, 0xff, 0xff, 0xd8,
+                                   0xc0, 3, 0x5f, 0xd6};
+  const artifact::Function function{artifact::VirtualAddress{4096},
+                                    artifact::Evidence::kDefinedFunction,
+                                    {}, code, {}};
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters,
+                              arm64::Render};
+  const native::CallIndex index(std::span{&function, 1}, native::AddressModel::kFixed,
+                                target, native::detail::Solve<abi::Aapcs64>);
+  const auto text = std::get<artifact::Source>(index.Recover(0)).text;
+  CHECK(text.find("s.prefetch(4096ull, 1);") != std::string::npos);
+  CHECK(text.find("s.prefetch(") == text.rfind("s.prefetch("));
+  const auto enabled = *arm64::SelectDecoder("arm64+rprfm+pcdphint");
+  for (unsigned hint = 0; hint < 32; ++hint) {
+    for (auto word : {0xf9800000u, 0xf8800000u, 0xd8000000u}) {
+      auto plain = std::get<native::Operation>(arm64::Baseline(word | hint, 0));
+      auto ext = std::get<native::Operation>(enabled(word | hint, 0));
+      CHECK(plain.op == (hint < 24 ? Op::kPrefetch : Op::kNop));
+      CHECK(ext.op == (hint < 24 || (word == 0xf9800000u && hint == 24)
+                           ? Op::kPrefetch : Op::kNop));
+      if (ext.Prefetch()) CHECK(ext.memory.prefetch_code == hint);
+    }
+    for (unsigned option = 0; option < 8; ++option)
+      for (unsigned scale = 0; scale < 2; ++scale) {
+        const auto word = 0xf8a50800u | (option << 13) | (scale << 12) |
+                          (31u << 5) | hint;
+        const auto decoded = enabled(word, 0);
+        if (!(option & 2)) {
+          CHECK(std::holds_alternative<native::Failure>(decoded));
+          continue;
+        }
+        const auto& op = std::get<native::Operation>(decoded);
+        CHECK(op.memory.stack && !op.NeedsStackIndex(false));
+        CHECK(op.right == 5 && !op.AccessesMemory() && !op.memory.Writeback());
+        if (hint < 24) {
+          CHECK(op.op == Op::kPrefetch && op.memory.prefetch_code == hint);
+          CHECK(op.distance == scale * 3 && op.memory.Indexed());
+        } else {
+          CHECK(std::get<native::Operation>(arm64::Baseline(word, 0)).op ==
+                Op::kNop);
+          CHECK(op.op == Op::kRangePrefetch && !op.memory.Indexed());
+          const auto code = (option >= 4 ? 32 : 0) + (option % 2) * 16 +
+                            scale * 8 + hint - 24;
+          CHECK(op.memory.prefetch_code == code);
+        }
+      }
+  }
+  for (auto mode : {1u, 2u, 3u})
+    CHECK(std::holds_alternative<native::Failure>(
+        enabled(0xf8800000u | (mode << 10), 0)));
+}
+
 void TestDecoder() {
   const auto barriers = *arm64::SelectDecoder("arm64+sb");
   for (const auto decode : {*arm64::SelectDecoder("arm64"), barriers}) {
@@ -1147,6 +1201,7 @@ int main() {
   TestMatrixOperands();
   TestWidenShifts();
   TestIndexedRegisters();
+  TestPrefetch();
   TestDecoder();
   TestFlagEncodings();
   TestRanges();

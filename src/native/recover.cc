@@ -227,7 +227,8 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
         (point.fixup == Point::Fixup::kCall &&
          (o.op != Op::kCall || o.register_target)))
       return Failure{at, "invalid_call_fixup", artifact::Stage::kControl};
-    if (o.op == Op::kRelativeAddress || o.op == Op::kRelativeLoad) {
+    if (o.op == Op::kRelativeAddress || o.op == Op::kRelativeLoad ||
+        (o.Prefetch() && o.memory.mode == AddressMode::kLiteral)) {
       if (o.distance >= 64)
         return Failure{at, "invalid_pc_address", artifact::Stage::kControl};
       if (auto* address = std::get_if<artifact::VirtualAddress>(&base)) {

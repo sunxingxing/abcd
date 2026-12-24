@@ -2144,6 +2144,9 @@ br x9"""
                               "1: adr x8,second\nadr x9,4f\nbr x9\n4: cbz x1,2b\nb 3b", "unproven_register_target"),
         "split_conflict": (split.replace("OTHER", "second"), "unproven_register_target"),
         "split_same": (split.replace("OTHER", "leaf"), None),
+        # Rt=8 is a prefetch operation code, not an X8 definition.
+        "hint_target": ("adr x8,leaf\nprfm plil1keep,[sp,x1]\nbr x8", None),
+        "hint_unknown": ("prfm plil1keep,[sp,x1]\nbr x8", "unproven_register_target"),
         # The second incoming target must not trigger speculative decoding.
         "split_invalid": (split.replace("OTHER", "3f").replace("adr x8,leaf", "adr x8,4f")
                           + "\n3: .inst 0xffffffff\n4: ret", "unproven_register_target"),
@@ -2162,6 +2165,8 @@ br x9"""
     rows = {r["symbol"]: r for r in cli.export("jumps", "jumps-out", 3)}
     for key, (_, reason) in cases.items():
         assert rows[key].get("refused") == reason, rows[key]
+    hint = (cli.root / "jumps-out" / rows["hint_target"]["source"]).read_text()
+    assert hint.index("s.prefetch(s.sp + s.x1, 8);") < hint.index("return function_0(s);")
     source = (cli.root / "jumps-out" / rows["split_same"]["source"]).read_text()
     assert "return function_0(s);" in source
     print("Register jumps: split joins, loop invalidation, tail and target checks", len(cases))

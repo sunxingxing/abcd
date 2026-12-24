@@ -11,6 +11,53 @@ from pathlib import Path
 import elf_cli as cli
 
 
+def prefetch():
+    # An unchanged register file cannot prove a hint survived. Observe the
+    # ordered requests, including the original PC and the full range payload.
+    body = """prfm pldl1keep,[x1,#32760]
+prfum pstl1strm,[x1,#-256]
+prfm plil1keep,[x1,w2,sxtw #3]
+prfm pldl2keep,[sp,x2,lsl #3]
+prfm pldl3keep,.-16
+prfm #24,[x1,#8]
+.inst 0xf8a2f838
+prfum #24,[x1,#1]
+ret"""
+    cli.assemble("prefetch", cli.function("hints", body))
+    host = r"""
+#include <cstdio>
+using u64 = unsigned long long;
+struct RegisterState {
+    u64 x1=4096, x2=0x12345678fffffffeull, sp=8192;
+    u64 function_address(unsigned) const {return 65536;}
+    void prefetch(u64 address,unsigned code) {
+        std::printf("%llu %u\n",address,code);
+    }
+    void range_prefetch(u64 address,u64 metadata,unsigned code) {
+        std::printf("%llu %llu %u\n",address,metadata,code);
+    }
+};
+"""
+    metadata = 0x12345678fffffffe
+    base = ["36856 0", "3840 17", "4080 8",
+            f"{(8192 + 8*metadata) % (1<<64)} 2", "65536 4"]
+    for intent in (False, True):
+        for ranges in (False, True):
+            profile = "arm64" + ("+pcdphint" if intent else "") + ("+rprfm" if ranges else "")
+            directory = "prefetch-" + profile
+            [row] = cli.export("prefetch.o", directory, profile=profile)
+            assert "frame_slots" not in row and "scalar_projection" not in row
+            text = (cli.root/directory/row["source"]).read_text()
+            code = host + text + "\nint main(){RegisterState s;function_0(s);}\n"
+            (cli.root/"hint.cc").write_text(code)
+            cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","hint.cc","-o","hint.o")
+            cli.call(sys.argv[2],"hint.o","-o","hint")
+            expected = base + (["4104 24"] if intent else [])
+            if ranges:
+                expected.append(f"4096 {metadata} 56")
+            assert cli.call("./hint").splitlines() == expected, (profile, text)
+
+
 def concurrent():
     bodies = [
         "ldaddal x1,x0,[x3]",
@@ -926,6 +973,7 @@ if __name__ == "__main__":
             sys.exit(77)
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
+        prefetch()
         flag_indices()
         scalar_indices()
         vector_indices()

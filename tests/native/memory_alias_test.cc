@@ -35,6 +35,13 @@ bool IndexedForms() {
           const int width = widths[size][kind];
           const bool valid = width && (option == 2 || option == 3 ||
                                        option == 6 || option == 7);
+          if (size == 3 && kind == 2 && (option & 2)) {
+            if (!op || !op->Prefetch() || !op->memory.Indexed() ||
+                op->memory.prefetch_code != 9 || op->distance != scaled * 3 ||
+                op->NeedsStackIndex(false) || op->AccessesMemory())
+              return false;
+            continue;
+          }
           if (valid != (op != nullptr)) return false;
           if (!op) continue;
           if (!op->memory.Indexed() || op->memory.Writeback() ||

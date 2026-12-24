@@ -52,7 +52,8 @@ using MemoryTable =
     EncodingTable<kMemoryMask, kMemoryBits, MemoryIndex, kMemoryPatterns>;
 native::Decoded DecodeMemory(
     Operation op, unsigned word, std::size_t pc, bool pair,
-    native::MemoryOrder order = native::MemoryOrder::kPlain) {
+    native::MemoryOrder order = native::MemoryOrder::kPlain,
+    Features features = {}) {
   using native::AddressMode;
   const auto size = word >> 30;
   const bool scaled =
@@ -88,17 +89,41 @@ native::Decoded DecodeMemory(
     if (quad && size != 0) return native::Failure{pc, "reserved_vector_width"};
     const unsigned scale = quad ? 4 : size;
     if (quad) op.data_view = RegisterView::kVectorFull;
-    if ((size == 3 && kind >= 2) || (size == 2 && kind == 3))
-      return native::Failure{pc, "unsupported_memory_kind"};
-    op.op = (kind == 0 || (quad && kind == 2)) ? Op::kStore : Op::kLoad;
-    access.bits = static_cast<std::uint8_t>(8u << scale);
-    access.sign = !vector && kind >= 2;
+    const bool prefetch = size == 3 && kind == 2 && !vector &&
+                          order == native::MemoryOrder::kPlain;
+    if (prefetch) {
+      // Rt specifies a hint, never a destination. Only PRFUM is defined
+      // in the signed-offset space, without writeback or privilege changes.
+      const bool indexed = !scaled && (word & (1u << 21));
+      if (!scaled && !indexed && ((word >> 10) & 3))
+        return native::Failure{pc, "reserved_prefetch_mode"};
+      access.prefetch_code = op.dst;
+      op.dst = kRegisters.zero;
+      op.op = Op::kPrefetch;
+      if (access.prefetch_code >= 24 && !indexed &&
+          !(scaled && access.prefetch_code == 24 && features.prefetch_intent_read))
+        return Operation{Op::kNop, 64};
+    } else {
+      if ((size == 3 && kind >= 2) || (size == 2 && kind == 3))
+        return native::Failure{pc, "unsupported_memory_kind"};
+      op.op = (kind == 0 || (quad && kind == 2)) ? Op::kStore : Op::kLoad;
+      access.bits = static_cast<std::uint8_t>(8u << scale);
+      access.sign = !vector && kind >= 2;
+    }
     op.bits = vector ? access.bits : (size == 3 || kind == 2 ? 64 : 32);
     if (scaled)
       op.displacement = ((word >> 10) & 4095) << scale;
     else if (word & (1u << 21)) {
       const auto option = (word >> 13) & 7;
       if (!(option & 2)) return native::Failure{pc, "reserved_memory_index"};
+      if (prefetch && access.prefetch_code >= 24) {
+        if (!features.range_prefetch) return Operation{Op::kNop, 64};
+        // Rm is packed range metadata, not an index into the base.
+        op.op = Op::kRangePrefetch;
+        access.prefetch_code = ((option & 4) << 3) | ((option & 1) << 4) |
+                               (((word >> 12) & 1) << 3) | (word & 7);
+        return op;
+      }
       access.mode = AddressMode::kRegisterOffset;
       op.right_extension.width = (option & 1) ? 64 : 32;
       op.right_extension.sign = (option & 4) != 0;
@@ -138,9 +163,15 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
     case MemoryForm::kLiteral: {
       const bool vector = w & (1u << 26);
       const auto kind = w >> 30;
-      if (kind == 3)
-        return fail(vector ? "reserved_vector_width"
-                           : "unsupported_literal_prefetch");
+      if (kind == 3) {
+        if (vector) return fail("reserved_vector_width");
+        if (d >= 24) return Operation{Op::kNop, 64};
+        Operation hint{Op::kPrefetch, 64, kRegisters.zero};
+        hint.memory.prefetch_code = d;
+        hint.memory.mode = native::AddressMode::kLiteral;
+        hint.displacement = Relative((w >> 5) & 0x7ffffu, 19);
+        return hint;
+      }
       Operation load{Op::kRelativeLoad,
                      vector      ? 32u << kind
                      : kind == 0 ? 32u
@@ -250,7 +281,7 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
     case MemoryForm::kPair:
       return DecodeMemory(op, w, pc, true);
     case MemoryForm::kSingle:
-      return DecodeMemory(op, w, pc, false);
+      return DecodeMemory(op, w, pc, false, MemoryOrder::kPlain, features);
     case MemoryForm::kInvalid:
       break;
   }
