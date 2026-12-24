@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Self-built scalar memory and stack frame execution comparisons."""
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -466,14 +467,61 @@ def flag_indices():
                          f"{update}\ncsel x2,x8,x9,{cond}")
     forms += ["cmp xzr,xzr\nsetf8 w1\ncsel x2,x8,x9,cs",
               "cmp xzr,xzr\nrmif x1,#0,#3\ncsel x2,x8,x9,eq"]
+    check_indices("flags", forms)
+
+
+def vector_indices():
+    forms = [
+        "fmov d0,x9\nfmov v0.d[1],x8\nfmov x2,d0",
+        "fmov v0.d[1],x9\nfmov x2,v0.d[1]",
+        "fmov v0.d[1],x9\nfmov s0,w9\nfmov x2,v0.d[1]",
+        "fmov v0.d[1],x9\nins v0.b[0],w0\nfmov x2,v0.d[1]",
+        "fmov s0,w9\nfmov s1,s0\nfmov x2,d1",
+        "movi v31.16b,#8\numov w2,v31.b[15]",
+        "mov w2,#255\nins v2.b[9],w2\nsmov x2,v2.b[9]\nadd x2,x2,#9",
+        "ins v0.b[5],w9\nins v0.b[11],v0.b[5]\numov w2,v0.b[11]",
+        "ins v0.b[5],w9\nld1 {v0.b}[6],[sp]\numov w2,v0.b[5]",
+        "ins v0.b[5],w9\nins v0.b[4],w1\numov w2,v0.b[5]",
+        "fmov d0,x9\ncbz x0,1f\nins v0.b[1],w9\n1: umov w2,v0.b[0]",
+        "mov x3,#2\nfmov d0,x9\n1: ins v0.b[2],w1\nsub x3,x3,#1\ncbnz x3,1b\numov w2,v0.b[0]",
+        "dup v0.16b,w9\ndup v1.4s,v0.s[3]\numov w2,v1.b[13]",
+    ]
+    for size, lanes in (("b",16), ("h",8), ("s",4), ("d",2)):
+        reg = "x" if size == "d" else "w"
+        for i in range(lanes):
+            elem = f"v31.{size}[{i}]"
+            forms.append(f"ins {elem},{reg}9\numov {reg}2,{elem}")
+            forms.append(f"dup v31.{lanes}{size},{reg}8\numov {reg}2,{elem}")
+    check_indices("vector", forms)
+    lost = [
+        "ins v0.b[1],w9\numov w2,v0.h[0]",
+        "fmov d0,x9\nins v0.b[1],w0\nfmov x2,d0",
+        "fmov d0,x9\nld1 {v0.b}[0],[sp]\numov w2,v0.b[0]",
+        "fmov d0,x9\nldp d1,d0,[sp]\nfmov x2,d0",
+        "fmov d0,x9\nld1 {v31.8b,v0.8b},[sp]\nfmov x2,d0",
+        "fmov d0,x9\ncbz x0,1f\nins v0.b[0],w8\n1: umov w2,v0.b[0]",
+        "fmov d0,x9\n1: umov w2,v0.b[0]\nins v0.b[0],w8\ncbnz x1,1b",
+    ]
+    program = "".join(cli.function(f"lost{i}", "sub sp,sp,#16\nmov x8,#0\nmov x9,#8\n"+
+                                    form+"\nldr x0,[sp,x2]\nadd sp,sp,#16\nret")
+                      for i, form in enumerate(lost))
+    cli.assemble("lost_vectors", program)
+    rows = cli.export("lost_vectors.o", "lost-vector-out", 3)
+    assert len(rows) == len(lost)
+    for form,row in zip(lost,rows):
+        assert row.get("refused") == "unproven_stack_index", (form,row)
+
+
+def check_indices(name, forms):
     setup = "mov x8,#0\nmov x9,#8\n"
     oracle = ".text\n.global _start\n_start:\nmov x0,#1\nadr x10,results\n"+setup
-    oracle += "".join(form+"\nstrb w2,[x10],#1\n" for form in forms)
-    oracle += (f"mov x0,#1\nadr x1,results\nmov x2,#{len(forms)}\nmov x8,#64\nsvc #0\n"
-               f"mov x0,#0\nmov x8,#93\nsvc #0\n.bss\nresults: .skip {len(forms)}\n")
+    oracle += "".join(form+"\nstr x2,[x10],#8\n" for form in forms)
+    oracle += (f"mov x0,#1\nadr x1,results\nmov x2,#{8*len(forms)}\nmov x8,#64\nsvc #0\n"
+               f"mov x0,#0\nmov x8,#93\nsvc #0\n.bss\nresults: .skip {8*len(forms)}\n")
     cli.assemble("flags_oracle", oracle, "armv8.5-a")
     cli.call("aarch64-linux-gnu-ld", "-o", "flags_oracle", "flags_oracle.o")
-    offsets = subprocess.check_output(["qemu-aarch64", "flags_oracle"], cwd=cli.root)
+    data = subprocess.check_output(["qemu-aarch64", "-cpu", "max", "flags_oracle"], cwd=cli.root)
+    offsets = struct.unpack(f"<{len(forms)}Q", data)
     assert len(offsets) == len(forms) and set(offsets) == {0, 8}
     program = []
     for i,(form, offset) in enumerate(zip(forms, offsets)):
@@ -482,12 +530,12 @@ def flag_indices():
                     f"ldr x19,[sp,#{offset ^ wrong}]\nadd sp,sp,#16\nret")
             program.append(cli.function(f"index{i}_{wrong}", body))
     cli.assemble("flag_indices", "".join(program), "armv8.5-a")
-    rows = cli.export("flag_indices.o", "flag-out", 3, profile="arm64+flagm2")
+    rows = cli.export("flag_indices.o", name+"-out", 3, profile="arm64+flagm2")
     assert len(rows) == len(program)
     for i,row in enumerate(rows):
         assert row["symbol"] == f"index{i//2}_{8*(i%2)}"
         assert ("source" in row if not i%2 else row.get("refused") == "unrestored_register"), (forms[i//2],row)
-    print("Flag index differential:", len(forms), "QEMU offsets and mismatched restores")
+    print(name, "index differential:", len(forms), "QEMU offsets and mismatched restores")
 
 
 def check_paths():
@@ -620,6 +668,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
         flag_indices()
+        vector_indices()
         check_paths()
         execute()
         concurrent()
