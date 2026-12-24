@@ -692,6 +692,28 @@ std::uint64_t FloatFusedMultiplyAdd(State& s, std::uint64_t a, std::uint64_t b,
   return Float::Fused(s, a ^ (NegateLeft ? Float::sign : 0), b,
                       c ^ (NegateAddend ? Float::sign : 0));
 }
+// Widen the factors exactly, retaining signaling NaNs for the fused
+// operation. An ordinary FCVT would quiet them before addend selection.
+template <bool Subtract, class State>
+std::uint64_t FloatWidenMultiplyAdd(State& s, std::uint64_t a, std::uint64_t b,
+                                    std::uint64_t c) {
+  using Half = detail::ScalarFloat<16>;
+  using Single = detail::ScalarFloat<32>;
+  const auto widen = [&](std::uint64_t raw) -> std::uint64_t {
+    const auto value = Half::Unpack(s, raw);
+    const auto sign = (value & Half::sign) ? Single::sign : 0;
+    if (!(value & Half::magnitude)) return sign;
+    constexpr auto shift = Single::fraction - Half::fraction;
+    if ((value & Half::infinity) == Half::infinity)
+      return sign | Single::infinity | ((value & (Half::unit - 1)) << shift);
+    const auto x = Half::Normalize(value);
+    return sign |
+           (std::uint64_t(x.exponent + Single::bias) << Single::fraction) |
+           ((x.significand - Half::unit) << shift);
+  };
+  return FloatFusedMultiplyAdd<32, Subtract, false>(s, widen(a), widen(b), c);
+}
+
 template <unsigned Bits, class State>
 std::uint64_t FloatMultiply(State& s, std::uint64_t a, std::uint64_t b) {
   return detail::ScalarFloat<Bits>::Multiply(s, a, b);

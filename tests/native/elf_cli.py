@@ -498,6 +498,17 @@ def check():
         if index == 0:
             reference_half=half_code
         assert half_code == reference_half
+        # On the v8 line FP16FML is not enabled by the bare architecture.
+        body = function("widen", "fmlal v0.4s,v1.4h,v2.4h\nfmlsl2 v0.2s,v1.2h,v2.h[7]\nret")
+        (root/"widen.S").write_text(body)
+        call("ccache","aarch64-linux-gnu-gcc","-Wa,-march="+arch,
+             "-c","widen.S","-o","widen.o",code=0 if arch.startswith("armv9") else 1)
+        if not arch.startswith("armv9"):
+            assemble("widen",body,arch+("+fp16" if index>=4 else "+fp16fml"))
+        [off] = export("widen.o",name+"-widen-off",3,profile="arm64+fp16")
+        assert off["refused"]=="requires_fp16fml"
+        [on] = export("widen.o",name+"-widen-on",profile="arm64+fp16fml")
+        assert "source" in on
         # Armv9-A includes dot products, while integer matrix operations
         # first become a default on the v9 line in Armv9.1-A.
         for suffix,body,first in (("dotprod","sdot v0.4s,v1.16b,v2.4b[3]",4),
@@ -526,7 +537,7 @@ def check():
                     previous = "arm64+rcpc" if suffix=="rcpc2" else "arm64"
                     [off]=export("flags.o",name+"-"+suffix+"-off",3,profile=previous)
                     assert off["refused"]=="requires_"+suffix
-    print("Base, RDM, FCMA, JSCVT, DotProd, I8MM, CRC, FP16, CSSC, FlagM, FlagM2, SB, HBC, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
+    print("Base, RDM, FCMA, JSCVT, FP16FML, DotProd, I8MM, CRC, FP16, CSSC, FlagM, FlagM2, SB, HBC, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
     assemble("start", """.text
 .global _start
 _start:

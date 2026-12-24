@@ -128,6 +128,19 @@ constexpr unsigned VectorIndex(unsigned w) {
 using VectorTable =
     EncodingTable<0x8e000000, 0x0e000000, VectorIndex, kVectorPatterns>;
 
+native::Decoded WidenFloatProduct(Operation op, bool subtract, bool upper,
+                                  std::size_t pc, Features features) {
+  if (!features.widening_float_multiply)
+    return native::Failure{pc, "requires_fp16fml"};
+  op.op = subtract ? Op::kFloatMultiplySubtract : Op::kFloatMultiplyAdd;
+  op.extra = op.dst;
+  op.element_bits = 32;
+  op.input_element_bits = 16;
+  op.lane_pattern = native::LanePattern::kWiden;
+  op.upper_half = upper;
+  return op;
+}
+
 // Advanced SIMD three-register, same-width operations. Normalize
 // destructive operands here, before either ABI checking or rendering.
 native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
@@ -147,6 +160,8 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
     // Half precision uses a different prefix but the same three low
     // opcode bits. For S/D the low size bit selects the precision.
     const bool subtract = size & 2;
+    if (!scalar && !half && !(size & 1) && code == (alternate ? 25u : 29u))
+      return WidenFloatProduct(op, subtract, alternate, pc, features);
     op.element_bits = half ? 16 : (size & 1) ? 64 : 32;
     if (op.element_bits == 64 && width == 64) return unknown;
     if (scalar) op.bits = op.element_bits;
@@ -512,7 +527,9 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
     return unknown;
   }
 
-  const unsigned element = size == 0 ? 16 : 8u << size;
+  const bool widening_float =
+      !scalar && size == 2 && (code & ~4u) == (u ? 8u : 0u);
+  const unsigned element = size == 0 || widening_float ? 16 : 8u << size;
   Operation op{Op::kNop, scalar ? element : (q ? 128u : 64u), word & 31,
                (word >> 5) & 31, (word >> 16) & 31};
   op.left_view = op.data_view = RegisterView::kVectorFull;
@@ -527,6 +544,8 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
   } else {
     op.source_lane = element == 32 ? (h << 1) | l : h;
   }
+  if (widening_float)
+    return WidenFloatProduct(op, code & 4, u, pc, features);
   if (u && (code == 13 || code == 15))
     return RoundedProduct(op, code == 15, pc, features);
   switch (code) {

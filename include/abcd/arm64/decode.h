@@ -25,6 +25,7 @@ struct Features {
   bool rounding_double_multiply = false;
   bool complex_arithmetic = false;
   bool javascript_conversion = false;
+  bool widening_float_multiply = false;
 };
 std::optional<native::Decoder> SelectDecoder(std::string_view profile);
 native::Decoded Decode(std::uint32_t word, std::size_t offset,
