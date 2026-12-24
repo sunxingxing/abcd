@@ -128,17 +128,26 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
     if (type == 3 && !features.fp16) return fail("requires_fp16");
     op.bits = scalar_bits;
     op.left_view = RegisterView::kVectorLow;
-    if (conditional || select) op.condition = (w >> 12) & 15;
+    const bool guarded = (conditional || select) && !AlwaysHolds(opcode);
     if (compare || conditional) {
-      op.op = conditional ? Op::kFloatConditionalCompare : Op::kFloatCompare;
+      op.op = guarded ? Op::kFloatConditionalCompare : Op::kFloatCompare;
       op.dst = kRegisters.zero;
       op.flags = true;
       op.signal_all_nans = (w & 16) != 0;
       op.immediate = compare && (w & 8);
       if (op.immediate && m) return fail("reserved_float_compare");
-      if (conditional) op.fallback_flags = w & 15;
+      if (guarded) {
+        op.condition = opcode;
+        op.fallback_flags = w & 15;
+      }
     } else {
       op.data_view = RegisterView::kVectorLow;
+      if (select && (!guarded || n == m)) {
+        op.op = Op::kBitMove;
+        op.right = 0;
+        return op;
+      }
+      if (select) op.condition = opcode;
       op.op = square_root ? Op::kFloatSquareRoot
               : binary    ? binary_ops[opcode]
               : select    ? Op::kFloatSelect
