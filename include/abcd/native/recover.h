@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "abcd/graph/block_flow.h"
 #include "abcd/native/control_layout.h"
 namespace abcd::native {
 // Decode reachable words once. Only joins and block entries need snapshots.
@@ -68,57 +69,36 @@ std::optional<Failure> Propagate(const FlowStorage<Graph>& flow, State initial,
                                  Join join, Transfer transfer,
                                  artifact::Stage stage,
                                  std::vector<std::size_t>* splits = nullptr) {
-  struct Entry {
-    std::optional<State> state;
-    bool queued = false;
-  };
-  std::vector<Entry> entries(flow.leaders);
-  std::vector<std::size_t> pending{0};
-  entries[0] = {std::move(initial), true};
+  graph::BlockFlow<State> propagation(flow.leaders, {0, 0}, std::move(initial));
   auto enqueue = [&](std::size_t index,
                      const State& state) -> std::optional<Failure> {
-    auto& dest = entries[flow.graph[index].leader];
-    if (dest.state) {
-      const auto change = join(*dest.state, state);
-      if (!change.failure.empty())
-        return Failure{flow.graph[index].Word(index) * 4, change.failure,
-                       stage};
-      if (!change.changed) return {};
-    } else
-      dest.state = state;
-    if (!dest.queued) {
-      pending.push_back(index);
-      dest.queued = true;
-    }
+    const auto& point = flow.graph[index];
+    const auto change = propagation.Offer({point.leader, index}, state, join);
+    if (!change.failure.empty())
+      return Failure{point.Word(index) * 4, change.failure, stage};
     return {};
   };
-  while (!pending.empty()) {
-    auto i = pending.back();
-    pending.pop_back();
-    auto& entry = entries[flow.graph[i].leader];
-    entry.queued = false;
-    auto state = *entry.state;
+  while (!propagation.Empty()) {
+    auto [i, state] = propagation.Next();
     for (;; ++i) {
       const auto& point = flow.graph[i];
       const auto& operation = *point.operation;
       if (auto reason = transfer(i, operation, state); !reason.empty())
         return Failure{point.Word(i) * 4, reason, stage};
       if constexpr (Growing) {
-        if (entries.size() < flow.leaders) {
-          const auto old = entries.size();
-          entries.resize(flow.leaders);
+        if (propagation.Size() < flow.leaders) {
+          const auto old = propagation.Size();
+          propagation.Grow(flow.leaders);
           for (auto split : *splits) {
-            // Multiple splits in one extension share the original predecessor.
+            // The earliest cut of each old block owns the replay. Later
+            // cuts meet another new entry first and receive fallthrough
+            // from it. These predecessor walks are disjoint in one batch.
             auto head = split;
             do {
               --head;
-            } while (head && (!flow.graph[head].leader ||
-                              flow.graph[head].leader >= old));
-            auto& predecessor = entries[flow.graph[head].leader];
-            if (predecessor.state && !predecessor.queued) {
-              pending.push_back(head);
-              predecessor.queued = true;
-            }
+            } while (head && !flow.graph[head].leader);
+            const auto slot = flow.graph[head].leader;
+            if (slot < old) propagation.Replay({slot, head});
           }
           splits->clear();
         }

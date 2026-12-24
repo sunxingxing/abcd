@@ -552,7 +552,22 @@ br x8
 adr x10,2b
 br x10
 3: blr x9"""
+    # One newly discovered run enters two interior points of the same
+    # previously visited block, in descending physical order.
+    cuts = """cbz x0,1f
+adr x8,4f
+2: nop
+3: nop
+br x8
+1: adr x8,OTHER
+adr x10,5f
+br x10
+5: cbz x1,3b
+b 2b
+4: blr x9"""
     cases = [
+        ("cuts",cuts.replace("OTHER","4f"),"register_call"),
+        ("cuts-conflict",cuts.replace("OTHER","2b"),None),
         ("jump","adr x8,1f\nbr x8\n1: bl helper","direct_call"),
         ("chain","adr x8,1f\nbr x8\n1: adr x8,2f\nbr x8\n2: blr x9","register_call"),
         ("split",split.replace("OTHER","3f"),"register_call"),
@@ -1289,6 +1304,10 @@ br x8
 adr x9,2b
 br x9"""
     cases = {
+        "two_cuts": ("cbz x0,1f\nadr x8,leaf\n2: nop\n3: nop\nbr x8\n"
+                     "1: adr x8,leaf\nadr x9,4f\nbr x9\n4: cbz x1,3b\nb 2b", None),
+        "two_cuts_conflict": ("cbz x0,1f\nadr x8,leaf\n2: nop\n3: nop\nbr x8\n"
+                              "1: adr x8,second\nadr x9,4f\nbr x9\n4: cbz x1,2b\nb 3b", "unproven_register_target"),
         "split_conflict": (split.replace("OTHER", "second"), "unproven_register_target"),
         "split_same": (split.replace("OTHER", "leaf"), None),
         # The second incoming target must not trigger speculative decoding.
