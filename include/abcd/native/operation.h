@@ -109,6 +109,8 @@ enum class Op {
   kInsert,
   kClz,
   kCtz,
+  kCrc32,
+  kCrc32Castagnoli,
   kRbit,
   kRev,
   kReverse16,
@@ -250,7 +252,8 @@ struct Operation {
   std::uint8_t register_count = 1;
   bool round_shift = false, accumulate_shift = false, insert_shift = false;
   bool signal_all_nans = false;
-  std::uint8_t source_bits = 0;      // Conversions retain both operand widths.
+  std::uint8_t source_bits =
+      0;  // Input width for conversions and checksum updates.
   std::uint8_t fractional_bits = 0;  // Zero denotes an unscaled integer.
   bool unsigned_integer = false;
   Rounding rounding = Rounding::kCurrent;

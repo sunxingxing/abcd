@@ -47,6 +47,33 @@ void TestDataRanges() {
   CHECK(failure && failure->reason == "invalid_call_fixup");
 }
 
+void TestChecksums() {
+  const auto enabled = *arm64::SelectDecoder("arm64+crc");
+  CHECK(!arm64::SelectDecoder("arm64+crc+crc"));
+  for (unsigned code = 0; code < 8; ++code) {
+    for (unsigned sf = 0; sf < 2; ++sf) {
+      const auto word = 0x1ac14020u | (code << 10) | (sf << 31);
+      const auto width = 8u << (code & 3);
+      const auto on = enabled(word, 8);
+      const auto off = arm64::Baseline(word, 8);
+      if ((width == 64) != (sf == 1)) {
+        for (auto* result : {&on, &off}) {
+          const auto* fail = std::get_if<native::Failure>(result);
+          CHECK(fail && fail->reason == "reserved_crc_width" &&
+                fail->offset == 8);
+        }
+        continue;
+      }
+      const auto* fail = std::get_if<native::Failure>(&off);
+      CHECK(fail && fail->reason == "requires_crc");
+      const auto* op = std::get_if<native::Operation>(&on);
+      CHECK(op && op->op == (code < 4 ? Op::kCrc32 : Op::kCrc32Castagnoli));
+      CHECK(op->bits == 32 && op->source_bits == width && !op->flags);
+      CHECK(op->left == 1 && op->right == 1 && !op->dst);
+    }
+  }
+}
+
 void TestDecoder() {
   const auto barriers = *arm64::SelectDecoder("arm64+sb");
   for (unsigned option = 0; option < 16; ++option)
@@ -388,6 +415,7 @@ void TestRanges() {
 
 int main() {
   TestDataRanges();
+  TestChecksums();
   TestDecoder();
   TestFlagEncodings();
   TestRanges();

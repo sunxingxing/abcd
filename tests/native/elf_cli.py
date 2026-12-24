@@ -162,6 +162,14 @@ def compare_integer_execution():
     flag2_start = len(forms)
     forms.extend(["axflag", "xaflag", "axflag\nxaflag", "xaflag\naxflag",
                   "xaflag\ncsel x0,x0,x1,mi", "axflag\nadc x0,x1,x0"])
+    crc_start = len(forms)
+    for variant in ("crc32", "crc32c"):
+        for suffix in "bhwx":
+            source = "x" if suffix == "x" else "w"
+            for dest, seed, data_reg in (("w0","w0","1"), ("w0","w1","0"),
+                                         ("w0","wzr","0"), ("w0","w0","zr"),
+                                         ("wzr","w1","0")):
+                forms.append(f"{variant}{suffix} {dest},{seed},{source}{data_reg}")
     data = [(0x8000000000000000, 0xffffffffffffffff), (0x80000000, 0xffffffff), (0x7fffffff, 1), (0x7fffffffffffffff, 1), (0xffffffffffffffff, 0),
             (0x8000000000000000, 1), (0x80000000, 1), (0, 0), (1, 0xffffffffffffffff), (0x7fffffff, 0x80000000),
             (0x8000000000000000, 0x7fffffffffffffff),
@@ -173,14 +181,16 @@ def compare_integer_execution():
     assert all("source" in row for row in baseline[:base_count])
     assert all(row["refused"] == "requires_cssc" for row in baseline[base_count:flag_start])
     assert all(row["refused"] == "requires_flagm" for row in baseline[flag_start:flag2_start])
-    assert all(row["refused"] == "requires_flagm2" for row in baseline[flag2_start:])
+    assert all(row["refused"] == "requires_flagm2" for row in baseline[flag2_start:crc_start])
+    assert all(row["refused"] == "requires_crc" for row in baseline[crc_start:])
     partial = export("integer.o", "integer-partial", 3, profile="arm64+cssc+flagm")
     assert all("source" in row for row in partial[:flag2_start])
-    assert all(row["refused"] == "requires_flagm2" for row in partial[flag2_start:])
+    assert all(row["refused"] == "requires_flagm2" for row in partial[flag2_start:crc_start])
+    assert all(row["refused"] == "requires_crc" for row in partial[crc_start:])
     invalid = call(cli,"d","--json","--target-profile=unknown","integer.o","-o","invalid-profile",code=1)
     assert json.loads(invalid)["error"] == "unsupported_profile"
     assert not (root/"invalid-profile").exists()
-    rows = export("integer.o", "integer-output", profile="arm64+flagm2+cssc")
+    rows = export("integer.o", "integer-output", profile="arm64+flagm2+cssc+crc")
     assert [r["symbol"] for r in rows] == [f"probe{i}" for i in range(len(forms))]
     for index,(body,required,excluded) in enumerate(layouts, first_layout):
         source = (root/"integer-output"/rows[index]["source"]).read_text()
@@ -204,6 +214,21 @@ def compare_integer_execution():
     cpp = """#include <cstdio>
 #include <bit>
 #include <type_traits>
+template<unsigned Width, unsigned Polynomial, class Word>
+unsigned checksum(unsigned state, Word input) {
+    for (unsigned i=0;i<Width;++i) {
+        const bool feedback=(state ^ input)&1;
+        state=(state>>1) ^ (feedback ? Polynomial : 0u);
+        input >>= 1;
+    }
+    return state;
+}
+template<unsigned Width, class Word> unsigned crc32_update(unsigned s, Word v){
+    return checksum<Width,0xedb88320u>(s,v);
+}
+template<unsigned Width, class Word> unsigned crc32c_update(unsigned s, Word v){
+    return checksum<Width,0x82f63b78u>(s,v);
+}
 template<class T> T ctz(T x){return std::countr_zero(x);}
 template<class T> T popcount(T x){return std::popcount(x);}
 template<class T> auto signed_value(T x){return std::bit_cast<std::make_signed_t<T>>(x);}
@@ -370,7 +395,8 @@ def check():
         if index == 0:
             reference_half=half_code
         assert half_code == reference_half
-        for suffix,body,first in (("sb","sb",5),("lse","ldadd x0,x1,[x2]\ncasal x0,x1,[x2]\ncaspal x0,x1,x2,x3,[x4]",1),
+        for suffix,body,first in (("crc","crc32b w0,w1,w0\ncrc32cx w0,w0,x1",1),
+                                  ("sb","sb",5),("lse","ldadd x0,x1,[x2]\ncasal x0,x1,[x2]\ncaspal x0,x1,x2,x3,[x4]",1),
                                   ("lor","ldlar x0,[x1]\nstllr x0,[x1]",1),
                                   ("rcpc","ldapr x0,[x1]",3),
                                   ("rcpc2","ldapur x0,[x1,#8]\nstlur x0,[x1,#8]",4),
@@ -382,11 +408,11 @@ def check():
             if index>=first:
                 [entry]=export("flags.o",name+"-"+suffix,profile="arm64+"+suffix)
                 assert "source" in entry
-                if suffix in ("sb","lse","lor","rcpc","rcpc2") and index==first:
+                if suffix in ("crc","sb","lse","lor","rcpc","rcpc2") and index==first:
                     previous = "arm64+rcpc" if suffix=="rcpc2" else "arm64"
                     [off]=export("flags.o",name+"-"+suffix+"-off",3,profile=previous)
                     assert off["refused"]=="requires_"+suffix
-    print("Base, FP16, CSSC, FlagM, FlagM2, SB, HBC, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
+    print("Base, CRC, FP16, CSSC, FlagM, FlagM2, SB, HBC, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
     assemble("start", """.text
 .global _start
 _start:

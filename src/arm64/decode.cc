@@ -7,6 +7,7 @@
 #include <bit>
 #include <limits>
 
+#include "encoding_table.h"
 #include "vector_decode.h"
 
 namespace abcd::arm64 {
@@ -19,7 +20,7 @@ using native::Shift;
 // For these two families bit 30 selects the operand layout, and bits
 // 15:10 select the operation. Keep the descriptor private to this decoder.
 enum class Layout : unsigned { kBinary, kUnary };
-enum class Requirement { kBase, kCssc };
+enum class Requirement { kBase, kCssc, kCrc };
 struct RegisterForm {
   Op narrow;
   Op wide;
@@ -43,6 +44,11 @@ consteval auto RegisterTable() {
   define(kBinary, 9, Op::kLsr, Op::kLsr);
   define(kBinary, 10, Op::kAsr, Op::kAsr);
   define(kBinary, 11, Op::kRor, Op::kRor);
+  for (unsigned size = 0; size < 4; ++size) {
+    define(kBinary, 16 + size, Op::kCrc32, Op::kCrc32, kCrc);
+    define(kBinary, 20 + size, Op::kCrc32Castagnoli, Op::kCrc32Castagnoli,
+           kCrc);
+  }
   define(kBinary, 24, Op::kMaxSigned, Op::kMaxSigned, kCssc);
   define(kBinary, 25, Op::kMaxUnsigned, Op::kMaxUnsigned, kCssc);
   define(kBinary, 26, Op::kMinSigned, Op::kMinSigned, kCssc);
@@ -63,12 +69,20 @@ native::Decoded DecodeRegisterData(unsigned word, Operation op, std::size_t pc,
                                    Features features) {
   static constexpr auto forms = RegisterTable();
   const unsigned unary = (word >> 30) & 1;
-  if ((word & 0x3fe00000) != 0x1ac00000 || (unary && op.right))
-    return native::Failure{pc, "unknown_encoding"};
+  if (unary && op.right) return native::Failure{pc, "unknown_encoding"};
   const auto& form = forms[unary * 64 + ((word >> 10) & 63)];
   if (form.wide == Op::kNop) return native::Failure{pc, "unknown_encoding"};
   op.op = op.bits == 64 ? form.wide : form.narrow;
   if (op.op == Op::kNop) return native::Failure{pc, "reserved_reverse"};
+  if (form.feature == Requirement::kCrc) {
+    const auto width = 8u << ((word >> 10) & 3);
+    if ((width == 64) != (op.bits == 64))
+      return native::Failure{pc, "reserved_crc_width"};
+    if (!features.crc) return native::Failure{pc, "requires_crc"};
+    // Only the data input can be X-sized. Accumulator and result are W.
+    op.source_bits = static_cast<std::uint8_t>(width);
+    op.bits = 32;
+  }
   if (form.feature == Requirement::kCssc && !features.cssc)
     return native::Failure{pc, "requires_cssc"};
   return op;
@@ -106,12 +120,7 @@ enum class ControlForm {
   kToExternalFlags
 };
 
-struct ControlPattern {
-  unsigned mask;
-  unsigned bits;
-  ControlForm form;
-};
-constexpr ControlPattern kControlPatterns[] = {
+constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0x7c000000, 0x14000000, ControlForm::kImmediateBranch},
     {0xffdffc1f, 0xd61f0000, ControlForm::kRegisterBranch},
     {0xfffffc1f, 0xd65f0000, ControlForm::kReturn},
@@ -131,47 +140,14 @@ constexpr unsigned ControlIndex(unsigned word) {
   return ((word >> 27) & 28) | ((word >> 24) & 3);
 }
 
-consteval auto ControlTable() {
-  struct Bucket {
-    std::array<std::uint8_t, std::size(kControlPatterns)> indices{};
-    unsigned count = 0;
-  };
-  std::array<Bucket, 32> buckets{};
-  static_assert(std::size(kControlPatterns) <= 256);
-  for (unsigned i = 0; i < std::size(kControlPatterns); ++i) {
-    const auto& p = kControlPatterns[i];
-    if ((p.bits & ~p.mask) || (p.mask & kControlMask) != kControlMask ||
-        (p.bits & kControlMask) != kControlBits)
-      throw "invalid control pattern";
-    for (unsigned j = 0; j < i; ++j) {
-      const auto& q = kControlPatterns[j];
-      if (((p.bits ^ q.bits) & p.mask & q.mask) == 0)
-        throw "overlapping control encodings";
-    }
-    for (unsigned key = 0; key < buckets.size(); ++key) {
-      if ((key & ControlIndex(p.mask)) != ControlIndex(p.bits)) continue;
-      auto& bucket = buckets[key];
-      bucket.indices[bucket.count++] = static_cast<std::uint8_t>(i);
-    }
-  }
-  return buckets;
-}
-
-ControlForm ClassifyControl(unsigned word) {
-  static constexpr auto table = ControlTable();
-  const auto& bucket = table[ControlIndex(word)];
-  for (unsigned i = 0; i < bucket.count; ++i) {
-    const auto& p = kControlPatterns[bucket.indices[i]];
-    if ((word & p.mask) == p.bits) return p.form;
-  }
-  return ControlForm::kInvalid;
-}
+using ControlTable =
+    EncodingTable<kControlMask, kControlBits, ControlIndex, kControlPatterns>;
 
 native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
   Operation op{Op::kNop,      (w >> 31) ? 64u : 32u, w & 31,
                (w >> 5) & 31, (w >> 16) & 31,        (w >> 10) & 31};
-  const auto form = ClassifyControl(w);
+  const auto form = ControlTable::Classify(w);
   switch (form) {
     case ControlForm::kNop:
       return op;
@@ -338,6 +314,248 @@ bool LogicalMask(Operation& op, unsigned word) {
   op.value = value;
   return true;
 }
+enum class IntegerForm {
+  kInvalid,
+  kAddress,
+  kBitfield,
+  kExtract,
+  kMoveWide,
+  kMinMax,
+  kAddImmediate,
+  kLogicalImmediate,
+  kRotateFlags,
+  kEvaluateFlags,
+  kAddExtended,
+  kAddShifted,
+  kLogicalShifted,
+  kProduct,
+  kAddCarry,
+  kCompare,
+  kSelect,
+  kRegisterData
+};
+constexpr unsigned IntegerIndex(unsigned word) { return (word >> 21) & 31; }
+constexpr Encoding<IntegerForm> kImmediatePatterns[] = {
+    {0x1f000000, 0x10000000, IntegerForm::kAddress},
+    {0x1f800000, 0x13000000, IntegerForm::kBitfield},
+    {0x7fa00000, 0x13800000, IntegerForm::kExtract},
+    {0x1f800000, 0x12800000, IntegerForm::kMoveWide},
+    {0x7ff00000, 0x11c00000, IntegerForm::kMinMax},
+    {0x1f800000, 0x11000000, IntegerForm::kAddImmediate},
+    {0x1f800000, 0x12000000, IntegerForm::kLogicalImmediate},
+};
+using ImmediateEncodings =
+    EncodingTable<0x1c000000, 0x10000000, IntegerIndex, kImmediatePatterns>;
+constexpr Encoding<IntegerForm> kRegisterPatterns[] = {
+    {0xffe07c10, 0xba000400, IntegerForm::kRotateFlags},
+    {0xffffbc1f, 0x3a00080d, IntegerForm::kEvaluateFlags},
+    {0x1fe00000, 0x0b200000, IntegerForm::kAddExtended},
+    {0x1f200000, 0x0b000000, IntegerForm::kAddShifted},
+    {0x1f000000, 0x0a000000, IntegerForm::kLogicalShifted},
+    {0x7f000000, 0x1b000000, IntegerForm::kProduct},
+    {0x1fe0fc00, 0x1a000000, IntegerForm::kAddCarry},
+    {0x3fe00410, 0x3a400000, IntegerForm::kCompare},
+    {0x3fe00800, 0x1a800000, IntegerForm::kSelect},
+    {0x3fe00000, 0x1ac00000, IntegerForm::kRegisterData},
+};
+using RegisterEncodings =
+    EncodingTable<0x0e000000, 0x0a000000, IntegerIndex, kRegisterPatterns>;
+
+native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
+                              IntegerForm encoding) {
+  auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
+  const unsigned bits = (w >> 31) ? 64 : 32;
+  const unsigned d = w & 31, n = (w >> 5) & 31, m = (w >> 16) & 31,
+                 a = (w >> 10) & 31;
+  const unsigned opc = (w >> 29) & 3;
+  Operation op{Op::kNop, bits, d, n, m, a};
+  switch (encoding) {
+    case IntegerForm::kAddress: {
+      Operation address{Op::kRelativeAddress, 64, d};
+      const auto imm = (((w >> 5) & 0x7ffffu) << 2) | opc;
+      address.distance = (w >> 31) ? 12 : 0;
+      address.displacement = SignedField(imm, 21) * (1 << address.distance);
+      return address;
+    }
+    case IntegerForm::kRotateFlags:
+    case IntegerForm::kEvaluateFlags: {
+      op.dst = kRegisters.zero;
+      op.flags = true;
+      if (!features.flagm && !features.flagm2) return fail("requires_flagm");
+      if (encoding == IntegerForm::kRotateFlags) {
+        op.op = Op::kRotateFlags;
+        op.distance = (w >> 15) & 63;
+        op.value = w & 15;
+      } else {
+        op.op = Op::kEvaluateFlags;
+        op.field.width = (w & 0x4000) ? 16 : 8;
+      }
+      return op;
+    }
+    case IntegerForm::kBitfield: {
+      const unsigned rotate = (w >> 16) & 63, last = (w >> 10) & 63;
+      if (opc == 3 || ((w >> 22) & 1) != (w >> 31) || rotate >= bits ||
+          last >= bits)
+        return fail("reserved_bitfield");
+      op.op = opc == 0   ? Op::kSignedField
+              : opc == 1 ? Op::kMergeField
+                         : Op::kUnsignedField;
+      // Normalize aliases to a single transfer between contiguous ranges.
+      const bool wraps = last < rotate;
+      op.field.source = static_cast<std::uint8_t>(wraps ? 0 : rotate);
+      op.field.destination =
+          static_cast<std::uint8_t>(wraps ? bits - rotate : 0);
+      op.field.width = static_cast<std::uint8_t>(last + 1 - op.field.source);
+      return op;
+    }
+    case IntegerForm::kExtract: {
+      const auto shift = (w >> 10) & 63;
+      if (((w >> 22) & 1) != (w >> 31) || shift >= bits)
+        return fail("reserved_extract");
+      op.op = Op::kExtractPair;
+      op.value = shift;
+      return op;
+    }
+    case IntegerForm::kMoveWide: {
+      const unsigned shift = ((w >> 21) & 3) * 16;
+      if (shift >= bits || opc == 1) return fail("reserved_move_wide");
+      op.op = opc == 3 ? Op::kInsert : Op::kConstant;
+      op.value = std::uint64_t{(w >> 5) & 0xffff} << shift;
+      op.distance = shift;
+      if (!opc) op.value = ~op.value;
+      if (bits == 32) op.value &= UINT32_MAX;
+      return op;
+    }
+    case IntegerForm::kMinMax: {
+      if (!features.cssc) return fail("requires_cssc");
+      constexpr Op choices[]{Op::kMaxSigned, Op::kMaxUnsigned, Op::kMinSigned,
+                             Op::kMinUnsigned};
+      const auto choice = (w >> 18) & 3;
+      op.op = choices[choice];
+      op.immediate = true;
+      op.value = (w >> 10) & 255;
+      if (!(choice & 1) && op.value >= 128) {
+        op.value |= ~std::uint64_t{255};
+        if (bits == 32) op.value &= UINT32_MAX;
+      }
+      return op;
+    }
+    case IntegerForm::kAddImmediate: {
+      op.op = (opc & 2) ? Op::kSub : Op::kAdd;
+      op.flags = opc & 1;
+      op.immediate = true;
+      op.value = ((w >> 10) & 4095) << ((w & (1u << 22)) ? 12 : 0);
+      if (n == 31 && d == 31 && !op.flags && bits == 64) {
+        op.displacement =
+            static_cast<std::int64_t>(op.value) * (op.op == Op::kSub ? -1 : 1);
+        op.op = Op::kAdjustStack;
+      } else if (n == 31 && d != 31 && bits == 64 && op.op == Op::kAdd &&
+                 !op.flags) {
+        op.op = Op::kStackAddress;
+        op.displacement = static_cast<std::int64_t>(op.value);
+      } else if (n == 31 || (d == 31 && !op.flags))
+        return fail("stack_pointer_operand");
+      return op;
+    }
+    case IntegerForm::kAddExtended: {
+      op.op = (opc & 2) ? Op::kSub : Op::kAdd;
+      op.flags = opc & 1;
+      if (n == 31 || (d == 31 && !op.flags))
+        return fail("stack_pointer_operand");
+      const auto option = (w >> 13) & 7;
+      op.distance = (w >> 10) & 7;
+      if (op.distance > 4) return fail("reserved_extend_shift");
+      const unsigned width = 8u << (option & 3);
+      op.right_extension = {
+          static_cast<std::uint8_t>(width > bits ? bits : width),
+          (option & 4) != 0};
+      return op;
+    }
+    case IntegerForm::kAddShifted:
+    case IntegerForm::kLogicalShifted: {
+      op.shift = static_cast<Shift>((w >> 22) & 3);
+      op.distance = (w >> 10) & 63;
+      if (op.distance >= bits) return fail("reserved_shift");
+      if (encoding == IntegerForm::kAddShifted) {
+        if (op.shift == Shift::kRotate) return fail("reserved_shift");
+        op.op = (opc & 2) ? Op::kSub : Op::kAdd;
+        op.flags = opc & 1;
+      } else {
+        constexpr Op ops[] = {Op::kAnd, Op::kAndNot, Op::kOr,  Op::kOrNot,
+                              Op::kXor, Op::kXorNot, Op::kAnd, Op::kAndNot};
+        op.op = ops[opc * 2 + ((w >> 21) & 1)];
+        op.flags = opc == 3;
+      }
+      return op;
+    }
+    case IntegerForm::kLogicalImmediate: {
+      if (!LogicalMask(op, w)) return fail("reserved_bitmask");
+      if (d == 31 && opc != 3) return fail("stack_pointer_operand");
+      constexpr Op ops[] = {Op::kAnd, Op::kOr, Op::kXor, Op::kAnd};
+      op.op = ops[opc];
+      op.flags = opc == 3;
+      return op;
+    }
+    case IntegerForm::kProduct: {
+      // op31 selects the product width and signedness. High products
+      // reserve the subtract bit and require the accumulator field to be 31.
+      enum class Product {
+        kLow,
+        kSignedLong,
+        kUnsignedLong,
+        kSignedHigh,
+        kUnsignedHigh,
+        kReserved
+      };
+      constexpr Product forms[]{Product::kLow,          Product::kSignedLong,
+                                Product::kSignedHigh,   Product::kReserved,
+                                Product::kReserved,     Product::kUnsignedLong,
+                                Product::kUnsignedHigh, Product::kReserved};
+      const auto form = forms[(w >> 21) & 7];
+      const bool subtract = w & 0x8000;
+      if (form == Product::kReserved || (bits == 32 && form != Product::kLow))
+        return fail("unknown_encoding");
+      if (form == Product::kSignedHigh || form == Product::kUnsignedHigh) {
+        if (subtract || a != 31) return fail("unknown_encoding");
+        op.op = form == Product::kSignedHigh ? Op::kSignedMultiplyHigh
+                                             : Op::kUnsignedMultiplyHigh;
+      } else {
+        op.op = subtract ? Op::kMultiplySub : Op::kMultiplyAdd;
+        if (form != Product::kLow)
+          op.left_extension =
+              op.right_extension = {32, form == Product::kSignedLong};
+      }
+      return op;
+    }
+    case IntegerForm::kAddCarry: {
+      op.op = (opc & 2) ? Op::kSubCarry : Op::kAddCarry;
+      op.flags = opc & 1;
+      return op;
+    }
+    case IntegerForm::kCompare: {
+      op.op = (opc & 2) ? Op::kCompareSub : Op::kCompareAdd;
+      op.flags = true;
+      op.dst = kRegisters.zero;  // Low bits are flags, never a register write.
+      op.fallback_flags = w & 15;
+      op.condition = (w >> 12) & 15;
+      op.immediate = w & 0x800;
+      if (op.immediate) op.value = m;
+      return op;
+    }
+    case IntegerForm::kSelect: {
+      constexpr Op selects[]{Op::kSelect, Op::kSelectIncrement,
+                             Op::kSelectInvert, Op::kSelectNegate};
+      op.op = selects[((w >> 29) & 2) | ((w >> 10) & 1)];
+      op.condition = (w >> 12) & 15;
+      return op;
+    }
+    case IntegerForm::kRegisterData:
+      return DecodeRegisterData(w, op, pc, features);
+    case IntegerForm::kInvalid:
+      break;
+  }
+  return fail("unknown_encoding");
+}
 }  // namespace
 
 std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
@@ -354,7 +572,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kSpeculationBarrier = 128,
     kFp16 = 256,
     kFrintts = 512,
-    kHbc = 1024
+    kHbc = 1024,
+    kCrc = 2048
   };
   struct Extension {
     std::string_view name;
@@ -370,7 +589,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"sb", kSpeculationBarrier},
                                       {"fp16", kFp16},
                                       {"frintts", kFrintts},
-                                      {"hbc", kHbc}};
+                                      {"hbc", kHbc},
+                                      {"crc", kCrc}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
@@ -385,12 +605,19 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
   }
   return native::Decoder{
       [](std::uint32_t word, std::size_t at, std::uint64_t bits) {
-        return Decode(
-            word, at,
-            {bool(bits & kCssc), bool(bits & kFlagM), bool(bits & kFlagM2),
-             bool(bits & kLor), bool(bits & kRcpc), bool(bits & kRcpc2),
-             bool(bits & kLse), bool(bits & kSpeculationBarrier),
-             bool(bits & kFp16), bool(bits & kFrintts), bool(bits & kHbc)});
+        return Decode(word, at,
+                      {.cssc = bool(bits & kCssc),
+                       .flagm = bool(bits & kFlagM),
+                       .flagm2 = bool(bits & kFlagM2),
+                       .lor = bool(bits & kLor),
+                       .rcpc = bool(bits & kRcpc),
+                       .rcpc2 = bool(bits & kRcpc2),
+                       .lse = bool(bits & kLse),
+                       .speculation_barrier = bool(bits & kSpeculationBarrier),
+                       .fp16 = bool(bits & kFp16),
+                       .frintts = bool(bits & kFrintts),
+                       .hbc = bool(bits & kHbc),
+                       .crc = bool(bits & kCrc)});
       },
       mask};
 }
@@ -398,18 +625,14 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
 native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
   if (pc % 4) return fail("unaligned_pc");
-  if ((w & kControlMask) == kControlBits) return DecodeControl(w, pc, features);
+  if (ControlTable::Matches(w)) return DecodeControl(w, pc, features);
+  if (ImmediateEncodings::Matches(w))
+    return DecodeInteger(w, pc, features, ImmediateEncodings::Classify(w));
+  if (RegisterEncodings::Matches(w))
+    return DecodeInteger(w, pc, features, RegisterEncodings::Classify(w));
   const unsigned bits = (w >> 31) ? 64 : 32;
   const unsigned d = w & 31, n = (w >> 5) & 31, m = (w >> 16) & 31,
                  a = (w >> 10) & 31;
-  const unsigned opc = (w >> 29) & 3;
-  if ((w & 0x1f000000) == 0x10000000) {
-    Operation address{Op::kRelativeAddress, 64, d};
-    const auto imm = (((w >> 5) & 0x7ffffu) << 2) | opc;
-    address.distance = (w >> 31) ? 12 : 0;
-    address.displacement = SignedField(imm, 21) * (1 << address.distance);
-    return address;
-  }
   if ((w & 0x3b000000) == 0x18000000) {
     const bool vector = w & (1u << 26);
     const auto kind = w >> 30;
@@ -669,177 +892,7 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   if ((w & 0x3b000000) == 0x39000000 || (w & 0x3b200000) == 0x38000000 ||
       (w & 0x3b200c00) == 0x38200800)
     return DecodeMemory(op, w, pc, false);
-  const bool rotate_flags = (w & 0xffe07c10) == 0xba000400;
-  const bool evaluate_flags = (w & 0xffffbc1f) == 0x3a00080d;
-  if (rotate_flags || evaluate_flags) {
-    op.dst = kRegisters.zero;
-    op.flags = true;
-    if (!features.flagm && !features.flagm2) return fail("requires_flagm");
-    if (rotate_flags) {
-      op.op = Op::kRotateFlags;
-      op.distance = (w >> 15) & 63;
-      op.value = w & 15;
-    } else {
-      op.op = Op::kEvaluateFlags;
-      op.field.width = (w & 0x4000) ? 16 : 8;
-    }
-    return op;
-  }
-  if ((w & 0x1f800000) == 0x13000000) {
-    const unsigned rotate = (w >> 16) & 63, last = (w >> 10) & 63;
-    if (opc == 3 || ((w >> 22) & 1) != (w >> 31) || rotate >= bits ||
-        last >= bits)
-      return fail("reserved_bitfield");
-    op.op = opc == 0   ? Op::kSignedField
-            : opc == 1 ? Op::kMergeField
-                       : Op::kUnsignedField;
-    // Normalize aliases to a single transfer between contiguous ranges.
-    const bool wraps = last < rotate;
-    op.field.source = static_cast<std::uint8_t>(wraps ? 0 : rotate);
-    op.field.destination = static_cast<std::uint8_t>(wraps ? bits - rotate : 0);
-    op.field.width = static_cast<std::uint8_t>(last + 1 - op.field.source);
-    return op;
-  }
-  if ((w & 0x7fa00000) == 0x13800000) {
-    const auto shift = (w >> 10) & 63;
-    if (((w >> 22) & 1) != (w >> 31) || shift >= bits)
-      return fail("reserved_extract");
-    op.op = Op::kExtractPair;
-    op.value = shift;
-    return op;
-  }
-  if ((w & 0x1f800000) == 0x12800000) {
-    const unsigned shift = ((w >> 21) & 3) * 16;
-    if (shift >= bits || opc == 1) return fail("reserved_move_wide");
-    op.op = opc == 3 ? Op::kInsert : Op::kConstant;
-    op.value = std::uint64_t{(w >> 5) & 0xffff} << shift;
-    op.distance = shift;
-    if (!opc) op.value = ~op.value;
-    if (bits == 32) op.value &= UINT32_MAX;
-    return op;
-  }
-  if ((w & 0x7ff00000) == 0x11c00000) {
-    if (!features.cssc) return fail("requires_cssc");
-    constexpr Op choices[]{Op::kMaxSigned, Op::kMaxUnsigned, Op::kMinSigned,
-                           Op::kMinUnsigned};
-    const auto choice = (w >> 18) & 3;
-    op.op = choices[choice];
-    op.immediate = true;
-    op.value = (w >> 10) & 255;
-    if (!(choice & 1) && op.value >= 128) {
-      op.value |= ~std::uint64_t{255};
-      if (bits == 32) op.value &= UINT32_MAX;
-    }
-    return op;
-  }
-  if ((w & 0x1f800000) == 0x11000000) {
-    op.op = (opc & 2) ? Op::kSub : Op::kAdd;
-    op.flags = opc & 1;
-    op.immediate = true;
-    op.value = ((w >> 10) & 4095) << ((w & (1u << 22)) ? 12 : 0);
-    if (n == 31 && d == 31 && !op.flags && bits == 64) {
-      op.displacement =
-          static_cast<std::int64_t>(op.value) * (op.op == Op::kSub ? -1 : 1);
-      op.op = Op::kAdjustStack;
-    } else if (n == 31 && d != 31 && bits == 64 && op.op == Op::kAdd &&
-               !op.flags) {
-      op.op = Op::kStackAddress;
-      op.displacement = static_cast<std::int64_t>(op.value);
-    } else if (n == 31 || (d == 31 && !op.flags))
-      return fail("stack_pointer_operand");
-    return op;
-  }
-  if ((w & 0x1fe00000) == 0x0b200000) {
-    op.op = (opc & 2) ? Op::kSub : Op::kAdd;
-    op.flags = opc & 1;
-    if (n == 31 || (d == 31 && !op.flags)) return fail("stack_pointer_operand");
-    const auto option = (w >> 13) & 7;
-    op.distance = (w >> 10) & 7;
-    if (op.distance > 4) return fail("reserved_extend_shift");
-    const unsigned width = 8u << (option & 3);
-    op.right_extension = {
-        static_cast<std::uint8_t>(width > bits ? bits : width),
-        (option & 4) != 0};
-    return op;
-  }
-  if ((w & 0x1f200000) == 0x0b000000 || (w & 0x1f000000) == 0x0a000000) {
-    op.shift = static_cast<Shift>((w >> 22) & 3);
-    op.distance = (w >> 10) & 63;
-    if (op.distance >= bits) return fail("reserved_shift");
-    if (w & (1u << 24)) {
-      if (op.shift == Shift::kRotate) return fail("reserved_shift");
-      op.op = (opc & 2) ? Op::kSub : Op::kAdd;
-      op.flags = opc & 1;
-    } else {
-      constexpr Op ops[] = {Op::kAnd, Op::kAndNot, Op::kOr,  Op::kOrNot,
-                            Op::kXor, Op::kXorNot, Op::kAnd, Op::kAndNot};
-      op.op = ops[opc * 2 + ((w >> 21) & 1)];
-      op.flags = opc == 3;
-    }
-    return op;
-  }
-  if ((w & 0x1f800000) == 0x12000000) {
-    if (!LogicalMask(op, w)) return fail("reserved_bitmask");
-    if (d == 31 && opc != 3) return fail("stack_pointer_operand");
-    constexpr Op ops[] = {Op::kAnd, Op::kOr, Op::kXor, Op::kAnd};
-    op.op = ops[opc];
-    op.flags = opc == 3;
-    return op;
-  }
-  if ((w & 0x7f000000) == 0x1b000000) {
-    // op31 selects the product width and signedness. High products
-    // reserve the subtract bit and require the accumulator field to be 31.
-    enum class Product {
-      kLow,
-      kSignedLong,
-      kUnsignedLong,
-      kSignedHigh,
-      kUnsignedHigh,
-      kReserved
-    };
-    constexpr Product forms[]{Product::kLow,          Product::kSignedLong,
-                              Product::kSignedHigh,   Product::kReserved,
-                              Product::kReserved,     Product::kUnsignedLong,
-                              Product::kUnsignedHigh, Product::kReserved};
-    const auto form = forms[(w >> 21) & 7];
-    const bool subtract = w & 0x8000;
-    if (form == Product::kReserved || (bits == 32 && form != Product::kLow))
-      return fail("unknown_encoding");
-    if (form == Product::kSignedHigh || form == Product::kUnsignedHigh) {
-      if (subtract || a != 31) return fail("unknown_encoding");
-      op.op = form == Product::kSignedHigh ? Op::kSignedMultiplyHigh
-                                           : Op::kUnsignedMultiplyHigh;
-    } else {
-      op.op = subtract ? Op::kMultiplySub : Op::kMultiplyAdd;
-      if (form != Product::kLow)
-        op.left_extension =
-            op.right_extension = {32, form == Product::kSignedLong};
-    }
-    return op;
-  }
-  if ((w & 0x1fe0fc00) == 0x1a000000) {
-    op.op = (opc & 2) ? Op::kSubCarry : Op::kAddCarry;
-    op.flags = opc & 1;
-    return op;
-  }
-  if ((w & 0x3fe00410) == 0x3a400000) {
-    op.op = (opc & 2) ? Op::kCompareSub : Op::kCompareAdd;
-    op.flags = true;
-    op.dst = kRegisters.zero;  // Low bits are flags, never a register write.
-    op.fallback_flags = w & 15;
-    op.condition = (w >> 12) & 15;
-    op.immediate = w & 0x800;
-    if (op.immediate) op.value = m;
-    return op;
-  }
-  if ((w & 0x3fe00800) == 0x1a800000) {
-    constexpr Op selects[]{Op::kSelect, Op::kSelectIncrement, Op::kSelectInvert,
-                           Op::kSelectNegate};
-    op.op = selects[((w >> 29) & 2) | ((w >> 10) & 1)];
-    op.condition = (w >> 12) & 15;
-    return op;
-  }
-  return DecodeRegisterData(w, op, pc, features);
+  return fail("unknown_encoding");
 }
 
 native::Decoded Baseline(std::uint32_t word, std::size_t offset) {

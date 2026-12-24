@@ -458,6 +458,11 @@ string Expression(const Operation& o, const string& left, const string& right) {
       return "ctz(" + left + ")";
     case Op::kClz:
       return "clz(" + left + ")";
+    case Op::kCrc32:
+    case Op::kCrc32Castagnoli:
+      return binary(
+          string(o.op == Op::kCrc32 ? "crc32_update" : "crc32c_update") + "<" +
+          to_string(o.source_bits) + ">");
     case Op::kRbit:
       return "reverse_bits(" + left + ")";
     case Op::kReverse16:
@@ -665,7 +670,10 @@ string Assignment(const Operation& o) {
   };
   const auto left = operand(o.left, o.left_extension);
   auto right = o.immediate ? Constant(o.value, o.bits)
-                           : operand(o.right, o.right_extension);
+               : (o.op == Op::kCrc32 || o.op == Op::kCrc32Castagnoli) &&
+                       o.source_bits == 64
+                   ? Reg(o.right, 64)
+                   : operand(o.right, o.right_extension);
   if (o.right_extension.width && o.distance) {
     right = "(" + right + " << " + to_string(o.distance) + ")";
   } else if (!o.immediate && o.distance && o.op != Op::kInsert &&
