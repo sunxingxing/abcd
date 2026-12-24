@@ -34,31 +34,37 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
     return {};
   const auto root = static_cast<std::size_t>(entry - base);
   using artifact::Evidence;
+  struct Edge {
+    std::size_t target;
+    bool tail;
+    bool indirect;
+  };
   struct Extent {
-    Evidence evidence;
     std::size_t size = 0;
+    bool contiguous = false;
+    std::vector<Edge> edges{};
+    std::optional<Evidence> evidence{};
   };
   std::map<std::size_t, Extent> extents;
   std::vector<std::size_t> seeds;
-  auto seed = [&](std::size_t at, Evidence evidence) {
-    auto [it, fresh] = extents.emplace(at, Extent{evidence});
-    if (fresh)
-      seeds.push_back(at);
-    else if (it->second.evidence == Evidence::kRegisterCall &&
-             evidence == Evidence::kDirectCall)
-      it->second.evidence = evidence;
+  auto seed = [&](std::size_t at) {
+    const auto [it, fresh] = extents.try_emplace(at);
+    if (!fresh) return;
+    seeds.push_back(at);
+    if (it == extents.begin()) return;
+    auto& [before, previous] = *std::prev(it);
+    // The new entry can change only its immediate predecessor's upper
+    // boundary. Zero size also marks a queued entry, coalescing splits.
+    if (previous.size > at - before) {
+      previous.size = 0;
+      seeds.push_back(before);
+    }
   };
-  seed(root, Evidence::kEntry);
+  seed(root);
   while (!seeds.empty()) {
     const auto start = seeds.back();
     seeds.pop_back();
     const auto current = extents.find(start);
-    if (current != extents.begin()) {
-      const auto& [before, extent] = *std::prev(current);
-      if (extent.size > start - before) return {};
-    }
-    // A known entry bounds this walk. A later call can still invalidate
-    // the partition by discovering an entry inside an already visited body.
     const auto next = std::next(current);
     const auto limit = next == extents.end() ? code.size() : next->first;
     const auto body = code.subspan(start, (limit - start) / 4 * 4);
@@ -74,42 +80,68 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
     if (flow.has_register_targets &&
         detail::ProveRegisterTargets(flow, address, anchor, body, machine))
       return {};
-    // Never treat a jump outside the candidate as evidence of a new
-    // function, or count holes between reachable blocks as instructions.
-    if (!flow.has_exit || flow.graph.extent() != flow.instructions) return {};
+    if (!flow.has_exit) return {};
+    auto& extent = current->second;
+    extent.size = flow.graph.extent() * 4;
+    extent.contiguous = flow.graph.extent() == flow.instructions;
+    extent.edges.clear();
     for (const auto i : flow.calls) {
       const auto& point = flow.graph[i];
       const auto& call = *point.operation;
-      if (call.op != Op::kCall) return {};
+      std::size_t target;
       if (call.register_target) {
         if (!point.target_observed || call.value < base ||
             call.value - base >= code.size())
           return {};
-        seed(static_cast<std::size_t>(call.value - base),
-             Evidence::kRegisterCall);
+        target = static_cast<std::size_t>(call.value - base);
       } else {
         const auto at = start + i * 4;
         const auto d = call.displacement;
         const auto magnitude = d < 0 ? 0 - std::uint64_t(d) : std::uint64_t(d);
         if (d % 4 || (d < 0 ? magnitude > at : magnitude >= code.size() - at))
           return {};
-        seed(static_cast<std::size_t>(d < 0 ? at - magnitude : at + magnitude),
-             Evidence::kDirectCall);
+        target =
+            static_cast<std::size_t>(d < 0 ? at - magnitude : at + magnitude);
+      }
+      if (call.op == Op::kCall)
+        seed(target);
+      else if (call.op != Op::kTailCall)
+        return {};
+      extent.edges.push_back(
+          {target, call.op == Op::kTailCall, call.register_target});
+    }
+  }
+  // Rebuild evidence from final edges only. A provisional call removed by
+  // a split, a tail transfer or a disconnected cycle cannot justify a seed.
+  extents.at(root).evidence = Evidence::kEntry;
+  seeds.push_back(root);
+  while (!seeds.empty()) {
+    const auto start = seeds.back();
+    seeds.pop_back();
+    const auto& extent = extents.at(start);
+    if (!extent.contiguous || !extent.size) return {};
+    for (const auto& edge : extent.edges) {
+      const auto dest = extents.find(edge.target);
+      if (dest == extents.end()) return {};
+      if (edge.tail) continue;
+      auto& evidence = dest->second.evidence;
+      if (!evidence) {
+        evidence =
+            edge.indirect ? Evidence::kRegisterCall : Evidence::kDirectCall;
+        seeds.push_back(edge.target);
+      } else if (!edge.indirect && *evidence == Evidence::kRegisterCall) {
+        evidence = Evidence::kDirectCall;
       }
     }
-    const auto after = std::next(current);
-    const auto length = flow.instructions * 4;
-    if (after != extents.end() && length > after->first - start) return {};
-    current->second.size = length;
   }
   std::vector<artifact::Function> functions;
   functions.reserve(extents.size());
   for (const auto& [at, extent] : extents) {
-    const auto [evidence, size] = extent;
+    if (!extent.evidence) return {};
     functions.push_back({artifact::VirtualAddress{base + at},
-                         evidence,
+                         *extent.evidence,
                          {},
-                         code.subspan(at, size),
+                         code.subspan(at, extent.size),
                          {}});
   }
   return functions;

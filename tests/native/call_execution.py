@@ -481,6 +481,50 @@ ret
     print("PIE entry differential:",prefix,"interpreter, sectionless, rebasing and relocation checks")
 
 
+def tail_entry_ranges(big):
+    prefix = "tails-be" if big else "tails-le"
+    order = ">" if big else "<"
+    def function(name, body):
+        return f".balign 32\n.type {name},%function\n{name}:\n{body}\n.size {name},.-{name}\n"
+    def caller(body):
+        return "str x30,[sp,#-16]!\n"+body+"\nldr x30,[sp],#16\nret"
+    def build(tag,program,valid=True):
+        name = prefix+"-"+tag
+        (cli.root/"tails.S").write_text(".text\n.global _start\n"+program)
+        cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
+                 "-c","tails.S","-o","tails.o")
+        link = ["aarch64-linux-gnu-ld","-EB" if big else "-EL","--no-eh-frame-hdr","-o",name,"tails.o"]
+        if valid:
+            cli.call(*link)
+            rows = cli.export(name,name+"-symbols")
+            expected = [(r["va"],r["size"],(cli.root/(name+"-symbols")/r["source"]).read_bytes()) for r in rows]
+            assert sum(b"return function_" in text for _,_,text in expected)>=2,expected
+        cli.call(*link,"-s")
+        raw = (cli.root/name).read_bytes()
+        for suffix,image in (("-sections",raw),("-bare",without_sections(raw,order))):
+            (cli.root/name).write_bytes(image)
+            if not valid:
+                assert not cli.export(name,name+suffix,3)
+                continue
+            rows = cli.export(name,name+suffix)
+            actual = [(r["va"],r["size"],(cli.root/(name+suffix)/r["source"]).read_bytes()) for r in rows]
+            assert actual==expected,(actual,expected)
+
+    shared = function("shared","add x0,x0,#3\nret")
+    witness = function("witness",caller("bl shared"))
+    left = function("left","add x0,x0,#1\nb shared")
+    right = function("right","adr x9,shared\nbr x9")
+    for tag,sequence in (("early","bl left\nbl right\nbl witness"),
+                         ("late","bl witness\nbl left\nbl right")):
+        root = function("_start",caller(sequence))
+        build(tag,root+witness+left+right+shared)
+    build("backward",shared+left+right+witness+root)
+    build("interior",shared+left.replace("b shared","b shared+4")+right+witness+root,False)
+    build("orphan",function("_start","b ghost")+function("ghost",caller("bl ghost")),False)
+    build("same",function("_start","str x30,[sp,#-16]!\nbl shared\nbl left\nldr x30,[sp],#16\nb shared")+shared+left)
+    print("Tail entry differential:",prefix,"early, late, backward, same caller and rejected evidence")
+
+
 def register_entry_ranges(big):
     prefix = "reg-entry-be" if big else "reg-entry-le"
     program = """.text
@@ -1223,6 +1267,8 @@ if __name__ == "__main__":
         cli.root = Path(work)
         pie_entry_ranges(False)
         pie_entry_ranges(True)
+        tail_entry_ranges(False)
+        tail_entry_ranges(True)
         register_entry_ranges(False)
         register_entry_ranges(True)
         entry_ranges(False)
