@@ -73,7 +73,6 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
   sparse.graph.Compact(dense, sparse.calls);
   auto& points = dense.graph;
   const bool multiple = entries.size() > 1;
-  std::uint32_t indices = 0;
   CleanupComponents groups(multiple ? points.size() : 0);
   for (std::size_t i = 0; i < points.size(); ++i) {
     auto& point = points[i];
@@ -94,10 +93,7 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
     // The ABI validates all cleanup accesses as frame-local, including
     // those encoded with a general base rather than SP.
     if (op.op == Op::kLoad) plan.reads_stack = true;
-    if (!multiple) {
-      indices |= MemoryIndexMask(op);
-      continue;
-    }
+    if (!multiple) continue;
     const auto path = LocalPath(op.op);
     if (ir::HasTaken(path)) groups.Connect(i, point.target);
     if (ir::HasNext(path)) groups.Connect(i, i + 1);
@@ -121,7 +117,8 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
     auto& path = create(first, 1);
     path.instructions = sparse.instructions;
     path.leaders = sparse.leaders;
-    path.stack_indices = indices;
+    path.stack_indices = sparse.stack_indices;
+    path.indirect_memory = sparse.indirect_memory;
     path.resume = points[dense.calls.front()].operation->value;
     for (auto site : dense.calls)
       if (bind(points[site]) != path.resume) return false;
@@ -191,7 +188,7 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
       region.bound = true;
     }
     if (!path.leaders || point.leader || !i) point.leader = path.leaders++;
-    path.stack_indices |= MemoryIndexMask(*point.operation);
+    ObserveMemory(path, *point.operation);
     local[i] = path.graph.size();
     path.graph.push_back(std::move(point));
   }

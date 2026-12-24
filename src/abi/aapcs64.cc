@@ -99,7 +99,8 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
   state.dirty |= std::uint64_t{1} << roles.link;
   if (path.first_machine >= path.graph.size()) return false;
   auto rows = path.FrameRows();
-  const auto reads = native::ProveCleanupReads(path, roles);
+  const auto reads =
+      native::ProveCleanupReads(path, roles, {state.offset, frame_origin});
   struct LandingState {
     State frame;
     std::uint32_t defined;
@@ -137,7 +138,14 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
     if (!op.GeneralData() || op.element_bits ||
         op.left_view != native::RegisterView::kGeneral)
       return "cleanup_register_view";
+    const auto base =
+        op.AccessesMemory() && !op.memory.stack
+            ? reads.At(index, native::RegisterFacts::Purpose::kFrameBase)
+            : std::nullopt;
     switch (op.op) {
+      case Op::kStackAddress:
+        if (!define(op.dst)) return "cleanup_destination";
+        break;
       case Op::kResume:
       case Op::kNop:
       case Op::kBranch:
@@ -156,7 +164,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
         return available(op.left) ? std::string_view{} : "cleanup_condition";
       case Op::kLoad:
       case Op::kStore:
-        if ((!op.memory.stack && (op.left != roles.frame || !frame_origin)) ||
+        if ((!op.memory.stack && (!available(op.left) || !base)) ||
             (op.memory.mode != native::AddressMode::kOffset &&
              op.memory.mode != native::AddressMode::kRegisterOffset) ||
             (op.memory.Indexed() && !available(op.right)) ||
@@ -191,7 +199,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
     // Do not rewrite a general-base access to SP. Its tag check and
     // fault behavior belong to the instruction, not the proof.
     auto failure = Transfer(op, roles, current.frame, &local, order, offset,
-                            frame_origin, true);
+                            base, true);
     if (!local) return "cleanup_escape";
     return failure;
   };

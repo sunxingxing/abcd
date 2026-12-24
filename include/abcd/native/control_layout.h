@@ -73,6 +73,7 @@ struct CleanupPath {
   bool has_backward_edge;
   // Physical index operands only. A shared landing has its own SSA entry.
   std::uint32_t stack_indices = 0;
+  bool indirect_memory = false;
   ControlLayout layout;
 
   auto FrameRows() const {

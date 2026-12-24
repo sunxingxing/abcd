@@ -53,8 +53,12 @@ struct CallDomain {
 };
 RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                                  std::optional<CallDomain> calls = {});
+struct FrameEntry {
+  std::int64_t stack_offset = 0;
+  std::optional<std::uint64_t> frame_origin;
+};
 RegisterFacts ProveCleanupReads(const CleanupPath& path,
-                                const RegisterRoles& roles);
+                                const RegisterRoles& roles, FrameEntry entry);
 struct FunctionBase {
   std::size_t index;
 };
@@ -66,9 +70,14 @@ std::optional<Failure> DecodeFlow(
     std::span<const artifact::DataRange> embedded_data = {});
 
 namespace detail {
-inline std::uint32_t MemoryIndexMask(const Operation& op) {
-  return op.memory.Indexed() && op.right < 32 ? std::uint32_t{1} << op.right
-                                              : 0;
+template <class Projection>
+void ObserveMemory(Projection& flow, const Operation& op) {
+  if (op.memory.stack) {
+    if (op.memory.Indexed() && op.right < 32)
+      flow.stack_indices |= std::uint32_t{1} << op.right;
+  } else if (op.AccessesMemory() && op.memory.mode != AddressMode::kLiteral) {
+    flow.indirect_memory = true;
+  }
 }
 template <class Graph>
 std::optional<Failure> ProveRegisterTargets(FlowStorage<Graph>& flow,
