@@ -36,6 +36,9 @@ enum class VectorForm {
   kFloatZeroMask,
   kFloatSign,
   kFloatRoot,
+  kFloatEstimate,
+  kFloatExponent,
+  kUnsignedEstimate,
   kFloatRound,
   kFloatInteger,
   kFloatConvert,
@@ -81,6 +84,11 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0x9f3fcc00, 0x0e208800, VectorForm::kIntegerMisc},
     {0x9fbffc00, 0x0ea0f800, VectorForm::kFloatSign},
     {0x9ffffc00, 0x0ef8f800, VectorForm::kFloatSign},
+    {0x8fbffc00, 0x0ea1d800, VectorForm::kFloatEstimate},
+    {0x8ffffc00, 0x0ef9d800, VectorForm::kFloatEstimate},
+    {0xffbffc00, 0x5ea1f800, VectorForm::kFloatExponent},
+    {0xfffffc00, 0x5ef9f800, VectorForm::kFloatExponent},
+    {0x9ffffc00, 0x0ea1c800, VectorForm::kUnsignedEstimate},
     {0xbfbffc00, 0x2ea1f800, VectorForm::kFloatRoot},
     {0xbffffc00, 0x2ef9f800, VectorForm::kFloatRoot},
     {0xbf3fec00, 0x0e216800, VectorForm::kFloatConvert},
@@ -837,14 +845,27 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     op.right = (w >> 16) & 31;
     return RoundedProduct(op, w & (1u << 11), pc, features);
   }
-  if (form == VectorForm::kFloatSign || form == VectorForm::kFloatRoot ||
-      form == VectorForm::kFloatInteger || form == VectorForm::kFloatRound ||
+  if (form == VectorForm::kUnsignedEstimate) {
+    op.element_bits = 32;
+    op.op = u ? Op::kUnsignedReciprocalSquareRootEstimate
+              : Op::kUnsignedReciprocalEstimate;
+    return op;
+  }
+  if (form == VectorForm::kFloatEstimate ||
+      form == VectorForm::kFloatExponent || form == VectorForm::kFloatSign ||
+      form == VectorForm::kFloatRoot || form == VectorForm::kFloatInteger ||
+      form == VectorForm::kFloatRound ||
       form == VectorForm::kFloatLimitedRound) {
     const bool half = w & (1u << 19);
     op.element_bits = half ? 16 : (w & (1u << 22)) ? 64 : 32;
     if (!q && op.element_bits == 64) return unknown;
-    if (form == VectorForm::kFloatInteger) {
-      if (scalar) op.bits = op.element_bits;
+    if (scalar) op.bits = op.element_bits;
+    if (form == VectorForm::kFloatEstimate) {
+      op.op = u ? Op::kFloatReciprocalSquareRootEstimate
+                : Op::kFloatReciprocalEstimate;
+    } else if (form == VectorForm::kFloatExponent) {
+      op.op = Op::kFloatReciprocalExponent;
+    } else if (form == VectorForm::kFloatInteger) {
       const unsigned code = (w >> 12) & 15;
       const auto rounding = code == 12
                                 ? native::Rounding::kNearestAway

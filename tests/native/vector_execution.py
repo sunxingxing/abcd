@@ -229,6 +229,9 @@ def shifts_and_copies():
 def floating_binary_and_masks(shapes):
     for shape in shapes:
         dst, a, b = [f"{shape}{i}" if len(shape) == 1 else f"v{i}.{shape}" for i in range(3)]
+        for opcode in ("frecpe","frsqrte") + (("frecpx",) if len(shape)==1 else ()):
+            for src in (a,dst):
+                yield f"{opcode} {dst},{src}"
         for opcode in ("fcmeq", "fcmge", "fcmgt", "facge", "facgt", "fmulx", "fabd",
                        "frecps", "frsqrts"):
             for left, right in ((a,b), (dst,a), (a,dst)):
@@ -292,6 +295,106 @@ def tables_and_constants():
             yield f"fmov v0.{shape},#{value}"
 
 
+def estimate_boundaries():
+    # Exercise the decompiled bodies separately so exhaustive half inputs
+    # do not inflate the matrix for every unrelated SIMD instruction.
+    cases = [("frecpe h0,h1", 65536), ("frsqrte h0,h1", 65536),
+             ("frecpx h0,h1", 65536), ("urecpe v0.2s,v1.2s", 1024),
+             ("ursqrte v0.2s,v1.2s", 1024)]
+    bodies = "".join(cli.function(f"estimate{i}", op+"\nret")
+                     for i,(op,_) in enumerate(cases))
+    cli.assemble("estimate", bodies, "armv8.2-a+fp16")
+    rows = cli.export("estimate.o","estimate-src",profile="arm64+fp16")
+    assert [r["symbol"] for r in rows] == [f"estimate{i}" for i in range(len(cases))]
+    cpp = """
+#include <array>
+#include <cstdio>
+#include "abcd/native/vector.h"
+#include "abcd/arm64/floating.h"
+using u64=unsigned long long;
+struct RegisterState {
+    std::array<std::array<u64,2>,32> vectors{};
+    u64 fpcr=0, fpsr=0;
+    void fp_trap(unsigned reason) {throw reason;}
+};
+"""
+    cpp += "\n".join((cli.root/"estimate-src"/r["source"]).read_text() for r in rows)
+    cpp += "\nvoid (*run[])(RegisterState&)={" + ",".join(r["id"] for r in rows) + "};\n"
+    cpp += """
+int main() {
+    unsigned input[3];
+    while (std::fread(input,4,3,stdin)==3) {
+        RegisterState s;
+        s.fpcr=input[1];
+        s.vectors[1][0]=input[2];
+        run[input[0]](s);
+        std::fwrite(s.vectors[0].data(),8,1,stdout);
+        std::fwrite(&s.fpsr,8,1,stdout);
+    }
+}
+"""
+    records = bytearray()
+    for i,(_,count) in enumerate(cases):
+        for control in ((0, 1<<22, 2<<22, 3<<22, (1<<19)|(1<<25)) if count==65536 else (0,)):
+            for n in range(count):
+                value = n if count==65536 else ((n>>1)<<23) | ((n&1)*0x7fffff)
+                records.extend(struct.pack("<III",i,control,value))
+    (cli.root/"estimate-input").write_bytes(records)
+    (cli.root/"estimate-host.cc").write_text(cpp)
+    include = Path(__file__).resolve().parents[2]/"include"
+    cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-I",str(include),
+             "-c","estimate-host.cc","-o","estimate-host.o")
+    cli.call(sys.argv[2],"estimate-host.o","-o","estimate-host")
+    with (cli.root/"estimate-input").open("rb") as data:
+        actual = subprocess.check_output([cli.root/"estimate-host"],stdin=data,cwd=cli.root)
+    guest = """.text
+.global _start
+_start:
+adr x20, functions
+ldr x21, =inputs
+ldr x22, =results
+mov x23,x22
+1:
+ldp w0,w1,[x21],#8
+ldr s1,[x21],#4
+msr fpcr,x1
+msr fpsr,xzr
+ldr x2,[x20,x0,lsl #3]
+blr x2
+mrs x3,fpsr
+str d0,[x23],#8
+str x3,[x23],#8
+cmp x21,x22
+b.lo 1b
+mov x0,#1
+mov x1,x22
+sub x2,x23,x22
+mov x8,#64
+svc #0
+mov x0,#0
+mov x8,#93
+svc #0
+.ltorg
+.balign 16
+functions:
+"""
+    guest += "".join(f".quad estimate{i}\n" for i in range(len(cases)))
+    # The input end must match the first output byte exactly.
+    guest += '.data\ninputs:\n.incbin "estimate-input"\nresults:\n'
+    guest += f".skip {len(records)//12*16}\n"
+    cli.assemble("estimate-guest",guest)
+    cli.call("aarch64-linux-gnu-ld","-o","estimate-guest","estimate-guest.o","estimate.o")
+    expected = subprocess.check_output(["qemu-aarch64","-cpu","max","estimate-guest"],cwd=cli.root)
+    assert len(expected)==len(actual)==len(records)//12*16
+    if actual!=expected:
+        pos = next(i for i in range(len(actual)) if actual[i]!=expected[i])//16
+        i,control,value = struct.unpack_from("<III",records,pos*12)
+        raise AssertionError((cases[i][0],hex(control),hex(value),
+                              struct.unpack_from("<QQ",expected,pos*16),
+                              struct.unpack_from("<QQ",actual,pos*16)))
+    print("Estimate differential:",len(records)//12,"executions")
+
+
 def compare():
     forms = list(tables_and_constants()) + list(operations()) + list(shifts_and_copies()) + list(floating_operations(("2s","4s","2d")))
     forms.extend(indexed_integer())
@@ -308,6 +411,10 @@ def compare():
                 forms.append(f"fcvtxn{half} v0.{narrow},v{src}.{wide}")
         forms.append(f"fcvtxn s0,d{src}")
     forms.extend(floating_binary_and_masks(("s","d","2s","4s","2d")))
+    for opcode in ("urecpe","ursqrte"):
+        for shape in ("2s","4s"):
+            for src in (0,1):
+                forms.append(f"{opcode} v0.{shape},v{src}.{shape}")
     first_rdm = len(forms)
     forms.extend(rounding_products())
     first_dot = len(forms)
@@ -579,6 +686,12 @@ int main() {
         "dirty_round_high": ("sqrdmlsh h15,h1,v0.h[7]", "preserved_register_modified"),
         "dirty_matrix": ("usmmla v8.4s,v0.16b,v1.16b", "preserved_register_modified"),
         "dirty_dot": ("udot v12.2s,v0.8b,v1.4b[3]", "preserved_register_modified"),
+        "reserved_short_frecpe": (".inst 0x0ee1d820", "unknown_encoding"),
+        "reserved_short_frsqrte": (".inst 0x2ee1d820", "unknown_encoding"),
+        "reserved_scalar_urecpe": (".inst 0x5ea1c820", "unknown_encoding"),
+        "reserved_wide_ursqrte": (".inst 0x6ee1c820", "unknown_encoding"),
+        "estimate_dirty": ("frecpe v8.4s,v1.4s", "preserved_register_modified"),
+        "exponent_dirty": ("frecpx d8,d1", "preserved_register_modified"),
         "reserved_short_frecps": (".inst 0x0e62fc20", "unknown_encoding"),
         "reserved_short_frsqrts": (".inst 0x0ee2fc20", "unknown_encoding"),
         "reserved_scalar_divide": (".inst 0x7e22fc20", "unknown_encoding"),
@@ -672,4 +785,5 @@ if __name__ == "__main__":
             sys.exit(77)
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
+        estimate_boundaries()
         compare()

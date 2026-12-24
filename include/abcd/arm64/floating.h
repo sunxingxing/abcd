@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <exception>
@@ -9,6 +10,51 @@
 
 namespace abcd::arm64 {
 namespace detail {
+// Both fixed-point and floating estimates select a nine-bit significand
+// by the midpoint of an input interval. No host floating-point operations.
+template <bool Root>
+constexpr unsigned EstimateSignificand(unsigned index) {
+  static_assert(sizeof(unsigned) >= 4);
+  // Round 2^18 / (2*index + 1) to the nearest integer.
+  if constexpr (!Root) return ((1u << 19) / (2 * index + 1) + 1) >> 1;
+  // The upper half has twice the interval width. Round sqrt(2^26 / d)
+  // by comparing squared half-integer thresholds, preserving exact ties.
+  const unsigned d = index < 256 ? 2 * index + 1 : 2 * (index | 1);
+  unsigned lo = 256, hi = 511;
+  while (lo < hi) {
+    const unsigned mid = (lo + hi) / 2;
+    const unsigned threshold = 2 * mid + 1;
+    if (d * threshold * threshold <= (1u << 28))
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return lo;
+}
+
+template <bool Root>
+inline constexpr auto estimate_table = [] {
+  std::array<std::uint16_t, 256> table{};
+  for (unsigned i = 0; i < table.size(); ++i) {
+    const unsigned index = !Root ? i + 256 : i < 128 ? i + 128 : i * 2;
+    table[i] = static_cast<std::uint16_t>(EstimateSignificand<Root>(index));
+  }
+  return table;
+}();
+
+static_assert(estimate_table<false>.front() == 511 &&
+              estimate_table<false>.back() == 256);
+static_assert(estimate_table<true>.front() == 511 &&
+              estimate_table<true>.back() == 256);
+
+template <bool Root>
+unsigned Estimate(unsigned index) {
+  const unsigned slot = !Root         ? index - 256
+                        : index < 256 ? index - 128
+                                      : index / 2;
+  return estimate_table<Root>[slot];
+}
+
 // Floating values stay in their original encoding, including NaN payloads.
 template <unsigned Bits>
 struct ScalarFloat {
@@ -386,6 +432,25 @@ struct ScalarFloat {
     return Pack(s, polarity, exponent + scale,
                 ShiftSticky(lhs.high, 62 - fraction - 3) | Word(lhs.low != 0));
   }
+  template <bool Root, class State>
+  static Word ReciprocalEstimate(State& s, Word value) {
+    value = Unpack(s, value);
+    if (Nan(value)) return PropagateNan(s, value, value);
+    const Word polarity = value & sign;
+    if (!(value & magnitude)) {
+      Raise(s, 2);
+      return polarity | infinity;
+    }
+    if (Root && polarity) return Invalid(s);
+    if ((value & magnitude) == infinity) return polarity;
+    const auto x = Normalize(value);
+    const unsigned shift = Root && !(x.exponent & 1) ? 7 : 8;
+    const auto index =
+        static_cast<unsigned>(x.significand >> (fraction - shift));
+    const Word estimate = Estimate<Root>(index);
+    const int exponent = -(Root ? (x.exponent >> 1) : x.exponent) - 1;
+    return Pack(s, polarity, exponent, estimate << (fraction + 3 - 8));
+  }
   template <bool SquareRoot, class State>
   static Word ReciprocalStep(State& s, Word a, Word b) {
     a = Unpack(s, a ^ sign);
@@ -596,6 +661,25 @@ std::uint64_t FloatFusedMultiplyAdd(State& s, std::uint64_t a, std::uint64_t b,
 template <unsigned Bits, class State>
 std::uint64_t FloatMultiply(State& s, std::uint64_t a, std::uint64_t b) {
   return detail::ScalarFloat<Bits>::Multiply(s, a, b);
+}
+template <bool Root>
+std::uint32_t UnsignedEstimate(std::uint32_t value) {
+  const unsigned index = value >> 23;
+  if (index < (Root ? 128u : 256u)) return UINT32_MAX;
+  return detail::Estimate<Root>(index) << 23;
+}
+template <unsigned Bits, bool Root, class State>
+std::uint64_t FloatEstimate(State& s, std::uint64_t value) {
+  return detail::ScalarFloat<Bits>::template ReciprocalEstimate<Root>(s, value);
+}
+template <unsigned Bits, class State>
+std::uint64_t FloatReciprocalExponent(State& s, std::uint64_t value) {
+  using Format = detail::ScalarFloat<Bits>;
+  value = Format::Unpack(s, value);
+  if (Format::Nan(value)) return Format::PropagateNan(s, value, value);
+  const auto exponent = value & Format::infinity;
+  return (value & Format::sign) |
+         (Format::infinity - (exponent ? exponent : Format::unit));
 }
 template <unsigned Bits, class State>
 std::uint64_t FloatReciprocalStep(State& s, std::uint64_t a, std::uint64_t b) {
