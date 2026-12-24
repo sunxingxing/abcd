@@ -81,7 +81,21 @@ def scalar_tails():
         "split_high": ("movk x0,#1,lsl #48\nmovk x0,#2,lsl #32\nb wide", (32,0,64), 64),
         "send_split": ("cbz w1,1f\nb send_low\n1: b split_high", (32,32,64), 64),
         "send_mixed": ("cbz w1,1f\nb send_low\n1: b send_all", (64,32,64), 64),
+        # Only the result overwritten by a proven tail can be dropped.
+        "discard": ("add x0,x0,x2\nb constant", (0,0,0), 32),
+        "discard_flags": ("csel x0,x1,x2,ne\nb constant", (0,0,0), 32),
+        "discard_chain": ("adc x0,x0,x2\nb discard_flags", (0,0,0), 32),
+        "discard_join": ("cbz w1,1f\nadd x0,x0,x2\nb 2f\n1: adc x0,x2,x2\n"
+                         "2: b constant", (0,32,0), 32),
+        "discard_one": ("cbz w1,1f\ncsel x0,x0,x2,eq\nb constant\n1: b narrow", (32,32,0), 32),
+        "used_before_tail": ("add x0,x0,x2\ncbz x0,1f\nb constant\n1: b narrow", (64,32,64), 32),
+        "used_on_return": ("add x0,x0,x2\ncbz w1,1f\nb constant\n1: ret", (64,32,64), 64),
+        "loop_control": ("and x0,x0,#7\n1: cbz w0,2f\nsub x0,x0,#1\nb 1b\n2: b constant",
+                         (32,0,0), 32),
         "visible": ("add x1,x1,#1\nb narrow", None, 0),
+        "visible_constant": ("add x1,x1,#1\nb constant", None, 0),
+        "visible_flags": ("adds x0,x0,x2\nb constant", None, 0),
+        "reads_flags": ("csel x0,x1,x2,ne\nb narrow", None, 0),
         "flagged": ("adds x0,x0,x2\nb narrow", None, 0),
     }
     values = (0, 1, 7, 0xffffffff, 0x100000000, 0x8123456700000001, 0xffffffffffffffff)
