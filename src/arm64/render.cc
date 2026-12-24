@@ -225,6 +225,23 @@ string PackedExpression(const Operation& op) {
       case Op::kSub:
         expr = "a - b";
         break;
+      case Op::kHalvingAdd:
+      case Op::kRoundedHalvingAdd:
+      case Op::kHalvingSubtract:
+        expr = "abcd::native::HalveLane<" + to_string(element) +
+               (op.unsigned_integer ? ", true" : ", false") +
+               (op.op == Op::kHalvingSubtract ? ", true" : ", false") +
+               (op.op == Op::kRoundedHalvingAdd ? ", true" : ", false") +
+               ">(a, b)";
+        break;
+      case Op::kAbsoluteDifference:
+      case Op::kAccumulateAbsoluteDifference:
+        third = op.op == Op::kAccumulateAbsoluteDifference;
+        expr =
+            string(third ? "c + " : "") + "abcd::native::AbsoluteDifference<" +
+            to_string(op.input_element_bits ? op.input_element_bits : element) +
+            (op.unsigned_integer ? ", true" : ", false") + ">(a, b)";
+        break;
       case Op::kMultiply:
         expr = "a * b";
         break;

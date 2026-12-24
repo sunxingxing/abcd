@@ -4,11 +4,64 @@
 #include "vector_decode.h"
 
 #include <bit>
+
+#include "encoding_table.h"
 namespace abcd::arm64 {
 namespace {
 using native::Op;
 using native::Operation;
 using native::RegisterView;
+// The parent floating table has already separated scalar FP and vector
+// encodings. Split the scalar SIMD and packed forms explicitly so that an
+// unallocated scalar word cannot fall through to packed arithmetic.
+enum class VectorForm {
+  kInvalid,
+  kImmediate,
+  kTable,
+  kCopy,
+  kFloatMinMaxNumber,
+  kFloatMinMax,
+  kFloatPairAdd,
+  kPackedHalf,
+  kPacked,
+  kExtract,
+  kPermute,
+  kWiden,
+  kNarrow,
+  kSaturatingNarrow,
+  kAddAcross,
+  kWidenAddAcross,
+  kMaxAcross,
+  kMinAcross
+};
+constexpr Encoding<VectorForm> kVectorPatterns[]{
+    {0x9f800400, 0x0f000400, VectorForm::kImmediate},
+    {0xbfe08c00, 0x0e000000, VectorForm::kTable},
+    {0x9fe08400, 0x0e000400, VectorForm::kCopy},
+    {0xffe0fc00, 0x5e000400, VectorForm::kCopy},
+    {0x9f3ffc00, 0x0e30c800, VectorForm::kFloatMinMaxNumber},
+    {0xdf3ffc00, 0x5e30c800, VectorForm::kFloatMinMaxNumber},
+    {0x9f3ffc00, 0x0e30f800, VectorForm::kFloatMinMax},
+    {0xdf3ffc00, 0x5e30f800, VectorForm::kFloatMinMax},
+    {0xdf3ffc00, 0x5e30d800, VectorForm::kFloatPairAdd},
+    {0x9f60c400, 0x0e400400, VectorForm::kPackedHalf},
+    {0x9f200400, 0x0e200400, VectorForm::kPacked},
+    {0xbfe08400, 0x2e000000, VectorForm::kExtract},
+    {0xbf208c00, 0x0e000800, VectorForm::kPermute},
+    {0x9f200c00, 0x0e200000, VectorForm::kWiden},
+    {0x9f3ffc00, 0x0e212800, VectorForm::kNarrow},
+    {0x9f3ffc00, 0x0e214800, VectorForm::kSaturatingNarrow},
+    {0x9f3ffc00, 0x0e31b800, VectorForm::kAddAcross},
+    {0x9f3ffc00, 0x0e303800, VectorForm::kWidenAddAcross},
+    {0x9f3ffc00, 0x0e30a800, VectorForm::kMaxAcross},
+    {0x9f3ffc00, 0x0e31a800, VectorForm::kMinAcross},
+};
+constexpr unsigned VectorIndex(unsigned w) {
+  return ((w >> 24) & 16) | ((w >> 21) & 8) | ((w >> 19) & 4) | ((w >> 10) & 3);
+}
+using VectorTable =
+    EncodingTable<0x8e000000, 0x0e000000, VectorIndex, kVectorPatterns>;
+
 // Advanced SIMD three-register, same-width operations. Normalize
 // destructive operands here, before either ABI checking or rendering.
 native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
@@ -80,6 +133,23 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
   }
   if (size == 3 && width == 64) return unknown;
   switch (code) {
+    case 0:
+    case 2:
+    case 4:
+      if (size == 3) return unknown;
+      op.op = code == 4   ? Op::kHalvingSubtract
+              : code == 2 ? Op::kRoundedHalvingAdd
+                          : Op::kHalvingAdd;
+      op.unsigned_integer = alternate;
+      break;
+    case 14:
+    case 15:
+      if (size == 3) return unknown;
+      op.op = code == 14 ? Op::kAbsoluteDifference
+                         : Op::kAccumulateAbsoluteDifference;
+      if (code == 15) op.extra = dest;
+      op.unsigned_integer = alternate;
+      break;
     case 1:
     case 5:
       op.op = code == 1 ? Op::kSaturatingAdd : Op::kSaturatingSubtract;
@@ -156,7 +226,7 @@ void SetNarrow(Operation& op, bool q, bool u, bool same_sign) {
 
 // Decode cross-lane operations separately from same-width arithmetic.
 // The Q bit selects a source half for widening and a width otherwise.
-native::Decoded CrossLane(unsigned word, std::size_t pc) {
+native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
   const bool q = word & (1u << 30);
   const bool u = word & (1u << 29);
   const unsigned size = (word >> 22) & 3;
@@ -165,13 +235,13 @@ native::Decoded CrossLane(unsigned word, std::size_t pc) {
                (word >> 16) & 31};
   op.left_view = op.data_view = RegisterView::kVectorFull;
   op.element_bits = 8u << size;
-  if ((word & 0xbfe08400u) == 0x2e000000u) {
+  if (form == VectorForm::kExtract) {
     op.op = Op::kExtractBytes;
     op.distance = (word >> 11) & 15;
     if (op.distance >= op.bits / 8) return unknown;
     return op;
   }
-  if ((word & 0xbf208c00u) == 0x0e000800u) {
+  if (form == VectorForm::kPermute) {
     if (size == 3 && !q) return unknown;
     op.upper_half = word & (1u << 14);
     switch ((word >> 12) & 3) {
@@ -190,7 +260,7 @@ native::Decoded CrossLane(unsigned word, std::size_t pc) {
     return op;
   }
   if (size == 3) return unknown;
-  if ((word & 0x9f200c00u) == 0x0e200000u) {
+  if (form == VectorForm::kWiden) {
     op.lane_pattern = native::LanePattern::kWiden;
     op.unsigned_integer = u;
     op.upper_half = q;
@@ -203,6 +273,13 @@ native::Decoded CrossLane(unsigned word, std::size_t pc) {
         break;
       case 2:
         op.op = Op::kSub;
+        break;
+      case 5:
+        op.op = Op::kAccumulateAbsoluteDifference;
+        op.extra = op.dst;
+        break;
+      case 7:
+        op.op = Op::kAbsoluteDifference;
         break;
       case 8:
         op.op = Op::kMultiplyAdd;
@@ -220,29 +297,28 @@ native::Decoded CrossLane(unsigned word, std::size_t pc) {
     }
     return op;
   }
-  const auto narrow = word & 0x9f3ffc00u;
-  if (narrow == 0x0e212800u || narrow == 0x0e214800u) {
-    SetNarrow(op, q, u, narrow == 0x0e214800u);
+  if (form == VectorForm::kNarrow || form == VectorForm::kSaturatingNarrow) {
+    SetNarrow(op, q, u, form == VectorForm::kSaturatingNarrow);
     return op;
   }
   if (!q && size == 2) return unknown;
   op.lane_pattern = native::LanePattern::kReduction;
   op.right = 0;
-  switch (word & 0x9f3ffc00u) {
-    case 0x0e31b800u:
+  switch (form) {
+    case VectorForm::kAddAcross:
       if (u) return unknown;
       op.op = Op::kAdd;
       break;
-    case 0x0e303800u:
+    case VectorForm::kWidenAddAcross:
       op.op = Op::kAdd;
       op.unsigned_integer = u;
       op.input_element_bits = op.element_bits;
       op.element_bits *= 2;
       break;
-    case 0x0e30a800u:
+    case VectorForm::kMaxAcross:
       op.op = u ? Op::kMaxUnsigned : Op::kMaxSigned;
       break;
-    case 0x0e31a800u:
+    case VectorForm::kMinAcross:
       op.op = u ? Op::kMinUnsigned : Op::kMinSigned;
       break;
     default:
@@ -374,8 +450,8 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   const unsigned width = q ? 128 : 64;
   Operation op{Op::kNop, width, w & 31, (w >> 5) & 31};
   op.left_view = op.data_view = RegisterView::kVectorFull;
-  if (w & (1u << 24)) {
-    if ((w & 0x9f800400u) != 0x0f000400u) return unknown;
+  const auto form = VectorTable::Classify(w);
+  if (form == VectorForm::kImmediate) {
     const unsigned imm = (w >> 16) & 127;
     if (imm < 8) return ModifiedImmediate(op, w, pc, features);
     const unsigned element = std::bit_floor(imm);
@@ -423,7 +499,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     if (op.insert_shift || op.accumulate_shift) op.right = op.dst;
     return op;
   }
-  if ((w & 0xbfe08c00u) == 0x0e000000u) {
+  if (form == VectorForm::kTable) {
     op.op = (w & (1u << 12)) ? Op::kTableExtend : Op::kTableLookup;
     op.register_count = 1 + ((w >> 13) & 3);
     op.right = (w >> 16) & 31;
@@ -433,7 +509,7 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   }
   // Copy encoding: the lowest set bit gives the element width, and
   // the remaining high bits identify a lane in the complete 128-bit source.
-  if ((w & 0x9fe08400u) == 0x0e000400u || (w & 0xffe0fc00u) == 0x5e000400u) {
+  if (form == VectorForm::kCopy) {
     const unsigned imm = (w >> 16) & 31, field = (w >> 11) & 15;
     if (!(imm & 15)) return unknown;
     const unsigned size = std::countr_zero(imm);
@@ -476,29 +552,26 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
       return unknown;
     return op;
   }
-  const auto reduction = w & 0x8f3ffc00u;
-  if (reduction == 0x0e30c800u || reduction == 0x0e30f800u ||
-      (scalar && reduction == 0x0e30d800u)) {
+  if (form == VectorForm::kFloatMinMaxNumber ||
+      form == VectorForm::kFloatMinMax || form == VectorForm::kFloatPairAdd) {
     const bool minimum = w & (1u << 23), wide = w & (1u << 22);
     if ((wide && !(scalar && u)) || (!scalar && u && !q)) return unknown;
     if (!u && !features.fp16) return native::Failure{pc, "requires_fp16"};
     op.element_bits = !u ? 16 : wide ? 64 : 32;
     if (scalar) op.bits = 2 * op.element_bits;
     op.lane_pattern = native::LanePattern::kTreeReduction;
-    if (reduction == 0x0e30d800u) {
+    if (form == VectorForm::kFloatPairAdd) {
       if (minimum) return unknown;
       op.op = Op::kFloatAdd;
-    } else if (reduction == 0x0e30c800u)
+    } else if (form == VectorForm::kFloatMinMaxNumber)
       op.op = minimum ? Op::kFloatMinNumber : Op::kFloatMaxNumber;
     else
       op.op = minimum ? Op::kFloatMin : Op::kFloatMax;
     return op;
   }
-  if (scalar) return unknown;
-  const bool packed_half = (w & 0x9f60c400u) == 0x0e400400u;
-  if (packed_half || (w & 0x9f200400u) == 0x0e200400u)
-    return PackedOperation(w, pc, packed_half, features);
-  if ((w & 0x9f000000u) == 0x0e000000u) return CrossLane(w, pc);
-  return unknown;
+  if (form == VectorForm::kPackedHalf || form == VectorForm::kPacked)
+    return PackedOperation(w, pc, form == VectorForm::kPackedHalf, features);
+  if (form == VectorForm::kInvalid) return unknown;
+  return CrossLane(w, pc, form);
 }
 }  // namespace abcd::arm64

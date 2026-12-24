@@ -56,6 +56,29 @@ Vector MapLanes(Function apply, const Vector& first, const Other&... other) {
   });
 }
 
+// These operations consume at most 32-bit lanes. Preserve the extra bit
+// before halving, including unsigned subtraction with a negative difference.
+// Only the low Element bits survive, so a logical shift of the extended
+// two's-complement result also implements floor division for negative values.
+template <unsigned Element, bool Unsigned, bool Subtract, bool Round>
+std::uint64_t HalveLane(std::uint64_t a, std::uint64_t b) {
+  static_assert(Element == 8 || Element == 16 || Element == 32);
+  a = detail::ExtendLane<Element, Unsigned>(a);
+  b = detail::ExtendLane<Element, Unsigned>(b);
+  const auto value = Subtract ? a - b : a + b;
+  return ((value + Round) >> 1) & detail::lane_mask<Element>;
+}
+
+template <unsigned Element, bool Unsigned>
+std::uint64_t AbsoluteDifference(std::uint64_t a, std::uint64_t b) {
+  // Translate both inputs into unsigned order. Widening callers may have
+  // already extended the sign, so normalize to the original width first.
+  constexpr auto bias = Unsigned ? 0 : std::uint64_t{1} << (Element - 1);
+  a = (a & detail::lane_mask<Element>)^bias;
+  b = (b & detail::lane_mask<Element>)^bias;
+  return a > b ? a - b : b - a;
+}
+
 template <unsigned Element, bool Unsigned = true, class Vector>
 std::uint64_t ReadLane(const Vector& source, unsigned index) {
   return detail::ExtendLane<Element, Unsigned>(
