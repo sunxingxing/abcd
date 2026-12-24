@@ -38,6 +38,11 @@ enum class VectorForm {
 };
 constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0x9f800400, 0x0f000400, VectorForm::kImmediate},
+    {0xdf800400, 0x5f000400, VectorForm::kImmediate},
+    {0xdf200400, 0x5e200400, VectorForm::kPacked},
+    {0xff200c00, 0x5e200000, VectorForm::kMixedWidth},
+    {0xff3ffc00, 0x7e212800, VectorForm::kNarrow},
+    {0xdf3ffc00, 0x5e214800, VectorForm::kSaturatingNarrow},
     {0xbfe08c00, 0x0e000000, VectorForm::kTable},
     {0x9fe08400, 0x0e000400, VectorForm::kCopy},
     {0xffe0fc00, 0x5e000400, VectorForm::kCopy},
@@ -81,6 +86,17 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
   op.element_bits = 8u << size;
   const auto unknown = native::Failure{pc, "unknown_encoding"};
   const unsigned code = ((word >> 11) & 31) + (half ? 24 : 0);
+  const bool scalar = word & (1u << 28);
+  if (scalar) {
+    // Saturation is available at all widths. Ordinary arithmetic, shifts
+    // and masks in this scalar encoding require doubleword operands.
+    const bool saturating = code == 1 || code == 5 || code == 9 || code == 11;
+    const bool doubleword =
+        size == 3 && (code == 6 || code == 7 || code == 8 || code == 10 ||
+                      code == 16 || code == 17);
+    if (!saturating && !doubleword && code != 22) return unknown;
+    op.bits = op.element_bits;
+  }
   if (code >= 24) {
     // Half precision uses a different prefix but the same three low
     // opcode bits. For S/D the low size bit selects the precision.
@@ -172,6 +188,11 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
       op.round_shift = code == 10;
       op.unsigned_integer = alternate;
       break;
+    case 22:
+      if (size != 1 && size != 2) return unknown;
+      op.op = Op::kSaturatingDoubleMultiplyHigh;
+      op.round_shift = alternate;
+      break;
     case 23:
       if (alternate) return unknown;
       op.lane_pattern = native::LanePattern::kPairs;
@@ -218,11 +239,12 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
   return op;
 }
 
-void SetNarrow(Operation& op, bool q, bool u, bool same_sign) {
+void SetNarrow(Operation& op, bool scalar, bool upper, bool u, bool same_sign) {
   // The upper form updates only bits 127:64. Keep that distinction
   // visible to the ABI pass even when the input aliases the destination.
-  op.data_view = q ? RegisterView::kVectorHigh : RegisterView::kVectorLow;
-  op.bits = 64;
+  op.data_view =
+      !scalar && upper ? RegisterView::kVectorHigh : RegisterView::kVectorLow;
+  op.bits = scalar ? op.element_bits : 64;
   op.input_element_bits = 2 * op.element_bits;
   op.right = 0;
   op.op = !same_sign ? (u ? Op::kNarrowSignedToUnsigned : Op::kNarrow)
@@ -303,6 +325,7 @@ native::Decoded IntegerMisc(unsigned word, std::size_t pc) {
 // Decode cross-lane operations separately from same-width arithmetic.
 // Q selects a source half, destination half or vector width by form.
 native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
+  const bool scalar = word & (1u << 28);
   const bool q = word & (1u << 30);
   const bool u = word & (1u << 29);
   const unsigned size = (word >> 22) & 3;
@@ -344,6 +367,20 @@ native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
   if (size == 3) return unknown;
   if (form == VectorForm::kMixedWidth) {
     const unsigned code = (word >> 12) & 15;
+    if (code == 9 || code == 11 || code == 13) {
+      if (u || size == 0) return unknown;
+      op.op = code == 9    ? Op::kSaturatingDoubleMultiplyAdd
+              : code == 11 ? Op::kSaturatingDoubleMultiplySub
+                           : Op::kSaturatingDoubleMultiply;
+      op.lane_pattern = native::LanePattern::kWiden;
+      op.input_element_bits = op.element_bits;
+      op.element_bits *= 2;
+      op.bits = scalar ? op.element_bits : 128;
+      op.upper_half = !scalar && q;
+      if (code != 13) op.extra = op.dst;
+      return op;
+    }
+    if (scalar) return unknown;
     if (code == 4 || code == 6) {
       op.op = code == 4 ? Op::kAdd : Op::kSub;
       op.lane_pattern = native::LanePattern::kNarrowHigh;
@@ -395,7 +432,7 @@ native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
     return op;
   }
   if (form == VectorForm::kNarrow || form == VectorForm::kSaturatingNarrow) {
-    SetNarrow(op, q, u, form == VectorForm::kSaturatingNarrow);
+    SetNarrow(op, scalar, q, u, form == VectorForm::kSaturatingNarrow);
     return op;
   }
   if (!q && size == 2) return unknown;
@@ -551,11 +588,15 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   if (form == VectorForm::kIntegerMisc) return IntegerMisc(w, pc);
   if (form == VectorForm::kImmediate) {
     const unsigned imm = (w >> 16) & 127;
-    if (imm < 8) return ModifiedImmediate(op, w, pc, features);
+    if (imm < 8) {
+      if (scalar) return unknown;
+      return ModifiedImmediate(op, w, pc, features);
+    }
     const unsigned element = std::bit_floor(imm);
     const unsigned code = (w >> 12) & 15;
     const bool odd = w & (1u << 11);
-    if (element < 8 || element >= width) return unknown;
+    if (element >= width) return unknown;
+    if (scalar) op.bits = element;
     if (!odd && (code == 7 || (code == 6 && u))) {
       op.op = code == 6 ? Op::kSaturatingShiftToUnsigned : Op::kSaturatingShift;
       op.unsigned_integer = code == 7 && u;
@@ -567,11 +608,13 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     if (code == 8 || code == 9) {
       if (element == 64) return unknown;
       op.element_bits = element;
-      SetNarrow(op, q, u, code == 9);
+      if (scalar && code == 8 && !u) return unknown;
+      SetNarrow(op, scalar, q, u, code == 9);
       op.distance = 2 * element - imm;
       op.round_shift = odd;
       return op;
     }
+    if (scalar && element != 64) return unknown;
     if (code == 10 && !odd && element != 64) {
       op.op = Op::kLsl;
       op.lane_pattern = native::LanePattern::kWiden;

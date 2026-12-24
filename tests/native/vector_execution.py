@@ -33,7 +33,45 @@ def integer_misc():
                 yield f"{op} {operand(0)},{operand(source)}{zero}"
 
 
+def scalar_arithmetic():
+    for width, reg in zip((8,16,32,64), "bhsd"):
+        ops = "sqadd uqadd sqsub uqsub sqshl uqshl sqrshl uqrshl"
+        if width == 64:
+            ops += " add sub cmgt cmge cmhi cmhs cmeq cmtst sshl ushl srshl urshl"
+        for op in ops.split():
+            for left,right in ((1,2),(0,2),(1,0),(0,0)):
+                yield f"{op} {reg}0,{reg}{left},{reg}{right}"
+        for op in ("sqshl","uqshl","sqshlu"):
+            for amount in (0,1,width-1):
+                yield f"{op} {reg}0,{reg}1,#{amount}"
+    for op in "shl sli sshr ushr ssra usra srshr urshr srsra ursra sri".split():
+        for amount in ((0,32,63) if op in ("shl","sli") else (1,32,64)):
+            yield f"{op} d0,d1,#{amount}"
+    for width, dest, source in zip((8,16,32),"bhs","hsd"):
+        for n in (0,1):
+            for op in ("sqxtn","uqxtn","sqxtun"):
+                yield f"{op} {dest}0,{source}{n}"
+            for op in "sqshrn uqshrn sqrshrn uqrshrn sqshrun sqrshrun".split():
+                for amount in (1,width//2,width):
+                    yield f"{op} {dest}0,{source}{n},#{amount}"
+
+
+def doubling_products():
+    for src,wide,lower,upper,full in (("h","s","4h","8h","4s"),("s","d","2s","4s","2d")):
+        for left,right in ((1,2),(0,2),(1,0),(0,0)):
+            for op in ("sqdmulh","sqrdmulh"):
+                yield f"{op} {src}0,{src}{left},{src}{right}"
+                for shape in (lower,upper):
+                    yield f"{op} v0.{shape},v{left}.{shape},v{right}.{shape}"
+            for op in ("sqdmull","sqdmlal","sqdmlsl"):
+                yield f"{op} {wide}0,{src}{left},{src}{right}"
+                for suffix,shape in (("",lower),("2",upper)):
+                    yield f"{op}{suffix} v0.{full},v{left}.{shape},v{right}.{shape}"
+
+
 def operations():
+    yield from scalar_arithmetic()
+    yield from doubling_products()
     yield from integer_misc()
     for source in (0,1):
         yield f"addp d0,v{source}.2d"
@@ -194,6 +232,12 @@ def compare():
         # largest signed distance. Swap the upper and lower source halves.
         for a,b in ((low,high),(unit,low),(0,unit),(high,high),(low,low)):
             vectors.append(((1<<64)-1,unit,a,b,b,a))
+    # The minimum squared saturates before accumulation. Subtracting one
+    # through the accumulator must not undo the product saturation event.
+    for width in (16,32):
+        minimum = (1 << (width-1))*(((1<<64)-1)//((1<<width)-1))
+        for acc in ((1<<64)-1,0,1):
+            vectors.append((acc,acc,minimum,minimum,minimum,minimum))
     for count in (-128,-65,-64,-33,-32,-17,-16,-9,-8,-1,0,1,8,16,32,64,127):
         shifted = (count & 255)*0x0101010101010101
         vectors.append((0,0,0x8080808080808080,0xffffffffffffffff,shifted,shifted))
@@ -283,6 +327,18 @@ int main() {
         "reserved_ext": (".inst 0x2e024020", "unknown_encoding"),
         "reserved_reduce": (".inst 0x0eb1b820", "unknown_encoding"),
         "reserved_wide": (".inst 0x0ee20020", "unknown_encoding"),
+        "reserved_scalar_add": (".inst 0x5ea28420", "unknown_encoding"),
+        "reserved_scalar_logic": (".inst 0x5e221c20", "unknown_encoding"),
+        "reserved_scalar_shift": (".inst 0x5f200420", "unknown_encoding"),
+        "reserved_scalar_immediate": (".inst 0x5f000420", "unknown_encoding"),
+        "reserved_scalar_shrn": (".inst 0x5f088420", "unknown_encoding"),
+        "reserved_scalar_xtn": (".inst 0x5e212820", "unknown_encoding"),
+        "reserved_scalar_wide": (".inst 0x5e620020", "unknown_encoding"),
+        "reserved_byte_double": (".inst 0x5e22d020", "unknown_encoding"),
+        "reserved_doubleword_high": (".inst 0x4ee2b420", "unknown_encoding"),
+        "dirty_scalar_narrow": ("sqxtn b8,h1", "preserved_register_modified"),
+        "dirty_scalar_shift": ("sqrshrun h10,s0,#1", "preserved_register_modified"),
+        "dirty_double": ("sqdmlsl2 v15.2d,v2.4s,v1.4s", "preserved_register_modified"),
         "reserved_scalar_abs": (".inst 0x5ea0b820", "unknown_encoding"),
         "reserved_scalar_compare": (".inst 0x7ea09820", "unknown_encoding"),
         "reserved_short_abs": (".inst 0x0ee0b820", "unknown_encoding"),

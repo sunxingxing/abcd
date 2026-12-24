@@ -64,6 +64,29 @@ void TestScalarLane() {
   CHECK(!saturated && output[0] == 1 && output[1] == 0);
 }
 
+void TestScalarSaturation() {
+  const std::array<std::uint64_t, 2> source{0x7fff80007fff0003ull,
+                                            0x8000800080008000ull};
+  unsigned events = 0;
+  auto notify = [&] { ++events; };
+  const auto byte =
+      native::NarrowLanes<8, native::Narrowing::kSigned, 0, false, 8>(source,
+                                                                      notify);
+  CHECK(byte == 3 && !events);
+  // Minimum times minimum saturates before adding -1. The unsaturated
+  // mathematical sum fits, but gives a different low bit and misses QC.
+  constexpr auto minimum = std::uint64_t{0} - (std::uint64_t{1} << 31);
+  const auto sum = native::DoubleMultiplyLong<32, false>(
+      minimum, minimum, notify, ~std::uint64_t{0});
+  CHECK(sum == 0x7ffffffffffffffeull && events == 1);
+  const auto difference =
+      native::DoubleMultiplyLong<32, true>(1, 1, notify, 0x8000000000000000ull);
+  CHECK(difference == 0x8000000000000000ull && events == 2);
+  const auto high =
+      native::DoubleMultiplyHigh<32, true>(0x80000000, 0x80000000, notify);
+  CHECK(high == 0x7fffffff && events == 3);
+}
+
 void TestSharedReturnPath() {
   // All points are reachable: 0 -> 2 -> 1 -> 3 -> 2. A cycle of
   // transparent jumps is not a return. Do not execute it in the guest.
@@ -476,6 +499,7 @@ void TestRanges() {
 
 int main() {
   TestScalarLane();
+  TestScalarSaturation();
   TestSharedReturnPath();
   TestDataRanges();
   TestChecksums();
