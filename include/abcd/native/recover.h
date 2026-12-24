@@ -16,8 +16,9 @@ struct Flow {
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };
-std::optional<Failure> DecodeFlow(artifact::Bytes code, Decoder decode,
-                                  Flow& flow);
+std::optional<Failure> DecodeFlow(
+    artifact::Bytes code, Decoder decode, Flow& flow,
+    std::optional<artifact::VirtualAddress> base = {});
 
 namespace detail {
 template <class Policy>

@@ -17,6 +17,10 @@ enum class Op {
   kAdjustStack,
   kStackAddress,
   kReturn,
+  // During decode only. Align PC by clearing distance low bits before
+  // adding the signed byte displacement. Resolve before ABI analysis.
+  kRelativeAddress,
+  kRelativeLoad,
   kConstant,
   kAdd,
   kSub,
@@ -81,7 +85,8 @@ enum class AddressMode : std::uint8_t {
   kOffset,
   kPreIndex,
   kPostIndex,
-  kRegisterOffset
+  kRegisterOffset,
+  kLiteral  // Resolved absolute address in Operation::value.
 };
 struct MemoryAccess {
   std::uint8_t bits = 0;  // Per element, independent of the destination width.

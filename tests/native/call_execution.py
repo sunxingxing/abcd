@@ -123,6 +123,89 @@ int main() {
     print("Direct call QEMU differential: 2 layouts, repeated nested calls, registers and stack")
 
 
+def relative_addresses():
+    # First instruction at page end. Only the second ADRP uses the next page.
+    start = """.text
+.global _start
+_start:
+    bl probe
+    adr x8,results
+    stp x0,x1,[x8]
+    stp x2,x3,[x8,#16]
+    stp x4,x5,[x8,#32]
+    stp x6,x7,[x8,#48]
+    mov x1,x8
+    mov x0,#1
+    mov x2,#64
+    mov x8,#64
+    svc #0
+    mov x0,#0
+    mov x8,#93
+    svc #0
+.bss
+.balign 16
+results: .skip 64
+.text
+.org 128
+before: .word 0x81234567
+.org 4092
+"""
+    probe = """adrp x0,after
+adrp x1,before
+adr x2,before+1
+adr x3,after+3
+ldr w4,before
+ldrsw x5,before
+ldr x6,after
+adr x7,.
+ldr xzr,after
+ret"""
+    link("pc", start+cli.function("probe", probe)+".org 8200\nafter: .quad 0xfedcba9876543210\n")
+    [row] = cli.export("pc", "pc-out")
+    assert row["va"] == 0x400ffc
+    expected = subprocess.check_output(["qemu-aarch64", "pc"], cwd=cli.root)
+    assert len(expected)==64
+    host = """
+#include <cstdio>
+#include <cstdlib>
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct RegisterState {
+    u64 x0=0,x1=0,x2=0,x3=0,x4=~0ull,x5=0,x6=0,x7=0;
+    unsigned loads=0;
+    template<int bits> u64 load_le(u64 address,bool stack,bool tag){
+        if(stack || tag) std::abort();
+        ++loads;
+        if(bits==32 && address==0x400080) return 0x81234567u;
+        if(bits==64 && address==0x402008) return 0xfedcba9876543210ull;
+        std::abort();
+    }
+};
+"""
+    host += (cli.root/"pc-out"/row["source"]).read_text()
+    host += """
+int main(){
+    RegisterState s;
+    function_0(s);
+    if(s.loads!=4) return 1;
+    u64 values[]{s.x0,s.x1,s.x2,s.x3,s.x4,s.x5,s.x6,s.x7};
+    return std::fwrite(values,8,8,stdout)!=8;
+}
+"""
+    (cli.root/"pc.cc").write_text(host)
+    cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","pc.cc","-o","pc-host.o")
+    cli.call(sys.argv[2],"pc-host.o","-o","pc-host")
+    actual = subprocess.check_output([cli.root/"pc-host"],cwd=cli.root)
+    assert expected==actual, (expected.hex(),actual.hex())
+    cli.assemble("relative",cli.function("unknown_pc","adr x0,.\nret")+
+                 cli.function("unknown_literal","ldr x1,.\nret")+
+                 cli.function("unreachable","ret\nadr x0,."))
+    a,b,c = cli.export("relative.o","relative-out",3)
+    assert a["refused"]==b["refused"]=="unverified_pc_address"
+    assert "source" in c
+    print("PC differential: page crossing, signed offsets, four memory effects")
+
+
 def refusals():
     safe = "str x30,[sp,#-16]!\nbl leaf\nldr x30,[sp],#16\nret"
     cases = {
@@ -187,4 +270,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
         execute()
+        relative_addresses()
         refusals()

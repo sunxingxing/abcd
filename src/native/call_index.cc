@@ -86,7 +86,12 @@ Result CallIndex::Recover(std::size_t index) const {
     const auto id = frame.id;
     auto& fn = functions_[id];
     if (!fn.refusal.empty()) return Failure{0, fn.refusal, Stage::kRange};
-    if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow))
+    std::optional<artifact::VirtualAddress> base;
+    if (!addresses_.empty()) {
+      if (auto* va = std::get_if<artifact::VirtualAddress>(&fn.start))
+        base = *va;
+    }
+    if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base))
       return failure;
     if (auto failure = Resolve(id, frame.flow)) return failure;
     if (!frame.flow.calls.empty()) active.insert(id);
