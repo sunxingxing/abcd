@@ -501,6 +501,7 @@ def check():
         # Armv9-A includes dot products, while integer matrix operations
         # first become a default on the v9 line in Armv9.1-A.
         for suffix,body,first in (("dotprod","sdot v0.4s,v1.16b,v2.4b[3]",4),
+                                  ("jscvt","fjcvtzs w0,d1",3),
                                   ("fcma","fcadd v0.2s,v1.2s,v2.2s,#90\nfcmla v0.4s,v1.4s,v2.s[1],#270",3),
                                   ("rdm","sqrdmlah v0.4h,v1.4h,v2.4h",1),
                                   ("i8mm","smmla v0.4s,v1.16b,v2.16b",11 if arch.startswith("armv9") else 6),
@@ -521,11 +522,11 @@ def check():
                     other = "dotprod" if suffix=="i8mm" else "i8mm"
                     [off]=export("flags.o",name+"-"+suffix+"-off",3,profile="arm64+"+other)
                     assert off["refused"]=="requires_"+suffix
-                if suffix in ("crc","sb","lse","lor","rcpc","rcpc2","rdm","fcma") and index==first:
+                if suffix in ("crc","sb","lse","lor","rcpc","rcpc2","rdm","fcma","jscvt") and index==first:
                     previous = "arm64+rcpc" if suffix=="rcpc2" else "arm64"
                     [off]=export("flags.o",name+"-"+suffix+"-off",3,profile=previous)
                     assert off["refused"]=="requires_"+suffix
-    print("Base, RDM, FCMA, DotProd, I8MM, CRC, FP16, CSSC, FlagM, FlagM2, SB, HBC, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
+    print("Base, RDM, FCMA, JSCVT, DotProd, I8MM, CRC, FP16, CSSC, FlagM, FlagM2, SB, HBC, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
     assemble("start", """.text
 .global _start
 _start:

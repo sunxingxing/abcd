@@ -88,6 +88,16 @@ void TestRoundedProduct() {
 void TestScalarSaturation() {
   TestRoundedProduct<16>();
   TestRoundedProduct<32>();
+  const auto js = arm64::SelectDecoder("arm64+jscvt");
+  CHECK(js && !arm64::SelectDecoder("arm64+jscvt+jscvt"));
+  const auto modulo = std::get<native::Operation>((*js)(0x1e7e03e3, 4));
+  CHECK(modulo.op == Op::kFloatToInt32Modulo && modulo.flags &&
+        modulo.bits == 32 && modulo.source_bits == 64 && modulo.dst == 3 &&
+        modulo.left == 31 && modulo.GeneralData() &&
+        modulo.left_view == native::RegisterView::kVectorLow);
+  for (auto word : {0x9e7e0000u, 0x1e3e0000u, 0x1efe0000u, 0x1e7f0000u})
+    CHECK(std::get<native::Failure>((*js)(word, 4)).reason ==
+          "unknown_encoding");
   const auto complex_decoder = arm64::SelectDecoder("arm64+fcma+fp16");
   CHECK(complex_decoder && !arm64::SelectDecoder("arm64+fcma+fcma"));
   const auto indexed =

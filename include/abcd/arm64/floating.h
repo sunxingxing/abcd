@@ -636,6 +636,40 @@ std::uint64_t FloatToInteger(State& s, std::uint64_t value, unsigned scale,
   return detail::ScalarFloat<From>::template ToInteger<Bits, Unsigned>(
       s, value, scale, mode);
 }
+// Truncate a binary64 value toward zero and retain its low 32 bits.
+// Unlike saturating conversions, invalid range and a nonzero result can
+// coincide. A trap must leave both the destination and NZCV untouched.
+template <class State>
+std::uint32_t FloatToInt32Modulo(State& s, std::uint64_t raw) {
+  using Float = detail::ScalarFloat<64>;
+  const auto value = Float::Unpack(s, raw);
+  std::uint64_t integer = 0;
+  unsigned exception = 0;
+  if ((value & Float::infinity) == Float::infinity) {
+    exception = 1;
+  } else if (value & Float::magnitude) {
+    const auto x = Float::Normalize(value);
+    const int shift = x.exponent - int(Float::fraction);
+    if (shift >= 0) {
+      // Beyond this point the integer is a multiple of 2^32.
+      if (shift < 32) integer = x.significand << shift;
+      exception = 1;
+    } else {
+      const auto extended = Float::ShiftSticky(x.significand << 1, -shift);
+      integer = extended >> 1;
+      const auto limit = value & Float::sign ? 0x80000000u : 0x7fffffffu;
+      if (integer > limit)
+        exception = 1;
+      else if (extended & 1)
+        exception = 16;
+    }
+  }
+  if (exception) Float::Raise(s, exception);
+  s.n = s.c = s.v = false;
+  s.z = !exception && (!raw || (value & Float::magnitude));
+  return static_cast<std::uint32_t>(value & Float::sign ? -integer : integer);
+}
+
 template <unsigned Bits, unsigned Range, class State>
 std::uint64_t FloatRound(State& s, std::uint64_t value, unsigned mode,
                          bool exact) {

@@ -54,6 +54,9 @@ def compare(all_scales=False):
     limited = len(forms)
     forms.extend(f"frint{width}{suffix} {reg}0,{reg}0"
                  for reg in "sd" for width in (32,64) for suffix in "zx")
+    modulo = len(forms)
+    forms.extend(["fjcvtzs w0,d0\nfmov d0,x0", "fjcvtzs wzr,d0",
+                  "fjcvtzs w0,d0\nfcsel d0,d1,d2,eq"])
     vectors = []
     triples = []
     rng = random.Random(0xabc64)
@@ -113,6 +116,11 @@ def compare(all_scales=False):
         for mode in range(4):
             for x in (1, (1<<width)-1, 1<<(width-1), (1<<(width-1))-1, (1<<(width-1))+1):
                 vectors.append((x,0,0,mode<<22))
+    # FJCVTZS truncates before range checking and wraps even on invalid.
+    for number in (2**31-0.5, -2**31-0.5, 2**31+0.5, 2**32+5, -2**32-1,
+                   2**52+3, 2**63+2048, 2**83+2**31, 2**84+2**32):
+        raw, = struct.unpack("<Q", struct.pack("<d", number))
+        vectors.append((raw,0,15 << 28,0))
     integer_end = len(vectors)
     # Force every condition through both flag outcomes with a signaling NaN.
     for flags in range(16):
@@ -129,9 +137,10 @@ def compare(all_scales=False):
     assert len(baseline) == len(forms)
     for i, entry in enumerate(baseline):
         reason = ("requires_fp16" if first_half <= i < guarded else
+                  "requires_jscvt" if i >= modulo else
                   "requires_frintts" if i >= limited else None)
         assert entry.get("refused") == reason, (forms[i], entry)
-    rows = cli.export("floating.o", "sources", profile="arm64+fp16+frintts")
+    rows = cli.export("floating.o", "sources", profile="arm64+fp16+frintts+jscvt")
     assert [r["symbol"] for r in rows] == [f"fp{i}" for i in range(len(forms))]
     # The two lanes, NZCV and sticky FPSR are raw bytes, never host floats.
     setup = [".text", ".global _start", "_start:", "adr x20,results", "mov x23,#0x10", "mov x24,#0x8000000"]
@@ -166,9 +175,22 @@ void set_nzcv(RegisterState& s, unsigned f) {s.n=f&8; s.z=f&4; s.c=f&2; s.v=f&1;
 """
     cpp += "\n".join((cli.root/"sources"/r["source"]).read_text() for r in rows)
     cpp += "\nvoid (*run[])(RegisterState&)={" + ",".join(r["id"] for r in rows) + "};\n"
-    cpp += f"constexpr unsigned guarded = {guarded};\n"
+    cpp += f"constexpr unsigned guarded = {guarded}, modulo = {modulo};\n"
     cpp += """
 int main() {
+    for (unsigned reason : {1u, 16u, 128u}) {
+        RegisterState before;
+        before.fpcr=(reason<<8)|(reason==128 ? 1<<24 : 0);
+        before.n=before.c=before.v=true;
+        before.x0=17;
+        before.vectors[0][0]=reason==1 ? 0x7ff0000000000000ull :
+                            reason==16 ? 0x3ff8000000000000ull : 1;
+        try {run[modulo](before); return 21;}
+        catch(unsigned actual) {
+            if(actual!=reason || before.x0!=17 || !before.n || !before.c ||
+               !before.v || before.z || before.fpsr!=16) return 22;
+        }
+    }
     RegisterState skip;
     skip.fpcr=1<<8;
     skip.vectors[0][0]=0x7ff0000000000001ull;
@@ -239,6 +261,8 @@ int main() {
         raise AssertionError((forms[form], vectors[vector], struct.unpack_from("<4Q", expected, pos*32),
                               struct.unpack_from("<4Q", actual, pos*32)))
     boundaries = {
+        "unsaved_modulo": (".inst 0x1e7e0013", "preserved_register_modified"),
+        "discard_modulo": (".inst 0x1e7e001f", None),
         "zero_with_register": (".inst 0x1e212008", "reserved_float_compare"),
         "reserved_limited_half": (".inst 0x1ee84000", "unknown_encoding"),
         "bad_fixed_input": (".inst 0x1e027c00", "reserved_fixed_scale"),
@@ -261,7 +285,7 @@ int main() {
     }
     cli.assemble("boundary", "".join(cli.function(name, body+"\nret")
                                      for name, (body, _) in boundaries.items()))
-    results = cli.export("boundary.o", "bounds", 3)
+    results = cli.export("boundary.o", "bounds", 3, profile="arm64+jscvt")
     assert len(results) == len(boundaries)
     for row in results:
         assert row.get("refused") == boundaries[row["symbol"]][1], row
