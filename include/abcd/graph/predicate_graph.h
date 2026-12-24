@@ -5,6 +5,8 @@
 
 #include <cstddef>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace abcd::graph {
 // One immutable control projection. IDs name evaluation points and physical
@@ -99,6 +101,52 @@ void OrientPredicate(std::size_t first, std::size_t last, bool negate,
     negate ^= row.negated;
     row.negated = negate;
     if (id != last) row.after = negate ? Junction::kAnd : Junction::kOr;
+  }
+}
+// Replay a grouped expression from its two continuations. Each level
+// has a single connective. Mixed operators require explicit parentheses.
+// The caller supplies the actual physical edges, independent of the reducer.
+struct PredicateFrame {
+  std::size_t yes, no;
+  Junction op = Junction::kLeaf;
+};
+template <class Term, class Edges>
+bool VerifyOrderedPredicate(std::size_t first, std::size_t last, Term term,
+                            Edges edges, std::vector<PredicateFrame>& stack) {
+  if (first > last) return false;
+  stack.clear();
+  const auto exits = edges(last);
+  PredicateFrame current{exits.taken, exits.fallthrough};
+  if (term(last).negated) std::swap(current.yes, current.no);
+  for (auto i = last;; --i) {
+    const auto& row = term(i);
+    if ((row.after == Junction::kLeaf) != (i == last)) return false;
+    if (i != last) {
+      if (current.op != Junction::kLeaf && current.op != row.after)
+        return false;
+      current.op = row.after;
+      if (row.after == Junction::kAnd)
+        current.yes = i + 1;
+      else if (row.after == Junction::kOr)
+        current.no = i + 1;
+      else
+        return false;
+    }
+    for (auto n = row.grouping; n < 0; ++n) {
+      if (stack.size() >= last - first) return false;
+      stack.push_back(current);
+      current.op = Junction::kLeaf;
+    }
+    const auto arcs = edges(i);
+    if (arcs.taken != (row.negated ? current.no : current.yes) ||
+        arcs.fallthrough != (row.negated ? current.yes : current.no))
+      return false;
+    for (auto n = row.grouping; n > 0; --n) {
+      if (stack.empty()) return false;
+      current = stack.back();
+      stack.pop_back();
+    }
+    if (i == first) return stack.empty();
   }
 }
 }  // namespace abcd::graph

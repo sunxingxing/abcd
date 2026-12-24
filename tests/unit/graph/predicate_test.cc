@@ -94,6 +94,24 @@ bool Check(unsigned code, unsigned entry) {
       auto oriented = plan;
       OrientPredicate(first, last, invert,
                       [&](auto i) -> Site& { return oriented[i]; });
+      std::vector<PredicateFrame> stack;
+      auto valid = [&] {
+        return VerifyOrderedPredicate(
+            first, last, [&](auto i) -> const Site& { return oriented[i]; },
+            [&](std::size_t i) {
+              return PredicateGraph<std::size_t>::Outcomes{targets[i], i + 1};
+            },
+            stack);
+      };
+      if (!valid()) return false;
+      if (first != last) {
+        oriented[first].negated ^= true;
+        if (valid()) return false;
+        oriented[first].negated ^= true;
+        ++oriented[first].grouping;
+        if (valid()) return false;
+        --oriented[first].grouping;
+      }
       for (unsigned bits = 0; bits < (1u << (last - first + 1)); ++bits)
         if (!Compare(targets, oriented, first, last, invert, bits << first))
           return false;
@@ -112,6 +130,15 @@ bool LongChain() {
       [](auto i) -> std::optional<std::size_t> { return length + (i & 1); },
       [](auto, auto) { return true; }, row, row);
   OrientPredicate(0, length - 1, false, row);
+  std::vector<PredicateFrame> stack;
+  if (!VerifyOrderedPredicate(
+          0, length - 1, row,
+          [](std::size_t i) {
+            return PredicateGraph<std::size_t>::Outcomes{length + (i & 1),
+                                                         i + 1};
+          },
+          stack))
+    return false;
   return plan.front().test_end == length - 1 && !plan.back().negated &&
          plan.back().grouping == -static_cast<std::ptrdiff_t>(length - 2);
 }

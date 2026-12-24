@@ -225,7 +225,8 @@ ControlLayout PlanControl(std::span<const Point> graph) {
       edges[j].path = done ? ReturnPath::kReturns : ReturnPath::kOther;
     return done;
   };
-  bool labelled = false, combined = false;
+  bool labelled = false;
+  auto deferred = graph.size();
   for (std::size_t i = 0; i < graph.size(); i = last_test(i) + 1) {
     auto& step = layout[i];
     if (step.transfer == Transfer::kOriginal) {
@@ -242,16 +243,17 @@ ControlLayout PlanControl(std::span<const Point> graph) {
         step.transfer = Transfer::kReturn;
       } else {
         labelled = true;
-        // Reject a predicate group atomically, retaining all original targets.
-        for (auto j = i; j <= last_test(i); ++j) {
-          layout[j].negated = false;
-          layout[j].grouping = 0;
-          layout[graph[j].target].label = true;
+        // An address interval can fail even when the predicate itself is
+        // valid. Keep its proof for scheduling, and all fallback targets.
+        if (last_test(i) != i) {
+          deferred = std::min(deferred, i);
+          graph::OrientPredicate(i, last_test(i), false, term);
         }
+        for (auto j = i; j <= last_test(i); ++j)
+          layout[graph[j].target].label = true;
       }
       if (step.transfer != Transfer::kReturn) continue;
     }
-    combined |= last_test(i) != i;
     if (last_test(i) != i || step.transfer == Transfer::kGuard ||
         step.transfer == Transfer::kWhile)
       graph::OrientPredicate(i, last_test(i),
@@ -269,11 +271,10 @@ ControlLayout PlanControl(std::span<const Point> graph) {
   }
   // The incumbent owns its original instructions until a complete
   // alternative has passed edge replay. Never split an accepted predicate.
-  if (labelled && !combined && !has_loop) {
-    const auto plan = control.RecoverOrder();
+  if (labelled && !has_loop) {
+    const auto plan = control.RecoverOrder(layout);
     if (!plan.empty()) {
       result.ranges.reserve(plan.size());
-      std::fill(layout.begin(), layout.end(), LayoutPoint{});
       for (const auto& event : plan) {
         using Kind = LayoutRange::Kind;
         if (event.kind == graph::Structure::kEnd ||
@@ -284,16 +285,47 @@ ControlLayout PlanControl(std::span<const Point> graph) {
           continue;
         }
         const auto& block = control.Original(event.block);
-        const auto end = block.first_instruction + block.instruction_count;
-        result.ranges.push_back({Kind::kBlock, block.first_instruction, end});
-        auto& last = layout[end - 1];
+        const auto test = block.first_instruction + block.instruction_count - 1;
+        auto last = test;
+        while (layout[last].after != PredicateJoin::kLeaf) ++last;
+        result.ranges.push_back(
+            {Kind::kBlock, block.first_instruction, last + 1});
+        std::fill(layout.begin() + block.first_instruction,
+                  layout.begin() + test, LayoutPoint{});
         if (event.kind == graph::Structure::kSequence) {
-          if (Branch(graph[end - 1].operation->op))
-            last.transfer = Transfer::kFallthrough;
+          layout[test] = {};
+          if (Branch(graph[test].operation->op))
+            layout[test].transfer = Transfer::kFallthrough;
         } else {
-          last.transfer = Transfer::kGuard;
-          last.negated = event.kind == graph::Structure::kIfFallthrough;
+          // Reverse the whole expression by De Morgan without changing
+          // grouping, evaluation order or the set of leaves evaluated.
+          const bool flip = layout[last].negated !=
+                            (event.kind == graph::Structure::kIfFallthrough);
+          for (auto j = test; j <= last; ++j) {
+            auto& leaf = layout[j];
+            leaf.label = false;
+            leaf.closes = 0;
+            if (!flip) continue;
+            leaf.negated = !leaf.negated;
+            if (j != last)
+              leaf.after = leaf.after == PredicateJoin::kAnd
+                               ? PredicateJoin::kOr
+                               : PredicateJoin::kAnd;
+          }
+          layout[test].transfer = Transfer::kGuard;
         }
+      }
+    }
+  }
+  if (result.ranges.empty()) {
+    // Unstructured branches must retain each original condition and target.
+    for (auto i = deferred; i < graph.size(); i = last_test(i) + 1) {
+      if (layout[i].transfer != Transfer::kOriginal || last_test(i) == i)
+        continue;
+      for (auto j = i; j <= last_test(i); ++j) {
+        layout[j].negated = false;
+        layout[j].grouping = 0;
+        layout[j].after = PredicateJoin::kLeaf;
       }
     }
   }

@@ -196,6 +196,37 @@ bool CheckRegions(unsigned code) {
   return true;
 }
 
+bool CheckPredicateOwnership() {
+  std::array<Block, 5> blocks{};
+  blocks[0].successor_count = 1;
+  blocks[0].successors[0] = {{1}, ir::FlowEdgeKind::kFallthrough};
+  for (unsigned i : {1u, 2u}) {
+    blocks[i].successor_count = 2;
+    blocks[i].successors[0] = {{4}, ir::FlowEdgeKind::kTaken};
+    blocks[i].successors[1] = {{i + 1}, ir::FlowEdgeKind::kFallthrough};
+  }
+  const ir::ControlFlow<Block> flow{blocks};
+  auto term = [](unsigned i) {
+    graph::SingleTests::Leaf leaf;
+    if (i == 1) leaf.after = graph::Junction::kOr;
+    return leaf;
+  };
+  auto recover = [&] {
+    const auto dom = graph::DominatorBuilder(flow, ir::BlockId{}).Build();
+    const auto post = graph::BuildPostdominators(flow);
+    return graph::RecoverAcyclic(flow, std::get<graph::DominatorTree>(dom),
+                                 std::get<graph::DominatorTree>(post), term);
+  };
+  auto plan = recover();
+  if (plan.empty() || !graph::VerifyStructure(flow, plan, term)) return false;
+  // The same pair of tests has acquired an independent entry into its
+  // second leaf. Their local truth table alone no longer proves ownership.
+  blocks[0].successor_count = 2;
+  blocks[0].successors[1] = blocks[0].successors[0];
+  blocks[0].successors[0] = {{2}, ir::FlowEdgeKind::kTaken};
+  return recover().empty() && !graph::VerifyStructure(flow, plan, term);
+}
+
 bool CheckReplay() {
   std::array<Block, 4> blocks{};
   blocks[0].successor_count = 2;
@@ -259,7 +290,7 @@ bool CheckBoundaries() {
 
 int main() {
   if (!CheckBoundaries()) return 2;
-  if (!CheckReplay()) return 4;
+  if (!CheckReplay() || !CheckPredicateOwnership()) return 4;
   for (unsigned code = 0; code < 21 * 13 * 7 * 3; ++code)
     if (!CheckRegions(code)) {
       std::fprintf(stderr, "region mismatch for graph %u\n", code);

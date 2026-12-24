@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "abcd/graph/dominance.h"
+#include "abcd/graph/predicate_graph.h"
 
 namespace abcd::graph {
 // The physical edges are never rewritten. A child equal to the exclusive
@@ -53,12 +54,22 @@ struct StructuredBlock {
   std::uint32_t block;
 };
 
+struct SingleTests {
+  struct Leaf {
+    Junction after = Junction::kLeaf;
+    std::ptrdiff_t grouping = 0;
+    bool negated = false;
+  };
+  Leaf operator()(std::size_t) const { return {}; }
+};
+
 // Decode the candidate in reverse. Reconstruct both physical successors
 // from lexical nesting alone, independently of the chosen postdominators.
 // No instruction effects may be duplicated or silently lost.
-template <class Block>
+template <class Block, class Term = SingleTests>
 bool VerifyStructure(ir::ControlFlow<Block> flow,
-                     std::span<const StructuredBlock> plan) {
+                     std::span<const StructuredBlock> plan, Term term = {}) {
+  std::vector<PredicateFrame> stack;
   if (!flow.Size() || flow.Size() >= UINT32_MAX) return false;
   struct Scope {
     std::uint32_t owner;
@@ -87,6 +98,7 @@ bool VerifyStructure(ir::ControlFlow<Block> flow,
     owned[id] = 1;
     ++covered;
     if (it->kind == Structure::kSequence) {
+      if (term(id).after != Junction::kLeaf) return false;
       for (std::uint32_t e = 0; e < flow.Count(id); ++e) {
         const auto& edge = flow.Edge({{id}, e});
         if ((edge.kind != ir::FlowEdgeKind::kTaken &&
@@ -101,13 +113,33 @@ bool VerifyStructure(ir::ControlFlow<Block> flow,
           flow.Edge({{id}, 0}).kind != ir::FlowEdgeKind::kTaken ||
           flow.Edge({{id}, 1}).kind != ir::FlowEdgeKind::kFallthrough)
         return false;
+      auto tail = id;
+      while (term(tail).after != Junction::kLeaf) {
+        ++tail;
+        if (tail >= flow.Size() || owned[tail] || !flow.Valid(tail) ||
+            flow.Count(tail) != 2 ||
+            flow.Edge({{tail}, 0}).kind != ir::FlowEdgeKind::kTaken ||
+            flow.Edge({{tail}, 1}).kind != ir::FlowEdgeKind::kFallthrough)
+          return false;
+        owned[tail] = 1;
+        ++covered;
+      }
+      if (tail != id && !VerifyOrderedPredicate(
+                            id, tail, term,
+                            [&](std::uint32_t at) {
+                              return PredicateGraph<std::size_t>::Outcomes{
+                                  flow.Target(at, 0).value,
+                                  flow.Target(at, 1).value};
+                            },
+                            stack))
+        return false;
       const auto scope = scopes.back();
       scopes.pop_back();
       const auto other = scope.alternative.value_or(scope.continuation);
       const auto first = it->kind == Structure::kIfTaken ? 0u : 1u;
       if (next >= flow.Size() || other >= flow.Size() ||
-          flow.Target(id, first).value != next ||
-          flow.Target(id, 1 - first).value != other)
+          flow.Target(tail, first).value != next ||
+          flow.Target(tail, 1 - first).value != other)
         return false;
     }
     next = id;
@@ -118,10 +150,13 @@ bool VerifyStructure(ir::ControlFlow<Block> flow,
 // Strict acyclic candidate for binary normal projections, entry zero.
 // The owner certifies pure control transfers and terminal instructions.
 // Reject shared interiors rather than duplicating code or inventing state.
-template <class Block>
+// A non-leaf term certifies that the next block contains only a test.
+// Its physical edges and exclusive ownership are checked during replay.
+template <class Block, class Term = SingleTests>
 std::vector<StructuredBlock> RecoverAcyclic(ir::ControlFlow<Block> flow,
                                             const DominatorTree& dominance,
-                                            const DominatorTree& post) {
+                                            const DominatorTree& post,
+                                            Term term = {}) {
   using Recovery = StructuralRecovery<std::uint32_t>;
   if (!flow.Size() || flow.Size() >= UINT32_MAX ||
       dominance.entry_reaches_cycle || dominance.nodes.size() != flow.Size() ||
@@ -147,6 +182,9 @@ std::vector<StructuredBlock> RecoverAcyclic(ir::ControlFlow<Block> flow,
         return {};
       const auto target = arc.target.value;
       if (target >= exit) return {};
+      // Count logical predecessors for private terminals. Internal
+      // short-circuit arcs are independently checked during replay.
+      if (term(id).after != Junction::kLeaf) continue;
       auto& row = states[target];
       row.shared = row.incoming;
       row.incoming = true;
@@ -170,16 +208,24 @@ std::vector<StructuredBlock> RecoverAcyclic(ir::ControlFlow<Block> flow,
     for (auto id = task.first; id != exit && scope.Follows(id);) {
       if (states[id].owned) return {};
       states[id].owned = true;
-      const auto count = flow.Count(id);
-      if (count < 2 || flow.Target(id, 0) == flow.Target(id, 1)) {
+      // The last leaf supplies the two exits of the entire predicate.
+      // Its postdominator already joins those exits in the physical CFG.
+      auto tail = id;
+      while (term(tail).after != Junction::kLeaf) {
+        if (++tail >= exit || states[tail].owned) return {};
+        states[tail].owned = true;
+      }
+      const auto count = flow.Count(tail);
+      if (count < 2 || flow.Target(tail, 0) == flow.Target(tail, 1)) {
+        if (tail != id) return {};
         result.push_back({Structure::kSequence, id});
         if (!count) break;
-        id = flow.Target(id, 0).value;
+        id = flow.Target(tail, 0).value;
         continue;
       }
-      const auto a = flow.Target(id, 0).value, b = flow.Target(id, 1).value;
-      if (!post.nodes[id].parent) return {};
-      auto join = post.nodes[id].parent->value;
+      const auto a = flow.Target(tail, 0).value, b = flow.Target(tail, 1).value;
+      if (!post.nodes[tail].parent) return {};
+      auto join = post.nodes[tail].parent->value;
       if (join > exit) return {};
       if (join == exit && task.stop == exit) {
         const auto terminal = [&](std::uint32_t arm) {
@@ -203,7 +249,7 @@ std::vector<StructuredBlock> RecoverAcyclic(ir::ControlFlow<Block> flow,
       break;
     }
   }
-  if (!VerifyStructure(flow, result)) return {};
+  if (!VerifyStructure(flow, result, term)) return {};
   return result;
 }
 }  // namespace abcd::graph
