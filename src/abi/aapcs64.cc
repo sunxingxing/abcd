@@ -162,9 +162,8 @@ std::string_view Locate(const native::Operation& op, Offset stack, Offset delta,
     location.next = adjusted;
   }
   if (!access.stack) return {};
-  if ((op.op != Op::kLoad && op.op != Op::kStore) ||
-      (access.bits != 8 && access.bits != 16 && access.bits != 32 &&
-       access.bits != 64))
+  if (!op.AccessesMemory() || (access.bits != 8 && access.bits != 16 &&
+                               access.bits != 32 && access.bits != 64))
     return "unsupported_stack_access";
   const auto span = (access.bits / 8) * (access.pair ? 2 : 1);
   location.start =
@@ -239,7 +238,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   if (access.Writeback() && !access.stack) {
     if (auto error = write(op.left, 0, false); !error.empty()) return error;
   }
-  if (op.op == Op::kStore) {
+  const bool atomic = op.op == Op::kAtomic;
+  if (op.WritesMemory()) {
     if (private_writes && (!access.stack || location.end > 0))
       *private_writes = false;
     if (!access.stack)
@@ -254,10 +254,12 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
           ++slots.counts[id];
         }
       };
-      save(op.dst, location.start);
+      // Neither a computed value nor a conditional write establishes a save.
+      if (!atomic) save(op.dst, location.start);
       if (access.pair) save(op.right, location.start + access.bits / 8);
     }
-  } else if (op.op != Op::kAdjustStack) {
+  }
+  if (op.op != Op::kStore && op.op != Op::kAdjustStack) {
     if (auto error = write(op.dst, location.start, op.op == Op::kLoad);
         !error.empty())
       return error;

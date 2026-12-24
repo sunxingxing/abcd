@@ -25,6 +25,31 @@ void Check(bool condition, int line) {
 
 void TestDecoder() {
   using native::MemoryOrder;
+  const auto atomic = *arm64::SelectDecoder("arm64+lse");
+  for (unsigned size = 0; size < 4; ++size)
+    for (unsigned mode = 0; mode < 4; ++mode)
+      for (unsigned action = 0; action < 10; ++action)
+        for (unsigned result : {0u, 3u, 31u}) {
+          const bool cas = action == 9;
+          const unsigned word =
+              (size << 30) | (3u << 5) |
+              (cas ? 0x08a07c01u | (result << 16) | ((mode & 2) << 21) |
+                         ((mode & 1) << 15)
+                   : 0x38210000u | (mode << 22) | (action << 12) | result);
+          const auto op = std::get<native::Operation>(atomic(word, 0));
+          CHECK(op.op == Op::kAtomic && op.dst == result && op.left == 3 &&
+                op.right == 1);
+          CHECK(op.memory.bits == (8u << size) &&
+                unsigned(op.memory.action) == action);
+          const bool acquire = (mode & 2) && (cas || result != 31);
+          CHECK(op.memory.order ==
+                (acquire ? (mode & 1 ? MemoryOrder::kAcquireRelease
+                                     : MemoryOrder::kAcquire)
+                         : (mode & 1 ? MemoryOrder::kRelease
+                                     : MemoryOrder::kPlain)));
+          CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
+                "requires_lse");
+        }
   const auto ordered = *arm64::SelectDecoder("arm64+lor+rcpc2");
   CHECK(!arm64::SelectDecoder("arm64+rcpc+rcpc2"));
   for (unsigned size = 0; size < 4; ++size) {

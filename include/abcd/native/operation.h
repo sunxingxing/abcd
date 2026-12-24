@@ -14,6 +14,7 @@ enum class Op {
   kNop,
   kLoad,
   kStore,
+  kAtomic,
   kAdjustStack,
   kStackAddress,
   kReturn,
@@ -102,9 +103,25 @@ enum class MemoryOrder : std::uint8_t {
   kRelease,
   kLimitedAcquire,
   kLimitedRelease,
+  kAcquireRelease,
   kAcquireRcpc
 };
+enum class AtomicAction : std::uint8_t {
+  kAdd,
+  kClear,
+  kXor,
+  kSet,
+  kSignedMax,
+  kSignedMin,
+  kUnsignedMax,
+  kUnsignedMin,
+  kExchange,
+  kCompareExchange
+};
 struct MemoryAccess {
+  // For kAtomic, left is the address, right the new input, and dst receives
+  // the old memory value. Compare-exchange also reads dst before the access.
+  AtomicAction action = AtomicAction::kAdd;
   std::uint8_t bits = 0;  // Per element, independent of the destination width.
   AddressMode mode = AddressMode::kOffset;
   bool stack = false;
@@ -118,6 +135,11 @@ struct MemoryAccess {
 };
 struct Operation {
   Op op;
+  bool ReadsMemory() const {
+    return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad;
+  }
+  bool WritesMemory() const { return op == Op::kStore || op == Op::kAtomic; }
+  bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
   unsigned bits;
   unsigned dst = 0, left = 0, right = 0, extra = 0;
   bool immediate = false, flags = false;

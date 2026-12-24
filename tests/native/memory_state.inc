@@ -8,6 +8,18 @@
 
 using u32 = std::uint32_t;
 using u64 = unsigned long long;
+enum class AtomicAction {
+  Add,
+  Clear,
+  Xor,
+  Set,
+  SignedMax,
+  SignedMin,
+  UnsignedMax,
+  UnsignedMin,
+  Exchange,
+  CompareExchange
+};
 struct RegisterState {
   u64 x0 = 0xabcd1234cafe8123ull, x1 = 0x0123456789abcdefull, x2 = 0, x3 = 16,
       x4 = 16, x19 = 19, x20 = 20, x29 = 29, x30 = 30, sp = 128;
@@ -37,6 +49,66 @@ struct RegisterState {
     check(address, bits / 8, stack, tag);
     for (unsigned i = 0; i < bits / 8; ++i)
       memory.at(address + i) = static_cast<unsigned char>(value >> (8 * i));
+  }
+  // A single fault point and a single access event, including for failed CAS.
+  template <unsigned bits>
+  u64 atomic_le(u64 a, AtomicAction action, u64 input, u64 expected, bool stack,
+                bool tag) {
+    const u64 mask = ~0ull >> (64 - bits), sign = 1ull << (bits - 1);
+    const auto old = load_le<bits>(a, stack, tag);
+    input &= mask;
+    auto next = input;
+    switch (action) {
+      case AtomicAction::Add:
+        next = old + input;
+        break;
+      case AtomicAction::Clear:
+        next = old & ~input;
+        break;
+      case AtomicAction::Xor:
+        next = old ^ input;
+        break;
+      case AtomicAction::Set:
+        next = old | input;
+        break;
+      case AtomicAction::SignedMax:
+        if ((old ^ sign) > (input ^ sign)) next = old;
+        break;
+      case AtomicAction::SignedMin:
+        if ((old ^ sign) < (input ^ sign)) next = old;
+        break;
+      case AtomicAction::UnsignedMax:
+        if (old > input) next = old;
+        break;
+      case AtomicAction::UnsignedMin:
+        if (old < input) next = old;
+        break;
+      case AtomicAction::Exchange:
+        break;
+      case AtomicAction::CompareExchange:
+        if (old != (expected & mask)) return old;
+        break;
+    }
+    for (unsigned i = 0; i < bits / 8; ++i)
+      memory.at(a + i) = static_cast<unsigned char>(next >> (8 * i));
+    return old;
+  }
+  template <unsigned bits>
+  u64 atomic_le(u64 a, AtomicAction action, u64 input, bool stack, bool tag) {
+    if (action == AtomicAction::CompareExchange) std::abort();
+    return atomic_le<bits>(a, action, input, 0, stack, tag);
+  }
+  template <unsigned bits, class... Args>
+  u64 atomic_acquire_le(Args... args) {
+    return atomic_le<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  u64 atomic_release_le(Args... args) {
+    return atomic_le<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  u64 atomic_acquire_release_le(Args... args) {
+    return atomic_le<bits>(args...);
   }
   // Single-threaded value oracle. The test checks each ordering contract
   // separately in the emitted source, not by inferring it from these bytes.

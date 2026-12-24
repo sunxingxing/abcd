@@ -170,7 +170,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kFlagM2 = 4,
     kLor = 8,
     kRcpc = 16,
-    kRcpc2 = 32
+    kRcpc2 = 32,
+    kLse = 64
   };
   struct Extension {
     std::string_view name;
@@ -178,7 +179,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
   };
   constexpr Extension extensions[] = {
       {"cssc", kCssc}, {"flagm", kFlagM}, {"flagm2", kFlagM | kFlagM2},
-      {"lor", kLor},   {"rcpc", kRcpc},   {"rcpc2", kRcpc | kRcpc2}};
+      {"lor", kLor},   {"rcpc", kRcpc},   {"rcpc2", kRcpc | kRcpc2},
+      {"lse", kLse}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
@@ -196,7 +198,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
         return Decode(
             word, at,
             {bool(bits & kCssc), bool(bits & kFlagM), bool(bits & kFlagM2),
-             bool(bits & kLor), bool(bits & kRcpc), bool(bits & kRcpc2)});
+             bool(bits & kLor), bool(bits & kRcpc), bool(bits & kRcpc2),
+             bool(bits & kLse)});
       },
       mask};
 }
@@ -227,6 +230,35 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   }
   Operation op{Op::kNop, bits, d, n, m, a};
   using native::MemoryOrder;
+  const bool compare_exchange = (w & 0x3fa07c00) == 0x08a07c00;
+  const auto action = (w >> 12) & 15;
+  if (compare_exchange || ((w & 0x3f200c00) == 0x38200000 && action <= 8)) {
+    if (!features.lse) return fail("requires_lse");
+    using native::AtomicAction;
+    constexpr AtomicAction actions[] = {
+        AtomicAction::kAdd,         AtomicAction::kClear,
+        AtomicAction::kXor,         AtomicAction::kSet,
+        AtomicAction::kSignedMax,   AtomicAction::kSignedMin,
+        AtomicAction::kUnsignedMax, AtomicAction::kUnsignedMin,
+        AtomicAction::kExchange};
+    op.op = Op::kAtomic;
+    op.bits = (w >> 30) == 3 ? 64 : 32;
+    op.memory.bits = static_cast<std::uint8_t>(8u << (w >> 30));
+    op.memory.stack = n == kRegisters.zero;
+    op.memory.action =
+        compare_exchange ? AtomicAction::kCompareExchange : actions[action];
+    op.dst = compare_exchange ? m : d;
+    op.right = compare_exchange ? d : m;
+    const bool acquire = compare_exchange
+                             ? (w & (1u << 22))
+                             : (d != kRegisters.zero && (w & (1u << 23)));
+    const bool release = w & (1u << (compare_exchange ? 15 : 22));
+    op.memory.order =
+        acquire
+            ? (release ? MemoryOrder::kAcquireRelease : MemoryOrder::kAcquire)
+            : (release ? MemoryOrder::kRelease : MemoryOrder::kPlain);
+    return op;
+  }
   const bool acquire_rcpc = (w & 0x3ffffc00) == 0x38bfc000;
   if ((w & 0x3fbf7c00) == 0x089f7c00 || acquire_rcpc) {
     const bool load = acquire_rcpc || (w & (1u << 22));
