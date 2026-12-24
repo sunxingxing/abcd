@@ -51,20 +51,25 @@ class ElfFactory final : public FrontendFactory {
   std::string_view Format() const override { return "elf"; }
   VisitResult Visit(Bytes input, const Visitor& visitor,
                     std::string_view profile) const override {
-    const auto parsed = elf::Parse(input);
+    auto parsed = elf::Parse(input);
     if (const auto* error = std::get_if<elf::Error>(&parsed))
       return Failure{0, error->reason, Stage::kFormat};
-    const auto& object = std::get<elf::Object>(parsed);
+    auto& object = std::get<elf::Object>(parsed);
     if (object.image.architecture != Architecture::kArm64)
       return Failure{0, "unsupported_machine", Stage::kFormat};
     if (profile.empty()) profile = "arm64";
     const auto decode = arm64::SelectDecoder(profile);
     if (!decode) return Failure{0, "unsupported_profile", Stage::kFormat};
+    if (!object.entry_code.empty())
+      object.image.functions = native::DiscoverFunctions(
+          object.entry_code, object.code_base, object.entry, *decode);
     const NativeBackend<abi::Aapcs64> backend(
         object.image,
-        {Format(), "arm64", "sized_function_symbols", profile, 64,
-         static_cast<unsigned>(object.kind), object.image.data_order,
-         object.entry},
+        {Format(), "arm64",
+         object.entry_code.empty() ? "sized_function_symbols"
+                                   : "entry_control_flow",
+         profile, 64, static_cast<unsigned>(object.kind),
+         object.image.data_order, object.entry},
         {*decode, arm64::kRegisters, arm64::Render, object.image.data_order},
         object.kind == elf::Kind::kExecutable ? native::AddressModel::kFixed
         : object.kind == elf::Kind::kShared   ? native::AddressModel::kRebased

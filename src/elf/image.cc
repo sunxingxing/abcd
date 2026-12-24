@@ -808,6 +808,55 @@ struct Parser {
     }
   }
 
+  void EntryWindow() {
+    if (out.kind != Kind::kExecutable || !out.entry || out.entry % 4 ||
+        HasFrameMetadata() || dynamic_header || interpreter ||
+        !out.image.functions.empty() || !relocations.empty() ||
+        !mappings.empty())
+      return;
+    for (const auto& s : sections)
+      if (s.type == 2 || s.type == 11) return;
+    const auto it = loads.upper_bound(out.entry);
+    if (it == loads.begin()) return;
+    const auto& [base, segment] = *std::prev(it);
+    if (!Contains(segment.filesz, out.entry - base, 4)) return;
+    U64 begin = base, length = segment.filesz;
+    if (!sections.empty()) {
+      const Section* code = nullptr;
+      for (const auto& s : sections) {
+        if (!(s.flags & 2) || s.addr > out.entry ||
+            out.entry - s.addr >= s.size)
+          continue;
+        if (code || !OrdinaryCode(s)) return;
+        code = &s;
+      }
+      if (!code || FileOffset(code->addr, code->size) != code->file) return;
+      begin = code->addr;
+      length = code->size;
+      for (const auto& s : sections)
+        if (&s != code && (s.flags & 2) && s.size && s.addr < begin + length &&
+            s.addr + s.size > begin)
+          return;
+    }
+    // Never admit ELF or program headers as instruction bytes.
+    const auto offset = FileOffset(begin, length);
+    if (!offset) return;
+    const auto count = r.Get(56, 2);
+    if (count == 0xffff) return;
+    const U64 headers = std::max<U64>(64, r.Get(32, 8) + 56 * count);
+    if (*offset < headers) {
+      const U64 skip = headers - *offset;
+      if (skip >= length) return;
+      begin += skip;
+      length -= skip;
+    }
+    if (begin % 4 || begin > out.entry ||
+        !Contains(length, out.entry - begin, 4))
+      return;
+    out.entry_code = Code(begin, length);
+    out.code_base = begin;
+  }
+
   void Functions(bool stable) {
     U32 previous_section = 0;
     U64 previous_end = 0;
@@ -954,6 +1003,7 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     Require(stable || !parser.sections.empty() || !parser.definitions.empty(),
             "dynamic_binding_unverified");
     parser.Functions(stable);
+    if (stable) parser.EntryWindow();
     return std::move(parser.out);
   } catch (const Error& error) {
     return error;

@@ -9,6 +9,9 @@ struct Object {
   Kind kind;
   std::uint64_t entry;
   artifact::Image image;
+  // Optional immutable execution window, not a function extent.
+  artifact::Bytes entry_code{};
+  std::uint64_t code_base = 0;
 };
 struct Error {
   std::string_view reason;
