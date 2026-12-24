@@ -253,7 +253,8 @@ class RegisterValues {
                  std::optional<CallDomain> calls)
       : flow_(flow), roles_(roles), calls_(calls) {}
 
-  std::vector<ScalarBinding> BindJoins(std::uint32_t candidates);
+  std::vector<ScalarBinding> BindJoins(std::uint32_t candidates,
+                                       std::span<const ScalarCall> tails);
 
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
@@ -1141,7 +1142,8 @@ class RegisterValues {
 
 // This projection keeps the identity of each write, even a move or a
 // constant. Only Phi inputs may join definitions of the same location.
-std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
+std::vector<ScalarBinding> RegisterValues::BindJoins(
+    std::uint32_t candidates, std::span<const ScalarCall> tails) {
   tracked_.core = candidates;
   Initialize();
   // Reserve only identities for unknown and zero. This projection never
@@ -1157,6 +1159,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
   std::vector<ScalarBinding> plan(flow_.graph.size());
   std::pmr::vector<Id> exposed(&memory_);
   RegisterSet pending = tracked_;
+  auto tail = tails.begin();
   Lift([&](Id block, std::size_t i, const Operation& op) {
     if (flow_.graph[i].leader) pending = tracked_;
     if (Branch(op.op)) {
@@ -1168,6 +1171,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
     if (op.op == Op::kNop) return;
     const auto inputs = LocalInputs(op, roles_);
     if (!inputs) {
+      // A proven terminal transfer replaces its result. Pin the old
+      // definition only if the callee consumes it. Lift visits sites in
+      // physical order, matching the validated summary span.
+      if (tail != tails.end() && tail->site == i) {
+        const auto& callee = (tail++)->scalar;
+        const auto bit = std::uint64_t{1} << callee.result_register;
+        if (!(callee.inputs & bit)) pending.core &= ~bit;
+      }
       // An effect may observe the whole architectural file, including on
       // failure. Pin reaching definitions before forgetting outgoing values.
       // Adjacent effects only need to expose intervening scalar writes.
@@ -1418,6 +1429,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   bool pure = convention.result < roles.size && tails.size() == flow.calls.size();
   bool returns = false;
   auto tail = tails.begin();
+  bool replaces_result = false;
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
@@ -1441,7 +1453,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         pure = false;
         continue;
       }
-      facts.inputs |= callee.inputs & ~(std::uint32_t{1} << convention.result);
+      const auto result_bit = std::uint32_t{1} << convention.result;
+      replaces_result |= !(callee.inputs & result_bit);
+      facts.inputs |= callee.inputs & ~result_bit;
       returns = true;
       continue;
     }
@@ -1479,11 +1493,16 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     written |= bit;
   }
   ScalarPlan plan;
-  if (repeated)
+  // Even a single definition can die at a tail. Only use callee kills
+  // after checking every site and excluding state-dependent transfers.
+  pure &= tail == tails.end();
+  const bool trace_tails = pure && replaces_result;
+  const auto candidates = trace_tails ? written : repeated;
+  if (candidates)
     plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
                                    roles, std::nullopt)
-                        .BindJoins(repeated);
-  if (pure && tail == tails.end() && (written || !tails.empty()) && returns &&
+                        .BindJoins(candidates, trace_tails ? tails : tails.first(0));
+  if (pure && (written || !tails.empty()) && returns &&
       !(facts.inputs & ~convention.inputs)) {
     facts.result_register = convention.result;
     const auto widths = TraceResult(flow, convention.result, roles, tails, plan.bindings);
