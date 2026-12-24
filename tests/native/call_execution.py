@@ -1293,6 +1293,41 @@ local_target:
     print("CALL26 boundaries: immediate and register opcode checks, 2 resolved callers")
 
 
+def sealed_reads():
+    # Use a local label so ADR is resolved by the assembler even in ET_REL.
+    # The integer zero and the relative address of the first word have the
+    # same bits there, but must never be interchangeable at a merge.
+    cases = {
+        "merged": "cbz x0,1f\nadr x8,.Lleaf+4\nsub x8,x8,#4\nb 2f\n1: adr x8,.Lleaf\n2: mov x30,x8\nblr x30",
+        "mixed_base": "cbz x0,1f\nadr x8,.Lleaf\nb 2f\n1: mov x8,#0\n2: blr x8",
+        "as_index": "adr x8,.Lleaf\nldr x7,[sp,x8]\nblr x8",
+        "lost_base": "adr x8,.Lleaf\nmov w8,w8\nblr x8",
+        "selected": "adr x8,.Lleaf\ncmp xzr,xzr\ncsel x8,x8,x0,eq\nblr x8",
+        "vector": "adr x8,.Lleaf\nfmov d0,x8\nfmov x9,d0\nblr x9",
+        "unavailable": "adr x8,.Lleaf\nldr x8,[sp,x4]\nblr x8",
+    }
+    program = cli.function("leaf", ".Lleaf: ret")
+    for name, body in cases.items():
+        # Read the saved link through a computed stack index, then replace
+        # the same register with an indirect call target.
+        program += cli.function(name, "str x30,[sp,#-16]!\nmov x8,#0\nldr x7,[sp,x8]\n"
+                                + body + "\nldr x30,[sp],#16\nret")
+    link("sealed", program)
+    for fixed in (True, False):
+        rows = cli.export("sealed" if fixed else "sealed.o", "sealed-" + str(fixed), 3)
+        by_name = {row["symbol"]: row for row in rows}
+        for name in cases:
+            reason = None
+            if name in ("mixed_base", "unavailable") or (
+                    not fixed and name in ("selected", "vector", "lost_base")):
+                reason = "unproven_register_target"
+            if name == "as_index" and not fixed:
+                reason = "unproven_stack_index"
+            row = by_name[name]
+            assert row.get("refused") == reason and ("source" in row) == (reason is None), row
+    print("Sealed register SSA: fixed and movable", len(cases))
+
+
 def register_jumps():
     # Fallthrough reaches the first BR before the other arm splits the block.
     # Replay must account for both definitions even after the first tail proof.
@@ -1455,5 +1490,6 @@ if __name__ == "__main__":
         packed_images(False)
         packed_images(True)
         relocation_boundaries()
+        sealed_reads()
         register_jumps()
         refusals()

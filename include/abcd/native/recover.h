@@ -22,19 +22,29 @@ struct FlowStorage {
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };
-using Flow = FlowStorage<std::vector<Point>>;
-
-// Only materialize proven values for the actual indexed stack reads.
-// Instruction positions, not register numbers, distinguish repeated uses.
-struct StackIndexFacts {
+// One observation per instruction, taken before any writes or call clobbers.
+struct RegisterFacts {
+  enum class Purpose { kStackIndex, kCallTarget };
   struct Read {
     std::size_t instruction;
     std::uint64_t value;
+    Purpose purpose;
   };
   std::vector<Read> reads;
-  std::optional<std::uint64_t> At(std::size_t instruction) const;
+  std::optional<std::uint64_t> At(std::size_t instruction,
+                                  Purpose purpose) const;
 };
-StackIndexFacts ProveStackIndices(const Flow& flow, const RegisterRoles& roles);
+struct Flow : FlowStorage<std::vector<Point>> {
+  // Only for sealed control flow. Resolving symbolic callees preserves
+  // register reads and call clobbers. No edge changes are legal afterwards.
+  std::optional<RegisterFacts> sealed_reads;
+};
+struct CallDomain {
+  std::uint64_t start;
+  bool fixed;
+};
+RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
+                                 std::optional<CallDomain> calls = {});
 struct FunctionBase {
   std::size_t index;
 };
@@ -121,13 +131,15 @@ Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
   if (!target.roles.Valid())
     return Failure{0, "invalid_register_roles",
                    artifact::Stage::kCallingConvention};
-  const auto indices = flow.stack_indices
-                           ? ProveStackIndices(flow, target.roles)
-                           : StackIndexFacts{};
+  const auto local = flow.stack_indices && !flow.sealed_reads
+                         ? ProveRegisterReads(flow, target.roles)
+                         : RegisterFacts{};
+  const auto& reads = flow.sealed_reads ? *flow.sealed_reads : local;
   auto transfer = [&](std::size_t i, const Operation& op,
                       typename Policy::State& state) {
-    const auto index =
-        op.memory.stack && op.memory.Indexed() ? indices.At(i) : std::nullopt;
+    const auto index = op.memory.stack && op.memory.Indexed()
+                           ? reads.At(i, RegisterFacts::Purpose::kStackIndex)
+                           : std::nullopt;
     return Policy::Transfer(op, target.roles, state, &private_writes,
                             target.data_order, index);
   };

@@ -299,10 +299,9 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
   }
   return {};
 }
-template std::optional<Failure> detail::ExtendFlow(artifact::Bytes, Decoder,
-                                                   Flow&, const CodeBase&,
-                                                   std::size_t,
-                                                   std::vector<std::size_t>*);
+template std::optional<Failure> detail::ExtendFlow(
+    artifact::Bytes, Decoder, FlowStorage<std::vector<Point>>&, const CodeBase&,
+    std::size_t, std::vector<std::size_t>*);
 template std::optional<Failure> detail::ExtendFlow(
     artifact::Bytes, Decoder, FlowStorage<detail::DiscoveryGraph>&,
     const CodeBase&, std::size_t, std::vector<std::size_t>*);

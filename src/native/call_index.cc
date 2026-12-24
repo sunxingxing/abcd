@@ -52,6 +52,31 @@ CallIndex::CallIndex(std::span<const artifact::Function> functions,
 }
 
 namespace {
+// Calls never add local successors. Once all local edges are known, use
+// the same SSA definitions and solved facts as the ABI stack projection.
+std::optional<Failure> ResolveSealedCalls(Flow& flow,
+                                          const RegisterRoles& roles,
+                                          CallDomain domain) {
+  if (!roles.Valid() || roles.size > 32)
+    return Failure{0, "invalid_register_roles", Stage::kControl};
+  auto reads = ProveRegisterReads(flow, roles, domain);
+  for (auto i : flow.calls) {
+    auto& point = flow.graph[i];
+    auto& op = *point.operation;
+    if (!op.register_target) continue;
+    auto value = reads.At(i, RegisterFacts::Purpose::kCallTarget);
+    if (!value)
+      return Failure{point.Word(i) * 4, "unproven_register_target",
+                     Stage::kControl};
+    if (*value % 4)
+      return Failure{point.Word(i) * 4, "misaligned_target", Stage::kControl};
+    op.value = *value;
+    point.target_observed = true;
+  }
+  if (flow.stack_indices) flow.sealed_reads.emplace(std::move(reads));
+  return {};
+}
+
 // A known value is always in the caller's address domain. For movable
 // images we admit only expressions equivariant under translation.
 struct RegisterTargets {
@@ -356,9 +381,15 @@ Result CallIndex::Recover(std::size_t index) const {
         if (std::holds_alternative<std::monostate>(base) ||
             fn.code.size() > UINT64_MAX - start)
           return Failure{0, "unverified_call_address", Stage::kControl};
-        if (auto failure = detail::ProveRegisterTargets(frame.flow, start, base,
-                                                        fn.code, target_))
-          return failure;
+        const auto failure =
+            frame.flow.has_register_jumps
+                ? detail::ProveRegisterTargets(frame.flow, start, base, fn.code,
+                                               target_)
+                : ResolveSealedCalls(
+                      frame.flow, target_.roles,
+                      {start,
+                       std::holds_alternative<artifact::VirtualAddress>(base)});
+        if (failure) return failure;
       }
     }
     if (auto failure = Resolve(id, frame.flow)) return failure;
