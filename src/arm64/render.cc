@@ -52,6 +52,17 @@ string FloatingUnary(const Operation& op, unsigned bits, const string& input) {
   if (op.op == Op::kFloatSquareRoot)
     return "abcd::arm64::FloatSquareRoot<" + to_string(bits) + ">(s, " + input +
            ")";
+  if (op.op == Op::kIntegerToFloat || op.op == Op::kFloatToInteger) {
+    const bool to_integer = op.op == Op::kFloatToInteger;
+    return string("abcd::arm64::") +
+           (to_integer ? "FloatToInteger<" : "IntegerToFloat<") +
+           to_string(bits) + ", " + to_string(op.source_bits) +
+           (op.unsigned_integer ? ", true" : ", false") + ">(s, " + input +
+           ", " + to_string(op.fractional_bits) +
+           (to_integer ? ", " + to_string(static_cast<unsigned>(op.rounding))
+                       : "") +
+           ")";
+  }
   if (op.op == Op::kFloatRound)
     return "abcd::arm64::FloatRound<" + to_string(bits) + ", " +
            to_string(op.signed_range_bits) + ">(s, " + input + ", " +
@@ -104,8 +115,7 @@ string PackedExpression(const Operation& op) {
   const auto prefix = reg(op.dst) + " = abcd::native::";
   const auto shape = to_string(op.bits) + ", " + to_string(element);
   if (const auto unary = FloatingUnary(op, element, "a"); !unary.empty()) {
-    const bool status =
-        op.op == Op::kFloatSquareRoot || op.op == Op::kFloatRound;
+    const bool status = op.op != Op::kFloatAbs && op.op != Op::kFloatNegate;
     return prefix + "MapLanes<" + shape + ">(" + (status ? "[&s]" : "[]") +
            "(auto a) { return " + unary + "; }, " + reg(op.left) + ");";
   }
@@ -1070,16 +1080,8 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
     }
     if (o.op == Op::kIntegerToFloat || o.op == Op::kFloatToInteger) {
       const bool to_integer = o.op == Op::kFloatToInteger;
-      const auto value =
-          string("abcd::arm64::") +
-          (to_integer ? "FloatToInteger<" : "IntegerToFloat<") +
-          to_string(o.bits) + ", " + to_string(o.source_bits) +
-          (o.unsigned_integer ? ", true" : ", false") + ">(s, " +
-          ReadBits(o.left_view, o.left, o.source_bits) + ", " +
-          to_string(o.fractional_bits) +
-          (to_integer ? ", " + to_string(static_cast<unsigned>(o.rounding))
-                      : "") +
-          ")";
+      const auto value = FloatingUnary(
+          o, o.bits, ReadBits(o.left_view, o.left, o.source_bits));
       // A zero-register destination discards only the result, not FP
       // exceptions.
       if (!to_integer)

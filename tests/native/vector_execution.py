@@ -226,6 +226,21 @@ def shifts_and_copies():
                     yield f"smov {dest},v1.{letter}[{lane}]\nfmov d0,x0"
 
 
+def floating_conversions(shapes):
+    for shape in shapes:
+        width = {"h": 16, "s": 32, "d": 64}[shape[-1]]
+        registers = [f"{shape}{i}" if len(shape) == 1 else f"v{i}.{shape}" for i in (0, 1)]
+        for source in registers:
+            operands = f"{registers[0]},{source}"
+            for sign in "su":
+                yield f"{sign}cvtf {operands}"
+                for mode in "npmza":
+                    yield f"fcvt{mode}{sign} {operands}"
+                for scale in (1, width // 2, width):
+                    yield f"{sign}cvtf {operands},#{scale}"
+                    yield f"fcvtz{sign} {operands},#{scale}"
+
+
 def floating_operations(shapes):
     for letter in sorted({shape[-1] for shape in shapes}):
         for opcode in ("faddp","fmaxp","fminp","fmaxnmp","fminnmp"):
@@ -270,6 +285,7 @@ def compare():
     forms.extend(indexed_integer())
     forms.extend(indexed_float("s"))
     forms.extend(indexed_float("d"))
+    forms.extend(floating_conversions(("s","d","2s","4s","2d")))
     first_rdm = len(forms)
     forms.extend(rounding_products())
     first_dot = len(forms)
@@ -282,6 +298,7 @@ def compare():
             for source in (0,1):
                 forms.append(f"{opcode} v0.{shape},v{source}.{shape}")
     first_half = len(forms)
+    forms.extend(floating_conversions(("h","4h","8h")))
     forms.extend(indexed_float("h"))
     forms.extend(floating_operations(("4h","8h")))
     forms.extend(["fmov v0.4h,#-0.125","fmov v0.8h,#31.0"])
@@ -375,9 +392,10 @@ struct RegisterState {
 """
     cpp += "\n".join((cli.root/"sources"/r["source"]).read_text() for r in rows)
     cpp += "\nvoid (*run[])(RegisterState&)={" + ",".join(r["id"] for r in rows) + "};\n"
+    convert = forms.index("fcvtzs v0.4s,v1.4s")
     root = forms.index("fsqrt v0.4s,v1.4s")
     precise = forms.index("frintx v0.4s,v1.4s")
-    cpp += f"constexpr unsigned root_index = {root}, precise_index = {precise};\n"
+    cpp += f"constexpr unsigned convert_index = {convert}, root_index = {root}, precise_index = {precise};\n"
     division = forms.index("fdiv v0.4s,v1.4s,v2.4s")
     cpp += f"constexpr unsigned divide = {division}, count = {len(vectors)};\n"
     cpp += """
@@ -386,10 +404,11 @@ int main() {
     trap.vectors[0]={42,77};
     trap.vectors[1]={0x3f8000003f800000ull,0x3f8000003f800000ull};
     trap.vectors[2]={0x3f8000003f800000ull,0x3f800000};
-    for (auto index : {root_index,precise_index}) {
-        const unsigned mask=index==root_index ? 1 : 16;
+    for (auto index : {root_index,precise_index,convert_index}) {
+        const unsigned mask=index==precise_index ? 16 : 1;
         trap.fpcr=mask<<8;
-        trap.vectors[1][1]=index==root_index ? 0xbf8000003f800000ull : 0x3fc000003f800000ull;
+        trap.vectors[1][1]=index==convert_index ? 0x7fc000003f800000ull :
+            index==root_index ? 0xbf8000003f800000ull : 0x3fc000003f800000ull;
         try {run[index](trap); return 3;}
         catch(unsigned reason) {
             if(reason!=mask || trap.vectors[0][0]!=42 || trap.vectors[0][1]!=77) return 4;
@@ -431,6 +450,11 @@ int main() {
         raise AssertionError((forms[i], vectors[j], struct.unpack_from("<3Q", expected, pos*24),
                               struct.unpack_from("<3Q", actual, pos*24)))
     boundaries = {
+        "reserved_single_double_scvtf": (".inst 0x0e61d820", "unknown_encoding"),
+        "reserved_single_double_fcvtzs": (".inst 0x0ee1b820", "unknown_encoding"),
+        "reserved_byte_scvtf": (".inst 0x4f0de420", "unknown_encoding"),
+        "reserved_byte_fcvtzu": (".inst 0x7f0dfc20", "unknown_encoding"),
+        "reserved_single_double_fixed": (".inst 0x0f7de420", "unknown_encoding"),
         "reserved_single_double_abs": (".inst 0x0ee0f820", "unknown_encoding"),
         "reserved_single_double_round": (".inst 0x0e618820", "unknown_encoding"),
         "reserved_single_double_root": (".inst 0x2ee1f820", "unknown_encoding"),

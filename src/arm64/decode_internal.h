@@ -17,6 +17,19 @@ constexpr std::int64_t Relative(unsigned field, unsigned width) {
   return SignedField(field, width) * 4;
 }
 
+inline void SetIntegerConversion(native::Operation& op, bool from_integer,
+                                 bool is_unsigned, unsigned source_bits,
+                                 unsigned fractional,
+                                 native::Rounding rounding) {
+  op.op =
+      from_integer ? native::Op::kIntegerToFloat : native::Op::kFloatToInteger;
+  op.source_bits = source_bits;
+  op.unsigned_integer = is_unsigned;
+  op.fractional_bits = fractional;
+  op.rounding = from_integer ? native::Rounding::kCurrent : rounding;
+  op.signal_inexact = !from_integer;
+}
+
 // Scalar and SIMD encodings scatter the same three rounding bits
 // differently. Normalize only after extracting them in the owning format.
 inline bool SetIntegralRounding(native::Operation& op, unsigned mode) {
