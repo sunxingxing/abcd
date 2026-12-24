@@ -258,11 +258,14 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     call += ", AtomicAction::" +
             string(actions[static_cast<unsigned>(access.action)]) + ", " +
             Reg(op.right, op.bits);
-    if (access.action == native::AtomicAction::kCompareExchange)
+    if (access.pair) call += ", " + Reg(op.extra, op.bits);
+    if (access.action == native::AtomicAction::kCompareExchange) {
       call += ", " + Reg(op.dst, op.bits);
+      if (access.pair) call += ", " + Reg(access.second, op.bits);
+    }
   } else if (!load) {
     call += ", " + Reg(op.dst, op.bits);
-    if (access.pair) call += ", " + Reg(op.right, op.bits);
+    if (access.pair) call += ", " + Reg(access.second, op.bits);
   }
   call += access.stack ? ", true" : ", false";
   call += tagged ? ", true)" : ", false)";
@@ -278,8 +281,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     statement = "{\n    const auto pair = " + call + ";";
     if (op.dst != kRegisters.zero)
       statement += "\n    " + assign(op.dst, "pair[0]");
-    if (op.right != kRegisters.zero)
-      statement += "\n    " + assign(op.right, "pair[1]");
+    if (access.second != kRegisters.zero)
+      statement += "\n    " + assign(access.second, "pair[1]");
     statement += "\n  }";
   } else
     statement = load ? assign(op.dst, call) : call + ";";

@@ -110,6 +110,36 @@ struct RegisterState {
   u64 atomic_acquire_release_le(Args... args) {
     return atomic_le<bits>(args...);
   }
+  template <unsigned bits>
+  std::array<u64, 2> atomic_pair_le(u64 a, AtomicAction action, u64 low,
+                                    u64 high, u64 expected0, u64 expected1,
+                                    bool stack, bool tag) {
+    constexpr unsigned bytes = bits / 8;
+    constexpr u64 mask = ~0ull >> (64 - bits);
+    if (action != AtomicAction::CompareExchange || a % (2 * bytes))
+      std::abort();
+    check(a, 2 * bytes, stack, tag);
+    std::array<u64, 2> old{};
+    for (unsigned i = 0; i < 2 * bytes; ++i)
+      old[i / bytes] |= u64(memory.at(a + i)) << (8 * (i % bytes));
+    if (old[0] == (expected0 & mask) && old[1] == (expected1 & mask))
+      for (unsigned i = 0; i < 2 * bytes; ++i)
+        memory.at(a + i) = static_cast<unsigned char>(
+            (i < bytes ? low : high) >> (8 * (i % bytes)));
+    return old;
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_pair_acquire_le(Args... args) {
+    return atomic_pair_le<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_pair_release_le(Args... args) {
+    return atomic_pair_le<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_pair_acquire_release_le(Args... args) {
+    return atomic_pair_le<bits>(args...);
+  }
   // Single-threaded value oracle. The test checks each ordering contract
   // separately in the emitted source, not by inferring it from these bytes.
   template <unsigned bits>

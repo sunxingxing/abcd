@@ -100,6 +100,18 @@ def execute():
         ("str x0,[x3]\nldadd x1,x3,[x3]\nmov x2,x3\nmov x3,x4","Add",""),
         ("sub sp,sp,#16\nstr x0,[sp]\nldadd x1,x0,[sp]\nldr x2,[sp]\nadd sp,sp,#16","Add",""),
     ])
+    first_pair=first_atomic+len(atomics)
+    for reg in ("w","x"):
+        for mode,order in (("",""),("a","_acquire"),("l","_release"),("al","_acquire_release")):
+            for left,right in (("0","1"),("zr","1"),("0","zr")):
+                body=(f"stp {reg}{left},{reg}{right},[x4]\nmov x2,#77\nmov x3,#88\n"
+                      f"casp{mode} {reg}0,{reg}1,{reg}2,{reg}3,[x4]\nmov x3,x4")
+                atomics.append((body,"CompareExchange","_pair"+order))
+    atomics.extend([
+        ("stp x1,x0,[x3]\ncasp x0,x1,x0,x1,[x3]","CompareExchange","_pair"),
+        ("stp x1,x0,[x3]\ncaspa x2,x3,x0,x1,[x3]\nmov x1,x3\nmov x3,x4","CompareExchange","_pair_acquire"),
+        ("stp x0,x1,[sp,#-16]!\nmov x2,#99\nmov x3,#55\ncaspal x0,x1,x2,x3,[sp]\nldp x0,x1,[sp],#16\nmov x3,x4","CompareExchange","_pair_acquire_release"),
+    ])
     bodies.extend(body for body,_,_ in atomics)
     root = cli.root
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
@@ -171,6 +183,9 @@ int main(){
     if(!trap(function_""" + str(tag_probe) + """,0).last_tag_check) return 6;
     if(trap(function_0,0).last_tag_check) return 7;
     auto failed = trap(function_""" + str(first_ordered) + """,1);
+    auto pair_fault=trap(function_""" + str(first_pair) + """,2);
+    if(pair_fault.x0!=RegisterState{}.x0 || pair_fault.x1!=RegisterState{}.x1 ||
+       pair_fault.memory[16]!=0x23 || pair_fault.memory[20]!=0xef || pair_fault.accesses!=3) return 10;
     auto stopped = trap(function_""" + str(first_atomic) + """,1);
     if(stopped.x0!=RegisterState{}.x0 || stopped.memory[16]!=0x23 || stopped.accesses!=2) return 9;
     if(failed.x0!=RegisterState{}.x0 || failed.memory[16]!=0xef || !failed.last_tag_check) return 8;
@@ -186,6 +201,9 @@ int main(){
         assert expected[region] == actual[region], body
     print("Memory differential:", len(bodies), "functions")
     cases = {
+        "pair_slot": "sub sp,sp,#16\nstr x19,[sp,#8]\nmov x19,x0\ncasp x0,x1,x2,x3,[sp]\nldr x19,[sp,#8]\nadd sp,sp,#16",
+        "pair_index": "sub sp,sp,#16\nmov x1,#0\ncasp x0,x1,x2,x3,[sp]\nldr x0,[sp,x1]\nadd sp,sp,#16",
+        "pair_link": "casp x30,xzr,x2,x3,[x4]",
         "overwrite": "str x19,[sp,#-16]!\nmov x19,x0\nldaddb w0,wzr,[sp]\nldr x19,[sp],#16",
         "conditional": "str x19,[sp,#-16]!\nmov x19,x0\ncas x0,x1,[sp]\nldr x19,[sp],#16",
         "not_a_save": "sub sp,sp,#16\nldadd x19,x1,[sp]\nmov x19,x0\nldr x19,[sp],#16",
@@ -213,6 +231,9 @@ ret
     paths={r["symbol"]:r for r in cli.export("atomic_paths.o","atomic-out",3,profile="arm64+lse")}
     for name in ("overwrite","conditional","not_a_save","dirty"):
         assert paths[name]["refused"]=="preserved_register_modified",paths[name]
+    assert paths["pair_slot"]["refused"]=="preserved_register_modified"
+    assert paths["pair_index"]["refused"]=="unproven_stack_index"
+    assert paths["pair_link"]["refused"]=="link_register_modified"
     assert paths["platform"]["refused"]=="platform_register_modified"
     assert paths["index"]["refused"]=="unproven_stack_index"
     assert paths["external"]["refused"]=="unproven_callee"

@@ -50,6 +50,28 @@ void TestDecoder() {
           CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
                 "requires_lse");
         }
+  for (unsigned wide = 0; wide < 2; ++wide)
+    for (unsigned mode = 0; mode < 4; ++mode)
+      for (unsigned expected = 0; expected < 32; ++expected)
+        for (unsigned replacement = 0; replacement < 32; ++replacement) {
+          const unsigned word = 0x08207fe0u | (wide << 30) |
+                                ((mode & 2) << 21) | ((mode & 1) << 15) |
+                                (expected << 16) | replacement;
+          const auto decoded = atomic(word, 0);
+          if ((expected | replacement) & 1) {
+            CHECK(std::get<native::Failure>(decoded).reason ==
+                  "unaligned_atomic_register_pair");
+            continue;
+          }
+          const auto op = std::get<native::Operation>(decoded);
+          CHECK(op.op == Op::kAtomic && op.memory.pair && op.memory.stack);
+          CHECK(op.memory.action == native::AtomicAction::kCompareExchange);
+          CHECK(op.dst == expected && op.memory.second == expected + 1);
+          CHECK(op.right == replacement && op.extra == replacement + 1);
+          CHECK(op.bits == (wide ? 64u : 32u) && op.memory.bits == op.bits);
+          CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
+                "requires_lse");
+        }
   const auto ordered = *arm64::SelectDecoder("arm64+lor+rcpc2");
   CHECK(!arm64::SelectDecoder("arm64+rcpc+rcpc2"));
   for (unsigned size = 0; size < 4; ++size) {

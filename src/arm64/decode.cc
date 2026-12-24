@@ -98,8 +98,8 @@ native::Decoded DecodeMemory(
     if (!mode || size == 3 || (size == 1 && !load))
       return native::Failure{pc, "unsupported_pair"};
     op.op = load ? Op::kLoad : Op::kStore;
-    op.right = (word >> 10) & 31;
-    if (load && op.dst == op.right)
+    access.second = (word >> 10) & 31;
+    if (load && op.dst == access.second)
       return native::Failure{pc, "duplicate_load_destination"};
     access.sign = size == 1;
     op.bits = size == 0 ? 32 : 64;
@@ -135,7 +135,7 @@ native::Decoded DecodeMemory(
     }
   }
   if (access.Writeback() && !access.stack &&
-      (op.left == op.dst || (pair && op.left == op.right)))
+      (op.left == op.dst || (pair && op.left == access.second)))
     return native::Failure{pc, "overlapping_writeback"};
   return op;
 }
@@ -230,7 +230,8 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   }
   Operation op{Op::kNop, bits, d, n, m, a};
   using native::MemoryOrder;
-  const bool compare_exchange = (w & 0x3fa07c00) == 0x08a07c00;
+  const bool pair_exchange = (w & 0xbfa07c00) == 0x08207c00;
+  const bool compare_exchange = pair_exchange || (w & 0x3fa07c00) == 0x08a07c00;
   const auto action = (w >> 12) & 15;
   if (compare_exchange || ((w & 0x3f200c00) == 0x38200000 && action <= 8)) {
     if (!features.lse) return fail("requires_lse");
@@ -242,8 +243,17 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
         AtomicAction::kUnsignedMax, AtomicAction::kUnsignedMin,
         AtomicAction::kExchange};
     op.op = Op::kAtomic;
-    op.bits = (w >> 30) == 3 ? 64 : 32;
-    op.memory.bits = static_cast<std::uint8_t>(8u << (w >> 30));
+    if (pair_exchange) {
+      if ((m | d) & 1) return fail("unaligned_atomic_register_pair");
+      op.memory.pair = true;
+      op.memory.second = static_cast<std::uint8_t>(m + 1);
+      op.extra = d + 1;
+      op.bits = (w & (1u << 30)) ? 64 : 32;
+      op.memory.bits = static_cast<std::uint8_t>(op.bits);
+    } else {
+      op.bits = (w >> 30) == 3 ? 64 : 32;
+      op.memory.bits = static_cast<std::uint8_t>(8u << (w >> 30));
+    }
     op.memory.stack = n == kRegisters.zero;
     op.memory.action =
         compare_exchange ? AtomicAction::kCompareExchange : actions[action];

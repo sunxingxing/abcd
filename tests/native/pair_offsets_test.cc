@@ -30,7 +30,7 @@ int main() {
           if (!op ||
               op->op != (load ? native::Op::kLoad : native::Op::kStore) ||
               op->bits != (size == 0 ? 32u : 64u) || op->dst != 1 ||
-              op->right != 2 || op->left != 3 ||
+              op->memory.second != 2 || op->left != 3 ||
               op->displacement != offset * bytes)
             return 2;
           const auto& memory = op->memory;
