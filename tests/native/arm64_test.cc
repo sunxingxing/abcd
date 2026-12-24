@@ -566,6 +566,72 @@ void TestFlagEncodings() {
   }
 }
 
+// Instrument the policy boundary, not the production solver. A backedge
+// revisits both calls after LR is clobbered, before either cleanup is solved.
+struct CountingCleanupPolicy : abi::Aapcs64 {
+  inline static unsigned frame_checks = 0, solves = 0;
+  static bool VerifyUnwind(const State& state,
+                           const native::RegisterRoles& roles,
+                           const artifact::FrameRow& row) {
+    ++frame_checks;
+    return Aapcs64::VerifyUnwind(state, roles, row);
+  }
+  static bool VerifyCleanup(State state, const native::RegisterRoles& roles,
+                            const native::CleanupPath& path,
+                            artifact::ByteOrder order) {
+    ++solves;
+    return Aapcs64::VerifyCleanup(std::move(state), roles, path, order);
+  }
+};
+
+void TestCleanupOwnership() {
+  using namespace artifact;
+  // Save LR, BL worker twice, CBNZ X0 back to the first BL, restore LR,
+  // RET. Two independent landing entries call the same resume binding.
+  constexpr std::uint8_t caller[] = {
+      0xfe, 0x0f, 0x1f, 0xf8, 7,    0,    0, 0x94, 6,    0,    0,
+      0x94, 0xc0, 0xff, 0xff, 0xb5, 0xfe, 7, 0x41, 0xf8, 0xc0, 3,
+      0x5f, 0xd6, 6,    0,    0,    0x94, 5, 0,    0,    0x94};
+  constexpr std::uint8_t worker[] = {0, 0, 0x40, 0xf9, 0xc0, 3, 0x5f, 0xd6};
+  constexpr std::uint8_t resume[] = {0xc0, 3, 0x5f, 0xd6};
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters,
+                              arm64::Render};
+  for (bool shared : {true, false}) {
+    for (bool valid : {true, false}) {
+      Function functions[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, caller, {}},
+          {VirtualAddress{32}, Evidence::kDefinedFunction, {}, worker, {}},
+          {VirtualAddress{48}, Evidence::kDefinedFunction, {}, resume, {}}};
+      functions[2].resume_candidate = true;
+      functions[0].exceptions = std::make_shared<const ExceptionTable>(
+          ExceptionTable{{{4, 8, 24}, {8, 12, shared ? 24u : 28u}},
+                         true,
+                         {{4, 8, 31, 16, {{30, -16}}},
+                          {8, 12, 31, 16, {{30, valid ? -16 : -8}}},
+                          {24, 32, 31, 16, {{30, -16}}}}});
+      const native::CallIndex index(
+          functions, native::AddressModel::kFixed, target,
+          native::detail::Solve<CountingCleanupPolicy>);
+      for (unsigned pass = 0; pass < 2; ++pass) {
+        CountingCleanupPolicy::frame_checks = CountingCleanupPolicy::solves = 0;
+        const auto result = index.Recover(0);
+        CHECK(CountingCleanupPolicy::frame_checks >= 4);
+        if (!valid) {
+          const auto* failure = std::get_if<Failure>(&result);
+          CHECK(failure && failure->offset == 8 &&
+                failure->reason == "unverified_unwind_frame");
+          CHECK(CountingCleanupPolicy::solves == 0);
+        } else {
+          const auto* source = std::get_if<Source>(&result);
+          CHECK(source && source->cleanup_calls == 2);
+          CHECK(CountingCleanupPolicy::solves == (shared ? 1u : 2u));
+          CHECK(source->instructions == (shared ? 7u : 8u));
+        }
+      }
+    }
+  }
+}
+
 void TestCallIndex() {
   using namespace artifact;
   // str x30,[sp,#-16]!; bl next; ldr x30,[sp],#16; ret
@@ -751,6 +817,7 @@ int main() {
   TestFlagEncodings();
   TestRanges();
   TestCallIndex();
+  TestCleanupOwnership();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};
   static_assert(roles.Valid());
   auto stack = abi::Aapcs64::Entry();

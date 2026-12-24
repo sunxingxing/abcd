@@ -154,6 +154,14 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                          ? ProveRegisterReads(flow, target.roles)
                          : RegisterFacts{};
   const auto& reads = flow.sealed_reads ? *flow.sealed_reads : local;
+  // Cleanup edges never rejoin ordinary execution. Fold their inputs
+  // while the caller converges; replay only removes available facts.
+  struct LandingInput {
+    std::optional<typename Policy::State> state;
+    std::size_t first_call = 0;
+  };
+  std::vector<LandingInput> landings;
+  if (effects.cleanup) landings.resize(effects.cleanup->paths.size());
   std::optional<Failure> rejected_cleanup;
   auto transfer = [&](std::size_t i, const Operation& op,
                       typename Policy::State& state) {
@@ -184,16 +192,22 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           if (effects.cleanup) {
             auto& edges = effects.cleanup->edges;
             auto edge = edges.find(i);
-            if (edge != edges.end() &&
-                (!verified ||
-                 !Policy::VerifyCleanup(state, target.roles, *edge->second,
-                                        target.data_order))) {
-              edges.erase(edge);
-              rejected_cleanup =
-                  Failure{pc,
-                          verified ? "unmodeled_exception_cleanup"
-                                   : "unverified_unwind_frame",
-                          artifact::Stage::kControl};
+            if (edge != edges.end()) {
+              auto& input = landings[edge->second->entry_slot];
+              if (!input.state) input.first_call = pc;
+              bool compatible = verified;
+              if (compatible && input.state)
+                compatible = Policy::Join(*input.state, state).failure.empty();
+              else if (compatible)
+                input.state.emplace(state);
+              if (!compatible) {
+                edges.erase(edge);
+                rejected_cleanup =
+                    Failure{pc,
+                            verified ? "unmodeled_exception_cleanup"
+                                     : "unverified_unwind_frame",
+                            artifact::Stage::kControl};
+              }
             }
           }
         }
@@ -210,7 +224,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::size_t instructions = flow.instructions;
   if (effects.cleanup) {
     for (auto& [offset, path] : effects.cleanup->paths) {
-      path.layout = PlanControl(path.graph);
+      auto& input = landings[path.entry_slot];
+      if (!input.state ||
+          !Policy::VerifyCleanup(std::move(*input.state), target.roles, path,
+                                 target.data_order) ||
+          !PlanCleanupControl(path))
+        return Failure{input.first_call, "unmodeled_exception_cleanup",
+                       artifact::Stage::kControl};
       instructions += path.instructions;
     }
   }

@@ -348,7 +348,8 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
     return callee.resume_candidate && !callee.preemptible &&
            callee.refusal.empty() && !callee.code.empty();
   };
-  auto decode = [&](std::size_t landing) -> std::optional<CleanupPath> {
+  auto decode = [&](std::size_t landing,
+                    std::size_t slot) -> std::optional<CleanupPath> {
     const auto* row = ir::ExceptionRouteAt(table.frames, landing);
     if (!row || landing % 4 || row->end > fn.code.size() || row->end % 4)
       return {};
@@ -372,6 +373,8 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
                      std::move(dense.graph),
                      sparse.leaders,
                      sparse.instructions,
+                     slot,
+                     false,
                      {}};
     bool bound = false;
     for (std::size_t i = 0; i < path.graph.size(); ++i) {
@@ -381,9 +384,9 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
       if (word >= flow.graph.size() || flow.graph[word].operation) return {};
       point.original_word = word;
       auto& op = *point.operation;
-      // Acyclic closure: all paths must terminate at the same runtime
-      // binding. An ordinary return or external jump failed discovery.
-      if (Branch(op.op) && point.target <= i) return {};
+      // Only graphs with backward edges need an additional exit proof.
+      // Ordinary returns and external jumps were rejected at discovery.
+      path.has_backward_edge |= Branch(op.op) && point.target <= i;
       if (op.op != Op::kCall) continue;
       const auto pc = start->value + word * 4;
       const auto target = detail::RelativeTarget(pc, op.displacement);
@@ -415,7 +418,7 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
       if (it != paths.begin() &&
           std::prev(it)->second.end > start->value + landing)
         return;
-      auto path = decode(landing);
+      auto path = decode(landing, paths.size());
       if (!path || (it != paths.end() && it->second.landing < path->end))
         return;
       it = paths.emplace_hint(it, landing, std::move(*path));
