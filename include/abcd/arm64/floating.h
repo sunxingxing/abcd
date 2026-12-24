@@ -307,7 +307,7 @@ struct ScalarFloat {
     const bool alternative = s.fpcr & (1u << 26);
     if ((value & Source::infinity) == Source::infinity &&
         !(From == 16 && alternative)) {
-      if (Bits == 16 && alternative) {
+      if (Bits == 16 && !BFloat && alternative) {
         Raise(s, 1);
         return polarity | (Source::Nan(value) ? 0 : magnitude);
       }
@@ -327,7 +327,7 @@ struct ScalarFloat {
       extended <<= fraction + 3 - Source::fraction;
     else
       extended = ShiftSticky(extended, Source::fraction - fraction - 3);
-    return Pack(s, polarity, x.exponent, extended, Bits == 16, odd);
+    return Pack(s, polarity, x.exponent, extended, Bits == 16 && !BFloat, odd);
   }
   template <class State>
   static Word Invalid(State& s) {
@@ -737,6 +737,37 @@ std::uint64_t FloatRound(State& s, std::uint64_t value, unsigned mode,
   return detail::ScalarFloat<Bits>::template RoundIntegral<Range>(s, value,
                                                                   mode, exact);
 }
+template <class State>
+std::uint64_t FloatToBFloat(State& s, std::uint32_t value) {
+  using Format = detail::ScalarFloat<16, true>;
+  if (s.fpcr & 2u) {
+    // Alternative handling forces nearest-even and flush, suppresses
+    // exceptions and uses a negative default NaN.
+    struct Local {
+      unsigned fpcr = 1u << 24;
+      unsigned fpsr = 0;
+      void fp_trap(unsigned) { std::terminate(); }
+    } local;
+    if ((s.fpcr & (1u << 25)) && detail::ScalarFloat<32>::Nan(value))
+      return 0xffc0;
+    return Format::Convert<32>(local, value, false);
+  }
+  // Input-only flush does not signal IDC. FZ takes precedence.
+  if ((s.fpcr & 1u) && !(s.fpcr & (1u << 24)) && !(value & 0x7f800000u))
+    return value >> 16 & 0x8000u;
+  return Format::Convert<32>(s, value, false);
+}
+
+template <class State>
+void WriteBFloat(State& s, unsigned dst, std::uint32_t value) {
+  const auto converted = FloatToBFloat(s, value);
+  auto& reg = s.vectors[dst];
+  if (s.fpcr & 4u)
+    reg[0] = (reg[0] & ~0xffffull) | converted;
+  else
+    reg = {converted, 0};
+}
+
 template <unsigned Bits, unsigned From, bool Odd = false, class State>
 std::uint64_t FloatConvert(State& s, std::uint64_t value) {
   static_assert(!Odd || (Bits == 32 && From == 64));

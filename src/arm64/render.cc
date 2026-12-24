@@ -206,6 +206,11 @@ string PackedExpression(const Operation& op) {
            (op.immediate ? "0" : "b") + "); }, " + reg(op.left) +
            (op.immediate ? "" : ", " + reg(op.right)) + ");";
   }
+  if (op.op == Op::kBFloatConvert)
+    return WriteVector(op.data_view, op.dst,
+                       "abcd::native::ConvertLanes<16, 32, false>([&s](auto a) { "
+                       "return abcd::arm64::FloatToBFloat(s, a); }, " +
+                           reg(op.left) + ")[0]");
   if (op.op == Op::kFloatConvert) {
     const auto widths =
         to_string(element) + ", " + to_string(op.input_element_bits);
@@ -1589,6 +1594,11 @@ native::Result Render(const native::StructuredFunction& function) {
                          ReadBits(o.left_view, o.right, o.bits) + ", " +
                          ReadBits(o.left_view, o.extra, o.bits) + ")";
       emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+      continue;
+    }
+    if (o.op == Op::kBFloatConvert) {
+      emit("  abcd::arm64::WriteBFloat(s, " + to_string(o.dst) + ", " +
+           ReadBits(o.left_view, o.left, o.source_bits) + ");\n");
       continue;
     }
     if (o.op == Op::kFloatConvert) {

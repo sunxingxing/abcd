@@ -975,6 +975,22 @@ void TestUnprivilegedTransfers() {
     CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
 }
 
+void TestBFloatConversions() {
+  const auto decode = *arm64::SelectDecoder("arm64+bf16");
+  const auto prior = *arm64::SelectDecoder("arm64+fp16");
+  CHECK(!arm64::SelectDecoder("arm64+bf16+bf16"));
+  for (auto word : {0x1e634020u, 0x0ea16820u, 0x4ea16820u}) {
+    CHECK(std::get<native::Failure>(prior(word, 0)).reason == "requires_bf16");
+    const auto decoded = decode(word, 0);
+    const auto& op = std::get<native::Operation>(decoded);
+    CHECK(op.op == native::Op::kBFloatConvert && op.dst == 0 && op.left == 1);
+    CHECK(op.bits == (word == 0x1e634020u ? 16u : 64u));
+    CHECK((op.data_view == native::RegisterView::kVectorHigh) == (word == 0x4ea16820u));
+  }
+  for (auto word : {0x1e234020u, 0x0ee16820u, 0x0ea17820u})
+    CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
+}
+
 void TestAbsoluteExtrema() {
   const auto decode = *arm64::SelectDecoder("arm64+faminmax");
   const auto prior = *arm64::SelectDecoder("arm64+fp16");
@@ -1798,6 +1814,7 @@ int main() {
   TestPrefetch();
   TestMixedScalarConversions();
   TestUnprivilegedTransfers();
+  TestBFloatConversions();
   TestAbsoluteExtrema();
   TestPackedLookup();
   TestFloatingAtomics();

@@ -79,6 +79,14 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
   }
   // FCVT with a half operand predates the optional FP16 arithmetic feature.
   if (type != 2 && form == FloatingForm::kConvert) {
+    if ((w & 0xfffffc00) == 0x1e634000) {
+      if (!features.bf16) return fail("requires_bf16");
+      op.op = Op::kBFloatConvert;
+      op.source_bits = 32;
+      op.bits = 16;
+      op.left_view = op.data_view = RegisterView::kVectorLow;
+      return op;
+    }
     const unsigned dest = (w >> 15) & 3;
     if (dest == 2 || dest == type) return fail("unknown_encoding");
     op.op = Op::kFloatConvert;

@@ -196,6 +196,23 @@ class Coverage(unittest.TestCase):
             with patch.dict(rows["mixed"]["probes"][1], change), self.assertRaises(ValueError):
                 matrix.check_mixed_conversions(family)
 
+    def test_bfloat_requires_both_halves_aliases_and_direct_execution(self):
+        rows = {}
+        for name, bases in (("BFCVT_BS_floatdp1", (0x1e634020,)),
+                            ("BFCVTN_asimdmisc_4S", (0x0ea16820, 0x4ea16820))):
+            probes = [dict(word=base | dst, disabled="requires_bf16", executions=4096,
+                           oracle="qemu") for base in bases for dst in (0, 1)]
+            rows[name] = dict(features="FEAT_BF16", probes=probes)
+        matrix.check_bfloat_conversions(rows)
+        for row in rows.values():
+            cases = row["probes"]
+            with patch.dict(row, probes=cases[:-1]), self.assertRaises(ValueError):
+                matrix.check_bfloat_conversions(rows)
+            for change in (dict(disabled=None), dict(executions=4095), dict(oracle="qemu_sequence"),
+                           dict(word=cases[0]["word"])):
+                with patch.dict(cases[-1], change), self.assertRaises(ValueError):
+                    matrix.check_bfloat_conversions(rows)
+
     def test_absolute_extrema_require_precisions_lengths_and_aliases(self):
         rows, patterns, probes = {}, {}, []
         for op, flag in (("FAMAX", 0), ("FAMIN", 1 << 29)):
