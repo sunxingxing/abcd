@@ -36,14 +36,15 @@ def export(path, output, rc=0, profile=None):
     return manifest["entries"]
 
 
-def record_differential(obj, rows, baseline, executions):
+def record_differential(obj, rows, baseline, executions, *, branch=False):
     """Join the executed probes to assembler words without trusting abcd offsets."""
     output = os.environ.get("ABCD_ARM64_EVIDENCE")
     if not output:
         return
     if not __debug__:
         raise RuntimeError("coverage requires enabled test assertions")
-    assert executions > 0 and len(rows) == len(baseline)
+    assert executions > 0 and (baseline is None or len(rows) == len(baseline))
+    order = {1: "le", 2: "be"}[(root/obj).read_bytes()[5]]
     call("aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", obj, "words.bin")
     text = (root/"words.bin").read_bytes()
     symbols = {}
@@ -54,19 +55,29 @@ def record_differential(obj, rows, baseline, executions):
             assert name not in symbols
             symbols[name] = int(offset, 16), int(size, 16)
     cases = []
-    for row, off in zip(rows, baseline):
+    for index, row in enumerate(rows):
+        off = baseline[index] if baseline is not None else row
         name = row["symbol"]
         assert name == off["symbol"] and "source" in row
         start, size = symbols.pop(name)
         # Longer programs may contain dead code or overwrite a result.
-        if size != 8:
-            continue
-        word, end = struct.unpack_from("<II", text, start)
-        assert end == 0xd65f03c0
+        # Instruction bytes remain little endian under both data orders.
+        if branch:
+            # The first instruction is the only decision. Each exit returns
+            # a distinct constant, checked against the independent model.
+            assert size == 20
+            word, *arms = struct.unpack_from("<5I", text, start)
+            assert arms == [0xd2800000, 0xd65f03c0, 0xd2800020, 0xd65f03c0]
+        else:
+            if size != 8:
+                continue
+            word, end = struct.unpack_from("<II", text, start)
+            assert end == 0xd65f03c0
         cases.append(dict(word=word, probe=name, executions=executions,
+                          byte_order=order, oracle="integer_model" if branch else "qemu",
                           disabled=off.get("refused")))
     assert cases and not symbols
-    with (Path(output)/(obj + ".json")).open("x") as stream:
+    with (Path(output)/(obj + "." + order + ".json")).open("x") as stream:
         json.dump(cases, stream)
 
 
@@ -130,6 +141,7 @@ struct RegisterState { u64 x0,x1; bool n,z,c,v; };
                 assert actual[count] == expected, (text,a,b,expected)
                 count += 1
     assert count == len(actual)
+    record_differential("direct.o", rows, off, len(inputs)**2, branch=True)
     print("Compare branches:",len(cases),"forms,",count,"integer model comparisons")
 
 
