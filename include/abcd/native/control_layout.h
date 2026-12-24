@@ -88,6 +88,7 @@ struct CleanupPlan {
   CleanupPlan(const CleanupPlan&) = delete;
   CleanupPlan& operator=(const CleanupPlan&) = delete;
   std::map<std::size_t, CleanupPath> paths;
+  bool reads_stack = false;
   // Stable references into paths. Only the owning method may mutate edges.
   std::map<std::size_t, CleanupEdge> edges;
 };

@@ -235,7 +235,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return Policy::Transfer(op, target.roles, state, &effects.private_writes,
                             target.data_order, index, base);
   };
-  if (auto failure = Propagate(flow, Policy::Entry(), Policy::Join, transfer,
+  auto entry = Policy::Entry(effects.cleanup && effects.cleanup->reads_stack);
+  if (auto failure = Propagate(flow, std::move(entry), Policy::Join, transfer,
                                artifact::Stage::kCallingConvention))
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;

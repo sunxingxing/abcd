@@ -15,6 +15,12 @@
 namespace abcd::abi {
 using native::Op;
 using Offset = std::int64_t;
+Aapcs64::State Aapcs64::Entry(bool track_stack_reads) {
+  State state;
+  if (track_stack_reads) state.initialized.Enable();
+  return state;
+}
+
 struct Aapcs64::State::Saves {
   // Distinct entry values cannot both occupy the same aligned doubleword.
   std::map<Offset, unsigned> origins;
@@ -122,6 +128,12 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
     auto available = [&](unsigned id) {
       return id < 32 && (current.defined & (std::uint32_t{1} << id));
     };
+    const auto define = [&](unsigned id) {
+      if (id == roles.zero) return true;
+      if (!id || id == roles.frame || id >= 18) return false;
+      current.defined |= std::uint32_t{1} << id;
+      return true;
+    };
     if (!op.GeneralData() || op.element_bits ||
         op.left_view != native::RegisterView::kGeneral)
       return "cleanup_register_view";
@@ -142,14 +154,21 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
       case Op::kBitClear:
       case Op::kBitSet:
         return available(op.left) ? std::string_view{} : "cleanup_condition";
+      case Op::kLoad:
       case Op::kStore:
         if (!op.memory.stack ||
             (op.memory.mode != native::AddressMode::kOffset &&
              op.memory.mode != native::AddressMode::kRegisterOffset) ||
             (op.memory.Indexed() && !available(op.right)) ||
-            op.memory.exclusive || !available(op.dst) ||
-            (op.memory.pair && !available(op.memory.second)))
+            op.memory.exclusive)
+          return "cleanup_address";
+        if (op.op == Op::kLoad) {
+          if (!define(op.dst) || (op.memory.pair && !define(op.memory.second)))
+            return "cleanup_destination";
+        } else if (!available(op.dst) ||
+                   (op.memory.pair && !available(op.memory.second))) {
           return "cleanup_store";
+        }
         break;
       default: {
         const auto operands = native::DescribeScalarReads(op, roles);
@@ -159,10 +178,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
             !(op.op == Op::kReadFlags && op.dst == roles.zero))
           return "cleanup_flags";
         // The caller's frame origin stays valid throughout this cleanup.
-        if (!op.dst || op.dst == roles.frame ||
-            (op.dst >= 18 && op.dst != roles.zero))
-          return "cleanup_destination";
-        current.defined |= std::uint32_t{1} << op.dst;
+        if (!define(op.dst)) return "cleanup_destination";
         current.flags |= op.flags;
         break;
       }
@@ -172,7 +188,8 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
         op.memory.Indexed()
             ? reads.At(index, native::RegisterFacts::Purpose::kStackIndex)
             : std::nullopt;
-    auto failure = Transfer(op, roles, current.frame, &local, order, offset);
+    auto failure =
+        Transfer(op, roles, current.frame, &local, order, offset, {}, true);
     if (!local) return "cleanup_escape";
     return failure;
   };
@@ -186,6 +203,9 @@ native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {
     return {false, "inconsistent_stack_join"};
   bool changed = (incoming.dirty & ~previous.dirty) != 0;
   previous.dirty |= incoming.dirty;
+  const auto coverage = previous.initialized.Join(incoming.initialized);
+  if (!coverage.failure.empty()) return coverage;
+  changed |= coverage.changed;
   if (!previous.slots || previous.slots == incoming.slots) return {changed};
   if (!incoming.slots) {
     previous.slots.reset();
@@ -250,7 +270,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    State& state, bool* private_writes,
                                    artifact::ByteOrder data_order,
                                    std::optional<std::uint64_t> stack_index,
-                                   std::optional<std::uint64_t> frame_base) {
+                                   std::optional<std::uint64_t> frame_base,
+                                   bool require_defined_load) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.op == Op::kReturn || op.op == Op::kTailCall) {
     if (op.op == Op::kReturn && (op.bits != 64 || op.left != roles.link))
@@ -284,6 +305,10 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       stack_access = true;
     }
   }
+  if (require_defined_load && transfer.Reads() &&
+      (!stack_access ||
+       !state.initialized.CanRead(state.offset, location.start, location.end)))
+    return "unproven_cleanup_load";
   const bool pre =
       access.stack && access.mode == native::AddressMode::kPreIndex;
   if (pre && location.next > state.offset)
@@ -392,6 +417,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // A post-index load observes the old frame before its slots expire.
   if (!pre && location.next > state.offset)
     state.Invalidate(state.offset, location.next);
+  state.initialized.Commit(state.offset, location.next, stack_access,
+                           location.start, location.end, transfer);
   state.offset = location.next;
   return {};
 }
