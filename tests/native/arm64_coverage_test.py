@@ -200,22 +200,29 @@ class Coverage(unittest.TestCase):
         rows = {}
         for name, bases in (("BFCVT_BS_floatdp1", (0x1e634020,)),
                             ("BFCVTN_asimdmisc_4S", (0x0ea16820, 0x4ea16820))):
-            probes = [dict(word=base | dst, disabled="requires_bf16", executions=4096,
+            probes = [dict(word=base | dst, disabled="requires_bf16", executions=8192,
                            oracle="qemu") for base in bases for dst in (0, 1)]
             rows[name] = dict(features="FEAT_BF16", probes=probes)
         for name, offsets in (("BFMLAL_asimdsame2_F_", [0x2ec2fc20]),
                               ("BFMLAL_asimdelem_F", [0x0fc2f020 + (i%4)*0x100000 + (i//4)*2048
                                                      for i in range(8)])):
             probes = [dict(word=base | top | dst, disabled="requires_bf16",
-                           executions=4096, oracle="qemu") for base in offsets
+                           executions=8192, oracle="qemu") for base in offsets
                       for top in (0, 1 << 30) for dst in range(3)]
+            rows[name] = dict(features="FEAT_BF16", probes=probes)
+        for name, bases in (("BFDOT_asimdsame2_D", (0x2e42fc20, 0x6e42fc20)),
+                            ("BFDOT_asimdelem_E", [base + lane for base in (0x0f42f020, 0x4f42f020)
+                                                   for lane in (0, 0x200000, 0x800, 0x200800)]),
+                            ("BFMMLA_asimdsame2_E", (0x6e42ec20,))):
+            probes = [dict(word=base | dst, disabled="requires_bf16", executions=8192,
+                           oracle="qemu") for base in bases for dst in range(3)]
             rows[name] = dict(features="FEAT_BF16", probes=probes)
         matrix.check_bfloat(rows)
         for row in rows.values():
             cases = row["probes"]
             with patch.dict(row, probes=cases[:-1]), self.assertRaises(ValueError):
                 matrix.check_bfloat(rows)
-            for change in (dict(disabled=None), dict(executions=4095), dict(oracle="qemu_sequence"),
+            for change in (dict(disabled=None), dict(executions=4096), dict(oracle="qemu_sequence"),
                            dict(word=cases[0]["word"])):
                 with patch.dict(cases[-1], change), self.assertRaises(ValueError):
                     matrix.check_bfloat(rows)

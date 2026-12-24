@@ -15,6 +15,14 @@ def forms():
         yield 0x0ea16820 | dst, f"bfcvtn v{dst}.4h,v1.4s", dst
         yield 0x4ea16820 | dst, f"bfcvtn2 v{dst}.8h,v1.4s", dst
 
+    for dst in (0, 1, 2):
+        yield 0x6e42ec20 | dst, f"bfmmla v{dst}.4s,v1.8h,v2.8h", dst
+        for q in (0, 1):
+            asm = f"bfdot v{dst}.{2 << q}s,v1.{4 << q}h,v2"
+            yield 0x2e42fc20 | (q << 30) | dst, asm + f".{4 << q}h", dst
+            for pair in range(4):
+                word = 0x0f42f020 | (q << 30) | ((pair & 2) << 10) | ((pair & 1) << 21)
+                yield word | dst, asm + f".2h[{pair}]", dst
 
     for top, suffix in enumerate(("b", "t")):
         for dst in (0, 1, 2):
@@ -50,7 +58,14 @@ def inputs():
             acc = [0x00800000] * 4
             values[2:] = [0x00800080] * 2
             right = [{2: 0xb2ff, 10: 0xb300, 18: 0xb301}[n]] * 8
-        yield struct.pack("<8I8HQ", *acc, *values, *right, control)
+        if n == 3:
+            # Opposite products outside the FP32 range cancel in EBF mode.
+            acc = [0x3f800000] * 4
+            values[2:] = [0xff7f7f7f] * 2
+            right = [0x7f7f] * 8
+        # Vary EBF independently of all other FPCR bits and operands.
+        for mode in (0, 1 << 13):
+            yield struct.pack("<8I8HQ", *acc, *values, *right, control | mode)
 
 
 HOST = """
@@ -68,15 +83,20 @@ struct RegisterState {
   bool fp_merging() const { return fpcr & 4; }
   void fp_trap(unsigned bit) { throw bit; }
 };
-void run(void (*fn)(RegisterState&), unsigned dst) {
+void run(void (*fn)(RegisterState&), unsigned dst, bool dot) {
   RegisterState trapped;
   trapped.fpcr=1u<<8;
   trapped.vectors[1][0]=0x7f817f81;
   trapped.vectors[0]={1,2};
   auto prior=trapped.vectors;
-  try { fn(trapped); std::abort(); } catch(unsigned reason) { assert(reason==1); }
-  assert(prior==trapped.vectors && trapped.fpsr==(1u<<27));
-  for (unsigned i=0;i<4096;i++) {
+  if (dot) {
+    fn(trapped);
+    assert(trapped.fpsr==(1u<<27));
+  } else {
+    try { fn(trapped); std::abort(); } catch(unsigned reason) { assert(reason==1); }
+    assert(prior==trapped.vectors && trapped.fpsr==(1u<<27));
+  }
+  for (unsigned i=0;i<8192;i++) {
     RegisterState s;
     assert(std::fread(&s.vectors[0],16,3,stdin)==3);
     assert(std::fread(&s.fpcr,8,1,stdin)==1);
@@ -104,14 +124,15 @@ def verify(compiler):
     code += "\nint main(){\n"
     data = b"".join(inputs())
     program = [".global _start", "_start:", "adr x2,results", "mov x5,#0x8000000"]
-    for row, (word, _, dst) in zip(rows, cases):
-        code += f"run({row['id']},{dst});\n"
-        program.extend(["adr x1,inputs", "mov x3,#4096", "1: ldp q0,q1,[x1],#32",
+    for row, (word, asm, dst) in zip(rows, cases):
+        dot = int(asm.startswith(("bfdot", "bfmmla")))
+        code += f"run({row['id']},{dst},{dot});\n"
+        program.extend(["adr x1,inputs", "mov x3,#8192", "1: ldp q0,q1,[x1],#32",
                         "ldr q2,[x1],#16",
                         "ldr x4,[x1],#8", "msr fpcr,x4", "mrs x6,fpcr", "cmp x4,x6",
                         "b.ne unsupported", "msr fpsr,x5", f".inst {word:#x}", "mrs x4,fpsr",
                         f"str q{dst},[x2],#16", "str x4,[x2],#8", "subs x3,x3,#1", "b.ne 1b"])
-    size = len(cases)*4096*24
+    size = len(cases)*8192*24
     program.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size}", "mov x8,#64",
                     "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", "unsupported: mov x0,#1", "svc #0", ".ltorg", ".balign 16",
                     'inputs: .incbin "bfloat.bin"', ".bss", ".balign 16", f"results: .skip {size}"])
@@ -127,6 +148,6 @@ def verify(compiler):
     assert len(actual) == len(expected) == size
     for i in range(0, size, 24):
         assert actual[i:i+24] == expected[i:i+24], (
-            cases[i//24//4096], i//24%4096, actual[i:i+24].hex(), expected[i:i+24].hex())
-    cli.record_differential("bfloat.o", rows, off, 4096)
+            cases[i//24//8192], i//24%8192, actual[i:i+24].hex(), expected[i:i+24].hex())
+    cli.record_differential("bfloat.o", rows, off, 8192)
     print("BF16 conversions and products against QEMU:", size//24)
