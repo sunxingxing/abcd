@@ -75,8 +75,9 @@ class NormalControl {
               blocks_[i].first_instruction + blocks_[i].instruction_count)
         return {};
     }
-    return graph::RecoverAcyclic(ir::ControlFlow<Block>{blocks_}, *dominators_,
-                                 *postdominators_, term);
+    return graph::RecoverStructured(ir::ControlFlow<Block>{blocks_},
+                                    *dominators_, *postdominators_,
+                                    {offsets_, predecessors_}, term);
   }
   const Block& Original(std::uint32_t id) const { return blocks_[id]; }
 
@@ -135,19 +136,46 @@ class NormalControl {
           owner_[next], ir::FlowEdgeKind::kFallthrough};
     }
     const ir::ControlFlow<Block> flow{blocks};
-    auto forward = graph::DominatorBuilder(flow, ir::BlockId{}).Build();
+    // One inverse index serves forward dominance, the transposed graph
+    // and natural loops. The final row is the virtual exit only.
+    struct Indexed : ir::ControlFlow<Block> {
+      graph::DominatorAdjacency incoming;
+      std::size_t PredecessorCount(std::uint32_t node) const {
+        return incoming.offsets[node + 1] - incoming.offsets[node];
+      }
+      std::uint32_t PredecessorAt(std::uint32_t node, std::size_t i) const {
+        return incoming.successors[incoming.offsets[node] + i].value;
+      }
+    };
+    try {
+      std::vector<std::uint32_t> cursor;
+      graph::IndexDominatorPredecessors(
+          flow, true, [](auto& items, auto count) { items.resize(count); },
+          offsets_, predecessors_, cursor);
+    } catch (graph::DominatorError) {
+      return;
+    }
+    const graph::DominatorAdjacency incoming{offsets_, predecessors_};
+    auto forward =
+        graph::DominatorBuilder(Indexed{flow, incoming}, ir::BlockId{}).Build();
     if (auto* tree = std::get_if<graph::DominatorTree>(&forward))
       dominators_.emplace(std::move(*tree));
     else
       return;
-    auto reverse = graph::BuildPostdominators(flow);
+    const graph::TransposedDominatorAdjacency<ir::ControlFlow<Block>> inverse{
+        flow, incoming};
+    auto reverse =
+        graph::DominatorBuilder(
+            inverse, ir::BlockId{static_cast<std::uint32_t>(blocks.size())})
+            .Build();
     if (auto* tree = std::get_if<graph::DominatorTree>(&reverse))
       postdominators_.emplace(std::move(*tree));
   }
 
   std::span<const Point> points_;
   std::vector<Block> blocks_;
-  std::vector<ir::BlockId> owner_;
+  std::vector<ir::BlockId> owner_, predecessors_;
+  std::vector<std::uint32_t> offsets_;
   std::vector<graph::RegionSite> regions_;
   bool built_ = false, indexed_regions_ = false;
   std::optional<graph::DominatorTree> dominators_, postdominators_;

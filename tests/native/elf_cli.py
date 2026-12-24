@@ -158,9 +158,18 @@ def compare_integer_execution():
          ("while (", "continue;"), ("goto ",)),
         ("mov x1,#3\n1: sub x1,x1,#1\ntbnz x1,#1,1b\nadd x0,x0,#1\ntbnz x1,#0,1b",
          ("for (;;)", "continue;", "break;"), ("goto ", "do {")),
-        # The incoming branch to the final test must not bypass it.
+        # The early edge restarts at the header. The other paths still
+        # execute the final test, including the path that skips the add.
         ("mov x1,#4\n1: sub x1,x1,#1\ntbnz x1,#1,1b\ncbz x0,2f\nadd x0,x0,#1\n2: cbnz x1,1b",
-         ("do {", "goto block_"), ("continue;",)) ,
+         ("for (;;)", "continue;", "break;", "s.x1 != 0"), ("goto ", "block_", "do {")),
+        # Physical order puts the body before the header. Both exits
+        # preserve the effects between the ordinary exit and the join.
+        ("mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\n2: cbnz x1,1b\nadds x0,x0,#9",
+         ("for (;;)", "break;"), ("goto ", "block_")),
+        ("mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\ncbz x0,3f\n2: cbnz x1,1b\n3: adds x0,x0,#9",
+         ("for (;;)", "break;", "s.x0 == 0"), ("goto ", "block_")),
+        ("mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\ncbz x0,3f\n2: cbnz x1,1b\nsub x0,x0,#5\n3: adds x0,x0,#9",
+         ("for (;;)", "break;", "s.x0 - 5ull", "continue;"), ("goto ", "block_")),
         ("mov x1,#3\n1: sub x1,x1,#1\ncbz x0,2f\nadd x0,x0,#1\n2: cbnz x1,1b",
          ("do {", "if ("), ("goto ",)),
         ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nb 1b\n4: nop",
