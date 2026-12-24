@@ -773,6 +773,7 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       indent += 2;
     }
     const auto& o = *point.operation;
+    if (step.transfer == Transfer::kFallthrough) continue;
     if (step.transfer == Transfer::kLoopEnd ||
         step.transfer == Transfer::kExitTest) {
       if (step.transfer == Transfer::kExitTest)
@@ -784,7 +785,8 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
     const bool guard =
         step.transfer == Transfer::kGuard || step.transfer == Transfer::kWhile;
     if (guard || step.transfer == Transfer::kBreak ||
-        step.transfer == Transfer::kContinue) {
+        step.transfer == Transfer::kContinue ||
+        step.transfer == Transfer::kReturn) {
       string line = "  ";
       if (o.op != Op::kBranch) {
         line += step.transfer == Transfer::kWhile ? "while (" : "if (";
@@ -812,6 +814,8 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       if (guard) {
         emit(line + "{\n");
         indent += 2;
+      } else if (step.transfer == Transfer::kReturn) {
+        emit(line + "return;\n");
       } else {
         emit(line +
              (step.transfer == Transfer::kBreak ? "break;\n" : "continue;\n"));

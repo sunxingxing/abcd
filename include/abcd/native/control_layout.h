@@ -18,7 +18,9 @@ enum class Transfer {
   kLoopEnd,
   kWhile,
   kBreak,
-  kContinue
+  kContinue,
+  kReturn,
+  kFallthrough
 };
 enum class LoopKind { kNone, kPostTest, kPreTest, kUnconditional };
 // A test either finishes the chain or decides one of the two outcomes.

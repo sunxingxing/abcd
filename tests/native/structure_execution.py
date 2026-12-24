@@ -57,6 +57,8 @@ def compare(big):
                                       for i,body in enumerate(forms)) + pool)
     rows = cli.export("structures.o","out")
     assert [r["symbol"] for r in rows] == [f"transfer{i}" for i in range(len(forms))]
+    source = (cli.root/"out"/rows[literal]["source"]).read_text()
+    assert "goto " not in source and "block_" not in source
     for row in rows[non_temporal_start:literal]:
         text=(cli.root/"out"/row["source"]).read_text()
         assert "_pair_non_temporal_"+("be" if big else "le") in text

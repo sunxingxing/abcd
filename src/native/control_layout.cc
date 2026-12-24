@@ -17,11 +17,13 @@ struct Incoming {
     return first == SIZE_MAX || (first >= begin && last < end);
   }
 };
+enum class ReturnPath : unsigned char { kUnknown, kVisiting, kReturns, kOther };
 struct Boundary {
   Incoming sources;
   std::size_t latch = 0;
   std::size_t test_end = 0;
   bool multiple_backedges = false;
+  ReturnPath path = ReturnPath::kUnknown;
 };
 // A frame covers [start,end). The delimiter (else jump or loop latch)
 // belongs to the frame and cannot be swallowed by a nested region.
@@ -176,15 +178,55 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
     else if (destination(i) == restart)
       layout[i].transfer = Transfer::kContinue;
   }
-  // Commit only groups owned by a proven region or loop transfer. For
-  // rejected groups the original branches and their labels remain intact.
-  for (std::size_t i = 0; i < graph.size(); ++i) {
+  // A shared epilogue is transparent only through unconditional branches
+  // and no-ops. Follow the original graph, never the proposed layout.
+  // Resolve each chain once, including cycles, without a recursion stack.
+  auto next = [&](std::size_t i) {
+    return graph[i].operation->op == Op::kBranch ? graph[i].target : i + 1;
+  };
+  auto returns = [&](std::size_t start) {
+    auto cursor = start;
+    while (cursor < graph.size() &&
+           edges[cursor].path == ReturnPath::kUnknown) {
+      auto& path = edges[cursor].path;
+      const auto& op = graph[cursor].operation;
+      if (!op || (op->op != Op::kNop && op->op != Op::kBranch)) {
+        path = op && op->op == Op::kReturn ? ReturnPath::kReturns
+                                           : ReturnPath::kOther;
+        break;
+      }
+      path = ReturnPath::kVisiting;
+      cursor = next(cursor);
+    }
+    const bool done =
+        cursor < graph.size() && edges[cursor].path == ReturnPath::kReturns;
+    for (auto j = start;
+         j < graph.size() && edges[j].path == ReturnPath::kVisiting;
+         j = next(j))
+      edges[j].path = done ? ReturnPath::kReturns : ReturnPath::kOther;
+    return done;
+  };
+  for (std::size_t i = 0; i < graph.size(); i = last_test(i) + 1) {
     auto& step = layout[i];
     if (step.transfer == Transfer::kOriginal) {
-      step.link = PredicateLink::kEnd;
       const auto& p = graph[i];
-      if (p.operation && Branch(p.operation->op) && p.target != i + 1)
-        layout[p.target].label = true;
+      if (!p.operation || !Branch(p.operation->op) || p.target == i + 1)
+        continue;
+      if (p.operation->op == Op::kBranch && p.target > i &&
+          std::none_of(
+              graph.begin() + i + 1, graph.begin() + p.target,
+              [](const Point& point) { return point.operation.has_value(); })) {
+        // Embedded data has no statement or control boundary.
+        step.transfer = Transfer::kFallthrough;
+      } else if (returns(destination(i))) {
+        step.transfer = Transfer::kReturn;
+      } else {
+        // Reject a predicate group atomically, retaining all original targets.
+        for (auto j = i; j <= last_test(i); ++j) {
+          layout[j].link = PredicateLink::kEnd;
+          layout[graph[j].target].label = true;
+        }
+      }
       continue;
     }
     // Adjacent continues may also share a backwards target.
@@ -195,7 +237,6 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
         graph[i - 1].operation->op != Op::kBranch &&
         graph[i].operation->op != Op::kBranch)
       layout[i - 1].link = PredicateLink::kToTarget;
-    i = last_test(i);
   }
   return layout;
 }
