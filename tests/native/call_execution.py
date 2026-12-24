@@ -56,6 +56,91 @@ def record_linked(name, symbol, sites, skipped=()):
     cli.write_evidence(name, "le", cases)
 
 
+def scalar_tails():
+    # Each terminal observes the current X0, not necessarily the incoming
+    # argument. The state adapter must still preserve all other registers.
+    functions = {
+        "narrow": ("add w0,w0,w1\nret", (32,32,0), 32),
+        "wide": ("add x0,x0,x2\nret", (64,0,64), 64),
+        "constant": ("mov w0,#17\nret", (0,0,0), 32),
+        "replace": ("add x0,x2,#3\nb narrow", (0,32,32), 32),
+        "extend": ("add w0,w0,w1\nb wide", (32,32,64), 64),
+        "choose": ("cbz w1,1f\nadd x0,x0,x2\nb narrow\n1: mov w0,#9\nb wide", (32,32,64), 64),
+        "bypass": ("cbz w1,1f\nadd x0,x2,#1\nb narrow\n1: ret", (64,32,32), 64),
+        "merge": ("cbz w1,1f\nadd x0,x0,x2\nb 2f\n1: sub x0,x0,x2\n"
+                  "2: add x0,x0,#1\nb narrow", (32,32,32), 32),
+        "repeat": ("and x0,x0,#7\n1: cbz w0,2f\nsub x0,x0,#1\nb 1b\n2: b wide",
+                   (32,0,64), 64),
+        "dispatch": ("cbz x2,1f\nb constant\n1: b narrow", (32,32,64), 32),
+        "chain": ("add x0,x0,x1\nb choose", (32,32,64), 64),
+        "visible": ("add x1,x1,#1\nb narrow", None, 0),
+        "flagged": ("adds x0,x0,x2\nb narrow", None, 0),
+    }
+    values = (0, 1, 7, 0xffffffff, 0x100000000, 0x8123456700000001, 0xffffffffffffffff)
+    vectors = [(a,b,c) for a in values for b in values for c in values]
+    calls = [key for key, (_, widths, _) in functions.items() if widths is not None]
+    size = len(vectors)*len(calls)*32
+    setup = [".text", ".global _start", "_start:", "adr x20,output"]
+    for key in calls:
+        setup.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
+                      "ldp x0,x1,[x21],#16", "ldr x2,[x21],#8", "msr nzcv,x2",
+                      f"bl {key}", "mrs x3,nzcv", "stp x0,x1,[x20],#16",
+                      "stp x2,x3,[x20],#16", "subs x22,x22,#1", "b.ne 1b"])
+    setup.extend(["mov x0,#1", "adr x1,output", f"ldr x2,={size}", "mov x8,#64",
+                  "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", ".ltorg",
+                  ".balign 8", "inputs:"])
+    setup.extend(f".quad {a},{b},{c}" for a,b,c in vectors)
+    setup += [".bss", ".balign 16", "output:", f".skip {size}"]
+    for order in (list(functions), list(reversed(functions))):
+        name = "tails_" + order[0]
+        link(name, "\n".join(setup)+"\n"+"".join(
+            cli.function(key, functions[key][0]) for key in order))
+        rows = cli.export(name, name+"-out")
+        assert [row["symbol"] for row in rows] == order
+        sources, ids = [], {}
+        for row in rows:
+            key = row["symbol"]
+            _, widths, result = functions[key]
+            if widths is None:
+                assert "scalar_projection" not in row, row
+                continue
+            assert row.get("scalar_projection") == {
+                "inputs": [{"register": i, "bits": width}
+                           for i, width in enumerate(widths) if width],
+                "result_register": 0, "result_bits": result}, row
+            source = (cli.root/(name+"-out")/row["source"]).read_text()
+            assert "s." not in source.partition("{")[2].split("void function_")[0], source
+            sources.append(source)
+            ids[key] = row["id"]
+        code = """
+#include <cstdio>
+using u32=unsigned;
+using u64=unsigned long long;
+struct RegisterState { u64 x0,x1,x2; bool n,z,c,v; };
+"""
+        code += "\n".join(sources)
+        code += "\nvoid (*run[])(RegisterState&)={" + ",".join(ids[key] for key in calls) + "};\n"
+        code += "u64 values[]={" + ",".join(f"{v}ull" for v in values) + "};\n"
+        code += """
+int main() {
+    for(auto fn:run) for(auto a:values) for(auto b:values) for(auto c:values) {
+        const unsigned f=(c>>28)&15;
+        RegisterState s{a,b,c,bool(f&8),bool(f&4),bool(f&2),bool(f&1)};
+        fn(s);
+        const u64 flags=(s.n*8+s.z*4+s.c*2+s.v);
+        u64 out[]{s.x0,s.x1,s.x2,flags<<28};
+        std::fwrite(out,8,4,stdout);
+    }
+}
+"""
+        (cli.root/"tails.cc").write_text(code)
+        cli.call("ccache", sys.argv[2], "-std=c++20", "-O2", "-c", "tails.cc", "-o", "tails.o")
+        cli.call(sys.argv[2], "tails.o", "-o", "tails-host")
+        actual = subprocess.check_output([cli.root/"tails-host"], cwd=cli.root)
+        assert len(actual) == size and actual == run_guest(name), order
+    print("Scalar tail differential:", len(calls)*len(vectors)*2, "register snapshots")
+
+
 def execute():
     # The top-level link is 0x400004. Inner links depend on layout and must
     # come from each BL's PC, including the backwards call to worker.
@@ -607,7 +692,10 @@ def tail_entry_ranges(big):
             shared_id = next(r["id"] for r in rows if r["symbol"] == "shared")
             target = shared_id.replace("function_", "scalar_")
             tail = f"s.x0 = {target}(s.x0);\n    return;".encode()
-            assert sum(tail in text for _,_,text in expected) == 2, expected
+            by_symbol = {r["symbol"]: text for r, (_, _, text) in zip(rows, expected)}
+            assert f"return {target}(result);".encode() in by_symbol["left"], expected
+            # BR and the caller that saves LR both retain their state adapter.
+            assert tail in by_symbol["right" if "right" in by_symbol else "_start"], expected
         cli.call(*link,"-s")
         raw = (cli.root/name).read_bytes()
         for suffix,image in (("-sections",raw),("-bare",without_sections(raw,order))):
@@ -2428,6 +2516,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
         execute()
+        scalar_tails()
         relative_addresses()
         relocatable(False)
         relocatable(True)
