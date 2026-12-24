@@ -577,6 +577,45 @@ void TestCallIndex() {
   constexpr auto solve = native::detail::Solve<abi::Aapcs64>;
   auto isolated = native::Recover<abi::Aapcs64>(call, target);
   CHECK(std::get<Failure>(isolated).reason == "unresolved_call");
+  // Same caller and private-write result, different completion proofs.
+  // A cleanup target after RET is not reachable through ordinary flow.
+  constexpr std::uint8_t protected_call[] = {
+      0xfe, 0x0f, 0x1f, 0xf8, 7,    0, 0,    0x94, 0xfe, 7, 0x41, 0xf8,
+      0xc0, 3,    0x5f, 0xd6, 0xfe, 7, 0x41, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+  constexpr std::uint8_t read[] = {0, 0, 0x40, 0xf9, 0xc0, 3, 0x5f, 0xd6};
+  for (bool fault : {false, true}) {
+    for (bool warm : {false, true}) {
+      Function pair[] = {{VirtualAddress{0},
+                          Evidence::kDefinedFunction,
+                          {},
+                          protected_call,
+                          {}},
+                         {VirtualAddress{32},
+                          Evidence::kDefinedFunction,
+                          {},
+                          fault ? Bytes{read} : Bytes{ret},
+                          {}}};
+      pair[0].exceptions = ExceptionTable{{{4, 8, 16}}, true};
+      const native::CallIndex index(pair, native::AddressModel::kFixed, target,
+                                    solve);
+      auto leaf = [&] {
+        return std::holds_alternative<Source>(index.Recover(1));
+      };
+      if (warm) CHECK(leaf());
+      auto caller = [&] {
+        auto result = index.Recover(0);
+        if (!fault) return std::holds_alternative<Source>(result);
+        auto* error = std::get_if<Failure>(&result);
+        return error && error->offset == 4 &&
+               error->reason == "unmodeled_exception_cleanup";
+      };
+      auto reader = std::async(std::launch::async, caller);
+      CHECK(caller());
+      CHECK(reader.get());
+      CHECK(leaf());
+      CHECK(caller());
+    }
+  }
   std::vector<Function> functions;
   for (unsigned i = 0; i < 4096; ++i)
     functions.push_back(

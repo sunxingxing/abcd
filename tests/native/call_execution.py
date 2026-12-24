@@ -843,8 +843,15 @@ ret
     invalid = "unverified_exception_table"
     cleanup = "unmodeled_exception_cleanup"
     cases = [
-        ("protected", [4,4,16,0], cleanup),
-        ("inside", [0,8,16,0], cleanup),
+        ("protected", [4,4,16,0], None),
+        ("inside", [0,8,16,0], None),
+        ("load", [4,4,16,0], cleanup),
+        ("floating", [4,4,16,0], cleanup),
+        ("branch_load", [4,4,16,0], cleanup),
+        ("forward", [4,4,16,0], None),
+        ("forward_load", [4,4,16,0], cleanup),
+        ("cycle", [4,4,16,0], None),
+        ("cycle_load", [4,4,16,0], cleanup),
         ("boundary", [0,4,16,0,4,4,0,0,8,4,16,0], None),
         ("gap", [0,4,16,0,8,4,16,0], "uncovered_exception_call"),
         ("truncated", [4,4,16], invalid),
@@ -863,6 +870,19 @@ ret
             source = source.replace("__gxx_personality_v0", "other_personality")
         if name == "tail":
             source = source.replace("str x30,[sp,#-16]!\nbl helper", "nop\nb helper")
+        extra = name.startswith(("forward", "cycle"))
+        if extra:
+            # A finite return is reachable from either member. A single
+            # potential fault in the second member must invalidate both.
+            leaf = "ldr x0,[x0]" if name.endswith("_load") else "sub x0,x0,#1"
+            last = "b helper" if name.startswith("cycle") else "ret"
+            source = source.replace("add x0,x0,#7\nret\n.size helper,.-helper",
+                "cbz x0,1f\nb second\n1: ret\n.size helper,.-helper\n"
+                ".type second,%function\nsecond:\n"+leaf+"\n"+last+"\n.size second,.-second")
+        elif name in ("load", "floating", "branch_load"):
+            body = {"load": "ldr x0,[x0]", "floating": "fadd d0,d0,d1",
+                    "branch_load": "cbz x1,1f\nldr x0,[x0]\n1: nop"}
+            source = source.replace("add x0,x0,#7", body[name])
         (cli.root/"cleanup.S").write_text(source)
         cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
                  "-c","cleanup.S","-o","cleanup.o")
@@ -870,7 +890,7 @@ ret
                  "-o",path,"cleanup.o")
         rows = cli.export(path,path+"-out",3 if reason else 0)
         root = next(row for row in rows if row["symbol"] == "_start")
-        assert len(rows) == 3 and root.get("refused") == reason, (name, rows)
+        assert len(rows) == 3 + extra and root.get("refused") == reason, (name, rows)
         if reason:
             assert root["byte_offset"] == 4 and "source" not in root, root
         assert all("source" in r for r in rows if r is not root), rows

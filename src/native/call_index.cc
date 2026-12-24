@@ -197,6 +197,7 @@ struct CallFrame {
   std::size_t cursor = 0;
   std::size_t parent = 0, low = 0;
   bool self_edge = false;
+  detail::CallEffects effects{};
 };
 
 using ActiveCalls = std::unordered_map<std::size_t, std::size_t>;
@@ -300,18 +301,6 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
     auto& point = flow.graph[i];
     auto& op = *point.operation;
     const auto at = point.Word(i) * 4;
-    // A tail transfer has no return PC in this frame. Never publish a
-    // private-write summary that ignores a possible local cleanup.
-    if (const auto& table = functions_[index].exceptions;
-        table && op.op == Op::kCall) {
-      if (!table->verified)
-        return Failure{at, "unverified_exception_table", Stage::kControl};
-      const auto* route = ir::ExceptionRouteAt(table->routes, at);
-      if (!route)
-        return Failure{at, "uncovered_exception_call", Stage::kControl};
-      if (route->target)
-        return Failure{at, "unmodeled_exception_cleanup", Stage::kControl};
-    }
     const auto pc = start + at;  // Entire function checked by the index.
     const auto fixup = std::lower_bound(
         fixups.begin(), fixups.end(), at,
@@ -415,11 +404,13 @@ Result CallIndex::Recover(std::size_t index) const {
   auto publish = [&](std::size_t id, Summary result) {
     if (summaries_) summaries_[id].store(result, std::memory_order_relaxed);
   };
+  std::optional<Failure> route_failure;
   auto reject = [&]() -> Result {
     // Every frame depends on this failed proof. Report at the root call site
     // regardless of whether the callee was solved here or by another reader.
     for (auto& frame : frames) publish(frame.id, Summary::kUnproven);
     publish(root.id, Summary::kUnproven);
+    if (route_failure) return *route_failure;
     // A recursive edge may have been deferred before a later call failed.
     // A warm traversal would reject at the first such edge.
     auto site = root.flow.calls[root.cursor - 1];
@@ -445,7 +436,11 @@ Result CallIndex::Recover(std::size_t index) const {
       const auto id = frame.flow.graph[site].target;
       // Never wait for an in-progress dependency in another reader.
       const auto summary = summaries_[id].load(std::memory_order_relaxed);
-      if (summary == Summary::kPrivate) continue;
+      if (summary == Summary::kPrivateNoAbrupt) continue;
+      if (summary == Summary::kPrivate) {
+        frame.effects.no_abrupt = false;
+        continue;
+      }
       if (summary == Summary::kUnproven) return {Step::kReject};
       if (const auto it = active.find(id); it != active.end()) {
         frame.self_edge |= current == it->second;
@@ -462,10 +457,9 @@ Result CallIndex::Recover(std::size_t index) const {
   auto finish = [&](std::size_t current, bool closes, std::size_t& parent) {
     auto& frame = at(current);
     parent = frame.parent;
-    bool private_writes = true;
-    auto result = solve_(frame.flow, target_, private_writes);
+    auto result = solve_(frame.flow, target_, frame.effects);
     const bool proven =
-        private_writes && std::holds_alternative<Source>(result);
+        frame.effects.private_writes && std::holds_alternative<Source>(result);
     // An open component's ABI contract is conditional on all its members.
     if (!closes) return proven;
     const bool recursive = frame.self_edge || current < frames.size();
@@ -473,9 +467,46 @@ Result CallIndex::Recover(std::size_t index) const {
         (!proven || !HasReturnPaths(root, frames, active, current)))
       return false;
     if (current && !proven) return false;
+    // An abrupt effect propagates to every member of a strongly connected
+    // component. Internal calls add no independent source of abrupt effects.
+    // Do not expose conditional proofs to another reader.
+    bool no_abrupt = true;
+    for (auto slot = current; slot <= frames.size(); ++slot)
+      no_abrupt &= at(slot).effects.no_abrupt;
+    for (auto slot = current; slot <= frames.size(); ++slot) {
+      const auto& member = at(slot);
+      const auto& table = functions_[member.id].exceptions;
+      if (!table) continue;
+      for (const auto site : member.flow.calls) {
+        const auto& point = member.flow.graph[site];
+        if (point.operation->op != Op::kCall) continue;
+        const auto offset = point.Word(site) * 4;
+        const auto* route = table->verified
+                                ? ir::ExceptionRouteAt(table->routes, offset)
+                                : nullptr;
+        if (route && (!route->target || no_abrupt)) continue;
+        // A may-fault caller can still have a non-throwing callee.
+        if (route && !active.contains(point.target) &&
+            summaries_[point.target].load(std::memory_order_relaxed) ==
+                Summary::kPrivateNoAbrupt)
+          continue;
+        if (!current && !recursive)
+          route_failure =
+              Failure{offset,
+                      !table->verified ? "unverified_exception_table"
+                      : !route         ? "uncovered_exception_call"
+                                       : "unmodeled_exception_cleanup",
+                      Stage::kControl};
+        return false;
+      }
+    }
+    if (current) at(parent).effects.no_abrupt &= no_abrupt;
+    const auto summary = !proven     ? Summary::kUnproven
+                         : no_abrupt ? Summary::kPrivateNoAbrupt
+                                     : Summary::kPrivate;
     for (auto slot = current; slot <= frames.size(); ++slot) {
       const auto id = at(slot).id;
-      publish(id, proven ? Summary::kPrivate : Summary::kUnproven);
+      publish(id, summary);
       if (current) active.erase(id);
     }
     if (!current)

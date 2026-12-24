@@ -321,7 +321,8 @@ struct Operation {
   ir::MemorySequence TransferSequence() const {
     if (!AccessesMemory()) return {};
     if (memory.layout != StructureLayout::kNone)
-      return StructureSequence(memory.layout, bits, memory.bits, register_count);
+      return StructureSequence(memory.layout, bits, memory.bits,
+                               register_count);
     // Pair compare-exchange and the conditional exclusive pair store are
     // indivisible callbacks. Ordinary pair accesses can fail on either half.
     const unsigned bytes = memory.bits / 8;
@@ -339,12 +340,71 @@ struct NativePhase {
   const Operation& op;
   bool abrupt;
   bool Calls() const { return op.op == Op::kCall || op.op == Op::kTailCall; }
+  // Under a validated control graph and return convention. A transfer
+  // remains observable even when it cannot itself produce an exception.
+  bool LocalControl() const {
+    switch (op.op) {
+      case Op::kReturn:
+      case Op::kBranch:
+      case Op::kZero:
+      case Op::kNonzero:
+      case Op::kBitClear:
+      case Op::kBitSet:
+      case Op::kConditional:
+        return true;
+      default:
+        return false;
+    }
+  }
+  ir::Completion Completion() const {
+    if (op.AccessesMemory()) return ir::Completion::kMayFault;
+    if (op.op == Op::kNop || LocalControl()) return ir::Completion::kImpossible;
+    if (!op.GeneralData() || op.left_view != RegisterView::kGeneral ||
+        op.element_bits || op.input_element_bits)
+      return ir::Completion::kUnknown;
+    switch (op.op) {
+      case Op::kConstant:
+      case Op::kRelativeAddress:
+      case Op::kAdd:
+      case Op::kSub:
+      case Op::kAddCarry:
+      case Op::kSubCarry:
+      case Op::kCompareAdd:
+      case Op::kCompareSub:
+      case Op::kAnd:
+      case Op::kOr:
+      case Op::kXor:
+      case Op::kAndNot:
+      case Op::kOrNot:
+      case Op::kXorNot:
+      case Op::kMultiply:
+      case Op::kMultiplyAdd:
+      case Op::kMultiplySub:
+      case Op::kLsl:
+      case Op::kLsr:
+      case Op::kAsr:
+      case Op::kRor:
+      case Op::kSelect:
+      case Op::kSelectIncrement:
+      case Op::kSelectInvert:
+      case Op::kSelectNegate:
+      case Op::kUnsignedField:
+      case Op::kSignedField:
+      case Op::kMergeField:
+      case Op::kExtractPair:
+      case Op::kInsert:
+        return ir::Completion::kImpossible;
+      default:
+        return ir::Completion::kUnknown;
+    }
+  }
   ir::EffectPhase Describe() const {
     ir::EffectPhase phase{};
     if (Calls()) {
       phase.calls = true;
       phase.memory.reads = phase.memory.writes = ir::Storage::kAny;
     } else {
+      phase.other = !abrupt && (LocalControl() || op.flags);
       phase.memory = op.DirectMemory();
       phase.barrier = !abrupt && (op.Barrier() || op.op == Op::kClearExclusive);
     }
@@ -356,10 +416,8 @@ struct NativePhase {
 // Machine faults do not imply language-level catch routing. Keep unknown
 // completion for calls and unclassified operations, including FP traps.
 inline ir::EffectView<NativePhase> ProjectEffects(const Operation& op) {
-  auto completion = ir::Completion::kUnknown;
-  if (op.AccessesMemory()) completion = ir::Completion::kMayFault;
-  if (op.op == Op::kNop) completion = ir::Completion::kImpossible;
-  return {{op, false}, {op, true}, completion};
+  const NativePhase normal{op, false};
+  return {normal, {op, true}, normal.Completion()};
 }
 ir::EffectView<NativePhase> ProjectEffects(const Operation&&) = delete;
 
