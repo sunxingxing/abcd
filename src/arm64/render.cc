@@ -223,6 +223,26 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   string call = load ? "s.load" : "s.store";
   if (access.pair) call += "_pair";
+  using native::MemoryOrder;
+  switch (access.order) {
+    case MemoryOrder::kPlain:
+      break;
+    case MemoryOrder::kAcquire:
+      call += "_acquire";
+      break;
+    case MemoryOrder::kRelease:
+      call += "_release";
+      break;
+    case MemoryOrder::kLimitedAcquire:
+      call += "_limited_acquire";
+      break;
+    case MemoryOrder::kLimitedRelease:
+      call += "_limited_release";
+      break;
+    case MemoryOrder::kAcquireRcpc:
+      call += "_acquire_rcpc";
+      break;
+  }
   call += order == artifact::ByteOrder::kLittle ? "_le" : "_be";
   call += "<" + to_string(access.bits) + ">(";
   call += access.mode == native::AddressMode::kPostIndex ? base : adjusted;

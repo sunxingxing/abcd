@@ -38,6 +38,28 @@ struct RegisterState {
     for (unsigned i = 0; i < bits / 8; ++i)
       memory.at(address + i) = static_cast<unsigned char>(value >> (8 * i));
   }
+  // Single-threaded value oracle. The test checks each ordering contract
+  // separately in the emitted source, not by inferring it from these bytes.
+  template <unsigned bits>
+  u64 load_acquire_le(u64 a, bool stack, bool tag) {
+    return load_le<bits>(a, stack, tag);
+  }
+  template <unsigned bits>
+  u64 load_limited_acquire_le(u64 a, bool stack, bool tag) {
+    return load_le<bits>(a, stack, tag);
+  }
+  template <unsigned bits>
+  u64 load_acquire_rcpc_le(u64 a, bool stack, bool tag) {
+    return load_le<bits>(a, stack, tag);
+  }
+  template <unsigned bits>
+  void store_release_le(u64 a, u64 value, bool stack, bool tag) {
+    store_le<bits>(a, value, stack, tag);
+  }
+  template <unsigned bits>
+  void store_limited_release_le(u64 a, u64 value, bool stack, bool tag) {
+    store_le<bits>(a, value, stack, tag);
+  }
   template <unsigned bits>
   std::array<u64, 2> load_pair_le(u64 address, bool stack, bool tag) {
     return {load_le<bits>(address, stack, tag),

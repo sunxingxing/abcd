@@ -96,12 +96,21 @@ enum class AddressMode : std::uint8_t {
   kRegisterOffset,
   kLiteral  // PC-relative load, possibly resolved to an absolute address.
 };
+enum class MemoryOrder : std::uint8_t {
+  kPlain,
+  kAcquire,
+  kRelease,
+  kLimitedAcquire,
+  kLimitedRelease,
+  kAcquireRcpc
+};
 struct MemoryAccess {
   std::uint8_t bits = 0;  // Per element, independent of the destination width.
   AddressMode mode = AddressMode::kOffset;
   bool stack = false;
   bool pair = false;
   bool sign = false;
+  MemoryOrder order = MemoryOrder::kPlain;
   bool Indexed() const { return mode == AddressMode::kRegisterOffset; }
   bool Writeback() const {
     return mode == AddressMode::kPreIndex || mode == AddressMode::kPostIndex;

@@ -80,15 +80,18 @@ std::int64_t Relative(unsigned field, unsigned width) {
   return SignedField(field, width) * 4;
 }
 
-native::Decoded DecodeMemory(Operation op, unsigned word, std::size_t pc,
-                             bool pair) {
+native::Decoded DecodeMemory(
+    Operation op, unsigned word, std::size_t pc, bool pair,
+    native::MemoryOrder order = native::MemoryOrder::kPlain) {
   using native::AddressMode;
   const auto size = word >> 30;
-  const bool scaled = !pair && (word & (1u << 24));
+  const bool scaled =
+      order == native::MemoryOrder::kPlain && !pair && (word & (1u << 24));
   auto& access = op.memory;
   access.stack =
       op.left == kRegisters.zero;  // Encoding 31 denotes SP only as base.
   access.pair = pair;
+  access.order = order;
   if (pair) {
     const auto mode = (word >> 23) & 3;
     const bool load = (word >> 22) & 1;
@@ -161,27 +164,39 @@ bool LogicalMask(Operation& op, unsigned word) {
 std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
   if (!profile.starts_with("arm64")) return std::nullopt;
   profile.remove_prefix(5);
-  enum : std::uint64_t { kCssc = 1, kFlagM = 2, kFlagM2 = 4 };
+  enum : std::uint64_t {
+    kCssc = 1,
+    kFlagM = 2,
+    kFlagM2 = 4,
+    kLor = 8,
+    kRcpc = 16,
+    kRcpc2 = 32
+  };
+  struct Extension {
+    std::string_view name;
+    std::uint64_t bits;
+  };
+  constexpr Extension extensions[] = {
+      {"cssc", kCssc}, {"flagm", kFlagM}, {"flagm2", kFlagM | kFlagM2},
+      {"lor", kLor},   {"rcpc", kRcpc},   {"rcpc2", kRcpc | kRcpc2}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
     profile.remove_prefix(1);
     const auto name = profile.substr(0, profile.find('+'));
-    if (name == "cssc" && !(mask & kCssc))
-      mask |= kCssc;
-    else if (name == "flagm" && !(mask & kFlagM))
-      mask |= kFlagM;
-    else if (name == "flagm2" && !(mask & kFlagM))
-      mask |= kFlagM | kFlagM2;
-    else
-      return std::nullopt;
+    std::uint64_t requested = 0;
+    for (const auto& extension : extensions)
+      if (extension.name == name) requested = extension.bits;
+    if (!requested || (mask & requested)) return std::nullopt;
+    mask |= requested;
     profile.remove_prefix(name.size());
   }
   return native::Decoder{
       [](std::uint32_t word, std::size_t at, std::uint64_t bits) {
         return Decode(
             word, at,
-            {bool(bits & kCssc), bool(bits & kFlagM), bool(bits & kFlagM2)});
+            {bool(bits & kCssc), bool(bits & kFlagM), bool(bits & kFlagM2),
+             bool(bits & kLor), bool(bits & kRcpc), bool(bits & kRcpc2)});
       },
       mask};
 }
@@ -211,6 +226,33 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
     return load;
   }
   Operation op{Op::kNop, bits, d, n, m, a};
+  using native::MemoryOrder;
+  const bool acquire_rcpc = (w & 0x3ffffc00) == 0x38bfc000;
+  if ((w & 0x3fbf7c00) == 0x089f7c00 || acquire_rcpc) {
+    const bool load = acquire_rcpc || (w & (1u << 22));
+    const bool limited = !acquire_rcpc && !(w & 0x8000);
+    if (limited && !features.lor) return fail("requires_lor");
+    if (acquire_rcpc && !features.rcpc && !features.rcpc2)
+      return fail("requires_rcpc");
+    op.op = load ? Op::kLoad : Op::kStore;
+    op.bits = (w >> 30) == 3 ? 64 : 32;
+    op.memory.bits = static_cast<std::uint8_t>(8u << (w >> 30));
+    op.memory.stack = n == kRegisters.zero;
+    if (acquire_rcpc)
+      op.memory.order = MemoryOrder::kAcquireRcpc;
+    else if (limited)
+      op.memory.order =
+          load ? MemoryOrder::kLimitedAcquire : MemoryOrder::kLimitedRelease;
+    else
+      op.memory.order = load ? MemoryOrder::kAcquire : MemoryOrder::kRelease;
+    return op;
+  }
+  if ((w & 0x3f200c00) == 0x19000000) {
+    if (!features.rcpc2) return fail("requires_rcpc2");
+    const auto order = ((w >> 22) & 3) == 0 ? MemoryOrder::kRelease
+                                            : MemoryOrder::kAcquireRcpc;
+    return DecodeMemory(op, w, pc, false, order);
+  }
   if ((w & 0x3e000000) == 0x28000000) return DecodeMemory(op, w, pc, true);
   if ((w & 0x3f000000) == 0x39000000 || (w & 0x3f200000) == 0x38000000 ||
       (w & 0x3f200c00) == 0x38200800)
