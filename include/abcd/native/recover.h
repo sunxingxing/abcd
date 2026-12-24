@@ -48,8 +48,8 @@ struct Flow : FlowStorage<std::vector<Point>> {
   std::optional<RegisterFacts> sealed_reads;
 };
 // Requires sealed leader identities and a validated control projection.
-std::vector<ScalarBinding> PlanScalarJoins(const Flow& flow,
-                                           const RegisterRoles& roles);
+ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
+                           ScalarConvention convention);
 struct CallDomain {
   std::uint64_t start;
   bool fixed;
@@ -255,7 +255,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     if (layout.points.empty())
       layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar);
     else if (layout.ranges.empty())
-      layout.scalars.bindings = PlanScalarJoins(flow, target.roles);
+      layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar);
   }
   std::size_t instructions = flow.instructions;
   if (effects.cleanup) {

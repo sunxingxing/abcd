@@ -349,7 +349,14 @@ void TestJoinedBindings() {
   p[4].operation.emplace(Op::kXor, 64, 0, 0, 0);
   p[5].operation.emplace(Op::kAdd, 64, 0, 0, 1);
   p[6].operation.emplace(Op::kReturn, 64);
-  auto plan = native::PlanScalarJoins(flow, roles);
+  auto project = [&] {
+    return native::PlanScalarJoins(flow, roles, abi::Aapcs64::scalar);
+  };
+  auto joined = project();
+  CHECK(joined.interface_facts.inputs == 3);
+  CHECK(joined.interface_facts.wide_inputs == 3);
+  CHECK(joined.result_storage_bits == 64);
+  auto& plan = joined.bindings;
   CHECK(plan.size() == p.size());
   CHECK(plan[1].destination == 4 && plan[3].destination == 4);
   CHECK(plan[4].left == 4 && plan[4].right == 4 && plan[4].destination == 5);
@@ -357,12 +364,19 @@ void TestJoinedBindings() {
   // Reject just the web with an uncovered entry. The following unrelated
   // definition of the same register still has a closed lifetime.
   p[3].operation->op = Op::kNop;
-  plan = native::PlanScalarJoins(flow, roles);
+  plan = project().bindings;
   CHECK(plan.size() == p.size());
   CHECK(!plan[1].destination && !plan[4].left && !plan[4].right);
   CHECK(plan[4].destination == 5 && plan[5].left == 5);
   p[3].operation->op = Op::kLoad;
-  CHECK(native::PlanScalarJoins(flow, roles).empty());
+  CHECK(project().bindings.empty());
+  CHECK(!project().interface_facts.result_bits);
+  p[3].operation->op = Op::kNop;
+  p[0].operation->op = Op::kConditional;
+  CHECK(!project().interface_facts.result_bits);
+  p[0].operation->op = Op::kZero;
+  p[0].operation->left = 8;
+  CHECK(!project().interface_facts.result_bits);
 }
 
 void TestPermutationShape() {
