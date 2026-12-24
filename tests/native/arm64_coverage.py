@@ -49,6 +49,9 @@ def require(condition, detail):
 
 
 PROBES = {
+    "calls0.le": "native_call_execution_test",
+    "calls2.le": "native_call_execution_test",
+    "pc.le": "native_call_execution_test",
     "integer.o.le": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
     "packed.o.le": "native_vector_execution_test",
