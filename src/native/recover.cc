@@ -3,6 +3,7 @@
 
 #include "abcd/native/recover.h"
 
+#include <algorithm>
 #include <iterator>
 #include <map>
 
@@ -41,31 +42,35 @@ std::optional<Failure> detail::DecodeSparse(artifact::Bytes code,
   return {};
 }
 
-std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
-                                                  std::uint64_t base,
-                                                  std::uint64_t entry,
-                                                  const Target& machine,
-                                                  AddressModel model) {
-  if (model == AddressModel::kSections || entry < base || entry % 4 ||
-      base % 4 || code.size() > UINT64_MAX - base ||
-      entry - base >= code.size())
-    return {};
-  const auto root = static_cast<std::size_t>(entry - base);
+std::vector<artifact::Function> DiscoverFunctions(
+    std::span<const artifact::CodeWindow> windows, std::uint64_t entry,
+    const Target& machine, AddressModel model) {
+  if (model == AddressModel::kSections || entry % 4) return {};
+  using Address = std::uint64_t;
+  Address previous_end = 0;
+  for (const auto& window : windows) {
+    if (window.address < previous_end || window.address % 4 ||
+        window.bytes.empty() || window.bytes.size() % 4 ||
+        window.bytes.size() > UINT64_MAX - window.address)
+      return {};
+    previous_end = window.address + window.bytes.size();
+  }
+  const auto root = entry;
   using artifact::Evidence;
   struct Edge {
-    std::size_t target;
+    Address target;
     bool tail;
     bool indirect;
   };
   struct Extent {
-    std::size_t size = 0;
+    artifact::Bytes code{};
     std::size_t fragmented_instructions = 0;
     std::vector<Edge> edges{};
     std::optional<Evidence> evidence{};
   };
-  std::map<std::size_t, Extent> extents;
-  std::vector<std::size_t> seeds;
-  auto seed = [&](std::size_t at) {
+  std::map<Address, Extent> extents;
+  std::vector<Address> seeds;
+  auto seed = [&](Address at) {
     const auto [it, fresh] = extents.try_emplace(at);
     if (!fresh) return;
     seeds.push_back(at);
@@ -73,8 +78,8 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
     auto& [before, previous] = *std::prev(it);
     // The new entry can change only its immediate predecessor's upper
     // boundary. Zero size also marks a queued entry, coalescing splits.
-    if (previous.size > at - before) {
-      previous.size = 0;
+    if (previous.code.size() > at - before) {
+      previous.code = {};
       seeds.push_back(before);
     }
   };
@@ -84,37 +89,41 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
     seeds.pop_back();
     const auto current = extents.find(start);
     const auto next = std::next(current);
-    const auto limit = next == extents.end() ? code.size() : next->first;
-    const auto body = code.subspan(start, (limit - start) / 4 * 4);
+    auto window = std::upper_bound(
+        windows.begin(), windows.end(), start,
+        [](Address value, const auto& w) { return value < w.address; });
+    if (window == windows.begin()) return {};
+    --window;
+    const auto offset = start - window->address;
+    if (offset >= window->bytes.size()) return {};
+    auto body = window->bytes.subspan(static_cast<std::size_t>(offset));
+    if (next != extents.end() && next->first - start < body.size())
+      body = body.first(static_cast<std::size_t>(next->first - start));
     detail::SparseFlow flow;
-    const auto address = base + start;
+    const auto address = start;
     const CodeBase anchor = model == AddressModel::kFixed
                                 ? CodeBase{artifact::VirtualAddress{address}}
                                 : CodeBase{FunctionBase{0}};
     if (detail::DecodeSparse(body, address, anchor, machine, flow)) return {};
     auto& extent = current->second;
-    extent.size = flow.graph.extent() * 4;
+    extent.code = body.first(flow.graph.extent() * 4);
     extent.fragmented_instructions =
         flow.graph.extent() == flow.instructions ? 0 : flow.instructions;
     extent.edges.clear();
     for (const auto i : flow.calls) {
       const auto& point = flow.graph[i];
       const auto& call = *point.operation;
-      std::size_t target;
+      Address target;
       if (call.register_target) {
-        if (!point.target_observed || call.value < base ||
-            call.value - base >= code.size())
-          return {};
-        target = static_cast<std::size_t>(call.value - base);
+        if (!point.target_observed) return {};
+        target = call.value;
       } else {
-        const auto at = start + i * 4;
-        const auto d = call.displacement;
-        const auto magnitude = d < 0 ? 0 - std::uint64_t(d) : std::uint64_t(d);
-        if (d % 4 || (d < 0 ? magnitude > at : magnitude >= code.size() - at))
-          return {};
-        target =
-            static_cast<std::size_t>(d < 0 ? at - magnitude : at + magnitude);
+        const auto resolved =
+            detail::RelativeTarget(start + i * 4, call.displacement);
+        if (!resolved) return {};
+        target = *resolved;
       }
+      if (target % 4) return {};
       if (call.op == Op::kCall)
         seed(target);
       else if (call.op != Op::kTailCall)
@@ -131,7 +140,7 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
     const auto start = seeds.back();
     seeds.pop_back();
     const auto& extent = extents.at(start);
-    if (!extent.size) return {};
+    if (extent.code.empty()) return {};
     for (const auto& edge : extent.edges) {
       const auto dest = extents.find(edge.target);
       if (dest == extents.end()) return {};
@@ -150,11 +159,8 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
   functions.reserve(extents.size());
   for (const auto& [at, extent] : extents) {
     if (!extent.evidence) return {};
-    functions.push_back({artifact::VirtualAddress{base + at},
-                         *extent.evidence,
-                         {},
-                         code.subspan(at, extent.size),
-                         {}});
+    functions.push_back(
+        {artifact::VirtualAddress{at}, *extent.evidence, {}, extent.code, {}});
     functions.back().fragmented_instructions = extent.fragmented_instructions;
   }
   return functions;

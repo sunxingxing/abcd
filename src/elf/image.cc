@@ -870,7 +870,7 @@ struct Parser {
     }
   }
 
-  void EntryWindow() {
+  void EntryWindows() {
     const bool fixed =
         out.kind == Kind::kExecutable && !dynamic_header && !interpreter;
     if ((!fixed && !position_independent_executable) || !out.entry ||
@@ -883,45 +883,53 @@ struct Parser {
     // Additional section fixups must also be confined to writable data.
     for (const auto& [key, relocation] : relocations)
       if (key.first || !DataTarget(key.second, relocation.span)) return;
-    const auto it = loads.upper_bound(out.entry);
-    if (it == loads.begin()) return;
-    const auto& [base, segment] = *std::prev(it);
-    if (!Contains(segment.filesz, out.entry - base, 4)) return;
-    U64 begin = base, length = segment.filesz;
-    if (!sections.empty()) {
-      const Section* code = nullptr;
-      for (const auto& s : sections) {
-        if (!(s.flags & 2) || s.addr > out.entry ||
-            out.entry - s.addr >= s.size)
-          continue;
-        if (code || !OrdinaryCode(s)) return;
-        code = &s;
-      }
-      if (!code || FileOffset(code->addr, code->size) != code->file) return;
-      begin = code->addr;
-      length = code->size;
-      for (const auto& s : sections)
-        if (&s != code && (s.flags & 2) && s.size && s.addr < begin + length &&
-            s.addr + s.size > begin)
-          return;
-    }
-    // Never admit ELF or program headers as instruction bytes.
-    const auto offset = FileOffset(begin, length);
-    if (!offset) return;
     const auto count = r.Get(56, 2);
     if (count == 0xffff) return;
     const U64 headers = std::max<U64>(64, r.Get(32, 8) + 56 * count);
-    if (*offset < headers) {
-      const U64 skip = headers - *offset;
-      if (skip >= length) return;
-      begin += skip;
-      length -= skip;
+    bool has_entry = false;
+    auto append = [&](U64 address, U64 file, U64 size) {
+      // Exclude headers and partial instructions without concatenating
+      // mappings. Adjacent intervals still have separate ownership.
+      if (file < headers) {
+        const U64 skip = headers - file;
+        if (skip >= size) return;
+        address += skip;
+        size -= skip;
+        file += skip;
+      }
+      const U64 prefix = (0 - address) & 3;
+      if (prefix >= size) return;
+      address += prefix;
+      size = (size - prefix) & ~U64{3};
+      if (!size || FileOffset(address, size) != file + prefix) return;
+      const auto bytes = Code(address, size);
+      if (bytes.empty()) return;
+      out.code_windows.push_back({address, bytes});
+      if (out.entry >= address && out.entry - address < size) has_entry = true;
+    };
+    if (sections.empty()) {
+      for (const auto& [address, segment] : loads)
+        if ((segment.flags & 3) == 1)
+          append(address, segment.file, segment.filesz);
+    } else {
+      std::vector<const Section*> allocated;
+      for (const auto& s : sections)
+        if ((s.flags & 2) && s.size) allocated.push_back(&s);
+      std::sort(allocated.begin(), allocated.end(),
+                [](auto a, auto b) { return a->addr < b->addr; });
+      U64 previous_end = 0;
+      for (auto it = allocated.begin(); it != allocated.end(); ++it) {
+        const auto& s = **it;
+        const auto next = std::next(it);
+        const auto end = s.addr + s.size;
+        if (previous_end <= s.addr &&
+            (next == allocated.end() || end <= (*next)->addr) &&
+            OrdinaryCode(s) && FileOffset(s.addr, s.size) == s.file)
+          append(s.addr, s.file, s.size);
+        previous_end = std::max(previous_end, end);
+      }
     }
-    if (begin % 4 || begin > out.entry ||
-        !Contains(length, out.entry - begin, 4))
-      return;
-    out.entry_code = Code(begin, length);
-    out.code_base = begin;
+    if (!has_entry) out.code_windows.clear();
   }
 
   void Functions(bool stable) {
@@ -1070,7 +1078,7 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     Require(stable || !parser.sections.empty() || !parser.definitions.empty(),
             "dynamic_binding_unverified");
     parser.Functions(stable);
-    if (stable) parser.EntryWindow();
+    if (stable) parser.EntryWindows();
     return std::move(parser.out);
   } catch (const Error& error) {
     return error;

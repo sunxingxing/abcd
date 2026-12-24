@@ -595,6 +595,134 @@ br x10
     print("Register entry differential:",prefix,"joins, clobbers, backedges and ownership")
 
 
+def execution_windows(big):
+    order = ">" if big else "<"
+    name = "windows-be" if big else "windows-le"
+    (cli.root/"windows.ld").write_text("""ENTRY(_start)
+PHDRS {
+  low PT_LOAD FLAGS(5);
+  main PT_LOAD FLAGS(5);
+  high PT_LOAD FLAGS(5);
+}
+SECTIONS {
+  .low 0x400000 : { *(.low) } :low
+  .main 0x440000 : { *(.main) } :main
+  .high 0x480000 : { *(.high) } :high
+}
+""")
+    (cli.root/"windows.S").write_text(""".section .main,"ax"
+.global _start
+.type _start,%function
+_start:
+str x30,[sp,#-16]!
+bl lower
+adr x9,upper
+blr x9
+bl other
+ldr x30,[sp],#16
+ret
+.size _start,.-_start
+.global probe
+probe:
+mov x0,#40
+bl _start
+sub sp,sp,#32
+stp x0,x1,[sp]
+stp x2,x30,[sp,#16]
+mov x0,#1
+mov x1,sp
+mov x2,#32
+mov x8,#64
+svc #0
+mov x0,#0
+mov x8,#93
+svc #0
+.section .high,"ax"
+.type upper,%function
+upper:
+add x0,x0,#1
+b lower
+.size upper,.-upper
+.type other,%function
+other:
+mov x1,x30
+ret
+.size other,.-other
+.section .low,"ax"
+.type lower,%function
+lower:
+mov x2,x30
+ret
+.size lower,.-lower
+""")
+    cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
+             "-c","windows.S","-o","windows.o")
+    link = ["aarch64-linux-gnu-ld","-EB" if big else "-EL","-T","windows.ld","-o",name,"windows.o"]
+    cli.call(*link)
+    rows = cli.export(name,name+"-symbols")
+    expected = [(r["va"],r["size"],(cli.root/(name+"-symbols")/r["source"]).read_bytes()) for r in rows]
+    assert [r[0] for r in expected]==[0x400000,0x440000,0x480000,0x480008]
+    assert b"return function_0(s);" in expected[2][2]
+    cli.call(*link,"-s")
+    raw = (cli.root/name).read_bytes()
+    def get(fmt,at):
+        return struct.unpack_from(order+fmt,raw,at)[0]
+    ph = get("Q",32)
+    assert get("H",56)==3
+    upper = ph+112
+    assert get("Q",upper+16)==0x480000
+    for suffix,image in (("-sections",raw),("-bare",without_sections(raw,order))):
+        (cli.root/name).write_bytes(image)
+        rows = cli.export(name,name+suffix)
+        assert [r["evidence"] for r in rows]==["direct_call","entry","register_call","direct_call"]
+        actual = [(r["va"],r["size"],(cli.root/(name+suffix)/r["source"]).read_bytes()) for r in rows]
+        assert actual==expected
+        for tag,fmt,pos,value in (("data","I",upper+4,4),("writable","I",upper+4,7),
+                                  ("partial","Q",upper+32,8),("hole","Q",upper+16,0x490000)):
+            changed = bytearray(image)
+            struct.pack_into(order+fmt,changed,pos,value)
+            (cli.root/name).write_bytes(changed)
+            assert not cli.export(name,name+suffix+"-"+tag,3)
+    if not big:
+        # The untyped harness is outside the closure rooted at _start.
+        cli.call(*link,"-e","probe")
+        guest = subprocess.check_output(["qemu-aarch64",name],cwd=cli.root)
+        host = """#include <cstdio>
+#include <cstdlib>
+using u64=unsigned long long;
+struct RegisterState {
+  u64 x0=40,x1=0,x2=0,x9=0,x30=0x440024,sp=16,slot=0;
+  template<unsigned bits> void store_le(u64 a,u64 v,bool stack,bool tag){
+    if(bits!=64 || a || !stack || !tag) std::abort();
+    slot=v;
+  }
+  template<unsigned bits> u64 load_le(u64 a,bool stack,bool tag){
+    if(bits!=64 || a || !stack || !tag) std::abort();
+    return slot;
+  }
+};
+"""+ "\n".join(text.decode() for _,_,text in actual)+"""
+int main(){
+  RegisterState s;
+  function_1(s);
+  u64 values[]={s.x0,s.x1,s.x2,s.x30};
+  return s.sp!=16 || std::fwrite(values,8,4,stdout)!=4;
+}
+"""
+        (cli.root/"windows.cc").write_text(host)
+        cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","windows.cc","-o","windows-host.o")
+        cli.call(sys.argv[2],"windows-host.o","-o","windows-host")
+        assert guest==subprocess.check_output([cli.root/"windows-host"],cwd=cli.root)
+        assert struct.unpack("<4Q",guest)==(41,0x440014,0x440010,0x440024)
+    sh = get("Q",40)
+    high = next(i for i in range(sh,sh+64*get("H",60),64) if get("Q",i+16)==0x480000)
+    changed = bytearray(raw)
+    struct.pack_into(order+"Q",changed,high+24,get("Q",ph+8))
+    (cli.root/name).write_bytes(changed)
+    assert not cli.export(name,name+"-mismatch",3)
+    print("Execution windows:",name,"three segments, direct, register, tail and invalid mappings")
+
+
 def sparse_offsets(big):
     prefix = "sparse-be" if big else "sparse-le"
     gap = 1024*1024
@@ -1292,6 +1420,8 @@ if __name__ == "__main__":
         tail_entry_ranges(True)
         register_entry_ranges(False)
         register_entry_ranges(True)
+        execution_windows(False)
+        execution_windows(True)
         sparse_offsets(False)
         sparse_offsets(True)
         entry_ranges(False)

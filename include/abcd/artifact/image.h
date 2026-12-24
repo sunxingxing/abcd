@@ -13,6 +13,11 @@ using Bytes = std::span<const std::uint8_t>;
 struct VirtualAddress {
   std::uint64_t value;
 };
+// An immutable file-backed execution interval, ordered by virtual address.
+struct CodeWindow {
+  std::uint64_t address;
+  Bytes bytes;
+};
 struct SectionOffset {
   std::uint32_t section;
   std::uint64_t offset;

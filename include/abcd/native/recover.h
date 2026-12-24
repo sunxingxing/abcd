@@ -158,11 +158,9 @@ Result Recover(artifact::Bytes code, const Target& target) {
 // Owned by a single backend with a fixed image, decoder and calling convention.
 enum class AddressModel { kSections, kFixed, kRebased };
 // Recover only closed, disjoint instruction ranges rooted in a known entry.
-std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
-                                                  std::uint64_t base,
-                                                  std::uint64_t entry,
-                                                  const Target& target,
-                                                  AddressModel model);
+std::vector<artifact::Function> DiscoverFunctions(
+    std::span<const artifact::CodeWindow> windows, std::uint64_t entry,
+    const Target& target, AddressModel model);
 
 class CallIndex {
  public:
