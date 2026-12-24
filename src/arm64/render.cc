@@ -49,6 +49,14 @@ string FloatingUnary(const Operation& op, unsigned bits, const string& input) {
   if (op.op == Op::kFloatAbs || op.op == Op::kFloatNegate)
     return input + (op.op == Op::kFloatAbs ? " & ~" : " ^ ") +
            Constant(std::uint64_t{1} << (bits - 1), bits);
+  if (op.op == Op::kFloatReciprocalExponent)
+    return "abcd::arm64::FloatReciprocalExponent<" + to_string(bits) + ">(s, " +
+           input + ")";
+  if (op.op == Op::kFloatReciprocalEstimate ||
+      op.op == Op::kFloatReciprocalSquareRootEstimate)
+    return "abcd::arm64::FloatEstimate<" + to_string(bits) +
+           (op.op == Op::kFloatReciprocalEstimate ? ", false" : ", true") +
+           ">(s, " + input + ")";
   if (op.op == Op::kFloatSquareRoot)
     return "abcd::arm64::FloatSquareRoot<" + to_string(bits) + ">(s, " + input +
            ")";
@@ -190,6 +198,10 @@ string PackedExpression(const Operation& op) {
   };
   string index;
   switch (op.op) {
+    case Op::kUnsignedReciprocalEstimate:
+      return unary("abcd::arm64::UnsignedEstimate<false>(a)");
+    case Op::kUnsignedReciprocalSquareRootEstimate:
+      return unary("abcd::arm64::UnsignedEstimate<true>(a)");
     case Op::kDotProduct:
     case Op::kMatrixProduct:
       return prefix + "AccumulateByteProducts<" + to_string(op.bits) +
