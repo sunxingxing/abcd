@@ -14,7 +14,9 @@ struct Flow {
   std::vector<Point> graph;
   std::vector<std::size_t> calls;
   std::uint32_t stack_indices = 0;
-  bool has_register_calls = false;
+  bool has_register_targets = false;
+  bool has_register_jumps = false;
+  bool has_exit = false;
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };
@@ -28,11 +30,19 @@ std::optional<Failure> DecodeFlow(
     std::span<const artifact::DirectCallFixup> fixups = {});
 
 namespace detail {
+// Extend only the newly reachable portion. Existing instruction slots never
+// move. Record splits so the original fallthrough is not lost at a new join.
+std::optional<Failure> ExtendFlow(artifact::Bytes code, Decoder decode,
+                                  Flow& flow, const CodeBase& base,
+                                  std::size_t first,
+                                  std::vector<std::size_t>* splits);
+
 // One block worklist for all forward proofs. A state's join must only
 // withdraw facts and a failed transfer must remain invalid after withdrawal.
-template <class State, class Join, class Transfer>
+template <bool Growing = false, class State, class Join, class Transfer>
 std::optional<Failure> Propagate(const Flow& flow, State initial, Join join,
-                                 Transfer transfer, artifact::Stage stage) {
+                                 Transfer transfer, artifact::Stage stage,
+                                 std::vector<std::size_t>* splits = nullptr) {
   struct Entry {
     std::optional<State> state;
     bool queued = false;
@@ -67,6 +77,26 @@ std::optional<Failure> Propagate(const Flow& flow, State initial, Join join,
       const auto& operation = *point.operation;
       if (auto reason = transfer(i, operation, state); !reason.empty())
         return Failure{i * 4, reason, stage};
+      if constexpr (Growing) {
+        if (entries.size() < flow.leaders) {
+          const auto old = entries.size();
+          entries.resize(flow.leaders);
+          for (auto split : *splits) {
+            // Multiple splits in one extension share the original predecessor.
+            auto head = split;
+            do {
+              --head;
+            } while (head && (!flow.graph[head].leader ||
+                              flow.graph[head].leader >= old));
+            auto& predecessor = entries[flow.graph[head].leader];
+            if (predecessor.state && !predecessor.queued) {
+              pending.push_back(head);
+              predecessor.queued = true;
+            }
+          }
+          splits->clear();
+        }
+      }
       if (operation.op == Op::kReturn || operation.op == Op::kTailCall) break;
       if (Branch(operation.op)) {
         if (auto failure = enqueue(point.target, state)) return *failure;
@@ -101,6 +131,8 @@ template <class Policy>
 Result Recover(artifact::Bytes code, const Target& target) {
   Flow flow;
   if (auto failure = DecodeFlow(code, target.decode, flow)) return *failure;
+  if (flow.has_register_jumps)
+    return Failure{0, "unproven_register_target", artifact::Stage::kControl};
   if (!flow.calls.empty())
     return Failure{flow.calls.front() * 4, "unresolved_call",
                    artifact::Stage::kControl};

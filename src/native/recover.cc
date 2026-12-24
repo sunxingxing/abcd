@@ -33,11 +33,26 @@ std::optional<Failure> DecodeFlow(
     graph[fixup.offset / 4].fixup =
         fixup.tail ? Point::Fixup::kTail : Point::Fixup::kCall;
   }
+  if (auto failure = detail::ExtendFlow(code, decode, flow, base, 0, nullptr))
+    return failure;
+  if (!flow.has_exit && !flow.has_register_jumps)
+    return Failure{0, "no_proven_return", artifact::Stage::kControl};
+  return {};
+}
+
+std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
+                                          Flow& flow, const CodeBase& base,
+                                          std::size_t first,
+                                          std::vector<std::size_t>* splits) {
+  auto& graph = flow.graph;
   auto mark = [&](std::size_t i) {
-    if (i && !graph[i].leader) graph[i].leader = flow.leaders++;
+    if (!i || graph[i].leader) return;
+    if (splits && graph[i].operation) splits->push_back(i);
+    graph[i].leader = flow.leaders++;
   };
-  std::vector<std::size_t> work{0};
-  bool has_exit = false;
+  mark(first);
+  if (graph[first].operation) return {};
+  std::vector<std::size_t> work{first};
   while (!work.empty()) {
     const auto i = work.back();
     work.pop_back();
@@ -47,9 +62,10 @@ std::optional<Failure> DecodeFlow(
     const auto decoded = DecodeWord(code, at, decode);
     if (auto* failure = std::get_if<Failure>(&decoded)) return *failure;
     auto& o = point.operation.emplace(std::get<Operation>(decoded));
-    if ((point.fixup == Point::Fixup::kTail && o.op != Op::kBranch) ||
+    if ((point.fixup == Point::Fixup::kTail &&
+         (o.op != Op::kBranch || o.register_target)) ||
         (point.fixup == Point::Fixup::kCall &&
-         (o.op != Op::kCall || o.register_call)))
+         (o.op != Op::kCall || o.register_target)))
       return Failure{at, "invalid_call_fixup", artifact::Stage::kControl};
     if (o.op == Op::kRelativeAddress || o.op == Op::kRelativeLoad) {
       if (o.distance >= 64)
@@ -74,12 +90,19 @@ std::optional<Failure> DecodeFlow(
     ++flow.instructions;
     if (o.memory.stack && o.memory.Indexed() && o.right < 32)
       flow.stack_indices |= std::uint32_t{1} << o.right;
+    if (o.op == Op::kBranch && o.register_target) {
+      if (std::holds_alternative<std::monostate>(base))
+        return Failure{at, "unproven_register_target",
+                       artifact::Stage::kControl};
+      flow.has_register_targets = flow.has_register_jumps = true;
+      continue;  // Never follow the placeholder displacement or fall through.
+    }
     if (o.op == Op::kCall) {
       flow.calls.push_back(i);
-      flow.has_register_calls |= o.register_call;
+      flow.has_register_targets |= o.register_target;
     }
     if (o.op == Op::kReturn) {
-      has_exit = true;
+      flow.has_exit = true;
       continue;
     }
     if (Branch(o.op)) {
@@ -94,7 +117,7 @@ std::optional<Failure> DecodeFlow(
           return Failure{at, "external_target", artifact::Stage::kControl};
         o.op = Op::kTailCall;
         flow.calls.push_back(i);
-        has_exit = true;
+        flow.has_exit = true;
         continue;
       }
       point.target = delta < 0 ? i - static_cast<std::size_t>(-delta)
@@ -109,8 +132,6 @@ std::optional<Failure> DecodeFlow(
     if (Branch(o.op)) mark(i + 1);
     work.push_back(i + 1);
   }
-  if (!has_exit)
-    return Failure{0, "no_proven_return", artifact::Stage::kControl};
   return {};
 }
 }  // namespace abcd::native

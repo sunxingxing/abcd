@@ -84,10 +84,15 @@ int main() {
       ++failures;
   }
   for (unsigned reg = 0; reg != 32; ++reg) {
+    auto jump = abcd::arm64::Baseline(0xd61f0000u | (reg << 5), 0);
+    auto* branch = std::get_if<Operation>(&jump);
+    if (!branch || branch->op != abcd::native::Op::kBranch ||
+        !branch->register_target || branch->left != reg || branch->bits != 64)
+      ++failures;
     auto decoded = abcd::arm64::Baseline(0xd63f0000u | (reg << 5), 0);
     auto* call = std::get_if<Operation>(&decoded);
-    if (!call || call->op != abcd::native::Op::kCall || !call->register_call ||
-        call->left != reg || call->bits != 64)
+    if (!call || call->op != abcd::native::Op::kCall ||
+        !call->register_target || call->left != reg || call->bits != 64)
       ++failures;
   }
   if (!Rejects(0xd63f0001u, 0)) ++failures;
