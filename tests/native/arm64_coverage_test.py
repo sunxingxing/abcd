@@ -179,6 +179,34 @@ class Coverage(unittest.TestCase):
             _, gaps = matrix.link_probes(rows, patterns, Path("."))
             self.assertEqual(len(gaps), 1)
 
+    def test_callback_evidence_is_not_guest_execution(self):
+        probes = [dict(word=1, probe="access", disabled="requires_lsui",
+                       executions=2, byte_order="le", oracle="callback")]
+        patterns = {"access": (3, 1, ())}
+        rows = {"access": dict(features="FEAT_LSUI")}
+        with patch.object(matrix, "PROBES", {"lsui.o.le": "test"}):
+            def link():
+                with patch.object(Path, "read_text", return_value=matrix.json.dumps(probes)):
+                    return matrix.link_probes(rows, patterns, Path("."))
+            evidence, gaps = link()
+            self.assertFalse(gaps)
+            self.assertNotIn("execution", evidence["access"])
+            self.assertEqual(rows["access"]["probes"][0]["scope"], "host_callback")
+            with patch.dict(probes[0], oracle="qemu"), self.assertRaises(ValueError):
+                link()
+            with patch.dict(rows["access"], features="FEAT_LSE"), self.assertRaises(ValueError):
+                link()
+
+    def test_lsui_requires_matching_forms_and_faults(self):
+        modes = [dict(oracle="callback", byte_order=order, word=1,
+                      executions=2, disabled="requires_lsui") for order in ("le", "be")]
+        rows = {str(i): dict(features="FEAT_LSUI", probes=modes) for i in range(64)}
+        matrix.check_unprivileged_transfers(rows)
+        for change in (dict(word=2), dict(byte_order="le"), dict(executions=1),
+                       dict(disabled="requires_lse")):
+            with patch.dict(modes[-1], change), self.assertRaises(ValueError):
+                matrix.check_unprivileged_transfers(rows)
+
     def test_atomic_pair_mode_and_gate(self):
         probes = [dict(test="native_atomic_pair_execution_test", oracle="qemu",
                        byte_order=order, word=word, disabled="requires_lse128")

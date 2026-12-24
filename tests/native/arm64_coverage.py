@@ -121,6 +121,8 @@ PROBES = {
     "direct.o.le": "native_elf_cli_test",
     "packed.o.le": "native_vector_execution_test",
     "floating.o.le": "native_floating_execution_test",
+    "lsui.o.le": "native_memory_execution_test",
+    "lsui.o.be": "native_memory_execution_test",
     "memory.o.le": "native_memory_execution_test",
     "structures.o.le": "native_structure_execution_test",
     "structures.o.be": "native_structure_big_endian_test",
@@ -291,7 +293,9 @@ def link_probes(rows, patterns, directory):
             word = case["word"]
             require(0 <= word < 2**32 and case["executions"] > 0, case)
             require(obj.endswith("." + case["byte_order"]), case)
-            require(case["oracle"] in ("qemu", "integer_model"), case)
+            callback = obj in ("lsui.o.le", "lsui.o.be")
+            allowed = ("callback",) if callback else ("qemu", "integer_model")
+            require(case["oracle"] in allowed, case)
             require(case["probe"] not in seen, case)
             seen.add(case["probe"])
             candidates = [name for mask, values in by_mask.items()
@@ -318,11 +322,17 @@ def link_probes(rows, patterns, directory):
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if state_only:
+            if callback:
+                require("FEAT_LSUI" in rows[name]["features"], (name, case))
+                case["scope"] = "host_callback"
+            elif state_only:
                 case["scope"] = "architectural_snapshot"
             rows[name].setdefault("probes", []).append(dict(case, test=test))
             stages = evidence.setdefault(name, {})
-            if not state_only:
+            if callback:
+                for stage in ("negative", "effects"):
+                    stages[stage] = "native_arm64_test"
+            elif not state_only:
                 stages.setdefault("execution", test)
             for stage in ("decode", "lift", "output"):
                 stages.setdefault(stage, test)
@@ -345,6 +355,20 @@ def check_vector_transfers(rows):
                                   "native_structure_big_endian_test")
                  and p["oracle"] == "qemu"}
         require(modes == {"le", "be"}, ("missing vector execution", key, modes))
+
+
+def check_unprivileged_transfers(rows):
+    expected = {k for k, row in rows.items() if "FEAT_LSUI" in row["features"]}
+    require(len(expected) == 64, ("LSUI inventory", len(expected)))
+    for name in sorted(expected):
+        modes = defaultdict(list)
+        for probe in rows[name].get("probes", []):
+            if probe["oracle"] == "callback":
+                require(probe["disabled"] == "requires_lsui" and probe["executions"] == 2,
+                        ("LSUI gate and fault checks", name))
+                modes[probe["byte_order"]].append(probe["word"])
+        require(len(modes["le"]) == 1 and modes["le"] == modes["be"],
+                ("LSUI callback coverage", name, modes))
 
 
 def check_atomic_pairs(rows):
@@ -425,6 +449,7 @@ if __name__ == "__main__":
             passed = measure(args.build, Path(tmp) / "results.xml")
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
             check_vector_transfers(rows)
+            check_unprivileged_transfers(rows)
             check_atomic_pairs(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)

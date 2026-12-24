@@ -839,6 +839,67 @@ void TestPrefetch() {
         enabled(0xf8800000u | (mode << 10), 0)));
 }
 
+void TestUnprivilegedTransfers() {
+  const auto decode = *arm64::SelectDecoder("arm64+lsui");
+  const auto prior = *arm64::SelectDecoder("arm64+lse");
+  CHECK(!arm64::SelectDecoder("arm64+lsui+lsui"));
+  const auto compare = [&](unsigned word, unsigned peer) {
+    CHECK(std::get<native::Failure>(prior(word, 0)).reason == "requires_lsui");
+    const auto op = std::get<native::Operation>(decode(word, 0));
+    const auto ref = std::get<native::Operation>(prior(peer, 0));
+    CHECK(op.op == ref.op && op.bits == ref.bits && op.dst == ref.dst &&
+          op.left == ref.left && op.right == ref.right);
+    if (op.memory.pair) CHECK(op.extra == ref.extra);
+    const auto& a = op.memory;
+    const auto& b = ref.memory;
+    CHECK(a.unprivileged_request && !b.unprivileged_request);
+    CHECK(a.bits == b.bits && a.action == b.action && a.order == b.order &&
+          a.exclusive == b.exclusive && a.status == b.status &&
+          a.pair == b.pair && a.second == b.second && a.mode == b.mode &&
+          a.non_temporal == b.non_temporal && op.displacement == ref.displacement);
+    const auto view = native::ProjectEffects(op);
+    const auto other = native::ProjectEffects(ref);
+    CHECK(view.Normal().memory.unprivileged_request &&
+          view.BeforeAbrupt().memory.unprivileged_request);
+    CHECK(view.FaultAt(0) && other.FaultAt(0) &&
+          view.FaultAt(0)->bytes == other.FaultAt(0)->bytes);
+  };
+  for (unsigned mode = 0; mode < 4; ++mode) {
+    for (unsigned kind : {0u, 1u}) {
+      for (unsigned load : {0u, 1u})
+        for (unsigned imm = 0; imm < 128; ++imm) {
+          const auto word = 0xe8000460u | (kind << 26) | (mode << 23) |
+                            (load << 22) | (imm << 15);
+          compare(word, word ^ (1u << 30));
+        }
+      const auto exclusive = 0x89007c60u | (kind << 30) | ((mode & 1) << 22) |
+                             ((mode & 1 ? 31u : 2u) << 16) | ((mode >> 1) << 15);
+      compare(exclusive, exclusive ^ (1u << 24));
+      const auto cas = 0x49807c82u | (kind << 31) | ((mode >> 1) << 22) |
+                       ((mode & 1) << 15);
+      const auto peer = (kind ? 0xc8a07c82u : 0x48207c82u) |
+                        ((mode >> 1) << 22) | ((mode & 1) << 15);
+      compare(cas, peer);
+      const unsigned last = kind ? 31 : 30;
+      compare(cas | (last << 16), peer | (last << 16));
+      // X30:XZR still acquires. Only a scalar result of XZR suppresses it.
+      const auto op = std::get<native::Operation>(decode(cas | (last << 16), 0));
+      using native::MemoryOrder;
+      constexpr MemoryOrder orders[]{MemoryOrder::kPlain, MemoryOrder::kRelease,
+                                     MemoryOrder::kAcquire, MemoryOrder::kAcquireRelease};
+      CHECK(op.memory.order == orders[kind ? mode & 1 : mode]);
+      for (unsigned action : {0u, 1u, 3u, 8u})
+        for (unsigned dst : {0u, 31u}) {
+          const auto operands = (kind << 30) | (mode << 22) | (action << 12) | dst;
+          compare(0x19210460u | operands, 0xb8210060u | operands);
+        }
+    }
+  }
+  for (unsigned word : {0xe8400060u, 0xe8800400u, 0x89427c60u, 0x89007c60u,
+                        0x49817c82u, 0x49807c83u, 0x19212460u, 0x19214460u})
+    CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
+}
+
 void TestAtomicPairs() {
   using native::AtomicAction;
   using native::MemoryOrder;
@@ -948,7 +1009,7 @@ void TestDecoder() {
                 op.right == 1);
           CHECK(op.memory.bits == (8u << size) &&
                 unsigned(op.memory.action) == action);
-          const bool acquire = (mode & 2) && (cas || result != 31);
+          const bool acquire = (mode & 2) && result != 31;
           CHECK(op.memory.order ==
                 (acquire ? (mode & 1 ? MemoryOrder::kAcquireRelease
                                      : MemoryOrder::kAcquire)
@@ -1545,6 +1606,7 @@ int main() {
   TestWidenShifts();
   TestIndexedRegisters();
   TestPrefetch();
+  TestUnprivilegedTransfers();
   TestAtomicPairs();
   TestDecoder();
   TestFlagEncodings();
