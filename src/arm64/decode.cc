@@ -165,6 +165,23 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   const unsigned d = w & 31, n = (w >> 5) & 31, m = (w >> 16) & 31,
                  a = (w >> 10) & 31;
   const unsigned opc = (w >> 29) & 3;
+  if ((w & 0x1f000000) == 0x10000000) {
+    Operation address{Op::kRelativeAddress, 64, d};
+    const auto imm = (((w >> 5) & 0x7ffffu) << 2) | opc;
+    address.distance = (w >> 31) ? 12 : 0;
+    address.displacement = SignedField(imm, 21) * (1 << address.distance);
+    return address;
+  }
+  if ((w & 0x3f000000) == 0x18000000) {
+    const auto kind = w >> 30;
+    if (kind == 3) return fail("unsupported_literal_prefetch");
+    Operation load{Op::kRelativeLoad, kind == 0 ? 32u : 64u, d};
+    load.displacement = Relative((w >> 5) & 0x7ffffu, 19);
+    load.memory.bits = kind == 1 ? 64 : 32;
+    load.memory.sign = kind == 2;
+    load.memory.mode = native::AddressMode::kLiteral;
+    return load;
+  }
   Operation op{Op::kNop, bits, d, n, m, a};
   if ((w & 0x3e000000) == 0x28000000) return DecodeMemory(op, w, pc, true);
   if ((w & 0x3f000000) == 0x39000000 || (w & 0x3f200000) == 0x38000000 ||

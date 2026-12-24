@@ -48,6 +48,20 @@ bool Rejects(std::uint32_t word, std::size_t byte_offset) {
 
 int main() {
   int failures = 0;
+  // ADR and ADRP split the low two immediate bits away from immhi.
+  for (auto imm : {0u, 1u, 2u, 3u, 0xfffffu, 0x100000u, 0x1fffffu}) {
+    const auto signed_imm =
+        imm >= 0x100000 ? std::int64_t(imm) - 0x200000 : std::int64_t(imm);
+    const auto fields = ((imm & 3) << 29) | ((imm >> 2) << 5);
+    if (!DecodesTo(0x10000000u | fields, signed_imm)) ++failures;
+    if (!DecodesTo(0x90000000u | fields, signed_imm * 4096)) ++failures;
+  }
+  for (auto literal : {0x18000000u, 0x58000000u, 0x98000000u}) {
+    if (!DecodesTo(literal | (0x3ffffu << 5), 1048572)) ++failures;
+    if (!DecodesTo(literal | (0x40000u << 5), -1048576)) ++failures;
+  }
+  for (auto unsupported : {0xd8000000u, 0x1c000000u, 0x5c000000u, 0x9c000000u})
+    if (!Rejects(unsupported, 0)) ++failures;
   // Signed 26-bit imm26 boundaries for B.
   if (!DecodesTo(EncodeB(0x01FFFFFF), 134217724)) ++failures;
   if (!DecodesTo(EncodeB(-0x02000000), -134217728)) ++failures;

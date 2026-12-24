@@ -18,8 +18,9 @@ Decoded DecodeWord(artifact::Bytes code, std::size_t at, Decoder decode) {
   return decode(word, at);
 }
 
-std::optional<Failure> DecodeFlow(artifact::Bytes code, Decoder decode,
-                                  Flow& flow) {
+std::optional<Failure> DecodeFlow(
+    artifact::Bytes code, Decoder decode, Flow& flow,
+    std::optional<artifact::VirtualAddress> base) {
   if (code.empty() || code.size() % 4)
     return Failure{0, "instruction_extent", artifact::Stage::kControl};
   auto& graph = flow.graph;
@@ -37,7 +38,21 @@ std::optional<Failure> DecodeFlow(artifact::Bytes code, Decoder decode,
     const auto at = i * 4;
     const auto decoded = DecodeWord(code, at, decode);
     if (auto* failure = std::get_if<Failure>(&decoded)) return *failure;
-    const auto& o = point.operation.emplace(std::get<Operation>(decoded));
+    auto& o = point.operation.emplace(std::get<Operation>(decoded));
+    if (o.op == Op::kRelativeAddress || o.op == Op::kRelativeLoad) {
+      if (!base)
+        return Failure{at, "unverified_pc_address", artifact::Stage::kControl};
+      if (at > UINT64_MAX - base->value || o.distance >= 64)
+        return Failure{at, "invalid_pc_address", artifact::Stage::kControl};
+      // The instruction address must exist. Its computed data address,
+      // however, is a modular 64-bit value and need not point into code.
+      const auto pc = base->value + at;
+      const auto mask = UINT64_MAX << o.distance;
+      o.value = (pc & mask) + static_cast<std::uint64_t>(o.displacement);
+      o.op = o.op == Op::kRelativeAddress ? Op::kConstant : Op::kLoad;
+      o.distance = 0;
+      o.displacement = 0;
+    }
     ++flow.instructions;
     if (o.memory.stack && o.memory.Indexed() && o.right < 32)
       flow.stack_indices |= std::uint32_t{1} << o.right;
