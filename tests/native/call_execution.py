@@ -1095,6 +1095,28 @@ int main() {
                                             "mov x2,#-8\nldr x2,[x29,x2]"),"44")]:
         entries,code = export(name,source)
         execute(entries,code,link,expected="88ull",fp=True)
+    # Different registers and definitions can name the same private
+    # address. The landing SP is 32 bytes below the entry SP.
+    def derived(base):
+        return (by_frame.replace("ldur x2,[x29,#-8]",base+"\nldr x2,[x3]")
+                .replace("str x2,[x29,#8]","str x2,[x3,#16]"))
+    join = "cbz x1,1f\nsub x3,x29,#8\nb 2f\n1: add x3,sp,#8\n2: nop"
+    for name,base in [
+            ("landing_sp","add x3,sp,#8"),
+            ("landing_copy","mov x4,x29\nsub x3,x4,#8"),
+            ("landing_phi",join),
+            ("landing_loop","add x3,sp,#8\nmov x4,x1\n1: cbz x4,2f\nmov x4,#0\nb 1b\n2: nop")]:
+        entries,code = export(name,derived(base))
+        execute(entries,code,str(40+4*len(base.splitlines())),expected="88ull",fp=True)
+    for name,base in [
+            ("landing_mixed",join.replace("sp,#8","sp,#16")),
+            ("landing_late_loss","add x3,sp,#8\n1: cbz x1,2f\nmov x3,x0\nb 1b\n2: nop"),
+            ("landing_truncated","add x3,sp,#8\nmov w3,w3"),
+            ("landing_literal","mov x3,#104"),
+            ("landing_stale","add x3,sp,#8\nldr x3,[x3]"),
+            ("landing_missing","cbz x1,1f\nadd x3,sp,#8\n1: nop"),
+            ("landing_unknown","add x3,x29,x1")]:
+        export(name,derived(base),"unmodeled_exception_cleanup",12)
     for name,old,new in [
             ("frame_missing_origin","add x29,sp,#16","mov x29,#112"),
             ("frame_unknown_slot","ldur x2,[x29,#-8]","ldr x2,[x29]"),

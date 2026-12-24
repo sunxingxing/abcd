@@ -181,7 +181,7 @@ struct RegisterProjection {
   std::span<const std::size_t> calls;
   bool unwind_frame;
   bool track_bases;
-  bool cleanup = false;
+  FrameEntry entry{};
 };
 
 // Slice all requested reads together once local edges are sealed. A call
@@ -203,7 +203,13 @@ class RegisterValues {
     first_.assign(flow_.leaders, absent);
     Define({0, Kind::kUnknown});
     Define({0, Kind::kExact});
-    if (tracked_.Has(stack_pointer)) entry_stack_ = Define({0, Kind::kFrame});
+    // Both offsets refer to the original function entry SP. At a landing
+    // this is not the current SP. Never seed normal-return temporaries.
+    if (tracked_.Has(stack_pointer))
+      entry_stack_ = Define(
+          {static_cast<std::uint64_t>(flow_.entry.stack_offset), Kind::kFrame});
+    if (flow_.entry.frame_origin && tracked_.Has(roles_.frame))
+      entry_frame_ = Define({*flow_.entry.frame_origin, Kind::kFrame});
     Lift();
     Seal();
     Solve();
@@ -356,8 +362,8 @@ class RegisterValues {
       const bool indirect = flow_.track_bases && ReadsBase(op);
       if (indirect)
         reads_.push_back({i, ReadValue(block, op.left), Purpose::kFrameBase});
-      if ((op.memory.stack || indirect || flow_.cleanup) &&
-          op.memory.Indexed() && op.right != roles_.zero)
+      if ((op.memory.stack || indirect) && op.memory.Indexed() &&
+          op.right != roles_.zero)
         reads_.push_back({i, ReadValue(block, op.right), Purpose::kStackIndex});
       if (calls_ && op.register_target && op.op == Op::kCall &&
           op.left < roles_.size && op.left != roles_.zero)
@@ -712,12 +718,16 @@ class RegisterValues {
                                              static_cast<Id>(uses_.size())};
         // Project the edge-specific operand only after predecessor writes
         // have been sealed. Parallel edges retain separate use ordinals.
-        uses_.push_back(
-            {phi.reg == stack_pointer ? entry_stack_ : unknown, input.phi});
+        Id source = unknown;
         if (input.edge) {
           const auto& arc = incoming_[*input.edge].edge;
-          uses_[input.use].definition = ReadValue(arc.source.value, phi.reg);
+          source = ReadValue(arc.source.value, phi.reg);
+        } else if (phi.reg == stack_pointer) {
+          source = entry_stack_;
+        } else if (phi.reg == roles_.frame) {
+          source = entry_frame_;
         }
+        uses_.push_back({source, input.phi});
       };
       if (phi.block == 0) bind(std::nullopt);
       for (auto e = first_[phi.block]; e != absent; e = incoming_[e].next)
@@ -769,7 +779,7 @@ class RegisterValues {
   const RegisterRoles& roles_;
   std::optional<CallDomain> calls_;
   RegisterSet tracked_;
-  Id entry_stack_ = unknown;
+  Id entry_stack_ = unknown, entry_frame_ = unknown;
   unsigned width_ = 0;
   std::array<unsigned char, detail::location_count> columns_;
   std::array<std::byte, 2048> local_;
@@ -793,17 +803,14 @@ RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
 }
 
 RegisterFacts ProveCleanupReads(const CleanupPath& path,
-                                const RegisterRoles& roles) {
-  if (!path.stack_indices || !roles.Valid() || roles.size > 32) return {};
-  return RegisterValues({path.graph,
-                         path.leaders,
-                         path.stack_indices,
-                         {},
-                         false,
-                         false,
-                         true},
-                        roles, {})
-      .Run();
+                                const RegisterRoles& roles, FrameEntry entry) {
+  if ((!path.stack_indices && !path.indirect_memory) || !roles.Valid() ||
+      roles.size > 32)
+    return {};
+  const RegisterProjection projection{
+      path.graph,           path.leaders, path.stack_indices, {}, false,
+      path.indirect_memory, entry};
+  return RegisterValues(projection, roles, {}).Run();
 }
 
 std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
