@@ -1033,6 +1033,13 @@ int main() {
         cli.call("./pad-host")
         outcomes += modes
     execute(rows,body,"28",5)
+    # A stack compare defines NZCV even though Rd discards the result.
+    cmp_sp = program.replace("add x2,x0,x1",
+        "cmp sp,#112\nb.eq 1f\nmov x2,#99\nb 2f\n1: mov x2,#104\n2:")
+    entries,code = export("stack_compare",cmp_sp)
+    execute(entries,code,"44",expected="104ull")
+    export("stack_unknown_rhs",cmp_sp.replace("cmp sp,#112","cmp sp,x9"),
+           "unmodeled_exception_cleanup")
     # Landing flags are unknown. A compare branch reads only its explicit
     # operands, each of which must be defined along every incoming edge.
     compare = ".arch armv9.6-a\n"+program.replace("add x2,x0,x1",
@@ -1971,6 +1978,9 @@ def frame_aliases():
     prefix = "stp x29,x30,[sp,#-32]!\nmov x29,sp\n"
     suffix = "\nldp x29,x30,[sp],#32\nret"
     ok = {
+        "flag_address": "adds x8,sp,#16\nstr x0,[x8]",
+        "flag_index_alias": "mov w8,#1\nadds x8,sp,w8,uxtb #4\nstr x0,[x8]",
+        "flag_restore": "subs x8,sp,#16\nmov sp,x8\nmov sp,x29",
         "register_adjust": "mov x8,#2\nsub sp,x29,w8,uxtb #4\nadd sp,sp,x8,lsl #4",
         "register_zero": "sub sp,x29,xzr\nadd sp,sp,wzr,sxtw",
         "register_alias": "mov x8,#1\nadd x8,sp,w8,uxtw #4\nstr x0,[x8]",
@@ -2001,6 +2011,10 @@ def frame_aliases():
         "below": "stur x1,[x29,#-8]",
     }
     rejected = {
+        "narrow_stack_value": ("add w8,wsp,#0\nmov sp,x8","unproven_stack_base"),
+        "narrow_stack_dest": ("add wsp,wsp,#0","stack_pointer_operand"),
+        "stale_stack_flags": ("cmp xzr,xzr\nmov x10,#16\nadds x8,sp,#16\nstr x0,[x8]\n"
+                              "csel x9,xzr,x10,eq\nsub sp,sp,x9\nmov sp,x29","unproven_stack_index"),
         "unknown_adjust": ("sub sp,sp,x0","unproven_stack_index"),
         "unknown_address": ("add x8,sp,x1\nmov sp,x8","unproven_stack_base"),
         "unknown_pair": ("sub sp,x29,x0","unproven_stack_index"),

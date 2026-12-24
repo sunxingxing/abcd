@@ -248,7 +248,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
       if (o.op == Op::kRelativeLoad) o.op = Op::kLoad;
     }
     ++flow.instructions;
-    if (o.op == Op::kStackAddress) flow.derives_stack = true;
+    if (o.DerivesFrameAddress()) flow.derives_stack = true;
     ObserveAddress(flow, o);
     if (o.op == Op::kBranch && o.register_target) {
       if (std::holds_alternative<std::monostate>(base))

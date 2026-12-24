@@ -306,6 +306,19 @@ def compare_integer_execution():
                   "msr nzcv,x1\nmrs x0,nzcv", "mrs x0,nzcv\nmsr nzcv,x0",
                   "msr nzcv,x0\nadc x0,x1,xzr", "cmp x1,x0\nmrs x0,nzcv",
                   "msr nzcv,x1\ncsel x0,x0,x1,ge"])
+    # Compare aliases discard their result. Arithmetic forms overwrite the
+    # old right operand only after computing both result and NZCV.
+    for sp,reg in (("wsp","w"),("sp","x")):
+        operands = ["#0","#4095","#4095,lsl #12",reg+"zr"]
+        for ext in ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx"):
+            source = "x" if ext.endswith("x") and sp=="sp" else "w"
+            operands.extend(f"{source}0,{ext} #{shift}" for shift in (0,4))
+        for rhs in operands:
+            for mnemonic in ("cmp","cmn"):
+                forms.append(f"{mnemonic} {sp},{rhs}")
+            for mnemonic in ("adds","subs","add","sub"):
+                forms.append(f"{mnemonic} {reg}0,{sp},{rhs}")
+        forms.append(f"cmp {sp},#0\ncsel {reg}0,{reg}1,{reg}0,hi")
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
     base_count = len(forms)
@@ -364,19 +377,24 @@ def compare_integer_execution():
             assert source.count("[&s] {") == source.count("}();") == 1, source
             assert source.index("[&s] {") < source.index("return;") < source.index("}();") < source.index("add_flags("), source
     # The freestanding harness sets NZCV immediately before each call.
-    setup = [".text", ".global _start", "_start:", "adr x20,results"]
+    # Supply the guest's entry SP to the host as an input, including its
+    # upper address bits. No test operation is allowed to write SP.
+    setup = [".text", ".global _start", "_start:", "adr x20,results",
+             "mov x23,sp", "stp x23,xzr,[x20],#16"]
     for i in range(len(forms)):
         setup.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
                       "ldp x0,x1,[x21],#16", "ldr x2,[x21],#8", "msr nzcv,x2",
                       f"bl probe{i}", "mrs x2,nzcv", "stp x0,x2,[x20],#16", "subs x22,x22,#1", "b.ne 1b"])
     size = 16*len(vectors)*len(forms)
-    setup.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size}", "mov x8,#64",
+    setup.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size+16}", "mov x8,#64",
                   "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", ".ltorg", ".balign 8", "inputs:"])
     setup.extend(f".quad {a},{b},{flags<<28}" for a, b, flags in vectors)
-    setup.extend([".bss", ".balign 8", "results:", f".skip {size}"])
+    setup.extend([".bss", ".balign 8", "results:", f".skip {size+16}"])
     assemble("oracle", "\n".join(setup)+"\n")
     call("aarch64-linux-gnu-ld", "-static", "-o", "oracle", "oracle.o", "integer.o")
     expected = subprocess.check_output(["qemu-aarch64", "-cpu", "max", "oracle"], cwd=root)
+    entry_sp = struct.unpack_from("<Q",expected)[0]
+    expected = expected[16:]
     assert len(expected) == size
     cpp = """#include <cstdio>
 #include <bit>
@@ -440,7 +458,7 @@ template<class T> T unsigned_max(T x,T y){return x>y?x:y;}
 template<class T> T unsigned_min(T x,T y){return x<y?x:y;}
 using u32 = unsigned;
 using u64 = unsigned long long;
-struct RegisterState { u64 x0,x1; bool n,z,c,v; };
+struct RegisterState { u64 x0,x1; bool n,z,c,v; u64 sp; };
 void set_nzcv(RegisterState& s, unsigned bits){
     s.n=bits&8; s.z=bits&4; s.c=bits&2; s.v=bits&1;
 }
@@ -467,10 +485,12 @@ template<class T> void sub_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,T
     cpp += "\n".join((root/"integer-output"/r["source"]).read_text() for r in rows)
     cpp += "int main(){void (*cases[])(RegisterState&)={"+",".join(r["id"] for r in rows)+"};\n"
     cpp += "const u64 inputs[][3]={"+",".join(f"{{{a}ull,{b}ull,{f}}}" for a,b,f in vectors)+"};\n"
+    cpp += f"constexpr u64 entry_sp={entry_sp}ull;\n"
     cpp += """for(auto run: cases) for(auto &v: inputs){
     auto f=v[2];
-    RegisterState s{v[0],v[1],bool(f&8),bool(f&4),bool(f&2),bool(f&1)};
+    RegisterState s{v[0],v[1],bool(f&8),bool(f&4),bool(f&2),bool(f&1),entry_sp};
     run(s);
+    if(s.sp!=entry_sp) return 2;
     u64 flags=(u64(s.n)<<31)|(u64(s.z)<<30)|(u64(s.c)<<29)|(u64(s.v)<<28);
     u64 output[]={s.x0,flags};
     if(std::fwrite(output,sizeof(output),1,stdout)!=1) return 1;

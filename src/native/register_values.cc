@@ -248,7 +248,8 @@ class RegisterValues {
       if (!point.operation) continue;
       const auto& op = *point.operation;
       if (flow_.track_bases) {
-        if (op.op == Op::kStackAddress && op.dst < roles_.size) {
+        if (op.DerivesFrameAddress() && op.dst < roles_.size &&
+            op.dst != roles_.zero) {
           dependencies[op.dst].Add(stack_pointer);
           if (op.StackRegisterOffset() && op.right < roles_.size &&
               op.right != roles_.zero)
@@ -503,7 +504,10 @@ class RegisterValues {
       return;
     }
     if (tracked_.Has(stack_pointer)) {
-      if (op.op == Op::kStackAddress && tracked_.Has(op.dst)) {
+      if (op.DerivesFrameAddress() && tracked_.Has(op.dst)) {
+        // A frame-relative offset proves the result address, not NZCV.
+        // The absolute stack pointer at method entry is unknown.
+        if (op.flags) forget(flags);
         Slot(block, op.dst) =
             FrameValue(op, ReadValue(block, stack_pointer), block);
         return;

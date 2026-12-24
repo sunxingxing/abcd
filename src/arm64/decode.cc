@@ -326,11 +326,21 @@ constexpr Encoding<IntegerForm> kRegisterPatterns[] = {
 using RegisterEncodings =
     EncodingTable<0x0e000000, 0x0a000000, IntegerIndex, kRegisterPatterns>;
 
-// In non-flag-setting extended and immediate ADD/SUB, Rn and Rd can
-// denote SP. Rm still names the zero register when encoded as 31.
-constexpr Op StackArithmetic(unsigned source, unsigned destination) {
-  if (destination != 31) return Op::kStackAddress;
-  return source == 31 ? Op::kAdjustStack : Op::kSetStack;
+// Rn can name SP in either form. Rd names SP only without flags, so
+// CMP/CMN with Rd=31 discard the result. Rm always uses the zero register.
+bool ClassifyStackArithmetic(Operation& op) {
+  const bool writes_sp = op.dst == 31 && !op.flags;
+  if (op.left != 31 && !writes_sp) return true;
+  // A write to WSP discards the high address bits and loses frame identity.
+  if (writes_sp && op.bits != 64) return false;
+  op.subtract_offset = op.op == Op::kSub;
+  if (op.immediate)
+    op.displacement =
+        static_cast<std::int64_t>(op.value) * (op.subtract_offset ? -1 : 1);
+  op.op = !writes_sp      ? Op::kStackAddress
+          : op.left == 31 ? Op::kAdjustStack
+                          : Op::kSetStack;
+  return true;
 }
 
 native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
@@ -412,28 +422,15 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
       }
       return op;
     }
-    case IntegerForm::kAddImmediate: {
-      op.op = (opc & 2) ? Op::kSub : Op::kAdd;
-      op.flags = opc & 1;
-      op.immediate = true;
-      op.value = ((w >> 10) & 4095) << ((w & (1u << 22)) ? 12 : 0);
-      if (!op.flags && bits == 64 && (n == 31 || d == 31)) {
-        op.displacement =
-            static_cast<std::int64_t>(op.value) * (op.op == Op::kSub ? -1 : 1);
-        op.op = StackArithmetic(n, d);
-      } else if (n == 31 || (d == 31 && !op.flags)) {
-        return fail("stack_pointer_operand");
-      }
-      return op;
-    }
+    case IntegerForm::kAddImmediate:
     case IntegerForm::kAddExtended: {
       op.op = (opc & 2) ? Op::kSub : Op::kAdd;
       op.flags = opc & 1;
-      if (n == 31 || (d == 31 && !op.flags)) {
-        if (bits != 64 || op.flags) return fail("stack_pointer_operand");
-        op.subtract_offset = op.op == Op::kSub;
-        op.op = StackArithmetic(n, d);
-      }
+      op.immediate = encoding == IntegerForm::kAddImmediate;
+      if (op.immediate)
+        op.value = ((w >> 10) & 4095) << ((w & (1u << 22)) ? 12 : 0);
+      if (!ClassifyStackArithmetic(op)) return fail("stack_pointer_operand");
+      if (op.immediate) return op;
       const auto option = (w >> 13) & 7;
       op.distance = (w >> 10) & 7;
       if (op.distance > 4) return fail("reserved_extend_shift");
