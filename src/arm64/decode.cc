@@ -178,7 +178,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kRcpc2 = 32,
     kLse = 64,
     kSpeculationBarrier = 128,
-    kFp16 = 256
+    kFp16 = 256,
+    kFrintts = 512
   };
   struct Extension {
     std::string_view name;
@@ -192,7 +193,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"rcpc2", kRcpc | kRcpc2},
                                       {"lse", kLse},
                                       {"sb", kSpeculationBarrier},
-                                      {"fp16", kFp16}};
+                                      {"fp16", kFp16},
+                                      {"frintts", kFrintts}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
@@ -212,7 +214,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
             {bool(bits & kCssc), bool(bits & kFlagM), bool(bits & kFlagM2),
              bool(bits & kLor), bool(bits & kRcpc), bool(bits & kRcpc2),
              bool(bits & kLse), bool(bits & kSpeculationBarrier),
-             bool(bits & kFp16)});
+             bool(bits & kFp16), bool(bits & kFrintts)});
       },
       mask};
 }
@@ -257,6 +259,39 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
                             Op::kFloatNegatedMultiplySubtract};
     op.op = fused[((w >> 20) & 2) | ((w >> 15) & 1)];
     op.bits = scalar_bits;
+    op.left_view = op.data_view = RegisterView::kVectorLow;
+    return op;
+  }
+  // FCVT with a half operand predates the optional FP16 arithmetic feature.
+  if (type != 2 && (w & 0xff3e7c00u) == 0x1e224000u) {
+    const unsigned dest = (w >> 15) & 3;
+    if (dest == 2 || dest == type) return fail("unknown_encoding");
+    op.op = Op::kFloatConvert;
+    op.source_bits = scalar_bits;
+    op.bits = dest == 3 ? 16 : dest == 1 ? 64 : 32;
+    op.left_view = op.data_view = RegisterView::kVectorLow;
+    return op;
+  }
+  if (type < 2 && (w & 0xff3e7c00u) == 0x1e284000u) {
+    if (!features.frintts) return fail("requires_frintts");
+    op.op = Op::kFloatRound;
+    op.bits = scalar_bits;
+    op.rounding =
+        (w & (1u << 15)) ? native::Rounding::kCurrent : native::Rounding::kZero;
+    op.signal_inexact = true;
+    op.signed_range_bits = (w & (1u << 16)) ? 64 : 32;
+    op.left_view = op.data_view = RegisterView::kVectorLow;
+    return op;
+  }
+  if (type != 2 && (w & 0xff3c7c00u) == 0x1e244000u) {
+    const unsigned mode = (w >> 15) & 7;
+    if (mode == 5) return fail("unknown_encoding");
+    if (type == 3 && !features.fp16) return fail("requires_fp16");
+    op.op = Op::kFloatRound;
+    op.bits = scalar_bits;
+    op.rounding = mode < 5 ? static_cast<native::Rounding>(mode)
+                           : native::Rounding::kCurrent;
+    op.signal_inexact = mode == 6;
     op.left_view = op.data_view = RegisterView::kVectorLow;
     return op;
   }

@@ -88,11 +88,13 @@ struct ScalarFloat {
   // The leading bit is at fraction+3. Keep guard, round and sticky until
   // after denormalization, so tiny results are rounded only once.
   template <class State>
-  static Word Pack(State& s, Word polarity, int exponent, Word extended) {
+  static Word Pack(State& s, Word polarity, int exponent, Word extended,
+                   bool half_conversion = false) {
+    const bool alternative = half_conversion && (s.fpcr & (1u << 26));
     const unsigned mode = (s.fpcr >> 22) & 3;
     const bool away = (mode == 1 && !polarity) || (mode == 2 && polarity);
     if (exponent < minimum) {
-      if (s.fpcr & (1u << (Bits == 16 ? 19 : 24))) {
+      if (!half_conversion && (s.fpcr & (1u << (Bits == 16 ? 19 : 24)))) {
         s.fpsr |= 8;
         return polarity;
       }
@@ -109,13 +111,89 @@ struct ScalarFloat {
       rounded = unit;
       ++exponent;
     }
-    if (exponent > bias) {
+    if (exponent > bias + int(alternative)) {
+      if (alternative) {
+        Raise(s, 1);
+        return polarity | magnitude;
+      }
       Raise(s, 4);
       Raise(s, 16);
       return polarity | ((mode == 0 || away) ? infinity : infinity - 1);
     }
     if (tail) Raise(s, 16);
     return polarity | ((Word(exponent - minimum) << fraction) + rounded);
+  }
+  template <unsigned Range, class State>
+  static Word RoundIntegral(State& s, Word value, unsigned mode, bool exact) {
+    static_assert(Range == 0 || ((Range == 32 || Range == 64) && Bits >= 32));
+    value = Unpack(s, value);
+    if (!Range && Nan(value)) return PropagateNan(s, value, value);
+    const Word rounded = IntegralBits(value, mode);
+    if constexpr (Range) {
+      // Test after rounding, before reporting inexact. NaNs and infinities
+      // also sort above the signed limit in sign-magnitude encoding.
+      constexpr Word limit = Word(bias + Range - 1) << fraction;
+      if ((rounded & magnitude) >= limit && rounded != (sign | limit)) {
+        Raise(s, 1);
+        return sign | limit;
+      }
+    }
+    if (exact && rounded != value) Raise(s, 16);
+    return rounded;
+  }
+  static Word IntegralBits(Word value, unsigned mode) {
+    const int exponent = int((value & infinity) >> fraction) - bias;
+    if (!(value & magnitude) || exponent >= int(fraction)) return value;
+    const Word polarity = value & sign;
+    const Word one = Word(bias) << fraction;
+    const Word step = exponent < 0 ? one : Word{1} << (fraction - exponent);
+    const Word base = exponent < 0 ? polarity : value & ~(step - 1);
+    const Word tail = value - base;
+    if (!tail) return value;
+    const Word halfway = exponent < 0 ? one - unit : step / 2;
+    const bool odd = exponent >= 0 && (base & step);
+    const bool increment =
+        (mode == 0 && (tail > halfway || (tail == halfway && odd))) ||
+        (mode == 4 && tail >= halfway) || (mode == 1 && !polarity) ||
+        (mode == 2 && polarity);
+    return increment ? base + step : base;
+  }
+
+  template <unsigned From, class State>
+  static Word Convert(State& s, Word value) {
+    using Source = ScalarFloat<From>;
+    static_assert(From != Bits);
+    // Half conversions ignore FZ16. AHP makes exponent 31 finite.
+    if constexpr (From == 16)
+      value &= Source::sign | Source::magnitude;
+    else
+      value = Source::Unpack(s, value);
+    const Word polarity = (value & Source::sign) ? sign : 0;
+    if (!(value & Source::magnitude)) return polarity;
+    const bool alternative = s.fpcr & (1u << 26);
+    if ((value & Source::infinity) == Source::infinity &&
+        !(From == 16 && alternative)) {
+      if (Bits == 16 && alternative) {
+        Raise(s, 1);
+        return polarity | (Source::Nan(value) ? 0 : magnitude);
+      }
+      if (!Source::Nan(value)) return polarity | infinity;
+      if (Source::Signaling(value)) Raise(s, 1);
+      if (s.fpcr & (1u << 25)) return infinity | quiet;
+      Word payload = value & (Source::unit - 1);
+      if constexpr (Bits > From)
+        payload <<= fraction - Source::fraction;
+      else
+        payload >>= Source::fraction - fraction;
+      return polarity | infinity | quiet | payload;
+    }
+    const auto x = Source::Normalize(value);
+    Word extended = x.significand;
+    if constexpr (Bits > From)
+      extended <<= fraction + 3 - Source::fraction;
+    else
+      extended = ShiftSticky(extended, Source::fraction - fraction - 3);
+    return Pack(s, polarity, x.exponent, extended, Bits == 16);
   }
   template <class State>
   static Word Invalid(State& s) {
@@ -357,6 +435,16 @@ std::uint64_t FloatAdd(State& s, std::uint64_t a, std::uint64_t b) {
 template <unsigned Bits, class State>
 std::uint64_t FloatSubtract(State& s, std::uint64_t a, std::uint64_t b) {
   return detail::ScalarFloat<Bits>::Add(s, a, b, true);
+}
+template <unsigned Bits, unsigned Range, class State>
+std::uint64_t FloatRound(State& s, std::uint64_t value, unsigned mode,
+                         bool exact) {
+  return detail::ScalarFloat<Bits>::template RoundIntegral<Range>(s, value,
+                                                                  mode, exact);
+}
+template <unsigned Bits, unsigned From, class State>
+std::uint64_t FloatConvert(State& s, std::uint64_t value) {
+  return detail::ScalarFloat<Bits>::template Convert<From>(s, value);
 }
 template <unsigned Bits, class State>
 std::uint64_t FloatSquareRoot(State& s, std::uint64_t a) {

@@ -10,6 +10,14 @@
 #include "abcd/artifact/frontend.h"
 
 namespace abcd::native {
+enum class Rounding : std::uint8_t {
+  kNearestEven,
+  kPositive,
+  kNegative,
+  kZero,
+  kNearestAway,
+  kCurrent
+};
 enum class Op {
   kNop,
   kLoad,
@@ -95,6 +103,8 @@ enum class Op {
   kFloatMin,
   kFloatMaxNumber,
   kFloatMinNumber,
+  kFloatRound,
+  kFloatConvert,
   kFloatSquareRoot,
   kFloatMultiply,
   kFloatDivide,
@@ -186,6 +196,10 @@ struct Operation {
   // Read left before any link write. Both jumps and calls require target proof.
   bool register_target = false;
   bool signal_all_nans = false;
+  std::uint8_t source_bits = 0;  // Nonzero for width-changing conversions.
+  Rounding rounding = Rounding::kCurrent;
+  bool signal_inexact = false;
+  std::uint8_t signed_range_bits = 0;  // Optional signed range after rounding.
   // The data view also applies to a store source and the second pair member.
   // Memory bases and indices remain in the general register file.
   RegisterView data_view = RegisterView::kGeneral;
