@@ -196,6 +196,35 @@ class Coverage(unittest.TestCase):
             with patch.dict(rows["mixed"]["probes"][1], change), self.assertRaises(ValueError):
                 matrix.check_mixed_conversions(family)
 
+    def test_absolute_extrema_require_precisions_lengths_and_aliases(self):
+        rows, patterns, probes = {}, {}, []
+        for op, flag in (("FAMAX", 0), ("FAMIN", 1 << 29)):
+            for suffix, mask, base, modes in (
+                    ("_asimdsame_only", 0xbfa0fc00, 0x0ea0dc00, (0, 0x40000000, 0x40400000)),
+                    ("_asimdsamefp16_only", 0xbfe0fc00, 0x0ec01c00, (0, 0x40000000))):
+                name = op + suffix
+                rows[name] = dict(features="FEAT_AdvSIMD && FEAT_FAMINMAX")
+                patterns[name] = (mask, base | flag, ())
+                for mode in modes:
+                    for dst in (0, 1, 2):
+                        word = base | mode | flag | 0x20020 | dst
+                        probes.append(dict(word=word, probe=str(word), disabled="requires_faminmax",
+                                           executions=512, byte_order="le", oracle="qemu_sequence"))
+        with patch.object(matrix, "PROBES", {"absolute.o.le": "test"}), patch.object(
+                Path, "read_text", return_value=matrix.json.dumps(probes)):
+            evidence, gaps = matrix.link_probes(rows, patterns, Path("."))
+        self.assertFalse(gaps)
+        matrix.check_absolute_extrema(rows)
+        for name, row in rows.items():
+            self.assertNotIn("execution", evidence[name])
+            cases = row["probes"]
+            with patch.dict(row, probes=cases[:-1]), self.assertRaises(ValueError):
+                matrix.check_absolute_extrema(rows)
+            for change in (dict(disabled=None), dict(executions=511), dict(oracle="qemu"),
+                           dict(word=cases[0]["word"]), dict(word=cases[-1]["word"] ^ 32)):
+                with patch.dict(cases[-1], change), self.assertRaises(ValueError):
+                    matrix.check_absolute_extrema(rows)
+
     def test_packed_lookup_requires_every_part_and_alias(self):
         rows, patterns, probes = {}, {}, []
         for name, base, step, parts in (("LUTI2_asimdtbl_L5", 0x4e801000, 0x2000, 4),

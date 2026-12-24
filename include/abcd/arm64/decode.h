@@ -21,6 +21,7 @@ struct Features {
   bool lsui = false;
   bool lsfe = false;
   bool lut = false;
+  bool faminmax = false;
   bool speculation_barrier = false;
   bool fp16 = false;
   bool frintts = false;

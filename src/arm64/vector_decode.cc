@@ -170,6 +170,12 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
     op.element_bits = half ? 16 : (size & 1) ? 64 : 32;
     if (op.element_bits == 64 && width == 64) return unknown;
     if (scalar) op.bits = op.element_bits;
+    if (!scalar && code == 27 && subtract) {
+      // The half form belongs to FAMINMAX itself, independently of FP16.
+      if (!features.faminmax) return native::Failure{pc, "requires_faminmax"};
+      op.op = alternate ? Op::kFloatAbsoluteMin : Op::kFloatAbsoluteMax;
+      return op;
+    }
     if (code == 28 || code == 29) {
       const bool strict = subtract;
       if (!alternate && (strict || code == 29)) return unknown;

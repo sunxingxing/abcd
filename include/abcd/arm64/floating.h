@@ -126,6 +126,15 @@ struct ScalarFloat {
     if (Equal(a, b)) return minimum ? a | b : a & b;
     return Less(a, b) == minimum ? a : b;
   }
+  template <class State>
+  static Word AbsoluteExtremum(State& s, Word a, Word b, bool minimum) {
+    // Ignore alternative handling and flush controls. NaN processing sees
+    // the original signs and payloads, before taking either magnitude.
+    if (Nan(a) || Nan(b)) return PropagateNan(s, a, b) & (sign | magnitude);
+    a &= magnitude;
+    b &= magnitude;
+    return (minimum ? a < b : a > b) ? a : b;
+  }
   static constexpr Word unit = Word{1} << fraction;
   static constexpr int bias = (infinity >> fraction) / 2;
   static constexpr int minimum = 1 - bias;
@@ -638,6 +647,16 @@ std::uint64_t FloatMask(State& s, std::uint64_t a, std::uint64_t b) {
                          : order == Order::kLess &&
                                (Relation == kLess || Relation == kLessEqual);
   return match ? UINT64_MAX >> (64 - Bits) : 0;
+}
+
+template <unsigned Bits, class State>
+std::uint64_t FloatAbsoluteMin(State& s, std::uint64_t a, std::uint64_t b) {
+  return detail::ScalarFloat<Bits>::AbsoluteExtremum(s, a, b, true);
+}
+
+template <unsigned Bits, class State>
+std::uint64_t FloatAbsoluteMax(State& s, std::uint64_t a, std::uint64_t b) {
+  return detail::ScalarFloat<Bits>::AbsoluteExtremum(s, a, b, false);
 }
 
 template <unsigned Bits, class State>
