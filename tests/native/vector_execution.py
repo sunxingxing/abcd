@@ -165,6 +165,8 @@ def operations():
     for lower, upper, wide in (("8b","16b","8h"),("4h","8h","4s"),("2s","4s","2d")):
         width = 64//int(lower[:-1])
         for suffix, narrow in (("",lower),("2",upper)):
+            for source in (0,1):
+                yield f"shll{suffix} v0.{wide},v{source}.{narrow},#{width}"
             for opcode in ("sshll","ushll"):
                 for distance in (0,1,width-1):
                     yield f"{opcode}{suffix} v0.{wide},v0.{narrow},#{distance}"
@@ -407,6 +409,13 @@ int main() {
         raise AssertionError((forms[i], vectors[j], struct.unpack_from("<3Q", expected, pos*24),
                               struct.unpack_from("<3Q", actual, pos*24)))
     boundaries = {
+        "shll_reserved_size": (".inst 0x2ee13820", "unknown_encoding"),
+        "shll2_reserved_size": (".inst 0x6ee13820", "unknown_encoding"),
+        "shll_reserved_scalar": (".inst 0x7e213820", "unknown_encoding"),
+        "shll_reserved_u": (".inst 0x0e213820", "unknown_encoding"),
+        "shll_dirty": ("shll v8.8h,v1.8b,#8", "preserved_register_modified"),
+        "shll2_dirty": ("shll2 v8.2d,v8.4s,#32", "preserved_register_modified"),
+        "shll2_saved": ("str d8,[sp,#-16]!\nshll2 v8.4s,v8.8h,#16\nldr d8,[sp],#16", None),
         "reserved_float": (".inst 0x0e62d420", "unknown_encoding"),
         "reserved_zip": (".inst 0x0ec23820", "unknown_encoding"),
         "reserved_ext": (".inst 0x2e024020", "unknown_encoding"),

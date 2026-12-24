@@ -32,6 +32,7 @@ enum class VectorForm {
   kMixedWidth,
   kPairSum,
   kIntegerMisc,
+  kFullWidthShift,
   kNarrow,
   kSaturatingNarrow,
   kAddAcross,
@@ -70,6 +71,7 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0xfffffc00, 0x5ef1b800, VectorForm::kPairSum},
     {0x9f3f0c00, 0x0e200800, VectorForm::kIntegerMisc},
     {0xdf3f0c00, 0x5e200800, VectorForm::kIntegerMisc},
+    {0xbf3ffc00, 0x2e213800, VectorForm::kFullWidthShift},
     {0x9f3ffc00, 0x0e212800, VectorForm::kNarrow},
     {0x9f3ffc00, 0x0e214800, VectorForm::kSaturatingNarrow},
     {0x9f3ffc00, 0x0e31b800, VectorForm::kAddAcross},
@@ -341,6 +343,17 @@ void SetWidening(Operation& op, bool scalar, bool upper, bool unsigned_input) {
   op.bits = scalar ? op.element_bits : 128;
   op.upper_half = !scalar && upper;
   op.unsigned_integer = unsigned_input;
+}
+
+// SHLL shifts a full input width, so sign-extension and zero-extension
+// have identical low 2*element bits. Use the unsigned widening operation.
+Operation WidenShift(Operation op, unsigned element, bool upper,
+                     bool unsigned_input, unsigned distance) {
+  op.op = Op::kLsl;
+  op.element_bits = element;
+  SetWidening(op, false, upper, unsigned_input);
+  op.distance = distance;
+  return op;
 }
 
 // Indexed products select a four-byte group, never an individual byte.
@@ -729,6 +742,11 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     op.right = (w >> 16) & 31;
     return RoundedProduct(op, w & (1u << 11), pc, features);
   }
+  if (form == VectorForm::kFullWidthShift) {
+    const unsigned element = 8u << ((w >> 22) & 3);
+    if (element == 64) return unknown;
+    return WidenShift(op, element, q, true, element);
+  }
   if (form == VectorForm::kIntegerMisc) return IntegerMisc(w, pc);
   if (form == VectorForm::kByteProduct)
     return ByteProduct(w, pc, features, false);
@@ -763,17 +781,8 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
       return op;
     }
     if (scalar && element != 64) return unknown;
-    if (code == 10 && !odd && element != 64) {
-      op.op = Op::kLsl;
-      op.lane_pattern = native::LanePattern::kWiden;
-      op.bits = 128;
-      op.input_element_bits = element;
-      op.element_bits = 2 * element;
-      op.upper_half = q;
-      op.unsigned_integer = u;
-      op.distance = imm - element;
-      return op;
-    }
+    if (code == 10 && !odd && element != 64)
+      return WidenShift(op, element, q, u, imm - element);
     if (odd || (code > 5) || (code == 4 && !u)) return unknown;
     op.op = Op::kShiftLanes;
     op.immediate = true;

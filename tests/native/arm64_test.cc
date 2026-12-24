@@ -224,6 +224,38 @@ void TestMatrixOperands() {
   }
 }
 
+void TestWidenShifts() {
+  for (unsigned size = 0; size < 4; ++size) {
+    const unsigned input = 8u << size;
+    for (unsigned upper : {0u, 1u}) {
+      for (unsigned pair = 0; pair < 1024; ++pair) {
+        const auto fields = (upper << 30) | pair;
+        auto verify = [&](unsigned word, unsigned distance, bool zero_extend) {
+          const auto decoded = arm64::Baseline(word | fields, 0);
+          const auto* op = std::get_if<native::Operation>(&decoded);
+          if (size == 3) {
+            CHECK(!op);
+            return;
+          }
+          CHECK(op && op->op == Op::kLsl && op->bits == 128);
+          CHECK(op->lane_pattern == native::LanePattern::kWiden);
+          CHECK(op->left == pair / 32 && op->dst == pair % 32);
+          CHECK(op->input_element_bits == input &&
+                op->element_bits == input * 2);
+          CHECK(op->upper_half == bool(upper) && op->distance == distance);
+          CHECK(op->unsigned_integer == zero_extend);
+        };
+        verify(0x2e213800u | (size << 22), input, true);
+        for (unsigned distance = 0; distance < input; ++distance) {
+          const auto immediate = (input + distance) << 16;
+          verify(0x0f00a400u | immediate, distance, false);
+          verify(0x2f00a400u | immediate, distance, true);
+        }
+      }
+    }
+  }
+}
+
 void TestIndexedRegisters() {
   // Assemble the encoded operand from the desired physical register and
   // lane. Include preserved registers as sources without writing to them.
@@ -639,6 +671,7 @@ int main() {
   TestDataRanges();
   TestChecksums();
   TestMatrixOperands();
+  TestWidenShifts();
   TestIndexedRegisters();
   TestDecoder();
   TestFlagEncodings();
