@@ -18,6 +18,7 @@ enum class VectorForm {
   kInvalid,
   kImmediate,
   kIndexedProduct,
+  kRoundedProduct,
   kByteProduct,
   kTable,
   kCopy,
@@ -39,6 +40,8 @@ enum class VectorForm {
   kMinAcross
 };
 constexpr Encoding<VectorForm> kVectorPatterns[]{
+    {0xbf20f400, 0x2e008400, VectorForm::kRoundedProduct},
+    {0xff20f400, 0x7e008400, VectorForm::kRoundedProduct},
     {0x9fe0fc00, 0x0e809400, VectorForm::kByteProduct},
     {0xbfe0fc00, 0x0e809c00, VectorForm::kByteProduct},
     {0xdfe0fc00, 0x4e80a400, VectorForm::kByteProduct},
@@ -370,13 +373,26 @@ native::Decoded ByteProduct(unsigned word, std::size_t pc, Features features,
   return op;
 }
 
+native::Decoded RoundedProduct(Operation op, bool subtract, std::size_t pc,
+                               Features features) {
+  if (op.element_bits != 16 && op.element_bits != 32)
+    return native::Failure{pc, "unknown_encoding"};
+  if (!features.rounding_double_multiply)
+    return native::Failure{pc, "requires_rdm"};
+  op.op = subtract ? Op::kRoundedDoubleMultiplySubHigh
+                   : Op::kRoundedDoubleMultiplyAddHigh;
+  op.extra = op.dst;
+  return op;
+}
+
 native::Decoded IndexedProduct(unsigned word, std::size_t pc,
                                Features features) {
   const bool scalar = word & (1u << 28), q = word & (1u << 30);
   const bool u = word & (1u << 29);
   const unsigned size = (word >> 22) & 3, code = (word >> 12) & 15;
   const auto unknown = native::Failure{pc, "unknown_encoding"};
-  if (code >= 14) return ByteProduct(word, pc, features, true);
+  if (code == 14 || (code == 15 && !u))
+    return ByteProduct(word, pc, features, true);
   const bool floating = code == 1 || code == 5 || code == 9;
   if (floating) {
     if (u || size == 1 || (size == 3 && (!q || (word & (1u << 21)))))
@@ -402,6 +418,8 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
   } else {
     op.source_lane = element == 32 ? (h << 1) | l : h;
   }
+  if (u && (code == 13 || code == 15))
+    return RoundedProduct(op, code == 15, pc, features);
   switch (code) {
     case 1:
     case 5:
@@ -705,6 +723,12 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   Operation op{Op::kNop, width, w & 31, (w >> 5) & 31};
   op.left_view = op.data_view = RegisterView::kVectorFull;
   const auto form = VectorTable::Classify(w);
+  if (form == VectorForm::kRoundedProduct) {
+    op.element_bits = 8u << ((w >> 22) & 3);
+    if (scalar) op.bits = op.element_bits;
+    op.right = (w >> 16) & 31;
+    return RoundedProduct(op, w & (1u << 11), pc, features);
+  }
   if (form == VectorForm::kIntegerMisc) return IntegerMisc(w, pc);
   if (form == VectorForm::kByteProduct)
     return ByteProduct(w, pc, features, false);

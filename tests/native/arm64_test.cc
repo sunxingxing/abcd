@@ -64,7 +64,38 @@ void TestScalarLane() {
   CHECK(!saturated && output[0] == 1 && output[1] == 0);
 }
 
+template <unsigned Bits>
+void TestRoundedProduct() {
+  constexpr auto sign = std::uint64_t{1} << (Bits - 1);
+  constexpr auto minus_one = sign * 2 - 1;
+  bool saturated = false;
+  auto notify = [&] { saturated = true; };
+  // Positive and negative half ties round towards positive infinity.
+  auto add = native::DoubleMultiplyHigh<Bits, true>(1, sign / 2, notify, 7);
+  auto sub =
+      native::DoubleMultiplyHigh<Bits, true, true>(1, sign / 2, notify, 7);
+  CHECK(add == 8 && sub == 7 && !saturated);
+  // The raw high product is one above the signed maximum. Cancellation
+  // by the accumulator happens before saturation, unlike SQDMLAL.
+  add = native::DoubleMultiplyHigh<Bits, true>(sign, sign, notify, minus_one);
+  sub = native::DoubleMultiplyHigh<Bits, true, true>(sign, sign, notify, 0);
+  CHECK(add == sign - 1 && sub == sign && !saturated);
+  sub = native::DoubleMultiplyHigh<Bits, true, true>(sign, sign, notify,
+                                                     minus_one);
+  CHECK(sub == sign && saturated);
+}
+
 void TestScalarSaturation() {
+  TestRoundedProduct<16>();
+  TestRoundedProduct<32>();
+  const auto rdm = arm64::SelectDecoder("arm64+rdm");
+  CHECK(rdm && !arm64::SelectDecoder("arm64+rdm+rdm"));
+  auto baseline = arm64::Baseline(0x6f82f020, 4);
+  CHECK(std::get<native::Failure>(baseline).reason == "requires_rdm");
+  const auto op = std::get<native::Operation>((*rdm)(0x6f82f020, 4));
+  CHECK(op.op == Op::kRoundedDoubleMultiplySubHigh && op.indexed_right &&
+        op.source_lane == 0 && op.element_bits == 32 && op.bits == 128);
+  CHECK(op.left == 1 && op.right == 2 && op.extra == op.dst && op.dst == 0);
   const std::array<std::uint64_t, 2> source{0x7fff80007fff0003ull,
                                             0x8000800080008000ull};
   unsigned events = 0;
