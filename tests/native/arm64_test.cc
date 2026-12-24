@@ -24,6 +24,22 @@ void Check(bool condition, int line) {
 #define CHECK(test) Check((test), __LINE__)
 
 void TestDecoder() {
+  const auto barriers = *arm64::SelectDecoder("arm64+sb");
+  for (unsigned option = 0; option < 16; ++option)
+    for (unsigned kind = 0; kind < 4; ++kind) {
+      const auto word = 0xd503309fu | (kind << 5) | (option << 8);
+      const auto decoded = barriers(word, 0);
+      const bool supported =
+          kind == 3   ? option == 0
+          : kind == 2 ? option == 15
+                      : (option % 4 != 0 || (kind == 0 && option <= 4));
+      CHECK(std::holds_alternative<native::Operation>(decoded) == supported);
+      if (!supported) continue;
+      const auto op = std::get<native::Operation>(decoded);
+      CHECK(op.Barrier() && op.value == option && !op.AccessesMemory());
+      CHECK(std::holds_alternative<native::Operation>(
+                arm64::Baseline(word, 0)) == (kind != 3));
+    }
   using native::MemoryOrder;
   const auto atomic = *arm64::SelectDecoder("arm64+lse");
   for (unsigned size = 0; size < 4; ++size)

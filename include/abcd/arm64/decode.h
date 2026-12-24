@@ -16,6 +16,7 @@ struct Features {
   bool rcpc = false;
   bool rcpc2 = false;
   bool lse = false;
+  bool speculation_barrier = false;
 };
 std::optional<native::Decoder> SelectDecoder(std::string_view profile);
 native::Decoded Decode(std::uint32_t word, std::size_t offset,

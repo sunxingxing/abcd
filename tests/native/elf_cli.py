@@ -304,7 +304,7 @@ def check():
     versions = ["armv8-a"] + [f"armv8.{i}-a" for i in range(1,10)]
     versions += ["armv9-a"] + [f"armv9.{i}-a" for i in range(1,8)]
     for index, arch in enumerate(versions):
-        flags = function("flag_probe", "adcs w0,w0,w1\nccmn x0,x1,#15,ne\nccmp w1,#31,#0,eq\nsbc x0,x0,x1\nldaxr x0,[x3]\nstlxr w2,x1,[x3]\nldxp x0,x1,[x3]\nstxp w2,x0,x1,[x3]\nclrex\nret")
+        flags = function("flag_probe", "adcs w0,w0,w1\nccmn x0,x1,#15,ne\nccmp w1,#31,#0,eq\nsbc x0,x0,x1\nldaxr x0,[x3]\nstlxr w2,x1,[x3]\ndmb ish\ndsb sy\nisb\nldxp x0,x1,[x3]\nstxp w2,x0,x1,[x3]\nclrex\nret")
         indexed = function("indexed_probe", "str x0,[x3,w2,uxtw #3]\nldrsh x1,[x3,w2,sxtw #1]\nldr w0,[x3,x2,lsl #2]\nldrb w2,[x3,x2,sxtx]\nret")
         assemble("mix", code+flags+indexed, arch)
         name = f"obj{index}"
@@ -336,7 +336,7 @@ def check():
         assert disabled["refused"] == "requires_cssc"
         [enabled] = export("count.o", name+"-on", profile="arm64+cssc")
         assert "popcount(s.x1)" in (root/(name+"-on")/enabled["source"]).read_text()
-        for suffix,body,first in (("lse","ldadd x0,x1,[x2]\ncasal x0,x1,[x2]\ncaspal x0,x1,x2,x3,[x4]",1),
+        for suffix,body,first in (("sb","sb",5),("lse","ldadd x0,x1,[x2]\ncasal x0,x1,[x2]\ncaspal x0,x1,x2,x3,[x4]",1),
                                   ("lor","ldlar x0,[x1]\nstllr x0,[x1]",1),
                                   ("rcpc","ldapr x0,[x1]",3),
                                   ("rcpc2","ldapur x0,[x1,#8]\nstlur x0,[x1,#8]",4),
@@ -348,11 +348,11 @@ def check():
             if index>=first:
                 [entry]=export("flags.o",name+"-"+suffix,profile="arm64+"+suffix)
                 assert "source" in entry
-                if suffix in ("lse","lor","rcpc","rcpc2") and index==first:
+                if suffix in ("sb","lse","lor","rcpc","rcpc2") and index==first:
                     previous = "arm64+rcpc" if suffix=="rcpc2" else "arm64"
                     [off]=export("flags.o",name+"-"+suffix+"-off",3,profile=previous)
                     assert off["refused"]=="requires_"+suffix
-    print("Base, CSSC, FlagM, FlagM2, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
+    print("Base, CSSC, FlagM, FlagM2, SB, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
     assemble("start", """.text
 .global _start
 _start:

@@ -188,7 +188,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (state.dirty) return "unrestored_register";
     return {};
   }
-  if (op.op == Op::kNop || op.op == Op::kClearExclusive ||
+  if (op.op == Op::kNop || op.Barrier() || op.op == Op::kClearExclusive ||
       native::Branch(op.op))
     return {};
   if (op.op == Op::kStackAddress && op.dst != roles.frame)

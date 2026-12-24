@@ -204,6 +204,23 @@ string ProgramAddress(const Operation& op, std::size_t offset) {
   return Adjusted(address, op.displacement);
 }
 
+string BarrierStatement(const Operation& op) {
+  if (op.op == Op::kInstructionSyncBarrier)
+    return "s.instruction_sync_barrier();";
+  if (op.op == Op::kSpeculationBarrier) return "s.speculation_barrier();";
+  if (op.op == Op::kDataSyncBarrier && op.value == 0)
+    return "s.speculative_store_bypass_barrier();";
+  if (op.op == Op::kDataSyncBarrier && op.value == 4)
+    return "s.physical_speculative_store_bypass_barrier();";
+  constexpr const char* domains[] = {"OuterShareable", "NonShareable",
+                                     "InnerShareable", "FullSystem"};
+  constexpr const char* types[] = {"Reserved", "Reads", "Writes", "All"};
+  string call = op.op == Op::kDataSyncBarrier ? "s.data_sync_barrier("
+                                              : "s.data_memory_barrier(";
+  return call + "BarrierDomain::" + domains[(op.value >> 2) & 3] +
+         ", BarrierAccess::" + types[op.value & 3] + ");";
+}
+
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset) {
   const auto& access = op.memory;
@@ -461,6 +478,10 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
     }
     if (o.op == Op::kReturn) {
       emit("  return;\n");
+      continue;
+    }
+    if (o.Barrier()) {
+      emit("  " + BarrierStatement(o) + "\n");
       continue;
     }
     if (o.op == Op::kClearExclusive) {

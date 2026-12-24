@@ -171,16 +171,21 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kLor = 8,
     kRcpc = 16,
     kRcpc2 = 32,
-    kLse = 64
+    kLse = 64,
+    kSpeculationBarrier = 128
   };
   struct Extension {
     std::string_view name;
     std::uint64_t bits;
   };
-  constexpr Extension extensions[] = {
-      {"cssc", kCssc}, {"flagm", kFlagM}, {"flagm2", kFlagM | kFlagM2},
-      {"lor", kLor},   {"rcpc", kRcpc},   {"rcpc2", kRcpc | kRcpc2},
-      {"lse", kLse}};
+  constexpr Extension extensions[] = {{"cssc", kCssc},
+                                      {"flagm", kFlagM},
+                                      {"flagm2", kFlagM | kFlagM2},
+                                      {"lor", kLor},
+                                      {"rcpc", kRcpc},
+                                      {"rcpc2", kRcpc | kRcpc2},
+                                      {"lse", kLse},
+                                      {"sb", kSpeculationBarrier}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
@@ -199,7 +204,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
             word, at,
             {bool(bits & kCssc), bool(bits & kFlagM), bool(bits & kFlagM2),
              bool(bits & kLor), bool(bits & kRcpc), bool(bits & kRcpc2),
-             bool(bits & kLse)});
+             bool(bits & kLse), bool(bits & kSpeculationBarrier)});
       },
       mask};
 }
@@ -230,6 +235,22 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   }
   Operation op{Op::kNop, bits, d, n, m, a};
   using native::MemoryOrder;
+  if ((w & 0xfffff09f) == 0xd503309f) {
+    const unsigned option = (w >> 8) & 15;
+    const unsigned kind = (w >> 5) & 3;
+    if (kind == 3 && option == 0 && !features.speculation_barrier)
+      return fail("requires_sb");
+    if ((kind == 3 && option != 0) || (kind == 2 && option != 15) ||
+        (kind < 2 && !(option & 3) &&
+         !(kind == 0 && (option == 0 || option == 4))))
+      return fail("unsupported_barrier_option");
+    constexpr Op barriers[] = {Op::kDataSyncBarrier, Op::kDataMemoryBarrier,
+                               Op::kInstructionSyncBarrier,
+                               Op::kSpeculationBarrier};
+    Operation barrier{barriers[kind], 0};
+    barrier.value = option;
+    return barrier;
+  }
   if ((w & 0xfffff0ff) == 0xd503305f) {
     op.op = Op::kClearExclusive;
     op.value = (w >> 8) & 15;

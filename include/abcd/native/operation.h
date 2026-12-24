@@ -16,6 +16,10 @@ enum class Op {
   kStore,
   kAtomic,
   kClearExclusive,
+  kDataMemoryBarrier,
+  kDataSyncBarrier,
+  kInstructionSyncBarrier,
+  kSpeculationBarrier,
   kAdjustStack,
   kStackAddress,
   kReturn,
@@ -140,6 +144,10 @@ struct MemoryAccess {
 };
 struct Operation {
   Op op;
+  bool Barrier() const {
+    return op == Op::kDataMemoryBarrier || op == Op::kDataSyncBarrier ||
+           op == Op::kInstructionSyncBarrier || op == Op::kSpeculationBarrier;
+  }
   bool ReadsMemory() const {
     return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad;
   }

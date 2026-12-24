@@ -10,6 +10,34 @@ from pathlib import Path
 import elf_cli as cli
 
 
+def concurrent():
+    bodies = [
+        "ldaddal x1,x0,[x3]",
+        "1: ldaxr x0,[x3]\nadd x1,x0,#1\nstlxr w2,x1,[x3]\ncbnz w2,1b",
+        "1: ldar x0,[x3]\nadd x1,x0,#1\nmov x2,x0\ncasal x0,x1,[x3]\neor x2,x0,x2\ncbnz x2,1b",
+    ]
+    program = "".join(cli.function(f"counter{i}","dmb ish\n"+body+"\ndmb ish\nret")
+                      for i,body in enumerate(bodies))
+    cli.assemble("counter",program,"armv8.1-a")
+    rows=cli.export("counter.o","counter-out",profile="arm64+lse")
+    assert [r["symbol"] for r in rows]==["counter0","counter1","counter2"]
+    code=(Path(__file__).parent/"concurrent_state.inc").read_text()
+    for i,row in enumerate(rows):
+        source=(cli.root/"counter-out"/row["source"]).read_text()
+        assert source.count("s.data_memory_barrier(")==2
+        if i:
+            assert source.index("do {") < source.index("} while (")
+        code+="\n"+source
+    code+="\nint main(){\n"
+    for i,row in enumerate(rows):
+        code+="exercise("+row["id"]+(",true" if i else ",false")+");\n"
+    (cli.root/"counter.cc").write_text(code+"}\n")
+    cli.call("ccache",sys.argv[2],"-std=c++20","-pthread","-O2","-c","counter.cc","-o","counter-host.o")
+    cli.call(sys.argv[2],"-pthread","counter-host.o","-o","counter")
+    cli.call(str(cli.root/"counter"))
+    print("Recovered counters: 3 algorithms, 4 threads, 16384 unique old values each")
+
+
 def execute():
     bodies = [
         "sub sp,sp,#32\nstp x0,x1,[sp,#16]\nstr w1,[sp,#4]\nldrsh x0,[sp,#4]\n"
@@ -129,10 +157,25 @@ def execute():
                    "ldaxr xzr,[x3]\nstlxr wzr,x1,[x3]",
                    "ldxp x0,x1,[x3]\nclrex\nstxp w2,x0,x1,[x3]",
                    "sub sp,sp,#16\nstr x0,[sp]\nldxr x0,[sp]\nstxr w2,x1,[sp]\nldr x0,[sp]\nadd sp,sp,#16"])
+    first_barrier=len(bodies)
+    barriers=[]
+    for name,call in (("dsb","data_sync_barrier"),("dmb","data_memory_barrier")):
+        for domain,prefix in (("OuterShareable","osh"),("NonShareable","nsh"),
+                              ("InnerShareable","ish"),("FullSystem","")):
+            for access,suffix in (("Reads","ld"),("Writes","st"),("All","")):
+                option=(prefix+suffix) or "sy"
+                barriers.append((f"{name} {option}",f"{call}(BarrierDomain::{domain}, BarrierAccess::{access})"))
+    barriers.extend([("isb","instruction_sync_barrier()"),("sb","speculation_barrier()"),
+                     ("ssbb","speculative_store_bypass_barrier()"),
+                     ("pssbb","physical_speculative_store_bypass_barrier()")])
+    bodies.extend(f"str x1,[x3]\n{instruction}\nldr x0,[x3]" for instruction,_ in barriers)
     root = cli.root
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
-    cli.assemble("memory", program,"armv8.4-a")
-    rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse")
+    cli.assemble("memory", program,"armv8.5-a")
+    rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse+sb")
+    for index,(instruction,call) in enumerate(barriers,first_barrier):
+        text=(root/"memory-out"/rows[index]["source"]).read_text()
+        assert text.index("s.store_le")<text.index("s."+call)<text.index("s.load_le"),(instruction,text)
     for index,(body,acquire,release,pair) in enumerate(exclusive,first_exclusive):
         text = (root/"memory-out"/rows[index]["source"]).read_text()
         shape="_pair" if pair else ""
@@ -429,3 +472,4 @@ if __name__ == "__main__":
         cli.root = Path(work)
         check_paths()
         execute()
+        concurrent()

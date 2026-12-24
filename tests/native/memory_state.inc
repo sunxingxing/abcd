@@ -20,7 +20,21 @@ enum class AtomicAction {
   Exchange,
   CompareExchange
 };
+enum class BarrierDomain {
+  OuterShareable,
+  NonShareable,
+  InnerShareable,
+  FullSystem
+};
+enum class BarrierAccess { Reads, Writes, All };
 struct RegisterState {
+  // The single-threaded oracle verifies placement and operands in the source.
+  void data_sync_barrier(BarrierDomain, BarrierAccess) {}
+  void data_memory_barrier(BarrierDomain, BarrierAccess) {}
+  void instruction_sync_barrier() {}
+  void speculation_barrier() {}
+  void speculative_store_bypass_barrier() {}
+  void physical_speculative_store_bypass_barrier() {}
   u64 x0 = 0xabcd1234cafe8123ull, x1 = 0x0123456789abcdefull, x2 = 0, x3 = 16,
       x4 = 16, x19 = 19, x20 = 20, x29 = 29, x30 = 30, sp = 128;
   std::array<unsigned char, 128> memory{};
