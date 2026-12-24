@@ -5,6 +5,7 @@
 
 #include <algorithm>
 
+#include "abcd/graph/predicate_graph.h"
 #include "normal_control.h"
 
 namespace abcd::native {
@@ -24,6 +25,7 @@ struct Boundary {
   Incoming sources;
   std::size_t latch = 0;
   std::size_t test_end = 0;
+  graph::Junction junction = graph::Junction::kLeaf;
   bool multiple_backedges = false;
   ReturnPath path = ReturnPath::kUnknown;
 };
@@ -52,26 +54,22 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
   }
   if (edges.empty()) return {};
   std::vector<LayoutPoint> layout(graph.size());
-  // A contiguous spine of pure tests can have two destinations: the
-  // instruction following the last test, or that test's taken target.
-  // Walk backwards once. An explicit entry splits the spine at that test.
   auto forward = [&](std::size_t i) {
     const auto& p = graph[i];
     return p.operation && Branch(p.operation->op) &&
            p.operation->op != Op::kBranch && p.target > i + 1;
   };
-  for (std::size_t cursor = graph.size(); cursor;) {
-    const auto last = --cursor;
-    if (!forward(last)) continue;
-    while (cursor && edges[cursor].sources.first == SIZE_MAX &&
-           forward(cursor - 1)) {
-      const auto target = graph[cursor - 1].target;
-      if (target != last + 1 && target != graph[last].target) break;
-      layout[--cursor].link = target == last + 1 ? PredicateLink::kToBody
-                                                 : PredicateLink::kToTarget;
-    }
-    edges[cursor].test_end = last;
-  }
+  auto term = [&](std::size_t i) -> LayoutPoint& { return layout[i]; };
+  graph::ReduceOrderedPredicates(
+      graph.size(),
+      [&](std::size_t i) -> std::optional<std::size_t> {
+        if (forward(i)) return graph[i].target;
+        return {};
+      },
+      [&](std::size_t first, std::size_t split) {
+        return edges[split].sources.Inside(first, split);
+      },
+      [&](std::size_t i) -> Boundary& { return edges[i]; }, term);
   auto last_test = [&](std::size_t i) {
     return std::max(i, edges[i].test_end);
   };
@@ -238,12 +236,19 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
       } else {
         // Reject a predicate group atomically, retaining all original targets.
         for (auto j = i; j <= last_test(i); ++j) {
-          layout[j].link = PredicateLink::kEnd;
+          layout[j].negated = false;
+          layout[j].grouping = 0;
           layout[graph[j].target].label = true;
         }
       }
-      continue;
+      if (step.transfer != Transfer::kReturn) continue;
     }
+    if (last_test(i) != i || step.transfer == Transfer::kGuard ||
+        step.transfer == Transfer::kWhile)
+      graph::OrientPredicate(i, last_test(i),
+                             step.transfer == Transfer::kGuard ||
+                                 step.transfer == Transfer::kWhile,
+                             term);
     // Adjacent continues may also share a backwards target.
     if (step.transfer == Transfer::kContinue && i && !step.closes &&
         step.loop == LoopKind::kNone && edges[i].sources.first == SIZE_MAX &&
@@ -251,7 +256,7 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
         graph[i - 1].target == graph[i].target &&
         graph[i - 1].operation->op != Op::kBranch &&
         graph[i].operation->op != Op::kBranch)
-      layout[i - 1].link = PredicateLink::kToTarget;
+      layout[i - 1].after = PredicateJoin::kOr;
   }
   return layout;
 }

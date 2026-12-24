@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <cstddef>
 #include <span>
 #include <vector>
 
+#include "abcd/graph/predicate_graph.h"
 #include "abcd/native/operation.h"
 
 namespace abcd::native {
@@ -23,14 +25,16 @@ enum class Transfer {
   kFallthrough
 };
 enum class LoopKind { kNone, kPostTest, kPreTest, kUnconditional };
-// A test either finishes the chain or decides one of the two outcomes.
-// The other edge evaluates the next instruction in the original order.
-enum class PredicateLink : unsigned char { kEnd, kToTarget, kToBody };
+using PredicateJoin = graph::Junction;
 struct LayoutPoint {
   std::size_t closes = 0;
+  // A leaf can start or end nested groups, never both. Positive opens
+  // parentheses and negative closes them. No expression tree is copied.
+  std::ptrdiff_t grouping = 0;
   Transfer transfer = Transfer::kOriginal;
   LoopKind loop = LoopKind::kNone;
-  PredicateLink link = PredicateLink::kEnd;
+  bool negated = false;
+  PredicateJoin after = PredicateJoin::kLeaf;
   bool label = false;
 };
 // Borrowed for the duration of one backend emission. A backend cannot
