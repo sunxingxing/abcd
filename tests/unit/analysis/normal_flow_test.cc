@@ -145,6 +145,22 @@ void EdgePublication() {
         FlowEdgeKind::kFallthrough);
   Check(block.successor_count == 1);
   Edge(block, 0, 7, FlowEdgeKind::kResume);
+  unsigned calls = 0;
+  Check(ConnectNormal(block, NormalPath::kBranch,
+                      [&](FlowEdgeKind) -> std::optional<BlockId> {
+                        ++calls;
+                        return std::nullopt;
+                      }) == FlowEdgeKind::kTaken);
+  Check(calls == 1 && block.successor_count == 1);
+  Edge(block, 0, 7, FlowEdgeKind::kResume);
+  const auto same = [](FlowEdgeKind) { return std::optional{BlockId{3}}; };
+  Check(!ConnectNormal(block, NormalPath::kBranch, same));
+  Check(block.successor_count == 2);
+  Edge(block, 0, 3, FlowEdgeKind::kTaken);
+  Edge(block, 1, 3, FlowEdgeKind::kFallthrough);
+  Check(!ConnectNormal(block, NormalPath::kSuspend, same));
+  Check(block.successor_count == 1);
+  Edge(block, 0, 3, FlowEdgeKind::kResume);
   Check(!ConnectNormal(block, NormalPath::kJump, resolve));
   Edge(block, 0, 4, FlowEdgeKind::kTaken);
   Check(!ConnectNormal(block, NormalPath::kTerminal, resolve));

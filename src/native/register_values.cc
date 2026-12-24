@@ -374,10 +374,7 @@ class RegisterValues {
         reads_.push_back({i, ReadValue(block, op.left), Purpose::kCallTarget});
       const auto path = LocalPath(op.op);
       if (path == ir::NormalPath::kTerminal) continue;
-      if (ir::HasTaken(path)) {
-        Edge(block, 0, point.target);
-        if (!ir::HasNext(path)) continue;
-      } else {
+      if (!ir::HasTaken(path)) {
         if (calls_ && !calls_->fixed && op.op == Op::kRelativeAddress &&
             op.symbolic_pc && !op.distance && op.dst < roles_.size &&
             tracked_.Has(op.dst)) {
@@ -389,8 +386,12 @@ class RegisterValues {
           Write(block, op);
         }
       }
-      if (i + 1 < points.size() && points[i + 1].leader)
-        Edge(block, ir::HasTaken(path) ? 1 : 0, i + 1);
+      ir::VisitNormalEdges(path, [&](Id ordinal, ir::FlowEdgeKind kind) {
+        if (kind == ir::FlowEdgeKind::kTaken)
+          Edge(block, ordinal, point.target);
+        else if (i + 1 < points.size() && points[i + 1].leader)
+          Edge(block, ordinal, i + 1);
+      });
     }
   }
 

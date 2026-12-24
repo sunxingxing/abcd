@@ -54,26 +54,43 @@ constexpr bool HasNext(NormalPath path) {
   return path != NormalPath::kJump && path != NormalPath::kTerminal;
 }
 
-// Both frontends use taken first, even when next names the same block.
+// The source ordinal belongs to the path, independent of target identity.
+// An instruction view may omit intra-block steps without renumbering edges.
+template <class Visit>
+constexpr void VisitNormalEdges(NormalPath path, Visit visit) {
+  if (HasTaken(path)) visit(0u, FlowEdgeKind::kTaken);
+  if (HasNext(path)) {
+    const auto kind = path == NormalPath::kSuspend ? FlowEdgeKind::kResume
+                                                  : FlowEdgeKind::kFallthrough;
+    visit(HasTaken(path) ? 1u : 0u, kind);
+  }
+}
+
 // Resolve only real edges and publish no partial row on resolution failure.
 template <class Block, class Resolve>
 [[nodiscard]] std::optional<FlowEdgeKind> ConnectNormal(Block& block,
                                                         NormalPath path,
                                                         Resolve resolve) {
+  // Only the taken edge can precede another resolution. Defer that write.
   std::optional<BlockId> taken;
-  if (HasTaken(path)) {
-    taken = resolve(FlowEdgeKind::kTaken);
-    if (!taken) return FlowEdgeKind::kTaken;
-  }
-  if (HasNext(path)) {
-    const auto kind = path == NormalPath::kSuspend ? FlowEdgeKind::kResume
-                                                   : FlowEdgeKind::kFallthrough;
+  std::uint8_t count = 0;
+  std::optional<FlowEdgeKind> failure;
+  VisitNormalEdges(path, [&](unsigned ordinal, FlowEdgeKind kind) {
+    if (failure) return;
     const auto target = resolve(kind);
-    if (!target) return kind;
-    block.successors[taken.has_value()] = {*target, kind};
-  }
+    if (!target) {
+      failure = kind;
+      return;
+    }
+    if (kind == FlowEdgeKind::kTaken)
+      taken = *target;
+    else
+      block.successors[ordinal] = {*target, kind};
+    ++count;
+  });
+  if (failure) return failure;
   if (taken) block.successors[0] = {*taken, FlowEdgeKind::kTaken};
-  block.successor_count = taken.has_value() + HasNext(path);
+  block.successor_count = count;
   return std::nullopt;
 }
 

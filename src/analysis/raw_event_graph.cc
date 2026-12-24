@@ -97,18 +97,19 @@ void RawEventGraph::Connect(const ExceptionDispatch& dispatch, abc::ProfileId pr
     const auto transfer = abc::GetControlTransfer(site.decoded.opcode);
     if (!transfer) { before.unknown = true; continue; }
     const auto path = ProjectNormalPath(*transfer);
-    if (ir::HasTaken(path)) {
-      if (!site.branch_target) Fail(RawEventError::kTarget, site.offset);
-      Add(commit, static_cast<std::uint32_t>(Site(*site.branch_target) * kPhases));
-    }
     if (path == ir::NormalPath::kSuspend && (!extension || !extension->Resume(i))) {
       before.unknown = true;
       continue;
     }
-    if (ir::HasNext(path)) {
-      if (i + 1 >= count) Fail(RawEventError::kTarget, site.offset);
-      Add(commit, static_cast<std::uint32_t>((i + 1) * kPhases));
-    }
+    ir::VisitNormalEdges(path, [&](unsigned, ir::FlowEdgeKind kind) {
+      if (kind == ir::FlowEdgeKind::kTaken) {
+        if (!site.branch_target) Fail(RawEventError::kTarget, site.offset);
+        Add(commit, static_cast<std::uint32_t>(Site(*site.branch_target) * kPhases));
+      } else {
+        if (i + 1 >= count) Fail(RawEventError::kTarget, site.offset);
+        Add(commit, static_cast<std::uint32_t>((i + 1) * kPhases));
+      }
+    });
     if (*transfer == abc::ControlTransfer::kReturn ||
         (path == ir::NormalPath::kSuspend && extension->SuspensionIsExit()))
       Add(commit, Exit(i));

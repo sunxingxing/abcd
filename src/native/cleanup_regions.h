@@ -94,9 +94,9 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
     // those encoded with a general base rather than SP.
     if (op.op == Op::kLoad) plan.reads_stack = true;
     if (!multiple) continue;
-    const auto path = LocalPath(op.op);
-    if (ir::HasTaken(path)) groups.Connect(i, point.target);
-    if (ir::HasNext(path)) groups.Connect(i, i + 1);
+    ir::VisitNormalEdges(LocalPath(op.op), [&](unsigned, ir::FlowEdgeKind kind) {
+      groups.Connect(i, kind == ir::FlowEdgeKind::kTaken ? point.target : i + 1);
+    });
   }
   auto bind = [&](Point& point) {
     return std::exchange(point.operation->value,
