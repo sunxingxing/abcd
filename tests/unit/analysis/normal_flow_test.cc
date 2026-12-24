@@ -132,6 +132,25 @@ void InvalidBodies() {
   Fails(body, FlowError::kMalformedBody);
 }
 
+void EdgePublication() {
+  using namespace abcd::ir;
+  FlowBlock block{};
+  block.successor_count = 1;
+  block.successors[0] = {{7}, FlowEdgeKind::kResume};
+  auto resolve = [](FlowEdgeKind kind) -> std::optional<BlockId> {
+    if (kind == FlowEdgeKind::kTaken) return BlockId{4};
+    return std::nullopt;
+  };
+  Check(ConnectNormal(block, NormalPath::kBranch, resolve) ==
+        FlowEdgeKind::kFallthrough);
+  Check(block.successor_count == 1);
+  Edge(block, 0, 7, FlowEdgeKind::kResume);
+  Check(!ConnectNormal(block, NormalPath::kJump, resolve));
+  Edge(block, 0, 4, FlowEdgeKind::kTaken);
+  Check(!ConnectNormal(block, NormalPath::kTerminal, resolve));
+  Check(block.successor_count == 0);
+}
+
 void Scaling() {
   for (const auto count : {200U, 201U, 1024U, 8192U}) {
     std::vector<std::uint8_t> bytes;
@@ -154,5 +173,6 @@ int main() {
   SuspensionAndThrow();
   ExceptionBoundaries();
   InvalidBodies();
+  EdgePublication();
   Scaling();
 }

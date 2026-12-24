@@ -183,6 +183,40 @@ void TestJoinOwnership() {
   CHECK(native::PlanControl(graph).points[4].transfer != native::Transfer::kElse);
 }
 
+// The taken arm reaches the call with x1 == 64. The adjacent arm
+// overwrites x1 and either exits the projection or falls through.
+void TestRegisterExitEdges() {
+  constexpr native::RegisterRoles roles{30, 18, 19, 29, 31, 32, 29};
+  native::Flow flow;
+  flow.graph.resize(6);
+  flow.leaders = 3;
+  flow.calls = {4};
+  auto& points = flow.graph;
+  points[0].operation = native::Operation{Op::kConstant, 64, 1};
+  points[0].operation->value = 64;
+  points[1].operation = native::Operation{Op::kZero, 64};
+  points[1].target = 4;
+  points[2].leader = 1;
+  points[2].operation = native::Operation{Op::kConstant, 64, 1};
+  points[2].operation->value = 128;
+  points[4].leader = 2;
+  points[4].operation = native::Operation{Op::kCall, 64, 0, 1};
+  points[4].operation->register_target = true;
+  points[5].operation = native::Operation{Op::kReturn, 64};
+  for (auto op : {Op::kResume, Op::kReturn, Op::kTailCall, Op::kConstant}) {
+    points[3].operation = native::Operation{op, 64, 2};
+    auto facts =
+        native::ProveRegisterReads(flow, roles, native::CallDomain{0, true});
+    const auto target =
+        facts.At(4, native::RegisterFacts::Purpose::kCallTarget);
+    if (op == Op::kConstant) {
+      CHECK(!target);
+    } else {
+      CHECK(target == 64);
+    }
+  }
+}
+
 void TestDataRanges() {
   const auto decoder = *arm64::SelectDecoder("arm64");
   // Both words encode RET. Data ownership must win over a valid encoding.
@@ -846,6 +880,7 @@ int main() {
   TestScalarSaturation();
   TestSharedReturnPath();
   TestJoinOwnership();
+  TestRegisterExitEdges();
   TestDataRanges();
   TestChecksums();
   TestMatrixOperands();

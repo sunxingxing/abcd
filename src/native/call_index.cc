@@ -146,7 +146,7 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
       state.known = 0;
       return {};
     }
-    if (Branch(op.op) || op.op == Op::kReturn || op.op == Op::kTailCall ||
+    if (LocalPath(op.op) != ir::NormalPath::kFallthrough ||
         op.op == Op::kNop || op.Barrier() || op.op == Op::kAdjustStack)
       return {};
     if (op.memory.Writeback() && !op.memory.stack) state.known &= ~bit(op.left);

@@ -8,6 +8,7 @@
 #include <variant>
 
 #include "abcd/artifact/frontend.h"
+#include "abcd/ir/control_flow.h"
 #include "abcd/ir/effects.h"
 #include "abcd/native/vector_layout.h"
 
@@ -496,7 +497,26 @@ struct Point {
     return original_word ? original_word : index;
   }
 };
-bool Branch(Op op);
+constexpr ir::NormalPath LocalPath(Op op) {
+  switch (op) {
+    case Op::kReturn:
+    case Op::kTailCall:
+    case Op::kResume:
+      return ir::NormalPath::kTerminal;
+    case Op::kBranch:
+      return ir::NormalPath::kJump;
+    case Op::kZero:
+    case Op::kNonzero:
+    case Op::kBitClear:
+    case Op::kBitSet:
+    case Op::kConditional:
+    case Op::kLandingIs:
+      return ir::NormalPath::kBranch;
+    default:
+      return ir::NormalPath::kFallthrough;
+  }
+}
+constexpr bool Branch(Op op) { return ir::HasTaken(LocalPath(op)); }
 struct StructuredFunction;
 struct Target {
   Decoder decode;
