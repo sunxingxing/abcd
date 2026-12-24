@@ -245,8 +245,8 @@ Result CallIndex::Recover(std::size_t index) const {
       base = std::get<artifact::VirtualAddress>(fn.start);
     else if (model_ == AddressModel::kRebased)
       base = FunctionBase{id};
-    if (auto failure =
-            DecodeFlow(fn.code, target_.decode, frame.flow, base, fn.calls))
+    if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,
+                                  fn.calls, fn.embedded_data))
       return failure;
     if (frame.flow.has_register_targets) {
       const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);

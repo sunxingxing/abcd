@@ -46,9 +46,9 @@ def compare(big):
         for mode in ("x4,lsl", "x4,sxtx", "w4,uxtw", "w4,sxtw"):
             forms.append(f"mov x4,#2\n{prefix}r q1,[x3,{mode} #4]")
     literal = len(forms)
-    forms.append("ldr q0,1f")
-    # Keep the pool in the same section, just past the sized function.
     pool = "1: .byte " + ",".join(map(str,range(16))) + "\n"
+    # Same PC-relative displacement, inside and outside the function extent.
+    forms.extend(["ldr q0,1f\nb 2f\n"+pool+"2: nop", "ldr q0,1f"])
     assemble("structures", "".join(cli.function(f"transfer{i}", body+"\nret")
                                       for i,body in enumerate(forms)) + pool)
     rows = cli.export("structures.o","out")
@@ -99,7 +99,7 @@ int main() {
   if (std::fread(initial.memory.data()+64,1,64,stdin)!=64) return 2;
   for (auto fn:run) {
     auto s=initial;
-    if(fn==run[literal_case]){
+    if(fn==run[literal_case] || fn==run[literal_case+1]){
       s.literal=16;
       for(unsigned i=0;i<16;++i) s.memory[16+i]=i;
     }
@@ -150,7 +150,15 @@ int main() {
     def restore(offset):
         return f"str q8,[sp,#-16]!\nfmov d8,x0\nldr d8,[sp,#{offset}]\nadd sp,sp,#16"
     cases = {
-        "mixed_literal": ("ldr q0,1f\nb 2f\n"+pool+"2: nop", "mixed_mapping"),
+        # RET bytes in a data interval must never be accepted as executable.
+        "entry_data": (".byte 192,3,95,214", "mixed_mapping"),
+        "fall_into_data": ("nop\n.byte 192,3,95,214", "control_enters_data"),
+        "branch_data": ("b 1f\n1: .byte 192,3,95,214", "control_enters_data"),
+        "conditional_data": ("cbz x0,1f\nret\n1: .byte 192,3,95,214", "control_enters_data"),
+        "register_data": ("adr x5,1f\nbr x5\n1: .byte 192,3,95,214", "control_enters_data"),
+        "register_skip": ("adr x5,2f\nbr x5\n"+pool+"2: nop", None),
+        "two_pools": ("b 2f\n"+pool+"2: b 3f\n"+pool+"3: nop", None),
+        "second_pool": ("b 2f\n"+pool+"2: b 1f\n"+pool+"nop", "control_enters_data"),
         "quad_low": (restore(low),None),
         "quad_wrong": (restore(8-low),"unrestored_register"),
         "quad_pair": ("stp q8,q9,[sp,#-32]!\nfmov d8,x0\nfmov d9,x1\nldp q8,q9,[sp],#32",None),
@@ -173,11 +181,22 @@ int main() {
         "unknown_index": ("ld1 {v0.16b},[sp],x4","unproven_stack_index"),
         "reserved": (".inst 0x0c408c60","unknown_encoding"),
     }
-    assemble("bounds","".join(cli.function(name,body+"\nret") for name,(body,_) in cases.items()))
-    bounds=cli.export("bounds.o","proof",3)
-    assert len(bounds)==len(cases)
-    for row in bounds:
-        assert row.get("refused")==cases[row["symbol"]][1],row
+    source="".join(cli.function(name,body+"\nret") for name,(body,_) in cases.items())
+    # No subsequent code marker. Clip the final data run to the symbol.
+    cases["trailing_pool"]=("ldr q0,1f\nret\n"+pool,None)
+    assemble("bounds",source+cli.function("trailing_pool",cases["trailing_pool"][0])+pool)
+    cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static",
+             "-e","register_skip","-o","linked","bounds.o")
+    bad_offsets = {"fall_into_data":4, "branch_data":4, "conditional_data":8,
+                   "register_data":8, "second_pool":24}
+    for path,output in (("bounds.o","proof"), ("linked","proof-linked")):
+        bounds=cli.export(path,output,3)
+        assert len(bounds)==len(cases) and {row["symbol"] for row in bounds}==set(cases)
+        for row in bounds:
+            name=row["symbol"]
+            assert row.get("refused")==cases[name][1],row
+            if name in bad_offsets:
+                assert row["byte_offset"]==bad_offsets[name],row
     print("Structure differential:",emulator,structure_count,"structures,",len(forms)-structure_count,"quad functions,",len(cases),"ABI and encoding cases")
 
 
