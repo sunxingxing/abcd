@@ -440,13 +440,14 @@ std::uint64_t NarrowHigh(Function apply, const Vector& left,
 }
 
 template <unsigned Input, bool Unsigned, bool Upper, bool WideLeft = false,
-          unsigned Bits = 128, class Function, class Vector, class Right,
-          class... Accumulator>
+          unsigned Bits = 128, bool Interleaved = false, class Function,
+          class Vector, class Right, class... Accumulator>
 Vector WidenLanes(Function apply, const Vector& left, const Right& right,
                   const Accumulator&... accumulator) {
   static_assert(Bits == 128 || Bits == 64 || (Bits == 2 * Input && !Upper));
   return detail::BuildLanes<Bits, 2 * Input, Vector>([&](unsigned i) {
-    const unsigned source = i + (Upper ? Bits / (2 * Input) : 0);
+    const unsigned source = Interleaved ? 2 * i + unsigned(Upper)
+                                        : i + (Upper ? Bits / (2 * Input) : 0);
     const auto a = WideLeft ? detail::Lane<2 * Input>(left, i)
                             : ReadLane<Input, Unsigned>(left, source);
     return apply(a, ReadLane<Input, Unsigned>(right, source),

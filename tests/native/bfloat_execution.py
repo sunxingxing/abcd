@@ -1,6 +1,6 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
-"""Direct BFCVT and BFCVTN{2} execution differential."""
+"""Direct BF16 conversion and widening fused product differentials."""
 from pathlib import Path
 import random
 import struct
@@ -16,6 +16,15 @@ def forms():
         yield 0x4ea16820 | dst, f"bfcvtn2 v{dst}.8h,v1.4s", dst
 
 
+    for top, suffix in enumerate(("b", "t")):
+        for dst in (0, 1, 2):
+            asm = f"bfmlal{suffix} v{dst}.4s,v1.8h,v2"
+            yield 0x2ec2fc20 | (top << 30) | dst, asm + ".8h", dst
+            for lane in range(8):
+                word = 0x0fc2f020 | (top << 30) | ((lane & 4) << 9) | ((lane & 3) << 20)
+                yield word | dst, asm + f".h[{lane}]", dst
+
+
 def inputs():
     rng = random.Random(31415)
     edges = [0, 1, 0x8000, 0x10000, 0x7fffff, 0x800000, 0x3f807fff,
@@ -26,7 +35,22 @@ def inputs():
         control = (n & 7) | ((n & 0xf8) << 19) | (((n >> 8) & 1) << 19)
         values = [edges[(n//256 + i) % 16] | ((((n >> 3)+i) & 1) << 31)
                   if i < 2 else rng.getrandbits(32) for i in range(4)]
-        yield struct.pack("<QQ4IQ", 123, 456, *values, control)
+        # Exercise cancellation, signed zeros, invalid products, different
+        # NaN payloads and subnormals in both factors and the accumulator.
+        edge = [0, 0x8000, 1, 0x80, 0x3f80, 0xbf80, 0x7f7f, 0x7f80,
+                0xff80, 0x7f81, 0xffc2, 0x7fff]
+        acc = [edge[(n//8 + i) % len(edge)] << 16 if i < 2 else rng.getrandbits(32)
+               for i in range(4)]
+        right = [edge[(n//64 + i) % len(edge)] if i < 4 else rng.getrandbits(16)
+                 for i in range(8)]
+        # With AH, min normal times (1 - 2^-25) ties up to min normal.
+        # A slightly larger subtraction must flush even if rounding with
+        # subnormal precision would have produced a normal value.
+        if n in (2, 10, 18):
+            acc = [0x00800000] * 4
+            values[2:] = [0x00800080] * 2
+            right = [{2: 0xb2ff, 10: 0xb300, 18: 0xb301}[n]] * 8
+        yield struct.pack("<8I8HQ", *acc, *values, *right, control)
 
 
 HOST = """
@@ -41,19 +65,20 @@ using u64 = unsigned long long;
 struct RegisterState {
   std::array<std::array<u64,2>,32> vectors{};
   u64 fpcr=0, fpsr=1u<<27;
+  bool fp_merging() const { return fpcr & 4; }
   void fp_trap(unsigned bit) { throw bit; }
 };
-void run(void (*fn)(RegisterState&), unsigned dst, u64 snan) {
+void run(void (*fn)(RegisterState&), unsigned dst) {
   RegisterState trapped;
   trapped.fpcr=1u<<8;
-  trapped.vectors[1][0]=snan;
+  trapped.vectors[1][0]=0x7f817f81;
   trapped.vectors[0]={1,2};
   auto prior=trapped.vectors;
   try { fn(trapped); std::abort(); } catch(unsigned reason) { assert(reason==1); }
   assert(prior==trapped.vectors && trapped.fpsr==(1u<<27));
   for (unsigned i=0;i<4096;i++) {
     RegisterState s;
-    assert(std::fread(&s.vectors[0],16,2,stdin)==2);
+    assert(std::fread(&s.vectors[0],16,3,stdin)==3);
     assert(std::fread(&s.fpcr,8,1,stdin)==1);
     auto before=s;
     fn(s);
@@ -80,8 +105,9 @@ def verify(compiler):
     data = b"".join(inputs())
     program = [".global _start", "_start:", "adr x2,results", "mov x5,#0x8000000"]
     for row, (word, _, dst) in zip(rows, cases):
-        code += f"run({row['id']},{dst},0x7f800001);\n"
+        code += f"run({row['id']},{dst});\n"
         program.extend(["adr x1,inputs", "mov x3,#4096", "1: ldp q0,q1,[x1],#32",
+                        "ldr q2,[x1],#16",
                         "ldr x4,[x1],#8", "msr fpcr,x4", "mrs x6,fpcr", "cmp x4,x6",
                         "b.ne unsupported", "msr fpsr,x5", f".inst {word:#x}", "mrs x4,fpsr",
                         f"str q{dst},[x2],#16", "str x4,[x2],#8", "subs x3,x3,#1", "b.ne 1b"])
@@ -100,6 +126,7 @@ def verify(compiler):
     actual = subprocess.check_output([cli.root/"bfloat_host"],cwd=cli.root,input=data*len(cases))
     assert len(actual) == len(expected) == size
     for i in range(0, size, 24):
-        assert actual[i:i+24] == expected[i:i+24], (cases[i//24//4096], i//24%4096,actual[i:i+24].hex(),expected[i:i+24].hex())
+        assert actual[i:i+24] == expected[i:i+24], (
+            cases[i//24//4096], i//24%4096, actual[i:i+24].hex(), expected[i:i+24].hex())
     cli.record_differential("bfloat.o", rows, off, 4096)
-    print("BF16 conversions against QEMU:", size//24)
+    print("BF16 conversions and products against QEMU:", size//24)

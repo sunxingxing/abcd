@@ -166,7 +166,8 @@ string PackedExpression(const Operation& op) {
   unsigned element = op.element_bits;
   const auto* floating = FloatingBinaryName(op.op);
   const bool fused =
-      op.op == Op::kFloatMultiplyAdd || op.op == Op::kFloatMultiplySubtract;
+      op.op == Op::kFloatMultiplyAdd || op.op == Op::kFloatMultiplySubtract ||
+      op.op == Op::kBFloatMultiplyAdd;
   const auto ordered = [&](const string& relation, bool signed_order) {
     if (!signed_order) return "a " + relation + " b";
     const auto bias = to_string(std::uint64_t{1} << (element - 1)) + "ull";
@@ -441,7 +442,9 @@ string PackedExpression(const Operation& op) {
     third = true;
     const string subtract =
         op.op == Op::kFloatMultiplySubtract ? "true" : "false";
-    if (op.lane_pattern == native::LanePattern::kWiden)
+    if (op.op == Op::kBFloatMultiplyAdd)
+      expr = "abcd::arm64::BFloatMultiplyAdd(s, a, b, c)";
+    else if (op.lane_pattern == native::LanePattern::kWiden)
       expr = "abcd::arm64::FloatWidenMultiplyAdd<" + subtract + ">(s, a, b, c)";
     else
       expr = "abcd::arm64::FloatFusedMultiplyAdd<" + to_string(element) + ", " +
@@ -587,13 +590,16 @@ string PackedExpression(const Operation& op) {
                    (op.unsigned_integer ? ", true" : ", false");
       inputs = reg(op.left) + (third ? ", " + reg(op.extra) : "");
       break;
+    case native::LanePattern::kWidenInterleaved:
     case native::LanePattern::kWidenRight:
     case native::LanePattern::kWiden:
       helper = "WidenLanes";
       parameters = to_string(op.input_element_bits) +
                    (fused || op.unsigned_integer ? ", true" : ", false") +
                    (op.upper_half ? ", true" : ", false");
-      if (op.lane_pattern == native::LanePattern::kWidenRight)
+      if (op.lane_pattern == native::LanePattern::kWidenInterleaved)
+        parameters += ", false, " + to_string(op.bits) + ", true";
+      else if (op.lane_pattern == native::LanePattern::kWidenRight)
         parameters += ", true";
       else if (op.bits != 128)
         parameters += ", false, " + to_string(op.bits);

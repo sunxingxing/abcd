@@ -395,14 +395,19 @@ def check_mixed_conversions(rows):
                 ("mixed conversion alias or gate", name))
 
 
-def check_bfloat_conversions(rows):
+def check_bfloat(rows):
     forms = {"BFCVT_BS_floatdp1": (0x1e634020,),
              "BFCVTN_asimdmisc_4S": (0x0ea16820, 0x4ea16820)}
+    forms["BFMLAL_asimdsame2_F_"] = (0x2ec2fc20, 0x6ec2fc20)
+    forms["BFMLAL_asimdelem_F"] = tuple(
+        base | high | low for base in (0x0fc2f020, 0x4fc2f020)
+        for high in (0, 0x800) for low in (0, 0x100000, 0x200000, 0x300000))
     expected = {name for name, row in rows.items()
-                if row["features"] == "FEAT_BF16" and name.startswith("BFCVT")}
-    require(expected == set(forms), ("BF16 conversion inventory", expected))
+                if row["features"] == "FEAT_BF16" and name.startswith(("BFCVT", "BFMLAL"))}
+    require(expected == set(forms), ("BF16 conversion and product inventory", expected))
     for name, bases in forms.items():
-        required = {base | dst for base in bases for dst in (0, 1)}
+        destinations = (0, 1) if name.startswith("BFCVT") else (0, 1, 2)
+        required = {base | dst for base in bases for dst in destinations}
         for probe in rows[name].get("probes", []):
             word = probe["word"]
             require(word in required and probe["oracle"] == "qemu" and
@@ -570,7 +575,7 @@ if __name__ == "__main__":
             check_floating_atomics(rows)
             check_packed_lookup(rows)
             check_absolute_extrema(rows)
-            check_bfloat_conversions(rows)
+            check_bfloat(rows)
             check_atomic_pairs(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)

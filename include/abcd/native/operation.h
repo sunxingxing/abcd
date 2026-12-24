@@ -187,6 +187,7 @@ enum class Op {
   kFloatRound,
   kFloatConvert,
   kBFloatConvert,
+  kBFloatMultiplyAdd,
   kIntegerToFloat,
   kFloatToInteger,
   kFloatToInt32Modulo,
@@ -222,6 +223,7 @@ enum class LanePattern : std::uint8_t {
   kTreeReduction,
   kWiden,
   kWidenRight,
+  kWidenInterleaved,  // upper_half selects odd lanes, otherwise even.
   kWidenPairs,
   kNarrowHigh
 };
