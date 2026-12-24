@@ -95,7 +95,6 @@ std::optional<Failure> DecodeFlow(
       }
       point.target = delta < 0 ? i - static_cast<std::size_t>(-delta)
                                : i + static_cast<std::size_t>(delta);
-      graph[point.target].label = true;
 
       mark(point.target);
       work.push_back(point.target);

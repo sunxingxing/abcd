@@ -98,6 +98,27 @@ def compare_integer_execution():
         "ccmp x0, x1, #0, gt\nccmp x0, #7, #0, gt\nccmp x1, #3, #0, eq\nadc x0, x0, x1",
         "ccmn x0, #0, #13, ne\ncsel x0, x1, x0, mi",
     ])
+    # Verify the selected layout as well as its executable effects. Every
+    # loop has a bounded input in the assembly itself.
+    layouts = [
+        ("cbz x0,1f\nadd x0,x0,x1\n1: nop", ("if (",), ("goto ", "block_")),
+        ("b.eq 1f\nadd x0,x0,#3\nb 2f\n1: sub x0,x0,#7\n2: nop",
+         ("} else {",), ("goto ",)),
+        ("tbz x0,#3,1f\ncbz x1,1f\nsub x0,x0,x1\n1: nop",
+         ("    if (",), ("goto ",)),
+        ("mov x1,#3\n1: add x0,x0,#1\nsub x1,x1,#1\ncbnz x1,1b",
+         ("do {", "} while ("), ("goto ",)),
+        ("mov x1,#4\n1: tbz x0,#0,2f\nadd x0,x0,#3\nb 3f\n2: sub x0,x0,#1\n3: subs x1,x1,#1\nb.ne 1b",
+         ("do {", "} else {", "} while ("), ("goto ",)),
+        ("mov x1,#3\n1: cbz x0,2f\nsub x0,x0,#1\nsub x1,x1,#1\ncbnz x1,1b\n2: nop",
+         ("do {", "goto block_"), ()),
+        ("mov x1,#3\ncbz x0,2f\n1: add x0,x0,#1\n2: sub x1,x1,#1\ncbnz x1,1b",
+         ("goto block_",), ("do {",)),
+        ("b 1f\n1: add x0,x0,x1", (), ("goto ", "block_")),
+        ("b.eq 1f\nret\n1: add x0,x0,#1", ("if (",), ("goto ",)),
+    ]
+    first_layout = len(forms)
+    forms.extend(body for body,_,_ in layouts)
     base_count = len(forms)
     for reg in ("w", "x"):
         for op in ("abs", "ctz", "cnt"):
@@ -121,6 +142,10 @@ def compare_integer_execution():
     assert not (root/"invalid-profile").exists()
     rows = export("integer.o", "integer-output", profile="arm64+cssc")
     assert [r["symbol"] for r in rows] == [f"probe{i}" for i in range(len(forms))]
+    for index,(body,required,excluded) in enumerate(layouts, first_layout):
+        source = (root/"integer-output"/rows[index]["source"]).read_text()
+        assert all(token in source for token in required), (body,source)
+        assert all(token not in source for token in excluded), (body,source)
     # The freestanding harness sets NZCV immediately before each call.
     setup = [".text", ".global _start", "_start:", "adr x20,results"]
     for i in range(len(forms)):
