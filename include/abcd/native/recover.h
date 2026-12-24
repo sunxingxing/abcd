@@ -328,7 +328,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       }
       if (op.ReadsMemory()) layout.addresses.reads |= bit;
       if (op.WritesMemory()) layout.addresses.writes |= bit;
-      if (op.memory.Indexed() || use.index.width) layout.addresses.indexed |= bit;
+      if ((op.memory.Indexed() && !use.folded_offset) || use.index.width)
+        layout.addresses.indexed |= bit;
     }
   }
   if (distinct_offsets && layout.addresses.Registers())

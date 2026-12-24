@@ -79,14 +79,14 @@ void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
   std::uint32_t seen = 0;
   std::vector<Access> accesses;
   auto observe = [&](const Operation& op, unsigned base, std::uint64_t delta,
-                     artifact::AddressIndex term) {
+                     artifact::AddressIndex term, bool folded_offset) {
     if (base >= terms.size()) return;
     const auto bit = std::uint32_t{1} << base;
     if (!(eligible & bit)) return;
     const auto& memory = op.memory;
     // Keep one coordinate system per origin. Missing physical indices and
     // mixed terms cannot be treated as a displacement of the same element.
-    if ((memory.Indexed() && !term.width) ||
+    if ((memory.Indexed() && !folded_offset && !term.width) ||
         (term.width && (term.input >= 32 ||
                         !(layout.index_inputs & (std::uint32_t{1} << term.input)))) ||
         ((seen & bit) && terms[base] != term)) {
@@ -111,12 +111,13 @@ void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
   };
   if (derived) {
     for (const auto& use : layout.address_uses)
-      observe(*graph[use.site].operation, use.input, use.displacement, use.index);
+      observe(*graph[use.site].operation, use.input, use.displacement, use.index,
+              use.folded_offset);
   } else {
     for (const auto& point : graph)
       if (const auto& op = point.operation;
           op && op->AccessesMemory() && op->ReadsAddressBase())
-        observe(*op, op->left, 0, {});
+        observe(*op, op->left, 0, {}, false);
   }
   if (accesses.size() < 2 || !eligible) return;
   std::ranges::sort(accesses, {}, [](const Access& use) {

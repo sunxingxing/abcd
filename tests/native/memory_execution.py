@@ -456,8 +456,11 @@ def execute():
     # X8 is outside the argument set. Only a direct access may retain
     # the X3 name, because the current X8 still provides the index.
     cli.assemble("outside", cli.function("direct", "ldr x0,[x3,x8]\nret") +
-                 cli.function("split", "add x9,x3,x8\nldr x0,[x9]\nret"))
-    direct, split = cli.export("outside.o", "outside-out")
+                 cli.function("split", "add x9,x3,x8\nldr x0,[x9]\nret") +
+                 cli.function("combined", "add x9,x3,x8,lsl #3\nmov x10,#8\nldr x0,[x9,x10]\nret"))
+    direct, split, combined = cli.export("outside.o", "outside-out")
+    assert "address_inputs" not in combined and "indexed_accesses" not in combined, combined
+    assert "load_le<64>(s.x9 + s.x10," in (root/"outside-out"/combined["source"]).read_text()
     assert direct["address_inputs"] == [
         dict(register=3, read=True, write=False, indexed=True)], direct
     assert "address3 + s.x8" in (root/"outside-out"/direct["source"]).read_text()
@@ -516,6 +519,10 @@ def execute():
         ("add x8,x3,x2,lsl #3\nadd x8,x8,x2,lsl #3\nstr x0,[x8]", 1, None),
     ]
     indexed.extend([
+        ("add x8,x3,x2,lsl #3\nmov x9,#1\nstr x0,[x8,x9,lsl #3]",
+         0, (8, 8, 64, False, False, 8)),
+        ("add x8,x3,x2,lsl #3\nmov w9,#-1\nstr x0,[x8,w9,sxtw #3]",
+         1, (8, -8, 64, False, False, 8)),
         ("mov x9,#1\nadd x8,x3,x2,lsl #3\nadd x8,x8,x9,lsl #3\nstr x0,[x8]",
          0, (12, 8, 64, False, False, 8)),
         ("mov x9,#8\nadd x8,x3,x2,lsl #3\nsub x8,x8,x9\nstr x0,[x8]",
@@ -564,6 +571,25 @@ def execute():
         bodies.append(f"ldtrs{suffix} {reg}0,[x3,#7]")
     # Static offsets are relative to a proven entry, even if the machine
     # registers agree at runtime. All accesses execute in the original order.
+    shared_index = len(bodies)
+    bodies.append("sub sp,sp,#16\nmov x8,sp\nmov x9,#1\nstr x0,[x8,x9,lsl #3]\n"
+                  "ldr x1,[x3,x9,lsl #3]\nldr x2,[x8,#8]\nadd sp,sp,#16")
+    folded_start = len(bodies)
+    bodies.extend([
+        "mov x9,#2\nstr w1,[x3,x9,lsl #2]\nldr x1,[x3,xzr]\nldr w0,[x3,#8]",
+        "mov w9,#-1\nadd x8,x3,#12\nstr w1,[x8,w9,sxtw #2]\nldr x1,[x3]\nldr w0,[x3,#8]",
+        "mov x9,#8\nstr w1,[x3,x9]\nldr x1,[x3]\nldr w9,[x3,x9]",
+        "cbz x0,1f\nmov x9,#2\nb 2f\n1: mov x9,#2\n2: str w1,[x3,w9,uxtw #2]\n"
+        "ldr x1,[x3]\nldr w0,[x3,#8]",
+    ])
+    dynamic_start = len(bodies)
+    bodies.extend([
+        "cbz x0,1f\nmov x9,#2\nb 2f\n1: mov x9,#3\n2: str w1,[x3,x9,lsl #2]\n"
+        "ldr x1,[x3]\nldr w0,[x3,#8]",
+        "mov x9,#2\n1: str w1,[x3,x9,lsl #2]\nsub x9,x9,#1\ncbnz x9,1b\n"
+        "ldr x1,[x3]\nldr w0,[x3,#8]",
+        "add x8,x3,x2,lsl #3\nstr w1,[x8,x2,lsl #2]\nldr w0,[x8,#4]",
+    ])
     field_start = len(bodies)
     bodies.extend([
         "str w1,[x3,#8]\nldr x1,[x3]\nldr w0,[x3,#8]",
@@ -623,7 +649,7 @@ def execute():
     cli.assemble("memory", program,"armv8.5-a+fp16")
     rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse+sb+fp16")
     off = cli.export("memory.o", "memory-no-lse", 3, profile="arm64+lor+rcpc2+sb+fp16")
-    for row in rows[unprivileged:field_start]:
+    for row in rows[unprivileged:shared_index]:
         text = (root/"memory-out"/row["source"]).read_text()
         assert "_unprivileged_le<" in text and ", false, true)" in text, text
     assert len(off) == len(bodies)
@@ -649,6 +675,18 @@ def execute():
     def field(offset, bits, stores=0):
         return dict(base_register=3, displacement=offset, bits=bits,
                     loads=1, stores=stores)
+    shared = check_slots(shared_index, [slot(-8,64)])
+    assert "load_le<64>(address3 + 8ull," in shared, shared
+    for i in range(folded_start, dynamic_start):
+        row = rows[i]
+        assert row.get("address_fields") == [field(0,64),field(8,32,1)], row
+        assert "indexed_accesses" not in row and not row["address_inputs"][0]["indexed"], row
+        text = check_slots(i, [])
+        assert text.count("field3_at_8_address") == 3, text
+    for i in range(dynamic_start, field_start):
+        text = check_slots(i, [])
+        assert "address_fields" not in rows[i], rows[i]
+        assert "store_le<32>(" + ("s.x8 + " if i == field_start-1 else "address3 + ") in text, text
     for i in range(field_start, element_start):
         row = rows[i]
         text = (root/"memory-out"/row["source"]).read_text()
