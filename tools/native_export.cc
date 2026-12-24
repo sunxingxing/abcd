@@ -137,6 +137,20 @@ std::optional<int> TryNative(const corpus::AbcFile& file,
               return fail("write_source");
             row["source"] = path;
             row["instructions"] = source->instructions;
+            const auto& scalar = source->scalar;
+            if (scalar.result_bits) {
+              auto inputs = Json::array();
+              for (unsigned id = 0; id < 32; ++id) {
+                const auto bit = std::uint32_t{1} << id;
+                if (scalar.inputs & bit)
+                  inputs.push_back({{"register", id},
+                                    {"bits", scalar.wide_inputs & bit ? 64 : 32}});
+              }
+              row["scalar_projection"] = {
+                  {"inputs", std::move(inputs)},
+                  {"result_register", scalar.result_register},
+                  {"result_bits", scalar.result_bits}};
+            }
             if (source->cleanup_calls) {
               row["cleanup_calls"] = source->cleanup_calls;
               row["unwind_contract"] = "phase2_resume_v1";

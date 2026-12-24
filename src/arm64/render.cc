@@ -941,7 +941,8 @@ string ConditionalCompare(const Operation& o, const string& compare) {
 }
 string Assignment(const Operation& o, const native::StructuredFunction& function,
                   std::size_t index) {
-  const auto& bindings = function.layout.scalars;
+  const auto& bindings = function.layout.scalars.bindings;
+  const auto& scalar = function.layout.scalars.interface_facts;
   const auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
   if (o.op == Op::kReadFlags)
     return Reg(o.dst, 64) +
@@ -964,9 +965,20 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
            Reg(o.left, 32) + ");";
   auto operand = [&](unsigned id, native::Extension extension,
                      std::uint32_t definition) {
-    auto value = definition ? "value" + to_string(definition) : Reg(id, o.bits);
-    if (definition && function.graph[definition - 1].operation->bits != o.bits)
-      value = (o.bits == 32 ? "u32(" : "u64(") + value + ")";
+    string value;
+    if (definition) {
+      value = "value" + to_string(definition);
+      if (function.graph[definition - 1].operation->bits != o.bits)
+        value = (o.bits == 32 ? "u32(" : "u64(") + value + ")";
+    } else if (scalar.result_bits && o.op != Op::kConstant &&
+               id != kRegisters.zero) {
+      value = "input" + to_string(id);
+      const bool wide = scalar.wide_inputs & (std::uint32_t{1} << id);
+      if (wide != (o.bits == 64))
+        value = (wide ? "u32(" : "u64(") + value + ")";
+    } else {
+      value = Reg(id, o.bits);
+    }
     if (!extension.width) return value;
     return Transfer(o.bits, {0, 0, extension.width}, extension.sign,
                     std::move(value));
@@ -1010,6 +1022,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   if (binding.local)
     return string(o.bits == 32 ? "const u32 " : "const u64 ") + "value" +
            to_string(index + 1) + " = " + value + ";";
+  if (scalar.result_bits) return "return " + value + ";";
   string result;
   // Flags use the old operands, even if the destination aliases an input.
   if (o.flags) {
@@ -1028,6 +1041,35 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   return result;
 }
 }  // namespace
+
+void DefineFunction(Source& source, std::size_t index) {
+  const auto& scalar = source.scalar;
+  const auto suffix = to_string(index);
+  const auto adapter = "void function_" + suffix + "(RegisterState& s) {\n";
+  if (!scalar.result_bits) {
+    source.text = "// Unsigned register-state semantics.\n" + adapter +
+                  source.text + "}\n";
+    return;
+  }
+  string parameters, arguments;
+  for (unsigned id = 0; id < kRegisters.size; ++id) {
+    const auto bit = std::uint32_t{1} << id;
+    if (!(scalar.inputs & bit)) continue;
+    if (!parameters.empty()) {
+      parameters += ", ";
+      arguments += ", ";
+    }
+    const bool wide = scalar.wide_inputs & bit;
+    parameters += (wide ? "u64 input" : "u32 input") + to_string(id);
+    arguments += Reg(id, wide ? 64 : 32);
+  }
+  const auto name = "scalar_" + suffix;
+  source.text = string("// Observed integer inputs and result, unsigned bit patterns.\n") +
+                (scalar.result_bits == 32 ? "static u32 " : "static u64 ") +
+                name + "(" + parameters + ") {\n" + source.text + "}\n" +
+                adapter + "  " + Reg(scalar.result_register, 64) + " = " +
+                name + "(" + arguments + ");\n}\n";
+}
 
 native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
@@ -1051,8 +1093,8 @@ native::Result Render(const native::StructuredFunction& function) {
       lines.remove_prefix(newline + 1);
     }
   };
-  for (std::size_t i = 0; i < plan.scalars.size(); ++i) {
-    const auto name = plan.scalars[i].destination;
+  for (std::size_t i = 0; i < plan.scalars.bindings.size(); ++i) {
+    const auto name = plan.scalars.bindings[i].destination;
     if (name != i + 1) continue;
     emit(string(graph[i].operation->bits == 32 ? "  u32 " : "  u64 ") +
          "value" + to_string(name) + ";\n");
@@ -1083,7 +1125,8 @@ native::Result Render(const native::StructuredFunction& function) {
     while (i == end) {
       if (range == plan.ranges.size())
         return Source{std::move(body), count,
-                      cleanups ? cleanups->edges.size() : 0};
+                      cleanups ? cleanups->edges.size() : 0,
+                      plan.scalars.interface_facts};
       const auto& part = plan.ranges[range++];
       if (part.kind == native::LayoutRange::Kind::kBlock) {
         i = part.first;
@@ -1228,7 +1271,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kReturn) {
-      emit("  return;\n");
+      if (!plan.scalars.interface_facts.result_bits) emit("  return;\n");
       continue;
     }
     if (o.Barrier()) {

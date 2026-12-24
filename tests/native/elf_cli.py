@@ -370,11 +370,11 @@ def compare_integer_execution():
     # final architectural state even when both operands alias a destination.
     layouts.extend([
         ("add w0,w0,w1\nadd x0,x0,x0",
-         ("const u32 value1 = ", "s.x0 = u64(value1) + u64(value1);"), ("s.x0 = u32(",)),
+         ("const u32 value1 = input0 + input1;", "return u64(value1) + u64(value1);"), ("s.x0 = u32(",)),
         ("add x1,x0,x1\neor w0,w1,w0\nsub x1,x1,x0",
          ("const u64 value1 = ", "u32(value1)", "s.x1 = value1 - s.x0;"), ()),
         ("add x0,x0,#1\neor x0,x0,x1\nsub w0,w0,#1",
-         ("const u64 value1 = ", "const u64 value2 = value1 ^ s.x1;", "u32(value2)"), ()),
+         ("const u64 value1 = ", "const u64 value2 = value1 ^ input1;", "u32(value2)"), ()),
         ("add x0,x0,#1\nadds x0,x0,x1", ("add_flags(",), ("const u64 value",)),
         ("add x0,x0,#1\ncbz x1,1f\nsub x0,x0,#2\n1: nop", ("s.x0 = ",), ("const u64 value",)),
         ("add x0,x0,#1\nmov x0,#5", ("s.x0 = ",), ("const u64 value",)),
@@ -397,6 +397,16 @@ def compare_integer_execution():
          ("s.x0 = s.x0 + ",), ("u64 value",)),
         ("mov x1,#3\nadd x0,x0,#1\n1: eor x0,x0,x1\nsub x1,x1,#1\ncbnz x1,1b\nadd x0,x0,#2",
          ("u64 value2;", "value2 = value2 ^ s.x1;", "s.x0 = value2 + "), ()),
+    ])
+    layouts.extend([
+        ("add w0,w0,w1\neor x0,x0,x1",
+         ("(u32 input0, u64 input1)", "input0 + u32(input1);",
+          "return u64(value1) ^ input1;"), ()),
+        ("add x0,x0,x1\neor w0,w0,w1",
+         ("static u32 scalar_", "(u64 input0, u64 input1)",
+          "return u32(value1) ^ u32(input1);"), ()),
+        ("mov w0,#42", ("static u32 scalar_", "return 42u;"), ("input0",)),
+        ("add x0,x1,#1", ("(u64 input1)", "return input1 + 1ull;"), ("input0",)),
     ])
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
@@ -448,6 +458,22 @@ def compare_integer_execution():
     assert not (root/"invalid-profile").exists()
     rows = export("integer.o", "integer-output", profile="arm64+flagm2+cssc+crc")
     assert [r["symbol"] for r in rows] == [f"probe{i}" for i in range(len(forms))]
+    projections = {
+        "add w0,w0,w1\neor x0,x0,x1": ([(0,32),(1,64)],64),
+        "add x0,x0,x1\neor w0,w0,w1": ([(0,64),(1,64)],32),
+        "mov w0,#42": ([],32),
+        "add x0,x1,#1": ([(1,64)],64),
+        "add x0,x0,w1,sxtw #4": ([(0,64),(1,32)],64),
+    }
+    for body, (inputs, bits) in projections.items():
+        row = rows[forms.index(body)]
+        assert row.get("scalar_projection") == {
+            "inputs": [{"register": reg, "bits": width} for reg, width in inputs],
+            "result_register": 0, "result_bits": bits,
+        }, (body, row)
+    for body in ("add x0,x0,#1\nadds x0,x0,x1", "add x1,x0,x1\neor w0,w1,w0\nsub x1,x1,x0"):
+        assert "scalar_projection" not in rows[forms.index(body)]
+    print("Scalar projections:", sum("scalar_projection" in r for r in rows), "of", len(rows))
     for index,(body,required,excluded) in enumerate(layouts, first_layout):
         source = (root/"integer-output"/rows[index]["source"]).read_text()
         assert all(token in source for token in required), (body,source)

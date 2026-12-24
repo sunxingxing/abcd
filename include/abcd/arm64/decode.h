@@ -7,6 +7,7 @@ namespace abcd::arm64 {
 inline constexpr native::RegisterRoles kRegisters{30, 18, 19, 29, 31, 32, 29};
 static_assert(kRegisters.Valid());
 native::Result Render(const native::StructuredFunction& function);
+void DefineFunction(native::Source& source, std::size_t index);
 struct Features {
   bool cssc = false;
   bool flagm = false;

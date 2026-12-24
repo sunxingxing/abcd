@@ -64,13 +64,18 @@ struct ScalarBinding {
   std::uint32_t destination = 0;
   bool local = false;
 };
-std::vector<ScalarBinding> PlanScalarLocals(std::span<const Point> graph,
-                                           const RegisterRoles& roles);
+struct ScalarPlan {
+  std::vector<ScalarBinding> bindings;
+  artifact::ScalarInterface interface_facts{};
+};
+ScalarPlan PlanScalarLocals(std::span<const Point> graph,
+                            const RegisterRoles& roles,
+                            ScalarConvention convention);
 
 struct ControlLayout {
   std::vector<LayoutPoint> points;
   std::vector<LayoutRange> ranges;
-  std::vector<ScalarBinding> scalars;
+  ScalarPlan scalars;
 };
 // A protected call owns an exceptional edge, not another normal successor.
 // Calls sharing a landing address borrow one decoded cleanup body.

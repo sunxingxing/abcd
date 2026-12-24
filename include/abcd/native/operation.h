@@ -531,6 +531,10 @@ struct Decoder {
     return invoke(word, at, features);
   }
 };
+struct ScalarConvention {
+  std::uint32_t inputs;
+  unsigned result;
+};
 struct RegisterRoles {
   unsigned link, platform, first_preserved, last_preserved, zero, size, frame;
   constexpr bool Valid() const {

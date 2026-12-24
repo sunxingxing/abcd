@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -22,10 +23,17 @@ struct Failure {
   std::string_view reason;  // Static diagnostic key.
   Stage stage = Stage::kDecode;
 };
+// A proven register-to-result computation, not a source-language prototype.
+// Sparse input numbers are ABI slots. Unobserved arguments remain unknown.
+struct ScalarInterface {
+  std::uint32_t inputs = 0, wide_inputs = 0;
+  unsigned result_register = 0, result_bits = 0;
+};
 struct Source {
   std::string text;
   std::size_t instructions;
   std::size_t cleanup_calls = 0;
+  ScalarInterface scalar{};
 };
 using Result = std::variant<Source, Failure>;
 struct Description {

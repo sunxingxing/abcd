@@ -11,7 +11,7 @@
 
 namespace abcd::artifact {
 namespace {
-template <class Policy>
+template <class Policy, auto DefineFunction>
 class NativeBackend final : public Backend {
  public:
   NativeBackend(const Image& image, Description description,
@@ -30,11 +30,8 @@ class NativeBackend final : public Backend {
                      native::detail::Solve<Policy>);
     });
     auto result = calls_->Recover(index);
-    if (auto* source = std::get_if<Source>(&result)) {
-      source->text = "// Unsigned register-state semantics.\nvoid function_" +
-                     std::to_string(index) + "(RegisterState& s) {\n" +
-                     source->text + "}\n";
-    }
+    if (auto* source = std::get_if<Source>(&result))
+      DefineFunction(*source, index);
     return result;
   }
 
@@ -69,7 +66,7 @@ class ElfFactory final : public FrontendFactory {
     if (!object.code_windows.empty())
       object.image.functions = native::DiscoverFunctions(
           object.code_windows, object.entry, target, model);
-    const NativeBackend<abi::Aapcs64> backend(
+    const NativeBackend<abi::Aapcs64, arm64::DefineFunction> backend(
         object.image,
         {Format(), "arm64",
          object.code_windows.empty() ? "sized_function_symbols"
