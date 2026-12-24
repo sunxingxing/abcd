@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Generate and link all ELF inputs locally. Never load system objects as fixtures."""
 import json
+import operator
 from pathlib import Path
 import shutil
 import struct
@@ -32,6 +33,69 @@ def export(path, output, rc=0, profile=None):
     manifest = json.loads((root / output / "manifest.json").read_text())
     assert result["written"] == sum("source" in row for row in manifest["entries"])
     return manifest["entries"]
+
+
+def compare_operand_branches():
+    # Independent source-level oracle. Do not recode the immediate aliases
+    # or exchange source registers as the assembler does.
+    relations = dict(eq=operator.eq, ne=operator.ne, gt=operator.gt,
+                     ge=operator.ge, lt=operator.lt, le=operator.le,
+                     hi=operator.gt, hs=operator.ge, lo=operator.lt, ls=operator.le)
+    cases = []
+    for width,prefix in ((8,"cbb"),(16,"cbh"),(32,"cb"),(64,"cb")):
+        reg = "x" if width == 64 else "w"
+        for name in relations:
+            operands = [(reg+"1",None),(reg+"zr",0)]
+            if width >= 32:
+                limits = (1,64) if name in ("ge","hs") else (
+                    (-1,62) if name in ("le","ls") else (0,63))
+                operands.extend(("#"+str(n),n) for n in (*limits,31))
+            for operand,value in operands:
+                cases.append((f"{prefix}{name} {reg}0,{operand},1f",width,name,value))
+    code = "".join(function(f"direct{i}", text+"\nmov x0,#0\nret\n1: mov x0,#1\nret")
+                   for i,(text,*_) in enumerate(cases))
+    assemble("direct",code,"armv9.6-a")
+    off = export("direct.o","direct-off",3,profile="arm64+hbc")
+    assert len(off)==len(cases) and all(r.get("refused")=="requires_cmpbr" for r in off)
+    rows = export("direct.o","direct-on",profile="arm64+cmpbr")
+    assert [r["symbol"] for r in rows] == [f"direct{i}" for i in range(len(cases))]
+    inputs = sorted({0,1,30,31,32,62,63,64,65,0x8000000080008080,
+                     *(2**n+d for n in (7,8,15,16,31,32,63) for d in (-1,0,1)),
+                     2**64-1})
+    cpp = """#include <cstdio>
+using u32=unsigned;
+using u64=unsigned long long;
+struct RegisterState { u64 x0,x1; bool n,z,c,v; };
+"""
+    cpp += "\n".join((root/"direct-on"/row["source"]).read_text() for row in rows)
+    cpp += "\nint main(){void (*cases[])(RegisterState&)={"+",".join(r["id"] for r in rows)+"};\n"
+    cpp += "const u64 inputs[]={"+",".join(str(x)+"ull" for x in inputs)+"};\n"
+    cpp += """for(auto run:cases) for(auto a:inputs) for(auto b:inputs) {
+    unsigned f=(a^b)&15;
+    RegisterState s{a,b,bool(f&8),bool(f&4),bool(f&2),bool(f&1)};
+    run(s);
+    if(s.x0>1 || s.x1!=b || (s.n*8+s.z*4+s.c*2+s.v)!=f) return 1;
+    std::putchar(int(s.x0));
+    }}
+"""
+    (root/"direct.cc").write_text(cpp)
+    call("ccache",sys.argv[2],"-std=c++20","-O2","-c","direct.cc","-o","direct-host.o")
+    call(sys.argv[2],"direct-host.o","-o","direct-host")
+    actual = subprocess.check_output([root/"direct-host"],cwd=root)
+    count = 0
+    for text,width,name,value in cases:
+        def narrow(n):
+            n %= 1 << width
+            if name in ("gt","ge","lt","le") and n >= 1 << (width-1):
+                n -= 1 << width
+            return n
+        for a in inputs:
+            for b in inputs:
+                expected = relations[name](narrow(a), narrow(b) if value is None else value)
+                assert actual[count] == expected, (text,a,b,expected)
+                count += 1
+    assert count == len(actual)
+    print("Compare branches:",len(cases),"forms,",count,"integer model comparisons")
 
 
 def compare_integer_execution():
@@ -442,7 +506,15 @@ def check():
     branch_reference = [(root/"regular-out"/r["source"]).read_bytes() for r in regular]
     assert len(branch_reference)==16
     (root/"consistent.S").write_text(branches("bc"))
+    (root/"branch_ops.S").write_text(function("branch_ops",
+        "cbbge w0,w1,1f\ncbhhi w0,w1,1f\ncblt x0,#63,1f\n1: ret"))
     for index, arch in enumerate(versions):
+        enabled = arch in ("armv9.6-a","armv9.7-a")
+        call("ccache","aarch64-linux-gnu-gcc","-Wa,-march="+arch,
+             "-c","branch_ops.S","-o","branch_ops.o",code=0 if enabled else 1)
+        if enabled:
+            [entry] = export("branch_ops.o",f"branch-ops-{index}",profile="arm64+cmpbr")
+            assert "source" in entry
         supports_hbc = arch in ("armv8.8-a","armv8.9-a") or arch.startswith("armv9.") and arch not in ("armv9.1-a","armv9.2-a")
         call("ccache","aarch64-linux-gnu-gcc","-Wa,-march="+arch,
              "-c","consistent.S","-o","consistent.o",code=0 if supports_hbc else 1)
@@ -549,7 +621,7 @@ def check():
                     previous = "arm64+rcpc" if suffix=="rcpc2" else "arm64"
                     [off]=export("flags.o",name+"-"+suffix+"-off",3,profile=previous)
                     assert off["refused"]=="requires_"+suffix
-    print("Base, PMULL, RDM, FCMA, JSCVT, FP16FML, DotProd, I8MM, CRC, FP16, CSSC, FlagM, FlagM2, SB, HBC, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
+    print("Base, CMPBR, PMULL, RDM, FCMA, JSCVT, FP16FML, DotProd, I8MM, CRC, FP16, CSSC, FlagM, FlagM2, SB, HBC, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
     assemble("start", """.text
 .global _start
 _start:
@@ -643,5 +715,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         check()
+        compare_operand_branches()
         if sys.byteorder == 'little':
             compare_integer_execution()

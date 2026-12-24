@@ -116,6 +116,7 @@ enum class Op {
   kNonzero,
   kBitClear,
   kBitSet,
+  kCompareBranch,
   kConditional,
   kSelect,
   kSelectIncrement,
@@ -215,6 +216,13 @@ enum class RegisterView : std::uint8_t {
   kVectorLow,
   kVectorHigh,
   kVectorFull
+};
+enum class IntegerRelation : std::uint8_t {
+  kEqual,
+  kNotEqual,
+  kGreater,
+  kGreaterEqual,
+  kLess
 };
 enum class Shift { kLeft, kRight, kArithmetic, kRotate };
 // Width is nonzero for field operations. Both ranges fit the operand width.
@@ -356,6 +364,7 @@ struct Operation {
   unsigned distance = 0;
   std::int64_t displacement = 0;
   unsigned condition = 0;
+  IntegerRelation relation = IntegerRelation::kEqual;
   std::uint8_t fallback_flags =
       0;  // Conditional compare, N Z C V in bits 3..0.
   // Memory operands: left is the base, dst and memory.second are transfer
@@ -380,6 +389,28 @@ struct Operation {
   BitField field{};
   Extension left_extension{}, right_extension{};
 };
+constexpr ir::NormalPath LocalPath(Op op) {
+  switch (op) {
+    case Op::kReturn:
+    case Op::kTailCall:
+    case Op::kResume:
+      return ir::NormalPath::kTerminal;
+    case Op::kBranch:
+      return ir::NormalPath::kJump;
+    case Op::kZero:
+    case Op::kNonzero:
+    case Op::kBitClear:
+    case Op::kBitSet:
+    case Op::kCompareBranch:
+    case Op::kConditional:
+    case Op::kLandingIs:
+      return ir::NormalPath::kBranch;
+    default:
+      return ir::NormalPath::kFallthrough;
+  }
+}
+constexpr bool Branch(Op op) { return ir::HasTaken(LocalPath(op)); }
+
 // Borrow the operation for this query. A fault may expose a partial
 // transfer but never proves a completed register or slot write.
 struct NativePhase {
@@ -388,21 +419,8 @@ struct NativePhase {
   bool Calls() const { return op.op == Op::kCall || op.op == Op::kTailCall; }
   // Under a validated control graph and return convention. A transfer
   // remains observable even when it cannot itself produce an exception.
-  bool LocalControl() const {
-    switch (op.op) {
-      case Op::kReturn:
-      case Op::kBranch:
-      case Op::kLandingIs:
-      case Op::kZero:
-      case Op::kNonzero:
-      case Op::kBitClear:
-      case Op::kBitSet:
-      case Op::kConditional:
-        return true;
-      default:
-        return false;
-    }
-  }
+  // Tail calls and resume are terminal transfers with non-local effects.
+  bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
     if (op.AccessesMemory()) return ir::Completion::kMayFault;
     if (op.op == Op::kNop || LocalControl()) return ir::Completion::kImpossible;
@@ -514,26 +532,6 @@ struct Point {
     return original_word ? original_word : index;
   }
 };
-constexpr ir::NormalPath LocalPath(Op op) {
-  switch (op) {
-    case Op::kReturn:
-    case Op::kTailCall:
-    case Op::kResume:
-      return ir::NormalPath::kTerminal;
-    case Op::kBranch:
-      return ir::NormalPath::kJump;
-    case Op::kZero:
-    case Op::kNonzero:
-    case Op::kBitClear:
-    case Op::kBitSet:
-    case Op::kConditional:
-    case Op::kLandingIs:
-      return ir::NormalPath::kBranch;
-    default:
-      return ir::NormalPath::kFallthrough;
-  }
-}
-constexpr bool Branch(Op op) { return ir::HasTaken(LocalPath(op)); }
 struct StructuredFunction;
 struct Target {
   Decoder decode;

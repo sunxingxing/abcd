@@ -581,6 +581,31 @@ string PackedExpression(const Operation& op) {
 }
 
 string Predicate(const Operation& o) {
+  if (o.op == Op::kCompareBranch) {
+    const auto operand = [&](string value) {
+      if (o.unsigned_integer) return value;
+      // Bias the sign bit after truncating to the machine operand width.
+      const auto sign = Constant(std::uint64_t{1} << (o.bits - 1), o.bits);
+      return "(" + value + " ^ " + sign + ")";
+    };
+    const auto left = operand(ReadBits(o.left_view, o.left, o.bits));
+    const auto right =
+        operand(o.immediate ? Constant(o.value, o.bits)
+                            : ReadBits(o.left_view, o.right, o.bits));
+    using Relation = native::IntegerRelation;
+    switch (o.relation) {
+      case Relation::kEqual:
+        return left + " == " + right;
+      case Relation::kNotEqual:
+        return left + " != " + right;
+      case Relation::kGreater:
+        return left + " > " + right;
+      case Relation::kGreaterEqual:
+        return left + " >= " + right;
+      case Relation::kLess:
+        return left + " < " + right;
+    }
+  }
   if (o.op == Op::kLandingIs) return "landing == " + Constant(o.value, 64);
   if (o.op == Op::kFloatConditionalCompare || o.op == Op::kFloatSelect ||
       o.op == Op::kConditional || o.op == Op::kCompareAdd ||

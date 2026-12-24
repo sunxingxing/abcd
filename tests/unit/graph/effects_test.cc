@@ -186,6 +186,23 @@ bool CheckStackSnapshots() {
 
 bool CheckNative() {
   using native::Op;
+  for (const auto kind : {Op::kReturn, Op::kBranch, Op::kLandingIs,
+                          Op::kZero, Op::kNonzero, Op::kBitClear, Op::kBitSet,
+                          Op::kConditional, Op::kCompareBranch}) {
+    native::Operation control{};
+    control.op = kind;
+    const auto effect = native::ProjectEffects(control);
+    if (effect.abrupt != ir::Completion::kImpossible ||
+        !effect.Normal().other || effect.BeforeAbrupt().other)
+      return false;
+  }
+  for (const auto kind : {Op::kResume, Op::kTailCall}) {
+    native::Operation escape{};
+    escape.op = kind;
+    if (native::LocalPath(kind) != ir::NormalPath::kTerminal ||
+        native::ProjectEffects(escape).abrupt == ir::Completion::kImpossible)
+      return false;
+  }
   native::Operation op{};
   op.op = Op::kStore;
   op.memory.bits = 64;
