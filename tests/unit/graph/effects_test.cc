@@ -33,13 +33,45 @@ bool CheckLanguage() {
   if (effects.Normal().memory.reads != S::kModule ||
       effects.Normal().memory.writes != S::kLexical ||
       !effects.BeforeAbrupt().calls || effects.Normal().calls ||
-      effects.BeforeAbrupt().memory.writes != S::kAny ||
+      effects.BeforeAbrupt().memory.writes != S::kAny || effects.FaultAt(0) ||
       effects.abrupt != ir::Completion::kMayThrow)
     return false;
   op.normal = op.before_throw = E::kNone;
   op.exceptional = C::kAlwaysThrow;
   return analysis::ProjectEffects(op).Observable() &&
          analysis::ProjectEffects(op).abrupt == ir::Completion::kAlwaysThrow;
+}
+
+bool CheckStructures() {
+  using Layout = native::StructureLayout;
+  if (ir::MemorySequence{UINT32_MAX, 2}.At(0)) return false;
+  for (const auto layout : {Layout::kContiguous, Layout::kInterleaved,
+                            Layout::kReplicate, Layout::kLane}) {
+    for (unsigned bytes : {1u, 2u, 4u, 8u}) {
+      for (unsigned count = 1; count <= 4; ++count) {
+        native::Operation op{};
+        op.op = native::Op::kLoad;
+        op.bits = 128;
+        op.memory.layout = layout;
+        op.memory.bits = bytes * 8;
+        op.register_count = count;
+        const auto effects = native::ProjectEffects(op);
+        const auto steps =
+            count * ((layout == Layout::kLane || layout == Layout::kReplicate)
+                         ? 1
+                         : 16 / bytes);
+        if (effects.Normal().memory.sequence.Bytes() != steps * bytes ||
+            effects.FaultAt(steps))
+          return false;
+        for (unsigned i = 0; i < steps; ++i) {
+          const auto step = effects.FaultAt(i);
+          if (!step || step->offset != i * bytes || step->bytes != bytes)
+            return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 bool CheckNative() {
@@ -54,15 +86,28 @@ bool CheckNative() {
   const auto effects = native::ProjectEffects(op);
   const auto& store = effects.Normal().memory;
   if (store.Reads() || store.writes != ir::Storage::kStack ||
-      !store.exclusive || !store.conditional || store.bytes != 16 ||
+      !store.exclusive || !store.conditional || store.sequence.Bytes() != 16 ||
       store.order != ir::Ordering::kRelease ||
       effects.abrupt != ir::Completion::kMayFault ||
       !effects.BeforeAbrupt().memory.Writes())
     return false;
+  const auto single = effects.FaultAt(0);
+  if (!single || single->offset || single->bytes != 16 || effects.FaultAt(1))
+    return false;
+  op.memory.exclusive = false;
+  const auto pair = native::ProjectEffects(op);
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto step = pair.FaultAt(i);
+    if (!step || step->offset != i * 8 || step->bytes != 8) return false;
+  }
+  if (pair.FaultAt(2)) return false;
   op.op = Op::kAtomic;
   op.memory.exclusive = false;
   op.memory.action = native::AtomicAction::kCompareExchange;
   const auto update = op.DirectMemory();
+  const auto atomic = native::ProjectEffects(op).FaultAt(0);
+  if (!atomic || atomic->bytes != 16 || native::ProjectEffects(op).FaultAt(1))
+    return false;
   if (!update.Reads() || !update.Writes() || !update.atomic_update ||
       !update.conditional || op.ConditionalStore())
     return false;
@@ -70,9 +115,9 @@ bool CheckNative() {
   if (op.DirectMemory().conditional) return false;
   op.op = Op::kCall;
   const auto call = native::ProjectEffects(op);
-  if (op.AccessesMemory() || !call.Normal().calls ||
+  if (op.AccessesMemory() || call.FaultAt(0) || !call.Normal().calls ||
       call.Normal().memory.writes != ir::Storage::kAny ||
-      !call.BeforeAbrupt().calls || call.Normal().memory.bytes)
+      !call.BeforeAbrupt().calls || call.Normal().memory.sequence.Bytes())
     return false;
   op.op = Op::kDataMemoryBarrier;
   if (!native::ProjectEffects(op).Normal().barrier || op.AccessesMemory())
@@ -84,5 +129,6 @@ bool CheckNative() {
 int main() {
   if (!CheckLanguage()) return 1;
   if (!CheckNative()) return 2;
+  if (!CheckStructures()) return 3;
   return 0;
 }

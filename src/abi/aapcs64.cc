@@ -127,7 +127,8 @@ std::string_view Locate(const native::Operation& op, Offset stack, Offset delta,
        !(access.bits == 128 &&
          op.data_view == native::RegisterView::kVectorFull)))
     return "unsupported_stack_access";
-  const auto span = transfer.bytes;
+  const auto span = transfer.sequence.Bytes();
+  if (!span) return "unsupported_stack_access";
   location.start =
       access.mode == native::AddressMode::kPostIndex ? stack : adjusted;
   const auto active =

@@ -704,8 +704,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       index = "(" + index + " << " + to_string(op.distance) + ")";
     adjusted += " + " + index;
   }
-  const bool atomic = op.op == Op::kAtomic;
-  const bool load = op.ReadsMemory();
+  const auto memory = native::ProjectEffects(op).Normal().memory;
+  const bool atomic = memory.atomic_update;
+  const bool load = memory.Reads();
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   string call = atomic ? "s.atomic" : load ? "s.load" : "s.store";
@@ -732,11 +733,11 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (access.Writeback()) result += "\n  " + base + " = " + adjusted + ";";
     return result;
   }
-  if (access.exclusive) call += "_exclusive";
+  if (memory.exclusive) call += "_exclusive";
   if (access.pair) call += "_pair";
   if (access.non_temporal) call += "_non_temporal";
   using native::MemoryOrder;
-  switch (access.order) {
+  switch (memory.order) {
     case MemoryOrder::kPlain:
       break;
     case MemoryOrder::kAcquire:

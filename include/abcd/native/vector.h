@@ -198,17 +198,18 @@ void TransferStructure(Registers& registers, unsigned first, unsigned lane,
   constexpr unsigned lanes = Bits / Element;
   static_assert(Layout != StructureLayout::kNone);
   constexpr bool single = SingleElement(Layout);
-  constexpr unsigned transfers = single ? Count : Count * lanes;
+  constexpr auto sequence = StructureSequence(Layout, Bits, Element, Count);
+  static_assert(sequence.Bytes() != 0);
   using Vector = std::remove_reference_t<decltype(registers[first])>;
   std::array<Vector, Load ? Count : 0> pending{};
-  for (unsigned i = 0; i < transfers; ++i) {
+  for (unsigned i = 0; i < sequence.count; ++i) {
     const unsigned reg =
         Layout == StructureLayout::kContiguous ? i / lanes : i % Count;
     const unsigned position = single ? lane
                               : Layout == StructureLayout::kContiguous
                                   ? i % lanes
                                   : i / Count;
-    const unsigned offset = i * (Element / 8);
+    const unsigned offset = sequence.At(i)->offset;
     if constexpr (Load) {
       const auto value = access(offset);
       if constexpr (Layout == StructureLayout::kLane)
