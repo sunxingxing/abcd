@@ -51,6 +51,7 @@ def compare(all_scales=False):
             forms.append(f"{opcode} {left},{left},{right}")
         for suffix in ("", "e"):
             forms.extend([f"fcmp{suffix} {left},{right}", f"fcmp{suffix} {left},#0.0"])
+        forms.append(f"fcsel {left},{right},{right},gt")
         # Isolate the conditional comparison. NZCV and FPSR are observed
         # directly, without relying on a later select to expose the result.
         for suffix in ("", "e"):
@@ -156,6 +157,13 @@ def compare(all_scales=False):
         assert entry.get("refused") == reason, (forms[i], entry)
     rows = cli.export("floating.o", "sources", profile="arm64+fp16+frintts+jscvt")
     assert [r["symbol"] for r in rows] == [f"fp{i}" for i in range(len(forms))]
+    for body, row in zip(forms, rows):
+        if body.startswith(("fcsel ", "fccmp")):
+            source = (cli.root/"sources"/row["source"]).read_text()
+            assert "if (true)" not in source and "(true) ?" not in source, body
+            if body.startswith("fcsel "):
+                _, left, right, cond = body.split(",")
+                assert (" ? " in source) == (left != right and cond not in ("al", "nv")), body
     # The two lanes, NZCV and sticky FPSR are raw bytes, never host floats.
     setup = [".text", ".global _start", "_start:", "adr x20,results", "mov x23,#0x10", "mov x24,#0x8000000"]
     for i in range(len(forms)):

@@ -234,7 +234,7 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
       [[fallthrough]];
     case ControlForm::kConditionalBranch: {
       // AL and NV both always pass. Do not invent a fallthrough edge.
-      op.op = (w & 15) >= 14 ? Op::kBranch : Op::kConditional;
+      op.op = AlwaysHolds(w & 15) ? Op::kBranch : Op::kConditional;
       op.condition = w & 15;
       op.displacement = Relative((w >> 5) & 0x7ffff, 19);
       return op;
@@ -529,11 +529,16 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
       return op;
     }
     case IntegerForm::kCompare: {
-      op.op = (opc & 2) ? Op::kCompareSub : Op::kCompareAdd;
+      const unsigned condition = (w >> 12) & 15;
+      if (AlwaysHolds(condition)) {
+        op.op = (opc & 2) ? Op::kSub : Op::kAdd;
+      } else {
+        op.op = (opc & 2) ? Op::kCompareSub : Op::kCompareAdd;
+        op.condition = condition;
+        op.fallback_flags = w & 15;
+      }
       op.flags = true;
       op.dst = kRegisters.zero;  // Low bits are flags, never a register write.
-      op.fallback_flags = w & 15;
-      op.condition = (w >> 12) & 15;
       op.immediate = w & 0x800;
       if (op.immediate) op.value = m;
       return op;
@@ -541,8 +546,14 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
     case IntegerForm::kSelect: {
       constexpr Op selects[]{Op::kSelect, Op::kSelectIncrement,
                              Op::kSelectInvert, Op::kSelectNegate};
-      op.op = selects[((w >> 29) & 2) | ((w >> 10) & 1)];
-      op.condition = (w >> 12) & 15;
+      const auto kind = selects[((w >> 29) & 2) | ((w >> 10) & 1)];
+      const unsigned condition = (w >> 12) & 15;
+      // Use the ordinary MOV transfer so SSA and ABI inference see one
+      // source. Only plain CSEL leaves the false operand unmodified.
+      if (AlwaysHolds(condition) || (kind == Op::kSelect && n == m))
+        return Operation{Op::kOr, bits, d, kRegisters.zero, n};
+      op.op = kind;
+      op.condition = condition;
       return op;
     }
     case IntegerForm::kRegisterData:

@@ -443,6 +443,33 @@ void TestRegisterExitEdges() {
   }
 }
 
+void TestSelectInputs() {
+  constexpr Op variants[]{Op::kSelect, Op::kSelectIncrement,
+                          Op::kSelectInvert, Op::kSelectNegate};
+  for (unsigned cond = 0; cond < 16; ++cond) {
+    for (unsigned right : {1u, 2u}) {
+      for (unsigned kind = 0; kind < 4; ++kind) {
+        for (unsigned width : {0u, 1u}) {
+          const auto word = 0x1a800020u | (width << 31) | ((kind & 2) << 29) |
+                            (right << 16) | (cond << 12) | ((kind & 1) << 10);
+          auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+          CHECK(op.bits == (width ? 64u : 32u) && !op.flags && op.dst == 0);
+          if (cond >= 14 || (!kind && right == 1)) {
+            CHECK(op.op == Op::kOr && op.left == 31 && op.right == 1);
+          } else {
+            CHECK(op.op == variants[kind] && op.condition == cond);
+            CHECK(op.left == 1 && op.right == right);
+          }
+        }
+      }
+      const auto word = 0x1e200c20u | (right << 16) | (cond << 12);
+      auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+      CHECK(op.op == (cond >= 14 || right == 1 ? Op::kBitMove : Op::kFloatSelect));
+      CHECK(op.left == 1 && op.bits == 32 && !op.GeneralData());
+    }
+  }
+}
+
 void TestScalarBindings() {
   constexpr native::RegisterRoles roles{30, 18, 19, 29, 31, 32, 29};
   std::array<native::Point, 4> graph{};
@@ -1620,9 +1647,14 @@ void TestFlagEncodings() {
             auto word =
                 width | sub | 0x3a5f03e0u | immediate | (cond << 12) | fallback;
             auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
-            CHECK(op.op == (sub ? Op::kCompareSub : Op::kCompareAdd));
-            CHECK(op.flags && op.dst == 31 && op.condition == cond &&
-                  op.fallback_flags == fallback && op.left == 31);
+            CHECK(op.flags && op.dst == 31 && op.left == 31);
+            if (cond >= 14) {
+              CHECK(op.op == (sub ? Op::kSub : Op::kAdd));
+              CHECK(!op.condition && !op.fallback_flags);
+            } else {
+              CHECK(op.op == (sub ? Op::kCompareSub : Op::kCompareAdd));
+              CHECK(op.condition == cond && op.fallback_flags == fallback);
+            }
             CHECK(op.immediate == bool(immediate) &&
                   (immediate ? op.value : op.right) == 31);
             for (auto reserved : {0x10u, 0x400u})
@@ -1979,6 +2011,7 @@ int main() {
   TestSharedReturnPath();
   TestJoinOwnership();
   TestRegisterExitEdges();
+  TestSelectInputs();
   TestScalarBindings();
   TestScalarRuns();
   TestScalarInterface();

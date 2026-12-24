@@ -621,9 +621,21 @@ def compare_integer_execution():
         ("sub x0,x0,x1\nsbcs x0,x0,x1\nadd x0,x0,x1",
          ("add_carry_flags(",), ("value1", "value2", "scalar_")),
     ])
+    # The unselected operand can lie outside the ABI argument bank.
+    widths.update({
+        "csneg x0,x1,x9,nv": ([(1,64)],64),
+        "csinv w0,w1,w9,al": ([(1,32)],32),
+        "csel x0,x1,x1,lt": ([(1,64)],64),
+        "csel w0,wzr,wzr,eq": ([],32),
+        "cbz x1,1f\ncsinc x0,x1,x9,nv\nb 2f\n1: csel w0,w1,w1,lt\n2: add x0,x0,#1":
+            ([(1,64)],64),
+    })
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
     forms.extend(widths)
+    conditional_aliases = [f"{op} {reg}0,{reg}1,{reg}1,ne"
+                           for op in ("csinc", "csinv", "csneg") for reg in ("x", "w")]
+    forms.extend(conditional_aliases)
     base_count = len(forms)
     for reg in ("w", "x"):
         for op in ("abs", "ctz", "cnt"):
@@ -719,6 +731,12 @@ def compare_integer_execution():
         "cbz w1,1f\ncrc32cx w0,w1,x0\nb 2f\n1: mov w0,#1\n2: nop": ([(0,64),(1,32)],32),
     })
     projections.update(widths)
+    for reg, bits in (("w", 32), ("x", 64)):
+        for op in ("csel", "csinc", "csinv", "csneg"):
+            for cond in ("al", "nv"):
+                projections[f"{op} {reg}0,{reg}0,{reg}1,{cond}"] = ([(0,bits)],bits)
+    for body in conditional_aliases:
+        assert "scalar_projection" not in rows[forms.index(body)], body
     for op in ("lslv", "lsrv", "asrv", "rorv"):
         projections[f"{op} x0,x0,x1"] = ([(0,64),(1,32)],64)
     for body, (inputs, bits) in projections.items():
