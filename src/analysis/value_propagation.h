@@ -8,6 +8,7 @@
 #include <memory_resource>
 #include <span>
 #include "abcd/analysis/register_value_flow.h"
+#include "abcd/graph/value_dependents.h"
 #include "abcd/graph/value_flow.h"
 #include "register_value_rule.h"
 
@@ -43,15 +44,10 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
     return;
   }
   const auto count = nodes.size();
-  // Prefix sums initially name row ends. Fill backwards to recover row
-  // starts in the same storage, preserving each source's edge order.
-  std::pmr::vector<std::size_t> begin(count + 1, 0, &memory);
-  for (const auto edge : edges) ++begin[edge.source.value];
-  for (std::size_t i = 1; i <= count; ++i) begin[i] += begin[i - 1];
   struct Target { ValueNodeId value; bool exclude_hole; };
-  std::pmr::vector<Target> targets(edges.size(), {}, &memory);
-  for (auto it = edges.rbegin(); it != edges.rend(); ++it)
-    targets[--begin[it->source.value]] = {it->target, it->exclude_hole};
+  const graph::ValueDependents<Target> users(
+      count, edges, [](const auto& edge) { return edge.source.value; },
+      [](const auto& edge) { return Target{edge.target, edge.exclude_hole}; }, memory);
   std::pmr::vector<ValueNodeId> pending{&memory};
   pending.reserve(std::min(count, edges.size()));
   auto seed = [&](const auto& schedule, const auto&) {
@@ -59,7 +55,7 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
       const bool seeded = !facts[i].IsEmpty();
       work.changes += seeded;
       marked[i] = 0;
-      if (seeded && begin[i] != begin[i + 1])
+      if (seeded && users.HasUsers(i))
         schedule(ValueNodeId{static_cast<std::uint32_t>(i)});
     }
   };
@@ -69,7 +65,7 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
     if (joined == facts[target]) return false;
     facts[target] = joined;
     ++work.changes;
-    return begin[target] != begin[std::size_t(target) + 1];
+    return users.HasUsers(target);
   };
   // Incremental join propagation is essential: rescanning all inputs of a
   // high-fan-in Phi after each changed source would be quadratic. A fact
@@ -82,11 +78,10 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
     ++work.queue_visits;
     const auto source = id.value;
     const auto incoming = facts[source];
-    for (std::size_t edge = begin[source];
-         edge < begin[std::size_t(source) + 1]; ++edge) {
+    for (const auto edge : users.Users(source)) {
       ++work.edge_visits;
-      const auto target = targets[edge].value.value;
-      const auto edge_incoming = targets[edge].exclude_hole ? incoming.WithoutHole() : incoming;
+      const auto target = edge.value.value;
+      const auto edge_incoming = edge.exclude_hole ? incoming.WithoutHole() : incoming;
       ValueKinds propagated = nodes[target].kind == Kind::kArrayCursor
           ? edge_incoming.Join(ValueKinds::Number()) : edge_incoming;
       if (nodes[target].kind == Kind::kLanguageOperation ||
@@ -183,7 +178,7 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
         const auto input = facts[nodes[target].inputs[0].value];
         if (!input.IsEmpty()) propagated = SourceUnaryValue(input, propagated);
       }
-      offer(targets[edge].value, propagated);
+      offer(edge.value, propagated);
     }
   };
   graph::PropagateValues<graph::PropagationOrder::kFirstInFirstOut>(

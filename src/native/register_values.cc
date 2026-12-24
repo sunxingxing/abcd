@@ -6,6 +6,7 @@
 #include <bit>
 #include <memory_resource>
 
+#include "abcd/graph/value_dependents.h"
 #include "abcd/graph/value_flow.h"
 #include "abcd/ir/control_flow.h"
 #include "abcd/ir/value_inputs.h"
@@ -644,24 +645,36 @@ class RegisterValues {
   }
 
   void Solve() {
-    ir::UseChains users(memory_);
-    users.Reset(values_.size(), uses_.size());
-    for (Id u = 0; u < uses_.size(); ++u) users.Link(uses_[u].definition, u);
+    if (uses_.empty()) return;
+    // Keep the former head-insertion order without following scattered links.
+    const graph::ValueDependents<Id, Id, graph::OccurrenceOrder::kReverse>
+        users(
+            values_.size(), std::span<const Use>{uses_},
+            [](const Use& use) { return use.definition; },
+            [](const Use& use) { return use.consumer; }, memory_);
     std::pmr::vector<Id> pending(&memory_);
     std::pmr::vector<std::uint8_t> queued(values_.size(), 0, &memory_);
     graph::PropagateValues(
         pending,
         [&](Id id, Fact input) {
+          // Leaves still receive every contribution but never wake a user.
           return values_[id].fact.Merge(input, values_[id].flag_set,
-                                        values_[id].vector);
+                                        values_[id].vector) &&
+                 users.HasUsers(id);
         },
         [&](const auto& schedule, const auto&) {
           for (Id id = 0; id < values_.size(); ++id)
-            if (values_[id].fact.kind != Kind::kPending) schedule(id);
+            if (values_[id].fact.kind != Kind::kPending && users.HasUsers(id))
+              schedule(id);
         },
         [&](Id source, const auto& offer) {
-          for (auto u : users.Occurrences(source)) {
-            const auto consumer = uses_[u].consumer;
+          Id previous = absent;
+          for (const auto consumer : users.Users(source)) {
+            // An operation reads all operands on each evaluation. Repeated
+            // occurrences of the same source need only one wakeup. Phi
+            // contributions here carry no per-edge filter. Keep self edges.
+            if (consumer == previous && consumer != source) continue;
+            previous = consumer;
             const auto& node = values_[consumer];
             if (node.fact.kind == Kind::kUnknown) continue;
             offer(consumer,
