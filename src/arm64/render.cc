@@ -149,6 +149,10 @@ string PackedExpression(const Operation& op) {
   };
   const auto prefix = reg(op.dst) + " = abcd::native::";
   const auto shape = to_string(op.bits) + ", " + to_string(element);
+  if (op.op == Op::kPolynomialMultiply && op.input_element_bits == 64)
+    return prefix + "PolynomialProductWide<" +
+           (op.upper_half ? "true" : "false") + ">(" + reg(op.left) + ", " +
+           reg(op.right) + ");";
   if (op.op == Op::kComplexAdd || op.op == Op::kComplexMultiplyAdd) {
     const bool add = op.op == Op::kComplexAdd;
     const auto pair = op.indexed_right ? ", " + to_string(op.source_lane) : "";
@@ -442,6 +446,9 @@ string PackedExpression(const Operation& op) {
             string(third ? "c + " : "") + "abcd::native::AbsoluteDifference<" +
             to_string(op.input_element_bits ? op.input_element_bits : element) +
             (op.unsigned_integer ? ", true" : ", false") + ">(a, b)";
+        break;
+      case Op::kPolynomialMultiply:
+        expr = "abcd::native::PolynomialByteProduct(a, b)";
         break;
       case Op::kMultiply:
         expr = "a * b";

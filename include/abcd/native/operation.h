@@ -86,6 +86,7 @@ enum class Op {
   kDotProduct,
   kMatrixProduct,
   kMultiply,
+  kPolynomialMultiply,
   kBitSelect,  // extra is the mask, selecting left when set, right otherwise.
   kEqualMask,
   kTestMask,

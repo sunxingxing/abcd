@@ -512,7 +512,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kRoundingDoubleMultiply = 16384,
     kComplexArithmetic = 32768,
     kJavascriptConversion = 65536,
-    kWideningFloatMultiply = 131072
+    kWideningFloatMultiply = 131072,
+    kPolynomialMultiply64 = 262144
   };
   struct Extension {
     std::string_view name;
@@ -535,7 +536,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"rdm", kRoundingDoubleMultiply},
                                       {"fcma", kComplexArithmetic},
                                       {"jscvt", kJavascriptConversion},
-                                      {"fp16fml", kWideningFloatMultiply}};
+                                      {"fp16fml", kWideningFloatMultiply},
+                                      {"pmull", kPolynomialMultiply64}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
@@ -569,7 +571,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .rounding_double_multiply = bool(bits & kRoundingDoubleMultiply),
              .complex_arithmetic = bool(bits & kComplexArithmetic),
              .javascript_conversion = bool(bits & kJavascriptConversion),
-             .widening_float_multiply = bool(bits & kWideningFloatMultiply)});
+             .widening_float_multiply = bool(bits & kWideningFloatMultiply),
+             .polynomial_multiply_64 = bool(bits & kPolynomialMultiply64)});
       },
       mask};
 }

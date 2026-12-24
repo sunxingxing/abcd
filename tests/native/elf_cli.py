@@ -498,6 +498,18 @@ def check():
         if index == 0:
             reference_half=half_code
         assert half_code == reference_half
+        # The byte forms are baseline SIMD. The doubleword form has
+        # an independent extension gate even for the same opcode family.
+        byte_body = function("byte_product", "pmul v0.8b,v1.8b,v2.8b\npmull2 v0.8h,v0.16b,v2.16b\nret")
+        assemble("byte_product",byte_body,arch)
+        [byte_row] = export("byte_product.o",name+"-byte-product")
+        assert "source" in byte_row
+        wide_body = function("long_product", "pmull v0.1q,v1.1d,v2.1d\npmull2 v0.1q,v0.2d,v2.2d\nret")
+        assemble("long_product",wide_body,arch+"+crypto")
+        [off] = export("long_product.o",name+"-product-off",3,profile="arm64+crc")
+        assert off["refused"]=="requires_pmull"
+        [on] = export("long_product.o",name+"-product-on",profile="arm64+pmull")
+        assert "source" in on
         # On the v8 line FP16FML is not enabled by the bare architecture.
         body = function("widen", "fmlal v0.4s,v1.4h,v2.4h\nfmlsl2 v0.2s,v1.2h,v2.h[7]\nret")
         (root/"widen.S").write_text(body)
@@ -537,7 +549,7 @@ def check():
                     previous = "arm64+rcpc" if suffix=="rcpc2" else "arm64"
                     [off]=export("flags.o",name+"-"+suffix+"-off",3,profile=previous)
                     assert off["refused"]=="requires_"+suffix
-    print("Base, RDM, FCMA, JSCVT, FP16FML, DotProd, I8MM, CRC, FP16, CSSC, FlagM, FlagM2, SB, HBC, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
+    print("Base, PMULL, RDM, FCMA, JSCVT, FP16FML, DotProd, I8MM, CRC, FP16, CSSC, FlagM, FlagM2, SB, HBC, LSE, LOR, RCpc and RCpc2 feature profiles:", len(versions))
     assemble("start", """.text
 .global _start
 _start:

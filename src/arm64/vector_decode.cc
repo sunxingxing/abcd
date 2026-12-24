@@ -323,8 +323,8 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
       op.extra = dest;
       break;
     case 19:
-      if (size == 3 || alternate) return unknown;
-      op.op = Op::kMultiply;
+      if (size == 3 || (alternate && size != 0)) return unknown;
+      op.op = alternate ? Op::kPolynomialMultiply : Op::kMultiply;
       break;
     default:
       return unknown;
@@ -600,7 +600,8 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
 }
 
 // Q selects a source half, destination half or vector width by form.
-native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
+native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form,
+                          Features features) {
   const bool scalar = word & (1u << 28);
   const bool q = word & (1u << 30);
   const bool u = word & (1u << 29);
@@ -638,6 +639,14 @@ native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
     op.op = Op::kAdd;
     op.right = 0;
     op.lane_pattern = native::LanePattern::kReduction;
+    return op;
+  }
+  if (form == VectorForm::kMixedWidth && ((word >> 12) & 15) == 14) {
+    if (scalar || u || (size != 0 && size != 3)) return unknown;
+    if (size == 3 && !features.polynomial_multiply_64)
+      return native::Failure{pc, "requires_pmull"};
+    op.op = Op::kPolynomialMultiply;
+    SetWidening(op, false, q, true);
     return op;
   }
   if (size == 3) return unknown;
@@ -1080,6 +1089,6 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   if (form == VectorForm::kPackedHalf || form == VectorForm::kPacked)
     return PackedOperation(w, pc, form == VectorForm::kPackedHalf, features);
   if (form == VectorForm::kInvalid) return unknown;
-  return CrossLane(w, pc, form);
+  return CrossLane(w, pc, form, features);
 }
 }  // namespace abcd::arm64

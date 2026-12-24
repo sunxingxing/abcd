@@ -98,6 +98,30 @@ void TestScalarSaturation() {
   for (auto word : {0x9e7e0000u, 0x1e3e0000u, 0x1efe0000u, 0x1e7f0000u})
     CHECK(std::get<native::Failure>((*js)(word, 4)).reason ==
           "unknown_encoding");
+  const auto polynomial = arm64::SelectDecoder("arm64+pmull");
+  CHECK(polynomial && !arm64::SelectDecoder("arm64+pmull+pmull"));
+  for (auto q : {0u, 1u << 30}) {
+    const auto product =
+        std::get<native::Operation>(arm64::Baseline(0x2e229c20u | q, 8));
+    CHECK(product.op == Op::kPolynomialMultiply && product.element_bits == 8 &&
+          product.bits == (q ? 128u : 64u));
+    const auto bytes =
+        std::get<native::Operation>(arm64::Baseline(0x0e22e020u | q, 8));
+    CHECK(bytes.op == Op::kPolynomialMultiply && bytes.element_bits == 16 &&
+          bytes.input_element_bits == 8 && bytes.upper_half == bool(q));
+    const auto word = 0x0ee2e020u | q;
+    CHECK(std::get<native::Failure>(arm64::Baseline(word, 8)).reason ==
+          "requires_pmull");
+    const auto wide = std::get<native::Operation>((*polynomial)(word, 8));
+    CHECK(wide.op == Op::kPolynomialMultiply && wide.bits == 128 &&
+          wide.input_element_bits == 64 && wide.element_bits == 128 &&
+          wide.upper_half == bool(q) &&
+          wide.lane_pattern == native::LanePattern::kWiden);
+  }
+  for (auto word :
+       {0x0e62e020u, 0x4ea2e020u, 0x2e22e020u, 0x5e22e020u, 0x2e629c20u})
+    CHECK(std::get<native::Failure>((*polynomial)(word, 8)).reason ==
+          "unknown_encoding");
   const auto widening = arm64::SelectDecoder("arm64+fp16fml");
   CHECK(widening && !arm64::SelectDecoder("arm64+fp16fml+fp16fml"));
   const auto long_sub = std::get<native::Operation>((*widening)(0x2fbfc820, 4));
