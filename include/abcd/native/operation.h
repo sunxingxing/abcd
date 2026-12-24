@@ -318,6 +318,7 @@ struct Point {
   Fixup fixup = Fixup::kNone;
   // During discovery operation.value holds the first observed register target.
   bool target_observed = false;
+  bool overlaps_data = false;
   std::size_t leader = 0;
 };
 bool Branch(Op op);

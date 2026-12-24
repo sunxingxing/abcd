@@ -653,13 +653,28 @@ struct Parser {
         continue;
       }
       auto map = mappings.upper_bound(key);
-      if ((map != mappings.begin() &&
-           std::prev(map)->first.first == sym.section &&
-           !std::prev(map)->second) ||
-          (map != mappings.end() && map->first.first == sym.section &&
-           map->first.second < sym.offset + sym.size)) {
+      if (map != mappings.begin() &&
+          std::prev(map)->first.first == sym.section &&
+          !std::prev(map)->second) {
         refuse("mixed_mapping");
         continue;
+      }
+      // A marker applies until the next marker in this section. Clip at
+      // the symbol end and coalesce repeated data markers.
+      for (; map != mappings.end() && map->first.first == sym.section &&
+             map->first.second < sym.offset + sym.size;
+           ++map) {
+        if (map->second) continue;
+        const auto after = std::next(map);
+        const auto begin = map->first.second - sym.offset;
+        const auto end =
+            after != mappings.end() && after->first.first == sym.section
+                ? std::min(sym.size, after->first.second - sym.offset)
+                : sym.size;
+        if (!f.embedded_data.empty() && f.embedded_data.back().end == begin)
+          f.embedded_data.back().end = end;
+        else
+          f.embedded_data.push_back({begin, end});
       }
       const U32 domain = Relative() ? sym.section : 0;
       // Ordinary fixups may begin before a function and cover its first

@@ -27,7 +27,8 @@ using CodeBase =
     std::variant<std::monostate, artifact::VirtualAddress, FunctionBase>;
 std::optional<Failure> DecodeFlow(
     artifact::Bytes code, Decoder decode, Flow& flow, CodeBase base = {},
-    std::span<const artifact::DirectCallFixup> fixups = {});
+    std::span<const artifact::DirectCallFixup> fixups = {},
+    std::span<const artifact::DataRange> embedded_data = {});
 
 namespace detail {
 // Extend only the newly reachable portion. Existing instruction slots never

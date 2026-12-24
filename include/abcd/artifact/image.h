@@ -24,6 +24,12 @@ struct DirectCallFixup {
   SectionOffset target;
   bool tail = false;  // Branch without a new return address.
 };
+// Half-open byte interval relative to the function entry. Preserve offsets
+// even when inline data separates two reachable pieces of code.
+struct DataRange {
+  std::uint64_t begin;
+  std::uint64_t end;
+};
 struct Function {
   Address start;
   Evidence evidence;
@@ -32,6 +38,7 @@ struct Function {
   std::string_view refusal;
   std::vector<DirectCallFixup> calls{};
   bool preemptible = false;
+  std::vector<DataRange> embedded_data{};
 };
 enum class Architecture { kArm64 };
 enum class ByteOrder { kLittle, kBig };

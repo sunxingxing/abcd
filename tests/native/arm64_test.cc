@@ -23,6 +23,30 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void TestDataRanges() {
+  const auto decoder = *arm64::SelectDecoder("arm64");
+  // Both words encode RET. Data ownership must win over a valid encoding.
+  const std::uint8_t code[]{0xc0, 3, 0x5f, 0xd6, 0xc0, 3, 0x5f, 0xd6};
+  auto check = [&](std::initializer_list<artifact::DataRange> ranges,
+                   std::string_view reason) {
+    native::Flow flow;
+    const auto failure =
+        native::DecodeFlow(code, decoder, flow, {}, {}, ranges);
+    CHECK(failure && failure->reason == reason && failure->offset == 0);
+  };
+  check({{3, 5}}, "control_enters_data");
+  check({{4, 4}}, "invalid_data_range");
+  check({{5, 4}}, "invalid_data_range");
+  check({{4, 9}}, "invalid_data_range");
+  check({{4, 7}, {6, 8}}, "invalid_data_range");
+  native::Flow flow;
+  const artifact::DirectCallFixup fixups[]{{4, {1, 0}}};
+  const artifact::DataRange data[]{{7, 8}};
+  const auto failure =
+      native::DecodeFlow(code, decoder, flow, {}, fixups, data);
+  CHECK(failure && failure->reason == "invalid_call_fixup");
+}
+
 void TestDecoder() {
   const auto barriers = *arm64::SelectDecoder("arm64+sb");
   for (unsigned option = 0; option < 16; ++option)
@@ -363,6 +387,7 @@ void TestRanges() {
 }  // namespace
 
 int main() {
+  TestDataRanges();
   TestDecoder();
   TestFlagEncodings();
   TestRanges();

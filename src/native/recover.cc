@@ -20,15 +20,28 @@ Decoded DecodeWord(artifact::Bytes code, std::size_t at, Decoder decode) {
 
 std::optional<Failure> DecodeFlow(
     artifact::Bytes code, Decoder decode, Flow& flow, CodeBase base,
-    std::span<const artifact::DirectCallFixup> fixups) {
+    std::span<const artifact::DirectCallFixup> fixups,
+    std::span<const artifact::DataRange> embedded_data) {
   if (code.empty() || code.size() % 4)
     return Failure{0, "instruction_extent", artifact::Stage::kControl};
   auto& graph = flow.graph;
   graph.resize(code.size() / 4);
+  // Mark even partial overlaps before any discovery. Late register targets
+  // extend this same graph and must obey exactly the same boundaries.
+  std::uint64_t previous_end = 0;
+  for (const auto& range : embedded_data) {
+    if (range.begin < previous_end || range.begin >= range.end ||
+        range.end > code.size())
+      return Failure{0, "invalid_data_range", artifact::Stage::kControl};
+    previous_end = range.end;
+    for (std::size_t i = range.begin / 4; i <= (range.end - 1) / 4; ++i)
+      graph[i].overlaps_data = true;
+  }
   // An unresolved branch immediate can point back to itself. Establish its
   // transfer kind before following any placeholder displacement.
   for (const auto& fixup : fixups) {
-    if (fixup.offset % 4 || fixup.offset >= code.size())
+    if (fixup.offset % 4 || fixup.offset >= code.size() ||
+        graph[fixup.offset / 4].overlaps_data)
       return Failure{0, "invalid_call_fixup", artifact::Stage::kControl};
     graph[fixup.offset / 4].fixup =
         fixup.tail ? Point::Fixup::kTail : Point::Fixup::kCall;
@@ -59,6 +72,8 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
     auto& point = graph[i];
     if (point.operation) continue;
     const auto at = i * 4;
+    if (point.overlaps_data)
+      return Failure{at, "control_enters_data", artifact::Stage::kControl};
     const auto decoded = DecodeWord(code, at, decode);
     if (auto* failure = std::get_if<Failure>(&decoded)) return *failure;
     auto& o = point.operation.emplace(std::get<Operation>(decoded));
