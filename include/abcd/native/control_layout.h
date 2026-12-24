@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "abcd/graph/predicate_graph.h"
+#include "abcd/ir/exception_routes.h"
 #include "abcd/native/operation.h"
 
 namespace abcd::native {
@@ -63,12 +64,23 @@ struct ControlLayout {
 // Calls sharing a landing address borrow one decoded cleanup body.
 struct CleanupPath {
   std::uint64_t landing, resume;
-  const artifact::FrameRow* row;
+  // Borrow the method's unwind index. Synthetic dispatch has no machine PC.
+  std::span<const artifact::FrameRow> frames;
+  std::size_t first_machine = 0;
   std::vector<Point> graph;
   std::size_t leaders, instructions;
   std::size_t entry_slot, entry_count;
   bool has_backward_edge;
   ControlLayout layout;
+
+  // Cache only the interval lookup. A back edge can reenter any row.
+  const artifact::FrameRow* FrameAt(std::size_t index,
+                                    const artifact::FrameRow* previous) const {
+    const auto pc = graph[index].original_word * 4;
+    if (previous && previous->begin <= pc && pc < previous->end)
+      return previous;
+    return ir::ExceptionRouteAt(frames, pc);
+  }
 };
 struct CleanupEdge {
   const CleanupPath* path;

@@ -82,8 +82,8 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
   // Phase two installs the exception object and selector. The incoming
   // volatile registers, flags and link are not normal call results.
   state.dirty |= std::uint64_t{1} << roles.link;
-  if (!path.row || path.graph.empty() || !VerifyUnwind(state, roles, *path.row))
-    return false;
+  if (path.first_machine >= path.graph.size()) return false;
+  const artifact::FrameRow* row = nullptr;
   struct LandingState {
     State frame;
     std::uint32_t defined;
@@ -101,8 +101,14 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
     old.flags &= next.flags;
     return result;
   };
-  auto transfer = [&](std::size_t, const native::Operation& op,
+  auto transfer = [&](std::size_t index, const native::Operation& op,
                       LandingState& current) -> std::string_view {
+    // Recheck the incoming state even when the unwind rules are unchanged.
+    if (index >= path.first_machine) {
+      row = path.FrameAt(index, row);
+      if (!row || !VerifyUnwind(current.frame, roles, *row))
+        return "cleanup_frame";
+    }
     auto available = [&](unsigned id) {
       return id < 32 && (current.defined & (std::uint32_t{1} << id));
     };
@@ -111,9 +117,6 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
       return "cleanup_register_view";
     switch (op.op) {
       case Op::kResume:
-        return VerifyUnwind(current.frame, roles, *path.row)
-                   ? std::string_view{}
-                   : "cleanup_frame";
       case Op::kNop:
       case Op::kBranch:
       case Op::kLandingIs:

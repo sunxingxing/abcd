@@ -847,7 +847,9 @@ ret
 .Ltable:
 .byte 255,255,1,4,4,4,16,0
 """
+    outcomes = refusals = 0
     def export(name, source, failure=None):
+        nonlocal refusals
         path = prefix+"-"+name
         (cli.root/"pad.S").write_text(source)
         cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
@@ -858,6 +860,7 @@ ret
         assert rows[0]["symbol"] == "_start" and rows[0].get("refused") == failure, rows
         if failure:
             assert "source" not in rows[0] and rows[0]["byte_offset"] == 4, rows
+            refusals += 1
             return
         return rows, "\n".join((cli.root/(path+"-out")/r["source"]).read_text() for r in rows)
     rows, body = export("simple",program)
@@ -880,8 +883,8 @@ struct Fault {};
 struct WrongBinding {};
 struct RegisterState {
     struct Unwind { u64 object,selector; };
-    u64 x0=64,x1=0,x2=0,x3=0,x4=0,x30=55,sp=128,slot=0;
-    unsigned mode=0,step=0;
+    u64 x0=64,x1=0,x2=0,x3=0,x4=0,x19=99,x30=55,sp=128,slot=0;
+    unsigned mode=0,step=0,saves=0;
     bool z=false;
     const Unwind* original=nullptr;
     template<unsigned bits> void store_le(u64 address,u64 value,bool stack,bool tag) {
@@ -891,7 +894,9 @@ struct RegisterState {
             slot=value;
             step=1;
         } else {
-            assert(step==2 && address==120 && !tag && value==EXPECTED);
+            assert(step==2 && address==120 && !tag);
+            if (value==99) { assert(SAVES && !saves); ++saves; return; }
+            assert(value==EXPECTED && saves==SAVES);
             if(mode==4) throw Fault{};
             step=3;
         }
@@ -946,14 +951,29 @@ int main() {
     }
 }
 """
-    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)", second=0):
+    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)", second=0, saves=0):
+        nonlocal outcomes
         source = (host.replace("START",str(entries[0]["va"])).replace("RESUME",str(entries[3]["va"]))
-                  .replace("EXPECTED",expected).replace("LINK",link).replace("SECOND",str(second)))
+                  .replace("EXPECTED",expected).replace("LINK",link).replace("SECOND",str(second))
+                  .replace("SAVES",str(saves)))
         (cli.root/"pad.cc").write_text(source + code + driver.replace("MODES",str(modes)))
         cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","pad.cc","-o","pad-host.o")
         cli.call(sys.argv[2],"pad-host.o","-o","pad-host")
         cli.call("./pad-host")
+        outcomes += modes
     execute(rows,body,"28",5)
+    # A real saved-register rule can be introduced and retired inside
+    # the cleanup. A contradictory row is harmless only if unreachable.
+    save = "str x19,[sp,#8]\n.cfi_offset 19,-8\nadd x2,x0,x1\n.cfi_restore 19"
+    entries,code = export("saved_row",program.replace("add x2,x0,x1",save))
+    execute(entries,code,"32",expected="(mode==5 ? 101ull : 104ull)",saves=1)
+    hole = ".cfi_def_cfa_offset 32\nnop\n.cfi_def_cfa_offset 16\n1: add x2,x0,x1"
+    entries,code = export("skip_row",program.replace("add x2,x0,x1","b 1f\n"+hole))
+    execute(entries,code,"36",expected="(mode==5 ? 101ull : 104ull)")
+    export("reachable_row",program.replace("add x2,x0,x1","cbz x1,1f\n"+hole),
+           "unmodeled_exception_cleanup")
+    export("unsaved_row",program.replace("add x2,x0,x1",save.replace("str x19,[sp,#8]","nop")),
+           "unmodeled_exception_cleanup")
     # Different landing prefixes must receive their own runtime address.
     # The common store and resume instruction have one physical owner.
     def overlap(operations,second):
@@ -962,6 +982,7 @@ int main() {
     common = "1: str x2,[sp,#8]\nbl _Unwind_Resume"
     for name,operations,second,link,count in [
             ("prefixes","add x2,x0,x1\nb 1f\nadd x2,x0,#8\n"+common,28,40,10),
+            ("row_back","add x2,x0,x1\n"+common+"\n.cfi_offset 30,-16\nadd x2,x0,#8\nb 1b",32,32,10),
             ("backward","add x2,x0,x1\n"+common+"\nadd x2,x0,#8\nb 1b",32,32,10),
             ("suffix","nop\nadd x2,x0,x1\n"+common,24,36,9)]:
         entries,code = export(name,overlap(operations,second))
@@ -1024,7 +1045,7 @@ int main() {
             ("wrong_runtime", "_Unwind_Resume", "different_function"),
             ("wrong_frame", "bl _Unwind_Resume", ".cfi_def_cfa_offset 32\nbl _Unwind_Resume")]:
         export(name,program.replace(old,new),"unmodeled_exception_cleanup")
-    print("Cleanup execution:",prefix,"65 host outcomes, 22 refusals")
+    print("Cleanup execution:",prefix,f"{outcomes} host outcomes, {refusals} refusals")
 
 
 def exception_sites(big):
