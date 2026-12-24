@@ -939,30 +939,132 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(std::uint32_t candidates) {
   if (!changed) return {};
   return plan;
 }
+
+unsigned InputWidth(const Operation& op, unsigned index) {
+  return index == 1 && op.right_extension.width ? op.right_extension.width
+                                               : op.bits;
+}
+
+// The result slot is the only mutable register. Propagate its three possible
+// origins on the sealed normal CFG. Each (point, origin) is queued at most once.
+// A write kills the incoming origin, even on a backedge.
+struct ResultWidths {
+  unsigned input = 0, output = 0;
+};
+
+ResultWidths TraceResult(std::span<const Point> graph, unsigned result) {
+  enum Origin : unsigned char { entry = 1, narrow = 2, wide = 4 };
+  struct Step {
+    Id index;
+    Origin origin;
+  };
+  std::array<std::byte, 1024> storage;
+  std::pmr::monotonic_buffer_resource memory(storage.data(), storage.size());
+  std::pmr::vector<unsigned char> seen(graph.size(), &memory);
+  std::pmr::vector<Step> pending(&memory);
+  auto schedule = [&](std::size_t i, Origin origin) {
+    if (seen[i] & origin) return;
+    seen[i] |= origin;
+    pending.push_back({static_cast<Id>(i), origin});
+  };
+  schedule(0, entry);
+  ResultWidths widths;
+  while (!pending.empty()) {
+    auto [i, origin] = pending.back();
+    pending.pop_back();
+    const auto& point = graph[i];
+    const auto& op = *point.operation;
+    if (op.op == Op::kReturn) {
+      if (origin == entry) return {64, 64};
+      widths.output = std::max(widths.output, origin == narrow ? 32u : 64u);
+      continue;
+    }
+    const bool branch = Branch(op.op);
+    if (origin == entry && op.op != Op::kBranch && op.op != Op::kNop &&
+        op.op != Op::kConstant) {
+      if (op.left == result)
+        widths.input = std::max<unsigned>(widths.input, op.bits);
+      if ((!branch || op.op == Op::kCompareBranch) && !op.immediate &&
+          op.right == result)
+        widths.input = std::max(widths.input, InputWidth(op, 1));
+    }
+    if (!branch && op.op != Op::kNop)
+      origin = op.bits == 32 ? narrow : wide;
+    ir::VisitNormalEdges(LocalPath(op.op), [&](Id, ir::FlowEdgeKind kind) {
+      schedule(kind == ir::FlowEdgeKind::kTaken ? point.target : i + 1, origin);
+    });
+  }
+  return widths;
+}
 }  // namespace
 
-std::vector<ScalarBinding> PlanScalarJoins(const Flow& flow,
-                                           const RegisterRoles& roles) {
-  if (!roles.Valid() || roles.size > 32 || flow.graph.size() > UINT32_MAX ||
+ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
+                           ScalarConvention convention) {
+  if (!roles.Valid() || roles.size > 32 || flow.graph.empty() ||
+      flow.graph.size() > UINT32_MAX ||
       flow.leaders < 2 || flow.has_register_jumps)
     return {};
   std::uint32_t written = 0, repeated = 0, consumed = 0;
+  artifact::ScalarInterface facts{};
+  bool pure = convention.result < roles.size, returns = false;
+  auto input = [&](unsigned reg, unsigned width) {
+    if (reg == roles.zero || reg == convention.result) return;
+    if (reg >= roles.size) {
+      pure = false;
+      return;
+    }
+    const auto bit = std::uint32_t{1} << reg;
+    facts.inputs |= bit;
+    if (width > 32) facts.wide_inputs |= bit;
+  };
   for (const auto& point : flow.graph) {
     if (!point.operation) continue;
     const auto& op = *point.operation;
-    if (op.op == Op::kReturn || op.op == Op::kNop || Branch(op.op)) continue;
+    if (op.op == Op::kReturn) {
+      returns = true;
+      continue;
+    }
+    if (op.op == Op::kNop || op.op == Op::kBranch) continue;
+    if (Branch(op.op)) {
+      if (op.op == Op::kConditional || op.op == Op::kLandingIs ||
+          op.left_view != RegisterView::kGeneral ||
+          (op.bits != 32 && op.bits != 64 &&
+           !(op.op == Op::kCompareBranch && (op.bits == 8 || op.bits == 16))))
+        pure = false;
+      input(op.left, op.bits);
+      if (op.op == Op::kCompareBranch && !op.immediate) input(op.right, op.bits);
+      continue;
+    }
     const auto inputs = LocalInputs(op, roles);
     if (!inputs) return {};
-    for (unsigned i = 0; i < inputs->count; ++i)
+    pure &= op.dst == convention.result;
+    facts.result_bits = std::max<unsigned>(facts.result_bits, op.bits);
+    for (unsigned i = 0; i < inputs->count; ++i) {
       consumed |= std::uint32_t{1} << inputs->inputs[i];
+      input(inputs->inputs[i], InputWidth(op, i));
+    }
     const auto bit = std::uint32_t{1} << op.dst;
     repeated |= written & bit;
     written |= bit;
   }
-  if (!(repeated & consumed)) return {};
-  return RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
-                        roles, std::nullopt)
-      .BindJoins(repeated & consumed);
+  ScalarPlan plan;
+  if (pure && written && returns && !(facts.inputs & ~convention.inputs)) {
+    facts.result_register = convention.result;
+    const auto widths = TraceResult(flow.graph, convention.result);
+    const auto bit = std::uint32_t{1} << convention.result;
+    if (widths.input) facts.inputs |= bit;
+    if (widths.input > 32) facts.wide_inputs |= bit;
+    if (widths.output && !(facts.inputs & ~convention.inputs)) {
+      plan.result_storage_bits = std::max(facts.result_bits, widths.input);
+      facts.result_bits = widths.output;
+      plan.interface_facts = facts;
+    }
+  }
+  if (repeated & consumed)
+    plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
+                                   roles, std::nullopt)
+                        .BindJoins(repeated & consumed);
+  return plan;
 }
 
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
@@ -1002,10 +1104,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       const auto source = std::uint32_t{1} << reg;
       read |= source;
       // A narrow extended operand consumes W even in a 64-bit operation.
-      const auto width = j == 1 && op.right_extension.width
-                             ? op.right_extension.width
-                             : op.bits;
-      if (width > 32) wide |= source;
+      if (InputWidth(op, j) > 32) wide |= source;
     }
   }
   if (pure && !(read & ~convention.inputs))

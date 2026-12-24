@@ -67,6 +67,8 @@ struct ScalarBinding {
 struct ScalarPlan {
   std::vector<ScalarBinding> bindings;
   artifact::ScalarInterface interface_facts{};
+  // Multi-block results can be read by predicates or returned on several paths.
+  unsigned result_storage_bits = 0;
 };
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             const RegisterRoles& roles,

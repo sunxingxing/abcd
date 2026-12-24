@@ -21,13 +21,26 @@ string Reg(unsigned reg, unsigned bits) {
   return "u32(" + name + ")";
 }
 
-string ReadBits(native::RegisterView view, unsigned reg, unsigned bits) {
+string ScalarRead(const native::ScalarPlan& plan, unsigned id, unsigned bits) {
+  const auto& scalar = plan.interface_facts;
+  if (!scalar.result_bits || id == kRegisters.zero) return Reg(id, bits);
+  const bool result = plan.result_storage_bits && id == scalar.result_register;
+  const bool wide = result ? plan.result_storage_bits == 64
+                           : (scalar.wide_inputs & (std::uint32_t{1} << id)) != 0;
+  auto value = result ? string("result") : "input" + to_string(id);
+  if (wide != (bits == 64)) value = (wide ? "u32(" : "u64(") + value + ")";
+  return value;
+}
+
+string ReadBits(native::RegisterView view, unsigned reg, unsigned bits,
+                const native::ScalarPlan* plan = nullptr) {
   if (view == native::RegisterView::kVectorFull)
     return "s.vectors[" + to_string(reg) + "]";
   if (bits < 32)
-    return "(" + ReadBits(view, reg, 32) + " & " + to_string((1u << bits) - 1) +
+    return "(" + ReadBits(view, reg, 32, plan) + " & " + to_string((1u << bits) - 1) +
            "u)";
-  if (view == native::RegisterView::kGeneral) return Reg(reg, bits);
+  if (view == native::RegisterView::kGeneral)
+    return plan ? ScalarRead(*plan, reg, bits) : Reg(reg, bits);
   auto lane = "s.vectors[" + to_string(reg) + "]" +
               (view == native::RegisterView::kVectorHigh ? "[1]" : "[0]");
   return bits == 32 ? "u32(" + lane + ")" : lane;
@@ -580,7 +593,10 @@ string PackedExpression(const Operation& op) {
          "; }, " + inputs + ");";
 }
 
-string Predicate(const Operation& o) {
+string Predicate(const Operation& o, const native::ScalarPlan* plan = nullptr) {
+  auto read = [&](unsigned reg) {
+    return ReadBits(o.left_view, reg, o.bits, plan);
+  };
   if (o.op == Op::kCompareBranch) {
     const auto operand = [&](string value) {
       if (o.unsigned_integer) return value;
@@ -588,10 +604,9 @@ string Predicate(const Operation& o) {
       const auto sign = Constant(std::uint64_t{1} << (o.bits - 1), o.bits);
       return "(" + value + " ^ " + sign + ")";
     };
-    const auto left = operand(ReadBits(o.left_view, o.left, o.bits));
+    const auto left = operand(read(o.left));
     const auto right =
-        operand(o.immediate ? Constant(o.value, o.bits)
-                            : ReadBits(o.left_view, o.right, o.bits));
+        operand(o.immediate ? Constant(o.value, o.bits) : read(o.right));
     using Relation = native::IntegerRelation;
     switch (o.relation) {
       case Relation::kEqual:
@@ -630,7 +645,7 @@ string Predicate(const Operation& o) {
                                      "true"};
     return tests[o.condition];
   }
-  auto value = Reg(o.left, o.bits);
+  auto value = read(o.left);
   if (o.op == Op::kBitClear || o.op == Op::kBitSet)
     value = "(" + value + " & " +
             Constant(std::uint64_t{1} << o.value, o.bits) + ")";
@@ -970,12 +985,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
       value = "value" + to_string(definition);
       if (function.graph[definition - 1].operation->bits != o.bits)
         value = (o.bits == 32 ? "u32(" : "u64(") + value + ")";
-    } else if (scalar.result_bits && o.op != Op::kConstant &&
-               id != kRegisters.zero) {
-      value = "input" + to_string(id);
-      const bool wide = scalar.wide_inputs & (std::uint32_t{1} << id);
-      if (wide != (o.bits == 64))
-        value = (wide ? "u32(" : "u64(") + value + ")";
+    } else if (scalar.result_bits && o.op != Op::kConstant) {
+      value = ScalarRead(function.layout.scalars, id, o.bits);
     } else {
       value = Reg(id, o.bits);
     }
@@ -1022,6 +1033,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   if (binding.local)
     return string(o.bits == 32 ? "const u32 " : "const u64 ") + "value" +
            to_string(index + 1) + " = " + value + ";";
+  if (function.layout.scalars.result_storage_bits)
+    return "result = " + (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if (scalar.result_bits) return "return " + value + ";";
   string result;
   // Flags use the old operands, even if the destination aliases an input.
@@ -1093,6 +1106,16 @@ native::Result Render(const native::StructuredFunction& function) {
       lines.remove_prefix(newline + 1);
     }
   };
+  const auto& scalar = plan.scalars.interface_facts;
+  const string return_statement =
+      plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
+  if (plan.scalars.result_storage_bits) {
+    string declaration =
+        plan.scalars.result_storage_bits == 64 ? "  u64 result" : "  u32 result";
+    if (scalar.inputs & (std::uint32_t{1} << scalar.result_register))
+      declaration += " = input" + to_string(scalar.result_register);
+    emit(declaration + ";\n");
+  }
   for (std::size_t i = 0; i < plan.scalars.bindings.size(); ++i) {
     const auto name = plan.scalars.bindings[i].destination;
     if (name != i + 1) continue;
@@ -1174,7 +1197,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (step.transfer == Transfer::kLoopEnd ||
         step.transfer == Transfer::kExitTest) {
       if (step.transfer == Transfer::kExitTest)
-        emit("  if (!(" + Predicate(o) + ")) break;\n");
+        emit("  if (!(" + Predicate(o, &plan.scalars) + ")) break;\n");
       indent -= 2;
       emit("  }\n");
       continue;
@@ -1190,7 +1213,7 @@ native::Result Render(const native::StructuredFunction& function) {
         for (;;) {
           const auto& leaf = layout[i];
           if (leaf.grouping > 0) line.append(leaf.grouping, '(');
-          const auto test = Predicate(*graph[i].operation);
+          const auto test = Predicate(*graph[i].operation, &plan.scalars);
           line += leaf.negated ? "!(" + test + ")" : "(" + test + ")";
           if (leaf.grouping < 0) line.append(-leaf.grouping, ')');
           if (leaf.after == native::PredicateJoin::kLeaf) break;
@@ -1203,7 +1226,7 @@ native::Result Render(const native::StructuredFunction& function) {
         emit(line + "{\n");
         indent += 2;
       } else if (step.transfer == Transfer::kReturn) {
-        emit(line + "return;\n");
+        emit(line + return_statement);
       } else {
         emit(line +
              (step.transfer == Transfer::kBreak ? "break;\n" : "continue;\n"));
@@ -1218,7 +1241,7 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     if (step.transfer == Transfer::kRepeat) {
       indent -= 2;
-      emit("  } while (" + Predicate(o) + ");\n");
+      emit("  } while (" + Predicate(o, &plan.scalars) + ");\n");
       continue;
     }
     if (o.op == Op::kCall || o.op == Op::kTailCall) {
@@ -1271,7 +1294,8 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kReturn) {
-      if (!plan.scalars.interface_facts.result_bits) emit("  return;\n");
+      if (!scalar.result_bits || plan.scalars.result_storage_bits)
+        emit("  " + return_statement);
       continue;
     }
     if (o.Barrier()) {
@@ -1345,7 +1369,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kFloatSelect) {
-      const auto value = "(" + Predicate(o) + ") ? " +
+      const auto value = "(" + Predicate(o, &plan.scalars) + ") ? " +
                          ReadBits(o.left_view, o.left, o.bits) + " : " +
                          ReadBits(o.left_view, o.right, o.bits);
       emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
@@ -1404,7 +1428,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (Branch(o.op)) {
       if (point.target == i + 1) continue;
       const auto prefix =
-          o.op == Op::kBranch ? string{} : "if (" + Predicate(o) + ") ";
+          o.op == Op::kBranch ? string{} : "if (" + Predicate(o, &plan.scalars) + ") ";
       emit("  " + prefix + "goto block_" +
            to_string(graph[point.target].Word(point.target)) + ";\n");
       continue;

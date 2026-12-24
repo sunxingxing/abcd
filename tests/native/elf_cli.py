@@ -105,6 +105,12 @@ def compare_operand_branches():
     assert len(off)==len(cases) and all(r.get("refused")=="requires_cmpbr" for r in off)
     rows = export("direct.o","direct-on",profile="arm64+cmpbr")
     assert [r["symbol"] for r in rows] == [f"direct{i}" for i in range(len(cases))]
+    for row, (text, width, _, immediate) in zip(rows, cases):
+        registers = (0, 1) if immediate is None else (0,)
+        assert row.get("scalar_projection") == {
+            "inputs": [{"register": reg, "bits": max(32, width)} for reg in registers],
+            "result_register": 0, "result_bits": 64,
+        }, (text, row)
     inputs = sorted({0,1,30,31,32,62,63,64,65,0x8000000080008080,
                      *(2**n+d for n in (7,8,15,16,31,32,63) for d in (-1,0,1)),
                      2**64-1})
@@ -376,25 +382,25 @@ def compare_integer_execution():
         ("add x0,x0,#1\neor x0,x0,x1\nsub w0,w0,#1",
          ("const u64 value1 = ", "const u64 value2 = value1 ^ input1;", "u32(value2)"), ()),
         ("add x0,x0,#1\nadds x0,x0,x1", ("add_flags(",), ("const u64 value",)),
-        ("add x0,x0,#1\ncbz x1,1f\nsub x0,x0,#2\n1: nop", ("s.x0 = ",), ("const u64 value",)),
+        ("add x0,x0,#1\ncbz x1,1f\nsub x0,x0,#2\n1: nop", ("result = ",), ("const u64 value",)),
         ("add x0,x0,#1\nmov x0,#5", ("s.x0 = ",), ("const u64 value",)),
     ])
     # The final use overwrites the joined location. Neither an entry
     # value nor a value visible to a predicate may be silently privatized.
     layouts.extend([
         ("cbz x1,1f\nadd x0,x0,#5\nb 2f\n1: sub x0,x0,#3\n2: eor x0,x0,x1",
-         ("u64 value2;", "value2 = s.x0 + ", "value2 = s.x0 - ", "s.x0 = value2 ^ s.x1;"),
+         ("u64 value2;", "value2 = result + ", "value2 = result - ", "result = value2 ^ input1;"),
          ("const u64 value",)),
         ("cbz x1,1f\nsub w0,w0,#1\nb 2f\n1: add x0,x0,#9\n2: add x0,x0,x0",
-         ("u64 value4;", "value4 = u32(", "s.x0 = value4 + value4;"), ()),
+         ("u64 value4;", "value4 = u32(", "result = value4 + value4;"), ()),
         ("cbz x1,1f\nadd w0,w0,#5\nb 2f\n1: sub w0,w0,#3\n2: eor x0,x0,x1",
-         ("u32 value2;", "s.x0 = u64(value2) ^ s.x1;"), ()),
+         ("u32 value2;", "result = u64(value2) ^ input1;"), ()),
         ("cbz x1,1f\nadd x0,x0,#5\n1: eor x0,x0,x1",
-         ("s.x0 = s.x0 ^ s.x1;",), ("u64 value",)),
+         ("result = result ^ input1;",), ("u64 value",)),
         ("add x0,x0,#1\ncbz x0,1f\nsub x0,x0,#1\n1: eor x0,x0,x1",
-         ("s.x0 = s.x0 ^ s.x1;",), ("u64 value",)),
+         ("result = result ^ input1;",), ("u64 value",)),
         ("add x0,x0,#1\ncbz x1,1f\nsub x0,x0,#1\n1: nop",
-         ("s.x0 = s.x0 + ",), ("u64 value",)),
+         ("result = result + ",), ("u64 value",)),
         ("mov x1,#3\nadd x0,x0,#1\n1: eor x0,x0,x1\nsub x1,x1,#1\ncbnz x1,1b\nadd x0,x0,#2",
          ("u64 value2;", "value2 = value2 ^ s.x1;", "s.x0 = value2 + "), ()),
     ])
@@ -407,6 +413,20 @@ def compare_integer_execution():
           "return u32(value1) ^ u32(input1);"), ()),
         ("mov w0,#42", ("static u32 scalar_", "return 42u;"), ("input0",)),
         ("add x0,x1,#1", ("(u64 input1)", "return input1 + 1ull;"), ("input0",)),
+    ])
+    layouts.extend([
+        ("add x0,x0,#1\ncbz x0,1f\nmov w0,#8\nb 2f\n1: mov w0,#6\n2: nop",
+         ("static u32 scalar_", "(u64 input0)", "u64 result = input0;"), ()),
+        # An untouched exit returns the entire entry value, including high bits.
+        ("cbz w1,1f\nmov w0,#9\n1: nop",
+         ("(u64 input0, u32 input1)", "u64 result = input0;", "return result;"), ()),
+        # Neither arm reads the entry result. The condition reads only W1.
+        ("cbz w1,1f\nmov w0,#11\nb 2f\n1: mov w0,#7\n2: nop",
+         ("static u32 scalar_", "(u32 input1)", "u32 result;"), ("input0",)),
+        ("and x0,x0,#7\n1: cbz x0,2f\nsub x0,x0,#1\nb 1b\n2: nop",
+         ("u64 result = input0;", "while (", "return result;"), ("goto ",)),
+        ("cbnz x1,1f\nmov x0,#2\nret\n1: mov x0,#4",
+         ("(u64 input1)", "return result;"), ("input0",)),
     ])
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
@@ -465,6 +485,13 @@ def compare_integer_execution():
         "add x0,x1,#1": ([(1,64)],64),
         "add x0,x0,w1,sxtw #4": ([(0,64),(1,32)],64),
     }
+    projections.update({
+        "add x0,x0,#1\ncbz x0,1f\nmov w0,#8\nb 2f\n1: mov w0,#6\n2: nop": ([(0,64)],32),
+        "cbz w1,1f\nmov w0,#9\n1: nop": ([(0,64),(1,32)],64),
+        "cbz w1,1f\nmov w0,#11\nb 2f\n1: mov w0,#7\n2: nop": ([(1,32)],32),
+        "and x0,x0,#7\n1: cbz x0,2f\nsub x0,x0,#1\nb 1b\n2: nop": ([(0,64)],64),
+        "cbnz x1,1f\nmov x0,#2\nret\n1: mov x0,#4": ([(1,64)],64),
+    })
     for body, (inputs, bits) in projections.items():
         row = rows[forms.index(body)]
         assert row.get("scalar_projection") == {
