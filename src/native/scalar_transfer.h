@@ -57,13 +57,8 @@ struct ScalarTransfer {
             (op.op == Op::kAdd || op.op == Op::kSub) && op.left != roles.zero);
   }
 
-  static std::uint64_t Evaluate(const Operation& op, std::uint64_t left,
-                                std::uint64_t right) {
+  static std::uint64_t RightOperand(const Operation& op, std::uint64_t right) {
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
-    if (op.op == Op::kConstant) return op.value & mask;
-    if (op.op == Op::kInsert)
-      return ((left & ~(std::uint64_t{0xffff} << op.distance)) | op.value) &
-             mask;
     const auto extend = [](std::uint64_t x, unsigned width, bool sign) {
       const auto high = std::uint64_t{1} << (width - 1);
       x &= high | (high - 1);
@@ -91,6 +86,17 @@ struct ScalarTransfer {
           break;
       }
     }
+    return right;
+  }
+
+  static std::uint64_t Evaluate(const Operation& op, std::uint64_t left,
+                                std::uint64_t right) {
+    const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+    if (op.op == Op::kConstant) return op.value & mask;
+    if (op.op == Op::kInsert)
+      return ((left & ~(std::uint64_t{0xffff} << op.distance)) | op.value) &
+             mask;
+    right = RightOperand(op, right);
     switch (op.op) {
       case Op::kAdd:
         return (left + right) & mask;

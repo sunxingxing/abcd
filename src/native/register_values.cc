@@ -10,6 +10,7 @@
 #include "abcd/ir/control_flow.h"
 #include "abcd/ir/value_inputs.h"
 #include "abcd/native/recover.h"
+#include "condition_values.h"
 #include "scalar_transfer.h"
 
 namespace abcd::native {
@@ -19,9 +20,36 @@ constexpr Id absent = ir::UseChains::end;
 constexpr Id unknown = 0;
 constexpr Id zero = 1;
 
-Id Bit(unsigned reg) { return reg < 32 ? Id{1} << reg : 0; }
+using Locations = std::uint64_t;
+constexpr unsigned flags = 32;
+Locations Bit(unsigned reg) { return reg <= flags ? Locations{1} << reg : 0; }
+
+bool ReadsFlags(Op op) {
+  return detail::UpdatesFlags(op) || detail::Selects(op) ||
+         detail::ConditionalCompare(op) || detail::UsesCarry(op);
+}
 
 using detail::ScalarTransfer;
+
+std::optional<ScalarTransfer> Describe(const Operation& op,
+                                       const RegisterRoles& roles) {
+  if (detail::UpdatesFlags(op.op)) {
+    if (op.op == Op::kEvaluateFlags && op.field.width != 8 &&
+        op.field.width != 16)
+      return {};
+    if (!detail::UsesFlagSource(op.op)) return ScalarTransfer{};
+    if (op.left >= roles.size) return {};
+    return ScalarTransfer{op.left, 0, 1};
+  }
+  if (!ReadsFlags(op.op)) return ScalarTransfer::Describe(op, roles);
+  if (!op.GeneralData() || op.left_view != RegisterView::kGeneral ||
+      (op.bits != 32 && op.bits != 64) || op.condition >= 16 ||
+      op.left >= roles.size ||
+      (op.immediate ? !detail::ConditionalCompare(op.op)
+                    : op.right >= roles.size))
+    return {};
+  return ScalarTransfer{op.left, op.right, op.immediate ? 1u : 2u};
+}
 
 // A value can lose precision but cannot regain it in this immutable view.
 // Pending is distinct from an unknown input on a reachable path.
@@ -29,7 +57,12 @@ enum class Kind : unsigned char { kPending, kExact, kUnknown };
 struct Fact {
   std::uint64_t bits = 0;
   Kind kind = Kind::kPending;
-  bool Merge(Fact input) {
+  bool Merge(Fact input, bool flag_set = false) {
+    if (flag_set && kind == Kind::kExact && input.kind == Kind::kExact) {
+      const auto old = bits;
+      bits |= input.bits;
+      return bits != old;
+    }
     if (kind == Kind::kUnknown || input.kind == Kind::kPending) return false;
     if (kind == Kind::kPending)
       *this = input;
@@ -45,6 +78,7 @@ struct Definition {
   Fact fact;
   // The first use indexes the original ordered operand occurrences.
   Id first_use = absent;
+  bool flag_set = false;
   const Operation* transform = nullptr;
 };
 struct Incoming {
@@ -101,16 +135,19 @@ class RegisterValues {
     tracked_ = flow_.stack_indices & ~Bit(roles_.zero);
     if (!tracked_) return;
     // Include both operands transitively, even across later backedges.
-    std::array<Id, 32> dependencies{};
+    std::array<Locations, flags + 1> dependencies{};
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
-      if (op.dst >= roles_.size || op.dst == roles_.zero) continue;
-      const auto transfer = ScalarTransfer::Describe(op, roles_);
+      const auto transfer = Describe(op, roles_);
       if (!transfer || !transfer->count) continue;
       auto sources = Bit(transfer->first);
       if (transfer->count == 2) sources |= Bit(transfer->second);
-      dependencies[op.dst] |= sources & ~Bit(roles_.zero);
+      if (ReadsFlags(op.op)) sources |= Bit(flags);
+      sources &= ~Bit(roles_.zero);
+      if (op.dst < roles_.size && op.dst != roles_.zero)
+        dependencies[op.dst] |= sources;
+      if (op.flags) dependencies[flags] |= sources;
     }
     auto pending = tracked_;
     while (pending) {
@@ -121,11 +158,13 @@ class RegisterValues {
     }
   }
 
-  Id Define(Fact fact = {}, const Operation* transform = nullptr) {
+  Id Define(Fact fact = {}, const Operation* transform = nullptr,
+            bool flag_set = false) {
     if (values_.size() >= absent)
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
-    values_.push_back({fact, static_cast<Id>(uses_.size()), transform});
+    values_.push_back(
+        {fact, static_cast<Id>(uses_.size()), flag_set, transform});
     return id;
   }
 
@@ -138,7 +177,7 @@ class RegisterValues {
     if (!(tracked_ & Bit(reg))) return unknown;
     auto& slot = Slot(block, reg);
     if (slot == absent) {
-      slot = Define();
+      slot = Define({}, nullptr, reg == flags);
       phis_.push_back({block, reg, slot});
     }
     return slot;
@@ -188,26 +227,45 @@ class RegisterValues {
       return;
     if (op.memory.Writeback() && !op.memory.stack) forget(op.left);
     if (op.ConditionalStore()) forget(op.memory.status);
-    if (!op.GeneralData() || op.op == Op::kStore) return;
-    if (op.memory.pair) forget(op.memory.second);
-    if (!(tracked_ & Bit(op.dst))) return;
-    auto& dst = Slot(block, op.dst);
-    const auto transfer = ScalarTransfer::Describe(op, roles_);
+    const bool writes_flags = op.flags && (tracked_ & Bit(flags));
+    const bool writes_data = op.GeneralData() && op.op != Op::kStore;
+    if (writes_data && op.memory.pair) forget(op.memory.second);
+    const bool writes_dst =
+        writes_data && op.dst < roles_.size && (tracked_ & Bit(op.dst));
+    if (!writes_dst && !writes_flags) return;
+    const auto transfer = Describe(op, roles_);
     if (!transfer) {
-      dst = unknown;
-    } else if (!transfer->count) {
-      dst = Define({ScalarTransfer::Evaluate(op, 0, 0), Kind::kExact});
-    } else if (ScalarTransfer::Copy(op, roles_)) {
-      dst = ReadValue(block, transfer->second);
-    } else {
-      const auto left = ReadValue(block, transfer->first);
-      const auto right =
-          transfer->count == 2 ? ReadValue(block, transfer->second) : absent;
-      if (uses_.size() > absent - transfer->count)
+      if (writes_flags) forget(flags);
+      if (writes_dst) forget(op.dst);
+      return;
+    }
+    // Snapshot all old operands before publishing either result, even
+    // when a carry-consuming instruction overwrites both Rd and flags.
+    const auto left =
+        transfer->count ? ReadValue(block, transfer->first) : absent;
+    const auto right =
+        transfer->count == 2 ? ReadValue(block, transfer->second) : absent;
+    const auto prior = ReadsFlags(op.op) ? ReadValue(block, flags) : absent;
+    auto bind = [&](bool flag_set) {
+      if (uses_.size() > absent - transfer->count - (prior != absent))
         throw std::length_error("register use overflow");
-      dst = Define({}, &op);
-      uses_.push_back({left, dst});
-      if (right != absent) uses_.push_back({right, dst});
+      const auto result = Define({}, &op, flag_set);
+      if (left != absent) uses_.push_back({left, result});
+      if (right != absent) uses_.push_back({right, result});
+      if (prior != absent) uses_.push_back({prior, result});
+      return result;
+    };
+    if (writes_flags)
+      Slot(block, flags) =
+          (transfer->count || prior != absent) ? bind(true) : unknown;
+    if (writes_dst) {
+      auto& dst = Slot(block, op.dst);
+      if (!transfer->count)
+        dst = Define({ScalarTransfer::Evaluate(op, 0, 0), Kind::kExact});
+      else if (ScalarTransfer::Copy(op, roles_))
+        dst = right;
+      else
+        dst = bind(false);
     }
   }
 
@@ -215,15 +273,80 @@ class RegisterValues {
   // all operands on either notification, including loss of precision.
   Fact Evaluate(const Definition& node) const {
     const auto& op = *node.transform;
-    const auto left = values_[uses_[node.first_use].definition].fact;
-    if (left.kind != Kind::kExact) return left;
-    std::uint64_t right = 0;
-    if (!op.immediate && op.op != Op::kInsert) {
-      const auto other = values_[uses_[node.first_use + 1].definition].fact;
-      if (other.kind != Kind::kExact) return other;
-      right = other.bits;
+    const auto input = [&](Id n) {
+      return values_[uses_[node.first_use + n].definition].fact;
+    };
+    if (detail::UpdatesFlags(op.op)) {
+      const bool source = detail::UsesFlagSource(op.op);
+      const auto left = source ? input(0) : Fact{0, Kind::kUnknown};
+      const auto prior = input(source ? 1 : 0);
+      if (left.kind == Kind::kPending || prior.kind == Kind::kPending)
+        return {};
+      const detail::FlagSet possible =
+          prior.kind == Kind::kUnknown ? UINT16_MAX : prior.bits;
+      return {detail::UpdateFlags(op, possible,
+                                  left.kind == Kind::kExact
+                                      ? std::optional{left.bits}
+                                      : std::nullopt),
+              Kind::kExact};
     }
-    return {ScalarTransfer::Evaluate(op, left.bits, right), Kind::kExact};
+    const auto left = input(0);
+    const bool binary = !op.immediate && op.op != Op::kInsert;
+    const auto right = binary ? input(1) : Fact{op.value, Kind::kExact};
+    const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+    bool yes = true, no = false;
+    if (ReadsFlags(op.op)) {
+      const auto prior = input(binary ? 2 : 1);
+      if (prior.kind == Kind::kPending) return {};
+      const auto possible =
+          prior.kind == Kind::kUnknown ? UINT16_MAX : prior.bits;
+      const auto test =
+          detail::conditions[detail::UsesCarry(op.op) ? 2 : op.condition];
+      yes = possible & test;
+      no = possible & ~test;
+      if (detail::Selects(op.op)) {
+        if (yes && left.kind != Kind::kExact) return left;
+        if (no && right.kind != Kind::kExact) return right;
+        auto other = right.bits;
+        if (op.op == Op::kSelectIncrement) ++other;
+        if (op.op == Op::kSelectNegate) other = 0 - other;
+        if (op.op == Op::kSelectInvert) other = ~other;
+        if (yes && no && ((left.bits ^ other) & mask))
+          return {0, Kind::kUnknown};
+        return {(yes ? left.bits : other) & mask, Kind::kExact};
+      }
+      if (detail::ConditionalCompare(op.op) && !yes)
+        return {detail::Tuple(op.fallback_flags), Kind::kExact};
+    }
+    if (left.kind != Kind::kExact) return left;
+    if (right.kind != Kind::kExact) return right;
+    if (detail::UsesCarry(op.op)) {
+      const auto rhs = op.op == Op::kSubCarry ? ~right.bits : right.bits;
+      auto sum = detail::AddWithFlags(op.bits, left.bits, rhs, yes);
+      if (yes && no) {
+        if (!node.flag_set) return {0, Kind::kUnknown};
+        sum.flags |= detail::AddWithFlags(op.bits, left.bits, rhs, false).flags;
+      }
+      return {node.flag_set ? sum.flags : sum.result, Kind::kExact};
+    }
+    if (node.flag_set) {
+      if (op.op == Op::kAnd || op.op == Op::kAndNot) {
+        const auto result = ScalarTransfer::Evaluate(op, left.bits, right.bits);
+        return {detail::Tuple(!result                     ? 4
+                              : (result >> (op.bits - 1)) ? 8
+                                                          : 0),
+                Kind::kExact};
+      }
+      const bool sub = op.op == Op::kSub || op.op == Op::kCompareSub;
+      if (!sub && op.op != Op::kAdd && op.op != Op::kCompareAdd)
+        return {0, Kind::kUnknown};
+      const auto rhs = ScalarTransfer::RightOperand(op, right.bits);
+      auto sum =
+          detail::AddWithFlags(op.bits, left.bits, sub ? ~rhs : rhs, sub);
+      if (no) sum.flags |= detail::Tuple(op.fallback_flags);
+      return {sum.flags, Kind::kExact};
+    }
+    return {ScalarTransfer::Evaluate(op, left.bits, right.bits), Kind::kExact};
   }
 
   void Seal() {
@@ -258,7 +381,9 @@ class RegisterValues {
     std::pmr::vector<std::uint8_t> queued(values_.size(), 0, &memory_);
     graph::PropagateValues(
         pending,
-        [&](Id id, Fact input) { return values_[id].fact.Merge(input); },
+        [&](Id id, Fact input) {
+          return values_[id].fact.Merge(input, values_[id].flag_set);
+        },
         [&](const auto& schedule, const auto&) {
           for (Id id = 0; id < values_.size(); ++id)
             if (values_[id].fact.kind != Kind::kPending) schedule(id);
@@ -277,7 +402,7 @@ class RegisterValues {
 
   const Flow& flow_;
   const RegisterRoles& roles_;
-  Id tracked_ = 0;
+  Locations tracked_ = 0;
   std::array<std::byte, 2048> local_;
   std::pmr::monotonic_buffer_resource memory_{local_.data(), local_.size()};
   std::pmr::vector<Id> outgoing_{&memory_}, first_{&memory_};
