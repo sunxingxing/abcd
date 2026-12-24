@@ -69,6 +69,19 @@ class Coverage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inventory"):
             matrix.check_vector_transfers(rows)
 
+    def test_register_execution_requires_real_probes(self):
+        half = dict(group="float", features="FEAT_FP16")
+        packed = dict(group="advsimd", features="FEAT_AdvSIMD")
+        scalar = dict(group="float", features="FEAT_FP")
+        for row in (half, packed, scalar):
+            for probes in ([], [dict(oracle="integer_model")]):
+                with self.assertRaisesRegex(ValueError, "missing register execution"):
+                    matrix.check_register_execution({"A": dict(row, probes=probes)})
+        gate = dict(oracle="qemu", disabled="requires_fp16")
+        matrix.check_register_execution({"A": dict(half, probes=[gate])})
+        with self.assertRaisesRegex(ValueError, "missing half precision gate"):
+            matrix.check_register_execution({"A": dict(half, probes=[gate, dict(gate, disabled=None)])})
+
     def test_aliases_and_reserved(self):
         rows, reserved = matrix.catalog(documents())
         self.assertEqual(reserved, {"UNALLOCATED_case"})

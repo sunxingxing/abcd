@@ -743,9 +743,8 @@ class RegisterValues {
     }
     const auto input = [&](Id n) {
       auto value = values_[uses_[node.first_use + n].definition].fact;
-      // A translated address is not an integer constant. Copies alias the
-      // original definition. Only full-width immediate offsets retain its
-      // base, never flags, vector bytes or an index into the stack.
+      // Byte-level transfer never implies a constant address. Full-word
+      // copies of an input are handled separately from integer facts.
       if ((value.kind == Kind::kRelative || value.kind == Kind::kFrame ||
            value.kind == Kind::kInput) &&
           (node.flag_set || !ScalarTransfer::PreservesBase(op, roles_)))
@@ -773,6 +772,12 @@ class RegisterValues {
       return result;
     }
     if (detail::TransfersBits(op.op) || op.op == Op::kLoad) {
+      // Read the selected half, never the old destination. A full lane
+      // replacement cannot depend on any byte of that prior definition.
+      if (flow_.track_inputs && op.CopiesAddressWord()) {
+        const auto& source = values_[uses_[node.first_use].definition].fact;
+        if (source.kind == Kind::kInput) return source;
+      }
       const bool lane = op.op == Op::kInsertLane || op.op == Op::kLoad;
       return TransferBits(op, input(0),
                           lane ? input(1) : Fact{0, Kind::kUnknown});

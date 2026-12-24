@@ -408,6 +408,15 @@ struct Operation {
                                    memory.mode != AddressMode::kLiteral);
   }
   bool GeneralData() const { return data_view == RegisterView::kGeneral; }
+  // A complete machine word is copied without conversion. Vector lane
+  // selection is resolved separately by the register location index.
+  bool CopiesAddressWord() const {
+    if (immediate) return false;
+    if (op == Op::kBitMove) return bits == 64;
+    if (element_bits != 64) return false;
+    return op == Op::kInsertLane || op == Op::kBroadcast ||
+           (op == Op::kExtractLane && unsigned_integer && bits == 64);
+  }
   std::uint64_t value = 0;
   Shift shift = Shift::kLeft;
   unsigned distance = 0;

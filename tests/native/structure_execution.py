@@ -29,11 +29,39 @@ def transfers():
                         yield f"ld{count}r {group},[x3]", count*unit, unit
 
 
+def register_moves():
+    for width in (8,16):
+        for count in range(1,5):
+            table = ",".join(f"v{(31+i)%32}.16b" for i in range(count))
+            for opcode in ("tbl", "tbx"):
+                for index in (0,2):
+                    yield f"{opcode} v0.{width}b,{{{table}}},v{index}.{width}b"
+    for lane,letter in enumerate("bhsd"):
+        lanes = 16 >> lane
+        reg = "x0" if letter == "d" else "w0"
+        for count in (lanes//2, lanes):
+            if count > 1:
+                yield f"dup v31.{count}{letter},{reg}"
+        for index in range(lanes):
+            yield f"ins v0.{letter}[{index}],{reg}"
+            yield f"umov {reg},v31.{letter}[{index}]"
+            if letter in "bhs":
+                yield f"smov x0,v31.{letter}[{index}]"
+            if letter in "bh":
+                yield f"smov w0,v31.{letter}[{index}]"
+    for letter in "sd":
+        yield f"fmov {letter}0,{letter}31"
+        yield f"fmov {letter}0,#-0.125"
+    for reg,source in (("w0","s31"),("x0","d31"),("x0","v31.d[1]")):
+        yield f"fmov {reg},{source}"
+        yield f"fmov {source},{reg}"
+
+
 def compare(big):
     def assemble(name, source):
         (cli.root/(name+".S")).write_text(source,encoding="ascii")
         cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
-                 "-c",name+".S","-o",name+".o")
+                 "-march=armv8.2-a+fp16","-c",name+".S","-o",name+".o")
     structures = [(instruction+suffix, size // unit, unit)
                   for instruction, size, unit in transfers()
                   for suffix in ("",f",#{size}",",x4")]
@@ -60,7 +88,13 @@ def compare(big):
             if width >= 4:
                 for address,offset in (("[x3,#32]",32),("[x3,#16]!",16),("[x3],#32",0)):
                     transfer(f"{prefix}p {reg}0,{reg}2,{address}", width, offset, 2)
+    moves = len(forms)
+    forms.extend(register_moves())
+    half = len(forms)
+    forms.extend(["fmov h0,h31", "fmov h0,#31.0", "fmov w0,h31", "fmov x0,h31",
+                  "fmov h31,w0", "fmov h31,x0"])
     non_temporal_start=len(forms)
+    shapes.extend([(0,0,0)]*(non_temporal_start-moves))
     for reg,width in (("s",4), ("d",8), ("q",16)):
         for prefix in ("ld","st"):
             transfer(f"{prefix}np {reg}0,{reg}2,[x3]", width, 0, 2)
@@ -75,7 +109,12 @@ def compare(big):
     assemble("structures", "".join(cli.function(f"transfer{i}", body+"\nret")
                                    + (pool if i > literal else "")
                                    for i,body in enumerate(forms)))
-    rows = cli.export("structures.o","out")
+    baseline = cli.export("structures.o","baseline",3)
+    assert len(baseline)==len(forms)
+    for i,row in enumerate(baseline):
+        reason = "requires_fp16" if half <= i < non_temporal_start else None
+        assert row.get("refused")==reason, (forms[i], row)
+    rows = cli.export("structures.o","out",profile="arm64+fp16")
     assert [r["symbol"] for r in rows] == [f"transfer{i}" for i in range(len(forms))]
     source = (cli.root/"out"/rows[literal]["source"]).read_text()
     assert "goto " not in source and "block_" not in source
@@ -83,15 +122,18 @@ def compare(big):
         text=(cli.root/"out"/row["source"]).read_text()
         assert "_pair_non_temporal_"+("be" if big else "le") in text
     rng = random.Random(0x57a64)
+    # V2 exercises every table boundary and out-of-range preservation.
+    indices = bytes((0,15,16,31,32,47,48,63,64,127,128,255,1,17,33,49))
     data = rng.randbytes(128)
+    data = data[:48] + (indices[::-1] if big else indices) + data[64:]
     (cli.root/"inputs").write_bytes(data)
     guest = [".text", ".global _start", "_start:", "adr x20,results", "adr x21,inputs"]
     for i in range(len(forms)):
         guest.extend(["ldp q31,q0,[x21]", "ldp q1,q2,[x21,#32]",
                       "ldp q3,q4,[x21,#64]", "ldp q5,q6,[x21,#96]",
                       "add x3,x20,#64", "mov x4,#23", "mov x5,#2", "stp q3,q4,[x3]", "stp q5,q6,[x3,#32]",
-                      f"bl transfer{i}", "stp q31,q0,[x20]", "stp q1,q2,[x20,#32]",
-                      "sub x3,x3,x20", "str x3,[x20,#128]", "add x20,x20,#144"])
+                      "ldr x0,=0xabcd1234cafe8123", f"bl transfer{i}", "stp q31,q0,[x20]", "stp q1,q2,[x20,#32]",
+                      "sub x3,x3,x20", "stp x3,x0,[x20,#128]", "add x20,x20,#144"])
     size = len(forms)*144
     guest.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size}", "mov x8,#64",
                   "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", ".ltorg", ".balign 16",
@@ -100,13 +142,13 @@ def compare(big):
     cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-o","app","guest.o","structures.o")
     expected = subprocess.check_output([emulator,"-cpu","max","app"],cwd=cli.root)
     if big:
-        # Q-register snapshots and X3 are serialized by STP/STR in guest
+        # Q-register snapshots, X3 and X0 are serialized by STP in guest
         # byte order. Leave the actual structure bytes untouched.
         def reverse_words(chunk):
             return b"".join(chunk[i:i+16][::-1] for i in range(0,64,16))
         data=reverse_words(data[:64])+data[64:]
         expected=b"".join(reverse_words(expected[i:i+64])+expected[i+64:i+128]
-                          +expected[i+128:i+136][::-1]+expected[i+136:i+144]
+                          +expected[i+128:i+136][::-1]+expected[i+136:i+144][::-1]
                           for i in range(0,size,144))
     cpp = Path(__file__).with_name("memory_state.inc").read_text()
     cpp += '\n#include "abcd/native/vector.h"\n'
@@ -136,7 +178,7 @@ int main() {
     run[i](final);
     for (auto reg : {31,0,1,2}) std::fwrite(final.vectors[reg].data(),8,2,stdout);
     std::fwrite(final.memory.data()+64,1,64,stdout);
-    u64 base[]{final.x3,0};
+    u64 base[]{final.x3,final.x0};
     std::fwrite(base,8,2,stdout);
     if(final.accesses!=shapes[i].count) return 3;
     for(unsigned ordinal=0; ordinal<shapes[i].count; ++ordinal) {
@@ -216,7 +258,7 @@ int main() {
             assert row.get("refused")==cases[name][1],row
             if name in bad_offsets:
                 assert row["byte_offset"]==bad_offsets[name],row
-    cli.record_differential("structures.o", rows, None, 1)
+    cli.record_differential("structures.o", rows, baseline, 1)
     print("Structure differential:",emulator,structure_count,"structures,",len(forms)-structure_count,"register transfer functions,",len(cases),"ABI and encoding cases")
 
 

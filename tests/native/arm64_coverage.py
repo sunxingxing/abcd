@@ -297,6 +297,21 @@ def check_vector_transfers(rows):
         require(modes == {"le", "be"}, ("missing vector execution", key, modes))
 
 
+def check_register_execution(rows):
+    # Match exact feature expressions. Optional extensions with additional
+    # preconditions are measured separately, never inferred from these sets.
+    for key, row in rows.items():
+        family = row["group"], row["features"]
+        if family not in {("advsimd", "FEAT_AdvSIMD"), ("float", "FEAT_FP"),
+                          ("float", "FEAT_FP16")}:
+            continue
+        probes = [p for p in row.get("probes", []) if p["oracle"] == "qemu"]
+        require(probes, ("missing register execution", key))
+        if row["features"] == "FEAT_FP16":
+            require(all(p["disabled"] == "requires_fp16" for p in probes),
+                    ("missing half precision gate", key))
+
+
 def check_regression(previous, current):
     require(previous["sha256"] == current["sha256"], "different Arm release")
     require(previous["forms"].keys() == current["forms"].keys(), "different inventory")
@@ -347,6 +362,7 @@ if __name__ == "__main__":
             passed = measure(args.build, Path(tmp) / "results.xml")
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
             check_vector_transfers(rows)
+            check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)
     data["unmatched_probes"] = unmatched
     if args.baseline:
