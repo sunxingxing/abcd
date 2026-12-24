@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "abcd/native/recover.h"
+#include "discovery.h"
 
 namespace abcd::native {
 using artifact::Stage;
@@ -69,7 +70,8 @@ struct RegisterTargets {
 
 }  // namespace
 
-std::optional<Failure> detail::ProveRegisterTargets(Flow& flow,
+template <class Graph>
+std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
                                                     std::uint64_t start,
                                                     const CodeBase& base,
                                                     artifact::Bytes code,
@@ -154,6 +156,9 @@ std::optional<Failure> detail::ProveRegisterTargets(Flow& flow,
   if (!flow.has_exit) return Failure{0, "no_proven_return", Stage::kControl};
   return {};
 }
+template std::optional<Failure> detail::ProveRegisterTargets(
+    FlowStorage<detail::DiscoveryGraph>&, std::uint64_t, const CodeBase&,
+    artifact::Bytes, const Target&);
 namespace {
 // Only recursive components need a second reachability question. A call
 // can reach its continuation once its target has some finite return path.

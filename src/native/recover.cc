@@ -3,8 +3,10 @@
 
 #include "abcd/native/recover.h"
 
-#include <algorithm>
+#include <iterator>
 #include <map>
+
+#include "discovery.h"
 
 namespace abcd::native {
 bool Branch(Op op) {
@@ -37,7 +39,7 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
     std::size_t size = 0;
   };
   std::map<std::size_t, Extent> extents;
-  std::vector<std::size_t> seeds, work;
+  std::vector<std::size_t> seeds;
   auto seed = [&](std::size_t at, Evidence evidence) {
     auto [it, fresh] = extents.emplace(at, Extent{evidence});
     if (fresh)
@@ -47,79 +49,58 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
       it->second.evidence = evidence;
   };
   seed(root, Evidence::kEntry);
-  // One owner per reachable instruction. A call into the interior, shared
-  // suffix or second entry invalidates the tentative partition as a whole.
-  std::map<std::size_t, std::size_t> owners;
   while (!seeds.empty()) {
     const auto start = seeds.back();
     seeds.pop_back();
-    work.push_back(start);
-    std::size_t end = start, count = 0;
-    bool returns = false, indirect_calls = false;
-    while (!work.empty()) {
-      const auto at = work.back();
-      work.pop_back();
-      if (at < start || (at != start && extents.contains(at))) return {};
-      const auto [it, fresh] = owners.emplace(at, start);
-      if (!fresh) {
-        if (it->second != start) return {};
-        continue;
-      }
-      const auto instruction = DecodeWord(code, at, machine.decode);
-      const auto* op = std::get_if<Operation>(&instruction);
-      if (!op) return {};
-      end = std::max(end, at + 4);
-      ++count;
-      if (op->op == Op::kReturn) {
-        returns = true;
-        continue;
-      }
-      if (op->register_target) {
-        // A call preserves the local fallthrough. Its target is not a
-        // discovery seed until all incoming paths agree, including loops.
-        if (op->op != Op::kCall) return {};
-        indirect_calls = true;
-      } else if (Branch(op->op) || op->op == Op::kCall) {
-        const auto d = op->displacement;
-        const auto magnitude = d < 0 ? 0 - std::uint64_t(d) : std::uint64_t(d);
-        if (d % 4 || (d < 0 ? magnitude > at : magnitude >= code.size() - at))
-          return {};
-        const auto target =
-            static_cast<std::size_t>(d < 0 ? at - magnitude : at + magnitude);
-        if (op->op == Op::kCall) {
-          seed(target, Evidence::kDirectCall);
-        } else {
-          work.push_back(target);
-          if (op->op == Op::kBranch) continue;
-        }
-      }
-      work.push_back(at + 4);
+    const auto current = extents.find(start);
+    if (current != extents.begin()) {
+      const auto& [before, extent] = *std::prev(current);
+      if (extent.size > start - before) return {};
     }
-    if (!returns || end - start != count * 4) return {};
-    const auto body = code.subspan(start, end - start);
-    if (indirect_calls) {
-      Flow flow;
-      const auto address = base + start;
-      // IDs are assigned after discovery. The temporary symbolic anchor
-      // belongs only to this proof and never reaches the published graph.
-      const CodeBase anchor = model == AddressModel::kFixed
-                                  ? CodeBase{artifact::VirtualAddress{address}}
-                                  : CodeBase{FunctionBase{0}};
-      if (DecodeFlow(body, machine.decode, flow, anchor) ||
-          detail::ProveRegisterTargets(flow, address, anchor, body, machine))
-        return {};
-      for (auto i : flow.calls) {
-        const auto& point = flow.graph[i];
-        const auto& call = *point.operation;
-        if (!call.register_target) continue;
+    // A known entry bounds this walk. A later call can still invalidate
+    // the partition by discovering an entry inside an already visited body.
+    const auto next = std::next(current);
+    const auto limit = next == extents.end() ? code.size() : next->first;
+    const auto body = code.subspan(start, (limit - start) / 4 * 4);
+    if (body.empty()) return {};
+    FlowStorage<detail::DiscoveryGraph> flow;
+    flow.graph.SetLimit(body.size() / 4);
+    const auto address = base + start;
+    const CodeBase anchor = model == AddressModel::kFixed
+                                ? CodeBase{artifact::VirtualAddress{address}}
+                                : CodeBase{FunctionBase{0}};
+    if (detail::ExtendFlow(body, machine.decode, flow, anchor, 0, nullptr))
+      return {};
+    if (flow.has_register_targets &&
+        detail::ProveRegisterTargets(flow, address, anchor, body, machine))
+      return {};
+    // Never treat a jump outside the candidate as evidence of a new
+    // function, or count holes between reachable blocks as instructions.
+    if (!flow.has_exit || flow.graph.extent() != flow.instructions) return {};
+    for (const auto i : flow.calls) {
+      const auto& point = flow.graph[i];
+      const auto& call = *point.operation;
+      if (call.op != Op::kCall) return {};
+      if (call.register_target) {
         if (!point.target_observed || call.value < base ||
             call.value - base >= code.size())
           return {};
         seed(static_cast<std::size_t>(call.value - base),
              Evidence::kRegisterCall);
+      } else {
+        const auto at = start + i * 4;
+        const auto d = call.displacement;
+        const auto magnitude = d < 0 ? 0 - std::uint64_t(d) : std::uint64_t(d);
+        if (d % 4 || (d < 0 ? magnitude > at : magnitude >= code.size() - at))
+          return {};
+        seed(static_cast<std::size_t>(d < 0 ? at - magnitude : at + magnitude),
+             Evidence::kDirectCall);
       }
     }
-    extents.at(start).size = body.size();
+    const auto after = std::next(current);
+    const auto length = flow.instructions * 4;
+    if (after != extents.end() && length > after->first - start) return {};
+    current->second.size = length;
   }
   std::vector<artifact::Function> functions;
   functions.reserve(extents.size());
@@ -169,8 +150,10 @@ std::optional<Failure> DecodeFlow(
   return {};
 }
 
+template <class Graph>
 std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
-                                          Flow& flow, const CodeBase& base,
+                                          FlowStorage<Graph>& flow,
+                                          const CodeBase& base,
                                           std::size_t first,
                                           std::vector<std::size_t>* splits) {
   auto& graph = flow.graph;
@@ -265,4 +248,11 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
   }
   return {};
 }
+template std::optional<Failure> detail::ExtendFlow(artifact::Bytes, Decoder,
+                                                   Flow&, const CodeBase&,
+                                                   std::size_t,
+                                                   std::vector<std::size_t>*);
+template std::optional<Failure> detail::ExtendFlow(
+    artifact::Bytes, Decoder, FlowStorage<detail::DiscoveryGraph>&,
+    const CodeBase&, std::size_t, std::vector<std::size_t>*);
 }  // namespace abcd::native
