@@ -396,9 +396,13 @@ string PackedExpression(const Operation& op) {
            ">(s, a, b)";
   } else if (fused) {
     third = true;
-    expr = "abcd::arm64::FloatFusedMultiplyAdd<" + to_string(element) +
-           (op.op == Op::kFloatMultiplySubtract ? ", true" : ", false") +
-           ", false>(s, a, b, c)";
+    const string subtract =
+        op.op == Op::kFloatMultiplySubtract ? "true" : "false";
+    if (op.lane_pattern == native::LanePattern::kWiden)
+      expr = "abcd::arm64::FloatWidenMultiplyAdd<" + subtract + ">(s, a, b, c)";
+    else
+      expr = "abcd::arm64::FloatFusedMultiplyAdd<" + to_string(element) + ", " +
+             subtract + ", false>(s, a, b, c)";
   } else
     switch (op.op) {
       case Op::kSaturatingDoubleMultiply:
@@ -541,7 +545,7 @@ string PackedExpression(const Operation& op) {
     case native::LanePattern::kWiden:
       helper = "WidenLanes";
       parameters = to_string(op.input_element_bits) +
-                   (op.unsigned_integer ? ", true" : ", false") +
+                   (fused || op.unsigned_integer ? ", true" : ", false") +
                    (op.upper_half ? ", true" : ", false");
       if (op.lane_pattern == native::LanePattern::kWidenRight)
         parameters += ", true";

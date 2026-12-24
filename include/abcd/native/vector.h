@@ -409,9 +409,9 @@ template <unsigned Input, bool Unsigned, bool Upper, bool WideLeft = false,
           class... Accumulator>
 Vector WidenLanes(Function apply, const Vector& left, const Right& right,
                   const Accumulator&... accumulator) {
-  static_assert(Bits == 128 || (Bits == 2 * Input && !Upper));
+  static_assert(Bits == 128 || Bits == 64 || (Bits == 2 * Input && !Upper));
   return detail::BuildLanes<Bits, 2 * Input, Vector>([&](unsigned i) {
-    const unsigned source = i + (Upper ? 64 / Input : 0);
+    const unsigned source = i + (Upper ? Bits / (2 * Input) : 0);
     const auto a = WideLeft ? detail::Lane<2 * Input>(left, i)
                             : ReadLane<Input, Unsigned>(left, source);
     return apply(a, ReadLane<Input, Unsigned>(right, source),

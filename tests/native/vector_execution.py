@@ -226,6 +226,18 @@ def shifts_and_copies():
                     yield f"smov {dest},v1.{letter}[{lane}]\nfmov d0,x0"
 
 
+def widening_float_products():
+    for n in (2,4):
+        for op in ("fmlal","fmlal2","fmlsl","fmlsl2"):
+            for left,right in ((1,2),(0,1),(1,0)):
+                prefix = f"{op} v0.{n}s,v{left}.{n}h,v{right}."
+                yield prefix+f"{n}h"
+                for i in range(8):
+                    yield prefix+f"h[{i}]"
+    yield "ins v15.d[1],v2.d[1]\nfmlsl2 v0.2s,v0.2h,v15.h[7]"
+    yield "mov v31.16b,v2.16b\nfmlal2 v0.4s,v0.4h,v31.4h"
+
+
 def complex_operations():
     for shape in ("4h","8h","2s","4s","2d"):
         for rotation in (0,90,180,270):
@@ -449,19 +461,26 @@ def compare():
     forms.extend(["fmov v0.4h,#-0.125","fmov v0.8h,#31.0"])
     first_complex = len(forms)
     forms.extend(complex_operations())
+    first_widen = len(forms)
+    forms.extend(widening_float_products())
     cli.assemble("packed", "".join(cli.function(f"packed{i}", body+"\nret")
                                    for i, body in enumerate(forms)), "armv8.5-a+fp16+dotprod+i8mm")
     baseline = cli.export("packed.o", "baseline", 3)
     assert len(baseline) == len(forms)
     for i,row in enumerate(baseline):
-        expected = ("requires_fcma" if i >= first_complex else
+        expected = ("requires_fp16fml" if i >= first_widen else
+                    "requires_fcma" if i >= first_complex else
                     "requires_fp16" if i >= first_half else
                     "requires_frintts" if i >= first_limited else
                     "requires_i8mm" if i >= first_matrix else
                     "requires_dotprod" if i >= first_dot else
                     "requires_rdm" if i >= first_rdm else None)
         assert row.get("refused") == expected, (forms[i],row)
-    rows = cli.export("packed.o", "sources", profile="arm64+fp16+i8mm+dotprod+rdm+frintts+fcma")
+    cli.assemble("widen_abi",cli.function("dirty","mov v15.16b,v2.16b\nfmlsl2 v0.2s,v0.2h,v15.h[7]\nret")+
+                 cli.function("dirty_dest","fmlal v8.4s,v1.4h,v2.4h\nret"),"armv8.4-a+fp16")
+    dirty = cli.export("widen_abi.o","widen-bounds",3,profile="arm64+fp16fml")
+    assert len(dirty)==2 and all(r.get("refused")=="preserved_register_modified" for r in dirty)
+    rows = cli.export("packed.o", "sources", profile="arm64+fp16+i8mm+dotprod+rdm+frintts+fcma+fp16fml")
     assert [r["symbol"] for r in rows] == [f"packed{i}" for i in range(len(forms))]
     rng = random.Random(0x5a64)
     vectors = [tuple(rng.getrandbits(64) for _ in range(6)) for _ in range(256)]
@@ -538,13 +557,22 @@ def compare():
                   (0x3ff0000020000001,0xbff000001fffffff),
                   (1,0x7fefffffffffffff),(0x7ff0000000000001,0xfff0000000000000)):
         vectors.extend([(42,77,lo,hi,0,0)] * 4)
+    # Tiny half factors, opposite signed zero and a signaling NaN against
+    # a quiet addend. Vary FZ16 independently of FZ, DN and AHP.
+    factors = 0x7c01000180017c00
+    multiplier = 0x3c003c003c000000
+    vectors.extend([(0x0000000180000000,0x7fc0004200000000,
+                     factors,factors,multiplier,multiplier)]*64)
     (cli.root/"vectors").write_bytes(b"".join(struct.pack("<6Q", *row) for row in vectors))
     size = len(forms)*len(vectors)*24
     guest = [".text", ".global _start", "_start:", "adr x20,results"]
     for i in range(len(forms)):
+        control = (["and x23,x22,#31", "lsl x23,x23,#22", "ubfx x24,x22,#5,#1",
+                    "orr x23,x23,x24,lsl #19"] if i >= first_widen else
+                   ["and x23,x22,#3", "lsl x23,x23,#22"])
         guest.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
                       "ldp q0,q1,[x21],#32", "ldr q2,[x21],#16",
-                      "and x23,x22,#3", "lsl x23,x23,#22", "msr fpcr,x23",
+                      *control, "msr fpcr,x23",
                       "and x23,x22,#4", "lsl x23,x23,#25", "msr fpsr,x23", f"bl packed{i}",
                       "mrs x23,fpsr",
                       "str q0,[x20],#16", "str x23,[x20],#8", "subs x22,x22,#1", "b.ne 1b"])
@@ -581,9 +609,20 @@ struct RegisterState {
     extended = forms.index("fmulx v0.4s,v1.4s,v2.4s")
     cpp += f"constexpr unsigned extended_index = {extended};\n"
     division = forms.index("fdiv v0.4s,v1.4s,v2.4s")
+    wide = forms.index("fmlal v0.4s,v1.4h,v2.4h")
+    cpp += f"constexpr unsigned wide_index = {wide}, first_widen = {first_widen};\n"
     cpp += f"constexpr unsigned divide = {division}, count = {len(vectors)};\n"
     cpp += """
 int main() {
+    RegisterState wide;
+    wide.fpcr=1u<<8;
+    wide.vectors[0]={42,77};
+    wide.vectors[1]={0x7c013c003c003c00ull,0};
+    wide.vectors[2]={0x3c003c003c003c00ull,0};
+    try {run[wide_index](wide); return 30;}
+    catch(unsigned reason) {
+        if(reason!=1 || wide.vectors[0][0]!=42 || wide.vectors[0][1]!=77) return 31;
+    }
     RegisterState flush;
     flush.fpcr=(1u<<24)|(1u<<8);
     flush.fpsr=0;
@@ -626,14 +665,18 @@ int main() {
     catch(unsigned reason) {
         if(reason!=2 || trap.vectors[0][0]!=42 || trap.vectors[0][1]!=77) return 2;
     }
+    unsigned index = 0;
     for(auto fn:run) {
+        const bool widening = index++ >= first_widen;
         std::rewind(stdin);
         unsigned remaining = count;
         u64 x[6];
         while(std::fread(x,8,6,stdin)==6) {
             RegisterState s;
             s.fpsr=(remaining & 4)<<25;
-            s.fpcr=(remaining-- & 3)<<22;
+            s.fpcr=widening ? ((remaining & 31)<<22)|((remaining & 32)<<14)
+                            : (remaining & 3)<<22;
+            --remaining;
             for(unsigned i=0;i<3;++i) s.vectors[i]={x[2*i],x[2*i+1]};
             fn(s);
             std::fwrite(s.vectors[0].data(),8,2,stdout);
@@ -658,7 +701,10 @@ int main() {
     boundaries = {
         "mask_bad_double": (".inst 0x0e62e420", "unknown_encoding"),
         "mask_bad_zero": (".inst 0x0ee0c820", "unknown_encoding"),
-        "mask_bad_abs": (".inst 0x0e22ec20", "unknown_encoding"),
+        "widen_without_feature": (".inst 0x0e22ec20", "requires_fp16fml"),
+        "widen_bad_size": (".inst 0x0e62ec20", "unknown_encoding"),
+        "widen_bad_scalar": (".inst 0x5f820020", "unknown_encoding"),
+        "widen_bad_index_width": (".inst 0x4fc20020", "unknown_encoding"),
         "mask_bad_equal": (".inst 0x0ea2e420", "unknown_encoding"),
         "mask_preserved": ("facgt v8.2d,v1.2d,v2.2d", "preserved_register_modified"),
         "mask_scalar_preserved": ("fcmle s8,s1,#0.0", "preserved_register_modified"),

@@ -98,6 +98,18 @@ void TestScalarSaturation() {
   for (auto word : {0x9e7e0000u, 0x1e3e0000u, 0x1efe0000u, 0x1e7f0000u})
     CHECK(std::get<native::Failure>((*js)(word, 4)).reason ==
           "unknown_encoding");
+  const auto widening = arm64::SelectDecoder("arm64+fp16fml");
+  CHECK(widening && !arm64::SelectDecoder("arm64+fp16fml+fp16fml"));
+  const auto long_sub = std::get<native::Operation>((*widening)(0x2fbfc820, 4));
+  CHECK(long_sub.op == Op::kFloatMultiplySubtract && long_sub.upper_half &&
+        long_sub.bits == 64 && long_sub.element_bits == 32 &&
+        long_sub.input_element_bits == 16 && long_sub.extra == long_sub.dst &&
+        long_sub.indexed_right && long_sub.right == 15 &&
+        long_sub.source_lane == 7);
+  const auto long_add = std::get<native::Operation>((*widening)(0x4e32ec20, 4));
+  CHECK(long_add.op == Op::kFloatMultiplyAdd && !long_add.upper_half &&
+        long_add.bits == 128 && !long_add.indexed_right &&
+        long_add.right == 18);
   const auto complex_decoder = arm64::SelectDecoder("arm64+fcma+fp16");
   CHECK(complex_decoder && !arm64::SelectDecoder("arm64+fcma+fcma"));
   const auto indexed =
