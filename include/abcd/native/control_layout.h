@@ -37,15 +37,26 @@ struct LayoutPoint {
   PredicateJoin after = PredicateJoin::kLeaf;
   bool label = false;
 };
+// Physical instruction IDs remain stable when a structured traversal
+// changes block order. Scope boundaries have no instruction of their own.
+struct LayoutRange {
+  enum class Kind { kBlock, kElse, kEnd };
+  Kind kind;
+  std::size_t first = 0, end = 0;
+};
+struct ControlLayout {
+  std::vector<LayoutPoint> points;
+  std::vector<LayoutRange> ranges;
+};
 // Borrowed for the duration of one backend emission. A backend cannot
 // ask the analysis engine to choose a different layout while printing.
 struct StructuredFunction {
   std::span<const Point> graph;
-  std::span<const LayoutPoint> layout;
+  const ControlLayout& layout;
   std::size_t instructions;
   artifact::ByteOrder data_order;
 };
 // Empty for straight-line functions. Input has passed DecodeFlow and ABI
 // checks.
-std::vector<LayoutPoint> PlanControl(std::span<const Point> graph);
+ControlLayout PlanControl(std::span<const Point> graph);
 }  // namespace abcd::native

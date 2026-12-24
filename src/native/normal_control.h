@@ -5,6 +5,7 @@
 
 #include "abcd/graph/dominator_builder.h"
 #include "abcd/graph/region_tree.h"
+#include "abcd/graph/structural_recovery.h"
 #include "abcd/native/operation.h"
 
 namespace abcd::native::detail {
@@ -41,6 +42,12 @@ class NormalControl {
   bool SharesContinuation(std::size_t outer, std::size_t test,
                           std::size_t delimiter, std::size_t join) {
     if (!built_) Build();
+    if (!postdominators_) return false;
+    if (!indexed_regions_) {
+      regions_ = graph::IndexForwardRegions(ir::ControlFlow<Block>{blocks_},
+                                            *dominators_, *postdominators_);
+      indexed_regions_ = true;
+    }
     if (regions_.empty()) return false;
     const auto header = owner_[outer].value;
     const auto inner = owner_[test].value;
@@ -52,6 +59,14 @@ class NormalControl {
            postdominators_->nodes[inner].parent == exit;
   }
 
+  std::vector<graph::StructuredBlock> RecoverOrder() {
+    if (!built_) Build();
+    if (!postdominators_) return {};
+    return graph::RecoverAcyclic(ir::ControlFlow<Block>{blocks_}, *dominators_,
+                                 *postdominators_);
+  }
+  const Block& Original(std::uint32_t id) const { return blocks_[id]; }
+
  private:
   void Build() {
     built_ = true;
@@ -62,7 +77,7 @@ class NormalControl {
       if (p.target >= points_.size() || !points_[p.target].operation) return;
       owner_[p.target] = {};
     }
-    std::vector<Block> blocks;
+    auto& blocks = blocks_;
     bool begin = true;
     for (std::size_t i = 0; i < points_.size(); ++i) {
       const auto& p = points_[i];
@@ -115,15 +130,13 @@ class NormalControl {
     auto reverse = graph::BuildPostdominators(flow);
     if (auto* tree = std::get_if<graph::DominatorTree>(&reverse))
       postdominators_.emplace(std::move(*tree));
-    if (postdominators_)
-      regions_ =
-          graph::IndexForwardRegions(flow, *dominators_, *postdominators_);
   }
 
   std::span<const Point> points_;
+  std::vector<Block> blocks_;
   std::vector<ir::BlockId> owner_;
   std::vector<graph::RegionSite> regions_;
-  bool built_ = false;
+  bool built_ = false, indexed_regions_ = false;
   std::optional<graph::DominatorTree> dominators_, postdominators_;
 };
 

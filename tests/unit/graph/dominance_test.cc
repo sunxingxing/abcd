@@ -6,6 +6,7 @@
 
 #include "abcd/graph/dominator_builder.h"
 #include "abcd/graph/region_tree.h"
+#include "abcd/graph/structural_recovery.h"
 
 namespace {
 using namespace abcd;
@@ -77,6 +78,10 @@ bool Check(unsigned code) {
           cycle = true;
   if (cycle || reachable != 7) {
     const auto dom = graph::DominatorBuilder(view, ir::BlockId{}).Build();
+    if (!graph::RecoverAcyclic(view, std::get<graph::DominatorTree>(dom),
+                               std::get<graph::DominatorTree>(post))
+             .empty())
+      return false;
     if (!graph::IndexForwardRegions(view, std::get<graph::DominatorTree>(dom),
                                     std::get<graph::DominatorTree>(post))
              .empty())
@@ -84,6 +89,47 @@ bool Check(unsigned code) {
   }
   return true;
 }
+// Interpret the emitted scopes in forward order for every combination
+// of test outcomes. Compare the full execution trace, not just the sink.
+bool Trace(ir::ControlFlow<Block> flow,
+           std::span<const graph::StructuredBlock> program) {
+  using Action = graph::Structure;
+  for (unsigned bits = 0; bits < (1u << flow.Size()); ++bits) {
+    unsigned pc = 0;
+    std::array<bool, 6> active{true};
+    unsigned depth = 0;
+    for (const auto& item : program) {
+      if (item.kind == Action::kEnd) {
+        if (!depth) return false;
+        --depth;
+        continue;
+      }
+      if (item.kind == Action::kElse) {
+        if (!depth) return false;
+        active[depth] = active[depth - 1] && !active[depth];
+        continue;
+      }
+      const bool taken = bits & (1u << item.block);
+      if (active[depth]) {
+        if (pc != item.block) return false;
+        if (!flow.Count(pc)) {
+          pc = flow.Size();
+          break;
+        }
+        pc = flow.Target(pc, flow.Count(pc) == 2 && !taken).value;
+      }
+      if (item.kind != Action::kSequence) {
+        if (depth + 1 == active.size()) return false;
+        active[depth + 1] =
+            active[depth] && (taken == (item.kind == Action::kIfTaken));
+        ++depth;
+      }
+    }
+    if (pc != flow.Size()) return false;
+  }
+  return true;
+}
+
 // Enumerate ordered successor pairs (including duplicates), single arcs
 // and sinks in every five-block forward projection. Removing a physical
 // stop must disconnect every terminal. Removing its header must cut the
@@ -108,6 +154,8 @@ bool CheckRegions(unsigned code) {
     for (unsigned e = 0; e < block.successor_count; ++e, row /= choices) {
       auto target = id + 1 + row % choices;
       block.successors[e].target = {target};
+      block.successors[e].kind =
+          e ? ir::FlowEdgeKind::kFallthrough : ir::FlowEdgeKind::kTaken;
       edges[id] |= 1u << target;
     }
   }
@@ -123,7 +171,11 @@ bool CheckRegions(unsigned code) {
   const auto sites =
       graph::IndexForwardRegions(flow, std::get<graph::DominatorTree>(forward),
                                  std::get<graph::DominatorTree>(reverse));
-  if (reach(0) != (1u << count) - 1) return sites.empty();
+  const auto structure =
+      graph::RecoverAcyclic(flow, std::get<graph::DominatorTree>(forward),
+                            std::get<graph::DominatorTree>(reverse));
+  if (reach(0) != (1u << count) - 1) return sites.empty() && structure.empty();
+  if (!structure.empty() && !Trace(flow, structure)) return false;
   if (sites.size() != count) return false;
   std::array<unsigned, count> owners;
   owners.fill(count);
@@ -142,6 +194,41 @@ bool CheckRegions(unsigned code) {
     }
   }
   return true;
+}
+
+bool CheckReplay() {
+  std::array<Block, 4> blocks{};
+  blocks[0].successor_count = 2;
+  blocks[0].successors[0] = {{3}, ir::FlowEdgeKind::kTaken};
+  blocks[0].successors[1] = {{1}, ir::FlowEdgeKind::kFallthrough};
+  for (unsigned i : {1u, 3u}) {
+    blocks[i].successor_count = 1;
+    blocks[i].successors[0].target = {2};
+  }
+  const ir::ControlFlow<Block> flow{blocks};
+  const auto dom = graph::DominatorBuilder(flow, ir::BlockId{}).Build();
+  const auto post = graph::BuildPostdominators(flow);
+  auto recover = [&] {
+    return graph::RecoverAcyclic(flow, std::get<graph::DominatorTree>(dom),
+                                 std::get<graph::DominatorTree>(post));
+  };
+  const auto plan = recover();
+  if (plan.empty() || !Trace(flow, plan)) return false;
+  auto broken = plan;
+  broken[0].kind = graph::Structure::kIfTaken;
+  if (graph::VerifyStructure(flow, broken)) return false;
+  broken = plan;
+  broken.pop_back();
+  if (graph::VerifyStructure(flow, broken)) return false;
+  broken = plan;
+  broken.push_back(plan.back());
+  if (graph::VerifyStructure(flow, broken)) return false;
+  broken = plan;
+  for (auto& step : broken)
+    if (step.kind == graph::Structure::kElse) step.block = 3;
+  if (graph::VerifyStructure(flow, broken)) return false;
+  blocks[1].successors[0].kind = ir::FlowEdgeKind::kException;
+  return recover().empty() && !graph::VerifyStructure(flow, plan);
 }
 
 bool CheckBoundaries() {
@@ -172,6 +259,7 @@ bool CheckBoundaries() {
 
 int main() {
   if (!CheckBoundaries()) return 2;
+  if (!CheckReplay()) return 4;
   for (unsigned code = 0; code < 21 * 13 * 7 * 3; ++code)
     if (!CheckRegions(code)) {
       std::fprintf(stderr, "region mismatch for graph %u\n", code);

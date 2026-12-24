@@ -101,16 +101,24 @@ def compare_integer_execution():
     # Verify the selected layout as well as its executable effects. Every
     # loop has a bounded input in the assembly itself.
     layouts = [
+        # Backward jumps in a DAG are not loop latches. Both arms enter
+        # a shared suffix stored before either arm's final instruction.
+        ("cbz x0,1f\nadd x0,x0,#1\nb 2f\n3: eor x0,x0,x1\nb 4f\n1: sub x0,x0,#3\nb 3b\n2: add x0,x0,#17\nb 3b\n4: add x0,x0,#5",
+         ("if (", "} else {"), ("goto ", "block_", "while (", "for (;;)")),
+        # Physical permutation of one straight path, with noncommuting
+        # operations so the wrong traversal changes execution.
+        ("b 2f\n1: eor x0,x0,x1\nb 3f\n2: add x0,x0,#1\nb 1b\n3: sub x0,x0,#3",
+         ("s.x0 + 1ull",), ("if (", "goto ", "block_", "while (", "for (;;)")),
         # The early taken edge and the first-arm delimiter reach the same
         # exclusive stop. The untaken path must still execute the suffix.
         ("cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\nb 2f\n1: mov x0,#9\n2: add x0,x0,#5",
          ("} else {", "    if ("), ("goto ", "block_")),
         ("tbnz x0,#1,1f\nadd x0,x0,#2\ntbz x1,#0,2f\ncbz x0,2f\nsub x0,x0,#5\nb 2f\n1: mov x0,#3\n2: eor x0,x0,x1",
          ("} else {", " && "), ("goto ", "block_")),
-        # A terminal sibling has a different completion. The lexical
-        # delimiter alone cannot justify redirecting the inner edge.
+        # A terminal sibling has a different completion. It must remain
+        # a private early return, never an else arm with a normal join.
         ("cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\nb 2f\n1: ret\n2: add x0,x0,#5",
-         ("goto ",), ()),
+         ("if ((s.x0 == 0)) {", "    return;"), ("goto ", "block_", "} else {")),
         # Both paths of the nested decision end at the outer closing jump.
         ("cbz x0,1f\nadd x0,x0,#3\ncbz x1,2f\nsub x0,x0,x1\n2: b 3f\n1: mov x0,#9\n3: add x0,x0,#5",
          ("} else {", "    if ("), ("goto ", "block_")),
