@@ -50,6 +50,10 @@ def compare(all_scales=False):
             forms.append(f"{opcode} {left},{left},{right}")
         for suffix in ("", "e"):
             forms.extend([f"fcmp{suffix} {left},{right}", f"fcmp{suffix} {left},#0.0"])
+        # Isolate the conditional comparison. NZCV and FPSR are observed
+        # directly, without relying on a later select to expose the result.
+        for suffix in ("", "e"):
+            forms.append(f"fccmp{suffix} {left},{right},#5,eq")
         for i, cond in enumerate("eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv".split()):
             forms.append(f"fcsel {left},{left},{right},{cond}")
             for suffix in ("", "e"):

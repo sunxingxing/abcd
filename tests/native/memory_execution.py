@@ -333,6 +333,19 @@ def execute():
         "add x0,x0,#5\nb 1b\n4: ldr x0,[x8]",
         "sub sp,sp,#16\nmov x3,sp\nstr x1,[x3]\nldr x0,[x3]\nadd sp,sp,#16\nmov x3,x4",
     ])
+    # Reuse entry addresses only through complete, unchanged machine words.
+    bodies.extend([
+        "fmov d1,x3\nfmov x8,d1\nstr x0,[x8]",
+        "fmov v1.d[1],x3\nfmov x8,v1.d[1]\nstr x0,[x8]",
+        "dup v1.2d,x3\numov x8,v1.d[1]\nstr x0,[x8]",
+        "ins v1.d[0],x3\nins v1.b[8],w1\numov x8,v1.d[0]\nstr x0,[x8]",
+        "add x8,x3,#8\nfmov d1,x8\nfmov d2,d1\nfmov x9,d2\nstr x0,[x9]",
+        "cbz x0,1f\nfmov d1,x3\nb 2f\n1: ins v1.d[0],x3\n2: fmov x8,d1\nstr x0,[x8]",
+        "cbz x0,1f\nfmov d1,x3\nb 2f\n1: fmov d1,x4\n2: fmov x8,d1\nstr x0,[x8]",
+        "fmov d1,x3\nins v1.b[0],w1\nfmov x8,d1\ncbz x2,1f\nstr x0,[x8]\n1: nop",
+        "fmov v1.d[1],x3\nfmov d1,x0\nfmov x8,v1.d[1]\ncbz x2,1f\nstr x0,[x8]\n1: nop",
+        "fmov s1,w3\nfmov x8,d1\ncbz x2,1f\nstr x0,[x8]\n1: nop",
+    ])
     root = cli.root
     # X8 is outside the argument set. Only a direct access may retain
     # the X3 name, because the current X8 still provides the index.
@@ -526,6 +539,7 @@ def execute():
         [address(3, write=True), address(4, read=True)],
         [], [address(3, read=True)], [address(3, True, True)], [],
     ]
+    expected_addresses.extend([[address(3, write=True)]]*6 + [[], [], [], []])
     assert address_start + len(expected_addresses) == isolated
     for i, facts in enumerate(expected_addresses, address_start):
         assert rows[i].get("address_inputs", []) == facts, (bodies[i], rows[i])
@@ -534,6 +548,10 @@ def execute():
         for item in facts:
             name = "address"+str(item["register"])
             assert text.count(name) >= 2, text
+    for i in range(isolated-10, isolated-4):
+        text = check_slots(i, [])
+        address_expr = "address3 + 8ull" if i == isolated-6 else "address3"
+        assert "store_le<64>(" + address_expr + "," in text, text
     chain = check_slots(address_start+8, [])
     assert "address3 + 8ull" in chain and "address3 + index2 + 8ull" in chain, chain
     for i, (body, _, desc) in enumerate(indexed, isolated):
@@ -613,6 +631,7 @@ def execute():
     expected = subprocess.check_output(["qemu-aarch64","-cpu","max","memory_app"], cwd=root)
     assert len(expected) == len(bodies)*80
     code = (Path(__file__).parent/"memory_state.inc").read_text()
+    code += '\n#include "abcd/native/vector.h"\n'
     code += "\nu64 lsl(u64 x, unsigned n) { return x << n; }\n"
     code += "\n".join((root/"memory-out"/r["source"]).read_text() for r in rows)
     # Independently compiled C, with volatile accesses that must survive.
@@ -685,7 +704,8 @@ int main(){
     }
     """
     (root/"memory_host.cc").write_text(code)
-    cli.call("ccache", sys.argv[2], "-std=c++20", "-O2", "-c", "memory_host.cc", "-o", "host.o")
+    cli.call("ccache", sys.argv[2], "-std=c++20", "-O2",
+             "-I",str(Path(__file__).resolve().parents[2]/"include"), "-c", "memory_host.cc", "-o", "host.o")
     cli.call(sys.argv[2], "host.o", "-o", "memory_host")
     actual = subprocess.check_output([root/"memory_host"], cwd=root)
     assert len(actual) == len(expected)
