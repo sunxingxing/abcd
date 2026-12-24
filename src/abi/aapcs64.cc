@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "abcd/native/address_projection.h"
+#include "abcd/native/control_layout.h"
 #include "abcd/native/register_access.h"
 
 namespace abcd::abi {
@@ -73,6 +74,60 @@ bool Aapcs64::VerifyUnwind(const State& state,
     seen |= bit;
   }
   return !(required & ~seen);
+}
+
+bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
+                            const native::CleanupPath& path,
+                            artifact::ByteOrder order) {
+  // Phase two installs the exception object and selector. The incoming
+  // volatile registers, flags and link are not normal call results.
+  state.dirty |= std::uint64_t{1} << roles.link;
+  std::array<bool, 32> defined{};
+  defined[0] = defined[1] = defined[31] = true;
+  for (unsigned id = 19; id <= 29; ++id) defined[id] = true;
+  auto available = [&](unsigned id) {
+    return id < defined.size() && defined[id];
+  };
+  if (!path.row || !VerifyUnwind(state, roles, *path.row)) return false;
+  for (const auto& op : path.body) {
+    if (!op.GeneralData() || op.element_bits ||
+        op.left_view != native::RegisterView::kGeneral || op.flags)
+      return false;
+    bool assign = false;
+    switch (op.op) {
+      case Op::kNop:
+        break;
+      case Op::kStore:
+        if (!op.memory.stack ||
+            op.memory.mode != native::AddressMode::kOffset ||
+            op.memory.exclusive || !available(op.dst) ||
+            (op.memory.pair && !available(op.memory.second)))
+          return false;
+        break;
+      case Op::kAdd:
+      case Op::kSub:
+      case Op::kAnd:
+      case Op::kOr:
+      case Op::kXor:
+        if (!available(op.left) || (!op.immediate && !available(op.right)))
+          return false;
+        [[fallthrough]];
+      case Op::kConstant:
+        assign = true;
+        break;
+      default:
+        return false;
+    }
+    if (assign) {
+      // X0 must still be the original exception at the resume call.
+      if (!op.dst || op.dst >= 18) return false;
+      defined[op.dst] = true;
+    }
+    bool local = true;
+    if (!Transfer(op, roles, state, &local, order).empty() || !local)
+      return false;
+  }
+  return VerifyUnwind(state, roles, *path.row);
 }
 
 native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {

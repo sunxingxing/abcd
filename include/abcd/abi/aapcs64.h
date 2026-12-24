@@ -6,6 +6,9 @@
 #include <optional>
 
 #include "abcd/native/operation.h"
+namespace abcd::native {
+struct CleanupPath;
+}
 namespace abcd::abi {
 // Arm 64-bit Procedure Call Standard. Normal returns and proven callees.
 struct Aapcs64 {
@@ -22,6 +25,9 @@ struct Aapcs64 {
     bool Matches(std::int64_t start, unsigned id) const;
   };
   static State Entry() { return {}; }
+  static bool VerifyCleanup(State state, const native::RegisterRoles& roles,
+                            const native::CleanupPath& path,
+                            artifact::ByteOrder order);
   static bool VerifyUnwind(const State& state,
                            const native::RegisterRoles& roles,
                            const artifact::FrameRow& row);

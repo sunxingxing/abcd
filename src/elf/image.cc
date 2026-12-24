@@ -1130,6 +1130,8 @@ struct Parser {
               std::move(table->second));
         }
       }
+      f.resume_candidate =
+          !Relative() && !sym.preemptible && sym.name == "_Unwind_Resume";
       f.code = bytes;
       out.image.functions.push_back(std::move(f));
     }

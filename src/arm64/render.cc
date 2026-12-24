@@ -884,7 +884,7 @@ string Assignment(const Operation& o) {
 
 native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
-  const auto& [graph, plan, count, order] = function;
+  const auto& [graph, plan, count, order, cleanups] = function;
   const auto& layout = plan.points;
   string body;
   std::size_t indent = 0;
@@ -907,7 +907,8 @@ native::Result Render(const native::StructuredFunction& function) {
   std::size_t range = 0, end = plan.ranges.empty() ? graph.size() : 0;
   for (std::size_t i = 0;; ++i) {
     while (i == end) {
-      if (range == plan.ranges.size()) return Source{std::move(body), count};
+      if (range == plan.ranges.size())
+        return Source{std::move(body), count, cleanups ? cleanups->size() : 0};
       const auto& part = plan.ranges[range++];
       if (part.kind == native::LayoutRange::Kind::kBlock) {
         i = part.first;
@@ -1018,8 +1019,40 @@ native::Result Render(const native::StructuredFunction& function) {
         continue;
       }
       emit("  {\n    void " + name + "(RegisterState&);\n    s.x30 = " +
-           ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n    " + name +
-           "(s);\n  }\n");
+           ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+      const native::CleanupPath* cleanup = nullptr;
+      if (cleanups) {
+        auto it = cleanups->find(i);
+        if (it != cleanups->end()) cleanup = it->second;
+      }
+      if (!cleanup) {
+        emit("    " + name + "(s);\n  }\n");
+        continue;
+      }
+      emit("    try {\n      " + name +
+           "(s);\n"
+           "    } catch (const RegisterState::Unwind& unwind) {\n"
+           "      s.enter_cleanup(unwind, " +
+           Constant(cleanup->landing, 64) + ", " +
+           Constant(cleanup->resume, 64) +
+           ");\n"
+           "      s.x0 = unwind.object;\n      s.x1 = unwind.selector;\n");
+      for (const auto& operation : cleanup->body) {
+        if (operation.op == Op::kNop) continue;
+        const auto statement = operation.AccessesMemory()
+                                   ? MemoryStatement(operation, order, 0)
+                                   : Assignment(operation);
+        if (statement.empty())
+          return Failure{point.Word(i) * 4, "missing_cleanup_effect",
+                         artifact::Stage::kRender};
+        emit("      " + statement + "\n");
+      }
+      emit("      s.x30 = " + Constant(cleanup->return_pc, 64) +
+           ";\n"
+           "      s.prepare_resume(unwind, " +
+           Constant(cleanup->resume, 64) +
+           ");\n"
+           "      throw;\n    }\n  }\n");
       continue;
     }
     if (o.op == Op::kReturn) {

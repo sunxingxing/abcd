@@ -131,10 +131,15 @@ std::optional<Failure> Propagate(const FlowStorage<Graph>& flow, State initial,
   }
   return {};
 }
+struct CleanupAnalysis {
+  std::map<std::size_t, CleanupPath> paths;
+  CleanupEdges edges;
+};
 struct CallEffects {
   bool private_writes = true;
   bool no_abrupt = true;
   const artifact::ExceptionTable* table = nullptr;
+  std::unique_ptr<CleanupAnalysis> cleanup;
   // Only protected calls need an entry. Revisited blocks can revoke it.
   std::unique_ptr<std::map<std::size_t, bool>> frames;
   bool FrameVerified(std::size_t site) const {
@@ -176,8 +181,17 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         if (const auto* row = ir::ExceptionRouteAt(effects.table->frames, pc)) {
           if (!effects.frames)
             effects.frames = std::make_unique<std::map<std::size_t, bool>>();
-          (*effects.frames)[i] =
-              Policy::VerifyUnwind(state, target.roles, *row);
+          const bool verified = Policy::VerifyUnwind(state, target.roles, *row);
+          (*effects.frames)[i] = verified;
+          if (effects.cleanup) {
+            auto& edges = effects.cleanup->edges;
+            auto edge = edges.find(i);
+            if (edge != edges.end() &&
+                (!verified ||
+                 !Policy::VerifyCleanup(state, target.roles, *edge->second,
+                                        target.data_order)))
+              edges.erase(edge);
+          }
         }
       }
     }
@@ -188,8 +202,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                                artifact::Stage::kCallingConvention))
     return *failure;
   const auto layout = PlanControl(flow.graph);
-  return target.render(
-      {flow.graph, layout, flow.instructions, target.data_order});
+  std::size_t instructions = flow.instructions;
+  if (effects.cleanup) {
+    for (const auto& [offset, path] : effects.cleanup->paths)
+      instructions += path.body.size() + 1;
+  }
+  return target.render({flow.graph, layout, instructions, target.data_order,
+                        effects.cleanup ? &effects.cleanup->edges : nullptr});
 }
 }  // namespace detail
 
@@ -240,6 +259,9 @@ class CallIndex {
   Solver solve_;
   std::vector<AddressEntry> addresses_;
   std::unique_ptr<std::atomic<Summary>[]> summaries_;
+  const AddressEntry* FindAddress(Location key) const;
+  void PlanCleanups(std::size_t index, const Flow& flow,
+                    detail::CallEffects& effects) const;
   std::optional<Failure> Resolve(std::size_t index, Flow& flow) const;
 };
 }  // namespace abcd::native
