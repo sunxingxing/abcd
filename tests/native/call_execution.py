@@ -348,6 +348,83 @@ only_b:
     print("Relocatable PC and call differential: two load addresses, isolated sections")
 
 
+def packed_images(big):
+    # The local linker packs 130 consecutive pointers and one sparse pointer.
+    # An external data symbol keeps a separate ordinary RELA record alive.
+    name = "packed-be" if big else "packed-le"
+    order = ">" if big else "<"
+    program = cli.function("identity", "add x0,x0,#7\nret") + """
+.data
+.balign 8
+.rept 130
+.quad .text
+.endr
+.space 1024
+.quad .text
+.quad external_data
+"""
+    (cli.root / (name + ".S")).write_text(program, encoding="ascii")
+    cli.call("ccache", "aarch64-linux-gnu-gcc", "-mbig-endian" if big else "-mlittle-endian",
+             "-c", name + ".S", "-o", name + ".o")
+    def link(out, mode):
+        cli.call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-shared", "-z",
+                 mode, name + ".o", "-o", out)
+        rows = cli.export(out, out + "-out")
+        assert len(rows) == 1 and rows[0]["symbol"] == "identity", rows
+        return (cli.root / (out + "-out") / rows[0]["source"]).read_bytes()
+
+    packed = link(name, "pack-relative-relocs")
+    assert packed == link(name + "-plain", "nopack-relative-relocs")
+    raw = (cli.root / name).read_bytes()
+    def read(at, fmt="Q"):
+        return struct.unpack_from(order + fmt, raw, at)[0]
+    headers = range(read(32), read(32) + 56 * read(56, "H"), 56)
+    dynamic = next(p for p in headers if read(p, "I") == 2)
+    start = read(dynamic + 8)
+    tags = {read(p): p for p in range(start, start + read(dynamic + 32), 16)}
+    def offset(tag):
+        va = read(tags[tag] + 8)
+        base = next(p for p in headers if read(p, "I") == 1 and
+                    0 <= va - read(p + 16) < read(p + 32))
+        return read(base + 8) + va - read(base + 16)
+    table = offset(36)
+    first = read(table)
+    assert read(tags[35] + 8) == 40 and read(table + 8) == 2**64 - 1
+    assert read(offset(7)) == first + 2072
+    # Empty bitmap still advances 63 slots. The next high bit selects slot 126.
+    padded = bytearray(raw)
+    struct.pack_into(order + "QQ", padded, table + 8, 1, 1 + (1 << 63))
+    path = name + "-empty"
+    (cli.root / path).write_bytes(padded)
+    rows = cli.export(path, path + "-out")
+    assert (cli.root / (path + "-out") / rows[0]["source"]).read_bytes() == packed
+    cases = [
+        ("bitmap_first", table, 3), ("duplicate", table + 8, first),
+        ("partial_overlap", table + 8, first + 6),
+        ("backward", table + 32, first + 8),
+        ("overflow", table, 2**64 - 2),
+        ("dynamic", table, read(dynamic + 16)),
+        ("bad_size", tags[35] + 8, 32), ("bad_stride", tags[37] + 8, 16),
+        ("missing", tags[37], 24), ("wrong_table", tags[36] + 8, read(tags[36] + 8) + 8),
+        ("rela_conflict", table + 32, first + 2072),
+        ("rela_partial", table + 32, first + 2066),
+        ("bitmap_conflict", offset(7), first + 63 * 8),
+        ("past_end", table + 32, first + 2080),
+        ("bitmap_overrun", table + 24, first + 2064),
+        ("empty_advance", table + 32, first + 1400),
+    ]
+    for label, at, value in cases:
+        changed = bytearray(padded if label == "empty_advance" else raw)
+        if label == "bitmap_overrun":
+            struct.pack_into(order + "Q", changed, table + 32, 1 + (1 << 63))
+        struct.pack_into(order + "Q", changed, at, value)
+        path = name + "-" + label
+        (cli.root / path).write_bytes(changed)
+        rows = cli.export(path, path + "-out", 3)
+        assert len(rows) == 1 and rows[0].get("refused") == "dynamic_binding_unverified", rows
+    print(name, "RELR vs RELA, 131 relative pointers and", len(cases), "refusal paths")
+
+
 def dynamic_images():
     # The guest reports its runtime anchor separately from the computed PCs.
     program = """.text
@@ -605,5 +682,7 @@ if __name__ == "__main__":
         relocatable(False, True)
         relocatable(True, True)
         dynamic_images()
+        packed_images(False)
+        packed_images(True)
         relocation_boundaries()
         refusals()
