@@ -36,8 +36,21 @@ def compare(big):
                  "-c",name+".S","-o",name+".o")
     forms = [instruction+suffix for instruction, size in transfers()
              for suffix in ("",f",#{size}",",x4")]
+    structure_count = len(forms)
+    for prefix in ("ld","st"):
+        for address in ("[x3]", "[x3,#48]", "[x3,#16]!", "[x3],#16", "[x3,x4]"):
+            forms.append(f"{prefix}r q31,{address}")
+        for address in ("[x3,#32]","[x3,#16]!","[x3],#32"):
+            forms.append(f"{prefix}p q0,q2,{address}")
+        forms.append(f"{prefix}ur q1,[x3,#3]")
+        for mode in ("x4,lsl", "x4,sxtx", "w4,uxtw", "w4,sxtw"):
+            forms.append(f"mov x4,#2\n{prefix}r q1,[x3,{mode} #4]")
+    literal = len(forms)
+    forms.append("ldr q0,1f")
+    # Keep the pool in the same section, just past the sized function.
+    pool = "1: .byte " + ",".join(map(str,range(16))) + "\n"
     assemble("structures", "".join(cli.function(f"transfer{i}", body+"\nret")
-                                      for i,body in enumerate(forms)))
+                                      for i,body in enumerate(forms)) + pool)
     rows = cli.export("structures.o","out")
     assert [r["symbol"] for r in rows] == [f"transfer{i}" for i in range(len(forms))]
     rng = random.Random(0x57a64)
@@ -73,6 +86,9 @@ def compare(big):
     load = forms.index("ld4 {v31.16b,v0.16b,v1.16b,v2.16b},[x3],#64")
     store = forms.index("st4 {v31.16b,v0.16b,v1.16b,v2.16b},[x3],#64")
     cpp += f"constexpr unsigned read_case={load}, write_case={store};\n"
+    quad_load=forms.index("ldp q0,q2,[x3],#32")
+    quad_store=forms.index("stp q0,q2,[x3],#32")
+    cpp += f"constexpr unsigned literal_case={literal},quad_load={quad_load},quad_store={quad_store};\n"
     cpp += """
 int main() {
   RegisterState initial;
@@ -83,11 +99,28 @@ int main() {
   if (std::fread(initial.memory.data()+64,1,64,stdin)!=64) return 2;
   for (auto fn:run) {
     auto s=initial;
+    if(fn==run[literal_case]){
+      s.literal=16;
+      for(unsigned i=0;i<16;++i) s.memory[16+i]=i;
+    }
     fn(s);
     for (auto i : {31,0,1,2}) std::fwrite(s.vectors[i].data(),8,2,stdout);
     std::fwrite(s.memory.data()+64,1,64,stdout);
     u64 base[]{s.x3,0};
     std::fwrite(base,8,2,stdout);
+  }
+  for(auto index:{quad_load,quad_store}){
+    auto s=initial;
+    s.fault=1;
+    try {run[index](s); return 8;}
+    catch(int){
+      if(s.x3!=64 || s.vectors!=initial.vectors || s.accesses!=2) return 9;
+      if(index==quad_load && s.memory!=initial.memory) return 10;
+      if(index==quad_store){
+        if(s.memory==initial.memory) return 11;
+        for(unsigned i=80;i<128;++i) if(s.memory[i]!=initial.memory[i]) return 12;
+      }
+    }
   }
   for(auto index:{read_case,write_case}) {
     auto s=initial;
@@ -113,7 +146,20 @@ int main() {
     if actual!=expected:
         pos=next(i for i in range(size) if expected[i]!=actual[i])
         raise AssertionError((forms[pos//144],pos%144,expected[pos],actual[pos]))
+    low = 8 if big else 0
+    def restore(offset):
+        return f"str q8,[sp,#-16]!\nfmov d8,x0\nldr d8,[sp,#{offset}]\nadd sp,sp,#16"
     cases = {
+        "mixed_literal": ("ldr q0,1f\nb 2f\n"+pool+"2: nop", "mixed_mapping"),
+        "quad_low": (restore(low),None),
+        "quad_wrong": (restore(8-low),"unrestored_register"),
+        "quad_pair": ("stp q8,q9,[sp,#-32]!\nfmov d8,x0\nfmov d9,x1\nldp q8,q9,[sp],#32",None),
+        "quad_index": ("sub sp,sp,#32\nmov x4,#1\nstr q8,[sp,x4,lsl #4]\nfmov d8,x0\n"
+                       "ldr q8,[sp,#16]\nadd sp,sp,#32",None),
+        "quad_clobber": ("str q8,[sp,#-16]!\nstr d0,[sp,#"+str(low)+"]\nfmov d8,x0\n"
+                          "ldr q8,[sp],#16","preserved_register_modified"),
+        "quad_high_write": ("str q8,[sp,#-16]!\nstr d0,[sp,#"+str(8-low)+"]\nfmov d8,x0\n"
+                            "ldr q8,[sp],#16",None),
         "dirty_wrap": ("ld4 {v6.8h-v9.8h},[x3]", "preserved_register_modified"),
         "overwritten": ("sub sp,sp,#32\nstr d8,[sp,#24]\nst1 {v0.2d,v1.2d},[sp]\n"
                         "fmov d8,x0\nldr d8,[sp,#24]\nadd sp,sp,#32","preserved_register_modified"),
@@ -132,7 +178,7 @@ int main() {
     assert len(bounds)==len(cases)
     for row in bounds:
         assert row.get("refused")==cases[row["symbol"]][1],row
-    print("Structure differential:",emulator,len(forms),"functions,",len(cases),"ABI and encoding cases")
+    print("Structure differential:",emulator,structure_count,"structures,",len(forms)-structure_count,"quad functions,",len(cases),"ABI and encoding cases")
 
 
 if __name__=="__main__":

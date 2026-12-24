@@ -67,7 +67,7 @@ bool Aapcs64::State::IndexOffset(const native::Operation& op,
   delta = 0;
   if (op.right == roles.zero) return true;
   if (op.right >= roles.size || !(known & (std::uint32_t{1} << op.right)) ||
-      op.distance > 3)
+      op.distance > (op.memory.bits == 128 ? 4u : 3u))
     return false;
   auto value = indices->values[op.right];
   if (op.right_extension.width == 32) {
@@ -164,8 +164,11 @@ std::string_view Locate(const native::Operation& op, Offset stack, Offset delta,
     location.next = adjusted;
   }
   if (!access.stack) return {};
-  if (!op.AccessesMemory() || (access.bits != 8 && access.bits != 16 &&
-                               access.bits != 32 && access.bits != 64))
+  if (!op.AccessesMemory() ||
+      (access.bits != 8 && access.bits != 16 && access.bits != 32 &&
+       access.bits != 64 &&
+       !(access.bits == 128 &&
+         op.data_view == native::RegisterView::kVectorFull)))
     return "unsupported_stack_access";
   const auto span = op.TransferBytes();
   location.start =
@@ -180,7 +183,8 @@ std::string_view Locate(const native::Operation& op, Offset stack, Offset delta,
 }  // namespace
 std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    const native::RegisterRoles& roles,
-                                   State& state, bool* private_writes) {
+                                   State& state, bool* private_writes,
+                                   artifact::ByteOrder data_order) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.op == Op::kReturn || op.op == Op::kTailCall) {
     if (op.op == Op::kReturn && (op.bits != 64 || op.left != roles.link))
@@ -224,10 +228,18 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   const bool structure = access.layout != native::StructureLayout::kNone;
   // Only contiguous doublewords prove the origin of a saved D register.
   // For interleaved .2d transfers the low words precede the high words.
-  const auto full =
-      access.stack && access.bits == 64 && location.start % 8 == 0 &&
-      (structure ? op.data_view != native::RegisterView::kVectorHigh
-                 : op.bits == 64);
+  // A Q transfer is one 128-bit value. Unlike LD1/ST1 .2d, the low
+  // doubleword is at the higher address on big-endian targets.
+  const bool quad = !structure && access.bits == 128 &&
+                    op.data_view == native::RegisterView::kVectorFull;
+  const auto slot =
+      location.start +
+      (quad && access.stack && data_order == artifact::ByteOrder::kBig ? 8 : 0);
+  const bool full =
+      access.stack && location.start % 8 == 0 &&
+      (quad || (access.bits == 64 &&
+                (structure ? op.data_view != native::RegisterView::kVectorHigh
+                           : op.bits == 64)));
   const unsigned stride = access.layout == native::StructureLayout::kContiguous
                               ? op.bits / 8
                               : access.bits / 8;
@@ -283,9 +295,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       // Neither a computed value nor a conditional write establishes a save.
       if (!atomic && !op.ConditionalStore()) {
         for (unsigned i = 0; i < count; ++i)
-          save(data_register(i), location.start + i * stride);
-        if (access.pair)
-          save(data_id(access.second), location.start + access.bits / 8);
+          save(data_register(i), slot + i * stride);
+        if (access.pair) save(data_id(access.second), slot + access.bits / 8);
       }
     }
   }
@@ -294,14 +305,13 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       return error;
   } else if (op.op != Op::kStore && op.op != Op::kAdjustStack) {
     for (unsigned i = 0; i < count; ++i)
-      if (auto error = write(data_register(i), location.start + i * stride,
-                             op.op == Op::kLoad);
+      if (auto error =
+              write(data_register(i), slot + i * stride, op.op == Op::kLoad);
           !error.empty())
         return error;
     if (access.pair) {
-      if (auto error =
-              write(data_id(access.second), location.start + access.bits / 8,
-                    op.op == Op::kLoad);
+      if (auto error = write(data_id(access.second), slot + access.bits / 8,
+                             op.op == Op::kLoad);
           !error.empty())
         return error;
     }

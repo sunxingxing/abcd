@@ -32,7 +32,7 @@ bool Accepts(const Form& form, std::uint32_t word, std::int64_t displacement) {
     return false;
   }
   const auto& operation = std::get<abcd::native::Operation>(decoded);
-  return operation.GeneralData() == !(word & kSimd) &&
+  return operation.GeneralData() == !(word & kSimd) && !operation.memory.sign &&
          !operation.memory.stack && !operation.memory.pair &&
          !operation.memory.Writeback() && operation.memory.bits == form.bits &&
          operation.op == ((word & (1u << 22)) ? abcd::native::Op::kLoad
@@ -48,6 +48,32 @@ bool Rejects(std::uint32_t word) {
 
 }  // namespace
 int main() {
+  for (const Form form : {Form{0x3d800000u, 0x3c800000u, 128},
+                          Form{0x3dc00000u, 0x3cc00000u, 128}}) {
+    const auto registers = (kRn << 5) | kRt;
+    for (unsigned imm = 0; imm < 4096; ++imm)
+      if (!Accepts(form, form.scaled | (imm << 10) | registers, imm * 16))
+        return 4;
+    for (int offset = -256; offset <= 255; ++offset)
+      if (!Accepts(form,
+                   form.unscaled | ((unsigned(offset) & 511) << 12) | registers,
+                   offset))
+        return 5;
+    for (unsigned size = 1; size < 4; ++size)
+      if (!Rejects(form.scaled | (size << 30) | registers)) return 6;
+    for (unsigned option = 0; option < 8; ++option)
+      for (unsigned scale = 0; scale < 2; ++scale) {
+        const auto word = form.unscaled | 0x00200800u | (option << 13) |
+                          (scale << 12) | registers;
+        const auto decoded = abcd::arm64::Baseline(word, 0);
+        auto* op = std::get_if<abcd::native::Operation>(&decoded);
+        if (bool(op) != bool(option & 2)) return 7;
+        if (op && (op->distance != scale * 4 || op->memory.bits != 128 ||
+                   op->memory.sign ||
+                   op->data_view != abcd::native::RegisterView::kVectorFull))
+          return 8;
+      }
+  }
   for (const Form form : kForms) {
     for (std::uint32_t immediate = 0; immediate < 4096; ++immediate) {
       const auto word = form.scaled | (immediate << 10) | (kRn << 5) | kRt;

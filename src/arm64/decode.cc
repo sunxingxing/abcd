@@ -100,38 +100,41 @@ native::Decoded DecodeMemory(
   if (pair) {
     const auto mode = (word >> 23) & 3;
     const bool load = (word >> 22) & 1;
-    if (!mode || (vector ? size > 1 : size == 3 || (size == 1 && !load)))
+    if (!mode || (vector ? size > 2 : size == 3 || (size == 1 && !load)))
       return native::Failure{pc, "unsupported_pair"};
     op.op = load ? Op::kLoad : Op::kStore;
     access.second = (word >> 10) & 31;
     if (load && op.dst == access.second)
       return native::Failure{pc, "duplicate_load_destination"};
     access.sign = !vector && size == 1;
-    op.bits = size == 0 ? 32 : 64;
-    access.bits = (vector ? size == 1 : size == 2) ? 64 : 32;
+    op.bits = vector ? 32u << size : size == 0 ? 32 : 64;
+    access.bits = vector ? op.bits : size == 2 ? 64 : 32;
+    if (vector && size == 2) op.data_view = RegisterView::kVectorFull;
     access.mode = mode == 1   ? AddressMode::kPostIndex
                   : mode == 3 ? AddressMode::kPreIndex
                               : AddressMode::kOffset;
     op.displacement = SignedField((word >> 15) & 127, 7) * (access.bits / 8);
   } else {
     const auto kind = (word >> 22) & 3;
-    if (vector && kind >= 2)
-      return native::Failure{pc, "unsupported_vector_width"};
+    const bool quad = vector && kind >= 2;
+    if (quad && size != 0) return native::Failure{pc, "reserved_vector_width"};
+    const unsigned scale = quad ? 4 : size;
+    if (quad) op.data_view = RegisterView::kVectorFull;
     if ((size == 3 && kind >= 2) || (size == 2 && kind == 3))
       return native::Failure{pc, "unsupported_memory_kind"};
-    op.op = kind == 0 ? Op::kStore : Op::kLoad;
-    access.bits = static_cast<std::uint8_t>(8u << size);
-    access.sign = kind >= 2;
+    op.op = (kind == 0 || (quad && kind == 2)) ? Op::kStore : Op::kLoad;
+    access.bits = static_cast<std::uint8_t>(8u << scale);
+    access.sign = !vector && kind >= 2;
     op.bits = vector ? access.bits : (size == 3 || kind == 2 ? 64 : 32);
     if (scaled)
-      op.displacement = ((word >> 10) & 4095) << size;
+      op.displacement = ((word >> 10) & 4095) << scale;
     else if (word & (1u << 21)) {
       const auto option = (word >> 13) & 7;
       if (!(option & 2)) return native::Failure{pc, "reserved_memory_index"};
       access.mode = AddressMode::kRegisterOffset;
       op.right_extension.width = (option & 1) ? 64 : 32;
       op.right_extension.sign = (option & 4) != 0;
-      op.distance = (word & (1u << 12)) ? size : 0;
+      op.distance = (word & (1u << 12)) ? scale : 0;
     } else {
       const auto mode = (word >> 10) & 3;
       if (mode == 2) return native::Failure{pc, "unprivileged_access"};
@@ -237,14 +240,21 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
   }
   if ((w & 0x3b000000) == 0x18000000) {
     const bool vector = w & (1u << 26);
-    if (vector && (w >> 30) > 1) return fail("unsupported_vector_width");
     const auto kind = w >> 30;
-    if (kind == 3) return fail("unsupported_literal_prefetch");
-    Operation load{Op::kRelativeLoad, kind == 0 ? 32u : 64u, d};
+    if (kind == 3)
+      return fail(vector ? "reserved_vector_width"
+                         : "unsupported_literal_prefetch");
+    Operation load{Op::kRelativeLoad,
+                   vector      ? 32u << kind
+                   : kind == 0 ? 32u
+                               : 64u,
+                   d};
     load.displacement = Relative((w >> 5) & 0x7ffffu, 19);
-    load.memory.bits = kind == 1 ? 64 : 32;
-    load.memory.sign = kind == 2;
-    if (vector) load.data_view = RegisterView::kVectorLow;
+    load.memory.bits = vector ? load.bits : kind == 1 ? 64 : 32;
+    load.memory.sign = !vector && kind == 2;
+    if (vector)
+      load.data_view =
+          kind == 2 ? RegisterView::kVectorFull : RegisterView::kVectorLow;
     load.memory.mode = native::AddressMode::kLiteral;
     return load;
   }
