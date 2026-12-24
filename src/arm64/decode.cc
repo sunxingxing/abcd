@@ -563,6 +563,97 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
   }
   return fail("unknown_encoding");
 }
+// These register forms use ZR throughout. Run after encoding and feature
+// checks, before discovery, so address facts and SSA see the same inputs.
+void FoldRegisterInputs(Operation& op) {
+  if (op.flags) return;
+  constexpr auto zero = kRegisters.zero;
+  const bool left_zero = op.left == zero, right_zero = op.right == zero;
+  const bool same = !op.distance && op.left == op.right;
+  auto constant = [&](std::uint64_t value) {
+    op = Operation{Op::kConstant, op.bits, op.dst};
+    op.value = value;
+  };
+  auto copy = [&](unsigned source) {
+    if (source == zero) return constant(0);
+    op = Operation{Op::kOr, op.bits, op.dst, zero, source};
+  };
+  switch (op.op) {
+    case Op::kAnd:
+      if (left_zero || right_zero) return constant(0);
+      if (same) return copy(op.left);
+      break;
+    case Op::kOrNot:
+    case Op::kXorNot:
+      if (same || (op.op == Op::kOrNot && right_zero))
+        return constant(op.bits == 32 ? UINT32_MAX : UINT64_MAX);
+      break;
+    case Op::kAndNot:
+      if (left_zero) return constant(0);
+      [[fallthrough]];
+    case Op::kSub:
+    case Op::kXor:
+      if (same) return constant(0);
+      [[fallthrough]];
+    case Op::kOr:
+    case Op::kAdd:
+      if (right_zero || (op.op == Op::kOr && same)) return copy(op.left);
+      if (left_zero && !op.distance && op.op != Op::kSub) return copy(op.right);
+      break;
+    case Op::kMultiplyAdd:
+    case Op::kMultiplySub:
+      if (left_zero || right_zero) return copy(op.extra);
+      break;
+    case Op::kSignedMultiplyHigh:
+    case Op::kUnsignedMultiplyHigh:
+    case Op::kSDiv:
+    case Op::kUDiv:
+      if (left_zero || right_zero) return constant(0);
+      break;
+    case Op::kLsl:
+    case Op::kLsr:
+    case Op::kAsr:
+    case Op::kRor:
+      if (left_zero) return constant(0);
+      if (right_zero) return copy(op.left);
+      break;
+    default:
+      break;
+  }
+}
+
+native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
+                                  Features features, bool lift) {
+  auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
+  if (pc % 4) return fail("unaligned_pc");
+  if (ControlTable::Matches(w)) return DecodeControl(w, pc, features);
+  if (ImmediateEncodings::Matches(w))
+    return DecodeInteger(w, pc, features, ImmediateEncodings::Classify(w));
+  if (RegisterEncodings::Matches(w)) {
+    const auto form = RegisterEncodings::Classify(w);
+    auto decoded = DecodeInteger(w, pc, features, form);
+    if (lift && (form == IntegerForm::kAddShifted ||
+                 form == IntegerForm::kLogicalShifted ||
+                 form == IntegerForm::kProduct ||
+                 form == IntegerForm::kRegisterData)) {
+      if (auto* op = std::get_if<Operation>(&decoded)) FoldRegisterInputs(*op);
+    }
+    return decoded;
+  }
+  if ((w & kMemoryMask) == kMemoryBits)
+    return DecodeMemoryGroup(w, pc, features);
+  if ((w & kFloatingMask) == kFloatingBits)
+    return DecodeFloatingGroup(w, pc, features);
+  // Permanently undefined encoding. Preserve the ignored immediate as
+  // instruction metadata, without assigning meaning to any other hole.
+  if ((w >> 16) == 0) {
+    Operation trap{Op::kUndefinedInstruction, 32, kRegisters.zero};
+    trap.value = w;
+    return trap;
+  }
+  return fail("unknown_encoding");
+}
+
 }  // namespace
 
 std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
@@ -654,7 +745,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
   }
   return native::Decoder{
       [](std::uint32_t word, std::size_t at, std::uint64_t bits) {
-        return Decode(
+        return DecodeInstruction(
             word, at,
             {.cssc = bool(bits & kCssc),
              .flagm = bool(bits & kFlagM),
@@ -688,31 +779,14 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .widening_float_multiply = bool(bits & kWideningFloatMultiply),
              .polynomial_multiply_64 = bool(bits & kPolynomialMultiply64),
              .range_prefetch = bool(bits & kRangePrefetch),
-             .prefetch_intent_read = bool(bits & kPrefetchIntentRead)});
+             .prefetch_intent_read = bool(bits & kPrefetchIntentRead)},
+            true);
       },
       mask};
 }
 
 native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
-  auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
-  if (pc % 4) return fail("unaligned_pc");
-  if (ControlTable::Matches(w)) return DecodeControl(w, pc, features);
-  if (ImmediateEncodings::Matches(w))
-    return DecodeInteger(w, pc, features, ImmediateEncodings::Classify(w));
-  if (RegisterEncodings::Matches(w))
-    return DecodeInteger(w, pc, features, RegisterEncodings::Classify(w));
-  if ((w & kMemoryMask) == kMemoryBits)
-    return DecodeMemoryGroup(w, pc, features);
-  if ((w & kFloatingMask) == kFloatingBits)
-    return DecodeFloatingGroup(w, pc, features);
-  // Permanently undefined encoding. Preserve the ignored immediate as
-  // instruction metadata, without assigning meaning to any other hole.
-  if ((w >> 16) == 0) {
-    Operation trap{Op::kUndefinedInstruction, 32, kRegisters.zero};
-    trap.value = w;
-    return trap;
-  }
-  return fail("unknown_encoding");
+  return DecodeInstruction(w, pc, features, false);
 }
 
 native::Decoded Baseline(std::uint32_t word, std::size_t offset) {
