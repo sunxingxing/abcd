@@ -654,6 +654,28 @@ def compare_integer_execution():
         "cbz x1,1f\ncsinc x0,x1,x9,nv\nb 2f\n1: csel w0,w1,w1,lt\n2: add x0,x0,#1":
             ([(1,64)],64),
     })
+    # Identity inputs vanish before signature inference. A nonzero shift
+    # on the same register, a live flag write and the accumulator survive.
+    for reg, bits in (("w", 32), ("x", 64)):
+        dst, src, zero = reg+"0", reg+"1", reg+"zr"
+        for op in ("eor", "bic", "sub", "eon", "orn"):
+            widths[f"{op} {dst},{src},{src}"] = ([],bits)
+            widths[f"{op} {dst},{src},{src},lsl #1"] = ([(1,bits)],bits)
+        for op in ("sdiv", "udiv"):
+            for lhs,rhs in ((src,zero),(zero,src)):
+                widths[f"{op} {dst},{lhs},{rhs}"] = ([],bits)
+        for op in ("lslv", "lsrv", "asrv", "rorv"):
+            widths[f"{op} {dst},{zero},{src}"] = ([],bits)
+            widths[f"{op} {dst},{src},{zero}"] = ([(1,bits)],bits)
+        for op in ("madd", "msub"):
+            widths[f"{op} {dst},{zero},{dst},{src}"] = ([(1,bits)],bits)
+        for op in ("and", "bic", "orn"):
+            widths[f"{op} {dst},{src},{zero},ror #7"] = ([],bits) if op != "bic" else ([(1,bits)],bits)
+        for op in ("and", "orr"):
+            widths[f"{op} {dst},{src},{src}"] = ([(1,bits)],bits)
+    for op in ("smaddl", "smsubl", "umaddl", "umsubl"):
+        widths[f"{op} x0,w9,wzr,x1"] = ([(1,64)],64)
+    forms.extend(["subs x0,x1,x1", "ands w0,wzr,w1,lsr #7", "bics x0,x1,x1"])
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
     forms.extend(widths)
@@ -754,6 +776,9 @@ def compare_integer_execution():
         "rev x0,x0\ncrc32x w0,w0,x0": ([(0,64)],32),
         "cbz w1,1f\ncrc32cx w0,w1,x0\nb 2f\n1: mov w0,#1\n2: nop": ([(0,64),(1,32)],32),
     })
+    for op in ("smulh", "umulh"):
+        projections[f"{op} x0,xzr,x1"] = ([],64)
+        projections[f"{op} x0,x0,xzr"] = ([],64)
     projections.update(widths)
     for reg, bits in (("w", 32), ("x", 64)):
         for op in ("csel", "csinc", "csinv", "csneg"):
