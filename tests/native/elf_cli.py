@@ -149,7 +149,7 @@ def compare_operand_branches(*, local=False):
             assert cast+"(" in source and " ^ " not in source, (text, source)
         registers = (0, 1) if immediate is None else (0,)
         assert row.get("scalar_projection") == {
-            "inputs": [{"register": reg, "bits": 64 if local and reg == 0 else max(32, width)}
+            "inputs": [{"register": reg, "bits": max(32, width)}
                        for reg in registers],
             "result_register": 0, "result_bits": 64,
         }, (text, row)
@@ -440,7 +440,7 @@ def compare_integer_execution():
         ("add x1,x0,x1\neor w0,w1,w0\nsub x1,x1,x0",
          ("const u64 value1 = ", "u32(value1)", "s.x1 = value1 - s.x0;"), ()),
         ("add x0,x0,#1\neor x0,x0,x1\nsub w0,w0,#1",
-         ("const u64 value1 = ", "const u64 value2 = value1 ^ input1;", "u32(value2)"), ()),
+         ("const u64 value1 = ", "const u64 value2 = value1 ^ u64(input1);", "u32(value2)"), ()),
         ("add x0,x0,#1\nadds x0,x0,x1", ("add_flags(",), ("const u64 value",)),
         ("add x0,x0,#1\ncbz x1,1f\nsub x0,x0,#2\n1: nop", ("result = ",), ("const u64 value",)),
         ("add x0,x0,#1\nmov x0,#5", ("s.x0 = ",), ("const u64 value",)),
@@ -481,8 +481,8 @@ def compare_integer_execution():
          ("(u32 input0, u64 input1)", "input0 + u32(input1);",
           "return u64(value1) ^ input1;"), ()),
         ("add x0,x0,x1\neor w0,w0,w1",
-         ("u32 scalar_", "(u64 input0, u64 input1)",
-          "return u32(value1) ^ u32(input1);"), ()),
+         ("u32 scalar_", "(u32 input0, u32 input1)",
+          "return u32(value1) ^ input1;"), ()),
         ("mov w0,#42", ("u32 scalar_", "return 42u;"), ("input0",)),
         ("add x0,x1,#1", ("(u64 input1)", "return input1 + 1ull;"), ("input0",)),
     ])
@@ -550,8 +550,25 @@ def compare_integer_execution():
         ("cbz x1,1f\nclz w0,w1\nb 2f\n1: rev x0,x1\n2: umulh x0,x0,x1",
          ("unsigned_multiply_high(", "(u64 input1)"), ("input0",)),
     ])
+    # Distinguish upper bits carried through arithmetic from those observed
+    # by control, right shifts, division and a live path around an overwrite.
+    widths = {
+        "mov w0,#1\n1: tbz x0,#0,2f\nand x0,x1,#-2\nb 1b\n2: nop": ([(1,64)],64),
+        "mov w0,#1\n1: tbz x0,#0,2f\nand x0,x1,#-2\nb 1b\n2: mov w0,w0": ([(1,32)],32),
+        "mul x0,x0,x1\nrev16 x0,x0\nadd w0,w0,#1": ([(0,32),(1,32)],32),
+        "add x0,x0,x1,lsr #32\nadd w0,w0,#1": ([(0,32),(1,64)],32),
+        "eor x0,x0,x1,ror #3\nadd w0,w0,#1": ([(0,32),(1,64)],32),
+        "udiv x0,x0,x1\nmov w0,w0": ([(0,64),(1,64)],32),
+        "extr x0,x0,x1,#33\nadd w0,w0,#1": ([(0,32),(1,64)],32),
+        "add x0,x0,x1\ntbz x0,#63,1f\nmov w0,#0\nret\n1: mov w0,#1": ([(0,64),(1,64)],32),
+        "cbz w1,1f\nadd x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2: mov w0,w0": ([(0,32),(1,32)],32),
+        "cbz w1,1f\nadd x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2: lsr x0,x0,#32": ([(0,64),(1,64)],64),
+        "and x0,x0,#3\n1: cbz w0,2f\nsub x0,x0,#1\nadd x0,x0,x1,lsl #32\nb 1b\n2: nop": ([(0,32),(1,32)],64),
+        "and x0,x0,#3\n1: cbz w0,2f\nsub x0,x0,#1\neor x0,x0,x1,lsl #32\nb 1b\n2: mov w0,w0": ([(0,32),(1,32)],32),
+    }
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
+    forms.extend(widths)
     base_count = len(forms)
     for reg in ("w", "x"):
         for op in ("abs", "ctz", "cnt"):
@@ -585,6 +602,11 @@ def compare_integer_execution():
             (0x8000000000000000, 1), (0x80000000, 1), (0, 0), (1, 0xffffffffffffffff), (0x7fffffff, 0x80000000),
             (0x8000000000000000, 0x7fffffffffffffff),
             (0x0123456789abcdef, 0xfedcba9876543210)]
+    # Hold both low halves fixed while independently changing each high
+    # half, including a carry across bit 31 and a masked shift distance.
+    data.extend((a | 0xffffffff, b | 33)
+                for a in (0, 0x8123456700000000)
+                for b in (0, 0xfedcba9800000000))
     vectors = [(a, b, flags) for a, b in data for flags in range(16)]
     program = "".join(function(f"probe{i}", form+"\nret") for i, form in enumerate(forms))
     assemble("integer", program, "armv8.5-a+cssc")
@@ -605,7 +627,7 @@ def compare_integer_execution():
     assert [r["symbol"] for r in rows] == [f"probe{i}" for i in range(len(forms))]
     projections = {
         "add w0,w0,w1\neor x0,x0,x1": ([(0,32),(1,64)],64),
-        "add x0,x0,x1\neor w0,w0,w1": ([(0,64),(1,64)],32),
+        "add x0,x0,x1\neor w0,w0,w1": ([(0,32),(1,32)],32),
         "mov w0,#42": ([],32),
         "smaddl x0,w0,w1,x0": ([(0,64),(1,32)],64),
         "bfm x0,x1,#0,#63": ([(1,64)],64),
@@ -621,7 +643,7 @@ def compare_integer_execution():
         "add x0,x0,#1\ncbz x0,1f\nmov w0,#8\nb 2f\n1: mov w0,#6\n2: nop": ([(0,64)],32),
         "cbz w1,1f\nmov w0,#9\n1: nop": ([(0,64),(1,32)],64),
         "cbz w1,1f\nmov w0,#11\nb 2f\n1: mov w0,#7\n2: nop": ([(1,32)],32),
-        "and x0,x0,#7\n1: cbz x0,2f\nsub x0,x0,#1\nb 1b\n2: nop": ([(0,64)],64),
+        "and x0,x0,#7\n1: cbz x0,2f\nsub x0,x0,#1\nb 1b\n2: nop": ([(0,32)],64),
         "cbnz x1,1f\nmov x0,#2\nret\n1: mov x0,#4": ([(1,64)],64),
     })
     projections.update({
@@ -636,6 +658,9 @@ def compare_integer_execution():
         "rev x0,x0\ncrc32x w0,w0,x0": ([(0,64)],32),
         "cbz w1,1f\ncrc32cx w0,w1,x0\nb 2f\n1: mov w0,#1\n2: nop": ([(0,64),(1,32)],32),
     })
+    projections.update(widths)
+    for op in ("lslv", "lsrv", "asrv", "rorv"):
+        projections[f"{op} x0,x0,x1"] = ([(0,64),(1,32)],64)
     for body, (inputs, bits) in projections.items():
         row = rows[forms.index(body)]
         assert row.get("scalar_projection") == {
