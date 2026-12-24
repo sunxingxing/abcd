@@ -103,6 +103,9 @@ enum class Op {
   kTailCall,
   // Verified non-returning unwind transfer. value holds its physical link.
   kResume,
+  // Region-entry predicate over the runtime landing address. No instruction
+  // is consumed and no machine register or condition flag is read.
+  kLandingIs,
   kBranch,
   kZero,
   kNonzero,
@@ -348,6 +351,7 @@ struct NativePhase {
     switch (op.op) {
       case Op::kReturn:
       case Op::kBranch:
+      case Op::kLandingIs:
       case Op::kZero:
       case Op::kNonzero:
       case Op::kBitClear:

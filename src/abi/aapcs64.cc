@@ -116,6 +116,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
                    : "cleanup_frame";
       case Op::kNop:
       case Op::kBranch:
+      case Op::kLandingIs:
         return {};
       case Op::kConditional:
         return current.flags ? std::string_view{} : "cleanup_flags";

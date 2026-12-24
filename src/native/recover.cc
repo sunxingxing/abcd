@@ -12,7 +12,8 @@
 namespace abcd::native {
 bool Branch(Op op) {
   return op == Op::kBranch || op == Op::kZero || op == Op::kNonzero ||
-         op == Op::kBitClear || op == Op::kBitSet || op == Op::kConditional;
+         op == Op::kBitClear || op == Op::kBitSet || op == Op::kConditional ||
+         op == Op::kLandingIs;
 }
 
 Decoded DecodeWord(artifact::Bytes code, std::size_t at, Decoder decode) {

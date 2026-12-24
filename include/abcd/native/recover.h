@@ -193,7 +193,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
             auto& edges = effects.cleanup->edges;
             auto edge = edges.find(i);
             if (edge != edges.end()) {
-              auto& input = landings[edge->second->entry_slot];
+              auto& input = landings[edge->second.path->entry_slot];
               if (!input.state) input.first_call = pc;
               bool compatible = verified;
               if (compatible && input.state)

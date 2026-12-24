@@ -62,13 +62,17 @@ struct ControlLayout {
 // A protected call owns an exceptional edge, not another normal successor.
 // Calls sharing a landing address borrow one decoded cleanup body.
 struct CleanupPath {
-  std::uint64_t landing, resume, end;
+  std::uint64_t landing, resume;
   const artifact::FrameRow* row;
   std::vector<Point> graph;
   std::size_t leaders, instructions;
-  std::size_t entry_slot;
+  std::size_t entry_slot, entry_count;
   bool has_backward_edge;
   ControlLayout layout;
+};
+struct CleanupEdge {
+  const CleanupPath* path;
+  std::uint64_t landing;
 };
 struct CleanupPlan {
   CleanupPlan() = default;
@@ -76,7 +80,7 @@ struct CleanupPlan {
   CleanupPlan& operator=(const CleanupPlan&) = delete;
   std::map<std::size_t, CleanupPath> paths;
   // Stable references into paths. Only the owning method may mutate edges.
-  std::map<std::size_t, const CleanupPath*> edges;
+  std::map<std::size_t, CleanupEdge> edges;
 };
 // Borrowed for the duration of one backend emission. A backend cannot
 // ask the analysis engine to choose a different layout while printing.
