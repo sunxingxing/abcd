@@ -209,10 +209,10 @@ int main(){
     print("PC differential: page crossing, signed offsets, four memory effects")
 
 
-def relocatable():
-    # Keep the caller and its destination local so the assembler fully binds BL.
+def relocatable(cross_section):
+    # Bind a local BL either in the assembler or through a CALL26 relocation.
     # The raw ADRP encodes a zero page displacement without a linker fixup.
-    cli.assemble("movable", """.text
+    program = """.text
 .global _start
 _start:
     bl outer
@@ -245,8 +245,13 @@ inner:
 .size inner,.-inner
 .Ldata:
     .quad 0xdeadbeefabcdef12
-""")
-    rows = cli.export("movable.o","movable-out")
+"""
+    output = "cross-out" if cross_section else "movable-out"
+    if cross_section:
+        program = program.replace(".type inner", 'nop\nnop\n.section .text.worker,"ax"\n.org 16\n.type inner')
+        program = program.replace(".Ldata:", ".text\n.Ldata:")
+    cli.assemble("movable",program)
+    rows = cli.export("movable.o",output)
     assert [r["symbol"] for r in rows] == ["outer","inner"]
     host = """
 #include <cstdio>
@@ -255,8 +260,11 @@ using u64 = unsigned long long;
 struct RegisterState {
     u64 x0=0,x1=0,x2=0,x3=0,x30=30,sp=128,slot=0,start=0;
     u64 function_address(unsigned id) const {
-        if(id!=0) std::abort();
-        return start;
+        if(id>1) std::abort();
+        return id ? start+60 : start;
+    }
+    void require_direct_call(u64 address,u64 target) const {
+        if(address!=start+16 || target!=start+60) std::abort();
     }
     template<unsigned bits> void store_le(u64 address,u64 value,bool stack,bool tag) {
         if(bits!=64 || address!=112 || !stack || !tag) std::abort();
@@ -270,7 +278,9 @@ struct RegisterState {
     }
 };
 """
-    host += "\n".join((cli.root/"movable-out"/r["source"]).read_text() for r in rows)
+    recovered = "\n".join((cli.root/output/r["source"]).read_text() for r in rows)
+    assert ("s.require_direct_call(" in recovered) == cross_section
+    host += recovered
     host += """
 int main(int argc,char** argv){
     RegisterState s;
@@ -289,6 +299,9 @@ int main(int argc,char** argv){
         expected = subprocess.check_output(["qemu-aarch64","movable"],cwd=cli.root)
         actual = subprocess.check_output([cli.root/"movable-host",str(base+4088)],cwd=cli.root)
         assert len(expected)==32 and actual==expected,(base,expected.hex(),actual.hex())
+    if cross_section:
+        print("Local CALL26 differential: two linked layouts")
+        return
     # Matching offsets in another section cannot supply an absent destination.
     cli.assemble("domains",""".section .text.a,"ax"
 .type from_a,%function
@@ -314,6 +327,43 @@ only_b:
     assert [row["refused"] for row in rows] == [
         "unproven_stack_index", "unresolved_relocation", "preserved_register_modified"]
     print("Relocatable PC and call differential: two load addresses, isolated sections")
+
+
+def relocation_boundaries():
+    def caller(name, site):
+        return cli.function(name, "str x30,[sp,#-16]!\n"+site+"\nldr x30,[sp],#16\nret")
+
+    fix = ".reloc .,R_AARCH64_CALL26,local_target\n"
+    program = (caller("weak_case","bl weak_target") +
+               caller("global_case","bl global_target") +
+               caller("missing_case","bl absent") +
+               caller("duplicate_case",fix+fix+".inst 0x94000000") +
+               caller("wrong_opcode",fix+"nop") +
+               caller("interior_case","bl local_target+4") +
+               caller("partial_case",fix+".reloc .+2,R_AARCH64_ABS16,local_target\n.inst 0x94000000") +
+               caller("two_calls","bl local_target\nbl local_target") +
+               caller("placeholder",fix+".inst 0x97ffffff"))
+    program += """.section .text.other,"ax"
+.type local_target,%function
+local_target:
+    add x0,x0,#1
+    ret
+.size local_target,.-local_target
+"""
+    program += cli.function("global_target","ret")
+    program += cli.function("weak_target","ret").replace(".global weak_target",".weak weak_target")
+    cli.assemble("relocations",program)
+    rows = cli.export("relocations.o","relocations-out",3)
+    entries = {r["symbol"]:r for r in rows}
+    for name in ("weak_case","global_case","missing_case","duplicate_case","partial_case"):
+        assert entries[name].get("refused")=="unresolved_relocation", entries[name]
+    assert entries["wrong_opcode"].get("refused")=="invalid_call_fixup",entries["wrong_opcode"]
+    assert entries["interior_case"].get("refused") in ("unresolved_call_target","unresolved_relocation")
+    for name,count in (("two_calls",2),("placeholder",1)):
+        source = (cli.root/"relocations-out"/entries[name]["source"]).read_text()
+        assert source.count("s.require_direct_call(")==count
+        assert source.count(entries["local_target"]["id"]+"(s);")==count
+    print("CALL26 boundaries: 7 refusals and 2 resolved callers")
 
 
 def refusals():
@@ -381,5 +431,7 @@ if __name__ == "__main__":
         cli.root = Path(work)
         execute()
         relative_addresses()
-        relocatable()
+        relocatable(False)
+        relocatable(True)
+        relocation_boundaries()
         refusals()

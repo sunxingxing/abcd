@@ -19,12 +19,17 @@ struct SectionOffset {
 };
 using Address = std::variant<VirtualAddress, SectionOffset>;
 enum class Evidence { kDefinedFunction, kEntry };
+struct DirectCallFixup {
+  std::uint64_t offset;  // Bytes from this function's entry.
+  SectionOffset target;
+};
 struct Function {
   Address start;
   Evidence evidence;
   std::string_view name;
   Bytes code;
   std::string_view refusal;
+  std::vector<DirectCallFixup> calls{};
 };
 enum class Architecture { kArm64 };
 enum class ByteOrder { kLittle, kBig };

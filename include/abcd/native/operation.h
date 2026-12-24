@@ -107,6 +107,7 @@ struct Operation {
   // When set, value identifies the containing function whose loaded entry
   // supplies PC. Never use this ID as a literal address or register fact.
   bool symbolic_pc = false;
+  bool relocated_call = false;
   std::uint64_t value = 0;
   Shift shift = Shift::kLeft;
   unsigned distance = 0;

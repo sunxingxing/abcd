@@ -316,6 +316,9 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       if (!o.symbolic_pc && !o.value)
         return Failure{i * 4, "unresolved_call", artifact::Stage::kRender};
       const auto name = "function_" + to_string(point.target);
+      if (o.relocated_call)
+        body += "  s.require_direct_call(" + ProgramAddress(o, i * 4) +
+                ", s.function_address(" + to_string(point.target) + "));\n";
       body += "  {\n    void " + name +
               "(RegisterState&);\n    s.x30 = " + ProgramAddress(o, i * 4 + 4) +
               ";\n    " + name + "(s);\n  }\n";
