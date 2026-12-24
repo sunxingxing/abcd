@@ -6,6 +6,7 @@
 #include <bit>
 #include <cstdint>
 #include <exception>
+#include <type_traits>
 #include <utility>
 
 namespace abcd::arm64 {
@@ -69,6 +70,8 @@ unsigned Estimate(unsigned index) {
 }
 
 // Floating values stay in their original encoding, including NaN payloads.
+struct QuietBFloatState;
+
 template <unsigned Bits, bool BFloat = false>
 struct ScalarFloat {
   static_assert(!BFloat || Bits == 16);
@@ -173,6 +176,12 @@ struct ScalarFloat {
     const bool away = (mode == 1 && !polarity) || (mode == 2 && polarity);
     if (exponent < minimum) {
       if (!half_conversion && (s.fpcr & (1u << flush))) {
+        // AH tests tininess after rounding with an unbounded exponent.
+        // Rounding a subnormal first would accept twice the correct gap.
+        if constexpr (std::is_same_v<State, QuietBFloatState>) {
+          if (exponent == minimum - 1 && extended >= (unit << 4) - 4)
+            return polarity | unit;
+        }
         s.fpsr |= 8;
         return polarity;
       }
@@ -737,17 +746,50 @@ std::uint64_t FloatRound(State& s, std::uint64_t value, unsigned mode,
   return detail::ScalarFloat<Bits>::template RoundIntegral<Range>(s, value,
                                                                   mode, exact);
 }
+namespace detail {
+// BF16 alternative handling has no sticky flags or trap delivery.
+struct QuietBFloatState {
+  unsigned fpcr = 1u << 24;
+  unsigned fpsr = 0;
+  void fp_trap(unsigned) { std::terminate(); }
+};
+inline std::uint32_t FlushSingle(std::uint32_t value) {
+  return value & 0x7f800000u ? value : value & 0x80000000u;
+}
+}  // namespace detail
+
+template <class State>
+std::uint64_t BFloatMultiplyAdd(State& s, std::uint16_t left, std::uint16_t right,
+                                std::uint32_t addend) {
+  using Float = detail::ScalarFloat<32>;
+  auto a = std::uint32_t{left} << 16;
+  auto b = std::uint32_t{right} << 16;
+  const bool alternate = s.fpcr & 2u;
+  if (alternate || ((s.fpcr & 1u) && !(s.fpcr & (1u << 24)))) {
+    a = detail::FlushSingle(a);
+    b = detail::FlushSingle(b);
+    addend = detail::FlushSingle(addend);
+  }
+  if (!alternate) return Float::Fused(s, a, b, addend);
+
+  // AH prioritizes the two factors over the accumulator even for mixed
+  // quiet/signaling NaNs. Invalid arithmetic uses the negative default NaN.
+  if (Float::Nan(a) || Float::Nan(b) || Float::Nan(addend)) {
+    if (s.fpcr & (1u << 25)) return 0xffc00000u;
+    return (Float::Nan(a) ? a : Float::Nan(b) ? b : addend) | Float::quiet;
+  }
+  detail::QuietBFloatState local;
+  const auto result = Float::Fused(local, a, b, addend);
+  return Float::Nan(result) ? 0xffc00000u : result;
+}
+
 template <class State>
 std::uint64_t FloatToBFloat(State& s, std::uint32_t value) {
   using Format = detail::ScalarFloat<16, true>;
   if (s.fpcr & 2u) {
     // Alternative handling forces nearest-even and flush, suppresses
     // exceptions and uses a negative default NaN.
-    struct Local {
-      unsigned fpcr = 1u << 24;
-      unsigned fpsr = 0;
-      void fp_trap(unsigned) { std::terminate(); }
-    } local;
+    detail::QuietBFloatState local;
     if ((s.fpcr & (1u << 25)) && detail::ScalarFloat<32>::Nan(value))
       return 0xffc0;
     return Format::Convert<32>(local, value, false);
@@ -760,12 +802,7 @@ std::uint64_t FloatToBFloat(State& s, std::uint32_t value) {
 
 template <class State>
 void WriteBFloat(State& s, unsigned dst, std::uint32_t value) {
-  const auto converted = FloatToBFloat(s, value);
-  auto& reg = s.vectors[dst];
-  if (s.fpcr & 4u)
-    reg[0] = (reg[0] & ~0xffffull) | converted;
-  else
-    reg = {converted, 0};
+  CommitScalarConversion<16>(s, dst, FloatToBFloat(s, value));
 }
 
 template <unsigned Bits, unsigned From, bool Odd = false, class State>

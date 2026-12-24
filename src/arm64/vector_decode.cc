@@ -22,6 +22,7 @@ enum class VectorForm {
   kRoundedProduct,
   kComplex,
   kByteProduct,
+  kBFloatProduct,
   kTable,
   kPackedLookup,
   kCopy,
@@ -58,6 +59,7 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0xbf20e400, 0x2e00c400, VectorForm::kComplex},
     {0xbf20ec00, 0x2e00e400, VectorForm::kComplex},
     {0xff20f400, 0x7e008400, VectorForm::kRoundedProduct},
+    {0xbfe0fc00, 0x2ec0fc00, VectorForm::kBFloatProduct},
     {0x9fe0fc00, 0x0e809400, VectorForm::kByteProduct},
     {0xbfe0fc00, 0x0e809c00, VectorForm::kByteProduct},
     {0xdfe0fc00, 0x4e80a400, VectorForm::kByteProduct},
@@ -143,6 +145,25 @@ native::Decoded WidenFloatProduct(Operation op, bool subtract, bool upper,
   op.input_element_bits = 16;
   op.lane_pattern = native::LanePattern::kWiden;
   op.upper_half = upper;
+  return op;
+}
+
+native::Decoded BFloatProduct(unsigned word, std::size_t pc, Features features,
+                              bool indexed) {
+  if (!features.bf16) return native::Failure{pc, "requires_bf16"};
+  Operation op{Op::kBFloatMultiplyAdd, 128, word & 31, (word >> 5) & 31,
+               (word >> 16) & (indexed ? 15u : 31u)};
+  op.left_view = op.data_view = RegisterView::kVectorFull;
+  op.extra = op.dst;
+  op.element_bits = 32;
+  op.input_element_bits = 16;
+  op.lane_pattern = native::LanePattern::kWidenInterleaved;
+  op.upper_half = word & (1u << 30);
+  if (indexed) {
+    // H:L:M form the index. M no longer selects the high register bank.
+    op.indexed_right = true;
+    op.source_lane = ((word >> 9) & 4) | ((word >> 20) & 3);
+  }
   return op;
 }
 
@@ -523,6 +544,8 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
   const bool u = word & (1u << 29);
   const unsigned size = (word >> 22) & 3, code = (word >> 12) & 15;
   const auto unknown = native::Failure{pc, "unknown_encoding"};
+  if ((word & 0xbfc0f400) == 0x0fc0f000)
+    return BFloatProduct(word, pc, features, true);
   if (code == 14 || (code == 15 && !u))
     return ByteProduct(word, pc, features, true);
   if (u && !scalar && code < 8 && (code & 1))
@@ -985,6 +1008,8 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     return WidenShift(op, element, q, true, element);
   }
   if (form == VectorForm::kIntegerMisc) return IntegerMisc(w, pc);
+  if (form == VectorForm::kBFloatProduct)
+    return BFloatProduct(w, pc, features, false);
   if (form == VectorForm::kByteProduct)
     return ByteProduct(w, pc, features, false);
   if (form == VectorForm::kIndexedProduct)

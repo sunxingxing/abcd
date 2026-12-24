@@ -975,6 +975,29 @@ void TestUnprivilegedTransfers() {
     CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
 }
 
+void TestBFloatProducts() {
+  const auto decode = *arm64::SelectDecoder("arm64+bf16");
+  const auto prior = *arm64::SelectDecoder("arm64+fp16fml+i8mm");
+  for (unsigned odd : {0u, 1u}) {
+    for (unsigned index = 0; index <= 8; ++index) {
+      const bool indexed = index < 8;
+      const auto word = (odd << 30) |
+          (indexed ? 0x0fcff020u | ((index & 3) << 20) | ((index & 4) << 9)
+                   : 0x2edffc20u);
+      CHECK(std::get<native::Failure>(prior(word, 0)).reason == "requires_bf16");
+      const auto decoded = decode(word, 0);
+      const auto& op = std::get<native::Operation>(decoded);
+      CHECK(op.op == native::Op::kBFloatMultiplyAdd && op.extra == op.dst);
+      CHECK(op.bits == 128 && op.element_bits == 32 && op.input_element_bits == 16);
+      CHECK(op.lane_pattern == native::LanePattern::kWidenInterleaved && op.upper_half == odd);
+      CHECK(op.indexed_right == indexed && op.right == (indexed ? 15u : 31u));
+      CHECK(!indexed || op.source_lane == index);
+    }
+  }
+  for (auto word : {0x5fc2f020u, 0x2fc2f020u})
+    CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
+}
+
 void TestBFloatConversions() {
   const auto decode = *arm64::SelectDecoder("arm64+bf16");
   const auto prior = *arm64::SelectDecoder("arm64+fp16");
@@ -1814,6 +1837,7 @@ int main() {
   TestPrefetch();
   TestMixedScalarConversions();
   TestUnprivilegedTransfers();
+  TestBFloatProducts();
   TestBFloatConversions();
   TestAbsoluteExtrema();
   TestPackedLookup();
