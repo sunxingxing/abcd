@@ -231,6 +231,9 @@ def floating_operations(shapes):
         for opcode in ("faddp","fmaxp","fminp","fmaxnmp","fminnmp"):
             yield f"{opcode} {letter}0,v1.2{letter}"
     for shape in shapes:
+        for opcode in "fabs fneg fsqrt frintn frintp frintm frintz frinta frintx frinti".split():
+            for source in (0,1):
+                yield f"{opcode} v0.{shape},v{source}.{shape}"
         if shape in ("4h","8h","4s"):
             for opcode in ("fminv","fmaxv","fminnmv","fmaxnmv"):
                 yield f"{opcode} {shape[-1]}0,v1.{shape}"
@@ -273,21 +276,27 @@ def compare():
     forms.extend(byte_products(False))
     first_matrix = len(forms)
     forms.extend(byte_products(True))
+    first_limited = len(forms)
+    for shape in ("2s","4s","2d"):
+        for opcode in ("frint32z","frint32x","frint64z","frint64x"):
+            for source in (0,1):
+                forms.append(f"{opcode} v0.{shape},v{source}.{shape}")
     first_half = len(forms)
     forms.extend(indexed_float("h"))
     forms.extend(floating_operations(("4h","8h")))
     forms.extend(["fmov v0.4h,#-0.125","fmov v0.8h,#31.0"])
     cli.assemble("packed", "".join(cli.function(f"packed{i}", body+"\nret")
-                                   for i, body in enumerate(forms)), "armv8.2-a+fp16+dotprod+i8mm")
+                                   for i, body in enumerate(forms)), "armv8.5-a+fp16+dotprod+i8mm")
     baseline = cli.export("packed.o", "baseline", 3)
     assert len(baseline) == len(forms)
     for i,row in enumerate(baseline):
         expected = ("requires_fp16" if i >= first_half else
+                    "requires_frintts" if i >= first_limited else
                     "requires_i8mm" if i >= first_matrix else
                     "requires_dotprod" if i >= first_dot else
                     "requires_rdm" if i >= first_rdm else None)
         assert row.get("refused") == expected, (forms[i],row)
-    rows = cli.export("packed.o", "sources", profile="arm64+fp16+i8mm+dotprod+rdm")
+    rows = cli.export("packed.o", "sources", profile="arm64+fp16+i8mm+dotprod+rdm+frintts")
     assert [r["symbol"] for r in rows] == [f"packed{i}" for i in range(len(forms))]
     rng = random.Random(0x5a64)
     vectors = [tuple(rng.getrandbits(64) for _ in range(6)) for _ in range(256)]
@@ -366,6 +375,9 @@ struct RegisterState {
 """
     cpp += "\n".join((cli.root/"sources"/r["source"]).read_text() for r in rows)
     cpp += "\nvoid (*run[])(RegisterState&)={" + ",".join(r["id"] for r in rows) + "};\n"
+    root = forms.index("fsqrt v0.4s,v1.4s")
+    precise = forms.index("frintx v0.4s,v1.4s")
+    cpp += f"constexpr unsigned root_index = {root}, precise_index = {precise};\n"
     division = forms.index("fdiv v0.4s,v1.4s,v2.4s")
     cpp += f"constexpr unsigned divide = {division}, count = {len(vectors)};\n"
     cpp += """
@@ -374,6 +386,16 @@ int main() {
     trap.vectors[0]={42,77};
     trap.vectors[1]={0x3f8000003f800000ull,0x3f8000003f800000ull};
     trap.vectors[2]={0x3f8000003f800000ull,0x3f800000};
+    for (auto index : {root_index,precise_index}) {
+        const unsigned mask=index==root_index ? 1 : 16;
+        trap.fpcr=mask<<8;
+        trap.vectors[1][1]=index==root_index ? 0xbf8000003f800000ull : 0x3fc000003f800000ull;
+        try {run[index](trap); return 3;}
+        catch(unsigned reason) {
+            if(reason!=mask || trap.vectors[0][0]!=42 || trap.vectors[0][1]!=77) return 4;
+        }
+    }
+    trap.vectors[1][1]=0x3f8000003f800000ull;
     trap.fpcr=1u<<9;
     try {run[divide](trap); return 1;}
     catch(unsigned reason) {
@@ -409,6 +431,14 @@ int main() {
         raise AssertionError((forms[i], vectors[j], struct.unpack_from("<3Q", expected, pos*24),
                               struct.unpack_from("<3Q", actual, pos*24)))
     boundaries = {
+        "reserved_single_double_abs": (".inst 0x0ee0f820", "unknown_encoding"),
+        "reserved_single_double_round": (".inst 0x0e618820", "unknown_encoding"),
+        "reserved_single_double_root": (".inst 0x2ee1f820", "unknown_encoding"),
+        "reserved_single_double_limited": (".inst 0x2e61f820", "unknown_encoding"),
+        "reserved_round_mode": (".inst 0x6ea18820", "unknown_encoding"),
+        "reserved_half_round_mode": (".inst 0x6ef98820", "unknown_encoding"),
+        "dirty_float_root": ("fsqrt v9.4s,v1.4s", "preserved_register_modified"),
+        "saved_float_round": ("str d9,[sp,#-16]!\nfrintx v9.2d,v1.2d\nldr d9,[sp],#16", None),
         "shll_reserved_size": (".inst 0x2ee13820", "unknown_encoding"),
         "shll2_reserved_size": (".inst 0x6ee13820", "unknown_encoding"),
         "shll_reserved_scalar": (".inst 0x7e213820", "unknown_encoding"),
