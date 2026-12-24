@@ -284,21 +284,51 @@ void TestScalarBindings() {
   graph[1].operation.emplace(Op::kXor, 64, 1, 0, 0);
   graph[2].operation.emplace(Op::kSub, 64, 0, 1, 0);
   graph[3].operation.emplace(Op::kReturn, 64);
-  auto plan = native::PlanScalarLocals(graph, roles);
+  auto analyze = [&] {
+    return native::PlanScalarLocals(graph, roles, abi::Aapcs64::scalar);
+  };
+  auto plan = analyze().bindings;
   CHECK(plan.size() == graph.size() && plan[0].local && !plan[1].local);
   CHECK(plan[1].left == 1 && plan[1].right == 1);
   CHECK(plan[2].left == 0 && plan[2].right == 1 && !plan[2].local);
   graph[1].leader = 1;
-  CHECK(native::PlanScalarLocals(graph, roles).empty());
+  CHECK(analyze().bindings.empty());
   graph[1].leader = 0;
   graph[1].operation->flags = true;
-  CHECK(native::PlanScalarLocals(graph, roles).empty());
+  CHECK(analyze().bindings.empty());
   graph[1].operation->flags = false;
   for (auto boundary : {Op::kLoad, Op::kStore, Op::kCall, Op::kInsert,
                         Op::kConditional, Op::kDataMemoryBarrier}) {
     graph[1].operation->op = boundary;
-    CHECK(native::PlanScalarLocals(graph, roles).empty());
+    CHECK(analyze().bindings.empty());
   }
+}
+
+void TestScalarInterface() {
+  constexpr auto roles = arm64::kRegisters;
+  std::array<native::Point, 3> graph{};
+  auto& first = graph[0].operation.emplace(Op::kAdd, 32, 0, 1, 7);
+  auto& last = graph[1].operation.emplace(Op::kXor, 64, 0, 0, 1);
+  graph[2].operation.emplace(Op::kReturn, 64);
+  auto project = [&] {
+    return native::PlanScalarLocals(graph, roles, abi::Aapcs64::scalar)
+        .interface_facts;
+  };
+  auto scalar = project();
+  CHECK(scalar.inputs == 0x82 && scalar.wide_inputs == 2);
+  CHECK(scalar.result_register == 0 && scalar.result_bits == 64);
+  first.right = 8;  // Indirect result location is not a scalar argument.
+  CHECK(!project().result_bits);
+  first.right = roles.zero;
+  CHECK(project().inputs == 2);
+  first.dst = 1;
+  CHECK(!project().result_bits);
+  first.dst = 0;
+  last.left = 1;  // Previous result is overwritten without a use.
+  CHECK(!project().result_bits);
+  last.left = 0;
+  last.flags = true;
+  CHECK(!project().result_bits);
 }
 
 void TestJoinedBindings() {
@@ -1040,6 +1070,7 @@ int main() {
   TestJoinOwnership();
   TestRegisterExitEdges();
   TestScalarBindings();
+  TestScalarInterface();
   TestJoinedBindings();
   TestPermutationShape();
   TestDataRanges();

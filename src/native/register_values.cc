@@ -965,33 +965,53 @@ std::vector<ScalarBinding> PlanScalarJoins(const Flow& flow,
       .BindJoins(repeated & consumed);
 }
 
-std::vector<ScalarBinding> PlanScalarLocals(std::span<const Point> graph,
-                                           const RegisterRoles& roles) {
+ScalarPlan PlanScalarLocals(std::span<const Point> graph,
+                            const RegisterRoles& roles,
+                            ScalarConvention convention) {
   // In a single straight-line block the instruction ordinal already is the
   // definition identity. Reuse the SSA transfer contract without allocating
   // a second graph. All architectural registers are live at the return.
-  if (graph.size() < 3 || graph.size() > UINT32_MAX || !roles.Valid() ||
+  if (graph.size() < 2 || graph.size() > UINT32_MAX || !roles.Valid() ||
       roles.size > 32 || !graph.back().operation ||
       graph.back().operation->op != Op::kReturn)
     return {};
-  std::vector<ScalarBinding> plan;
-  std::uint32_t overwritten = 0, read = 0;
+  ScalarPlan result;
+  auto& plan = result.bindings;
+  std::uint32_t overwritten = 0, read = 0, wide = 0;
+  bool pure = true;
   for (auto i = graph.size() - 1; i-- > 0;) {
     if (!graph[i].operation || graph[i].leader) return {};
     const auto& op = *graph[i].operation;
     const auto inputs = LocalInputs(op, roles);
     if (!inputs) return {};
     const auto bit = std::uint32_t{1} << op.dst;
+    // Only the final result and proven live intermediates may be written.
+    // An unused overwrite would leave a register write in a pure body.
+    if (op.dst != convention.result || ((overwritten & bit) && !(read & bit)))
+      pure = false;
     if (overwritten & read & bit) {
       if (plan.empty()) plan.resize(graph.size());
       plan[i].local = true;
     }
     overwritten |= bit;
     read &= ~bit;
-    for (unsigned j = 0; j < inputs->count; ++j)
-      read |= std::uint32_t{1} << inputs->inputs[j];
+    wide &= ~bit;
+    for (unsigned j = 0; j < inputs->count; ++j) {
+      const auto reg = inputs->inputs[j];
+      if (reg == roles.zero) continue;
+      const auto source = std::uint32_t{1} << reg;
+      read |= source;
+      // A narrow extended operand consumes W even in a 64-bit operation.
+      const auto width = j == 1 && op.right_extension.width
+                             ? op.right_extension.width
+                             : op.bits;
+      if (width > 32) wide |= source;
+    }
   }
-  if (plan.empty()) return {};
+  if (pure && !(read & ~convention.inputs))
+    result.interface_facts = {read, wide, convention.result,
+                              graph[graph.size() - 2].operation->bits};
+  if (plan.empty()) return result;
   std::array<std::uint32_t, 32> current{};
   for (std::size_t i = 0; i + 1 < graph.size(); ++i) {
     const auto& op = *graph[i].operation;
@@ -1001,7 +1021,7 @@ std::vector<ScalarBinding> PlanScalarLocals(std::span<const Point> graph,
     }
     current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
   }
-  return plan;
+  return result;
 }
 
 RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,

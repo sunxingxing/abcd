@@ -253,9 +253,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   auto layout = PlanControl(flow.graph);
   if (!effects.cleanup && flow.calls.empty()) {
     if (layout.points.empty())
-      layout.scalars = PlanScalarLocals(flow.graph, target.roles);
+      layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar);
     else if (layout.ranges.empty())
-      layout.scalars = PlanScalarJoins(flow, target.roles);
+      layout.scalars.bindings = PlanScalarJoins(flow, target.roles);
   }
   std::size_t instructions = flow.instructions;
   if (effects.cleanup) {
