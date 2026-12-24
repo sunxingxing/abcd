@@ -56,6 +56,38 @@ def scalar_arithmetic():
                     yield f"{op} {dest}0,{source}{n},#{amount}"
 
 
+def indexed_integer():
+    for letter, wide, lower, upper, full in (("h","s","4h","8h","4s"),
+                                            ("s","d","2s","4s","2d")):
+        for index in range(int(upper[:-1])):
+            # Alternate live source and destination aliases, even for a
+            # selected lane outside the active width of the result.
+            operand = f"v{0 if index%2 else 2}.{letter}[{index}]"
+            for shape in (lower,upper):
+                for op in ("mla","mls","mul","sqdmulh","sqrdmulh"):
+                    yield f"{op} v0.{shape},v1.{shape},{operand}"
+            for op in ("sqdmulh","sqrdmulh"):
+                yield f"{op} {letter}0,{letter}1,{operand}"
+            for op in ("sqdmlal","sqdmlsl","sqdmull"):
+                yield f"{op} {wide}0,{letter}1,{operand}"
+            for suffix,shape in (("",lower),("2",upper)):
+                for op in "smull umull smlal umlal smlsl umlsl sqdmull sqdmlal sqdmlsl".split():
+                    yield f"{op}{suffix} v0.{full},v1.{shape},{operand}"
+    yield "mov v31.16b,v2.16b\nsmlal2 v0.2d,v0.4s,v31.s[3]"
+    yield "mov v16.16b,v2.16b\nmul v0.2s,v0.2s,v16.s[2]"
+
+
+def indexed_float(letter):
+    for index in range({"h":8,"s":4,"d":2}[letter]):
+        operand = f"v{0 if index%2 else 2}.{letter}[{index}]"
+        for op in ("fmul","fmla","fmls"):
+            yield f"{op} {letter}0,{letter}1,{operand}"
+            for shape in {"h":("4h","8h"),"s":("2s","4s"),"d":("2d",)}[letter]:
+                yield f"{op} v0.{shape},v1.{shape},{operand}"
+    if letter == "d":
+        yield "mov v31.16b,v2.16b\nfmla d0,d0,v31.d[1]"
+
+
 def doubling_products():
     for src,wide,lower,upper,full in (("h","s","4h","8h","4s"),("s","d","2s","4s","2d")):
         for left,right in ((1,2),(0,2),(1,0),(0,0)):
@@ -197,7 +229,11 @@ def tables_and_constants():
 
 def compare():
     forms = list(tables_and_constants()) + list(operations()) + list(shifts_and_copies()) + list(floating_operations(("2s","4s","2d")))
+    forms.extend(indexed_integer())
+    forms.extend(indexed_float("s"))
+    forms.extend(indexed_float("d"))
     first_half = len(forms)
+    forms.extend(indexed_float("h"))
     forms.extend(floating_operations(("4h","8h")))
     forms.extend(["fmov v0.4h,#-0.125","fmov v0.8h,#31.0"])
     cli.assemble("packed", "".join(cli.function(f"packed{i}", body+"\nret")
@@ -327,6 +363,15 @@ int main() {
         "reserved_ext": (".inst 0x2e024020", "unknown_encoding"),
         "reserved_reduce": (".inst 0x0eb1b820", "unknown_encoding"),
         "reserved_wide": (".inst 0x0ee20020", "unknown_encoding"),
+        "reserved_indexed_byte": (".inst 0x0f028020", "unknown_encoding"),
+        "reserved_indexed_d_mul": (".inst 0x4fc28020", "unknown_encoding"),
+        "reserved_indexed_short_fp64": (".inst 0x0fc29020", "unknown_encoding"),
+        "reserved_indexed_fp_size": (".inst 0x4f429020", "unknown_encoding"),
+        "reserved_indexed_fp64_lane": (".inst 0x5fe29020", "unknown_encoding"),
+        "reserved_scalar_indexed_mul": (".inst 0x5f428020", "unknown_encoding"),
+        "reserved_scalar_indexed_long": (".inst 0x5f82a020", "unknown_encoding"),
+        "dirty_indexed": ("sqdmlal2 v8.4s,v2.8h,v1.h[7]", "preserved_register_modified"),
+        "dirty_indexed_float": ("fmla s15,s1,v31.s[3]", "preserved_register_modified"),
         "reserved_scalar_add": (".inst 0x5ea28420", "unknown_encoding"),
         "reserved_scalar_logic": (".inst 0x5e221c20", "unknown_encoding"),
         "reserved_scalar_shift": (".inst 0x5f200420", "unknown_encoding"),

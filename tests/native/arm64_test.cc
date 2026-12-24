@@ -158,6 +158,30 @@ void TestChecksums() {
   }
 }
 
+void TestIndexedRegisters() {
+  // Assemble the encoded operand from the desired physical register and
+  // lane. Include preserved registers as sources without writing to them.
+  for (unsigned width : {16u, 32u, 64u}) {
+    const unsigned registers = width == 16 ? 16 : 32;
+    const unsigned half = 64 / width;
+    const unsigned base = width == 16   ? 0x4f408020u
+                          : width == 32 ? 0x4f808020u
+                                        : 0x4fc09020u;
+    for (unsigned reg = 0; reg < registers; ++reg) {
+      for (unsigned index = 0; index < 2 * half; ++index) {
+        unsigned field = reg + registers * (index % half);
+        const auto word = base | (field << 16) | ((index / half) << 11);
+        const auto decoded = arm64::Baseline(word, 0);
+        const auto* op = std::get_if<native::Operation>(&decoded);
+        CHECK(op && op->indexed_right && op->right == reg);
+        CHECK(op->source_lane == index && op->element_bits == width);
+        CHECK(op->left == 1 && op->dst == 0 && op->bits == 128);
+        CHECK(op->op == (width == 64 ? Op::kFloatMultiply : Op::kMultiply));
+      }
+    }
+  }
+}
+
 void TestDecoder() {
   const auto barriers = *arm64::SelectDecoder("arm64+sb");
   for (unsigned option = 0; option < 16; ++option)
@@ -503,6 +527,7 @@ int main() {
   TestSharedReturnPath();
   TestDataRanges();
   TestChecksums();
+  TestIndexedRegisters();
   TestDecoder();
   TestFlagEncodings();
   TestRanges();

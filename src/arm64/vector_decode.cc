@@ -17,6 +17,7 @@ using native::RegisterView;
 enum class VectorForm {
   kInvalid,
   kImmediate,
+  kIndexedProduct,
   kTable,
   kCopy,
   kFloatMinMaxNumber,
@@ -37,6 +38,8 @@ enum class VectorForm {
   kMinAcross
 };
 constexpr Encoding<VectorForm> kVectorPatterns[]{
+    {0x9f000400, 0x0f000000, VectorForm::kIndexedProduct},
+    {0xdf000400, 0x5f000000, VectorForm::kIndexedProduct},
     {0x9f800400, 0x0f000400, VectorForm::kImmediate},
     {0xdf800400, 0x5f000400, VectorForm::kImmediate},
     {0xdf200400, 0x5e200400, VectorForm::kPacked},
@@ -323,6 +326,96 @@ native::Decoded IntegerMisc(unsigned word, std::size_t pc) {
 }
 
 // Decode cross-lane operations separately from same-width arithmetic.
+void SetWidening(Operation& op, bool scalar, bool upper, bool unsigned_input) {
+  op.lane_pattern = native::LanePattern::kWiden;
+  op.input_element_bits = op.element_bits;
+  op.element_bits *= 2;
+  op.bits = scalar ? op.element_bits : 128;
+  op.upper_half = !scalar && upper;
+  op.unsigned_integer = unsigned_input;
+}
+
+native::Decoded IndexedProduct(unsigned word, std::size_t pc,
+                               Features features) {
+  const bool scalar = word & (1u << 28), q = word & (1u << 30);
+  const bool u = word & (1u << 29);
+  const unsigned size = (word >> 22) & 3, code = (word >> 12) & 15;
+  const auto unknown = native::Failure{pc, "unknown_encoding"};
+  const bool floating = code == 1 || code == 5 || code == 9;
+  if (floating) {
+    if (u || size == 1 || (size == 3 && (!q || (word & (1u << 21)))))
+      return unknown;
+    if (size == 0 && !features.fp16)
+      return native::Failure{pc, "requires_fp16"};
+  } else if (size != 1 && size != 2) {
+    return unknown;
+  }
+
+  const unsigned element = size == 0 ? 16 : 8u << size;
+  Operation op{Op::kNop, scalar ? element : (q ? 128u : 64u), word & 31,
+               (word >> 5) & 31, (word >> 16) & 31};
+  op.left_view = op.data_view = RegisterView::kVectorFull;
+  op.element_bits = element;
+  op.indexed_right = true;
+  // H:L:M forms the halfword index. M instead extends the register
+  // for words and doublewords. Only H indexes doublewords.
+  const unsigned h = (word >> 11) & 1, l = (word >> 21) & 1;
+  if (element == 16) {
+    op.source_lane = (h << 2) | (l << 1) | (op.right >> 4);
+    op.right &= 15;
+  } else {
+    op.source_lane = element == 32 ? (h << 1) | l : h;
+  }
+  switch (code) {
+    case 1:
+    case 5:
+    case 9:
+      op.op = code == 9   ? Op::kFloatMultiply
+              : code == 1 ? Op::kFloatMultiplyAdd
+                          : Op::kFloatMultiplySubtract;
+      if (code != 9) op.extra = op.dst;
+      break;
+    case 0:
+    case 4:
+    case 8:
+      if (scalar || u != (code != 8)) return unknown;
+      op.op = code == 8   ? Op::kMultiply
+              : code == 0 ? Op::kMultiplyAdd
+                          : Op::kMultiplySub;
+      if (code != 8) op.extra = op.dst;
+      break;
+    case 2:
+    case 6:
+    case 10:
+      if (scalar) return unknown;
+      SetWidening(op, false, q, u);
+      op.op = code == 10  ? Op::kMultiply
+              : code == 2 ? Op::kMultiplyAdd
+                          : Op::kMultiplySub;
+      if (code != 10) op.extra = op.dst;
+      break;
+    case 3:
+    case 7:
+    case 11:
+      if (u) return unknown;
+      SetWidening(op, scalar, q, false);
+      op.op = code == 11  ? Op::kSaturatingDoubleMultiply
+              : code == 3 ? Op::kSaturatingDoubleMultiplyAdd
+                          : Op::kSaturatingDoubleMultiplySub;
+      if (code != 11) op.extra = op.dst;
+      break;
+    case 12:
+    case 13:
+      if (u) return unknown;
+      op.op = Op::kSaturatingDoubleMultiplyHigh;
+      op.round_shift = code == 13;
+      break;
+    default:
+      return unknown;
+  }
+  return op;
+}
+
 // Q selects a source half, destination half or vector width by form.
 native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
   const bool scalar = word & (1u << 28);
@@ -372,11 +465,7 @@ native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
       op.op = code == 9    ? Op::kSaturatingDoubleMultiplyAdd
               : code == 11 ? Op::kSaturatingDoubleMultiplySub
                            : Op::kSaturatingDoubleMultiply;
-      op.lane_pattern = native::LanePattern::kWiden;
-      op.input_element_bits = op.element_bits;
-      op.element_bits *= 2;
-      op.bits = scalar ? op.element_bits : 128;
-      op.upper_half = !scalar && q;
+      SetWidening(op, scalar, q, false);
       if (code != 13) op.extra = op.dst;
       return op;
     }
@@ -390,12 +479,7 @@ native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form) {
       op.data_view = q ? RegisterView::kVectorHigh : RegisterView::kVectorLow;
       return op;
     }
-    op.lane_pattern = native::LanePattern::kWiden;
-    op.unsigned_integer = u;
-    op.upper_half = q;
-    op.bits = 128;
-    op.input_element_bits = op.element_bits;
-    op.element_bits *= 2;
+    SetWidening(op, false, q, u);
     switch (code) {
       case 1:
       case 3:
@@ -586,6 +670,8 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   op.left_view = op.data_view = RegisterView::kVectorFull;
   const auto form = VectorTable::Classify(w);
   if (form == VectorForm::kIntegerMisc) return IntegerMisc(w, pc);
+  if (form == VectorForm::kIndexedProduct)
+    return IndexedProduct(w, pc, features);
   if (form == VectorForm::kImmediate) {
     const unsigned imm = (w >> 16) & 127;
     if (imm < 8) {

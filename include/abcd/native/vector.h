@@ -10,7 +10,19 @@
 #include "abcd/native/vector_layout.h"
 
 namespace abcd::native {
+// A single captured lane can serve any number of consumers, including
+// when its register also supplies the destination or accumulator.
+template <unsigned Element>
+struct SelectedLane {
+  std::uint64_t value;
+};
+
 namespace detail {
+template <unsigned Element>
+std::uint64_t Lane(SelectedLane<Element> source, unsigned) {
+  return source.value;
+}
+
 template <unsigned Element>
 inline constexpr std::uint64_t lane_mask = ~std::uint64_t{0} >> (64 - Element);
 
@@ -330,9 +342,9 @@ std::uint64_t NarrowHigh(Function apply, const Vector& left,
 }
 
 template <unsigned Input, bool Unsigned, bool Upper, bool WideLeft = false,
-          unsigned Bits = 128, class Function, class Vector,
+          unsigned Bits = 128, class Function, class Vector, class Right,
           class... Accumulator>
-Vector WidenLanes(Function apply, const Vector& left, const Vector& right,
+Vector WidenLanes(Function apply, const Vector& left, const Right& right,
                   const Accumulator&... accumulator) {
   static_assert(Bits == 128 || (Bits == 2 * Input && !Upper));
   return detail::BuildLanes<Bits, 2 * Input, Vector>([&](unsigned i) {

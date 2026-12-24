@@ -86,7 +86,15 @@ string PackedExpression(const Operation& op) {
   };
   const auto prefix = reg(op.dst) + " = abcd::native::";
   const auto shape = to_string(op.bits) + ", " + to_string(element);
-  const auto sources = reg(op.left) + ", " + reg(op.right);
+  auto right = reg(op.right);
+  if (op.indexed_right) {
+    const auto width =
+        to_string(op.input_element_bits ? op.input_element_bits : element);
+    right = "abcd::native::SelectedLane<" + width +
+            ">{abcd::native::ReadLane<" + width + ">(" + right + ", " +
+            to_string(op.source_lane) + ")}";
+  }
+  const auto sources = reg(op.left) + ", " + right;
   const string half = op.upper_half ? "1" : "0";
   if (op.immediate && (op.op == Op::kOr || op.op == Op::kAndNot))
     return prefix + "MapLanes<" + shape + ">([](auto a) { return a " +
