@@ -475,6 +475,39 @@ void TestScalarBindings() {
   }
 }
 
+void TestScalarRuns() {
+  constexpr auto roles = arm64::kRegisters;
+  std::array<native::Point, 6> graph{};
+  graph[0].operation.emplace(Op::kRbit, 32, 0, 1);
+  graph[1].operation.emplace(Op::kUDiv, 64, 0, 0, 1);
+  graph[3].operation.emplace(Op::kClz, 64, 0, 0);
+  graph[4].operation.emplace(Op::kCrc32, 32, 0, 1, 0).source_bits = 64;
+  graph[5].operation.emplace(Op::kReturn, 64);
+  auto analyze = [&] {
+    return native::PlanScalarLocals(graph, roles, abi::Aapcs64::scalar);
+  };
+  for (auto boundary : {Op::kLoad, Op::kStore, Op::kWriteFlags, Op::kYieldHint,
+                        Op::kSendEvent, Op::kDataMemoryBarrier}) {
+    graph[2].operation.emplace(boundary, 64);
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    CHECK(!plan.interface_facts.result_bits && b.size() == graph.size());
+    CHECK(b[0].local && b[1].left == 1 && !b[1].local);
+    CHECK(!b[2].local && !b[2].left && !b[2].right);
+    CHECK(!b[3].left && b[3].local && b[4].right == 4);
+  }
+  graph[2].operation.emplace(Op::kNop, 64);
+  auto plan = analyze();
+  CHECK(plan.interface_facts.result_bits == 32);
+  CHECK(plan.bindings.size() == graph.size() && plan.bindings[1].local);
+  CHECK(plan.bindings[3].left == 2 && plan.bindings[4].right == 4);
+  graph[4].operation->source_bits = 48;
+  CHECK(!analyze().interface_facts.result_bits);
+  for (auto& point : graph) point.operation.emplace(Op::kNop, 64);
+  graph.back().operation.emplace(Op::kReturn, 64);
+  CHECK(!analyze().interface_facts.result_bits);
+}
+
 void TestScalarInterface() {
   constexpr auto roles = arm64::kRegisters;
   std::array<native::Point, 3> graph{};
@@ -1423,6 +1456,7 @@ int main() {
   TestJoinOwnership();
   TestRegisterExitEdges();
   TestScalarBindings();
+  TestScalarRuns();
   TestScalarInterface();
   TestJoinedBindings();
   TestPermutationShape();

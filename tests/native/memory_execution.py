@@ -338,6 +338,9 @@ def execute():
                        ("sevl","send_local_event()")]
     bodies.extend(["nop", "clrex #3", "dmb ish", "dsb sy", "isb", "sb",
                    "csdb", "dgh", *(name for name,_ in execution_hints)])
+    scalar_fault = len(bodies)
+    bodies.append("add w0,w0,w1\neor x0,x0,x1\nstr x0,[x3]\n"
+                  "sub x0,x0,#3\nadd x0,x0,x1")
     first_barrier=len(bodies)
     barriers=[]
     for name,call in (("dsb","data_sync_barrier"),("dmb","data_memory_barrier")):
@@ -689,6 +692,11 @@ def execute():
     for row in rows[non_temporal_start:tag_probe]:
         text=(root/"memory-out"/row["source"]).read_text()
         assert text.index("store_pair_non_temporal_le") < text.index("load_pair_non_temporal_le")
+    text = (root/"memory-out"/rows[scalar_fault]["source"]).read_text()
+    assert "scalar_projection" not in rows[scalar_fault]
+    assert (text.index("const u32 value1") < text.index("s.x0 = u64(value1) ^ s.x1;")
+            < text.index("s.store_le") < text.index("const u64 value4")
+            < text.index("s.x0 = value4 + s.x1;")), text
     for index,(instruction,call) in enumerate(barriers,first_barrier):
         text=(root/"memory-out"/rows[index]["source"]).read_text()
         assert text.count("s."+call) == 1, (instruction,text)
@@ -782,6 +790,9 @@ int main(){
                denied.accesses) return 14;
         }
     }
+    auto before_store=trap(function_""" + str(scalar_fault) + """,0);
+    if(before_store.x0!=(u32(RegisterState{}.x0 + RegisterState{}.x1) ^ RegisterState{}.x1)
+       || before_store.memory[16]!=0) return 15;
     auto partial=trap(function_1,1);
     if(partial.sp!=128 || partial.memory[112]!=0x23 || partial.memory[120]!=0) return 2;
     auto load=trap(function_1,3);

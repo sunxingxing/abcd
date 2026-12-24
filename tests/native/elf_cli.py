@@ -515,6 +515,20 @@ def compare_integer_execution():
         decisions.extend(f"{op} x0,#{bit}," for bit in (0, 31, 32, 63))
     first_decision = len(forms)
     forms.extend(f"{op} 1f\nmov x0,#0\nret\n1: mov x0,#1" for op in decisions)
+    layouts.extend([
+        ("rbit w0,w1\nnop\nudiv x0,x0,x1\nnop",
+         ("const u32 value1 = reverse_bits(u32(input1));",
+          "return input1 == 0 ? 0ull : u64(value1) / input1;"), ("input0",)),
+        ("clz x0,x0\nsdiv x0,x0,x1\nsmulh x0,x1,x0",
+         ("const u64 value1 = clz(input0);", "sdiv_wrap_zero(value1, input1)",
+          "return signed_multiply_high(input1, value2);"), ()),
+        ("clz w0,w0\nadd x0,x0,x1\ncmp x0,x1\nrev x0,x0\nsub x0,x0,x1",
+         ("const u32 value1", "s.x0 = u64(value1) + s.x1;",
+          "const u64 value4 = byteswap(s.x0);", "s.x0 = value4 - s.x1;"),
+         ("scalar_", "value2", "value3")),
+        ("cbz x1,1f\nclz w0,w1\nb 2f\n1: rev x0,x1\n2: umulh x0,x0,x1",
+         ("unsigned_multiply_high(", "(u64 input1)"), ("input0",)),
+    ])
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
     base_count = len(forms)
@@ -543,6 +557,9 @@ def compare_integer_execution():
                                          ("w0","wzr","0"), ("w0","w0","zr"),
                                          ("wzr","w1","0")):
                 forms.append(f"{variant}{suffix} {dest},{seed},{source}{data_reg}")
+    forms.extend(["add w0,w0,w1\ncrc32cx w0,w1,x0",
+                  "rev x0,x0\ncrc32x w0,w0,x0",
+                  "cbz w1,1f\ncrc32cx w0,w1,x0\nb 2f\n1: mov w0,#1\n2: nop"])
     data = [(0x8000000000000000, 0xffffffffffffffff), (0x80000000, 0xffffffff), (0x7fffffff, 1), (0x7fffffffffffffff, 1), (0xffffffffffffffff, 0),
             (0x8000000000000000, 1), (0x80000000, 1), (0, 0), (1, 0xffffffffffffffff), (0x7fffffff, 0x80000000),
             (0x8000000000000000, 0x7fffffffffffffff),
@@ -585,6 +602,18 @@ def compare_integer_execution():
         "cbz w1,1f\nmov w0,#11\nb 2f\n1: mov w0,#7\n2: nop": ([(1,32)],32),
         "and x0,x0,#7\n1: cbz x0,2f\nsub x0,x0,#1\nb 1b\n2: nop": ([(0,64)],64),
         "cbnz x1,1f\nmov x0,#2\nret\n1: mov x0,#4": ([(1,64)],64),
+    })
+    projections.update({
+        "rbit w0,w1\nnop\nudiv x0,x0,x1\nnop": ([(1,64)],64),
+        "clz x0,x0\nsdiv x0,x0,x1\nsmulh x0,x1,x0": ([(0,64),(1,64)],64),
+        "cbz x1,1f\nclz w0,w1\nb 2f\n1: rev x0,x1\n2: umulh x0,x0,x1": ([(1,64)],64),
+        "abs w0,w1": ([(1,32)],32),
+        "smax x0,x1,#-128": ([(1,64)],64),
+        "crc32cx w0,w0,x1": ([(0,32),(1,64)],32),
+        "crc32b w0,w1,w0": ([(0,32),(1,32)],32),
+        "add w0,w0,w1\ncrc32cx w0,w1,x0": ([(0,32),(1,32)],32),
+        "rev x0,x0\ncrc32x w0,w0,x0": ([(0,64)],32),
+        "cbz w1,1f\ncrc32cx w0,w1,x0\nb 2f\n1: mov w0,#1\n2: nop": ([(0,64),(1,32)],32),
     })
     for body, (inputs, bits) in projections.items():
         row = rows[forms.index(body)]
@@ -815,7 +844,9 @@ def check():
         [disabled] = export("count.o", name+"-off", 3)
         assert disabled["refused"] == "requires_cssc"
         [enabled] = export("count.o", name+"-on", profile="arm64+cssc")
-        assert "popcount(s.x1)" in (root/(name+"-on")/enabled["source"]).read_text()
+        source = (root/(name+"-on")/enabled["source"]).read_text()
+        assert "u64 scalar_0(u64 input1)" in source and "return popcount(input1);" in source
+        assert "s.x0 = scalar_0(s.x1);" in source
         half = function("half", "fmov h31,w0\nfmin h1,h31,h0\nfcmp h1,#0.0\nret")
         (root/"half.S").write_text(half)
         call("ccache", "aarch64-linux-gnu-gcc", "-Wa,-march="+arch,
