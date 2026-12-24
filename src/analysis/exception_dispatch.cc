@@ -10,6 +10,8 @@
 #include <new>
 #include <utility>
 
+#include "abcd/ir/exception_routes.h"
+
 namespace abcd::analysis {
 namespace {
 
@@ -54,17 +56,8 @@ bool Boundary(const abc::MethodBody& body, std::uint32_t pc,
 
 std::optional<DispatchTarget> ExceptionDispatch::Find(
     abc::CodeOffset pc) const {
-  auto it =
-      std::upper_bound(spans.begin(), spans.end(), pc,
-                       [](abc::CodeOffset offset, const DispatchSpan& span) {
-                         return offset < span.begin;
-                       });
-  if (it == spans.begin()) {
-    return std::nullopt;
-  }
-  --it;
-  return pc < it->end ? std::optional<DispatchTarget>(it->target)
-                      : std::nullopt;
+  if (const auto* route = ir::ExceptionRouteAt(spans, pc)) return route->target;
+  return std::nullopt;
 }
 
 DispatchResult BuildExceptionDispatch(const abc::MethodBody& body,

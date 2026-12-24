@@ -809,6 +809,74 @@ ret
     print("Entry range differential:",prefix,"backward call, branch, sectionless and invalid closures")
 
 
+def exception_sites(big):
+    prefix = "cleanup-be" if big else "cleanup-le"
+    program = """.text
+.global _start
+.type _start,%function
+_start:
+.cfi_startproc
+.cfi_personality 0x1b,__gxx_personality_v0
+.cfi_lsda 0x1b,.Ltable
+str x30,[sp,#-16]!
+bl helper
+ldr x30,[sp],#16
+ret
+.Lcleanup:
+ldr x30,[sp],#16
+ret
+.cfi_endproc
+.size _start,.-_start
+.type helper,%function
+helper:
+add x0,x0,#7
+ret
+.size helper,.-helper
+.type __gxx_personality_v0,%function
+__gxx_personality_v0:
+ret
+.size __gxx_personality_v0,.-__gxx_personality_v0
+.section .gcc_except_table,"a",%progbits
+.Ltable:
+.byte 255,255,1
+"""
+    invalid = "unverified_exception_table"
+    cleanup = "unmodeled_exception_cleanup"
+    cases = [
+        ("protected", [4,4,16,0], cleanup),
+        ("inside", [0,8,16,0], cleanup),
+        ("boundary", [0,4,16,0,4,4,0,0,8,4,16,0], None),
+        ("gap", [0,4,16,0,8,4,16,0], "uncovered_exception_call"),
+        ("truncated", [4,4,16], invalid),
+        ("overlap", [0,8,0,0,4,4,16,0], invalid),
+        ("overflow", [255]*9+[2,4,16,0], invalid),
+        ("misaligned", [4,4,17,0], invalid),
+        ("outside", [4,4,24,0], invalid),
+        ("action", [4,4,16,1], invalid),
+        ("unknown", [4,4,0,0], invalid),
+        ("tail", [4,4,16,0], None),
+    ]
+    for name, data, reason in cases:
+        path = prefix+"-"+name
+        source = program + ".byte " + ",".join(map(str,[len(data),*data])) + "\n"
+        if name == "unknown":
+            source = source.replace("__gxx_personality_v0", "other_personality")
+        if name == "tail":
+            source = source.replace("str x30,[sp,#-16]!\nbl helper", "nop\nb helper")
+        (cli.root/"cleanup.S").write_text(source)
+        cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
+                 "-c","cleanup.S","-o","cleanup.o")
+        cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","--eh-frame-hdr",
+                 "-o",path,"cleanup.o")
+        rows = cli.export(path,path+"-out",3 if reason else 0)
+        root = next(row for row in rows if row["symbol"] == "_start")
+        assert len(rows) == 3 and root.get("refused") == reason, (name, rows)
+        if reason:
+            assert root["byte_offset"] == 4 and "source" not in root, root
+        assert all("source" in r for r in rows if r is not root), rows
+    print("Exception sites:", prefix, len(cases))
+
+
 def frame_ranges(big):
     order = ">" if big else "<"
     name = "frame-be" if big else "frame-le"
@@ -1525,6 +1593,8 @@ if __name__ == "__main__":
         entry_ranges(True)
         frame_ranges(False)
         frame_ranges(True)
+        exception_sites(False)
+        exception_sites(True)
         dynamic_symbols()
         packed_images(False)
         packed_images(True)

@@ -3,6 +3,7 @@
 
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <variant>
@@ -41,6 +42,15 @@ struct DataRange {
   std::uint64_t begin;
   std::uint64_t end;
 };
+// Immutable call-site evidence, in function-relative bytes. A missing
+// table conveys no information about whether a call can unwind.
+struct ExceptionRoute {
+  std::uint64_t begin, end, target;
+};
+struct ExceptionTable {
+  std::vector<ExceptionRoute> routes;
+  bool verified = false;
+};
 struct Function {
   Address start;
   Evidence evidence;
@@ -52,6 +62,7 @@ struct Function {
   std::vector<DataRange> embedded_data{};
   // Nonzero for inferred disjoint runs. code retains the original byte span.
   std::size_t fragmented_instructions = 0;
+  std::optional<ExceptionTable> exceptions{};
 };
 enum class Architecture { kArm64 };
 enum class ByteOrder { kLittle, kBig };
