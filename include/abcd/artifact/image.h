@@ -18,7 +18,7 @@ struct SectionOffset {
   std::uint64_t offset;
 };
 using Address = std::variant<VirtualAddress, SectionOffset>;
-enum class Evidence { kDefinedFunction, kEntry };
+enum class Evidence { kDefinedFunction, kEntry, kFrameRange };
 struct DirectCallFixup {
   std::uint64_t offset;  // Bytes from this function's entry.
   SectionOffset target;
