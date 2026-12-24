@@ -10,6 +10,31 @@
 #include "abcd/native/vector_layout.h"
 
 namespace abcd::native {
+// Return the full byte product. The lane builder truncates only for the
+// non-widening form, after reading both original operands.
+constexpr std::uint16_t PolynomialByteProduct(std::uint8_t a, std::uint8_t b) {
+  std::uint16_t result = 0;
+  for (unsigned bit = 0; bit < 8; ++bit)
+    if ((b >> bit) & 1u) result ^= a << bit;
+  return result;
+}
+
+// A single 128-bit lane spans both words. Keep shift counts below 64
+// without requiring a compiler-specific wide integer type.
+template <bool Upper, class Vector>
+constexpr Vector PolynomialProductWide(const Vector& left,
+                                       const Vector& right) {
+  const std::uint64_t a = left[Upper], b = right[Upper];
+  Vector result{};
+  result[0] = (b & 1) ? a : 0;
+  for (unsigned bit = 1; bit < 64; ++bit) {
+    if (!((b >> bit) & 1u)) continue;
+    result[0] ^= a << bit;
+    result[1] ^= a >> (64 - bit);
+  }
+  return result;
+}
+
 // A single captured lane can serve any number of consumers, including
 // when its register also supplies the destination or accumulator.
 template <unsigned Element>

@@ -137,6 +137,10 @@ def doubling_products():
 def operations():
     yield from scalar_arithmetic()
     yield from doubling_products()
+    for n,m in ((1,2),(0,2),(1,0),(0,0)):
+        for suffix,shape in (("","8b"),("2","16b")):
+            yield f"pmul v0.{shape},v{n}.{shape},v{m}.{shape}"
+            yield f"pmull{suffix} v0.8h,v{n}.{shape},v{m}.{shape}"
     yield from integer_misc()
     for source in (0,1):
         yield f"addp d0,v{source}.2d"
@@ -461,14 +465,19 @@ def compare():
     forms.extend(["fmov v0.4h,#-0.125","fmov v0.8h,#31.0"])
     first_complex = len(forms)
     forms.extend(complex_operations())
+    first_polynomial = len(forms)
+    for n,m in ((1,2),(0,2),(1,0),(0,0)):
+        for suffix,shape in (("","1d"),("2","2d")):
+            forms.append(f"pmull{suffix} v0.1q,v{n}.{shape},v{m}.{shape}")
     first_widen = len(forms)
     forms.extend(widening_float_products())
     cli.assemble("packed", "".join(cli.function(f"packed{i}", body+"\nret")
-                                   for i, body in enumerate(forms)), "armv8.5-a+fp16+dotprod+i8mm")
+                                   for i, body in enumerate(forms)), "armv8.5-a+fp16+dotprod+i8mm+crypto")
     baseline = cli.export("packed.o", "baseline", 3)
     assert len(baseline) == len(forms)
     for i,row in enumerate(baseline):
         expected = ("requires_fp16fml" if i >= first_widen else
+                    "requires_pmull" if i >= first_polynomial else
                     "requires_fcma" if i >= first_complex else
                     "requires_fp16" if i >= first_half else
                     "requires_frintts" if i >= first_limited else
@@ -480,7 +489,7 @@ def compare():
                  cli.function("dirty_dest","fmlal v8.4s,v1.4h,v2.4h\nret"),"armv8.4-a+fp16")
     dirty = cli.export("widen_abi.o","widen-bounds",3,profile="arm64+fp16fml")
     assert len(dirty)==2 and all(r.get("refused")=="preserved_register_modified" for r in dirty)
-    rows = cli.export("packed.o", "sources", profile="arm64+fp16+i8mm+dotprod+rdm+frintts+fcma+fp16fml")
+    rows = cli.export("packed.o", "sources", profile="arm64+fp16+i8mm+dotprod+rdm+frintts+fcma+fp16fml+pmull")
     assert [r["symbol"] for r in rows] == [f"packed{i}" for i in range(len(forms))]
     rng = random.Random(0x5a64)
     vectors = [tuple(rng.getrandbits(64) for _ in range(6)) for _ in range(256)]
@@ -830,6 +839,9 @@ int main() {
         "reserved_half_immediate": (".inst 0x6f03fe00", "unknown_encoding"),
         "dirty_table": ("tbl v15.8b,{v1.16b},v2.8b", "preserved_register_modified"),
         "reserved_single": (".inst 0x0ee28420", "unknown_encoding"),
+        "dirty_polynomial": ("pmull2 v8.8h,v1.16b,v2.16b", "preserved_register_modified"),
+        "missing_pmull": (".inst 0x4ee2e020", "requires_pmull"),
+        "reserved_polynomial": (".inst 0x0ea2e020", "unknown_encoding"),
         "reserved_multiply": (".inst 0x4ee29c20", "unknown_encoding"),
         "reserved_halving": (".inst 0x4ee20420", "unknown_encoding"),
         "reserved_difference": (".inst 0x6ee27420", "unknown_encoding"),
