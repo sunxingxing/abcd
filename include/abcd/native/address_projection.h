@@ -24,7 +24,8 @@ struct AddressProjection {
     if (op.memory.mode == AddressMode::kLiteral) return {};
     AddressProjection result;
     auto delta = op.displacement;
-    if (!op.memory.Indexed() || IndexOffset(op, roles, index, delta))
+    if ((!op.memory.Indexed() && !op.StackRegisterOffset()) ||
+        IndexOffset(op, roles, index, delta))
       result.adjusted = ir::MemoryRange::Shift(base, delta);
     else if (op.memory.stack || op.memory.mode != AddressMode::kPostIndex)
       return {};
@@ -47,22 +48,23 @@ struct AddressProjection {
     return address->bytes;
   }
 
- private:
   static bool IndexOffset(const Operation& op, const RegisterRoles& roles,
                           std::optional<std::uint64_t> index, Offset& delta) {
-    delta = 0;
-    if (op.right == roles.zero) return true;
-    if (op.right >= roles.size || !index ||
-        op.distance > (op.memory.bits == 128 ? 4u : 3u))
+    const bool arithmetic = op.StackRegisterOffset();
+    const auto width = op.right_extension.width;
+    if (op.right >= roles.size ||
+        op.distance > (arithmetic || op.memory.bits == 128 ? 4u : 3u) ||
+        (width != 64 && width != 32 &&
+         !(arithmetic && (width == 16 || width == 8))))
       return false;
-    auto value = *index;
-    if (op.right_extension.width == 32) {
-      value &= UINT32_MAX;
-      if (op.right_extension.sign && (value >> 31))
-        value |= ~std::uint64_t{UINT32_MAX};
-    } else if (op.right_extension.width != 64)
-      return false;
-    delta = std::bit_cast<Offset>(value << op.distance);
+    if (op.right == roles.zero) index = 0;
+    if (!index) return false;
+    const auto high = std::uint64_t{1} << (width - 1);
+    auto value = *index & (high | (high - 1));
+    if (op.right_extension.sign) value = (value ^ high) - high;
+    value <<= op.distance;
+    if (arithmetic && op.subtract_offset) value = 0 - value;
+    delta = std::bit_cast<Offset>(value);
     return true;
   }
 };

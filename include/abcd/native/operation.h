@@ -362,6 +362,15 @@ struct Operation {
   bool AdjustsStack() const {
     return op == Op::kAdjustStack || op == Op::kSetStack;
   }
+  bool StackRegisterOffset() const {
+    return (AdjustsStack() || op == Op::kStackAddress) && right_extension.width;
+  }
+  // ABI needs an exact index for writes to SP. An address computed into
+  // a general register only needs the index if a later proof reads it.
+  bool NeedsStackIndex(bool indirect) const {
+    return ((memory.stack || indirect) && memory.Indexed()) ||
+           (AdjustsStack() && StackRegisterOffset());
+  }
   bool ReadsAddressBase() const {
     return op == Op::kSetStack || (AccessesMemory() && !memory.stack &&
                                    memory.mode != AddressMode::kLiteral);
@@ -396,6 +405,7 @@ struct Operation {
   unsigned TransferBytes() const { return TransferSequence().Bytes(); }
   BitField field{};
   Extension left_extension{}, right_extension{};
+  bool subtract_offset = false;
 };
 constexpr ir::NormalPath LocalPath(Op op) {
   switch (op) {

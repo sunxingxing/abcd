@@ -97,7 +97,8 @@ ldr x30,[sp],#16
 1: ret""",
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 8):
+    extensions = ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx")
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 12):
         name = f"calls{i}"
         selected = bodies.copy()
         if i >= 12:
@@ -105,6 +106,17 @@ ldr x30,[sp],#16
             # the preserved frame base, then recompute a fresh SP alias.
             allocate = "sub x8,sp,#32\nmov sp,x8" if i < 14 else "sub sp,x29,#32"
             restore = "mov sp,x29" if i < 14 else "sub x9,x29,#16\nadd sp,x9,#16"
+            if i >= 16:
+                extension = extensions[i-16]
+                reg = "x8" if extension.endswith("x") else "w8"
+                operand = f"{reg},{extension} #4"
+                # Both operand signs produce a -32 byte adjustment. For
+                # narrow unsigned forms leave nonzero discarded high bits.
+                signed = extension.startswith("s")
+                value = -2 if signed else (258 if extension=="uxtb" else 2)
+                delta = "add" if signed else "sub"
+                allocate = f"mov x8,#{value}\n{delta} x8,sp,{operand}\nmov sp,x8"
+                restore = f"mov x8,#{value}\n{'sub' if signed else 'add'} sp,sp,{operand}"
             selected["outer"] = (bodies["outer"]
                 .replace("mov x29,sp", "mov x29,sp\n"+allocate+"\nstr x0,[sp]")
                 .replace("ldp x29,x30,[sp],#16",
@@ -184,7 +196,7 @@ int main() {
         cli.call(sys.argv[2],"host.o","-o","host")
         actual = subprocess.check_output([cli.root/"host"],cwd=cli.root)
         assert actual == expected, (order,actual.hex(),expected.hex())
-    print("QEMU calls: 16 layouts including rebased frames, direct, register, tail and recursive calls, registers and stack")
+    print("QEMU calls:", i+1, "layouts including extended stack offsets, rebased frames, direct, register, tail and recursive calls, registers and stack")
 
 
 def relative_addresses():
@@ -1121,6 +1133,7 @@ int main() {
                 .replace("str x2,[x29,#8]","str x2,[x3,#16]"))
     join = "cbz x1,1f\nsub x3,x29,#8\nb 2f\n1: add x3,sp,#8\n2: nop"
     for name,base in [
+            ("landing_offset","mov w3,#1\nadd x3,sp,w3,uxtb #3"),
             ("landing_sp","add x3,sp,#8"),
             ("landing_copy","mov x4,x29\nsub x3,x4,#8"),
             ("landing_phi",join),
@@ -1131,6 +1144,7 @@ int main() {
             ("landing_mixed",join.replace("sp,#8","sp,#16")),
             ("landing_late_loss","add x3,sp,#8\n1: cbz x1,2f\nmov x3,x0\nb 1b\n2: nop"),
             ("landing_truncated","add x3,sp,#8\nmov w3,w3"),
+            ("landing_unavailable_index","add x3,sp,x9"),
             ("landing_literal","mov x3,#104"),
             ("landing_stale","add x3,sp,#8\nldr x3,[x3]"),
             ("landing_missing","cbz x1,1f\nadd x3,sp,#8\n1: nop"),
@@ -1957,6 +1971,10 @@ def frame_aliases():
     prefix = "stp x29,x30,[sp,#-32]!\nmov x29,sp\n"
     suffix = "\nldp x29,x30,[sp],#32\nret"
     ok = {
+        "register_adjust": "mov x8,#2\nsub sp,x29,w8,uxtb #4\nadd sp,sp,x8,lsl #4",
+        "register_zero": "sub sp,x29,xzr\nadd sp,sp,wzr,sxtw",
+        "register_alias": "mov x8,#1\nadd x8,sp,w8,uxtw #4\nstr x0,[x8]",
+        "register_phi": "mov x8,#2\ncbz x0,1f\nmov x8,#2\n1: sub sp,sp,x8,lsl #4\nmov sp,x29",
         "rebase_join": "mov x8,sp\ncbz x0,1f\nmov x8,x29\n1: sub sp,x8,#16\nadd sp,x8,#0",
         "rebase_after_call": "sub sp,x29,#16\nbl leaf\nmov sp,x29",
         "rebase_after_blr": "sub sp,x29,#16\nadr x8,leaf\nblr x8\nmov sp,x29",
@@ -1983,6 +2001,12 @@ def frame_aliases():
         "below": "stur x1,[x29,#-8]",
     }
     rejected = {
+        "unknown_adjust": ("sub sp,sp,x0","unproven_stack_index"),
+        "unknown_address": ("add x8,sp,x1\nmov sp,x8","unproven_stack_base"),
+        "unknown_pair": ("sub sp,x29,x0","unproven_stack_index"),
+        "unaligned_adjust": ("mov w8,#1\nsub sp,sp,w8,uxtb #3","unaligned_stack_adjustment"),
+        "above_adjust": ("mov x8,#-3\nsub sp,sp,w8,sxth #4","stack_above_entry"),
+        "changed_index": ("mov x8,#0\n1: add x9,sp,x8\nmov sp,x9\nmov x8,#16\ncbnz x0,1b","unproven_stack_base"),
         "missing_origin": ("mov sp,x0","unproven_stack_base"),
         "literal_origin": ("mov x8,#0\nmov sp,x8","unproven_stack_base"),
         "w_origin": ("mov x8,sp\nmov w8,w8\nmov sp,x8","unproven_stack_base"),

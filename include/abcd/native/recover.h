@@ -72,10 +72,9 @@ std::optional<Failure> DecodeFlow(
 namespace detail {
 template <class Projection>
 void ObserveAddress(Projection& flow, const Operation& op) {
-  if (op.memory.stack) {
-    if (op.memory.Indexed() && op.right < 32)
-      flow.stack_indices |= std::uint32_t{1} << op.right;
-  } else if (op.ReadsAddressBase()) {
+  if (op.NeedsStackIndex(false) && op.right < 32)
+    flow.stack_indices |= std::uint32_t{1} << op.right;
+  if (op.ReadsAddressBase()) {
     flow.reads_address_base = true;
   }
 }
@@ -188,7 +187,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         flow.TrackBases() && op.ReadsAddressBase()
             ? reads.At(i, Purpose::kFrameBase)
             : std::nullopt;
-    const auto index = (op.memory.stack || base) && op.memory.Indexed()
+    const auto index = op.NeedsStackIndex(base.has_value())
                            ? reads.At(i, Purpose::kStackIndex)
                            : std::nullopt;
     // Fold local effects in the existing reachable transfer. The call

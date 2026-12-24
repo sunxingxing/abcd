@@ -38,6 +38,32 @@ bool CheckFrameAddresses() {
           }
   return true;
 }
+bool CheckExtendedStack() {
+  for (unsigned n : {7u, 31u})
+    for (unsigned d : {9u, 31u})
+      for (unsigned sub : {0u, 1u})
+        for (unsigned option = 0; option < 8; ++option)
+          for (unsigned shift = 0; shift < 8; ++shift) {
+            const auto word = 0x8b220000u | (sub << 30) | (option << 13) |
+                              (shift << 10) | (n << 5) | d;
+            const auto decoded = arm64::Baseline(word, 0);
+            const auto* op = std::get_if<Operation>(&decoded);
+            if (shift > 4) {
+              if (op) return false;
+              continue;
+            }
+            if (!op || op->right != 2 || op->distance != shift ||
+                op->right_extension.width != (8u << (option & 3)) ||
+                op->right_extension.sign != (option >= 4))
+              return false;
+            if (op->StackRegisterOffset() != (n == 31 || d == 31) ||
+                op->NeedsStackIndex(false) != (d == 31) ||
+                op->ReadsAddressBase() != (n != 31 && d == 31) ||
+                (op->StackRegisterOffset() && op->subtract_offset != bool(sub)))
+              return false;
+          }
+  return true;
+}
 bool CheckWide(unsigned bits) {
   const auto mask = bits == 64 ? UINT64_MAX : UINT32_MAX;
   for (unsigned kind = 0; kind < 4; ++kind) {
@@ -114,7 +140,7 @@ bool CheckScalarExtensions(unsigned bits) {
 }
 }  // namespace
 int main() {
-  if (!CheckFrameAddresses()) return 5;
+  if (!CheckFrameAddresses() || !CheckExtendedStack()) return 5;
   for (unsigned bits : {32u, 64u}) {
     if (!CheckWide(bits)) return 1;
     if (!CheckField(bits)) return 2;

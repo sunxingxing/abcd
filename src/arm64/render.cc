@@ -780,6 +780,15 @@ string Adjusted(const string& base, std::int64_t delta) {
                   64);
 }
 
+string IndexedAddress(const Operation& op, string base) {
+  if (op.right == kRegisters.zero) return base;
+  auto index = Transfer(64, {0, 0, op.right_extension.width},
+                        op.right_extension.sign, Reg(op.right, 64));
+  if (op.distance)
+    index = "(" + index + " << " + to_string(op.distance) + ")";
+  return base + (op.subtract_offset ? " - " : " + ") + index;
+}
+
 string ProgramAddress(const Operation& op, std::size_t offset) {
   if (!op.symbolic_pc) return Constant(op.value, 64);
   auto address = "s.function_address(" + to_string(op.value) + ")";
@@ -815,13 +824,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool literal = access.mode == native::AddressMode::kLiteral;
   auto adjusted =
       literal ? ProgramAddress(op, offset) : Adjusted(base, op.displacement);
-  if (access.Indexed() && op.right != kRegisters.zero) {
-    auto index = Transfer(64, {0, 0, op.right_extension.width},
-                          op.right_extension.sign, Reg(op.right, 64));
-    if (op.distance)
-      index = "(" + index + " << " + to_string(op.distance) + ")";
-    adjusted += " + " + index;
-  }
+  if (access.Indexed()) adjusted = IndexedAddress(op, std::move(adjusted));
   const auto memory = native::ProjectEffects(op).Normal().memory;
   const bool atomic = memory.atomic_update;
   const bool load = memory.Reads();
@@ -1319,14 +1322,13 @@ native::Result Render(const native::StructuredFunction& function) {
              ProgramAddress(o, point.Word(i) * 4) + ";\n");
       continue;
     }
-    if (o.op == Op::kStackAddress) {
-      emit("  " + Reg(o.dst, 64) + " = " + Adjusted("s.sp", o.displacement) +
-           ";\n");
-      continue;
-    }
-    if (o.AdjustsStack()) {
+    if (o.op == Op::kStackAddress || o.AdjustsStack()) {
       const auto base = o.op == Op::kSetStack ? Reg(o.left, 64) : "s.sp";
-      emit("  s.sp = " + Adjusted(base, o.displacement) + ";\n");
+      const auto dest = o.AdjustsStack() ? "s.sp" : Reg(o.dst, 64);
+      const auto address = o.StackRegisterOffset()
+                               ? IndexedAddress(o, base)
+                               : Adjusted(base, o.displacement);
+      emit("  " + dest + " = " + address + ";\n");
       continue;
     }
     if (o.op == Op::kNop) continue;

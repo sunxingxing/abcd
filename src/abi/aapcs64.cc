@@ -145,6 +145,8 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
             : std::nullopt;
     switch (op.op) {
       case Op::kStackAddress:
+        if (op.StackRegisterOffset() && !available(op.right))
+          return "cleanup_operand";
         if (!define(op.dst)) return "cleanup_destination";
         break;
       case Op::kResume:
