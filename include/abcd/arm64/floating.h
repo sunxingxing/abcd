@@ -95,9 +95,11 @@ struct ScalarFloat {
   // after denormalization, so tiny results are rounded only once.
   template <class State>
   static Word Pack(State& s, Word polarity, int exponent, Word extended,
-                   bool half_conversion = false) {
+                   bool half_conversion = false, bool odd = false) {
     const bool alternative = half_conversion && (s.fpcr & (1u << 26));
-    const unsigned mode = (s.fpcr >> 22) & 3;
+    // Round-to-odd truncates first, including after gradual underflow.
+    // Overflow saturates to the largest finite value, as for round-to-zero.
+    const unsigned mode = odd ? 3 : (s.fpcr >> 22) & 3;
     const bool away = (mode == 1 && !polarity) || (mode == 2 && polarity);
     if (exponent < minimum) {
       if (!half_conversion && (s.fpcr & (1u << (Bits == 16 ? 19 : 24)))) {
@@ -111,6 +113,7 @@ struct ScalarFloat {
     }
     const Word tail = extended & 7;
     Word rounded = extended >> 3;
+    if (odd && tail) rounded |= 1;
     if (RoundUp(mode, polarity, tail, rounded)) ++rounded;
     if (rounded == 2 * unit) {
       rounded = unit;
@@ -221,7 +224,7 @@ struct ScalarFloat {
   }
 
   template <unsigned From, class State>
-  static Word Convert(State& s, Word value) {
+  static Word Convert(State& s, Word value, bool odd) {
     using Source = ScalarFloat<From>;
     static_assert(From != Bits);
     // Half conversions ignore FZ16. AHP makes exponent 31 finite.
@@ -254,7 +257,7 @@ struct ScalarFloat {
       extended <<= fraction + 3 - Source::fraction;
     else
       extended = ShiftSticky(extended, Source::fraction - fraction - 3);
-    return Pack(s, polarity, x.exponent, extended, Bits == 16);
+    return Pack(s, polarity, x.exponent, extended, Bits == 16, odd);
   }
   template <class State>
   static Word Invalid(State& s) {
@@ -514,9 +517,10 @@ std::uint64_t FloatRound(State& s, std::uint64_t value, unsigned mode,
   return detail::ScalarFloat<Bits>::template RoundIntegral<Range>(s, value,
                                                                   mode, exact);
 }
-template <unsigned Bits, unsigned From, class State>
+template <unsigned Bits, unsigned From, bool Odd = false, class State>
 std::uint64_t FloatConvert(State& s, std::uint64_t value) {
-  return detail::ScalarFloat<Bits>::template Convert<From>(s, value);
+  static_assert(!Odd || (Bits == 32 && From == 64));
+  return detail::ScalarFloat<Bits>::template Convert<From>(s, value, Odd);
 }
 template <unsigned Bits, class State>
 std::uint64_t FloatSquareRoot(State& s, std::uint64_t a) {

@@ -18,7 +18,8 @@ enum class Rounding : std::uint8_t {
   kNegative,
   kZero,
   kNearestAway,
-  kCurrent
+  kCurrent,
+  kOdd
 };
 enum class Op {
   kNop,

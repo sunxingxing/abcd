@@ -114,6 +114,18 @@ string PackedExpression(const Operation& op) {
   };
   const auto prefix = reg(op.dst) + " = abcd::native::";
   const auto shape = to_string(op.bits) + ", " + to_string(element);
+  if (op.op == Op::kFloatConvert) {
+    const auto widths =
+        to_string(element) + ", " + to_string(op.input_element_bits);
+    const auto call = "abcd::native::ConvertLanes<" + widths +
+                      (op.upper_half ? ", true" : ", false") +
+                      ">([&s](auto a) { return abcd::arm64::FloatConvert<" +
+                      widths +
+                      (op.rounding == native::Rounding::kOdd ? ", true" : "") +
+                      ">(s, a); }, " + reg(op.left) + ")";
+    return WriteVector(op.data_view, op.dst,
+                       op.bits == 64 ? call + "[0]" : call);
+  }
   if (const auto unary = FloatingUnary(op, element, "a"); !unary.empty()) {
     const bool status = op.op != Op::kFloatAbs && op.op != Op::kFloatNegate;
     return prefix + "MapLanes<" + shape + ">(" + (status ? "[&s]" : "[]") +
@@ -1132,9 +1144,11 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kFloatConvert) {
-      const auto value = "abcd::arm64::FloatConvert<" + to_string(o.bits) +
-                         ", " + to_string(o.source_bits) + ">(s, " +
-                         ReadBits(o.left_view, o.left, o.source_bits) + ")";
+      const auto value =
+          "abcd::arm64::FloatConvert<" + to_string(o.bits) + ", " +
+          to_string(o.source_bits) +
+          (o.rounding == native::Rounding::kOdd ? ", true" : "") + ">(s, " +
+          ReadBits(o.left_view, o.left, o.source_bits) + ")";
       emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       continue;
     }
