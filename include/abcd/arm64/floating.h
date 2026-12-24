@@ -906,24 +906,50 @@ std::uint64_t FloatFusedMultiplyAdd(State& s, std::uint64_t a, std::uint64_t b,
 }
 // Widen the factors exactly, retaining signaling NaNs for the fused
 // operation. An ordinary FCVT would quiet them before addend selection.
+template <class State>
+std::uint64_t WidenHalfOperand(State& s, std::uint64_t raw) {
+  using Half = detail::ScalarFloat<16>;
+  using Single = detail::ScalarFloat<32>;
+  const auto value = Half::Unpack(s, raw);
+  const auto sign = (value & Half::sign) ? Single::sign : 0;
+  if (!(value & Half::magnitude)) return sign;
+  constexpr auto shift = Single::fraction - Half::fraction;
+  if ((value & Half::infinity) == Half::infinity)
+    return sign | Single::infinity | ((value & (Half::unit - 1)) << shift);
+  const auto x = Half::Normalize(value);
+  return sign |
+         (std::uint64_t(x.exponent + Single::bias) << Single::fraction) |
+         ((x.significand - Half::unit) << shift);
+}
+
+template <class State>
+std::uint32_t HalfDotAdd(State& s, std::uint32_t left, std::uint32_t right,
+                         std::uint32_t sum) {
+  using Single = detail::ScalarFloat<32>;
+  const auto a = WidenHalfOperand(s, left), b = WidenHalfOperand(s, left >> 16);
+  const auto c = WidenHalfOperand(s, right), d = WidenHalfOperand(s, right >> 16);
+  // Select across all four operands before invalid products such as 0 * inf.
+  // A finite binary16 product has at most 22 significant bits and lies
+  // within the normal binary32 range. Only the two additions can round.
+  const auto dot = [&]() -> std::uint64_t {
+    if (Single::Nan(a) || Single::Nan(b) || Single::Nan(c) || Single::Nan(d)) {
+      for (auto v : {a, b, c, d})
+        if (Single::Signaling(v)) return Single::PropagateNan(s, v, v);
+      return Single::Nan(a) || Single::Nan(b) ? Single::PropagateNan(s, a, b)
+                                               : Single::PropagateNan(s, c, d);
+    }
+    const auto first = Single::Multiply(s, a, c);
+    const auto second = Single::Multiply(s, b, d);
+    return Single::Add(s, first, second, false);
+  };
+  return Single::Add(s, sum, dot(), false);
+}
+
 template <bool Subtract, class State>
 std::uint64_t FloatWidenMultiplyAdd(State& s, std::uint64_t a, std::uint64_t b,
                                     std::uint64_t c) {
-  using Half = detail::ScalarFloat<16>;
-  using Single = detail::ScalarFloat<32>;
-  const auto widen = [&](std::uint64_t raw) -> std::uint64_t {
-    const auto value = Half::Unpack(s, raw);
-    const auto sign = (value & Half::sign) ? Single::sign : 0;
-    if (!(value & Half::magnitude)) return sign;
-    constexpr auto shift = Single::fraction - Half::fraction;
-    if ((value & Half::infinity) == Half::infinity)
-      return sign | Single::infinity | ((value & (Half::unit - 1)) << shift);
-    const auto x = Half::Normalize(value);
-    return sign |
-           (std::uint64_t(x.exponent + Single::bias) << Single::fraction) |
-           ((x.significand - Half::unit) << shift);
-  };
-  return FloatFusedMultiplyAdd<32, Subtract, false>(s, widen(a), widen(b), c);
+  return FloatFusedMultiplyAdd<32, Subtract, false>(
+      s, WidenHalfOperand(s, a), WidenHalfOperand(s, b), c);
 }
 
 template <unsigned Bits, class State>

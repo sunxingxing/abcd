@@ -23,6 +23,7 @@ enum class VectorForm {
   kComplex,
   kByteProduct,
   kBFloatProduct,
+  kHalfDot,
   kBFloatDot,
   kBFloatMatrix,
   kTable,
@@ -62,6 +63,7 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0xbf20ec00, 0x2e00e400, VectorForm::kComplex},
     {0xff20f400, 0x7e008400, VectorForm::kRoundedProduct},
     {0xbfe0fc00, 0x2ec0fc00, VectorForm::kBFloatProduct},
+    {0xbfe0fc00, 0x0e80fc00, VectorForm::kHalfDot},
     {0xbfe0fc00, 0x2e40fc00, VectorForm::kBFloatDot},
     {0xffe0fc00, 0x6e40ec00, VectorForm::kBFloatMatrix},
     {0x9fe0fc00, 0x0e809400, VectorForm::kByteProduct},
@@ -555,6 +557,10 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
   const bool u = word & (1u << 29);
   const unsigned size = (word >> 22) & 3, code = (word >> 12) & 15;
   const auto unknown = native::Failure{pc, "unknown_encoding"};
+  if ((word & 0xbfc0f400) == 0x0f409000) {
+    if (!features.f16f32dot) return native::Failure{pc, "requires_f16f32dot"};
+    return GroupProduct(word, Op::kHalfDotProduct, 16, true);
+  }
   if ((word & 0xbfc0f400) == 0x0f40f000) {
     if (!features.bf16) return native::Failure{pc, "requires_bf16"};
     return GroupProduct(word, Op::kBFloatDotProduct, 16, true);
@@ -1023,6 +1029,10 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     return WidenShift(op, element, q, true, element);
   }
   if (form == VectorForm::kIntegerMisc) return IntegerMisc(w, pc);
+  if (form == VectorForm::kHalfDot) {
+    if (!features.f16f32dot) return native::Failure{pc, "requires_f16f32dot"};
+    return GroupProduct(w, Op::kHalfDotProduct, 16, false);
+  }
   if (form == VectorForm::kBFloatDot || form == VectorForm::kBFloatMatrix) {
     if (!features.bf16) return native::Failure{pc, "requires_bf16"};
     return GroupProduct(w, form == VectorForm::kBFloatMatrix

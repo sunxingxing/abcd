@@ -335,6 +335,23 @@ class Coverage(unittest.TestCase):
             with patch.dict(modes[-1], change), self.assertRaises(ValueError):
                 matrix.check_unprivileged_transfers(rows)
 
+    def test_half_dot_modes(self):
+        rows = {}
+        for name, words in (("FDOT_asimdsame2_FP16FP32", [0x0e82fc20]),
+                            ("FDOT_asimdelem_FP16FP32",
+                             [0x0f429020, 0x0f629020, 0x0f429820, 0x0f629820])):
+            probes = [dict(word=word | q << 30 | dst, disabled="requires_f16f32dot",
+                           oracle="qemu_sequence", executions=256)
+                      for word in words for q in range(2) for dst in range(3)]
+            rows[name] = dict(features="FEAT_F16F32DOT", probes=probes)
+        matrix.check_half_dot(rows)
+        for row in rows.values():
+            probes = row["probes"]
+            for change in (dict(word=probes[0]["word"]), dict(oracle="qemu"),
+                           dict(disabled="requires_bf16"), dict(executions=255)):
+                with patch.dict(probes[-1], change), self.assertRaises(ValueError):
+                    matrix.check_half_dot(rows)
+
     def test_consistent_branch_conditions(self):
         probes = [dict(test="native_elf_cli_test", oracle="qemu", executions=256,
                        word=0x54000070 | cc, disabled="requires_hbc") for cc in range(16)]

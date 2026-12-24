@@ -11,6 +11,7 @@ import tempfile
 
 import absolute_extrema
 import bfloat_execution
+import half_dot
 import elf_cli as cli
 import packed_lookup
 
@@ -786,7 +787,9 @@ int main() {
         "reserved_indexed_byte": (".inst 0x0f028020", "unknown_encoding"),
         "reserved_indexed_d_mul": (".inst 0x4fc28020", "unknown_encoding"),
         "reserved_indexed_short_fp64": (".inst 0x0fc29020", "unknown_encoding"),
-        "reserved_indexed_fp_size": (".inst 0x4f429020", "unknown_encoding"),
+        "half_dot_indexed_without_feature": (".inst 0x4f429020", "requires_f16f32dot"),
+        "half_dot_without_feature": (".inst 0x4e82fc20", "requires_f16f32dot"),
+        "reserved_scalar_half_dot": (".inst 0x5f429020", "unknown_encoding"),
         "reserved_indexed_fp64_lane": (".inst 0x5fe29020", "unknown_encoding"),
         "reserved_scalar_indexed_mul": (".inst 0x5f428020", "unknown_encoding"),
         "reserved_scalar_indexed_long": (".inst 0x5f82a020", "unknown_encoding"),
@@ -878,6 +881,7 @@ if __name__ == "__main__":
         cli.root = Path(work)
         absolute_extrema.verify(sys.argv[2])
         bfloat_execution.verify(sys.argv[2])
+        half_dot.verify(sys.argv[2])
         packed_lookup.verify(sys.argv[2])
         estimate_boundaries()
         compare()
