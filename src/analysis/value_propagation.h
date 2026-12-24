@@ -48,24 +48,19 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
   const graph::ValueDependents<Target> users(
       count, edges, [](const auto& edge) { return edge.source.value; },
       [](const auto& edge) { return Target{edge.target, edge.exclude_hole}; }, memory);
-  std::pmr::vector<ValueNodeId> pending{&memory};
+  std::pmr::vector<std::uint32_t> pending{&memory};
   pending.reserve(std::min(count, edges.size()));
-  auto seed = [&](const auto& schedule, const auto&) {
-    for (std::size_t i = 0; i < count; ++i) {
-      const bool seeded = !facts[i].IsEmpty();
-      work.changes += seeded;
-      marked[i] = 0;
-      if (seeded && users.HasUsers(i))
-        schedule(ValueNodeId{static_cast<std::uint32_t>(i)});
-    }
+  auto seeded = [&](std::uint32_t id) {
+    const bool present = !facts[id].IsEmpty();
+    work.changes += present;
+    return present;
   };
-  auto merge = [&](ValueNodeId id, ValueKinds propagated) {
-    const auto target = id.value;
+  auto merge = [&](std::uint32_t target, ValueKinds propagated) {
     const auto joined = facts[target].Join(propagated);
     if (joined == facts[target]) return false;
     facts[target] = joined;
     ++work.changes;
-    return users.HasUsers(target);
+    return true;
   };
   // Incremental join propagation is essential: rescanning all inputs of a
   // high-fan-in Phi after each changed source would be quadratic. A fact
@@ -74,11 +69,10 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
   // seeds for an unproved input cycle. Integrality/tag exclusion each weaken
   // once independently; no per-variable CFG scan or interval iteration.
   // Operation nodes have at most two fixed inputs.
-  auto expand = [&](ValueNodeId id, const auto& offer) {
+  auto expand = [&](std::uint32_t source, std::span<const Target> row, const auto& offer) {
     ++work.queue_visits;
-    const auto source = id.value;
     const auto incoming = facts[source];
-    for (const auto edge : users.Users(source)) {
+    for (const auto edge : row) {
       ++work.edge_visits;
       const auto target = edge.value.value;
       const auto edge_incoming = edge.exclude_hole ? incoming.WithoutHole() : incoming;
@@ -178,12 +172,11 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
         const auto input = facts[nodes[target].inputs[0].value];
         if (!input.IsEmpty()) propagated = SourceUnaryValue(input, propagated);
       }
-      offer(edge.value, propagated);
+      offer(target, propagated);
     }
   };
-  graph::PropagateValues<graph::PropagationOrder::kFirstInFirstOut>(
-      pending, merge, seed, expand,
-      [&](ValueNodeId id) -> auto& { return marked[id.value]; });
+  graph::PropagateDefinitions<graph::PropagationOrder::kFirstInFirstOut>(
+      users, pending, marked, seeded, merge, expand);
 }
 }  // namespace abcd::analysis::detail
 #endif

@@ -745,22 +745,16 @@ class RegisterValues {
             [](const Use& use) { return use.consumer; }, memory_);
     std::pmr::vector<Id> pending(&memory_);
     std::pmr::vector<std::uint8_t> queued(values_.size(), 0, &memory_);
-    graph::PropagateValues(
-        pending,
+    graph::PropagateDefinitions<graph::PropagationOrder::kDepthFirst>(
+        users, pending, queued,
+        [&](Id id) { return values_[id].fact.kind != Kind::kPending; },
         [&](Id id, Fact input) {
-          // Leaves still receive every contribution but never wake a user.
           return values_[id].fact.Merge(input, values_[id].flag_set,
-                                        values_[id].vector) &&
-                 users.HasUsers(id);
+                                        values_[id].vector);
         },
-        [&](const auto& schedule, const auto&) {
-          for (Id id = 0; id < values_.size(); ++id)
-            if (values_[id].fact.kind != Kind::kPending && users.HasUsers(id))
-              schedule(id);
-        },
-        [&](Id source, const auto& offer) {
+        [&](Id source, std::span<const Id> row, const auto& offer) {
           Id previous = absent;
-          for (const auto consumer : users.Users(source)) {
+          for (const auto consumer : row) {
             // An operation reads all operands on each evaluation. Repeated
             // occurrences of the same source need only one wakeup. Phi
             // contributions here carry no per-edge filter. Keep self edges.
@@ -771,8 +765,7 @@ class RegisterValues {
             offer(consumer,
                   node.transform ? Evaluate(node) : values_[source].fact);
           }
-        },
-        [&](Id id) -> auto& { return queued[id]; });
+        });
   }
 
   RegisterProjection flow_;

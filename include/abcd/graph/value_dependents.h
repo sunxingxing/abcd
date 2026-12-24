@@ -5,11 +5,14 @@
 
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory_resource>
 #include <span>
 #include <stdexcept>
 #include <vector>
+
+#include "abcd/graph/value_flow.h"
 
 namespace abcd::graph {
 // An immutable scheduling projection of validated def-use occurrences.
@@ -47,6 +50,7 @@ class ValueDependents {
     }
   }
 
+  std::size_t Size() const { return offsets_.size() - 1; }
   bool HasUsers(std::size_t id) const {
     return offsets_[id] != offsets_[id + 1];
   }
@@ -60,4 +64,32 @@ class ValueDependents {
   std::pmr::vector<Offset> offsets_;
   std::pmr::vector<Target> targets_;
 };
+
+// Dense definition facts share scheduling, not transfer semantics. Only
+// changed definitions with users need a visit. A leaf still takes every
+// contribution. Pass complete rows so guards and self edges stay visible.
+template <PropagationOrder order, class Index, class Seeded, class Merge,
+          class Expand>
+void PropagateDefinitions(const Index& users,
+                          std::pmr::vector<std::uint32_t>& pending,
+                          std::span<std::uint8_t> marked, Seeded seeded,
+                          Merge merge, Expand expand) {
+  if (users.Size() > UINT32_MAX || marked.size() != users.Size())
+    throw std::invalid_argument("inconsistent definition projection");
+  PropagateValues<order>(
+      pending,
+      [&](std::uint32_t id, const auto& input) {
+        return merge(id, input) && users.HasUsers(id);
+      },
+      [&](const auto& schedule, const auto&) {
+        for (std::uint32_t id = 0; id < marked.size(); ++id) {
+          marked[id] = 0;
+          if (seeded(id) && users.HasUsers(id)) schedule(id);
+        }
+      },
+      [&](std::uint32_t id, const auto& offer) {
+        expand(id, users.Users(id), offer);
+      },
+      [&](std::uint32_t id) -> auto& { return marked[id]; });
+}
 }  // namespace abcd::graph
