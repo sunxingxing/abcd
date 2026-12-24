@@ -218,10 +218,11 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       index = "(" + index + " << " + to_string(op.distance) + ")";
     adjusted += " + " + index;
   }
-  const bool load = op.op == Op::kLoad;
+  const bool atomic = op.op == Op::kAtomic;
+  const bool load = op.ReadsMemory();
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
-  string call = load ? "s.load" : "s.store";
+  string call = atomic ? "s.atomic" : load ? "s.load" : "s.store";
   if (access.pair) call += "_pair";
   using native::MemoryOrder;
   switch (access.order) {
@@ -232,6 +233,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       break;
     case MemoryOrder::kRelease:
       call += "_release";
+      break;
+    case MemoryOrder::kAcquireRelease:
+      call += "_acquire_release";
       break;
     case MemoryOrder::kLimitedAcquire:
       call += "_limited_acquire";
@@ -246,7 +250,17 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   call += order == artifact::ByteOrder::kLittle ? "_le" : "_be";
   call += "<" + to_string(access.bits) + ">(";
   call += access.mode == native::AddressMode::kPostIndex ? base : adjusted;
-  if (!load) {
+  if (atomic) {
+    constexpr const char* actions[] = {
+        "Add",       "Clear",          "Xor",         "Set",
+        "SignedMax", "SignedMin",      "UnsignedMax", "UnsignedMin",
+        "Exchange",  "CompareExchange"};
+    call += ", AtomicAction::" +
+            string(actions[static_cast<unsigned>(access.action)]) + ", " +
+            Reg(op.right, op.bits);
+    if (access.action == native::AtomicAction::kCompareExchange)
+      call += ", " + Reg(op.dst, op.bits);
+  } else if (!load) {
     call += ", " + Reg(op.dst, op.bits);
     if (access.pair) call += ", " + Reg(op.right, op.bits);
   }
@@ -443,7 +457,7 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       emit("  return;\n");
       continue;
     }
-    if (o.op == Op::kLoad || o.op == Op::kStore) {
+    if (o.AccessesMemory()) {
       emit("  " + MemoryStatement(o, order, i * 4) + "\n");
       continue;
     }

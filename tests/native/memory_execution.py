@@ -79,10 +79,36 @@ def execute():
     ])
     first_ordered = len(bodies)
     bodies.extend(body for body,_,_ in ordered)
+    first_atomic = len(bodies)
+    actions = [("ldadd","Add"),("ldclr","Clear"),("ldeor","Xor"),("ldset","Set"),
+               ("ldsmax","SignedMax"),("ldsmin","SignedMin"),("ldumax","UnsignedMax"),
+               ("ldumin","UnsignedMin"),("swp","Exchange"),("cas","CompareExchange")]
+    atomics = []
+    for suffix,reg in (("b","w"),("h","w"),("","w"),("","x")):
+        for mode,order in (("",""),("a","_acquire"),("l","_release"),("al","_acquire_release")):
+            for name,action in actions:
+                args = f"{reg}0,{reg}1" if name=="cas" else f"{reg}1,{reg}0"
+                op = f"{name}{mode}{suffix} {args},[x3]"
+                atomics.append(("str x0,[x3]\n"+op,action,order))
+                if name=="cas":
+                    atomics.append(("str xzr,[x3]\n"+op,action,order))
+    atomics.extend([
+        ("str x0,[x3]\nldaddal x1,xzr,[x3]","Add","_release"),
+        ("str x0,[x3]\nswpa x1,xzr,[x3]","Exchange",""),
+        ("casal xzr,x1,[x3]","CompareExchange","_acquire_release"),
+        ("str x1,[x3]\nswp x0,x0,[x3]","Exchange",""),
+        ("str x0,[x3]\nldadd x1,x3,[x3]\nmov x2,x3\nmov x3,x4","Add",""),
+        ("sub sp,sp,#16\nstr x0,[sp]\nldadd x1,x0,[sp]\nldr x2,[sp]\nadd sp,sp,#16","Add",""),
+    ])
+    bodies.extend(body for body,_,_ in atomics)
     root = cli.root
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
     cli.assemble("memory", program,"armv8.4-a")
-    rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2")
+    rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse")
+    for index,(body,action,order) in enumerate(atomics,first_atomic):
+        text = (root/"memory-out"/rows[index]["source"]).read_text()
+        assert text.count("s.atomic")==1 and f"s.atomic{order}_le<" in text, (body,text)
+        assert f"AtomicAction::{action}," in text,(body,text)
     for index,(body,write,read) in enumerate(ordered,first_ordered):
         text = (root/"memory-out"/rows[index]["source"]).read_text()
         assert text.index("s.store_"+write+"_le<") < text.index("s.load_"+read+"_le<"),body
@@ -145,6 +171,8 @@ int main(){
     if(!trap(function_""" + str(tag_probe) + """,0).last_tag_check) return 6;
     if(trap(function_0,0).last_tag_check) return 7;
     auto failed = trap(function_""" + str(first_ordered) + """,1);
+    auto stopped = trap(function_""" + str(first_atomic) + """,1);
+    if(stopped.x0!=RegisterState{}.x0 || stopped.memory[16]!=0x23 || stopped.accesses!=2) return 9;
     if(failed.x0!=RegisterState{}.x0 || failed.memory[16]!=0xef || !failed.last_tag_check) return 8;
     }
     """
@@ -157,6 +185,39 @@ int main(){
         region = slice(i*80, (i+1)*80)
         assert expected[region] == actual[region], body
     print("Memory differential:", len(bodies), "functions")
+    cases = {
+        "overwrite": "str x19,[sp,#-16]!\nmov x19,x0\nldaddb w0,wzr,[sp]\nldr x19,[sp],#16",
+        "conditional": "str x19,[sp,#-16]!\nmov x19,x0\ncas x0,x1,[sp]\nldr x19,[sp],#16",
+        "not_a_save": "sub sp,sp,#16\nldadd x19,x1,[sp]\nmov x19,x0\nldr x19,[sp],#16",
+        "platform": "swp x1,x18,[x0]",
+        "dirty": "cas x19,x1,[x0]",
+        "index": "sub sp,sp,#16\nmov x2,#0\nswp x0,x2,[x3]\nldr x0,[sp,x2]\nadd sp,sp,#16",
+        "external": "str x30,[sp,#-16]!\nbl write_shared\nldr x30,[sp],#16",
+        "private": "str x30,[sp,#-16]!\nbl write_private\nldr x30,[sp],#16",
+    }
+    local = """.type write_shared,%function
+write_shared:
+stadd x1,[x0]
+ret
+.size write_shared,.-write_shared
+.type write_private,%function
+write_private:
+sub sp,sp,#16
+str x0,[sp]
+swp x1,x0,[sp]
+add sp,sp,#16
+ret
+.size write_private,.-write_private
+"""
+    cli.assemble("atomic_paths","".join(cli.function(k,v+"\nret") for k,v in cases.items())+local,"armv8.1-a")
+    paths={r["symbol"]:r for r in cli.export("atomic_paths.o","atomic-out",3,profile="arm64+lse")}
+    for name in ("overwrite","conditional","not_a_save","dirty"):
+        assert paths[name]["refused"]=="preserved_register_modified",paths[name]
+    assert paths["platform"]["refused"]=="platform_register_modified"
+    assert paths["index"]["refused"]=="unproven_stack_index"
+    assert paths["external"]["refused"]=="unproven_callee"
+    for name in ("private","write_shared","write_private"):
+        assert "source" in paths[name],paths[name]
 
 
 def path_oracle(valid, invalid):
