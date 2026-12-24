@@ -111,7 +111,7 @@ Boundaries IndexBoundaries(ControlGraphView graph, std::span<const ControlNodeId
   Require(size && !entries.empty() &&
       size + graph.ArcCount() + entries.size() + transfers.size() < std::numeric_limits<std::uint32_t>::max());
   const BlockId boundary{static_cast<std::uint32_t>(size)};
-  std::vector<std::uint32_t> offsets, cursor, incoming_offsets, entry_counts;
+  std::vector<std::uint32_t> offsets, incoming_offsets, entry_counts;
   std::vector<BlockId> added, incoming;
   offsets.resize(size + 1);
   added.resize(transfers.size());
@@ -121,15 +121,9 @@ Boundaries IndexBoundaries(ControlGraphView graph, std::span<const ControlNodeId
     ++offsets[transfer.exit.anchor.value + 1];
   }
   if (!transfers.empty()) {
-    // The inverse adjacency pass overwrites all cursors, including
-    // the virtual exit. Reuse its allocation for the transfer rows.
-    cursor.resize(size + 1);
-    for (std::size_t node = 0; node < size; ++node) {
-      cursor[node] = offsets[node];
-      offsets[node + 1] += offsets[node];
-    }
+    abcd::graph::PrepareRowCursors(offsets);
     for (const auto& transfer : transfers) {
-      added[cursor[transfer.exit.anchor.value]++] = {transfer.exit.target.value};
+      added[offsets[transfer.exit.anchor.value + 1]++] = {transfer.exit.target.value};
     }
   }
   for (const auto entry : entries) {
@@ -138,9 +132,7 @@ Boundaries IndexBoundaries(ControlGraphView graph, std::span<const ControlNodeId
   }
   const BoundaryAdjacency original{graph, offsets, added};
   try {
-    analysis::detail::IndexDominatorPredecessors(original, true,
-        [&](auto& vector, std::size_t count) { vector.resize(count); },
-        incoming_offsets, incoming, cursor);
+    analysis::detail::IndexDominatorPredecessors(original, true, incoming_offsets, incoming);
   } catch (analysis::DominatorError error) {
     if (error == analysis::DominatorError::kResourceLimit) throw Error::kResourceLimit;
     throw Error::kInvalidGraph;

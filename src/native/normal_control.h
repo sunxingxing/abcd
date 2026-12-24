@@ -186,20 +186,9 @@ class NormalControl {
     const ir::ControlFlow<Block> flow{blocks};
     // One inverse index serves forward dominance, the transposed graph
     // and natural loops. The final row is the virtual exit only.
-    struct Indexed : ir::ControlFlow<Block> {
-      graph::DominatorAdjacency incoming;
-      std::size_t PredecessorCount(std::uint32_t node) const {
-        return incoming.offsets[node + 1] - incoming.offsets[node];
-      }
-      std::uint32_t PredecessorAt(std::uint32_t node, std::size_t i) const {
-        return incoming.successors[incoming.offsets[node] + i].value;
-      }
-    };
+    using Indexed = graph::IndexedDominatorAdjacency<ir::ControlFlow<Block>>;
     try {
-      std::vector<std::uint32_t> cursor;
-      graph::IndexDominatorPredecessors(
-          flow, true, [](auto& items, auto count) { items.resize(count); },
-          offsets_, predecessors_, cursor);
+      graph::IndexDominatorPredecessors(flow, true, offsets_, predecessors_);
     } catch (graph::DominatorError) {
       return;
     }
