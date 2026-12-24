@@ -6,6 +6,15 @@
 #include "abcd/native/operation.h"
 
 namespace abcd::native {
+// Explicit and implicit inputs to an integer register definition. A
+// read-modify-write includes the old destination. Unknown forms fail closed.
+struct ScalarReads {
+  std::uint32_t registers = 0;
+  bool flags = false;
+};
+std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
+                                               const RegisterRoles& roles);
+
 // Register byte offsets increase from the least significant byte, regardless
 // of memory endianness. A scalar write includes the architecturally cleared
 // bytes. An insert instead preserves every byte outside its lane.

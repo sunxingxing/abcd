@@ -919,7 +919,7 @@ struct RegisterState {
             assert(address==104 && value==88 && !tag);
             fp_slot=value;
         } else {
-            assert(step==2 && address==120 && !tag);
+            assert(step==2 && address==120 && tag==bool(INDEXED));
             if (value==99) { assert(SAVES && !saves); ++saves; return; }
             assert(value==EXPECTED && saves==SAVES);
             if(mode==4) throw Fault{};
@@ -978,11 +978,12 @@ int main() {
     }
 }
 """
-    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)", second=0, saves=0, fp=False):
+    def execute(entries, code, link, modes=6, expected="(mode==5 ? 109ull : 104ull)", second=0, saves=0, fp=False, indexed=False):
         nonlocal outcomes
         source = (host.replace("START",str(entries[0]["va"])).replace("RESUME",str(entries[3]["va"]))
                   .replace("EXPECTED",expected).replace("LINK",link).replace("SECOND",str(second))
-                  .replace("SAVES",str(saves)).replace("FP",str(int(fp))))
+                  .replace("SAVES",str(saves)).replace("FP",str(int(fp)))
+                  .replace("INDEXED",str(int(indexed))))
         (cli.root/"pad.cc").write_text(source + code + driver.replace("MODES",str(modes)))
         cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","pad.cc","-o","pad-host.o")
         cli.call(sys.argv[2],"pad-host.o","-o","pad-host")
@@ -1089,11 +1090,53 @@ int main() {
            "unmodeled_exception_cleanup")
     export("unsaved_row",program.replace("add x2,x0,x1",save.replace("str x19,[sp,#8]","nop")),
            "unmodeled_exception_cleanup")
+    # No normal-return facts may seed the exceptional entry. Read the
+    # index before a destructive multiply and require a private frame slot.
+    def indexed_pad(prefix, address="x3"):
+        return program.replace("str x2,[sp,#8]",prefix+f"\nstr x2,[sp,{address}]")
+    for name,ops,address,link in [
+            ("indexed_product","mov x3,#4\nmov x4,#2\nmul x3,x3,x4","x3","40"),
+            ("indexed_shift","mov w3,#1","w3,uxtw #3","32"),
+            ("indexed_phi","cbz x1,1f\nmov x3,#8\nb 2f\n1: mov x3,#8\n2:","x3","44"),
+            ("indexed_loop","mov x3,#8\nmov x4,x1\n1: cbz x4,2f\nsub x4,x4,#1\nb 1b\n2:","x3","48")]:
+        entries,code = export(name,indexed_pad(ops,address))
+        execute(entries,code,link,expected="(mode==5 ? 101ull : 104ull)",indexed=True)
+    for name,ops in [
+            ("incoming_index","nop"),
+            ("unknown_index","mov x3,x1"),
+            ("stale_index","mov x3,#8\ncbz x1,1f\nmov x3,#0\n1:"),
+            ("loop_index","mov x3,#8\n1: cbz x1,2f\nsub x3,x3,#8\nb 1b\n2:"),
+            ("outside_index","mov x3,#16"),
+            ("negative_index","mov x3,#-8"),
+            ("link_index","mov x3,#0")]:
+        export(name,indexed_pad(ops),"unmodeled_exception_cleanup")
+    # Use a fixed address so an unknown index cannot mask a missing
+    # implicit read, a third operand or a flag definition on only one arm.
+    for name,ops in [
+            ("undefined_accumulator","madd x2,x0,x1,x4"),
+            ("undefined_merge","movk x2,#8"),
+            ("undefined_carry","adc x2,x0,x1"),
+            ("undefined_select","cbz x1,1f\ncmp x0,#0\n1: csel x2,x0,x1,eq"),
+            ("undefined_field","bfi x2,x1,#8,#8")]:
+        export(name,program.replace("add x2,x0,x1",ops),"unmodeled_exception_cleanup")
+    for name,ops in [
+            ("defined_accumulator","mov x4,#1\nmadd x2,x0,x1,x4"),
+            ("defined_merge","mov x2,x0\nmovk x2,#8"),
+            ("defined_carry","cmp x0,x1\nadc x2,x0,x1"),
+            ("defined_select","cmp x0,#0\ncsel x2,x0,x1,eq"),
+            ("defined_field","mov x2,x0\nbfi x2,x1,#8,#8")]:
+        export(name,program.replace("add x2,x0,x1",ops))
     # Different landing prefixes must receive their own runtime address.
     # The common store and resume instruction have one physical owner.
     def overlap(operations,second):
         return shared.replace("4,4,8,20,0",f"8,4,4,20,0,8,4,{second},0").replace(
             "add x2,x0,x1\nstr x2,[sp,#8]\nbl _Unwind_Resume",operations)
+    joined_index = ("add x2,x0,x1\nmov x3,#8\nb 1f\nadd x2,x0,#8\nmov x3,#8\n"
+                    "1: str x2,[sp,x3]\nbl _Unwind_Resume")
+    entries,code = export("shared_index",overlap(joined_index,32))
+    execute(entries,code,"48",second=32,indexed=True)
+    export("shared_index_conflict",overlap(joined_index.replace("mov x3,#8","mov x3,#0",1),32),
+           "unmodeled_exception_cleanup")
     common = "1: str x2,[sp,#8]\nbl _Unwind_Resume"
     for name,operations,second,link,count in [
             ("prefixes","add x2,x0,x1\nb 1f\nadd x2,x0,#8\n"+common,28,40,10),

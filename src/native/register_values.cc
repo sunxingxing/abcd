@@ -172,11 +172,22 @@ struct Read {
   Purpose purpose;
 };
 
+// Borrow one sealed projection. Never mix local instruction numbers or
+// seed exception entries from a normal return's register definitions.
+struct RegisterProjection {
+  std::span<const Point> graph;
+  std::size_t leaders;
+  std::uint32_t stack_indices;
+  std::span<const std::size_t> calls;
+  bool unwind_frame;
+  bool track_bases;
+};
+
 // Slice all requested reads together once local edges are sealed. A call
 // reads its target before killing the outgoing register file.
 class RegisterValues {
  public:
-  RegisterValues(const Flow& flow, const RegisterRoles& roles,
+  RegisterValues(RegisterProjection flow, const RegisterRoles& roles,
                  std::optional<CallDomain> calls)
       : flow_(flow), roles_(roles), calls_(calls) {}
 
@@ -223,12 +234,12 @@ class RegisterValues {
       }
     }
     if (flow_.unwind_frame) tracked_.Add(roles_.frame);
-    if (tracked_.Empty() && !flow_.TrackBases()) return true;
+    if (tracked_.Empty() && !flow_.track_bases) return true;
     std::array<RegisterSet, detail::location_count> dependencies{};
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
-      if (flow_.TrackBases()) {
+      if (flow_.track_bases) {
         if (op.op == Op::kStackAddress && op.dst < roles_.size)
           dependencies[op.dst].Add(stack_pointer);
         if (ReadsBase(op)) {
@@ -341,7 +352,7 @@ class RegisterValues {
       if (flow_.unwind_frame && op.op == Op::kCall)
         reads_.push_back(
             {i, ReadValue(block, roles_.frame), Purpose::kUnwindFrame});
-      const bool indirect = flow_.TrackBases() && ReadsBase(op);
+      const bool indirect = flow_.track_bases && ReadsBase(op);
       if (indirect)
         reads_.push_back({i, ReadValue(block, op.left), Purpose::kFrameBase});
       if ((op.memory.stack || indirect) && op.memory.Indexed() &&
@@ -471,7 +482,7 @@ class RegisterValues {
         const auto reg = killed.Pop();
         // Only validated, stack-balanced callees can reach publication.
         if (reg == stack_pointer) continue;
-        if (flow_.TrackBases() && reg >= roles_.first_preserved &&
+        if (flow_.track_bases && reg >= roles_.first_preserved &&
             reg <= roles_.last_preserved)
           Slot(block, reg) = Unary(op, ReadValue(block, reg), false);
         else
@@ -753,7 +764,7 @@ class RegisterValues {
         [&](Id id) -> auto& { return queued[id]; });
   }
 
-  const Flow& flow_;
+  RegisterProjection flow_;
   const RegisterRoles& roles_;
   std::optional<CallDomain> calls_;
   RegisterSet tracked_;
@@ -774,7 +785,37 @@ class RegisterValues {
 RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                                  std::optional<CallDomain> calls) {
   if (!roles.Valid() || roles.size > 32) return {};
-  return RegisterValues(flow, roles, calls).Run();
+  return RegisterValues({flow.graph, flow.leaders, flow.stack_indices,
+                         flow.calls, flow.unwind_frame, flow.TrackBases()},
+                        roles, calls)
+      .Run();
+}
+
+RegisterFacts ProveCleanupReads(const CleanupPath& path,
+                                const RegisterRoles& roles) {
+  if (!path.stack_indices || !roles.Valid() || roles.size > 32) return {};
+  return RegisterValues(
+             {path.graph, path.leaders, path.stack_indices, {}, false, false},
+             roles, {})
+      .Run();
+}
+
+std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
+                                               const RegisterRoles& roles) {
+  const auto transfer = Describe(op, roles);
+  if (!transfer) return {};
+  ScalarReads reads{0, ReadsFlags(op.op)};
+  for (unsigned i = 0; i < transfer->count; ++i) {
+    const auto reg = transfer->inputs[i];
+    if (reg == flags) {
+      reads.flags = true;
+    } else if (reg >= roles.size || reg >= 32) {
+      return {};
+    } else if (reg != roles.zero) {
+      reads.registers |= std::uint32_t{1} << reg;
+    }
+  }
+  return reads;
 }
 
 std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,

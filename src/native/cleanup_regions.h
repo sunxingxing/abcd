@@ -114,6 +114,7 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
     auto& path = create(first, 1);
     path.instructions = sparse.instructions;
     path.leaders = sparse.leaders;
+    path.stack_indices = sparse.stack_indices;
     path.resume = points[dense.calls.front()].operation->value;
     for (auto site : dense.calls)
       if (bind(points[site]) != path.resume) return false;
@@ -183,6 +184,7 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
       region.bound = true;
     }
     if (!path.leaders || point.leader || !i) point.leader = path.leaders++;
+    path.stack_indices |= StackIndexMask(*point.operation);
     local[i] = path.graph.size();
     path.graph.push_back(std::move(point));
   }

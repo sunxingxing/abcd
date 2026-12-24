@@ -93,6 +93,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
   state.dirty |= std::uint64_t{1} << roles.link;
   if (path.first_machine >= path.graph.size()) return false;
   auto rows = path.FrameRows();
+  const auto reads = native::ProveCleanupReads(path, roles);
   struct LandingState {
     State frame;
     std::uint32_t defined;
@@ -143,24 +144,20 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
         return available(op.left) ? std::string_view{} : "cleanup_condition";
       case Op::kStore:
         if (!op.memory.stack ||
-            op.memory.mode != native::AddressMode::kOffset ||
+            (op.memory.mode != native::AddressMode::kOffset &&
+             op.memory.mode != native::AddressMode::kRegisterOffset) ||
+            (op.memory.Indexed() && !available(op.right)) ||
             op.memory.exclusive || !available(op.dst) ||
             (op.memory.pair && !available(op.memory.second)))
           return "cleanup_store";
         break;
-      case Op::kAdd:
-      case Op::kSub:
-      case Op::kAnd:
-      case Op::kOr:
-      case Op::kXor:
-        if (!available(op.left) || (!op.immediate && !available(op.right)))
-          return "cleanup_operand";
-        [[fallthrough]];
-      case Op::kReadFlags:
-        if (op.op == Op::kReadFlags && !current.flags && op.dst != roles.zero)
+      default: {
+        const auto operands = native::DescribeScalarReads(op, roles);
+        if (!operands) return "cleanup_operation";
+        if (operands->registers & ~current.defined) return "cleanup_operand";
+        if (operands->flags && !current.flags &&
+            !(op.op == Op::kReadFlags && op.dst == roles.zero))
           return "cleanup_flags";
-        [[fallthrough]];
-      case Op::kConstant:
         // The caller's frame origin stays valid throughout this cleanup.
         if (!op.dst || op.dst == roles.frame ||
             (op.dst >= 18 && op.dst != roles.zero))
@@ -168,11 +165,14 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
         current.defined |= std::uint32_t{1} << op.dst;
         current.flags |= op.flags;
         break;
-      default:
-        return "cleanup_operation";
+      }
     }
     bool local = true;
-    auto failure = Transfer(op, roles, current.frame, &local, order);
+    const auto offset =
+        op.memory.Indexed()
+            ? reads.At(index, native::RegisterFacts::Purpose::kStackIndex)
+            : std::nullopt;
+    auto failure = Transfer(op, roles, current.frame, &local, order, offset);
     if (!local) return "cleanup_escape";
     return failure;
   };
