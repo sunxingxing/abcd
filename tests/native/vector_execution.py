@@ -56,6 +56,23 @@ def scalar_arithmetic():
                     yield f"{op} {dest}0,{source}{n},#{amount}"
 
 
+def byte_products(mixed):
+    aliases = ((1,2),(0,2),(1,0),(0,0))
+    for result,source in (("2s","8b"),("4s","16b")):
+        for n,m in aliases:
+            for op in (("usdot",) if mixed else ("sdot","udot")):
+                yield f"{op} v0.{result},v{n}.{source},v{m}.{source}"
+            for op in (("sudot","usdot") if mixed else ("sdot","udot")):
+                for index in range(4):
+                    yield f"{op} v0.{result},v{n}.{source},v{m}.4b[{index}]"
+    if mixed:
+        for n,m in aliases:
+            for op in ("smmla","ummla","usmmla"):
+                yield f"{op} v0.4s,v{n}.16b,v{m}.16b"
+    else:
+        yield "mov v31.16b,v2.16b\nsdot v0.2s,v1.8b,v31.4b[3]"
+
+
 def indexed_integer():
     for letter, wide, lower, upper, full in (("h","s","4h","8h","4s"),
                                             ("s","d","2s","4s","2d")):
@@ -232,17 +249,24 @@ def compare():
     forms.extend(indexed_integer())
     forms.extend(indexed_float("s"))
     forms.extend(indexed_float("d"))
+    first_dot = len(forms)
+    forms.extend(byte_products(False))
+    first_matrix = len(forms)
+    forms.extend(byte_products(True))
     first_half = len(forms)
     forms.extend(indexed_float("h"))
     forms.extend(floating_operations(("4h","8h")))
     forms.extend(["fmov v0.4h,#-0.125","fmov v0.8h,#31.0"])
     cli.assemble("packed", "".join(cli.function(f"packed{i}", body+"\nret")
-                                   for i, body in enumerate(forms)), "armv8.2-a+fp16")
+                                   for i, body in enumerate(forms)), "armv8.2-a+fp16+dotprod+i8mm")
     baseline = cli.export("packed.o", "baseline", 3)
     assert len(baseline) == len(forms)
     for i,row in enumerate(baseline):
-        assert row.get("refused") == ("requires_fp16" if i>=first_half else None), (forms[i],row)
-    rows = cli.export("packed.o", "sources", profile="arm64+fp16")
+        expected = ("requires_fp16" if i >= first_half else
+                    "requires_i8mm" if i >= first_matrix else
+                    "requires_dotprod" if i >= first_dot else None)
+        assert row.get("refused") == expected, (forms[i],row)
+    rows = cli.export("packed.o", "sources", profile="arm64+fp16+i8mm+dotprod")
     assert [r["symbol"] for r in rows] == [f"packed{i}" for i in range(len(forms))]
     rng = random.Random(0x5a64)
     vectors = [tuple(rng.getrandbits(64) for _ in range(6)) for _ in range(256)]
@@ -363,6 +387,13 @@ int main() {
         "reserved_ext": (".inst 0x2e024020", "unknown_encoding"),
         "reserved_reduce": (".inst 0x0eb1b820", "unknown_encoding"),
         "reserved_wide": (".inst 0x0ee20020", "unknown_encoding"),
+        "reserved_short_matrix": (".inst 0x0e82a420", "unknown_encoding"),
+        "reserved_scalar_dot": (".inst 0x5f82e020", "unknown_encoding"),
+        "reserved_dot_size": (".inst 0x4f42e020", "unknown_encoding"),
+        "reserved_mixed_size": (".inst 0x4fc2f020", "unknown_encoding"),
+        "reserved_mixed_unsigned": (".inst 0x6f82f020", "unknown_encoding"),
+        "dirty_matrix": ("usmmla v8.4s,v0.16b,v1.16b", "preserved_register_modified"),
+        "dirty_dot": ("udot v12.2s,v0.8b,v1.4b[3]", "preserved_register_modified"),
         "reserved_indexed_byte": (".inst 0x0f028020", "unknown_encoding"),
         "reserved_indexed_d_mul": (".inst 0x4fc28020", "unknown_encoding"),
         "reserved_indexed_short_fp64": (".inst 0x0fc29020", "unknown_encoding"),
@@ -429,8 +460,8 @@ int main() {
         "saved": ("str d8,[sp,#-16]!\nadd v8.2d,v0.2d,v1.2d\nldr d8,[sp],#16", None),
     }
     cli.assemble("boundary", "".join(cli.function(name, body+"\nret")
-                                     for name, (body, _) in boundaries.items()))
-    results = cli.export("boundary.o", "bounds", 3)
+                                     for name, (body, _) in boundaries.items()), "armv8.6-a")
+    results = cli.export("boundary.o", "bounds", 3, profile="arm64+dotprod+i8mm")
     assert len(results) == len(boundaries)
     for row in results:
         assert row.get("refused") == boundaries[row["symbol"]][1], row

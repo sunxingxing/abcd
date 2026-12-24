@@ -18,6 +18,7 @@ enum class VectorForm {
   kInvalid,
   kImmediate,
   kIndexedProduct,
+  kByteProduct,
   kTable,
   kCopy,
   kFloatMinMaxNumber,
@@ -38,6 +39,10 @@ enum class VectorForm {
   kMinAcross
 };
 constexpr Encoding<VectorForm> kVectorPatterns[]{
+    {0x9fe0fc00, 0x0e809400, VectorForm::kByteProduct},
+    {0xbfe0fc00, 0x0e809c00, VectorForm::kByteProduct},
+    {0xdfe0fc00, 0x4e80a400, VectorForm::kByteProduct},
+    {0xffe0fc00, 0x4e80ac00, VectorForm::kByteProduct},
     {0x9f000400, 0x0f000000, VectorForm::kIndexedProduct},
     {0xdf000400, 0x5f000000, VectorForm::kIndexedProduct},
     {0x9f800400, 0x0f000400, VectorForm::kImmediate},
@@ -335,12 +340,43 @@ void SetWidening(Operation& op, bool scalar, bool upper, bool unsigned_input) {
   op.unsigned_integer = unsigned_input;
 }
 
+// Indexed products select a four-byte group, never an individual byte.
+// SUDOT keeps the operand order because only the right input is indexed.
+native::Decoded ByteProduct(unsigned word, std::size_t pc, Features features,
+                            bool indexed) {
+  const bool u = word & (1u << 29);
+  const bool matrix = !indexed && (word & (1u << 13));
+  const bool mixed = word & (1u << (indexed ? 12 : 11));
+  const unsigned size = (word >> 22) & 3;
+  if (indexed && ((word & (1u << 28)) || (mixed && u) ||
+                  (size != 2 && !(mixed && size == 0))))
+    return native::Failure{pc, "unknown_encoding"};
+  if (matrix || mixed) {
+    if (!features.integer_matrix) return native::Failure{pc, "requires_i8mm"};
+  } else if (!features.dot_product) {
+    return native::Failure{pc, "requires_dotprod"};
+  }
+  Operation op{matrix ? Op::kMatrixProduct : Op::kDotProduct,
+               word & (1u << 30) ? 128u : 64u, word & 31, (word >> 5) & 31,
+               (word >> 16) & 31};
+  op.left_view = op.data_view = RegisterView::kVectorFull;
+  op.element_bits = 32;
+  op.input_element_bits = 8;
+  op.extra = op.dst;
+  op.unsigned_integer = mixed ? size == 2 : u;
+  op.unsigned_right = mixed ? size == 0 : u;
+  op.indexed_right = indexed;
+  if (indexed) op.source_lane = ((word >> 10) & 2) | ((word >> 21) & 1);
+  return op;
+}
+
 native::Decoded IndexedProduct(unsigned word, std::size_t pc,
                                Features features) {
   const bool scalar = word & (1u << 28), q = word & (1u << 30);
   const bool u = word & (1u << 29);
   const unsigned size = (word >> 22) & 3, code = (word >> 12) & 15;
   const auto unknown = native::Failure{pc, "unknown_encoding"};
+  if (code >= 14) return ByteProduct(word, pc, features, true);
   const bool floating = code == 1 || code == 5 || code == 9;
   if (floating) {
     if (u || size == 1 || (size == 3 && (!q || (word & (1u << 21)))))
@@ -670,6 +706,8 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   op.left_view = op.data_view = RegisterView::kVectorFull;
   const auto form = VectorTable::Classify(w);
   if (form == VectorForm::kIntegerMisc) return IntegerMisc(w, pc);
+  if (form == VectorForm::kByteProduct)
+    return ByteProduct(w, pc, features, false);
   if (form == VectorForm::kIndexedProduct)
     return IndexedProduct(w, pc, features);
   if (form == VectorForm::kImmediate) {

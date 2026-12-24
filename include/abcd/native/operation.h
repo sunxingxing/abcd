@@ -78,6 +78,8 @@ enum class Op {
   kAccumulateSum,
   kSaturatingAdd,
   kSaturatingSubtract,
+  kDotProduct,
+  kMatrixProduct,
   kMultiply,
   kBitSelect,  // extra is the mask, selecting left when set, right otherwise.
   kEqualMask,
@@ -273,6 +275,8 @@ struct Operation {
   // A selected right operand reads source_lane from the full register,
   // independently of the active width or the left operand's source half.
   bool indexed_right = false;
+  // Dot and matrix products specify each input's signedness separately.
+  bool unsigned_right = false;
   std::uint8_t source_lane = 0, destination_lane = 0;
   std::uint8_t register_count = 1;
   bool round_shift = false, accumulate_shift = false, insert_shift = false;
