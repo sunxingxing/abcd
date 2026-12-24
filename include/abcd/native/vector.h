@@ -64,6 +64,20 @@ Vector BuildLanes(Function generate) {
 }
 }  // namespace detail
 
+// Evaluate exactly the selected input lanes before committing any part of
+// the destination. In particular a later trapping lane leaves it intact.
+template <unsigned Output, unsigned Input, bool Upper, class Function,
+          class Vector>
+Vector ConvertLanes(Function apply, const Vector& source) {
+  static_assert(Output == 2 * Input || Input == 2 * Output);
+  static_assert(!Upper || Output > Input);
+  constexpr unsigned bits = Output > Input ? 128 : 64;
+  constexpr unsigned first = Upper ? 64 / Input : 0;
+  return detail::BuildLanes<bits, Output, Vector>([&](unsigned i) {
+    return apply(detail::Lane<Input>(source, first + i));
+  });
+}
+
 template <unsigned Bits, unsigned Element, class Function, class Vector,
           class... Other>
 Vector MapLanes(Function apply, const Vector& first, const Other&... other) {

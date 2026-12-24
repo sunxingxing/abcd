@@ -37,6 +37,7 @@ enum class VectorForm {
   kFloatRoot,
   kFloatRound,
   kFloatInteger,
+  kFloatConvert,
   kFloatLimitedRound,
   kFullWidthShift,
   kNarrow,
@@ -81,6 +82,9 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0x9ffffc00, 0x0ef8f800, VectorForm::kFloatSign},
     {0xbfbffc00, 0x2ea1f800, VectorForm::kFloatRoot},
     {0xbffffc00, 0x2ef9f800, VectorForm::kFloatRoot},
+    {0xbf3fec00, 0x0e216800, VectorForm::kFloatConvert},
+    {0xbffffc00, 0x2e616800, VectorForm::kFloatConvert},
+    {0xfffffc00, 0x7e616800, VectorForm::kFloatConvert},
     {0x9f3fec00, 0x0e21a800, VectorForm::kFloatInteger},
     {0x9fbfec00, 0x0e21c800, VectorForm::kFloatInteger},
     {0x9f7fec00, 0x0e79a800, VectorForm::kFloatInteger},
@@ -758,6 +762,29 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   Operation op{Op::kNop, width, w & 31, (w >> 5) & 31};
   op.left_view = op.data_view = RegisterView::kVectorFull;
   const auto form = VectorTable::Classify(w);
+  if (form == VectorForm::kFloatConvert) {
+    // Conversion to/from half precision is part of base SIMD. Q selects
+    // the source half for widening, the destination half for narrowing.
+    const unsigned size = (w >> 22) & 3;
+    if (size > 1) return unknown;
+    const bool widen = w & (1u << 12);
+    const unsigned narrow = 16u << size;
+    op.op = Op::kFloatConvert;
+    op.rounding = u ? native::Rounding::kOdd : native::Rounding::kCurrent;
+    if (scalar) {
+      op.bits = 32;
+      op.source_bits = 64;
+      op.data_view = op.left_view = RegisterView::kVectorLow;
+    } else {
+      op.bits = widen ? 128 : 64;
+      op.element_bits = widen ? 2 * narrow : narrow;
+      op.input_element_bits = widen ? narrow : 2 * narrow;
+      op.upper_half = widen && q;
+      if (!widen)
+        op.data_view = q ? RegisterView::kVectorHigh : RegisterView::kVectorLow;
+    }
+    return op;
+  }
   if (form == VectorForm::kRoundedProduct) {
     op.element_bits = 8u << ((w >> 22) & 3);
     if (scalar) op.bits = op.element_bits;

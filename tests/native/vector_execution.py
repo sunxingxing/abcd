@@ -286,6 +286,15 @@ def compare():
     forms.extend(indexed_float("s"))
     forms.extend(indexed_float("d"))
     forms.extend(floating_conversions(("s","d","2s","4s","2d")))
+    # Width conversions are baseline SIMD even when a lane is half precision.
+    for src in (0,1):
+        for half, narrow, wide in (("", "4h", "4s"), ("2", "8h", "4s"),
+                                   ("", "2s", "2d"), ("2", "4s", "2d")):
+            forms.append(f"fcvtl{half} v0.{wide},v{src}.{narrow}")
+            forms.append(f"fcvtn{half} v0.{narrow},v{src}.{wide}")
+            if wide == "2d":
+                forms.append(f"fcvtxn{half} v0.{narrow},v{src}.{wide}")
+        forms.append(f"fcvtxn s0,d{src}")
     first_rdm = len(forms)
     forms.extend(rounding_products())
     first_dot = len(forms)
@@ -361,6 +370,12 @@ def compare():
     # reduction from a left fold when selecting a NaN.
     vectors.append((0,0,0x7fc000027fc00001,0x7fc000047f800003,0,0))
     vectors.append((0,0,0x7e047c037e027e01,0x7e087e077c067e05,0,0))
+    # Odd rounding must retain exact even results and force inexact low
+    # bits, including tiny nonzero inputs and overflow in every FPCR mode.
+    for lo,hi in ((0x3ff0000000000000,0x3ff0000000000001),
+                  (0x3ff0000020000001,0xbff000001fffffff),
+                  (1,0x7fefffffffffffff),(0x7ff0000000000001,0xfff0000000000000)):
+        vectors.extend([(42,77,lo,hi,0,0)] * 4)
     (cli.root/"vectors").write_bytes(b"".join(struct.pack("<6Q", *row) for row in vectors))
     size = len(forms)*len(vectors)*24
     guest = [".text", ".global _start", "_start:", "adr x20,results"]
@@ -396,6 +411,8 @@ struct RegisterState {
     root = forms.index("fsqrt v0.4s,v1.4s")
     precise = forms.index("frintx v0.4s,v1.4s")
     cpp += f"constexpr unsigned convert_index = {convert}, root_index = {root}, precise_index = {precise};\n"
+    narrow = forms.index("fcvtxn2 v0.4s,v1.2d")
+    cpp += f"constexpr unsigned narrow_index = {narrow};\n"
     division = forms.index("fdiv v0.4s,v1.4s,v2.4s")
     cpp += f"constexpr unsigned divide = {division}, count = {len(vectors)};\n"
     cpp += """
@@ -414,7 +431,13 @@ int main() {
             if(reason!=mask || trap.vectors[0][0]!=42 || trap.vectors[0][1]!=77) return 4;
         }
     }
-    trap.vectors[1][1]=0x3f8000003f800000ull;
+    trap.fpcr=1u<<8;
+    trap.vectors[1]={0x3ff0000000000000ull,0x7ff0000000000001ull};
+    try {run[narrow_index](trap); return 5;}
+    catch(unsigned reason) {
+        if(reason!=1 || trap.vectors[0][0]!=42 || trap.vectors[0][1]!=77) return 6;
+    }
+    trap.vectors[1]={0x3f8000003f800000ull,0x3f8000003f800000ull};
     trap.fpcr=1u<<9;
     try {run[divide](trap); return 1;}
     catch(unsigned reason) {
@@ -450,6 +473,13 @@ int main() {
         raise AssertionError((forms[i], vectors[j], struct.unpack_from("<3Q", expected, pos*24),
                               struct.unpack_from("<3Q", actual, pos*24)))
     boundaries = {
+        "reserved_fcvtl": (".inst 0x0ea17820", "unknown_encoding"),
+        "reserved_fcvtn": (".inst 0x0ee16820", "unknown_encoding"),
+        "reserved_fcvtxn": (".inst 0x2e216820", "unknown_encoding"),
+        "dirty_fcvtl2": ("fcvtl2 v8.4s,v8.8h", "preserved_register_modified"),
+        "dirty_fcvtn": ("fcvtn v8.2s,v1.2d", "preserved_register_modified"),
+        "high_fcvtn2": ("fcvtn2 v8.8h,v8.4s", None),
+        "high_fcvtxn2": ("fcvtxn2 v8.4s,v1.2d", None),
         "reserved_single_double_scvtf": (".inst 0x0e61d820", "unknown_encoding"),
         "reserved_single_double_fcvtzs": (".inst 0x0ee1b820", "unknown_encoding"),
         "reserved_byte_scvtf": (".inst 0x4f0de420", "unknown_encoding"),
