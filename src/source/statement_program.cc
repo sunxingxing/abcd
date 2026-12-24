@@ -15,8 +15,6 @@ struct Visit { StatementProgramId node; bool finish; };
 struct StatementAdjacency {
   std::span<const StatementProgramNode> nodes;
   std::span<const StatementProgramId> roots;
-  std::span<const std::uint32_t> incoming_offsets;
-  std::span<const analysis::BlockId> incoming;
 
   std::size_t Size() const { return nodes.size(); }
   bool Valid(std::size_t) const { return true; }
@@ -35,12 +33,6 @@ struct StatementAdjacency {
   }
   bool Exits(std::size_t node, std::size_t degree) const {
     return degree == 0 || (nodes[node].kind == StatementProgramKind::kDecision && degree < 2);
-  }
-  std::size_t PredecessorCount(std::uint32_t node) const {
-    return incoming_offsets[node + 1] - incoming_offsets[node];
-  }
-  std::uint32_t PredecessorAt(std::uint32_t node, std::size_t ordinal) const {
-    return incoming[incoming_offsets[node] + ordinal].value;
   }
 };
 
@@ -68,10 +60,7 @@ analysis::DominatorTree IndexDominators(Adjacency graph, StatementProgramId root
 
 void IndexPredecessors(const StatementAdjacency& graph, bool postdominance, std::vector<std::uint32_t>& offsets, std::vector<analysis::BlockId>& incoming) {
   try {
-    std::vector<std::uint32_t> cursor;
-    analysis::detail::IndexDominatorPredecessors(graph, postdominance,
-        [&](auto& vector, std::size_t size) { vector.resize(size); },
-        offsets, incoming, cursor);
+    analysis::detail::IndexDominatorPredecessors(graph, postdominance, offsets, incoming);
   } catch (analysis::DominatorError error) {
     if (error == analysis::DominatorError::kResourceLimit) throw TreeStructureError::kResourceLimit;
     throw TreeStructureError::kOwnership;
@@ -202,11 +191,10 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, StatementProgra
   const StatementProgramId root{static_cast<std::uint32_t>(used++)};result.nodes.resize(used);
   std::vector<std::uint32_t> offsets;
   std::vector<analysis::BlockId> incoming;
-  StatementAdjacency graph{result.nodes, std::span{roots}.first(root_count), {}, {}};
+  const StatementAdjacency graph{result.nodes, std::span{roots}.first(root_count)};
   IndexPredecessors(graph, follow_labels, offsets, incoming);
-  graph.incoming_offsets = offsets;
-  graph.incoming = incoming;
-  result.dominators = IndexDominators(graph, root);
+  const abcd::graph::IndexedDominatorAdjacency<StatementAdjacency> indexed{graph, {offsets, incoming}};
+  result.dominators = IndexDominators(indexed, root);
   if (follow_labels)
     result.postdominators = IndexDominators(analysis::detail::TransposedDominatorAdjacency<StatementAdjacency>{graph, {offsets, incoming}},
         {static_cast<std::uint32_t>(used)});

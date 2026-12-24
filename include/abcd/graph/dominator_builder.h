@@ -5,6 +5,7 @@
 
 #include "abcd/graph/dominance.h"
 #include <algorithm>
+#include <concepts>
 #include <memory_resource>
 #include <stdexcept>
 #include <type_traits>
@@ -63,10 +64,47 @@ struct TransposedDominatorAdjacency {
   }
 };
 
-template<class Adjacency, class Array>
-void IndexDominatorPredecessors(const Adjacency& graph, bool virtual_exit, Array array,
-    std::vector<std::uint32_t>& offsets, std::vector<BlockId>& incoming,
-    std::vector<std::uint32_t>& cursor) {
+// A row projection borrows the original graph. Optional ValidEdge and
+// Exits hooks stay on that projection, including for the indexed view.
+template <class View>
+concept DominatorRows =
+    requires(const View& rows, std::uint32_t node, std::size_t ordinal) {
+      { rows.Size() } -> std::convertible_to<std::size_t>;
+      { rows.Valid(node) } -> std::convertible_to<bool>;
+      { rows.Count(node) } -> std::convertible_to<std::size_t>;
+      {
+        rows.Target(node, ordinal).value
+      } -> std::convertible_to<std::uint32_t>;
+    };
+
+template <DominatorRows View>
+struct IndexedDominatorAdjacency : View {
+  DominatorAdjacency incoming;
+  std::size_t PredecessorCount(std::uint32_t node) const {
+    return incoming.offsets[node + 1] - incoming.offsets[node];
+  }
+  std::uint32_t PredecessorAt(std::uint32_t node, std::size_t ordinal) const {
+    return incoming.successors[incoming.offsets[node] + ordinal].value;
+  }
+};
+
+// Before filling, offsets[row + 1] contains the count for row. Turn it
+// into a write position. Appending exactly that many edges advances it to
+// the final exclusive end, preserving input order without a scratch array.
+// The caller proves the total fits before starting the fill.
+inline void PrepareRowCursors(std::span<std::uint32_t> offsets) {
+  std::uint32_t position = 0;
+  for (std::size_t i = 1; i < offsets.size(); ++i) {
+    const auto count = offsets[i];
+    offsets[i] = position;
+    position += count;
+  }
+}
+
+template <DominatorRows Adjacency>
+void IndexDominatorPredecessors(const Adjacency& graph, bool virtual_exit,
+                                std::vector<std::uint32_t>& offsets,
+                                std::vector<BlockId>& incoming) {
   const auto count = graph.Size();
   if (count >= kAbsent - virtual_exit) throw DominatorError::kResourceLimit;
   const auto size = count + virtual_exit;
@@ -76,7 +114,8 @@ void IndexDominatorPredecessors(const Adjacency& graph, bool virtual_exit, Array
       const auto degree = graph.Count(from);
       for (std::size_t edge = 0; edge < degree; ++edge) {
         if constexpr (requires { graph.ValidEdge(from, edge); })
-          if (validate && !graph.ValidEdge(from, edge)) throw DominatorError::kInvalidEdge;
+          if (validate && !graph.ValidEdge(from, edge))
+            throw DominatorError::kInvalidEdge;
         const auto to = graph.Target(from, edge).value;
         if (validate && to >= count) throw DominatorError::kInvalidEdge;
         record(from, to);
@@ -86,20 +125,20 @@ void IndexDominatorPredecessors(const Adjacency& graph, bool virtual_exit, Array
       }
     }
   };
-  array(offsets, size + 1);
+  offsets.assign(size + 1, 0);
   std::uint32_t edges = 0;
-  visit([&](std::uint32_t, std::size_t to) {
-    if (edges == kAbsent - 1) throw DominatorError::kResourceLimit;
-    ++edges;
-    ++offsets[to + 1];
-  }, true);
-  array(incoming, edges);
-  array(cursor, size);
-  for (std::size_t node = 0; node < size; ++node) {
-    cursor[node] = offsets[node];
-    offsets[node + 1] += offsets[node];
-  }
-  visit([&](std::uint32_t from, std::size_t to) { incoming[cursor[to]++] = {from}; }, false);
+  visit(
+      [&](std::uint32_t, std::size_t to) {
+        if (edges == kAbsent - 1) throw DominatorError::kResourceLimit;
+        ++edges;
+        ++offsets[to + 1];
+      },
+      true);
+  incoming.resize(edges);
+  PrepareRowCursors(offsets);
+  visit([&](std::uint32_t from,
+            std::size_t to) { incoming[offsets[to + 1]++] = {from}; },
+        false);
 }
 
 template<class Adjacency, class Scratch = std::pmr::monotonic_buffer_resource>
@@ -415,14 +454,9 @@ template<class Scratch = std::pmr::monotonic_buffer_resource, class Adjacency>
 DominatorResult BuildPostdominators(Adjacency original) try {
   const auto blocks = original.Size();
   if (blocks >= kAbsent - 1) return DominatorError::kResourceLimit;
-  const auto size = [](auto& data, std::size_t count) { data.resize(count); };
   std::vector<std::uint32_t> offsets;
   std::vector<BlockId> predecessors;
-  {
-    std::vector<std::uint32_t> cursor;
-    IndexDominatorPredecessors(original, true, size,
-                                     offsets, predecessors, cursor);
-  }
+  IndexDominatorPredecessors(original, true, offsets, predecessors);
   auto result = DominatorBuilder<TransposedDominatorAdjacency<Adjacency>, Scratch>(TransposedDominatorAdjacency<Adjacency>{original, {offsets, predecessors}},
       {static_cast<std::uint32_t>(blocks)}).Build();
   return result;

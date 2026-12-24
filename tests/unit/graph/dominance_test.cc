@@ -139,11 +139,9 @@ bool CheckTransitions(ir::ControlFlow<Block> flow,
 auto RecoverLoops(ir::ControlFlow<Block> flow) {
   const auto dom = graph::DominatorBuilder(flow, ir::BlockId{}).Build();
   const auto post = graph::BuildPostdominators(flow);
-  std::vector<std::uint32_t> offsets, scratch;
+  std::vector<std::uint32_t> offsets;
   std::vector<ir::BlockId> incoming;
-  graph::IndexDominatorPredecessors(
-      flow, true, [](auto& v, auto n) { v.resize(n); }, offsets, incoming,
-      scratch);
+  graph::IndexDominatorPredecessors(flow, true, offsets, incoming);
   return graph::RecoverStructured(flow, std::get<graph::DominatorTree>(dom),
                                   std::get<graph::DominatorTree>(post),
                                   {offsets, incoming});
@@ -210,6 +208,42 @@ bool CheckLoops() {
   return RecoverLoops(flow).empty();
 }
 
+static_assert(graph::DominatorRows<ir::ControlFlow<Block>>);
+static_assert(!graph::DominatorRows<Rows>);
+
+bool CheckIndex(ir::ControlFlow<Block> view, const Rows& forward) {
+  // Rebuild in dirty storage, including same-sized rebuilds and toggling
+  // the virtual exit. Preserve duplicates and order, not just reachability.
+  std::vector<std::uint32_t> offsets(view.Size() + 2, 17);
+  std::vector<ir::BlockId> incoming(8, {42});
+  for (bool exit : {true, true, false, true}) {
+    graph::IndexDominatorPredecessors(view, exit, offsets, incoming);
+    if (offsets.size() != view.Size() + 1 + exit || offsets.front())
+      return false;
+    std::size_t at = 0;
+    for (unsigned to = 0; to < view.Size() + exit; ++to) {
+      for (unsigned from = 0; from < view.Size(); ++from) {
+        auto count = view.Count(from);
+        for (unsigned edge = 0; edge < (count ? count : 1); ++edge) {
+          auto target = count ? view.Target(from, edge).value : view.Size();
+          if (target != to) continue;
+          if (at >= incoming.size() || incoming[at++].value != from)
+            return false;
+        }
+      }
+      if (offsets[to + 1] != at) return false;
+    }
+    if (at != incoming.size()) return false;
+    const graph::IndexedDominatorAdjacency<ir::ControlFlow<Block>> indexed{
+        view, {offsets, incoming}};
+    for (unsigned entry = 0; entry < view.Size(); ++entry)
+      if (!Matches(graph::DominatorBuilder(indexed, ir::BlockId{entry}).Build(),
+                   forward, entry, 3))
+        return false;
+  }
+  return true;
+}
+
 bool Check(unsigned code) {
   std::array<Block, 3> blocks{};
   const ir::ControlFlow<Block> view{blocks};
@@ -233,6 +267,7 @@ bool Check(unsigned code) {
       reverse[target] |= 1u << node;
     }
   }
+  if (!CheckIndex(view,forward)) return false;
   for (unsigned entry = 0; entry < blocks.size(); ++entry)
     if (!Matches(graph::DominatorBuilder(view, ir::BlockId{entry}).Build(),
                  forward, entry, 3))
