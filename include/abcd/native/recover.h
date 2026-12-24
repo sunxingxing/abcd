@@ -129,8 +129,12 @@ std::optional<Failure> Propagate(const FlowStorage<Graph>& flow, State initial,
   }
   return {};
 }
+struct CallEffects {
+  bool private_writes = true;
+  bool no_abrupt = true;
+};
 template <class Policy>
-Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
+Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!target.roles.Valid())
     return Failure{0, "invalid_register_roles",
                    artifact::Stage::kCallingConvention};
@@ -148,7 +152,14 @@ Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
     const auto index = (op.memory.stack || base) && op.memory.Indexed()
                            ? reads.At(i, Purpose::kStackIndex)
                            : std::nullopt;
-    return Policy::Transfer(op, target.roles, state, &private_writes,
+    // Fold local effects in the existing reachable transfer. The call
+    // graph supplies callee effects only after their component closes.
+    if (effects.no_abrupt) {
+      const auto projected = ProjectEffects(op);
+      effects.no_abrupt = projected.normal.Calls() ||
+                          projected.abrupt == ir::Completion::kImpossible;
+    }
+    return Policy::Transfer(op, target.roles, state, &effects.private_writes,
                             target.data_order, index, base);
   };
   if (auto failure = Propagate(flow, Policy::Entry(), Policy::Join, transfer,
@@ -169,8 +180,8 @@ Result Recover(artifact::Bytes code, const Target& target) {
   if (!flow.calls.empty())
     return Failure{flow.calls.front() * 4, "unresolved_call",
                    artifact::Stage::kControl};
-  bool private_writes = true;
-  return detail::Solve<Policy>(flow, target, private_writes);
+  detail::CallEffects effects;
+  return detail::Solve<Policy>(flow, target, effects);
 }
 
 // Owned by a single backend with a fixed image, decoder and calling convention.
@@ -182,7 +193,7 @@ std::vector<artifact::Function> DiscoverFunctions(
 
 class CallIndex {
  public:
-  using Solver = Result (*)(const Flow&, const Target&, bool&);
+  using Solver = Result (*)(const Flow&, const Target&, detail::CallEffects&);
   CallIndex(std::span<const artifact::Function> functions, AddressModel model,
             Target target, Solver solve);
   Result Recover(std::size_t index) const;
@@ -195,7 +206,12 @@ class CallIndex {
     std::size_t index;
     bool ambiguous = false;
   };
-  enum class Summary : unsigned char { kUnknown, kPrivate, kUnproven };
+  enum class Summary : unsigned char {
+    kUnknown,
+    kPrivate,
+    kPrivateNoAbrupt,
+    kUnproven
+  };
   std::span<const artifact::Function> functions_;
   AddressModel model_;
   Target target_;

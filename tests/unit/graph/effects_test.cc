@@ -87,6 +87,35 @@ bool CheckStructures() {
   return true;
 }
 
+bool CheckCompletion() {
+  using native::Op;
+  native::Operation op{};
+  op.op = Op::kAdd;
+  op.bits = 64;
+  if (native::ProjectEffects(op).abrupt != ir::Completion::kImpossible)
+    return false;
+  op.flags = true;
+  if (!native::ProjectEffects(op).Observable()) return false;
+  op.flags = false;
+  op.element_bits = 32;
+  if (native::ProjectEffects(op).abrupt != ir::Completion::kUnknown)
+    return false;
+  op.element_bits = 0;
+  for (auto control : {Op::kBranch, Op::kConditional, Op::kReturn}) {
+    op.op = control;
+    auto projection = native::ProjectEffects(op);
+    if (projection.abrupt != ir::Completion::kImpossible ||
+        !projection.Observable())
+      return false;
+  }
+  for (auto unknown : {Op::kFloatAdd, Op::kCall, Op::kTailCall}) {
+    op.op = unknown;
+    if (native::ProjectEffects(op).abrupt != ir::Completion::kUnknown)
+      return false;
+  }
+  return true;
+}
+
 bool CheckNative() {
   using native::Op;
   native::Operation op{};
@@ -143,5 +172,6 @@ int main() {
   if (!CheckLanguage()) return 1;
   if (!CheckNative()) return 2;
   if (!CheckStructures()) return 3;
+  if (!CheckCompletion()) return 4;
   return 0;
 }
