@@ -53,6 +53,14 @@ enum class Op {
   kAndNot,
   kOrNot,
   kXorNot,
+  kMultiply,
+  kBitSelect,  // extra is the mask, selecting left when set, right otherwise.
+  kEqualMask,
+  kTestMask,
+  kGreaterSignedMask,
+  kGreaterUnsignedMask,
+  kGreaterEqualSignedMask,
+  kGreaterEqualUnsignedMask,
   kMultiplyAdd,
   kMultiplySub,
   kSignedMultiplyHigh,
@@ -119,7 +127,12 @@ enum class Op {
   kFloatNegatedMultiplyAdd,
   kFloatNegatedMultiplySubtract
 };
-enum class RegisterView : std::uint8_t { kGeneral, kVectorLow, kVectorHigh };
+enum class RegisterView : std::uint8_t {
+  kGeneral,
+  kVectorLow,
+  kVectorHigh,
+  kVectorFull
+};
 enum class Shift { kLeft, kRight, kArithmetic, kRotate };
 // Width is nonzero for field operations. Both ranges fit the operand width.
 struct BitField {
@@ -197,6 +210,9 @@ struct Operation {
   bool relocated_call = false;
   // Read left before any link write. Both jumps and calls require target proof.
   bool register_target = false;
+  // Packed operations use bits for the full active width. Each element
+  // wraps independently. An inactive upper half is zeroed on write.
+  std::uint8_t element_bits = 0;
   bool signal_all_nans = false;
   std::uint8_t source_bits = 0;      // Conversions retain both operand widths.
   std::uint8_t fractional_bits = 0;  // Zero denotes an unscaled integer.

@@ -1,0 +1,151 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+"""Compare packed vector operations with a self-assembled ARM64 guest."""
+from pathlib import Path
+import random
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+import elf_cli as cli
+
+
+def operations():
+    for shape in ("8b", "16b", "4h", "8h", "2s", "4s", "2d"):
+        opcodes = "add sub cmeq cmgt cmge cmhi cmhs cmtst"
+        if shape != "2d":
+            opcodes += " mul mla mls smin smax umin umax"
+        if shape.endswith("b"):
+            opcodes += " and orr eor bic orn bsl bit bif"
+        for opcode in opcodes.split():
+            for n, m in ((1, 2), (0, 2), (1, 0), (0, 0)):
+                yield f"{opcode} v0.{shape},v{n}.{shape},v{m}.{shape}"
+    yield "orr v31.16b,v1.16b,v2.16b\nadd v0.2d,v31.2d,v0.2d"
+
+
+def floating_operations(shapes):
+    for shape in shapes:
+        for opcode in "fadd fsub fmul fdiv fmin fmax fminnm fmaxnm fmla fmls".split():
+            for n,m in ((1,2),(0,2),(1,0),(0,0)):
+                yield f"{opcode} v0.{shape},v{n}.{shape},v{m}.{shape}"
+
+
+def compare():
+    forms = list(operations()) + list(floating_operations(("2s","4s","2d")))
+    first_half = len(forms)
+    forms.extend(floating_operations(("4h","8h")))
+    cli.assemble("packed", "".join(cli.function(f"packed{i}", body+"\nret")
+                                   for i, body in enumerate(forms)), "armv8.2-a+fp16")
+    baseline = cli.export("packed.o", "baseline", 3)
+    assert len(baseline) == len(forms)
+    for i,row in enumerate(baseline):
+        assert row.get("refused") == ("requires_fp16" if i>=first_half else None), (forms[i],row)
+    rows = cli.export("packed.o", "sources", profile="arm64+fp16")
+    assert [r["symbol"] for r in rows] == [f"packed{i}" for i in range(len(forms))]
+    rng = random.Random(0x5a64)
+    vectors = [tuple(rng.getrandbits(64) for _ in range(6)) for _ in range(256)]
+    for width in (8, 16, 32, 64):
+        unit = ((1 << 64)-1)//((1 << width)-1)
+        sign = unit << (width-1)
+        for a in (0, unit, sign-unit, sign, sign+unit, (1 << 64)-1):
+            for b in (0, unit, sign, (1 << 64)-1):
+                vectors.append((sign, unit, a, b, b, a))
+    (cli.root/"vectors").write_bytes(b"".join(struct.pack("<6Q", *row) for row in vectors))
+    size = len(forms)*len(vectors)*24
+    guest = [".text", ".global _start", "_start:", "adr x20,results"]
+    for i in range(len(forms)):
+        guest.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
+                      "ldp q0,q1,[x21],#32", "ldr q2,[x21],#16",
+                      "and x23,x22,#3", "lsl x23,x23,#22", "msr fpcr,x23",
+                      "mov x23,#0x8000000", "msr fpsr,x23", f"bl packed{i}",
+                      "mrs x23,fpsr",
+                      "str q0,[x20],#16", "str x23,[x20],#8", "subs x22,x22,#1", "b.ne 1b"])
+    guest.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size}", "mov x8,#64",
+                  "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", ".ltorg", ".balign 16",
+                  "inputs:", '.incbin "vectors"', ".bss", ".balign 16", "results:", f".skip {size}"])
+    cli.assemble("oracle", "\n".join(guest)+"\n")
+    cli.call("aarch64-linux-gnu-ld", "-static", "-o", "oracle", "oracle.o", "packed.o")
+    expected = subprocess.check_output(["qemu-aarch64", "-cpu", "max", "oracle"], cwd=cli.root)
+    cpp = """
+#include <array>
+#include <cstdio>
+#include "abcd/native/vector.h"
+#include "abcd/arm64/floating.h"
+using u64=unsigned long long;
+struct RegisterState {
+    std::array<std::array<u64,2>,32> vectors{};
+    u64 fpcr=0, fpsr=1u<<27;
+    void fp_trap(unsigned mask) {throw mask;}
+};
+"""
+    cpp += "\n".join((cli.root/"sources"/r["source"]).read_text() for r in rows)
+    cpp += "\nvoid (*run[])(RegisterState&)={" + ",".join(r["id"] for r in rows) + "};\n"
+    division = forms.index("fdiv v0.4s,v1.4s,v2.4s")
+    cpp += f"constexpr unsigned divide = {division}, count = {len(vectors)};\n"
+    cpp += """
+int main() {
+    RegisterState trap;
+    trap.vectors[0]={42,77};
+    trap.vectors[1]={0x3f8000003f800000ull,0x3f8000003f800000ull};
+    trap.vectors[2]={0x3f8000003f800000ull,0x3f800000};
+    trap.fpcr=1u<<9;
+    try {run[divide](trap); return 1;}
+    catch(unsigned reason) {
+        if(reason!=2 || trap.vectors[0][0]!=42 || trap.vectors[0][1]!=77) return 2;
+    }
+    for(auto fn:run) {
+        std::rewind(stdin);
+        unsigned remaining = count;
+        u64 x[6];
+        while(std::fread(x,8,6,stdin)==6) {
+            RegisterState s;
+            s.fpcr=(remaining-- & 3)<<22;
+            for(unsigned i=0;i<3;++i) s.vectors[i]={x[2*i],x[2*i+1]};
+            fn(s);
+            std::fwrite(s.vectors[0].data(),8,2,stdout);
+            std::fwrite(&s.fpsr,8,1,stdout);
+        }
+    }
+}
+"""
+    (cli.root/"host.cc").write_text(cpp)
+    include = Path(__file__).resolve().parents[2]/"include"
+    cli.call("ccache", sys.argv[2], "-std=c++20", "-O2", "-I", str(include),
+             "-c", "host.cc", "-o", "host.o")
+    cli.call(sys.argv[2], "host.o", "-o", "host")
+    with (cli.root/"vectors").open("rb") as data:
+        actual = subprocess.check_output([cli.root/"host"], stdin=data, cwd=cli.root)
+    assert len(actual) == len(expected) == size
+    if actual != expected:
+        pos = next(i for i in range(size) if expected[i] != actual[i]) // 24
+        i, j = divmod(pos, len(vectors))
+        raise AssertionError((forms[i], vectors[j], struct.unpack_from("<3Q", expected, pos*24),
+                              struct.unpack_from("<3Q", actual, pos*24)))
+    boundaries = {
+        "reserved_float": (".inst 0x0e62d420", "unknown_encoding"),
+        "reserved_single": (".inst 0x0ee28420", "unknown_encoding"),
+        "reserved_multiply": (".inst 0x4ee29c20", "unknown_encoding"),
+        "reserved_max": (".inst 0x4ee26420", "unknown_encoding"),
+        "dirty": ("add v8.2d,v0.2d,v1.2d", "preserved_register_modified"),
+        "saved": ("str d8,[sp,#-16]!\nadd v8.2d,v0.2d,v1.2d\nldr d8,[sp],#16", None),
+    }
+    cli.assemble("boundary", "".join(cli.function(name, body+"\nret")
+                                     for name, (body, _) in boundaries.items()))
+    results = cli.export("boundary.o", "bounds", 3)
+    assert len(results) == len(boundaries)
+    for row in results:
+        assert row.get("refused") == boundaries[row["symbol"]][1], row
+    print("Vector differential:", len(forms), "functions,", size//24, "executions")
+
+
+if __name__ == "__main__":
+    cli.cli = Path(sys.argv[1]).resolve()
+    for tool in ("ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld", "qemu-aarch64"):
+        if not shutil.which(tool):
+            print("missing", tool)
+            sys.exit(77)
+    with tempfile.TemporaryDirectory() as work:
+        cli.root = Path(work)
+        compare()
