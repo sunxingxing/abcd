@@ -851,6 +851,13 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   auto adjusted =
       literal ? ProgramAddress(op, offset) : Adjusted(base, op.displacement);
   if (access.Indexed()) adjusted = IndexedAddress(op, std::move(adjusted));
+  if (op.Prefetch()) {
+    const auto code = to_string(access.prefetch_code);
+    if (op.op == Op::kRangePrefetch)
+      return "s.range_prefetch(" + base + ", " + Reg(op.right, 64) + ", " +
+             code + ");";
+    return "s.prefetch(" + adjusted + ", " + code + ");";
+  }
   const auto memory = native::ProjectEffects(op).Normal().memory;
   const bool atomic = memory.atomic_update;
   const bool load = memory.Reads();
@@ -1445,7 +1452,7 @@ native::Result Render(const native::StructuredFunction& function) {
         emit("  " + Reg(o.dst, 64) + " = " + value + ";\n");
       continue;
     }
-    if (o.AccessesMemory()) {
+    if (o.AccessesMemory() || o.Prefetch()) {
       const auto& accesses = plan.frame.accesses;
       const auto it =
           std::ranges::lower_bound(accesses, i, {}, &native::FrameAccess::site);

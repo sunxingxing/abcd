@@ -559,7 +559,9 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kJavascriptConversion = 65536,
     kWideningFloatMultiply = 131072,
     kPolynomialMultiply64 = 262144,
-    kCompareBranch = 524288
+    kCompareBranch = 524288,
+    kRangePrefetch = 1u << 20,
+    kPrefetchIntentRead = 1u << 21
   };
   struct Extension {
     std::string_view name;
@@ -584,7 +586,9 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"fcma", kComplexArithmetic},
                                       {"jscvt", kJavascriptConversion},
                                       {"fp16fml", kWideningFloatMultiply},
-                                      {"pmull", kPolynomialMultiply64}};
+                                      {"pmull", kPolynomialMultiply64},
+                                      {"rprfm", kRangePrefetch},
+                                      {"pcdphint", kPrefetchIntentRead}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
@@ -620,7 +624,9 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .complex_arithmetic = bool(bits & kComplexArithmetic),
              .javascript_conversion = bool(bits & kJavascriptConversion),
              .widening_float_multiply = bool(bits & kWideningFloatMultiply),
-             .polynomial_multiply_64 = bool(bits & kPolynomialMultiply64)});
+             .polynomial_multiply_64 = bool(bits & kPolynomialMultiply64),
+             .range_prefetch = bool(bits & kRangePrefetch),
+             .prefetch_intent_read = bool(bits & kPrefetchIntentRead)});
       },
       mask};
 }

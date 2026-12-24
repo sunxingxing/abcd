@@ -577,9 +577,7 @@ class RegisterValues {
                 : FrameValue(op, ReadValue(block, stack_pointer), block);
       }
     }
-    if (op.op == Op::kNop || op.Barrier() || op.op == Op::kClearExclusive ||
-        op.AdjustsStack())
-      return;
+    if (op.PreservesRegisterFile() || op.AdjustsStack()) return;
     if (op.memory.Writeback() && !op.memory.stack) forget(op.left);
     if (op.ConditionalStore()) forget(op.memory.status);
     if (op.op != Op::kStore &&

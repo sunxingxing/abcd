@@ -58,9 +58,11 @@ struct EffectPhase {
   bool calls = false;
   bool barrier = false;
   bool other = false;
+  // Observable address hint without a data transfer or ordering guarantee.
+  bool prefetch = false;
   constexpr EffectPhase Describe() const { return *this; }
   constexpr bool Observable() const {
-    return memory.Accesses() || calls || barrier || other;
+    return memory.Accesses() || calls || barrier || other || prefetch;
   }
 };
 

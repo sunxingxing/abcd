@@ -29,6 +29,8 @@ struct Features {
   bool javascript_conversion = false;
   bool widening_float_multiply = false;
   bool polynomial_multiply_64 = false;
+  bool range_prefetch = false;
+  bool prefetch_intent_read = false;
 };
 std::optional<native::Decoder> SelectDecoder(std::string_view profile);
 native::Decoded Decode(std::uint32_t word, std::size_t offset,

@@ -138,6 +138,14 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
     };
     // Ordered hints preserve the landing frame, register file and NZCV.
     if (op.OrderedHint()) return {};
+    if (op.Prefetch()) {
+      if (op.memory.mode == native::AddressMode::kLiteral) return {};
+      if ((!op.memory.stack && !available(op.left)) ||
+          ((op.memory.Indexed() || op.op == Op::kRangePrefetch) &&
+           op.right != roles.zero && !available(op.right)))
+        return "cleanup_address";
+      return {};
+    }
     if (!op.GeneralData() || op.element_bits ||
         op.left_view != native::RegisterView::kGeneral)
       return "cleanup_register_view";
@@ -300,9 +308,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (state.dirty) return "unrestored_register";
     return {};
   }
-  if (op.op == Op::kNop || op.Barrier() || op.op == Op::kClearExclusive ||
-      native::Branch(op.op))
-    return {};
+  if (op.PreservesRegisterFile() || native::Branch(op.op)) return {};
   const auto& access = op.memory;
   const auto transfer =
       op.AccessesMemory() ? op.DirectMemory() : ir::MemoryEffect{};

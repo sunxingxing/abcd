@@ -130,6 +130,15 @@ bool CheckStructures() {
 bool CheckCompletion() {
   using native::Op;
   native::Operation op{};
+  for (auto hint : {Op::kPrefetch, Op::kRangePrefetch}) {
+    op.op = hint;
+    const auto effects = native::ProjectEffects(op);
+    if (!effects.Observable() || !effects.Normal().prefetch ||
+        effects.Normal().memory.Accesses() || effects.Normal().barrier ||
+        effects.BeforeAbrupt().Observable() || effects.FaultAt(0) ||
+        effects.abrupt != ir::Completion::kImpossible)
+      return false;
+  }
   for (auto hint : {Op::kConsumptionOfSpeculativeDataBarrier,
                     Op::kDataGatheringHint}) {
     op.op = hint;

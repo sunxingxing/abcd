@@ -25,6 +25,13 @@ HINT = dict(decode="native_arm64_test", lift="native_memory_execution_test",
             effects="common_effects_test", output="native_memory_execution_test",
             negative="native_arm64_test")
 EVIDENCE = {"DGH_HI_hints": HINT, "CSDB_HI_hints": HINT}
+# Host callbacks check addresses and ordering. They provide no independent
+# evidence about a processor's implementation-defined cache behavior.
+for form in ("PRFM_P_ldst_pos", "PRFM_P_ldst_regoff", "PRFM_P_loadlit",
+             "PRFUM_P_ldst_unscaled", "RPRFM_R_ldst_regoff"):
+    EVIDENCE[form] = dict(HINT)
+for form in ("PRFM_P_ldst_pos", "RPRFM_R_ldst_regoff"):
+    EVIDENCE[form]["feature_gate"] = "native_memory_execution_test"
 # The decoder test exercises all imm9 values, both base roles, the
 # neighboring reserved slots and the normal/fault access request. User-mode
 # execution alone cannot prove the effective privilege of a system access.
