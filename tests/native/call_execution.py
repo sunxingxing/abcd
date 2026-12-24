@@ -1293,6 +1293,45 @@ local_target:
     print("CALL26 boundaries: immediate and register opcode checks, 2 resolved callers")
 
 
+def frame_aliases():
+    # Use a dirty saved register so dropping the stack origin, or silently
+    # accepting an overlapping store, changes the observable outcome.
+    prefix = "stp x29,x30,[sp,#-32]!\nmov x29,sp\n"
+    suffix = "\nldp x29,x30,[sp],#32\nret"
+    ok = {
+        "old_base": "add x8,sp,#16\nst1 {v0.16b},[x8],x1",
+        "after_call": "bl leaf\nstr x0,[x29,#16]",
+        "signed_index": "add x8,sp,#24\nmov w9,#-8\nstr x1,[x8,w9,sxtw]",
+        "copied": "mov x8,x29\nmov x9,x8\nstr x1,[x9,#24]",
+    }
+    bad = {
+        "lost_writeback": "add x8,sp,#16\nst1 {v0.16b},[x8],x1\nstr x0,[x8]",
+        "overlap": "strb w0,[x29,#7]",
+        "partial": "stur w0,[x29,#6]",
+        "unknown": "mov x8,sp\nstr x0,[x8,x1]",
+        "different": "mov x8,sp\ncbz x0,1f\nadd x8,x8,#16\n1: str x1,[x8]",
+        "loop": "add x8,sp,#16\n1: cbz x0,2f\nsub x8,x8,#16\nb 1b\n2: str x1,[x8]",
+        "clobbered": "mov x8,sp\nbl leaf\nstr x0,[x8,#16]",
+        "narrowed": "mov x8,sp\nmov w8,w8\nstr x0,[x8,#16]",
+        "status": "mov x8,sp\nadd x9,sp,#16\nstxr w8,x0,[x9]\nstr x1,[x8,#16]",
+        "pair": "mov x8,sp\nldp x7,x8,[sp]\nstr x1,[x8,#16]",
+        "rebased": "mov x8,sp\nstr x0,[x8,#16]!\nstur x1,[x8,#-16]",
+        "outside": "str x1,[x29,#32]",
+        "below": "stur x1,[x29,#-8]",
+    }
+    program = cli.function("leaf","ret")
+    for name, body in {**ok, **bad}.items():
+        program += cli.function(name, prefix + body + suffix)
+    program += cli.function("caller", "str x30,[sp,#-16]!\nbl after_call\nldr x30,[sp],#16\nret")
+    link("frame_aliases", program)
+    rows = {r["symbol"]: r for r in cli.export("frame_aliases", "frame-out", 3)}
+    for name in (*ok, "caller"):
+        assert "source" in rows[name], rows[name]
+    for name in bad:
+        assert rows[name].get("refused") == "preserved_register_modified", rows[name]
+    print("Frame aliases:", len(ok)+1, "accepted,", len(bad), "rejected")
+
+
 def sealed_reads():
     # Use a local label so ADR is resolved by the assembler even in ET_REL.
     # The integer zero and the relative address of the first word have the
@@ -1490,6 +1529,7 @@ if __name__ == "__main__":
         packed_images(False)
         packed_images(True)
         relocation_boundaries()
+        frame_aliases()
         sealed_reads()
         register_jumps()
         refusals()

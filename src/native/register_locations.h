@@ -11,7 +11,9 @@
 
 namespace abcd::native::detail {
 constexpr unsigned flags = 32;
-constexpr unsigned vector_start = flags + 1;
+// SP and the zero register share an encoding, never an SSA identity.
+constexpr unsigned stack_pointer = flags + 1;
+constexpr unsigned vector_start = stack_pointer + 1;
 constexpr unsigned location_count = vector_start + 64;
 constexpr unsigned Half(unsigned reg, unsigned half) {
   return vector_start + reg * 2 + half;

@@ -23,6 +23,7 @@ constexpr Id zero = 1;
 
 using detail::flags;
 using detail::RegisterSet;
+using detail::stack_pointer;
 
 bool ReadsFlags(Op op) {
   return detail::UpdatesFlags(op) || detail::Selects(op) ||
@@ -53,7 +54,13 @@ std::optional<ScalarTransfer> Describe(const Operation& op,
 
 // A value can lose precision but cannot regain it in this immutable view.
 // Pending is distinct from an unknown input on a reachable path.
-enum class Kind : unsigned char { kPending, kExact, kRelative, kUnknown };
+enum class Kind : unsigned char {
+  kPending,
+  kExact,
+  kRelative,
+  kFrame,
+  kUnknown
+};
 struct Fact {
   std::uint64_t bits = 0;
   Kind kind = Kind::kPending;
@@ -133,6 +140,7 @@ struct Definition {
   // The first use indexes the original ordered operand occurrences.
   Id first_use = absent;
   bool flag_set = false, vector = false;
+  bool stack_delta = false;
   const Operation* transform = nullptr;
 };
 struct Incoming {
@@ -175,6 +183,7 @@ class RegisterValues {
     first_.assign(flow_.leaders, absent);
     Define({0, Kind::kUnknown});
     Define({0, Kind::kExact});
+    if (tracked_.Has(stack_pointer)) entry_stack_ = Define({0, Kind::kFrame});
     Lift();
     Seal();
     Solve();
@@ -182,9 +191,11 @@ class RegisterValues {
     result.reads.reserve(reads_.size());
     for (const auto& read : reads_) {
       const auto fact = values_[read.value].fact;
-      const bool relative =
-          read.purpose == Purpose::kCallTarget && !calls_->fixed;
-      if (fact.kind == (relative ? Kind::kRelative : Kind::kExact))
+      auto expected = Kind::kExact;
+      if (read.purpose == Purpose::kCallTarget && !calls_->fixed)
+        expected = Kind::kRelative;
+      if (read.purpose == Purpose::kFrameBase) expected = Kind::kFrame;
+      if (fact.kind == expected)
         result.reads.push_back({read.instruction, fact.bits, read.purpose});
     }
     return result;
@@ -201,11 +212,21 @@ class RegisterValues {
           tracked_.Add(op.left);
       }
     }
-    if (tracked_.Empty()) return;
+    if (tracked_.Empty() && !flow_.TrackBases()) return;
     std::array<RegisterSet, detail::location_count> dependencies{};
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
+      if (flow_.TrackBases()) {
+        if (op.op == Op::kStackAddress && op.dst < roles_.size)
+          dependencies[op.dst].Add(stack_pointer);
+        if (ReadsBase(op)) {
+          tracked_.Add(op.left);
+          if (op.memory.Indexed() && op.right < roles_.size &&
+              op.right != roles_.zero)
+            tracked_.Add(op.right);
+        }
+      }
       if (detail::TransfersBits(op.op)) {
         if (op.immediate || op.dst >= 32 || op.left >= 32) continue;
         const auto source = detail::SourceLocation(op);
@@ -245,8 +266,8 @@ class RegisterValues {
     if (values_.size() >= absent)
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
-    values_.push_back(
-        {fact, static_cast<Id>(uses_.size()), flag_set, vector, transform});
+    values_.push_back({fact, static_cast<Id>(uses_.size()), flag_set, vector,
+                       false, transform});
     return id;
   }
 
@@ -272,6 +293,12 @@ class RegisterValues {
     first_[target] = static_cast<Id>(incoming_.size() - 1);
   }
 
+  bool ReadsBase(const Operation& op) const {
+    return op.AccessesMemory() && !op.memory.stack &&
+           op.memory.mode != AddressMode::kLiteral && op.left < roles_.size &&
+           op.left != roles_.zero;
+  }
+
   void Lift() {
     Id block = 0;
     const auto& points = flow_.graph;
@@ -280,7 +307,11 @@ class RegisterValues {
       if (!point.operation) continue;
       if (point.leader) block = static_cast<Id>(point.leader);
       const auto& op = *point.operation;
-      if (op.memory.stack && op.memory.Indexed() && op.right != roles_.zero)
+      const bool indirect = flow_.TrackBases() && ReadsBase(op);
+      if (indirect)
+        reads_.push_back({i, ReadValue(block, op.left), Purpose::kFrameBase});
+      if ((op.memory.stack || indirect) && op.memory.Indexed() &&
+          op.right != roles_.zero)
         reads_.push_back({i, ReadValue(block, op.right), Purpose::kStackIndex});
       if (calls_ && op.register_target && op.op == Op::kCall &&
           op.left < roles_.size && op.left != roles_.zero)
@@ -358,14 +389,46 @@ class RegisterValues {
     }
   }
 
+  Id Unary(const Operation& op, Id source, bool delta) {
+    if (uses_.size() >= absent)
+      throw std::length_error("register use overflow");
+    const auto result = Define({}, &op);
+    values_[result].stack_delta = delta;
+    uses_.push_back({source, result});
+    return result;
+  }
+
   void Write(Id block, const Operation& op) {
     const auto forget = [&](unsigned reg) {
       if (tracked_.Has(reg)) Slot(block, reg) = unknown;
     };
     if (op.op == Op::kCall) {
       auto killed = tracked_;
-      while (!killed.Empty()) forget(killed.Pop());
+      while (!killed.Empty()) {
+        const auto reg = killed.Pop();
+        // Only validated, stack-balanced callees can reach publication.
+        if (reg == stack_pointer) continue;
+        if (flow_.TrackBases() && reg >= roles_.first_preserved &&
+            reg <= roles_.last_preserved)
+          Slot(block, reg) = Unary(op, ReadValue(block, reg), false);
+        else
+          forget(reg);
+      }
       return;
+    }
+    if (tracked_.Has(stack_pointer)) {
+      if (op.op == Op::kStackAddress && tracked_.Has(op.dst)) {
+        Slot(block, op.dst) = Unary(op, ReadValue(block, stack_pointer), true);
+        return;
+      }
+      if (op.op == Op::kAdjustStack ||
+          (op.memory.stack && op.memory.Writeback())) {
+        // A register post-index is not the immediate displacement.
+        Slot(block, stack_pointer) =
+            op.memory.Indexed()
+                ? unknown
+                : Unary(op, ReadValue(block, stack_pointer), true);
+      }
     }
     if (op.op == Op::kNop || op.Barrier() || op.op == Op::kClearExclusive ||
         op.op == Op::kAdjustStack)
@@ -425,12 +488,20 @@ class RegisterValues {
   // all operands on either notification, including loss of precision.
   Fact Evaluate(const Definition& node) const {
     const auto& op = *node.transform;
+    if (node.stack_delta || op.op == Op::kCall) {
+      auto source = values_[uses_[node.first_use].definition].fact;
+      if (source.kind == Kind::kPending) return {};
+      if (source.kind != Kind::kFrame) return {0, Kind::kUnknown};
+      if (node.stack_delta)
+        source.bits += static_cast<std::uint64_t>(op.displacement);
+      return source;
+    }
     const auto input = [&](Id n) {
       auto value = values_[uses_[node.first_use + n].definition].fact;
       // A translated address is not an integer constant. Copies alias the
       // original definition. Only full-width immediate offsets retain its
       // base, never flags, vector bytes or an index into the stack.
-      if (value.kind == Kind::kRelative &&
+      if ((value.kind == Kind::kRelative || value.kind == Kind::kFrame) &&
           (node.flag_set || !ScalarTransfer::PreservesBase(op, roles_)))
         return Fact{0, Kind::kUnknown};
       return value;
@@ -455,8 +526,8 @@ class RegisterValues {
               Kind::kExact};
     }
     const auto left = input(0);
-    if (left.kind == Kind::kRelative)
-      return {ScalarTransfer::Evaluate(op, left.bits, 0), Kind::kRelative};
+    if (left.kind == Kind::kRelative || left.kind == Kind::kFrame)
+      return {ScalarTransfer::Evaluate(op, left.bits, 0), left.kind};
     const bool binary = !op.immediate && op.op != Op::kInsert;
     const auto right = binary ? input(1) : Fact{op.value, Kind::kExact};
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
@@ -527,7 +598,8 @@ class RegisterValues {
                                              static_cast<Id>(uses_.size())};
         // Project the edge-specific operand only after predecessor writes
         // have been sealed. Parallel edges retain separate use ordinals.
-        uses_.push_back({unknown, input.phi});
+        uses_.push_back(
+            {phi.reg == stack_pointer ? entry_stack_ : unknown, input.phi});
         if (input.edge) {
           const auto& arc = incoming_[*input.edge].edge;
           uses_[input.use].definition = ReadValue(arc.source.value, phi.reg);
@@ -571,6 +643,7 @@ class RegisterValues {
   const RegisterRoles& roles_;
   std::optional<CallDomain> calls_;
   RegisterSet tracked_;
+  Id entry_stack_ = unknown;
   unsigned width_ = 0;
   std::array<unsigned char, detail::location_count> columns_;
   std::array<std::byte, 2048> local_;
@@ -596,9 +669,9 @@ std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
                                       [](const Read& read, std::size_t index) {
                                         return read.instruction < index;
                                       });
-  if (found == reads.end() || found->instruction != instruction ||
-      found->purpose != purpose)
-    return {};
-  return found->value;
+  for (auto it = found; it != reads.end() && it->instruction == instruction;
+       ++it)
+    if (it->purpose == purpose) return it->value;
+  return {};
 }
 }  // namespace abcd::native

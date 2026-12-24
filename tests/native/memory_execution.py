@@ -229,6 +229,23 @@ def execute():
     ):
         bodies.append("sub sp,sp,#16\n"+expression+
                       "\nstr x0,[sp,x2]\nldr x1,[sp,#8]\nadd sp,sp,#16")
+    # Accesses through general registers retain tag checks. Compare saved
+    # registers and stack balance against the guest in both diamond arms.
+    for condition in ("cbz", "cbnz"):
+        bodies.append("stp x29,x19,[sp,#-32]!\nmov x29,sp\nmov x19,x0\n"
+                      f"{condition} x0,1f\nadd x8,x29,#16\nb 2f\n"
+                      "1: add x8,sp,#24\nsub x8,x8,#8\n"
+                      "2: str x1,[x8]\nldr x2,[x29,#16]\n"
+                      "ldp x29,x19,[x29]\nadd sp,sp,#32")
+    bodies += [
+        "sub sp,sp,#32\nmov x8,sp\nmov x9,#1\nstr x19,[x8,x9,lsl #3]\n"
+        "mov x19,x0\nstr x1,[x8,#16]\nldr x19,[sp,#8]\nadd sp,sp,#32",
+        "str x19,[sp,#-32]!\nmov x8,sp\nmov x9,#3\n"
+        "1: add x8,x8,#0\nsub x9,x9,#1\ncbnz x9,1b\n"
+        "str x0,[x8,#8]\nmov x19,x1\nldr x19,[x8]\nadd sp,sp,#32",
+        "sub sp,sp,#32\nmov x8,sp\nstr x19,[x8]\nmov x19,x0\n"
+        "mov x9,x8\nstr x1,[x9,#16]!\nldr x19,[x8]\nadd sp,sp,#32",
+    ]
     root = cli.root
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
     cli.assemble("memory", program,"armv8.5-a+fp16")

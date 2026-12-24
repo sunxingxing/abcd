@@ -253,6 +253,10 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
       if (o.op == Op::kRelativeLoad) o.op = Op::kLoad;
     }
     ++flow.instructions;
+    if (o.op == Op::kStackAddress) flow.derives_stack = true;
+    if (o.AccessesMemory() && !o.memory.stack &&
+        o.memory.mode != AddressMode::kLiteral)
+      flow.indirect_memory = true;
     if (o.memory.stack && o.memory.Indexed() && o.right < 32)
       flow.stack_indices |= std::uint32_t{1} << o.right;
     if (o.op == Op::kBranch && o.register_target) {
