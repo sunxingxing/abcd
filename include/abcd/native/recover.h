@@ -53,6 +53,8 @@ struct CallDomain {
 };
 RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                                  std::optional<CallDomain> calls = {});
+RegisterFacts ProveCleanupReads(const CleanupPath& path,
+                                const RegisterRoles& roles);
 struct FunctionBase {
   std::size_t index;
 };
@@ -64,6 +66,11 @@ std::optional<Failure> DecodeFlow(
     std::span<const artifact::DataRange> embedded_data = {});
 
 namespace detail {
+inline std::uint32_t StackIndexMask(const Operation& op) {
+  return op.memory.stack && op.memory.Indexed() && op.right < 32
+             ? std::uint32_t{1} << op.right
+             : 0;
+}
 template <class Graph>
 std::optional<Failure> ProveRegisterTargets(FlowStorage<Graph>& flow,
                                             std::uint64_t start,
