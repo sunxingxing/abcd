@@ -1720,7 +1720,9 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  " + dest + " = " + address + ";\n");
       continue;
     }
-    if (o.op == Op::kNop) continue;
+    if (o.op == Op::kNop ||
+        (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].dead))
+      continue;
     if (Branch(o.op)) {
       if (point.target == i + 1) continue;
       const auto prefix =

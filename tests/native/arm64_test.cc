@@ -569,7 +569,14 @@ void TestScalarInterface() {
   CHECK(!project().result_bits);
   first.dst = 0;
   last.left = 1;  // Previous result is overwritten without a use.
+  first.right = 9;
+  const auto dead = native::PlanScalarLocals(graph, roles, abi::Aapcs64::scalar);
+  CHECK(dead.interface_facts.result_bits == 64 && dead.interface_facts.inputs == 2);
+  CHECK(dead.bindings.size() == graph.size() && dead.bindings[0].dead);
+  first.flags = true;
   CHECK(!project().result_bits);
+  first.flags = false;
+  first.right = roles.zero;
   last.left = 0;
   last.flags = true;
   CHECK(!project().result_bits);
@@ -716,8 +723,11 @@ void TestJoinedBindings() {
   p[7].leader = 6;
   p[7].operation.emplace(Op::kReturn, 64);
   flow.leaders = 7;
-  // One edge returns the original value. No definition may be privatized.
-  CHECK(project().bindings.empty());
+  // One edge returns the original value. Only the overwritten constant dies.
+  const auto bypass = project();
+  CHECK(bypass.bindings.size() == p.size() && bypass.bindings[5].dead);
+  CHECK(!bypass.bindings[1].destination && !bypass.bindings[1].dead);
+  CHECK(!bypass.bindings[3].destination && !bypass.bindings[3].dead);
   p[4].target = 6;
   auto predicate = project();
   CHECK(predicate.bindings.size() == p.size());
@@ -727,7 +737,10 @@ void TestJoinedBindings() {
   CHECK(predicate.bindings.size() == p.size());
   CHECK(!predicate.bindings[4].left && predicate.bindings[4].right == 4);
   p[4].operation->immediate = true;
-  CHECK(project().bindings.empty());
+  const auto unused = project();
+  CHECK(unused.bindings.size() == p.size());
+  CHECK(unused.bindings[1].dead && unused.bindings[3].dead && unused.bindings[5].dead);
+  CHECK(!unused.bindings[4].dead && !unused.bindings[6].dead);
   p[4].operation.emplace(Op::kXor, 64, 0, 0, 0);
   p[4].target = 0;
   p[5].operation.emplace(Op::kAdd, 64, 0, 0, 1);

@@ -66,6 +66,8 @@ struct ScalarBinding {
   // A shared destination names the widest contributing definition.
   std::uint32_t destination = 0;
   bool local = false;
+  // A non-observable write with no path to a live use or effect boundary.
+  bool dead = false;
 };
 struct ScalarPlan {
   std::vector<ScalarBinding> bindings;
