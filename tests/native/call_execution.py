@@ -97,10 +97,20 @@ ldr x30,[sp],#16
 1: ret""",
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 6):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 8):
         name = f"calls{i}"
         selected = bodies.copy()
-        if i >= 4:
+        if i >= 12:
+            # The callee clobbers temporary addresses. Restore SP using
+            # the preserved frame base, then recompute a fresh SP alias.
+            allocate = "sub x8,sp,#32\nmov sp,x8" if i < 14 else "sub sp,x29,#32"
+            restore = "mov sp,x29" if i < 14 else "sub x9,x29,#16\nadd sp,x9,#16"
+            selected["outer"] = (bodies["outer"]
+                .replace("mov x29,sp", "mov x29,sp\n"+allocate+"\nstr x0,[sp]")
+                .replace("ldp x29,x30,[sp],#16",
+                         "ldr x1,[sp]\n"+restore+"\nsub sp,x29,#16\n"
+                         "add x8,sp,#16\nmov sp,x8\nldp x29,x30,[sp],#16"))
+        elif i >= 4:
             selected = recursive.copy()
             if i >= 10:
                 selected["worker"] = "add x1,x1,#1\nb middle"
@@ -174,7 +184,7 @@ int main() {
         cli.call(sys.argv[2],"host.o","-o","host")
         actual = subprocess.check_output([cli.root/"host"],cwd=cli.root)
         assert actual == expected, (order,actual.hex(),expected.hex())
-    print("QEMU calls: 12 layouts including direct, register, tail and recursive calls, registers and stack")
+    print("QEMU calls: 16 layouts including rebased frames, direct, register, tail and recursive calls, registers and stack")
 
 
 def relative_addresses():
@@ -1235,6 +1245,13 @@ int main() {
     export("released_frame",read.replace("str x30,[sp,#-16]!",
            "sub sp,sp,#16\nstr x1,[sp,#8]\nadd sp,sp,#16\nstr x30,[sp,#-16]!")
            .replace("4,4,16,0","16,4,28,0"),"unmodeled_exception_cleanup",16)
+    # Releasing a frame through a register must expire the slot even if
+    # a later allocation gives it exactly the same address.
+    for name,release,valid in [("retain","mov sp,x8",True),
+                               ("reallocate","add sp,x8,#16",False)]:
+        body = "sub sp,sp,#16\nmov x8,sp\nstr x1,[sp,#8]\n"+release+"\nmov sp,x8\nstr x30,[sp]"
+        export("register_"+name,read.replace("str x30,[sp,#-16]!",body)
+               .replace("4,4,16,0","24,4,36,0"),None if valid else "unmodeled_exception_cleanup",24)
     export("late_store",read.replace("bl worker","bl worker\nstr x1,[sp,#8]\nbl worker")
            .replace("4,4,16,0","4,12,24,0"),"unmodeled_exception_cleanup")
     # Different landing prefixes must receive their own runtime address.
@@ -1940,12 +1957,17 @@ def frame_aliases():
     prefix = "stp x29,x30,[sp,#-32]!\nmov x29,sp\n"
     suffix = "\nldp x29,x30,[sp],#32\nret"
     ok = {
+        "rebase_join": "mov x8,sp\ncbz x0,1f\nmov x8,x29\n1: sub sp,x8,#16\nadd sp,x8,#0",
+        "rebase_after_call": "sub sp,x29,#16\nbl leaf\nmov sp,x29",
+        "rebase_after_blr": "sub sp,x29,#16\nadr x8,leaf\nblr x8\nmov sp,x29",
+        "new_origin": "sub sp,x29,#32\nmov x9,sp\nadd sp,x9,#32",
         "old_base": "add x8,sp,#16\nst1 {v0.16b},[x8],x1",
         "after_call": "bl leaf\nstr x0,[x29,#16]",
         "signed_index": "add x8,sp,#24\nmov w9,#-8\nstr x1,[x8,w9,sxtw]",
         "copied": "mov x8,x29\nmov x9,x8\nstr x1,[x9,#24]",
     }
     bad = {
+        "released_save": "add sp,x29,#32\nmov sp,x29",
         "lost_writeback": "add x8,sp,#16\nst1 {v0.16b},[x8],x1\nstr x0,[x8]",
         "overlap": "strb w0,[x29,#7]",
         "partial": "stur w0,[x29,#6]",
@@ -1960,7 +1982,19 @@ def frame_aliases():
         "outside": "str x1,[x29,#32]",
         "below": "stur x1,[x29,#-8]",
     }
+    rejected = {
+        "missing_origin": ("mov sp,x0","unproven_stack_base"),
+        "literal_origin": ("mov x8,#0\nmov sp,x8","unproven_stack_base"),
+        "w_origin": ("mov x8,sp\nmov w8,w8\nmov sp,x8","unproven_stack_base"),
+        "lost_origin": ("mov x8,sp\nbl leaf\nmov sp,x8","unproven_stack_base"),
+        "mixed_origin": ("mov x8,sp\ncbz x0,1f\nadd x8,sp,#16\n1: mov sp,x8","unproven_stack_base"),
+        "loop_loss": ("mov x8,sp\n1: mov sp,x8\nmov x8,x0\ncbnz x0,1b","unproven_stack_base"),
+        "misaligned": ("add sp,x29,#1","unaligned_stack_adjustment"),
+        "above_entry": ("add sp,x29,#48","stack_above_entry"),
+    }
     program = cli.function("leaf","ret")
+    for name,(body,_) in rejected.items():
+        program += cli.function(name,prefix+body+suffix)
     for name, body in {**ok, **bad}.items():
         program += cli.function(name, prefix + body + suffix)
     program += cli.function("caller", "str x30,[sp,#-16]!\nbl after_call\nldr x30,[sp],#16\nret")
@@ -1970,7 +2004,9 @@ def frame_aliases():
         assert "source" in rows[name], rows[name]
     for name in bad:
         assert rows[name].get("refused") == "preserved_register_modified", rows[name]
-    print("Frame aliases:", len(ok)+1, "accepted,", len(bad), "rejected")
+    for name,(_,reason) in rejected.items():
+        assert rows[name].get("refused") == reason, rows[name]
+    print("Frame aliases:", len(ok)+1, "accepted,", len(bad)+len(rejected), "rejected")
 
 
 def sealed_reads():

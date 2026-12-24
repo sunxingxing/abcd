@@ -410,16 +410,15 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
       op.flags = opc & 1;
       op.immediate = true;
       op.value = ((w >> 10) & 4095) << ((w & (1u << 22)) ? 12 : 0);
-      if (n == 31 && d == 31 && !op.flags && bits == 64) {
+      if (!op.flags && bits == 64 && (n == 31 || d == 31)) {
         op.displacement =
             static_cast<std::int64_t>(op.value) * (op.op == Op::kSub ? -1 : 1);
-        op.op = Op::kAdjustStack;
-      } else if (n == 31 && d != 31 && bits == 64 && op.op == Op::kAdd &&
-                 !op.flags) {
-        op.op = Op::kStackAddress;
-        op.displacement = static_cast<std::int64_t>(op.value);
-      } else if (n == 31 || (d == 31 && !op.flags))
+        op.op = d != 31   ? Op::kStackAddress
+                : n == 31 ? Op::kAdjustStack
+                          : Op::kSetStack;
+      } else if (n == 31 || (d == 31 && !op.flags)) {
         return fail("stack_pointer_operand");
+      }
       return op;
     }
     case IntegerForm::kAddExtended: {

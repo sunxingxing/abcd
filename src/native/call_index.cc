@@ -147,7 +147,7 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
       return {};
     }
     if (LocalPath(op.op) != ir::NormalPath::kFallthrough ||
-        op.op == Op::kNop || op.Barrier() || op.op == Op::kAdjustStack)
+        op.op == Op::kNop || op.Barrier() || op.AdjustsStack())
       return {};
     if (op.memory.Writeback() && !op.memory.stack) state.known &= ~bit(op.left);
     if (op.ConditionalStore()) state.known &= ~bit(op.memory.status);
@@ -427,7 +427,7 @@ Result CallIndex::Recover(std::size_t index) const {
       frame.flow.leaders = sparse.leaders;
       frame.flow.stack_indices = sparse.stack_indices;
       frame.flow.derives_stack = sparse.derives_stack;
-      frame.flow.indirect_memory = sparse.indirect_memory;
+      frame.flow.reads_address_base = sparse.reads_address_base;
       frame.flow.has_exit = true;
     } else {
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,

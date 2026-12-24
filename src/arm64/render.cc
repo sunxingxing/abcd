@@ -1324,8 +1324,9 @@ native::Result Render(const native::StructuredFunction& function) {
            ";\n");
       continue;
     }
-    if (o.op == Op::kAdjustStack) {
-      emit("  s.sp = " + Adjusted("s.sp", o.displacement) + ";\n");
+    if (o.AdjustsStack()) {
+      const auto base = o.op == Op::kSetStack ? Reg(o.left, 64) : "s.sp";
+      emit("  s.sp = " + Adjusted(base, o.displacement) + ";\n");
       continue;
     }
     if (o.op == Op::kNop) continue;
