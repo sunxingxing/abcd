@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "abcd/graph/dominator_builder.h"
+#include "abcd/graph/dominance_index.h"
 #include "abcd/graph/region_tree.h"
 #include "abcd/graph/structural_recovery.h"
 #include "abcd/native/control_layout.h"
@@ -31,10 +31,10 @@ class NormalControl {
   // The interval checks at the caller still own lexical edge boundaries.
   bool OwnsJoin(std::size_t test, std::size_t delimiter, std::size_t join) {
     if (!built_) Build();
-    if (!dominators_ || !postdominators_) return false;
+    if (!dominance_) return false;
     const auto header = owner_[test];
-    return dominators_->Dominates(header, owner_[delimiter]) &&
-           postdominators_->Dominates(owner_[join], header);
+    return dominance_->forward.Dominates(header, owner_[delimiter]) &&
+           dominance_->reverse.Dominates(owner_[join], header);
   }
 
   // The inner taken edge bypasses a suffix of the first arm. Closing a
@@ -43,10 +43,11 @@ class NormalControl {
   bool SharesContinuation(std::size_t outer, std::size_t test,
                           std::size_t delimiter, std::size_t join) {
     if (!built_) Build();
-    if (!postdominators_) return false;
+    if (!dominance_) return false;
     if (!indexed_regions_) {
-      regions_ = graph::IndexForwardRegions(ir::ControlFlow<Block>{blocks_},
-                                            *dominators_, *postdominators_);
+      regions_ =
+          graph::IndexForwardRegions(ir::ControlFlow<Block>{blocks_},
+                                     dominance_->forward, dominance_->reverse);
       indexed_regions_ = true;
     }
     if (regions_.empty()) return false;
@@ -56,14 +57,14 @@ class NormalControl {
     return regions_[header].opens_region &&
            regions_[inner].enclosing == header &&
            regions_[owner_[delimiter].value].enclosing == header &&
-           postdominators_->nodes[header].parent == exit &&
-           postdominators_->nodes[inner].parent == exit;
+           dominance_->reverse.nodes[header].parent == exit &&
+           dominance_->reverse.nodes[inner].parent == exit;
   }
 
   std::vector<graph::StructuredBlock> RecoverOrder(
       std::span<const LayoutPoint> layout) {
     if (!built_) Build();
-    if (!postdominators_) return {};
+    if (!dominance_) return {};
     const auto term = [&](std::size_t id) -> const LayoutPoint& {
       const auto& block = blocks_[id];
       return layout[block.first_instruction + block.instruction_count - 1];
@@ -76,9 +77,9 @@ class NormalControl {
               blocks_[i].first_instruction + blocks_[i].instruction_count)
         return {};
     }
-    auto plan = graph::RecoverStructured(ir::ControlFlow<Block>{blocks_},
-                                         *dominators_, *postdominators_,
-                                         {offsets_, predecessors_}, term);
+    auto plan = graph::RecoverStructured(
+        ir::ControlFlow<Block>{blocks_}, dominance_->forward,
+        dominance_->reverse, dominance_->Incoming(), term);
     if (!BindLocalExits(plan)) return {};
     return plan;
   }
@@ -87,10 +88,10 @@ class NormalControl {
   // even though the entry itself reaches the runtime.
   bool AllReachResume() {
     if (!built_) Build();
-    if (!postdominators_ || blocks_.empty()) return false;
+    if (!dominance_ || blocks_.empty()) return false;
     for (std::size_t i = 0; i < blocks_.size(); ++i) {
       const auto& block = blocks_[i];
-      if (!postdominators_->nodes[i].begin ||
+      if (!dominance_->reverse.nodes[i].begin ||
           (!block.successor_count && block.transfer != NormalTransfer::kResume))
         return false;
     }
@@ -186,37 +187,21 @@ class NormalControl {
     const ir::ControlFlow<Block> flow{blocks};
     // One inverse index serves forward dominance, the transposed graph
     // and natural loops. The final row is the virtual exit only.
-    using Indexed = graph::IndexedDominatorAdjacency<ir::ControlFlow<Block>>;
     try {
-      graph::IndexDominatorPredecessors(flow, true, offsets_, predecessors_);
+      dominance_ = graph::BuildDominanceIndex(flow, ir::BlockId{},
+                                              graph::DominanceMode::kBoth);
     } catch (graph::DominatorError) {
       return;
     }
-    const graph::DominatorAdjacency incoming{offsets_, predecessors_};
-    auto forward =
-        graph::DominatorBuilder(Indexed{flow, incoming}, ir::BlockId{}).Build();
-    if (auto* tree = std::get_if<graph::DominatorTree>(&forward))
-      dominators_.emplace(std::move(*tree));
-    else
-      return;
-    const graph::TransposedDominatorAdjacency<ir::ControlFlow<Block>> inverse{
-        flow, incoming};
-    auto reverse =
-        graph::DominatorBuilder(
-            inverse, ir::BlockId{static_cast<std::uint32_t>(blocks.size())})
-            .Build();
-    if (auto* tree = std::get_if<graph::DominatorTree>(&reverse))
-      postdominators_.emplace(std::move(*tree));
   }
 
   std::span<const Point> points_;
   std::vector<Block> blocks_;
   std::vector<std::uint8_t> local_scopes_;
-  std::vector<ir::BlockId> owner_, predecessors_;
-  std::vector<std::uint32_t> offsets_;
+  std::vector<ir::BlockId> owner_;
   std::vector<graph::RegionSite> regions_;
   bool built_ = false, indexed_regions_ = false;
-  std::optional<graph::DominatorTree> dominators_, postdominators_;
+  std::optional<graph::DominanceIndex> dominance_;
 };
 
 }  // namespace abcd::native::detail
