@@ -36,16 +36,16 @@ std::optional<ScalarTransfer> Describe(const Operation& op,
                                        const RegisterRoles& roles) {
   // Full transfers have one explicit SSA input. Unlike partial flag
   // updates, an MSR does not depend on the prior flag tuple.
-  if (op.op == Op::kReadFlags) return ScalarTransfer{flags, 0, 1};
+  if (op.op == Op::kReadFlags) return ScalarTransfer{{flags}, 1};
   if (op.op == Op::kWriteFlags && op.left < roles.size)
-    return ScalarTransfer{op.left, 0, 1};
+    return ScalarTransfer{{op.left}, 1};
   if (detail::UpdatesFlags(op.op)) {
     if (op.op == Op::kEvaluateFlags && op.field.width != 8 &&
         op.field.width != 16)
       return {};
     if (!detail::UsesFlagSource(op.op)) return ScalarTransfer{};
     if (op.left >= roles.size) return {};
-    return ScalarTransfer{op.left, 0, 1};
+    return ScalarTransfer{{op.left}, 1};
   }
   if (!ReadsFlags(op.op)) return ScalarTransfer::Describe(op, roles);
   if (!op.GeneralData() || op.left_view != RegisterView::kGeneral ||
@@ -54,7 +54,7 @@ std::optional<ScalarTransfer> Describe(const Operation& op,
       (op.immediate ? !detail::ConditionalCompare(op.op)
                     : op.right >= roles.size))
     return {};
-  return ScalarTransfer{op.left, op.right, op.immediate ? 1u : 2u};
+  return ScalarTransfer{{op.left, op.right}, op.immediate ? 1u : 2u};
 }
 
 // A value can lose precision but cannot regain it in this immutable view.
@@ -146,7 +146,8 @@ struct Definition {
   Id first_use = absent;
   bool flag_set = false, vector = false;
   bool stack_delta = false;
-  bool binary = false;  // Explicit operands only, excluding prior NZCV.
+  std::uint8_t input_count =
+      0;  // Explicit operands only, excluding prior NZCV.
   const Operation* transform = nullptr;
 };
 struct Incoming {
@@ -253,9 +254,9 @@ class RegisterValues {
       const auto transfer = Describe(op, roles_);
       if (!transfer || !transfer->count) continue;
       RegisterSet sources;
-      if (transfer->first != roles_.zero) sources.Add(transfer->first);
-      if (transfer->count == 2 && transfer->second != roles_.zero)
-        sources.Add(transfer->second);
+      for (unsigned i = 0; i < transfer->count; ++i)
+        if (transfer->inputs[i] != roles_.zero)
+          sources.Add(transfer->inputs[i]);
       if (ReadsFlags(op.op)) sources.Add(flags);
       if (op.dst < roles_.size && op.dst != roles_.zero)
         dependencies[op.dst].Include(sources);
@@ -276,7 +277,7 @@ class RegisterValues {
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
     values_.push_back({fact, static_cast<Id>(uses_.size()), flag_set, vector,
-                       false, false, transform});
+                       false, 0, transform});
     return id;
   }
 
@@ -468,18 +469,17 @@ class RegisterValues {
     }
     // Snapshot all old operands before publishing either result, even
     // when a carry-consuming instruction overwrites both Rd and flags.
-    const auto left =
-        transfer->count ? ReadValue(block, transfer->first) : absent;
-    const auto right =
-        transfer->count == 2 ? ReadValue(block, transfer->second) : absent;
+    std::array<Id, ScalarTransfer::max_inputs> operands;
+    for (unsigned i = 0; i < transfer->count; ++i)
+      operands[i] = ReadValue(block, transfer->inputs[i]);
     const auto prior = ReadsFlags(op.op) ? ReadValue(block, flags) : absent;
     auto bind = [&](bool flag_set) {
       if (uses_.size() > absent - transfer->count - (prior != absent))
         throw std::length_error("register use overflow");
       const auto result = Define({}, &op, flag_set);
-      values_[result].binary = right != absent;
-      if (left != absent) uses_.push_back({left, result});
-      if (right != absent) uses_.push_back({right, result});
+      values_[result].input_count = static_cast<std::uint8_t>(transfer->count);
+      for (unsigned i = 0; i < transfer->count; ++i)
+        uses_.push_back({operands[i], result});
       if (prior != absent) uses_.push_back({prior, result});
       return result;
     };
@@ -491,7 +491,7 @@ class RegisterValues {
       if (!transfer->count)
         dst = Define({ScalarTransfer::Evaluate(op, 0, 0), Kind::kExact});
       else if (ScalarTransfer::Copy(op, roles_))
-        dst = right;
+        dst = operands[1];
       else
         dst = bind(false);
     }
@@ -553,12 +553,12 @@ class RegisterValues {
     const auto left = input(0);
     if (left.kind == Kind::kRelative || left.kind == Kind::kFrame)
       return {ScalarTransfer::Evaluate(op, left.bits, 0), left.kind};
-    const bool binary = node.binary;
-    const auto right = binary ? input(1) : Fact{op.value, Kind::kExact};
+    const auto right =
+        node.input_count >= 2 ? input(1) : Fact{op.value, Kind::kExact};
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
     bool yes = true, no = false;
     if (ReadsFlags(op.op)) {
-      const auto prior = input(binary ? 2 : 1);
+      const auto prior = input(node.input_count);
       if (prior.kind == Kind::kPending) return {};
       const auto possible =
           prior.kind == Kind::kUnknown ? UINT16_MAX : prior.bits;
@@ -582,6 +582,13 @@ class RegisterValues {
     }
     if (left.kind != Kind::kExact) return left;
     if (right.kind != Kind::kExact) return right;
+    if (node.input_count == 3) {
+      const auto accumulator = input(2);
+      if (accumulator.kind != Kind::kExact) return accumulator;
+      return {
+          ScalarTransfer::Evaluate(op, left.bits, right.bits, accumulator.bits),
+          Kind::kExact};
+    }
     if (detail::UsesCarry(op.op)) {
       const auto rhs = op.op == Op::kSubCarry ? ~right.bits : right.bits;
       auto sum = detail::AddWithFlags(op.bits, left.bits, rhs, yes);

@@ -159,20 +159,21 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
       dst = start + i * 4 + static_cast<std::uint64_t>(op.displacement);
     } else {
       const auto rule = ScalarTransfer::Describe(op, roles);
-      const auto available = [&](unsigned reg) {
-        return reg == roles.zero || known(reg);
-      };
-      if (!rule || (!fixed && !ScalarTransfer::PreservesBase(op, roles)) ||
-          (rule->count && !available(rule->first)) ||
-          (rule->count == 2 && !available(rule->second))) {
+      if (!rule || (!fixed && !ScalarTransfer::PreservesBase(op, roles))) {
         state.known &= ~bit(op.dst);
         return {};
       }
-      const auto read = [&](unsigned reg) -> std::uint64_t {
-        return reg == roles.zero ? 0 : state.address[reg];
-      };
-      dst = ScalarTransfer::Evaluate(op, rule->count ? read(rule->first) : 0,
-                                     rule->count == 2 ? read(rule->second) : 0);
+      std::array<std::uint64_t, ScalarTransfer::max_inputs> operands{};
+      for (unsigned n = 0; n < rule->count; ++n) {
+        const auto reg = rule->inputs[n];
+        if (reg == roles.zero) continue;
+        if (!known(reg)) {
+          state.known &= ~bit(op.dst);
+          return {};
+        }
+        operands[n] = state.address[reg];
+      }
+      dst = ScalarTransfer::Evaluate(op, operands[0], operands[1], operands[2]);
     }
     state.known |= bit(op.dst);
     return {};

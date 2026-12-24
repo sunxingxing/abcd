@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <limits>
@@ -16,7 +17,9 @@ namespace abcd::native::detail {
 // Operands are read before any destination write. The same description
 // drives slice selection, SSA uses and concrete address propagation.
 struct ScalarTransfer {
-  unsigned first = 0, second = 0, count = 0;
+  static constexpr unsigned max_inputs = 3;
+  std::array<unsigned, max_inputs> inputs{};
+  unsigned count = 0;
 
   static bool BitFieldTransfer(Op op) {
     return op == Op::kUnsignedField || op == Op::kSignedField ||
@@ -30,21 +33,39 @@ struct ScalarTransfer {
                                                 const RegisterRoles& roles) {
     if (!op.GeneralData() || op.left_view != RegisterView::kGeneral ||
         (op.bits != 32 && op.bits != 64) || op.symbolic_pc ||
-        op.left_extension.width || op.right_extension.width > op.bits ||
-        op.distance >= op.bits)
+        op.right_extension.width > op.bits || op.distance >= op.bits)
       return {};
+    if (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub ||
+        op.op == Op::kSignedMultiplyHigh ||
+        op.op == Op::kUnsignedMultiplyHigh) {
+      if (op.immediate || op.distance || op.left >= roles.size ||
+          op.right >= roles.size)
+        return {};
+      const auto a = op.left_extension, b = op.right_extension;
+      if (op.op == Op::kSignedMultiplyHigh ||
+          op.op == Op::kUnsignedMultiplyHigh) {
+        if (op.bits != 64 || a.width || b.width) return {};
+        return ScalarTransfer{{op.left, op.right}, 2};
+      }
+      if (op.extra >= roles.size || a.width != b.width ||
+          (a.width && (op.bits != 64 || a.width != 32 || a.sign != b.sign)))
+        return {};
+      return ScalarTransfer{{op.left, op.right, op.extra},
+                            op.extra == roles.zero ? 2u : 3u};
+    }
+    if (op.left_extension.width) return {};
     if (BitFieldTransfer(op.op)) {
       const auto [source, destination, width] = op.field;
       if (!width || source + width > op.bits || destination + width > op.bits ||
           op.left >= roles.size || op.dst >= roles.size)
         return {};
-      return ScalarTransfer{op.left, op.dst, ReadsOldField(op) ? 2u : 1u};
+      return ScalarTransfer{{op.left, op.dst}, ReadsOldField(op) ? 2u : 1u};
     }
     switch (op.op) {
       case Op::kConstant:
         return ScalarTransfer{};
       case Op::kInsert:
-        return ScalarTransfer{op.dst, 0, 1};
+        return ScalarTransfer{{op.dst}, 1};
       case Op::kClz:
       case Op::kCtz:
       case Op::kCountLeadingSign:
@@ -55,11 +76,11 @@ struct ScalarTransfer {
       case Op::kReverse32:
       case Op::kRbit:
         if (op.left >= roles.size) return {};
-        return ScalarTransfer{op.left, 0, 1};
+        return ScalarTransfer{{op.left}, 1};
       case Op::kExtractPair:
         if (op.value >= op.bits || op.right >= roles.size) return {};
         // Extracting at bit zero reads only the low register.
-        if (!op.value) return ScalarTransfer{op.right, 0, 1};
+        if (!op.value) return ScalarTransfer{{op.right}, 1};
         [[fallthrough]];
       case Op::kLsl:
       case Op::kLsr:
@@ -81,7 +102,7 @@ struct ScalarTransfer {
       case Op::kXorNot:
         if (op.left >= roles.size || (!op.immediate && op.right >= roles.size))
           return {};
-        return ScalarTransfer{op.left, op.right, op.immediate ? 1u : 2u};
+        return ScalarTransfer{{op.left, op.right}, op.immediate ? 1u : 2u};
       default:
         return {};
     }
@@ -197,8 +218,25 @@ struct ScalarTransfer {
     }
   }
 
+  // Portable 64x64 upper product. Carry from the middle limbs before
+  // correcting the two sign contributions modulo 2^64.
+  static std::uint64_t ProductHigh(std::uint64_t a, std::uint64_t b,
+                                   bool signed_product) {
+    const auto lo_a = a & UINT32_MAX, lo_b = b & UINT32_MAX;
+    const auto hi_a = a >> 32, hi_b = b >> 32;
+    const auto mid = hi_a * lo_b + ((lo_a * lo_b) >> 32);
+    const auto carry = (lo_a * hi_b + (mid & UINT32_MAX)) >> 32;
+    auto high = hi_a * hi_b + (mid >> 32) + carry;
+    if (signed_product) {
+      if (a >> 63) high -= b;
+      if (b >> 63) high -= a;
+    }
+    return high;
+  }
+
   static std::uint64_t Evaluate(const Operation& op, std::uint64_t left,
-                                std::uint64_t right) {
+                                std::uint64_t right,
+                                std::uint64_t accumulator = 0) {
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
     if (op.op == Op::kConstant) return op.value & mask;
     if (op.op == Op::kInsert)
@@ -216,6 +254,15 @@ struct ScalarTransfer {
           ReadsOldField(op) ? right & ~(field_mask << destination) : 0;
       return ((field << destination) | kept) & mask;
     }
+    if (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub) {
+      // Long products extend both factors identically, never the accumulator.
+      const auto product = RightOperand(op, left) * RightOperand(op, right);
+      return (op.op == Op::kMultiplyAdd ? accumulator + product
+                                        : accumulator - product) &
+             mask;
+    }
+    if (op.op == Op::kSignedMultiplyHigh || op.op == Op::kUnsignedMultiplyHigh)
+      return ProductHigh(left, right, op.op == Op::kSignedMultiplyHigh);
     right = RightOperand(op, right);
     switch (op.op) {
       case Op::kAdd:

@@ -571,6 +571,15 @@ def scalar_indices():
                 forms.append(setup+f"{op} {reg}2,{reg}2")
             for op in ("smax","smin","umax","umin"):
                 forms.append(setup+f"{op} {reg}2,{reg}2,#{-128 if op[0]=='s' else 255}")
+            for op in ("madd","msub"):
+                for acc in (reg+"2",reg+"zr",reg+"5"):
+                    forms.append(setup+constant(5,0xfedcba9876543210)+f"\n{op} {reg}2,{reg}2,{reg}3,{acc}")
+            if bits == 64:
+                for op in ("smaddl","umaddl","smsubl","umsubl"):
+                    forms.append(setup+f"{op} x2,w2,w3,x2")
+                for op in ("smulh","umulh"):
+                    forms.append(setup+f"{op} x2,x2,x3")
+                    forms.append(setup+f"{op} x2,x2,x2")
             for shift in (0,1,bits-1):
                 forms.append(setup+f"extr {reg}2,{reg}2,{reg}3,#{shift}")
     arch = "armv8.5-a+cssc"
