@@ -50,7 +50,7 @@ CallIndex::CallIndex(std::span<const artifact::Function> functions,
     } else
       end = std::max(end, start + size);
   }
-  summaries_ = std::make_unique<std::atomic<Summary>[]>(functions.size());
+  summaries_ = std::make_unique<std::atomic<Published>[]>(functions.size());
 }
 
 namespace {
@@ -356,7 +356,7 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
   for (const auto site : flow.calls) {
     const auto& point = flow.graph[site];
     if (point.operation->op != Op::kCall ||
-        summaries_[point.target].load(std::memory_order_relaxed) !=
+        summaries_[point.target].load(std::memory_order_relaxed).status !=
             Summary::kPrivate)
       continue;
     const auto* route = routes.Find(site * 4);
@@ -457,15 +457,15 @@ Result CallIndex::Recover(std::size_t index) const {
     if (!frame.flow.calls.empty()) active.emplace(id, frame.low);
     return {};
   };
-  auto publish = [&](std::size_t id, Summary result) {
+  auto publish = [&](std::size_t id, Published result) {
     if (summaries_) summaries_[id].store(result, std::memory_order_relaxed);
   };
   std::optional<Failure> route_failure;
   auto reject = [&]() -> Result {
     // Every frame depends on this failed proof. Report at the root call site
     // regardless of whether the callee was solved here or by another reader.
-    for (auto& frame : frames) publish(frame.id, Summary::kUnproven);
-    publish(root.id, Summary::kUnproven);
+    for (auto& frame : frames) publish(frame.id, {Summary::kUnproven});
+    publish(root.id, {Summary::kUnproven});
     if (route_failure) return *route_failure;
     // A recursive edge may have been deferred before a later call failed.
     // A warm traversal would reject at the first such edge.
@@ -481,7 +481,7 @@ Result CallIndex::Recover(std::size_t index) const {
                    Stage::kControl};
   };
   if (auto failure = enter(root)) {
-    publish(index, Summary::kUnproven);
+    publish(index, {Summary::kUnproven});
     return *failure;
   }
   using Step = graph::ComponentStep<std::size_t>;
@@ -492,12 +492,15 @@ Result CallIndex::Recover(std::size_t index) const {
       const auto id = frame.flow.graph[site].target;
       // Never wait for an in-progress dependency in another reader.
       const auto summary = summaries_[id].load(std::memory_order_relaxed);
-      if (summary == Summary::kPrivateNoAbrupt) continue;
-      if (summary == Summary::kPrivate) {
+      if (summary.status == Summary::kPrivateNoAbrupt) {
+        summary.Attach(frame.effects, site);
+        continue;
+      }
+      if (summary.status == Summary::kPrivate) {
         frame.effects.no_abrupt = false;
         continue;
       }
-      if (summary == Summary::kUnproven) return {Step::kReject};
+      if (summary.status == Summary::kUnproven) return {Step::kReject};
       if (const auto it = active.find(id); it != active.end()) {
         frame.self_edge |= current == it->second;
         return {Step::kActive, it->second};
@@ -544,7 +547,7 @@ Result CallIndex::Recover(std::size_t index) const {
         if (route && (!route->target || no_abrupt)) continue;
         // A may-fault caller can still have a non-throwing callee.
         if (route && !active.contains(point.target) &&
-            summaries_[point.target].load(std::memory_order_relaxed) ==
+            summaries_[point.target].load(std::memory_order_relaxed).status ==
                 Summary::kPrivateNoAbrupt)
           continue;
         if (route && member.effects.FrameVerified(site) &&
@@ -568,9 +571,16 @@ Result CallIndex::Recover(std::size_t index) const {
     const auto summary = !proven     ? Summary::kUnproven
                          : no_abrupt ? Summary::kPrivateNoAbrupt
                                      : Summary::kPrivate;
+    const auto proof = Published::From(
+        summary, proven && !recursive ? std::get<Source>(result).scalar
+                                      : artifact::ScalarInterface{});
+    if (current) {
+      auto& caller = at(parent);
+      proof.Attach(caller.effects, caller.flow.calls[caller.cursor - 1]);
+    }
     for (auto slot = current; slot <= frames.size(); ++slot) {
       const auto id = at(slot).id;
-      publish(id, summary);
+      publish(id, proof);
       if (current) active.erase(id);
     }
     if (!current)

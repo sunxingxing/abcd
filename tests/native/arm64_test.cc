@@ -917,6 +917,31 @@ void TestCallIndex() {
   constexpr auto solve = native::detail::Solve<abi::Aapcs64>;
   auto isolated = native::Recover<abi::Aapcs64>(call, target);
   CHECK(std::get<Failure>(isolated).reason == "unresolved_call");
+  // Two simultaneous readers must see the same scalar proof on the cold
+  // and cached paths. A bare tail can forward the contract through a chain.
+  constexpr std::uint8_t tail[] = {4, 0, 0, 0x14};  // b .+16
+  constexpr std::uint8_t sum[] = {0, 0, 1, 0x0b, 0xc0, 3, 0x5f, 0xd6};
+  for (bool warm : {false, true}) {
+    Function chain[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
+        {VirtualAddress{16}, Evidence::kDefinedFunction, {}, tail, {}},
+        {VirtualAddress{32}, Evidence::kDefinedFunction, {}, sum, {}}};
+    const native::CallIndex index(chain, native::AddressModel::kFixed,
+                                  target, solve);
+    if (warm) CHECK(std::get<Source>(index.Recover(2)).scalar.inputs == 3);
+    auto caller = [&] { return std::get<Source>(index.Recover(0)); };
+    auto reader = std::async(std::launch::async, caller);
+    const auto cold = caller();
+    CHECK(!cold.scalar.result_bits);
+    CHECK(cold.text.find("s.x0 = scalar_1(u32(s.x0), u32(s.x1));") !=
+          std::string::npos);
+    CHECK(cold.text == reader.get().text && cold.text == caller().text);
+    const auto forward = std::get<Source>(index.Recover(1));
+    CHECK(forward.scalar.inputs == 3 && !forward.scalar.wide_inputs);
+    CHECK(forward.scalar.result_bits == 32 && forward.scalar.result_register == 0);
+    CHECK(forward.text.find("return scalar_2(input0, input1);") !=
+          std::string::npos);
+  }
   // Same caller and private-write result, different completion proofs.
   // A cleanup target after RET is not reachable through ordinary flow.
   constexpr std::uint8_t protected_call[] = {
