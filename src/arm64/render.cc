@@ -878,7 +878,7 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       emit("  }\n");
     }
     if (!point.operation) continue;
-    if (step.label) emit("block_" + to_string(i) + ": ;\n");
+    if (step.label) emit("block_" + to_string(point.Word(i)) + ": ;\n");
     if (step.loop == native::LoopKind::kPostTest ||
         step.loop == native::LoopKind::kUnconditional) {
       emit(step.loop == native::LoopKind::kPostTest ? "  do {\n"
@@ -948,12 +948,13 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
     }
     if (o.op == Op::kCall || o.op == Op::kTailCall) {
       if (!o.symbolic_pc && !o.value)
-        return Failure{i * 4, "unresolved_call", artifact::Stage::kRender};
+        return Failure{point.Word(i) * 4, "unresolved_call",
+                       artifact::Stage::kRender};
       const auto name = "function_" + to_string(point.target);
       if (o.relocated_call)
         emit(string(o.op == Op::kTailCall ? "  s.require_direct_jump("
                                           : "  s.require_direct_call(") +
-             ProgramAddress(o, i * 4) + ", s.function_address(" +
+             ProgramAddress(o, point.Word(i) * 4) + ", s.function_address(" +
              to_string(point.target) + "));\n");
       if (o.op == Op::kTailCall) {
         emit("  {\n    void " + name + "(RegisterState&);\n    return " + name +
@@ -961,7 +962,8 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
         continue;
       }
       emit("  {\n    void " + name + "(RegisterState&);\n    s.x30 = " +
-           ProgramAddress(o, i * 4 + 4) + ";\n    " + name + "(s);\n  }\n");
+           ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n    " + name +
+           "(s);\n  }\n");
       continue;
     }
     if (o.op == Op::kReturn) {
@@ -992,7 +994,7 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
     if (o.element_bits) {
       const auto expression = PackedExpression(o);
       if (expression.empty())
-        return Failure{i * 4, "unsupported_vector_operation",
+        return Failure{point.Word(i) * 4, "unsupported_vector_operation",
                        artifact::Stage::kRender};
       emit("  " + expression + "\n");
       continue;
@@ -1088,12 +1090,13 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       continue;
     }
     if (o.AccessesMemory()) {
-      emit("  " + MemoryStatement(o, order, i * 4) + "\n");
+      emit("  " + MemoryStatement(o, order, point.Word(i) * 4) + "\n");
       continue;
     }
     if (o.op == Op::kRelativeAddress) {
       if (o.dst != kRegisters.zero)
-        emit("  " + Reg(o.dst, 64) + " = " + ProgramAddress(o, i * 4) + ";\n");
+        emit("  " + Reg(o.dst, 64) + " = " +
+             ProgramAddress(o, point.Word(i) * 4) + ";\n");
       continue;
     }
     if (o.op == Op::kStackAddress) {
@@ -1110,13 +1113,15 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       if (point.target == i + 1) continue;
       const auto prefix =
           o.op == Op::kBranch ? string{} : "if (" + Predicate(o) + ") ";
-      emit("  " + prefix + "goto block_" + to_string(point.target) + ";\n");
+      emit("  " + prefix + "goto block_" +
+           to_string(graph[point.target].Word(point.target)) + ";\n");
       continue;
     }
     if (o.dst == kRegisters.zero && !o.flags) continue;
     auto statement = Assignment(o);
     if (statement.empty())
-      return Failure{i * 4, "missing_effect", artifact::Stage::kRender};
+      return Failure{point.Word(i) * 4, "missing_effect",
+                     artifact::Stage::kRender};
     emit("  " + statement + "\n");
   }
   return Source{std::move(body), count};

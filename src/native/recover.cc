@@ -23,6 +23,24 @@ Decoded DecodeWord(artifact::Bytes code, std::size_t at, Decoder decode) {
   return decode(word, at);
 }
 
+std::optional<Failure> detail::DecodeSparse(artifact::Bytes code,
+                                            std::uint64_t address,
+                                            const CodeBase& base,
+                                            const Target& target,
+                                            SparseFlow& flow) {
+  if (code.empty() || code.size() % 4 || code.size() > UINT64_MAX - address ||
+      std::holds_alternative<std::monostate>(base))
+    return Failure{0, "invalid_fragmented_range", artifact::Stage::kRange};
+  flow.graph.SetLimit(code.size() / 4);
+  if (auto failure = ExtendFlow(code, target.decode, flow, base, 0, nullptr))
+    return failure;
+  if (flow.has_register_targets)
+    return ProveRegisterTargets(flow, address, base, code, target);
+  if (!flow.has_exit)
+    return Failure{0, "no_proven_return", artifact::Stage::kControl};
+  return {};
+}
+
 std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
                                                   std::uint64_t base,
                                                   std::uint64_t entry,
@@ -41,7 +59,7 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
   };
   struct Extent {
     std::size_t size = 0;
-    bool contiguous = false;
+    std::size_t fragmented_instructions = 0;
     std::vector<Edge> edges{};
     std::optional<Evidence> evidence{};
   };
@@ -68,22 +86,16 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
     const auto next = std::next(current);
     const auto limit = next == extents.end() ? code.size() : next->first;
     const auto body = code.subspan(start, (limit - start) / 4 * 4);
-    if (body.empty()) return {};
-    FlowStorage<detail::DiscoveryGraph> flow;
-    flow.graph.SetLimit(body.size() / 4);
+    detail::SparseFlow flow;
     const auto address = base + start;
     const CodeBase anchor = model == AddressModel::kFixed
                                 ? CodeBase{artifact::VirtualAddress{address}}
                                 : CodeBase{FunctionBase{0}};
-    if (detail::ExtendFlow(body, machine.decode, flow, anchor, 0, nullptr))
-      return {};
-    if (flow.has_register_targets &&
-        detail::ProveRegisterTargets(flow, address, anchor, body, machine))
-      return {};
-    if (!flow.has_exit) return {};
+    if (detail::DecodeSparse(body, address, anchor, machine, flow)) return {};
     auto& extent = current->second;
     extent.size = flow.graph.extent() * 4;
-    extent.contiguous = flow.graph.extent() == flow.instructions;
+    extent.fragmented_instructions =
+        flow.graph.extent() == flow.instructions ? 0 : flow.instructions;
     extent.edges.clear();
     for (const auto i : flow.calls) {
       const auto& point = flow.graph[i];
@@ -119,7 +131,7 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
     const auto start = seeds.back();
     seeds.pop_back();
     const auto& extent = extents.at(start);
-    if (!extent.contiguous || !extent.size) return {};
+    if (!extent.size) return {};
     for (const auto& edge : extent.edges) {
       const auto dest = extents.find(edge.target);
       if (dest == extents.end()) return {};
@@ -143,6 +155,7 @@ std::vector<artifact::Function> DiscoverFunctions(artifact::Bytes code,
                          {},
                          code.subspan(at, extent.size),
                          {}});
+    functions.back().fragmented_instructions = extent.fragmented_instructions;
   }
   return functions;
 }

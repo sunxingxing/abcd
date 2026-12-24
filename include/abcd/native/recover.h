@@ -69,7 +69,8 @@ std::optional<Failure> Propagate(const FlowStorage<Graph>& flow, State initial,
     if (dest.state) {
       const auto change = join(*dest.state, state);
       if (!change.failure.empty())
-        return Failure{index * 4, change.failure, stage};
+        return Failure{flow.graph[index].Word(index) * 4, change.failure,
+                       stage};
       if (!change.changed) return {};
     } else
       dest.state = state;
@@ -89,7 +90,7 @@ std::optional<Failure> Propagate(const FlowStorage<Graph>& flow, State initial,
       const auto& point = flow.graph[i];
       const auto& operation = *point.operation;
       if (auto reason = transfer(i, operation, state); !reason.empty())
-        return Failure{i * 4, reason, stage};
+        return Failure{point.Word(i) * 4, reason, stage};
       if constexpr (Growing) {
         if (entries.size() < flow.leaders) {
           const auto old = entries.size();
