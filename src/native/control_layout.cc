@@ -177,11 +177,9 @@ ControlLayout PlanControl(std::span<const Point> graph) {
   // Only the nearest enclosing loop can own an unlabelled transfer.
   // A post-test continue executes the latch predicate, not the header.
   std::vector<std::size_t> loops;
-  bool has_loop = false;
   for (std::size_t i = 0; i < graph.size(); i = last_test(i) + 1) {
     if (!loops.empty() && edges[loops.back()].latch == i) loops.pop_back();
     if (layout[i].loop != LoopKind::kNone) {
-      has_loop = true;
       loops.push_back(i);
     }
     const auto& p = graph[i];
@@ -271,12 +269,28 @@ ControlLayout PlanControl(std::span<const Point> graph) {
   }
   // The incumbent owns its original instructions until a complete
   // alternative has passed edge replay. Never split an accepted predicate.
-  if (labelled && !has_loop) {
+  if (labelled) {
     const auto plan = control.RecoverOrder(layout);
     if (!plan.empty()) {
       result.ranges.reserve(plan.size());
       for (const auto& event : plan) {
         using Kind = LayoutRange::Kind;
+        using Action = graph::Structure;
+        if (event.kind == Action::kLoop || event.kind == Action::kBreak ||
+            event.kind == Action::kContinue) {
+          result.ranges.push_back({event.kind == Action::kLoop ? Kind::kLoop
+                                   : event.kind == Action::kBreak
+                                       ? Kind::kBreak
+                                       : Kind::kContinue});
+          continue;
+        }
+        if (event.kind == Action::kLoopEnd) {
+          // A closing loop already resumes at its header.
+          if (result.ranges.back().kind == Kind::kContinue)
+            result.ranges.pop_back();
+          result.ranges.push_back({Kind::kEnd});
+          continue;
+        }
         if (event.kind == graph::Structure::kEnd ||
             event.kind == graph::Structure::kElse) {
           result.ranges.push_back({event.kind == graph::Structure::kEnd
@@ -305,6 +319,7 @@ ControlLayout PlanControl(std::span<const Point> graph) {
             auto& leaf = layout[j];
             leaf.label = false;
             leaf.closes = 0;
+            leaf.loop = LoopKind::kNone;
             if (!flip) continue;
             leaf.negated = !leaf.negated;
             if (j != last)

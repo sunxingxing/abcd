@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "abcd/graph/dominance.h"
+#include "abcd/graph/natural_loops.h"
 #include "abcd/graph/predicate_graph.h"
 
 namespace abcd::graph {
@@ -46,6 +47,10 @@ enum class Structure : std::uint8_t {
   kIfTaken,
   kIfFallthrough,
   kElse,
+  kLoop,
+  kLoopEnd,
+  kBreak,
+  kContinue,
   kEnd
 };
 
@@ -77,14 +82,44 @@ bool VerifyStructure(ir::ControlFlow<Block> flow,
     std::optional<std::uint32_t> alternative;
   };
   std::vector<Scope> scopes;
+  struct LoopScope {
+    std::uint32_t header, follow;
+    std::size_t depth;
+  };
+  std::vector<LoopScope> loops;
   std::vector<std::uint8_t> owned(flow.Size());
   std::size_t covered = 0;
   auto next = static_cast<std::uint32_t>(flow.Size());
   for (auto it = plan.rbegin(); it != plan.rend(); ++it) {
+    if (it->kind == Structure::kLoopEnd) {
+      if (it->block >= flow.Size()) return false;
+      loops.push_back({it->block, next, scopes.size()});
+      next = it->block;
+      continue;
+    }
+    if (it->kind == Structure::kLoop || it->kind == Structure::kBreak ||
+        it->kind == Structure::kContinue) {
+      if (loops.empty() || loops.back().header != it->block) return false;
+      const auto loop = loops.back();
+      if (it->kind == Structure::kLoop) {
+        if (loop.depth != scopes.size() || next != loop.header ||
+            !owned[loop.header])
+          return false;
+        loops.pop_back();
+      } else {
+        next = it->kind == Structure::kBreak ? loop.follow : loop.header;
+        if (next >= flow.Size()) return false;
+      }
+      continue;
+    }
     if (it->kind == Structure::kEnd) {
       scopes.push_back({it->block, next, {}});
       continue;
     }
+    if (!loops.empty() && scopes.size() == loops.back().depth &&
+        (it->kind == Structure::kElse || it->kind == Structure::kIfTaken ||
+         it->kind == Structure::kIfFallthrough))
+      return false;
     if (it->kind == Structure::kElse) {
       if (scopes.empty() || scopes.back().owner != it->block ||
           scopes.back().alternative)
@@ -144,22 +179,24 @@ bool VerifyStructure(ir::ControlFlow<Block> flow,
     }
     next = id;
   }
-  return next == 0 && covered == flow.Size() && scopes.empty();
+  return next == 0 && covered == flow.Size() && scopes.empty() && loops.empty();
 }
 
-// Strict acyclic candidate for binary normal projections, entry zero.
+// Binary normal projections with entry zero. Cyclic candidates require
+// predecessor rows for the same physical edges as the dominance proof.
 // The owner certifies pure control transfers and terminal instructions.
 // Reject shared interiors rather than duplicating code or inventing state.
 // A non-leaf term certifies that the next block contains only a test.
 // Its physical edges and exclusive ownership are checked during replay.
 template <class Block, class Term = SingleTests>
-std::vector<StructuredBlock> RecoverAcyclic(ir::ControlFlow<Block> flow,
-                                            const DominatorTree& dominance,
-                                            const DominatorTree& post,
-                                            Term term = {}) {
+std::vector<StructuredBlock> RecoverStructured(ir::ControlFlow<Block> flow,
+                                               const DominatorTree& dominance,
+                                               const DominatorTree& post,
+                                               DominatorAdjacency incoming,
+                                               Term term = {}) {
   using Recovery = StructuralRecovery<std::uint32_t>;
   if (!flow.Size() || flow.Size() >= UINT32_MAX ||
-      dominance.entry_reaches_cycle || dominance.nodes.size() != flow.Size() ||
+      dominance.nodes.size() != flow.Size() ||
       post.nodes.size() != flow.Size() + 1)
     return {};
   const auto exit = static_cast<std::uint32_t>(flow.Size());
@@ -190,9 +227,15 @@ std::vector<StructuredBlock> RecoverAcyclic(ir::ControlFlow<Block> flow,
       row.incoming = true;
     }
   }
+  std::vector<std::uint32_t> follows, loops;
+  if (dominance.entry_reaches_cycle) {
+    follows = LoopContinuations(dominance, post, incoming);
+    if (follows.empty()) return {};
+  }
   struct Task {
     Structure kind;
     std::uint32_t first, stop;
+    bool opening = false;
   };
   std::vector<Task> tasks{{Structure::kSequence, 0, exit}};
   std::vector<StructuredBlock> result;
@@ -201,11 +244,36 @@ std::vector<StructuredBlock> RecoverAcyclic(ir::ControlFlow<Block> flow,
     const auto task = tasks.back();
     tasks.pop_back();
     if (task.kind != Structure::kSequence) {
+      if (task.kind == Structure::kLoopEnd) loops.pop_back();
       result.push_back({task.kind, task.first});
       continue;
     }
     const Recovery::Region scope{task.stop};
+    auto opening = task.opening;
     for (auto id = task.first; id != exit && scope.Follows(id);) {
+      if (!opening) {
+        if (!loops.empty()) {
+          const auto header = loops.back();
+          if (id == header || id == follows[header]) {
+            result.push_back(
+                {id == header ? Structure::kContinue : Structure::kBreak,
+                 header});
+            break;
+          }
+        }
+        if (states[id].owned) return {};
+        if (!follows.empty() && follows[id] != UINT32_MAX) {
+          const auto follow = follows[id];
+          if (follow != exit && scope.Follows(follow))
+            tasks.push_back({Structure::kSequence, follow, task.stop});
+          tasks.push_back({Structure::kLoopEnd, id, exit});
+          tasks.push_back({Structure::kSequence, id, exit, true});
+          loops.push_back(id);
+          result.push_back({Structure::kLoop, id});
+          break;
+        }
+      }
+      opening = false;
       if (states[id].owned) return {};
       states[id].owned = true;
       // The last leaf supplies the two exits of the entire predicate.
@@ -227,7 +295,18 @@ std::vector<StructuredBlock> RecoverAcyclic(ir::ControlFlow<Block> flow,
       if (!post.nodes[tail].parent) return {};
       auto join = post.nodes[tail].parent->value;
       if (join > exit) return {};
-      if (join == exit && task.stop == exit) {
+      if (!loops.empty()) {
+        const auto header = loops.back();
+        auto abrupt = [&](std::uint32_t arm) {
+          return arm == header || arm == follows[header];
+        };
+        // When both arms leave this iteration, prefer falling into the
+        // next iteration. Its final continue is implicit in a loop body.
+        if (abrupt(a) && abrupt(b))
+          join = header;
+        else if (abrupt(a) || abrupt(b))
+          join = abrupt(a) ? b : a;
+      } else if (join == exit && task.stop == exit) {
         const auto terminal = [&](std::uint32_t arm) {
           return !states[arm].shared && !flow.Count(arm);
         };
@@ -251,5 +330,14 @@ std::vector<StructuredBlock> RecoverAcyclic(ir::ControlFlow<Block> flow,
   }
   if (!VerifyStructure(flow, result, term)) return {};
   return result;
+}
+
+template <class Block, class Term = SingleTests>
+std::vector<StructuredBlock> RecoverAcyclic(ir::ControlFlow<Block> flow,
+                                            const DominatorTree& dominance,
+                                            const DominatorTree& post,
+                                            Term term = {}) {
+  if (dominance.entry_reaches_cycle) return {};
+  return RecoverStructured(flow, dominance, post, {}, term);
 }
 }  // namespace abcd::graph

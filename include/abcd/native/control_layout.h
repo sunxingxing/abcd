@@ -40,7 +40,7 @@ struct LayoutPoint {
 // Physical instruction IDs remain stable when a structured traversal
 // changes block order. Scope boundaries have no instruction of their own.
 struct LayoutRange {
-  enum class Kind { kBlock, kElse, kEnd };
+  enum class Kind { kBlock, kElse, kEnd, kLoop, kBreak, kContinue };
   Kind kind;
   std::size_t first = 0, end = 0;
 };

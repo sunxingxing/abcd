@@ -40,6 +40,143 @@ bool Matches(const graph::DominatorResult& result, const Rows& rows,
   return true;
 }
 
+// Forward interpreter for all lexical edges, independent of reverse replay.
+// Resolve only punctuation between real blocks. Every branch outcome is
+// checked even on a cycle whose concrete executions may never terminate.
+bool CheckTransitions(ir::ControlFlow<Block> flow,
+                      std::span<const graph::StructuredBlock> plan) {
+  using K = graph::Structure;
+  std::vector<std::size_t> jump(plan.size()), loops, arms;
+  std::vector<bool> seen(flow.Size());
+  for (std::size_t i = 0; i < plan.size(); ++i) {
+    switch (plan[i].kind) {
+      case K::kLoop:
+        loops.push_back(i);
+        break;
+      case K::kLoopEnd:
+        if (loops.empty()) return false;
+        jump[i] = loops.back() + 1;
+        jump[loops.back()] = i + 1;
+        loops.pop_back();
+        break;
+      case K::kBreak:
+      case K::kContinue:
+        if (loops.empty()) return false;
+        jump[i] = loops.back();
+        break;
+      case K::kIfTaken:
+      case K::kIfFallthrough:
+        arms.push_back(i);
+        break;
+      case K::kElse:
+      case K::kEnd:
+        if (arms.empty()) return false;
+        jump[arms.back()] = i + 1;
+        arms.pop_back();
+        if (plan[i].kind == K::kElse) arms.push_back(i);
+        break;
+      case K::kSequence:
+        break;
+    }
+  }
+  if (!loops.empty() || !arms.empty()) return false;
+  auto next = [&](std::size_t at) {
+    std::vector<bool> visited(plan.size());
+    while (at < plan.size() && !visited[at]) {
+      visited[at] = true;
+      switch (plan[at].kind) {
+        case K::kLoop:
+        case K::kEnd:
+          ++at;
+          break;
+        case K::kLoopEnd:
+        case K::kElse:
+          at = jump[at];
+          break;
+        case K::kContinue:
+          at = jump[at] + 1;
+          break;
+        case K::kBreak:
+          at = jump[jump[at]];
+          break;
+        default:
+          return plan[at].block;
+      }
+    }
+    return UINT32_MAX;
+  };
+  if (next(0) != 0) return false;
+  for (std::size_t i = 0; i < plan.size(); ++i) {
+    const auto [kind, id] = plan[i];
+    if (kind != K::kSequence && kind != K::kIfTaken &&
+        kind != K::kIfFallthrough)
+      continue;
+    if (id >= flow.Size() || seen[id]) return false;
+    seen[id] = true;
+    for (unsigned e = 0; e < flow.Count(id); ++e) {
+      const bool skip =
+          (kind == K::kIfTaken && e == 1) || (kind == K::kIfFallthrough && !e);
+      if (next(skip ? jump[i] : i + 1) != flow.Target(id, e).value)
+        return false;
+    }
+  }
+  for (bool owned : seen)
+    if (!owned) return false;
+  return true;
+}
+
+auto RecoverLoops(ir::ControlFlow<Block> flow) {
+  const auto dom = graph::DominatorBuilder(flow, ir::BlockId{}).Build();
+  const auto post = graph::BuildPostdominators(flow);
+  std::vector<std::uint32_t> offsets, scratch;
+  std::vector<ir::BlockId> incoming;
+  graph::IndexDominatorPredecessors(
+      flow, true, [](auto& v, auto n) { v.resize(n); }, offsets, incoming,
+      scratch);
+  return graph::RecoverStructured(flow, std::get<graph::DominatorTree>(dom),
+                                  std::get<graph::DominatorTree>(post),
+                                  {offsets, incoming});
+}
+
+bool CheckLoops() {
+  using K = graph::Structure;
+  std::array<Block, 6> blocks{};
+  auto branch = [&](unsigned node, unsigned a, unsigned b) {
+    blocks[node].successor_count = 2;
+    blocks[node].successors[0] = {{a}, ir::FlowEdgeKind::kTaken};
+    blocks[node].successors[1] = {{b}, ir::FlowEdgeKind::kFallthrough};
+  };
+  branch(0, 5, 1);
+  branch(1, 4, 2);
+  branch(2, 1, 3);
+  branch(3, 1, 4);
+  blocks[4].successor_count = 1;
+  blocks[4].successors[0].target = {0};
+  const ir::ControlFlow<Block> flow{blocks};
+  auto plan = RecoverLoops(flow);
+  if (plan.empty() || !CheckTransitions(flow, plan)) return false;
+  unsigned loops = 0, breaks = 0, continues = 0;
+  for (auto& action : plan) {
+    if (action.kind == K::kLoop) ++loops;
+    if (action.kind != K::kBreak && action.kind != K::kContinue) continue;
+    const auto original = action;
+    if (action.kind == K::kBreak)
+      ++breaks;
+    else
+      ++continues;
+    action.kind = action.kind == K::kBreak ? K::kContinue : K::kBreak;
+    if (graph::VerifyStructure(flow, plan)) return false;
+    action = original;
+    action.block = UINT32_MAX;
+    if (graph::VerifyStructure(flow, plan)) return false;
+    action = original;
+  }
+  if (loops != 2 || breaks != 3 || continues != 3) return false;
+  branch(0, 2, 1);
+  branch(4, 0, 5);  // Second entry into the inner cycle.
+  return RecoverLoops(flow).empty();
+}
+
 bool Check(unsigned code) {
   std::array<Block, 3> blocks{};
   const ir::ControlFlow<Block> view{blocks};
@@ -76,6 +213,12 @@ bool Check(unsigned code) {
       for (unsigned to = 0; to < 3; ++to)
         if ((forward[from] & (1u << to)) && (Reach(forward, to) & (1u << from)))
           cycle = true;
+  if (cycle) {
+    const auto candidate = RecoverLoops(view);
+    if (!candidate.empty() &&
+        (reachable != 7 || !CheckTransitions(view, candidate)))
+      return false;
+  }
   if (cycle || reachable != 7) {
     const auto dom = graph::DominatorBuilder(view, ir::BlockId{}).Build();
     if (!graph::RecoverAcyclic(view, std::get<graph::DominatorTree>(dom),
@@ -289,6 +432,7 @@ bool CheckBoundaries() {
 }  // namespace
 
 int main() {
+  if (!CheckLoops()) return 5;
   if (!CheckBoundaries()) return 2;
   if (!CheckReplay() || !CheckPredicateOwnership()) return 4;
   for (unsigned code = 0; code < 21 * 13 * 7 * 3; ++code)

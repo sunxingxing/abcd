@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "abcd/graph/natural_loops.h"
 #include "../analysis/dominator_builder.h"
 #include "../analysis/method_analysis_context.h"
 
@@ -92,7 +93,13 @@ class LoopBuilder {
       order_[stamp - 1] = {static_cast<std::uint32_t>(i)};
     }
     order_.resize(order_.size() - unreachable);
-    Discover(tree);
+    Require(graph::DiscoverNaturalLoops<LoopId, ControlNodeId, ControlArcId>(
+        tree, order_, offsets_, predecessors_, result_,
+        [&](ControlArcId edge) { return graph_.Arc(edge).source; },
+        [&](ControlArcId edge, ControlNodeId header, LoopId loop) {
+          result_.backedges[edge.value] = loop;
+          --indegree_[header.value];
+        }), Error::kIrreducible);
     // Reverse dominance order is dead. Reuse its storage for the
     // persistent DAG order, stripping any synthetic entry slots.
     result_.forward_order = std::move(order_);
@@ -148,87 +155,6 @@ class LoopBuilder {
       predecessors_[offsets_[target] + indegree_[target]++] = {static_cast<std::uint32_t>(e)};
     }
   }
-  LoopId Root(LoopId id) {
-    auto root = id;
-    while (sets_[root.value] != root) { root = sets_[root.value]; }
-    while (sets_[id.value] != id) {
-      const auto next = sets_[id.value]; sets_[id.value] = root; id = next;
-    }
-    return root;
-  }
-  void Attach(LoopId child, LoopId parent) {
-    Require(!result_.loops[child.value].parent, Error::kIrreducible);
-    result_.loops[child.value].parent = parent;
-    auto a = Root(child);
-    auto b = Root(parent);
-    Require(a != b, Error::kIrreducible);
-    // Union rank bounds depth; the label preserves the semantic outer loop
-    // independently of which union-find root wins. Do not walk loop parents.
-    if (ranks_[a.value] < ranks_[b.value]) std::swap(a, b);
-    sets_[b.value] = a;
-    if (ranks_[a.value] == ranks_[b.value]) ++ranks_[a.value];
-    labels_[a.value] = parent;
-  }
-  void Push(ControlNodeId block) {
-    Require(pending_count_ < pending_.size(), Error::kResourceLimit);
-    pending_[pending_count_++] = block;
-  }
-  void Predecessors(ControlNodeId block) {
-    for (auto p = offsets_[block.value]; p < offsets_[block.value + 1]; ++p) {
-      Push(graph_.Arc(predecessors_[p]).source);
-    }
-  }
-  void Discover(const analysis::DominatorTree& tree) {
-    // Dominator reverse preorder processes nested headers before ancestors.
-    // See loop-discovery.md for provenance and the compact ownership invariant.
-    for (std::size_t ordinal = order_.size(); ordinal != 0; --ordinal) {
-      const auto header = order_[ordinal - 1];
-      if (header.value >= graph_.NodeCount()) continue;
-      std::optional<LoopId> loop;
-      for (auto p = offsets_[header.value]; p < offsets_[header.value + 1]; ++p) {
-        const auto edge = predecessors_[p];
-        const auto source = graph_.Arc(edge).source;
-        if (!tree.Dominates({header.value}, {source.value})) continue;
-        if (!loop) {
-          if (result_.loops.empty()) {
-            // Acyclic methods never need contraction or a reverse walk.
-            sets_.resize(graph_.NodeCount());
-            ranks_.resize(graph_.NodeCount());
-            labels_.resize(graph_.NodeCount());
-            // Each arc can seed a backedge and a predecessor expansion.
-            Require(graph_.ArcCount() <= std::numeric_limits<std::size_t>::max()/2,
-                    Error::kResourceLimit);
-            pending_.resize(graph_.ArcCount()*2);
-          }
-          loop = LoopId{static_cast<std::uint32_t>(result_.loops.size())};
-          const auto& dominance = tree.nodes[header.value];
-          result_.loops.push_back({header, {}, dominance.begin, dominance.end});
-          sets_[loop->value] = *loop; labels_[loop->value] = *loop;
-          Require(!result_.owners[header.value], Error::kIrreducible);
-          result_.owners[header.value] = *loop;
-        }
-        result_.backedges[edge.value] = *loop;
-        // Each arc occurs exactly once in its target's predecessor slice.
-        --indegree_[header.value];
-        Push(source);
-      }
-      if (!loop) continue;
-      while (pending_count_ != 0) {
-        const auto block = pending_[--pending_count_];
-        Require(tree.Dominates({header.value}, {block.value}), Error::kIrreducible);
-        const auto owner = result_.owners[block.value];
-        if (!owner) {
-          result_.owners[block.value] = *loop;
-          Predecessors(block);
-        } else {
-          const auto outer = labels_[Root(*owner).value];
-          if (outer == *loop) continue;
-          Attach(outer, *loop);
-          Predecessors(result_.loops[outer.value].header);
-        }
-      }
-    }
-  }
   void ForwardOrder() {
     // Removing all and only dominance backedges must leave a DAG. Remaining
     // cycles are irreducible and cannot be given invented lexical loop owners.
@@ -252,11 +178,9 @@ class LoopBuilder {
   LoopForest result_;
   analysis::BlockId dominance_entry_;
   analysis::DominatorTree dominators_;
-  std::vector<std::uint32_t> offsets_, indegree_, ranks_, root_of_;
+  std::vector<std::uint32_t> offsets_, indegree_, root_of_;
   std::vector<ControlArcId> predecessors_;
-  std::vector<ControlNodeId> order_, pending_;
-  std::vector<LoopId> sets_, labels_;
-  std::size_t pending_count_ = 0;
+  std::vector<ControlNodeId> order_;
 };
 std::variant<LoopForest, LoopError> DiscoverLoopForest(
     ControlGraphView graph, std::span<const ControlNodeId> entries,
