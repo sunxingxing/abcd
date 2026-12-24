@@ -53,6 +53,10 @@ enum class Op {
   kAndNot,
   kOrNot,
   kXorNot,
+  kBroadcast,
+  kInsertLane,
+  kExtractLane,
+  kShiftLanes,
   kZip,
   kUnzip,
   kTranspose,
@@ -141,6 +145,7 @@ enum class LanePattern : std::uint8_t {
   kIndependent,
   kPairs,
   kReduction,
+  kTreeReduction,
   kWiden
 };
 enum class RegisterView : std::uint8_t {
@@ -232,6 +237,8 @@ struct Operation {
   std::uint8_t input_element_bits = 0;
   LanePattern lane_pattern = LanePattern::kIndependent;
   bool upper_half = false;
+  std::uint8_t source_lane = 0, destination_lane = 0;
+  bool round_shift = false, accumulate_shift = false, insert_shift = false;
   bool signal_all_nans = false;
   std::uint8_t source_bits = 0;      // Conversions retain both operand widths.
   std::uint8_t fractional_bits = 0;  // Zero denotes an unscaled integer.

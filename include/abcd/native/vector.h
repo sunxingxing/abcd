@@ -52,6 +52,49 @@ Vector MapLanes(Function apply, const Vector& first, const Other&... other) {
   });
 }
 
+template <unsigned Element, bool Unsigned = true, class Vector>
+std::uint64_t ReadLane(const Vector& source, unsigned index) {
+  return detail::ExtendLane<Element, Unsigned>(
+      detail::Lane<Element>(source, index));
+}
+template <unsigned Bits, unsigned Element, class Vector>
+void BroadcastLane(Vector& target, std::uint64_t value) {
+  target = detail::BuildLanes<Bits, Element, Vector>(
+      [&](unsigned) { return value; });
+}
+template <unsigned Element, class Vector>
+void InsertLane(Vector& target, unsigned index, std::uint64_t value) {
+  constexpr auto mask = detail::lane_mask<Element>;
+  const unsigned offset = index * Element % 64;
+  auto& word = target[index * Element / 64];
+  word = (word & ~(mask << offset)) | ((value & mask) << offset);
+}
+
+// Variable shifts interpret only the low byte of the shift operand.
+inline int SignedShiftCount(std::uint64_t value) {
+  return int(value & 127) - int(value & 128);
+}
+
+template <unsigned Element, bool Unsigned, bool Round>
+std::uint64_t ShiftLane(std::uint64_t value, int count) {
+  if (count >= 0) return unsigned(count) >= Element ? 0 : value << count;
+  const unsigned shift = 0u - unsigned(count);
+  const bool negative = !Unsigned && (value >> (Element - 1));
+  const auto fill = negative ? ~std::uint64_t{0} : 0;
+  if (shift > Element) return Round ? 0 : fill;
+  const auto base =
+      shift == Element ? fill : (value >> shift) | (fill << (Element - shift));
+  // The discarded top bit performs rounding without overflowing a full word.
+  return base + (Round ? ((value >> (shift - 1)) & 1) : 0);
+}
+
+template <unsigned Element>
+std::uint64_t ShiftInsert(std::uint64_t value, std::uint64_t old, int count) {
+  const auto replaced =
+      ShiftLane<Element, true, false>(detail::lane_mask<Element>, count);
+  return (old & ~replaced) | ShiftLane<Element, true, false>(value, count);
+}
+
 // Select a pair or a single lane from the concatenated active inputs.
 template <unsigned Bits, unsigned Element, class Vector>
 std::uint64_t JoinedLane(const Vector& left, const Vector& right,
@@ -73,6 +116,23 @@ Vector PairLanes(Function apply, const Vector& left, const Vector& right) {
     return apply(JoinedLane<Bits, Element>(left, right, 2 * i),
                  JoinedLane<Bits, Element>(left, right, 2 * i + 1));
   });
+}
+
+// Preserve pair grouping and left-to-right exception order. A linear fold
+// can choose a different NaN payload even for min/max operations.
+template <unsigned Bits, unsigned Element, class Function, class Vector>
+Vector TreeReduceLanes(Function apply, const Vector& source) {
+  static_assert(Bits / Element == 2 || Bits / Element == 4 ||
+                Bits / Element == 8);
+  std::uint64_t values[Bits / Element];
+  for (unsigned i = 0; i < Bits / Element; ++i)
+    values[i] = detail::Lane<Element>(source, i);
+  for (unsigned n = Bits / Element; n > 1; n /= 2)
+    for (unsigned i = 0; i < n / 2; ++i)
+      values[i] = apply(values[2 * i], values[2 * i + 1]);
+  Vector result{};
+  result[0] = values[0] & detail::lane_mask<Element>;
+  return result;
 }
 
 template <unsigned Bits, unsigned Input, unsigned Output, bool Unsigned,
@@ -101,11 +161,20 @@ Vector WidenLanes(Function apply, const Vector& left, const Vector& right,
   });
 }
 
+template <unsigned Input, bool Unsigned, bool Upper, class Vector>
+Vector WidenShift(const Vector& value, unsigned distance) {
+  return detail::BuildLanes<128, 2 * Input, Vector>([&](unsigned i) {
+    return ReadLane<Input, Unsigned>(value, i + (Upper ? 64 / Input : 0))
+           << distance;
+  });
+}
+
 enum class Narrowing { kTruncate, kSigned, kUnsigned, kSignedToUnsigned };
 
 // The caller commits this word to the selected register half. Compare
 // magnitudes in unsigned arithmetic even for the most negative input.
-template <unsigned Output, Narrowing Mode, class Vector, class OnSaturation>
+template <unsigned Output, Narrowing Mode, unsigned Shift = 0,
+          bool Round = false, class Vector, class OnSaturation>
 std::uint64_t NarrowLanes(const Vector& source, OnSaturation notify) {
   static_assert(Output == 8 || Output == 16 || Output == 32);
   constexpr unsigned input = 2 * Output;
@@ -117,6 +186,13 @@ std::uint64_t NarrowLanes(const Vector& source, OnSaturation notify) {
   std::uint64_t result = 0;
   for (unsigned i = 0; i < 64 / Output; ++i) {
     auto value = detail::Lane<input>(source, i);
+    if constexpr (Shift) {
+      static_assert(Shift <= Output);
+      constexpr bool logical =
+          Mode == Narrowing::kUnsigned || Mode == Narrowing::kTruncate;
+      value = ShiftLane<input, logical, Round>(value, -int(Shift)) &
+              detail::lane_mask<input>;
+    }
     if constexpr (Mode != Narrowing::kTruncate) {
       if (Mode != Narrowing::kUnsigned && (value >> (input - 1))) {
         const auto magnitude =
