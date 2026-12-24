@@ -14,17 +14,21 @@ enum class Transfer {
   kGuard,
   kElse,
   kRepeat,
+  kExitTest,
   kLoopEnd,
   kWhile,
   kBreak,
   kContinue
 };
 enum class LoopKind { kNone, kPostTest, kPreTest, kUnconditional };
+// A test either finishes the chain or decides one of the two outcomes.
+// The other edge evaluates the next instruction in the original order.
+enum class PredicateLink : unsigned char { kEnd, kToTarget, kToBody };
 struct LayoutPoint {
   std::size_t closes = 0;
   Transfer transfer = Transfer::kOriginal;
   LoopKind loop = LoopKind::kNone;
-  bool more_conditions = false;
+  PredicateLink link = PredicateLink::kEnd;
   bool label = false;
 };
 // Empty for straight-line functions. Input has passed DecodeFlow and ABI

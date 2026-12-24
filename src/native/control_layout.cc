@@ -20,6 +20,8 @@ struct Incoming {
 struct Boundary {
   Incoming sources;
   std::size_t latch = 0;
+  std::size_t test_end = 0;
+  bool multiple_backedges = false;
 };
 // A frame covers [start,end). The delimiter (else jump or loop latch)
 // belongs to the frame and cannot be swallowed by a nested region.
@@ -39,10 +41,37 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
     if (edges.empty()) edges.resize(graph.size());
     auto& target = edges[p.target];
     target.sources.Include({i, i});
-    if (p.target <= i) target.latch = i + 1;
+    if (p.target <= i) {
+      target.multiple_backedges = target.latch != 0;
+      target.latch = i + 1;
+    }
   }
   if (edges.empty()) return {};
   std::vector<LayoutPoint> layout(graph.size());
+  // A contiguous spine of pure tests can have two destinations: the
+  // instruction following the last test, or that test's taken target.
+  // Walk backwards once. An explicit entry splits the spine at that test.
+  auto forward = [&](std::size_t i) {
+    const auto& p = graph[i];
+    return p.operation && Branch(p.operation->op) &&
+           p.operation->op != Op::kBranch && p.target > i + 1;
+  };
+  for (std::size_t cursor = graph.size(); cursor;) {
+    const auto last = --cursor;
+    if (!forward(last)) continue;
+    while (cursor && edges[cursor].sources.first == SIZE_MAX &&
+           forward(cursor - 1)) {
+      const auto target = graph[cursor - 1].target;
+      if (target != last + 1 && target != graph[last].target) break;
+      layout[--cursor].link = target == last + 1 ? PredicateLink::kToBody
+                                                 : PredicateLink::kToTarget;
+    }
+    edges[cursor].test_end = last;
+  }
+  auto last_test = [&](std::size_t i) {
+    return std::max(i, edges[i].test_end);
+  };
+  auto destination = [&](std::size_t i) { return graph[last_test(i)].target; };
   std::vector<Region> stack;
   // Each explicit incoming edge contributes to its innermost interval.
   // Propagate extremes to the parent even when the child was rejected.
@@ -55,12 +84,21 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
           auto& header = layout[region.start];
           const auto& head = graph[region.start];
           if (graph[i - 1].operation->op != Op::kBranch) {
-            header.loop = LoopKind::kPostTest;
-            layout[i - 1].transfer = Transfer::kRepeat;
+            // An early backedge bypasses the latch. Make the final test
+            // explicit when no other branch needs to enter that test.
+            if (edges[region.start].multiple_backedges &&
+                edges[i - 1].sources.first == SIZE_MAX) {
+              header.loop = LoopKind::kUnconditional;
+              layout[i - 1].transfer = Transfer::kExitTest;
+            } else {
+              header.loop = LoopKind::kPostTest;
+              layout[i - 1].transfer = Transfer::kRepeat;
+            }
           } else {
             layout[i - 1].transfer = Transfer::kLoopEnd;
             if (Branch(head.operation->op) &&
-                head.operation->op != Op::kBranch && head.target == i) {
+                head.operation->op != Op::kBranch &&
+                destination(region.start) == i) {
               header.loop = LoopKind::kPreTest;
               header.transfer = Transfer::kWhile;
             } else {
@@ -69,9 +107,9 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
           }
         }
       } else {
-        const auto split = graph[region.start].target;
+        const auto split = destination(region.start);
         if (region.valid &&
-            region.arm.Inside(split == i ? region.start + 1 : split, i)) {
+            region.arm.Inside(split == i ? region.start : split, i)) {
           layout[region.start].transfer = Transfer::kGuard;
           if (split != i) layout[split - 1].transfer = Transfer::kElse;
           ++layout[i].closes;
@@ -94,34 +132,35 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
       auto& top = stack.back();
       top.entries.Include(incoming);
       if (!top.loop && i == top.delimiter) {
-        top.valid = top.arm.Inside(top.start + 1, i);
+        top.valid = top.arm.Inside(top.start, i);
         top.arm = {};
         top.delimiter = top.end;
       }
       // The header admits outside entries. For else, the only explicit
       // predecessor of its first instruction was checked at discovery.
-      if (i != top.start && (top.loop || i != graph[top.start].target))
+      if (i != top.start && (top.loop || i != destination(top.start)))
         top.arm.Include(incoming);
     }
-    const auto& p = graph[i];
-    if (!p.operation || !Branch(p.operation->op) ||
-        p.operation->op == Op::kBranch || p.target <= i + 1 || p.target > limit)
-      continue;
-    const auto split = p.target;
+    if (!forward(i)) continue;
+    const auto start = i;
+    // No interior test can be an entry, a delimiter or a backward latch.
+    i = last_test(start);
+    const auto split = graph[i].target;
+    if (split > limit) continue;
     const auto& jump = graph[split - 1];
     const auto sources = edges[split].sources;
     if (jump.operation && jump.operation->op == Op::kBranch &&
         jump.target > split && jump.target <= limit &&
-        edges[split - 1].sources.first == SIZE_MAX && sources.first == i &&
-        sources.last == i)
-      stack.push_back({i, jump.target, split - 1, false});
+        edges[split - 1].sources.first == SIZE_MAX &&
+        sources.Inside(start, i + 1))
+      stack.push_back({start, jump.target, split - 1, false});
     else
-      stack.push_back({i, split, split, false});
+      stack.push_back({start, split, split, false});
   }
   // Only the nearest enclosing loop can own an unlabelled transfer.
   // A post-test continue executes the latch predicate, not the header.
   std::vector<std::size_t> loops;
-  for (std::size_t i = 0; i < graph.size(); ++i) {
+  for (std::size_t i = 0; i < graph.size(); i = last_test(i) + 1) {
     if (!loops.empty() && edges[loops.back()].latch == i) loops.pop_back();
     if (layout[i].loop != LoopKind::kNone) loops.push_back(i);
     const auto& p = graph[i];
@@ -132,40 +171,31 @@ std::vector<LayoutPoint> PlanControl(std::span<const Point> graph) {
     const auto end = edges[head].latch;
     const auto restart =
         layout[head].loop == LoopKind::kPostTest ? end - 1 : head;
-    if (p.target == end)
+    if (destination(i) == end)
       layout[i].transfer = Transfer::kBreak;
-    else if (p.target == restart)
+    else if (destination(i) == restart)
       layout[i].transfer = Transfer::kContinue;
   }
-  // Combine adjacent tests only when the next predicate is reached
-  // exclusively through fallthrough. No flag writer can intervene.
-  for (std::size_t i = 1; i < graph.size(); ++i) {
-    auto& prev = layout[i - 1];
-    const auto& next = layout[i];
-    if (next.loop != LoopKind::kNone || next.closes ||
-        edges[i].sources.first != SIZE_MAX ||
-        graph[i - 1].target != graph[i].target)
-      continue;
-    if (prev.transfer == Transfer::kGuard &&
-        next.transfer == Transfer::kGuard) {
-      prev.more_conditions = true;
-      --layout[graph[i].target].closes;
-    } else if ((prev.transfer == Transfer::kWhile ||
-                prev.transfer == Transfer::kBreak ||
-                prev.transfer == Transfer::kContinue) &&
-               next.transfer == (prev.transfer == Transfer::kWhile
-                                     ? Transfer::kBreak
-                                     : prev.transfer) &&
-               graph[i - 1].operation->op != Op::kBranch &&
-               graph[i].operation->op != Op::kBranch) {
-      prev.more_conditions = true;
-    }
-  }
+  // Commit only groups owned by a proven region or loop transfer. For
+  // rejected groups the original branches and their labels remain intact.
   for (std::size_t i = 0; i < graph.size(); ++i) {
-    const auto& p = graph[i];
-    if (p.operation && Branch(p.operation->op) && p.target != i + 1 &&
-        layout[i].transfer == Transfer::kOriginal)
-      layout[p.target].label = true;
+    auto& step = layout[i];
+    if (step.transfer == Transfer::kOriginal) {
+      step.link = PredicateLink::kEnd;
+      const auto& p = graph[i];
+      if (p.operation && Branch(p.operation->op) && p.target != i + 1)
+        layout[p.target].label = true;
+      continue;
+    }
+    // Adjacent continues may also share a backwards target.
+    if (step.transfer == Transfer::kContinue && i && !step.closes &&
+        step.loop == LoopKind::kNone && edges[i].sources.first == SIZE_MAX &&
+        layout[i - 1].transfer == Transfer::kContinue &&
+        graph[i - 1].target == graph[i].target &&
+        graph[i - 1].operation->op != Op::kBranch &&
+        graph[i].operation->op != Op::kBranch)
+      layout[i - 1].link = PredicateLink::kToTarget;
+    i = last_test(i);
   }
   return layout;
 }
