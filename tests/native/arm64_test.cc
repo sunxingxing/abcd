@@ -261,6 +261,20 @@ void TestRegisterExitEdges() {
       CHECK(target == 64);
     }
   }
+  // Both branch outcomes enter the overwrite. There is no longer a
+  // direct contribution of 64 to the call, even through a loop backedge.
+  points[1].target = 2;
+  for (auto target : {2u, 4u}) {
+    points[3].operation = native::Operation{Op::kZero, 64};
+    points[3].target = target;
+    auto facts =
+        native::ProveRegisterReads(flow, roles, native::CallDomain{0, true});
+    CHECK(facts.At(4, native::RegisterFacts::Purpose::kCallTarget) == 128);
+    points[2].operation->op = Op::kNop;
+    facts = native::ProveRegisterReads(flow, roles, native::CallDomain{0, true});
+    CHECK(facts.At(4, native::RegisterFacts::Purpose::kCallTarget) == 64);
+    points[2].operation->op = Op::kConstant;
+  }
 }
 
 void TestPermutationShape() {
