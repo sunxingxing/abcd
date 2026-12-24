@@ -280,9 +280,59 @@ def execute():
         for op in ("ldp","stp"):
             for address in ("[x3]", "[x3,#8]!", "[x3],#-8"):
                 bodies.append(f"{op} {reg}0,{reg}1,{address}")
+    # Isolate one instruction per symbol. Initialization belongs to the
+    # harness so the assembler word can be linked to its execution evidence.
+    for reg in ("w", "x"):
+        for op in ("ldnp", "stnp", "ldxp", "ldaxp"):
+            bodies.append(f"{op} {reg}0,{reg}1,[x3]")
+    for address in ("[x3]", "[x3,#8]!", "[x3],#8"):
+        bodies.append(f"ldpsw x0,x1,{address}")
+    for op in ("ldrb w0", "strb w0", "ldrsb w0", "ldrsb x0"):
+        bodies.append(f"{op},[x3,x2]")
+    for suffix, reg in (("b","w"), ("h","w"), ("","w"), ("","x")):
+        for op in ("ldxr","ldaxr"):
+            bodies.append(f"{op}{suffix} {reg}0,[x3]")
+    unprivileged = len(bodies)
+    for suffix, reg in (("b","w"), ("h","w"), ("","w"), ("","x")):
+        for op in ("ldtr","sttr"):
+            bodies.append(f"{op}{suffix} {reg}0,[x3,#1]")
+    for suffix, reg in (("b","w"), ("b","x"), ("h","w"), ("h","x"), ("w","x")):
+        bodies.append(f"ldtrs{suffix} {reg}0,[x3,#7]")
+    cleared = len(bodies)
+    for reg in ("w", "x"):
+        for op in ("stxp", "stlxp"):
+            bodies.append(f"{op} w2,{reg}0,{reg}1,[x3]")
+    for suffix, reg in (("b","w"), ("h","w"), ("","w"), ("","x")):
+        for op in ("stxr", "stlxr"):
+            bodies.append(f"{op}{suffix} w2,{reg}0,[x3]")
+    lse_start = len(bodies)
+    for suffix, reg in (("b","w"), ("h","w"), ("","w"), ("","x")):
+        for mode in ("","a","l","al"):
+            for name, _ in actions:
+                # Memory starts with X1. CAS uses the same word for a match,
+                # and X0 for a mismatch. Other operations must change memory
+                # or the destination even when the old word equals X1.
+                dest = 1 if name == "cas" else 2
+                bodies.append(f"{name}{mode}{suffix} {reg}0,{reg}{dest},[x3]")
+                if name == "cas":
+                    bodies.append(f"{name}{mode}{suffix} {reg}1,{reg}0,[x3]")
+    pair_start = len(bodies)
+    match = {}
+    for reg in ("w", "x"):
+        for mode in ("","a","l","al"):
+            bodies.append(f"casp{mode} {reg}0,{reg}1,{reg}8,{reg}9,[x3]")
+            match[len(bodies)] = 4 if reg == "w" else 8
+            bodies.append(bodies[-1])
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
     cli.assemble("memory", program,"armv8.5-a+fp16")
     rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse+sb+fp16")
+    off = cli.export("memory.o", "memory-no-lse", 3, profile="arm64+lor+rcpc2+sb+fp16")
+    for row in rows[unprivileged:cleared]:
+        text = (root/"memory-out"/row["source"]).read_text()
+        assert "_unprivileged_le<" in text and ", false, true)" in text, text
+    assert len(off) == len(bodies)
+    for body, row in zip(bodies[lse_start:], off[lse_start:]):
+        assert row.get("refused") == "requires_lse", (body, row)
     def slot(offset, bits, stores=1):
         return dict(entry_sp_offset=offset, bits=bits, stores=stores, loads=1)
     def check_slots(i, expected):
@@ -325,6 +375,12 @@ def execute():
     setup = [".text", ".global _start", "_start:", "adr x20,results", "mov x21,sp"]
     for i in range(len(bodies)):
         seed = ["mvn x2,x0", "stp x1,x2,[x3]", "mov x2,#1"] if i >= isolated else []
+        if cleared <= i < lse_start:
+            seed.extend(["clrex", "mov x2,#0"])
+        if i >= pair_start:
+            seed.extend(["mov x8,#0", "mov x9,#0"])
+        if i in match:
+            seed.append("stp w0,w1,[x3]" if match[i] == 4 else "stp x0,x1,[x3]")
         setup.extend(["ldr x0,=0xabcd1234cafe8123", "ldr x1,=0x0123456789abcdef",
                       "mov x19,#19", "mov x29,#29", "mov x2,#0", "add x3,x20,#48", "mov x4,x3", *seed, f"bl memory{i}",
                       "cmp sp,x21", "b.ne fail", "cmp x19,#19", "b.ne fail",
@@ -363,7 +419,8 @@ int main(){
     if(check.sp!=128 || check.x0!=expected || check.accesses!=4) return 1;
 """
     for i,row in enumerate(rows):
-        code += "  compare(" + row["id"] + (", true" if i >= isolated else "") + ");\n"
+        args = f", true, {match.get(i,0)}, {int(cleared <= i < lse_start)}" if i >= isolated else ""
+        code += "  compare(" + row["id"] + args + ");\n"
     # Inject synchronous faults in the test memory interface. No guest code
     # is executed for these cases; check the recovered effect ordering.
     code += """
@@ -375,6 +432,14 @@ int main(){
         std::abort();
     };
     if(trap(function_3,0).sp!=128 || trap(function_3,1).sp!=112) return 8;
+    for (Procedure run : {function_""" + str(unprivileged) + """, function_""" + str(unprivileged+1) + """}) {
+        RegisterState denied;
+        denied.deny_unprivileged=true;
+        try {run(denied); return 13;} catch(int error) {
+            if(error!=2 || denied.x0!=RegisterState{}.x0 || denied.memory[17]!=0 ||
+               denied.accesses) return 14;
+        }
+    }
     auto partial=trap(function_1,1);
     if(partial.sp!=128 || partial.memory[112]!=0x23 || partial.memory[120]!=0) return 2;
     auto load=trap(function_1,3);
@@ -406,7 +471,7 @@ int main(){
     for i, body in enumerate(bodies):
         region = slice(i*80, (i+1)*80)
         assert expected[region] == actual[region], body
-    cli.record_differential("memory.o", rows, None, 1)
+    cli.record_differential("memory.o", rows, off, 1)
     print("Memory differential:", len(bodies), "functions")
     cases = {
         "overlap_second": ".inst 0xc8210400",

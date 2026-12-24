@@ -25,6 +25,15 @@ HINT = dict(decode="native_arm64_test", lift="native_memory_execution_test",
             effects="common_effects_test", output="native_memory_execution_test",
             negative="native_arm64_test")
 EVIDENCE = {"DGH_HI_hints": HINT, "CSDB_HI_hints": HINT}
+# The decoder test exercises all imm9 values, both base roles, the
+# neighboring reserved slots and the normal/fault access request. User-mode
+# execution alone cannot prove the effective privilege of a system access.
+for form in ("LDTRB_32", "LDTRH_32", "LDTRSB_32", "LDTRSB_64",
+             "LDTRSH_32", "LDTRSH_64", "LDTRSW_64", "LDTR_32", "LDTR_64",
+             "STTRB_32", "STTRH_32", "STTR_32", "STTR_64"):
+    EVIDENCE[form + "_ldst_unpriv"] = dict(
+        decode="native_arm64_test", negative="native_arm64_test",
+        effects="native_arm64_test")
 
 
 def require(condition, detail):

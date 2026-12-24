@@ -26,13 +26,15 @@ constexpr std::uint32_t kRt = 7;
 constexpr std::uint32_t kSimd = 1U << 26;
 constexpr std::uint32_t kUnprivileged = 1U << 11;
 
-bool Accepts(const Form& form, std::uint32_t word, std::int64_t displacement) {
+bool Accepts(const Form& form, std::uint32_t word, std::int64_t displacement,
+             bool unprivileged = false) {
   const auto decoded = abcd::arm64::Baseline(word, 0x1000);
   if (!std::holds_alternative<abcd::native::Operation>(decoded)) {
     return false;
   }
   const auto& operation = std::get<abcd::native::Operation>(decoded);
   return operation.GeneralData() == !(word & kSimd) && !operation.memory.sign &&
+         operation.memory.unprivileged_request == unprivileged &&
          !operation.memory.stack && !operation.memory.pair &&
          !operation.memory.Writeback() && operation.memory.bits == form.bits &&
          operation.op == ((word & (1u << 22)) ? abcd::native::Op::kLoad
@@ -87,14 +89,14 @@ int main() {
       const auto immediate = static_cast<std::uint32_t>(offset) & 0x1ffU;
       const auto word = form.unscaled | (immediate << 12) | (kRn << 5) | kRt;
       if (!Accepts(form, word, offset) ||
-          !Accepts(form, word | kSimd, offset)) {
+          !Accepts(form, word | kSimd, offset) ||
+          !Accepts(form, word | kUnprivileged, offset, true) ||
+          !Rejects(word | kSimd | kUnprivileged)) {
         return 2;
       }
     }
     const auto registers = (kRn << 5) | kRt;
-    if (!Accepts(form, form.scaled | registers | kSimd, 0) ||
-        !Rejects(form.unscaled | registers | kSimd | kUnprivileged) ||
-        !Rejects(form.unscaled | registers | kUnprivileged)) {
+    if (!Accepts(form, form.scaled | registers | kSimd, 0)) {
       return 3;
     }
   }

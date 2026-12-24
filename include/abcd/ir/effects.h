@@ -45,6 +45,8 @@ struct MemoryEffect {
   bool conditional = false;
   bool atomic_update = false;
   bool exclusive = false;
+  // The target execution context determines the effective access privilege.
+  bool unprivileged_request = false;
 
   constexpr bool Reads() const { return reads != Storage::kNone; }
   constexpr bool Writes() const { return writes != Storage::kNone; }

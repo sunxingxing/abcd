@@ -880,6 +880,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (access.Writeback()) result += "\n  " + base + " = " + adjusted + ";";
     return result;
   }
+  if (memory.unprivileged_request) call += "_unprivileged";
   if (memory.exclusive) call += "_exclusive";
   if (access.pair) call += "_pair";
   if (access.non_temporal) call += "_non_temporal";

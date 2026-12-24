@@ -155,6 +155,22 @@ def compare_integer_execution():
     # Compare X0, X1 (including upper zeros of W writes) and all outgoing flags.
     forms = []
     for reg, bits in (("w", 32), ("x", 64)):
+        for op in ("add", "adds", "sub", "subs", "and", "ands", "bic", "bics",
+                   "orr", "orn", "eor", "eon"):
+            shifts = ("lsl", "lsr", "asr")
+            if not op.startswith(("add", "sub")):
+                shifts += ("ror",)
+            for shift in shifts:
+                for distance in (1, bits - 1):
+                    forms.append(f"{op} {reg}0,{reg}0,{reg}1,{shift} #{distance}")
+        for op in ("and", "ands", "orr", "eor"):
+            for mask in (0xff, 0x80000001 if bits == 32 else 0x8000000000000001):
+                forms.append(f"{op} {reg}0,{reg}0,#{mask}")
+        for op in ("movz", "movn", "movk"):
+            for shift in range(0, bits, 16):
+                forms.append(f"{op} {reg}0,#0x8123,lsl #{shift}")
+        for op in ("madd", "msub"):
+            forms.append(f"{op} {reg}0,{reg}0,{reg}1,{reg}0")
         for op in ("adc", "adcs", "sbc", "sbcs"):
             forms.extend([f"{op} {reg}0,{reg}0,{reg}1", f"{op} {reg}zr,{reg}0,{reg}1"])
             forms.extend([f"{op} {reg}0,{reg}zr,{reg}0", f"{op} {reg}0,{reg}0,{reg}zr",
@@ -567,6 +583,10 @@ template<unsigned bytes,class T> T reverse_groups(T x){
 template<class T> T byteswap(T x){return reverse_groups<sizeof(T)>(x);}
 template<class T> T reverse_bytes_per_16(T x){return reverse_groups<2>(x);}
 template<class T> T reverse_bytes_per_32(T x){return reverse_groups<4>(x);}
+template<class T> T lsl(T x,unsigned n){return x<<n;}
+template<class T> T lsr(T x,unsigned n){return x>>n;}
+template<class T> T asr(T x,unsigned n){return signed_value(x)>>n;}
+template<class T> T ror(T x,unsigned n){return std::rotr(x,int(n));}
 template<class T> T asr_masked(T x,T n){return signed_value(x)>>(n%(sizeof(T)*8));}
 template<class T> T ror_masked(T x,T n){return std::rotr(x,int(n%(sizeof(T)*8)));}
 template<class T> T unsigned_multiply_high(T a,T b){
@@ -610,6 +630,9 @@ template<class T> T add_carry_flags(RegisterState& s,T a,T b,bool carry){
     s.c=partial<a || result<partial;
     s.v=signed_value(T(~(a^b)&(a^result)))<0;
     return result;
+}
+template<class T> void logical_flags(RegisterState& s,T x){
+    s.n=signed_value(x)<0; s.z=x==0; s.c=s.v=false;
 }
 template<class T> void add_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,b,false);}
 template<class T> void sub_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,T(~b),true);}

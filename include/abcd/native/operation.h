@@ -268,6 +268,8 @@ struct MemoryAccess {
   bool pair = false;
   bool non_temporal = false;
   bool exclusive = false;
+  // The target execution context determines the effective access privilege.
+  bool unprivileged_request = false;
   std::uint8_t status =
       0;  // Conditional store result, independent of the data width.
   std::uint8_t second = 0;  // Second transfer register in address order.
@@ -302,6 +304,7 @@ struct Operation {
     effect.sequence = TransferSequence();
     effect.order = memory.order;
     effect.exclusive = memory.exclusive;
+    effect.unprivileged_request = memory.unprivileged_request;
     effect.atomic_update = op == Op::kAtomic;
     effect.conditional =
         ConditionalStore() || (effect.atomic_update &&

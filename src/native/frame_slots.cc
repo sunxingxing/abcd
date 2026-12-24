@@ -28,7 +28,8 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
       const auto& access = op.memory;
       if (use.range.begin != range.begin || use.range.end != range.end ||
           !op.GeneralData() || access.pair || access.exclusive ||
-          access.order != MemoryOrder::kPlain || op.dst == roles.link ||
+          access.unprivileged_request || access.order != MemoryOrder::kPlain ||
+          op.dst == roles.link ||
           (op.dst >= roles.first_preserved && op.dst <= roles.last_preserved) ||
           (op.op != Op::kLoad && op.op != Op::kStore))
         valid = false;
