@@ -419,6 +419,13 @@ struct Operation {
     return op == Op::kSetStack || (AccessesMemory() && !memory.stack &&
                                    memory.mode != AddressMode::kLiteral);
   }
+  // The CRC seed and result are 32-bit even when the data operand
+  // consumes a full 64-bit register. Subword data uses a 32-bit container.
+  unsigned RightRegisterBits() const {
+    return (op == Op::kCrc32 || op == Op::kCrc32Castagnoli) && source_bits == 64
+               ? 64u
+               : bits;
+  }
   bool GeneralData() const { return data_view == RegisterView::kGeneral; }
   // A complete machine word is copied without conversion. Vector lane
   // selection is resolved separately by the register location index.
@@ -527,6 +534,26 @@ struct NativePhase {
       case Op::kAndNot:
       case Op::kOrNot:
       case Op::kXorNot:
+      case Op::kSignedMultiplyHigh:
+      case Op::kUnsignedMultiplyHigh:
+      // Native integer division here has defined zero and overflow results.
+      case Op::kSDiv:
+      case Op::kUDiv:
+      case Op::kCrc32:
+      case Op::kCrc32Castagnoli:
+      case Op::kClz:
+      case Op::kCtz:
+      case Op::kCountLeadingSign:
+      case Op::kPopcount:
+      case Op::kAbs:
+      case Op::kRev:
+      case Op::kReverse16:
+      case Op::kReverse32:
+      case Op::kRbit:
+      case Op::kMaxSigned:
+      case Op::kMaxUnsigned:
+      case Op::kMinSigned:
+      case Op::kMinUnsigned:
       case Op::kMultiply:
       case Op::kMultiplyAdd:
       case Op::kMultiplySub:

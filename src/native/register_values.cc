@@ -203,34 +203,10 @@ struct RegisterProjection {
 
 std::optional<ScalarTransfer> LocalInputs(const Operation& op,
                                           const RegisterRoles& roles) {
-  // Projection requires a complete input list and a register-only result.
-  switch (op.op) {
-    case Op::kInsert:
-    case Op::kSignedField:
-    case Op::kUnsignedField:
-    case Op::kMergeField:
-    case Op::kExtractPair:
-    case Op::kMultiplyAdd:
-    case Op::kMultiplySub:
-    case Op::kConstant:
-    case Op::kAdd:
-    case Op::kSub:
-    case Op::kOr:
-    case Op::kAnd:
-    case Op::kXor:
-    case Op::kAndNot:
-    case Op::kOrNot:
-    case Op::kXorNot:
-    case Op::kLsl:
-    case Op::kLsr:
-    case Op::kAsr:
-    case Op::kRor:
-      break;
-    default:
-      return {};
-  }
-  if (op.dst >= roles.size || op.dst == roles.zero || op.flags ||
-      ProjectEffects(op).abrupt != ir::Completion::kImpossible)
+  // Describe owns the complete logical operand list. Effects independently
+  // exclude observable transfers, including flag writes and possible faults.
+  if (op.dst >= roles.size || op.dst == roles.zero ||
+      ProjectEffects(op).Observable())
     return {};
   return ScalarTransfer::Describe(op, roles);
 }
@@ -1046,7 +1022,9 @@ unsigned InputWidth(const Operation& op, unsigned index) {
         op.field.source + op.field.width <= 32)
       return 32;
   }
-  if (index == 1 && op.right_extension.width) return op.right_extension.width;
+  if (index == 1)
+    return op.right_extension.width ? op.right_extension.width
+                                    : op.RightRegisterBits();
   return op.bits;
 }
 
@@ -1191,12 +1169,35 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   ScalarPlan result;
   auto& plan = result.bindings;
   std::uint32_t overwritten = 0, read = 0, wide = 0;
+  // Every effect boundary observes the complete register file. Bind only
+  // inside the proven scalar run, starting at its first private definition.
+  std::size_t end = graph.size() - 1, first_local = end;
+  auto bind_run = [&] {
+    if (first_local == end) return;
+    std::array<std::uint32_t, 32> current{};
+    for (auto i = first_local; i < end; ++i) {
+      const auto& op = *graph[i].operation;
+      if (op.op == Op::kNop) continue;
+      BindInputs(plan[i], op, roles, [&](unsigned reg) { return current[reg]; });
+      current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
+    }
+  };
   bool pure = true;
+  unsigned result_bits = 0;
   for (auto i = graph.size() - 1; i-- > 0;) {
     if (!graph[i].operation || graph[i].leader) return {};
     const auto& op = *graph[i].operation;
+    if (op.op == Op::kNop) continue;
     const auto inputs = LocalInputs(op, roles);
-    if (!inputs) return {};
+    if (!inputs) {
+      if (Branch(op.op) || op.op == Op::kReturn) return {};
+      bind_run();
+      first_local = end = i;
+      overwritten = read = wide = 0;
+      pure = false;
+      continue;
+    }
+    if (!result_bits) result_bits = op.bits;
     const auto bit = std::uint32_t{1} << op.dst;
     // Only the final result and proven live intermediates may be written.
     // An unused overwrite would leave a register write in a pure body.
@@ -1204,6 +1205,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       pure = false;
     if (overwritten & read & bit) {
       if (plan.empty()) plan.resize(graph.size());
+      first_local = i;
       plan[i].local = true;
     }
     overwritten |= bit;
@@ -1218,16 +1220,9 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (InputWidth(op, j) > 32) wide |= source;
     }
   }
-  if (pure && !(read & ~convention.inputs))
-    result.interface_facts = {read, wide, convention.result,
-                              graph[graph.size() - 2].operation->bits};
-  if (plan.empty()) return result;
-  std::array<std::uint32_t, 32> current{};
-  for (std::size_t i = 0; i + 1 < graph.size(); ++i) {
-    const auto& op = *graph[i].operation;
-    BindInputs(plan[i], op, roles, [&](unsigned reg) { return current[reg]; });
-    current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
-  }
+  bind_run();
+  if (pure && result_bits && !(read & ~convention.inputs))
+    result.interface_facts = {read, wide, convention.result, result_bits};
   return result;
 }
 

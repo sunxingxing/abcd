@@ -1101,36 +1101,34 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     return "evaluate_flags<" + to_string(o.field.width) + ">(s, " +
            Reg(o.left, 32) + ");";
   auto operand = [&](unsigned id, native::Extension extension,
-                     std::uint32_t definition) {
+                     std::uint32_t definition, unsigned bits) {
     string value;
-    if (extension.sign && extension.width && extension.width < o.bits) {
+    if (extension.sign && extension.width && extension.width < bits) {
       value = definition ? "value" + to_string(definition)
                          : ScalarStorage(&function.layout.scalars, id);
     } else if (definition) {
       value = "value" + to_string(definition);
-      if (function.graph[definition - 1].operation->bits != o.bits)
-        value = (o.bits == 32 ? "u32(" : "u64(") + value + ")";
+      if (function.graph[definition - 1].operation->bits != bits)
+        value = (bits == 32 ? "u32(" : "u64(") + value + ")";
     } else if (scalar.result_bits && o.op != Op::kConstant) {
-      value = ScalarRead(function.layout.scalars, id, o.bits);
+      value = ScalarRead(function.layout.scalars, id, bits);
     } else {
-      value = Reg(id, o.bits);
+      value = Reg(id, bits);
     }
     if (!extension.width) return value;
-    return Transfer(o.bits, {0, 0, extension.width}, extension.sign,
+    return Transfer(bits, {0, 0, extension.width}, extension.sign,
                     std::move(value));
   };
   const auto left = o.op == Op::kStackAddress
                         ? (o.bits == 32 ? "u32(s.sp)" : "s.sp")
                         : operand(o.op == Op::kInsert ? o.dst : o.left,
-                                  o.left_extension, binding.left);
-  auto right = o.op == Op::kMergeField ? operand(o.dst, {}, binding.right)
+                                  o.left_extension, binding.left, o.bits);
+  auto right = o.op == Op::kMergeField ? operand(o.dst, {}, binding.right, o.bits)
                : o.op == Op::kExtractPair && !o.value
-                   ? operand(o.right, {}, binding.left)
+                   ? operand(o.right, {}, binding.left, o.bits)
                : o.immediate ? Constant(o.value, o.bits)
-               : (o.op == Op::kCrc32 || o.op == Op::kCrc32Castagnoli) &&
-                       o.source_bits == 64
-                   ? Reg(o.right, 64)
-                   : operand(o.right, o.right_extension, binding.right);
+               : operand(o.right, o.right_extension, binding.right,
+                         o.RightRegisterBits());
   if (o.right_extension.width && o.distance) {
     right = "(" + right + " << " + to_string(o.distance) + ")";
   } else if (!o.immediate && o.distance && o.op != Op::kInsert &&
@@ -1155,7 +1153,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
            (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   }
   const auto accumulator = o.op == Op::kMultiplyAdd || o.op == Op::kMultiplySub
-                               ? operand(o.extra, {}, binding.accumulator)
+                               ? operand(o.extra, {}, binding.accumulator, o.bits)
                                : string{};
   auto value = Expression(o, left, right, accumulator);
   if (value.empty()) return {};
