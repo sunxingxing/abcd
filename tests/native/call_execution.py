@@ -910,7 +910,9 @@ struct RegisterState {
     bool z=false;
     const Unwind* original=nullptr;
     template<unsigned bits> void store_le(u64 address,u64 value,bool stack,bool tag) {
-        assert(bits==64 && stack);
+        assert(bits==64);
+        if (step==2 && FP && EXPECTED==88) assert(!stack && tag && address==120);
+        else assert(stack);
         if (!step) {
             assert(address==(FP ? 96 : 112) && tag && value==55);
             slot=value;
@@ -919,7 +921,7 @@ struct RegisterState {
             assert(address==104 && value==88 && !tag);
             fp_slot=value;
         } else {
-            assert(step==2 && address==120 && tag==bool(INDEXED));
+            assert(step==2 && address==120 && tag==bool(INDEXED || !stack));
             if (value==99) { assert(SAVES && !saves); ++saves; return; }
             assert(value==EXPECTED && saves==SAVES);
             if(mode==4) throw Fault{};
@@ -935,6 +937,10 @@ struct RegisterState {
         return {{slot,99}};
     }
     template<unsigned bits> u64 load_le(u64 address,bool stack,bool tag) {
+        if (step==2 && !stack) {
+            assert(bits==64 && FP && address==104 && tag);
+            return fp_slot;
+        }
         if (step==2 && stack) {
             assert(bits==64 && !FP && tag==bool(READ_INDEXED));
             if (saves) { assert(address==120); return 99; }
@@ -1078,6 +1084,30 @@ int main() {
     indirect = framed.replace("bl worker","adr x9,worker\nblr x9").replace("12,4,28,0","16,4,32,0")
     export("sealed_frame",indirect)
     # The two calls use SP rules. Only the shared landing requires X29.
+    # Access saved X29 through a proven frame base. A general-base memory
+    # access retains its tag check even when it aliases a private slot.
+    by_frame = (framed.replace(".cfi_def_cfa 29,16",".cfi_def_cfa 31,32")
+                .replace("add x2,x0,x1","ldur x2,[x29,#-8]")
+                .replace("str x2,[sp,#24]","str x2,[x29,#8]"))
+    for name,source,link in [
+            ("frame_base",by_frame,"40"),
+            ("frame_index",by_frame.replace("ldur x2,[x29,#-8]",
+                                            "mov x2,#-8\nldr x2,[x29,x2]"),"44")]:
+        entries,code = export(name,source)
+        execute(entries,code,link,expected="88ull",fp=True)
+    for name,old,new in [
+            ("frame_missing_origin","add x29,sp,#16","mov x29,#112"),
+            ("frame_unknown_slot","ldur x2,[x29,#-8]","ldr x2,[x29]"),
+            ("frame_unknown_index","ldur x2,[x29,#-8]","ldr x2,[x29,x1]"),
+            ("frame_escape_store","str x2,[x29,#8]","str x2,[x29,#16]"),
+            ("frame_writeback","str x2,[x29,#8]","str x2,[x29,#8]!"),
+            ("frame_clobber","str x2,[x29,#8]","stur x2,[x29,#-16]")]:
+        export(name,by_frame.replace(old,new),"unmodeled_exception_cleanup",12)
+    shared_frame = by_frame.replace("bl worker","bl worker\nnop\nbl worker").replace(
+        "12,4,28,0","12,12,36,0")
+    export("shared_frame_load",shared_frame)
+    export("diverging_frame_load",shared_frame.replace("nop","mov x29,sp"),
+           "unmodeled_exception_cleanup",12)
     # The first callee preserves the origin, but an intervening write
     # must withdraw the shared proof even when both call rows are valid.
     multi = (framed.replace(".cfi_def_cfa 29,16",".cfi_def_cfa 31,32")

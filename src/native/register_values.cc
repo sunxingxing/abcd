@@ -181,6 +181,7 @@ struct RegisterProjection {
   std::span<const std::size_t> calls;
   bool unwind_frame;
   bool track_bases;
+  bool cleanup = false;
 };
 
 // Slice all requested reads together once local edges are sealed. A call
@@ -355,8 +356,8 @@ class RegisterValues {
       const bool indirect = flow_.track_bases && ReadsBase(op);
       if (indirect)
         reads_.push_back({i, ReadValue(block, op.left), Purpose::kFrameBase});
-      if ((op.memory.stack || indirect) && op.memory.Indexed() &&
-          op.right != roles_.zero)
+      if ((op.memory.stack || indirect || flow_.cleanup) &&
+          op.memory.Indexed() && op.right != roles_.zero)
         reads_.push_back({i, ReadValue(block, op.right), Purpose::kStackIndex});
       if (calls_ && op.register_target && op.op == Op::kCall &&
           op.left < roles_.size && op.left != roles_.zero)
@@ -794,9 +795,14 @@ RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
 RegisterFacts ProveCleanupReads(const CleanupPath& path,
                                 const RegisterRoles& roles) {
   if (!path.stack_indices || !roles.Valid() || roles.size > 32) return {};
-  return RegisterValues(
-             {path.graph, path.leaders, path.stack_indices, {}, false, false},
-             roles, {})
+  return RegisterValues({path.graph,
+                         path.leaders,
+                         path.stack_indices,
+                         {},
+                         false,
+                         false,
+                         true},
+                        roles, {})
       .Run();
 }
 

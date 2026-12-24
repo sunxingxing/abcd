@@ -252,7 +252,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
     if (o.AccessesMemory() && !o.memory.stack &&
         o.memory.mode != AddressMode::kLiteral)
       flow.indirect_memory = true;
-    flow.stack_indices |= StackIndexMask(o);
+    if (o.memory.stack) flow.stack_indices |= MemoryIndexMask(o);
     if (o.op == Op::kBranch && o.register_target) {
       if (std::holds_alternative<std::monostate>(base))
         return Failure{at, "unproven_register_target",

@@ -156,7 +156,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
         return available(op.left) ? std::string_view{} : "cleanup_condition";
       case Op::kLoad:
       case Op::kStore:
-        if (!op.memory.stack ||
+        if ((!op.memory.stack && (op.left != roles.frame || !frame_origin)) ||
             (op.memory.mode != native::AddressMode::kOffset &&
              op.memory.mode != native::AddressMode::kRegisterOffset) ||
             (op.memory.Indexed() && !available(op.right)) ||
@@ -188,8 +188,10 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
         op.memory.Indexed()
             ? reads.At(index, native::RegisterFacts::Purpose::kStackIndex)
             : std::nullopt;
-    auto failure =
-        Transfer(op, roles, current.frame, &local, order, offset, {}, true);
+    // Do not rewrite a general-base access to SP. Its tag check and
+    // fault behavior belong to the instruction, not the proof.
+    auto failure = Transfer(op, roles, current.frame, &local, order, offset,
+                            frame_origin, true);
     if (!local) return "cleanup_escape";
     return failure;
   };
