@@ -47,7 +47,20 @@ struct DataRange {
 struct ExceptionRoute {
   std::uint64_t begin, end, target;
   // A mixed catch/cleanup chain must not be lowered as unconditional cleanup.
+  std::size_t action = 0;  // One-based head, zero for an implicit cleanup.
+};
+enum class HandlerKind { kCleanup, kCatchAll, kDirect, kIndirect };
+struct ExceptionAction {
+  std::uint64_t selector;
+  std::size_t next;  // Shared suffix, always smaller than this action's ID.
+  HandlerKind kind = HandlerKind::kCleanup;
+  std::uint64_t address = 0;  // Type descriptor or address of a pointer slot.
   bool requires_matching = false;
+};
+enum class ExceptionDecision { kPropagate, kCleanup, kCatch, kUnknown };
+struct ExceptionSelection {
+  ExceptionDecision decision;
+  std::uint64_t selector = 0;
 };
 // Offsets are relative to the caller's canonical frame address. Register
 // numbers belong to the target ABI, never to the decoder's operand IDs.
@@ -65,6 +78,39 @@ struct ExceptionTable {
   std::vector<ExceptionRoute> routes;
   bool verified = false;
   std::vector<FrameRow> frames{};
+  std::vector<ExceptionAction> actions{};
+  bool RequiresMatching(const ExceptionRoute& route) const {
+    return route.action && actions[route.action - 1].requires_matching;
+  }
+
+  // A runtime supplies the type relationship. An unresolved earlier
+  // handler must not be bypassed to reach a later catch-all.
+  template <class Match>
+  ExceptionSelection Select(const ExceptionRoute& route, Match match,
+                            bool forced = false) const {
+    using enum ExceptionDecision;
+    if (!verified) return {kUnknown};
+    if (!route.target) return {kPropagate};
+    bool cleanup = !route.action;
+    for (auto id = route.action; id;) {
+      if (id > actions.size()) return {kUnknown};
+      const auto& item = actions[id - 1];
+      if (item.next >= id) return {kUnknown};
+      id = item.next;
+      if (item.kind == HandlerKind::kCleanup) {
+        cleanup = true;
+        continue;
+      }
+      if (forced) continue;
+      if (item.kind != HandlerKind::kCatchAll) {
+        const auto matches = match(item);
+        if (!matches) return {kUnknown, item.selector};
+        if (!*matches) continue;
+      }
+      return {kCatch, item.selector};
+    }
+    return {cleanup ? kCleanup : kPropagate};
+  }
 };
 struct Function {
   Address start;

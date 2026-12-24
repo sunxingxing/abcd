@@ -861,7 +861,7 @@ ret
         if failure:
             assert "source" not in rows[0] and rows[0]["byte_offset"] == failure_pc, rows
             refusals += 1
-            return
+            return rows
         return rows, "\n".join((cli.root/(path+"-out")/r["source"]).read_text() for r in rows)
     rows, body = export("simple",program)
     assert rows[0]["instructions"] == 7 and rows[0]["cleanup_calls"] == 1
@@ -990,10 +990,24 @@ int main() {
     assert code==body
     handler = "unmodeled_exception_handler"
     matched = action_program([0,1,1,0],slots=4)
-    export("mixed_handler",matched,handler)
+    rows = export("mixed_handler",matched,handler)
+    assert rows[0]["landing_offset"]==16 and rows[0]["unconditional_selector"]==1,rows
+    assert rows[0]["exception_actions"]==[{"kind":"cleanup","selector":0},
+                                         {"kind":"catch_all","selector":1}],rows
+    # Link against a self-built address anchor. Its identity is deliberately
+    # opaque: the first action might match, so the catch-all is conditional.
+    for encoding,width,kind,key in [(0,8,"type","type_va"),(0x1b,4,"type","type_va"),
+                                     (0x9b,4,"type_slot","slot_va")]:
+        pointer = ".xword worker" if width==8 else ".word worker - ."
+        table = f"255,{encoding},{10+2*width},1,4,4,4,16,1,1,1,2,0\n.zero {width}\n"+pointer
+        rows = export(f"typed_{encoding}",program.replace("255,255,1,4,4,4,16,0",table),handler)
+        assert "unconditional_selector" not in rows[0],rows
+        assert rows[0]["exception_actions"]==[{"kind":kind,key:rows[1]["va"],"selector":1},
+                                              {"kind":"catch_all","selector":2}],rows
     export("handler_no_throw",matched.replace("ldr x0,[x0]","add x0,x0,#1"))
     export("handler_abs",action_program([1,0],slots=8,encoding=0),handler)
-    export("back_handler",action_program([1,0,0,125],(4,4,16,3),4,0x1b),handler)
+    rows = export("back_handler",action_program([1,0,0,125],(4,4,16,3),4,0x1b),handler)
+    assert [a["kind"] for a in rows[0]["exception_actions"]]==["cleanup","catch_all"],rows
     for name,source in [
             ("cycle_action",action_program([0,1,0,125])),
             ("self_action",action_program([0,127])),

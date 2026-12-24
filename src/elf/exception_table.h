@@ -46,18 +46,19 @@ class ActionIndex {
   explicit ActionIndex(artifact::Bytes bytes, unsigned width)
       : bytes_(bytes), limit_(bytes.size()), width_(width) {}
 
-  std::optional<bool> RequiresMatching(std::uint64_t action) {
-    if (!action) return false;
+  std::optional<std::size_t> Resolve(
+      std::uint64_t action, std::vector<artifact::ExceptionAction>& nodes) {
+    if (!action) return 0;
     if (action > limit_) return {};
     std::size_t at = action - 1;
-    bool matching = false;
+    std::size_t head = 0;
     path_.clear();
     for (;;) {
       if (at >= limit_) return {};
       const auto next = records_.lower_bound(at);
       if (next != records_.end() && next->first == at) {
-        if (!next->second.matching) return {};  // Cycle on this path.
-        matching = *next->second.matching;
+        if (!next->second.head) return {};  // Cycle on this path.
+        head = next->second.head;
         break;
       }
       if (next != records_.begin() && std::prev(next)->second.end > at)
@@ -81,8 +82,8 @@ class ActionIndex {
             (!records_.empty() && records_.rbegin()->second.end > limit_))
           return {};
       }
-      auto record =
-          records_.emplace_hint(next, at, Record{end, *filter != 0, {}});
+      auto record = records_.emplace_hint(
+          next, at, Record{end, static_cast<std::uint64_t>(*filter), 0});
       path_.push_back(&record->second);
       if (!*delta) break;
       if (*delta < 0) {
@@ -97,17 +98,20 @@ class ActionIndex {
     while (!path_.empty()) {
       auto& record = *path_.back();
       path_.pop_back();
-      matching |= record.handler;
-      record.matching = matching;
+      const bool matching =
+          record.selector || (head && nodes[head - 1].requires_matching);
+      nodes.push_back({record.selector, head, artifact::HandlerKind::kCleanup,
+                       0, matching});
+      record.head = head = nodes.size();
     }
-    return matching;
+    return head;
   }
 
  private:
   struct Record {
     std::size_t end;
-    bool handler;
-    std::optional<bool> matching;
+    std::uint64_t selector;
+    std::size_t head;
   };
   artifact::Bytes bytes_;
   std::size_t limit_;
@@ -118,8 +122,10 @@ class ActionIndex {
 
 // Itanium LSDA with implicit landing base and ULEB128 call sites.
 // Publish only after every referenced action chain is validated.
-inline artifact::ExceptionTable CallSiteTable(artifact::Bytes bytes,
-                                              std::uint64_t size) {
+template <class ReadType>
+artifact::ExceptionTable CallSiteTable(artifact::Bytes bytes,
+                                       std::uint64_t size, ReadType read_type) {
+  const auto* start = bytes.data();
   if (bytes.size() < 3 || bytes[0] != 255) return {};
   const auto encoding = bytes[1];
   bytes = bytes.subspan(2);
@@ -139,6 +145,8 @@ inline artifact::ExceptionTable CallSiteTable(artifact::Bytes bytes,
   bytes = bytes.subspan(1);
   const auto length = TakeUnsigned(bytes);
   if (!length || *length > bytes.size()) return {};
+  const auto type_end =
+      static_cast<std::size_t>(bytes.data() - start) + bytes.size();
   ActionIndex actions(bytes.subspan(static_cast<std::size_t>(*length)), width);
   bytes = bytes.first(static_cast<std::size_t>(*length));
   artifact::ExceptionTable table;
@@ -151,9 +159,15 @@ inline artifact::ExceptionTable CallSiteTable(artifact::Bytes bytes,
         *landing >= size || ((*begin | *span | *landing) & 3))
       return {};
     end = *begin + *span;
-    const auto matching = actions.RequiresMatching(*action);
-    if (!matching) return {};
-    table.routes.push_back({*begin, end, *landing, *matching});
+    const auto head = actions.Resolve(*action, table.actions);
+    if (!head) return {};
+    table.routes.push_back({*begin, end, *landing, *head});
+  }
+  // Decode each shared action once, after validating the entire extent.
+  for (auto& item : table.actions) {
+    if (!item.selector) continue;
+    const auto offset = type_end - item.selector * width;
+    if (!read_type(item, offset, encoding)) return {};
   }
   table.verified = true;
   return table;

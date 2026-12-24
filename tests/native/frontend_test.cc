@@ -89,6 +89,36 @@ std::string Run(bool big) {
 }
 }  // namespace
 int main() {
+  {
+    using enum ExceptionDecision;
+    ExceptionTable table;
+    table.verified = true;
+    table.actions = {{2, 0, HandlerKind::kCatchAll, 0, true},
+                     {1, 1, HandlerKind::kDirect, 128, true},
+                     {0, 2, HandlerKind::kCleanup, 0, true},
+                     {3, 0, HandlerKind::kIndirect, 256, true}};
+    ExceptionRoute route{4, 8, 16, 3};
+    unsigned queries = 0;
+    std::optional<bool> answer;
+    auto match = [&](const ExceptionAction& item) {
+      ++queries;
+      CHECK(item.address == (item.kind == HandlerKind::kDirect ? 128u : 256u));
+      return answer;
+    };
+    CHECK(table.Select(route, match).decision == kUnknown);
+    answer = true;
+    CHECK(table.Select(route, match).selector == 1);
+    answer = false;
+    CHECK(table.Select(route, match).selector == 2);
+    CHECK(table.Select(route, match, true).decision == kCleanup);
+    CHECK(queries == 3);
+    route.action = 4;
+    CHECK(table.Select(route, match).decision == kPropagate);
+    answer = true;
+    CHECK(table.Select(route, match).selector == 3);
+    CHECK(table.Select(route, match, true).decision == kPropagate);
+    CHECK(queries == 5);
+  }
   auto bytes = Object(false);
   CHECK(!SelectFrontend({}));
   for (unsigned n = 1; n < 64; ++n) {
