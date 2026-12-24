@@ -105,7 +105,11 @@ native::Decoded DecodeMemory(
       op.distance = (word & (1u << 12)) ? scale : 0;
     } else {
       const auto mode = (word >> 10) & 3;
-      if (mode == 2) return native::Failure{pc, "unprivileged_access"};
+      if (mode == 2) {
+        if (vector || order != native::MemoryOrder::kPlain)
+          return native::Failure{pc, "reserved_memory_mode"};
+        access.unprivileged_request = true;
+      }
       access.mode = mode == 1   ? AddressMode::kPostIndex
                     : mode == 3 ? AddressMode::kPreIndex
                                 : AddressMode::kOffset;

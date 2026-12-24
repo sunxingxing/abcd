@@ -102,6 +102,19 @@ struct RegisterState {
   void store_be(u64 address, Data<bits> value, bool stack, bool tag) {
     write<bits, true>(address, value, stack, tag);
   }
+  // User-mode data oracle. Record the request separately so a denied
+  // access can be checked before any destination or memory commit.
+  bool deny_unprivileged = false;
+  template <unsigned bits>
+  Data<bits> load_unprivileged_le(u64 address, bool stack, bool tag) {
+    if (deny_unprivileged) throw 2;
+    return read<bits, false>(address, stack, tag);
+  }
+  template <unsigned bits>
+  void store_unprivileged_le(u64 address, Data<bits> value, bool stack, bool tag) {
+    if (deny_unprivileged) throw 2;
+    write<bits, false>(address, value, stack, tag);
+  }
   // Deterministic local monitor for the single-threaded execution fixtures.
   u64 reserved_address = 0;
   unsigned reserved_bytes = 0;
@@ -316,13 +329,21 @@ struct RegisterState {
   }
 };
 using Procedure = void (*)(RegisterState&);
-void compare(Procedure run, bool seed = false) {
+void compare(Procedure run, bool seed = false, unsigned pair_bytes = 0,
+             bool cleared = false) {
   RegisterState state;
   if (seed) {
     state.x2 = 1;
     for (unsigned i = 0; i < 8; ++i) {
       state.memory[16 + i] = state.x1 >> (8 * i);
       state.memory[24 + i] = ~state.x0 >> (8 * i);
+    }
+  }
+  if (cleared) state.x2 = 0;
+  if (pair_bytes) {
+    for (unsigned i = 0; i < pair_bytes; ++i) {
+      state.memory[16 + i] = state.x0 >> (8 * i);
+      state.memory[16 + pair_bytes + i] = state.x1 >> (8 * i);
     }
   }
   run(state);

@@ -626,6 +626,36 @@ void TestDecoder() {
           CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
                 "requires_lse");
         }
+  // Signed byte displacements, no base writeback. The SIMD/FP encoding
+  // space does not define matching unprivileged transfers.
+  for (unsigned size = 0; size < 4; ++size)
+    for (unsigned kind = 0; kind < 4; ++kind)
+      for (unsigned imm = 0; imm < 512; ++imm)
+        for (unsigned base : {0u, 31u}) {
+          const auto word = 0x38000800u | (size << 30) | (kind << 22) |
+                            (imm << 12) | (base << 5);
+          CHECK(std::holds_alternative<native::Failure>(
+              arm64::Baseline(word | (1u << 26), 0)));
+          const auto decoded = arm64::Baseline(word, 0);
+          if ((size == 3 && kind >= 2) || (size == 2 && kind == 3)) {
+            CHECK(std::holds_alternative<native::Failure>(decoded));
+            continue;
+          }
+          const auto& op = std::get<native::Operation>(decoded);
+          CHECK(op.op == (kind ? Op::kLoad : Op::kStore));
+          CHECK(op.memory.unprivileged_request && !op.memory.Writeback());
+          CHECK(op.memory.stack == (base == 31) && op.memory.sign == (kind >= 2));
+          CHECK(op.memory.bits == (8u << size));
+          CHECK(op.bits == (size == 3 || kind == 2 ? 64u : 32u));
+          CHECK(op.displacement == (imm < 256 ? int(imm) : int(imm) - 512));
+          const auto view = native::ProjectEffects(op);
+          CHECK(view.Normal().memory.unprivileged_request &&
+                view.BeforeAbrupt().memory.unprivileged_request &&
+                view.FaultAt(0) && view.FaultAt(0)->bytes == (1u << size) &&
+                !view.FaultAt(1));
+          const auto ordinary = arm64::Baseline(word & ~(1u << 11), 0);
+          CHECK(!std::get<native::Operation>(ordinary).memory.unprivileged_request);
+        }
   const auto ordered = *arm64::SelectDecoder("arm64+lor+rcpc2");
   CHECK(!arm64::SelectDecoder("arm64+rcpc+rcpc2"));
   for (unsigned size = 0; size < 4; ++size) {
