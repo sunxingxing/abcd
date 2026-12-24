@@ -103,7 +103,17 @@ for form in ("UDF_only_perm_undef", "BRK_EX_exception"):
         negative="native_arm64_test", lift="native_call_execution_test",
         output="native_call_execution_test", execution="native_call_execution_test")
 
+ATOMIC_PAIRS = {op+suffix+"_128_memop_128"
+                for op in ("LDCLRP", "LDSETP", "SWPP")
+                for suffix in ("", "A", "L", "AL")}
+for form in ATOMIC_PAIRS:
+    EVIDENCE[form] = dict(decode="native_arm64_test", negative="native_arm64_test",
+                          effects="native_arm64_test")
+
+
 PROBES = {
+    "pairs.o.le": "native_atomic_pair_execution_test",
+    "pairs.o.be": "native_atomic_pair_execution_test",
     "calls0.le": "native_call_execution_test",
     "calls2.le": "native_call_execution_test",
     "pc.le": "native_call_execution_test",
@@ -337,6 +347,19 @@ def check_vector_transfers(rows):
         require(modes == {"le", "be"}, ("missing vector execution", key, modes))
 
 
+def check_atomic_pairs(rows):
+    expected = {k for k, r in rows.items() if r["features"] == "FEAT_LSE128"}
+    require(expected == ATOMIC_PAIRS, ("atomic pair inventory", sorted(expected ^ ATOMIC_PAIRS)))
+    for name in sorted(expected):
+        modes = defaultdict(set)
+        for probe in rows[name].get("probes", []):
+            if probe["test"] == "native_atomic_pair_execution_test" and probe["oracle"] == "qemu":
+                require(probe["disabled"] == "requires_lse128", ("atomic pair gate", name))
+                modes[probe["byte_order"]].add(probe["word"])
+        require(len(modes["le"]) == 4 and modes["le"] == modes["be"],
+                ("atomic pair execution", name, modes))
+
+
 def check_register_execution(rows):
     # Match exact feature expressions. Optional extensions with additional
     # preconditions are measured separately, never inferred from these sets.
@@ -402,6 +425,7 @@ if __name__ == "__main__":
             passed = measure(args.build, Path(tmp) / "results.xml")
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
             check_vector_transfers(rows)
+            check_atomic_pairs(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)
     data["unmatched_probes"] = unmatched
