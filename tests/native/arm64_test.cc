@@ -595,7 +595,8 @@ void TestCallIndex() {
                           {},
                           fault ? Bytes{read} : Bytes{ret},
                           {}}};
-      pair[0].exceptions = ExceptionTable{{{4, 8, 16}}, true};
+      pair[0].exceptions = std::make_shared<const ExceptionTable>(
+          ExceptionTable{{{4, 8, 16}}, true, {{4, 8, 31, 16, {{30, -16}}}}});
       const native::CallIndex index(pair, native::AddressModel::kFixed, target,
                                     solve);
       auto leaf = [&] {

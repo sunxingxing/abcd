@@ -3,7 +3,7 @@
 
 #pragma once
 #include <cstdint>
-#include <optional>
+#include <memory>
 #include <span>
 #include <string_view>
 #include <variant>
@@ -47,9 +47,22 @@ struct DataRange {
 struct ExceptionRoute {
   std::uint64_t begin, end, target;
 };
+// Offsets are relative to the caller's canonical frame address. Register
+// numbers belong to the target ABI, never to the decoder's operand IDs.
+struct FrameSave {
+  unsigned column;
+  std::int64_t offset;
+};
+struct FrameRow {
+  std::uint64_t begin, end;
+  unsigned base;
+  std::int64_t displacement;
+  std::vector<FrameSave> saves;
+};
 struct ExceptionTable {
   std::vector<ExceptionRoute> routes;
   bool verified = false;
+  std::vector<FrameRow> frames{};
 };
 struct Function {
   Address start;
@@ -62,7 +75,7 @@ struct Function {
   std::vector<DataRange> embedded_data{};
   // Nonzero for inferred disjoint runs. code retains the original byte span.
   std::size_t fragmented_instructions = 0;
-  std::optional<ExceptionTable> exceptions{};
+  std::shared_ptr<const ExceptionTable> exceptions{};
 };
 enum class Architecture { kArm64 };
 enum class ByteOrder { kLittle, kBig };

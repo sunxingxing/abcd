@@ -3,11 +3,13 @@
 
 #pragma once
 #include <atomic>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
 
 #include "abcd/graph/block_flow.h"
+#include "abcd/ir/exception_routes.h"
 #include "abcd/native/control_layout.h"
 namespace abcd::native {
 // Decode reachable words once. Only joins and block entries need snapshots.
@@ -132,6 +134,14 @@ std::optional<Failure> Propagate(const FlowStorage<Graph>& flow, State initial,
 struct CallEffects {
   bool private_writes = true;
   bool no_abrupt = true;
+  const artifact::ExceptionTable* table = nullptr;
+  // Only protected calls need an entry. Revisited blocks can revoke it.
+  std::unique_ptr<std::map<std::size_t, bool>> frames;
+  bool FrameVerified(std::size_t site) const {
+    if (!frames) return false;
+    const auto it = frames->find(site);
+    return it != frames->end() && it->second;
+  }
 };
 template <class Policy>
 Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
@@ -158,6 +168,18 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       const auto projected = ProjectEffects(op);
       effects.no_abrupt = projected.normal.Calls() ||
                           projected.abrupt == ir::Completion::kImpossible;
+    }
+    if (effects.table && op.op == Op::kCall && effects.table->verified) {
+      const auto pc = flow.graph[i].Word(i) * 4;
+      const auto* route = ir::ExceptionRouteAt(effects.table->routes, pc);
+      if (route && route->target) {
+        if (const auto* row = ir::ExceptionRouteAt(effects.table->frames, pc)) {
+          if (!effects.frames)
+            effects.frames = std::make_unique<std::map<std::size_t, bool>>();
+          (*effects.frames)[i] =
+              Policy::VerifyUnwind(state, target.roles, *row);
+        }
+      }
     }
     return Policy::Transfer(op, target.roles, state, &effects.private_writes,
                             target.data_order, index, base);

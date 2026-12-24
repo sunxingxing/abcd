@@ -50,6 +50,31 @@ void Aapcs64::State::Invalidate(Offset start, Offset end) {
   if (saves.origins.empty()) slots.reset();
 }
 
+bool Aapcs64::VerifyUnwind(const State& state,
+                           const native::RegisterRoles& roles,
+                           const artifact::FrameRow& row) {
+  // At the call instruction the incoming link is about to be replaced.
+  // Even a currently clean LR must be recoverable from its saved slot.
+  if (row.base != 31 || row.displacement < 0 ||
+      state.offset != -row.displacement || state.offset % 16 ||
+      roles.link != 30)
+    return false;
+  auto required = state.dirty | (std::uint64_t{1} << roles.link);
+  std::uint64_t seen = 0;
+  for (const auto& save : row.saves) {
+    const auto id = save.column;
+    if ((id != roles.link &&
+         (id < roles.first_preserved || id > roles.last_preserved)) ||
+        id >= 32 || save.offset < state.offset || save.offset > -8 ||
+        save.offset % 8 || !state.Matches(save.offset, id))
+      return false;
+    const auto bit = std::uint64_t{1} << id;
+    if (seen & bit) return false;
+    seen |= bit;
+  }
+  return !(required & ~seen);
+}
+
 native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {
   if (previous.offset != incoming.offset)
     return {false, "inconsistent_stack_join"};
