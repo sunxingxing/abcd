@@ -13,10 +13,12 @@ struct RegisterState {
       x4 = 16, x19 = 19, x20 = 20, x29 = 29, x30 = 30, sp = 128;
   std::array<unsigned char, 128> memory{};
   bool n = false, z = false, c = false, v = false;
+  bool last_tag_check = false;
   unsigned accesses = 0;
   int fault = -1;
 
   void check(u64 address, unsigned bytes, bool stack, bool tag) {
+    last_tag_check = tag;
     if (stack && sp % 16) std::abort();
     if (!stack && !tag) std::abort();
     if (int(accesses++) == fault) throw 1;

@@ -77,14 +77,22 @@ struct Extension {
   std::uint8_t width = 0;
   bool sign = false;
 };
-enum class AddressMode : std::uint8_t { kOffset, kPreIndex, kPostIndex };
+enum class AddressMode : std::uint8_t {
+  kOffset,
+  kPreIndex,
+  kPostIndex,
+  kRegisterOffset
+};
 struct MemoryAccess {
   std::uint8_t bits = 0;  // Per element, independent of the destination width.
   AddressMode mode = AddressMode::kOffset;
   bool stack = false;
   bool pair = false;
   bool sign = false;
-  bool Writeback() const { return mode != AddressMode::kOffset; }
+  bool Indexed() const { return mode == AddressMode::kRegisterOffset; }
+  bool Writeback() const {
+    return mode == AddressMode::kPreIndex || mode == AddressMode::kPostIndex;
+  }
 };
 struct Operation {
   Op op;
@@ -100,6 +108,8 @@ struct Operation {
       0;  // Conditional compare, N Z C V in bits 3..0.
   // Memory operands: left is the base, dst and right are transfer registers
   // in address order (sources for stores). Displacement is in bytes.
+  // For register offsets, right is instead the index. Extend it to 64 bits
+  // using right_extension before scaling by 2^distance.
   MemoryAccess memory{};
   BitField field{};
   Extension left_extension{}, right_extension{};

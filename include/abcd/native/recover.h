@@ -12,6 +12,7 @@ namespace abcd::native {
 struct Flow {
   std::vector<Point> graph;
   std::vector<std::size_t> calls;
+  std::uint32_t stack_indices = 0;
   std::size_t leaders = 1;
   std::size_t instructions = 0;
 };
@@ -31,7 +32,7 @@ Result Solve(const Flow& flow, const Target& target, bool& private_writes) {
   };
   std::vector<Entry> entries(flow.leaders);
   std::vector<std::size_t> pending{0};
-  entries[0] = {Policy::Entry(), true};
+  entries[0] = {Policy::Entry(flow.stack_indices), true};
   auto enqueue = [&](std::size_t index,
                      const State& state) -> std::optional<Failure> {
     auto& dest = entries[flow.graph[index].leader];

@@ -46,6 +46,12 @@ def compare_integer_execution():
             for index, cond in enumerate("eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv".split()):
                 for rhs in (reg+"1", "#0", "#31"):
                     forms.append(f"{op} {reg}0,{rhs},#{15-index},{cond}")
+        for op in ("udiv","sdiv","lslv","lsrv","asrv","rorv"):
+            forms.append(f"{op} {reg}0,{reg}0,{reg}1")
+        for op in ("rbit","rev16","rev","clz","cls"):
+            forms.append(f"{op} {reg}0,{reg}0")
+        if bits == 64:
+            forms.append("rev32 x0,x0")
         for op in ("sbfm", "bfm", "ubfm"):
             for r, s in ((0, 0), (0, bits-1), (bits-1, bits-1), (bits-1, 0),
                          (4, 11), (bits-8, 6), (bits-8, bits-9)):
@@ -96,7 +102,7 @@ def compare_integer_execution():
             forms.append(f"{op} {reg}0,{reg}0,{reg}1")
             for imm in ((-128, -1, 0, 127) if op[0]=="s" else (0, 127, 128, 255)):
                 forms.append(f"{op} {reg}0,{reg}1,#{imm}")
-    data = [(0x7fffffff, 1), (0x7fffffffffffffff, 1), (0xffffffffffffffff, 0),
+    data = [(0x8000000000000000, 0xffffffffffffffff), (0x80000000, 0xffffffff), (0x7fffffff, 1), (0x7fffffffffffffff, 1), (0xffffffffffffffff, 0),
             (0x8000000000000000, 1), (0x80000000, 1), (0, 0), (1, 0xffffffffffffffff), (0x7fffffff, 0x80000000),
             (0x8000000000000000, 0x7fffffffffffffff),
             (0x0123456789abcdef, 0xfedcba9876543210)]
@@ -132,6 +138,31 @@ def compare_integer_execution():
 template<class T> T ctz(T x){return std::countr_zero(x);}
 template<class T> T popcount(T x){return std::popcount(x);}
 template<class T> auto signed_value(T x){return std::bit_cast<std::make_signed_t<T>>(x);}
+template<class T> T clz(T x){return std::countl_zero(x);}
+template<class T> T count_leading_sign_bits(T x){
+    return (signed_value(x)<0 ? std::countl_one(x) : std::countl_zero(x))-1;
+}
+template<class T> T reverse_bits(T x){
+    T r=0;
+    for(unsigned i=0;i<sizeof(T)*8;++i){r=(r<<1)|(x&1);x>>=1;}
+    return r;
+}
+template<unsigned bytes,class T> T reverse_groups(T x){
+    T r=0;
+    for(unsigned i=0;i<sizeof(T);++i)
+        r|=((x>>(8*i))&255)<<(8*(i^(bytes-1)));
+    return r;
+}
+template<class T> T byteswap(T x){return reverse_groups<sizeof(T)>(x);}
+template<class T> T reverse_bytes_per_16(T x){return reverse_groups<2>(x);}
+template<class T> T reverse_bytes_per_32(T x){return reverse_groups<4>(x);}
+template<class T> T asr_masked(T x,T n){return signed_value(x)>>(n%(sizeof(T)*8));}
+template<class T> T ror_masked(T x,T n){return std::rotr(x,int(n%(sizeof(T)*8)));}
+template<class T> T sdiv_wrap_zero(T a,T b){
+    if(!b) return 0;
+    if(b==~T(0)) return T(0)-a;
+    return signed_value(a)/signed_value(b);
+}
 template<class T> T abs_wrap(T x){return signed_value(x)<0 ? T(0)-x : x;}
 template<class T> T signed_max(T x,T y){return signed_value(x)>signed_value(y)?x:y;}
 template<class T> T signed_min(T x,T y){return signed_value(x)<signed_value(y)?x:y;}
@@ -187,9 +218,15 @@ def check():
     versions += ["armv9-a"] + [f"armv9.{i}-a" for i in range(1,8)]
     for index, arch in enumerate(versions):
         flags = function("flag_probe", "adcs w0,w0,w1\nccmn x0,x1,#15,ne\nccmp w1,#31,#0,eq\nsbc x0,x0,x1\nret")
-        assemble("mix", code+flags, arch)
+        indexed = function("indexed_probe", "str x0,[x3,w2,uxtw #3]\nldrsh x1,[x3,w2,sxtw #1]\nldr w0,[x3,x2,lsl #2]\nldrb w2,[x3,x2,sxtx]\nret")
+        assemble("mix", code+flags+indexed, arch)
         name = f"obj{index}"
-        [entry, flag_entry] = export("mix.o", name)
+        [entry, flag_entry, indexed_entry] = export("mix.o", name)
+        assert indexed_entry["symbol"] == "indexed_probe"
+        indexed_source = (root/name/indexed_entry["source"]).read_text()
+        if index == 0:
+            indexed_reference = indexed_source
+        assert indexed_source == indexed_reference
         assert flag_entry["symbol"] == "flag_probe"
         flag_source = (root / name / flag_entry["source"]).read_text()
         if index == 0:
@@ -224,7 +261,8 @@ svc #0
 """)
     call("aarch64-linux-gnu-ld", "-static", "-o", "app", "start.o", "mix.o")
     assert json.loads(call(cli, "i", "--json", "app"))["machine"] == "arm64"
-    [linked, linked_flags] = export("app", "linked")
+    [linked, linked_flags, linked_indexed] = export("app", "linked")
+    assert (root/"linked"/linked_indexed["source"]).read_text() == indexed_reference
     assert (root/"linked"/linked_flags["source"]).read_text() == flag_reference
     assert linked["va"] > 0
     source = (root / "linked" / linked["source"]).read_text()

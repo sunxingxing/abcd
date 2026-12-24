@@ -191,9 +191,16 @@ string Adjusted(const string& base, std::int64_t delta) {
 string MemoryStatement(const Operation& op, artifact::ByteOrder order) {
   const auto& access = op.memory;
   const auto base = access.stack ? string("s.sp") : Reg(op.left, 64);
-  const auto adjusted = Adjusted(base, op.displacement);
+  auto adjusted = Adjusted(base, op.displacement);
+  if (access.Indexed() && op.right != kRegisters.zero) {
+    auto index = Transfer(64, {0, 0, op.right_extension.width},
+                          op.right_extension.sign, Reg(op.right, 64));
+    if (op.distance)
+      index = "(" + index + " << " + to_string(op.distance) + ")";
+    adjusted += " + " + index;
+  }
   const bool load = op.op == Op::kLoad;
-  const bool tagged = !access.stack || access.Writeback();
+  const bool tagged = !access.stack || access.Writeback() || access.Indexed();
   string call = load ? "s.load" : "s.store";
   if (access.pair) call += "_pair";
   call += order == artifact::ByteOrder::kLittle ? "_le" : "_be";
