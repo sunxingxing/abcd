@@ -67,6 +67,7 @@ enum class Kind : unsigned char {
   kExact,
   kRelative,
   kInput,
+  kIndex,  // A transformed input usable as an index, never as a base.
   kFrame,
   kUnknown
 };
@@ -74,8 +75,9 @@ struct Fact {
   std::uint64_t bits = 0;
   Kind kind = Kind::kPending;
   std::uint8_t known = 0xff;
-  std::uint8_t origin = 0;  // Only for kInput. bits is a modular displacement.
+  std::uint8_t origin = 0;  // Entry input. bits is a modular displacement.
   artifact::AddressIndex index{};
+  bool InputExpression() const { return kind == Kind::kInput || kind == Kind::kIndex; }
   unsigned Bytes() const { return kind == Kind::kExact ? known : 0; }
   bool Merge(Fact input, bool flag_set, bool vector) {
     if (vector && kind == Kind::kExact && input.kind == Kind::kExact) {
@@ -98,7 +100,7 @@ struct Fact {
     if (kind == Kind::kPending)
       *this = input;
     else if (input.kind != kind || input.bits != bits ||
-             (kind == Kind::kInput && (input.origin != origin || input.index != index)))
+             (InputExpression() && (input.origin != origin || input.index != index)))
       kind = Kind::kUnknown;
     else
       return false;
@@ -108,12 +110,68 @@ struct Fact {
 
 static_assert(sizeof(Fact) <= 16);
 
-artifact::AddressIndex IndexTerm(const Operation& op, std::uint8_t input) {
+// Normalize a separately computed index and a fused address operand alike.
+// Full-width scaling distributes over offsets in modular arithmetic. Narrow
+// extensions must see the original low bits, before any offset or scaling.
+Fact ScaleIndex(Fact value, unsigned width, bool sign, unsigned shift,
+                bool subtract = false) {
+  if (value.kind == Kind::kPending) return {};
+  if (!value.InputExpression() || shift >= 64) return {0, Kind::kUnknown};
+  if (value.kind == Kind::kInput) {
+    if (value.index.width || (width < 64 && value.bits))
+      return {0, Kind::kUnknown};
+    value.index = {value.origin, static_cast<std::uint8_t>(width), 0,
+                   width < 64 && sign, false};
+    value.kind = Kind::kIndex;
+  } else if (width < 64 || value.index.shift + shift >= 64) {
+    return {0, Kind::kUnknown};
+  }
+  value.index.shift = static_cast<std::uint8_t>(value.index.shift + shift);
+  value.index.subtract ^= subtract;
+  value.bits <<= shift;
+  if (subtract) value.bits = 0 - value.bits;
+  return value;
+}
+
+Fact IndexOperand(const Operation& op, Fact value) {
   const auto width = op.right_extension.width;
-  return {input, static_cast<std::uint8_t>(width ? width : 64),
-          static_cast<std::uint8_t>(op.distance),
-          width < 64 && op.right_extension.sign,
-          op.op == Op::kSub || op.subtract_offset};
+  return ScaleIndex(value, width ? width : 64, op.right_extension.sign,
+                    op.distance, op.op == Op::kSub || op.subtract_offset);
+}
+
+// A multiply can define a standalone index or add it to an address.
+// Long forms extend both factors but never the accumulator.
+Fact ProductAddress(const Operation& op, Fact a, Fact b, Fact sum) {
+  if (a.kind == Kind::kPending || b.kind == Kind::kPending ||
+      sum.kind == Kind::kPending)
+    return {};
+  if (a.kind == Kind::kExact && b.kind == Kind::kExact) {
+    sum.bits = ScalarTransfer::Evaluate(op, a.bits, b.bits, sum.bits);
+    return sum;
+  }
+  if (a.kind == Kind::kExact) std::swap(a, b);
+  if (b.kind != Kind::kExact ||
+      (sum.kind != Kind::kExact && sum.kind != Kind::kInput) ||
+      sum.index.width)
+    return {0, Kind::kUnknown};
+  auto stride = ScalarTransfer::RightOperand(op, b.bits);
+  bool subtract = op.op == Op::kMultiplySub;
+  if (!std::has_single_bit(stride)) {
+    stride = 0 - stride;
+    if (!std::has_single_bit(stride)) return {0, Kind::kUnknown};
+    subtract = !subtract;
+  }
+  const auto ext = op.right_extension;
+  auto term = ScaleIndex(a, ext.width ? ext.width : 64, ext.sign,
+                         std::countr_zero(stride), subtract);
+  if (term.kind != Kind::kIndex) return term;
+  if (sum.kind == Kind::kExact) {
+    term.bits += sum.bits;
+    return term;
+  }
+  sum.index = term.index;
+  sum.bits += term.bits;
+  return sum;
 }
 
 // A vector definition carries byte knowledge for one 64-bit half. Only
@@ -317,8 +375,11 @@ class RegisterValues {
     } else if (base.index.width) {
       // Two dynamic terms cannot be represented by a single affine index.
       uses.pop_back();
-    } else if (index.kind == Kind::kInput && !index.index.width && !index.bits) {
-      base.index = IndexTerm(op, index.origin);
+    } else if (const auto term = IndexOperand(op, index); term.kind == Kind::kIndex) {
+      base.index = term.index;
+      base.displacement += term.bits;
+      // Falling back to the physical register would count this delta twice.
+      base.folded_offset = term.bits != 0;
     }
   }
 
@@ -723,7 +784,7 @@ class RegisterValues {
         source.bits += static_cast<std::uint64_t>(op.displacement);
         return source;
       }
-      if (source.kind == Kind::kInput && op.op == Op::kCall) return source;
+      if (source.InputExpression() && op.op == Op::kCall) return source;
       if (source.kind != Kind::kFrame) return {0, Kind::kUnknown};
       if (node.address_delta) {
         auto delta = op.displacement;
@@ -738,33 +799,68 @@ class RegisterValues {
       }
       return source;
     }
-    // Keep a single affine index term. A shifted or extended index must
-    // be an unmodified input, not a displaced address or a second index.
+    if (flow_.track_inputs && op.bits == 64 && !node.flag_set &&
+        node.input_count >= 2 &&
+        (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub ||
+         op.op == Op::kLsl)) {
+      const auto a = values_[uses_[node.first_use].definition].fact;
+      const auto b = values_[uses_[node.first_use + 1].definition].fact;
+      if (op.op == Op::kLsl) {
+        if (b.kind == Kind::kPending) return {};
+        if (a.InputExpression() && b.kind == Kind::kExact)
+          return ScaleIndex(a, 64, false, b.bits & 63);
+      } else {
+        const auto sum = node.input_count == 3
+                             ? values_[uses_[node.first_use + 2].definition].fact
+                             : Fact{0, Kind::kExact};
+        if (a.InputExpression() || b.InputExpression() || sum.InputExpression())
+          return ProductAddress(op, a, b, sum);
+      }
+    }
+    // A low field reaching bit 63 is a full-width left shift, including
+    // the signed alias. Other low fields extend before the shift.
+    if (flow_.track_inputs && op.bits == 64 && !node.flag_set &&
+        (op.op == Op::kSignedField || op.op == Op::kUnsignedField) &&
+        !op.field.source) {
+      const auto value = values_[uses_[node.first_use].definition].fact;
+      if (value.InputExpression()) {
+        const auto shift = op.field.destination;
+        const auto width = op.field.width + shift == 64 ? 64 : op.field.width;
+        if (width == 64 && !shift) return value;
+        if (width == 64 || width == 32 || width == 16 || width == 8)
+          return ScaleIndex(value, width, op.op == Op::kSignedField, shift);
+      }
+    }
     if (flow_.track_inputs && !node.flag_set && op.bits == 64 &&
         !op.immediate && (op.op == Op::kAdd || op.op == Op::kSub) &&
         node.input_count == 2) {
       auto base = values_[uses_[node.first_use].definition].fact;
       const auto index = values_[uses_[node.first_use + 1].definition].fact;
-      if (base.kind == Kind::kInput || index.kind == Kind::kInput) {
+      if (base.InputExpression() || index.InputExpression()) {
         if (base.kind == Kind::kPending || index.kind == Kind::kPending) return {};
         // Apply the encoded extension and shift to a proven constant before
         // adjusting the offset. A dynamic index already on the base survives.
-        if (base.kind == Kind::kInput && index.kind == Kind::kExact) {
+        if (base.InputExpression() && index.kind == Kind::kExact) {
           base.bits = ScalarTransfer::Evaluate(op, base.bits, index.bits);
           return base;
         }
-        if (base.kind == Kind::kExact && index.kind == Kind::kInput &&
-            op.op == Op::kAdd && !op.distance &&
+        if ((base.kind == Kind::kExact || base.kind == Kind::kIndex) &&
+            index.kind == Kind::kInput && op.op == Op::kAdd && !op.distance &&
             (!op.right_extension.width || op.right_extension.width == 64)) {
           auto result = index;
+          if (base.kind == Kind::kIndex) {
+            if (result.index.width) return {0, Kind::kUnknown};
+            result.index = base.index;
+          }
           result.bits += base.bits;
           return result;
         }
-        if (op.shift != Shift::kLeft || base.kind != Kind::kInput ||
-            index.kind != Kind::kInput || base.index.width || index.index.width ||
-            index.bits)
+        if (op.shift != Shift::kLeft || base.kind != Kind::kInput || base.index.width)
           return {0, Kind::kUnknown};
-        base.index = IndexTerm(op, index.origin);
+        const auto term = IndexOperand(op, index);
+        if (term.kind != Kind::kIndex) return {0, Kind::kUnknown};
+        base.index = term.index;
+        base.bits += term.bits;
         return base;
       }
     }
@@ -773,7 +869,7 @@ class RegisterValues {
       // Byte-level transfer never implies a constant address. Full-word
       // copies of an input are handled separately from integer facts.
       if ((value.kind == Kind::kRelative || value.kind == Kind::kFrame ||
-           value.kind == Kind::kInput) &&
+           value.InputExpression()) &&
           (node.flag_set || !ScalarTransfer::PreservesBase(op, roles_)))
         return Fact{0, Kind::kUnknown};
       return value;
@@ -803,7 +899,7 @@ class RegisterValues {
       // replacement cannot depend on any byte of that prior definition.
       if (flow_.track_inputs && op.CopiesAddressWord()) {
         const auto& source = values_[uses_[node.first_use].definition].fact;
-        if (source.kind == Kind::kInput) return source;
+        if (source.InputExpression()) return source;
       }
       const bool lane = op.op == Op::kInsertLane || op.op == Op::kLoad;
       return TransferBits(op, input(0),
@@ -837,7 +933,7 @@ class RegisterValues {
     }
     const auto left = input(0);
     if (left.kind == Kind::kRelative || left.kind == Kind::kFrame ||
-        left.kind == Kind::kInput)
+        left.InputExpression())
       return {ScalarTransfer::Evaluate(op, left.bits, 0), left.kind, 0xff,
               left.origin, left.index};
     const auto right =
@@ -860,8 +956,8 @@ class RegisterValues {
         if (flow_.track_inputs && op.bits == 64) {
           const auto a = values_[uses_[node.first_use].definition].fact;
           auto b = values_[uses_[node.first_use + 1].definition].fact;
-          if ((yes && a.kind == Kind::kInput) || (no && b.kind == Kind::kInput)) {
-            if (no && b.kind == Kind::kInput) {
+          if ((yes && a.InputExpression()) || (no && b.InputExpression())) {
+            if (no && b.InputExpression()) {
               if (op.op == Op::kSelectIncrement)
                 ++b.bits;
               else if (op.op != Op::kSelect)

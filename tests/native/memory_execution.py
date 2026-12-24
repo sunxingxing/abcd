@@ -532,6 +532,60 @@ def execute():
         ("add x8,x3,x2,lsl #3\nadd x9,x3,x2,lsl #2\ncsel x8,x8,x9,eq\nstr x0,[x8]",
          0, None),
     ])
+    # Normalize the same stride across fused, split and reordered forms.
+    # A physical index with a narrower view must still truncate *after*
+    # arithmetic. A changing loop-carried index loses its original identity.
+    indexed.extend([
+        ("lsl x8,x2,#3\nstr x0,[x3,x8]", 1, (4, 0, 64, False, False, 8)),
+        ("lsl x8,x2,#1\nadd x9,x3,x8,lsl #2\nstr x0,[x9]",
+         1, (8, 0, 64, False, False, 8)),
+        ("sxtw x8,w2\nlsl x8,x8,#3\nadd x9,x8,x3\nstr x0,[x9]",
+         0xffffffff, (12, 0, 32, True, False, 8)),
+        ("ubfx x8,x2,#0,#32\nsub x9,x3,x8,lsl #3\nstr x0,[x9]",
+         0xf000000000000001, (8, 0, 32, False, True, 8)),
+        ("sbfiz x8,x2,#3,#16\nstr x0,[x3,x8]",
+         0xffff, (4, 0, 16, True, False, 8)),
+        ("ubfiz x8,x2,#3,#8\nstr x0,[x3,x8]",
+         0x101, (4, 0, 8, False, False, 8)),
+        ("add x8,x2,#1\nstr x0,[x3,x8,lsl #3]",
+         0xffffffffffffffff, (4, 8, 64, False, False, 8)),
+        ("add x8,x2,#1\nsub x9,x3,x8,lsl #3\nstr x0,[x9]",
+         0, (8, -8, 64, False, True, 8)),
+        ("sxtw x8,w2\nadd x8,x8,#1\nlsl x8,x8,#3\nstr x0,[x3,x8]",
+         0xffffffff, (12, 8, 32, True, False, 8)),
+        ("cbz x0,1f\nadd x8,x3,w2,sxtw #3\nb 2f\n"
+         "1: sxtw x8,w2\nadd x8,x3,x8,lsl #3\n2: str x0,[x8]",
+         1, (20, 0, 32, True, False, 8)),
+        ("lsl x8,x2,#3\nmov x9,#2\n1: str x0,[x3,x8]\nadd x8,x8,#0\n"
+         "sub x9,x9,#1\ncbnz x9,1b", 1, (8, 0, 64, False, False, 8)),
+        ("lsl x8,x2,#3\nmov x9,#2\n1: str x0,[x3,x8]\nadd x8,x8,#8\n"
+         "sub x9,x9,#1\ncbnz x9,1b", 0, None),
+        ("add x8,x2,#1\nstr x0,[x3,w8,uxtw #3]", 0xffffffff, None),
+        ("add x8,x2,#1\nsxtw x8,w8\nstr x0,[x3,x8,lsl #3]", 0xffffffff, None),
+        ("lsl w8,w2,#3\nstr x0,[x3,x8]", 0x20000001, None),
+        ("lsl x8,x2,#63\nlsl x8,x8,#1\nstr x0,[x3,x8]", 1, None),
+        ("cbz x0,1f\nsxtw x8,w2\nb 2f\n1: ubfx x8,x2,#0,#32\n"
+         "2: str x0,[x3,x8,lsl #3]", 1, None),
+    ])
+    indexed.extend([
+        ("mov x9,#67\nlsl x8,x2,x9\nstr x0,[x3,x8]",
+         1, (8, 0, 64, False, False, 8)),
+        ("mov x9,#8\nmadd x8,x2,x9,x3\nstr x0,[x8]",
+         1, (8, 0, 64, False, False, 8)),
+        ("mov x9,#8\nmsub x8,x9,x2,x3\nstr x0,[x8]",
+         1, (8, 0, 64, False, True, 8)),
+        ("mov w9,#-8\nsmaddl x8,w2,w9,x3\nstr x0,[x8]",
+         0xffffffff, (8, 0, 32, True, True, 8)),
+        ("mov w9,#8\numaddl x8,w9,w2,x3\nstr x0,[x8]",
+         0xf000000000000001, (8, 0, 32, False, False, 8)),
+        ("mov x9,#8\nmul x8,x2,x9\nstr x0,[x3,x8]",
+         1, (8, 0, 64, False, False, 8)),
+        ("mov x9,#8\nadd x8,x2,#1\nmadd x8,x8,x9,x3\nstr x0,[x8]",
+         0, (12, 8, 64, False, False, 8)),
+        ("mov x9,#3\nmadd x8,x2,x9,x3\nstr x0,[x8]", 1, None),
+        ("madd x8,x2,x1,x3\nstr x0,[x8]", 0, None),
+        ("mov x9,#8\nadd x8,x3,x2,lsl #3\nmadd x8,x2,x9,x8\nstr x0,[x8]", 0, None),
+    ])
     bodies.extend(body for body, _, _ in indexed)
     for suffix, reg in (("b","w"), ("h","w"), ("","w"), ("","x")):
         for op in ("str", "ldr"):
