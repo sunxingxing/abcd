@@ -67,9 +67,14 @@ struct RegisterTargets {
   }
 };
 
-std::optional<Failure> ProveRegisterCalls(Flow& flow, std::uint64_t start,
-                                          bool fixed,
-                                          const RegisterRoles& roles) {
+std::optional<Failure> ProveRegisterTargets(Flow& flow, std::uint64_t start,
+                                            const CodeBase& base,
+                                            artifact::Bytes code,
+                                            const Target& target) {
+  const bool fixed = std::holds_alternative<artifact::VirtualAddress>(base);
+  const auto& roles = target.roles;
+  std::vector<std::size_t> splits;
+  std::optional<Failure> decode_error;
   if (!roles.Valid() || roles.size > 32)
     return Failure{0, "invalid_register_roles", Stage::kControl};
   auto transfer = [&](std::size_t i, const Operation& op,
@@ -78,13 +83,32 @@ std::optional<Failure> ProveRegisterCalls(Flow& flow, std::uint64_t start,
       return id < 32 ? std::uint32_t{1} << id : 0u;
     };
     auto known = [&](unsigned id) { return (state.known & bit(id)) != 0; };
-    if (op.op == Op::kCall) {
-      if (op.register_call) {
-        if (!known(op.left)) return "unproven_register_target";
-        // Provisional until the worklist drains. Resolve replaces this
-        // with the return address only after the callee has been checked.
-        flow.graph[i].operation->value = state.address[op.left];
+    if (op.register_target) {
+      if (!known(op.left)) return "unproven_register_target";
+      const auto address = state.address[op.left];
+      auto& point = flow.graph[i];
+      if (point.target_observed && op.value != address)
+        return "unproven_register_target";
+      if (address % 4) return "misaligned_target";
+      auto& resolved = *point.operation;
+      if (!point.target_observed && op.op == Op::kBranch) {
+        if (address >= start && address - start < code.size()) {
+          point.target = static_cast<std::size_t>((address - start) / 4);
+          decode_error = detail::ExtendFlow(code, target.decode, flow, base,
+                                            point.target, &splits);
+          if (decode_error) return decode_error->reason;
+        } else {
+          resolved.op = Op::kTailCall;
+          flow.calls.push_back(i);
+          flow.has_exit = true;
+        }
       }
+      // Provisional until every incoming path, including new backedges,
+      // has been checked. No call summary is published during discovery.
+      resolved.value = address;
+      point.target_observed = true;
+    }
+    if (op.op == Op::kCall) {
       state.known = 0;
       return {};
     }
@@ -119,8 +143,13 @@ std::optional<Failure> ProveRegisterCalls(Flow& flow, std::uint64_t start,
     state.known |= bit(op.dst);
     return {};
   };
-  return detail::Propagate(flow, RegisterTargets{}, RegisterTargets::Join,
-                           transfer, Stage::kControl);
+  auto failure =
+      detail::Propagate<true>(flow, RegisterTargets{}, RegisterTargets::Join,
+                              transfer, Stage::kControl, &splits);
+  if (decode_error) return decode_error;
+  if (failure) return failure;
+  if (!flow.has_exit) return Failure{0, "no_proven_return", Stage::kControl};
+  return {};
 }
 }  // namespace
 
@@ -155,12 +184,6 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
   if (!caller || caller->index != index)
     return Failure{flow.calls.front() * 4, "unverified_call_address",
                    Stage::kControl};
-  if (flow.has_register_calls) {
-    if (auto failure = ProveRegisterCalls(
-            flow, start, model_ == AddressModel::kFixed && !section,
-            target_.roles))
-      return failure;
-  }
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
     auto& op = *point.operation;
@@ -170,7 +193,7 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
         fixups.begin(), fixups.end(), at,
         [](const auto& item, auto offset) { return item.offset < offset; });
     const AddressEntry* callee = nullptr;
-    if (op.register_call) {
+    if (op.register_target) {
       callee = find({domain, op.value});
     } else if (fixup != fixups.end() && fixup->offset == at) {
       if (!section) return Failure{at, "invalid_call_fixup", Stage::kControl};
@@ -225,6 +248,18 @@ Result CallIndex::Recover(std::size_t index) const {
     if (auto failure =
             DecodeFlow(fn.code, target_.decode, frame.flow, base, fn.calls))
       return failure;
+    if (frame.flow.has_register_targets) {
+      const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
+      const auto start =
+          section ? section->offset
+                  : std::get<artifact::VirtualAddress>(fn.start).value;
+      if (std::holds_alternative<std::monostate>(base) ||
+          fn.code.size() > UINT64_MAX - start)
+        return Failure{0, "unverified_call_address", Stage::kControl};
+      if (auto failure =
+              ProveRegisterTargets(frame.flow, start, base, fn.code, target_))
+        return failure;
+    }
     if (auto failure = Resolve(id, frame.flow)) return failure;
     if (!frame.flow.calls.empty()) active.insert(id);
     return {};

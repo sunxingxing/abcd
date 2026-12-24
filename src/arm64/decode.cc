@@ -372,9 +372,9 @@ native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {
       op.op = Op::kInvertCarry;
     return op;
   }
-  if ((w & 0xfffffc1f) == 0xd63f0000) {
-    op.op = Op::kCall;
-    op.register_call = true;
+  if ((w & 0xffdffc1f) == 0xd61f0000) {
+    op.op = (w & (1u << 21)) ? Op::kCall : Op::kBranch;
+    op.register_target = true;
     return op;
   }
   if ((w & 0xfffffc1f) == 0xd65f0000) {

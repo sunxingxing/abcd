@@ -161,8 +161,8 @@ struct Operation {
   // supplies PC. Never use this ID as a literal address or register fact.
   bool symbolic_pc = false;
   bool relocated_call = false;
-  // Read left before writing the link register. Requires target proof.
-  bool register_call = false;
+  // Read left before any link write. Both jumps and calls require target proof.
+  bool register_target = false;
   std::uint64_t value = 0;
   Shift shift = Shift::kLeft;
   unsigned distance = 0;
@@ -212,6 +212,8 @@ struct Point {
   std::size_t target = 0;
   enum class Fixup : unsigned char { kNone, kCall, kTail };
   Fixup fixup = Fixup::kNone;
+  // During discovery operation.value holds the first observed register target.
+  bool target_observed = false;
   std::size_t leader = 0;
 };
 bool Branch(Op op);

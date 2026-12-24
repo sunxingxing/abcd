@@ -101,6 +101,16 @@ adrp x9,middle
 add x9,x9,:lo12:middle
 3:
 blr x9""", 1).replace("bl middle", "adr x30,middle\nblr x30")
+            # Each BR reveals more code, skipping invalid words. The last
+            # destination contains a call that must enter the dependency index.
+            selected["outer"] = """adr x8,5f
+br x8
+.inst 0xffffffff
+5: adr x9,6f
+br x9
+.inst 0xffffffff
+6:
+""" + selected["outer"]
             selected["middle"] = selected["middle"].replace(
                 "bl worker", "adr x10,worker+4\nsub x10,x10,#4\nmov x4,#3\n4: sub x4,x4,#1\ncbnz x4,4b\nblr x10")
         link(name, start+"".join(cli.function(k, selected[k]) for k in order))
@@ -226,7 +236,7 @@ int main(){
     print("PC differential: page crossing, signed offsets, four memory effects")
 
 
-def relocatable(cross_section, tail=False):
+def relocatable(cross_section, tail=False, register_jump=False):
     # Bind a local BL either in the assembler or through a CALL26 relocation.
     # The raw ADRP encodes a zero page displacement without a linker fixup.
     program = """.text
@@ -268,6 +278,9 @@ inner:
         output = "tail-" + output
         program = program.replace("    bl inner\n    ldr x30,[sp],#16\n    ret",
                                   "    ldr x30,[sp],#16\n    b inner\n    nop")
+    if register_jump:
+        output = "br-" + output
+        program = program.replace("    b inner\n    nop", "    adr x3,inner\n    br x3")
     if cross_section:
         program = program.replace(".type inner", 'nop\nnop\n.section .text.worker,"ax"\n.org 16\n.type inner')
         program = program.replace(".Ldata:", ".text\n.Ldata:")
@@ -332,7 +345,7 @@ int main(int argc,char** argv){
             source = (cli.root/linked/outer["source"]).read_text()
             assert "return function_1(s);" in source and "require_direct_jump" not in source
     if tail:
-        print(f"Tail transfer differential: two linked layouts, cross_section={cross_section}")
+        print(f"Tail transfer differential: two linked layouts, cross_section={cross_section}, BR={register_jump}")
         return
     if cross_section:
         print("Local CALL26 differential: two linked layouts")
@@ -671,6 +684,7 @@ def relocation_boundaries():
                caller("two_calls","bl local_target\nbl local_target") +
                caller("placeholder",fix+".inst 0x97ffffff"))
     tails = {
+        "wrong_register_jump": (fix.replace("CALL26","JUMP26")+"br x8", "invalid_call_fixup"),
         "wrong_register": (fix+"blr x8", "invalid_call_fixup"),
         "wrong_link": (fix+".inst 0x14000000", "invalid_call_fixup"),
         "wrong_jump": (fix.replace("CALL26","JUMP26")+".inst 0x94000000", "invalid_call_fixup"),
@@ -708,6 +722,42 @@ local_target:
         assert source.count("s.require_direct_call(")==count
         assert source.count(entries["local_target"]["id"]+"(s);")==count
     print("CALL26 boundaries: immediate and register opcode checks, 2 resolved callers")
+
+
+def register_jumps():
+    # Fallthrough reaches the first BR before the other arm splits the block.
+    # Replay must account for both definitions even after the first tail proof.
+    split = """cbz x0,1f
+adr x8,leaf
+2: nop
+br x8
+1: adr x8,OTHER
+adr x9,2b
+br x9"""
+    cases = {
+        "split_conflict": (split.replace("OTHER", "second"), "unproven_register_target"),
+        "split_same": (split.replace("OTHER", "leaf"), None),
+        # The second incoming target must not trigger speculative decoding.
+        "split_invalid": (split.replace("OTHER", "3f").replace("adr x8,leaf", "adr x8,4f")
+                          + "\n3: .inst 0xffffffff\n4: ret", "unproven_register_target"),
+        "no_exit": ("adr x8,.\nbr x8", "no_proven_return"),
+        "unaligned": ("adr x8,.+1\nbr x8", "misaligned_target"),
+        "unknown": ("br x0", "unproven_register_target"),
+        "dirty_tail": ("sub sp,sp,#16\nadr x8,leaf\nbr x8", "unbalanced_stack"),
+        "inside_leaf": ("adr x8,leaf+4\nbr x8", "external_target"),
+        "revealed_bad": ("adr x8,1f\nbr x8\nret\n1: .inst 0xffffffff", "unknown_encoding"),
+        "lost_loop": ("adr x8,1f\n2: br x8\n1: mov x8,x0\ncbnz x1,2b\nret",
+                      "unproven_register_target"),
+    }
+    program = cli.function("leaf", "nop\nret") + cli.function("second", "ret")
+    program += "".join(cli.function(key, body) for key, (body, _) in cases.items())
+    link("jumps", program)
+    rows = {r["symbol"]: r for r in cli.export("jumps", "jumps-out", 3)}
+    for key, (_, reason) in cases.items():
+        assert rows[key].get("refused") == reason, rows[key]
+    source = (cli.root / "jumps-out" / rows["split_same"]["source"]).read_text()
+    assert "return function_0(s);" in source
+    print("Register jumps: split joins, loop invalidation, tail and target checks", len(cases))
 
 
 def refusals():
@@ -797,6 +847,7 @@ if __name__ == "__main__":
         relocatable(True)
         relocatable(False, True)
         relocatable(True, True)
+        relocatable(False, True, True)
         dynamic_images()
         with tempfile.TemporaryDirectory(dir=work) as indirect:
             cli.root = Path(indirect)
@@ -806,4 +857,5 @@ if __name__ == "__main__":
         packed_images(False)
         packed_images(True)
         relocation_boundaries()
+        register_jumps()
         refusals()

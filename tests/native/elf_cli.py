@@ -395,7 +395,7 @@ int main() {
     assemble("bad", function("indirect","br x0") + function("unresolved","bl other\nret") +
              function("outside","b .+8") + function("future",".inst 0xffffffff\nret"))
     rows = export("bad.o","negative",3)
-    assert [r["refused"] for r in rows] == ["unknown_encoding","unresolved_relocation",
+    assert [r["refused"] for r in rows] == ["unproven_register_target","unresolved_relocation",
                                            "external_target","unknown_encoding"]
     assert not list((root / "negative").glob("*.pseudo.c"))
     assemble("separate",function("one","add x0,x0,#1\nret") +
