@@ -5,6 +5,7 @@
 
 #include <bit>
 
+#include "decode_internal.h"
 #include "encoding_table.h"
 namespace abcd::arm64 {
 namespace {
@@ -32,6 +33,10 @@ enum class VectorForm {
   kMixedWidth,
   kPairSum,
   kIntegerMisc,
+  kFloatSign,
+  kFloatRoot,
+  kFloatRound,
+  kFloatLimitedRound,
   kFullWidthShift,
   kNarrow,
   kSaturatingNarrow,
@@ -69,7 +74,15 @@ constexpr Encoding<VectorForm> kVectorPatterns[]{
     {0xbf208c00, 0x0e000800, VectorForm::kPermute},
     {0x9f200c00, 0x0e200000, VectorForm::kMixedWidth},
     {0xfffffc00, 0x5ef1b800, VectorForm::kPairSum},
-    {0x9f3f0c00, 0x0e200800, VectorForm::kIntegerMisc},
+    {0x9f3f8c00, 0x0e200800, VectorForm::kIntegerMisc},
+    {0x9f3fcc00, 0x0e208800, VectorForm::kIntegerMisc},
+    {0x9fbffc00, 0x0ea0f800, VectorForm::kFloatSign},
+    {0x9ffffc00, 0x0ef8f800, VectorForm::kFloatSign},
+    {0xbfbffc00, 0x2ea1f800, VectorForm::kFloatRoot},
+    {0xbffffc00, 0x2ef9f800, VectorForm::kFloatRoot},
+    {0x9f3fec00, 0x0e218800, VectorForm::kFloatRound},
+    {0x9f7fec00, 0x0e798800, VectorForm::kFloatRound},
+    {0x9fbfec00, 0x0e21e800, VectorForm::kFloatLimitedRound},
     {0xdf3f0c00, 0x5e200800, VectorForm::kIntegerMisc},
     {0xbf3ffc00, 0x2e213800, VectorForm::kFullWidthShift},
     {0x9f3ffc00, 0x0e212800, VectorForm::kNarrow},
@@ -741,6 +754,30 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
     if (scalar) op.bits = op.element_bits;
     op.right = (w >> 16) & 31;
     return RoundedProduct(op, w & (1u << 11), pc, features);
+  }
+  if (form == VectorForm::kFloatSign || form == VectorForm::kFloatRoot ||
+      form == VectorForm::kFloatRound ||
+      form == VectorForm::kFloatLimitedRound) {
+    const bool half = w & (1u << 19);
+    op.element_bits = half ? 16 : (w & (1u << 22)) ? 64 : 32;
+    if (!q && op.element_bits == 64) return unknown;
+    if (form == VectorForm::kFloatSign) {
+      op.op = u ? Op::kFloatNegate : Op::kFloatAbs;
+    } else if (form == VectorForm::kFloatRoot) {
+      op.op = Op::kFloatSquareRoot;
+    } else {
+      const bool high = w & (1u << 12);
+      if (form == VectorForm::kFloatLimitedRound) {
+        if (!features.frintts) return native::Failure{pc, "requires_frintts"};
+        SetLimitedRounding(op, high, u);
+      } else {
+        const unsigned mode =
+            (unsigned(u) << 2) | (unsigned(high) << 1) | ((w >> 23) & 1);
+        if (!SetIntegralRounding(op, mode)) return unknown;
+      }
+    }
+    if (half && !features.fp16) return native::Failure{pc, "requires_fp16"};
+    return op;
   }
   if (form == VectorForm::kFullWidthShift) {
     const unsigned element = 8u << ((w >> 22) & 3);

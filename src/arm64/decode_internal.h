@@ -17,6 +17,24 @@ constexpr std::int64_t Relative(unsigned field, unsigned width) {
   return SignedField(field, width) * 4;
 }
 
+// Scalar and SIMD encodings scatter the same three rounding bits
+// differently. Normalize only after extracting them in the owning format.
+inline bool SetIntegralRounding(native::Operation& op, unsigned mode) {
+  if (mode == 5 || mode > 7) return false;
+  op.op = native::Op::kFloatRound;
+  op.rounding = mode < 5 ? static_cast<native::Rounding>(mode)
+                         : native::Rounding::kCurrent;
+  op.signal_inexact = mode == 6;
+  return true;
+}
+
+inline void SetLimitedRounding(native::Operation& op, bool wide, bool current) {
+  op.op = native::Op::kFloatRound;
+  op.signed_range_bits = wide ? 64 : 32;
+  op.rounding = current ? native::Rounding::kCurrent : native::Rounding::kZero;
+  op.signal_inexact = true;
+}
+
 native::Decoded DecodeMemoryGroup(std::uint32_t word, std::size_t pc,
                                   Features features);
 native::Decoded DecodeFloatingGroup(std::uint32_t word, std::size_t pc,

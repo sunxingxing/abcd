@@ -89,24 +89,16 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
   }
   if (type < 2 && form == FloatingForm::kRoundLimited) {
     if (!features.frintts) return fail("requires_frintts");
-    op.op = Op::kFloatRound;
+    SetLimitedRounding(op, w & (1u << 16), w & (1u << 15));
     op.bits = scalar_bits;
-    op.rounding =
-        (w & (1u << 15)) ? native::Rounding::kCurrent : native::Rounding::kZero;
-    op.signal_inexact = true;
-    op.signed_range_bits = (w & (1u << 16)) ? 64 : 32;
     op.left_view = op.data_view = RegisterView::kVectorLow;
     return op;
   }
   if (type != 2 && form == FloatingForm::kRound) {
     const unsigned mode = (w >> 15) & 7;
-    if (mode == 5) return fail("unknown_encoding");
+    if (!SetIntegralRounding(op, mode)) return fail("unknown_encoding");
     if (type == 3 && !features.fp16) return fail("requires_fp16");
-    op.op = Op::kFloatRound;
     op.bits = scalar_bits;
-    op.rounding = mode < 5 ? static_cast<native::Rounding>(mode)
-                           : native::Rounding::kCurrent;
-    op.signal_inexact = mode == 6;
     op.left_view = op.data_view = RegisterView::kVectorLow;
     return op;
   }

@@ -45,6 +45,23 @@ string Constant(std::uint64_t value, unsigned bits) {
   return to_string(value) + (bits == 32 ? "u" : "ull");
 }
 
+string FloatingUnary(const Operation& op, unsigned bits, const string& input) {
+  if (op.op == Op::kFloatAbs || op.op == Op::kFloatNegate)
+    return input + (op.op == Op::kFloatAbs ? " & ~" : " ^ ") +
+           Constant(std::uint64_t{1} << (bits - 1), bits);
+  if (op.op == Op::kFloatSquareRoot)
+    return "abcd::arm64::FloatSquareRoot<" + to_string(bits) + ">(s, " + input +
+           ")";
+  if (op.op == Op::kFloatRound)
+    return "abcd::arm64::FloatRound<" + to_string(bits) + ", " +
+           to_string(op.signed_range_bits) + ">(s, " + input + ", " +
+           (op.rounding == native::Rounding::kCurrent
+                ? "((s.fpcr >> 22) & 3)"
+                : to_string(static_cast<unsigned>(op.rounding))) +
+           (op.signal_inexact ? ", true)" : ", false)");
+  return {};
+}
+
 const char* FloatingBinaryName(Op op) {
   switch (op) {
     case Op::kFloatMin:
@@ -86,6 +103,12 @@ string PackedExpression(const Operation& op) {
   };
   const auto prefix = reg(op.dst) + " = abcd::native::";
   const auto shape = to_string(op.bits) + ", " + to_string(element);
+  if (const auto unary = FloatingUnary(op, element, "a"); !unary.empty()) {
+    const bool status =
+        op.op == Op::kFloatSquareRoot || op.op == Op::kFloatRound;
+    return prefix + "MapLanes<" + shape + ">(" + (status ? "[&s]" : "[]") +
+           "(auto a) { return " + unary + "; }, " + reg(op.left) + ");";
+  }
   auto right = reg(op.right);
   if (op.indexed_right) {
     const auto width = to_string(op.op == Op::kDotProduct ? 32
@@ -1016,25 +1039,17 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       continue;
     }
-    if (o.op == Op::kFloatConvert || o.op == Op::kFloatRound) {
-      const auto value =
-          o.op == Op::kFloatConvert
-              ? "abcd::arm64::FloatConvert<" + to_string(o.bits) + ", " +
-                    to_string(o.source_bits) + ">(s, " +
-                    ReadBits(o.left_view, o.left, o.source_bits) + ")"
-              : "abcd::arm64::FloatRound<" + to_string(o.bits) + ", " +
-                    to_string(o.signed_range_bits) + ">(s, " +
-                    ReadBits(o.left_view, o.left, o.bits) + ", " +
-                    (o.rounding == native::Rounding::kCurrent
-                         ? "((s.fpcr >> 22) & 3)"
-                         : to_string(static_cast<unsigned>(o.rounding))) +
-                    (o.signal_inexact ? ", true)" : ", false)");
+    if (o.op == Op::kFloatConvert) {
+      const auto value = "abcd::arm64::FloatConvert<" + to_string(o.bits) +
+                         ", " + to_string(o.source_bits) + ">(s, " +
+                         ReadBits(o.left_view, o.left, o.source_bits) + ")";
       emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       continue;
     }
-    if (o.op == Op::kFloatSquareRoot) {
-      const auto value = "abcd::arm64::FloatSquareRoot<" + to_string(o.bits) +
-                         ">(s, " + ReadBits(o.left_view, o.left, o.bits) + ")";
+    if (o.op == Op::kFloatRound || o.op == Op::kFloatSquareRoot ||
+        o.op == Op::kFloatAbs || o.op == Op::kFloatNegate) {
+      const auto value =
+          FloatingUnary(o, o.bits, ReadBits(o.left_view, o.left, o.bits));
       emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       continue;
     }
@@ -1046,15 +1061,10 @@ native::Result Render(std::span<const Point> graph, std::size_t count,
       emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       continue;
     }
-    if (o.op == Op::kFloatSelect || o.op == Op::kFloatAbs ||
-        o.op == Op::kFloatNegate) {
-      const auto left = ReadBits(o.left_view, o.left, o.bits);
-      const auto sign = Constant(std::uint64_t{1} << (o.bits - 1), o.bits);
-      const auto value =
-          o.op == Op::kFloatSelect
-              ? "(" + Predicate(o) + ") ? " + left + " : " +
-                    ReadBits(o.left_view, o.right, o.bits)
-              : left + (o.op == Op::kFloatAbs ? " & ~" : " ^ ") + sign;
+    if (o.op == Op::kFloatSelect) {
+      const auto value = "(" + Predicate(o) + ") ? " +
+                         ReadBits(o.left_view, o.left, o.bits) + " : " +
+                         ReadBits(o.left_view, o.right, o.bits);
       emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       continue;
     }
