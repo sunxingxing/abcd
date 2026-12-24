@@ -3,6 +3,7 @@
 
 #include "../phase_arena.h"
 #include "value_operation.h"
+#include "abcd/ir/value_inputs.h"
 #include "abcd/analysis/value_simplify.h"
 
 #include <limits>
@@ -123,8 +124,7 @@ struct BatchScratch {
   std::pmr::vector<ValueId> pending{&memory};
   std::pmr::vector<std::uint8_t> live_ops{&memory};
   std::pmr::vector<std::uint8_t> live_values{&memory};
-  std::pmr::vector<std::optional<UseId>> phi_head{&memory};
-  std::pmr::vector<std::optional<UseId>> phi_next{&memory};
+  ir::UseChains phi_inputs{memory};
   BatchScratch(const ValueProgram& graph, bool has_phi, std::span<ValueId> roots)
       : canonical(roots) {
     const auto sized = [&](auto& items, std::size_t size) {
@@ -134,10 +134,7 @@ struct BatchScratch {
     Reserve(pending, graph.values.size());
     sized(live_ops, graph.ops.size());
     sized(live_values, graph.values.size());
-    if (has_phi) {
-      sized(phi_head, graph.values.size());
-      sized(phi_next, graph.uses.size());
-    }
+    if (has_phi) phi_inputs.Reset(graph.values.size(), graph.uses.size());
   }
 };
 
@@ -218,12 +215,11 @@ void PropagateLiterals(ValueProgram& graph, ValueSimplifyStats& stats) {
 
 void MarkLive(const ValueProgram& graph, BatchScratch& scratch) {
   scratch.pending.clear();
-  for (std::size_t i = 0; i < scratch.phi_next.size(); ++i) {
+  for (std::uint32_t i = 0; i < scratch.phi_inputs.UseCount(); ++i) {
     const auto& use = graph.uses[i];
     const auto* phi = std::get_if<ValueId>(&use.owner);
     if (!phi || use.life != ValueLife::kLive) continue;
-    scratch.phi_next[i] = scratch.phi_head[phi->value];
-    scratch.phi_head[phi->value] = UseId{static_cast<std::uint32_t>(i)};
+    scratch.phi_inputs.Link(phi->value, i);
   }
   const auto mark_value = [&](const ValueOperand& operand) {
     const auto* value = std::get_if<ValueId>(&operand);
@@ -250,12 +246,28 @@ void MarkLive(const ValueProgram& graph, BatchScratch& scratch) {
     if (const auto* result = std::get_if<OpResult>(&value.origin)) {
       mark_op(result->op);
     } else if (std::holds_alternative<PhiDefinition>(value.origin)) {
-      for (auto use = scratch.phi_head[id.value]; use;
-           use = scratch.phi_next[use->value]) {
-        mark_value(graph.uses[use->value].operand);
+      for (auto use : scratch.phi_inputs.Occurrences(id.value)) {
+        mark_value(graph.uses[use].operand);
       }
     }
   }
+}
+
+// Borrow the pre-rewrite use ordinals. Later appended uses belong to the
+// new projection and cannot become inputs to the same rewrite batch.
+std::size_t IndexPhiEdges(const ValueProgram& graph, ir::UseChains& chains) {
+  chains.Reset(graph.edges.size(), graph.uses.size());
+  std::size_t count = 0;
+  for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
+    const auto& use = graph.uses[i];
+    if (use.life != ValueLife::kLive || !std::holds_alternative<ValueId>(use.owner) ||
+        !use.incoming) continue;
+    if (const auto* edge = std::get_if<EdgeId>(&*use.incoming)) {
+      chains.Link(edge->value, i);
+      ++count;
+    }
+  }
+  return count;
 }
 
 // Selective tail duplication for shared pure exits. Unlike general
@@ -270,12 +282,12 @@ void SpecializePureTails(ValueProgram& graph, ValueSimplifyStats& stats) {
   PhaseArena memory;
   std::pmr::vector<std::optional<Candidate>> candidates{&memory};
   std::pmr::vector<std::optional<EdgeId>> first{&memory}, next{&memory};
-  std::pmr::vector<std::optional<UseId>> phi_first{&memory}, phi_next{&memory};
+  ir::UseChains phi_edges{memory};
   std::pmr::vector<bool> phi_blocks(&memory);
   const auto size = [&](auto& values, std::size_t count) {
     Reserve(values, count); values.resize(count);
   };
-  const auto blocks = graph.blocks.size(), edges = graph.edges.size(), uses = graph.uses.size();
+  const auto blocks = graph.blocks.size(), edges = graph.edges.size();
   if (blocks < 2) return;  // The invocation block cannot be specialized.
   for (const auto& value : graph.values) {
     if (value.life == ValueLife::kLive)
@@ -350,20 +362,12 @@ void SpecializePureTails(ValueProgram& graph, ValueSimplifyStats& stats) {
     if (!candidates[b]) continue;
     if (states[b] != TailState::kExit || !first[b] || !next[first[b]->value]) { candidates[b].reset(); continue; }
     if (copies == 0 && !phi_blocks.empty()) {
-      size(phi_first, edges); size(phi_next, uses);
-      for (std::size_t i = 0; i < uses; ++i) {
-        const auto& use = graph.uses[i];
-        if (use.life != ValueLife::kLive || !std::holds_alternative<ValueId>(use.owner) || !use.incoming) continue;
-        const auto* edge = std::get_if<EdgeId>(&*use.incoming);
-        if (!edge) continue;
-        phi_next[i] = phi_first[edge->value]; phi_first[edge->value] = UseId{static_cast<std::uint32_t>(i)};
-      }
+      IndexPhiEdges(graph, phi_edges);
     }
     const auto& block = graph.blocks[b];
     std::size_t count = 0, phi_count = 0;
     for (auto edge = first[b]; edge; edge = next[edge->value]) { ++count; }
-    for (auto use = phi_first.empty() ? std::nullopt : phi_first[block.first_edge.value];
-         use; use = phi_next[use->value]) { ++phi_count; }
+    for ([[maybe_unused]] auto use : phi_edges.Occurrences(block.first_edge.value)) ++phi_count;
     const auto duplicates = count - 1;
     Require(phi_count < std::numeric_limits<std::uint32_t>::max() &&
         duplicates <= std::numeric_limits<std::uint32_t>::max() / (phi_count + 1), Error::kResourceLimit);
@@ -413,9 +417,8 @@ void SpecializePureTails(ValueProgram& graph, ValueSimplifyStats& stats) {
       auto outgoing = graph.edges[original_edge.value]; outgoing.source = block;
       graph.edges.push_back(outgoing); graph.blocks.push_back({op, original_value ? 2U : 1U, edge, 1});
       graph.edges[incoming->value].target = block;
-      for (auto use = phi_first.empty() ? std::nullopt : phi_first[original_edge.value];
-           use; use = phi_next[use->value]) {
-        auto copied = graph.uses[use->value];
+      for (auto use : phi_edges.Occurrences(original_edge.value)) {
+        auto copied = graph.uses[use];
         copied.incoming = IncomingKey{edge}; copied.previous.reset(); copied.next.reset();
         if (const auto* operand = std::get_if<ValueId>(&copied.operand); original_value && operand && *operand == *original_value)
           copied.operand = value;
@@ -448,7 +451,7 @@ void RematerializePhiLiterals(ValueProgram& graph,
              ops = graph.ops.size();
   if (!edges) return;
   PhaseArena memory;
-  std::pmr::vector<std::optional<UseId>> heads{&memory}, next{&memory};
+  ir::UseChains inputs{memory};
   std::pmr::vector<std::optional<OpId>> producers{&memory};
   const auto size = [&](auto& a, std::size_t n) {
     Reserve(a, n);
@@ -499,37 +502,20 @@ void RematerializePhiLiterals(ValueProgram& graph,
   if (!count) return;
   // Keep every existing phi occurrence for independent verification, but
   // build these edge lists only after a literal needs rematerialization.
-  size(heads, edges);
-  size(next, uses);
-  std::size_t edge_occurrences = 0;
-  for (std::size_t i = 0; i < uses; ++i) {
-    const auto& use = graph.uses[i];
-    if (use.life != ValueLife::kLive ||
-        !std::holds_alternative<ValueId>(use.owner) || !use.incoming)
-      continue;
-    const auto* edge = std::get_if<EdgeId>(&*use.incoming);
-    if (!edge) continue;
-    next[i] = heads[edge->value];
-    heads[edge->value] = UseId{static_cast<std::uint32_t>(i)};
-    ++edge_occurrences;
-  }
-  for (std::size_t e = 0; e < edges; ++e) {
-    bool found = false;
-    for (auto u = heads[e]; u; u = next[u->value]) {
-      found |= producers[u->value].has_value();
-    }
-    splits += found;
-  }
+  const auto edge_occurrences = IndexPhiEdges(graph, inputs);
   Reserve(occurrences, edge_occurrences);
   Reserve(original_edges, edges);
   original_edges.assign(graph.edges.begin(), graph.edges.end());
   for (std::size_t e = 0; e < edges; ++e) {
-    for (auto u = heads[e]; u; u = next[u->value]) {
-      const auto& use = graph.uses[u->value];
-      occurrences.push_back({*u, std::get<ValueId>(use.owner),
+    bool found = false;
+    for (auto u : inputs.Occurrences(e)) {
+      found |= producers[u].has_value();
+      const auto& use = graph.uses[u];
+      occurrences.push_back({UseId{u}, std::get<ValueId>(use.owner),
                              std::get<ValueId>(use.operand),
                              EdgeId{static_cast<std::uint32_t>(e)}});
     }
+    splits += found;
   }
   const auto grow = [&](auto& a, std::size_t n) {
     Require(n <= std::numeric_limits<std::uint32_t>::max() - a.size(),
@@ -544,8 +530,8 @@ void RematerializePhiLiterals(ValueProgram& graph,
   grow(graph.uses, count);
   for (std::size_t e = 0; e < edges; ++e) {
     std::uint32_t n = 0;
-    for (auto u = heads[e]; u; u = next[u->value]) {
-      n += producers[u->value].has_value();
+    for (auto u : inputs.Occurrences(e)) {
+      n += producers[u].has_value();
     }
     if (!n) continue;
     const auto old = graph.edges[e];
@@ -553,10 +539,10 @@ void RematerializePhiLiterals(ValueProgram& graph,
     const EdgeId edge{static_cast<std::uint32_t>(graph.edges.size())};
     const OpId first{static_cast<std::uint32_t>(graph.ops.size())};
     std::uint32_t order = 0;
-    for (auto u = heads[e]; u; u = next[u->value]) {
-      graph.uses[u->value].incoming = IncomingKey{edge};
-      if (!producers[u->value]) continue;
-      const auto original = *producers[u->value];
+    for (auto u : inputs.Occurrences(e)) {
+      graph.uses[u].incoming = IncomingKey{edge};
+      if (!producers[u]) continue;
+      const auto original = *producers[u];
       auto op = graph.ops[original.value];
       auto input = graph.uses[op.first_use.value];
       const OpId id{static_cast<std::uint32_t>(graph.ops.size())};
@@ -577,7 +563,7 @@ void RematerializePhiLiterals(ValueProgram& graph,
       graph.origins.push_back(origin);
       graph.uses.push_back(input);
       graph.ops.push_back(op);
-      Require(!ReplaceUse(graph, *u, value), Error::kInvalidGraph);
+      Require(!ReplaceUse(graph, UseId{u}, value), Error::kInvalidGraph);
       ++stats.replaced_uses;
     }
     const auto& source = graph.blocks[old.source.value];

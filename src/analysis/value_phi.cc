@@ -5,6 +5,7 @@
 #include "value_operation.h"
 #include <memory_resource>
 #include "value_phi.h"
+#include "abcd/graph/value_components.h"
 #include "method_analysis_context.h"
 
 #include <algorithm>
@@ -24,17 +25,6 @@ template <typename T, typename A> void Reserve(std::vector<T, A>& items, std::si
   if (count > std::numeric_limits<std::uint32_t>::max()) throw Error::kResourceLimit;
   items.reserve(count);
 }
-struct IdentityNode {
-  std::optional<std::uint32_t> index;
-  std::uint32_t low = 0;
-  bool active = false;
-  std::optional<ValueId> component;  // Root value gives a stable component ID.
-};
-struct IdentityFrame {
-  ValueId value;
-  std::optional<UseId> next;
-};
-
 enum class IdentityDomain : std::uint8_t { kPhis, kCopiesAndPhis };
 class ValueIdentityIndex {
  public:
@@ -52,49 +42,22 @@ class ValueIdentityIndex {
     // Without any copy or phi equation, each value is already canonical.
     // Allocate edge links and Tarjan scratch only for an actual identity solve.
     if (equations_.empty()) return {std::move(canonical_), 0, {}, 0};
-    sized(nodes_, count);
-    sized(head_, count);
-    sized(next_, graph_.uses.size());
-    Reserve(frames_, count);
-    Reserve(active_, count);
-    Reserve(members_, count);
-    for (std::size_t i = 0; i < graph_.uses.size(); ++i) {
-      const auto owner = EquationOwner(graph_.uses[i]);
-      if (!owner) continue;
-      next_[i] = head_[owner->value];
-      head_[owner->value] = UseId{static_cast<std::uint32_t>(i)};
+    inputs_.Reset(count, graph_.uses.size());
+    for (std::uint32_t i = 0; i < graph_.uses.size(); ++i) {
+      if (const auto owner = EquationOwner(graph_.uses[i])) inputs_.Link(owner->value, i);
     }
-    // Iterative Tarjan over actual phi/copy equations and their input identities.
-    // SCCs finish in dependency order: no repeated global phi-input rescans.
-    // See docs/design/algorithms.md; each vertex/edge is visited O(1) times.
-    for (std::size_t i = 0; i < count; ++i) {
-      const ValueId value{static_cast<std::uint32_t>(i)};
-      if (!IsEquation(value) || nodes_[i].index) continue;
-      Discover(value);
-      while (!frames_.empty()) {
-        auto& frame = frames_.back();
-        const auto current = frame.value;
-        auto& node = nodes_[current.value];
-        if (frame.next) {
-          const auto use = *frame.next;
-          frame.next = next_[use.value];
-          const auto* input = std::get_if<ValueId>(&graph_.uses[use.value].operand);
-          if (!input) continue;
-          const auto target = *input;
-          if (!IsEquation(target)) continue;
-          const auto& dependency = nodes_[target.value];
-          if (!dependency.index) Discover(target);
-          else if (dependency.active) node.low = std::min(node.low, *dependency.index);
-          continue;
-        }
-        frames_.pop_back();
-        if (node.low == *node.index) Collapse(current);
-        if (!frames_.empty()) {
-          auto& parent = nodes_[frames_.back().value.value];
-          parent.low = std::min(parent.low, node.low);
-        }
-      }
-    }
+    graph::VisitValueComponents(inputs_, workspace_,
+        [&](std::uint32_t id) { return IsEquation(ValueId{id}); },
+        [&](std::uint32_t use) -> std::optional<std::uint32_t> {
+          if (const auto* id = std::get_if<ValueId>(&graph_.uses[use].operand)) return id->value;
+          return {};
+        },
+        [&](std::span<const std::uint32_t> members) {
+          // Reuse the equation flag as a transient component membership bit.
+          for (auto id : members) equations_[id] = 2;
+          Collapse(members);
+          for (auto id : members) equations_[id] = 1;
+        });
     if (mode == ValueIdentityMode::kTrivialEquations && mixed_) RefineTrivialEquations(canonical_);
     return {std::move(canonical_), stats_.collapsed_values, {} , 0};
   }
@@ -167,48 +130,32 @@ class ValueIdentityIndex {
     return op.result;
   }
   bool IsEquation(ValueId value) const { return equations_[value.value] != 0; }
-  void Discover(ValueId value) {
-    auto& node = nodes_[value.value];
-    node.index = next_index_++;
-    node.low = *node.index;
-    node.active = true;
-    active_.push_back(value);
-    frames_.push_back({value, head_[value.value]});
-  }
-  void Collapse(ValueId root) {
-    members_.clear();
-    do {
-      const auto value = active_.back();
-      active_.pop_back();
-      nodes_[value.value].active = false;
-      nodes_[value.value].component = root;
-      members_.push_back(value);
-    } while (members_.back() != root);
+  void Collapse(std::span<const std::uint32_t> members) {
     std::optional<ValueId> external;
     bool unique = true;
-    for (const auto member : members_) {
-      for (auto use = head_[member.value]; use; use = next_[use->value]) {
-        const auto* operand = std::get_if<ValueId>(&graph_.uses[use->value].operand);
+    for (const auto member : members) {
+      for (auto use : inputs_.Occurrences(member)) {
+        const auto* operand = std::get_if<ValueId>(&graph_.uses[use].operand);
         if (!operand) { unique = false; continue; }
         const auto input = *operand;
-        if (nodes_[input.value].component == root) continue;
+        if (equations_[input.value] == 2) continue;
         const auto value = canonical_[input.value];
         if (external && *external != value) unique = false;
         else external = value;
       }
     }
     if (!unique || !external) {
-      mixed_ |= members_.size() > 1;
+      mixed_ |= members.size() > 1;
       return;
     }
     const auto domain = graph_.values[external->value].domain;
     if (domain.IsEmpty()) return;
-    for (const auto member : members_) {
-      const auto admitted = graph_.values[member.value].domain;
+    for (const auto member : members) {
+      const auto admitted = graph_.values[member].domain;
       if (domain.Join(admitted) != admitted) return;
     }
-    for (const auto member : members_) {
-      canonical_[member.value] = *external;
+    for (const auto member : members) {
+      canonical_[member] = *external;
       ++stats_.collapsed_values;
     }
   }
@@ -273,7 +220,7 @@ class ValueIdentityIndex {
       const auto input = canonical[operand->value];
       if (input != owner && inputs.insert({input, owner}).second) add(owner, input);
     };
-    if (head_.empty()) {
+    if (!inputs_.Size()) {
       // Borrowed components carry no per-use lists. Index their remaining
       // equations directly from existing use owners instead of rebuilding SCCs.
       for (const auto& use : graph_.uses) {
@@ -288,8 +235,8 @@ class ValueIdentityIndex {
       for (std::uint32_t i = 0; i < count; ++i) {
         const ValueId owner{i};
         if (canonical[i] != owner || !IsEquation(owner)) continue;
-        for (auto use = head_[i]; use; use = next_[use->value]) {
-          index_input(owner, graph_.uses[use->value]);
+        for (auto use : inputs_.Occurrences(i)) {
+          index_input(owner, graph_.uses[use]);
         }
         enqueue(owner);
       }
@@ -336,12 +283,8 @@ class ValueIdentityIndex {
   std::pmr::vector<std::uint8_t> equations_{&workspace_};
   PhiSimplifyStats stats_;
   bool mixed_ = false;
-  std::uint32_t next_index_ = 0;
-  std::pmr::vector<IdentityNode> nodes_{&workspace_};
   std::vector<ValueId> canonical_;
-  std::pmr::vector<std::optional<UseId>> head_{&workspace_}, next_{&workspace_};
-  std::pmr::vector<IdentityFrame> frames_{&workspace_};
-  std::pmr::vector<ValueId> active_{&workspace_}, members_{&workspace_};
+  ir::UseChains inputs_{workspace_};
 };
 // Phis in one block observe the same incoming edge and activation. Sort by
 // the complete equation after trivial aliases, including the edge identities.

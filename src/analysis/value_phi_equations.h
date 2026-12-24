@@ -5,16 +5,13 @@
 #define ABCD_ANALYSIS_VALUE_PHI_EQUATIONS_H_
 
 #include "abcd/analysis/value_simplify.h"
+#include "abcd/ir/value_inputs.h"
 #include <span>
 
 namespace abcd::analysis {
 // One incoming occurrence of a live phi. Entry is a separate key from every
 // CFG edge (including edge zero).
-struct PhiEquationInput {
-  ValueId phi;
-  std::optional<EdgeId> edge;
-  UseId use;
-};
+using PhiEquationInput = ir::PhiInput<ValueId, EdgeId, UseId>;
 struct PhiEquationRange {
   std::size_t first = 0, count = 0;
 };
