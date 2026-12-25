@@ -561,7 +561,11 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
     lookup = encoding_index(patterns)
     evidence = {name: dict(stages) for name, stages in EVIDENCE.items()}
     unmatched = []
-    for obj, test in PROBES.items():
+    objects = dict(PROBES)
+    for order in ("le","be"):
+        if (directory / f"compare_guest.{order}.json").is_file():
+            objects["compare_guest."+order] = "native_elf_cli_test"
+    for obj, test in objects.items():
         cases = json.loads((directory / (obj + ".json")).read_text())
         require(cases, obj)
         seen = set()
@@ -600,7 +604,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
-                "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
+                "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
@@ -640,6 +644,9 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require(name in ("ERETAA_64E_branch_reg","ERETAB_64E_branch_reg") and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "exception_return_routing"
+            elif obj in ("compare_guest.le","compare_guest.be"):
+                require(rows[name]["features"]=="FEAT_CMPBR" and case["oracle"]=="qemu",(name,case))
+                case["scope"] = "compare_branch_guest"
             elif obj in ("guarded_fault.le","guarded_fault.be"):
                 require(name in ("GCSSTR_64_ldst_gcs","GCSSTTR_64_ldst_gcs") and
                         case["oracle"]=="qemu",(name,case))
@@ -1786,17 +1793,26 @@ def check_compare_branch_probes(name, probes):
     # A base-instruction comparison verifies the decision, not execution of
     # the CMPBR word. Retain the source model and require identical sites.
     modes = defaultdict(dict)
+    available = {}
     for p in probes:
         mode = (p["byte_order"], p["oracle"])
         site = p["probe"]
         require(p["test"]=="native_elf_cli_test" and p["disabled"]=="requires_cmpbr"
-                and p["executions"]>=1024 and site not in modes[mode] and "runtime" not in p,
-                ("compare branch evidence",name,p))
+                and p["executions"]>=1024 and site not in modes[mode]
+                and ("runtime" in p)==(p["oracle"]=="qemu"), ("compare branch evidence",name,p))
+        if p["oracle"]=="qemu":
+            check_guest_profile(name,p,["max"],["x0","x1","nzcv"])
+            require(p.get("scope")=="compare_branch_guest" and p["runtime"].get("nzcv_inputs")==16,
+                    ("compare guest flags",name,p))
         if p["oracle"]=="qemu_sequence":
+            native = p.get("native_available")
+            require(type(native) is bool and available.setdefault(p["byte_order"],native)==native,
+                    ("compare branch capability",name,p))
             require(p.get("scope")=="equivalent_sequence" and p.get("nzcv_inputs")==16,
                     ("compare branch flags",name,p))
         modes[mode][site] = (p["word"],p["executions"])
     expected = {(order,oracle) for order in ("le","be") for oracle in ("integer_model","qemu_sequence")}
+    expected.update((order,"qemu") for order,on in available.items() if on)
     require(set(modes)==expected, ("compare branch modes",name,set(modes)))
     model = modes["le","integer_model"]
     require(all(sites==model for sites in modes.values()), ("unpaired compare branches",name))
@@ -1807,16 +1823,20 @@ def check_compare_branches(rows):
     names = [name for name,row in rows.items() if row["features"]=="FEAT_CMPBR"]
     require(len(names)==36, ("compare branch inventory",len(names)))
     seen = set()
+    capabilities = set()
     for name in names:
-        sites = check_compare_branch_probes(name,rows[name].get("probes",[]))
+        probes = rows[name].get("probes",[])
+        sites = check_compare_branch_probes(name,probes)
+        capabilities.add(frozenset(p["byte_order"] for p in probes if p["oracle"]=="qemu"))
         require(not seen.intersection(sites), ("duplicate compare branch sites",name))
         seen.update(sites)
+    require(len(capabilities)==1, ("inconsistent CMPBR guest coverage",capabilities))
     require(seen=={f"direct{i}" for i in range(140)}, ("compare branch sites",len(seen)))
 
 
 def check_integer_runtime(rows, evidence):
     # Calls, register branches and PC-relative operands use separate harnesses.
-    # CMPBR has an integer model, not a QEMU runtime observation.
+    # CMPBR uses its own runtime contract paired with the source model.
     expected = {key for key,row in rows.items() if
                 (evidence.get(key,{}).get("effects")==INTEGER_EFFECT_TEST and
                  row["features"]!="FEAT_CMPBR" and
@@ -1857,7 +1877,8 @@ def check_runtime_profiles(rows, expected, test, fields, gates=None):
                 continue
             # Dedicated harnesses validate their own observed fields and input sets.
             if p.get("scope") in ("stage_registers_sequence_memory","user_allocation_tags_data_registers",
-                                  "tagged_offset_masks","load_guest","preserved_hint_state",*FAULT_SCOPES):
+                                  "tagged_offset_masks","load_guest","preserved_hint_state",
+                                  "compare_branch_guest",*FAULT_SCOPES):
                 continue
             runtime = p["runtime"]
             order = p["byte_order"]
