@@ -22,6 +22,11 @@ struct RegisterState {
     int origin;
     unsigned allowed;
     RegisterState(int offset, unsigned tag):origin(offset), allowed(tag) {
+        if (tag==9) {
+            x0 &= ~mask;
+            x1 = (15ULL << 56) + 8192;
+            sp = (2ULL << 56) + 8192;
+        }
         for(int i=0;i<4;++i) std::memset(bytes+i*16,0xcc+i,16);
     }
     int index(u64 address) {
@@ -85,7 +90,9 @@ def compare(compiler, order, items, rows, directory):
              "mov x5,0","mov x8,222","svc 0","cmp x0,0","b.lt failed",
              "mov x19,x0","add x20,x0,8192","mov x21,sp","adr x22,snapshots"]
     trials = []
-    for tag in (5,9):
+    # Change the stored tags too. A different IRG inclusion mask alone
+    # would repeat the exact same transfer for every non-IRG instruction.
+    for tag, source, base, stack in ((5,7,11,13), (9,0,15,2)):
         lines += ["mov x0,55",f"mov x1,#{1+(8<<tag)}","mov x2,0","mov x3,0",
                   "mov x4,0","mov x8,167","svc 0","cbnz x0,failed"]
         for row,(_,asm,kind,offset,mode,_) in selected:
@@ -99,8 +106,9 @@ def compare(compiler, order, items, rows, directory):
                           f"mov x12,#{halfword}",f"movk x12,#{halfword},lsl 16",
                           "orr x12,x12,x12,lsl 32",
                           f"stp x12,x12,[x10,#{pos}]",f"stg x11,[x10,#{pos}]"]
-            lines += ["mov x0,0x1234","movk x0,0xa700,lsl 48","mov x1,#0x0b00000000000000",
-                      "add x1,x1,x20","mov x9,#0x0d00000000000000","add sp,x20,x9"]
+            lines += ["mov x0,0x1234",f"movk x0,#{0xa000 | source<<8},lsl 48",
+                      f"mov x1,#{base<<56}","add x1,x1,x20",
+                      f"mov x9,#{stack<<56}","add sp,x20,x9"]
             if kind == 1:
                 # With all tags excluded IRG must fall back to tag zero.
                 exclude = 65535 if tag == 9 else 0
@@ -129,7 +137,8 @@ def compare(compiler, order, items, rows, directory):
              "-c","tag_mapping.S","-o","tag_mapping.o")
     cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-o",
              "tag_guest","tag_mapping.o","tags.o")
-    expected = subprocess.check_output(["qemu-aarch64_be" if big else "qemu-aarch64",
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    expected = subprocess.check_output([emulator,
                                        "-cpu","max","tag_guest"],cwd=cli.root)
     (cli.root/"tag_model.cc").write_text(code+"}\n")
     cli.call("ccache",compiler,"-std=c++20","-c","tag_model.cc","-o","tag_model.o")
@@ -142,6 +151,8 @@ def compare(compiler, order, items, rows, directory):
             assert a == b,(order,trial,pos%128,a.hex(),b.hex())
     print("MTE register, allocation tag and data snapshots:",order,len(trials))
     if os.environ.get("ABCD_ARM64_EVIDENCE"):
+        runtime = dict(environment="linux-user", version=cli.call(emulator,"--version").splitlines()[0],
+                       cpus=["max"], observed=["x0","x1","x2","sp","allocation_tags4","memory64"])
         cli.write_evidence("tag_mapping",order,[
             dict(word=item[0],probe=row["symbol"],executions=2,byte_order=order,
-                 oracle="qemu",disabled=None) for row,item in selected])
+                 oracle="qemu",disabled=None,runtime=runtime) for row,item in selected])

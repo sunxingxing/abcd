@@ -368,6 +368,9 @@ class Coverage(unittest.TestCase):
                 else:
                     probes.extend(dict(word=1, byte_order=order, oracle="qemu", executions=2,
                                        test="native_memory_execution_test", disabled=None,
+                                       runtime=dict(environment="linux-user", cpus=["max"],
+                                                    version=("qemu-aarch64_be" if order=="be" else "qemu-aarch64")+" version 10",
+                                                    observed=["x0","x1","x2","sp","allocation_tags4","memory64"]),
                                        scope="user_allocation_tags_data_registers")
                                   for order in ("le","be"))
                 rows[mnemonic+"_"+form] = dict(features="FEAT_MTE2" if block else "FEAT_MTE",
@@ -376,6 +379,10 @@ class Coverage(unittest.TestCase):
         for diff in (dict(byte_order="le"), dict(disabled="requires_mte"),
                      dict(oracle="qemu"), dict(word=2), dict(executions=1)):
             with patch.dict(probes[1],diff), self.assertRaises(ValueError):
+                matrix.check_tag_transfers(rows)
+        guest = rows["LDG_64Loffset_ldsttags"]["probes"][-1]
+        for diff in (dict(observed=["x0","x1","x2","sp","memory64"]),dict(cpus=["cortex-a53"])):
+            with patch.dict(guest["runtime"],diff), self.assertRaises(ValueError):
                 matrix.check_tag_transfers(rows)
         zero = rows["STZGM_64bulk_ldsttags"]
         with patch.dict(zero, probes=zero["probes"][:4]), self.assertRaises(ValueError):
@@ -1057,10 +1064,20 @@ class Coverage(unittest.TestCase):
         rows = {}
         for op, base in (("ADDG", 0x91800000), ("SUBG", 0xd1800000)):
             probes = [dict(test="native_elf_cli_test", oracle="qemu", executions=1280,
-                           word=base | units << 16 | step << 10 | src << 5, disabled="requires_mte")
+                           word=base | units << 16 | step << 10 | src << 5, disabled="requires_mte",
+                           byte_order=order, runtime=dict(
+                               environment="linux-user", cpus=["max"], observed=["x0","x1","nzcv","sp"],
+                               version=("qemu-aarch64_be" if order=="be" else "qemu-aarch64")+" version 10",
+                               tag_masks=[0,0xffff,0x8421,8,0xaaaa], nzcv_inputs=16))
+                      for order in ("le","be")
                       for src in (0,1,31) for units in (0,1,63) for step in (0,1,7,15)]
             rows[op + "_64_addsub_immtags"] = dict(features="FEAT_MTE", probes=probes)
         matrix.check_tagged_offsets(rows)
+        with patch.dict(rows["SUBG_64_addsub_immtags"], probes=probes[:36]), self.assertRaises(ValueError):
+            matrix.check_tagged_offsets(rows)
+        for change in (dict(tag_masks=[0]), dict(nzcv_inputs=1), dict(cpus=["cortex-a53"])):
+            with patch.dict(probes[-1]["runtime"], change), self.assertRaises(ValueError):
+                matrix.check_tagged_offsets(rows)
         for change in (dict(word=probes[0]["word"]), dict(oracle="integer_model"),
                        dict(disabled=None), dict(executions=1279), dict(word=probes[-1]["word"] | 31)):
             with patch.dict(probes[-1], change), self.assertRaises(ValueError):

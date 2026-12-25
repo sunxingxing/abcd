@@ -162,6 +162,7 @@ PROBES = {
     "integer.o.be": "native_elf_cli_test",
     "cpa.o.le": "native_elf_cli_test",
     "tagged.o.le": "native_elf_cli_test",
+    "tagged.o.be": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
     "absolute.o.le": "native_vector_execution_test",
     "fp8.o.le": "native_vector_execution_test",
@@ -563,7 +564,9 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             require(("runtime" in case)==(obj in ("integer.o.le","integer.o.be",
                                                    "transfers.o.le","transfers.o.be",
                                                    "stages.le","stages.be",
-                                                   "pairs.o.le","pairs.o.be")), (obj,case))
+                                                   "pairs.o.le","pairs.o.be",
+                                                   "tag_mapping.le","tag_mapping.be",
+                                                   "tagged.o.le","tagged.o.be")), (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
                 operation = rows[name]["mnemonic"]
@@ -649,6 +652,9 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require(rows[name]["features"] == "FEAT_PAuth" and case["oracle"] == "qemu"
                         and name.endswith(("_dp_1src","_dp_2src")), (name,case))
                 case["scope"] = "same_process_registers"
+            elif obj in ("tagged.o.le","tagged.o.be"):
+                require(name in ("ADDG_64_addsub_immtags","SUBG_64_addsub_immtags"), (name,case))
+                case["scope"] = "tagged_offset_masks"
             elif obj in ("tag_mapping.le", "tag_mapping.be"):
                 require(rows[name]["features"] == "FEAT_MTE" and case["oracle"] == "qemu",
                         (name,case))
@@ -695,7 +701,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             if obj == "cpa.o.le":
                 require(rows[name]["features"]=="FEAT_CPA" and case["oracle"]=="integer_model",case)
                 stages["negative"] = stages["effects"] = "native_arm64_test"
-            if obj == "tagged.o.le":
+            if obj in ("tagged.o.le","tagged.o.be"):
                 require(name in ("ADDG_64_addsub_immtags", "SUBG_64_addsub_immtags"), name)
                 stages["negative"] = stages["effects"] = "native_arm64_test"
             if obj == "bfloat.o.le":
@@ -1478,15 +1484,20 @@ def check_tagged_offsets(rows):
     for name in ("ADDG_64_addsub_immtags", "SUBG_64_addsub_immtags"):
         row = rows[name]
         require(row["features"] == "FEAT_MTE", row["features"])
-        observed = set()
+        observed = {"le":set(), "be":set()}
         for case in row.get("probes", []):
             if case["test"] != "native_elf_cli_test":
                 continue
+            check_guest_profile(name, case, ["max"], ["x0","x1","nzcv","sp"])
             word = case["word"]
-            require(case["oracle"] == "qemu" and case["disabled"] == "requires_mte"
-                    and case["executions"] >= 1280 and word & 31 == 0, case)
-            observed.add(((word >> 5) & 31, (word >> 16) & 63, (word >> 10) & 15))
-        require(expected <= observed, (name, "missing tagged offsets", expected - observed))
+            runtime = case["runtime"]
+            require(case["disabled"]=="requires_mte" and word & 31 == 0
+                    and runtime.get("tag_masks")==[0,0xffff,0x8421,8,0xaaaa]
+                    and runtime.get("nzcv_inputs")==16 and case["executions"]==1280, case)
+            observed[case["byte_order"]].add(word)
+        require(observed["le"]==observed["be"], ("unpaired tagged offsets",name))
+        roles = {((word>>5)&31, (word>>16)&63, (word>>10)&15) for word in observed["le"]}
+        require(expected <= roles, (name, "missing tagged offsets", expected - roles))
 
 
 def check_pointer_arithmetic(rows):
@@ -1569,6 +1580,7 @@ def check_tag_transfers(rows):
                         and p["disabled"] == "requires_mte",
                         ("tag callback",name,p))
             else:
+                check_guest_profile(name, p, ["max"], ["x0","x1","x2","sp","allocation_tags4","memory64"])
                 require(p["oracle"] == "qemu" and p["executions"] == 2
                         and p.get("scope") == "user_allocation_tags_data_registers"
                         and p["disabled"] is None, ("tag mapping",name,p))
@@ -1655,7 +1667,11 @@ def check_runtime_profiles(rows, expected, test, fields, gates=None):
     for name,row in rows.items():
         modes = {"le":Counter(),"be":Counter()}
         for p in row.get("probes",[]):
-            if "runtime" not in p or p["test"]!=test or p.get("scope")=="stage_registers_sequence_memory":
+            if "runtime" not in p or p["test"]!=test:
+                continue
+            # Dedicated harnesses validate their own observed fields and input sets.
+            if p.get("scope") in ("stage_registers_sequence_memory","user_allocation_tags_data_registers",
+                                  "tagged_offset_masks"):
                 continue
             runtime = p["runtime"]
             order = p["byte_order"]
