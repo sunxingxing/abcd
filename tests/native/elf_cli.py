@@ -1380,7 +1380,21 @@ def compare_integer_execution():
         "mov x0,#1\ncbz w1,1f\nlsrv x0,x0,x9\nlsr x0,x0,#8\nb 2f\n1: lslv x0,x0,x1\nand x0,x0,#255\n2: nop":
             ([(1,32)],64),
     })
+    arithmetic.update({
+        # Carry into bit 8, sign extension and a direct return all keep
+        # the corresponding source differences observable.
+        "cbz x1,1f\nmov x0,#255\nb 2f\n1: mov x0,#254\n2: add x0,x0,#1\nubfx x0,x0,#8,#1":
+            ([(1,64)],64),
+        "cbz w1,1f\nmov x0,#128\nb 2f\n1: mov x0,#0\n2: sxtb x0,w0\nlsr x0,x0,#63":
+            ([(1,32)],64),
+        "cbz w1,1f\nmov x0,#263\nb 2f\n1: mov x0,#519\n2: cbz x1,3f\nand x0,x0,#255\n3: nop":
+            ([(1,64)],64),
+    })
     uniform = {
+        "cbz x1,1f\nmov x0,#263\nb 2f\n1: mov x0,#519\n2: and x0,x0,#255": "7ull",
+        "cbz w1,1f\nmov x0,#255\nb 2f\n1: mov x0,#511\n2: add x0,x0,#1\nand x0,x0,#255": "0ull",
+        "cbz x9,1f\nmov x0,#129\nb 2f\n1: mov x0,#385\n2: sxtb x0,w0\nlsr x0,x0,#63": "1ull",
+        "cbz w1,1f\nmov x0,#258\nb 2f\n1: mov x0,#259\n2: ubfx x0,x0,#8,#1": "1ull",
         "cbz x1,1f\nmov x0,#3\nb 2f\n2: add x0,x0,#4\nret\n1: mov w0,#3\nb 2b": "7ull",
         "cbz w1,1f\nmov w0,#-1\nadd w0,w0,#1\nb 2f\n1: mov x0,#0\n2: add x0,x0,#9": "9ull",
         "tbz x9,#35,1f\nmov x0,#7\nret\n1: mov w0,#7": "7ull",
