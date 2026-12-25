@@ -31,7 +31,8 @@ struct ScalarTransfer {
 
   static std::optional<ScalarTransfer> Describe(const Operation& op,
                                                 const RegisterRoles& roles) {
-    if (!op.GeneralData() || op.left_view != RegisterView::kGeneral ||
+    if (op.left_stack || op.right_stack || !op.GeneralData() ||
+        op.left_view != RegisterView::kGeneral ||
         (op.bits != 32 && op.bits != 64) || op.symbolic_pc ||
         op.right_extension.width > op.bits || op.distance >= op.bits)
       return {};
@@ -53,7 +54,7 @@ struct ScalarTransfer {
       return ScalarTransfer{{op.left, op.right, op.extra},
                             op.extra == roles.zero ? 2u : 3u};
     }
-    if (op.stack_sources) return {};
+
     if (op.left_extension.width &&
         (op.op != Op::kSub || op.immediate || op.distance ||
          op.left_extension.width > op.bits))
@@ -68,6 +69,13 @@ struct ScalarTransfer {
     switch (op.op) {
       case Op::kConstant:
         return ScalarTransfer{};
+      case Op::kSetIndexedBit:
+        if (op.left >= roles.size || op.right >= roles.size || op.immediate ||
+            op.distance || op.right_extension.width || op.field.destination ||
+            !op.field.width || op.field.width > (op.bits == 64 ? 6 : 5) ||
+            op.field.source + op.field.width > op.bits)
+          return {};
+        return ScalarTransfer{{op.left, op.right}, 2};
       case Op::kCrc32:
       case Op::kCrc32Castagnoli:
         if (op.bits != 32 || op.left >= roles.size || op.right >= roles.size ||
@@ -137,6 +145,9 @@ struct ScalarTransfer {
       return (bits & field) << source;
     }
     switch (op.op) {
+      case Op::kSetIndexedBit:
+        if (index) return demand;
+        return ((std::uint64_t{1} << op.field.width) - 1) << op.field.source;
       case Op::kInsert:
         return demand & ~(std::uint64_t{0xffff} << op.distance);
       case Op::kExtractPair:
@@ -389,6 +400,11 @@ struct ScalarTransfer {
     }
     if (op.op == Op::kSignedMultiplyHigh || op.op == Op::kUnsignedMultiplyHigh)
       return ProductHigh(left, right, op.op == Op::kSignedMultiplyHigh);
+    if (op.op == Op::kSetIndexedBit) {
+      const auto field = (std::uint64_t{1} << op.field.width) - 1;
+      const auto bit = (left >> op.field.source) & field;
+      return (right | (std::uint64_t{1} << bit)) & mask;
+    }
     // CRC32X and CRC32CX consume all 64 data bits despite writing Wd.
     if (op.op == Op::kCrc32)
       return UpdateChecksum<0xedb88320u>(static_cast<std::uint32_t>(left),

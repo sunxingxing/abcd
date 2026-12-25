@@ -113,6 +113,7 @@ enum class Op {
   kLsr,
   kAsr,
   kRor,
+  kSetIndexedBit,  // Set the bit in right indexed by the field of left.
   kCall,
   kTailCall,
   // Verified non-returning unwind transfer. value holds its physical link.
@@ -498,9 +499,10 @@ struct Operation {
   BitField field{};
   Extension left_extension{}, right_extension{};
   bool subtract_offset = false;
-  // In this operand form a source in the zero-register slot reads SP.
+  // Source roles are independent, even when both encode the same slot.
   // The destination retains its ordinary discard semantics.
-  bool stack_sources = false;
+  bool left_stack : 1 = false;
+  bool right_stack : 1 = false;
 };
 constexpr ir::NormalPath LocalPath(Op op) {
   if (SynchronousTrap(op)) return ir::NormalPath::kTerminal;
@@ -589,6 +591,7 @@ struct NativePhase {
       case Op::kLsr:
       case Op::kAsr:
       case Op::kRor:
+      case Op::kSetIndexedBit:
       case Op::kSelect:
       case Op::kSelectIncrement:
       case Op::kSelectInvert:

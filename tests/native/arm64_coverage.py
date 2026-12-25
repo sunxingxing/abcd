@@ -359,7 +359,7 @@ def link_probes(rows, patterns, directory):
                 case["scope"] = "architectural_snapshot"
             rows[name].setdefault("probes", []).append(dict(case, test=test))
             stages = evidence.setdefault(name, {})
-            if name in ("SUBP_64S_dp_2src", "SUBPS_64S_dp_2src"):
+            if name in ("SUBP_64S_dp_2src", "SUBPS_64S_dp_2src", "GMI_64G_dp_2src"):
                 stages["negative"] = "native_arm64_test"
             if obj == "bfloat.o.le":
                 require(rows[name]["features"] == "FEAT_BF16" and case["oracle"] == "qemu", case)
@@ -556,9 +556,9 @@ def check_atomic_pairs(rows):
                 ("atomic pair execution", name, modes))
 
 
-def check_pointer_differences(rows):
-    for mnemonic in ("SUBP", "SUBPS"):
-        row = rows[mnemonic + "_64S_dp_2src"]
+def check_tag_arithmetic(rows):
+    for name in ("SUBP_64S_dp_2src", "SUBPS_64S_dp_2src", "GMI_64G_dp_2src"):
+        row = rows[name]
         require(row["features"] == "FEAT_MTE", row["features"])
         sources = set()
         for probe in row.get("probes", []):
@@ -568,9 +568,12 @@ def check_pointer_differences(rows):
                     and probe["executions"] >= 256, probe)
             word = probe["word"]
             sources.add(((word >> 5) & 31, (word >> 16) & 31, word & 31))
-        expected = {(n, m, d) for n, m in ((0,1), (1,0), (31,1), (0,31), (31,31))
-                    for d in (0,31)}
-        require(expected <= sources, (mnemonic, "missing register roles", expected - sources))
+        if name == "GMI_64G_dp_2src":
+            expected = {(n, m, d) for n in (0,1,31) for m in (0,1,31) for d in (0,1,31)}
+        else:
+            expected = {(n, m, d) for n, m in ((0,1), (1,0), (31,1), (0,31), (31,31))
+                        for d in (0,31)}
+        require(expected <= sources, (name, "missing register roles", expected - sources))
 
 
 def check_consistent_branches(rows):
@@ -663,7 +666,7 @@ if __name__ == "__main__":
             check_bfloat(rows)
             check_atomic_pairs(rows)
             check_consistent_branches(rows)
-            check_pointer_differences(rows)
+            check_tag_arithmetic(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)
     data["unmatched_probes"] = unmatched

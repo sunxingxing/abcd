@@ -727,6 +727,13 @@ def compare_integer_execution():
         forms.extend([f"mov x0,#0x1200000000000000\nmov x1,#0xee00000000000000\n{op} x0,x0,x1",
                       f"mov x0,#0x80000000000000\nmov x1,#0x7fffffffffffff\n{op} x0,x0,x1"])
     forms.extend(["cmpp x0,x1", "cmpp sp,x1", "cmpp x0,sp"])
+    for addr in ("x0","x1","sp"):
+        for mask in ("x0","x1","xzr"):
+            for dst in ("x0","x1","xzr"):
+                forms.append(f"gmi {dst},{addr},{mask}")
+    for tag in range(16):
+        forms.append(f"movz x0,#{(0xf0 | tag) << 8},lsl #48\ngmi x0,x0,x1")
+    forms.append("gmi x0,x0,x1\nand x0,x0,#0xffff")
     # Hold both low halves fixed while independently changing each high
     # half, including a carry across bit 31 and a masked shift distance.
     data.extend((a | 0xffffffff, b | 33)
@@ -790,6 +797,10 @@ def compare_integer_execution():
     for op in ("smulh", "umulh"):
         projections[f"{op} x0,xzr,x1"] = ([],64)
         projections[f"{op} x0,x0,xzr"] = ([],64)
+    projections["gmi x0,x0,x1"] = ([(0,64),(1,64)],64)
+    projections["gmi x0,x1,xzr"] = ([(1,64)],64)
+    projections["gmi x0,x0,x1\nand x0,x0,#0xffff"] = ([(0,64),(1,32)],64)
+    assert "scalar_projection" not in rows[forms.index("gmi x0,sp,xzr")]
     projections["subp x0,x0,x1"] = ([(0,64),(1,64)],64)
     for body in ("subp x0,sp,x1", "subp x0,x0,sp", "subps x0,x0,x1"):
         assert "scalar_projection" not in rows[forms.index(body)]

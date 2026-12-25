@@ -1384,6 +1384,42 @@ void TestAtomicPairs() {
   }
 }
 
+void TestTagMask() {
+  const auto decoder = arm64::SelectDecoder("arm64+mte");
+  CHECK(decoder.has_value());
+  for (unsigned n : {0u, 31u}) {
+    for (unsigned m : {1u, 31u}) {
+      const auto word = 0x9ac01400u | (m << 16) | (n << 5);
+      CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
+            "requires_mte");
+      const auto op = std::get<native::Operation>((*decoder)(word, 0));
+      CHECK(op.op == Op::kSetIndexedBit && op.bits == 64 && !op.flags);
+      CHECK(op.left_stack == (n == 31) && !op.right_stack && op.right == m);
+      CHECK(op.field.source == 56 && op.field.width == 4);
+      CHECK(std::holds_alternative<native::Failure>((*decoder)(word ^ (1u << 31), 0)));
+      CHECK(std::holds_alternative<native::Failure>((*decoder)(word | (1u << 29), 0)));
+    }
+  }
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {3};
+  auto& p = flow.graph;
+  p.resize(5);
+  p[0].operation.emplace(Op::kConstant, 64, 0);
+  constexpr std::uint64_t mask = 0x8000000100000000ull;
+  p[1].operation.emplace(Op::kConstant, 64, 1).value = mask;
+  p[2].operation = std::get<native::Operation>((*decoder)(0x9ac11400, 0));
+  p[3].operation.emplace(Op::kCall, 64, 0, 0).register_target = true;
+  p[4].operation.emplace(Op::kReturn, 64);
+  for (std::uint64_t tag = 0; tag < 16; ++tag) {
+    p[0].operation->value = 0xf0ffffffffffffffull | (tag << 56);
+    auto facts = native::ProveRegisterReads(flow, arm64::kRegisters,
+                                            native::CallDomain{0, true});
+    CHECK(facts.At(3, native::RegisterFacts::Purpose::kCallTarget) ==
+          (mask | (1ull << tag)));
+  }
+}
+
 void TestPointerDifference() {
   const auto decoder = arm64::SelectDecoder("arm64+mte");
   CHECK(decoder && !arm64::SelectDecoder("arm64+mte+mte"));
@@ -1420,7 +1456,7 @@ void TestPointerDifference() {
         const auto op = std::get<native::Operation>((*decoder)(word, 0));
         CHECK(op.op == Op::kSub && op.flags == bool(flags) && op.bits == 64);
         CHECK(op.left == n && op.right == m && op.dst == 31);
-        CHECK(op.stack_sources == (n == 31 || m == 31));
+        CHECK(op.left_stack == (n == 31) && op.right_stack == (m == 31));
         CHECK(op.left_extension.width == 56 && op.left_extension.sign &&
               op.right_extension.width == 56 && op.right_extension.sign);
         CHECK(std::holds_alternative<native::Failure>((*decoder)(word ^ (1u << 31), 0)));
@@ -2130,6 +2166,7 @@ int main() {
   TestPackedLookup();
   TestFloatingAtomics();
   TestAtomicPairs();
+  TestTagMask();
   TestPointerDifference();
   TestDecoder();
   TestFlagEncodings();

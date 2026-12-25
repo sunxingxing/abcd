@@ -375,11 +375,16 @@ class Coverage(unittest.TestCase):
                            word=base | m << 16 | n << 5 | d, disabled="requires_mte")
                       for n, m in ((0,1), (1,0), (31,1), (0,31), (31,31)) for d in (0,31)]
             rows[name + "_64S_dp_2src"] = dict(features="FEAT_MTE", probes=probes)
-        matrix.check_pointer_differences(rows)
-        for change in (dict(word=probes[0]["word"]), dict(oracle="integer_model"),
-                       dict(disabled=None), dict(executions=255)):
-            with patch.dict(probes[-1], change), self.assertRaises(ValueError):
-                matrix.check_pointer_differences(rows)
+        tags = [dict(test="native_elf_cli_test", oracle="qemu", executions=256,
+                     word=0x9ac01400 | m << 16 | n << 5 | d, disabled="requires_mte")
+                for n in (0,1,31) for m in (0,1,31) for d in (0,1,31)]
+        rows["GMI_64G_dp_2src"] = dict(features="FEAT_MTE", probes=tags)
+        matrix.check_tag_arithmetic(rows)
+        for cases in (probes, tags):
+            for change in (dict(word=cases[0]["word"]), dict(oracle="integer_model"),
+                           dict(disabled=None), dict(executions=255)):
+                with patch.dict(cases[-1], change), self.assertRaises(ValueError):
+                    matrix.check_tag_arithmetic(rows)
 
     def test_consistent_branch_conditions(self):
         probes = [dict(test="native_elf_cli_test", oracle="qemu", executions=256,

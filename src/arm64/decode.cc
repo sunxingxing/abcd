@@ -19,7 +19,7 @@ using native::Shift;
 // For these two families bit 30 selects the operand layout, and bits
 // 15:10 select the operation. Keep the descriptor private to this decoder.
 enum class Layout : unsigned { kBinary, kUnary };
-enum class Requirement { kBase, kCssc, kCrc };
+enum class Requirement { kBase, kCssc, kCrc, kMemoryTagging };
 struct RegisterForm {
   Op narrow;
   Op wide;
@@ -39,6 +39,7 @@ consteval auto RegisterTable() {
   };
   define(kBinary, 2, Op::kUDiv, Op::kUDiv);
   define(kBinary, 3, Op::kSDiv, Op::kSDiv);
+  define(kBinary, 5, Op::kNop, Op::kSetIndexedBit, kMemoryTagging);
   define(kBinary, 8, Op::kLsl, Op::kLsl);
   define(kBinary, 9, Op::kLsr, Op::kLsr);
   define(kBinary, 10, Op::kAsr, Op::kAsr);
@@ -72,7 +73,14 @@ native::Decoded DecodeRegisterData(unsigned word, Operation op, std::size_t pc,
   const auto& form = forms[unary * 64 + ((word >> 10) & 63)];
   if (form.wide == Op::kNop) return native::Failure{pc, "unknown_encoding"};
   op.op = op.bits == 64 ? form.wide : form.narrow;
-  if (op.op == Op::kNop) return native::Failure{pc, "reserved_reverse"};
+  if (op.op == Op::kNop)
+    return native::Failure{pc, unary ? "reserved_reverse" : "unknown_encoding"};
+  if (form.feature == Requirement::kMemoryTagging) {
+    if (!features.memory_tagging) return native::Failure{pc, "requires_mte"};
+    // GMI selects a mask bit using the allocation tag. Only Rn can be SP.
+    op.left_stack = op.left == kRegisters.zero;
+    op.field = {56, 0, 4};
+  }
   if (form.feature == Requirement::kCrc) {
     const auto width = 8u << ((word >> 10) & 3);
     if ((width == 64) != (op.bits == 64))
@@ -566,7 +574,8 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
       if (!features.memory_tagging) return fail("requires_mte");
       op.op = Op::kSub;
       op.flags = opc & 1;
-      op.stack_sources = n == kRegisters.zero || m == kRegisters.zero;
+      op.left_stack = n == kRegisters.zero;
+      op.right_stack = m == kRegisters.zero;
       op.left_extension = op.right_extension = {56, true};
       return op;
     case IntegerForm::kInvalid:
@@ -574,10 +583,12 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
   }
   return fail("unknown_encoding");
 }
-// These register forms use ZR throughout. Run after encoding and feature
+// Fold only register forms with ordinary zero sources. Run after feature
 // checks, before discovery, so address facts and SSA see the same inputs.
 void FoldRegisterInputs(Operation& op) {
-  if (op.flags || (op.op == Op::kSub && op.left_extension.width)) return;
+  if (op.flags || op.left_stack || op.right_stack ||
+      (op.op == Op::kSub && op.left_extension.width))
+    return;
   constexpr auto zero = kRegisters.zero;
   const bool left_zero = op.left == zero, right_zero = op.right == zero;
   const bool same = !op.distance && op.left == op.right;
