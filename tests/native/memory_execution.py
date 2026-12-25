@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import elf_cli as cli
+import authenticated_loads
 import bulk_execution
 import checked_execution
 import floating_atomics
@@ -1595,6 +1596,7 @@ if __name__ == "__main__":
         prefetch()
         rcpc3()
         lscp()
+        authenticated_loads.verify(sys.argv[2])
         bulk_execution.verify(sys.argv[2])
         checked_execution.verify(sys.argv[2])
         unprivileged_transfers.verify(sys.argv[2])

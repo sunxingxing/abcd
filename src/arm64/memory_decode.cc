@@ -14,6 +14,7 @@ using native::RegisterView;
 enum class MemoryForm {
   kInvalid,
   kLiteral,
+  kAuthenticatedLoad,
   kStructure,
   kExclusivePair,
   kExclusive,
@@ -40,6 +41,7 @@ enum class MemoryForm {
 };
 constexpr Encoding<MemoryForm> kMemoryPatterns[]{
     {0x3b000000, 0x18000000, MemoryForm::kLiteral},
+    {0xff200400, 0xf8200400, MemoryForm::kAuthenticatedLoad},
     {0xbe000000, 0x0c000000, MemoryForm::kStructure},
     {0xbfa00000, 0x88200000, MemoryForm::kExclusivePair},
     {0x3fa07c00, 0x08007c00, MemoryForm::kExclusive},
@@ -220,6 +222,22 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
                  a = (w >> 10) & 31;
   Operation op{Op::kNop, bits, d, n, m, a};
   switch (form) {
+    case MemoryForm::kAuthenticatedLoad: {
+      if (!features.pointer_authentication) return fail("requires_pauth");
+      const bool update = w & (1u << 11);
+      if (update && n == d && n != kRegisters.zero)
+        return fail("overlapping_writeback");
+      Operation load{Op::kLoad, 64, d, n};
+      const auto offset = ((w >> 13) & 512) | ((w >> 12) & 511);
+      load.displacement = SignedField(offset, 10) * 8;
+      load.memory.bits = 64;
+      load.memory.stack = n == kRegisters.zero;
+      if (update) load.memory.mode = native::AddressMode::kPreIndex;
+      load.memory.authentication = (w & (1u << 23))
+                                       ? native::AddressAuthentication::kDataB
+                                       : native::AddressAuthentication::kDataA;
+      return load;
+    }
     case MemoryForm::kBulk: {
       using Transfer = ir::BulkTransfer;
       const unsigned family = (w >> 22) & 3;

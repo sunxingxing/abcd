@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from unittest.mock import patch
 from pathlib import Path
 
+import authenticated_loads
 import arm64_coverage as matrix
 import elf_cli
 
@@ -282,6 +283,19 @@ class Coverage(unittest.TestCase):
             for change in (dict(disabled=None), dict(oracle="qemu"), dict(word=cases[0]["word"])):
                 with patch.dict(cases[-1], change), self.assertRaises(ValueError):
                     matrix.check_packed_lookup(rows)
+
+    def test_authenticated_load_coverage(self):
+        rows = {}
+        for word, _, key, update, *_ in authenticated_loads.forms():
+            name = "LDR" + key + ("_64W_" if update else "_64_") + "ldst_pac"
+            probes = rows.setdefault(name, dict(features="FEAT_PAuth", probes=[]))["probes"]
+            for order in ("le", "be"):
+                probes.append(dict(test="native_memory_execution_test", oracle="callback",
+                                   byte_order=order, word=word, disabled="requires_pauth", executions=2))
+        matrix.check_authenticated_loads(rows)
+        for diff in (dict(disabled=None), dict(byte_order="le"), dict(oracle="qemu"), dict(word=0)):
+            with patch.dict(probes[-1], diff), self.assertRaises(ValueError):
+                matrix.check_authenticated_loads(rows)
 
     def test_pointer_register_coverage(self):
         rows = {}

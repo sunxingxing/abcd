@@ -871,7 +871,7 @@ class RegisterValues {
           (op.memory.stack && op.memory.Writeback())) {
         // A register post-index is not the immediate displacement.
         Slot(block, stack_pointer) =
-            op.memory.Indexed()
+            op.memory.Indexed() || op.memory.Authenticated()
                 ? unknown
                 : AddressValue(op, ReadValue(block, stack_pointer), block);
       }
@@ -886,7 +886,7 @@ class RegisterValues {
       // The access observes the old base. Publish the translated definition
       // only on the normal continuation. Register post-index remains opaque.
       Slot(block, op.left) =
-          flow_.track_inputs && !op.memory.Indexed()
+          flow_.track_inputs && !op.memory.Indexed() && !op.memory.Authenticated()
               ? AddressValue(op, ReadValue(block, op.left), block)
               : unknown;
     }
