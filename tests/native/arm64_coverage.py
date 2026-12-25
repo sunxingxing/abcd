@@ -416,7 +416,59 @@ def check_scalar_access(rows, evidence, lookup, words):
     require(seen==expected, ("missing scalar effects",sorted(expected-seen)))
 
 
-def link_probes(rows, patterns, directory, *, scalar_words=None):
+INTEGER_EFFECT_TEST = "native_integer_effects_test"
+
+
+def check_integer_effects(rows, evidence, lookup, lines):
+    families = {"dp_1src", "dp_2src", "dp_3src", "addsub_carry", "addsub_ext",
+                "addsub_imm", "addsub_shift", "log_imm", "log_shift", "bitfield",
+                "condcmp_reg", "condcmp_imm", "condsel", "extract", "movewide",
+                "minmax_imm", "pcreladdr", "branch_reg", "branch_imm", "condbranch",
+                "compbranch", "testbranch", "regs", "imm", "rmif", "setf"}
+    gates = {"unspecified":"-", "FEAT_CMPBR":"requires_cmpbr", "FEAT_HBC":"requires_hbc",
+             "FEAT_CSSC":"requires_cssc", "FEAT_CRC32":"requires_crc",
+             "FEAT_FlagM":"requires_flagm", "FEAT_FlagM2":"requires_flagm2",
+             "FEAT_MTE":"requires_mte"}
+    # IRG consumes random tag state and is checked by the allocation-tag suite.
+    expected = {name for name,row in rows.items()
+                if (row["group"]=="general" and row["features"] in gates
+                    and name.split("_",2)[-1] in families and name!="IRG_64I_dp_2src")
+                or name in ("CFINV_M_pstate","AXFLAG_M_pstate","XAFLAG_M_pstate")}
+    variants = defaultdict(set)
+    for line in lines:
+        raw, gate, invalid = line.split()
+        word, invalid = int(raw), int(invalid)
+        matches = lookup(word)
+        require(0 <= word < 2**32 and len(matches)==1, ("integer effect",word,matches))
+        name = matches[0]
+        require(name in expected and 0 <= invalid < 2**32 and invalid!=word,name)
+        row = rows[name]
+        require(gate==gates[row["features"]], (name,gate))
+        oracle = "integer_model" if row["features"]=="FEAT_CMPBR" else "qemu"
+        require(any(p["oracle"]==oracle and p["executions"]>0 and
+                    (p["disabled"] or "-")==gate for p in row.get("probes",[])),
+                ("missing integer execution",name))
+        variant = "ordinary"
+        if name.endswith("_condbranch") and (word & 15) >= 14:
+            variant = "al" if word & 1 == 0 else "nv"
+        if name.startswith(("ADD_64_addsub_", "SUB_64_addsub_")) and word & 31 == 31:
+            variant = "adjust_sp" if (word >> 5) & 31 == 31 else "set_sp"
+        require(variant not in variants[name], ("duplicate integer variant",name,variant))
+        variants[name].add(variant)
+        evidence[name]["effects"] = INTEGER_EFFECT_TEST
+        if invalid or gate!="-":
+            evidence[name].setdefault("negative", INTEGER_EFFECT_TEST)
+    require(variants.keys()==expected, ("missing integer effects",sorted(expected-variants.keys())))
+    for name,seen in variants.items():
+        required = {"ordinary"}
+        if name.endswith("_condbranch"):
+            required.update(("al","nv"))
+        if name.startswith(("ADD_64_", "SUB_64_")) and name.endswith(("addsub_imm","addsub_ext")):
+            required.update(("adjust_sp","set_sp"))
+        require(seen==required, ("integer variants",name,seen))
+
+
+def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=None):
     lookup = encoding_index(patterns)
     evidence = {name: dict(stages) for name, stages in EVIDENCE.items()}
     unmatched = []
@@ -625,6 +677,8 @@ def link_probes(rows, patterns, directory, *, scalar_words=None):
             if case["disabled"]:
                 require(case["disabled"].startswith("requires_"), case)
                 stages.setdefault("feature_gate", test)
+    if integer_lines is not None:
+        check_integer_effects(rows, evidence, lookup, integer_lines)
     if scalar_words is not None:
         check_scalar_access(rows, evidence, lookup, scalar_words)
     return evidence, unmatched
@@ -1536,6 +1590,7 @@ def check_regression(previous, current):
 def measure(build, result):
     requested = {test for stages in EVIDENCE.values() for test in stages.values()}
     requested.update(PROBES.values())
+    requested.add(INTEGER_EFFECT_TEST)
     subprocess.run(["ctest", "-j2", "--test-dir", str(build), "--no-tests=error",
                     "--output-on-failure", "--output-junit", str(result.resolve()),
                     "-R", "^(" + "|".join(sorted(requested)) + ")$"], check=True,
@@ -1563,8 +1618,10 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
             passed = measure(args.build, Path(tmp) / "results.xml")
             scalar_words = (Path(tmp)/"scalar_access.txt").read_text().splitlines()
+            integer_lines = (Path(tmp)/"integer_effects.txt").read_text().splitlines()
             evidence, unmatched = link_probes(rows, patterns, Path(tmp),
-                                               scalar_words=map(int,scalar_words))
+                                              scalar_words=map(int,scalar_words),
+                                              integer_lines=integer_lines)
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
             check_authenticated_branches(rows)

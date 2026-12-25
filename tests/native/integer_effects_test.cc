@@ -1,0 +1,160 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string_view>
+#include <variant>
+
+#include "abcd/arm64/decode.h"
+
+namespace {
+using namespace abcd;
+using ir::NormalPath;
+using native::Op;
+
+void Require(bool valid, unsigned word, int line) {
+  if (!valid) {
+    std::cerr << "integer effects at line " << line << ", word 0x" << std::hex << word << '\n';
+    std::exit(1);
+  }
+}
+#define CHECK(expr) Require((expr), word, __LINE__)
+
+enum class Effect { kValue, kFlags, kStack, kBranch, kJump, kReturn, kCall };
+
+void Verify(unsigned word, Effect expected, std::string_view gate = {}, unsigned invalid = 0) {
+  static const auto decode = arm64::SelectDecoder("arm64+cssc+crc+flagm2+mte+cmpbr+hbc").value();
+  const auto decoded = decode(word, 0);
+  CHECK(std::holds_alternative<native::Operation>(decoded));
+  const auto& op = std::get<native::Operation>(decoded);
+  const auto effects = native::ProjectEffects(op);
+  const bool call = expected == Effect::kCall;
+  const auto path = expected == Effect::kBranch ? NormalPath::kBranch
+                  : expected == Effect::kJump ? NormalPath::kJump
+                  : expected == Effect::kReturn ? NormalPath::kTerminal
+                  : NormalPath::kFallthrough;
+  CHECK(native::LocalPath(op.op) == path);
+  CHECK(op.flags == (expected == Effect::kFlags));
+  CHECK(op.AdjustsStack() == (expected == Effect::kStack));
+  CHECK(effects.abrupt == (call ? ir::Completion::kUnknown : ir::Completion::kImpossible));
+  CHECK(!effects.FaultAt(0) && !op.AccessesMemory());
+  CHECK(effects.Normal().other == (!call && expected != Effect::kValue));
+  CHECK(!effects.BeforeAbrupt().other);
+  CHECK(effects.Observable() == (expected != Effect::kValue));
+  for (const auto& phase : {effects.Normal(), effects.BeforeAbrupt()}) {
+    CHECK(!phase.barrier && !phase.prefetch && phase.calls == call);
+    const auto storage = call ? ir::Storage::kAny : ir::Storage::kNone;
+    CHECK(phase.memory.reads == storage && phase.memory.writes == storage);
+  }
+  if (!gate.empty()) {
+    const auto disabled = arm64::Baseline(word, 0);
+    CHECK(std::holds_alternative<native::Failure>(disabled));
+    CHECK(std::get<native::Failure>(disabled).reason == gate);
+  } else {
+    CHECK(std::holds_alternative<native::Operation>(arm64::Baseline(word, 0)));
+  }
+  if (invalid) CHECK(std::holds_alternative<native::Failure>(decode(invalid, 0)));
+  if (const auto* dir = std::getenv("ABCD_ARM64_EVIDENCE")) {
+    static std::ofstream out(std::filesystem::path(dir) / "integer_effects.txt");
+    out << word << ' ' << (gate.empty() ? "-" : gate) << ' ' << invalid << '\n';
+    out.flush();
+    CHECK(out.good());
+  }
+}
+
+void Arithmetic(unsigned sf) {
+  using enum Effect;
+  for (unsigned opc = 0; opc < 4; ++opc) {
+    const auto prefix = sf | (opc << 29);
+    const auto arithmetic = opc & 1 ? kFlags : kValue;
+    const auto logical = opc == 3 ? kFlags : kValue;
+    Verify(prefix | 0x1a010000, arithmetic, {}, prefix | 0x1a010800);
+    Verify(prefix | 0x0b210000, arithmetic, {}, prefix | 0x0b211400);
+    Verify(prefix | 0x0b010400, arithmetic, {}, prefix | 0x0bc10400);
+    Verify(prefix | 0x11000420, arithmetic);
+    if (!(opc & 1)) {
+      // Rd=31 names the stack only on non-flag-setting forms. A WSP
+      // write cannot preserve the full frame address.
+      for (auto code : {0x1100041fu, 0x110007ffu, 0x0b21601fu, 0x0b2163ffu})
+        if (sf) Verify(prefix | code, kStack, {}, (prefix | code) ^ sf);
+    }
+    for (auto code : {0x0a010400u, 0x0a210400u})
+      Verify(prefix | code, logical, {}, (prefix & 0x7fffffffu) | code | 0x8000);
+    Verify(prefix | 0x12001c20, logical, {}, prefix | 0x1200fc20);
+    if (opc != 1) Verify(prefix | 0x12800020u, kValue, {}, sf | 0x32800020);
+    const auto width = sf | (sf >> 9);
+    if (opc != 3)
+      Verify(width | (opc << 29) | 0x13001020, kValue, {},
+             (width | (opc << 29) | 0x13001020) ^ (1u << 22));
+    const auto select = sf | 0x1a810000 | ((opc & 2) << 29) | ((opc & 1) << 10);
+    Verify(select, kValue, {}, select | 0x800);
+    Verify(sf | 0x1ac16000 | (opc << 10), kValue, "requires_cssc");
+    Verify(sf | 0x11c20020 | (opc << 18), kValue, "requires_cssc");
+  }
+  for (auto op : {0x3a41000fu, 0x7a41000fu, 0x3a40080fu, 0x7a40080fu})
+    Verify(sf | op, kFlags, {}, sf | op | 16);
+  const auto extract = sf | (sf >> 9) | 0x13810000;
+  Verify(extract, kValue, {}, extract ^ (1u << 22));
+  for (auto opcode : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u}) {
+    if (opcode == 3 && !sf) continue;
+    Verify(sf | 0x5ac00020 | (opcode << 10), kValue,
+           opcode >= 6 ? "requires_cssc" : "", sf | 0x5ac0fc20);
+  }
+  for (auto opcode : {2u, 3u, 8u, 9u, 10u, 11u})
+    Verify(sf | 0x1ac10000 | (opcode << 10), kValue, {}, sf | 0x1ac1fc00);
+  for (auto code : {0x1b010000u, 0x1b018000u})
+    Verify(sf | code, kValue, {}, sf | code | 0x00e00000);
+}
+
+void Control(unsigned sf) {
+  using enum Effect;
+  for (auto base : {0x34000060u, 0x35000060u}) Verify(sf | base, kBranch);
+  for (unsigned relation : {0u, 1u, 2u, 3u, 6u, 7u}) {
+    const auto reg = sf | 0x74010060 | (relation << 21);
+    const auto imm = sf | 0x75000060 | (relation << 21);
+    Verify(reg, kBranch, "requires_cmpbr", reg | 0x4000);
+    Verify(imm, kBranch, "requires_cmpbr", imm | 0x4000);
+    if (!sf) {
+      Verify(reg | 0x8000, kBranch, "requires_cmpbr", reg | 0x80008000);
+      Verify(reg | 0xc000, kBranch, "requires_cmpbr", reg | 0x8000c000);
+    }
+  }
+}
+}  // namespace
+
+int main() {
+  using enum Effect;
+  for (auto sf : {0u, 0x80000000u}) {
+    Arithmetic(sf);
+    Control(sf);
+  }
+  for (auto base : {0x10000000u, 0x90000000u}) Verify(base, kValue);
+  for (auto code : {0x9b210000u, 0x9b218000u, 0x9ba10000u, 0x9ba18000u,
+                    0x9b417c00u, 0x9bc17c00u})
+    Verify(code, kValue, {}, code ^ 0x80000000);
+  for (unsigned i = 0; i < 8; ++i) {
+    const auto crc = 0x1ac14000 | (i << 10) | ((i % 4 == 3) ? 0x80000000u : 0u);
+    Verify(crc, kValue, "requires_crc", crc ^ 0x80000000);
+  }
+  Verify(0x9ac01400, kValue, "requires_mte");
+  Verify(0x9ac10000, kValue, "requires_mte");
+  Verify(0xbac10000, kFlags, "requires_mte");
+  for (auto code : {0xba1f87efu, 0x3a00080du, 0x3a00482du, 0xd500401fu})
+    Verify(code, kFlags, "requires_flagm");
+  for (auto code : {0xd500403fu, 0xd500405fu}) Verify(code, kFlags, "requires_flagm2");
+  for (auto code : {0x36000060u, 0x37000060u}) Verify(code, kBranch);
+  Verify(0x54000060, kBranch);
+  Verify(0x54000070, kBranch, "requires_hbc");
+  for (auto cond : {14u, 15u}) {
+    Verify(0x54000060 | cond, kJump);
+    Verify(0x54000070 | cond, kJump, "requires_hbc");
+  }
+  Verify(0xd61f0100, kJump, {}, 0xd61f0101);
+  Verify(0xd63f0120, kCall, {}, 0xd63f0121);
+  Verify(0xd65f03c0, kReturn, {}, 0xd65f03c1);
+  Verify(0x14000003, kJump);
+  Verify(0x9400000c, kCall);
+}

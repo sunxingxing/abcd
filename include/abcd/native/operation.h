@@ -779,6 +779,8 @@ struct NativePhase {
       case Op::kConstant:
       case Op::kRelativeAddress:
       case Op::kStackAddress:
+      case Op::kAdjustStack:
+      case Op::kSetStack:
       case Op::kCheckedPointerOffset:
       case Op::kCheckedPointerProduct:
       case Op::kRandomTag:
@@ -787,6 +789,12 @@ struct NativePhase {
       case Op::kSub:
       case Op::kReadFlags:
       case Op::kWriteFlags:
+      // Feature checks happen at decode. These instructions only update NZCV.
+      case Op::kInvertCarry:
+      case Op::kRotateFlags:
+      case Op::kEvaluateFlags:
+      case Op::kFromExternalFlags:
+      case Op::kToExternalFlags:
       case Op::kAddCarry:
       case Op::kSubCarry:
       case Op::kCompareAdd:
@@ -855,7 +863,7 @@ struct NativePhase {
                                  op.op == Op::kFeatureCheck || op.op == Op::kSetPointerModifierMode ||
                                  op.op == Op::kExceptionReturn ||
                                  op.op == Op::kPointerTransform ||
-                                 op.destination_stack || op.op == Op::kRandomTag ||
+                                 op.AdjustsStack() || op.op == Op::kRandomTag ||
                                  op.op == Op::kTaggedOffset || op.flags ||
                                  op.op == Op::kReadFlags));
       phase.prefetch = !abrupt && op.Prefetch();

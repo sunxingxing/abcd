@@ -214,6 +214,15 @@ bool CheckCompletion() {
     return false;
   op.flags = true;
   if (!native::ProjectEffects(op).Observable()) return false;
+  for (auto flag : {Op::kInvertCarry, Op::kRotateFlags, Op::kEvaluateFlags,
+                    Op::kFromExternalFlags, Op::kToExternalFlags}) {
+    op.op = flag;
+    const auto effects = native::ProjectEffects(op);
+    if (effects.abrupt != ir::Completion::kImpossible || !effects.Normal().other ||
+        effects.BeforeAbrupt().other || effects.Normal().memory.Accesses())
+      return false;
+  }
+  op.op = Op::kAdd;
   op.flags = false;
   op.element_bits = 32;
   if (native::ProjectEffects(op).abrupt != ir::Completion::kUnknown)
