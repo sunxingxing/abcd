@@ -1229,6 +1229,28 @@ def permutation_indices():
            "1: uzp1 v0.16b,v0.16b,v1.16b\numov w2,v0.b[1]")
 
 
+def vector_mask_indices():
+    setup = "movi v0.16b,#0xa5\nins v0.b[11],w9\n"
+    for opcode in ("orr", "bic"):
+        for bits, suffix in ((16,"h"),(32,"s")):
+            for width in (64,128):
+                for shift in range(0,bits,8):
+                    for output in ("d0","v0.d[1]"):
+                        yield (setup + f"{opcode} v0.{width//bits}{suffix},#0x93,lsl #{shift}\n"
+                               f"fmov x2,{output}")
+    # A mask can fix just one byte, even with a completely unknown input.
+    yield "orr v0.4s,#255,lsl #24\numov w2,v0.b[15]"
+    yield "bic v0.8h,#255,lsl #8\numov w2,v0.b[9]"
+    yield "orr v0.2s,#1\nfmov x2,v0.d[1]"
+    for opcode, byte in (("and",0),("orr",255),("bic",255),("orn",0)):
+        yield f"movi v1.16b,#{byte}\n{opcode} v0.16b,v0.16b,v1.16b\nfmov x2,d0"
+    for byte,reg in ((0,2),(255,1)):
+        yield (f"movi v0.16b,#{byte}\nmovi v{reg}.16b,#8\n"
+               "bsl v0.16b,v1.16b,v2.16b\nfmov x2,v0.d[1]")
+    yield "ins v1.b[3],w9\nins v2.b[3],w9\nbsl v0.16b,v1.16b,v2.16b\numov w2,v0.b[3]"
+    yield "fmov d0,x9\nmovi v2.16b,#255\nbcax v0.16b,v0.16b,v1.16b,v2.16b\nfmov x2,d0"
+
+
 def vector_logic_indices():
     # Recover the actual 64-bit result, not just an in-range stack slot.
     setup = ("movi v0.16b,#0x5a\nmovi v1.16b,#0x87\nmovi v2.16b,#0xb6\n"
@@ -1279,9 +1301,16 @@ def vector_indices():
             forms.append(f"dup v31.{lanes}{size},{reg}8\numov {reg}2,{elem}")
     check_indices("vector", forms)
     check_indices("permutation", list(permutation_indices()))
+    check_scalar_results("mask", list(vector_mask_indices()),
+                         "armv8.5-a+sha3", "arm64+sha3")
     check_scalar_results("logic", list(vector_logic_indices()),
                          "armv8.5-a+sha3", "arm64+sha3")
     lost = [
+        "bic v0.8h,#254\numov w2,v0.b[0]",
+        "orr v0.4s,#255,lsl #24\numov w2,v0.b[14]",
+        "movi v0.16b,#127\nmovi v1.16b,#8\nbsl v0.16b,v1.16b,v2.16b\nfmov x2,d0",
+        "ins v1.b[3],w9\nins v2.b[3],w8\nbsl v0.16b,v1.16b,v2.16b\numov w2,v0.b[3]",
+        "movi v0.16b,#0\n1: and v2.16b,v0.16b,v1.16b\nins v0.b[0],w9\ncbnz x1,1b\numov w2,v2.b[0]",
         "eor v0.16b,v1.16b,v2.16b\nfmov x2,d0",
         "movi v0.16b,#0\nmovi v1.16b,#8\n1: umov w2,v0.b[0]\neor v0.16b,v0.16b,v1.16b\ncbnz x1,1b",
         "movi v0.16b,#0\nmovi v1.16b,#0\neor3 v0.16b,v0.16b,v1.16b,v2.16b\nfmov x2,d0",

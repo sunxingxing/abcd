@@ -166,25 +166,47 @@ Fact RotateBytes(Fact value, unsigned distance) {
   return {value.bits, mask ? Kind::kExact : Kind::kUnknown, mask};
 }
 
+// Only inspect bytes with a proof. Unknown positions may still carry
+// bits from an earlier iteration of a phi and must not establish a mask.
+unsigned EqualBytes(std::uint64_t a, std::uint64_t b, unsigned candidates) {
+  const auto difference = a ^ b;
+  unsigned equal = 0;
+  while (candidates) {
+    const auto byte = std::countr_zero(candidates);
+    if (!((difference >> (byte * 8)) & 255)) equal |= 1u << byte;
+    candidates &= candidates - 1;
+  }
+  return equal;
+}
+
 Fact VectorLogic(const Operation& op, Fact a, Fact b, Fact c) {
   if (a.kind == Kind::kPending || b.kind == Kind::kPending ||
       c.kind == Kind::kPending)
     return {};
-  auto known = a.Bytes() & b.Bytes() & c.Bytes();
+  const auto left = a.Bytes(), right = b.Bytes(), mask = c.Bytes();
+  auto known = left & right & mask;
+  // A controlling byte can determine a result without the other input.
+  const auto forced = [](Fact value, unsigned other, std::uint64_t pattern) {
+    return EqualBytes(value.bits, pattern, value.Bytes() & ~other);
+  };
   std::uint64_t bits;
   switch (op.op) {
     case Op::kAnd:
+      known |= forced(a, right, 0) | forced(b, left, 0);
       bits = a.bits & b.bits;
       break;
     case Op::kAndNot:
-      if (op.left == op.right) return {0, Kind::kExact};
+      if (!op.immediate && op.left == op.right) return {0, Kind::kExact};
+      known |= forced(a, right, 0) | forced(b, left, UINT64_MAX);
       bits = a.bits & ~b.bits;
       break;
     case Op::kOr:
+      known |= forced(a, right, UINT64_MAX) | forced(b, left, UINT64_MAX);
       bits = a.bits | b.bits;
       break;
     case Op::kOrNot:
       if (op.left == op.right) return {UINT64_MAX, Kind::kExact};
+      known |= forced(a, right, UINT64_MAX) | forced(b, left, 0);
       bits = a.bits | ~b.bits;
       break;
     case Op::kXorRotatedRightOperand:
@@ -205,10 +227,14 @@ Fact VectorLogic(const Operation& op, Fact a, Fact b, Fact c) {
       break;
     case Op::kXorAndNot:
       if (op.right == op.extra) return a;
+      known |= left & (forced(b, mask, 0) | forced(c, right, UINT64_MAX));
       bits = a.bits ^ (b.bits & ~c.bits);
       break;
     case Op::kBitSelect:
       if (op.left == op.right) return a;
+      known |= left & forced(c, right, UINT64_MAX);
+      known |= right & forced(c, left, 0);
+      known |= EqualBytes(a.bits, b.bits, left & right & ~mask);
       bits = (a.bits & c.bits) | (b.bits & ~c.bits);
       break;
     default:
@@ -526,8 +552,10 @@ class RegisterValues {
         }
       }
       if (const auto count = detail::LogicArity(op)) {
-        if (op.dst >= 32 || op.left >= 32 || op.right >= 32 ||
+        if (op.dst >= 32 || op.left >= 32 || (count >= 2 && op.right >= 32) ||
             (count == 3 && op.extra >= 32) ||
+            (op.immediate && ((op.element_bits != 16 && op.element_bits != 32) ||
+                              (op.value >> op.element_bits) != 0)) ||
             op.data_view != RegisterView::kVectorFull ||
             op.left_view != RegisterView::kVectorFull ||
             (op.bits != 64 && op.bits != 128) || op.distance >= 64 ||
@@ -1013,9 +1041,19 @@ class RegisterValues {
         return Fact{0, Kind::kUnknown};
       return value;
     };
-    if (node.vector && detail::LogicArity(op))
+    if (node.vector && detail::LogicArity(op)) {
+      // The decoder already shifted the immediate within one lane.
+      // Repeat that lane within each independently tracked half.
+      const Fact exact_zero{0, Kind::kExact};
+      if (op.immediate) {
+        const auto repeat = op.element_bits == 16 ? 0x0001000100010001ull
+                                                  : 0x0000000100000001ull;
+        return VectorLogic(op, input(0), {op.value * repeat, Kind::kExact},
+                           exact_zero);
+      }
       return VectorLogic(op, input(0), input(1),
-                         node.input_count == 3 ? input(2) : Fact{0, Kind::kExact});
+                         node.input_count == 3 ? input(2) : exact_zero);
+    }
     if (const auto permutation = op.Permutation()) {
       const auto a = input(0);
       const auto b = node.input_count == 1 ? a : input(1);
