@@ -154,6 +154,7 @@ PROBES = {
     "lsui.o.le": "native_memory_execution_test",
     "lsui.o.be": "native_memory_execution_test",
     "bulk.o.le": "native_memory_execution_test",
+    "stages.le": "native_memory_execution_test",
     "checked.o.le": "native_memory_execution_test",
     "checked.o.be": "native_memory_execution_test",
     "memory.o.le": "native_memory_execution_test",
@@ -379,7 +380,11 @@ def link_probes(rows, patterns, directory):
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if callback:
+            if obj == "stages.le":
+                require("FEAT_MOPS" in rows[name]["features"] and case["oracle"] == "qemu",
+                        (name,case))
+                case["scope"] = "stage_registers_sequence_memory"
+            elif callback:
                 features = rows[name]["features"]
                 expected = "FEAT_LSFE" if floating_atomic else "FEAT_LSCP" if ordered_pair else None
                 if guarded:
@@ -722,8 +727,8 @@ def check_checked_atomics(rows):
 
 
 def check_bulk_transfers(rows):
-    # Complete guest sequences do not independently prove any one stage.
-    # Require one distinct, exact callback probe per canonical encoding.
+    # Each word needs both its isolated fault callback and its own observed
+    # transition in an uninterrupted, linked sequence with three active stages.
     counts = Counter()
     words = set()
     for name, row in rows.items():
@@ -732,12 +737,25 @@ def check_bulk_transfers(rows):
             continue
         counts[features] += 1
         probes = [p for p in row.get("probes", []) if p["test"] == "native_memory_execution_test"]
-        require(len(probes) == 1, ("bulk stage", name, probes))
-        probe = probes[0]
-        require(probe["oracle"] == "callback" and probe["disabled"] == "requires_mops"
-                and probe["executions"] == 1 and probe["word"] not in words,
-                ("bulk stage evidence", name, probe))
-        words.add(probe["word"])
+        by_oracle = {p["oracle"]:p for p in probes}
+        require(len(probes) == 2 and set(by_oracle) == {"callback", "qemu"},
+                ("bulk stage", name, probes))
+        probe, trace = by_oracle["callback"], by_oracle["qemu"]
+        word = probe["word"]
+        require(probe["disabled"] == "requires_mops" and trace["disabled"] is None
+                and probe["executions"] == trace["executions"] == 1
+                and trace.get("scope") == "stage_registers_sequence_memory"
+                and trace["word"] == word and word not in words,
+                ("bulk stage evidence", name, probes))
+        # Copy stages use bits 23:22. Fill fixes those bits to 11 and
+        # selects the stage in bits 15:14 instead.
+        shift = 14 if (word >> 22) & 3 == 3 else 22
+        stage = (word >> shift) & 3
+        site = re.fullmatch(r"bulk([0-9]+)",probe["probe"])
+        require(site and stage < 3 and int(site[1]) % 3 == stage
+                and trace["probe"] == f"trial{int(site[1])-stage}+{4*stage}",
+                ("bulk stage site", name, probes))
+        words.add(word)
     require(counts == {"FEAT_MOPS":108, "FEAT_MOPS && FEAT_MTE":12},
             ("bulk inventory", counts))
 

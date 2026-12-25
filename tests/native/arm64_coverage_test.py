@@ -484,15 +484,25 @@ class Coverage(unittest.TestCase):
                 matrix.check_checked_atomics(rows)
 
     def test_bulk_stage_evidence(self):
-        rows = {i: dict(features="FEAT_MOPS" if i < 108 else "FEAT_MOPS && FEAT_MTE",
-                        probes=[dict(test="native_memory_execution_test", oracle="callback",
-                                     disabled="requires_mops", word=i, executions=1)])
-                for i in range(120)}
+        from bulk_execution import forms
+        rows = {}
+        for i,(word,_,kind,step,_) in enumerate(forms()):
+            common = dict(test="native_memory_execution_test",word=word,executions=1)
+            rows[i] = dict(features="FEAT_MOPS" if kind < 3 else "FEAT_MOPS && FEAT_MTE",
+                           probes=[dict(common,oracle="callback",probe=f"bulk{i}",
+                                        disabled="requires_mops"),
+                                   dict(common,oracle="qemu",probe=f"trial{i-step}+{4*step}",
+                                        disabled=None,scope="stage_registers_sequence_memory")])
         matrix.check_bulk_transfers(rows)
-        with patch.dict(rows[119], probes=[]), self.assertRaises(ValueError):
+        probes = rows[119]["probes"]
+        with patch.dict(rows[119], probes=probes[:1]), self.assertRaises(ValueError):
             matrix.check_bulk_transfers(rows)
         for change in (dict(disabled=None), dict(word=0), dict(oracle="qemu")):
-            with patch.dict(rows[119]["probes"][0], change), self.assertRaises(ValueError):
+            with patch.dict(probes[0], change), self.assertRaises(ValueError):
+                matrix.check_bulk_transfers(rows)
+        for change in (dict(probe="trial117+4"),dict(scope="host_callback"),
+                       dict(executions=0),dict(word=0),dict(oracle="callback")):
+            with patch.dict(probes[1], change), self.assertRaises(ValueError):
                 matrix.check_bulk_transfers(rows)
 
     def test_ordered_pairs_require_both_orders_and_discard_forms(self):
