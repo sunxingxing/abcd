@@ -664,6 +664,8 @@ FMADD、FMSUB、FNMADD、FNMSUB 的第三个输入使用 extra 指定加数寄�
 
 GCS 和 LS64 在每个机器字和字节序下对照 8192 组控制输入的独立路由表，包含实际硬件未必可达的控制组合。矩阵分别记录 `guarded_store_routing` 与 `block_transfer_routing`，保留回调故障检查。模型验证异常路由、字节布局、状态及源寄存器重叠，不证明设备行为、真实陷阱投递或并发原子性。
 
+LS64 的 `block_registers_and_bytes` 另用普通 64 位加载和存储序列，对照生成代码回调完成后的 X0 至 X17、SP 和整个 64 字节窗口。先保存基址，按地址顺序传送八个寄存器，ST64BV0 在首字低 32 位合入给定的 ACCDATA。状态寄存器在数据采集之后写回。两种带状态的存储分别模拟成功与拒绝，拒绝时保持原内存。状态与 ACCDATA 均为自建输入，结果只登记参考序列，不计入原指令执行。
+
 ### 整数指令验证
 
 `arm64+cpa` 支持受检指针算术（Checked Pointer Arithmetic，FEAT_CPA）的 ADDPT、SUBPT、MADDPT 和 MSUBPT。指令特性决定编码是否合法，当前异常级的有效 CPTA 和 CPTM 分别决定加法检测与乘法溢出检测是否生效。生成代码从 `RegisterState::pointer_checks` 读取这两个控制位，使用 `abcd/arm64/checked_pointer.h` 执行运算。即使偏移为零，也要保留对基指针已有错误标记的检查。乘法使用公共高半乘积和低半符号扩展比较，不依赖宿主的有符号溢出或 128 位整数扩展。
