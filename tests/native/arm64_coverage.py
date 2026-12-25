@@ -127,12 +127,18 @@ PROBES = {
     "branch_guest.le": "native_call_execution_test",
     "eret.o.le": "native_call_execution_test",
     "modifier.o.le": "native_call_execution_test",
+    "guarded_controls.le": "native_memory_execution_test",
+    "guarded_controls.be": "native_memory_execution_test",
+    "block_controls.le": "native_memory_execution_test",
+    "block_controls.be": "native_memory_execution_test",
     "guarded.o.le": "native_memory_execution_test",
     "guarded.o.be": "native_memory_execution_test",
     "block.o.le": "native_memory_execution_test",
     "block.o.be": "native_memory_execution_test",
     "tag_mapping.le": "native_memory_execution_test",
     "tag_mapping.be": "native_memory_execution_test",
+    "tag_blocks.le": "native_memory_execution_test",
+    "tag_blocks.be": "native_memory_execution_test",
     "tags.o.le": "native_memory_execution_test",
     "tags.o.be": "native_memory_execution_test",
     "auth_load.o.le": "native_memory_execution_test",
@@ -407,7 +413,18 @@ def link_probes(rows, patterns, directory):
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if obj in ("lscp_data.le", "lscp_data.be", "rcpc3_data.le", "rcpc3_data.be"):
+            if obj in ("tag_blocks.le", "tag_blocks.be"):
+                require(rows[name]["features"]=="FEAT_MTE2" and case["oracle"]=="integer_model",
+                        (name,case))
+                case["scope"] = "packed_tags_and_fault_prefixes"
+            elif obj in ("guarded_controls.le", "guarded_controls.be",
+                       "block_controls.le", "block_controls.be"):
+                gcs = obj.startswith("guarded_controls.")
+                features = ("FEAT_GCS",) if gcs else ("FEAT_LS64", "FEAT_LS64_V", "FEAT_LS64_ACCDATA")
+                require(rows[name]["features"] in features and case["oracle"]=="integer_model",
+                        (name,case))
+                case["scope"] = "guarded_store_routing" if gcs else "block_transfer_routing"
+            elif obj in ("lscp_data.le", "lscp_data.be", "rcpc3_data.le", "rcpc3_data.be"):
                 feature = "FEAT_LSCP" if obj.startswith("lscp") else "FEAT_LRCPC3"
                 require(feature in rows[name]["features"] and case["oracle"] == "integer_model",
                         (name, case))
@@ -1050,18 +1067,22 @@ def check_pointer_arithmetic(rows):
                     and p.get("controls")==[0,1,2,3],("checked pointer evidence",name,p))
 
 
+def control_words(name, row, gate, calls):
+    variants = defaultdict(list)
+    for p in row.get("probes", []):
+        variants[p["word"]].append(p)
+    for probes in variants.values():
+        memory_evidence(name, probes, gate, {"callback": calls, "integer_model": 8192})
+    return set(variants)
+
+
 def check_guarded_stores(rows):
     for i, mnemonic in enumerate(("GCSSTR","GCSSTTR")):
         name = mnemonic+"_64_ldst_gcs"
         require(name in rows and rows[name]["features"]=="FEAT_GCS",name)
-        expected = {(order,0xd91f0c00 | i<<12 | operands)
-                    for order in ("le","be") for operands in (0x20,0x21,0x3ff)}
-        probes = rows[name].get("probes",[])
-        require(len(probes)==len(expected) and
-                {(p["byte_order"],p["word"]) for p in probes}==expected,name)
-        for p in probes:
-            require(p["test"]=="native_memory_execution_test" and p["oracle"]=="callback"
-                    and p["executions"]==2 and p["disabled"]=="requires_gcs",(name,p))
+        expected = {0xd91f0c00 | i<<12 | operands for operands in (0x20,0x21,0x3ff)}
+        words = control_words(name, rows[name], "requires_gcs", 2)
+        require(words==expected, ("guarded store operand coverage", name, words))
 
 
 def check_atomic_blocks(rows):
@@ -1070,15 +1091,9 @@ def check_atomic_blocks(rows):
         require(name in rows and rows[name]["features"]=="FEAT_LS64"+suffix,name)
         expected = {(0,7,7),(2,31,31),(8,0,9),(10,1,1)} if suffix else {
             (0,7,31),(2,31,31),(8,0,31)}
-        probes = rows[name].get("probes",[])
-        seen = defaultdict(set)
-        for p in probes:
-            word = p["word"]
-            require(p["test"]=="native_memory_execution_test" and p["oracle"]=="callback"
-                    and p["executions"]==(3 if suffix else 2)
-                    and p["disabled"]=="requires_ls64"+suffix.lower(),(name,p))
-            seen[p["byte_order"]].add((word & 31,(word>>5)&31,(word>>16)&31))
-        require(len(probes)==2*len(expected) and seen=={"le":expected,"be":expected},
+        words = control_words(name, rows[name], "requires_ls64"+suffix.lower(), 3 if suffix else 2)
+        seen = {(w & 31,(w>>5)&31,(w>>16)&31) for w in words}
+        require(len(words)==len(expected) and seen==expected,
                 ("atomic block operand coverage", name, seen))
 
 
@@ -1093,20 +1108,32 @@ def check_tag_transfers(rows):
         block = name in blocks
         require(name in rows and rows[name]["features"] == ("FEAT_MTE2" if block else "FEAT_MTE"), name)
         probes = rows[name].get("probes", [])
+        if block:
+            zero = name.startswith("STZGM")
+            variants = defaultdict(list)
+            for p in probes:
+                variants[p["word"]].append(p)
+            expected_operands = {(1,31),(31,0)} if zero else {(1,0),(31,31)}
+            require(len(variants)==2 and {(w>>5 & 31,w & 31) for w in variants}==expected_operands,
+                    ("tag block operands", name))
+            for pair in variants.values():
+                memory_evidence(name, pair, "requires_mte2",
+                                {"callback": 2, "integer_model": 1152 if zero else 656})
+            continue
         orders = defaultdict(set)
         for p in probes:
             require(p["test"] == "native_memory_execution_test", (name,p))
             if p["oracle"] == "callback":
                 require(p["executions"] == (1 if name.startswith("IRG_") else 2)
-                        and p["disabled"] == ("requires_mte2" if block else "requires_mte"),
+                        and p["disabled"] == "requires_mte",
                         ("tag callback",name,p))
             else:
-                require(not block and p["oracle"] == "qemu" and p["executions"] == 2
+                require(p["oracle"] == "qemu" and p["executions"] == 2
                         and p.get("scope") == "user_allocation_tags_data_registers"
                         and p["disabled"] is None, ("tag mapping",name,p))
             orders[p["oracle"],p["byte_order"]].add(p["word"])
         required = {(oracle,order) for order in ("le","be")
-                    for oracle in (("callback",) if block else ("callback","qemu"))}
+                    for oracle in ("callback","qemu")}
         require(set(orders) == required, ("missing tag evidence",name))
         words = orders["callback","le"]
         require(all(actual == words for actual in orders.values())

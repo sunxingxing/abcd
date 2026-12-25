@@ -5,6 +5,7 @@ import os
 
 import elf_cli as cli
 import tag_mapping
+import tag_blocks
 
 
 def cases():
@@ -16,6 +17,9 @@ def cases():
     yield 0xd9e00020, "ldgm x0,[x1]", 3, 0, 0, 0
     yield 0xd9a00020, "stgm x0,[x1]", 4, 0, 0, 0
     yield 0xd920003f, "stzgm xzr,[x1]", 5, 0, 0, 0
+    yield 0xd9e003ff, "ldgm xzr,[sp]", 3, 0, 0, 0
+    yield 0xd9a003ff, "stgm xzr,[sp]", 4, 0, 0, 0
+    yield 0xd92003e0, "stzgm x0,[sp]", 5, 0, 0, 0
     for kind, mnemonic in enumerate(("stg","stzg","st2g","stz2g","stgp")):
         pair = kind == 4
         for mode in (1,2,3):
@@ -152,6 +156,8 @@ def verify(compiler):
             probes.append(dict(word=word, probe=names[i], executions=1 if kind==1 else 2,
                                byte_order=order, oracle="callback", disabled=gate))
         run_host(compiler,order,items,rows,directory)
+        blocks = tag_blocks.compare(compiler,order,items,rows,directory)
         tag_mapping.compare(compiler,order,items,rows,directory)
         if os.environ.get("ABCD_ARM64_EVIDENCE"):
             cli.write_evidence("tags.o",order,probes)
+            cli.write_evidence("tag_blocks",order,blocks)

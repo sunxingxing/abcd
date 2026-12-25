@@ -12,6 +12,8 @@
 #include "abcd/abi/aapcs64.h"
 #include "abcd/arm64/access_context.h"
 #include "abcd/arm64/decode.h"
+#include "abcd/arm64/memory_controls.h"
+#include "abcd/arm64/tag_block.h"
 #include "abcd/arm64/tagged_address.h"
 #include "abcd/elf/image.h"
 #include "abcd/native/control_layout.h"
@@ -28,6 +30,41 @@ void Check(bool condition, int line) {
   }
 }
 #define CHECK(test) Check((test), __LINE__)
+
+void TestMemoryControls() {
+  using namespace arm64;
+  constexpr BlockRegisters values{0xffff0000abcdef01ULL, 7, 3, 8, 5, 1, 2, 6};
+  constexpr auto stored = EncodeBlock<true>(values, 0);
+  static_assert(stored[0] == 255 && stored[4] == 0 && stored[15] == 7);
+  static_assert(DecodeBlock<true>(stored)[0] == 0xffff000000000000ULL);
+  static_assert(DecodeBlock<false>(EncodeBlock<false>(values)) == values);
+
+  struct Memory {
+    unsigned checks = 0;
+    void CheckStackAlignment(std::uint64_t) {
+      ++checks;
+      throw 1;
+    }
+    unsigned ReadTag(std::uint64_t) { std::abort(); }
+  } memory;
+  TagBlockControls controls{ExceptionLevel::kEL0, 64, 32};
+  const auto load = [&] {
+    return TransferTagBlock<TagBlockAction::kLoad>(memory, controls, 17, true);
+  };
+  CHECK(!load() && memory.checks == 0);
+  controls.level = ExceptionLevel::kEL1;
+  for (unsigned bytes : {0u, 8u, 48u, 512u}) {
+    controls.tag_bytes = bytes;
+    CHECK(!load() && memory.checks == 0);
+  }
+  controls.tag_bytes = 256;
+  try {
+    load();
+    CHECK(false);
+  } catch (int reason) {
+    CHECK(reason == 1 && memory.checks == 1);
+  }
+}
 
 void TestAccessPrivilege() {
   using arm64::DataPrivilege;
@@ -2791,6 +2828,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestMemoryControls();
   TestAccessPrivilege();
   TestGuardedStores();
   TestAuthenticatedBranches();
