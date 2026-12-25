@@ -522,10 +522,14 @@ class Coverage(unittest.TestCase):
                              executions=n, test="native_memory_execution_test",
                              disabled="requires_ls64"+suffix.lower())
                     if oracle=="qemu_sequence":
-                        p.update(scope="block_registers_and_bytes",observed=["x0-x17","sp","memory64"])
+                        p.update(scope="block_registers_and_bytes",native_available=False,observed=["x0-x17","sp","memory64"])
                     row["probes"].append(p)
         matrix.check_atomic_blocks(rows)
-        for diff in (dict(word=word|1),dict(disabled="requires_ls64"),dict(executions=1),
+        self.assertEqual(matrix.general_runtime_class(row["probes"]),"extension_unavailable")
+        with patch.dict(p,native_available=True):
+            matrix.check_atomic_blocks(rows)
+            self.assertEqual(matrix.general_runtime_class(row["probes"]),"qemu_sequence")
+        for diff in (dict(native_available=0),dict(native_available=None),dict(word=word|1),dict(disabled="requires_ls64"),dict(executions=1),
                      dict(observed=["x0-x17","memory64"]),dict(scope="block_transfer_routing"),
                      dict(runtime={}),dict(probe="wrong"),
                      dict(byte_order="le"),dict(oracle="qemu")):

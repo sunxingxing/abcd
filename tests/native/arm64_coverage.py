@@ -416,7 +416,9 @@ def general_runtime_class(probes):
             return kind
     if orders:
         return "unpaired"
-    if any(p.get("native_available") is False for p in probes):
+    # A single unavailable form cannot stand in for other operand variants.
+    availability = {p["native_available"] for p in probes if "native_available" in p}
+    if availability == {False}:
         return "extension_unavailable"
     oracles = {p["oracle"] for p in probes}
     for oracle in ("qemu","qemu_sequence","integer_model","callback"):
@@ -1940,6 +1942,7 @@ def check_atomic_blocks(rows):
         for p in rows[name].get("probes",[]):
             if p["oracle"]=="qemu_sequence":
                 require(p.get("scope")=="block_registers_and_bytes" and "runtime" not in p
+                        and type(p.get("native_available")) is bool
                         and p.get("observed")==["x0-x17","sp","memory64"], ("block reference",name,p))
             variants[p["word"]].append(p)
         for probes in variants.values():

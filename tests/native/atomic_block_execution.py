@@ -204,6 +204,20 @@ def proof_cases():
         assert ("source" in row)==(reason is None)
 
 
+def block_capabilities(items, names, order):
+    # Probe the linked words, never the scalar reference sequence. The base
+    # may overlap a transfer or status register and must be valid on entry.
+    bases = sorted({base for _,_,_,_,base,_ in items} - {31})
+    assert not set(bases).intersection((9,10))
+    setup = ["sub x20,sp,#128", "and x20,x20,#-64", "mov sp,x20",
+             *(f"stp xzr,xzr,[sp,#{offset}]" for offset in range(0,64,16)),
+             *(f"mov x{base},sp" for base in bases)]
+    leaves = {name:(item[0],None) for name,item in zip(names,items,strict=True)}
+    big = order=="be"
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    return cli.transfer_capabilities("block",big,leaves,emulator,setup=setup)
+
+
 def verify(compiler):
     items = list(cases())
     cli.check_assembler(items,"armv8.7-a+ls64")
@@ -230,6 +244,7 @@ def verify(compiler):
             assert status[i].get("refused")==(gate if kind=="accdata" else None)
             probes.append(dict(word=word, probe=names[i], executions=3 if response else 2,
                                byte_order=order, oracle="callback", disabled=gate))
+        versions = block_capabilities(items,names,order)
         run_host(compiler,order,items,rows,directory)
         cli.record_differential("block.o", rows, off, controls.STATES,
                                 oracle="integer_model", evidence_name="block_controls")
@@ -237,4 +252,5 @@ def verify(compiler):
             cli.write_evidence("block.o",order,probes)
             cli.write_evidence("block_sequence",order,[
                 dict(p,oracle="qemu_sequence",executions=p["executions"]-1,
+                     native_available=versions[p["word"]] is not None,
                      observed=["x0-x17","sp","memory64"]) for p in probes])
