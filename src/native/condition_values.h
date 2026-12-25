@@ -61,10 +61,30 @@ inline bool UpdatesFlags(Op op) {
          op == Op::kFromExternalFlags;
 }
 
+// SETF preserves only C. For an unknown source the low field is
+// positive, zero or negative, and the next bit can toggle V in each case.
+// N and Z can never be set together.
+inline FlagSet EvaluateFieldFlags(unsigned width, FlagSet prior,
+                                  std::optional<std::uint64_t> value) {
+  FlagSet outcomes = Tuple(0) | Tuple(1) | Tuple(4) | Tuple(5) | Tuple(8) | Tuple(9);
+  if (value) {
+    const bool negative = (*value >> (width - 1)) & 1;
+    const bool zero = (*value & ((1u << width) - 1)) == 0;
+    const bool overflow = negative != bool((*value >> width) & 1);
+    outcomes = Tuple((negative ? 8 : 0) | (zero ? 4 : 0) | overflow);
+  }
+  FlagSet result = 0;
+  if (prior & conditions[3]) result |= outcomes;
+  if (prior & conditions[2]) result |= outcomes << 2;
+  return result;
+}
+
 // Only the affected fields lose precision on an unknown source register.
 // The small domain has one bit per possible tuple, not one per path.
 inline FlagSet UpdateFlags(const Operation& op, FlagSet prior,
                            std::optional<std::uint64_t> value) {
+  if (op.op == Op::kEvaluateFlags)
+    return EvaluateFieldFlags(op.field.width, prior, value);
   FlagSet result = 0;
   for (unsigned pending = prior; pending; pending &= pending - 1) {
     const unsigned old = std::countr_zero(pending);
@@ -79,25 +99,17 @@ inline FlagSet UpdateFlags(const Operation& op, FlagSet prior,
       case Op::kFromExternalFlags:
         result |= Tuple((c || z ? 2 : 8) | (c && z ? 4 : 0) | (z && !c));
         break;
-      case Op::kRotateFlags:
-      case Op::kEvaluateFlags: {
-        const unsigned mask = op.op == Op::kRotateFlags ? op.value & 15 : 13;
+      case Op::kRotateFlags: {
+        const unsigned mask = op.value & 15;
         const unsigned keep = old & ~mask;
         if (!value) {
           for (unsigned bits = mask;; bits = (bits - 1) & mask) {
             result |= Tuple(keep | bits);
             if (!bits) break;
           }
-        } else if (op.op == Op::kRotateFlags) {
+        } else {
           result |= Tuple(
               keep | (std::rotr(*value, static_cast<int>(op.distance)) & mask));
-        } else {
-          const unsigned width = op.field.width;
-          const bool negative = (*value >> (width - 1)) & 1;
-          const bool zero = (*value & ((1u << width) - 1)) == 0;
-          const bool overflow = negative != bool((*value >> width) & 1);
-          result |=
-              Tuple(keep | (negative ? 8 : 0) | (zero ? 4 : 0) | overflow);
         }
         break;
       }

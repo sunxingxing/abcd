@@ -9,6 +9,7 @@
 #include <variant>
 
 #include "abcd/arm64/decode.h"
+#include "abcd/native/recover.h"
 
 namespace {
 using namespace abcd;
@@ -123,9 +124,51 @@ void Control(unsigned sf) {
     }
   }
 }
+// Reach the indirect call only through the indicated flag condition.
+// A negative low field is never zero and a zero field is never negative.
+// Carry survives SETF, while overflow can vary on either path.
+void CheckFieldConditions(unsigned word) {
+  const auto decoder = arm64::SelectDecoder("arm64+flagm").value();
+  native::Flow flow;
+  flow.leaders = 3;
+  flow.calls = {7};
+  auto& p = flow.graph;
+  p.resize(9);
+  p[0].operation.emplace(Op::kConstant, 64, 4).value = 64;
+  p[1].operation.emplace(Op::kConstant, 64, 5).value = 128;
+  auto& prior = p[2].operation.emplace(Op::kWriteFlags, 64, 31, 2);
+  prior.flags = true;
+  p[3].operation = std::get<native::Operation>(decoder(word, 0));
+  auto& branch = p[4].operation.emplace(Op::kConditional, 64);
+  p[4].target = 6;
+  p[5].leader = 1;
+  p[5].operation.emplace(Op::kReturn, 64);
+  p[6].leader = 2;
+  auto& select = p[6].operation.emplace(Op::kSelect, 64, 3, 4, 5);
+  p[7].operation.emplace(Op::kCall, 64, 0, 3).register_target = true;
+  p[8].operation.emplace(Op::kReturn, 64);
+  auto target = [&](unsigned edge, unsigned test) {
+    branch.condition = edge;
+    select.condition = test;
+    return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, true})
+        .At(7, native::RegisterFacts::Purpose::kCallTarget);
+  };
+  CHECK(target(4, 0) == 128);  // MI implies NE.
+  CHECK(target(0, 5) == 64);   // EQ implies PL.
+  CHECK(!target(5, 0) && !target(1, 4));
+  CHECK(!target(4, 6) && !target(0, 6));
+  CHECK(!target(4, 2));
+  prior.left = 31;
+  CHECK(target(4, 2) == 128);
+  // RMIF can write N and Z independently, including setting both.
+  p[3].operation = std::get<native::Operation>(decoder(0xba00042fu, 0));
+  CHECK(!target(4, 0) && !target(0, 5));
+}
 }  // namespace
 
 int main() {
+  CheckFieldConditions(0x3a00082du);
+  CheckFieldConditions(0x3a00482du);
   using enum Effect;
   for (auto sf : {0u, 0x80000000u}) {
     Arithmetic(sf);
