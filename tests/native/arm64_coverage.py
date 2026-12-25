@@ -215,6 +215,7 @@ PROBES = {
     "transforms.o.le": "native_vector_execution_test",
     "packed.o.le": "native_vector_execution_test",
     "mixed.o.le": "native_floating_execution_test",
+    "mixed.o.be": "native_floating_execution_test",
     "floating.o.le": "native_floating_execution_test",
     "lsfe.o.le": "native_memory_execution_test",
     "lsfe.o.be": "native_memory_execution_test",
@@ -472,6 +473,7 @@ REFERENCE_SEQUENCES = {
     "f16mm.o.le": "FEAT_F16MM",
     "f16f32mm.o.le": "FEAT_F16F32MM",
     "mixed.o.le": "FEAT_FPRCVT",
+    "mixed.o.be": "FEAT_FPRCVT",
     "lookup.o.le": "FEAT_AdvSIMD && FEAT_LUT",
     "absolute.o.le": "FEAT_AdvSIMD && FEAT_FAMINMAX",
 }
@@ -629,7 +631,8 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
     unmatched = []
     objects = dict(PROBES)
     for order in ("le","be"):
-        for stem, test in (("compare","native_elf_cli_test"), ("cpa","native_elf_cli_test"),
+        for stem, test in (("mixed","native_floating_execution_test"),
+                           ("compare","native_elf_cli_test"), ("cpa","native_elf_cli_test"),
                            ("lscp","native_memory_execution_test"),
                            ("rcpc3","native_memory_execution_test"), ("lsui","native_memory_execution_test"),
                            ("checked","native_memory_execution_test")):
@@ -678,7 +681,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
-                "eret_fault", "system_return_fault",
+                "eret_fault", "system_return_fault", "mixed_guest",
                 "cpa_guest", "checked_guest", "rcpc3_guest", "lscp_guest", "lsui_guest", "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
@@ -724,6 +727,9 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require(name in ("ERETAA_64E_branch_reg","ERETAB_64E_branch_reg") and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "exception_return_routing"
+            elif obj.startswith("mixed_guest."):
+                require(rows[name]["features"]=="FEAT_FPRCVT" and case["oracle"]=="qemu",(name,case))
+                case["scope"] = "mixed_conversion_guest"
             elif obj.startswith("cpa_guest."):
                 require(rows[name]["features"]=="FEAT_CPA" and case["oracle"]=="qemu",(name,case))
                 case["scope"] = "pointer_arithmetic_guest"
@@ -924,11 +930,33 @@ def check_vector_transfers(rows):
 def check_mixed_conversions(rows):
     expected = {k for k, row in rows.items() if row["features"] == "FEAT_FPRCVT"}
     require(len(expected) == 48, ("mixed conversion inventory", len(expected)))
+    availability = {}
     for name in sorted(expected):
-        probes = [p for p in rows[name].get("probes", []) if p["oracle"] == "qemu_sequence"]
-        require(len(probes) == 2 and {p["word"] & 1023 for p in probes} == {31, 1023}
-                and all(p["disabled"] == "requires_fprcvt" for p in probes),
-                ("mixed conversion alias or gate", name))
+        references, guests = {}, {}
+        for p in rows[name].get("probes", []):
+            order = p["byte_order"]
+            site = (order,p["word"],p["probe"])
+            require(order in ("le","be") and p["disabled"]=="requires_fprcvt"
+                    and p["test"]=="native_floating_execution_test", (name,p))
+            if p["oracle"]=="qemu_sequence":
+                available = p.get("native_available")
+                require(type(available) is bool and availability.setdefault(order,available)==available
+                        and p.get("scope")=="equivalent_sequence" and "runtime" not in p
+                        and site not in references and p["executions"]>0 and p["executions"]%2==0,
+                        ("mixed reference",name,p))
+                # Each reference result checks both host merge modes.
+                references[site] = p["executions"]//2
+            else:
+                check_guest_profile(name,p,["max"],["v31","nzcv","fpcr","fpsr"])
+                require(p.get("scope")=="mixed_conversion_guest" and site not in guests,
+                        ("mixed execution",name,p))
+                guests[site] = p["executions"]
+        little = {(word,probe):n for (order,word,probe),n in references.items() if order=="le"}
+        require(len(little)==2 and {w & 1023 for w,_ in little}=={31,1023}
+                and references=={(order,w,p):n for (w,p),n in little.items() for order in ("le","be")},
+                ("mixed conversion alias or order",name))
+        require(guests=={site:n for site,n in references.items() if availability[site[0]]},
+                ("mixed conversion execution",name))
 
 
 def check_bfloat(rows):

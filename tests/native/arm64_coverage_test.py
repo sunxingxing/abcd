@@ -260,19 +260,34 @@ class Coverage(unittest.TestCase):
 
     def test_reference_sequences_require_alias_and_do_not_count_as_execution(self):
         probes = [dict(word=w, probe=str(w), disabled="requires_fprcvt",
-                       executions=2, byte_order="le", oracle="qemu_sequence")
+                       executions=2, byte_order="le", oracle="qemu_sequence",native_available=False)
                   for w in (31, 1023)]
         rows = {"mixed": dict(features="FEAT_FPRCVT")}
-        with patch.object(matrix, "PROBES", {"mixed.o.le": "test"}), patch.object(
+        with patch.object(matrix, "PROBES", {"mixed.o.le": "native_floating_execution_test"}), patch.object(
                 Path, "read_text", return_value=matrix.json.dumps(probes)):
             evidence, gaps = matrix.link_probes(rows, {"mixed": (0, 0, ())}, Path("."))
         self.assertFalse(gaps)
         self.assertNotIn("execution", evidence["mixed"])
         self.assertEqual(rows["mixed"]["probes"][0]["scope"], "equivalent_sequence")
+        references = rows["mixed"]["probes"]
+        references.extend([dict(p,byte_order="be") for p in references])
         family = {str(i): rows["mixed"] for i in range(48)}
         matrix.check_mixed_conversions(family)
         for change in (dict(word=31), dict(disabled=None), dict(oracle="qemu")):
             with patch.dict(rows["mixed"]["probes"][1], change), self.assertRaises(ValueError):
+                matrix.check_mixed_conversions(family)
+
+        for p in references[2:]:
+            p["native_available"] = True
+        with self.assertRaises(ValueError):
+            matrix.check_mixed_conversions(family)
+        references.extend([dict(p,oracle="qemu",scope="mixed_conversion_guest",executions=1,
+                                runtime=self.pointer_profile("be",["v31","nzcv","fpcr","fpsr"]))
+                           for p in references[2:]])
+        matrix.check_mixed_conversions(family)
+        for change in (dict(word=31),dict(probe="missing"),dict(executions=2),
+                       dict(byte_order="le"),dict(scope="equivalent_sequence"),dict(runtime={})):
+            with patch.dict(references[-1],change), self.assertRaises(ValueError):
                 matrix.check_mixed_conversions(family)
 
     def test_bfloat_requires_both_halves_aliases_and_direct_execution(self):
