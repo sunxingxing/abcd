@@ -44,11 +44,13 @@ struct RegisterSet {
   }
 };
 
-// Register-only logic never mixes the two 64-bit halves. Operand order
+// Lane-wise logic never mixes the two 64-bit halves. Operand order
 // matters even when physical registers alias. Immediate masks have a
 // different expansion and do not read a second register.
 inline unsigned LogicArity(const Operation& op) {
-  if (op.GeneralData() || op.immediate) return 0;
+  if (op.GeneralData()) return 0;
+  if (op.immediate)
+    return op.op == Op::kOr || op.op == Op::kAndNot ? 1 : 0;
   switch (op.op) {
     case Op::kAnd:
     case Op::kAndNot:

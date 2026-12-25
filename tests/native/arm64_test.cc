@@ -860,6 +860,19 @@ void TestPermutationShape() {
   shuffle.extra = 0;
   shuffle.indexed_right = true;
   CHECK(!proved());
+  shuffle.indexed_right = false;
+  shuffle.op = Op::kAndNot;
+  shuffle.immediate = true;
+  shuffle.element_bits = 16;
+  shuffle.value = 0xff00;
+  shuffle.right = 32;  // No second register in the immediate form.
+  CHECK(proved());
+  shuffle.value = 0x10000;
+  CHECK(!proved());
+  shuffle.element_bits = 32;
+  CHECK(proved());
+  shuffle.element_bits = 64;
+  CHECK(!proved());
 }
 
 void TestDataRanges() {
