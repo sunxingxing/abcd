@@ -211,12 +211,14 @@ PROBES = {
     "f16mm.o.le": "native_vector_execution_test",
     "f16f32mm.o.le": "native_vector_execution_test",
     "bfloat.o.le": "native_vector_execution_test",
+    "bfloat.o.be": "native_vector_execution_test",
     "lookup.o.le": "native_vector_execution_test",
     "transforms.o.le": "native_vector_execution_test",
     "packed.o.le": "native_vector_execution_test",
     "mixed.o.le": "native_floating_execution_test",
     "mixed.o.be": "native_floating_execution_test",
     "floating.o.le": "native_floating_execution_test",
+    "floating.o.be": "native_floating_execution_test",
     "lsfe.o.le": "native_memory_execution_test",
     "lsfe.o.be": "native_memory_execution_test",
     "rcpc3.o.le": "native_memory_execution_test",
@@ -681,11 +683,11 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
-                "eret_fault", "system_return_fault", "mixed_guest",
+                "eret_fault", "system_return_fault", "mixed_guest", "bfloat.o", "floating.o", "structures.o",
                 "cpa_guest", "checked_guest", "rcpc3_guest", "lscp_guest", "lsui_guest", "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
-                require(obj == "floating.o.le", case)
+                require(obj in ("floating.o.le","floating.o.be"), case)
                 operation = rows[name]["mnemonic"]
                 direction = case["transfer"]
                 require((direction == "to_integer" and
@@ -727,6 +729,10 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require(name in ("ERETAA_64E_branch_reg","ERETAB_64E_branch_reg") and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "exception_return_routing"
+            elif obj.startswith("structures.o."):
+                case["scope"] = "structure_guest"
+            elif obj.startswith(("floating.o.","bfloat.o.")):
+                case["scope"] = "bfloat_guest" if obj.startswith("bfloat.") else "floating_guest"
             elif obj.startswith("mixed_guest."):
                 require(rows[name]["features"]=="FEAT_FPRCVT" and case["oracle"]=="qemu",(name,case))
                 case["scope"] = "mixed_conversion_guest"
@@ -866,7 +872,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             if obj in ("tagged.o.le","tagged.o.be"):
                 require(name in ("ADDG_64_addsub_immtags", "SUBG_64_addsub_immtags"), name)
                 stages["negative"] = stages["effects"] = "native_arm64_test"
-            if obj == "bfloat.o.le":
+            if obj in ("bfloat.o.le","bfloat.o.be"):
                 require(rows[name]["features"] == "FEAT_BF16" and case["oracle"] == "qemu", case)
                 stages["negative"] = "native_arm64_test"
                 stages["effects"] = test
@@ -959,6 +965,32 @@ def check_mixed_conversions(rows):
                 ("mixed conversion execution",name))
 
 
+def paired_float_probes(name, probes, scope):
+    fields,tests = {
+        "structure_guest": (["v31","v0","v1","v2","memory64","x3_offset","x0"],
+                            ("native_structure_execution_test","native_structure_big_endian_test")),
+        "bfloat_guest": (["destination","fpsr"],("native_vector_execution_test",)*2),
+        "floating_guest": (["v0","nzcv","fpsr"],("native_floating_execution_test",)*2),
+    }[scope]
+    sites = {"le":{}, "be":{}}
+    for p in probes:
+        check_guest_profile(name,p,["max"],fields)
+        order = sites[p["byte_order"]]
+        require(p["test"]==tests[p["byte_order"]=="be"] and p.get("scope")==scope and p["probe"] not in order
+                and p["executions"]>0, ("floating site",name,p))
+        order[p["probe"]] = (p["word"],p["executions"],p["disabled"],p.get("transfer"))
+    require(sites["le"] and sites["le"]==sites["be"], ("floating data orders",name))
+    return [p for p in probes if p["byte_order"]=="le"]
+
+
+def check_floating_orders(rows):
+    for name,row in rows.items():
+        if row["group"]!="float" or row["features"] in ("FEAT_BF16","FEAT_FPRCVT"):
+            continue
+        scope = "structure_guest" if row["mnemonic"]=="FMOV" else "floating_guest"
+        paired_float_probes(name,row.get("probes",[]),scope)
+
+
 def check_bfloat(rows):
     forms = {"BFCVT_BS_floatdp1": (0x1e634020,),
              "BFCVTN_asimdmisc_4S": (0x0ea16820, 0x4ea16820)}
@@ -976,7 +1008,7 @@ def check_bfloat(rows):
     for name, bases in forms.items():
         destinations = (0, 1) if name.startswith("BFCVT") else (0, 1, 2)
         required = {base | dst for base in bases for dst in destinations}
-        for probe in rows[name].get("probes", []):
+        for probe in paired_float_probes(name,rows[name].get("probes", []),"bfloat_guest"):
             word = probe["word"]
             require(word in required and probe["oracle"] == "qemu" and
                     probe["disabled"] == "requires_bf16" and probe["executions"] == 8192,
@@ -2349,6 +2381,7 @@ if __name__ == "__main__":
                                               boundary_lines=boundary_lines)
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
+            check_floating_orders(rows)
             check_authenticated_branches(rows)
             check_prefetch(rows)
             check_synchronous_traps(rows)
