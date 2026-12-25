@@ -1341,3 +1341,5 @@ if __name__ == "__main__":
         if sys.byteorder == 'little':
             compare_integer_execution()
             compare_tagged_offsets()
+            import checked_pointer_execution
+            checked_pointer_execution.verify(sys.modules[__name__],sys.argv[2])

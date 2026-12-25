@@ -130,6 +130,7 @@ PROBES = {
     "auth_load.o.le": "native_memory_execution_test",
     "auth_load.o.be": "native_memory_execution_test",
     "integer.o.le": "native_elf_cli_test",
+    "cpa.o.le": "native_elf_cli_test",
     "tagged.o.le": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
     "absolute.o.le": "native_vector_execution_test",
@@ -394,6 +395,9 @@ def link_probes(rows, patterns, directory):
             stages = evidence.setdefault(name, {})
             if name in ("SUBP_64S_dp_2src", "SUBPS_64S_dp_2src", "GMI_64G_dp_2src"):
                 stages["negative"] = "native_arm64_test"
+            if obj == "cpa.o.le":
+                require(rows[name]["features"]=="FEAT_CPA" and case["oracle"]=="integer_model",case)
+                stages["negative"] = stages["effects"] = "native_arm64_test"
             if obj == "tagged.o.le":
                 require(name in ("ADDG_64_addsub_immtags", "SUBG_64_addsub_immtags"), name)
                 stages["negative"] = stages["effects"] = "native_arm64_test"
@@ -791,6 +795,25 @@ def check_tagged_offsets(rows):
         require(expected <= observed, (name, "missing tagged offsets", expected - observed))
 
 
+def check_pointer_arithmetic(rows):
+    for index, mnemonic in enumerate(("ADDPT","SUBPT","MADDPT","MSUBPT")):
+        product = index >= 2
+        name = mnemonic + ("_64A_dp_3src" if product else "_64_addsub_pt")
+        require(name in rows and rows[name]["features"]=="FEAT_CPA",name)
+        if product:
+            required = {w | (index-2)<<15 for w in
+                        (0x9b620c20,0x9b620020,0x9b627c20,0x9b7f0c20,0x9b620c3f,0x9b600c20)}
+        else:
+            required = {0x9a022020 | index<<30 | shift<<10 for shift in range(8)}
+            required.update(w | index<<30 for w in (0x9a1f23e0,0x9a022000,0x9a002020))
+        probes = rows[name].get("probes",[])
+        require(len(probes)==len(required) and {p["word"] for p in probes}==required,name)
+        for p in probes:
+            require(p["test"]=="native_elf_cli_test" and p["oracle"]=="integer_model"
+                    and p["disabled"]=="requires_cpa" and p["executions"]>=1024
+                    and p.get("controls")==[0,1,2,3],("checked pointer evidence",name,p))
+
+
 def check_tag_transfers(rows):
     expected = {"IRG_64I_dp_2src","LDG_64Loffset_ldsttags"}
     blocks = {op+"_64bulk_ldsttags" for op in ("LDGM","STGM","STZGM")}
@@ -931,6 +954,7 @@ if __name__ == "__main__":
             check_bfloat(rows)
             check_atomic_pairs(rows)
             check_consistent_branches(rows)
+            check_pointer_arithmetic(rows)
             check_tag_transfers(rows)
             check_tag_arithmetic(rows)
             check_vector_logic(rows)

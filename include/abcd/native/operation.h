@@ -56,6 +56,8 @@ enum class Op {
   // original source, tag increment (value) and current target controls.
   kTaggedOffset,
   kRandomTag,
+  kCheckedPointerOffset,
+  kCheckedPointerProduct,
   kLoadTag,
   kLoadTagBlock,
   kStoreTag,
@@ -651,6 +653,8 @@ struct NativePhase {
       case Op::kConstant:
       case Op::kRelativeAddress:
       case Op::kStackAddress:
+      case Op::kCheckedPointerOffset:
+      case Op::kCheckedPointerProduct:
       case Op::kRandomTag:
       case Op::kTaggedOffset:
       case Op::kAdd:
@@ -719,7 +723,7 @@ struct NativePhase {
                     (!abrupt && (LocalControl() || op.ExecutionHint() ||
                                  op.op == Op::kExceptionReturn ||
                                  op.op == Op::kPointerTransform ||
-                                 op.op == Op::kRandomTag ||
+                                 op.destination_stack || op.op == Op::kRandomTag ||
                                  op.op == Op::kTaggedOffset || op.flags ||
                                  op.op == Op::kReadFlags));
       phase.prefetch = !abrupt && op.Prefetch();
