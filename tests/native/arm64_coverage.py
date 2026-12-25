@@ -203,6 +203,10 @@ PROBES = {
     "lsfe.o.be": "native_memory_execution_test",
     "rcpc3.o.le": "native_memory_execution_test",
     "rcpc3.o.be": "native_memory_execution_test",
+    "rcpc3_sequence.le": "native_memory_execution_test",
+    "rcpc3_sequence.be": "native_memory_execution_test",
+    "lscp_sequence.le": "native_memory_execution_test",
+    "lscp_sequence.be": "native_memory_execution_test",
     "rcpc3_data.le": "native_memory_execution_test",
     "rcpc3_data.be": "native_memory_execution_test",
     "lscp_data.le": "native_memory_execution_test",
@@ -563,8 +567,10 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
     unmatched = []
     objects = dict(PROBES)
     for order in ("le","be"):
-        if (directory / f"compare_guest.{order}.json").is_file():
-            objects["compare_guest."+order] = "native_elf_cli_test"
+        for stem, test in (("compare","native_elf_cli_test"), ("lscp","native_memory_execution_test"),
+                           ("rcpc3","native_memory_execution_test")):
+            if (directory / f"{stem}_guest.{order}.json").is_file():
+                objects[stem+"_guest."+order] = test
     for obj, test in objects.items():
         cases = json.loads((directory / (obj + ".json")).read_text())
         require(cases, obj)
@@ -589,10 +595,11 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                         floating_atomic or ordered_pair or rcpc3 or
                         obj in ("lsui.o.le", "lsui.o.be"))
             accessible = obj in ("accessible.le", "accessible.be")
+            ordered_sequence = obj.startswith(("lscp_sequence.","rcpc3_sequence."))
             sequence = REFERENCE_SEQUENCES.get(obj)
             numeric = obj in ("fp8.o.le","products.o.le")
             allowed = (("numeric_model",) if numeric else ("callback",) if callback
-                       else ("qemu_sequence",) if sequence or accessible
+                       else ("qemu_sequence",) if sequence or accessible or ordered_sequence
                        else ("qemu", "integer_model"))
             require(case["oracle"] in allowed, case)
             require(case["probe"] not in seen, case)
@@ -604,7 +611,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
-                "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
+                "rcpc3_guest", "lscp_guest", "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
@@ -677,6 +684,11 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require(rows[name]["features"] in features and case["oracle"]=="integer_model",
                         (name,case))
                 case["scope"] = "guarded_store_routing" if gcs else "block_transfer_routing"
+            elif ordered_sequence or obj.startswith(("lscp_guest.","rcpc3_guest.")):
+                feature = "FEAT_LSCP" if obj.startswith("lscp") else "FEAT_LRCPC3"
+                require(feature in rows[name]["features"],(name,case))
+                case["scope"] = "ordered_reference" if ordered_sequence else "ordered_guest"
+                state_only = ordered_sequence
             elif obj in ("lscp_data.le", "lscp_data.be", "rcpc3_data.le", "rcpc3_data.be"):
                 feature = "FEAT_LSCP" if obj.startswith("lscp") else "FEAT_LRCPC3"
                 require(feature in rows[name]["features"] and case["oracle"] == "integer_model",
@@ -1475,23 +1487,44 @@ def check_ordered_pairs(rows):
     expected = {k for k, row in rows.items() if row["features"] == "FEAT_LSCP"}
     require(expected == {op+"_64_ldiappstilp" for op in ("LDAP","LDAPP","STLP")},
             ("LSCP inventory", expected))
-    for name in expected:
-        check_ordered_forms(rows[name], name, "requires_lscp")
+    check_ordered_group(rows, expected, "requires_lscp")
 
 
 def check_rcpc3(rows):
     expected = {k for k, row in rows.items() if "FEAT_LRCPC3" in row["features"]}
     require(expected == set(rcpc3_transfers()), ("RCpc3 inventory", expected))
-    for name in expected:
-        check_ordered_forms(rows[name], name, "requires_rcpc3")
+    check_ordered_group(rows, expected, "requires_rcpc3")
+
+
+def check_ordered_group(rows, expected, gate):
+    capabilities = {check_ordered_forms(rows[name],name,gate) for name in expected}
+    require(len(capabilities)==1, ("inconsistent ordered guest coverage",gate))
 
 
 def check_ordered_forms(row, name, gate):
     variants = defaultdict(list)
     for probe in row.get("probes", []):
         variants[probe["word"]].append(probe)
+    available = {}
     for probes in variants.values():
-        memory_evidence(name, probes, gate, {"callback": 2, "integer_model": 16})
+        model = [p for p in probes if p["oracle"]!="qemu"]
+        memory_evidence(name, model, gate, {"callback":2, "integer_model":16, "qemu_sequence":16})
+        guests = set()
+        for p in probes:
+            order = p["byte_order"]
+            if p["oracle"]=="qemu_sequence":
+                on = p.get("native_available")
+                require("runtime" not in p and p.get("scope")=="ordered_reference" and type(on) is bool and
+                        available.setdefault(order,on)==on, ("ordered capability",name,p))
+            elif p["oracle"]=="qemu":
+                check_guest_profile(name,p,["max"],["x0","x1","v0","base","memory128"])
+                require(p.get("scope")=="ordered_guest" and p["probe"]==model[0]["probe"] and
+                        p["disabled"]==gate and p["test"]=="native_memory_execution_test" and
+                        p["executions"]==16 and order not in guests, ("ordered guest",name,p))
+                guests.add(order)
+            else:
+                require("runtime" not in p, (name,p))
+        require(guests=={order for order,on in available.items() if on}, ("ordered guests",name))
     mnemonic = row["mnemonic"]
     require(all((w >> 5) & 31 in (3, 31) for w in variants), ("ordered base", name))
     stack = {w for w in variants if (w >> 5) & 31 == 31}
@@ -1524,6 +1557,7 @@ def check_ordered_forms(row, name, gate):
             expected.add((31,31))
     require(observed == expected and len(variants) == len(expected),
             ("ordered variants", name, observed))
+    return frozenset(order for order,on in available.items() if on)
 
 
 def check_unprivileged_transfers(rows):
@@ -1878,7 +1912,7 @@ def check_runtime_profiles(rows, expected, test, fields, gates=None):
             # Dedicated harnesses validate their own observed fields and input sets.
             if p.get("scope") in ("stage_registers_sequence_memory","user_allocation_tags_data_registers",
                                   "tagged_offset_masks","load_guest","preserved_hint_state",
-                                  "compare_branch_guest",*FAULT_SCOPES):
+                                  "compare_branch_guest","ordered_guest",*FAULT_SCOPES):
                 continue
             runtime = p["runtime"]
             order = p["byte_order"]

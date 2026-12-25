@@ -260,31 +260,35 @@ def run_branch_guest(obj, big, cpu):
     return subprocess.check_output([emulator,"-cpu",cpu,"compare_guest"],cwd=root)
 
 
-@lru_cache(maxsize=2)
-def supports_compare_branch(big):
+def supports_instruction(feature, big, program, offset, arch="armv8-a"):
     # A missing extension is only recognized at the exact test instruction.
     # Once the probe succeeds, failures anywhere in the real suite are fatal.
     emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
-    assemble("compare_probe",function("_start","mov x0,#0\ncbeq x0,#0,1f\nbrk #0\n1: mov x8,#93\nsvc #0"),
-             "armv9.6-a",big=big)
+    assemble("feature_probe",function("_start",program),arch,big=big)
     call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-Ttext=0x400000",
-         "-o","compare_probe","compare_probe.o")
-    call("aarch64-linux-gnu-objcopy","-O","binary","-j",".text","compare_probe.o","compare_probe.bin")
-    word = struct.unpack_from("<I",(root/"compare_probe.bin").read_bytes(),4)[0]
-    pc = verify_instruction("compare_probe","_start",4,word)
+         "-o","feature_probe","feature_probe.o")
+    call("aarch64-linux-gnu-objcopy","-O","binary","-j",".text","feature_probe.o","feature_probe.bin")
+    word = struct.unpack_from("<I",(root/"feature_probe.bin").read_bytes(),offset)[0]
+    pc = verify_instruction("feature_probe","_start",offset,word)
     import resource
     def no_core():
         resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-    result = subprocess.run([emulator,"-cpu","max","compare_probe"],cwd=root,
+    result = subprocess.run([emulator,"-cpu","max","feature_probe"],cwd=root,
                             capture_output=True,preexec_fn=no_core)
     if result.returncode == -signal.SIGILL:
         step = "-one-insn-per-tb" if "-one-insn-per-tb" in call(emulator,"-help") else "-singlestep"
-        fault = trace_fault(emulator,"max",step,"compare_probe",pc)
+        fault = trace_fault(emulator,"max",step,"feature_probe",pc)
         assert fault.returncode == -signal.SIGILL
-        print("CMPBR unavailable:",call(emulator,"--version").splitlines()[0])
+        print(feature,"unavailable:",call(emulator,"--version").splitlines()[0])
         return False
     result.check_returncode()
     return True
+
+
+@lru_cache(maxsize=2)
+def supports_compare_branch(big):
+    return supports_instruction("CMPBR", big,
+        "mov x0,#0\ncbeq x0,#0,1f\nbrk #0\n1: mov x8,#93\nsvc #0",4,"armv9.6-a")
 
 
 def compare_branch_order(cases, inputs, relations, local, big):

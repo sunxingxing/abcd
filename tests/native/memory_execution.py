@@ -23,8 +23,7 @@ import prefetch_execution
 
 
 def rcpc3():
-    # Register state, data byte order and fault sequencing only. These
-    # probes do not model concurrent visibility or claim QEMU execution.
+    # Single-threaded checks cannot model concurrent visibility.
     cases = []
     for load in (False, True):
         for width in (4, 8):
@@ -192,11 +191,21 @@ int main() {
         cli.call("ccache",sys.argv[2],"-std=c++20","-I",str(Path(__file__).resolve().parents[2]/"include"),
                  "-c",feature+".cc","-o","ordered.o")
         cli.call(sys.argv[2],"ordered.o","-o","ordered")
-        subprocess.run([cli.root/"ordered"], cwd=cli.root,
-                       input=ordered_transfers.samples(cases, order), check=True)
+        data = ordered_transfers.samples(cases, order)
+        subprocess.run([cli.root/"ordered"], cwd=cli.root, input=data, check=True)
+        version = ordered_transfers.compare_guest(feature,cases,order,data)
+        if version:
+            cli.record_differential(feature+".o", rows, off, 16, oracle="qemu",
+                                    runtime=(version,{"max":len(rows)},
+                                             dict(observed=["x0","x1","v0","base","memory128"])),
+                                    evidence_name=feature+"_guest")
         cli.record_differential(feature+".o", rows, off, 2, oracle="callback")
-        cli.record_differential(feature+".o", rows, off, 16, oracle="integer_model",
-                                evidence_name=feature+"_data")
+        model = cli.record_differential(feature+".o", rows, off, 16, oracle="integer_model",
+                                        evidence_name=feature+"_data")
+        if model:
+            cli.write_evidence(feature+"_sequence",order,
+                               [dict(p,oracle="qemu_sequence",native_available=bool(version))
+                                for p in model[1]])
     print(feature, "host checks:",len(cases),"per byte order")
 
 

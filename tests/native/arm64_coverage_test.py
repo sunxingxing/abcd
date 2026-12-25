@@ -1112,8 +1112,9 @@ class Coverage(unittest.TestCase):
         rows = {}
         for op in ("LDAP", "LDAPP", "STLP"):
             cases = [dict(word=a | b << 16 | base << 5, byte_order=order, oracle=kind, probe=f"{base}_{a}_{b}",
-                          test="native_memory_execution_test", disabled="requires_lscp", executions=count)
-                     for kind,count in (("callback",2), ("integer_model",16))
+                          test="native_memory_execution_test", disabled="requires_lscp", executions=count,
+                          scope="ordered_reference" if kind=="qemu_sequence" else None,native_available=False)
+                     for kind,count in (("callback",2), ("integer_model",16), ("qemu_sequence",16))
                      for order in ("le","be") for base in (3,31) for a in (0,31) for b in (1,31)
                      if op == "STLP" or a != b]
             rows[op+"_64_ldiappstilp"] = dict(features="FEAT_LSCP", mnemonic=op,
@@ -1135,8 +1136,9 @@ class Coverage(unittest.TestCase):
             stack = {"LDAPUR": words[:1], "STL1": words}.get(op, [])
             words = [w | (3 << 5) for w in words] + [w | (31 << 5) for w in stack]
             probes = [dict(word=w, byte_order=order, oracle=kind, probe=str(w),
-                           test="native_memory_execution_test", disabled="requires_rcpc3", executions=n)
-                      for kind,n in (("callback",2), ("integer_model",16))
+                           test="native_memory_execution_test", disabled="requires_rcpc3", executions=n,
+                           scope="ordered_reference" if kind=="qemu_sequence" else None,native_available=False)
+                      for kind,n in (("callback",2), ("integer_model",16), ("qemu_sequence",16))
                       for order in ("le","be") for w in words]
             row = dict(mnemonic=op, probes=probes)
             matrix.check_ordered_forms(row, op, "requires_rcpc3")
@@ -1144,6 +1146,22 @@ class Coverage(unittest.TestCase):
                 matrix.check_ordered_forms(row, op, "requires_rcpc3")
             with patch.dict(probes[-1], word=words[0]), self.assertRaises(ValueError):
                 matrix.check_ordered_forms(row, op, "requires_rcpc3")
+
+            for p in probes:
+                if p["oracle"]=="qemu_sequence" and p["byte_order"]=="le":
+                    p["native_available"] = True
+            with self.assertRaises(ValueError):
+                matrix.check_ordered_forms(row, op, "requires_rcpc3")
+            probes.extend(dict(p,oracle="qemu",scope="ordered_guest",
+                               runtime=dict(environment="linux-user",cpus=["max"],
+                                            version="qemu-aarch64 version 11",
+                                            observed=["x0","x1","v0","base","memory128"]))
+                          for p in probes[:] if p["native_available"])
+            self.assertEqual(matrix.check_ordered_forms(row, op, "requires_rcpc3"), {"le"})
+            for change in (dict(probe="wrong"),dict(executions=1),dict(byte_order="be"),
+                           dict(runtime={}),dict(scope="ordered_reference")):
+                with patch.dict(probes[-1],change), self.assertRaises(ValueError):
+                    matrix.check_ordered_forms(row, op, "requires_rcpc3")
 
     def test_callback_evidence_is_not_guest_execution(self):
         probes = [dict(word=1, probe="access", disabled="requires_lsui",
