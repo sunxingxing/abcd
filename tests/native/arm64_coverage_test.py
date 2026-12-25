@@ -1236,7 +1236,8 @@ class Coverage(unittest.TestCase):
     def test_lsui_requires_matching_forms_and_faults(self):
         modes = [dict(oracle=oracle, byte_order=order, word=1, probe="transfer0",
                       test="native_memory_execution_test",
-                      executions=count, disabled="requires_lsui")
+                      executions=count, disabled="requires_lsui", native_available=False,
+                      scope="accessible_memory_sequence" if oracle=="qemu_sequence" else None)
                  for oracle, count in (("callback", 2), ("qemu_sequence", 4), ("integer_model", 1024))
                  for order in ("le", "be")]
         rows = {str(i): dict(features="FEAT_LSUI", probes=[dict(p, word=i+1) for p in modes])
@@ -1250,6 +1251,21 @@ class Coverage(unittest.TestCase):
                        dict(disabled="requires_lse"), dict(probe="other"), dict(oracle="qemu")):
             with patch.dict(modes[-1], change), self.assertRaises(ValueError):
                 matrix.check_unprivileged_transfers(rows)
+
+        for row in rows.values():
+            [ref] = [p for p in row["probes"] if p["oracle"]=="qemu_sequence" and p["byte_order"]=="be"]
+            ref["native_available"] = True
+            row["probes"].append(dict(ref,oracle="qemu",scope="accessible_guest",
+                runtime=dict(environment="linux-user",version="qemu-aarch64_be version 11",cpus=["max"],
+                             observed=["x0","x1","x2","x3","x4","v0","v1","memory64"])))
+        matrix.check_unprivileged_transfers(rows)
+        for change in (dict(word=2),dict(executions=1),dict(probe="wrong"),dict(runtime={}),
+                       dict(scope="ordered_guest"),dict(byte_order="le")):
+            with patch.dict(modes[-1],change), self.assertRaises(ValueError):
+                matrix.check_unprivileged_transfers(rows)
+        modes.pop()
+        with self.assertRaises(ValueError):
+            matrix.check_unprivileged_transfers(rows)
 
     def test_half_matrix_modes(self):
         rows = {}

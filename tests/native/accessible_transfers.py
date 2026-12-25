@@ -86,8 +86,10 @@ def guest(cases, big):
     # immediately before STXR, without intervening memory operations.
     program = [".global _start", "_start:", "ldr x19,=fixtures"]
     fixtures = []
-    for _, asm, *_ in cases:
+    leaves = []
+    for index,(_, asm, *_) in enumerate(cases):
         operation = ordinary(asm)
+        leaves.append(cli.function(f"transfer{index}",operation+"\nret"))
         for i in range(4):
             x = [0xffeeddccbbaa9988, 0x8877665544332211, 0x13579bdf12345678, 0xabcdef0187654321]
             mem = [x[0] ^ (i & 1), x[1] ^ (i >> 1), 2, 3,
@@ -105,23 +107,22 @@ def guest(cases, big):
             if operation.startswith("st") and "xr " in operation:
                 wide = "x0," in operation
                 program.append(("ldxr x5,[x3]" if wide else "ldxr w5,[x3]") if i & 1 else "clrex")
-            program.extend([operation, "clrex"])
+            program.extend([f"bl transfer{index}", "clrex", "add x5,x19,#64",
+                            "cmp x4,x5", "b.ne failed"])
             if base:
                 program.append("sub x3,x3,x4")
             program.extend(["stp x0,x1,[x19]", "stp x2,x3,[x19,#16]",
                             "stp q0,q1,[x19,#32]", "add x19,x19,#128"])
-    program.extend(["mov x0,#1", "ldr x1,=fixtures", f"mov x2,#{128*len(fixtures)}",
-                    "mov x8,#64", "svc #0", "mov x0,#0", "mov x8,#93", "svc #0",
+    program.extend(["ldr x1,=fixtures", f"mov x2,#{128*len(fixtures)}", "mov x8,#64",
+                    "1: mov x0,#1", "svc #0", "cmp x0,#0", "b.le failed", "add x1,x1,x0",
+                    "subs x2,x2,x0", "b.ne 1b", "mov x0,#0", "mov x8,#93", "svc #0",
+                    "failed: mov x0,#1", "mov x8,#93", "svc #0",
                     ".data", ".balign 16", "fixtures:"])
     program.extend(".quad " + ",".join(map(str, values)) for values in fixtures)
-    (cli.root/"ordinary.S").write_text("\n".join(program)+"\n")
-    cli.call("ccache", "aarch64-linux-gnu-gcc", "-Wa,-march=armv8.1-a+lse",
-             "-mbig-endian" if big else "-mlittle-endian", "-c", "ordinary.S", "-o", "ordinary.o")
-    cli.call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static", "ordinary.o", "-o", "ordinary")
-    out = subprocess.check_output(["qemu-aarch64_be" if big else "qemu-aarch64",
-                                   "-cpu", "max", "ordinary"], cwd=cli.root)
+    out,version = cli.transfer_guests("lsui",big,cases[0][0],"\n".join(program)+"\n",
+                                      "".join(leaves),arch="armv8.1-a+lse",cpu="max")
     assert len(out) == 128*len(fixtures)
-    return fixtures, list(struct.iter_unpack((">" if big else "<")+"16Q", out))
+    return fixtures, list(struct.iter_unpack((">" if big else "<")+"16Q", out)), version
 
 
 STATE = r"""
@@ -206,7 +207,7 @@ def callback(name):
 
 def verify(compiler, order, cases, rows, off, sources):
     big = order == "be"
-    fixtures, expected = guest(cases, big)
+    fixtures, expected, version = guest(cases, big)
     code = f"constexpr bool big={int(big)};\n" + STATE
     for name in sorted({case[2] for case in cases}):
         body, params = callback(name)
@@ -267,6 +268,7 @@ def verify(compiler, order, cases, rows, off, sources):
     assert len(actual) == 128*len(fixtures)
     for i, got in enumerate(struct.iter_unpack("=16Q", actual)):
         assert got == expected[i], (order, cases[i//4][1], i%4, got, expected[i])
-    cli.record_differential("lsui.o", rows, off, 4, oracle="qemu_sequence", evidence_name="accessible")
+    cli.record_transfer_guests("lsui",rows,off,4,version,
+                               ["x0","x1","x2","x3","x4","v0","v1","memory64"],"accessible")
     cli.record_differential("lsui.o", rows, off, 1024, oracle="integer_model",
                             evidence_name="privilege")
