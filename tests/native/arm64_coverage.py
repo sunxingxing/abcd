@@ -408,7 +408,7 @@ def check_scalar_access(rows, evidence, lookup, words):
                     for p in row.get("probes",[])), ("missing scalar execution",name))
         seen.add(name)
         evidence[name]["effects"] = "native_arm64_test"
-        # Literal loads have signed offset boundary checks only.
+        # Literal-load refusals are checked separately with the PC context.
         if not literal:
             evidence[name]["negative"] = "native_arm64_test"
         if row["features"] in gates:
@@ -468,7 +468,47 @@ def check_integer_effects(rows, evidence, lookup, lines):
         require(seen==required, ("integer variants",name,seen))
 
 
-def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=None):
+RECOVERY_BOUNDARY_TEST = "native_recovery_boundaries_test"
+
+
+def check_recovery_boundaries(rows, evidence, lookup, lines):
+    # These are valid instructions. The failing precondition belongs to
+    # control recovery or the calling convention, not the instruction decoder.
+    expected = {}
+    for name,row in rows.items():
+        if row["group"]!="general" or row["features"]!="unspecified":
+            continue
+        family = name.split("_",2)[-1]
+        if family=="addsub_imm":
+            expected[name] = {"preserved_register_modified"}
+        elif family in ("pcreladdr","loadlit") and row["mnemonic"]!="PRFM":
+            expected[name] = {"unverified_pc_address","invalid_pc_address"}
+        elif family=="branch_imm" and row["mnemonic"]=="BL":
+            expected[name] = {"unresolved_call_target","invalid_call_fixup"}
+        elif family in ("branch_imm","condbranch","compbranch","testbranch"):
+            expected[name] = {"external_target","control_enters_data"}
+    seen = defaultdict(dict)
+    for line in lines:
+        raw,reason = line.split()
+        word = int(raw)
+        matches = lookup(word)
+        require(0 <= word < 2**32 and len(matches)==1, ("recovery boundary",line,matches))
+        name = matches[0]
+        require(reason in expected.get(name,()) and reason not in seen[name], (name,line))
+        seen[name][reason] = word
+    for name,reasons in expected.items():
+        require(seen[name].keys()==reasons, ("missing recovery boundary",name,reasons-seen[name].keys()))
+        require(any(p["oracle"]=="qemu" and p["executions"]>0
+                    for p in rows[name].get("probes",[])), ("missing execution",name))
+        rows[name]["recovery_checks"] = [
+            dict(test=RECOVERY_BOUNDARY_TEST,word=word,reason=reason,
+                 stage="calling_convention" if reason=="preserved_register_modified" else "control")
+            for reason,word in sorted(seen[name].items())]
+        evidence[name].setdefault("negative",RECOVERY_BOUNDARY_TEST)
+
+
+def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=None,
+                boundary_lines=None):
     lookup = encoding_index(patterns)
     evidence = {name: dict(stages) for name, stages in EVIDENCE.items()}
     unmatched = []
@@ -681,6 +721,8 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
         check_integer_effects(rows, evidence, lookup, integer_lines)
     if scalar_words is not None:
         check_scalar_access(rows, evidence, lookup, scalar_words)
+    if boundary_lines is not None:
+        check_recovery_boundaries(rows, evidence, lookup, boundary_lines)
     return evidence, unmatched
 
 
@@ -1577,11 +1619,16 @@ def check_regression(previous, current):
                 for p in row.get("probes", [])
                 if "byte_order" in p and "oracle" in p}
 
+    def checks(row):
+        return {(p["test"],p["stage"],p["reason"],p["word"])
+                for p in row.get("recovery_checks",[])}
+
     lost = {}
     for name, old in previous["forms"].items():
         new = current["forms"][name]
         missing = old["evidence"].keys() - new["evidence"].keys()
         removed = dimensions(old) - dimensions(new)
+        removed.update(checks(old)-checks(new))
         if missing or removed:
             lost[name] = (sorted(missing), sorted(removed))
     require(not lost, f"lost stage evidence: {lost}")
@@ -1590,7 +1637,7 @@ def check_regression(previous, current):
 def measure(build, result):
     requested = {test for stages in EVIDENCE.values() for test in stages.values()}
     requested.update(PROBES.values())
-    requested.add(INTEGER_EFFECT_TEST)
+    requested.update((INTEGER_EFFECT_TEST, RECOVERY_BOUNDARY_TEST))
     subprocess.run(["ctest", "-j2", "--test-dir", str(build), "--no-tests=error",
                     "--output-on-failure", "--output-junit", str(result.resolve()),
                     "-R", "^(" + "|".join(sorted(requested)) + ")$"], check=True,
@@ -1619,9 +1666,11 @@ if __name__ == "__main__":
             passed = measure(args.build, Path(tmp) / "results.xml")
             scalar_words = (Path(tmp)/"scalar_access.txt").read_text().splitlines()
             integer_lines = (Path(tmp)/"integer_effects.txt").read_text().splitlines()
+            boundary_lines = (Path(tmp)/"recovery_boundaries.txt").read_text().splitlines()
             evidence, unmatched = link_probes(rows, patterns, Path(tmp),
                                               scalar_words=map(int,scalar_words),
-                                              integer_lines=integer_lines)
+                                              integer_lines=integer_lines,
+                                              boundary_lines=boundary_lines)
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
             check_authenticated_branches(rows)
