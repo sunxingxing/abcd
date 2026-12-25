@@ -1351,6 +1351,26 @@ void TestScalarBitDemand() {
       }
     }
   }
+  // Doubling and squaring both move the first possible contribution
+  // of the upper word to bit 33. An independent accumulator does not.
+  for (auto kind : {Op::kAdd, Op::kMultiplyAdd, Op::kMultiplySub}) {
+    const bool product = kind != Op::kAdd;
+    p[0].operation.emplace(kind, 64, 0, 1, 1, 2);
+    linear[0] = p[0];
+    for (unsigned bit = 0; bit < 64; ++bit) {
+      mask.value = std::uint64_t{1} << bit;
+      branch.value = bit;
+      const auto inputs = product ? 6u : bit ? 2u : 0u;
+      const auto wide = (bit >= 33 ? 2u : 0u) | (product && bit >= 32 ? 4u : 0u);
+      const auto direct = native::PlanScalarLocals(linear, roles, abi::Aapcs64::scalar);
+      const auto joined = native::PlanScalarJoins(flow, roles, abi::Aapcs64::scalar);
+      for (const auto* plan : {&direct, &joined}) {
+        CHECK(plan->interface_facts.result_bits);
+        CHECK(plan->interface_facts.inputs == inputs);
+        CHECK(plan->interface_facts.wide_inputs == wide);
+      }
+    }
+  }
 }
 
 void TestVariableShiftDemand() {
