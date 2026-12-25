@@ -130,6 +130,8 @@ PROBES = {
     "guarded.o.be": "native_memory_execution_test",
     "block.o.le": "native_memory_execution_test",
     "block.o.be": "native_memory_execution_test",
+    "tag_mapping.le": "native_memory_execution_test",
+    "tag_mapping.be": "native_memory_execution_test",
     "tags.o.le": "native_memory_execution_test",
     "tags.o.be": "native_memory_execution_test",
     "auth_load.o.le": "native_memory_execution_test",
@@ -380,7 +382,11 @@ def link_probes(rows, patterns, directory):
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if obj == "stages.le":
+            if obj in ("tag_mapping.le", "tag_mapping.be"):
+                require(rows[name]["features"] == "FEAT_MTE" and case["oracle"] == "qemu",
+                        (name,case))
+                case["scope"] = "user_allocation_tags_data_registers"
+            elif obj == "stages.le":
                 require("FEAT_MOPS" in rows[name]["features"] and case["oracle"] == "qemu",
                         (name,case))
                 case["scope"] = "stage_registers_sequence_memory"
@@ -906,13 +912,22 @@ def check_tag_transfers(rows):
         probes = rows[name].get("probes", [])
         orders = defaultdict(set)
         for p in probes:
-            require(p["test"]=="native_memory_execution_test" and p["oracle"]=="callback"
-                    and p["executions"]==(1 if name.startswith("IRG_") else 2)
-                    and p["disabled"]==("requires_mte2" if block else "requires_mte"),
-                    ("tag evidence",name,p))
-            orders[p["byte_order"]].add(p["word"])
-        require(set(orders)=={"le","be"} and orders["le"]==orders["be"], ("tag endian",name))
-        require(len(probes)==2*len(orders["le"]), ("duplicate tag probe",name))
+            require(p["test"] == "native_memory_execution_test", (name,p))
+            if p["oracle"] == "callback":
+                require(p["executions"] == (1 if name.startswith("IRG_") else 2)
+                        and p["disabled"] == ("requires_mte2" if block else "requires_mte"),
+                        ("tag callback",name,p))
+            else:
+                require(not block and p["oracle"] == "qemu" and p["executions"] == 2
+                        and p.get("scope") == "user_allocation_tags_data_registers"
+                        and p["disabled"] is None, ("tag mapping",name,p))
+            orders[p["oracle"],p["byte_order"]].add(p["word"])
+        required = {(oracle,order) for order in ("le","be")
+                    for oracle in (("callback",) if block else ("callback","qemu"))}
+        require(set(orders) == required, ("missing tag evidence",name))
+        words = orders["callback","le"]
+        require(all(actual == words for actual in orders.values())
+                and len(probes) == len(required)*len(words), ("tag word mismatch",name))
 
 
 def check_tag_arithmetic(rows):
