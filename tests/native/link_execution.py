@@ -121,14 +121,15 @@ def verify_sequences(compiler, pc, order="le"):
     if not pc:
         authenticated_control_guest.links(rows,pairs,directory,order)
     if pc:
-        dual_modifier.verify(compiler,name,name,rows,[(w,f"{name}{i}") for i,(w,*_) in enumerate(words)])
-        cli.call("aarch64-linux-gnu-ld", "-static", "-e", "link0", "-o", "fixed", name+".o")
-        fixed = cli.export("fixed", "fixed-on", profile=profile)
+        dual_modifier.verify(compiler,name,directory,rows,[(w,f"{name}{i}") for i,(w,*_) in enumerate(words)],order)
+        cli.call("aarch64-linux-gnu-ld", "-EB" if order=="be" else "-EL", "-static", "-e", "link0", "-o", "fixed", name+".o")
+        fixed_dir = "fixed-on-"+order
+        fixed = cli.export("fixed", fixed_dir, profile=profile)
         symbols = {line.split()[2]:int(line.split()[0],16)
                    for line in cli.call("aarch64-linux-gnu-nm", "fixed").splitlines()
                    if len(line.split())==3 and line.split()[1]=="T"}
         assert [r["symbol"] for r in fixed] == [r["symbol"] for r in rows]
-        verify_host(compiler, fixed, "fixed-on", methods, [
+        verify_host(compiler, fixed, fixed_dir, methods, [
             (r, trial[1], trial[2], symbols[r["symbol"]]+4) for r,trial in zip(fixed,trials)])
     if os.environ.get("ABCD_ARM64_EVIDENCE"):
         cli.write_evidence(name+".o",order,[
@@ -197,6 +198,39 @@ struct RegisterState {
             for i,(word,_,key) in enumerate(words)])
 
 
+def register_order(compiler,profile,program,words,cases,methods,order):
+    big = order=="be"
+    cli.assemble("modifier", program,big=big)
+    cli.call("aarch64-linux-gnu-objcopy","-O","binary","-j",".text","modifier.o","modifier.bin")
+    data = (cli.root/"modifier.bin").read_bytes()
+    offset = 0
+    for (word,_),(_,end) in zip(words,cases):
+        assert struct.unpack_from("<I",data,offset+28)[0] == word
+        offset += 32 if end.startswith("return") else 36
+    assert offset == len(data)
+    off = cli.export("modifier.o","modifier-off-"+order,3,profile="arm64+pauth")
+    # Test each gate in isolation, since the signing instruction is also gated.
+    cli.assemble("modifier_gate","".join(cli.function(f"gate{i}",f".inst {w:#x}\nret")
+                                        for i,(w,_) in enumerate(words)),big=big)
+    gates = cli.export("modifier_gate.o","modifier-gates-"+order,3,profile="arm64+pauth")
+    assert len(gates)==len(off)==len(words)
+    assert all(r["refused"]=="requires_pauth_lr" and r["byte_offset"]==0 for r in gates)
+    cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-e","site0","-o","modifier-fixed","modifier.o")
+    for obj in ("modifier.o","modifier-fixed"):
+        folder = obj+"-on-"+order
+        rows = cli.export(obj,folder,profile=profile)
+        assert [r["symbol"] for r in rows]==[f"site{i}" for i in range(len(cases))]
+        if obj == "modifier.o":
+            dual_modifier.verify(compiler,"modifier",folder,rows,[(w,f"site{i}") for i,(w,_) in enumerate(words)],order)
+        verify_host(compiler,rows,folder,methods,[
+            (r,*cases[i],4+(4096+64*i if obj=="modifier.o" else r["va"]))
+            for i,r in enumerate(rows)])
+    if os.environ.get("ABCD_ARM64_EVIDENCE"):
+        cli.write_evidence("modifier.o",order,[
+            dict(word=w,probe=f"site{i}",executions=6,byte_order=order,
+                 oracle="callback",disabled=gates[i]["refused"]) for i,(w,_) in enumerate(words)])
+
+
 def register_sites(compiler):
     # The same signing site reaches the consumer on both arms. The second
     # arm uses a copy to exercise transfer of a relocation-relative value.
@@ -221,35 +255,8 @@ def register_sites(compiler):
                 program += cli.function(f"site{len(cases)}",body)
                 cases.append((sign,end))
     pointer_execution.check_link_extension(words)
-    cli.assemble("modifier", program)
-    cli.call("aarch64-linux-gnu-objcopy","-O","binary","-j",".text","modifier.o","modifier.bin")
-    data = (cli.root/"modifier.bin").read_bytes()
-    offset = 0
-    for (word,_),(_,end) in zip(words,cases):
-        assert struct.unpack_from("<I",data,offset+28)[0] == word
-        offset += 32 if end.startswith("return") else 36
-    assert offset == len(data)
-    off = cli.export("modifier.o","modifier-off",3,profile="arm64+pauth")
-    # Test each gate in isolation, since the signing instruction is also gated.
-    cli.assemble("modifier_gate","".join(cli.function(f"gate{i}",f".inst {w:#x}\nret")
-                                        for i,(w,_) in enumerate(words)))
-    gates = cli.export("modifier_gate.o","modifier-gates",3,profile="arm64+pauth")
-    assert len(gates)==len(off)==len(words)
-    assert all(r["refused"]=="requires_pauth_lr" and r["byte_offset"]==0 for r in gates)
-    cli.call("aarch64-linux-gnu-ld","-static","-e","site0","-o","modifier-fixed","modifier.o")
-    for obj in ("modifier.o","modifier-fixed"):
-        folder = obj+"-on"
-        rows = cli.export(obj,folder,profile=profile)
-        assert [r["symbol"] for r in rows]==[f"site{i}" for i in range(len(cases))]
-        if obj == "modifier.o":
-            dual_modifier.verify(compiler,"modifier",folder,rows,[(w,f"site{i}") for i,(w,_) in enumerate(words)])
-        verify_host(compiler,rows,folder,methods,[
-            (r,*cases[i],4+(4096+64*i if obj=="modifier.o" else r["va"]))
-            for i,r in enumerate(rows)])
-    if os.environ.get("ABCD_ARM64_EVIDENCE"):
-        cli.write_evidence("modifier.o","le",[
-            dict(word=w,probe=f"site{i}",executions=6,byte_order="le",
-                 oracle="callback",disabled=gates[i]["refused"]) for i,(w,_) in enumerate(words)])
+    for order in ("le","be"):
+        register_order(compiler,profile,program,words,cases,methods,order)
 
     prefix = "1: .inst 0xdac1a3fe\n"
     ret = "\n.inst 0xd65f0be7"
@@ -285,8 +292,7 @@ def verify(compiler):
     environment_execution.verify(compiler)
     for pc in (False, True):
         verify_sequences(compiler, pc)
-        if not pc:
-            verify_sequences(compiler, pc, 'be')
+        verify_sequences(compiler, pc, 'be')
     # Both paths must execute the authenticated return exactly once.
     prologue = "paciasp\nstp x29,x30,[sp,#-16]!\n"
     restore = "ldp x29,x30,[sp],#16\nretaa"

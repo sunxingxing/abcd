@@ -142,6 +142,7 @@ PROBES = {
     "return_guest.le": "native_call_execution_test",
     "return_guest.be": "native_call_execution_test",
     "site_link.o.le": "native_call_execution_test",
+    "site_link.o.be": "native_call_execution_test",
     "branch_auth.o.le": "native_call_execution_test",
     "branch_auth.o.be": "native_call_execution_test",
     "branch_guest.le": "native_call_execution_test",
@@ -154,8 +155,11 @@ PROBES = {
     "system_return_fault.le": "native_call_execution_test",
     "system_return_fault.be": "native_call_execution_test",
     "pointer_controls.le": "native_call_execution_test",
+    "pointer_controls.be": "native_call_execution_test",
     "site_link_controls.le": "native_call_execution_test",
+    "site_link_controls.be": "native_call_execution_test",
     "modifier_controls.le": "native_call_execution_test",
+    "modifier_controls.be": "native_call_execution_test",
     "system_access.o.le": "native_call_execution_test",
     "pointer_hints.le": "native_call_execution_test",
     "hint_guest.le": "native_call_execution_test",
@@ -165,6 +169,7 @@ PROBES = {
     "plain_return.le": "native_call_execution_test",
     "eret_controls.le": "native_call_execution_test",
     "modifier.o.le": "native_call_execution_test",
+    "modifier.o.be": "native_call_execution_test",
     "guarded_controls.le": "native_memory_execution_test",
     "guarded_controls.be": "native_memory_execution_test",
     "block_sequence.le": "native_memory_execution_test",
@@ -644,7 +649,8 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             bulk = obj in ("bulk.o.le","bulk.o.be")
             checked = obj in ("checked.o.le", "checked.o.be")
             pointer = obj in ("pointer.o.le", "pointer.o.be", "auth_load.o.le", "auth_load.o.be",
-                              "stack_link.o.le", "stack_link.o.be", "site_link.o.le", "modifier.o.le",
+                              "stack_link.o.le", "stack_link.o.be", "site_link.o.le", "site_link.o.be",
+                              "modifier.o.le", "modifier.o.be",
                               "branch_auth.o.le", "branch_auth.o.be", "eret.o.le", "eret.o.be")
             tags = obj in ("tags.o.le", "tags.o.be")
             block = obj in ("block.o.le", "block.o.be")
@@ -686,7 +692,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if obj in ("pointer_controls.le", "site_link_controls.le", "modifier_controls.le"):
+            if obj.rsplit(".",1)[0] in ("pointer_controls","site_link_controls","modifier_controls"):
                 require(rows[name]["features"]=="FEAT_PAuth_LR" and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "dual_modifier_control"
@@ -1351,7 +1357,8 @@ def dual_callbacks(name, row):
     for p in probes:
         if p["oracle"] == "callback":
             continue
-        require(p["oracle"]=="integer_model" and p.get("scope")=="dual_modifier_control"
+        require(isinstance(p.get("native_available"),bool) and "runtime" not in p
+                and p["oracle"]=="integer_model" and p.get("scope")=="dual_modifier_control"
                 and p["executions"]==count and p["test"]=="native_call_execution_test"
                 and p["disabled"]=="requires_pauth_lr", ("dual modifier evidence", name, p))
         models.append(p)
@@ -1359,7 +1366,10 @@ def dual_callbacks(name, row):
     def identities(items):
         return Counter((p["word"],p["probe"],p["byte_order"]) for p in items)
 
-    require(callbacks and identities(callbacks)==identities(models), ("dual modifier pairing", name))
+    sites = {(p["word"],p["probe"]) for p in callbacks}
+    expected = Counter((w,site,order) for w,site in sites for order in ("le","be"))
+    require(sites and identities(callbacks)==identities(models)==expected, ("dual modifier pairing", name))
+    require(all("runtime" not in p for p in callbacks), ("callback guest credit",name))
     return callbacks
 
 
@@ -1369,7 +1379,7 @@ def check_register_link_sites(rows):
                             ("RETA"+key+"SPPCR_64M_branch_reg",0)):
             require(name in rows and rows[name]["features"] == "FEAT_PAuth_LR", name)
             probes = dual_callbacks(name, rows[name])
-            require(len(probes)==2 and {(p["word"] >> shift) & 31 for p in probes} == {7,16},
+            require(len(probes)==4 and {(p["word"] >> shift) & 31 for p in probes} == {7,16},
                     ("link site registers", name))
             for p in probes:
                 require(p["test"] == "native_call_execution_test" and p["oracle"] == "callback"
@@ -1391,7 +1401,7 @@ def check_link_operations(rows):
             require(stem in rows and rows[stem]["features"] == expected, ("link inventory", stem))
             probes = (dual_callbacks(stem, rows[stem]) if extended else
                       paired_pointer_probes(rows[stem],"return_guest",8))
-            require(len(probes) == (count if extended else 2*count)
+            require(len(probes) == 2*count
                     and len({p["probe"] for p in probes}) == count,
                     ("link sequence coverage", stem))
             for p in probes:
@@ -1471,9 +1481,8 @@ def check_pointer_registers(rows):
             expected = {(0,31,1),(31,31,1)}
         else:
             expected = {(0,1,1),(0,0,1),(0,31,1)}
-        if not link:
-            require(set(callbacks)=={"le","be"} and callbacks["le"]==callbacks["be"],
-                    ("unpaired register callbacks",name))
+        require(set(callbacks)=={"le","be"} and callbacks["le"]==callbacks["be"],
+                ("unpaired register callbacks",name))
         require(inputs == expected, ("pointer operands", name, inputs))
         require(executed == observable, ("pointer execution words",name,executed,observable))
     require(counts == {"FEAT_PAuth":19, "FEAT_PAuth_LR":4}, ("pointer inventory", counts))

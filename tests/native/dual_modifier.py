@@ -1,6 +1,7 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 """Differential checks of dual-modifier control and commit order, with opaque results."""
+from functools import cache
 import os
 from pathlib import Path
 import subprocess
@@ -106,7 +107,14 @@ def expected(group, index, mode, path, fail):
     return f"{events} {code} {link} {guard} {landing} {next_type}"
 
 
-def verify(compiler, group, folder, rows, probes):
+@cache
+def extension_available(order):
+    # Probe a non-branching form before testing linked register sequences.
+    return cli.supports_instruction("PAuth_LR", order=="be",
+                                    ".inst 0xdac1a3fe\nmov x0,#0\nmov x8,#93\nsvc #0", 0)
+
+
+def verify(compiler, group, folder, rows, probes, order):
     assert len(rows) == (4 if group == "pointer" else 8)
     code = HOST
     for key in "ab":
@@ -136,9 +144,15 @@ def verify(compiler, group, folder, rows, probes):
                     got = next(actual)
                     assert got == want, (group,index,mode,path,fail,want,got)
     assert next(actual,None) is None
+    available = extension_available(order)
+    if not available:
+        # Confirm the exact word faults at the expected PC, not in the launcher.
+        for word in dict.fromkeys(w for w,_ in probes):
+            program = f"nop\n.inst {word:#x}\nmov x0,#0\nmov x8,#93\nsvc #0"
+            assert not cli.supports_instruction(hex(word),order=="be",program,4)
     if os.environ.get("ABCD_ARM64_EVIDENCE"):
-        cli.write_evidence(group+"_controls","le",[
-            dict(word=word,probe=name,byte_order="le",
+        cli.write_evidence(group+"_controls",order,[
+            dict(word=word,probe=name,byte_order=order,native_available=available,
                  # A sign fault prevents the second operation in 64 trials.
                  executions=320 if group=="pointer" or (group=="site_link" and i%2==0) else 256,
                  oracle="integer_model",disabled="requires_pauth_lr") for i,(word,name) in enumerate(probes)])
