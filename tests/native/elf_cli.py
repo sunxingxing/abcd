@@ -298,12 +298,15 @@ def supports_instruction(feature, big, program, offset, arch="armv8-a"):
     return True
 
 
-def transfer_capabilities(feature, big, leaves, emulator):
+def transfer_capabilities(feature, big, leaves, emulator, *, setup=None):
     # One executable per byte order. argc selects one actual leaf in a fresh
     # process, so an unavailable instruction cannot mask any later variant.
-    dispatch = ["ldr x9,[sp]", "sub x9,x9,#1", "sub sp,sp,#256", "add sp,sp,#128",
-                "mov x3,sp", "mov x4,sp", "stp xzr,xzr,[sp]", "stp xzr,xzr,[sp,#16]",
-                "mov x0,#1", "adr x10,1f", "add x10,x10,x9,lsl #3", "br x10", "1:"]
+    # Setup may change SP and operand registers, but must preserve X9 (index).
+    if setup is None:
+        setup = ["sub sp,sp,#256", "add sp,sp,#128", "mov x3,sp", "mov x4,sp",
+                 "stp xzr,xzr,[sp]", "stp xzr,xzr,[sp,#16]", "mov x0,#1"]
+    dispatch = ["ldr x9,[sp]", "sub x9,x9,#1", *setup,
+                "adr x10,1f", "add x10,x10,x9,lsl #3", "br x10", "1:"]
     for name in leaves:
         dispatch.extend([f"bl {name}", "b 2f"])
     dispatch.extend(["2: mov x0,#0", "mov x8,#93", "svc #0"])
