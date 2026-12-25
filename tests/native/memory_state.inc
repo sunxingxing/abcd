@@ -118,6 +118,16 @@ struct RegisterState {
     if (deny_unprivileged) throw 2;
     write<bits, false>(address, value, stack, tag);
   }
+  template <unsigned bits>
+  Data<bits> load_unprivileged_be(u64 address, bool stack, bool tag) {
+    if (deny_unprivileged) throw 2;
+    return read<bits, true>(address, stack, tag);
+  }
+  template <unsigned bits>
+  void store_unprivileged_be(u64 address, Data<bits> value, bool stack, bool tag) {
+    if (deny_unprivileged) throw 2;
+    write<bits, true>(address, value, stack, tag);
+  }
   // Deterministic local monitor for the single-threaded execution fixtures.
   u64 reserved_address = 0;
   unsigned reserved_bytes = 0;
@@ -157,9 +167,7 @@ struct RegisterState {
                                    bool tag) {
     if (!consume(a, bits / 4)) return 1;
     check(a, bits / 4, stack, tag);
-    for (unsigned i = 0; i < bits / 4; ++i)
-      memory.at(a + i) = static_cast<unsigned char>(
-          (i < bits / 8 ? first : second) >> (8 * (i % (bits / 8))));
+    write_pair_bytes<bits,false>(a, first, second);
     return 0;
   }
   template <unsigned bits, class... Args>
@@ -178,12 +186,53 @@ struct RegisterState {
   auto store_exclusive_pair_release_le(Args... args) {
     return store_exclusive_pair_le<bits>(args...);
   }
-  // A single fault point and a single access event, including for failed CAS.
   template <unsigned bits>
-  u64 atomic_le(u64 a, AtomicAction action, u64 input, u64 expected, bool stack,
+  u64 load_exclusive_be(u64 a, bool stack, bool tag) {
+    auto value = load_be<bits>(a, stack, tag);
+    reserve(a, bits / 8);
+    return value;
+  }
+  template <unsigned bits>
+  auto load_exclusive_pair_be(u64 a, bool stack, bool tag) {
+    auto values = load_pair_be<bits>(a, stack, tag);
+    reserve(a, bits / 4);
+    return values;
+  }
+  template <unsigned bits>
+  unsigned store_exclusive_be(u64 a, u64 value, bool stack, bool tag) {
+    if (!consume(a, bits / 8)) return 1;
+    store_be<bits>(a, value, stack, tag);
+    return 0;
+  }
+  template <unsigned bits>
+  unsigned store_exclusive_pair_be(u64 a, u64 first, u64 second, bool stack, bool tag) {
+    if (!consume(a, bits / 4)) return 1;
+    check(a, bits / 4, stack, tag);
+    write_pair_bytes<bits,true>(a, first, second);
+    return 0;
+  }
+  template <unsigned bits, class... Args>
+  auto load_exclusive_acquire_be(Args... args) {
+    return load_exclusive_be<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto load_exclusive_pair_acquire_be(Args... args) {
+    return load_exclusive_pair_be<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto store_exclusive_release_be(Args... args) {
+    return store_exclusive_be<bits>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto store_exclusive_pair_release_be(Args... args) {
+    return store_exclusive_pair_be<bits>(args...);
+  }
+  // A single fault point and a single access event, including for failed CAS.
+  template <unsigned bits, bool Big>
+  u64 atomic_update(u64 a, AtomicAction action, u64 input, u64 expected, bool stack,
                 bool tag) {
     const u64 mask = ~0ull >> (64 - bits), sign = 1ull << (bits - 1);
-    const auto old = load_le<bits>(a, stack, tag);
+    const auto old = read<bits,Big>(a, stack, tag);
     input &= mask;
     auto next = input;
     switch (action) {
@@ -218,28 +267,16 @@ struct RegisterState {
         break;
     }
     for (unsigned i = 0; i < bits / 8; ++i)
-      memory.at(a + i) = static_cast<unsigned char>(next >> (8 * i));
+      memory.at(a + i) = static_cast<unsigned char>(next >> (8 * (Big ? bits / 8 - 1 - i : i)));
     return old;
   }
-  template <unsigned bits>
-  u64 atomic_le(u64 a, AtomicAction action, u64 input, bool stack, bool tag) {
+  template <unsigned bits, bool Big>
+  u64 atomic_update(u64 a, AtomicAction action, u64 input, bool stack, bool tag) {
     if (action == AtomicAction::CompareExchange) std::abort();
-    return atomic_le<bits>(a, action, input, 0, stack, tag);
+    return atomic_update<bits,Big>(a, action, input, 0, stack, tag);
   }
-  template <unsigned bits, class... Args>
-  u64 atomic_acquire_le(Args... args) {
-    return atomic_le<bits>(args...);
-  }
-  template <unsigned bits, class... Args>
-  u64 atomic_release_le(Args... args) {
-    return atomic_le<bits>(args...);
-  }
-  template <unsigned bits, class... Args>
-  u64 atomic_acquire_release_le(Args... args) {
-    return atomic_le<bits>(args...);
-  }
-  template <unsigned bits>
-  std::array<u64, 2> atomic_pair_le(u64 a, AtomicAction action, u64 low,
+  template <unsigned bits, bool Big>
+  std::array<u64, 2> atomic_pair_update(u64 a, AtomicAction action, u64 low,
                                     u64 high, u64 expected0, u64 expected1,
                                     bool stack, bool tag) {
     constexpr unsigned bytes = bits / 8;
@@ -249,24 +286,83 @@ struct RegisterState {
     check(a, 2 * bytes, stack, tag);
     std::array<u64, 2> old{};
     for (unsigned i = 0; i < 2 * bytes; ++i)
-      old[i / bytes] |= u64(memory.at(a + i)) << (8 * (i % bytes));
+      old[i / bytes] |= u64(memory.at(a + i)) << (8 * (Big ? bytes - 1 - i % bytes : i % bytes));
     if (old[0] == (expected0 & mask) && old[1] == (expected1 & mask))
-      for (unsigned i = 0; i < 2 * bytes; ++i)
-        memory.at(a + i) = static_cast<unsigned char>(
-            (i < bytes ? low : high) >> (8 * (i % bytes)));
+      write_pair_bytes<bits,Big>(a, low, high);
     return old;
+  }
+  template <unsigned bits, bool Big>
+  void write_pair_bytes(u64 a, u64 first, u64 second) {
+    // Big endian reverses bytes inside each element, never register order.
+    constexpr unsigned bytes = bits / 8;
+    for (unsigned i = 0; i < 2 * bytes; ++i) {
+      const auto shift = 8 * (Big ? bytes - 1 - i % bytes : i % bytes);
+      memory.at(a + i) = static_cast<unsigned char>((i < bytes ? first : second) >> shift);
+    }
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_le(Args... args) {
+    return atomic_update<bits,false>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_acquire_le(Args... args) {
+    return atomic_update<bits,false>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_release_le(Args... args) {
+    return atomic_update<bits,false>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_acquire_release_le(Args... args) {
+    return atomic_update<bits,false>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_pair_le(Args... args) {
+    return atomic_pair_update<bits,false>(args...);
   }
   template <unsigned bits, class... Args>
   auto atomic_pair_acquire_le(Args... args) {
-    return atomic_pair_le<bits>(args...);
+    return atomic_pair_update<bits,false>(args...);
   }
   template <unsigned bits, class... Args>
   auto atomic_pair_release_le(Args... args) {
-    return atomic_pair_le<bits>(args...);
+    return atomic_pair_update<bits,false>(args...);
   }
   template <unsigned bits, class... Args>
   auto atomic_pair_acquire_release_le(Args... args) {
-    return atomic_pair_le<bits>(args...);
+    return atomic_pair_update<bits,false>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_be(Args... args) {
+    return atomic_update<bits,true>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_acquire_be(Args... args) {
+    return atomic_update<bits,true>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_release_be(Args... args) {
+    return atomic_update<bits,true>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_acquire_release_be(Args... args) {
+    return atomic_update<bits,true>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_pair_be(Args... args) {
+    return atomic_pair_update<bits,true>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_pair_acquire_be(Args... args) {
+    return atomic_pair_update<bits,true>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_pair_release_be(Args... args) {
+    return atomic_pair_update<bits,true>(args...);
+  }
+  template <unsigned bits, class... Args>
+  auto atomic_pair_acquire_release_be(Args... args) {
+    return atomic_pair_update<bits,true>(args...);
   }
   // Single-threaded value oracle. The test checks each ordering contract
   // separately in the emitted source, not by inferring it from these bytes.
@@ -277,6 +373,14 @@ struct RegisterState {
   template <unsigned bits>
   u64 load_limited_acquire_le(u64 a, bool stack, bool tag) {
     return load_le<bits>(a, stack, tag);
+  }
+  template <unsigned bits>
+  u64 load_acquire_be(u64 a, bool stack, bool tag) {
+    return load_be<bits>(a, stack, tag);
+  }
+  template <unsigned bits>
+  u64 load_limited_acquire_be(u64 a, bool stack, bool tag) {
+    return load_be<bits>(a, stack, tag);
   }
   template <unsigned bits>
   Data<bits> load_acquire_rcpc_le(u64 a, bool stack, bool tag) {
@@ -333,6 +437,10 @@ struct RegisterState {
   template <unsigned bits>
   void store_limited_release_le(u64 a, u64 value, bool stack, bool tag) {
     store_le<bits>(a, value, stack, tag);
+  }
+  template <unsigned bits>
+  void store_limited_release_be(u64 a, u64 value, bool stack, bool tag) {
+    store_be<bits>(a, value, stack, tag);
   }
   template <unsigned bits>
   std::array<Data<bits>, 2> load_pair_le(u64 address, bool stack, bool tag) {

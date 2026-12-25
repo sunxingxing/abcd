@@ -72,7 +72,7 @@ def conversion_word(words, to_integer):
 
 def record_differential(obj, rows, baseline, executions, *, branch=False,
                         decisions=(), conversions=None, oracle=None, evidence_name=None,
-                        integer_runtime=None):
+                        runtime=None):
     """Join the executed probes to assembler words without trusting abcd offsets."""
     output = os.environ.get("ABCD_ARM64_EVIDENCE")
     if not output:
@@ -120,11 +120,11 @@ def record_differential(obj, rows, baseline, executions, *, branch=False,
         cases.append(dict(word=word, probe=name, executions=executions,
                           byte_order=order, oracle=oracle or ("integer_model" if branch else "qemu"),
                           disabled=off.get("refused")))
-        if integer_runtime:
-            version,profiles = integer_runtime
+        if runtime:
+            version,profiles,observations = runtime
             cases[-1]["runtime"] = dict(environment="linux-user",version=version,
                                         cpus=[cpu for cpu,count in profiles.items() if index<count],
-                                        nzcv_inputs=16,observed=["x0","x1","nzcv","sp"])
+                                        **observations)
         if conversion is not None:
             cases[-1]["transfer"] = "to_integer" if conversion else "from_integer"
     assert cases and not symbols and not pending and not transfers
@@ -371,7 +371,8 @@ def integer_profiles(forms, program, rows, baseline, base_count, vectors, decisi
             profiles[cpu] = count
             print("QEMU integer differential:",order,cpu,count,"forms,",len(actual)//24,"comparisons")
         record_differential(obj,current,off,len(vectors),decisions=[f"probe{i}" for i in decisions],
-                            evidence_name="integer.o",integer_runtime=(version,profiles))
+                            evidence_name="integer.o",runtime=(version, profiles, dict(
+                                nzcv_inputs=16, observed=["x0","x1","nzcv","sp"])))
 
 
 INTEGER_ARCH = "armv8.8-a+cssc+memtag"
