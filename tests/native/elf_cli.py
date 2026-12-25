@@ -1305,6 +1305,16 @@ def compare_integer_execution():
         "mul x0,x0,x1\nubfx x0,x0,#32,#1": ([(0,64),(1,64)],64),
         "madd x0,x1,x1,x0\nubfx x0,x0,#32,#1": ([(0,64),(1,32)],64),
         "msub x0,x1,x1,x1\nubfx x0,x0,#32,#1": ([(1,64)],64),
+        "madd x0,x1,x1,x1\nand x0,x0,#1": ([],64),
+        "msub w0,w1,w1,w1\nand w0,w0,#1": ([],32),
+        "smaddl x0,w1,w1,x1\nand x0,x0,#1": ([],64),
+        "umsubl x0,w1,w1,x1\nand x0,x0,#1": ([],64),
+        "madd x0,x1,x1,x0\nand x0,x0,#1": ([(0,32),(1,32)],64),
+        "msub x0,x1,x1,x1\nand x0,x0,#2": ([(1,32)],64),
+        "udiv x0,x1,x1\nand x0,x0,#1": ([(1,64)],64),
+        "sdiv x0,x1,x1\nand x0,x0,#2": ([],64),
+        "udiv x0,x1,x1\nlsr x0,x0,#1": ([],64),
+        "sdiv x0,x0,x1\nand x0,x0,#2": ([(0,64),(1,64)],64),
         "cbz w0,1f\nadd x0,x1,x1\nb 2f\n1: mul x0,x1,x1\n2: ubfx x0,x0,#32,#1":
             ([(0,32),(1,32)],64),
         "cbz w0,1f\nadd x0,x1,x1\nb 2f\n1: mov x0,x1\n2: ubfx x0,x0,#32,#1":

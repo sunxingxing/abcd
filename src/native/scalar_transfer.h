@@ -146,6 +146,13 @@ struct ScalarTransfer {
       return (bits & field) << source;
     }
     switch (op.op) {
+      case Op::kUDiv:
+      case Op::kSDiv:
+        // Division by zero yields zero. Identical operands therefore
+        // produce only zero or one, but parity needs the entire input.
+        if (!op.immediate && op.left == op.right && !op.distance &&
+            !op.right_extension.width && !(demand & 1)) return 0;
+        return mask;
       case Op::kSetIndexedBit:
         if (index) return demand;
         // Only positions representable by the index can observe it.
@@ -200,6 +207,9 @@ struct ScalarTransfer {
         break;
       case Op::kMultiplyAdd:
       case Op::kMultiplySub:
+        // x +/- x*x is even, including when the factors are extended
+        // from the low word of the accumulator.
+        if (demand == 1 && op.left == op.right && op.left == op.extra) return 0;
         // The two factors have identical extension. Changing x by 2^n
         // leaves x*x unchanged modulo 2^(n+1) for n >= 1. The accumulator
         // still needs its own carry chain, even if it aliases a factor.

@@ -1371,6 +1371,25 @@ void TestScalarBitDemand() {
       }
     }
   }
+  // A self-quotient only exposes bit zero. Conversely x +/- x*x
+  // always clears that bit. Exercise both transfers through control edges.
+  for (auto kind : {Op::kUDiv, Op::kSDiv, Op::kMultiplyAdd, Op::kMultiplySub}) {
+    const bool quotient = kind == Op::kUDiv || kind == Op::kSDiv;
+    p[0].operation.emplace(kind, 64, 0, 1, 1, 1);
+    linear[0] = p[0];
+    for (unsigned bit = 0; bit < 64; ++bit) {
+      mask.value = std::uint64_t{1} << bit;
+      branch.value = bit;
+      const auto direct = native::PlanScalarLocals(linear, roles, abi::Aapcs64::scalar);
+      const auto joined = native::PlanScalarJoins(flow, roles, abi::Aapcs64::scalar);
+      const bool live = quotient ? bit == 0 : bit != 0;
+      for (const auto* plan : {&direct, &joined}) {
+        CHECK(plan->interface_facts.result_bits);
+        CHECK(plan->interface_facts.inputs == (live ? 2u : 0u));
+        CHECK(plan->interface_facts.wide_inputs == (live && (quotient || bit >= 32) ? 2u : 0u));
+      }
+    }
+  }
 }
 
 void TestVariableShiftDemand() {
