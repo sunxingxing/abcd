@@ -368,6 +368,19 @@ class Coverage(unittest.TestCase):
                 with patch.dict(probes[-1], change), self.assertRaises(ValueError):
                     matrix.check_half_dot(rows)
 
+    def test_tagged_offset_evidence(self):
+        rows = {}
+        for op, base in (("ADDG", 0x91800000), ("SUBG", 0xd1800000)):
+            probes = [dict(test="native_elf_cli_test", oracle="qemu", executions=1280,
+                           word=base | units << 16 | step << 10 | src << 5, disabled="requires_mte")
+                      for src in (0,1,31) for units in (0,1,63) for step in (0,1,7,15)]
+            rows[op + "_64_addsub_immtags"] = dict(features="FEAT_MTE", probes=probes)
+        matrix.check_tagged_offsets(rows)
+        for change in (dict(word=probes[0]["word"]), dict(oracle="integer_model"),
+                       dict(disabled=None), dict(executions=1279), dict(word=probes[-1]["word"] | 31)):
+            with patch.dict(probes[-1], change), self.assertRaises(ValueError):
+                matrix.check_tagged_offsets(rows)
+
     def test_pointer_difference_roles(self):
         rows = {}
         for name, base in (("SUBP", 0x9ac00000), ("SUBPS", 0xbac00000)):

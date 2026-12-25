@@ -314,6 +314,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   const auto& access = op.memory;
   const auto transfer =
       op.AccessesMemory() ? op.DirectMemory() : ir::MemoryEffect{};
+  // A byte offset alone cannot prove restoration of the caller's SP tag.
+  if (op.destination_stack) return "unproven_stack_tag";
   StackAccess location{state.offset};
   bool stack_access = access.stack;
   if (access.stack || op.AdjustsStack()) {

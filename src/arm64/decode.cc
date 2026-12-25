@@ -322,6 +322,7 @@ enum class IntegerForm {
   kMoveWide,
   kMinMax,
   kAddImmediate,
+  kTaggedOffset,
   kLogicalImmediate,
   kRotateFlags,
   kEvaluateFlags,
@@ -343,6 +344,7 @@ constexpr Encoding<IntegerForm> kImmediatePatterns[] = {
     {0x1f800000, 0x12800000, IntegerForm::kMoveWide},
     {0x7ff00000, 0x11c00000, IntegerForm::kMinMax},
     {0x1f800000, 0x11000000, IntegerForm::kAddImmediate},
+    {0xbfc0c000, 0x91800000, IntegerForm::kTaggedOffset},
     {0x1f800000, 0x12000000, IntegerForm::kLogicalImmediate},
 };
 using ImmediateEncodings =
@@ -458,6 +460,16 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
         if (bits == 32) op.value &= UINT32_MAX;
       }
       return op;
+    }
+    case IntegerForm::kTaggedOffset: {
+      if (!features.memory_tagging) return fail("requires_mte");
+      Operation offset{Op::kTaggedOffset, 64, d, n};
+      offset.left_stack = n == kRegisters.zero;
+      offset.destination_stack = d == kRegisters.zero;
+      offset.displacement = static_cast<int>((w >> 16) & 63) *
+                            ((opc & 2) ? -16 : 16);
+      offset.value = (w >> 10) & 15;
+      return offset;
     }
     case IntegerForm::kAddImmediate:
     case IntegerForm::kAddExtended: {

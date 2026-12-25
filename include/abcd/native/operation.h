@@ -43,6 +43,9 @@ enum class Op {
   kAdjustStack,
   kSetStack,
   kStackAddress,
+  // Apply signed displacement, then replace the address tag using the
+  // original source, tag increment (value) and current target controls.
+  kTaggedOffset,
   kReturn,
   // Align PC by clearing distance low bits before adding the displacement.
   // An unfixed address remains symbolic and cannot establish a constant.
@@ -430,7 +433,7 @@ struct Operation {
     return op == Op::kStackAddress && bits == 64;
   }
   bool AdjustsStack() const {
-    return op == Op::kAdjustStack || op == Op::kSetStack;
+    return destination_stack || op == Op::kAdjustStack || op == Op::kSetStack;
   }
   bool StackRegisterOffset() const {
     return (AdjustsStack() || op == Op::kStackAddress) && right_extension.width;
@@ -503,6 +506,7 @@ struct Operation {
   // The destination retains its ordinary discard semantics.
   bool left_stack : 1 = false;
   bool right_stack : 1 = false;
+  bool destination_stack : 1 = false;
 };
 constexpr ir::NormalPath LocalPath(Op op) {
   if (SynchronousTrap(op)) return ir::NormalPath::kTerminal;
@@ -550,6 +554,7 @@ struct NativePhase {
       case Op::kConstant:
       case Op::kRelativeAddress:
       case Op::kStackAddress:
+      case Op::kTaggedOffset:
       case Op::kAdd:
       case Op::kSub:
       case Op::kReadFlags:
@@ -613,6 +618,7 @@ struct NativePhase {
       phase.memory.reads = phase.memory.writes = ir::Storage::kAny;
     } else {
       phase.other = !abrupt && (LocalControl() || op.ExecutionHint() ||
+                                op.op == Op::kTaggedOffset ||
                                 op.flags || op.op == Op::kReadFlags);
       phase.prefetch = !abrupt && op.Prefetch();
       phase.memory = op.DirectMemory();

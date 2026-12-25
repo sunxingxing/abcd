@@ -213,6 +213,81 @@ struct RegisterState { u64 x0,x1; bool n,z,c,v; };
     print("Compare branches:",stem,len(cases),"forms,",count,"integer model comparisons")
 
 
+def compare_tagged_offsets():
+    forms = [f"{op} x0,{src},#{amount},#{step}"
+             for op in ("addg","subg") for src in ("x0","x1","sp")
+             for amount in (0,16,1008) for step in (0,1,7,15)]
+    assemble("tagged", "".join(function(f"tag{i}", form+"\nret")
+                                for i,form in enumerate(forms)), "armv8.5-a+memtag")
+    off = export("tagged.o","tags-off",3)
+    assert all(row["refused"] == "requires_mte" for row in off)
+    rows = export("tagged.o","tags-on",profile="arm64+mte")
+    assert [row["symbol"] for row in rows] == [f"tag{i}" for i in range(len(forms))]
+    assert all("scalar_projection" not in row for row in rows)
+    assemble("tag_sp", "".join(function(f"write{i}", body+"\nret") for i,body in
+                                 enumerate(("addg sp,sp,#0,#0","subg sp,x0,#16,#1"))),
+             "armv8.5-a+memtag")
+    refused = export("tag_sp.o","tags-sp",3,profile="arm64+mte")
+    assert [r["refused"] for r in refused] == ["unproven_stack_tag"]*2, refused
+
+    # Linux PR_SET_TAGGED_ADDR_CTRL supplies an inclusion mask. Run a fresh
+    # process per mask and use its actual SP for the host comparison.
+    masks = (0,0xffff,0x8421,8,0xaaaa)
+    vectors = [(0xa0ffffffffffffff | tag << 56, (15-tag) << 56, flags << 28)
+               for tag in range(16) for flags in range(16)]
+    size = len(forms)*len(vectors)*32
+    guest = [".text", ".global _start", "_start:", "adr x20,results"]
+    for i in range(len(forms)):
+        guest.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
+                      "ldp x0,x1,[x21],#16", "ldr x2,[x21],#8", "msr nzcv,x2",
+                      f"bl tag{i}", "mrs x2,nzcv", "mov x3,sp", "stp x0,x1,[x20],#16",
+                      "stp x2,x3,[x20],#16", "subs x22,x22,#1", "b.ne 1b"])
+    guest.extend(["mov x0,#1","adr x1,results",f"ldr x2,={size}","mov x8,#64","svc #0",
+                  "mov x0,#0","2: mov x8,#93","svc #0",".ltorg",".balign 8","inputs:"])
+    guest.extend(f".quad {a},{b},{c}" for a,b,c in vectors)
+    guest.extend([".bss",".balign 16","results:",f".skip {size}"])
+    cpp = """
+#include <cstdio>
+#include "abcd/arm64/tagged_address.h"
+using u64 = unsigned long long;
+struct RegisterState { u64 x0,x1,nzcv,sp; abcd::arm64::TagControl tag_control; };
+"""
+    cpp += "\n".join((root/"tags-on"/r["source"]).read_text() for r in rows)
+    cpp += "\nvoid (*run[])(RegisterState&)={" + ",".join(r["id"] for r in rows) + "};\n"
+    cpp += """
+int main() {
+    u64 sp, allowed;
+    if (std::scanf("%llu%llu",&sp,&allowed)!=2) return 1;
+    for (auto fn : run) for (u64 tag=0; tag<16; ++tag) for (u64 f=0; f<16; ++f) {
+        RegisterState s{0xa0ffffffffffffffull | (tag<<56), (15-tag)<<56, f<<28, sp,
+                        {true, static_cast<std::uint16_t>(~allowed)}};
+        fn(s);
+        u64 out[]{s.x0,s.x1,s.nzcv,s.sp};
+        std::fwrite(out,8,4,stdout);
+    }
+}
+"""
+    (root/"tags.cc").write_text(cpp)
+    include = Path(__file__).resolve().parents[2]/"include"
+    call("ccache",sys.argv[2],"-std=c++20","-O2","-I",str(include),"-c","tags.cc","-o","tags.o")
+    call(sys.argv[2],"tags.o","-o","tags-host")
+    for mask in masks:
+        init = ["mov x0,#55",f"ldr x1,={1 | (mask<<3)}","mov x2,#0","mov x3,#0","mov x4,#0",
+                "mov x8,#167","svc #0","cbnz x0,2f"]
+        assemble("tag_driver","\n".join(guest[:3]+init+guest[3:])+"\n")
+        call("aarch64-linux-gnu-ld","-static","-o","tag-guest","tag_driver.o","tagged.o")
+        expected = subprocess.check_output(["qemu-aarch64","-cpu","max","tag-guest"],cwd=root)
+        assert len(expected) == size
+        sp = struct.unpack_from("<Q",expected,24)[0]
+        actual = subprocess.check_output([root/"tags-host"],input=f"{sp} {mask}\n".encode(),cwd=root)
+        assert len(actual) == size
+        for offset in range(0,size,32):
+            i,j = divmod(offset//32,len(vectors))
+            assert expected[offset:offset+32] == actual[offset:offset+32], (mask,forms[i],vectors[j])
+    record_differential("tagged.o", rows, off, len(vectors)*len(masks))
+    print("QEMU tagged offsets:", len(forms)*len(vectors)*len(masks), "snapshots")
+
+
 def compare_integer_execution():
     # Compare X0, X1 (including upper zeros of W writes) and all outgoing flags.
     forms = []
@@ -1220,3 +1295,4 @@ if __name__ == "__main__":
         compare_operand_branches(local=True)
         if sys.byteorder == 'little':
             compare_integer_execution()
+            compare_tagged_offsets()

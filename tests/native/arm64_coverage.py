@@ -121,6 +121,7 @@ PROBES = {
     "calls2.le": "native_call_execution_test",
     "pc.le": "native_call_execution_test",
     "integer.o.le": "native_elf_cli_test",
+    "tagged.o.le": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
     "absolute.o.le": "native_vector_execution_test",
     "half_dot.o.le": "native_vector_execution_test",
@@ -361,6 +362,9 @@ def link_probes(rows, patterns, directory):
             stages = evidence.setdefault(name, {})
             if name in ("SUBP_64S_dp_2src", "SUBPS_64S_dp_2src", "GMI_64G_dp_2src"):
                 stages["negative"] = "native_arm64_test"
+            if obj == "tagged.o.le":
+                require(name in ("ADDG_64_addsub_immtags", "SUBG_64_addsub_immtags"), name)
+                stages["negative"] = stages["effects"] = "native_arm64_test"
             if obj == "bfloat.o.le":
                 require(rows[name]["features"] == "FEAT_BF16" and case["oracle"] == "qemu", case)
                 stages["negative"] = "native_arm64_test"
@@ -556,6 +560,23 @@ def check_atomic_pairs(rows):
                 ("atomic pair execution", name, modes))
 
 
+def check_tagged_offsets(rows):
+    expected = {(src, units, step) for src in (0,1,31) for units in (0,1,63)
+                for step in (0,1,7,15)}
+    for name in ("ADDG_64_addsub_immtags", "SUBG_64_addsub_immtags"):
+        row = rows[name]
+        require(row["features"] == "FEAT_MTE", row["features"])
+        observed = set()
+        for case in row.get("probes", []):
+            if case["test"] != "native_elf_cli_test":
+                continue
+            word = case["word"]
+            require(case["oracle"] == "qemu" and case["disabled"] == "requires_mte"
+                    and case["executions"] >= 1280 and word & 31 == 0, case)
+            observed.add(((word >> 5) & 31, (word >> 16) & 63, (word >> 10) & 15))
+        require(expected <= observed, (name, "missing tagged offsets", expected - observed))
+
+
 def check_tag_arithmetic(rows):
     for name in ("SUBP_64S_dp_2src", "SUBPS_64S_dp_2src", "GMI_64G_dp_2src"):
         row = rows[name]
@@ -667,6 +688,7 @@ if __name__ == "__main__":
             check_atomic_pairs(rows)
             check_consistent_branches(rows)
             check_tag_arithmetic(rows)
+            check_tagged_offsets(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)
     data["unmatched_probes"] = unmatched
