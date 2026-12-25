@@ -192,7 +192,9 @@ PROBES = {
     "privilege.le": "native_memory_execution_test",
     "privilege.be": "native_memory_execution_test",
     "bulk.o.le": "native_memory_execution_test",
+    "bulk.o.be": "native_memory_execution_test",
     "stages.le": "native_memory_execution_test",
+    "stages.be": "native_memory_execution_test",
     "checked.o.le": "native_memory_execution_test",
     "checked.o.be": "native_memory_execution_test",
     "descriptors.le": "native_memory_execution_test",
@@ -532,7 +534,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             floating_atomic = obj in ("lsfe.o.le", "lsfe.o.be")
             ordered_pair = obj in ("lscp.o.le", "lscp.o.be")
             rcpc3 = obj in ("rcpc3.o.le", "rcpc3.o.be")
-            bulk = obj == "bulk.o.le"
+            bulk = obj in ("bulk.o.le","bulk.o.be")
             checked = obj in ("checked.o.le", "checked.o.be")
             pointer = obj in ("pointer.o.le", "auth_load.o.le", "auth_load.o.be",
                               "stack_link.o.le", "site_link.o.le", "modifier.o.le",
@@ -559,7 +561,9 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 continue
             name = candidates[0]
             require(("runtime" in case)==(obj in ("integer.o.le","integer.o.be",
-                                                   "transfers.o.le","transfers.o.be")), (obj,case))
+                                                   "transfers.o.le","transfers.o.be",
+                                                   "stages.le","stages.be",
+                                                   "pairs.o.le","pairs.o.be")), (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
                 operation = rows[name]["mnemonic"]
@@ -649,7 +653,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require(rows[name]["features"] == "FEAT_MTE" and case["oracle"] == "qemu",
                         (name,case))
                 case["scope"] = "user_allocation_tags_data_registers"
-            elif obj == "stages.le":
+            elif obj in ("stages.le","stages.be"):
                 require("FEAT_MOPS" in rows[name]["features"] and case["oracle"] == "qemu",
                         (name,case))
                 case["scope"] = "stage_registers_sequence_memory"
@@ -1324,24 +1328,28 @@ def check_bulk_transfers(rows):
             continue
         counts[features] += 1
         probes = [p for p in row.get("probes", []) if p["test"] == "native_memory_execution_test"]
-        by_oracle = {p["oracle"]:p for p in probes}
-        require(len(probes) == 2 and set(by_oracle) == {"callback", "qemu"},
+        by_mode = {(p["byte_order"], p["oracle"]):p for p in probes}
+        require(len(probes)==4 and set(by_mode)=={(order, oracle) for order in ("le","be")
+                                                  for oracle in ("callback","qemu")},
                 ("bulk stage", name, probes))
-        probe, trace = by_oracle["callback"], by_oracle["qemu"]
-        word = probe["word"]
-        require(probe["disabled"] == "requires_mops" and trace["disabled"] is None
-                and probe["executions"] == trace["executions"] == 1
-                and trace.get("scope") == "stage_registers_sequence_memory"
-                and trace["word"] == word and word not in words,
-                ("bulk stage evidence", name, probes))
-        # Copy stages use bits 23:22. Fill fixes those bits to 11 and
-        # selects the stage in bits 15:14 instead.
+        word = by_mode["le","callback"]["word"]
+        require(word not in words, ("duplicate stage",name))
+        # Copy selects the stage in bits 23:22, fill in bits 15:14.
         shift = 14 if (word >> 22) & 3 == 3 else 22
         stage = (word >> shift) & 3
-        site = re.fullmatch(r"bulk([0-9]+)",probe["probe"])
-        require(site and stage < 3 and int(site[1]) % 3 == stage
-                and trace["probe"] == f"trial{int(site[1])-stage}+{4*stage}",
-                ("bulk stage site", name, probes))
+        site = re.fullmatch(r"bulk([0-9]+)",by_mode["le","callback"]["probe"])
+        require(site and stage < 3 and int(site[1]) % 3 == stage, ("bulk stage site",name))
+        mte_gate = "requires_mte" if "FEAT_MTE" in features else None
+        for order in ("le","be"):
+            probe,trace = by_mode[order,"callback"],by_mode[order,"qemu"]
+            require(probe["disabled"]=="requires_mops" and trace["disabled"] is None
+                    and "mte_disabled" in trace and trace["mte_disabled"]==mte_gate
+                    and probe["executions"]==trace["executions"]==1
+                    and trace.get("scope")=="stage_registers_sequence_memory"
+                    and probe["word"]==trace["word"]==word and probe["probe"]==site[0]
+                    and trace["probe"]==f"trial{int(site[1])-stage}+{4*stage}",
+                    ("bulk stage evidence",name,order))
+            check_guest_profile(name, trace, ["max"], ["x0","x1","x2","nzcv","sequence_memory"])
         words.add(word)
     require(counts == {"FEAT_MOPS":108, "FEAT_MOPS && FEAT_MTE":12},
             ("bulk inventory", counts))
@@ -1405,7 +1413,9 @@ def check_atomic_pairs(rows):
         modes = defaultdict(set)
         for probe in rows[name].get("probes", []):
             if probe["test"] == "native_atomic_pair_execution_test" and probe["oracle"] == "qemu":
-                require(probe["disabled"] == "requires_lse128", ("atomic pair gate", name))
+                check_guest_profile(name, probe, ["max"], ["x0","x1","x3","x4","memory16"])
+                require(probe["disabled"]=="requires_lse128" and probe["executions"]==1
+                        and probe["word"] not in modes[probe["byte_order"]], ("atomic pair gate",name))
                 modes[probe["byte_order"]].add(probe["word"])
         require(len(modes["le"]) == 4 and modes["le"] == modes["be"],
                 ("atomic pair execution", name, modes))
@@ -1630,21 +1640,28 @@ def check_memory_runtime(rows):
                            ["x0","x1","x2","x3_delta","x8","x9","sp","memory48"], gates)
 
 
+def check_guest_profile(name, probe, cpus, fields):
+    order = probe["byte_order"]
+    emulator = "qemu-aarch64_be" if order=="be" else "qemu-aarch64"
+    runtime = probe.get("runtime", {})
+    require(probe["oracle"]=="qemu" and order in ("le","be")
+            and runtime.get("environment")=="linux-user"
+            and runtime.get("version","").startswith(emulator+" version ")
+            and runtime.get("cpus")==cpus and runtime.get("observed")==fields,(name,probe))
+
+
 def check_runtime_profiles(rows, expected, test, fields, gates=None):
     observed = set()
     for name,row in rows.items():
         modes = {"le":Counter(),"be":Counter()}
         for p in row.get("probes",[]):
-            if "runtime" not in p or p["test"]!=test:
+            if "runtime" not in p or p["test"]!=test or p.get("scope")=="stage_registers_sequence_memory":
                 continue
             runtime = p["runtime"]
             order = p["byte_order"]
             cpus = ["cortex-a53","max"] if row["features"]=="unspecified" else ["max"]
-            emulator = "qemu-aarch64_be" if order=="be" else "qemu-aarch64"
-            require(name in expected and p["oracle"]=="qemu" and order in modes
-                    and runtime.get("environment")=="linux-user"
-                    and runtime.get("version","").startswith(emulator+" version ")
-                    and runtime.get("cpus")==cpus and runtime.get("observed")==fields,(name,p))
+            require(name in expected, (name,p))
+            check_guest_profile(name, p, cpus, fields)
             if gates is None:
                 require(p["executions"]>=256 and p["executions"]%16==0
                         and runtime.get("nzcv_inputs")==16, (name,p))

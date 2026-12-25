@@ -132,8 +132,10 @@ def compare(big):
     rows = cli.export("pairs.o", "on-"+endian, profile="arm64+lse128")
     assert [row["symbol"] for row in rows] == [f"pair{i}" for i in range(len(probes))]
     expected = guest(big, len(probes))
-    # The first probe leaves the address register untouched.
-    code = f"constexpr auto BASE = {expected[0][2]}ull;\n"+HOST
+    # Derive the base independently of any observed result or alias choice.
+    symbols = cli.call("aarch64-linux-gnu-nm", "--defined-only", "guest").splitlines()
+    [base] = [int(line.split()[0], 16) for line in symbols if line.endswith(" cell")]
+    code = f"constexpr auto BASE = {base}ull;\n"+HOST
     for order in sorted({order for _, _, order in probes}):
         code += f"""
     template<unsigned bits, class... Args>
@@ -153,7 +155,11 @@ def compare(big):
     cli.call("ccache", sys.argv[2], "-std=c++20", "-O2", "-c", "host.cc", "-o", "host.o")
     cli.call(sys.argv[2], "host.o", "-o", "host")
     cli.call("./host")
-    cli.record_differential("pairs.o", rows, off, 1)
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    version = cli.call(emulator, "--version").splitlines()[0]
+    fields = ["x0","x1","x3","x4","memory16"]
+    cli.record_differential("pairs.o", rows, off, 1,
+                            runtime=(version, {"max":len(rows)}, dict(observed=fields)))
     print("LSE128", endian, len(rows), "values and injected faults")
 
 

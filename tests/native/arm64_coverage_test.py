@@ -872,13 +872,23 @@ class Coverage(unittest.TestCase):
         rows = {}
         for i,(word,_,kind,step,_) in enumerate(forms()):
             common = dict(test="native_memory_execution_test",word=word,executions=1)
+            probes = []
+            for order in ("le","be"):
+                emulator = "qemu-aarch64_be" if order=="be" else "qemu-aarch64"
+                runtime = dict(environment="linux-user",version=emulator+" version 10",
+                               cpus=["max"],observed=["x0","x1","x2","nzcv","sequence_memory"])
+                probes.append(dict(common,oracle="callback",probe=f"bulk{i}",
+                                   byte_order=order,disabled="requires_mops"))
+                probes.append(dict(common,oracle="qemu",probe=f"trial{i-step}+{4*step}",
+                                   byte_order=order,disabled=None,scope="stage_registers_sequence_memory",
+                                   runtime=runtime,mte_disabled="requires_mte" if kind==3 else None))
             rows[i] = dict(features="FEAT_MOPS" if kind < 3 else "FEAT_MOPS && FEAT_MTE",
-                           probes=[dict(common,oracle="callback",probe=f"bulk{i}",
-                                        disabled="requires_mops"),
-                                   dict(common,oracle="qemu",probe=f"trial{i-step}+{4*step}",
-                                        disabled=None,scope="stage_registers_sequence_memory")])
+                           probes=probes)
         matrix.check_bulk_transfers(rows)
         probes = rows[119]["probes"]
+        for change in (dict(byte_order="le"),dict(mte_disabled=None),dict(runtime={})):
+            with patch.dict(probes[3], change), self.assertRaises(ValueError):
+                matrix.check_bulk_transfers(rows)
         with patch.dict(rows[119], probes=probes[:1]), self.assertRaises(ValueError):
             matrix.check_bulk_transfers(rows)
         for change in (dict(disabled=None), dict(word=0), dict(oracle="qemu")):
@@ -1086,13 +1096,16 @@ class Coverage(unittest.TestCase):
 
     def test_atomic_pair_mode_and_gate(self):
         probes = [dict(test="native_atomic_pair_execution_test", oracle="qemu",
-                       byte_order=order, word=word, disabled="requires_lse128")
+                       byte_order=order, word=word, disabled="requires_lse128", executions=1,
+                       runtime=dict(environment="linux-user", cpus=["max"],
+                                    version=("qemu-aarch64_be" if order=="be" else "qemu-aarch64")+" version 10",
+                                    observed=["x0","x1","x3","x4","memory16"]))
                   for order in ("le", "be") for word in range(4)]
         rows = {name: dict(features="FEAT_LSE128", probes=probes)
                 for name in matrix.ATOMIC_PAIRS}
         matrix.check_atomic_pairs(rows)
         for change in (dict(word=2), dict(word=4), dict(byte_order="le"),
-                       dict(disabled="requires_lse")):
+                       dict(disabled="requires_lse"), dict(runtime={}), dict(executions=0)):
             with patch.dict(probes[-1], change), self.assertRaises(ValueError):
                 matrix.check_atomic_pairs(rows)
 
