@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Independent trap routing tables for generated memory operations."""
 from pathlib import Path
+import os
+import re
+import signal
 import subprocess
 
 import elf_cli as cli
@@ -10,6 +13,41 @@ import elf_cli as cli
 # Four exception levels and eleven binary inputs. Each probe traverses
 # the whole table, including combinations not present on a given device.
 STATES = 1 << 13
+
+
+def check_el0_faults(order, obj, sites, evidence, gate, expected, code):
+    big = order == "be"
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    step = "-one-insn-per-tb" if "-one-insn-per-tb" in cli.call(emulator,"-help") else "-singlestep"
+    version = cli.call(emulator,"--version").splitlines()[0]
+    # Both X1 and SP point at the same writable slot. Verify it with a
+    # conventional store/load before entering the actual exported leaf.
+    cli.assemble("fault_entries", "".join(
+        f".global start{i}\nstart{i}:\nsub sp,sp,#16\nmov x1,sp\nmov x0,#37\n"
+        f"str x0,[x1]\nldr x2,[sp]\ncmp x0,x2\nb.ne 1f\nbl {name}\n1: brk #0\n"
+        for i,(_,name) in enumerate(sites)), big=big)
+    probes = []
+    for i,(word,name) in enumerate(sites):
+        cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-Ttext=0x400000",
+                 "-e",f"start{i}","-o","fault_guest","fault_entries.o",obj)
+        pc = cli.verify_instruction("fault_guest",name,0,word)
+        if expected == signal.SIGSEGV:
+            old = cli.trace_fault(emulator,"cortex-a53",step,"fault_guest",pc)
+            assert old.returncode == -signal.SIGILL, (name,old)
+        result = cli.trace_fault(emulator,"max",step,"fault_guest",pc,syscall_trace=True)
+        if (expected == signal.SIGSEGV and result.returncode == -signal.SIGILL
+                and not os.environ.get("ABCD_ARM64_EVIDENCE")):
+            print(evidence,"unavailable:",version)
+            return
+        log = (cli.root/"fault.trace").read_bytes()+result.stderr
+        fault = re.search(rf"{expected.name} .*si_code={code}, si_addr=(0x[0-9a-fA-F]+)".encode(),log)
+        assert result.returncode == -expected and fault and int(fault[1],16)==pc, (name,result)
+        probes.append(dict(word=word,probe=name,byte_order=order,executions=1,
+                           disabled=gate,oracle="qemu",signal=expected.name,code=code,
+                           runtime=dict(environment="linux-user",version=version,cpus=["max"],
+                                        observed=["fault_pc","signal","si_code","si_addr"])))
+    if os.environ.get("ABCD_ARM64_EVIDENCE"):
+        cli.write_evidence(evidence,order,probes)
 
 
 def guarded_route(index, request):

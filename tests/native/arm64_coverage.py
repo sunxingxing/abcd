@@ -113,7 +113,11 @@ for form in ATOMIC_PAIRS:
                           effects="native_arm64_test")
 
 
+FAULT_SCOPES = {"guarded_store_fault": ("SIGSEGV",10), "tag_block_fault": ("SIGILL",1)}
+
 PROBES = {
+    "tag_block_fault.le": "native_memory_execution_test",
+    "tag_block_fault.be": "native_memory_execution_test",
     "traps.le": "native_call_execution_test",
     "traps.be": "native_call_execution_test",
     "hint_state.le": "native_memory_execution_test",
@@ -374,7 +378,7 @@ def report(rows, reserved, evidence, passed):
                 continue
             # Faults cannot prove a successful store. RPRFM may act as a no-op.
             prefix = "observed"
-            if p.get("scope")=="guarded_store_fault":
+            if p.get("scope") in FAULT_SCOPES:
                 prefix = "fault_only"
             elif name=="RPRFM_R_ldst_regoff":
                 prefix = "hint_state"
@@ -596,7 +600,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
-                "traps", "hint_state", "guarded_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
+                "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
@@ -651,6 +655,10 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require(rows[name]["mnemonic"] in ("PRFM","PRFUM","RPRFM") and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "prefetch_request"
+            elif obj in ("tag_block_fault.le", "tag_block_fault.be"):
+                require(rows[name]["features"]=="FEAT_MTE2" and case["oracle"]=="qemu",
+                        (name,case))
+                case["scope"] = "tag_block_fault"
             elif obj in ("tag_blocks.le", "tag_blocks.be"):
                 require(rows[name]["features"]=="FEAT_MTE2" and case["oracle"]=="integer_model",
                         (name,case))
@@ -776,7 +784,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             elif callback:
                 for stage in ("negative", "effects"):
                     stages[stage] = "native_arm64_test"
-            elif not state_only and case.get("scope")!="guarded_store_fault":
+            elif not state_only and case.get("scope") not in FAULT_SCOPES:
                 stages.setdefault("execution", test)
             for stage in ("decode", "lift", "output"):
                 stages.setdefault(stage, test)
@@ -1629,19 +1637,19 @@ def check_pointer_arithmetic(rows):
                     and p.get("controls")==[0,1,2,3],("checked pointer evidence",name,p))
 
 
-def control_words(name, row, gate, calls, *, faults=False):
+def control_words(name, row, gate, calls, *, fault_scope=None, model_calls=8192):
     variants = defaultdict(list)
     for p in row.get("probes", []):
         variants[p["word"]].append(p)
     for probes in variants.values():
-        counts = {"callback": calls, "integer_model": 8192}
-        if faults:
+        counts = {"callback": calls, "integer_model": model_calls}
+        if fault_scope:
             counts["qemu"] = 1
             for p in probes:
                 if p["oracle"]=="qemu":
                     check_guest_profile(name,p,["max"],["fault_pc","signal","si_code","si_addr"])
-                    require(p.get("scope")=="guarded_store_fault" and
-                            p.get("signal")=="SIGSEGV" and p.get("code")==10,(name,p))
+                    require(p.get("scope")==fault_scope and
+                            (p.get("signal"),p.get("code"))==FAULT_SCOPES[fault_scope],(name,p))
         memory_evidence(name, probes, gate, counts)
     return set(variants)
 
@@ -1651,7 +1659,7 @@ def check_guarded_stores(rows):
         name = mnemonic+"_64_ldst_gcs"
         require(name in rows and rows[name]["features"]=="FEAT_GCS",name)
         expected = {0xd91f0c00 | i<<12 | operands for operands in (0x20,0x21,0x3ff)}
-        words = control_words(name, rows[name], "requires_gcs", 2, faults=True)
+        words = control_words(name, rows[name], "requires_gcs", 2, fault_scope="guarded_store_fault")
         require(words==expected, ("guarded store operand coverage", name, words))
 
 
@@ -1680,15 +1688,11 @@ def check_tag_transfers(rows):
         probes = rows[name].get("probes", [])
         if block:
             zero = name.startswith("STZGM")
-            variants = defaultdict(list)
-            for p in probes:
-                variants[p["word"]].append(p)
+            words = control_words(name, rows[name], "requires_mte2", 2,
+                                  fault_scope="tag_block_fault", model_calls=1152 if zero else 656)
             expected_operands = {(1,31),(31,0)} if zero else {(1,0),(31,31)}
-            require(len(variants)==2 and {(w>>5 & 31,w & 31) for w in variants}==expected_operands,
+            require(len(words)==2 and {(w>>5 & 31,w & 31) for w in words}==expected_operands,
                     ("tag block operands", name))
-            for pair in variants.values():
-                memory_evidence(name, pair, "requires_mte2",
-                                {"callback": 2, "integer_model": 1152 if zero else 656})
             continue
         orders = defaultdict(set)
         for p in probes:
@@ -1853,7 +1857,7 @@ def check_runtime_profiles(rows, expected, test, fields, gates=None):
                 continue
             # Dedicated harnesses validate their own observed fields and input sets.
             if p.get("scope") in ("stage_registers_sequence_memory","user_allocation_tags_data_registers",
-                                  "tagged_offset_masks","load_guest","preserved_hint_state","guarded_store_fault"):
+                                  "tagged_offset_masks","load_guest","preserved_hint_state",*FAULT_SCOPES):
                 continue
             runtime = p["runtime"]
             order = p["byte_order"]
