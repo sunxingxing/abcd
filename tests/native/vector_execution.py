@@ -16,6 +16,7 @@ import bfloat_execution
 import half_dot
 import elf_cli as cli
 import packed_lookup
+import vector_transform
 
 
 def integer_misc():
@@ -901,5 +902,6 @@ if __name__ == "__main__":
         bfloat_execution.verify(sys.argv[2])
         half_dot.verify(sys.argv[2])
         packed_lookup.verify(sys.argv[2])
+        vector_transform.verify()
         estimate_boundaries()
         compare()

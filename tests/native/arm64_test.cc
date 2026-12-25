@@ -768,6 +768,17 @@ void TestScalarSaturation() {
   for (auto word : {0x9e7e0000u, 0x1e3e0000u, 0x1efe0000u, 0x1e7f0000u})
     CHECK(std::get<native::Failure>((*js)(word, 4)).reason ==
           "unknown_encoding");
+  const auto transforms = arm64::SelectDecoder("arm64+aes+sha1+sha256+sha512+sm3+sm4");
+  CHECK(transforms && !arm64::SelectDecoder("arm64+sm3+sm3"));
+  for (unsigned lane = 0; lane < 4; ++lane) {
+    const auto indexed = std::get<native::Operation>(
+        (*transforms)(0xce5f83ffu | (lane << 12), 8));
+    CHECK(indexed.op == Op::kVectorIntrinsic && indexed.dst == 31 &&
+          indexed.left == 31 && indexed.right == 31 && indexed.extra == 31 &&
+          indexed.source_lane == lane && indexed.bits == 128);
+  }
+  for (auto word : {0xce608000u | 0x1000u, 0xcec08800u, 0xce40c000u})
+    CHECK(std::holds_alternative<native::Failure>((*transforms)(word, 8)));
   const auto sha3 = arm64::SelectDecoder("arm64+sha3");
   CHECK(sha3 && !arm64::SelectDecoder("arm64+sha3+sha3"));
   for (unsigned distance = 0; distance < 64; ++distance) {

@@ -55,6 +55,12 @@ struct Features {
   bool ls64_v = false;
   bool ls64_accdata = false;
   bool guarded_control_stack = false;
+  bool aes = false;
+  bool sha1 = false;
+  bool sha256 = false;
+  bool sha512 = false;
+  bool sm3 = false;
+  bool sm4 = false;
   bool sha3 = false;
   bool lscp = false;
   bool mops = false;

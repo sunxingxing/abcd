@@ -391,6 +391,33 @@ class Coverage(unittest.TestCase):
         with self.assertRaises(ValueError):
             matrix.check_tag_transfers(rows)
 
+    def test_vector_transform_operands(self):
+        import vector_transform
+        rows = {}
+        for feature,name,types,_ in vector_transform.forms():
+            row = dict(features="FEAT_"+feature.upper(),group="advsimd",mnemonic=name.upper(),probes=[])
+            rows[name] = row
+            for lane in range(4 if types.endswith("i") else 1):
+                for mask in range(1 << (len(types)-1)):
+                    if mask.bit_count() > 1 and mask != (1 << (len(types)-1))-1:
+                        continue
+                    word = lane << 12
+                    for i,pos in enumerate((5,16,10)[:len(types)-1]):
+                        if not mask & (1 << i):
+                            word |= (i+1) << pos
+                    row["probes"].append(dict(word=word,test="native_vector_execution_test",
+                                              oracle="qemu",scope="vector_intrinsic",
+                                              executions=64,disabled="requires_"+feature))
+        matrix.check_vector_transforms(rows)
+        for name in ("sm3tt2a","sha1h","sm3ss1","sm4ekey"):
+            probes = rows[name]["probes"]
+            for diff in (dict(word=probes[0]["word"]),dict(disabled=None),dict(oracle="callback")):
+                with patch.dict(probes[-1],diff), self.assertRaises(ValueError):
+                    matrix.check_vector_transforms(rows)
+        del rows["aese"]
+        with self.assertRaises(ValueError):
+            matrix.check_vector_transforms(rows)
+
     def test_float8_products(self):
         import float8_products
         rows = {}

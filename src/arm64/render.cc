@@ -7,6 +7,7 @@
 
 #include "abcd/arm64/decode.h"
 #include "abcd/native/control_layout.h"
+#include "vector_transform.h"
 namespace abcd::arm64 {
 using native::Failure;
 using native::Op;
@@ -179,6 +180,20 @@ string PackedExpression(const Operation& op) {
   const auto reg = [](unsigned id) {
     return "s.vectors[" + to_string(id) + "]";
   };
+  if (op.op == Op::kVectorIntrinsic) {
+    if (op.vector_intrinsic >= std::size(kTransforms)) return {};
+    const auto& descriptor = kTransforms[op.vector_intrinsic];
+    using I = TransformInputs;
+    const auto inputs = descriptor.inputs;
+    string call = reg(op.dst) + " = s." + string(descriptor.name);
+    if (inputs == I::kIndexedDNM) call += "<" + to_string(op.source_lane) + ">";
+    call += "(" + reg(op.left);
+    if (inputs != I::kN && inputs != I::kScalarN) call += ", " + reg(op.right);
+    if (inputs == I::kDNM || inputs == I::kDScalarNM || inputs == I::kNMA ||
+        inputs == I::kIndexedDNM)
+      call += ", " + reg(op.extra);
+    return call + ");";
+  }
   const auto prefix = reg(op.dst) + " = abcd::native::";
   const auto shape = to_string(op.bits) + ", " + to_string(element);
   if (op.op == Op::kPolynomialMultiply && op.input_element_bits == 64)
