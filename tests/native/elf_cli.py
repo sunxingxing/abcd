@@ -195,7 +195,9 @@ def compare_operand_branches(*, local=False):
         if big and not shutil.which("qemu-aarch64_be") and not os.environ.get("ABCD_ARM64_EVIDENCE"):
             print("missing qemu-aarch64_be")
             continue
-        compare_branch_order(cases, inputs, relations, local, big)
+        compare_branch_order(cases, inputs, relations, local, big, backward=False)
+        if local:
+            compare_branch_order(cases, inputs, relations, local, big, backward=True)
 
 
 def assemble_branch_reference(cases, local, big):
@@ -333,15 +335,33 @@ def supports_compare_branch(big):
         "mov x0,#0\ncbeq x0,#0,1f\nbrk #0\n1: mov x8,#93\nsvc #0",4,"armv9.6-a")
 
 
-def compare_branch_order(cases, inputs, relations, local, big):
-    # In the second run the branch is the only consumer of the
+def compare_branch_order(cases, inputs, relations, local, big, *, backward):
+    import re
+    # In the local variants the branch is the only consumer of the
     # temporary. Aliases may place it in either encoded operand.
-    stem = "local" if local else "direct"
+    stem = "backward" if backward else "local" if local else "direct"
     prefix = "add x0,x0,#1\n" if local else ""
-    code = "".join(function(f"direct{i}", prefix+text+"\nmov x0,#0\nret\n1: mov x0,#1\nret")
-                   for i,(text,*_) in enumerate(cases))
+    def body(text):
+        if backward:
+            # Put the taken arm before the comparison without creating a loop.
+            assert text.endswith(",1f")
+            return "b 2f\n1: mov x0,#1\nret\n2: "+prefix+text[:-1]+"b\nmov x0,#0\nret"
+        return prefix+text+"\nmov x0,#0\nret\n1: mov x0,#1\nret"
+    code = "".join(function(f"direct{i}", body(text)) for i,(text,*_) in enumerate(cases))
     folder = stem+("-be" if big else "-le")
     assemble(stem,code,"armv9.6-a",big=big)
+    if backward:
+        # These leaves are contiguous. Only imm9 may differ at the two
+        # decision sites, even when assembly swaps the source registers.
+        def words(obj, stride, position):
+            call("aarch64-linux-gnu-objcopy","-O","binary","-j",".text",obj,"layout.bin")
+            raw = (root/"layout.bin").read_bytes()
+            return struct.unpack(f"<{len(cases)*stride}I",raw)[position::stride]
+        forward = words("local.o",6,1)
+        reverse = words("backward.o",7,4)
+        for left,right in zip(forward,reverse,strict=True):
+            assert (left >> 5) & 511 == 3 and (right >> 5) & 511 == 509
+            assert left ^ right == (3 ^ 509) << 5
     off = export(stem+".o",folder+"-off",3,profile="arm64+hbc")
     assert len(off)==len(cases) and all(r.get("refused")=="requires_cmpbr" for r in off)
     rows = export(stem+".o",folder+"-on",profile="arm64+cmpbr")
@@ -349,7 +369,8 @@ def compare_branch_order(cases, inputs, relations, local, big):
     for row, (text, width, relation, immediate) in zip(rows, cases):
         source = (root/(folder+"-on")/row["source"]).read_text()
         if local:
-            assert "value1 = result + 1ull;" in source and "value1" in source.split("if (")[1], source
+            definition = re.search(r"\b(value\d+) = result \+ 1ull;", source)
+            assert definition and re.search(r"if \([^\n]*\b"+definition[1]+r"\b",source[definition.end():]), source
         if relation in ("gt", "ge", "lt", "le"):
             cast = {8: "static_cast<signed char>", 16: "short",
                     32: "int", 64: "static_cast<long long>"}[width]
@@ -416,7 +437,8 @@ struct RegisterState { u64 x0,x1; bool n,z,c,v; };
                                          observed=["x0","x1","nzcv"])))
         write_evidence("compare_sequence", order,
                        [dict(p, oracle="qemu_sequence", nzcv_inputs=16, native_available=native) for p in probes])
-    print("Compare branches:",folder,len(cases),"forms,",count,"model and sequence comparisons")
+    print("Compare branches:",folder,len(cases),"forms,",count,"model and sequence comparisons,",
+          count * 16 if native else 0,"direct guest executions")
 
 
 def compare_tagged_offsets():

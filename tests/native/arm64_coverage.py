@@ -2233,6 +2233,17 @@ def check_decoder_profiles(rows, binary):
             rows[name]["profile_policy"] = "project_element_width_differs_from_2026_03_pseudocode"
 
 
+def require_general_execution(data, features):
+    # The inventory includes only probes whose owning tests passed. Reuse its
+    # same-site, same-word pairing rather than counting one-sided executions.
+    inventory = data["general_linux_user_max"]["by_feature"]
+    for feature in set(features):
+        failures = {kind:groups[feature] for kind,groups in inventory.items()
+                    if kind!="observed" and feature in groups}
+        require(not failures, ("missing paired general execution",feature,failures))
+        require(inventory.get("observed",{}).get(feature), ("unknown general feature",feature))
+
+
 def check_regression(previous, current):
     require(previous["sha256"] == current["sha256"], "different Arm release")
     require(previous["forms"].keys() == current["forms"].keys(), "different inventory")
@@ -2289,7 +2300,11 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--build", type=Path, help="run linked tests for evidence")
     parser.add_argument("--baseline", type=Path, help="reject per-form evidence loss")
+    parser.add_argument("--require-general-execution", action="append", default=[], metavar="FEATURE",
+                        help="require paired linux-user/max execution for a general feature group")
     args = parser.parse_args()
+    if args.require_general_execution and not args.build:
+        parser.error("--require-general-execution needs --build")
     patterns = {}
     rows, reserved = load_spec(args.archive, patterns)
     require(args.output.resolve() != args.archive.resolve(), "archive is read-only")
@@ -2349,6 +2364,7 @@ if __name__ == "__main__":
             check_register_execution(rows)
             check_decoder_profiles(rows, profile_decoder(args.build))
     data = report(rows, reserved, evidence, passed)
+    require_general_execution(data,args.require_general_execution)
     data["unmatched_probes"] = unmatched
     if args.baseline:
         check_regression(json.loads(args.baseline.read_text(encoding="utf8")), data)
