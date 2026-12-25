@@ -123,6 +123,7 @@ PROBES = {
     "pointer.o.le": "native_call_execution_test",
     "stack_link.o.le": "native_call_execution_test",
     "site_link.o.le": "native_call_execution_test",
+    "eret.o.le": "native_call_execution_test",
     "modifier.o.le": "native_call_execution_test",
     "auth_load.o.le": "native_memory_execution_test",
     "auth_load.o.be": "native_memory_execution_test",
@@ -332,7 +333,8 @@ def link_probes(rows, patterns, directory):
             bulk = obj == "bulk.o.le"
             checked = obj in ("checked.o.le", "checked.o.be")
             pointer = obj in ("pointer.o.le", "auth_load.o.le", "auth_load.o.be",
-                              "stack_link.o.le", "site_link.o.le", "modifier.o.le")
+                              "stack_link.o.le", "site_link.o.le", "modifier.o.le",
+                              "eret.o.le")
             callback = (pointer or checked or bulk or floating_atomic or ordered_pair or
                         obj in ("lsui.o.le", "lsui.o.be"))
             sequence = REFERENCE_SEQUENCES.get(obj)
@@ -556,6 +558,18 @@ def check_floating_atomics(rows):
         require(len(modes["le"]) == 2 and sorted(modes["le"]) == sorted(modes["be"]) and
                 {(word >> 16 & 31, word & 31) for word in modes["le"]} == {(1, dest), (31, 31)},
                 ("LSFE register and byte order coverage", name, modes))
+
+
+def check_exception_returns(rows):
+    for i,key in enumerate("AB"):
+        name = "ERETA"+key+"_64E_branch_reg"
+        require(name in rows and rows[name]["features"] == "FEAT_PAuth", name)
+        probes = rows[name].get("probes", [])
+        require(len(probes)==1, name)
+        p = probes[0]
+        require(p["word"] == (0xd69f0bff | i << 10) and p["oracle"] == "callback"
+                and p["test"] == "native_call_execution_test" and p["executions"] == 2
+                and p["disabled"] == "requires_pauth", ("exception return", name, p))
 
 
 def check_register_link_sites(rows):
@@ -873,6 +887,7 @@ if __name__ == "__main__":
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
+            check_exception_returns(rows)
             check_register_link_sites(rows)
             check_link_operations(rows)
             check_authenticated_loads(rows)

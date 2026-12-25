@@ -284,6 +284,17 @@ class Coverage(unittest.TestCase):
                 with patch.dict(cases[-1], change), self.assertRaises(ValueError):
                     matrix.check_packed_lookup(rows)
 
+    def test_exception_returns(self):
+        rows = {}
+        for i,key in enumerate("AB"):
+            probe = dict(word=0xd69f0bff | i << 10, oracle="callback", executions=2,
+                         test="native_call_execution_test", disabled="requires_pauth")
+            rows["ERETA"+key+"_64E_branch_reg"] = dict(features="FEAT_PAuth", probes=[probe])
+        matrix.check_exception_returns(rows)
+        for diff in (dict(word=0xd69f0bff), dict(disabled=None), dict(oracle="qemu")):
+            with patch.dict(probe, diff), self.assertRaises(ValueError):
+                matrix.check_exception_returns(rows)
+
     def test_register_link_sites(self):
         rows = {}
         for key in "AB":

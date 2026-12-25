@@ -126,6 +126,53 @@ def verify_sequences(compiler, pc):
             for i,(word,*_) in enumerate(words)])
 
 
+def exception_returns(compiler):
+    words = [(0xd69f0bff | i << 10, "ereta"+key, key) for i,key in enumerate("ab")]
+    cli.check_assembler(words, "armv8.3-a")
+    cli.assemble("eret", "".join(cli.function("transfer"+key, "cbz x0,1f\n"+insn+"\n1: ret")
+                                 for _,insn,key in words), "armv8.3-a")
+    disabled = cli.export("eret.o", "eret-off", 3)
+    assert len(disabled)==2 and all(r.get("refused")=="requires_pauth" for r in disabled)
+    rows = cli.export("eret.o", "eret-on", profile="arm64+pauth")
+    assert [r["symbol"] for r in rows] == ["transfera", "transferb"]
+    code = r"""
+#include <cstdlib>
+#include <initializer_list>
+struct RegisterState {
+    unsigned long long sp, x0;
+    bool fault;
+    [[noreturn]] void transfer(int key, unsigned long long modifier) {
+        if (modifier != 0x100000010ULL) std::abort();
+        throw fault ? -key : key;
+    }
+    void exception_return_authenticated_a(unsigned long long m) { transfer(1,m); }
+    void exception_return_authenticated_b(unsigned long long m) { transfer(2,m); }
+};
+"""
+    for row in rows:
+        code += (cli.root/"eret-on"/row["source"]).read_text()+"\n"
+    code += "int main(){\n"
+    for i,row in enumerate(rows,1):
+        code += f"""
+    for(bool fail : {{false,true}}){{
+        RegisterState s{{0x100000010ULL,0,fail}};
+        {row['id']}(s);
+        s.x0=1;
+        try {{ {row['id']}(s); std::abort(); }}
+        catch(int result) {{ if(result!=(fail ? -{i} : {i})) std::abort(); }}
+    }}
+"""
+    (cli.root/"eret.cc").write_text(code+"}\n")
+    cli.call("ccache", compiler, "-std=c++20", "-c", "eret.cc", "-o", "eret_host.o")
+    cli.call(compiler, "eret_host.o", "-o", "eret_host")
+    cli.call("./eret_host")
+    if os.environ.get("ABCD_ARM64_EVIDENCE"):
+        cli.write_evidence("eret.o","le",[
+            dict(word=word, probe=insn, executions=2, byte_order="le",
+                 oracle="callback", disabled=disabled[i]["refused"])
+            for i,(word,insn,_) in enumerate(words)])
+
+
 def register_sites(compiler):
     # The same signing site reaches the consumer on both arms. The second
     # arm uses a copy to exercise transfer of a relocation-relative value.
@@ -205,6 +252,7 @@ def register_sites(compiler):
 
 def verify(compiler):
     register_sites(compiler)
+    exception_returns(compiler)
     for pc in (False, True):
         verify_sequences(compiler, pc)
     # Both paths must execute the authenticated return exactly once.

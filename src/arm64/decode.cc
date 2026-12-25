@@ -183,6 +183,7 @@ enum class ControlForm {
   kReturn,
   kLinkHint,
   kAuthenticatedReturn,
+  kAuthenticatedExceptionReturn,
   kReturnSite,
   kConditionalBranch,
   kConsistentBranch,
@@ -210,6 +211,7 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0xffdffc1f, 0xd61f0000, ControlForm::kRegisterBranch},
     {0xfffffc1f, 0xd65f0000, ControlForm::kReturn},
     {0xffffff3f, 0xd503233f, ControlForm::kLinkHint},
+    {0xfffffbff, 0xd69f0bff, ControlForm::kAuthenticatedExceptionReturn},
     {0xfffffbe0, 0xd65f0be0, ControlForm::kAuthenticatedReturn},
     {0xffc0001f, 0x5500001f, ControlForm::kReturnSite},
     {0xff000010, 0x54000000, ControlForm::kConditionalBranch},
@@ -312,6 +314,14 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
     case ControlForm::kLinkHint:
       return LinkOperation(pc, features, w & 64, !(w & 128), false,
                            native::LinkModifier::kStack);
+    case ControlForm::kAuthenticatedExceptionReturn:
+      if (!features.pointer_authentication) return fail("requires_pauth");
+      // ELR and saved PSTATE are implicit system state, not the ABI link.
+      op = Operation{Op::kExceptionReturn, 64, kRegisters.zero};
+      op.right_stack = true;
+      op.pointer_action = w & 1024 ? native::PointerAction::kAuthenticateCodeB
+                                   : native::PointerAction::kAuthenticateCodeA;
+      return op;
     case ControlForm::kAuthenticatedReturn: {
       // Rm=31 is the original stack form, not a zero second modifier.
       const auto modifier = op.dst == kRegisters.zero ? native::LinkModifier::kStack
