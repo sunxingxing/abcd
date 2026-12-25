@@ -364,17 +364,33 @@ class Coverage(unittest.TestCase):
 
     def test_pointer_arithmetic(self):
         rows = {}
-        for word,asm in checked_pointer_execution.cases():
+        for i,(word,asm) in enumerate(checked_pointer_execution.cases()):
             mnemonic = asm.split()[0].upper()
             key = mnemonic + ("_64A_dp_3src" if mnemonic.startswith("M") else "_64_addsub_pt")
             row = rows.setdefault(key,dict(features="FEAT_CPA",probes=[]))
-            probe = dict(test="native_elf_cli_test", word=word, oracle="integer_model",
-                         executions=1024, controls=[0,1,2,3], disabled="requires_cpa")
-            row["probes"].append(probe)
+            for order in ("le","be"):
+                for oracle in ("integer_model","qemu_sequence"):
+                    probe = dict(test="native_elf_cli_test",word=word,oracle=oracle,byte_order=order,
+                                 executions=1024,controls=[0,1,2,3],disabled="requires_cpa",
+                                 scope="equivalent_sequence",native_available=False,probe=f"checked{i}")
+                    row["probes"].append(probe)
         matrix.check_pointer_arithmetic(rows)
         for change in (dict(word=0),dict(controls=[0,3]),dict(disabled=None),
                        dict(oracle="callback"),dict(executions=1023)):
             with patch.dict(probe,change), self.assertRaises(ValueError):
+                matrix.check_pointer_arithmetic(rows)
+        for row in rows.values():
+            for p in row["probes"][:]:
+                if p["oracle"]=="qemu_sequence" and p["byte_order"]=="be":
+                    p["native_available"] = True
+                    guest = dict(p,oracle="qemu",scope="pointer_arithmetic_guest",
+                                 runtime=dict(environment="linux-user",cpus=["max"],matched_controls=2,
+                                              version="qemu-aarch64_be version 11",nzcv_inputs=16,
+                                              observed=["x0","x1","x2","x3","sp","nzcv"]))
+                    row["probes"].append(guest)
+        matrix.check_pointer_arithmetic(rows)
+        for diff in (dict(matched_controls=0),dict(matched_controls=4),dict(nzcv_inputs=1)):
+            with patch.dict(guest["runtime"],diff), self.assertRaises(ValueError):
                 matrix.check_pointer_arithmetic(rows)
         rows["ADDPT_64_addsub_pt"]["probes"].pop()
         with self.assertRaises(ValueError):
