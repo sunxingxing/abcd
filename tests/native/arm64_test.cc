@@ -1393,6 +1393,38 @@ void TestVariableShiftDemand() {
   }
 }
 
+void TestShiftCountMerge() {
+  // Both successors demand every data bit, but use distinct shift counts.
+  // The second contribution must survive even if the first is already queued.
+  native::Flow flow;
+  flow.graph.resize(6);
+  flow.leaders = 4;
+  auto& p = flow.graph;
+  auto& data = p[0].operation.emplace(Op::kConstant, 64, 0);
+  p[1].operation.emplace(Op::kZero, 32, 0, 2);
+  p[1].target = 4;
+  p[2].leader = 1;
+  p[2].operation.emplace(Op::kLsl, 64, 0, 0, 1);
+  p[3].operation.emplace(Op::kBranch, 64);
+  p[3].target = 5;
+  p[4].leader = 2;
+  p[4].operation.emplace(Op::kLsr, 64, 0, 0, 3);
+  p[5].leader = 3;
+  p[5].operation.emplace(Op::kReturn, 64);
+  for (bool swap : {false, true}) {
+    if (swap) std::swap(p[2].leader, p[4].leader);
+    for (unsigned initial : {0u, 1u}) {
+      data.value = initial;
+      const auto plan = native::PlanScalarJoins(
+          flow, arm64::kRegisters, abi::Aapcs64::scalar);
+      CHECK(plan.interface_facts.inputs == (initial ? 0xeu : 4u));
+      CHECK(plan.ignored_inputs == (initial ? 0u : 0xau));
+      CHECK(!plan.interface_facts.wide_inputs);
+      CHECK(plan.interface_facts.result_bits == 64);
+    }
+  }
+}
+
 void TestLiveScalarRequirements() {
   native::Flow flow;
   flow.graph.resize(5);
@@ -3272,6 +3304,7 @@ int main() {
   TestScalarInterface();
   TestScalarBitDemand();
   TestVariableShiftDemand();
+  TestShiftCountMerge();
   TestLiveScalarRequirements();
   TestScalarTailContract();
   TestJoinedBindings();

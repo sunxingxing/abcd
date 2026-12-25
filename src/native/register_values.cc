@@ -1455,9 +1455,9 @@ struct ResultWidths {
 };
 
 // A variable shift of the result register needs its count only if some
-// observable data bit can be one. Carry that obligation back through the
-// same block, using the existing inverse bit masks. Counts are always narrow.
-// Never combine obligations from distinct incoming control paths.
+// observable data bit can be one. Propagate the count obligations alongside
+// inverse data masks. Both sets grow by union at block exits, so an unrelated
+// demand can conservatively retain a count but never hide a required bit.
 struct ShiftCounts {
   std::uint32_t pending = 0;
 
@@ -1494,10 +1494,12 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     std::uint64_t bits = 0;
     bool read = false;
     bool returned = false;
+    ShiftCounts counts{};
   };
   struct State {
     std::uint64_t bits = 0;
     Id first = absent, next = absent, fallthrough = absent, last = absent;
+    ShiftCounts counts;
     bool read = false, returned = false, queued = false;
   };
   std::array<std::byte, 1024> storage;
@@ -1508,10 +1510,13 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
   const auto initial = std::uint32_t{1} << result;
   auto merge = [&](Id i, Demand incoming) {
     auto& state = states[i];
-    if (!(incoming.bits & ~state.bits) && (!incoming.read || state.read) &&
-        (!incoming.returned || state.returned))
+    // A backedge may add a new count without changing the observed bits.
+    if (!(incoming.bits & ~state.bits) &&
+        !(incoming.counts.pending & ~state.counts.pending) &&
+        (!incoming.read || state.read) && (!incoming.returned || state.returned))
       return false;
     state.bits |= incoming.bits;
+    state.counts.pending |= incoming.counts.pending;
     state.read |= incoming.read;
     state.returned |= incoming.returned;
     return true;
@@ -1547,7 +1552,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     for (Id id = 0; id < states.size(); ++id)
       if (states[id].last != absent) schedule(id);
   };
-  auto transfer = [&](Id i, Demand after, ShiftCounts& counts) {
+  auto transfer = [&](Id i, Demand after) {
     if (!bindings.empty() && bindings[i].dead) return after;
     const auto& op = *graph[i].operation;
     auto before = after;
@@ -1570,6 +1575,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
           widths.storage = std::max(widths.storage, unsigned(op.bits));
         if (after.returned) widths.output = std::max(widths.output, unsigned(op.bits));
         before = {};
+        before.counts = after.counts;
       }
       bool external = false;
       for (unsigned j = 0; j < inputs.count; ++j) {
@@ -1586,7 +1592,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
         } else {
           const auto source = std::uint32_t{1} << reg;
           widths.inputs |= source;
-          if (bits && !counts.Defer(op, j, result, source)) {
+          if (bits && !before.counts.Defer(op, j, result, source)) {
             widths.demanded |= source;
             external = true;
           }
@@ -1594,20 +1600,21 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
         }
       }
       if (!branch)
-        counts.Resolve(op, after.bits, before.bits, external, widths.demanded);
+        before.counts.Resolve(op, after.bits, before.bits, external, widths.demanded);
     }
     return before;
   };
   auto expand = [&](Id block, const auto& offer) {
     const auto& state = states[block];
-    Demand before{state.bits, state.read, state.returned};
-    ShiftCounts counts;
+    Demand before{state.bits, state.read, state.returned, state.counts};
     for (Id i = state.last;; --i) {
-      before = transfer(i, before, counts);
+      before = transfer(i, before);
       if (!i || graph[i].leader) break;
     }
-    widths.demanded |= counts.pending;
     if (!block) {
+      // At function entry the incoming register is unconstrained, even
+      // when another path (including a backedge) supplies a proven zero.
+      widths.demanded |= before.counts.pending;
       if (before.returned) widths.output = 64;
       if (before.read) widths.input = before.bits > UINT32_MAX ? 64 : 32;
       if (before.bits) widths.demanded |= initial;

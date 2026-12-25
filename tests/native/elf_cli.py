@@ -1030,6 +1030,23 @@ def compare_integer_execution():
         "cbz w0,1f\nmov x0,#0\nb 2f\n1: mov x0,#1\n2: lslv x0,x0,x1": ([(0,32),(1,32)],64),
         "cbz w0,1f\nmov x0,#0\nlslv x0,x0,x1\nret\n1: mov x0,x1": ([(0,32),(1,64)],64),
     })
+    # At joins every incoming definition must exclude the observed bit.
+    # Retain the count if either arm can set it, irrespective of arm order.
+    for left,right in ((255,8),(256,8),(8,256),(256,256)):
+        body = (f"cbz w0,1f\nmov x0,#{left}\nb 2f\n1: mov x0,#{right}\n"
+                "2: lsrv x0,x0,x1\nlsr x0,x0,#8")
+        widths[body] = ([(0,32)] + ([(1,32)] if max(left,right)>=256 else []),64)
+    widths.update({
+        "cbz w1,1f\nmov x0,#255\nb 2f\n1: mov x0,#8\n2: lsrv x0,x0,x9\nlsr x0,x0,#8":
+            ([(1,32)],64),
+        "and x0,x0,#255\ncbz w1,1f\nlsrv x0,x0,x9\n1: lsr x0,x0,#8": ([(1,32)],64),
+        "mov x0,#0\n1: lsrv x0,x0,x9\ncbnz x0,1b": ([],64),
+        "mov x0,#7\n1: sub x0,x0,#1\ncbnz x0,1b\nand x0,x0,#255\nb 2f\n2: lsrv x0,x0,x9\nlsr x0,x0,#8":
+            ([],64),
+        "1: lsrv x0,x0,x1\nlsr x0,x0,#1\ncbnz x0,1b": ([(0,64),(1,32)],64),
+        "mov x0,#8\n1: lsrv x0,x0,x1\nlsr x0,x0,#1\ntbnz x0,#2,1b": ([(1,32)],64),
+        "cbz w0,1f\nmov x0,#0\nb 2f\n1: mov x0,x1\n2: lslv x0,x0,x1": ([(0,32),(1,64)],64),
+    })
     # Constant returns use the same logical operands as the local bindings,
     # including read-modify-write, implicit zeros and the third accumulator.
     constants = {
