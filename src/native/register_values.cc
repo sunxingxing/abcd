@@ -1483,19 +1483,55 @@ struct ResultWidths {
   std::optional<std::uint64_t> constant;
 };
 
+// An unknown operand may be immaterial even when backward bit demand
+// alone cannot prove it. The other operands, including any accumulator,
+// must be exact. Apply the encoded width and extension before testing them.
+bool IndependentOfOperand(const Operation& op, unsigned index,
+                          const std::array<std::uint64_t, ScalarTransfer::max_inputs>& values) {
+  if (index > 1) return false;
+  const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+  const auto other = (index ? values[0] : ScalarTransfer::RightOperand(op, values[1])) & mask;
+  switch (op.op) {
+    case Op::kAnd: return !other;
+    case Op::kOr: return other == mask;
+    case Op::kAndNot: return other == (index ? 0 : mask);
+    case Op::kOrNot: return other == (index ? mask : 0);
+    case Op::kSDiv:
+    case Op::kUDiv:
+    case Op::kSignedMultiplyHigh:
+    case Op::kUnsignedMultiplyHigh:
+      return !other;
+    case Op::kMultiplyAdd:
+    case Op::kMultiplySub:
+      return !(ScalarTransfer::RightOperand(op, values[1 - index]) & mask);
+    case Op::kLsl:
+    case Op::kLsr:
+      return index && !other;
+    case Op::kAsr:
+    case Op::kRor:
+      return index && (!other || other == mask);
+    default: return false;
+  }
+}
+
 // Only the result register can change in this projection. A later overwrite
 // can establish a new exact value after a join of incompatible definitions.
-Fact ScalarResultAfter(const Operation& op, const RegisterRoles& roles,
-                       unsigned result, Fact prior) {
-  const auto inputs = ScalarTransfer::Describe(op, roles);
-  if (!inputs) return {0, Kind::kUnknown};
+Fact ScalarResultAfter(const Operation& op, const ScalarTransfer& inputs,
+                       const RegisterRoles& roles, unsigned result, Fact prior) {
   std::array<std::uint64_t, ScalarTransfer::max_inputs> values{};
-  for (unsigned j = 0; j < inputs->count; ++j) {
-    const auto reg = inputs->inputs[j];
+  unsigned missing = ScalarTransfer::max_inputs;
+  for (unsigned j = 0; j < inputs.count; ++j) {
+    const auto reg = inputs.inputs[j];
     if (reg == roles.zero) continue;
-    if (reg != result || prior.kind != Kind::kExact) return {0, Kind::kUnknown};
-    values[j] = prior.bits;
+    if (reg == result && prior.kind == Kind::kExact) {
+      values[j] = prior.bits;
+    } else {
+      if (missing != ScalarTransfer::max_inputs) return {0, Kind::kUnknown};
+      missing = j;
+    }
   }
+  if (missing != ScalarTransfer::max_inputs && !IndependentOfOperand(op, missing, values))
+    return {0, Kind::kUnknown};
   return {ScalarTransfer::Evaluate(op, values[0], values[1], values[2]), Kind::kExact};
 }
 
@@ -1780,7 +1816,9 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
       if (Branch(op.op) || op.op == Op::kReturn || op.op == Op::kNop ||
           (!bindings.empty() && bindings[i].dead))
         continue;
-      value = ScalarResultAfter(op, roles, result, value);
+      const auto inputs = ScalarTransfer::Describe(op, roles);
+      if (!inputs) return widths;
+      value = ScalarResultAfter(op, *inputs, roles, result, value);
     }
     auto contribute = [&](Id id) {
       auto& successor = states[id];
@@ -1952,7 +1990,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   // Every effect boundary observes the complete register file. Bind only
   // inside the proven scalar run, starting at its first private definition.
   std::size_t end = graph.size() - 1, first_local = end;
-  auto bind_run = [&](bool fold_result) {
+  bool has_constant = false;
+  auto bind_run = [&](bool pure_result) {
+    const bool fold_result = pure_result && !demanded;
+    Fact partial{0, Kind::kUnknown};
     if (first_local == end) return;
     std::uint64_t value = 0;
     std::array<std::uint32_t, 32> current{};
@@ -1969,9 +2010,15 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
           return j < inputs.count && inputs.inputs[j] == convention.result ? value : 0;
         };
         value = ScalarTransfer::Evaluate(op, operand(0), operand(1), operand(2));
+      } else if (pure_result && has_constant) {
+        partial = ScalarResultAfter(op, inputs, roles, convention.result, partial);
       }
     }
     if (fold_result) result.constant_result = value;
+    if (partial.kind == Kind::kExact) {
+      result.constant_result = partial.bits;
+      demanded = wide = 0;
+    }
   };
   bool pure = true, identity_result = false;
   unsigned result_bits = 0;
@@ -2006,6 +2053,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       plan[i].local = true;
     }
     if (inputs->reads_flags || op.dst != convention.result) pure = false;
+    has_constant |= op.op == Op::kConstant;
     if (!result_bits) result_bits = op.bits;
     const auto output = demand;
     bool external = false;
@@ -2033,7 +2081,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     if (pure) counts.Resolve(op, output, demand, external, demanded);
   }
   demanded |= counts.pending;
-  bind_run(pure && result_bits && !demanded);
+  bind_run(pure && result_bits);
   // Preserve explicit pass-through evidence without inferring a return
   // value from a bare RET or from a discarded computation.
   if (pure && !result_bits && identity_result && convention.result < roles.size) {
