@@ -2574,6 +2574,65 @@ void TestTagMask() {
   }
 }
 
+void TestAbsorbingOperands() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {2};
+  auto& p = flow.graph;
+  p.resize(4);
+  auto& constant = p[0].operation.emplace(Op::kConstant, 64, 1);
+  p[2].operation.emplace(Op::kCall, 64, 0, 0).register_target = true;
+  p[3].operation.emplace(Op::kReturn, 64);
+  auto value = [&] {
+    return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, true})
+        .At(2, native::RegisterFacts::Purpose::kCallTarget);
+  };
+  for (unsigned bits : {32u, 64u}) {
+    const auto mask = UINT64_MAX >> (64 - bits);
+    for (auto op : {Op::kMaxSigned, Op::kMinSigned, Op::kMaxUnsigned, Op::kMinUnsigned}) {
+      const bool maximum = op == Op::kMaxUnsigned || op == Op::kMaxSigned;
+      const auto endpoint = op == Op::kMaxUnsigned ? mask : op == Op::kMinUnsigned ? 0
+                            : maximum ? mask >> 1 : (mask >> 1) + 1;
+      for (bool swap : {false, true}) {
+        p[1].operation.emplace(op, bits, 0, swap ? 2 : 1, swap ? 1 : 2);
+        constant.value = endpoint | ~mask;
+        CHECK(value() == endpoint);
+        constant.value = maximum ? endpoint - 1 : endpoint + 1;
+        CHECK(!value());
+      }
+    }
+  }
+  constant.value = 0;
+  auto& product = p[1].operation.emplace(Op::kMultiplyAdd, 64, 0, 1, 2);
+  product.extra = 3;
+  CHECK(!value());
+  product.extra = 1;
+  CHECK(value() == 0);
+
+  // The first iteration sees the upper endpoint. A conflicting backedge
+  // must revoke that proof, including for a previously unknown left input.
+  flow.leaders = 3;
+  flow.calls = {4};
+  p.resize(6);
+  p[0].operation->value = UINT64_MAX;
+  p[1].leader = 1;
+  p[1].operation.emplace(Op::kMaxUnsigned, 64, 0, 2, 1);
+  p[2].operation.emplace(Op::kConstant, 64, 1);
+  p[3].operation.emplace(Op::kZero, 64, 0, 3);
+  p[3].target = 1;
+  p[4].leader = 2;
+  p[4].operation.emplace(Op::kCall, 64, 0, 0).register_target = true;
+  p[5].operation.emplace(Op::kReturn, 64);
+  for (bool conflict : {false, true}) {
+    p[2].operation->value = UINT64_MAX - conflict;
+    const auto facts = native::ProveRegisterReads(flow, arm64::kRegisters,
+                                                  native::CallDomain{0, true});
+    const auto target = facts.At(4, native::RegisterFacts::Purpose::kCallTarget);
+    if (conflict) CHECK(!target);
+    else CHECK(target == UINT64_MAX);
+  }
+}
+
 void TestPointerDifference() {
   const auto decoder = arm64::SelectDecoder("arm64+mte");
   CHECK(decoder && !arm64::SelectDecoder("arm64+mte+mte"));
@@ -3583,6 +3642,7 @@ int main(int argc, char** argv) {
   TestTagSelection();
   TestTaggedOffset();
   TestTagMask();
+  TestAbsorbingOperands();
   TestPointerDifference();
   TestScalarIdentityWrites();
   TestDiscardedResults();

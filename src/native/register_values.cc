@@ -363,6 +363,41 @@ void BindInputs(ScalarBinding& binding, const ScalarTransfer& inputs, Read read)
   if (inputs.count > 2) binding.accumulator = read(inputs.inputs[2]);
 }
 
+// An unknown operand may be immaterial even when backward bit demand
+// alone cannot prove it. The other operands, including any accumulator,
+// must be exact. Apply the encoded width and extension before testing them.
+bool IndependentOfOperand(const Operation& op, unsigned index,
+                          const std::array<std::uint64_t, ScalarTransfer::max_inputs>& values) {
+  if (index > 1) return false;
+  const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+  const auto other = (index ? values[0] : ScalarTransfer::RightOperand(op, values[1])) & mask;
+  switch (op.op) {
+    case Op::kMinUnsigned: return !other;
+    case Op::kMaxUnsigned: return other == mask;
+    case Op::kMinSigned: return other == (mask ^ (mask >> 1));
+    case Op::kMaxSigned: return other == (mask >> 1);
+    case Op::kAnd: return !other;
+    case Op::kOr: return other == mask;
+    case Op::kAndNot: return other == (index ? 0 : mask);
+    case Op::kOrNot: return other == (index ? mask : 0);
+    case Op::kSDiv:
+    case Op::kUDiv:
+    case Op::kSignedMultiplyHigh:
+    case Op::kUnsignedMultiplyHigh:
+      return !other;
+    case Op::kMultiplyAdd:
+    case Op::kMultiplySub:
+      return !(ScalarTransfer::RightOperand(op, values[1 - index]) & mask);
+    case Op::kLsl:
+    case Op::kLsr:
+      return index && !other;
+    case Op::kAsr:
+    case Op::kRor:
+      return index && (!other || other == mask);
+    default: return false;
+  }
+}
+
 // Slice all requested reads together once local edges are sealed. A call
 // reads its target before killing the outgoing register file.
 class RegisterValues {
@@ -1212,8 +1247,24 @@ class RegisterValues {
       if (detail::ConditionalCompare(op.op) && !yes)
         return {detail::Tuple(op.fallback_flags), Kind::kExact};
     }
-    if (left.kind != Kind::kExact) return left;
-    if (right.kind != Kind::kExact) return right;
+    if (left.kind != Kind::kExact || right.kind != Kind::kExact) {
+      // An unknown first operand must not force the result to top while
+      // the other definition could still supply an absorbing value.
+      if (left.kind == Kind::kPending || right.kind == Kind::kPending) return {};
+      if (node.flag_set || node.vector || ReadsFlags(op.op) ||
+          (left.kind != Kind::kExact && right.kind != Kind::kExact))
+        return {0, Kind::kUnknown};
+      const unsigned missing = left.kind == Kind::kExact ? 1 : 0;
+      std::array<std::uint64_t, ScalarTransfer::max_inputs> values{left.bits, right.bits};
+      values[missing] = 0;
+      if (!IndependentOfOperand(op, missing, values)) return {0, Kind::kUnknown};
+      if (node.input_count == 3) {
+        const auto accumulator = input(2);
+        if (accumulator.kind != Kind::kExact) return accumulator;
+        values[2] = accumulator.bits;
+      }
+      return {ScalarTransfer::Evaluate(op, values[0], values[1], values[2]), Kind::kExact};
+    }
     if (node.input_count == 3) {
       const auto accumulator = input(2);
       if (accumulator.kind != Kind::kExact) return accumulator;
@@ -1482,37 +1533,6 @@ struct ResultWidths {
   std::uint32_t inputs = 0, wide_inputs = 0, demanded = 0;
   std::optional<std::uint64_t> constant;
 };
-
-// An unknown operand may be immaterial even when backward bit demand
-// alone cannot prove it. The other operands, including any accumulator,
-// must be exact. Apply the encoded width and extension before testing them.
-bool IndependentOfOperand(const Operation& op, unsigned index,
-                          const std::array<std::uint64_t, ScalarTransfer::max_inputs>& values) {
-  if (index > 1) return false;
-  const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
-  const auto other = (index ? values[0] : ScalarTransfer::RightOperand(op, values[1])) & mask;
-  switch (op.op) {
-    case Op::kAnd: return !other;
-    case Op::kOr: return other == mask;
-    case Op::kAndNot: return other == (index ? 0 : mask);
-    case Op::kOrNot: return other == (index ? mask : 0);
-    case Op::kSDiv:
-    case Op::kUDiv:
-    case Op::kSignedMultiplyHigh:
-    case Op::kUnsignedMultiplyHigh:
-      return !other;
-    case Op::kMultiplyAdd:
-    case Op::kMultiplySub:
-      return !(ScalarTransfer::RightOperand(op, values[1 - index]) & mask);
-    case Op::kLsl:
-    case Op::kLsr:
-      return index && !other;
-    case Op::kAsr:
-    case Op::kRor:
-      return index && (!other || other == mask);
-    default: return false;
-  }
-}
 
 // Only the result register can change in this projection. A later overwrite
 // can establish a new exact value after a join of incompatible definitions.
