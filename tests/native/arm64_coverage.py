@@ -128,6 +128,9 @@ PROBES = {
     "branch_auth.o.le": "native_call_execution_test",
     "branch_guest.le": "native_call_execution_test",
     "eret.o.le": "native_call_execution_test",
+    "pointer_controls.le": "native_call_execution_test",
+    "site_link_controls.le": "native_call_execution_test",
+    "modifier_controls.le": "native_call_execution_test",
     "eret_controls.le": "native_call_execution_test",
     "modifier.o.le": "native_call_execution_test",
     "guarded_controls.le": "native_memory_execution_test",
@@ -416,7 +419,11 @@ def link_probes(rows, patterns, directory):
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if obj == "eret_controls.le":
+            if obj in ("pointer_controls.le", "site_link_controls.le", "modifier_controls.le"):
+                require(rows[name]["features"]=="FEAT_PAuth_LR" and
+                        case["oracle"]=="integer_model", (name,case))
+                case["scope"] = "dual_modifier_control"
+            elif obj == "eret_controls.le":
                 require(name in ("ERETAA_64E_branch_reg","ERETAB_64E_branch_reg") and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "exception_return_routing"
@@ -811,12 +818,32 @@ def check_exception_returns(rows):
                     and p["disabled"]=="requires_pauth", ("exception return", name, p))
 
 
+def dual_callbacks(name, row):
+    probes = row.get("probes", [])
+    callbacks = [p for p in probes if p["oracle"] == "callback"]
+    count = 320 if "171615" in name or name.startswith("PAC") else 256
+    models = []
+    for p in probes:
+        if p["oracle"] == "callback":
+            continue
+        require(p["oracle"]=="integer_model" and p.get("scope")=="dual_modifier_control"
+                and p["executions"]==count and p["test"]=="native_call_execution_test"
+                and p["disabled"]=="requires_pauth_lr", ("dual modifier evidence", name, p))
+        models.append(p)
+
+    def identities(items):
+        return Counter((p["word"],p["probe"],p["byte_order"]) for p in items)
+
+    require(callbacks and identities(callbacks)==identities(models), ("dual modifier pairing", name))
+    return callbacks
+
+
 def check_register_link_sites(rows):
     for key in "AB":
         for name, shift in (("AUTI"+key+"SPPCR_64LRR_dp_1src",5),
                             ("RETA"+key+"SPPCR_64M_branch_reg",0)):
             require(name in rows and rows[name]["features"] == "FEAT_PAuth_LR", name)
-            probes = rows[name].get("probes", [])
+            probes = dual_callbacks(name, rows[name])
             require(len(probes)==2 and {(p["word"] >> shift) & 31 for p in probes} == {7,16},
                     ("link site registers", name))
             for p in probes:
@@ -837,7 +864,7 @@ def check_link_operations(rows):
             expected = "FEAT_PAuth_LR" if extended else "FEAT_PAuth"
             gate = "requires_pauth_lr" if extended else "requires_pauth"
             require(stem in rows and rows[stem]["features"] == expected, ("link inventory", stem))
-            probes = (rows[stem].get("probes", []) if extended else
+            probes = (dual_callbacks(stem, rows[stem]) if extended else
                       paired_pointer_probes(rows[stem],"return_guest",8))
             require(len(probes) == count and len({p["probe"] for p in probes}) == count,
                     ("link sequence coverage", stem))
@@ -878,7 +905,7 @@ def check_pointer_registers(rows):
         if not link and not (feature == "FEAT_PAuth" and name.endswith(("_dp_1src", "_dp_2src"))):
             continue
         counts[feature] += 1
-        probes = row.get("probes", [])
+        probes = dual_callbacks(name, row) if link else row.get("probes", [])
         gate = "requires_pauth_lr" if link else "requires_pauth"
         inputs = set()
         observable = set()

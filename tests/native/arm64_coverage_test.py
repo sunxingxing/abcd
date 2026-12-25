@@ -489,6 +489,15 @@ class Coverage(unittest.TestCase):
             with patch.dict(probe, diff), self.assertRaises(ValueError):
                 matrix.check_exception_returns(rows)
 
+    @staticmethod
+    def add_dual_models(probes, count):
+        for i,p in enumerate(probes):
+            p.setdefault("probe",i)
+            p.setdefault("word",123)
+            p["byte_order"] = "le"
+        probes += [dict(p,oracle="integer_model",scope="dual_modifier_control",executions=count)
+                   for p in probes]
+
     def test_register_link_sites(self):
         rows = {}
         for key in "AB":
@@ -497,8 +506,12 @@ class Coverage(unittest.TestCase):
                 probes = [dict(test="native_call_execution_test", oracle="callback",
                                executions=6, disabled="requires_pauth_lr", word=reg << shift)
                           for reg in (7,16)]
+                self.add_dual_models(probes,256)
                 rows[name] = dict(features="FEAT_PAuth_LR", probes=probes)
         matrix.check_register_link_sites(rows)
+        for diff in (dict(executions=320), dict(scope="host_callback"), dict(probe=0)):
+            with patch.dict(probes[-1], diff), self.assertRaises(ValueError):
+                matrix.check_register_link_sites(rows)
         for diff in (dict(word=7), dict(disabled=None), dict(oracle="qemu")):
             with patch.dict(probes[1], diff), self.assertRaises(ValueError):
                 matrix.check_register_link_sites(rows)
@@ -514,7 +527,9 @@ class Coverage(unittest.TestCase):
                 probes = [dict(test="native_call_execution_test", oracle="callback",
                                executions=6, disabled="requires_pauth_lr" if pc else "requires_pauth",
                                probe=i) for i in range(2 if pc or name.startswith("PAC") else 1)]
-                if not pc:
+                if pc:
+                    self.add_dual_models(probes,320 if name.startswith("PAC") else 256)
+                else:
                     for p in probes:
                         p.update(byte_order="le",word=123)
                     probes += [dict(p,oracle="qemu",disabled=None,scope="return_guest",executions=8)
@@ -569,7 +584,9 @@ class Coverage(unittest.TestCase):
                                            disabled="requires_pauth_lr" if link else "requires_pauth",
                                            word=(i<<21)|(m<<16)|(n<<5)|d, executions=2)
                                       for d,n,m in fields])
-            if not link:
+            if link:
+                self.add_dual_models(rows[name]["probes"],320)
+            else:
                 for d,n,m in fields:
                     if d or (name.startswith("AUT") and not n):
                         continue

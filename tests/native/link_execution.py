@@ -5,6 +5,7 @@ import os
 import struct
 
 import authenticated_control_guest
+import dual_modifier
 import exception_return
 import elf_cli as cli
 import pointer_execution
@@ -115,6 +116,7 @@ def verify_sequences(compiler, pc):
     if not pc:
         authenticated_control_guest.links(rows,pairs)
     if pc:
+        dual_modifier.verify(compiler,name,name,rows,[(w,f"{name}{i}") for i,(w,*_) in enumerate(words)])
         cli.call("aarch64-linux-gnu-ld", "-static", "-e", "link0", "-o", "fixed", name+".o")
         fixed = cli.export("fixed", "fixed-on", profile=profile)
         symbols = {line.split()[2]:int(line.split()[0],16)
@@ -226,6 +228,8 @@ def register_sites(compiler):
         folder = obj+"-on"
         rows = cli.export(obj,folder,profile=profile)
         assert [r["symbol"] for r in rows]==[f"site{i}" for i in range(len(cases))]
+        if obj == "modifier.o":
+            dual_modifier.verify(compiler,"modifier",folder,rows,[(w,f"site{i}") for i,(w,_) in enumerate(words)])
         verify_host(compiler,rows,folder,methods,[
             (r,*cases[i],4+(4096+64*i if obj=="modifier.o" else r["va"]))
             for i,r in enumerate(rows)])
