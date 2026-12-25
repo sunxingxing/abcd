@@ -163,6 +163,7 @@ PROBES = {
     "f16f32mm.o.le": "native_vector_execution_test",
     "bfloat.o.le": "native_vector_execution_test",
     "lookup.o.le": "native_vector_execution_test",
+    "transforms.o.le": "native_vector_execution_test",
     "packed.o.le": "native_vector_execution_test",
     "mixed.o.le": "native_floating_execution_test",
     "floating.o.le": "native_floating_execution_test",
@@ -467,6 +468,9 @@ def link_probes(rows, patterns, directory):
                 # these HINT encodings on LR and successful return.
                 if obj == "return_guest.le":
                     state_only = False
+            elif obj == "transforms.o.le":
+                require("_crypto" in name and case["oracle"]=="qemu", (name,case))
+                case["scope"] = "vector_intrinsic"
             elif obj == "pointer_guest.le":
                 require(rows[name]["features"] == "FEAT_PAuth" and case["oracle"] == "qemu"
                         and name.endswith(("_dp_1src","_dp_2src")), (name,case))
@@ -1072,6 +1076,36 @@ def check_atomic_pairs(rows):
                 ("atomic pair execution", name, modes))
 
 
+def check_vector_transforms(rows):
+    groups = Counter(FEAT_AES=4, FEAT_SHA1=6, FEAT_SHA256=4, FEAT_SHA512=4,
+                     FEAT_SM3=7, FEAT_SM4=2)
+    found = Counter()
+    for name,row in rows.items():
+        feature = row["features"]
+        if row["group"] != "advsimd" or feature not in groups:
+            continue
+        found[feature] += 1
+        mnemonic = row["mnemonic"]
+        indexed = mnemonic.startswith("SM3TT")
+        four = mnemonic == "SM3SS1"
+        two = mnemonic in {"AESD","AESE","AESIMC","AESMC","SHA1H","SHA1SU1",
+                           "SHA256SU0","SHA512SU0","SM4E"}
+        layouts = {(1,), (0,)} if two else {(1,2), (0,2), (1,0), (0,0)}
+        if four:
+            layouts = {(1,2,3), (0,2,3), (1,0,3), (1,2,0), (0,0,0)}
+        expected = Counter((regs,lane) for regs in layouts for lane in range(4 if indexed else 1))
+        actual = Counter()
+        for p in row.get("probes", []):
+            w = p["word"]
+            require(p["test"]=="native_vector_execution_test" and p["oracle"]=="qemu"
+                    and p["scope"]=="vector_intrinsic" and p["executions"]==64 and not w & 31
+                    and p["disabled"]=="requires_"+feature[5:].lower(), (name,p))
+            regs = tuple((w >> pos) & 31 for pos in ((5,) if two else (5,16,10) if four else (5,16)))
+            actual[regs,(w >> 12) & 3 if indexed else 0] += 1
+        require(actual==expected, ("vector transforms",name,actual))
+    require(found==groups, ("vector transform inventory",found))
+
+
 def check_vector_logic(rows):
     for name in ("EOR3_VVV16_crypto4", "BCAX_VVV16_crypto4",
                  "RAX1_VVV2_cryptosha512_3", "XAR_VVV2_crypto3_imm6"):
@@ -1330,6 +1364,7 @@ if __name__ == "__main__":
             check_atomic_blocks(rows)
             check_tag_transfers(rows)
             check_tag_arithmetic(rows)
+            check_vector_transforms(rows)
             check_vector_logic(rows)
             check_tagged_offsets(rows)
             check_register_execution(rows)

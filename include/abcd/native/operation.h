@@ -123,6 +123,7 @@ enum class Op {
   kDotProduct,
   kMatrixProduct,
   kMultiply,
+  kVectorIntrinsic,
   kPolynomialMultiply,
   kXorThree,
   kXorAndNot,
@@ -505,6 +506,8 @@ struct Operation {
   // for reductions). Widening names the narrower inputs explicitly.
   std::uint8_t element_bits = 0;
   std::uint8_t input_element_bits = 0;
+  // Target-local selector, meaningful only for kVectorIntrinsic.
+  std::uint8_t vector_intrinsic = 0;
   LanePattern lane_pattern = LanePattern::kIndependent;
   bool upper_half = false;
   bool second_float8_format = false;

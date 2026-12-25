@@ -4,12 +4,70 @@
 #include "decode_internal.h"
 #include "encoding_table.h"
 #include "vector_decode.h"
+#include "vector_transform.h"
 
 namespace abcd::arm64 {
 namespace {
 using native::Op;
 using native::Operation;
 using native::RegisterView;
+enum class TransformId : std::uint8_t { kInvalid = 255 };
+constexpr auto kTransformPatterns = [] {
+  std::array<Encoding<TransformId>, std::size(kTransforms)> table{};
+  using I = TransformInputs;
+  for (unsigned i = 0; i < table.size(); ++i) {
+    const auto inputs = kTransforms[i].inputs;
+    const unsigned mask =
+        inputs == I::kN || inputs == I::kScalarN || inputs == I::kDN ? 0xfffffc00
+        : inputs == I::kNMA ? 0xffe08000
+        : inputs == I::kIndexedDNM ? 0xffe0cc00 : 0xffe0fc00;
+    table[i] = {mask, kTransforms[i].bits, static_cast<TransformId>(i)};
+  }
+  return table;
+}();
+constexpr unsigned TransformIndex(unsigned w) { return (w >> 10) & 31; }
+using TransformTable = EncodingTable<kFloatingMask, kFloatingBits, TransformIndex,
+                                     kTransformPatterns>;
+
+native::Decoded DecodeTransform(TransformId id, unsigned w, std::size_t pc,
+                                const Features& features) {
+  const auto index = static_cast<std::uint8_t>(id);
+  const auto& descriptor = kTransforms[index];
+  if (!(features.*descriptor.enabled)) return native::Failure{pc, descriptor.missing};
+  using I = TransformInputs;
+  const auto inputs = descriptor.inputs;
+  const unsigned d = w & 31, n = (w >> 5) & 31, m = (w >> 16) & 31;
+  Operation op{Op::kVectorIntrinsic, inputs == I::kScalarN ? 32u : 128u, d, n};
+  op.vector_intrinsic = index;
+  op.left_view = op.data_view = RegisterView::kVectorFull;
+  op.element_bits = descriptor.element;
+  switch (inputs) {
+    case I::kScalarN:
+      op.data_view = op.left_view = RegisterView::kVectorLow;
+      break;
+    case I::kN:
+      break;
+    case I::kNMA:
+      op.extra = (w >> 10) & 31;
+      [[fallthrough]];
+    case I::kNM:
+      op.right = m;
+      break;
+    case I::kIndexedDNM:
+      op.source_lane = (w >> 12) & 3;
+      [[fallthrough]];
+    case I::kDNM:
+    case I::kDScalarNM:
+      op.extra = m;
+      [[fallthrough]];
+    case I::kDN:
+      op.left = d;
+      op.right = n;
+      break;
+  }
+  return op;
+}
+
 enum class FloatingForm {
   kInvalid,
   kVector,
@@ -64,6 +122,8 @@ using FloatingTable = EncodingTable<kFloatingMask, kFloatingBits, FloatingIndex,
 }  // namespace
 native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
                                     Features features) {
+  if (const auto id = TransformTable::Classify(w); id != TransformId::kInvalid)
+    return DecodeTransform(id, w, pc, features);
   const auto form = FloatingTable::Classify(w);
   if (form == FloatingForm::kVector) return DecodeVector(w, pc, features);
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };

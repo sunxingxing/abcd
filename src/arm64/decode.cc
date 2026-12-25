@@ -909,7 +909,13 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kFp8Dot4 = 1ull << 49,
     kFp8Fma = 1ull << 50,
     kF8F16Mm = 1ull << 51,
-    kF8F32Mm = 1ull << 52
+    kF8F32Mm = 1ull << 52,
+    kAes = 1ull << 53,
+    kSha1 = 1ull << 54,
+    kSha256 = 1ull << 55,
+    kSha512 = 1ull << 56,
+    kSm3 = 1ull << 57,
+    kSm4 = 1ull << 58
   };
   struct Extension {
     std::string_view name;
@@ -960,6 +966,12 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"ls64", kLs64},
                                       {"ls64-v", kLs64 | kLs64V},
                                       {"ls64-accdata", kLs64 | kLs64V | kLs64AccessData},
+                                      {"aes", kAes},
+                                      {"sha1", kSha1},
+                                      {"sha256", kSha256},
+                                      {"sha512", kSha512},
+                                      {"sm3", kSm3},
+                                      {"sm4", kSm4},
                                       {"sha3", kSha3},
                                       {"lscp", kLscp},
                                       {"mops", kMops},
@@ -1030,6 +1042,12 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .ls64_v = bool(bits & kLs64V),
              .ls64_accdata = bool(bits & kLs64AccessData),
              .guarded_control_stack = bool(bits & kGuardedControlStack),
+             .aes = bool(bits & kAes),
+             .sha1 = bool(bits & kSha1),
+             .sha256 = bool(bits & kSha256),
+             .sha512 = bool(bits & kSha512),
+             .sm3 = bool(bits & kSm3),
+             .sm4 = bool(bits & kSm4),
              .sha3 = bool(bits & kSha3),
              .lscp = bool(bits & kLscp),
              .mops = bool(bits & kMops),
