@@ -633,12 +633,18 @@ void TestScalarBitDemand() {
         branch.value = bit;
         mask.value = std::uint64_t{1} << bit;
         const auto expected = (changed & mask.value) ? 2u : 0u;
+        const auto any = kind == native::Shift::kLeft ? UINT64_MAX << distance
+                       : kind == native::Shift::kRight ? UINT64_MAX >> distance
+                       : UINT64_MAX;
+        const auto live = (any & mask.value) ? 2u : 0u;
         const auto direct = native::PlanScalarLocals(linear, roles, abi::Aapcs64::scalar);
         const auto joined = native::PlanScalarJoins(flow, roles, abi::Aapcs64::scalar);
         // The 64-bit test operand is a local, both returned constants are narrow.
         CHECK(joined.result_storage_bits == 32);
         for (const auto* plan : {&direct, &joined}) {
-          CHECK(plan->interface_facts.inputs == 2);
+          CHECK(plan->interface_facts.result_bits != 0);
+          CHECK(plan->interface_facts.inputs == live);
+          CHECK(plan->ignored_inputs == (2u ^ live));
           CHECK(plan->interface_facts.wide_inputs == expected);
         }
       }

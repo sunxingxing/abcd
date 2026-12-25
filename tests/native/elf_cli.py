@@ -652,6 +652,16 @@ def compare_integer_execution():
     # Distinguish upper bits carried through arithmetic from those observed
     # by control, right shifts, division and a live path around an overwrite.
     widths = {
+        # A syntactic read with no observed bits is not an argument.
+        "add x0,x0,x1,lsl #32\nmov w0,w0": ([(0,32)],32),
+        "add x0,x0,x1,lsl #31\nmov w0,w0": ([(0,32),(1,32)],32),
+        "add x0,x0,x9,lsl #32\nmov w0,w0": ([(0,32)],32),
+        "lsl x0,x1,#32\nand x0,x0,#0xffff": ([],64),
+        "lsl x0,x0,#32\nmov w0,w0": ([],32),
+        "cbz w1,1f\nlsl x0,x0,#32\nb 2f\n1: mov w0,#9\n2: mov w0,w0": ([(1,32)],32),
+        "cbz w1,1f\nlsl x0,x0,#32\nb 2f\n1: mov w0,#9\n2: nop": ([(0,32),(1,32)],64),
+        "lsl x0,x1,#32\ntbz x0,#31,1f\nmov w0,#7\nret\n1: mov w0,#1": ([],32),
+        "lsl x0,x1,#32\ntbz x0,#32,1f\nmov w0,#7\nret\n1: mov w0,#1": ([(1,32)],32),
         # The high half can die in separate fields, including after a join.
         "movk x0,#2,lsl #32\nmovk x0,#3,lsl #48": ([(0,32)],64),
         "movk x0,#2,lsl #32\nmovk x0,#3,lsl #16": ([(0,64)],64),
@@ -682,7 +692,7 @@ def compare_integer_execution():
         "cbz w1,1f\nadd x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2: mov w0,w0": ([(0,32),(1,32)],32),
         "cbz w1,1f\nadd x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2: lsr x0,x0,#32": ([(0,64),(1,64)],64),
         "and x0,x0,#3\n1: cbz w0,2f\nsub x0,x0,#1\nadd x0,x0,x1,lsl #32\nb 1b\n2: nop": ([(0,32),(1,32)],64),
-        "and x0,x0,#3\n1: cbz w0,2f\nsub x0,x0,#1\neor x0,x0,x1,lsl #32\nb 1b\n2: mov w0,w0": ([(0,32),(1,32)],32),
+        "and x0,x0,#3\n1: cbz w0,2f\nsub x0,x0,#1\neor x0,x0,x1,lsl #32\nb 1b\n2: mov w0,w0": ([(0,32)],32),
     }
     # A dead computation must not invent a parameter. Both the branch
     # predicate and a value returned along just one path remain live.

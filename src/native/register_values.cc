@@ -1430,7 +1430,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
 // needs a binding even when the consumer masks away every bit.
 struct ResultWidths {
   unsigned input = 0, output = 0, storage = 0;
-  std::uint32_t inputs = 0, wide_inputs = 0;
+  std::uint32_t inputs = 0, wide_inputs = 0, demanded = 0;
 };
 
 ResultWidths TraceResult(const Flow& flow, unsigned result,
@@ -1532,6 +1532,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
           before.bits |= bits;
         } else {
           widths.inputs |= std::uint32_t{1} << reg;
+          if (bits) widths.demanded |= std::uint32_t{1} << reg;
           if (bits > UINT32_MAX) widths.wide_inputs |= std::uint32_t{1} << reg;
         }
       }
@@ -1548,6 +1549,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     if (!block) {
       if (before.returned) widths.output = 64;
       if (before.read) widths.input = before.bits > UINT32_MAX ? 64 : 32;
+      if (before.bits) widths.demanded |= initial;
       if (before.bits > UINT32_MAX) widths.wide_inputs |= initial;
     }
     if (state.fallthrough != absent) offer(state.fallthrough, before);
@@ -1655,11 +1657,15 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       !(facts.inputs & ~convention.inputs)) {
     facts.result_register = convention.result;
     const auto widths = TraceResult(flow, convention.result, roles, tails, plan.bindings);
-    facts.inputs |= widths.inputs;
+    // Tail arguments other than the result are already in facts.inputs.
+    // A syntactic read may precede the first nonzero demand on a backedge.
+    // Decide only after all control and return paths have converged.
+    facts.inputs |= widths.demanded;
     const auto bit = std::uint32_t{1} << convention.result;
-    if (widths.input) facts.inputs |= bit;
     facts.wide_inputs = widths.wide_inputs;
     if (widths.output && !(facts.inputs & ~convention.inputs)) {
+      const auto referenced = widths.inputs | (widths.input ? bit : 0);
+      plan.ignored_inputs = referenced & ~facts.inputs;
       plan.result_storage_bits = std::max(widths.storage, widths.input);
       facts.result_bits = widths.output;
       plan.interface_facts = facts;
@@ -1680,7 +1686,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     return {};
   ScalarPlan result;
   auto& plan = result.bindings;
-  std::uint32_t overwritten = 0, read = 0, wide = 0;
+  std::uint32_t overwritten = 0, read = 0, demanded = 0, wide = 0;
   // Every effect boundary observes the complete register file. Bind only
   // inside the proven scalar run, starting at its first private definition.
   std::size_t end = graph.size() - 1, first_local = end;
@@ -1710,7 +1716,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (Branch(op.op) || op.op == Op::kReturn) return {};
       bind_run();
       first_local = end = i;
-      overwritten = read = wide = 0;
+      overwritten = read = demanded = wide = 0;
       pure = false;
       continue;
     }
@@ -1732,6 +1738,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     demand = 0;
     overwritten |= bit;
     read &= ~bit;
+    demanded &= ~bit;
     wide &= ~bit;
     for (unsigned j = 0; j < inputs->count; ++j) {
       const auto reg = inputs->inputs[j];
@@ -1740,6 +1747,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       read |= source;
       if (!pure) continue;
       const auto required = ScalarTransfer::RequiredBits(op, j, output);
+      if (required) demanded |= source;
       if (reg == convention.result) demand |= required;
       if (required > UINT32_MAX) wide |= source;
     }
@@ -1754,8 +1762,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       result.interface_facts = {bit, bit, convention.result, 64};
     }
   }
-  if (pure && result_bits && !(read & ~convention.inputs))
-    result.interface_facts = {read, wide, convention.result, result_bits};
+  if (pure && result_bits && !(demanded & ~convention.inputs)) {
+    result.ignored_inputs = read & ~demanded;
+    result.interface_facts = {demanded, wide, convention.result, result_bits};
+  }
   return result;
 }
 
