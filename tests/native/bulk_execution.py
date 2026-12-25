@@ -3,6 +3,7 @@
 """Generated MOPS stage callbacks and complete small-block guest sequences."""
 import os
 import re
+import shutil
 import signal
 import struct
 import subprocess
@@ -27,7 +28,7 @@ def forms():
                 yield word, prefix+stage+suffix+" "+operands, kind, step, options
 
 
-def guest(cases, trials):
+def guest(cases, trials, big, emulator):
     # Independent register and byte snapshots at the end of each complete
     # sequence. No assumptions about how much work a particular stage does.
     lines = [".text", ".global _start", "_start:", "adr x10, samples"]
@@ -44,9 +45,9 @@ def guest(cases, trials):
               "mov x8,#64", "svc #0", "mov x0,#0", "mov x8,#93", "svc #0",
               ".data", ".balign 16", "samples:", f".rept {len(trials)}",
               ".byte "+",".join(str(i+1) for i in range(96)), ".zero 32", ".endr"]
-    cli.assemble("bulk_guest", "\n".join(lines)+"\n")
-    cli.call("aarch64-linux-gnu-ld", "-static", "-o", "bulk_guest", "bulk_guest.o")
-    run = subprocess.run(["qemu-aarch64", "-cpu", "max", "bulk_guest"],
+    cli.assemble("bulk_guest", "\n".join(lines)+"\n", big=big)
+    cli.call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static", "-o", "bulk_guest", "bulk_guest.o")
+    run = subprocess.run([emulator, "-cpu", "max", "bulk_guest"],
                          cwd=cli.root, capture_output=True)
     if run.returncode == -signal.SIGILL:
         print("MOPS guest sequence unavailable, callback checks only")
@@ -56,7 +57,7 @@ def guest(cases, trials):
     return run.stdout
 
 
-def stage_guest(cases):
+def stage_guest(cases, big, emulator):
     # QEMU's forward option A on aligned pages leaves a negative count.
     # Two pages plus a granule make *every* stage consume data. Keep the
     # three words adjacent and observe the next PC instead of inserting
@@ -74,11 +75,11 @@ def stage_guest(cases):
               ".data", ".balign 4096", "samples:", f".rept {len(cases)//3}",
               ".rept 48", ".byte "+",".join(str(i) for i in range(256)),
               ".endr", ".zero 12288", ".endr"]
-    cli.assemble("stages", "\n".join(lines)+"\n")
-    cli.call("aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", "stages", "stages.o")
+    cli.assemble("stages", "\n".join(lines)+"\n", big=big)
+    cli.call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static", "-Ttext=0x400000", "-o", "stages", "stages.o")
     step = "-one-insn-per-tb" if "-one-insn-per-tb" in cli.call(
-        "qemu-aarch64", "-help") else "-singlestep"
-    memory = subprocess.check_output(["qemu-aarch64", "-cpu", "max", step, "-d", "cpu",
+        emulator, "-help") else "-singlestep"
+    memory = subprocess.check_output([emulator, "-cpu", "max", step, "-d", "cpu",
                                       "-D", "stages.trace", "stages"], cwd=cli.root)
     assert len(memory) == 24576*(len(cases)//3)
     labels = {name:int(pc,16) for pc,_,name in (line.split() for line in
@@ -110,7 +111,7 @@ def stage_guest(cases):
     return result
 
 
-def host(cases, rows, trials, compiler):
+def host(cases, rows, trials, compiler, folder):
     # A small-block target model. Fault mode mutates the reference operands
     # before throwing, including on main and epilogue entered independently.
     code = r"""
@@ -167,7 +168,7 @@ struct RegisterState {
                      f"apply({kind},{step},{opts},d,n,s);}}\n")
     code += "};\n"
     for row in rows:
-        code += (cli.root/"bulk-on"/row["source"]).read_text()+"\n"
+        code += (cli.root/folder/row["source"]).read_text()+"\n"
     code += "int main(){\n"
     for (_,_,kind,step,options), row in zip(cases,rows):
         code += ("{RegisterState s{}; s.x1=32; s.x2=48;"
@@ -230,30 +231,50 @@ def verify(compiler):
     cases = list(forms())
     assert len(cases) == 120
     cli.check_assembler(cases, "armv8.8-a+mops+memtag")
-    cli.assemble("bulk", "".join(cli.function(f"bulk{i}", f".inst {word:#x}\nret")
-                                 for i,(word,*_) in enumerate(cases)))
-    off = cli.export("bulk.o", "bulk-off", 3, profile="arm64+mte")
+    for big, emulator in ((False, "qemu-aarch64"), (True, "qemu-aarch64_be")):
+        if not shutil.which(emulator) and not os.environ.get("ABCD_ARM64_EVIDENCE"):
+            print("missing", emulator)
+            continue
+        verify_order(cases, compiler, big, emulator)
+
+
+def verify_order(cases, compiler, big, emulator):
+    order = "be" if big else "le"
+    folder = "bulk-" + order
+    program = "".join(cli.function(f"bulk{i}", f".inst {word:#x}\nret")
+                      for i,(word,*_) in enumerate(cases))
+    cli.assemble("bulk", program, big=big)
+    off = cli.export("bulk.o", folder+"-off", 3, profile="arm64+mte")
     assert len(off) == 120 and all(row.get("refused") == "requires_mops" for row in off)
-    rows = cli.export("bulk.o", "bulk-on", profile="arm64+mops+mte")
+    rows = cli.export("bulk.o", folder, profile="arm64+mops+mte")
     assert [r["symbol"] for r in rows] == [f"bulk{i}" for i in range(120)]
+    untagged = cli.export("bulk.o", folder+"-no-mte", 3, profile="arm64+mops")
+    assert len(untagged) == len(rows)
+    for row, base, (_, _, kind, _, _) in zip(rows, untagged, cases):
+        assert row["symbol"] == base["symbol"]
+        if kind == 3:
+            assert base.get("refused") == "requires_mte" and "source" not in base
+        else:
+            assert "source" in base and "refused" not in base
     trials = []
     for i in range(0,len(cases),3):
         for count in (0,16,32):
             trials.append((i,64,count,0 if i < 96 else 0x1a5))
         if 48 <= i < 96:
             trials.append((i,16,32,0))
-    actual = host(cases, rows, trials, compiler)
-    expected = guest(cases, trials)
+    actual = host(cases, rows, trials, compiler, folder)
+    expected = guest(cases, trials, big, emulator)
     cli.record_differential("bulk.o", rows, off, 1, oracle="callback")
     if expected is None and os.environ.get("ABCD_ARM64_EVIDENCE"):
         raise RuntimeError("MOPS stage evidence requires a QEMU CPU with FEAT_MOPS")
     if expected is not None:
         for i,trial in enumerate(trials):
-            a,b = (struct.unpack_from("<96s4Q",data,i*128) for data in (actual,expected))
+            a = struct.unpack_from("<96s4Q", actual, i*128)
+            b = struct.unpack_from(">96s4Q" if big else "<96s4Q", expected, i*128)
             assert a == b, (trial,a,b)
         print("MOPS complete QEMU sequences:",len(trials))
         pages = actual[len(expected):]
-        reference = stage_guest(cases)
+        reference = stage_guest(cases, big, emulator)
         assert len(pages) == len(reference)
         for offset in range(0,len(pages),24576+96):
             for stage in range(3):
@@ -263,7 +284,10 @@ def verify(compiler):
             assert pages[offset+96:offset+24672] == reference[offset+96:offset+24672], offset
         print("MOPS QEMU stage snapshots:",len(cases))
         if os.environ.get("ABCD_ARM64_EVIDENCE"):
-            cli.write_evidence("stages", "le", [
+            runtime = dict(environment="linux-user", version=cli.call(emulator, "--version").splitlines()[0],
+                           cpus=["max"], observed=["x0","x1","x2","nzcv","sequence_memory"])
+            cli.write_evidence("stages", order, [
                 dict(word=word, probe=f"trial{i-step}+{4*step}", executions=1,
-                     byte_order="le", oracle="qemu", disabled=None)
-                for i,(word,_,_,step,_) in enumerate(cases)])
+                     byte_order=order, oracle="qemu", disabled=None, runtime=runtime,
+                     mte_disabled=base.get("refused"))
+                for i,((word,_,_,step,_),base) in enumerate(zip(cases, untagged))])
