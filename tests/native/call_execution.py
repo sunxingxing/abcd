@@ -5,6 +5,7 @@ from collections import Counter
 from pathlib import Path
 import json
 import os
+import re
 import resource
 import shutil
 import signal
@@ -19,44 +20,86 @@ import link_execution
 import pointer_execution
 
 
-def link(name, program):
-    cli.assemble(name, program)
-    cli.call("aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", name, name+".o")
+def link(name, program, *, big=False):
+    cli.assemble(name, program, big=big)
+    cli.call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static",
+             "-Ttext=0x400000", "-o", name, name+".o")
 
 
-def run_guest(name, *, trace=False):
-    args = ["qemu-aarch64"]
-    if trace and os.environ.get("ABCD_ARM64_EVIDENCE"):
-        help_text = cli.call("qemu-aarch64", "-help")
-        step = "-one-insn-per-tb" if "-one-insn-per-tb" in help_text else "-singlestep"
-        args.extend([step, "-d", "cpu", "-D", name+".trace"])
-    return subprocess.check_output([*args, name], cwd=cli.root)
+def run_guest(name):
+    return subprocess.check_output(["qemu-aarch64", name], cwd=cli.root)
 
 
-def record_linked(name, symbol, sites, skipped=()):
-    # Only selected observable sites in the compared function qualify.
-    # Linker relaxation and unexecuted alternatives cannot earn credit.
-    if not os.environ.get("ABCD_ARM64_EVIDENCE"):
-        return
-    counts = Counter(int(line.split()[0][3:], 16)
-                     for line in (cli.root/(name+".trace")).read_text().splitlines()
-                     if line.lstrip().startswith("PC="))
+def check_trace(path, start, sites, skipped, registers_snapshot):
+    # Check each successor with the pre-branch register state, including BLR
+    # reading its target before the architectural link register changes.
+    states = [{key:int(value,16) for key,value in re.findall(
+        r"\b(PC|X\d\d|SP)=([0-9a-fA-F]+)", "PC="+block)}
+        for block in path.read_text().split("PC=")[1:]]
+    counts = Counter(state["PC"] for state in states)
+    assert all(counts[start+4*i]==0 for i in skipped)
+    for pc,word in sites:
+        assert counts[pc]==1, (path,pc,counts[pc])
+        index = next(i for i,state in enumerate(states) if state["PC"]==pc)
+        before,after = states[index:index+2]
+        if len(registers_snapshot) == 8:
+            # Every selected ADR(P) or literal result survives to the snapshot.
+            reg = word & 31
+            assert after["PC"]==pc+4 and after[f"X{reg:02}"]==registers_snapshot[reg]
+            continue
+        direct_call = word & 0xfc000000 == 0x94000000
+        if direct_call:
+            imm = word & 0x3ffffff
+            target = pc + ((imm ^ 0x2000000) - 0x2000000)*4
+        else:
+            target = before[f"X{(word>>5)&31:02}"]
+        call = direct_call or word & 0xfffffc1f == 0xd63f0000
+        assert after["PC"]==target and after["SP"]==before["SP"]
+        assert after["X30"]==(pc+4 if call else before["X30"])
+
+
+def compare_linked(name, symbol, actual, big, sites, skipped=()):
+    order = "be" if big else "le"
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    cpus = ["cortex-a53","max"]
+    registers = 8 if symbol=="probe" else 6
+    assert len(actual)==(64 if registers==8 else 176)
     entries = [line.split() for line in cli.call(
         "aarch64-linux-gnu-nm", "-S", "--defined-only", name).splitlines()]
     [(start, size)] = [(int(p[0],16), int(p[1],16)) for p in entries
-                       if len(p) == 4 and p[2:] == ["T", symbol]]
+                       if len(p)==4 and p[2:]==["T",symbol]]
     cli.call("aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", name, "linked.bin")
     text = (cli.root/"linked.bin").read_bytes()
-    assert all(counts[start+4*i] == 0 for i in skipped)
-    cases = []
-    for i, mask, opcode in sites:
+    words = []
+    for i,mask,opcode in sites:
+        assert 0 <= 4*i <= size-4
         pc = start + 4*i
-        assert 0 <= 4*i <= size-4 and counts[pc] == 1, (name, i, counts[pc])
-        word, = struct.unpack_from("<I", text, pc-0x400000)
-        assert word & mask == opcode, (name, i, hex(word))
-        cases.append(dict(word=word, probe=f"{symbol}+{4*i}", executions=counts[pc],
-                          byte_order="le", oracle="qemu", disabled=None))
-    cli.write_evidence(name, "le", cases)
+        word, = struct.unpack_from("<I",text,pc-0x400000)
+        assert word & mask == opcode, (name,i,hex(word))
+        words.append((pc,word))
+    step = "-one-insn-per-tb" if "-one-insn-per-tb" in cli.call(emulator,"-help") else "-singlestep"
+    for cpu in cpus:
+        raw = subprocess.check_output([emulator,"-cpu",cpu,step,"-d","cpu","-D",name+".trace",name],
+                                      cwd=cli.root)
+        values = struct.unpack_from((">" if big else "<")+f"{registers}Q",raw)
+        # Stack bytes are already in target order, only normalize registers.
+        expected = struct.pack(f"<{registers}Q",*values) + raw[8*registers:]
+        assert expected==actual,(name,order,cpu,actual.hex(),expected.hex())
+        check_trace(cli.root/(name+".trace"), start, words, skipped, values)
+    if os.environ.get("ABCD_ARM64_EVIDENCE"):
+        fields = (["x0-x7","next_pc"] if registers==8 else
+                  ["x0","x1","x2","x19","x29","x30","sp","stack128","next_pc"])
+        runtime = dict(environment="linux-user",version=cli.call(emulator,"--version").splitlines()[0],
+                       cpus=cpus,observed=fields)
+        cli.write_evidence(name,order,[
+            dict(word=word,probe=f"{symbol}+{pc-start}",executions=1,byte_order=order,
+                 oracle="qemu",disabled=None,runtime=runtime) for pc,word in words])
+
+
+def linked_orders():
+    yield False
+    if shutil.which("qemu-aarch64_be") or os.environ.get("ABCD_ARM64_EVIDENCE"):
+        yield True
 
 
 def scalar_tails():
@@ -330,43 +373,48 @@ br x9
                 "ldp x29,x30,[sp],#16", "fmov x1,d8\nldr d8,[sp],#16\nldp x29,x30,[sp],#16")
             selected["worker"] = "stp d8,d9,[sp,#-16]!\nfmov d8,x2\n" + selected["worker"].replace(
                 "ret", "ldp d8,d9,[sp],#16\nret")
-        link(name, start+"".join(cli.function(k, selected[k]) for k in order))
-        output = name+"-out"
-        rows = cli.export(name, output)
-        assert [r["symbol"] for r in rows] == order
-        if i >= 32:
-            row = rows[order.index("outer")]
-            assert "scalar_projection" not in row
+        program = start+"".join(cli.function(k, selected[k]) for k in order)
+        for big in linked_orders() if i in (0,2) else (False,):
+            compare_layout(i, name, order, program, big)
+    print("QEMU calls:", i+1, "layouts including extended stack offsets, rebased frames, direct, register, tail and recursive calls, registers and stack")
+
+
+def compare_layout(i, name, order, program, big):
+    link(name, program, big=big)
+    output = name+("-be-out" if big else "-out")
+    rows = cli.export(name, output)
+    assert [r["symbol"] for r in rows] == order
+    if i >= 32:
+        row = rows[order.index("outer")]
+        assert "scalar_projection" not in row
+        text = (cli.root/output/row["source"]).read_text()
+        assert text.count("value3 = ") == 2, text
+        assert (text.index("s.x0 = value3 + 2ull;") < text.index("s.x30 = ")
+                < text.index("value8 = s.x0 + 7ull;") < text.index("s.x0 = value8 - s.x1;")), text
+        assert ("s.x0 = scalar_" in text) == (i >= 34), text
+    elif i >= 24:
+        width = 32 if i < 30 else 64
+        scalar = {"inputs": [{"register": 0, "bits": width},
+                             {"register": 1, "bits": 32}],
+                  "result_register": 0, "result_bits": width}
+        for row in rows:
+            symbol = row["symbol"]
             text = (cli.root/output/row["source"]).read_text()
-            assert text.count("value3 = ") == 2, text
-            assert (text.index("s.x0 = value3 + 2ull;") < text.index("s.x30 = ")
-                    < text.index("value8 = s.x0 + 7ull;") < text.index("s.x0 = value8 - s.x1;")), text
-            assert ("s.x0 = scalar_" in text) == (i >= 34), text
-        elif i >= 24:
-            width = 32 if i < 30 else 64
-            scalar = {"inputs": [{"register": 0, "bits": width},
-                                 {"register": 1, "bits": 32}],
-                      "result_register": 0, "result_bits": width}
-            for row in rows:
-                symbol = row["symbol"]
-                text = (cli.root/output/row["source"]).read_text()
-                if symbol == "outer" and i < 28:
-                    assert "scalar_projection" not in row
-                    assert "s.x30 = " in text
-                    target = order.index("middle")
-                    assert f"s.x0 = scalar_{target}(u32(s.x0), u32(s.x1));" in text, text
-                else:
-                    assert row.get("scalar_projection") == scalar, row
-                    assert f"(u{width} input0, u32 input1)" in text, text
-                    if symbol != "worker":
-                        target = order.index("worker" if symbol == "middle" else "middle")
-                        assert f"return scalar_{target}(input0, input1);" in text, text
-        elif 4 <= i < 12:
-            assert all("scalar_projection" not in row for row in rows)
-        expected = run_guest(name, trace=i in (0, 2))
-        assert len(expected) == 176
-        code = (Path(__file__).parent/"memory_state.inc").read_text()
-        code += """
+            if symbol == "outer" and i < 28:
+                assert "scalar_projection" not in row
+                assert "s.x30 = " in text
+                target = order.index("middle")
+                assert f"s.x0 = scalar_{target}(u32(s.x0), u32(s.x1));" in text, text
+            else:
+                assert row.get("scalar_projection") == scalar, row
+                assert f"(u{width} input0, u32 input1)" in text, text
+                if symbol != "worker":
+                    target = order.index("worker" if symbol == "middle" else "middle")
+                    assert f"return scalar_{target}(input0, input1);" in text, text
+    elif 4 <= i < 12:
+        assert all("scalar_projection" not in row for row in rows)
+    code = (Path(__file__).parent/"memory_state.inc").read_text()
+    code += """
 void sub_flags(RegisterState& s, u64 a, u64 b) {
     u64 value = a-b;
     s.n = value >> 63;
@@ -375,9 +423,9 @@ void sub_flags(RegisterState& s, u64 a, u64 b) {
     s.v = ((a^b) & (a^value)) >> 63;
 }
 """
-        code += "\n".join((cli.root/output/r["source"]).read_text() for r in rows)
-        outer = next(r["id"] for r in rows if r["symbol"] == "outer")
-        code += """
+    code += "\n".join((cli.root/output/r["source"]).read_text() for r in rows)
+    outer = next(r["id"] for r in rows if r["symbol"] == "outer")
+    code += """
 int main() {
     RegisterState s;
     s.x0=41; s.x1=1; s.x30=0x400004;
@@ -388,23 +436,25 @@ int main() {
     std::fwrite(s.memory.data(), 1, s.memory.size(), stdout);
 }
 """
-        (cli.root/"host.cc").write_text(code)
-        cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","host.cc","-o","host.o")
-        cli.call(sys.argv[2],"host.o","-o","host")
-        actual = subprocess.check_output([cli.root/"host"],cwd=cli.root)
-        assert actual == expected, (order,actual.hex(),expected.hex())
-        if i == 0:
-            record_linked(name, "outer", [(2, 0xfc000000, 0x94000000),
-                                           (6, 0xffffffff, 0xd65f03c0)])
-        elif i == 2:
-            # BR skips invalid words. X1 is nonzero so the ADRP arm is dead.
-            record_linked(name, "outer", [(3, 0xffffffff, 0xd61f0100),
-                                           (18, 0xffffffff, 0xd63f0120)],
-                          skipped=(4, 7, 16, 17))
-    print("QEMU calls:", i+1, "layouts including extended stack offsets, rebased frames, direct, register, tail and recursive calls, registers and stack")
+    (cli.root/"host.cc").write_text(code)
+    cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","host.cc","-o","host.o")
+    cli.call(sys.argv[2],"host.o","-o","host")
+    actual = subprocess.check_output([cli.root/"host"],cwd=cli.root)
+    if i == 0:
+        compare_linked(name, "outer", actual, big, [(2, 0xfc000000, 0x94000000),
+                                       (6, 0xffffffff, 0xd65f03c0)])
+    elif i == 2:
+        # BR skips invalid words. X1 is nonzero so the ADRP arm is dead.
+        compare_linked(name, "outer", actual, big, [(3, 0xffffffff, 0xd61f0100),
+                                       (6, 0xffffffff, 0xd61f0120),
+                                       (18, 0xffffffff, 0xd63f0120),
+                                       (21, 0xffffffff, 0xd63f03c0)],
+                      skipped=(4, 7, 16, 17))
+    else:
+        assert len(actual)==176 and actual==run_guest(name), (name,order)
 
 
-def relative_addresses():
+def relative_order(big):
     # First instruction at page end. Only the second ADRP uses the next page.
     start = """.text
 .global _start
@@ -441,11 +491,10 @@ ldr x6,after
 adr x7,.
 ldr xzr,after
 ret"""
-    link("pc", start+cli.function("probe", probe)+".org 8200\nafter: .quad 0xfedcba9876543210\n")
-    [row] = cli.export("pc", "pc-out")
+    link("pc", start+cli.function("probe", probe)+".org 8200\nafter: .quad 0xfedcba9876543210\n", big=big)
+    folder = "pc-be-out" if big else "pc-out"
+    [row] = cli.export("pc", folder)
     assert row["va"] == 0x400ffc
-    expected = run_guest("pc", trace=True)
-    assert len(expected)==64
     host = """
 #include <cstdio>
 #include <cstdlib>
@@ -463,7 +512,9 @@ struct RegisterState {
     }
 };
 """
-    host += (cli.root/"pc-out"/row["source"]).read_text()
+    if big:
+        host = host.replace("load_le", "load_be")
+    host += (cli.root/folder/row["source"]).read_text()
     host += """
 int main(){
     RegisterState s;
@@ -477,14 +528,18 @@ int main(){
     cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","pc.cc","-o","pc-host.o")
     cli.call(sys.argv[2],"pc-host.o","-o","pc-host")
     actual = subprocess.check_output([cli.root/"pc-host"],cwd=cli.root)
-    assert expected==actual, (expected.hex(),actual.hex())
     # X0..X7 each hold their original result through return. The discarded
     # load to XZR contributes to the effect count only.
-    record_linked("pc", "probe", [
+    compare_linked("pc", "probe", actual, big, [
         (0, 0x9f00001f, 0x90000000), (1, 0x9f00001f, 0x90000001),
         (2, 0x9f00001f, 0x10000002), (3, 0x9f00001f, 0x10000003),
         (4, 0xff00001f, 0x18000004), (5, 0xff00001f, 0x98000005),
         (6, 0xff00001f, 0x58000006), (7, 0x9f00001f, 0x10000007)])
+
+
+def relative_addresses():
+    for big in linked_orders():
+        relative_order(big)
     cli.assemble("relative",cli.function("unknown_pc","adr x0,.\nret")+
                  cli.function("unknown_literal","ldr x1,.\nret")+
                  cli.function("unreachable","ret\nadr x0,."))
