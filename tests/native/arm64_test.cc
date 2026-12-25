@@ -28,6 +28,57 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void TestBulkTransfers() {
+  using Transfer = ir::BulkTransfer;
+  using Action = Transfer::Action;
+  const auto decode = *arm64::SelectDecoder("arm64+mops+mte");
+  const auto plain = *arm64::SelectDecoder("arm64+mops");
+  CHECK(!arm64::SelectDecoder("arm64+mops+mops"));
+  unsigned accepted = 0;
+  for (unsigned family = 0; family < 8; ++family) {
+    const bool fill = family % 4 == 3;
+    const bool alternate = family >= 4;
+    for (unsigned option = 0; option < 16; ++option) {
+      const unsigned stage = fill ? option / 4 : family % 4;
+      const auto code = 0x19000400u | (family % 4 << 22) |
+                        (unsigned(alternate) << 26) | (option << 12);
+      const auto word = code | (2u << 16) | (1u << 5);
+      if (stage == 3) {
+        CHECK(std::get<native::Failure>(decode(word, 0)).reason == "reserved_bulk_stage");
+        continue;
+      }
+      CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_mops");
+      if (fill && alternate)
+        CHECK(std::get<native::Failure>(plain(word, 0)).reason == "requires_mte");
+      else
+        CHECK(std::holds_alternative<native::Operation>(plain(word, 0)));
+      for (unsigned operands : {0x20000u, 0x10020u, 0x20u, 0x2003fu, 0x203e0u})
+        CHECK(std::holds_alternative<native::Failure>(decode(code | operands, 0)));
+      CHECK(std::holds_alternative<native::Operation>(decode(code | 0x1f0020u, 0)) == fill);
+      const auto op = std::get<native::Operation>(decode(word, 0));
+      CHECK(op.Bulk() && op.dst == 0 && op.left == 1 && op.right == 2);
+      CHECK(op.flags == (stage == 0) && !op.ReadsAddressBase());
+      const auto view = native::ProjectEffects(op);
+      CHECK(view.Observable() && view.abrupt == ir::Completion::kMayFault && !view.FaultAt(0));
+      for (const auto& effect : {view.Normal(), view.BeforeAbrupt()}) {
+        const auto& access = effect.memory;
+        const auto& bulk = access.bulk;
+        CHECK(access.Reads() == !fill && access.Writes() && effect.other);
+        CHECK(access.conditional && !access.sequence.Bytes() && !access.atomic_update);
+        CHECK(bulk.action == (fill ? (alternate ? Action::kTaggedFill : Action::kFill)
+                                  : (alternate ? Action::kMove : Action::kForwardCopy)));
+        CHECK(unsigned(bulk.stage) == stage);
+        CHECK(bulk.read_non_temporal == (!fill && (option & 8)));
+        CHECK(bulk.write_non_temporal == bool(option & (fill ? 2 : 4)));
+        CHECK(bulk.read_unprivileged == (!fill && (option & 2)));
+        CHECK(bulk.write_unprivileged == bool(option & 1));
+      }
+      ++accepted;
+    }
+  }
+  CHECK(accepted == 120);
+}
+
 void TestLscp() {
   using native::MemoryOrder;
   const auto decoder = arm64::SelectDecoder("arm64+lscp");
@@ -2294,6 +2345,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestBulkTransfers();
   TestLscp();
   TestRcpc3();
   TestVectorMemoryEffects();

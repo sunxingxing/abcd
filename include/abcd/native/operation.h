@@ -28,6 +28,7 @@ enum class Op {
   kLoad,
   kStore,
   kAtomic,
+  kBulkTransfer,
   kClearExclusive,
   kPrefetch,
   kRangePrefetch,
@@ -360,6 +361,12 @@ struct Operation {
     if (ReadsMemory()) effect.reads = storage;
     if (WritesMemory()) effect.writes = storage;
     if (!effect.Accesses()) return effect;
+    if (Bulk()) {
+      effect.bulk = bulk;
+      effect.conditional = true;
+      effect.unprivileged_request = bulk.read_unprivileged || bulk.write_unprivileged;
+      return effect;
+    }
     effect.sequence = TransferSequence();
     effect.order = memory.order;
     effect.highest_address_first =
@@ -372,14 +379,26 @@ struct Operation {
                                memory.action == AtomicAction::kCompareExchange);
     return effect;
   }
+  // dst is the destination pointer, left the count and right the source
+  // pointer or fill data. Only a copy advances the third operand.
+  bool Bulk() const { return op == Op::kBulkTransfer; }
+  template <class Visit>
+  void ProgressRegisters(Visit visit) const {
+    visit(dst);
+    visit(left);
+    if (bulk.Copies()) visit(right);
+  }
   bool ReadsMemory() const {
+    if (Bulk()) return bulk.Copies();
     return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad;
   }
   bool NoDataResult() const {
     return op == Op::kStore || (op == Op::kAtomic && memory.discard_result);
   }
   bool ConditionalStore() const { return op == Op::kStore && memory.exclusive; }
-  bool WritesMemory() const { return op == Op::kStore || op == Op::kAtomic; }
+  bool WritesMemory() const {
+    return op == Op::kStore || op == Op::kAtomic || Bulk();
+  }
   bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
   unsigned bits;
   unsigned dst = 0, left = 0, right = 0, extra = 0;
@@ -418,6 +437,7 @@ struct Operation {
   // Memory bases and indices remain in the general register file.
   RegisterView data_view = RegisterView::kGeneral;
   RegisterView left_view = RegisterView::kGeneral;
+  ir::BulkTransfer bulk{};
   LanePermutation Permutation() const {
     using Order = LanePermutation::Order;
     switch (op) {
@@ -449,7 +469,7 @@ struct Operation {
            (AdjustsStack() && StackRegisterOffset());
   }
   bool ReadsAddressBase() const {
-    return op == Op::kSetStack || (AccessesMemory() && !memory.stack &&
+    return op == Op::kSetStack || (AccessesMemory() && !Bulk() && !memory.stack &&
                                    memory.mode != AddressMode::kLiteral);
   }
   // The CRC seed and result are 32-bit even when the data operand
@@ -490,7 +510,7 @@ struct Operation {
     return std::bit_cast<std::int64_t>(origin);
   }
   ir::MemorySequence TransferSequence() const {
-    if (!AccessesMemory()) return {};
+    if (!AccessesMemory() || Bulk()) return {};
     if (memory.layout != StructureLayout::kNone)
       return StructureSequence(memory.layout, bits, memory.bits,
                                register_count);
@@ -623,9 +643,10 @@ struct NativePhase {
       phase.calls = true;
       phase.memory.reads = phase.memory.writes = ir::Storage::kAny;
     } else {
-      phase.other = !abrupt && (LocalControl() || op.ExecutionHint() ||
-                                op.op == Op::kTaggedOffset ||
-                                op.flags || op.op == Op::kReadFlags);
+      phase.other = op.Bulk() ||
+                    (!abrupt && (LocalControl() || op.ExecutionHint() ||
+                                 op.op == Op::kTaggedOffset || op.flags ||
+                                 op.op == Op::kReadFlags));
       phase.prefetch = !abrupt && op.Prefetch();
       phase.memory = op.DirectMemory();
       phase.barrier = !abrupt && (op.Barrier() || op.op == Op::kClearExclusive);

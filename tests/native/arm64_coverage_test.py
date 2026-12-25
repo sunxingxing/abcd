@@ -283,6 +283,18 @@ class Coverage(unittest.TestCase):
                 with patch.dict(cases[-1], change), self.assertRaises(ValueError):
                     matrix.check_packed_lookup(rows)
 
+    def test_bulk_stage_evidence(self):
+        rows = {i: dict(features="FEAT_MOPS" if i < 108 else "FEAT_MOPS && FEAT_MTE",
+                        probes=[dict(test="native_memory_execution_test", oracle="callback",
+                                     disabled="requires_mops", word=i, executions=1)])
+                for i in range(120)}
+        matrix.check_bulk_transfers(rows)
+        with patch.dict(rows[119], probes=[]), self.assertRaises(ValueError):
+            matrix.check_bulk_transfers(rows)
+        for change in (dict(disabled=None), dict(word=0), dict(oracle="qemu")):
+            with patch.dict(rows[119]["probes"][0], change), self.assertRaises(ValueError):
+                matrix.check_bulk_transfers(rows)
+
     def test_ordered_pairs_require_both_orders_and_discard_forms(self):
         rows = {}
         for op in ("LDAP", "LDAPP", "STLP"):
