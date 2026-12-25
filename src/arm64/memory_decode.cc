@@ -116,7 +116,7 @@ using MemoryTable =
 native::Decoded DecodeMemory(
     Operation op, unsigned word, std::size_t pc, bool pair,
     native::MemoryOrder order = native::MemoryOrder::kPlain,
-    Features features = {}) {
+    const Features& features = {}) {
   using native::AddressMode;
   // For pairs only, opc=11 requests unprivileged access with the
   // same element width and displacement scale as opc=10.
@@ -233,7 +233,7 @@ native::Decoded DecodeMemory(
 
 }  // namespace
 native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
-                                  Features features) {
+                                  const Features& features) {
   using native::MemoryOrder;
   const auto form = MemoryTable::Classify(w);
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };

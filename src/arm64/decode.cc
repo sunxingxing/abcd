@@ -68,7 +68,7 @@ consteval auto RegisterTable() {
 
 // Keep the signing site relative to the function for ABI comparisons.
 // The loader resolves the runtime address independently of that identity.
-native::Decoded LinkOperation(std::size_t pc, Features features, bool key_b,
+native::Decoded LinkOperation(std::size_t pc, const Features& features, bool key_b,
                               bool sign, bool returns, native::LinkModifier modifier,
                               unsigned backwards = 0) {
   using enum native::PointerAction;
@@ -90,7 +90,7 @@ native::Decoded LinkOperation(std::size_t pc, Features features, bool key_b,
 }
 
 native::Decoded DecodePointerTransform(unsigned word, std::size_t pc,
-                                       Features features, bool generic) {
+                                       const Features& features, bool generic) {
   using enum native::PointerAction;
   const unsigned d = word & 31, n = (word >> 5) & 31, m = (word >> 16) & 31;
   const unsigned code = (word >> 10) & 63;
@@ -140,7 +140,7 @@ native::Decoded DecodePointerTransform(unsigned word, std::size_t pc,
 }
 
 native::Decoded DecodeRegisterData(unsigned word, Operation op, std::size_t pc,
-                                   Features features) {
+                                   const Features& features) {
   static constexpr auto forms = RegisterTable();
   const unsigned unary = (word >> 30) & 1;
   if (op.bits == 64 && (unary ? op.right == 1 : ((word >> 10) & 63) == 12))
@@ -206,6 +206,22 @@ enum class ControlForm {
   kYieldHint,
   kSendEvent,
   kSendLocalEvent,
+  kWaitEvent,
+  kWaitInterrupt,
+  kWaitEventTimed,
+  kWaitInterruptTimed,
+  kBranchTargetIdentification,
+  kClearBranchHistory,
+  kSharedUpdateHint,
+  kStorePriorityHint,
+  kStoreSharedHint,
+  kErrorSyncBarrier,
+  kGuardedStackBarrier,
+  kProfileSyncBarrier,
+  kTraceSyncBarrier,
+  kDataSyncBarrierNonXS,
+  kExceptionReturn,
+  kDebugRestore,
   kReadFlags,
   kWriteFlags,
   kInvertCarry,
@@ -234,6 +250,22 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0xffffffff, 0xd503203f, ControlForm::kYieldHint},
     {0xffffffff, 0xd503209f, ControlForm::kSendEvent},
     {0xffffffff, 0xd50320bf, ControlForm::kSendLocalEvent},
+    {0xffffffff, 0xd503205f, ControlForm::kWaitEvent},
+    {0xffffffff, 0xd503207f, ControlForm::kWaitInterrupt},
+    {0xffffffe0, 0xd5031000, ControlForm::kWaitEventTimed},
+    {0xffffffe0, 0xd5031020, ControlForm::kWaitInterruptTimed},
+    {0xffffff3f, 0xd503241f, ControlForm::kBranchTargetIdentification},
+    {0xffffffff, 0xd50322df, ControlForm::kClearBranchHistory},
+    {0xffffffdf, 0xd503265f, ControlForm::kSharedUpdateHint},
+    {0xffffffff, 0xd503269f, ControlForm::kStorePriorityHint},
+    {0xffffffdf, 0xd503261f, ControlForm::kStoreSharedHint},
+    {0xffffffff, 0xd503221f, ControlForm::kErrorSyncBarrier},
+    {0xffffffff, 0xd503227f, ControlForm::kGuardedStackBarrier},
+    {0xffffffff, 0xd503223f, ControlForm::kProfileSyncBarrier},
+    {0xffffffff, 0xd503225f, ControlForm::kTraceSyncBarrier},
+    {0xfffff3ff, 0xd503323f, ControlForm::kDataSyncBarrierNonXS},
+    {0xffffffff, 0xd69f03e0, ControlForm::kExceptionReturn},
+    {0xffffffff, 0xd6bf03e0, ControlForm::kDebugRestore},
     {0xffffffff, 0xd503229f, ControlForm::kConsumptionOfSpeculativeDataBarrier},
     {0xffffffff, 0xd50320df, ControlForm::kDataGatheringHint},
     {0xffffffe0, 0xd53b4200, ControlForm::kReadFlags},
@@ -250,7 +282,7 @@ constexpr unsigned ControlIndex(unsigned word) {
 using ControlTable =
     EncodingTable<kControlMask, kControlBits, ControlIndex, kControlPatterns>;
 
-native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
+native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& features) {
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
   Operation op{Op::kNop,      (w >> 31) ? 64u : 32u, w & 31,
                (w >> 5) & 31, (w >> 16) & 31,        (w >> 10) & 31};
@@ -271,6 +303,58 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
       return Operation{Op::kSendEvent, 64, kRegisters.zero};
     case ControlForm::kSendLocalEvent:
       return Operation{Op::kSendLocalEvent, 64, kRegisters.zero};
+    case ControlForm::kWaitEvent:
+      return Operation{Op::kWaitEvent, 64, kRegisters.zero};
+    case ControlForm::kWaitInterrupt:
+      return Operation{Op::kWaitInterrupt, 64, kRegisters.zero};
+    case ControlForm::kWaitEventTimed:
+      if (!features.wfxt) return fail("requires_wfxt");
+      return Operation{Op::kWaitEventTimed, 64, kRegisters.zero, w & 31};
+    case ControlForm::kWaitInterruptTimed:
+      if (!features.wfxt) return fail("requires_wfxt");
+      return Operation{Op::kWaitInterruptTimed, 64, kRegisters.zero, w & 31};
+    case ControlForm::kBranchTargetIdentification:
+      if (!features.bti) return fail("requires_bti");
+      op = Operation{Op::kBranchTargetIdentification, 64, kRegisters.zero};
+      op.value = (w >> 6) & 3;
+      return op;
+    case ControlForm::kClearBranchHistory:
+      if (!features.clrbhb) return fail("requires_clrbhb");
+      return Operation{Op::kClearBranchHistory, 64, kRegisters.zero};
+    case ControlForm::kSharedUpdateHint:
+      if (!features.cmh) return fail("requires_cmh");
+      op = Operation{Op::kSharedUpdateHint, 64, kRegisters.zero};
+      op.value = (w >> 5) & 1;
+      return op;
+    case ControlForm::kStorePriorityHint:
+      if (!features.cmh) return fail("requires_cmh");
+      return Operation{Op::kStorePriorityHint, 64, kRegisters.zero};
+    case ControlForm::kStoreSharedHint:
+      if (!features.prefetch_intent_read) return fail("requires_pcdphint");
+      op = Operation{Op::kStoreSharedHint, 64, kRegisters.zero};
+      op.value = (w >> 5) & 1;
+      return op;
+    case ControlForm::kErrorSyncBarrier:
+      if (!features.ras) return fail("requires_ras");
+      return Operation{Op::kErrorSyncBarrier, 64, kRegisters.zero};
+    case ControlForm::kGuardedStackBarrier:
+      if (!features.guarded_control_stack) return fail("requires_gcs");
+      return Operation{Op::kGuardedStackBarrier, 64, kRegisters.zero};
+    case ControlForm::kProfileSyncBarrier:
+      if (!features.spe) return fail("requires_spe");
+      return Operation{Op::kProfileSyncBarrier, 64, kRegisters.zero};
+    case ControlForm::kTraceSyncBarrier:
+      if (!features.trf) return fail("requires_trf");
+      return Operation{Op::kTraceSyncBarrier, 64, kRegisters.zero};
+    case ControlForm::kDataSyncBarrierNonXS:
+      if (!features.xs) return fail("requires_xs");
+      op = Operation{Op::kDataSyncBarrierNonXS, 64, kRegisters.zero};
+      op.value = (w >> 10) & 3;
+      return op;
+    case ControlForm::kExceptionReturn:
+      return Operation{Op::kExceptionReturn, 64, kRegisters.zero};
+    case ControlForm::kDebugRestore:
+      return Operation{Op::kDebugRestore, 64, kRegisters.zero};
     case ControlForm::kDataGatheringHint:
       return Operation{Op::kDataGatheringHint, 64, kRegisters.zero};
     case ControlForm::kReadFlags:
@@ -511,7 +595,7 @@ bool ClassifyStackArithmetic(Operation& op) {
   return true;
 }
 
-native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
+native::Decoded DecodeInteger(unsigned w, std::size_t pc, const Features& features,
                               IntegerForm encoding) {
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
   const unsigned bits = (w >> 31) ? 64 : 32;
@@ -804,7 +888,7 @@ void FoldRegisterInputs(Operation& op) {
 }
 
 native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
-                                  Features features, bool lift) {
+                                  const Features& features, bool lift) {
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
   if (pc % 4) return fail("unaligned_pc");
   if (ControlTable::Matches(w)) return DecodeControl(w, pc, features);
@@ -856,208 +940,101 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
 std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
   if (!profile.starts_with("arm64")) return std::nullopt;
   profile.remove_prefix(5);
-  enum : std::uint64_t {
-    kCssc = 1,
-    kFlagM = 2,
-    kFlagM2 = 4,
-    kLor = 8,
-    kRcpc = 16,
-    kRcpc2 = 32,
-    kLse = 64,
-    kSpeculationBarrier = 128,
-    kFp16 = 256,
-    kFrintts = 512,
-    kHbc = 1024,
-    kCrc = 2048,
-    kDotProduct = 4096,
-    kIntegerMatrix = 8192,
-    kRoundingDoubleMultiply = 16384,
-    kComplexArithmetic = 32768,
-    kJavascriptConversion = 65536,
-    kWideningFloatMultiply = 131072,
-    kPolynomialMultiply64 = 262144,
-    kCompareBranch = 524288,
-    kRangePrefetch = 1u << 20,
-    kPrefetchIntentRead = 1u << 21,
-    kRcpc3 = 1u << 22,
-    kLse128 = 1u << 23,
-    kLsui = 1u << 24,
-    kFprcvt = 1u << 25,
-    kLsfe = 1u << 26,
-    kLut = 1u << 27,
-    kFaminmax = 1u << 28,
-    kBf16 = 1u << 29,
-    kF16F32Dot = 1u << 30,
-    kF16Matrix = 1ull << 31,
-    kF16F32Matrix = 1ull << 32,
-    kMemoryTagging = 1ull << 33,
-    kSha3 = 1ull << 34,
-    kLscp = 1ull << 35,
-    kMops = 1ull << 36,
-    kTranslationHardening = 1ull << 37,
-    kDescriptor128 = 1ull << 38,
-    kPointerAuthentication = 1ull << 39,
-    kPointerAuthenticationLR = 1ull << 40,
-    kMemoryTagging2 = 1ull << 41,
-    kCheckedPointerArithmetic = 1ull << 42,
-    kLs64 = 1ull << 43,
-    kLs64V = 1ull << 44,
-    kLs64AccessData = 1ull << 45,
-    kGuardedControlStack = 1ull << 46,
-    kFp8 = 1ull << 47,
-    kFp8Dot2 = 1ull << 48,
-    kFp8Dot4 = 1ull << 49,
-    kFp8Fma = 1ull << 50,
-    kF8F16Mm = 1ull << 51,
-    kF8F32Mm = 1ull << 52,
-    kAes = 1ull << 53,
-    kSha1 = 1ull << 54,
-    kSha256 = 1ull << 55,
-    kSha512 = 1ull << 56,
-    kSm3 = 1ull << 57,
-    kSm4 = 1ull << 58
-  };
   struct Extension {
     std::string_view name;
-    std::uint64_t bits;
+    std::array<bool Features::*, 3> members;
   };
-  constexpr Extension extensions[] = {{"cssc", kCssc},
-                                      {"flagm", kFlagM},
-                                      {"flagm2", kFlagM | kFlagM2},
-                                      {"lor", kLor},
-                                      {"rcpc", kRcpc},
-                                      {"rcpc2", kRcpc | kRcpc2},
-                                      {"rcpc3", kRcpc | kRcpc2 | kRcpc3},
-                                      {"lse", kLse},
-                                      {"lse128", kLse | kLse128},
-                                      {"lsui", kLsui},
-                                      {"lsfe", kLsfe},
-                                      {"lut", kLut},
-                                      {"faminmax", kFaminmax},
-                                      {"bf16", kBf16},
-                                      {"f16f32dot", kF16F32Dot},
-                                      {"f16mm", kF16Matrix},
-                                      {"f16f32mm", kF16F32Matrix},
-                                      {"sb", kSpeculationBarrier},
-                                      {"fp16", kFp16},
-                                      {"frintts", kFrintts},
-                                      {"fprcvt", kFprcvt},
-                                      {"fp8", kFp8},
-                                      {"fp8dot2", kFp8Dot2},
-                                      {"fp8dot4", kFp8Dot4},
-                                      {"fp8fma", kFp8Fma},
-                                      {"f8f16mm", kF8F16Mm},
-                                      {"f8f32mm", kF8F32Mm},
-                                      {"hbc", kHbc},
-                                      {"cmpbr", kCompareBranch},
-                                      {"crc", kCrc},
-                                      {"dotprod", kDotProduct},
-                                      {"i8mm", kIntegerMatrix},
-                                      {"rdm", kRoundingDoubleMultiply},
-                                      {"fcma", kComplexArithmetic},
-                                      {"jscvt", kJavascriptConversion},
-                                      {"fp16fml", kWideningFloatMultiply},
-                                      {"pmull", kPolynomialMultiply64},
-                                      {"rprfm", kRangePrefetch},
-                                      {"mte", kMemoryTagging},
-                                      {"mte2", kMemoryTagging | kMemoryTagging2},
-                                      {"cpa", kCheckedPointerArithmetic},
-                                      {"gcs", kGuardedControlStack},
-                                      {"ls64", kLs64},
-                                      {"ls64-v", kLs64 | kLs64V},
-                                      {"ls64-accdata", kLs64 | kLs64V | kLs64AccessData},
-                                      {"aes", kAes},
-                                      {"sha1", kSha1},
-                                      {"sha256", kSha256},
-                                      {"sha512", kSha512},
-                                      {"sm3", kSm3},
-                                      {"sm4", kSm4},
-                                      {"sha3", kSha3},
-                                      {"lscp", kLscp},
-                                      {"mops", kMops},
-                                      {"the", kTranslationHardening},
-                                      {"d128", kDescriptor128},
-                                      {"pauth", kPointerAuthentication},
-                                      {"pauth-lr", kPointerAuthentication | kPointerAuthenticationLR},
-                                      {"pcdphint", kPrefetchIntentRead}};
-  std::uint64_t mask = 0;
+  static constexpr Extension extensions[]{
+      {"cssc", {&Features::cssc}},
+      {"flagm", {&Features::flagm}},
+      {"flagm2", {&Features::flagm, &Features::flagm2}},
+      {"lor", {&Features::lor}},
+      {"rcpc", {&Features::rcpc}},
+      {"rcpc2", {&Features::rcpc, &Features::rcpc2}},
+      {"rcpc3", {&Features::rcpc, &Features::rcpc2, &Features::rcpc3}},
+      {"lse", {&Features::lse}},
+      {"lse128", {&Features::lse, &Features::lse128}},
+      {"lsui", {&Features::lsui}},
+      {"lsfe", {&Features::lsfe}},
+      {"lut", {&Features::lut}},
+      {"faminmax", {&Features::faminmax}},
+      {"bf16", {&Features::bf16}},
+      {"f16f32dot", {&Features::f16f32dot}},
+      {"f16mm", {&Features::f16mm}},
+      {"f16f32mm", {&Features::f16f32mm}},
+      {"sb", {&Features::speculation_barrier}},
+      {"fp16", {&Features::fp16}},
+      {"frintts", {&Features::frintts}},
+      {"fprcvt", {&Features::fprcvt}},
+      {"fp8", {&Features::fp8}},
+      {"fp8dot2", {&Features::fp8dot2}},
+      {"fp8dot4", {&Features::fp8dot4}},
+      {"fp8fma", {&Features::fp8fma}},
+      {"f8f16mm", {&Features::f8f16mm}},
+      {"f8f32mm", {&Features::f8f32mm}},
+      {"hbc", {&Features::hbc}},
+      {"cmpbr", {&Features::compare_branch}},
+      {"crc", {&Features::crc}},
+      {"dotprod", {&Features::dot_product}},
+      {"i8mm", {&Features::integer_matrix}},
+      {"rdm", {&Features::rounding_double_multiply}},
+      {"fcma", {&Features::complex_arithmetic}},
+      {"jscvt", {&Features::javascript_conversion}},
+      {"fp16fml", {&Features::widening_float_multiply}},
+      {"pmull", {&Features::polynomial_multiply_64}},
+      {"rprfm", {&Features::range_prefetch}},
+      {"mte", {&Features::memory_tagging}},
+      {"mte2", {&Features::memory_tagging, &Features::memory_tagging2}},
+      {"cpa", {&Features::checked_pointer_arithmetic}},
+      {"gcs", {&Features::guarded_control_stack}},
+      {"ls64", {&Features::ls64}},
+      {"ls64-v", {&Features::ls64, &Features::ls64_v}},
+      {"ls64-accdata", {&Features::ls64, &Features::ls64_v, &Features::ls64_accdata}},
+      {"aes", {&Features::aes}},
+      {"sha1", {&Features::sha1}},
+      {"sha256", {&Features::sha256}},
+      {"sha512", {&Features::sha512}},
+      {"sm3", {&Features::sm3}},
+      {"sm4", {&Features::sm4}},
+      {"sha3", {&Features::sha3}},
+      {"lscp", {&Features::lscp}},
+      {"mops", {&Features::mops}},
+      {"the", {&Features::translation_hardening}},
+      {"d128", {&Features::descriptor128}},
+      {"pauth", {&Features::pointer_authentication}},
+      {"pauth-lr", {&Features::pointer_authentication, &Features::pointer_authentication_lr}},
+      {"pcdphint", {&Features::prefetch_intent_read}},
+      {"wfxt", {&Features::wfxt}},
+      {"xs", {&Features::xs}},
+      {"bti", {&Features::bti}},
+      {"clrbhb", {&Features::clrbhb}},
+      {"ras", {&Features::ras}},
+      {"spe", {&Features::spe}},
+      {"trf", {&Features::trf}},
+      {"cmh", {&Features::cmh}},
+  };
+  Features features{};
   while (!profile.empty()) {
     if (profile.front() != '+') return std::nullopt;
     profile.remove_prefix(1);
     const auto name = profile.substr(0, profile.find('+'));
-    std::uint64_t requested = 0;
-    for (const auto& extension : extensions)
-      if (extension.name == name) requested = extension.bits;
-    if (!requested || (mask & requested)) return std::nullopt;
-    mask |= requested;
+    bool matched = false;
+    for (const auto& extension : extensions) {
+      if (extension.name != name) continue;
+      for (auto member : extension.members) {
+        if (!member) break;
+        if (features.*member) return std::nullopt;
+        features.*member = true;
+      }
+      matched = true;
+      break;
+    }
+    if (!matched) return std::nullopt;
     profile.remove_prefix(name.size());
   }
-  return native::Decoder{
-      [](std::uint32_t word, std::size_t at, std::uint64_t bits) {
-        return DecodeInstruction(
-            word, at,
-            {.cssc = bool(bits & kCssc),
-             .flagm = bool(bits & kFlagM),
-             .flagm2 = bool(bits & kFlagM2),
-             .lor = bool(bits & kLor),
-             .rcpc = bool(bits & kRcpc),
-             .rcpc2 = bool(bits & kRcpc2),
-             .rcpc3 = bool(bits & kRcpc3),
-             .lse = bool(bits & kLse),
-             .lse128 = bool(bits & kLse128),
-             .lsui = bool(bits & kLsui),
-             .lsfe = bool(bits & kLsfe),
-             .lut = bool(bits & kLut),
-             .faminmax = bool(bits & kFaminmax),
-             .bf16 = bool(bits & kBf16),
-             .f16f32dot = bool(bits & kF16F32Dot),
-             .f16mm = bool(bits & kF16Matrix),
-             .f16f32mm = bool(bits & kF16F32Matrix),
-             .speculation_barrier = bool(bits & kSpeculationBarrier),
-             .fp16 = bool(bits & kFp16),
-             .frintts = bool(bits & kFrintts),
-             .fprcvt = bool(bits & kFprcvt),
-             .fp8 = bool(bits & kFp8),
-             .fp8dot2 = bool(bits & kFp8Dot2),
-             .fp8dot4 = bool(bits & kFp8Dot4),
-             .fp8fma = bool(bits & kFp8Fma),
-             .f8f16mm = bool(bits & kF8F16Mm),
-             .f8f32mm = bool(bits & kF8F32Mm),
-             .hbc = bool(bits & kHbc),
-             .compare_branch = bool(bits & kCompareBranch),
-             .crc = bool(bits & kCrc),
-             .dot_product = bool(bits & kDotProduct),
-             .integer_matrix = bool(bits & kIntegerMatrix),
-             .rounding_double_multiply = bool(bits & kRoundingDoubleMultiply),
-             .complex_arithmetic = bool(bits & kComplexArithmetic),
-             .javascript_conversion = bool(bits & kJavascriptConversion),
-             .widening_float_multiply = bool(bits & kWideningFloatMultiply),
-             .polynomial_multiply_64 = bool(bits & kPolynomialMultiply64),
-             .range_prefetch = bool(bits & kRangePrefetch),
-             .prefetch_intent_read = bool(bits & kPrefetchIntentRead),
-             .memory_tagging = bool(bits & kMemoryTagging),
-             .memory_tagging2 = bool(bits & kMemoryTagging2),
-             .checked_pointer_arithmetic = bool(bits & kCheckedPointerArithmetic),
-             .ls64 = bool(bits & kLs64),
-             .ls64_v = bool(bits & kLs64V),
-             .ls64_accdata = bool(bits & kLs64AccessData),
-             .guarded_control_stack = bool(bits & kGuardedControlStack),
-             .aes = bool(bits & kAes),
-             .sha1 = bool(bits & kSha1),
-             .sha256 = bool(bits & kSha256),
-             .sha512 = bool(bits & kSha512),
-             .sm3 = bool(bits & kSm3),
-             .sm4 = bool(bits & kSm4),
-             .sha3 = bool(bits & kSha3),
-             .lscp = bool(bits & kLscp),
-             .mops = bool(bits & kMops),
-             .translation_hardening = bool(bits & kTranslationHardening),
-             .descriptor128 = bool(bits & kDescriptor128),
-             .pointer_authentication = bool(bits & kPointerAuthentication),
-             .pointer_authentication_lr = bool(bits & kPointerAuthenticationLR)},
-            true);
-      },
-      mask};
+  return native::Decoder{[features](std::uint32_t word, std::size_t at) {
+    return DecodeInstruction(word, at, features, true);
+  }};
 }
 
 native::Decoded Decode(std::uint32_t w, std::size_t pc, Features features) {

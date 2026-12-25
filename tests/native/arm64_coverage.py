@@ -131,6 +131,8 @@ PROBES = {
     "pointer_controls.le": "native_call_execution_test",
     "site_link_controls.le": "native_call_execution_test",
     "modifier_controls.le": "native_call_execution_test",
+    "system_controls.le": "native_call_execution_test",
+    "plain_return.le": "native_call_execution_test",
     "eret_controls.le": "native_call_execution_test",
     "modifier.o.le": "native_call_execution_test",
     "guarded_controls.le": "native_memory_execution_test",
@@ -384,7 +386,7 @@ def link_probes(rows, patterns, directory):
             tags = obj in ("tags.o.le", "tags.o.be")
             block = obj in ("block.o.le", "block.o.be")
             guarded = obj in ("guarded.o.le", "guarded.o.be")
-            callback = (guarded or block or tags or pointer or checked or bulk or
+            callback = (obj=="system_controls.le" or guarded or block or tags or pointer or checked or bulk or
                         floating_atomic or ordered_pair or rcpc3 or
                         obj in ("lsui.o.le", "lsui.o.be"))
             accessible = obj in ("accessible.le", "accessible.be")
@@ -424,6 +426,9 @@ def link_probes(rows, patterns, directory):
                 require(rows[name]["features"]=="FEAT_PAuth_LR" and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "dual_modifier_control"
+            elif obj in ("system_controls.le","plain_return.le"):
+                require(name in SYSTEM_CONTROLS,(name,case))
+                case["scope"] = "host_callback" if callback else "exception_return_routing"
             elif obj == "eret_controls.le":
                 require(name in ("ERETAA_64E_branch_reg","ERETAB_64E_branch_reg") and
                         case["oracle"]=="integer_model", (name,case))
@@ -528,7 +533,12 @@ def link_probes(rows, patterns, directory):
                 require(rows[name]["features"] == "FEAT_BF16" and case["oracle"] == "qemu", case)
                 stages["negative"] = "native_arm64_test"
                 stages["effects"] = test
-            if accessible:
+            if obj=="system_controls.le":
+                stages["effects"] = "common_effects_test"
+                if case["disabled"] or name in ("ERET_64E_branch_reg","DRPS_64E_branch_reg",
+                                                "WFE_HI_hints","WFI_HI_hints"):
+                    stages["negative"] = test if case["disabled"] else "native_arm64_test"
+            elif accessible:
                 # Ordinary EL0 transfers cannot demonstrate LSUI permissions.
                 stages["effects"] = test
             elif sequence:
@@ -806,6 +816,49 @@ def check_prefetch(rows):
         require(len(observed)==2*count and all(("le",i) in observed and
                 observed["le",i]==observed.get(("be",i)) for i in range(count)),
                 ("prefetch operation inventory",name))
+
+
+SYSTEM_CONTROLS = {
+    "ERET_64E_branch_reg": (0xd69f03e0, None),
+    "DRPS_64E_branch_reg": (0xd6bf03e0, None),
+    "WFE_HI_hints": (0xd503205f, None),
+    "WFI_HI_hints": (0xd503207f, None),
+    "WFET_only_systeminstrswithreg": (0xd5031000, "wfxt"),
+    "WFIT_only_systeminstrswithreg": (0xd5031020, "wfxt"),
+    "BTI_HB_hints": (0xd503241f, "bti"),
+    "DSB_BOn_barriers": (0xd503323f, "xs"),
+    "SHUH_HI_hints": (0xd503265f, "cmh"),
+    "STSHH_HI_hints": (0xd503261f, "pcdphint"),
+    "STCPH_HI_hints": (0xd503269f, "cmh"),
+    "CLRBHB_HI_hints": (0xd50322df, "clrbhb"),
+    "ESB_HI_hints": (0xd503221f, "ras"),
+    "PSB_HC_hints": (0xd503223f, "spe"),
+    "TSB_HC_hints": (0xd503225f, "trf"),
+    "GCSB_HD_hints": (0xd503227f, "gcs"),
+}
+
+
+def check_system_controls(rows):
+    for name,(base,gate) in SYSTEM_CONTROLS.items():
+        require(name in rows and rows[name]["group"]=="system", name)
+        options = (0,)
+        if gate=="wfxt":
+            options = (0,1,31)
+        elif gate in ("xs","bti"):
+            options = tuple(i << (10 if gate=="xs" else 6) for i in range(4))
+        elif name.startswith(("SHUH_","STSHH_")):
+            options = (0,32)
+        expected = Counter((base|i,"callback") for i in options)
+        if name=="ERET_64E_branch_reg":
+            expected[base,"integer_model"] += 1
+        probes = rows[name].get("probes",[])
+        require(Counter((p["word"],p["oracle"]) for p in probes)==expected, name)
+        for p in probes:
+            model = p["oracle"]=="integer_model"
+            require(p["disabled"]==("requires_"+gate if gate else None)
+                    and p["scope"]==("exception_return_routing" if model else "host_callback")
+                    and p["executions"]==(2048 if model else 2) and p["byte_order"]=="le"
+                    and p["test"]=="native_call_execution_test", (name,p))
 
 
 def check_exception_returns(rows):
@@ -1339,6 +1392,7 @@ if __name__ == "__main__":
             check_mixed_conversions(rows)
             check_authenticated_branches(rows)
             check_prefetch(rows)
+            check_system_controls(rows)
             check_exception_returns(rows)
             check_register_link_sites(rows)
             check_link_operations(rows)

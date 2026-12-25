@@ -155,7 +155,7 @@ using VectorTable =
     EncodingTable<0x8e000000, 0x0e000000, VectorIndex, kVectorPatterns>;
 
 native::Decoded WidenFloatProduct(Operation op, bool subtract, bool upper,
-                                  std::size_t pc, Features features) {
+                                  std::size_t pc, const Features& features) {
   if (!features.widening_float_multiply)
     return native::Failure{pc, "requires_fp16fml"};
   op.op = subtract ? Op::kFloatMultiplySubtract : Op::kFloatMultiplyAdd;
@@ -167,7 +167,7 @@ native::Decoded WidenFloatProduct(Operation op, bool subtract, bool upper,
   return op;
 }
 
-native::Decoded BFloatProduct(unsigned word, std::size_t pc, Features features,
+native::Decoded BFloatProduct(unsigned word, std::size_t pc, const Features& features,
                               bool indexed) {
   if (!features.bf16) return native::Failure{pc, "requires_bf16"};
   Operation op{Op::kBFloatMultiplyAdd, 128, word & 31, (word >> 5) & 31,
@@ -189,7 +189,7 @@ native::Decoded BFloatProduct(unsigned word, std::size_t pc, Features features,
 // Advanced SIMD three-register, same-width operations. Normalize
 // destructive operands here, before either ABI checking or rendering.
 native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
-                                Features features) {
+                                const Features& features) {
   const unsigned width = (word & (1u << 30)) ? 128 : 64;
   const unsigned size = (word >> 22) & 3;
   const bool alternate = word & (1u << 29);
@@ -508,7 +508,7 @@ Operation GroupProduct(unsigned word, Op kind, unsigned input, bool indexed) {
 
 // Indexed products select a four-byte group, never an individual byte.
 // SUDOT keeps the operand order because only the right input is indexed.
-native::Decoded ByteProduct(unsigned word, std::size_t pc, Features features,
+native::Decoded ByteProduct(unsigned word, std::size_t pc, const Features& features,
                             bool indexed) {
   const bool u = word & (1u << 29);
   const bool matrix = !indexed && (word & (1u << 13));
@@ -530,7 +530,7 @@ native::Decoded ByteProduct(unsigned word, std::size_t pc, Features features,
 }
 
 native::Decoded RoundedProduct(Operation op, bool subtract, std::size_t pc,
-                               Features features) {
+                               const Features& features) {
   if (op.element_bits != 16 && op.element_bits != 32)
     return native::Failure{pc, "unknown_encoding"};
   if (!features.rounding_double_multiply)
@@ -542,7 +542,7 @@ native::Decoded RoundedProduct(Operation op, bool subtract, std::size_t pc,
 }
 
 native::Decoded ComplexOperation(unsigned word, std::size_t pc,
-                                 Features features, bool indexed) {
+                                 const Features& features, bool indexed) {
   const unsigned size = (word >> 22) & 3;
   const bool q = word & (1u << 30);
   const auto unknown = native::Failure{pc, "unknown_encoding"};
@@ -569,7 +569,7 @@ native::Decoded ComplexOperation(unsigned word, std::size_t pc,
   return op;
 }
 
-native::Decoded Float8Product(unsigned word, std::size_t pc, Features features,
+native::Decoded Float8Product(unsigned word, std::size_t pc, const Features& features,
                               VectorForm form, bool indexed) {
   const unsigned q = (word >> 30) & 1, size = (word >> 22) & 3;
   Operation op{Op::kFloat8MultiplyAdd, 128, word & 31, (word >> 5) & 31,
@@ -606,7 +606,7 @@ native::Decoded Float8Product(unsigned word, std::size_t pc, Features features,
 }
 
 native::Decoded IndexedProduct(unsigned word, std::size_t pc,
-                               Features features) {
+                               const Features& features) {
   const bool scalar = word & (1u << 28), q = word & (1u << 30);
   const bool u = word & (1u << 29);
   const unsigned size = (word >> 22) & 3, code = (word >> 12) & 15;
@@ -714,7 +714,7 @@ native::Decoded IndexedProduct(unsigned word, std::size_t pc,
 
 // Q selects a source half, destination half or vector width by form.
 native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form,
-                          Features features) {
+                          const Features& features) {
   const bool scalar = word & (1u << 28);
   const bool q = word & (1u << 30);
   const bool u = word & (1u << 29);
@@ -854,7 +854,7 @@ native::Decoded CrossLane(unsigned word, std::size_t pc, VectorForm form,
 // Expand the modified immediate once. Keep only the destination element
 // and its width, independent of the original encoding.
 static native::Decoded ModifiedImmediate(Operation op, unsigned word,
-                                         std::size_t pc, Features features) {
+                                         std::size_t pc, const Features& features) {
   const bool invert = word & (1u << 29), half = word & (1u << 11);
   const unsigned mode = (word >> 12) & 15;
   const unsigned imm = ((word >> 11) & 0xe0) | ((word >> 5) & 31);
@@ -890,7 +890,7 @@ static native::Decoded ModifiedImmediate(Operation op, unsigned word,
 }
 
 native::Decoded DecodeStructure(std::uint32_t w, std::size_t pc,
-                                Features features) {
+                                const Features& features) {
   using native::StructureLayout;
   const bool single = w & (1u << 24), post = w & (1u << 23),
              load = w & (1u << 22);
@@ -973,7 +973,7 @@ native::Decoded DecodeStructure(std::uint32_t w, std::size_t pc,
 }
 
 native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
-                             Features features) {
+                             const Features& features) {
   const auto unknown = native::Failure{pc, "unknown_encoding"};
   const bool q = w & (1u << 30), u = w & (1u << 29);
   const bool scalar = w & (1u << 28);

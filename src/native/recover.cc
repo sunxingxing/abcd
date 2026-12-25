@@ -11,7 +11,7 @@
 #include "discovery.h"
 
 namespace abcd::native {
-Decoded DecodeWord(artifact::Bytes code, std::size_t at, Decoder decode) {
+Decoded DecodeWord(artifact::Bytes code, std::size_t at, const Decoder& decode) {
   if (at > code.size() || code.size() - at < 4)
     return Failure{at, "instruction_extent", artifact::Stage::kControl};
   std::uint32_t word = 0;
@@ -163,7 +163,7 @@ std::vector<artifact::Function> DiscoverFunctions(
 }
 
 std::optional<Failure> DecodeFlow(
-    artifact::Bytes code, Decoder decode, Flow& flow, CodeBase base,
+    artifact::Bytes code, const Decoder& decode, Flow& flow, CodeBase base,
     std::span<const artifact::DirectCallFixup> fixups,
     std::span<const artifact::DataRange> embedded_data) {
   if (code.empty() || code.size() % 4)
@@ -198,7 +198,7 @@ std::optional<Failure> DecodeFlow(
 }
 
 template <bool StopAtCall, class Graph>
-std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
+std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& decode,
                                           FlowStorage<Graph>& flow,
                                           const CodeBase& base,
                                           std::size_t first,
@@ -323,12 +323,12 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
   return {};
 }
 template std::optional<Failure> detail::ExtendFlow(
-    artifact::Bytes, Decoder, FlowStorage<std::vector<Point>>&, const CodeBase&,
+    artifact::Bytes, const Decoder&, FlowStorage<std::vector<Point>>&, const CodeBase&,
     std::size_t, std::vector<std::size_t>*);
 template std::optional<Failure> detail::ExtendFlow(
-    artifact::Bytes, Decoder, FlowStorage<detail::DiscoveryGraph>&,
+    artifact::Bytes, const Decoder&, FlowStorage<detail::DiscoveryGraph>&,
     const CodeBase&, std::size_t, std::vector<std::size_t>*);
 template std::optional<Failure> detail::ExtendFlow<true>(
-    artifact::Bytes, Decoder, FlowStorage<detail::DiscoveryGraph>&,
+    artifact::Bytes, const Decoder&, FlowStorage<detail::DiscoveryGraph>&,
     const CodeBase&, std::size_t, std::vector<std::size_t>*);
 }  // namespace abcd::native

@@ -139,6 +139,33 @@ bool CheckCompletion() {
         effects.abrupt != ir::Completion::kImpossible)
       return false;
   }
+  for (auto control : {Op::kWaitEvent, Op::kWaitInterrupt, Op::kWaitEventTimed,
+                       Op::kWaitInterruptTimed, Op::kBranchTargetIdentification,
+                       Op::kExceptionReturn, Op::kDebugRestore}) {
+    op.op = control;
+    const auto effects = native::ProjectEffects(op);
+    const bool trap = control == Op::kDebugRestore;
+    const bool terminal = trap || control == Op::kExceptionReturn;
+    if ((native::LocalPath(control) == ir::NormalPath::kTerminal) != terminal ||
+        effects.abrupt != (trap ? ir::Completion::kAlwaysFault : ir::Completion::kMayFault) ||
+        !effects.Observable() || (!trap && !effects.Normal().other) ||
+        effects.BeforeAbrupt().other || op.AccessesMemory())
+      return false;
+  }
+  for (auto hint : {Op::kClearBranchHistory, Op::kSharedUpdateHint,
+                    Op::kStorePriorityHint, Op::kStoreSharedHint}) {
+    op.op = hint;
+    const auto effects = native::ProjectEffects(op);
+    if (!effects.Normal().other || effects.abrupt != ir::Completion::kImpossible ||
+        !op.PreservesRegisterFile()) return false;
+  }
+  for (auto barrier : {Op::kDataSyncBarrierNonXS, Op::kGuardedStackBarrier,
+                       Op::kProfileSyncBarrier, Op::kTraceSyncBarrier, Op::kErrorSyncBarrier}) {
+    op.op = barrier;
+    const auto effects = native::ProjectEffects(op);
+    if (!effects.Normal().barrier || effects.BeforeAbrupt().barrier ||
+        !op.PreservesRegisterFile() || op.AccessesMemory()) return false;
+  }
   for (auto hint : {Op::kYieldHint, Op::kSendEvent, Op::kSendLocalEvent}) {
     op.op = hint;
     const auto effects = native::ProjectEffects(op);

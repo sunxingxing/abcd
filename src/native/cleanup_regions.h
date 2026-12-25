@@ -17,7 +17,7 @@ struct LandingSite {
 
 template <class Resume>
 bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
-                         Decoder decoder, const Flow& normal,
+                         const Decoder& decoder, const Flow& normal,
                          std::span<const artifact::FrameRow> frames,
                          std::span<const LandingSite> sites, CleanupPlan& plan,
                          Resume resume) {

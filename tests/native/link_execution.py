@@ -9,6 +9,7 @@ import dual_modifier
 import exception_return
 import elf_cli as cli
 import pointer_execution
+import system_controls
 
 
 def sequences(pc):
@@ -266,6 +267,7 @@ def register_sites(compiler):
 def verify(compiler):
     register_sites(compiler)
     exception_returns(compiler)
+    system_controls.verify(compiler)
     for pc in (False, True):
         verify_sequences(compiler, pc)
     # Both paths must execute the authenticated return exactly once.
