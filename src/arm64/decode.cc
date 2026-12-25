@@ -661,16 +661,32 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
   if (pc % 4) return fail("unaligned_pc");
   if (ControlTable::Matches(w)) return DecodeControl(w, pc, features);
-  if (ImmediateEncodings::Matches(w))
-    return DecodeInteger(w, pc, features, ImmediateEncodings::Classify(w));
-  if (RegisterEncodings::Matches(w)) {
-    const auto form = RegisterEncodings::Classify(w);
+  if (ImmediateEncodings::Matches(w) || RegisterEncodings::Matches(w)) {
+    const auto form = ImmediateEncodings::Matches(w)
+                          ? ImmediateEncodings::Classify(w)
+                          : RegisterEncodings::Classify(w);
     auto decoded = DecodeInteger(w, pc, features, form);
-    if (lift && (form == IntegerForm::kAddShifted ||
-                 form == IntegerForm::kLogicalShifted ||
-                 form == IntegerForm::kProduct ||
-                 form == IntegerForm::kRegisterData)) {
-      if (auto* op = std::get_if<Operation>(&decoded)) FoldRegisterInputs(*op);
+    auto* op = std::get_if<Operation>(&decoded);
+    if (!lift || !op) return decoded;
+    // A discarded integer result cannot make its operands live. Check
+    // effects after decoding SP roles, feature gates and all flag writes.
+    // Keep the physical word so branch targets and offsets stay stable.
+    if (op->dst == kRegisters.zero && !op->AdjustsStack() &&
+        !native::ProjectEffects(*op).Observable())
+      return Operation{Op::kNop, op->bits, kRegisters.zero};
+    if (form == IntegerForm::kAddShifted || form == IntegerForm::kLogicalShifted ||
+        form == IntegerForm::kProduct || form == IntegerForm::kRegisterData)
+      FoldRegisterInputs(*op);
+    // A W-register write clears the upper word. Only a full-width copy
+    // preserves the register and its incoming ABI and address proofs.
+    if (op->bits == 64 && !op->flags && !op->distance &&
+        ((op->op == Op::kOr && !op->immediate && op->left == kRegisters.zero &&
+          op->right == op->dst) ||
+         ((op->op == Op::kAdd || op->op == Op::kSub) && op->immediate &&
+          !op->value && op->left == op->dst))) {
+      Operation identity{Op::kNop, 64, op->dst};
+      identity.identity_write = true;
+      return identity;
     }
     return decoded;
   }

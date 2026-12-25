@@ -1434,7 +1434,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   bool pure = convention.result < roles.size && tails.size() == flow.calls.size();
   bool returns = false;
   auto tail = tails.begin();
-  bool replaces_result = false;
+  bool replaces_result = false, identity_result = false;
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
@@ -1468,7 +1468,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       returns = true;
       continue;
     }
-    if (op.op == Op::kNop || op.op == Op::kBranch) continue;
+    if (op.op == Op::kNop) {
+      identity_result |= op.identity_write && op.dst == convention.result;
+      continue;
+    }
+    if (op.op == Op::kBranch) continue;
     if (Branch(op.op)) {
       const auto inputs = PredicateInputs(op);
       if (!inputs.count) {
@@ -1507,7 +1511,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
                                    roles, std::nullopt)
                         .BindJoins(candidates, trace_tails ? tails : tails.first(0));
-  if (pure && (written || !tails.empty()) && returns &&
+  if (pure && (written || identity_result || !tails.empty()) && returns &&
       !(facts.inputs & ~convention.inputs)) {
     facts.result_register = convention.result;
     const auto widths = TraceResult(flow, convention.result, roles, tails, plan.bindings);
@@ -1551,13 +1555,16 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
     }
   };
-  bool pure = true;
+  bool pure = true, identity_result = false;
   unsigned result_bits = 0;
   std::uint64_t demand = UINT64_MAX;
   for (auto i = graph.size() - 1; i-- > 0;) {
     if (!graph[i].operation || graph[i].leader) return {};
     const auto& op = *graph[i].operation;
-    if (op.op == Op::kNop) continue;
+    if (op.op == Op::kNop) {
+      identity_result |= op.identity_write && op.dst == convention.result;
+      continue;
+    }
     const auto inputs = LocalInputs(op, roles);
     if (!inputs) {
       if (Branch(op.op) || op.op == Op::kReturn) return {};
@@ -1598,6 +1605,15 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     }
   }
   bind_run();
+  // Preserve explicit pass-through evidence without inferring a return
+  // value from a bare RET or from a discarded computation.
+  if (pure && !result_bits && identity_result && convention.result < roles.size) {
+    const auto bit = std::uint32_t{1} << convention.result;
+    if (convention.inputs & bit) {
+      result.result_storage_bits = 64;
+      result.interface_facts = {bit, bit, convention.result, 64};
+    }
+  }
   if (pure && result_bits && !(read & ~convention.inputs))
     result.interface_facts = {read, wide, convention.result, result_bits};
   return result;
