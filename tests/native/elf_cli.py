@@ -1290,6 +1290,27 @@ def compare_integer_execution():
     }
     forms.extend(bounded)
     widths.update(bounded)
+    # Either operand can determine a min/max result. Adjacent bounds
+    # still need the argument, as do W definitions consumed by wider X ops.
+    for reg,bits,suffix in (("w",32,"u"),("x",64,"ull")):
+        sign = 1 << (bits - 1)
+        for op,limit in (("umin",0),("umax",2*sign-1),("smin",sign),("smax",sign-1)):
+            for a,b in ((0,1),(1,0)):
+                body = f"mov {reg}0,#{limit}\n{op} {reg}0,{reg}{a},{reg}{b}"
+                forms.append(body)
+                constants[body] = f"{limit}{suffix}"
+                widths[body] = ([],bits)
+            near = limit + (1 if op.endswith("min") else -1)
+            body = f"mov {reg}0,#{near}\n{op} {reg}0,{reg}1,{reg}0"
+            forms.append(body)
+            widths[body] = ([(1,bits)],bits)
+    body = "mov w0,#-1\numax x0,x0,x1"
+    forms.append(body)
+    widths[body] = ([(1,64)],64)
+    body = "cbz w1,1f\nmov x0,#-1\nb 2f\n1: mov x0,#-1\n2: umax x0,x0,x1"
+    forms.append(body)
+    constants[body] = "18446744073709551615ull"
+    widths[body] = ([],64)
     flag_start = len(forms)
     forms.extend(["cfinv", "cfinv\nadc x0,x0,x1", "setf8 w0", "setf16 w1",
                   "setf8 wzr", "setf16 wzr", "rmif xzr,#63,#15",
@@ -1314,6 +1335,7 @@ def compare_integer_execution():
     data = [(0x8000000000000000, 0xffffffffffffffff), (0x80000000, 0xffffffff), (0x7fffffff, 1), (0x7fffffffffffffff, 1), (0xffffffffffffffff, 0),
             (0x8000000000000000, 1), (0x80000000, 1), (0, 0), (1, 0xffffffffffffffff), (0x7fffffff, 0x80000000),
             (0x8000000000000000, 0x7fffffffffffffff),
+            (0, 0x7fffffff), (1, 0x8000000000000000),
             (0x0123456789abcdef, 0xfedcba9876543210)]
     hbc_start = len(forms)
     conditions = "eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv".split()
