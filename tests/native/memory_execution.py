@@ -17,6 +17,7 @@ import bulk_execution
 import checked_execution
 import floating_atomics
 import unprivileged_transfers
+import ordered_transfers
 
 
 def rcpc3():
@@ -27,11 +28,16 @@ def rcpc3():
         for width in (4, 8):
             word = (0x99c00860 if load else 0x99800860) + ((width == 8) << 30)
             delta = width if load else -width
-            cases.append((word, load, width, "scalar", 0 if load else delta, delta))
+            for rt in (0,31):
+                cases.append((word | rt, load, width, "scalar", 0 if load else delta, delta))
             for wb in (False,True):
                 pair = (0x99410860 if load else 0x99010860) + ((width == 8) << 30)
-                cases.append((pair | ((not wb) << 12), load, width, "pair",
-                              0 if load or not wb else delta*2, delta*2 if wb else 0))
+                for first,second in ((0,1),(31,1),(0,31),(31,31)):
+                    if load and first == second:
+                        continue
+                    word = pair | ((not wb) << 12) | first | (second << 16)
+                    cases.append((word, load, width, "pair",
+                                  0 if load or not wb else delta*2, delta*2 if wb else 0))
         for lane in (0,1):
             cases.append((0x0d018460 | (load << 22) | (lane << 30), load, 8, "lane", 0, 0))
         for width,word in zip((1,2,4,8,16),
@@ -68,18 +74,18 @@ def ordered_checks(feature, prior, cases):
         assert [r["symbol"] for r in rows]==[f"ordered{i}" for i in range(len(cases))]
         code = Path(__file__).with_name("memory_state.inc").read_text()
         checks = []
-        code += '\n#include "abcd/native/vector.h"\n'
+        code += '\n#include "abcd/native/vector.h"\n' + ordered_transfers.CHECK
         for row,(word,load,width,kind,offset,delta) in zip(rows,cases):
             text = (cli.root/(feature+"-ordered-"+order)/row["source"]).read_text()
             callback = "load" if load else "store"
             if kind=="pair":
                 callback += "_pair"
             discard = 0
-            if feature == "lscp":
-                discard = int((word & 31)==31) + 2*int(((word >> 16) & 31)==31)
+            if kind in ("scalar", "pair"):
+                discard = int((word & 31)==31) + 2*int(kind=="pair" and ((word >> 16) & 31)==31)
             if not load:
                 callback += "_release"
-            elif discard:
+            elif feature == "lscp" and discard:
                 callback += "_combined"
             elif feature == "lscp" and not word & (1<<13):
                 callback += "_acquire"
@@ -90,6 +96,7 @@ def ordered_checks(feature, prior, cases):
             assert text.count(f"s.{callback}_{order}<{8*width}>(")==1, text
             code += "\n"+text
             lane = word >> 30 if kind=="lane" else -1
+            checks.append(f"compare_data({row['id']});")
             checks.append(f"check({row['id']},{int(load)},{width},{int(kind=='vector')},"
                           f"{offset},{delta},{int(kind=='pair')},{lane},{discard});")
         code += r"""
@@ -141,9 +148,11 @@ int main() {
         cli.call("ccache",sys.argv[2],"-std=c++20","-I",str(Path(__file__).resolve().parents[2]/"include"),
                  "-c",feature+".cc","-o","ordered.o")
         cli.call(sys.argv[2],"ordered.o","-o","ordered")
-        cli.call(cli.root/"ordered")
-        if feature == "lscp":
-            cli.record_differential(feature+".o", rows, off, 2, oracle="callback")
+        subprocess.run([cli.root/"ordered"], cwd=cli.root,
+                       input=ordered_transfers.samples(cases, order), check=True)
+        cli.record_differential(feature+".o", rows, off, 2, oracle="callback")
+        cli.record_differential(feature+".o", rows, off, 16, oracle="integer_model",
+                                evidence_name=feature+"_data")
     print(feature, "host checks:",len(cases),"per byte order")
 
 

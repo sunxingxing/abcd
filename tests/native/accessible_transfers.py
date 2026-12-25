@@ -21,6 +21,64 @@ def ordinary(asm):
     return name + " " + operands
 
 
+def access_table():
+    # EL0..EL3 rows indexed by effective NV bits and EL0 host state.
+    # Bit n selects privileged permissions for context n.
+    table = (0x00, 0x88, 0x0f, 0xff)
+    return bytes((table[level] if override != 3 else (0, 255, 255, 255)[level]) >> context & 1
+                 for override in range(4) for level in range(4) for context in range(8))
+
+
+def data_model(asm, values, reserved, big):
+    # Work on bytes in increasing address order. Unlike the C++ runtime this
+    # reference consumes the assembly operands, never its callback arguments.
+    op, args = asm.split(" ", 1)
+    result = list(values)
+    order = "big" if big else "little"
+    memory = bytearray().join(x.to_bytes(8, order) for x in values[8:])
+    if op.startswith(("ldtp", "sttp", "ldtnp", "sttnp")):
+        start = 0 if "[x3]," in args else 32
+        reg = 4 if args.startswith("q") else 0
+        count = 4 if reg else 2
+        for i in range(count):
+            pos = start + 8*i
+            if op.startswith("ld"):
+                result[reg+i] = int.from_bytes(memory[pos:pos+8], order)
+            else:
+                memory[pos:pos+8] = values[reg+i].to_bytes(8, order)
+        if args.endswith("!") or "[x3]," in args:
+            result[3] += 32
+    elif op.startswith("cas"):
+        count = 2 if op.startswith("casp") else 1
+        result[:count] = values[8:8+count]
+        if values[:count] == result[:count]:
+            result[8:8+count] = values[2:2+count]
+        return tuple(result)
+    else:
+        size = 4 if "w0," in args else 8
+        old = int.from_bytes(memory[:size], order)
+        if op.startswith("st"):
+            assert op.endswith("txr")
+            result[2] = int(not reserved)
+            new = values[0] if reserved else old
+        else:
+            result[0] = old
+            if op.endswith("txr"):
+                new = old
+            elif op.startswith("ldtadd"):
+                new = old + values[1]
+            elif op.startswith("ldtclr"):
+                new = old & ~values[1]
+            elif op.startswith("ldtset"):
+                new = old | values[1]
+            else:
+                assert op.startswith("swpt")
+                new = values[1]
+        memory[:size] = (new % (1 << (8*size))).to_bytes(size, order)
+    result[8:] = struct.unpack((">" if big else "<")+"8Q", memory)
+    return tuple(result)
+
+
 def guest(cases, big):
     # Each fixture occupies 16 words. The first half holds X0-X3 and Q0-Q1,
     # the second half is a private, aligned memory window. Keep an independent
@@ -67,11 +125,16 @@ def guest(cases, big):
 
 
 STATE = r"""
+#ifdef NDEBUG
+#error LSUI differential checks require assertions
+#endif
 #include <cassert>
 #include <cstdio>
 #include <cstdint>
 #include <array>
 #include "abcd/native/vector.h"
+#include "abcd/arm64/access_context.h"
+using namespace abcd::arm64;
 using u64 = unsigned long long;
 using u32 = std::uint32_t;
 using Pair = std::array<u64,2>;
@@ -81,6 +144,16 @@ struct RegisterState {
     std::array<Pair,32> vectors{};
     u64 memory[8];
     bool reserved;
+    AccessContext context{};
+    bool privileged_only=false;
+    unsigned requests=0;
+    struct Denied {};
+    void authorize() {
+        ++requests;
+        assert(requests==1);
+        const auto selected=context.ResolveDataPrivilege(true);
+        if ((selected==DataPrivilege::kPrivileged)!=privileged_only) throw Denied{};
+    }
     Pair lanes(Pair p) const { return big ? Pair{p[1],p[0]} : p; }
     template<unsigned bits> auto read(u64 a) {
         assert(a%8==0 && a+bits/8<=64);
@@ -141,11 +214,13 @@ def verify(compiler, order, cases, rows, off, sources):
             # The final two arguments are access descriptors, already checked
             # by the independent callback and fault tests.
             code += (f"template<unsigned bits> auto {name}_{order}(u64 a,AtomicAction op,"
-                     "u64 x,u64 v,bool,bool){ return modify<bits>(a,op,x,v); }\n")
-        code += f"template<unsigned bits> auto {name}_{order}(u64 a,{params}bool,bool){{{body}}}\n"
+                     "u64 x,u64 v,bool,bool){ authorize(); return modify<bits>(a,op,x,v); }\n")
+        code += f"template<unsigned bits> auto {name}_{order}(u64 a,{params}bool,bool){{authorize(); {body}}}\n"
     code += "};\n" + "\n".join(sources)
     code += "\nint main(){ using F=void(*)(RegisterState&); F runs[]={" + ",".join(
         row["id"] for row in rows) + r"""};
+    unsigned char expected_privilege[128];
+    assert(std::fread(expected_privilege,1,128,stdin)==128);
     for(auto run:runs) for(int i=0;i<4;++i) {
         u64 v[16];
         assert(std::fread(v,8,16,stdin)==16);
@@ -153,8 +228,24 @@ def verify(compiler, order, cases, rows, off, sources):
         s.vectors[0]=s.lanes({v[4],v[5]}); s.vectors[1]=s.lanes({v[6],v[7]});
         for(unsigned j=0;j<8;++j) s.memory[j]=v[8+j];
         s.reserved=i&1;
+        u64 expected[16];
+        assert(std::fread(expected,8,16,stdin)==16);
+        for(unsigned j=0;j<128;++j) for(bool privileged:{false,true}) {
+            auto trial=s;
+            trial.context={ExceptionLevel((j>>3)&3),std::uint8_t(j&3),bool(j&4),
+                           bool(j&32),bool(j&64)};
+            trial.privileged_only=privileged;
+            const bool allowed=expected_privilege[j]==privileged;
+            try { run(trial); assert(allowed); }
+            catch(RegisterState::Denied&) { assert(!allowed); }
+            const auto* ref=allowed ? expected : v;
+            assert(trial.requests==1 && trial.x0==ref[0] && trial.x1==ref[1] &&
+                   trial.x2==ref[2] && trial.x3==ref[3] && trial.x4==0);
+            for(unsigned k=0;k<4;++k) assert(trial.lanes(trial.vectors[k/2])[k%2]==ref[4+k]);
+            for(unsigned k=0;k<8;++k) assert(trial.memory[k]==ref[k+8]);
+        }
         run(s);
-        assert(s.x4==0);
+        assert(s.requests==1 && s.x4==0);
         v[0]=s.x0; v[1]=s.x1; v[2]=s.x2; v[3]=s.x3;
         for(unsigned j=0;j<4;++j) v[4+j]=s.lanes(s.vectors[j/2])[j%2];
         for(unsigned j=0;j<8;++j) v[8+j]=s.memory[j];
@@ -166,9 +257,16 @@ def verify(compiler, order, cases, rows, off, sources):
     cli.call("ccache", compiler, "-std=c++20", "-I", str(Path(__file__).resolve().parents[2]/"include"),
              "-c", "accessible.cc", "-o", "accessible.o")
     cli.call(compiler, "accessible.o", "-o", "accessible")
-    data = b"".join(struct.pack("=16Q", *values) for values in fixtures)
+    data = bytearray(access_table())
+    for i, values in enumerate(fixtures):
+        asm = cases[i//4][1]
+        model = data_model(asm, values, i & 1, big)
+        assert model == expected[i], (order, asm, i%4, model, expected[i])
+        data.extend(struct.pack("=32Q", *values, *model))
     actual = subprocess.check_output([cli.root/"accessible"], cwd=cli.root, input=data)
-    assert len(actual) == len(data)
+    assert len(actual) == 128*len(fixtures)
     for i, got in enumerate(struct.iter_unpack("=16Q", actual)):
         assert got == expected[i], (order, cases[i//4][1], i%4, got, expected[i])
     cli.record_differential("lsui.o", rows, off, 4, oracle="qemu_sequence", evidence_name="accessible")
+    cli.record_differential("lsui.o", rows, off, 1024, oracle="integer_model",
+                            evidence_name="privilege")

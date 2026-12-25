@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "abcd/abi/aapcs64.h"
+#include "abcd/arm64/access_context.h"
 #include "abcd/arm64/decode.h"
 #include "abcd/arm64/tagged_address.h"
 #include "abcd/elf/image.h"
@@ -27,6 +28,23 @@ void Check(bool condition, int line) {
   }
 }
 #define CHECK(test) Check((test), __LINE__)
+
+void TestAccessPrivilege() {
+  using arm64::DataPrivilege;
+  using arm64::ExceptionLevel;
+  arm64::AccessContext context{ExceptionLevel::kEL1, 0, false, true, false};
+  CHECK(context.ResolveDataPrivilege(false) == DataPrivilege::kPrivileged);
+  CHECK(context.ResolveDataPrivilege(true) == DataPrivilege::kUnprivileged);
+  context.pstate_uao = true;
+  CHECK(context.ResolveDataPrivilege(true) == DataPrivilege::kPrivileged);
+  context.level = ExceptionLevel::kEL0;
+  CHECK(context.ResolveDataPrivilege(false) == DataPrivilege::kUnprivileged);
+  CHECK(context.ResolveDataPrivilege(true) == DataPrivilege::kUnprivileged);
+  context = {ExceptionLevel::kEL2, 0, true, false, false};
+  CHECK(context.ResolveDataPrivilege(true) == DataPrivilege::kUnprivileged);
+  context.el0_in_host = false;
+  CHECK(context.ResolveDataPrivilege(true) == DataPrivilege::kPrivileged);
+}
 
 void TestGuardedStores() {
   const auto decode = *arm64::SelectDecoder("arm64+gcs");
@@ -2773,6 +2791,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestAccessPrivilege();
   TestGuardedStores();
   TestAuthenticatedBranches();
   TestAtomicBlocks();
