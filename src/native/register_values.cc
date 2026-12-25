@@ -1454,6 +1454,37 @@ struct ResultWidths {
   std::uint32_t inputs = 0, wide_inputs = 0, demanded = 0;
 };
 
+// A variable shift of the result register needs its count only if some
+// observable data bit can be one. Carry that obligation back through the
+// same block, using the existing inverse bit masks. Counts are always narrow.
+// Never combine obligations from distinct incoming control paths.
+struct ShiftCounts {
+  std::uint32_t pending = 0;
+
+  bool Defer(const Operation& op, unsigned index, unsigned result,
+             std::uint32_t source) {
+    if (index != 1 || op.left != result ||
+        (op.op != Op::kLsl && op.op != Op::kLsr && op.op != Op::kAsr &&
+         op.op != Op::kRor))
+      return false;
+    pending |= source;
+    return true;
+  }
+
+  void Resolve(const Operation& op, std::uint64_t output, std::uint64_t input,
+               bool external, std::uint32_t& demanded) {
+    if (!pending) return;
+    // Inverse dependencies tell us which inputs can change a bit, not
+    // whether it is a constant one. Check the all-zero image as well.
+    if (external || (ScalarTransfer::Evaluate(op, 0, 0) & output)) {
+      demanded |= pending;
+      pending = 0;
+    } else if (!input) {
+      pending = 0;
+    }
+  }
+};
+
 ResultWidths TraceResult(const Flow& flow, unsigned result,
                          const RegisterRoles& roles,
                          std::span<const ScalarCall> tails,
@@ -1516,7 +1547,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     for (Id id = 0; id < states.size(); ++id)
       if (states[id].last != absent) schedule(id);
   };
-  auto transfer = [&](Id i, Demand after) {
+  auto transfer = [&](Id i, Demand after, ShiftCounts& counts) {
     if (!bindings.empty() && bindings[i].dead) return after;
     const auto& op = *graph[i].operation;
     auto before = after;
@@ -1540,6 +1571,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
         if (after.returned) widths.output = std::max(widths.output, unsigned(op.bits));
         before = {};
       }
+      bool external = false;
       for (unsigned j = 0; j < inputs.count; ++j) {
         const auto reg = inputs.inputs[j];
         if (reg == roles.zero) continue;
@@ -1552,21 +1584,29 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
           before.read = true;
           before.bits |= bits;
         } else {
-          widths.inputs |= std::uint32_t{1} << reg;
-          if (bits) widths.demanded |= std::uint32_t{1} << reg;
-          if (bits > UINT32_MAX) widths.wide_inputs |= std::uint32_t{1} << reg;
+          const auto source = std::uint32_t{1} << reg;
+          widths.inputs |= source;
+          if (bits && !counts.Defer(op, j, result, source)) {
+            widths.demanded |= source;
+            external = true;
+          }
+          if (bits > UINT32_MAX) widths.wide_inputs |= source;
         }
       }
+      if (!branch)
+        counts.Resolve(op, after.bits, before.bits, external, widths.demanded);
     }
     return before;
   };
   auto expand = [&](Id block, const auto& offer) {
     const auto& state = states[block];
     Demand before{state.bits, state.read, state.returned};
+    ShiftCounts counts;
     for (Id i = state.last;; --i) {
-      before = transfer(i, before);
+      before = transfer(i, before, counts);
       if (!i || graph[i].leader) break;
     }
+    widths.demanded |= counts.pending;
     if (!block) {
       if (before.returned) widths.output = 64;
       if (before.read) widths.input = before.bits > UINT32_MAX ? 64 : 32;
@@ -1736,6 +1776,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   bool pure = true, identity_result = false;
   unsigned result_bits = 0;
   std::uint64_t demand = UINT64_MAX;
+  ShiftCounts counts;
   for (auto i = graph.size() - 1; i-- > 0;) {
     if (!graph[i].operation || graph[i].leader) return {};
     const auto& op = *graph[i].operation;
@@ -1767,6 +1808,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     if (inputs->reads_flags || op.dst != convention.result) pure = false;
     if (!result_bits) result_bits = op.bits;
     const auto output = demand;
+    bool external = false;
     demand = 0;
     overwritten |= bit;
     read &= ~bit;
@@ -1779,11 +1821,18 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       read |= source;
       if (!pure) continue;
       const auto required = ScalarTransfer::RequiredBits(op, j, output);
-      if (required) demanded |= source;
-      if (reg == convention.result) demand |= required;
+      if (reg == convention.result) {
+        demand |= required;
+        if (required) demanded |= source;
+      } else if (required && !counts.Defer(op, j, convention.result, source)) {
+        demanded |= source;
+        external = true;
+      }
       if (required > UINT32_MAX) wide |= source;
     }
+    if (pure) counts.Resolve(op, output, demand, external, demanded);
   }
+  demanded |= counts.pending;
   bind_run(pure && result_bits && !demanded);
   // Preserve explicit pass-through evidence without inferring a return
   // value from a bare RET or from a discarded computation.

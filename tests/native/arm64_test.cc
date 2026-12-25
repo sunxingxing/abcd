@@ -1351,6 +1351,48 @@ void TestScalarBitDemand() {
   }
 }
 
+void TestVariableShiftDemand() {
+  // Push a single set bit through every possible register shift. If it
+  // cannot reach the observation, the count is irrelevant. Keep the count
+  // conservatively whenever a one can reach it (including sign fill).
+  for (unsigned bits : {32u, 64u}) {
+    std::array<native::Point, 4> graph{};
+    auto& data = graph[0].operation.emplace(Op::kConstant, bits, 0);
+    auto& shift = graph[1].operation.emplace(Op::kLsl, bits, 0, 0, 1);
+    auto& mask = graph[2].operation.emplace(Op::kAnd, bits, 0, 0);
+    mask.immediate = true;
+    graph[3].operation.emplace(Op::kReturn, 64);
+    for (auto kind : {Op::kLsl, Op::kLsr, Op::kAsr, Op::kRor}) {
+      shift.op = kind;
+      for (unsigned source = 0; source < bits; ++source) {
+        data.value = std::uint64_t{1} << source;
+        std::uint64_t possible = 0;
+        for (unsigned n = 0; n < bits; ++n) {
+          if (kind == Op::kLsl)
+            possible |= data.value << n;
+          else if (kind == Op::kRor)
+            possible |= std::uint64_t{1} << ((source + bits - n) % bits);
+          else if (kind == Op::kAsr && source + 1 == bits)
+            possible |= UINT64_MAX << (source - n);
+          else
+            possible |= data.value >> n;
+        }
+        for (unsigned bit = 0; bit < bits; ++bit) {
+          mask.value = std::uint64_t{1} << bit;
+          const auto plan = native::PlanScalarLocals(
+              graph, arm64::kRegisters, abi::Aapcs64::scalar);
+          const bool reaches = possible & mask.value;
+          CHECK(plan.interface_facts.result_bits == bits);
+          CHECK(plan.interface_facts.inputs == (reaches ? 2u : 0u));
+          CHECK(!plan.interface_facts.wide_inputs);
+          CHECK(plan.constant_result.has_value() == !reaches);
+          if (!reaches) CHECK(*plan.constant_result == 0);
+        }
+      }
+    }
+  }
+}
+
 void TestLiveScalarRequirements() {
   native::Flow flow;
   flow.graph.resize(5);
@@ -3229,6 +3271,7 @@ int main() {
   TestScalarRuns();
   TestScalarInterface();
   TestScalarBitDemand();
+  TestVariableShiftDemand();
   TestLiveScalarRequirements();
   TestScalarTailContract();
   TestJoinedBindings();
