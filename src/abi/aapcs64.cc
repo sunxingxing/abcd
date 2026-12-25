@@ -434,7 +434,14 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       }
     }
   }
-  if (op.ConditionalStore()) {
+  if (op.Bulk()) {
+    // No dynamic write can certify or preserve a private save slot.
+    std::string_view failure;
+    op.ProgressRegisters([&](unsigned id) {
+      if (failure.empty()) failure = write(id, 0, false);
+    });
+    if (!failure.empty()) return failure;
+  } else if (op.ConditionalStore()) {
     if (auto error = write(access.status, 0, false); !error.empty())
       return error;
   } else if (!op.NoDataResult() && !op.AdjustsStack()) {

@@ -876,6 +876,11 @@ class RegisterValues {
                 : AddressValue(op, ReadValue(block, stack_pointer), block);
       }
     }
+    if (op.Bulk()) {
+      op.ProgressRegisters(forget);
+      if (op.flags) forget(flags);
+      return;
+    }
     if (op.PreservesRegisterFile() || op.AdjustsStack()) return;
     if (op.memory.Writeback() && !op.memory.stack && tracked_.Has(op.left)) {
       // The access observes the old base. Publish the translated definition

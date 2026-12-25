@@ -1162,6 +1162,35 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   return statement;
 }
 
+// Keep each restart point visible. The state owns progress, NZCV, tag
+// storage and any synchronous fault. Do not snapshot progress operands.
+string BulkStatement(const Operation& op) {
+  using Action = ir::BulkTransfer::Action;
+  using Stage = ir::BulkTransfer::Stage;
+  const auto& bulk = op.bulk;
+  string call = "s.";
+  switch (bulk.action) {
+    case Action::kForwardCopy: call += "copy_forward"; break;
+    case Action::kMove: call += "move_bytes"; break;
+    case Action::kFill: call += "fill_bytes"; break;
+    case Action::kTaggedFill: call += "fill_tagged"; break;
+    case Action::kNone: return {};
+  }
+  switch (bulk.stage) {
+    case Stage::kPrologue: call += "_prologue"; break;
+    case Stage::kMain: call += "_main"; break;
+    case Stage::kEpilogue: call += "_epilogue"; break;
+  }
+  call += "(" + Reg(op.dst, 64) + ", " + Reg(op.left, 64) + ", " + Reg(op.right, 64);
+  const auto policy = [&](bool unprivileged, bool non_temporal) {
+    call += unprivileged ? ", true" : ", false";
+    call += non_temporal ? ", true" : ", false";
+  };
+  if (bulk.Copies()) policy(bulk.read_unprivileged, bulk.read_non_temporal);
+  policy(bulk.write_unprivileged, bulk.write_non_temporal);
+  return call + ");";
+}
+
 string ConditionalCompare(const Operation& o, const string& compare) {
   return "if (" + Predicate(o) + ") {\n    " + compare +
          "\n  } else {\n    set_nzcv(s, " + to_string(o.fallback_flags) +
@@ -1712,6 +1741,10 @@ native::Result Render(const native::StructuredFunction& function) {
         emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       else if (o.dst != kRegisters.zero)
         emit("  " + Reg(o.dst, 64) + " = " + value + ";\n");
+      continue;
+    }
+    if (o.Bulk()) {
+      emit("  " + BulkStatement(o) + "\n");
       continue;
     }
     if (o.AccessesMemory() || o.Prefetch()) {

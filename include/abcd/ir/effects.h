@@ -37,18 +37,36 @@ enum class Ordering : std::uint8_t {
   kAcquireRcpc
 };
 
+// Restartable, dynamically sized operations. On a fault both memory and
+// progress registers can already have changed. There is no fixed ordinal
+// for that prefix. Read and write policies can differ within one copy.
+struct BulkTransfer {
+  enum class Action : std::uint8_t { kNone, kForwardCopy, kMove, kFill, kTaggedFill };
+  enum class Stage : std::uint8_t { kPrologue, kMain, kEpilogue };
+  Action action = Action::kNone;
+  Stage stage = Stage::kPrologue;
+  bool read_unprivileged : 1 = false;
+  bool write_unprivileged : 1 = false;
+  bool read_non_temporal : 1 = false;
+  bool write_non_temporal : 1 = false;
+  constexpr bool Copies() const {
+    return action == Action::kForwardCopy || action == Action::kMove;
+  }
+};
+
 struct MemoryEffect {
   Storage reads = Storage::kNone;
   Storage writes = Storage::kNone;
   MemorySequence sequence;
   Ordering order = Ordering::kPlain;
-  bool conditional = false;
-  bool atomic_update = false;
-  bool exclusive = false;
+  bool conditional : 1 = false;
+  bool atomic_update : 1 = false;
+  bool exclusive : 1 = false;
   // The target execution context determines the effective access privilege.
-  bool unprivileged_request = false;
+  bool unprivileged_request : 1 = false;
   // Direction within one request. It does not imply multiple fault sites.
-  bool highest_address_first = false;
+  bool highest_address_first : 1 = false;
+  BulkTransfer bulk{};
 
   constexpr bool Reads() const { return reads != Storage::kNone; }
   constexpr bool Writes() const { return writes != Storage::kNone; }

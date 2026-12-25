@@ -149,6 +149,10 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     if (LocalPath(op.op) != ir::NormalPath::kFallthrough ||
         op.PreservesRegisterFile() || op.AdjustsStack())
       return {};
+    if (op.Bulk()) {
+      op.ProgressRegisters([&](unsigned reg) { state.known &= ~bit(reg); });
+      return {};
+    }
     if (op.memory.Writeback() && !op.memory.stack) state.known &= ~bit(op.left);
     if (op.ConditionalStore()) state.known &= ~bit(op.memory.status);
     if (op.op == Op::kStore || !op.GeneralData()) return {};

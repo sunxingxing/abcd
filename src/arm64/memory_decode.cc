@@ -30,6 +30,7 @@ enum class MemoryForm {
   kOrderedWriteback,
   kOrderedPair,
   kLscpPair,
+  kBulk,
   kPair,
   kSingle
 };
@@ -68,6 +69,7 @@ constexpr Encoding<MemoryForm> kMemoryPatterns[]{
     {0x3f200c00, 0x19000000, MemoryForm::kUnscaledOrdered},
     {0x3f200c00, 0x1d000800, MemoryForm::kVectorOrdered},
     {0xbfbffc00, 0x99800800, MemoryForm::kOrderedWriteback},
+    {0xfb200c00, 0x19000400, MemoryForm::kBulk},
     {0xffa0fc00, 0xd9005800, MemoryForm::kLscpPair},
     {0xffe0fc00, 0xd9407800, MemoryForm::kLscpPair},
     {0xbfa0ec00, 0x99000800, MemoryForm::kOrderedPair},
@@ -205,6 +207,38 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
                  a = (w >> 10) & 31;
   Operation op{Op::kNop, bits, d, n, m, a};
   switch (form) {
+    case MemoryForm::kBulk: {
+      using Transfer = ir::BulkTransfer;
+      const unsigned family = (w >> 22) & 3;
+      const bool fill = family == 3;
+      const bool alternate = w & (1u << 26);
+      const auto stage = fill ? (w >> 14) & 3 : family;
+      if (stage == 3) return fail("reserved_bulk_stage");
+      if (!features.mops) return fail("requires_mops");
+      if (fill && alternate && !features.memory_tagging)
+        return fail("requires_mte");
+      if (d == n || d == m || n == m) return fail("overlapping_bulk_registers");
+      if (d == kRegisters.zero || n == kRegisters.zero ||
+          (!fill && m == kRegisters.zero))
+        return fail("invalid_bulk_register");
+      Operation transfer{Op::kBulkTransfer, 64, d, n, m};
+      auto& bulk = transfer.bulk;
+      bulk.stage = static_cast<Transfer::Stage>(stage);
+      transfer.flags = bulk.stage == Transfer::Stage::kPrologue;
+      bulk.write_unprivileged = w & (1u << 12);
+      if (fill) {
+        bulk.action = alternate ? Transfer::Action::kTaggedFill
+                                : Transfer::Action::kFill;
+        bulk.write_non_temporal = w & (1u << 13);
+      } else {
+        bulk.action = alternate ? Transfer::Action::kMove
+                                : Transfer::Action::kForwardCopy;
+        bulk.read_unprivileged = w & (1u << 13);
+        bulk.write_non_temporal = w & (1u << 14);
+        bulk.read_non_temporal = w & (1u << 15);
+      }
+      return transfer;
+    }
     case MemoryForm::kStructure:
       return DecodeStructure(w, pc, features);
     case MemoryForm::kLiteral: {

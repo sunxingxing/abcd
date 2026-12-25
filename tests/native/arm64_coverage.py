@@ -138,6 +138,7 @@ PROBES = {
     "lscp.o.be": "native_memory_execution_test",
     "lsui.o.le": "native_memory_execution_test",
     "lsui.o.be": "native_memory_execution_test",
+    "bulk.o.le": "native_memory_execution_test",
     "memory.o.le": "native_memory_execution_test",
     "structures.o.le": "native_structure_execution_test",
     "structures.o.be": "native_structure_big_endian_test",
@@ -320,7 +321,8 @@ def link_probes(rows, patterns, directory):
             require(obj.endswith("." + case["byte_order"]), case)
             floating_atomic = obj in ("lsfe.o.le", "lsfe.o.be")
             ordered_pair = obj in ("lscp.o.le", "lscp.o.be")
-            callback = floating_atomic or ordered_pair or obj in ("lsui.o.le", "lsui.o.be")
+            bulk = obj == "bulk.o.le"
+            callback = bulk or floating_atomic or ordered_pair or obj in ("lsui.o.le", "lsui.o.be")
             sequence = REFERENCE_SEQUENCES.get(obj)
             allowed = (("callback",) if callback else ("qemu_sequence",) if sequence
                        else ("qemu", "integer_model"))
@@ -354,8 +356,11 @@ def link_probes(rows, patterns, directory):
             if callback:
                 features = rows[name]["features"]
                 expected = "FEAT_LSFE" if floating_atomic else "FEAT_LSCP" if ordered_pair else None
-                require(features == expected if expected else "FEAT_LSUI" in features,
-                        (name, case))
+                if bulk:
+                    require(features in ("FEAT_MOPS", "FEAT_MOPS && FEAT_MTE"), (name, case))
+                else:
+                    require(features == expected if expected else "FEAT_LSUI" in features,
+                            (name, case))
                 case["scope"] = "host_callback"
             elif sequence:
                 require(rows[name]["features"] == sequence, (name, case))
@@ -535,6 +540,27 @@ def check_floating_atomics(rows):
         require(len(modes["le"]) == 2 and sorted(modes["le"]) == sorted(modes["be"]) and
                 {(word >> 16 & 31, word & 31) for word in modes["le"]} == {(1, dest), (31, 31)},
                 ("LSFE register and byte order coverage", name, modes))
+
+
+def check_bulk_transfers(rows):
+    # Complete guest sequences do not independently prove any one stage.
+    # Require one distinct, exact callback probe per canonical encoding.
+    counts = Counter()
+    words = set()
+    for name, row in rows.items():
+        features = row["features"]
+        if "FEAT_MOPS" not in features:
+            continue
+        counts[features] += 1
+        probes = [p for p in row.get("probes", []) if p["test"] == "native_memory_execution_test"]
+        require(len(probes) == 1, ("bulk stage", name, probes))
+        probe = probes[0]
+        require(probe["oracle"] == "callback" and probe["disabled"] == "requires_mops"
+                and probe["executions"] == 1 and probe["word"] not in words,
+                ("bulk stage evidence", name, probe))
+        words.add(probe["word"])
+    require(counts == {"FEAT_MOPS":108, "FEAT_MOPS && FEAT_MTE":12},
+            ("bulk inventory", counts))
 
 
 def check_ordered_pairs(rows):
@@ -720,6 +746,7 @@ if __name__ == "__main__":
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
+            check_bulk_transfers(rows)
             check_ordered_pairs(rows)
             check_unprivileged_transfers(rows)
             check_floating_atomics(rows)

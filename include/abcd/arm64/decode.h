@@ -45,6 +45,7 @@ struct Features {
   bool memory_tagging = false;
   bool sha3 = false;
   bool lscp = false;
+  bool mops = false;
 };
 std::optional<native::Decoder> SelectDecoder(std::string_view profile);
 native::Decoded Decode(std::uint32_t word, std::size_t offset,
