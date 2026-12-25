@@ -379,6 +379,23 @@ class Coverage(unittest.TestCase):
         with self.assertRaises(ValueError):
             matrix.check_tag_transfers(rows)
 
+    def test_float8_products(self):
+        import float8_products
+        rows = {}
+        for w,asm,feature,_,_,_,idx,*_ in float8_products.forms():
+            name = asm.split()[0]+("_asimdelem_" if idx is not None else "_vec_")+feature
+            row = rows.setdefault(name,dict(features="FEAT_"+feature.upper(),group="advsimd",probes=[]))
+            p = dict(word=w,test="native_vector_execution_test",disabled="requires_"+feature,
+                     oracle="numeric_model",executions=64)
+            row["probes"].append(p)
+        matrix.check_float8_products(rows)
+        for change in (dict(word=w^32),dict(oracle="qemu"),dict(disabled=None),dict(executions=0)):
+            with patch.dict(p,change), self.assertRaises(ValueError):
+                matrix.check_float8_products(rows)
+        rows["fdot_asimdelem_fp8dot2"]["probes"].pop()
+        with self.assertRaises(ValueError):
+            matrix.check_float8_products(rows)
+
     def test_float8(self):
         import float8_execution
         rows = {}

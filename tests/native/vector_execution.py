@@ -11,6 +11,7 @@ import tempfile
 
 import absolute_extrema
 import float8_execution
+import float8_products
 import bfloat_execution
 import half_dot
 import elf_cli as cli
@@ -727,7 +728,8 @@ int main() {
         "widen_without_feature": (".inst 0x0e22ec20", "requires_fp16fml"),
         "widen_bad_size": (".inst 0x0e62ec20", "unknown_encoding"),
         "widen_bad_scalar": (".inst 0x5f820020", "unknown_encoding"),
-        "widen_bad_index_width": (".inst 0x4fc20020", "unknown_encoding"),
+        "fp8_index_without_feature": (".inst 0x4fc20020", "requires_fp8fma"),
+        "fp8_invalid_scalar_index": (".inst 0x5fc20020", "unknown_encoding"),
         "mask_bad_equal": (".inst 0x0ea2e420", "unknown_encoding"),
         "mask_preserved": ("facgt v8.2d,v1.2d,v2.2d", "preserved_register_modified"),
         "mask_scalar_preserved": ("fcmle s8,s1,#0.0", "preserved_register_modified"),
@@ -895,6 +897,7 @@ if __name__ == "__main__":
         cli.root = Path(work)
         absolute_extrema.verify(sys.argv[2])
         float8_execution.verify(sys.argv[2])
+        float8_products.verify(sys.argv[2])
         bfloat_execution.verify(sys.argv[2])
         half_dot.verify(sys.argv[2])
         packed_lookup.verify(sys.argv[2])

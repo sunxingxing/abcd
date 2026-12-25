@@ -461,13 +461,21 @@ struct ScalarFloat {
   // Fold power-of-two scaling into the exponent before the sole rounding.
   template <class State>
   static Word FusedFinite(State& s, Word a, Word b, Word c, int scale) {
-    Word polarity = (a ^ b) & sign;
+    const auto x = Normalize(a), y = Normalize(b);
+    Wide product = ExactProduct(x.significand, y.significand);
+    const int exponent = x.exponent + y.exponent + (126 - 2 * int(fraction)) -
+                         product.NormalizeWide();
+    return AccumulateFinite(s, product, exponent, (a ^ b) & sign, c, scale);
+  }
+
+  // Add a nonzero finite accumulator to an exact product or sum of
+  // products normalized at bit 126. Only the final pack rounds.
+  template <class State>
+  static Word AccumulateFinite(State& s, Wide lhs, int exponent, Word polarity,
+                               Word c, int scale) {
     const bool opposite = (c & sign) != polarity;
-    const auto x = Normalize(a), y = Normalize(b), z = Normalize(c);
-    Wide lhs = ExactProduct(x.significand, y.significand);
+    const auto z = Normalize(c);
     Wide rhs{z.significand << (62 - fraction), 0};
-    int exponent = x.exponent + y.exponent + (126 - 2 * int(fraction)) -
-                   lhs.NormalizeWide();
     int other = z.exponent;
     if (exponent < other || (exponent == other && lhs.high < rhs.high)) {
       std::swap(lhs, rhs);
@@ -626,28 +634,108 @@ struct Float8Mode {
   std::uint8_t downscale1, downscale2;
   std::int8_t scale;
   bool saturate;
+  bool saturate_product = false;  // OSM is independent of conversion OSC.
 };
+
+namespace detail {
+// Every finite FP8 value is an integer multiple of 2^-16. Its unsigned
+// magnitude in those units fits in 32 bits, including the largest E5M2.
+struct Float8Operand {
+  unsigned format, magnitude;
+  bool negative;
+
+  Float8Operand(unsigned type, unsigned byte)
+      : format(type), magnitude(byte & 127), negative(byte & 128) {}
+  bool Nan() const { return format > 1 || magnitude > (format ? 126u : 124u); }
+  bool Infinity() const { return !format && magnitude == 124; }
+  unsigned Units() const {
+    const unsigned fraction = format ? 3 : 2;
+    const unsigned exp = magnitude >> fraction;
+    const unsigned unit = 1u << fraction;
+    const unsigned significand = (magnitude & (unit - 1)) | (exp ? unit : 0);
+    return significand << ((exp ? exp - 1 : 0) + (format ? 7 : 0));
+  }
+};
+}  // namespace detail
+
+// FP8 multiply-add, dot and matrix instructions share one rounding point.
+// Accumulate up to eight exact products in signed 2^-32 units. Two unsigned
+// limbs cover the 67 magnitude bits without a compiler-specific integer.
+template <unsigned Bits, unsigned Count>
+std::uint64_t Float8DotAdd(std::uint64_t fpcr, Float8Mode mode, std::uint64_t a,
+                           std::uint64_t b, std::uint64_t sum) {
+  static_assert(Bits == 16 || Bits == 32);
+  static_assert(Count == 1 || Count == 2 || Count == 4 || Count == 8);
+  using Format = detail::ScalarFloat<Bits>;
+  const auto nan = Format::infinity | Format::quiet | (fpcr & 2 ? Format::sign : 0);
+  if (Format::Nan(sum)) return nan;
+  const auto magnitude = sum & Format::magnitude;
+  bool infinite = magnitude == Format::infinity;
+  bool negative = sum & Format::sign;
+  bool negative_zero = !magnitude && negative;
+  typename Format::Wide total{};
+  for (unsigned i = 0; i < Count; ++i, a >>= 8, b >>= 8) {
+    const detail::Float8Operand x(mode.source1, unsigned(a)), y(mode.source2, unsigned(b));
+    if (x.Nan() || y.Nan()) return nan;
+    const bool sign = x.negative != y.negative;
+    const bool zero = !x.magnitude || !y.magnitude;
+    negative_zero &= zero && sign;
+    if (x.Infinity() || y.Infinity()) {
+      if (zero || (infinite && sign != negative)) return nan;
+      infinite = true;
+      negative = sign;
+    } else if (!zero) {
+      const auto product = std::uint64_t(x.Units()) * y.Units();
+      if (sign) {
+        total.high -= total.low < product;
+        total.low -= product;
+      } else {
+        total.low += product;
+        total.high += total.low < product;
+      }
+    }
+  }
+  if (infinite) return Format::infinity | (negative ? Format::sign : 0);
+  if (!(total.high | total.low)) return magnitude || negative_zero ? sum : 0;
+  const bool subtract = total.high >> 63;
+  if (subtract) {
+    total.low = 0 - total.low;
+    total.high = ~total.high + (total.low == 0);
+  }
+  const auto polarity = subtract ? Format::sign : 0;
+  const int scale = Bits == 16 ? mode.downscale1 & 15 : mode.downscale1;
+  const int exponent = 126 - 32 - scale - total.NormalizeWide();
+  // Exceptions are suppressed, including traps. Pack using nearest-even
+  // and gradual underflow regardless of the caller's floating controls.
+  struct Quiet {
+    unsigned fpcr = 0, fpsr = 0;
+    void fp_trap(unsigned) { std::terminate(); }
+  } state;
+  auto result = magnitude
+      ? Format::AccumulateFinite(state, total, exponent, polarity, sum, 0)
+      : Format::Pack(state, polarity, exponent,
+                     Format::ShiftSticky(total.high, 59 - Format::fraction) |
+                         std::uint64_t(total.low != 0));
+  if (mode.saturate_product && (state.fpsr & 4)) --result;
+  return result;
+}
 
 template <bool BFloat, class State>
 std::uint64_t WidenFloat8(State& s, unsigned input, Float8Mode mode, bool second) {
   using Out = detail::ScalarFloat<16, BFloat>;
   const unsigned format = second ? mode.source2 : mode.source1;
-  const unsigned magnitude = input & 127;
-  const bool finite_only = format == 1;  // E4M3 reserves only 0x7f.
-  const auto sign = input & 128 ? Out::sign : 0;
-  if (format > 1 || (finite_only ? magnitude == 127 : magnitude > 124)) {
-    if (format > 1 || finite_only || magnitude == 125) Out::Raise(s, 1);
+  const detail::Float8Operand operand(format, input);
+  const auto sign = operand.negative ? Out::sign : 0;
+  if (operand.Nan()) {
+    if (format || operand.magnitude == 125) Out::Raise(s, 1);
     return Out::infinity | Out::quiet | ((s.fpcr & 2) ? Out::sign : 0);
   }
-  if (!magnitude) return sign;
-  if (!finite_only && magnitude == 124) return sign | Out::infinity;
-  const unsigned fraction = finite_only ? 3 : 2;
-  const unsigned exp = magnitude >> fraction;
-  unsigned mantissa = magnitude & ((1u << fraction) - 1);
-  if (exp) mantissa |= 1u << fraction;
-  const unsigned shift = std::countl_zero(mantissa) - std::countl_zero(1u << fraction);
+  if (!operand.magnitude) return sign;
+  if (operand.Infinity()) return sign | Out::infinity;
+  const unsigned units = operand.Units();
+  const unsigned top = std::bit_width(units) - 1;
   const unsigned scale = (second ? mode.downscale2 : mode.downscale1) & (BFloat ? 63 : 15);
-  const int exponent = int(exp ? exp : 1) - (finite_only ? 7 : 15) - int(shift + scale);
+  const int exponent = int(top) - 16 - int(scale);
   // Force nearest-even with gradual underflow, preserving traps and flags.
   struct Conversion {
     unsigned fpcr;
@@ -656,7 +744,7 @@ std::uint64_t WidenFloat8(State& s, unsigned input, Float8Mode mode, bool second
     void fp_trap(unsigned bit) { target.fp_trap(bit); }
   } control{unsigned(s.fpcr) & ~((3u << 22) | (1u << Out::flush)), s.fpsr, s};
   return Out::Pack(control, sign, exponent,
-                   std::uint64_t(mantissa) << (Out::fraction + 3 + shift - fraction));
+                   (std::uint64_t(units) << (Out::fraction + 3)) >> top);
 }
 
 template <unsigned Bits, class State>

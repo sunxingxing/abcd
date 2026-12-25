@@ -31,6 +31,11 @@ struct Features {
   bool frintts = false;
   bool fprcvt = false;
   bool fp8 = false;
+  bool fp8dot2 = false;
+  bool fp8dot4 = false;
+  bool fp8fma = false;
+  bool f8f16mm = false;
+  bool f8f32mm = false;
   bool hbc = false;
   bool compare_branch = false;
   bool crc = false;
