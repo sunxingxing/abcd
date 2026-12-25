@@ -298,10 +298,13 @@ def transfer_guests(feature, big, first_word, driver, leaves, *, arch="armv8-a",
         return subprocess.check_output([emulator,"-cpu",model,"transfer_guest"],cwd=root)
 
     reference = run("transfer_reference.o",cpu)
-    # First fixtures store via X3. Leave aligned space on either side.
-    assert (first_word >> 5) & 31 == 3
-    probe = f"sub sp,sp,#128\nadd x3,sp,#64\n.inst {first_word:#x}\nmov x0,#0\nmov x8,#93\nsvc #0"
-    if not supports_instruction(feature,big,probe,8):
+    # Probe an aligned, initialized slot. Use a nonmatching expected value
+    # for compare-exchange and allow space on either side for writeback.
+    base = (first_word >> 5) & 31
+    assert base in (3,4)
+    setup = f"sub sp,sp,#128\nadd x{base},sp,#64\nstp xzr,xzr,[x{base}]\nmov x0,#1\n"
+    probe = setup+f".inst {first_word:#x}\nmov x0,#0\nmov x8,#93\nsvc #0"
+    if not supports_instruction(feature,big,probe,4*setup.count("\n")):
         return reference,None
     actual = run(feature+".o","max")
     assert len(actual)==len(reference), (feature,big,len(actual),len(reference))

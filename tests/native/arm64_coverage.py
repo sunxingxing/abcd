@@ -223,6 +223,8 @@ PROBES = {
     "bulk.o.be": "native_memory_execution_test",
     "stages.le": "native_memory_execution_test",
     "stages.be": "native_memory_execution_test",
+    "checked_sequence.le": "native_memory_execution_test",
+    "checked_sequence.be": "native_memory_execution_test",
     "checked.o.le": "native_memory_execution_test",
     "checked.o.be": "native_memory_execution_test",
     "descriptors.le": "native_memory_execution_test",
@@ -609,7 +611,8 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
     objects = dict(PROBES)
     for order in ("le","be"):
         for stem, test in (("compare","native_elf_cli_test"), ("lscp","native_memory_execution_test"),
-                           ("rcpc3","native_memory_execution_test"), ("lsui","native_memory_execution_test")):
+                           ("rcpc3","native_memory_execution_test"), ("lsui","native_memory_execution_test"),
+                           ("checked","native_memory_execution_test")):
             if (directory / f"{stem}_guest.{order}.json").is_file():
                 objects[stem+"_guest."+order] = test
     for obj, test in objects.items():
@@ -636,11 +639,12 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                         floating_atomic or ordered_pair or rcpc3 or
                         obj in ("lsui.o.le", "lsui.o.be"))
             accessible = obj in ("accessible.le", "accessible.be")
+            descriptor_sequence = obj.startswith("checked_sequence.")
             ordered_sequence = obj.startswith(("lscp_sequence.","rcpc3_sequence."))
             sequence = REFERENCE_SEQUENCES.get(obj)
             numeric = obj in ("fp8.o.le","products.o.le")
             allowed = (("numeric_model",) if numeric else ("callback",) if callback
-                       else ("qemu_sequence",) if sequence or accessible or ordered_sequence
+                       else ("qemu_sequence",) if sequence or accessible or ordered_sequence or descriptor_sequence
                        else ("qemu", "integer_model"))
             require(case["oracle"] in allowed, case)
             require(case["probe"] not in seen, case)
@@ -652,7 +656,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
-                "rcpc3_guest", "lscp_guest", "lsui_guest", "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
+                "checked_guest", "rcpc3_guest", "lscp_guest", "lsui_guest", "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
@@ -742,6 +746,10 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require("FEAT_LSUI" in rows[name]["features"] and
                         case["oracle"] == "integer_model", (name, case))
                 case["scope"] = "modeled_privilege_and_data"
+            elif descriptor_sequence or obj.startswith("checked_guest."):
+                require(rows[name]["features"] in ("FEAT_THE","FEAT_D128 && FEAT_THE"), (name,case))
+                case["scope"] = "descriptor_reference" if descriptor_sequence else "descriptor_guest"
+                state_only = descriptor_sequence
             elif obj in ("descriptors.le", "descriptors.be"):
                 require(rows[name]["features"] in ("FEAT_THE", "FEAT_D128 && FEAT_THE")
                         and case["oracle"] == "integer_model", (name, case))
@@ -1468,6 +1476,8 @@ def check_lse(rows, evidence):
 
 
 def check_checked_atomics(rows):
+    # Scalar and pair forms require opposite D128 runtime modes.
+    available = defaultdict(dict)
     counts = Counter()
     seen = set()
     for name, row in rows.items():
@@ -1476,10 +1486,16 @@ def check_checked_atomics(rows):
             continue
         counts[feature] += 1
         probes = row.get("probes", [])
-        word = memory_evidence(name, probes, "requires_the", {"callback":2, "integer_model":1024})
+        word = check_transfer_evidence(name,probes,"requires_the",available[feature],16,1040,
+                                       "descriptor_reference","descriptor_guest",
+                                       ["x0","x1","x2","x3","x4","nzcv","memory16"])
         gate = "requires_d128" if feature=="FEAT_D128 && FEAT_THE" else None
         for p in probes:
-            if p["oracle"]=="integer_model":
+            if p["oracle"]=="qemu_sequence":
+                require(p.get("nzcv_inputs")==16, ("descriptor reference flags",name,p))
+            elif p["oracle"]=="qemu":
+                require(p["runtime"].get("nzcv_inputs")==16, ("descriptor guest flags",name,p))
+            elif p["oracle"]=="integer_model":
                 require("d128_disabled" in p and p["d128_disabled"]==gate
                         and p.get("consumed_flags")==["n","z","c","v"]
                         and p.get("scope")=="descriptor_data_and_flags" and "runtime" not in p,
@@ -1965,7 +1981,7 @@ def check_runtime_profiles(rows, expected, test, fields, gates=None):
             # Dedicated harnesses validate their own observed fields and input sets.
             if p.get("scope") in ("stage_registers_sequence_memory","user_allocation_tags_data_registers",
                                   "tagged_offset_masks","load_guest","preserved_hint_state",
-                                  "compare_branch_guest","ordered_guest","accessible_guest",*FAULT_SCOPES):
+                                  "compare_branch_guest","ordered_guest","accessible_guest","descriptor_guest",*FAULT_SCOPES):
                 continue
             runtime = p["runtime"]
             order = p["byte_order"]

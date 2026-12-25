@@ -59,7 +59,8 @@ def flags(bits, old, new, soft, protection, mask, soft_mask):
     return 4 * hard + 2 * (not (soft and software))
 
 
-SAMPLES = 1024
+NEUTRAL = 16
+SAMPLES = 1024 + NEUTRAL
 
 
 def vectors(cases, big):
@@ -83,7 +84,19 @@ def vectors(cases, big):
             return parts[::-1] if pair and reverse else parts
 
         for index in range(SAMPLES):
-            if index < 768:
+            if index >= SAMPLES-NEUTRAL:
+                # Invalid, unguarded descriptors whose valid and guard bits
+                # stay clear. No outcome depends on either permission mask.
+                allowed = full ^ (1 | (1 << guard))
+                old = random.getrandbits(bits) & allowed
+                toggle = random.getrandbits(bits) & allowed
+                mask = soft_mask = 0
+                protection = True
+                compare = old
+                if action=="CompareExchange" and index & 1:
+                    compare ^= 1 << (65 if pair and index & 2 else 1)
+                operand = old ^ toggle
+            elif index < 768:
                 bit = index % 128 % bits
                 toggle = 1 << bit
                 group = index // 128
@@ -133,7 +146,80 @@ def vectors(cases, big):
     return b"".join(cached[action,pair,soft] for _,_,action,pair,soft,_ in cases)
 
 
-def host(compiler, order, cases, rows, consumers):
+def reference_leaf(action, pair):
+    # Single-threaded data semantics only. The selected fixtures cannot
+    # fail descriptor checks, so only a CAS mismatch inhibits the store.
+    code = ["ldp x9,x10,[x4]" if pair else "ldr x9,[x4]", "mov x11,#2"]
+    if action=="CompareExchange":
+        code.append("cmp x9,x0")
+        if pair:
+            code.append("ccmp x10,x1,#0,eq")
+        code.extend(["b.eq 1f","mov x11,#10","b 2f","1:",
+                     "stp x2,x3,[x4]" if pair else "str x2,[x4]","2:"])
+    else:
+        for i in range(2 if pair else 1):
+            src = "x0" if pair and not i else "x2"
+            if action=="Exchange":
+                code.append(f"mov x{12+i},{src}")
+            else:
+                op = {"Clear":"bic","Set":"orr"}[action]
+                code.append(f"{op} x{12+i},x{9+i},{src}")
+        code.append("stp x12,x13,[x4]" if pair else "str x12,[x4]")
+    code.append("mov x0,x9")
+    if pair:
+        code.append("mov x1,x10" if action=="CompareExchange" else "mov x2,x10")
+    code.extend(["lsl x11,x11,#28","msr nzcv,x11","ret"])
+    return "\n".join(code)
+
+
+def compare_guest(cases, big, data, pair):
+    layout = struct.Struct((">" if big else "<")+"8Q")
+    fixtures = bytearray()
+    expected = bytearray()
+    driver = [".text",".global _start","_start:","adr x19,fixtures"]
+    leaves = []
+    selected = [i for i,c in enumerate(cases) if c[3]==pair]
+    for i in selected:
+        action = cases[i][2]
+        cas = action=="CompareExchange"
+        leaves.append(cli.function(f"checked{i}",reference_leaf(action,pair)))
+        for flag in range(NEUTRAL):
+            offset = ((i+1)*SAMPLES-NEUTRAL+flag)*120
+            v = struct.unpack_from("=15Q",data,offset)
+            assert v[13] in (2,10)
+            regs = [10,11,12,13]
+            if cas:
+                regs = [v[4],v[5],v[2],v[3]]
+            elif pair:
+                regs[0],regs[2] = v[2:4]
+            else:
+                regs[2] = v[2]
+            fixtures.extend(layout.pack(*regs,flag,0,v[0],v[1]))
+            regs[0] = v[0]
+            if pair:
+                regs[1 if cas else 2] = v[1]
+            expected.extend(layout.pack(*regs,v[13],0,v[11],v[12]))
+        driver.extend([f"mov x20,#{NEUTRAL}","1: ldp x0,x1,[x19]","ldp x2,x3,[x19,#16]",
+                       "add x4,x19,#48","ldr x5,[x19,#32]","lsl x5,x5,#28","msr nzcv,x5",
+                       f"bl checked{i}","mrs x5,nzcv","lsr x5,x5,#28","str x5,[x19,#32]",
+                       "sub x6,x4,x19","cmp x6,#48","b.ne failed","stp x0,x1,[x19]",
+                       "stp x2,x3,[x19,#16]","add x19,x19,#64","subs x20,x20,#1","b.ne 1b"])
+    (cli.root/"checked_inputs.bin").write_bytes(fixtures)
+    driver.extend(["adr x1,fixtures",f"mov x2,#{len(fixtures)}","mov x8,#64",
+                   "1: mov x0,#1","svc #0","cmp x0,#0","b.le failed","add x1,x1,x0",
+                   "subs x2,x2,x0","b.ne 1b","mov x0,#0","mov x8,#93","svc #0",
+                   "failed: mov x0,#1","mov x8,#93","svc #0",".data",".balign 16",
+                   'fixtures: .incbin "checked_inputs.bin"'])
+    out,version = cli.transfer_guests("checked",big,cases[selected[0]][0],
+                                      "\n".join(driver)+"\n","".join(leaves))
+    assert len(out)==len(expected)
+    for pos in range(0,len(out),layout.size):
+        assert out[pos:pos+layout.size]==expected[pos:pos+layout.size], (
+            cases[selected[pos//layout.size//NEUTRAL]],big,pos//layout.size%NEUTRAL)
+    return version
+
+
+def host(compiler, order, cases, rows, consumers, data):
     code = r"""
 #include <algorithm>
 #include <cstdio>
@@ -208,6 +294,7 @@ struct RegisterState {
         if(std::fread(v,8,15,stdin)!=15) std::abort();
         RegisterState s{{}};
         s.expected={key}; s.action=AtomicAction::{action}; s.sample=v;
+        if(i>={SAMPLES-NEUTRAL}) s.publish(i-{SAMPLES-NEUTRAL});
         if(v[14]) {{ s.x0=v[4]; s.x1=v[5]; s.x2=v[2]; s.x3=v[3]; }}
         else if({int(pair)}) {{ s.x0=v[2]; s.x2=v[3]; }}
         else s.x2=v[2];
@@ -253,7 +340,7 @@ struct RegisterState {
     cli.call("ccache", compiler, "-std=c++20", "-I", str(Path(__file__).resolve().parents[2]/"include"),
              "-c", "checked.cc", "-o", "checked_host.o")
     cli.call(compiler, "checked_host.o", "-o", "checked_host")
-    subprocess.run(["./checked_host"], cwd=cli.root, input=vectors(cases, order=="be"), check=True)
+    subprocess.run(["./checked_host"], cwd=cli.root, input=data, check=True)
 
 
 def verify(compiler):
@@ -285,10 +372,25 @@ def verify(compiler):
             for i,(word,*_) in enumerate(cases)),big=order=="be")
         consumers = cli.export("checked_flags.o","flags-"+order,profile="arm64+the+d128")
         assert [(r["symbol"],r["id"]) for r in consumers]==[(r["symbol"],r["id"]) for r in rows]
-        host(compiler, order, cases, rows, consumers)
+        data = vectors(cases,order=="be")
+        host(compiler, order, cases, rows, consumers, data)
+        versions = {pair:compare_guest(cases,order=="be",data,pair) for pair in (False,True)}
         if os.environ.get("ABCD_ARM64_EVIDENCE"):
             _, probes = cli.record_differential("checked.o", rows, off, 2, oracle="callback")
             assert len(probes)==len(cases)
+            sequence = []
+            guests = []
+            for p,case in zip(probes,cases):
+                version = versions[case[3]]
+                sequence.append(dict(p,oracle="qemu_sequence",executions=NEUTRAL,
+                                     nzcv_inputs=NEUTRAL,native_available=bool(version)))
+                if version:
+                    guests.append(dict(p,oracle="qemu",executions=NEUTRAL,
+                        runtime=dict(environment="linux-user",version=version,cpus=["max"],
+                                     nzcv_inputs=NEUTRAL,observed=["x0","x1","x2","x3","x4","nzcv","memory16"])))
+            cli.write_evidence("checked_sequence",order,sequence)
+            if guests:
+                cli.write_evidence("checked_guest",order,guests)
             cli.write_evidence("descriptors",order,[
                 dict(p,oracle="integer_model",executions=SAMPLES,d128_disabled=r.get("refused"),
                      consumed_flags=["n","z","c","v"]) for p,r in zip(probes,narrow)])
