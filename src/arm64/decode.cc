@@ -744,7 +744,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kF16Matrix = 1ull << 31,
     kF16F32Matrix = 1ull << 32,
     kMemoryTagging = 1ull << 33,
-    kSha3 = 1ull << 34
+    kSha3 = 1ull << 34,
+    kLscp = 1ull << 35
   };
   struct Extension {
     std::string_view name;
@@ -784,6 +785,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"rprfm", kRangePrefetch},
                                       {"mte", kMemoryTagging},
                                       {"sha3", kSha3},
+                                      {"lscp", kLscp},
                                       {"pcdphint", kPrefetchIntentRead}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
@@ -835,7 +837,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .range_prefetch = bool(bits & kRangePrefetch),
              .prefetch_intent_read = bool(bits & kPrefetchIntentRead),
              .memory_tagging = bool(bits & kMemoryTagging),
-             .sha3 = bool(bits & kSha3)},
+             .sha3 = bool(bits & kSha3),
+             .lscp = bool(bits & kLscp)},
             true);
       },
       mask};

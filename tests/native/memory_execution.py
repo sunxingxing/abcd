@@ -33,37 +33,65 @@ def rcpc3():
             for offset in (-16,16):
                 cases.append((word | (load << 22) | ((offset & 511) << 12),
                               load, width, "vector", offset, 0))
+    ordered_checks("rcpc3", "arm64+rcpc2", cases)
+
+
+def lscp():
+    cases = []
+    for base in (0xd9005800,0xd9405800,0xd9407800):
+        load = bool(base & (1<<22))
+        for first,second in ((0,1),(31,1),(0,31),(31,31)):
+            if load and first == second:
+                continue
+            word = base | (second << 16) | (3 << 5) | first
+            cases.append((word,load,8,"pair",0,0))
+    ordered_checks("lscp", "arm64+rcpc3", cases)
+
+
+def ordered_checks(feature, prior, cases):
     program = "".join(cli.function(f"ordered{i}", f".inst {word:#x}\nret")
                       for i,(word,*_) in enumerate(cases))
-    (cli.root/"rcpc3.S").write_text(program)
+    (cli.root/(feature+".S")).write_text(program)
     for order in ("le","be"):
         cli.call("ccache","aarch64-linux-gnu-gcc",
                  "-mbig-endian" if order=="be" else "-mlittle-endian",
-                 "-c","rcpc3.S","-o","rcpc3.o")
-        off = cli.export("rcpc3.o","prior-"+order,3,profile="arm64+rcpc2")
-        assert len(off)==len(cases) and all(r.get("refused")=="requires_rcpc3" for r in off)
-        rows = cli.export("rcpc3.o","ordered-"+order,profile="arm64+rcpc3")
+                 "-c",feature+".S","-o",feature+".o")
+        off = cli.export(feature+".o",feature+"-prior-"+order,3,profile=prior)
+        assert len(off)==len(cases) and all(r.get("refused")=="requires_"+feature for r in off)
+        rows = cli.export(feature+".o",feature+"-ordered-"+order,profile="arm64+"+feature)
         assert [r["symbol"] for r in rows]==[f"ordered{i}" for i in range(len(cases))]
         code = Path(__file__).with_name("memory_state.inc").read_text()
         checks = []
         code += '\n#include "abcd/native/vector.h"\n'
         for row,(word,load,width,kind,offset,delta) in zip(rows,cases):
-            text = (cli.root/("ordered-"+order)/row["source"]).read_text()
+            text = (cli.root/(feature+"-ordered-"+order)/row["source"]).read_text()
             callback = "load" if load else "store"
             if kind=="pair":
                 callback += "_pair"
-            callback += "_acquire_rcpc" if load else "_release"
+            discard = 0
+            if feature == "lscp":
+                discard = int((word & 31)==31) + 2*int(((word >> 16) & 31)==31)
+            if not load:
+                callback += "_release"
+            elif discard:
+                callback += "_combined"
+            elif feature == "lscp" and not word & (1<<13):
+                callback += "_acquire"
+            else:
+                callback += "_acquire_rcpc"
             if kind=="pair" and delta<0:
                 callback += "_high_first"
             assert text.count(f"s.{callback}_{order}<{8*width}>(")==1, text
             code += "\n"+text
             lane = word >> 30 if kind=="lane" else -1
             checks.append(f"check({row['id']},{int(load)},{width},{int(kind=='vector')},"
-                          f"{offset},{delta},{int(kind=='pair')},{lane});")
+                          f"{offset},{delta},{int(kind=='pair')},{lane},{discard});")
         code += r"""
-void check(void (*run)(RegisterState&), bool load, int width, bool vector, int offset, int delta, bool pair, int lane) {
+void check(void (*run)(RegisterState&), bool load, int width, bool vector, int offset, int delta, bool pair, int lane, int discard) {
     RegisterState before;
     before.x3=64;
+    before.x0=0x123456789abcdef0ull;
+    before.x1=0x1122334455667788ull;
     before.vectors[0]={0x0123456789abcdefull,0xffaabbccddeeff33ull};
     for(unsigned i=0;i<128;++i) before.memory[i]=255-i;
     auto failed=before;
@@ -81,8 +109,8 @@ void check(void (*run)(RegisterState&), bool load, int width, bool vector, int o
         if(vector) expected.vectors[0]={};
         else if(lane>=0) expected.vectors[0][lane]=0;
         else {
-            expected.x0=0;
-            if(pair) expected.x1=0;
+            if(!(discard&1)) expected.x0=0;
+            if(pair && !(discard&2)) expected.x1=0;
         }
     }
     for(int n=0;n<=int(pair);++n) for(int i=0;i<width;++i) {
@@ -90,6 +118,10 @@ void check(void (*run)(RegisterState&), bool load, int width, bool vector, int o
         auto& reg=vector ? expected.vectors[0][i/8] :
                   lane>=0 ? expected.vectors[0][lane] : n ? expected.x1 : expected.x0;
         const int shift=8*(i%8);
+        if(discard & (1<<n)) {
+            if(!load) expected.memory[pos]=0;
+            continue;
+        }
         if(load) reg|=u64(before.memory[pos])<<shift;
         else expected.memory[pos]=reg>>shift;
     }
@@ -99,12 +131,14 @@ void check(void (*run)(RegisterState&), bool load, int width, bool vector, int o
 }
 int main() {
 """.replace("BIG_ENDIAN_DATA",str(int(order=="be")))
-        (cli.root/"rcpc3.cc").write_text(code+"\n".join(checks)+"\n}\n")
+        (cli.root/(feature+".cc")).write_text(code+"\n".join(checks)+"\n}\n")
         cli.call("ccache",sys.argv[2],"-std=c++20","-I",str(Path(__file__).resolve().parents[2]/"include"),
-                 "-c","rcpc3.cc","-o","ordered.o")
+                 "-c",feature+".cc","-o","ordered.o")
         cli.call(sys.argv[2],"ordered.o","-o","ordered")
         cli.call(cli.root/"ordered")
-    print("RCpc3 host checks:",len(cases),"per byte order")
+        if feature == "lscp":
+            cli.record_differential(feature+".o", rows, off, 2, oracle="callback")
+    print(feature, "host checks:",len(cases),"per byte order")
 
 
 def prefetch():
@@ -1558,6 +1592,7 @@ if __name__ == "__main__":
         cli.root = Path(work)
         prefetch()
         rcpc3()
+        lscp()
         unprivileged_transfers.verify(sys.argv[2])
         floating_atomics.verify(sys.argv[2])
         flag_indices()

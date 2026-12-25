@@ -144,6 +144,8 @@ native_atomic_pair_execution_test 独立汇编并执行大小端自建 ELF。每
 
 ## 有序访存
 
+配置 `arm64+lscp` 独立启用 FEAT_LSCP。LDAP、LDAPP、STLP 复用有序寄存器对的访问描述，固定使用两个 64 位整数寄存器，基址无写回。LDAP 为获取加载，LDAPP 为处理器一致性获取加载，STLP 为释放存储。两个加载目标相同的情形拒绝恢复。任意一个加载目标为零寄存器时取消获取顺序，但仍调用一次 `load_pair_combined`，不能拆成两次普通加载。故障时两个寄存器均不提交。存储允许相同来源和零寄存器。数据字节序决定低地址对应的字节顺序，指令仍以小端读取。自建大小端回调分别检查正常执行和访问故障，不据此推断硬件原子性或多处理器可见性。覆盖矩阵单列回调证据，保留独立执行与运行状态缺口。
+
 配置 `arm64+rcpc3` 包含 +rcpc2 和 +rcpc，三个等级只选一个。Arm 2026-03 的 FEAT_LRCPC3 共 24 种规范编码，包括 4 种整数写回、8 种有序成对传输、10 种浮点和向量非缩放传输及 2 种 D 通道传输。后两类沿用 load_acquire_rcpc 和 store_release，保留传输宽度和通道语义。
 
 LDIAPP 和 STILP 通过 load_pair_acquire_rcpc、store_pair_release 和负位移前变址的 store_pair_release_high_first 请求一次完整传输，后缀 le 或 be 表示端序。寄存器按地址递增顺序对应数据，高地址优先只影响请求内部顺序。故障时不发布目的寄存器或基址写回。单次请求不证明硬件原子性。

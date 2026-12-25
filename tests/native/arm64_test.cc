@@ -28,6 +28,43 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void TestLscp() {
+  using native::MemoryOrder;
+  const auto decoder = arm64::SelectDecoder("arm64+lscp");
+  CHECK(decoder && !arm64::SelectDecoder("arm64+lscp+lscp"));
+  const auto prior = *arm64::SelectDecoder("arm64+rcpc3");
+  for (unsigned base : {0xd9005800u, 0xd9405800u, 0xd9407800u}) {
+    const bool load = base != 0xd9005800u;
+    CHECK(std::get<native::Failure>(prior(base, 0)).reason == "requires_lscp");
+    for (unsigned a = 0; a < 32; ++a)
+      for (unsigned b = 0; b < 32; ++b)
+        for (unsigned n : {a, b, 31u}) {
+          const auto word = base | (b << 16) | (n << 5) | a;
+          const auto result = (*decoder)(word, 0);
+          if (load && a == b) {
+            CHECK(std::get<native::Failure>(result).reason ==
+                  "duplicate_load_destination");
+            continue;
+          }
+          const auto op = std::get<native::Operation>(result);
+          CHECK(op.op == (load ? Op::kLoad : Op::kStore));
+          CHECK(op.dst == a && op.left == n && op.memory.second == b &&
+                op.memory.pair && op.memory.combined_pair && op.bits == 64 &&
+                !op.memory.Writeback() && op.memory.stack == (n == 31));
+          const auto effects = native::ProjectEffects(op);
+          const auto order = !load ? MemoryOrder::kRelease
+                           : a == 31 || b == 31 ? MemoryOrder::kPlain
+                           : base == 0xd9405800u ? MemoryOrder::kAcquire
+                                                 : MemoryOrder::kAcquireRcpc;
+          CHECK(effects.Normal().memory.order == order);
+          CHECK(effects.FaultAt(0) && effects.FaultAt(0)->bytes == 16 &&
+                !effects.FaultAt(1));
+        }
+    CHECK(std::holds_alternative<native::Failure>((*decoder)(base ^ (1u << 30), 0)));
+  }
+  CHECK(std::holds_alternative<native::Failure>((*decoder)(0xd9007800u, 0)));
+}
+
 void TestRcpc3() {
   using native::MemoryOrder;
   const auto profile = arm64::SelectDecoder("arm64+rcpc3");
@@ -2257,6 +2294,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestLscp();
   TestRcpc3();
   TestVectorMemoryEffects();
   TestScalarLane();

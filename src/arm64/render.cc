@@ -1037,6 +1037,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   using native::MemoryOrder;
   switch (memory.order) {
     case MemoryOrder::kPlain:
+      if (access.combined_pair) call += "_combined";
       break;
     case MemoryOrder::kAcquire:
       call += "_acquire";

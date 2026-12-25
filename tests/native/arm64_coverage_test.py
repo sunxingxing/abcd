@@ -283,6 +283,24 @@ class Coverage(unittest.TestCase):
                 with patch.dict(cases[-1], change), self.assertRaises(ValueError):
                     matrix.check_packed_lookup(rows)
 
+    def test_ordered_pairs_require_both_orders_and_discard_forms(self):
+        rows = {}
+        for op in ("LDAP", "LDAPP", "STLP"):
+            cases = [dict(word=a | b << 16, byte_order=order, oracle="callback",
+                          disabled="requires_lscp", executions=2)
+                     for order in ("le","be") for a in (0,31) for b in (1,31)
+                     if op == "STLP" or a != b]
+            rows[op+"_64_ldiappstilp"] = dict(features="FEAT_LSCP", mnemonic=op,
+                                              probes=cases)
+        matrix.check_ordered_pairs(rows)
+        for row in rows.values():
+            cases = row["probes"]
+            with patch.dict(row, probes=cases[:-1]), self.assertRaises(ValueError):
+                matrix.check_ordered_pairs(rows)
+            for change in (dict(disabled=None), dict(oracle="qemu"), dict(executions=1)):
+                with patch.dict(cases[0], change), self.assertRaises(ValueError):
+                    matrix.check_ordered_pairs(rows)
+
     def test_callback_evidence_is_not_guest_execution(self):
         probes = [dict(word=1, probe="access", disabled="requires_lsui",
                        executions=2, byte_order="le", oracle="callback")]

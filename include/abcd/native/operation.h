@@ -494,7 +494,7 @@ struct Operation {
     if (memory.layout != StructureLayout::kNone)
       return StructureSequence(memory.layout, bits, memory.bits,
                                register_count);
-    // RCpc ordered pairs request the full width once. This describes the
+    // Combined pairs request the full width once. This describes the
     // callback boundary, not a guarantee of hardware atomicity.
     const unsigned bytes = memory.bits / 8;
     if (memory.pair && (op == Op::kAtomic || ConditionalStore() ||

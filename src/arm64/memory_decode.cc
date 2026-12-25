@@ -29,6 +29,7 @@ enum class MemoryForm {
   kVectorOrdered,
   kOrderedWriteback,
   kOrderedPair,
+  kLscpPair,
   kPair,
   kSingle
 };
@@ -67,6 +68,8 @@ constexpr Encoding<MemoryForm> kMemoryPatterns[]{
     {0x3f200c00, 0x19000000, MemoryForm::kUnscaledOrdered},
     {0x3f200c00, 0x1d000800, MemoryForm::kVectorOrdered},
     {0xbfbffc00, 0x99800800, MemoryForm::kOrderedWriteback},
+    {0xffa0fc00, 0xd9005800, MemoryForm::kLscpPair},
+    {0xffe0fc00, 0xd9407800, MemoryForm::kLscpPair},
     {0xbfa0ec00, 0x99000800, MemoryForm::kOrderedPair},
     {0x3a000000, 0x28000000, MemoryForm::kPair},
     {0x3b000000, 0x39000000, MemoryForm::kSingle},
@@ -361,11 +364,14 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
         op.memory.order = load ? MemoryOrder::kAcquire : MemoryOrder::kRelease;
       return op;
     }
+    case MemoryForm::kLscpPair:
     case MemoryForm::kOrderedPair:
     case MemoryForm::kOrderedWriteback: {
-      if (!features.rcpc3) return fail("requires_rcpc3");
-      const bool pair = form == MemoryForm::kOrderedPair;
-      const bool writeback = !pair || !(w & (1u << 12));
+      const bool lscp = form == MemoryForm::kLscpPair;
+      if (lscp && !features.lscp) return fail("requires_lscp");
+      if (!lscp && !features.rcpc3) return fail("requires_rcpc3");
+      const bool pair = form != MemoryForm::kOrderedWriteback;
+      const bool writeback = !lscp && (!pair || !(w & (1u << 12)));
       const bool load = w & (1u << 22);
       if (writeback && n != kRegisters.zero && (n == d || (pair && n == m)))
         return fail("overlapping_writeback");
@@ -378,6 +384,13 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       op.memory.bits = static_cast<std::uint8_t>(op.bits);
       op.memory.stack = n == kRegisters.zero;
       op.memory.order = load ? MemoryOrder::kAcquireRcpc : MemoryOrder::kRelease;
+      if (lscp && load) {
+        // A discarded half cancels acquisition, not the combined access.
+        if (d == kRegisters.zero || m == kRegisters.zero)
+          op.memory.order = MemoryOrder::kPlain;
+        else if (!(w & (1u << 13)))
+          op.memory.order = MemoryOrder::kAcquire;
+      }
       if (!writeback) return op;
       op.memory.mode = load ? native::AddressMode::kPostIndex
                             : native::AddressMode::kPreIndex;
