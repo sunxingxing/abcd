@@ -919,7 +919,7 @@ class RegisterValues {
     }
     const bool writes_flags = op.flags && tracked_.Has(flags);
     const bool writes_data = op.GeneralData() && !op.NoDataResult();
-    if (writes_data && op.memory.pair) forget(op.memory.second);
+    if (writes_data && op.HasPairedResult()) forget(op.SecondResult());
     const bool writes_dst =
         writes_data && op.dst < roles_.size && tracked_.Has(op.dst);
     if (!writes_dst && !writes_flags) return;

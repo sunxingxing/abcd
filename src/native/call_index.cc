@@ -214,7 +214,7 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     if (op.op == Op::kStore || op.op == Op::kGuardedStore || op.TagStore() ||
         !op.GeneralData())
       return {};
-    if (op.memory.pair) forget(op.memory.second);
+    if (op.HasPairedResult()) forget(op.SecondResult());
     if (op.dst == roles.zero || op.dst >= roles.size) return {};
     state.InvalidateSignatures(op.dst);
     // Only single-modifier code signatures on a proven address establish

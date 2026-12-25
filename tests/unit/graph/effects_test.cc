@@ -139,6 +139,18 @@ bool CheckCompletion() {
         effects.abrupt != ir::Completion::kImpossible)
       return false;
   }
+  for (auto access : {Op::kSystemReadPair, Op::kSystemWritePair, Op::kSystemInstruction,
+                      Op::kSystemInstructionResult, Op::kSystemInstructionPair,
+                      Op::kWriteProcessorState}) {
+    op.op = access;
+    const auto effects = native::ProjectEffects(op);
+    const bool opaque = access != Op::kSystemReadPair && access != Op::kWriteProcessorState;
+    if (effects.abrupt != ir::Completion::kMayFault || effects.normal.Calls() ||
+        !effects.Normal().other || op.AccessesMemory() ||
+        effects.BeforeAbrupt().other != opaque ||
+        (effects.Normal().memory.reads == ir::Storage::kAny) != opaque ||
+        (effects.BeforeAbrupt().memory.writes == ir::Storage::kAny) != opaque) return false;
+  }
   for (auto service : {Op::kSupervisorCall, Op::kHypervisorCall, Op::kMonitorCall,
                        Op::kDebugHalt}) {
     op.op = service;

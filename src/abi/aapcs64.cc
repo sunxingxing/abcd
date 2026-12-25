@@ -351,14 +351,15 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (state.dirty) return "unrestored_register";
     return {};
   }
-  if (op.EnvironmentTransfer()) {
-    // A resumable handler must preserve the ABI frame and LR. Its writes
-    // are not confined to private storage, including through pointer inputs.
+  if (op.UnknownStorageEffect()) {
     if (private_writes) *private_writes = false;
-    state.entry_inputs = 0;
     state.slots.reset();
     state.initialized.Forget();
-    return {};
+    if (op.EnvironmentTransfer()) {
+      state.entry_inputs = 0;
+      return {};
+    }
+    // SYSL also overwrites a GPR. Continue through normal ABI checks.
   }
   if (op.PreservesRegisterFile() || native::Branch(op.op)) return {};
   const auto& access = op.memory;
@@ -511,8 +512,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                     op.op == Op::kLoad || op.op == Op::kAtomicBlockLoad);
           !error.empty())
         return error;
-    if (access.pair) {
-      if (auto error = write(data_id(access.second), slot + access.bits / 8,
+    if (op.HasPairedResult()) {
+      if (auto error = write(data_id(op.SecondResult()), slot + access.bits / 8,
                              op.op == Op::kLoad);
           !error.empty())
         return error;

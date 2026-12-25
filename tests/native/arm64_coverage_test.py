@@ -525,6 +525,24 @@ class Coverage(unittest.TestCase):
         probes += [dict(p,oracle="integer_model",scope="dual_modifier_control",executions=count)
                    for p in probes]
 
+    def test_system_access_evidence(self):
+        import system_access
+        names = ("MRRS_RS_systemmovepr","MSRR_SR_systemmovepr","SYS_CR_systeminstrs",
+                 "SYSL_RC_systeminstrs","SYSP_CR_syspairinstrs","MSR_SI_pstate")
+        rows = {name:dict(group="system",probes=[]) for name in names}
+        for word,kind,_,_,gate in system_access.forms():
+            rows[names[kind-1]]["probes"].append(dict(
+                word=word,test="native_call_execution_test",scope="system_access",
+                oracle="callback",byte_order="le",executions=2,
+                disabled="requires_"+gate if gate else None))
+        matrix.check_system_access(rows)
+        for row in rows.values():
+            first,last = row["probes"][0],row["probes"][-1]
+            for diff in (dict(word=first["word"]),dict(executions=1),dict(oracle="qemu"),
+                         dict(disabled="requires_other")):
+                with patch.dict(last,diff), self.assertRaises(ValueError):
+                    matrix.check_system_access(rows)
+
     def test_environment_evidence(self):
         rows = {}
         for name,base in (("SVC_EX",0xd4000001),("HVC_EX",0xd4000002),("SMC_EX",0xd4000003),

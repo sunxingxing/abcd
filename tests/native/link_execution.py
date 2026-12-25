@@ -10,6 +10,7 @@ import exception_return
 import environment_execution
 import elf_cli as cli
 import pointer_execution
+import system_access
 import system_controls
 
 
@@ -269,6 +270,7 @@ def verify(compiler):
     register_sites(compiler)
     exception_returns(compiler)
     system_controls.verify(compiler)
+    system_access.verify(compiler)
     environment_execution.verify(compiler)
     for pc in (False, True):
         verify_sequences(compiler, pc)

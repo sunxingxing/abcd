@@ -990,6 +990,32 @@ string ProgramAddress(const Operation& op, std::size_t offset) {
   return Adjusted(address, op.displacement);
 }
 
+string SystemAccessStatement(const Operation& op) {
+  if (op.op == Op::kWriteProcessorState)
+    return "s.write_processor_state(" + to_string(op.value >> 4) + ", " +
+           to_string(op.value & 15) + ");";
+
+  // Preserve the register number as well as the operand. Some selectors
+  // constrain Rt, and a trap syndrome can identify the encoded register.
+  const bool read = op.op == Op::kSystemReadPair || op.op == Op::kSystemInstructionResult;
+  const auto rt = read ? op.dst : op.left;
+  const auto args = to_string(op.value) + ", " + to_string(rt);
+  if (op.op == Op::kSystemReadPair) {
+    // Evaluate both halves before committing either register.
+    return "{ const auto pair = s.read_system_pair(" + args + "); " +
+           Reg(rt, 64) + " = pair[0]; " + Reg(op.SecondResult(), 64) + " = pair[1]; }";
+  }
+  if (op.op == Op::kSystemInstructionResult) {
+    const auto call = "s.system_result(" + args + ");";
+    return rt == kRegisters.zero ? call : Reg(rt, 64) + " = " + call;
+  }
+  const auto first = args + ", " + Reg(rt, 64);
+  if (op.op == Op::kSystemInstruction) return "s.system_instruction(" + first + ");";
+  const string method = op.op == Op::kSystemWritePair ? "s.write_system_pair("
+                                                      : "s.system_instruction_pair(";
+  return method + first + ", " + Reg(op.right, 64) + ");";
+}
+
 string SystemStatement(const Operation& op) {
   switch (op.op) {
     case Op::kWaitEvent:
@@ -1854,6 +1880,10 @@ native::Result Render(const native::StructuredFunction& function) {
            Constant(cleanup_body->resume, 64) +
            ");\n"
            "  throw;\n");
+      continue;
+    }
+    if (o.SystemAccess()) {
+      emit("  " + SystemAccessStatement(o) + "\n");
       continue;
     }
     if (o.EnvironmentTransfer()) {

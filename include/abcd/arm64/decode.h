@@ -62,6 +62,14 @@ struct Features {
   bool sm3 = false;
   bool sm4 = false;
   bool sha3 = false;
+  bool sysreg128 = false;
+  bool sysinstr128 = false;
+  bool uao = false;
+  bool pan = false;
+  bool nmi = false;
+  bool ebep = false;
+  bool dit = false;
+  bool ssbs = false;
   bool feature_check = false;
   bool wfxt = false;
   bool xs = false;

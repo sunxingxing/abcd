@@ -2172,6 +2172,54 @@ void TestDiscardedResults() {
   CHECK(std::holds_alternative<native::Failure>(decode(0x0b01801f, 0)));
 }
 
+void TestSystemAccess() {
+  const auto decode = *arm64::SelectDecoder(
+      "arm64+sysreg128+sysinstr128+uao+pan+nmi+ebep+dit+ssbs+mte");
+  constexpr std::pair<unsigned, Op> forms[]{
+      {0xd5700000, Op::kSystemReadPair}, {0xd5500000, Op::kSystemWritePair},
+      {0xd5480000, Op::kSystemInstructionPair}, {0xd5080000, Op::kSystemInstruction},
+      {0xd5280000, Op::kSystemInstructionResult}};
+  for (const auto& [base, kind] : forms) {
+    const bool registers = kind == Op::kSystemReadPair || kind == Op::kSystemWritePair;
+    const bool pair = kind == Op::kSystemInstructionPair;
+    const bool read = kind == Op::kSystemReadPair || kind == Op::kSystemInstructionResult;
+    for (unsigned rt = 0; rt < 32; ++rt) {
+      for (auto selector : {0u, 0x54320u, registers ? 0xfffe0u : 0x7ffe0u}) {
+        const auto word = base | selector | rt;
+        if (registers || pair)
+          CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
+                (registers ? "requires_sysreg128" : "requires_sysinstr128"));
+        const auto result = decode(word, 0);
+        if ((rt & 1) && (registers || (pair && rt != 31))) {
+          CHECK(std::get<native::Failure>(result).reason == "reserved_system_pair");
+          continue;
+        }
+        const auto& op = std::get<native::Operation>(result);
+        CHECK(op.op == kind && op.SystemAccess() && op.NoDataResult() != read);
+        CHECK(op.value == ((word >> 5) & 65535) && !op.AccessesMemory());
+        CHECK((read ? op.dst : op.left) == rt);
+        CHECK(op.HasPairedResult() == (kind == Op::kSystemReadPair));
+        if (op.HasPairedResult()) CHECK(op.SecondResult() == rt + 1);
+        if (!read && (pair || registers)) CHECK(op.right == (rt == 31 ? 31 : rt + 1));
+      }
+    }
+  }
+  for (unsigned field = 3; field < 64; ++field) {
+    for (unsigned operand = 0; operand < 16; ++operand) {
+      auto word = 0xd500401fu | ((field >> 3) << 16) | (operand << 8) | ((field & 7) << 5);
+      const auto result = decode(word, 0);
+      const bool supported = field == 3 || field == 4 || (field == 8 && operand < 4) ||
+                             field == 25 || field == 26 || field == 28 || field == 30 || field == 31;
+      if (supported) {
+        const auto& op = std::get<native::Operation>(result);
+        CHECK(op.op == Op::kWriteProcessorState && op.value == field * 16 + operand);
+      } else {
+        CHECK(std::holds_alternative<native::Failure>(result));
+      }
+    }
+  }
+}
+
 void TestSystemExceptions() {
   constexpr std::pair<unsigned, Op> forms[] = {
       {0xd4000001, Op::kSupervisorCall}, {0xd4000002, Op::kHypervisorCall},
@@ -2912,6 +2960,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestSystemAccess();
   TestSystemExceptions();
   TestMemoryControls();
   TestAccessPrivilege();
