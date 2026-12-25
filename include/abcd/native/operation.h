@@ -23,6 +23,9 @@ enum class Rounding : std::uint8_t {
   kCurrent,
   kOdd
 };
+enum class LinkModifier : std::uint8_t {
+  kNone, kStack, kDynamic, kProgramCounter, kNonLandingProgramCounter
+};
 enum class PointerAction : std::uint8_t {
   kSignCodeA, kSignCodeB, kSignDataA, kSignDataB,
   kAuthenticateCodeA, kAuthenticateCodeB, kAuthenticateDataA, kAuthenticateDataB,
@@ -418,7 +421,14 @@ struct Operation {
   bool immediate = false, flags = false;
   // When set, value identifies the containing function whose loaded entry
   // supplies PC. Never use this ID as a literal address or register fact.
-  bool symbolic_pc = false;
+  bool symbolic_pc : 1 = false;
+  LinkModifier link_modifier : 3 = LinkModifier::kNone;
+  bool TransformsLink() const { return link_modifier != LinkModifier::kNone; }
+  bool UsesLinkPC() const {
+    return link_modifier == LinkModifier::kProgramCounter ||
+           link_modifier == LinkModifier::kNonLandingProgramCounter;
+  }
+  bool PlainReturn() const { return op == Op::kReturn && !TransformsLink(); }
   bool relocated_call = false;
   // Read left before any link write. Both jumps and calls require target proof.
   bool register_target = false;
@@ -593,7 +603,7 @@ struct NativePhase {
   ir::Completion Completion() const {
     if (SynchronousTrap(op.op)) return ir::Completion::kAlwaysFault;
     // Key access can trap independently of whether authentication succeeds.
-    if (op.AccessesMemory() || op.UsesPointerKey())
+    if (op.AccessesMemory() || op.TransformsLink() || op.UsesPointerKey())
       return ir::Completion::kMayFault;
     if (op.op == Op::kPointerTransform) return ir::Completion::kImpossible;
     if (op.op == Op::kNop || LocalControl() || op.OrderedHint() ||

@@ -24,7 +24,11 @@ Aapcs64::State Aapcs64::Entry(bool track_stack_reads) {
 
 struct Aapcs64::State::Saves {
   // Distinct entry values cannot both occupy the same aligned doubleword.
-  std::map<Offset, unsigned> origins;
+  struct Origin {
+    unsigned id;
+    std::uint64_t link;
+  };
+  std::map<Offset, Origin> origins;
   std::array<std::size_t, 40> counts{};
 };
 
@@ -37,10 +41,10 @@ Aapcs64::State::Saves& Aapcs64::State::Edit() {
   return *slots;
 }
 
-bool Aapcs64::State::Matches(Offset start, unsigned id) const {
+bool Aapcs64::State::Matches(Offset start, unsigned id, std::uint64_t link) const {
   if (!slots) return false;
   auto it = slots->origins.find(start);
-  return it != slots->origins.end() && it->second == id;
+  return it != slots->origins.end() && it->second.id == id && it->second.link == link;
 }
 
 void Aapcs64::State::Invalidate(Offset start, Offset end) {
@@ -52,7 +56,7 @@ void Aapcs64::State::Invalidate(Offset start, Offset end) {
   auto& saves = Edit();
   auto pos = saves.origins.lower_bound(first);
   while (pos != saves.origins.end() && pos->first < end) {
-    --saves.counts[pos->second];
+    --saves.counts[pos->second.id];
     pos = saves.origins.erase(pos);
   }
   if (saves.origins.empty()) slots.reset();
@@ -98,6 +102,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
   // Phase two installs the exception object and selector. The incoming
   // volatile registers, flags and link are not normal call results.
   state.dirty |= std::uint64_t{1} << roles.link;
+  state.link_origin = 0;
   if (path.first_machine >= path.graph.size()) return false;
   auto rows = path.FrameRows();
   const auto reads =
@@ -230,6 +235,13 @@ native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {
     return {false, "inconsistent_stack_join"};
   bool changed = (incoming.dirty & ~previous.dirty) != 0;
   previous.dirty |= incoming.dirty;
+  if (previous.link_origin != incoming.link_origin) {
+    // A common saved slot can still restore LR after divergent paths.
+    constexpr auto link = std::uint64_t{1} << 30;
+    changed |= !(previous.dirty & link);
+    previous.dirty |= link;
+    previous.link_origin = 0;
+  }
   changed |= (previous.entry_inputs & ~incoming.entry_inputs) != 0;
   previous.entry_inputs &= incoming.entry_inputs;
   const auto coverage = previous.initialized.Join(incoming.initialized);
@@ -241,7 +253,7 @@ native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {
     return {true};
   }
   const auto missing = [&](const auto& item) {
-    return !incoming.Matches(item.first, item.second);
+    return !incoming.Matches(item.first, item.second.id, item.second.link);
   };
   const auto& before = previous.slots->origins;
   if (std::none_of(before.begin(), before.end(), missing)) return {changed};
@@ -249,7 +261,7 @@ native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {
   auto& saves = *next;
   std::erase_if(saves.origins, [&](const auto& item) {
     if (!missing(item)) return false;
-    --saves.counts[item.second];
+    --saves.counts[item.second.id];
     return true;
   });
   previous.slots = saves.origins.empty() ? nullptr : std::move(next);
@@ -303,7 +315,32 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    bool require_defined_load,
                                    ir::MemoryRange* frame_access) {
   if (roles.size > 32) return "invalid_register_roles";
+  if (op.TransformsLink()) {
+    using enum native::PointerAction;
+    if (roles.link != 30 || state.offset || (state.dirty & (std::uint64_t{1} << 30)))
+      return "unproven_link_origin";
+    // With PACM enabled these hints can use different secondary operands.
+    // Do not assume a runtime mode or a matching value in X16.
+    if (op.link_modifier == native::LinkModifier::kDynamic)
+      return "unproven_link_modifier";
+    if (op.UsesLinkPC() && (op.displacement < 0 || op.displacement % 4))
+      return "invalid_link_site";
+    const auto action = op.pointer_action;
+    const bool key_b = action == kSignCodeB || action == kAuthenticateCodeB;
+    // Tokens 1/2 identify SP alone. Each aligned PC gets two disjoint
+    // tokens, independent of relocation, ELF base and landing-pad status.
+    const auto origin = (op.UsesLinkPC() ? std::uint64_t(op.displacement) + 3 : 1) + key_b;
+    if (action == kSignCodeA || action == kSignCodeB) {
+      if (state.link_origin) return "link_already_signed";
+      state.link_origin = origin;
+    } else {
+      if (state.link_origin != origin) return "mismatched_link_authentication";
+      if (op.op != Op::kReturn) state.link_origin = 0;
+    }
+    if (op.op != Op::kReturn) return {};
+  }
   if (op.op == Op::kReturn || op.op == Op::kTailCall) {
+    if (!op.TransformsLink() && state.link_origin) return "signed_link_exit";
     if (op.op == Op::kReturn && (op.bits != 64 || op.left != roles.link))
       return "nonstandard_return";
     if (state.offset != 0) return "unbalanced_stack";
@@ -388,14 +425,19 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (id == roles.platform) return "platform_register_modified";
     if (!protected_id(id)) return {};
     const auto bit = std::uint64_t{1} << id;
-    if (reload && full && state.Matches(from, id))
-      state.dirty &= ~bit;
-    else {
-      if (!state.slots || !state.slots->counts[id])
-        return id == roles.link ? "link_register_modified"
-                                : "preserved_register_modified";
-      state.dirty |= bit;
+    if (reload && full && state.slots) {
+      const auto it = state.slots->origins.find(from);
+      if (it != state.slots->origins.end() && it->second.id == id) {
+        state.dirty &= ~bit;
+        if (id == roles.link) state.link_origin = it->second.link;
+        return {};
+      }
     }
+    if (id == roles.link) state.link_origin = 0;
+    if (!state.slots || !state.slots->counts[id])
+      return id == roles.link ? "link_register_modified"
+                              : "preserved_register_modified";
+    state.dirty |= bit;
     return {};
   };
   if (native::ProjectEffects(op).normal.Calls()) {
@@ -424,7 +466,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
         if (full && at < 0 && protected_id(id) &&
             !(state.dirty & (std::uint64_t{1} << id))) {
           auto& slots = state.Edit();
-          slots.origins.emplace(at, id);
+          slots.origins.emplace(at, State::Saves::Origin{
+              id, id == roles.link ? state.link_origin : 0});
           ++slots.counts[id];
         }
       };

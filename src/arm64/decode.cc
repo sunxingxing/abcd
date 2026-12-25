@@ -65,6 +65,29 @@ consteval auto RegisterTable() {
   return table;
 }
 
+// Keep the signing site relative to the function for ABI comparisons.
+// The loader resolves the runtime address independently of that identity.
+native::Decoded LinkOperation(std::size_t pc, Features features, bool key_b,
+                              bool sign, bool returns, native::LinkModifier modifier,
+                              unsigned backwards = 0) {
+  using enum native::PointerAction;
+  using enum native::LinkModifier;
+  if (modifier == kStack) {
+    if (!features.pointer_authentication) return native::Failure{pc, "requires_pauth"};
+    if (features.pointer_authentication_lr) modifier = kDynamic;
+  } else if (!features.pointer_authentication_lr) {
+    return native::Failure{pc, "requires_pauth_lr"};
+  }
+  Operation op{returns ? Op::kReturn : Op::kPointerTransform, 64,
+               returns ? 31u : 30u, 30, 31, 31};
+  op.link_modifier = modifier;
+  op.right_stack = true;
+  op.pointer_action = sign ? (key_b ? kSignCodeB : kSignCodeA)
+                           : (key_b ? kAuthenticateCodeB : kAuthenticateCodeA);
+  if (op.UsesLinkPC()) op.displacement = static_cast<std::int64_t>(pc) - backwards;
+  return op;
+}
+
 native::Decoded DecodePointerTransform(unsigned word, std::size_t pc,
                                        Features features, bool generic) {
   using enum native::PointerAction;
@@ -89,6 +112,11 @@ native::Decoded DecodePointerTransform(unsigned word, std::size_t pc,
     op.right_stack = !zero_modifier && n == zero;
   } else if ((code == 16 || code == 17) && n == zero) {
     op.pointer_action = code == 16 ? kStripCode : kStripData;
+  } else if (n == zero && d == 30 && (code == 32 || code == 33 ||
+                                      code == 40 || code == 41)) {
+    return LinkOperation(pc, features, code & 1, true, false,
+                         code < 40 ? native::LinkModifier::kNonLandingProgramCounter
+                                   : native::LinkModifier::kProgramCounter);
   } else if (n == zero && d == 30 && (code == 34 || code == 35 ||
                                      code == 46 || code == 47)) {
     if (!features.pointer_authentication_lr)
@@ -148,6 +176,9 @@ enum class ControlForm {
   kImmediateBranch,
   kRegisterBranch,
   kReturn,
+  kLinkHint,
+  kAuthenticatedReturn,
+  kReturnSite,
   kConditionalBranch,
   kConsistentBranch,
   kCompareBranch,
@@ -173,6 +204,9 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0x7c000000, 0x14000000, ControlForm::kImmediateBranch},
     {0xffdffc1f, 0xd61f0000, ControlForm::kRegisterBranch},
     {0xfffffc1f, 0xd65f0000, ControlForm::kReturn},
+    {0xffffff3f, 0xd503233f, ControlForm::kLinkHint},
+    {0xfffffbff, 0xd65f0bff, ControlForm::kAuthenticatedReturn},
+    {0xffc0001f, 0x5500001f, ControlForm::kReturnSite},
     {0xff000010, 0x54000000, ControlForm::kConditionalBranch},
     {0xff000010, 0x54000010, ControlForm::kConsistentBranch},
     {0x7e000000, 0x34000000, ControlForm::kCompareBranch},
@@ -270,6 +304,15 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
       op.register_target = true;
       return op;
     }
+    case ControlForm::kLinkHint:
+      return LinkOperation(pc, features, w & 64, !(w & 128), false,
+                           native::LinkModifier::kStack);
+    case ControlForm::kAuthenticatedReturn:
+      return LinkOperation(pc, features, w & 1024, false, true,
+                           native::LinkModifier::kStack);
+    case ControlForm::kReturnSite:
+      return LinkOperation(pc, features, w & (1u << 21), false, true,
+                           native::LinkModifier::kProgramCounter, ((w >> 5) & 65535) * 4);
     case ControlForm::kReturn: {
       op.op = Op::kReturn;
       return op;
@@ -365,6 +408,7 @@ enum class IntegerForm {
   kMinMax,
   kAddImmediate,
   kTaggedOffset,
+  kAuthenticateSite,
   kLogicalImmediate,
   kRotateFlags,
   kEvaluateFlags,
@@ -387,6 +431,7 @@ constexpr Encoding<IntegerForm> kImmediatePatterns[] = {
     {0x7ff00000, 0x11c00000, IntegerForm::kMinMax},
     {0x1f800000, 0x11000000, IntegerForm::kAddImmediate},
     {0xbfc0c000, 0x91800000, IntegerForm::kTaggedOffset},
+    {0xffc0001f, 0xf380001f, IntegerForm::kAuthenticateSite},
     {0x1f800000, 0x12000000, IntegerForm::kLogicalImmediate},
 };
 using ImmediateEncodings =
@@ -433,6 +478,9 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
   const unsigned opc = (w >> 29) & 3;
   Operation op{Op::kNop, bits, d, n, m, a};
   switch (encoding) {
+    case IntegerForm::kAuthenticateSite:
+      return LinkOperation(pc, features, w & (1u << 21), false, false,
+                           native::LinkModifier::kProgramCounter, ((w >> 5) & 65535) * 4);
     case IntegerForm::kAddress: {
       Operation address{Op::kRelativeAddress, 64, d};
       const auto imm = (((w >> 5) & 0x7ffffu) << 2) | opc;

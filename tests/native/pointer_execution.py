@@ -36,6 +36,10 @@ def forms():
 
 def cross_check(cases):
     cli.check_assembler([case for case in cases if case[-1] != 17], "armv8.3-a")
+    check_link_extension(cases)
+
+
+def check_link_extension(cases):
     if not shutil.which("clang"):
         print("No Clang cross-check for dual modifiers")
         return

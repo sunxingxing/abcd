@@ -1186,6 +1186,24 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   return statement;
 }
 
+// Combined returns authenticate and branch without writing X30. A separate
+// authentication writes X30 only after the runtime operation completes.
+string LinkStatement(const Operation& op) {
+  using enum native::PointerAction;
+  const bool sign = op.pointer_action == kSignCodeA || op.pointer_action == kSignCodeB;
+  const bool key_b = op.pointer_action == kSignCodeB || op.pointer_action == kAuthenticateCodeB;
+  string call = op.op == Op::kReturn ? "s.return_authenticated"
+                : sign ? "s.x30 = s.sign_link" : "s.x30 = s.authenticate_link";
+  call += key_b ? "_b" : "_a";
+  if (op.UsesLinkPC()) {
+    call += op.link_modifier == native::LinkModifier::kNonLandingProgramCounter
+                ? "_nonlanding" : "_pc";
+  }
+  call += "(s.x30, s.sp";
+  if (op.UsesLinkPC()) call += ", " + ProgramAddress(op, 0);
+  return call + ");";
+}
+
 // The execution context owns authentication state and fault behavior.
 // Capture the prior destination before committing any returned pointer.
 string PointerStatement(const Operation& op) {
@@ -1660,6 +1678,11 @@ native::Result Render(const native::StructuredFunction& function) {
                                 ? "software_breakpoint"
                                 : "undefined_instruction";
       emit(string("  return s.") + callback + "(" + Constant(o.value, 32) + ");\n");
+      continue;
+    }
+    if (o.TransformsLink()) {
+      emit("  " + LinkStatement(o) + "\n");
+      if (o.op == Op::kReturn) emit("  " + return_statement);
       continue;
     }
     if (o.op == Op::kReturn) {

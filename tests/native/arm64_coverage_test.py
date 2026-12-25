@@ -284,6 +284,26 @@ class Coverage(unittest.TestCase):
                 with patch.dict(cases[-1], change), self.assertRaises(ValueError):
                     matrix.check_packed_lookup(rows)
 
+    def test_link_probes_need_distinct_sequences(self):
+        rows = {}
+        for key in "AB":
+            for name in ("PACI"+key+"SP_HI_hints", "AUTI"+key+"SP_HI_hints",
+                         "RETA"+key+"_64E_branch_reg", "PACI"+key+"SPPC_64LR_dp_1src",
+                         "PACNBI"+key+"SPPC_64LR_dp_1src", "AUTI"+key+"SPPC_only_dp_1src_imm",
+                         "RETA"+key+"SPPC_only_miscbranch"):
+                pc = "SPPC" in name
+                probes = [dict(test="native_call_execution_test", oracle="callback",
+                               executions=6, disabled="requires_pauth_lr" if pc else "requires_pauth",
+                               probe=i) for i in range(2 if pc or name.startswith("PAC") else 1)]
+                rows[name] = dict(features="FEAT_PAuth_LR" if pc else "FEAT_PAuth", probes=probes)
+        matrix.check_link_operations(rows)
+        for diff in (dict(probe=0), dict(oracle="qemu"), dict(disabled="requires_pauth")):
+            with patch.dict(probes[1], diff), self.assertRaises(ValueError):
+                matrix.check_link_operations(rows)
+        rows.pop("PACIASP_HI_hints")
+        with self.assertRaises(ValueError):
+            matrix.check_link_operations(rows)
+
     def test_authenticated_load_coverage(self):
         rows = {}
         for word, _, key, update, *_ in authenticated_loads.forms():

@@ -26,9 +26,12 @@ struct Aapcs64 {
     std::shared_ptr<Saves> slots;
     native::StackDefinitions initialized;
     std::uint64_t dirty = 0;
+    // Zero is the plain incoming LR. A proof holds only at the entry SP
+    // and is meaningful only while the link register is clean.
+    std::uint64_t link_origin = 0;
     Saves& Edit();
     void Invalidate(std::int64_t start, std::int64_t end);
-    bool Matches(std::int64_t start, unsigned id) const;
+    bool Matches(std::int64_t start, unsigned id, std::uint64_t link = 0) const;
   };
   static State Entry(bool track_stack_reads = false);
   static bool VerifyCleanup(State state, const native::RegisterRoles& roles,
