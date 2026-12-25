@@ -69,9 +69,7 @@ def rcpc3_transfers():
 
 for form in rcpc3_transfers():
     EVIDENCE[form] = dict(decode="native_arm64_test", effects="native_arm64_test",
-                          negative="native_arm64_test", lift="native_memory_execution_test",
-                          output="native_memory_execution_test",
-                          feature_gate="native_memory_execution_test")
+                          negative="native_arm64_test")
 
 
 def vector_transfers():
@@ -158,12 +156,20 @@ PROBES = {
     "floating.o.le": "native_floating_execution_test",
     "lsfe.o.le": "native_memory_execution_test",
     "lsfe.o.be": "native_memory_execution_test",
+    "rcpc3.o.le": "native_memory_execution_test",
+    "rcpc3.o.be": "native_memory_execution_test",
+    "rcpc3_data.le": "native_memory_execution_test",
+    "rcpc3_data.be": "native_memory_execution_test",
+    "lscp_data.le": "native_memory_execution_test",
+    "lscp_data.be": "native_memory_execution_test",
     "lscp.o.le": "native_memory_execution_test",
     "lscp.o.be": "native_memory_execution_test",
     "lsui.o.le": "native_memory_execution_test",
     "lsui.o.be": "native_memory_execution_test",
     "accessible.le": "native_memory_execution_test",
     "accessible.be": "native_memory_execution_test",
+    "privilege.le": "native_memory_execution_test",
+    "privilege.be": "native_memory_execution_test",
     "bulk.o.le": "native_memory_execution_test",
     "stages.le": "native_memory_execution_test",
     "checked.o.le": "native_memory_execution_test",
@@ -356,6 +362,7 @@ def link_probes(rows, patterns, directory):
             require(obj.endswith("." + case["byte_order"]), case)
             floating_atomic = obj in ("lsfe.o.le", "lsfe.o.be")
             ordered_pair = obj in ("lscp.o.le", "lscp.o.be")
+            rcpc3 = obj in ("rcpc3.o.le", "rcpc3.o.be")
             bulk = obj == "bulk.o.le"
             checked = obj in ("checked.o.le", "checked.o.be")
             pointer = obj in ("pointer.o.le", "auth_load.o.le", "auth_load.o.be",
@@ -365,7 +372,7 @@ def link_probes(rows, patterns, directory):
             block = obj in ("block.o.le", "block.o.be")
             guarded = obj in ("guarded.o.le", "guarded.o.be")
             callback = (guarded or block or tags or pointer or checked or bulk or
-                        floating_atomic or ordered_pair or
+                        floating_atomic or ordered_pair or rcpc3 or
                         obj in ("lsui.o.le", "lsui.o.be"))
             accessible = obj in ("accessible.le", "accessible.be")
             sequence = REFERENCE_SEQUENCES.get(obj)
@@ -400,7 +407,16 @@ def link_probes(rows, patterns, directory):
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if obj in ("descriptors.le", "descriptors.be"):
+            if obj in ("lscp_data.le", "lscp_data.be", "rcpc3_data.le", "rcpc3_data.be"):
+                feature = "FEAT_LSCP" if obj.startswith("lscp") else "FEAT_LRCPC3"
+                require(feature in rows[name]["features"] and case["oracle"] == "integer_model",
+                        (name, case))
+                case["scope"] = "ordered_data_and_writeback"
+            elif obj in ("privilege.le", "privilege.be"):
+                require("FEAT_LSUI" in rows[name]["features"] and
+                        case["oracle"] == "integer_model", (name, case))
+                case["scope"] = "modeled_privilege_and_data"
+            elif obj in ("descriptors.le", "descriptors.be"):
                 require(rows[name]["features"] in ("FEAT_THE", "FEAT_D128 && FEAT_THE")
                         and case["oracle"] == "integer_model", (name, case))
                 case["scope"] = "descriptor_data_and_flags"
@@ -439,6 +455,8 @@ def link_probes(rows, patterns, directory):
                     require(features in ("FEAT_MTE", "FEAT_MTE2"), (name, case))
                 elif pointer:
                     require(features in ("FEAT_PAuth", "FEAT_PAuth_LR"), (name, case))
+                elif rcpc3:
+                    require("FEAT_LRCPC3" in features, (name,case))
                 elif checked:
                     require(features in ("FEAT_THE", "FEAT_D128 && FEAT_THE"), (name, case))
                 elif bulk:
@@ -848,15 +866,15 @@ def check_pointer_registers(rows):
     require(counts == {"FEAT_PAuth":19, "FEAT_PAuth_LR":4}, ("pointer inventory", counts))
 
 
-def memory_evidence(name, probes, gate, oracle, executions):
+def memory_evidence(name, probes, gate, counts):
     modes = {}
     for p in probes:
         key = (p["oracle"], p["byte_order"])
         require(p["test"] == "native_memory_execution_test" and key not in modes
-                and p["disabled"] == gate and p["executions"] ==
-                (2 if p["oracle"] == "callback" else executions), ("memory evidence", name, p))
+                and p["disabled"] == gate and p["executions"] == counts.get(p["oracle"]),
+                ("memory evidence", name, p))
         modes[key] = (p["word"], p["probe"])
-    require(set(modes) == {(kind, order) for kind in ("callback", oracle)
+    require(set(modes) == {(kind, order) for kind in counts
                            for order in ("le", "be")} and len(set(modes.values())) == 1,
             ("memory differential coverage", name, modes))
     return probes[0]["word"]
@@ -870,7 +888,8 @@ def check_checked_atomics(rows):
         if feature not in ("FEAT_THE", "FEAT_D128 && FEAT_THE"):
             continue
         counts[feature] += 1
-        word = memory_evidence(name, row.get("probes", []), "requires_the", "integer_model", 768)
+        word = memory_evidence(name, row.get("probes", []), "requires_the",
+                               {"callback": 2, "integer_model": 768})
         require(word not in seen, ("duplicate checked atomic", name))
         seen.add(word)
     require(counts == {"FEAT_THE":32, "FEAT_D128 && FEAT_THE":32}, ("RCW inventory", counts))
@@ -915,16 +934,39 @@ def check_ordered_pairs(rows):
     require(expected == {op+"_64_ldiappstilp" for op in ("LDAP","LDAPP","STLP")},
             ("LSCP inventory", expected))
     for name in expected:
-        modes = defaultdict(set)
-        for probe in rows[name].get("probes", []):
-            require(probe["oracle"] == "callback" and probe["disabled"] == "requires_lscp"
-                    and probe["executions"] == 2, ("LSCP gate and fault checks", probe))
-            word = probe["word"]
-            modes[probe["byte_order"]].add((word & 31, (word >> 16) & 31))
-        pairs = {(0,1), (31,1), (0,31)}
-        if rows[name]["mnemonic"] == "STLP":
-            pairs.add((31,31))
-        require(modes["le"] == pairs == modes["be"], ("LSCP destinations", name, modes))
+        check_ordered_forms(rows[name], name, "requires_lscp")
+
+
+def check_rcpc3(rows):
+    expected = {k for k, row in rows.items() if "FEAT_LRCPC3" in row["features"]}
+    require(expected == set(rcpc3_transfers()), ("RCpc3 inventory", expected))
+    for name in expected:
+        check_ordered_forms(rows[name], name, "requires_rcpc3")
+
+
+def check_ordered_forms(row, name, gate):
+    variants = defaultdict(list)
+    for probe in row.get("probes", []):
+        variants[probe["word"]].append(probe)
+    for probes in variants.values():
+        memory_evidence(name, probes, gate, {"callback": 2, "integer_model": 16})
+    mnemonic = row["mnemonic"]
+    if mnemonic in ("LDAPUR", "STLUR"):
+        observed = {(w >> 12) & 511 for w in variants}
+        expected = {16, 496}
+    elif mnemonic in ("LDAP1", "STL1"):
+        observed = {w >> 30 for w in variants}
+        expected = {0, 1}
+    elif mnemonic in ("LDAPR", "STLR"):
+        observed = {w & 31 for w in variants}
+        expected = {0, 31}
+    else:
+        observed = {(w & 31, (w >> 16) & 31) for w in variants}
+        expected = {(0,1), (31,1), (0,31)}
+        if mnemonic in ("STLP", "STILP"):
+            expected.add((31,31))
+    require(observed == expected and len(variants) == len(expected),
+            ("ordered variants", name, observed))
 
 
 def check_unprivileged_transfers(rows):
@@ -932,9 +974,8 @@ def check_unprivileged_transfers(rows):
     require(len(expected) == 64, ("LSUI inventory", len(expected)))
     seen = set()
     for name in sorted(expected):
-        probes = [p for p in rows[name].get("probes", [])
-                  if p["oracle"] in ("callback", "qemu_sequence")]
-        word = memory_evidence(name, probes, "requires_lsui", "qemu_sequence", 4)
+        word = memory_evidence(name, rows[name].get("probes", []), "requires_lsui",
+                               {"callback": 2, "qemu_sequence": 4, "integer_model": 1024})
         require(word not in seen, ("duplicate unprivileged transfer", name))
         seen.add(word)
 
@@ -1182,6 +1223,7 @@ if __name__ == "__main__":
             check_checked_atomics(rows)
             check_bulk_transfers(rows)
             check_ordered_pairs(rows)
+            check_rcpc3(rows)
             check_unprivileged_transfers(rows)
             check_floating_atomics(rows)
             check_packed_lookup(rows)

@@ -591,8 +591,9 @@ class Coverage(unittest.TestCase):
     def test_ordered_pairs_require_both_orders_and_discard_forms(self):
         rows = {}
         for op in ("LDAP", "LDAPP", "STLP"):
-            cases = [dict(word=a | b << 16, byte_order=order, oracle="callback",
-                          disabled="requires_lscp", executions=2)
+            cases = [dict(word=a | b << 16, byte_order=order, oracle=kind, probe=f"{a}_{b}",
+                          test="native_memory_execution_test", disabled="requires_lscp", executions=count)
+                     for kind,count in (("callback",2), ("integer_model",16))
                      for order in ("le","be") for a in (0,31) for b in (1,31)
                      if op == "STLP" or a != b]
             rows[op+"_64_ldiappstilp"] = dict(features="FEAT_LSCP", mnemonic=op,
@@ -605,6 +606,20 @@ class Coverage(unittest.TestCase):
             for change in (dict(disabled=None), dict(oracle="qemu"), dict(executions=1)):
                 with patch.dict(cases[0], change), self.assertRaises(ValueError):
                     matrix.check_ordered_pairs(rows)
+
+    def test_ordered_variants_require_matching_words_and_complete_pairs(self):
+        for op, words in (("LDAPUR", [16<<12, 496<<12]), ("STL1", [0,1<<30]),
+                          ("LDAPR", [0,31]), ("LDIAPP", [1<<16, (1<<16)|31, 31<<16])):
+            probes = [dict(word=w, byte_order=order, oracle=kind, probe=str(w),
+                           test="native_memory_execution_test", disabled="requires_rcpc3", executions=n)
+                      for kind,n in (("callback",2), ("integer_model",16))
+                      for order in ("le","be") for w in words]
+            row = dict(mnemonic=op, probes=probes)
+            matrix.check_ordered_forms(row, op, "requires_rcpc3")
+            with patch.dict(row, probes=[p for p in probes if p["word"] != words[0]]), self.assertRaises(ValueError):
+                matrix.check_ordered_forms(row, op, "requires_rcpc3")
+            with patch.dict(probes[-1], word=words[0]), self.assertRaises(ValueError):
+                matrix.check_ordered_forms(row, op, "requires_rcpc3")
 
     def test_callback_evidence_is_not_guest_execution(self):
         probes = [dict(word=1, probe="access", disabled="requires_lsui",
@@ -659,11 +674,28 @@ class Coverage(unittest.TestCase):
             self.assertNotIn("execution", evidence["access"])
             self.assertEqual(rows["access"]["probes"][0]["scope"], "accessible_memory_sequence")
 
+    def test_lsui_model_rejects_mislabeled_guest_and_other_features(self):
+        probe = dict(word=1, probe="transfer0", disabled="requires_lsui", executions=1024,
+                     byte_order="le", oracle="integer_model")
+        rows = {"access": dict(features="FEAT_LSUI")}
+        with patch.object(matrix, "PROBES", {"privilege.le": "test"}):
+            def link():
+                with patch.object(Path, "read_text", return_value=matrix.json.dumps([probe])):
+                    return matrix.link_probes(rows, {"access": (3, 1, ())}, Path("."))
+            evidence, gaps = link()
+            self.assertFalse(gaps)
+            self.assertIn("execution", evidence["access"])
+            self.assertEqual(rows["access"]["probes"][0]["scope"], "modeled_privilege_and_data")
+            with patch.dict(probe, oracle="qemu"), self.assertRaises(ValueError):
+                link()
+            with patch.dict(rows["access"], features="FEAT_LSE"), self.assertRaises(ValueError):
+                link()
+
     def test_lsui_requires_matching_forms_and_faults(self):
         modes = [dict(oracle=oracle, byte_order=order, word=1, probe="transfer0",
                       test="native_memory_execution_test",
                       executions=count, disabled="requires_lsui")
-                 for oracle, count in (("callback", 2), ("qemu_sequence", 4))
+                 for oracle, count in (("callback", 2), ("qemu_sequence", 4), ("integer_model", 1024))
                  for order in ("le", "be")]
         rows = {str(i): dict(features="FEAT_LSUI", probes=[dict(p, word=i+1) for p in modes])
                 for i in range(64)}
