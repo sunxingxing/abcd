@@ -186,6 +186,7 @@ enum class ControlForm {
   kInvalid,
   kImmediateBranch,
   kRegisterBranch,
+  kAuthenticatedBranch,
   kReturn,
   kLinkHint,
   kAuthenticatedReturn,
@@ -214,6 +215,7 @@ enum class ControlForm {
 
 constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0x7c000000, 0x14000000, ControlForm::kImmediateBranch},
+    {0xfedff800, 0xd61f0800, ControlForm::kAuthenticatedBranch},
     {0xffdffc1f, 0xd61f0000, ControlForm::kRegisterBranch},
     {0xfffffc1f, 0xd65f0000, ControlForm::kReturn},
     {0xffffff3f, 0xd503233f, ControlForm::kLinkHint},
@@ -311,6 +313,18 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
       op.op = Op::kClearExclusive;
       op.value = (w >> 8) & 15;
       return op;
+    }
+    case ControlForm::kAuthenticatedBranch: {
+      const bool explicit_modifier = w & (1u << 24);
+      if (!explicit_modifier && op.dst != kRegisters.zero)
+        return fail("reserved_pointer_modifier");
+      if (!features.pointer_authentication) return fail("requires_pauth");
+      op.pointer_action = w & 1024 ? native::PointerAction::kAuthenticateCodeB
+                                   : native::PointerAction::kAuthenticateCodeA;
+      op.right = op.dst;
+      op.right_stack = explicit_modifier && op.right == kRegisters.zero;
+      op.dst = kRegisters.zero;
+      [[fallthrough]];
     }
     case ControlForm::kRegisterBranch: {
       op.op = (w & (1u << 21)) ? Op::kCall : Op::kBranch;

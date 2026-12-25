@@ -83,7 +83,29 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
 // images we admit only expressions equivariant under translation.
 struct RegisterTargets {
   std::array<std::uint64_t, 32> address{};
+  // Raw and signed targets are disjoint. Scalar arithmetic only sees raw
+  // addresses. A signing site carries a dependency on its live modifier.
   std::uint32_t known = 0;
+  std::uint32_t signed_targets = 0;
+  static constexpr unsigned stack = 32;
+  struct Signature {
+    unsigned char modifier : 6;
+    bool key_b : 1;
+    bool operator==(const Signature&) const = default;
+  };
+  std::array<Signature, 32> signatures{};
+  static Signature SignatureOf(const Operation& op) {
+    return {static_cast<unsigned char>(op.right_stack ? stack : op.right),
+            op.pointer_action == PointerAction::kSignCodeB ||
+                op.pointer_action == PointerAction::kAuthenticateCodeB};
+  }
+  void InvalidateSignatures(unsigned reg) {
+    for (auto bits = signed_targets; bits; bits &= bits - 1) {
+      const auto dst = static_cast<unsigned>(std::countr_zero(bits));
+      if (reg == dst || reg == signatures[dst].modifier)
+        signed_targets &= ~(std::uint32_t{1} << dst);
+    }
+  }
   static JoinResult Join(RegisterTargets& dst, const RegisterTargets& src) {
     auto common = dst.known & src.known;
     for (auto bits = common; bits; bits &= bits - 1) {
@@ -91,7 +113,15 @@ struct RegisterTargets {
       if (dst.address[reg] != src.address[reg])
         common &= ~(std::uint32_t{1} << reg);
     }
-    const bool changed = common != dst.known;
+    auto shared = dst.signed_targets & src.signed_targets;
+    for (auto bits = shared; bits; bits &= bits - 1) {
+      const auto reg = std::countr_zero(bits);
+      if (dst.address[reg] != src.address[reg] ||
+          dst.signatures[reg] != src.signatures[reg])
+        shared &= ~(std::uint32_t{1} << reg);
+    }
+    const bool changed = common != dst.known || shared != dst.signed_targets;
+    dst.signed_targets = shared;
     dst.known = common;
     return {changed, {}};
   }
@@ -118,10 +148,18 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     };
     auto known = [&](unsigned id) { return (state.known & bit(id)) != 0; };
     if (op.register_target) {
-      if (!known(op.left)) return "unproven_register_target";
+      if (op.AuthenticatesTarget()) {
+        if (!(state.signed_targets & bit(op.left)) ||
+            state.signatures[op.left] != RegisterTargets::SignatureOf(op))
+          return "unproven_authenticated_target";
+      } else if (!known(op.left)) {
+        return "unproven_register_target";
+      }
       const auto address = state.address[op.left];
       auto& point = flow.graph[i];
-      if (point.target_observed && op.value != address)
+      const bool local_symbol = op.op == Op::kBranch && op.symbolic_pc;
+      if (point.target_observed &&
+          (local_symbol ? start + point.target * 4 : op.value) != address)
         return "unproven_register_target";
       if (address % 4) return "misaligned_target";
       auto& resolved = *point.operation;
@@ -139,31 +177,57 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
       }
       // Provisional until every incoming path, including new backedges,
       // has been checked. No call summary is published during discovery.
-      resolved.value = address;
+      if (!fixed && resolved.op == Op::kBranch && resolved.AuthenticatesTarget()) {
+        resolved.symbolic_pc = true;
+        resolved.value = std::get<FunctionBase>(base).index;
+      } else {
+        resolved.value = address;
+      }
       point.target_observed = true;
     }
     if (op.op == Op::kCall) {
-      state.known = 0;
+      state.known = state.signed_targets = 0;
       return {};
     }
     if (LocalPath(op.op) != ir::NormalPath::kFallthrough ||
-        op.PreservesRegisterFile() || op.AdjustsStack())
+        op.PreservesRegisterFile())
       return {};
+    auto forget = [&](unsigned reg) {
+      if (reg == roles.zero) return;
+      state.known &= ~bit(reg);
+      state.InvalidateSignatures(reg);
+    };
+    if (op.AdjustsStack() || op.destination_stack ||
+        (op.memory.Writeback() && op.memory.stack))
+      state.InvalidateSignatures(RegisterTargets::stack);
+    if (op.AdjustsStack() || op.destination_stack) return {};
     if (op.Bulk()) {
-      op.ProgressRegisters([&](unsigned reg) { state.known &= ~bit(reg); });
+      op.ProgressRegisters(forget);
       return {};
     }
-    if (op.memory.Writeback() && !op.memory.stack) state.known &= ~bit(op.left);
+    if (op.memory.Writeback() && !op.memory.stack) forget(op.left);
     if (op.AtomicBlock()) {
-      op.BlockResults(roles.zero, [&](unsigned reg) { state.known &= ~bit(reg); });
+      op.BlockResults(roles.zero, forget);
       return {};
     }
-    if (op.ConditionalStore()) state.known &= ~bit(op.memory.status);
+    if (op.ConditionalStore()) forget(op.memory.status);
     if (op.op == Op::kStore || op.op == Op::kGuardedStore || op.TagStore() ||
         !op.GeneralData())
       return {};
-    if (op.memory.pair) state.known &= ~bit(op.memory.second);
+    if (op.memory.pair) forget(op.memory.second);
     if (op.dst == roles.zero || op.dst >= roles.size) return {};
+    state.InvalidateSignatures(op.dst);
+    // Only single-modifier code signatures on a proven address establish
+    // a new target. The runtime must still authenticate before dispatch.
+    if (op.op == Op::kPointerTransform && !op.TransformsLink() &&
+        op.extra == roles.zero && op.dst == op.left && op.dst != op.right &&
+        (op.pointer_action == PointerAction::kSignCodeA ||
+         op.pointer_action == PointerAction::kSignCodeB) && known(op.dst)) {
+      state.signatures[op.dst] = RegisterTargets::SignatureOf(op);
+      state.signed_targets |= bit(op.dst);
+      state.known &= ~bit(op.dst);
+      return {};
+    }
     auto& dst = state.address[op.dst];
     if (op.op == Op::kRelativeAddress && op.symbolic_pc && !op.distance) {
       dst = start + i * 4 + static_cast<std::uint64_t>(op.displacement);
@@ -341,6 +405,8 @@ std::optional<Failure> CallIndex::Resolve(std::size_t index, Flow& flow) const {
     if (functions_[callee->index].preemptible)
       return Failure{at, "preemptible_call_target", Stage::kControl};
     op.symbolic_pc = section != nullptr || model_ == AddressModel::kRebased;
+    if (op.AuthenticatesTarget() && !op.symbolic_pc)
+      op.displacement = std::bit_cast<std::int64_t>(op.value - (pc + 4));
     op.value = op.symbolic_pc ? index : pc + 4;
   }
   return {};
@@ -456,7 +522,7 @@ Result CallIndex::Recover(std::size_t index) const {
             fn.code.size() > UINT64_MAX - start)
           return Failure{0, "unverified_call_address", Stage::kControl};
         const auto failure =
-            frame.flow.has_register_jumps
+            (frame.flow.has_register_jumps || frame.flow.has_authenticated_calls)
                 ? detail::ProveRegisterTargets(frame.flow, start, base, fn.code,
                                                target_)
                 : ResolveSealedCalls(
