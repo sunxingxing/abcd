@@ -129,6 +129,7 @@ def record_differential(obj, rows, baseline, executions, *, branch=False,
             cases[-1]["transfer"] = "to_integer" if conversion else "from_integer"
     assert cases and not symbols and not pending and not transfers
     write_evidence(evidence_name or obj, order, cases)
+    return order, cases
 
 
 def write_evidence(obj, order, cases):
@@ -156,19 +157,80 @@ def compare_operand_branches(*, local=False):
                 operands.extend(("#"+str(n),n) for n in (*limits,31))
             for operand,value in operands:
                 cases.append((f"{prefix}{name} {reg}0,{operand},1f",width,name,value))
+    inputs = sorted({0,1,30,31,32,62,63,64,65,0x8000000080008080,
+                     *(2**n+d for n in (7,8,15,16,31,32,63) for d in (-1,0,1)),
+                     2**64-1})
+    for big in (False, True):
+        if big and not shutil.which("qemu-aarch64_be") and not os.environ.get("ABCD_ARM64_EVIDENCE"):
+            print("missing qemu-aarch64_be")
+            continue
+        compare_branch_order(cases, inputs, relations, local, big)
+
+
+def branch_reference(cases, inputs, local, big):
+    # Execute only base instructions. Use the source operands before assembly
+    # aliases can exchange registers or change the immediate and relation.
+    program = [".text", ".global _start", "_start:", "adr x9,results"]
+    for _,width,relation,value in cases:
+        reg = "x" if width==64 else "w"
+        program.extend(["adr x10,inputs", f"mov x11,#{len(inputs)}",
+                        "1: ldr x0,[x10],#8", "adr x12,inputs", f"mov x13,#{len(inputs)}"])
+        if local:
+            program.append("add x0,x0,#1")
+        program.append("2: ldr x1,[x12],#8")
+        if value is not None:
+            program.append(f"mov x1,#{value}")
+        if width>=32 and value is not None and relation in ("lo","hs","hi","ls"):
+            # Compare the zero-extended operand and signed source immediate
+            # as two-limb integers. In particular, #-1 is below *all* unsigned
+            # inputs, not a register containing UINT_MAX. Use only N and V
+            # from the high subtraction (its Z ignores the low limb).
+            if width==32:
+                program.append("mov w0,w0")
+            program.append("asr x2,x1,#63")
+            if relation in ("ls","hi"):
+                program.extend(["cmp x1,x0", "sbcs xzr,x2,xzr"])
+            else:
+                program.extend(["cmp x0,x1", "sbcs xzr,xzr,x2"])
+            relation = "ge" if relation in ("hs","ls") else "lt"
+        elif width < 32:
+            extension = ("s" if relation in ("lt","le","gt","ge") else "u") + (
+                "xtb" if width==8 else "xth")
+            program.extend([f"{extension} w2,w0", f"{extension} w3,w1", "cmp w2,w3"])
+        else:
+            program.append(f"cmp {reg}0,{reg}1")
+        program.extend([f"cset w4,{relation}", "strb w4,[x9],#1",
+                        "subs x13,x13,#1", "b.ne 2b", "subs x11,x11,#1", "b.ne 1b"])
+    size = len(cases)*len(inputs)**2
+    program.extend(["adr x1,results", f"ldr x2,={size}", "mov x8,64",
+                    "1: mov x0,1", "svc 0", "cmp x0,0", "b.le 2f", "add x1,x1,x0",
+                    "subs x2,x2,x0", "b.ne 1b", "mov x0,0", "2: mov x8,93", "svc 0",
+                    ".ltorg", ".balign 8", "inputs:", ".quad "+",".join(map(str,inputs)),
+                    ".bss", f"results: .skip {size}"])
+    assemble("compare_reference", "\n".join(program)+"\n", big=big)
+    call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static", "-o",
+         "compare_reference", "compare_reference.o")
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    result = subprocess.check_output([emulator,"-cpu","cortex-a53","compare_reference"],cwd=root)
+    assert len(result)==size
+    return result
+
+
+def compare_branch_order(cases, inputs, relations, local, big):
     # In the second run the branch is the only consumer of the
     # temporary. Aliases may place it in either encoded operand.
     stem = "local" if local else "direct"
     prefix = "add x0,x0,#1\n" if local else ""
     code = "".join(function(f"direct{i}", prefix+text+"\nmov x0,#0\nret\n1: mov x0,#1\nret")
                    for i,(text,*_) in enumerate(cases))
-    assemble(stem,code,"armv9.6-a")
-    off = export(stem+".o",stem+"-off",3,profile="arm64+hbc")
+    folder = stem+("-be" if big else "-le")
+    assemble(stem,code,"armv9.6-a",big=big)
+    off = export(stem+".o",folder+"-off",3,profile="arm64+hbc")
     assert len(off)==len(cases) and all(r.get("refused")=="requires_cmpbr" for r in off)
-    rows = export(stem+".o",stem+"-on",profile="arm64+cmpbr")
+    rows = export(stem+".o",folder+"-on",profile="arm64+cmpbr")
     assert [r["symbol"] for r in rows] == [f"direct{i}" for i in range(len(cases))]
     for row, (text, width, relation, immediate) in zip(rows, cases):
-        source = (root/(stem+"-on")/row["source"]).read_text()
+        source = (root/(folder+"-on")/row["source"]).read_text()
         if local:
             assert "value1 = result + 1ull;" in source and "value1" in source.split("if (")[1], source
         if relation in ("gt", "ge", "lt", "le"):
@@ -181,29 +243,31 @@ def compare_operand_branches(*, local=False):
                        for reg in registers],
             "result_register": 0, "result_bits": 64,
         }, (text, row)
-    inputs = sorted({0,1,30,31,32,62,63,64,65,0x8000000080008080,
-                     *(2**n+d for n in (7,8,15,16,31,32,63) for d in (-1,0,1)),
-                     2**64-1})
     cpp = """#include <cstdio>
 using u32=unsigned;
 using u64=unsigned long long;
 struct RegisterState { u64 x0,x1; bool n,z,c,v; };
 """
-    cpp += "\n".join((root/(stem+"-on")/row["source"]).read_text() for row in rows)
+    cpp += "\n".join((root/(folder+"-on")/row["source"]).read_text() for row in rows)
     cpp += "\nint main(){void (*cases[])(RegisterState&)={"+",".join(r["id"] for r in rows)+"};\n"
     cpp += "const u64 inputs[]={"+",".join(str(x)+"ull" for x in inputs)+"};\n"
     cpp += """for(auto run:cases) for(auto a:inputs) for(auto b:inputs) {
-    unsigned f=(a^b)&15;
+    unsigned decision=0;
+    for(unsigned f=0;f<16;++f) {
     RegisterState s{a,b,bool(f&8),bool(f&4),bool(f&2),bool(f&1)};
     run(s);
     if(s.x0>1 || s.x1!=b || (s.n*8+s.z*4+s.c*2+s.v)!=f) return 1;
-    std::putchar(int(s.x0));
+    if(f && decision!=s.x0) return 2;
+    decision=s.x0;
+    }
+    std::putchar(int(decision));
     }}
 """
     (root/"direct.cc").write_text(cpp)
     call("ccache",sys.argv[2],"-std=c++20","-O2","-c","direct.cc","-o","direct-host.o")
     call(sys.argv[2],"direct-host.o","-o","direct-host")
     actual = subprocess.check_output([root/"direct-host"],cwd=root)
+    reference = branch_reference(cases, inputs, local, big)
     count = 0
     for text,width,name,value in cases:
         def narrow(n):
@@ -214,12 +278,14 @@ struct RegisterState { u64 x0,x1; bool n,z,c,v; };
         for a in inputs:
             for b in inputs:
                 expected = relations[name](narrow(a + int(local)), narrow(b) if value is None else value)
-                assert actual[count] == expected, (text,a,b,expected)
+                assert actual[count] == expected == reference[count], (text,a,b,expected,reference[count])
                 count += 1
     assert count == len(actual)
-    if not local:
-        record_differential("direct.o", rows, off, len(inputs)**2, branch=True)
-    print("Compare branches:",stem,len(cases),"forms,",count,"integer model comparisons")
+    if not local and os.environ.get("ABCD_ARM64_EVIDENCE"):
+        order, probes = record_differential("direct.o", rows, off, len(inputs)**2, branch=True)
+        write_evidence("compare_sequence", order,
+                       [dict(p, oracle="qemu_sequence", nzcv_inputs=16) for p in probes])
+    print("Compare branches:",folder,len(cases),"forms,",count,"model and sequence comparisons")
 
 
 def compare_tagged_offsets():
