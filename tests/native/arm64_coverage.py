@@ -159,6 +159,7 @@ PROBES = {
     "auth_load.o.be": "native_memory_execution_test",
     "load_guest.be": "native_memory_execution_test",
     "integer.o.le": "native_elf_cli_test",
+    "integer.o.be": "native_elf_cli_test",
     "cpa.o.le": "native_elf_cli_test",
     "tagged.o.le": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
@@ -341,11 +342,17 @@ def report(rows, reserved, evidence, passed):
         gaps = [stage for stage in STAGES if stage not in observed]
         status = "unverified" if not observed else "partial" if gaps else "verified"
         row.update(status=status, evidence=observed, gaps=gaps)
+        # One count per encoding and observed CPU/data-order combination.
+        # This is separate from complete runtime-state coverage.
+        profiles = {f"{p['runtime']['environment']}/{cpu}/{p['byte_order']}"
+                    for p in row.get("probes",[]) if p.get("test") in passed
+                    for cpu in p.get("runtime",{}).get("cpus",[])}
         for axis in ("group", "revision", "features"):
             bucket = groups[axis + "=" + row[axis]]
             bucket["forms"] += 1
             bucket[status] += 1
             bucket.update(observed.keys())
+            bucket.update("observed/"+profile for profile in profiles)
     for bucket in groups.values():
         bucket["verified_fraction"] = bucket["verified"] / bucket["forms"]
     return dict(release=RELEASE, sha256=DIGEST, forms=rows, groups=groups,
@@ -549,6 +556,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 unmatched.append(dict(case, test=test, candidates=candidates))
                 continue
             name = candidates[0]
+            require(("runtime" in case)==(obj in ("integer.o.le","integer.o.be")), (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
                 operation = rows[name]["mnemonic"]
@@ -1595,6 +1603,37 @@ def check_consistent_branches(rows):
     require(conditions == set(range(16)), ("missing HBC conditions", conditions))
 
 
+def check_integer_runtime(rows, evidence):
+    # Calls, register branches and PC-relative operands use separate harnesses.
+    # CMPBR has an integer model, not a QEMU runtime observation.
+    expected = {key for key,row in rows.items() if
+                (evidence.get(key,{}).get("effects")==INTEGER_EFFECT_TEST and
+                 row["features"]!="FEAT_CMPBR" and
+                 not key.endswith(("_pcreladdr","_branch_reg")) and key!="BL_only_branch_imm")
+                or key in ("MRS_RS_systemmove","MSR_SR_systemmove","NOP_HI_hints")}
+    observed = set()
+    for name,row in rows.items():
+        modes = {"le":Counter(),"be":Counter()}
+        for p in row.get("probes",[]):
+            if "runtime" not in p:
+                continue
+            runtime = p["runtime"]
+            order = p["byte_order"]
+            cpus = ["cortex-a53","max"] if row["features"]=="unspecified" else ["max"]
+            emulator = "qemu-aarch64_be" if order=="be" else "qemu-aarch64"
+            require(p["test"]=="native_elf_cli_test" and p["oracle"]=="qemu"
+                    and order in modes and p["executions"]>=256 and p["executions"]%16==0
+                    and runtime.get("environment")=="linux-user"
+                    and runtime.get("version","").startswith(emulator+" version ")
+                    and runtime.get("cpus")==cpus and runtime.get("nzcv_inputs")==16
+                    and runtime.get("observed")==["x0","x1","nzcv","sp"],(name,p))
+            modes[order][p["probe"],p["word"],p["executions"],p["disabled"]] += 1
+            observed.add(name)
+        if name in observed:
+            require(modes["le"]==modes["be"], ("unpaired integer runtime",name))
+    require(observed==expected, ("integer runtime inventory",sorted(expected^observed)))
+
+
 def check_register_execution(rows):
     # Match exact feature expressions. Optional extensions with additional
     # preconditions are measured separately, never inferred from these sets.
@@ -1619,6 +1658,10 @@ def check_regression(previous, current):
                 for p in row.get("probes", [])
                 if "byte_order" in p and "oracle" in p}
 
+    def runtimes(row):
+        return {(p["test"],p["byte_order"],p["runtime"]["environment"],cpu)
+                for p in row.get("probes",[]) for cpu in p.get("runtime",{}).get("cpus",[])}
+
     def checks(row):
         return {(p["test"],p["stage"],p["reason"],p["word"])
                 for p in row.get("recovery_checks",[])}
@@ -1629,6 +1672,7 @@ def check_regression(previous, current):
         missing = old["evidence"].keys() - new["evidence"].keys()
         removed = dimensions(old) - dimensions(new)
         removed.update(checks(old)-checks(new))
+        removed.update(runtimes(old)-runtimes(new))
         if missing or removed:
             lost[name] = (sorted(missing), sorted(removed))
     require(not lost, f"lost stage evidence: {lost}")
@@ -1708,6 +1752,7 @@ if __name__ == "__main__":
             check_vector_transforms(rows)
             check_vector_logic(rows)
             check_tagged_offsets(rows)
+            check_integer_runtime(rows, evidence)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)
     data["unmatched_probes"] = unmatched
