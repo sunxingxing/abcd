@@ -131,6 +131,8 @@ const char* FloatingBinaryName(Op op) {
       return "Min";
     case Op::kFloatMax:
       return "Max";
+    case Op::kFloatScale:
+      return "Scale";
     case Op::kFloatAbsoluteMin:
       return "AbsoluteMin";
     case Op::kFloatAbsoluteMax:
@@ -207,6 +209,22 @@ string PackedExpression(const Operation& op) {
            (magnitude ? ", true" : "") + ">(s, a, " +
            (op.immediate ? "0" : "b") + "); }, " + reg(op.left) +
            (op.immediate ? "" : ", " + reg(op.right)) + ");";
+  }
+  if (op.op == Op::kFloat8ToHalf || op.op == Op::kFloat8ToBFloat) {
+    return prefix + "ConvertLanes<16, 8, " + (op.upper_half ? "true" : "false") +
+           ">([&s, mode = s.fp8_mode()](auto a) { return abcd::arm64::WidenFloat8<" +
+           (op.op == Op::kFloat8ToBFloat ? "true" : "false") +
+           ">(s, a, mode, " + (op.second_float8_format ? "true" : "false") +
+           "); }, " + reg(op.left) + ");";
+  }
+  if (op.op == Op::kFloatToFloat8) {
+    const auto input = to_string(op.input_element_bits);
+    const auto call = "abcd::native::NarrowLanePair<" + to_string(op.bits) +
+                      ", " + input + ">([&s, mode = s.fp8_mode()](auto a) { "
+                      "return abcd::arm64::NarrowFloat8<" + input +
+                      ">(s, a, mode); }, " + reg(op.left) + ", " + reg(op.right) + ")";
+    return WriteVector(op.data_view, op.dst,
+                       op.data_view == native::RegisterView::kVectorFull ? call : call + "[0]");
   }
   if (op.op == Op::kBFloatConvert)
     return WriteVector(op.data_view, op.dst,

@@ -128,6 +128,23 @@ Vector ConvertLanes(Function apply, const Vector& source) {
   });
 }
 
+// Pair conversions commit two contiguous halves but evaluate corresponding
+// lanes alternately. A trap must leave even an aliased destination intact.
+template <unsigned Bits, unsigned Input, class Function, class Vector>
+Vector NarrowLanePair(Function apply, const Vector& left, const Vector& right) {
+  static_assert(Bits == 64 || Bits == 128);
+  static_assert(Input == 16 || (Input == 32 && Bits == 64));
+  Vector result{};
+  constexpr unsigned count = Bits / 16;
+  for (unsigned i = 0; i < count; ++i) {
+    const auto a = apply(detail::Lane<Input>(left, i));
+    const auto b = apply(detail::Lane<Input>(right, i));
+    result[0] |= std::uint64_t(a) << (8 * i);
+    result[count / 8] |= std::uint64_t(b) << (8 * ((i + count) % 8));
+  }
+  return result;
+}
+
 template <unsigned Bits, unsigned Element, class Function, class Vector,
           class... Other>
 Vector MapLanes(Function apply, const Vector& first, const Other&... other) {

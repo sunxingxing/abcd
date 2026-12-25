@@ -146,6 +146,7 @@ PROBES = {
     "tagged.o.le": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
     "absolute.o.le": "native_vector_execution_test",
+    "fp8.o.le": "native_vector_execution_test",
     "half_dot.o.le": "native_vector_execution_test",
     "f16mm.o.le": "native_vector_execution_test",
     "f16f32mm.o.le": "native_vector_execution_test",
@@ -358,7 +359,7 @@ def link_probes(rows, patterns, directory):
                         floating_atomic or ordered_pair or
                         obj in ("lsui.o.le", "lsui.o.be"))
             sequence = REFERENCE_SEQUENCES.get(obj)
-            allowed = (("callback",) if callback else ("qemu_sequence",) if sequence
+            allowed = (("numeric_model",) if obj == "fp8.o.le" else ("callback",) if callback else ("qemu_sequence",) if sequence
                        else ("qemu", "integer_model"))
             require(case["oracle"] in allowed, case)
             require(case["probe"] not in seen, case)
@@ -387,7 +388,10 @@ def link_probes(rows, patterns, directory):
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if obj in ("load_guest.le","load_guest.be","branch_guest.le","return_guest.le"):
+            if obj == "fp8.o.le":
+                require(rows[name]["features"] == "FEAT_FP8", (name,case))
+                case["scope"] = "independent_numeric_model"
+            elif obj in ("load_guest.le","load_guest.be","branch_guest.le","return_guest.le"):
                 require(rows[name]["features"] == "FEAT_PAuth" and case["oracle"] == "qemu",
                         (name,case))
                 case["scope"] = obj.split(".")[0]
@@ -435,6 +439,8 @@ def link_probes(rows, patterns, directory):
             stages = evidence.setdefault(name, {})
             if name in ("SUBP_64S_dp_2src", "SUBPS_64S_dp_2src", "GMI_64G_dp_2src"):
                 stages["negative"] = "native_arm64_test"
+            if obj == "fp8.o.le":
+                stages["negative"] = stages["effects"] = "native_arm64_test"
             if obj == "cpa.o.le":
                 require(rows[name]["features"]=="FEAT_CPA" and case["oracle"]=="integer_model",case)
                 stages["negative"] = stages["effects"] = "native_arm64_test"
@@ -546,6 +552,26 @@ def check_half_dot(rows):
                     ("FDOT operands, gate or samples", name, probe))
             required.remove(key)
         require(not required, ("FDOT missing cases", name, required))
+
+
+def check_float8(rows):
+    expected = {name for name,row in rows.items()
+                if row["features"] == "FEAT_FP8" and row["group"] == "advsimd"}
+    bases = {"F1CVTL_asimdmisc_V":(0x2e217820,), "F2CVTL_asimdmisc_V":(0x2e617820,),
+             "BF1CVTL_asimdmisc_V":(0x2ea17820,), "BF2CVTL_asimdmisc_V":(0x2ee17820,),
+             "FCVTN_asimdsame2_D":(0x0e42f420,), "FCVTN_asimdsame2_H":(0x0e02f420,),
+             "FSCALE_asimdsamefp16_only":(0x2ec23c20,),
+             "FSCALE_asimdsame_only":(0x2ea2fc20,0x2ee2fc20)}
+    require(expected == set(bases), ("FP8 inventory",expected))
+    for name,forms in bases.items():
+        required = {base | q<<30 | d for base in forms for q in (0,1)
+                    if q or base!=0x2ee2fc20 for d in range(2 if "CVTL" in name else 3)}
+        for p in rows[name].get("probes",[]):
+            require(p["word"] in required and p["test"] == "native_vector_execution_test"
+                    and p["disabled"] == "requires_fp8" and p["oracle"] == "numeric_model"
+                    and p["executions"] == 256, ("FP8 operand or evidence",name,p))
+            required.remove(p["word"])
+        require(not required, ("missing FP8 operands",name,required))
 
 
 def check_absolute_extrema(rows):
@@ -1101,6 +1127,7 @@ if __name__ == "__main__":
             check_half_matrix(rows)
             check_half_dot(rows)
             check_absolute_extrema(rows)
+            check_float8(rows)
             check_bfloat(rows)
             check_atomic_pairs(rows)
             check_consistent_branches(rows)

@@ -48,6 +48,8 @@ enum class VectorForm {
   kUnsignedEstimate,
   kFloatRound,
   kFloatInteger,
+  kFloat8Widen,
+  kFloat8Narrow,
   kFloatConvert,
   kFloatLimitedRound,
   kFullWidthShift,
@@ -59,6 +61,8 @@ enum class VectorForm {
   kMinAcross
 };
 constexpr Encoding<VectorForm> kVectorPatterns[]{
+    {0xbf3ffc00, 0x2e217800, VectorForm::kFloat8Widen},
+    {0xbfa0fc00, 0x0e00f400, VectorForm::kFloat8Narrow},
     {0xbf20f400, 0x2e008400, VectorForm::kRoundedProduct},
     {0xbf20e400, 0x2e00c400, VectorForm::kComplex},
     {0xbf20ec00, 0x2e00e400, VectorForm::kComplex},
@@ -199,6 +203,11 @@ native::Decoded PackedOperation(unsigned word, std::size_t pc, bool half,
     op.element_bits = half ? 16 : (size & 1) ? 64 : 32;
     if (op.element_bits == 64 && width == 64) return unknown;
     if (scalar) op.bits = op.element_bits;
+    if (!scalar && alternate && code == 31 && subtract) {
+      if (!features.fp8) return native::Failure{pc, "requires_fp8"};
+      op.op = Op::kFloatScale;
+      return op;
+    }
     if (!scalar && code == 27 && subtract) {
       // The half form belongs to FAMINMAX itself, independently of FP16.
       if (!features.faminmax) return native::Failure{pc, "requires_faminmax"};
@@ -925,6 +934,30 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   Operation op{Op::kNop, width, w & 31, (w >> 5) & 31};
   op.left_view = op.data_view = RegisterView::kVectorFull;
   const auto form = VectorTable::Classify(w);
+  if (form == VectorForm::kFloat8Widen) {
+    if (!features.fp8) return native::Failure{pc, "requires_fp8"};
+    op.op = w & (1u << 23) ? Op::kFloat8ToBFloat : Op::kFloat8ToHalf;
+    op.bits = 128;
+    op.element_bits = 16;
+    op.input_element_bits = 8;
+    op.upper_half = q;
+    op.second_float8_format = w & (1u << 22);
+    return op;
+  }
+  if (form == VectorForm::kFloat8Narrow) {
+    if (!features.fp8) return native::Failure{pc, "requires_fp8"};
+    op.op = Op::kFloatToFloat8;
+    op.right = (w >> 16) & 31;
+    op.element_bits = 8;
+    op.input_element_bits = w & (1u << 22) ? 16 : 32;
+    // Single precision always consumes both full sources. Q selects
+    // the destination half, unlike the vector-length bit for half inputs.
+    if (op.input_element_bits == 32) {
+      op.bits = 64;
+      op.data_view = q ? RegisterView::kVectorHigh : RegisterView::kVectorLow;
+    }
+    return op;
+  }
   if (form == VectorForm::kFloatZeroMask) {
     const bool half = w & (1u << 19);
     op.element_bits = half ? 16 : (w & (1u << 22)) ? 64 : 32;

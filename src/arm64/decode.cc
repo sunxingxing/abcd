@@ -903,7 +903,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kLs64 = 1ull << 43,
     kLs64V = 1ull << 44,
     kLs64AccessData = 1ull << 45,
-    kGuardedControlStack = 1ull << 46
+    kGuardedControlStack = 1ull << 46,
+    kFp8 = 1ull << 47
   };
   struct Extension {
     std::string_view name;
@@ -930,6 +931,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"fp16", kFp16},
                                       {"frintts", kFrintts},
                                       {"fprcvt", kFprcvt},
+                                      {"fp8", kFp8},
                                       {"hbc", kHbc},
                                       {"cmpbr", kCompareBranch},
                                       {"crc", kCrc},
@@ -993,6 +995,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .fp16 = bool(bits & kFp16),
              .frintts = bool(bits & kFrintts),
              .fprcvt = bool(bits & kFprcvt),
+             .fp8 = bool(bits & kFp8),
              .hbc = bool(bits & kHbc),
              .compare_branch = bool(bits & kCompareBranch),
              .crc = bool(bits & kCrc),
