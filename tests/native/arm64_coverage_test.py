@@ -493,6 +493,29 @@ class Coverage(unittest.TestCase):
         with self.assertRaises(ValueError):
             matrix.check_authenticated_branches(rows)
 
+    @staticmethod
+    def base_profile(order, fields):
+        emulator = "qemu-aarch64_be" if order=="be" else "qemu-aarch64"
+        return dict(environment="linux-user",version=emulator+" version 10",
+                    cpus=["cortex-a53","max"],observed=fields)
+
+    def test_synchronous_trap_sites(self):
+        rows = {}
+        for name, signal, sites in (
+                ("UDF_only_perm_undef","SIGILL",[("stop+0",0),("choose+4",65535)]),
+                ("BRK_EX_exception","SIGTRAP",[("breakpoint_stop+0",0xd4224680),
+                                               ("breakpoint_choose+4",0xd43fffe0)])):
+            probes = [dict(test="native_call_execution_test",probe=site,word=word,oracle="qemu",
+                           signal=signal,scope="synchronous_trap",byte_order=order,disabled=None,
+                           runtime=self.base_profile(order,["fault_pc","signal"]),executions=1)
+                      for order in ("le","be") for site,word in sites]
+            rows[name] = dict(probes=probes)
+        matrix.check_synchronous_traps(rows)
+        for diff in (dict(word=0),dict(signal="SIGILL"),dict(byte_order="le"),dict(executions=2),
+                     dict(probe="breakpoint_stop+0"),dict(runtime={})):
+            with patch.dict(probes[-1],diff), self.assertRaises(ValueError):
+                matrix.check_synchronous_traps(rows)
+
     def test_prefetch_request_evidence(self):
         import prefetch_execution
         rows = {}
@@ -503,8 +526,14 @@ class Coverage(unittest.TestCase):
             for order in ("le","be"):
                 p = dict(test="native_memory_execution_test", executions=32, oracle="integer_model",
                          scope="prefetch_request", disabled=None, word=word, byte_order=order, probe=str(op))
-                probes.append(p)
+                runtime = self.base_profile(order,["x1","x2","sp","nzcv"])
+                runtime["nzcv_inputs"] = 16
+                guest = dict(p,oracle="qemu",executions=16,scope="preserved_hint_state",runtime=runtime)
+                probes.extend([p,guest])
         matrix.check_prefetch(rows)
+        for diff in (dict(runtime={}),dict(probe="wrong"),dict(executions=1)):
+            with patch.dict(guest,diff), self.assertRaises(ValueError):
+                matrix.check_prefetch(rows)
         for diff in (dict(word=word^1), dict(oracle="qemu"), dict(scope="host_callback"),
                      dict(executions=16),dict(byte_order="le")):
             with patch.dict(p,diff), self.assertRaises(ValueError):

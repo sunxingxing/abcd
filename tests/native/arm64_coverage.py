@@ -113,6 +113,10 @@ for form in ATOMIC_PAIRS:
 
 
 PROBES = {
+    "traps.le": "native_call_execution_test",
+    "traps.be": "native_call_execution_test",
+    "hint_state.le": "native_memory_execution_test",
+    "hint_state.be": "native_memory_execution_test",
     "requests.o.le": "native_memory_execution_test",
     "requests.o.be": "native_memory_execution_test",
     "pairs.o.le": "native_atomic_pair_execution_test",
@@ -369,7 +373,10 @@ def report(rows, reserved, evidence, passed):
             bucket["forms"] += 1
             bucket[status] += 1
             bucket.update(observed.keys())
-            bucket.update("observed/"+profile for profile in profiles)
+            # RPRFM can act as a no-op on a CPU without the extension.
+            # State preservation alone must not promote it to extension coverage.
+            prefix = "hint_state/" if name=="RPRFM_R_ldst_regoff" else "observed/"
+            bucket.update(prefix+profile for profile in profiles)
     for bucket in groups.values():
         bucket["verified_fraction"] = bucket["verified"] / bucket["forms"]
     return dict(release=RELEASE, sha256=DIGEST, forms=rows, groups=groups,
@@ -577,7 +584,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
-                "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
+                "traps", "hint_state", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
@@ -617,6 +624,13 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require(name in ("ERETAA_64E_branch_reg","ERETAB_64E_branch_reg") and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "exception_return_routing"
+            elif obj in ("traps.le","traps.be"):
+                require(name in ("UDF_only_perm_undef","BRK_EX_exception"), (name,case))
+                case["scope"] = "synchronous_trap"
+            elif obj in ("hint_state.le","hint_state.be"):
+                require(rows[name]["mnemonic"] in ("PRFM","PRFUM","RPRFM"), (name,case))
+                case["scope"] = "preserved_hint_state"
+                state_only = True
             elif obj in ("requests.o.le", "requests.o.be"):
                 require(rows[name]["mnemonic"] in ("PRFM","PRFUM","RPRFM") and
                         case["oracle"]=="integer_model", (name,case))
@@ -1010,6 +1024,23 @@ def check_authenticated_branches(rows):
                             and p.get("images")==["fixed","rebased"],(name,p))
 
 
+def check_synchronous_traps(rows):
+    for name, signal, sites in (
+            ("UDF_only_perm_undef","SIGILL",{"stop+0":0,"choose+4":0xffff}),
+            ("BRK_EX_exception","SIGTRAP",{"breakpoint_stop+0":0xd4224680,
+                                          "breakpoint_choose+4":0xd43fffe0})):
+        require(name in rows,name)
+        modes = {"le":{}, "be":{}}
+        for p in rows[name].get("probes",[]):
+            check_guest_profile(name,p,["cortex-a53","max"],["fault_pc","signal"])
+            observed = modes[p["byte_order"]]
+            require(p["test"]=="native_call_execution_test" and p["executions"]==1
+                    and p["disabled"] is None and p.get("scope")=="synchronous_trap"
+                    and p.get("signal")==signal and p["probe"] not in observed,(name,p))
+            observed[p["probe"]] = p["word"]
+        require(modes["le"]==modes["be"]==sites, ("trap sites",name,modes))
+
+
 def check_prefetch(rows):
     for name, count in (("PRFM_P_ldst_pos",32), ("PRFM_P_ldst_regoff",24),
                         ("PRFM_P_loadlit",32), ("PRFUM_P_ldst_unscaled",32),
@@ -1017,19 +1048,27 @@ def check_prefetch(rows):
         require(name in rows, name)
         observed = {}
         for p in rows[name].get("probes", []):
-            require(p["test"]=="native_memory_execution_test" and p["executions"]==32
-                    and p["oracle"]=="integer_model" and p.get("scope")=="prefetch_request"
-                    and p["disabled"] is None, ("prefetch evidence",name,p))
+            require(p["test"]=="native_memory_execution_test" and p["disabled"] is None,
+                    ("prefetch evidence",name,p))
+            if p["oracle"]=="qemu":
+                check_guest_profile(name,p,["cortex-a53","max"],["x1","x2","sp","nzcv"])
+                require(p.get("scope")=="preserved_hint_state" and p["executions"]==16
+                        and p["runtime"].get("nzcv_inputs")==16,(name,p))
+            else:
+                require(p["oracle"]=="integer_model" and p["executions"]==32
+                        and p.get("scope")=="prefetch_request" and "runtime" not in p,(name,p))
             word = p["word"]
             code = word & 31
             if count == 64:
                 code = ((word>>15 & 1)<<5) | ((word>>12 & 3)<<3) | (word&7)
-            key = p["byte_order"], code
+            key = p["oracle"], p["byte_order"], code
             require(key not in observed, ("duplicate prefetch", name, key))
             observed[key] = word, p["probe"]
-        require(len(observed)==2*count and all(("le",i) in observed and
-                observed["le",i]==observed.get(("be",i)) for i in range(count)),
-                ("prefetch operation inventory",name))
+        require(len(observed)==4*count, ("prefetch operation inventory",name))
+        for i in range(count):
+            sites = {observed.get((oracle,order,i)) for oracle in ("integer_model","qemu")
+                     for order in ("le","be")}
+            require(None not in sites and len(sites)==1, ("prefetch operation pairing",name,i))
 
 
 SYSTEM_CONTROLS = {
@@ -1775,7 +1814,7 @@ def check_runtime_profiles(rows, expected, test, fields, gates=None):
                 continue
             # Dedicated harnesses validate their own observed fields and input sets.
             if p.get("scope") in ("stage_registers_sequence_memory","user_allocation_tags_data_registers",
-                                  "tagged_offset_masks","load_guest"):
+                                  "tagged_offset_masks","load_guest","preserved_hint_state"):
                 continue
             runtime = p["runtime"]
             order = p["byte_order"]
@@ -1879,6 +1918,7 @@ if __name__ == "__main__":
             check_mixed_conversions(rows)
             check_authenticated_branches(rows)
             check_prefetch(rows)
+            check_synchronous_traps(rows)
             check_system_access(rows)
             check_environment(rows)
             check_pointer_hints(rows)

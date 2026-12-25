@@ -1,6 +1,7 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 """Compare lifted hint requests to an integer model, without simulating caches."""
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -65,7 +66,7 @@ def records(items):
                 else:
                     if op >= 24 and not (enabled and kind=="imm" and op==24):
                         event = 0
-                    address = (65536+8*i if kind=="pc" else origin) + arg
+                    address = (0x400000+8*i if kind=="pc" else origin) + arg
                 data.extend(struct.pack("=QQIIiiII",meta,address%(1<<64),event,op,*details))
     return data
 
@@ -80,8 +81,9 @@ using u32=std::uint32_t;
 struct RegisterState {
     u64 x1=0xfffffffffffffff0ull,x2=0,sp=16,address=0;
     unsigned event=0,code=0;
+    bool n=false,z=false,c=false,v=false;
     abcd::arm64::PrefetchRange range{};
-    u64 function_address(unsigned i) const { return 65536ull+8*i; }
+    u64 function_address(unsigned i) const { return 0x400000ull+8*i; }
     void prefetch(u64 a,unsigned c) {
         if(event) std::abort();
         event=1; address=a; code=c;
@@ -101,10 +103,12 @@ void check(void (*run)(RegisterState&),unsigned index) {
         };
         read(s.x2); read(address); read(event); read(code);
         read(length); read(stride); read(count); read(reuse);
+        s.n=i&8; s.z=i&4; s.c=i&2; s.v=i&1;
         const auto before=s;
         run(s);
         if(s.event!=event || (event && (s.address!=address || s.code!=code)) ||
            s.x1!=before.x1 || s.x2!=before.x2 || s.sp!=before.sp ||
+           s.n!=before.n || s.z!=before.z || s.c!=before.c || s.v!=before.v ||
            (event==2 && (s.range.length!=length || s.range.stride!=stride ||
                          s.range.count!=count || bool(s.range.reuse)!=bool(reuse) ||
                          s.range.reuse.value_or(0)!=reuse))) {
@@ -115,6 +119,45 @@ void check(void (*run)(RegisterState&),unsigned index) {
     }
 }
 """
+
+
+def compare_guest(items, order):
+    # Run the exact input object. No cache-state or extension-enable claim:
+    # an implementation may ignore a hint and preserve the same registers.
+    big = order=="be"
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    cpus = ["cortex-a53","max"]
+    lines = [".text", ".global _start", "_start:", "mov x21,sp", "mov x9,16",
+             "mov sp,x9", "adr x20,results"]
+    for i in range(len(items)):
+        lines.extend(["adr x19,inputs","mov x22,16","1: ldp x2,x3,[x19],#16",
+                      "mov x1,#-16","msr nzcv,x3",f"bl hint{i}","mrs x3,nzcv",
+                      "mov x4,sp","stp x1,x2,[x20],#16","stp x3,x4,[x20],#16",
+                      "subs x22,x22,1","b.ne 1b"])
+    values = [(meta,i<<28) for i,(meta,_) in enumerate(inputs())]
+    size = len(items)*len(values)*32
+    lines.extend(["mov sp,x21","adr x1,results",f"ldr x2,={size}","mov x8,64",
+                  "1: mov x0,1","svc 0","cmp x0,0","b.le 2f","add x1,x1,x0",
+                  "subs x2,x2,x0","b.ne 1b","mov x0,0","2: mov x8,93","svc 0",
+                  ".ltorg",".balign 16","inputs:"])
+    lines.extend(f".quad {meta},{flags}" for meta,flags in values)
+    lines.extend([".bss",".balign 16",f"results: .skip {size}"])
+    cli.assemble("hint_driver","\n".join(lines)+"\n",big=big)
+    cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-Ttext=0x400000",
+             "-o","hint_guest","requests.o","hint_driver.o")
+    cli.call("aarch64-linux-gnu-objcopy","-O","binary","-j",".text","hint_guest","hints.bin")
+    text = (cli.root/"hints.bin").read_bytes()
+    for i,(word,*_) in enumerate(items):
+        assert struct.unpack_from("<II",text,i*8)==(word,0xd65f03c0)
+    expected = b"".join(struct.pack(">4Q" if big else "<4Q",2**64-16,meta,flags,16)
+                        for meta,flags in values)
+    for cpu in cpus:
+        result = subprocess.check_output([emulator,"-cpu",cpu,"hint_guest"],cwd=cli.root)
+        assert len(result)==size
+        for i,item in enumerate(items):
+            assert result[i*len(expected):(i+1)*len(expected)]==expected, (cpu,order,item)
+    return dict(environment="linux-user",version=cli.call(emulator,"--version").splitlines()[0],
+                cpus=cpus,observed=["x1","x2","sp","nzcv"],nzcv_inputs=16)
 
 
 def verify(compiler):
@@ -145,4 +188,9 @@ def verify(compiler):
                  "-c","requests.cc","-o","requests-host.o")
         cli.call(compiler,"requests-host.o","-o","requests-host")
         subprocess.run(["./requests-host"],cwd=cli.root,input=data,check=True)
-        cli.record_differential("requests.o",groups[1],groups[0],32,oracle="integer_model")
+        runtime = compare_guest(items,order)
+        if os.environ.get("ABCD_ARM64_EVIDENCE"):
+            _, probes = cli.record_differential("requests.o",groups[1],groups[0],32,oracle="integer_model")
+            assert len(probes)==len(items)
+            cli.write_evidence("hint_state",order,[
+                dict(p,oracle="qemu",executions=16,runtime=runtime) for p in probes])
