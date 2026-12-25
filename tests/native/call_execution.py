@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 import elf_cli as cli
+import pointer_execution
 
 
 def link(name, program):
@@ -2555,6 +2556,7 @@ if __name__ == "__main__":
             sys.exit(77)
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
+        pointer_execution.verify(sys.argv[2])
         execute()
         scalar_tails()
         relative_addresses()

@@ -120,6 +120,7 @@ PROBES = {
     "calls0.le": "native_call_execution_test",
     "calls2.le": "native_call_execution_test",
     "pc.le": "native_call_execution_test",
+    "pointer.o.le": "native_call_execution_test",
     "integer.o.le": "native_elf_cli_test",
     "tagged.o.le": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
@@ -325,7 +326,8 @@ def link_probes(rows, patterns, directory):
             ordered_pair = obj in ("lscp.o.le", "lscp.o.be")
             bulk = obj == "bulk.o.le"
             checked = obj in ("checked.o.le", "checked.o.be")
-            callback = (checked or bulk or floating_atomic or ordered_pair or
+            pointer = obj == "pointer.o.le"
+            callback = (pointer or checked or bulk or floating_atomic or ordered_pair or
                         obj in ("lsui.o.le", "lsui.o.be"))
             sequence = REFERENCE_SEQUENCES.get(obj)
             allowed = (("callback",) if callback else ("qemu_sequence",) if sequence
@@ -360,7 +362,9 @@ def link_probes(rows, patterns, directory):
             if callback:
                 features = rows[name]["features"]
                 expected = "FEAT_LSFE" if floating_atomic else "FEAT_LSCP" if ordered_pair else None
-                if checked:
+                if pointer:
+                    require(features in ("FEAT_PAuth", "FEAT_PAuth_LR"), (name, case))
+                elif checked:
                     require(features in ("FEAT_THE", "FEAT_D128 && FEAT_THE"), (name, case))
                 elif bulk:
                     require(features in ("FEAT_MOPS", "FEAT_MOPS && FEAT_MTE"), (name, case))
@@ -546,6 +550,41 @@ def check_floating_atomics(rows):
         require(len(modes["le"]) == 2 and sorted(modes["le"]) == sorted(modes["be"]) and
                 {(word >> 16 & 31, word & 31) for word in modes["le"]} == {(1, dest), (31, 31)},
                 ("LSFE register and byte order coverage", name, modes))
+
+
+def check_pointer_registers(rows):
+    # Select the independent Arm inventory by encoding class. The PC-based
+    # and authenticated branch classes have separate control-flow obligations.
+    counts = Counter()
+    words = set()
+    for name, row in rows.items():
+        feature = row["features"]
+        link = feature == "FEAT_PAuth_LR" and name.endswith("171615_64LR_dp_1src")
+        if not link and not (feature == "FEAT_PAuth" and name.endswith(("_dp_1src", "_dp_2src"))):
+            continue
+        counts[feature] += 1
+        probes = row.get("probes", [])
+        gate = "requires_pauth_lr" if link else "requires_pauth"
+        inputs = set()
+        for probe in probes:
+            word = probe["word"]
+            require(probe["test"] == "native_call_execution_test" and
+                    probe["oracle"] == "callback" and probe["executions"] == 2 and
+                    probe["disabled"] == gate and word not in words, ("pointer probe", name, probe))
+            words.add(word)
+            inputs.add((word & 31, (word >> 5) & 31, (word >> 16) & 31))
+        if link:
+            expected = {(30,31,1)}
+        elif name.startswith("PACGA_"):
+            expected = {(0,1,2),(0,31,31)}
+        elif name.startswith("XPAC"):
+            expected = {(0,31,1)}
+        elif "_64Z_" in name:
+            expected = {(0,31,1),(31,31,1)}
+        else:
+            expected = {(0,1,1),(0,0,1),(0,31,1)}
+        require(inputs == expected, ("pointer operands", name, inputs))
+    require(counts == {"FEAT_PAuth":19, "FEAT_PAuth_LR":4}, ("pointer inventory", counts))
 
 
 def check_checked_atomics(rows):
@@ -773,6 +812,7 @@ if __name__ == "__main__":
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
+            check_pointer_registers(rows)
             check_checked_atomics(rows)
             check_bulk_transfers(rows)
             check_ordered_pairs(rows)

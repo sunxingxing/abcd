@@ -65,10 +65,52 @@ consteval auto RegisterTable() {
   return table;
 }
 
+native::Decoded DecodePointerTransform(unsigned word, std::size_t pc,
+                                       Features features, bool generic) {
+  using enum native::PointerAction;
+  const unsigned d = word & 31, n = (word >> 5) & 31, m = (word >> 16) & 31;
+  const unsigned code = (word >> 10) & 63;
+  constexpr auto zero = kRegisters.zero;
+  Operation op{Op::kPointerTransform, 64, d, d, zero, zero};
+  if (generic) {
+    op.pointer_action = kGenericCode;
+    op.left = n;
+    op.right = m;
+    op.right_stack = m == zero;
+  } else if (code < 16) {
+    constexpr native::PointerAction actions[]{
+        kSignCodeA, kSignCodeB, kSignDataA, kSignDataB,
+        kAuthenticateCodeA, kAuthenticateCodeB, kAuthenticateDataA, kAuthenticateDataB};
+    const bool zero_modifier = code & 8;
+    if (zero_modifier && n != zero)
+      return native::Failure{pc, "reserved_pointer_modifier"};
+    op.pointer_action = actions[code & 7];
+    op.right = n;
+    op.right_stack = !zero_modifier && n == zero;
+  } else if ((code == 16 || code == 17) && n == zero) {
+    op.pointer_action = code == 16 ? kStripCode : kStripData;
+  } else if (n == zero && d == 30 && (code == 34 || code == 35 ||
+                                     code == 46 || code == 47)) {
+    if (!features.pointer_authentication_lr)
+      return native::Failure{pc, "requires_pauth_lr"};
+    op.dst = op.left = 17;
+    op.right = 16;
+    op.extra = 15;
+    op.pointer_action = code == 34 ? kSignCodeA : code == 35 ? kSignCodeB
+                        : code == 46 ? kAuthenticateCodeA : kAuthenticateCodeB;
+  } else {
+    return native::Failure{pc, "unknown_encoding"};
+  }
+  if (!features.pointer_authentication) return native::Failure{pc, "requires_pauth"};
+  return op;
+}
+
 native::Decoded DecodeRegisterData(unsigned word, Operation op, std::size_t pc,
                                    Features features) {
   static constexpr auto forms = RegisterTable();
   const unsigned unary = (word >> 30) & 1;
+  if (op.bits == 64 && (unary ? op.right == 1 : ((word >> 10) & 63) == 12))
+    return DecodePointerTransform(word, pc, features, !unary);
   if (unary && op.right) return native::Failure{pc, "unknown_encoding"};
   const auto& form = forms[unary * 64 + ((word >> 10) & 63)];
   if (form.wide == Op::kNop) return native::Failure{pc, "unknown_encoding"};
@@ -748,7 +790,9 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kLscp = 1ull << 35,
     kMops = 1ull << 36,
     kTranslationHardening = 1ull << 37,
-    kDescriptor128 = 1ull << 38
+    kDescriptor128 = 1ull << 38,
+    kPointerAuthentication = 1ull << 39,
+    kPointerAuthenticationLR = 1ull << 40
   };
   struct Extension {
     std::string_view name;
@@ -792,6 +836,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"mops", kMops},
                                       {"the", kTranslationHardening},
                                       {"d128", kDescriptor128},
+                                      {"pauth", kPointerAuthentication},
+                                      {"pauth-lr", kPointerAuthentication | kPointerAuthenticationLR},
                                       {"pcdphint", kPrefetchIntentRead}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
@@ -847,7 +893,9 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .lscp = bool(bits & kLscp),
              .mops = bool(bits & kMops),
              .translation_hardening = bool(bits & kTranslationHardening),
-             .descriptor128 = bool(bits & kDescriptor128)},
+             .descriptor128 = bool(bits & kDescriptor128),
+             .pointer_authentication = bool(bits & kPointerAuthentication),
+             .pointer_authentication_lr = bool(bits & kPointerAuthenticationLR)},
             true);
       },
       mask};
