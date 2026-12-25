@@ -1629,6 +1629,9 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
   std::array<std::byte, 1024> storage;
   std::pmr::monotonic_buffer_resource memory(storage.data(), storage.size());
   std::pmr::vector<State> states(flow.leaders, &memory);
+  // Only the optional forward proof needs entry masks. Keep the ordinary
+  // backward state compact and record the final transfer of each block.
+  std::pmr::vector<std::uint64_t> entry_masks(check_constant ? flow.leaders : 0, &memory);
   std::pmr::vector<Id> pending(&memory);
   ResultWidths widths;
   ShiftPaths paths(&memory);
@@ -1733,6 +1736,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
       before = transfer(i, before);
       if (!i || graph[i].leader) break;
     }
+    if (check_constant) entry_masks[block] = before.bits;
     if (!block) {
       // At function entry the incoming register is unconstrained, even
       // when another path (including a backedge) supplies a proven zero.
@@ -1780,8 +1784,13 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     }
     auto contribute = [&](Id id) {
       auto& successor = states[id];
+      // The remaining program cannot distinguish values that agree on
+      // this successor's demanded bits. Use a representative only inside
+      // this proof, never as the concrete register value on another edge.
+      const auto mask = entry_masks[id];
+      Fact projected{value.bits & mask, mask ? value.kind : Kind::kExact};
       Fact incoming{successor.bits, successor.incoming};
-      incoming.Merge(value, false, false, {});
+      incoming.Merge(projected, false, false, {});
       successor.bits = incoming.bits;
       successor.incoming = incoming.kind;
       if (!--successor.first) pending.push_back(id);

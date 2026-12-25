@@ -1639,6 +1639,38 @@ void TestCommonScalarReturn() {
   CHECK(!passthrough.constant_result && passthrough.interface_facts.inputs == 3);
 }
 
+void TestScalarJoinMasks() {
+  native::Flow flow;
+  flow.leaders = 4;
+  flow.graph.resize(6);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kZero, 32, 0, 1);
+  p[0].target = 3;
+  p[1].leader = 1;
+  p[1].operation.emplace(Op::kConstant, 64, 0);
+  p[2].operation.emplace(Op::kBranch, 64);
+  p[2].target = 4;
+  p[3].leader = 2;
+  auto& alternate = p[3].operation.emplace(Op::kConstant, 64, 0);
+  p[4].leader = 3;
+  auto& mask = p[4].operation.emplace(Op::kAnd, 64, 0, 0);
+  mask.immediate = true;
+  p[5].operation.emplace(Op::kReturn, 64);
+  for (unsigned bit = 0; bit < 64; ++bit) {
+    mask.value = std::uint64_t{1} << bit;
+    for (const auto other : {mask.value, ~mask.value}) {
+      alternate.value = other;
+      const auto plan = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+      CHECK(plan.interface_facts.result_bits == 64);
+      if (other & mask.value) {
+        CHECK(!plan.constant_result && plan.interface_facts.inputs == 2);
+      } else {
+        CHECK(plan.constant_result == 0 && !plan.interface_facts.inputs);
+      }
+    }
+  }
+}
+
 void TestScalarTailContract() {
   native::Flow flow;
   flow.graph.resize(4);
@@ -3523,6 +3555,7 @@ int main(int argc, char** argv) {
   TestScalarPredicateDemand();
   TestLiveScalarRequirements();
   TestCommonScalarReturn();
+  TestScalarJoinMasks();
   TestScalarTailContract();
   TestJoinedBindings();
   TestPermutationShape();
