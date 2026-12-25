@@ -4,7 +4,6 @@
 #pragma once
 
 #include <span>
-#include <stdexcept>
 #include <utility>
 
 #include "abcd/graph/dominance.h"
@@ -30,47 +29,53 @@ bool DiscoverNaturalLoops(const DominatorTree& tree,
     Forest& result_;
     Source& source_;
     Backedge& backedge_;
-    std::vector<std::uint32_t> ranks_{};
+    struct Component {
+      LoopId parent, label;
+      std::uint32_t rank = 0;
+    };
+    std::vector<Component> components_{};
     std::vector<Node> pending_{};
-    std::vector<LoopId> sets_{}, labels_{};
-    std::size_t pending_count_ = 0;
     void Check(bool condition) {
       if (!condition) throw Irreducible{};
     }
     LoopId Root(LoopId id) {
-      auto root = id;
-      while (sets_[root.value] != root) {
-        root = sets_[root.value];
+      while (components_[id.value].parent != id) {
+        auto& parent = components_[id.value].parent;
+        parent = components_[parent.value].parent;
+        id = parent;
       }
-      while (sets_[id.value] != id) {
-        const auto next = sets_[id.value];
-        sets_[id.value] = root;
-        id = next;
+      return id;
+    }
+    // Claim before scheduling. Parallel edges and repeated entries into
+    // an already contracted child never add another predecessor walk.
+    void Claim(const DominatorTree& tree, Node header, LoopId loop, Node block) {
+      Check(tree.Dominates({header.value}, {block.value}));
+      auto& owner = result_.owners[block.value];
+      if (!owner) {
+        owner = loop;
+        pending_.push_back(block);
+        return;
       }
-      return root;
-    }
-    void Attach(LoopId child, LoopId parent) {
-      Check(!result_.loops[child.value].parent);
-      result_.loops[child.value].parent = parent;
-      auto a = Root(child);
-      auto b = Root(parent);
-      Check(a != b);
-      // Union rank bounds depth; the label preserves the semantic outer loop
-      // independently of which union-find root wins. Do not walk loop parents.
-      if (ranks_[a.value] < ranks_[b.value]) std::swap(a, b);
-      sets_[b.value] = a;
-      if (ranks_[a.value] == ranks_[b.value]) ++ranks_[a.value];
-      labels_[a.value] = parent;
-    }
-    void Push(Node block) {
-      if (pending_count_ >= pending_.size())
-        throw std::length_error("loop predecessors");
-      pending_[pending_count_++] = block;
-    }
-    void Predecessors(Node block) {
-      for (auto p = offsets_[block.value]; p < offsets_[block.value + 1]; ++p) {
-        Push(source_(predecessors_[p]));
+      if (*owner == loop) return;
+      // Only nested loops need a disjoint set. Materialize dense loop
+      // identities lazily, including earlier headers on first attachment.
+      while (components_.size() < result_.loops.size()) {
+        const LoopId id{static_cast<std::uint32_t>(components_.size())};
+        components_.push_back({id, id});
       }
+      auto a = Root(*owner);
+      const auto child = components_[a.value].label;
+      if (child == loop) return;
+      auto b = Root(loop);
+      Check(a != b && !result_.loops[child.value].parent);
+      result_.loops[child.value].parent = loop;
+      // A rank winner need not be the semantic outer loop.
+      if (components_[a.value].rank < components_[b.value].rank) std::swap(a, b);
+      components_[b.value].parent = a;
+      if (components_[a.value].rank == components_[b.value].rank)
+        ++components_[a.value].rank;
+      components_[a.value].label = loop;
+      pending_.push_back(result_.loops[child.value].header);
     }
     void Discover(const DominatorTree& tree) {
       // Dominator reverse preorder processes nested headers before ancestors.
@@ -86,42 +91,22 @@ bool DiscoverNaturalLoops(const DominatorTree& tree,
           const auto source = source_(edge);
           if (!tree.Dominates({header.value}, {source.value})) continue;
           if (!loop) {
-            if (result_.loops.empty()) {
-              // Acyclic methods never need contraction or a reverse walk.
-              sets_.resize(result_.owners.size());
-              ranks_.resize(result_.owners.size());
-              labels_.resize(result_.owners.size());
-              // Each arc can seed a backedge and a predecessor expansion.
-              if (predecessors_.size() > pending_.max_size() / 2)
-                throw std::length_error("loop predecessors");
-              pending_.resize(predecessors_.size() * 2);
-            }
             loop = LoopId{static_cast<std::uint32_t>(result_.loops.size())};
             const auto& dominance = tree.nodes[header.value];
             result_.loops.push_back(
                 {header, {}, dominance.begin, dominance.end});
-            sets_[loop->value] = *loop;
-            labels_[loop->value] = *loop;
             Check(!result_.owners[header.value]);
             result_.owners[header.value] = *loop;
           }
           backedge_(edge, header, *loop);
-          Push(source);
+          Claim(tree, header, *loop, source);
         }
         if (!loop) continue;
-        while (pending_count_ != 0) {
-          const auto block = pending_[--pending_count_];
-          Check(tree.Dominates({header.value}, {block.value}));
-          const auto owner = result_.owners[block.value];
-          if (!owner) {
-            result_.owners[block.value] = *loop;
-            Predecessors(block);
-          } else {
-            const auto outer = labels_[Root(*owner).value];
-            if (outer == *loop) continue;
-            Attach(outer, *loop);
-            Predecessors(result_.loops[outer.value].header);
-          }
+        while (!pending_.empty()) {
+          const auto block = pending_.back();
+          pending_.pop_back();
+          for (auto p = offsets_[block.value]; p < offsets_[block.value + 1]; ++p)
+            Claim(tree, header, *loop, source_(predecessors_[p]));
         }
       }
     }

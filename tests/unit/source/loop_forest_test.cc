@@ -53,6 +53,18 @@ void Shapes() {
   const auto outer = *forest.owners[0];
   Check(forest.loops[inner.value].parent == outer && !forest.loops[outer.value].parent);
   Check(forest.owners[2] == inner && !forest.owners[3]);
+  // The same latch reaches the inner header twice. Another outer
+  // latch joins the contracted child through a separate path.
+  const std::array<Targets, 7> parallel{{
+      {1, 6}, {2, 3}, {1, 1}, {4, 5}, {0, {}}, {0, {}}, {}}};
+  forest = Build(Graph(parallel));
+  Check(forest.loops.size() == 2);
+  const auto child = *forest.owners[1];
+  Check(forest.loops[child.value].parent == forest.owners[0]);
+  Check(forest.backedges[4] == child && forest.backedges[5] == child);
+  Check(forest.backedges[8] == forest.owners[0] &&
+        forest.backedges[9] == forest.owners[0]);
+  Check(forest.owners[2] == child && forest.owners[3] == forest.owners[0]);
   // Physical block order is irrelevant; header 2 owns the earlier-numbered 1.
   const std::array<Targets, 4> reordered{{{2, {}}, {2, {}}, {1, 3}, {}}};
   forest = Build(Graph(reordered));
