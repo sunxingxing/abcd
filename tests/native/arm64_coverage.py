@@ -160,6 +160,8 @@ PROBES = {
     "modifier.o.le": "native_call_execution_test",
     "guarded_controls.le": "native_memory_execution_test",
     "guarded_controls.be": "native_memory_execution_test",
+    "block_sequence.le": "native_memory_execution_test",
+    "block_sequence.be": "native_memory_execution_test",
     "block_controls.le": "native_memory_execution_test",
     "block_controls.be": "native_memory_execution_test",
     "guarded_fault.le": "native_memory_execution_test",
@@ -645,12 +647,13 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                         floating_atomic or ordered_pair or rcpc3 or
                         obj in ("lsui.o.le", "lsui.o.be"))
             accessible = obj in ("accessible.le", "accessible.be")
+            block_sequence = obj.startswith("block_sequence.")
             descriptor_sequence = obj.startswith("checked_sequence.")
             ordered_sequence = obj.startswith(("lscp_sequence.","rcpc3_sequence."))
             sequence = REFERENCE_SEQUENCES.get(obj)
             numeric = obj in ("fp8.o.le","products.o.le")
             allowed = (("numeric_model",) if numeric else ("callback",) if callback
-                       else ("qemu_sequence",) if sequence or accessible or ordered_sequence or descriptor_sequence
+                       else ("qemu_sequence",) if sequence or accessible or ordered_sequence or descriptor_sequence or block_sequence
                        else ("qemu", "integer_model"))
             require(case["oracle"] in allowed, case)
             require(case["probe"] not in seen, case)
@@ -731,6 +734,10 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require(rows[name]["features"]=="FEAT_MTE2" and case["oracle"]=="integer_model",
                         (name,case))
                 case["scope"] = "packed_tags_and_fault_prefixes"
+            elif block_sequence:
+                require(rows[name]["features"] in ("FEAT_LS64","FEAT_LS64_V","FEAT_LS64_ACCDATA"),(name,case))
+                case["scope"] = "block_registers_and_bytes"
+                state_only = True
             elif obj in ("guarded_controls.le", "guarded_controls.be",
                        "block_controls.le", "block_controls.be"):
                 gcs = obj.startswith("guarded_controls.")
@@ -1800,7 +1807,17 @@ def check_atomic_blocks(rows):
         require(name in rows and rows[name]["features"]=="FEAT_LS64"+suffix,name)
         expected = {(0,7,7),(2,31,31),(8,0,9),(10,1,1)} if suffix else {
             (0,7,31),(2,31,31),(8,0,31)}
-        words = control_words(name, rows[name], "requires_ls64"+suffix.lower(), 3 if suffix else 2)
+        variants = defaultdict(list)
+        for p in rows[name].get("probes",[]):
+            if p["oracle"]=="qemu_sequence":
+                require(p.get("scope")=="block_registers_and_bytes" and "runtime" not in p
+                        and p.get("observed")==["x0-x17","sp","memory64"], ("block reference",name,p))
+            variants[p["word"]].append(p)
+        for probes in variants.values():
+            memory_evidence(name,probes,"requires_ls64"+suffix.lower(),
+                            {"callback":3 if suffix else 2, "integer_model":8192,
+                             "qemu_sequence":2 if suffix else 1})
+        words = set(variants)
         seen = {(w & 31,(w>>5)&31,(w>>16)&31) for w in words}
         require(len(words)==len(expected) and seen==expected,
                 ("atomic block operand coverage", name, seen))

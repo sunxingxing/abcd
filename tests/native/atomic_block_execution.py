@@ -3,6 +3,7 @@
 """Execute lifted 64-byte requests against a recording, faultable runtime."""
 import os
 import struct
+import subprocess
 
 import elf_cli as cli
 import memory_controls as controls
@@ -68,6 +69,58 @@ struct RegisterState {
 """
 
 
+def reference(items, order):
+    # Each fixture has 18 registers, SP, a simulated device response,
+    # ACCDATA, padding and a 64-byte window. Translate the synthetic base
+    # into this window before any overlapping register is overwritten.
+    big = order=="be"
+    layout = struct.Struct((">" if big else "<")+"21Q24x8Q")
+    fixtures = bytearray()
+    driver = [".text",".global _start","_start:","mov x23,sp","adr x19,fixtures"]
+    for _,_,kind,first,base,result in items:
+        responses = (0,0xfedcba9876543210) if kind in ("status","accdata") else (0,)
+        for response in responses:
+            regs = [128 if r==base else 0x1234567800000000+r for r in range(18)]
+            fixtures.extend(layout.pack(*regs,64,response,0xa9b8c7d6,
+                                        *(0xfedcba9876543210+i for i in range(8))))
+            for r in range(0,18,2):
+                driver.append(f"ldp x{r},x{r+1},[x19,#{8*r}]")
+            driver.extend(["ldr x20,[x19,#144]","mov sp,x20",
+                           "mov x20,sp" if base==31 else f"mov x20,x{base}",
+                           f"add x21,x19,#{128 if base==31 else 64}","add x20,x21,x20",
+                           "add x21,x19,#192","cmp x20,x21","b.ne failed"])
+            if kind=="load":
+                driver.extend(f"ldr x{first+i},[x20,#{8*i}]" for i in range(8))
+            elif not response:
+                for i in range(8):
+                    source = f"x{first+i}"
+                    if kind=="accdata" and i==0:
+                        driver.extend(["ldr x21,[x19,#160]",f"mov x22,{source}","bfi x22,x21,#0,#32"])
+                        source = "x22"
+                    driver.append(f"str {source},[x20,#{8*i}]")
+            if kind in ("status","accdata") and result!=31:
+                driver.append(f"ldr x{result},[x19,#152]")
+            driver.extend(["mov x20,sp","mov sp,x23","str x20,[x19,#144]"])
+            for r in range(0,18,2):
+                driver.append(f"stp x{r},x{r+1},[x19,#{8*r}]")
+            driver.append(f"add x19,x19,#{layout.size}")
+    (cli.root/"block_inputs.bin").write_bytes(fixtures)
+    driver.extend(["adr x1,fixtures",f"mov x2,#{len(fixtures)}","mov x8,#64",
+                   "1: mov x0,#1","svc #0","cmp x0,#0","b.le failed","add x1,x1,x0",
+                   "subs x2,x2,x0","b.ne 1b","mov x0,#0","mov x8,#93","svc #0",
+                   "failed: mov x0,#1","mov x8,#93","svc #0",".data",".balign 64",
+                   'fixtures: .incbin "block_inputs.bin"'])
+    cli.assemble("block_reference","\n".join(driver)+"\n",big=big)
+    cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static",
+             "block_reference.o","-o","block_reference")
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    raw = subprocess.check_output([emulator,"-cpu","cortex-a53","block_reference"],cwd=cli.root)
+    assert len(raw)==len(fixtures)
+    # Host registers are native integers. Block bytes retain target byte order.
+    return [struct.pack("=19Q",*layout.unpack_from(raw,i)[:19])+raw[i+192:i+256]
+            for i in range(0,len(raw),layout.size)]
+
+
 def run_host(compiler, order, items, rows, directory):
     fields = " ".join(f"u64 x{i}=origin+{i};" for i in range(18))
     code = HOST.replace("REGISTERS",fields).replace("_ORDER","_"+order).replace("BIG",str(int(order=="be")))
@@ -112,10 +165,19 @@ def run_host(compiler, order, items, rows, directory):
                 wanted=s.mode==2 ? response : 0;
             if(regs[i]!=wanted) std::abort();
         }}
+        if(n>=states && !fault) {{
+            if(std::fwrite(regs,8,18,stdout)!=18 || std::fwrite(&s.sp,8,1,stdout)!=1 ||
+               std::fwrite(s.bytes.data(),1,64,stdout)!=64) std::abort();
+        }}
     }}
 """
     (cli.root/"block.cc").write_text(code+"}\n")
-    controls.run(compiler, "block", controls.block_route)
+    actual = controls.run(compiler, "block", controls.block_route)
+    expected = reference(items,order)
+    size = 19*8+64
+    assert len(actual)==len(expected)*size
+    for index,record in enumerate(expected):
+        assert actual[index*size:(index+1)*size]==record, (order,index)
 
 
 def proof_cases():
@@ -173,3 +235,6 @@ def verify(compiler):
                                 oracle="integer_model", evidence_name="block_controls")
         if os.environ.get("ABCD_ARM64_EVIDENCE"):
             cli.write_evidence("block.o",order,probes)
+            cli.write_evidence("block_sequence",order,[
+                dict(p,oracle="qemu_sequence",executions=p["executions"]-1,
+                     observed=["x0-x17","sp","memory64"]) for p in probes])

@@ -428,13 +428,18 @@ class Coverage(unittest.TestCase):
             name = asm.split()[0].upper()+("_64_memop" if suffix else "_64L_memop")
             row = rows.setdefault(name,dict(features="FEAT_LS64"+suffix,probes=[]))
             for order in ("le","be"):
-                for oracle,n in (("callback",3 if suffix else 2), ("integer_model",8192)):
+                for oracle,n in (("callback",3 if suffix else 2), ("integer_model",8192),
+                                 ("qemu_sequence",2 if suffix else 1)):
                     p = dict(word=word, byte_order=order, oracle=oracle, probe=str(word),
                              executions=n, test="native_memory_execution_test",
                              disabled="requires_ls64"+suffix.lower())
+                    if oracle=="qemu_sequence":
+                        p.update(scope="block_registers_and_bytes",observed=["x0-x17","sp","memory64"])
                     row["probes"].append(p)
         matrix.check_atomic_blocks(rows)
-        for diff in (dict(word=word|1),dict(disabled="requires_ls64"),dict(executions=2),
+        for diff in (dict(word=word|1),dict(disabled="requires_ls64"),dict(executions=1),
+                     dict(observed=["x0-x17","memory64"]),dict(scope="block_transfer_routing"),
+                     dict(runtime={}),dict(probe="wrong"),
                      dict(byte_order="le"),dict(oracle="qemu")):
             with patch.dict(p,diff), self.assertRaises(ValueError):
                 matrix.check_atomic_blocks(rows)

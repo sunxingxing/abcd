@@ -85,7 +85,7 @@ def run(compiler, name, route):
     cli.call("ccache", compiler, "-std=c++20", "-I", str(Path(__file__).resolve().parents[2]/"include"),
              "-c", name+".cc", "-o", name+"_host.o")
     cli.call(compiler, name+"_host.o", "-o", name+"_host")
-    subprocess.run(["./"+name+"_host"], cwd=cli.root, input=table, check=True)
+    return subprocess.check_output(["./"+name+"_host"], cwd=cli.root, input=table)
 
 
 HEADER = r"""
