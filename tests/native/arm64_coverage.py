@@ -113,6 +113,8 @@ for form in ATOMIC_PAIRS:
 
 
 PROBES = {
+    "requests.o.le": "native_memory_execution_test",
+    "requests.o.be": "native_memory_execution_test",
     "pairs.o.le": "native_atomic_pair_execution_test",
     "pairs.o.be": "native_atomic_pair_execution_test",
     "calls0.le": "native_call_execution_test",
@@ -126,6 +128,7 @@ PROBES = {
     "branch_auth.o.le": "native_call_execution_test",
     "branch_guest.le": "native_call_execution_test",
     "eret.o.le": "native_call_execution_test",
+    "eret_controls.le": "native_call_execution_test",
     "modifier.o.le": "native_call_execution_test",
     "guarded_controls.le": "native_memory_execution_test",
     "guarded_controls.be": "native_memory_execution_test",
@@ -413,7 +416,15 @@ def link_probes(rows, patterns, directory):
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if obj in ("tag_blocks.le", "tag_blocks.be"):
+            if obj == "eret_controls.le":
+                require(name in ("ERETAA_64E_branch_reg","ERETAB_64E_branch_reg") and
+                        case["oracle"]=="integer_model", (name,case))
+                case["scope"] = "exception_return_routing"
+            elif obj in ("requests.o.le", "requests.o.be"):
+                require(rows[name]["mnemonic"] in ("PRFM","PRFUM","RPRFM") and
+                        case["oracle"]=="integer_model", (name,case))
+                case["scope"] = "prefetch_request"
+            elif obj in ("tag_blocks.le", "tag_blocks.be"):
                 require(rows[name]["features"]=="FEAT_MTE2" and case["oracle"]=="integer_model",
                         (name,case))
                 case["scope"] = "packed_tags_and_fault_prefixes"
@@ -764,16 +775,40 @@ def check_authenticated_branches(rows):
                             and p.get("images")==["fixed","rebased"],(name,p))
 
 
+def check_prefetch(rows):
+    for name, count in (("PRFM_P_ldst_pos",32), ("PRFM_P_ldst_regoff",24),
+                        ("PRFM_P_loadlit",32), ("PRFUM_P_ldst_unscaled",32),
+                        ("RPRFM_R_ldst_regoff",64)):
+        require(name in rows, name)
+        observed = {}
+        for p in rows[name].get("probes", []):
+            require(p["test"]=="native_memory_execution_test" and p["executions"]==32
+                    and p["oracle"]=="integer_model" and p.get("scope")=="prefetch_request"
+                    and p["disabled"] is None, ("prefetch evidence",name,p))
+            word = p["word"]
+            code = word & 31
+            if count == 64:
+                code = ((word>>15 & 1)<<5) | ((word>>12 & 3)<<3) | (word&7)
+            key = p["byte_order"], code
+            require(key not in observed, ("duplicate prefetch", name, key))
+            observed[key] = word, p["probe"]
+        require(len(observed)==2*count and all(("le",i) in observed and
+                observed["le",i]==observed.get(("be",i)) for i in range(count)),
+                ("prefetch operation inventory",name))
+
+
 def check_exception_returns(rows):
     for i,key in enumerate("AB"):
         name = "ERETA"+key+"_64E_branch_reg"
         require(name in rows and rows[name]["features"] == "FEAT_PAuth", name)
         probes = rows[name].get("probes", [])
-        require(len(probes)==1, name)
-        p = probes[0]
-        require(p["word"] == (0xd69f0bff | i << 10) and p["oracle"] == "callback"
-                and p["test"] == "native_call_execution_test" and p["executions"] == 2
-                and p["disabled"] == "requires_pauth", ("exception return", name, p))
+        require(len(probes)==2 and {p["oracle"] for p in probes}=={"callback","integer_model"},name)
+        for p in probes:
+            model = p["oracle"]=="integer_model"
+            require(p["word"] == (0xd69f0bff | i << 10) and p["byte_order"]=="le"
+                    and p["scope"]==("exception_return_routing" if model else "host_callback")
+                    and p["test"]=="native_call_execution_test" and p["executions"]==(4096 if model else 2)
+                    and p["disabled"]=="requires_pauth", ("exception return", name, p))
 
 
 def check_register_link_sites(rows):
@@ -1242,6 +1277,7 @@ if __name__ == "__main__":
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
             check_authenticated_branches(rows)
+            check_prefetch(rows)
             check_exception_returns(rows)
             check_register_link_sites(rows)
             check_link_operations(rows)

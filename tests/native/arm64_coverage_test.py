@@ -453,13 +453,38 @@ class Coverage(unittest.TestCase):
         with self.assertRaises(ValueError):
             matrix.check_authenticated_branches(rows)
 
+    def test_prefetch_request_evidence(self):
+        import prefetch_execution
+        rows = {}
+        names = dict(imm="PRFM_P_ldst_pos", signed="PRFUM_P_ldst_unscaled", pc="PRFM_P_loadlit",
+                     index="PRFM_P_ldst_regoff", range="RPRFM_R_ldst_regoff")
+        for word,kind,op,*_ in prefetch_execution.cases():
+            probes = rows.setdefault(names[kind],dict(probes=[]))["probes"]
+            for order in ("le","be"):
+                p = dict(test="native_memory_execution_test", executions=32, oracle="integer_model",
+                         scope="prefetch_request", disabled=None, word=word, byte_order=order, probe=str(op))
+                probes.append(p)
+        matrix.check_prefetch(rows)
+        for diff in (dict(word=word^1), dict(oracle="qemu"), dict(scope="host_callback"),
+                     dict(executions=16),dict(byte_order="le")):
+            with patch.dict(p,diff), self.assertRaises(ValueError):
+                matrix.check_prefetch(rows)
+        del probes[-2:]
+        with self.assertRaises(ValueError):
+            matrix.check_prefetch(rows)
+
     def test_exception_returns(self):
         rows = {}
         for i,key in enumerate("AB"):
             probe = dict(word=0xd69f0bff | i << 10, oracle="callback", executions=2,
                          test="native_call_execution_test", disabled="requires_pauth")
-            rows["ERETA"+key+"_64E_branch_reg"] = dict(features="FEAT_PAuth", probes=[probe])
+            probe.update(byte_order="le",scope="host_callback")
+            model = dict(probe, oracle="integer_model", scope="exception_return_routing", executions=4096)
+            rows["ERETA"+key+"_64E_branch_reg"] = dict(features="FEAT_PAuth", probes=[probe,model])
         matrix.check_exception_returns(rows)
+        for diff in (dict(scope="host_callback"), dict(byte_order="be"), dict(executions=2)):
+            with patch.dict(model,diff), self.assertRaises(ValueError):
+                matrix.check_exception_returns(rows)
         for diff in (dict(word=0xd69f0bff), dict(disabled=None), dict(oracle="qemu")):
             with patch.dict(probe, diff), self.assertRaises(ValueError):
                 matrix.check_exception_returns(rows)

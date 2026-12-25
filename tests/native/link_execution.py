@@ -5,6 +5,7 @@ import os
 import struct
 
 import authenticated_control_guest
+import exception_return
 import elf_cli as cli
 import pointer_execution
 
@@ -169,7 +170,12 @@ struct RegisterState {
     cli.call("ccache", compiler, "-std=c++20", "-c", "eret.cc", "-o", "eret_host.o")
     cli.call(compiler, "eret_host.o", "-o", "eret_host")
     cli.call("./eret_host")
+    exception_return.verify(compiler, rows)
     if os.environ.get("ABCD_ARM64_EVIDENCE"):
+        cli.write_evidence("eret_controls","le",[
+            dict(word=word, probe=insn, executions=4096, byte_order="le",
+                 oracle="integer_model", disabled=disabled[i]["refused"])
+            for i,(word,insn,_) in enumerate(words)])
         cli.write_evidence("eret.o","le",[
             dict(word=word, probe=insn, executions=2, byte_order="le",
                  oracle="callback", disabled=disabled[i]["refused"])
