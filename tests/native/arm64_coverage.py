@@ -162,10 +162,14 @@ PROBES = {
     "lscp.o.be": "native_memory_execution_test",
     "lsui.o.le": "native_memory_execution_test",
     "lsui.o.be": "native_memory_execution_test",
+    "accessible.le": "native_memory_execution_test",
+    "accessible.be": "native_memory_execution_test",
     "bulk.o.le": "native_memory_execution_test",
     "stages.le": "native_memory_execution_test",
     "checked.o.le": "native_memory_execution_test",
     "checked.o.be": "native_memory_execution_test",
+    "descriptors.le": "native_memory_execution_test",
+    "descriptors.be": "native_memory_execution_test",
     "memory.o.le": "native_memory_execution_test",
     "structures.o.le": "native_structure_execution_test",
     "structures.o.be": "native_structure_big_endian_test",
@@ -363,10 +367,11 @@ def link_probes(rows, patterns, directory):
             callback = (guarded or block or tags or pointer or checked or bulk or
                         floating_atomic or ordered_pair or
                         obj in ("lsui.o.le", "lsui.o.be"))
+            accessible = obj in ("accessible.le", "accessible.be")
             sequence = REFERENCE_SEQUENCES.get(obj)
             numeric = obj in ("fp8.o.le","products.o.le")
             allowed = (("numeric_model",) if numeric else ("callback",) if callback
-                       else ("qemu_sequence",) if sequence
+                       else ("qemu_sequence",) if sequence or accessible
                        else ("qemu", "integer_model"))
             require(case["oracle"] in allowed, case)
             require(case["probe"] not in seen, case)
@@ -395,7 +400,11 @@ def link_probes(rows, patterns, directory):
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if numeric:
+            if obj in ("descriptors.le", "descriptors.be"):
+                require(rows[name]["features"] in ("FEAT_THE", "FEAT_D128 && FEAT_THE")
+                        and case["oracle"] == "integer_model", (name, case))
+                case["scope"] = "descriptor_data_and_flags"
+            elif numeric:
                 allowed_features = FLOAT8_PRODUCTS if obj == "products.o.le" else {"FEAT_FP8"}
                 require(rows[name]["features"] in allowed_features, (name,case))
                 case["scope"] = "independent_numeric_model"
@@ -438,6 +447,9 @@ def link_probes(rows, patterns, directory):
                     require(features == expected if expected else "FEAT_LSUI" in features,
                             (name, case))
                 case["scope"] = "host_callback"
+            elif accessible:
+                require("FEAT_LSUI" in rows[name]["features"], (name,case))
+                case["scope"] = "accessible_memory_sequence"
             elif sequence:
                 require(rows[name]["features"] == sequence, (name, case))
                 case["scope"] = "equivalent_sequence"
@@ -459,7 +471,10 @@ def link_probes(rows, patterns, directory):
                 require(rows[name]["features"] == "FEAT_BF16" and case["oracle"] == "qemu", case)
                 stages["negative"] = "native_arm64_test"
                 stages["effects"] = test
-            if sequence:
+            if accessible:
+                # Ordinary EL0 transfers cannot demonstrate LSUI permissions.
+                stages["effects"] = test
+            elif sequence:
                 stages["negative"] = "native_arm64_test"
                 stages["effects"] = test
             elif callback:
@@ -833,6 +848,20 @@ def check_pointer_registers(rows):
     require(counts == {"FEAT_PAuth":19, "FEAT_PAuth_LR":4}, ("pointer inventory", counts))
 
 
+def memory_evidence(name, probes, gate, oracle, executions):
+    modes = {}
+    for p in probes:
+        key = (p["oracle"], p["byte_order"])
+        require(p["test"] == "native_memory_execution_test" and key not in modes
+                and p["disabled"] == gate and p["executions"] ==
+                (2 if p["oracle"] == "callback" else executions), ("memory evidence", name, p))
+        modes[key] = (p["word"], p["probe"])
+    require(set(modes) == {(kind, order) for kind in ("callback", oracle)
+                           for order in ("le", "be")} and len(set(modes.values())) == 1,
+            ("memory differential coverage", name, modes))
+    return probes[0]["word"]
+
+
 def check_checked_atomics(rows):
     counts = Counter()
     seen = set()
@@ -841,16 +870,9 @@ def check_checked_atomics(rows):
         if feature not in ("FEAT_THE", "FEAT_D128 && FEAT_THE"):
             continue
         counts[feature] += 1
-        probes = row.get("probes", [])
-        require(len(probes) == 2 and {p["byte_order"] for p in probes} == {"le", "be"},
-                ("checked atomic byte orders", name))
-        word = probes[0]["word"]
+        word = memory_evidence(name, row.get("probes", []), "requires_the", "integer_model", 768)
         require(word not in seen, ("duplicate checked atomic", name))
         seen.add(word)
-        for p in probes:
-            require(p["test"] == "native_memory_execution_test" and p["oracle"] == "callback"
-                    and p["executions"] == 2 and p["disabled"] == "requires_the"
-                    and p["word"] == word, ("checked atomic evidence", name, p))
     require(counts == {"FEAT_THE":32, "FEAT_D128 && FEAT_THE":32}, ("RCW inventory", counts))
 
 
@@ -908,15 +930,13 @@ def check_ordered_pairs(rows):
 def check_unprivileged_transfers(rows):
     expected = {k for k, row in rows.items() if "FEAT_LSUI" in row["features"]}
     require(len(expected) == 64, ("LSUI inventory", len(expected)))
+    seen = set()
     for name in sorted(expected):
-        modes = defaultdict(list)
-        for probe in rows[name].get("probes", []):
-            if probe["oracle"] == "callback":
-                require(probe["disabled"] == "requires_lsui" and probe["executions"] == 2,
-                        ("LSUI gate and fault checks", name))
-                modes[probe["byte_order"]].append(probe["word"])
-        require(len(modes["le"]) == 1 and modes["le"] == modes["be"],
-                ("LSUI callback coverage", name, modes))
+        probes = [p for p in rows[name].get("probes", [])
+                  if p["oracle"] in ("callback", "qemu_sequence")]
+        word = memory_evidence(name, probes, "requires_lsui", "qemu_sequence", 4)
+        require(word not in seen, ("duplicate unprivileged transfer", name))
+        seen.add(word)
 
 
 def check_atomic_pairs(rows):

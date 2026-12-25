@@ -1,0 +1,174 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+"""LSUI data effects on accessible memory, compared with ordinary EL0 operations."""
+import struct
+import subprocess
+from pathlib import Path
+
+import elf_cli as cli
+
+
+def ordinary(asm):
+    name, operands = asm.split(" ", 1)
+    if name.startswith("cas"):
+        name = name.removesuffix("t")
+    elif name.startswith(("ldtnp", "sttnp")):
+        name = name[:2] + "np"
+    elif name.endswith("txr"):
+        name = name[:-3] + "xr"
+    else:
+        name = name.replace("t", "", 1)
+    return name + " " + operands
+
+
+def guest(cases, big):
+    # Each fixture occupies 16 words. The first half holds X0-X3 and Q0-Q1,
+    # the second half is a private, aligned memory window. Keep an independent
+    # base for reading back post-index writes. Seed or clear the reservation
+    # immediately before STXR, without intervening memory operations.
+    program = [".global _start", "_start:", "ldr x19,=fixtures"]
+    fixtures = []
+    for _, asm, *_ in cases:
+        operation = ordinary(asm)
+        for i in range(4):
+            x = [0xffeeddccbbaa9988, 0x8877665544332211, 0x13579bdf12345678, 0xabcdef0187654321]
+            mem = [x[0] ^ (i & 1), x[1] ^ (i >> 1), 2, 3,
+                   0x1234123412341234, 0xfedcba9876543210, 6, 7]
+            if i == 3:
+                mem[0] = 2**64 - 1
+            if "[x3" in asm:
+                x[3] = 0
+            fixtures.append(x + [11, 22, 33, 44] + mem)
+            program.extend(["ldp x0,x1,[x19]", "ldp x2,x3,[x19,#16]",
+                            "ldp q0,q1,[x19,#32]", "add x4,x19,#64"])
+            base = "[x3" in asm
+            if base:
+                program.append("mov x3,x4")
+            if operation.startswith("st") and "xr " in operation:
+                wide = "x0," in operation
+                program.append(("ldxr x5,[x3]" if wide else "ldxr w5,[x3]") if i & 1 else "clrex")
+            program.extend([operation, "clrex"])
+            if base:
+                program.append("sub x3,x3,x4")
+            program.extend(["stp x0,x1,[x19]", "stp x2,x3,[x19,#16]",
+                            "stp q0,q1,[x19,#32]", "add x19,x19,#128"])
+    program.extend(["mov x0,#1", "ldr x1,=fixtures", f"mov x2,#{128*len(fixtures)}",
+                    "mov x8,#64", "svc #0", "mov x0,#0", "mov x8,#93", "svc #0",
+                    ".data", ".balign 16", "fixtures:"])
+    program.extend(".quad " + ",".join(map(str, values)) for values in fixtures)
+    (cli.root/"ordinary.S").write_text("\n".join(program)+"\n")
+    cli.call("ccache", "aarch64-linux-gnu-gcc", "-Wa,-march=armv8.1-a+lse",
+             "-mbig-endian" if big else "-mlittle-endian", "-c", "ordinary.S", "-o", "ordinary.o")
+    cli.call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static", "ordinary.o", "-o", "ordinary")
+    out = subprocess.check_output(["qemu-aarch64_be" if big else "qemu-aarch64",
+                                   "-cpu", "max", "ordinary"], cwd=cli.root)
+    assert len(out) == 128*len(fixtures)
+    return fixtures, list(struct.iter_unpack((">" if big else "<")+"16Q", out))
+
+
+STATE = r"""
+#include <cassert>
+#include <cstdio>
+#include <cstdint>
+#include <array>
+#include "abcd/native/vector.h"
+using u64 = unsigned long long;
+using u32 = std::uint32_t;
+using Pair = std::array<u64,2>;
+enum class AtomicAction { Add, Clear, Set, Exchange, CompareExchange };
+struct RegisterState {
+    u64 x0, x1, x2, x3, x4=0;
+    std::array<Pair,32> vectors{};
+    u64 memory[8];
+    bool reserved;
+    Pair lanes(Pair p) const { return big ? Pair{p[1],p[0]} : p; }
+    template<unsigned bits> auto read(u64 a) {
+        assert(a%8==0 && a+bits/8<=64);
+        const auto i=a/8;
+        if constexpr(bits==128) return lanes({memory[i],memory[i+1]});
+        else if constexpr(bits==32) return u64(u32(memory[i]>>(big?32:0)));
+        else return memory[i];
+    }
+    template<unsigned bits, class T> void write(u64 a,T value) {
+        assert(a%8==0 && a+bits/8<=64);
+        const auto i=a/8;
+        if constexpr(bits==128) {
+            auto p=lanes(value);
+            memory[i]=p[0]; memory[i+1]=p[1];
+        } else if constexpr(bits==32) {
+            const unsigned shift=big?32:0;
+            memory[i]=(memory[i]&~(0xffffffffull<<shift))|(u64(u32(value))<<shift);
+        } else memory[i]=value;
+    }
+    template<unsigned bits> auto modify(u64 a,AtomicAction op,u64 v,u64 expected=0) {
+        const auto old=read<bits>(a);
+        switch(op) {
+            case AtomicAction::Add: write<bits>(a,old+v); break;
+            case AtomicAction::Clear: write<bits>(a,old&~v); break;
+            case AtomicAction::Set: write<bits>(a,old|v); break;
+            case AtomicAction::Exchange: write<bits>(a,v); break;
+            case AtomicAction::CompareExchange: if(old==expected) write<bits>(a,v); break;
+        }
+        return old;
+    }
+"""
+
+
+def callback(name):
+    if "atomic" in name:
+        if "_pair" in name:
+            return """assert(op==AtomicAction::CompareExchange);
+            Pair old{read<bits>(a),read<bits>(a+8)};
+            if(old==Pair{v,w}) {write<bits>(a,x); write<bits>(a+8,y);}
+            return old;""", "AtomicAction op,u64 x,u64 y,u64 v,u64 w,"
+        return "return modify<bits>(a,op,x);", "AtomicAction op,u64 x,"
+    if "exclusive" in name:
+        if name.startswith("load"):
+            return "return read<bits>(a);", ""
+        return "if(reserved) write<bits>(a,x); return unsigned(!reserved);", "u64 x,"
+    if name.startswith("load"):
+        return "return std::array{read<bits>(a),read<bits>(a+bits/8)};", ""
+    return "write<bits>(a,x); write<bits>(a+bits/8,y);", "auto x,auto y,"
+
+
+def verify(compiler, order, cases, rows, off, sources):
+    big = order == "be"
+    fixtures, expected = guest(cases, big)
+    code = f"constexpr bool big={int(big)};\n" + STATE
+    for name in sorted({case[2] for case in cases}):
+        body, params = callback(name)
+        if "atomic" in name and "_pair" not in name:
+            # The final two arguments are access descriptors, already checked
+            # by the independent callback and fault tests.
+            code += (f"template<unsigned bits> auto {name}_{order}(u64 a,AtomicAction op,"
+                     "u64 x,u64 v,bool,bool){ return modify<bits>(a,op,x,v); }\n")
+        code += f"template<unsigned bits> auto {name}_{order}(u64 a,{params}bool,bool){{{body}}}\n"
+    code += "};\n" + "\n".join(sources)
+    code += "\nint main(){ using F=void(*)(RegisterState&); F runs[]={" + ",".join(
+        row["id"] for row in rows) + r"""};
+    for(auto run:runs) for(int i=0;i<4;++i) {
+        u64 v[16];
+        assert(std::fread(v,8,16,stdin)==16);
+        RegisterState s{v[0],v[1],v[2],v[3]};
+        s.vectors[0]=s.lanes({v[4],v[5]}); s.vectors[1]=s.lanes({v[6],v[7]});
+        for(unsigned j=0;j<8;++j) s.memory[j]=v[8+j];
+        s.reserved=i&1;
+        run(s);
+        assert(s.x4==0);
+        v[0]=s.x0; v[1]=s.x1; v[2]=s.x2; v[3]=s.x3;
+        for(unsigned j=0;j<4;++j) v[4+j]=s.lanes(s.vectors[j/2])[j%2];
+        for(unsigned j=0;j<8;++j) v[8+j]=s.memory[j];
+        assert(std::fwrite(v,8,16,stdout)==16);
+    }
+}
+"""
+    (cli.root/"accessible.cc").write_text(code)
+    cli.call("ccache", compiler, "-std=c++20", "-I", str(Path(__file__).resolve().parents[2]/"include"),
+             "-c", "accessible.cc", "-o", "accessible.o")
+    cli.call(compiler, "accessible.o", "-o", "accessible")
+    data = b"".join(struct.pack("=16Q", *values) for values in fixtures)
+    actual = subprocess.check_output([cli.root/"accessible"], cwd=cli.root, input=data)
+    assert len(actual) == len(data)
+    for i, got in enumerate(struct.iter_unpack("=16Q", actual)):
+        assert got == expected[i], (order, cases[i//4][1], i%4, got, expected[i])
+    cli.record_differential("lsui.o", rows, off, 4, oracle="qemu_sequence", evidence_name="accessible")

@@ -1252,6 +1252,11 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
         "Add",       "Clear",          "Xor",         "Set",
         "SignedMax", "SignedMin",      "UnsignedMax", "UnsignedMin",
         "Exchange",  "CompareExchange"};
+    if (memory.write_check != ir::WriteCheck::kNone) {
+      call += ", abcd::arm64::DescriptorUpdate<" + string(access.pair ? "128" : "64") +
+              (memory.write_check == ir::WriteCheck::kSoftRestricted ? ", true" : ", false") +
+              (order == artifact::ByteOrder::kBig ? ", true>{}" : ", false>{}");
+    }
     call += ", AtomicAction::" +
             string(actions[static_cast<unsigned>(access.action)]) + ", " +
             Reg(op.right, op.bits);
