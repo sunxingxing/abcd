@@ -7,6 +7,7 @@ from unittest.mock import patch
 from pathlib import Path
 
 import authenticated_loads
+import checked_pointer_execution
 import arm64_coverage as matrix
 import elf_cli
 
@@ -283,6 +284,24 @@ class Coverage(unittest.TestCase):
             for change in (dict(disabled=None), dict(oracle="qemu"), dict(word=cases[0]["word"])):
                 with patch.dict(cases[-1], change), self.assertRaises(ValueError):
                     matrix.check_packed_lookup(rows)
+
+    def test_pointer_arithmetic(self):
+        rows = {}
+        for word,asm in checked_pointer_execution.cases():
+            mnemonic = asm.split()[0].upper()
+            key = mnemonic + ("_64A_dp_3src" if mnemonic.startswith("M") else "_64_addsub_pt")
+            row = rows.setdefault(key,dict(features="FEAT_CPA",probes=[]))
+            probe = dict(test="native_elf_cli_test", word=word, oracle="integer_model",
+                         executions=1024, controls=[0,1,2,3], disabled="requires_cpa")
+            row["probes"].append(probe)
+        matrix.check_pointer_arithmetic(rows)
+        for change in (dict(word=0),dict(controls=[0,3]),dict(disabled=None),
+                       dict(oracle="callback"),dict(executions=1023)):
+            with patch.dict(probe,change), self.assertRaises(ValueError):
+                matrix.check_pointer_arithmetic(rows)
+        rows["ADDPT_64_addsub_pt"]["probes"].pop()
+        with self.assertRaises(ValueError):
+            matrix.check_pointer_arithmetic(rows)
 
     def test_tag_transfers(self):
         rows = {}

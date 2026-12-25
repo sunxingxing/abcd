@@ -28,6 +28,34 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void TestCheckedPointers() {
+  const auto decode = *arm64::SelectDecoder("arm64+cpa");
+  CHECK(!arm64::SelectDecoder("arm64+cpa+cpa"));
+  for (unsigned sub = 0; sub < 2; ++sub) {
+    for (unsigned shift = 0; shift < 8; ++shift) {
+      const auto word = 0x9a022020u | sub << 30 | shift << 10;
+      CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_cpa");
+      CHECK(std::holds_alternative<native::Failure>(decode(word ^ 0x80000000u, 0)));
+      const auto op = std::get<native::Operation>(decode(word, 0));
+      CHECK(op.op == Op::kCheckedPointerOffset && op.distance == shift);
+      CHECK(op.left == 1 && op.right == 2 && op.subtract_offset == bool(sub));
+      CHECK(!op.flags && !op.AccessesMemory() && !op.AdjustsStack());
+      CHECK(native::ProjectEffects(op).abrupt == ir::Completion::kImpossible);
+      const auto sp = std::get<native::Operation>(decode(word | 1023, 0));
+      CHECK(sp.left_stack && sp.destination_stack && native::ProjectEffects(sp).Observable());
+    }
+    const auto word = 0x9b620c20u | sub << 15;
+    CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_cpa");
+    CHECK(std::holds_alternative<native::Failure>(decode(word ^ 0x80000000u, 0)));
+    const auto op = std::get<native::Operation>(decode(word, 0));
+    CHECK(op.op == Op::kCheckedPointerProduct && op.subtract_offset == bool(sub));
+    CHECK(op.left == 1 && op.right == 2 && op.extra == 3 && !op.flags);
+    CHECK(!native::ProjectEffects(op).Observable() && !op.AccessesMemory());
+    const auto discard = std::get<native::Operation>(decode(word | 31, 0));
+    CHECK(discard.op == Op::kNop);
+  }
+}
+
 void TestAllocationTags() {
   const auto base = *arm64::SelectDecoder("arm64+mte");
   const auto extended = *arm64::SelectDecoder("arm64+mte2");
@@ -2582,6 +2610,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestCheckedPointers();
   TestAllocationTags();
   TestLinkAuthentication();
   TestAuthenticatedLoads();

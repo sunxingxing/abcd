@@ -446,6 +446,7 @@ enum class IntegerForm {
   kCompare,
   kSelect,
   kPointerDifference,
+  kCheckedPointerOffset,
   kRegisterData
 };
 constexpr unsigned IntegerIndex(unsigned word) { return (word >> 21) & 31; }
@@ -472,6 +473,7 @@ constexpr Encoding<IntegerForm> kRegisterPatterns[] = {
     {0x1fe0fc00, 0x1a000000, IntegerForm::kAddCarry},
     {0x3fe00410, 0x3a400000, IntegerForm::kCompare},
     {0x3fe00800, 0x1a800000, IntegerForm::kSelect},
+    {0xbfe0e000, 0x9a002000, IntegerForm::kCheckedPointerOffset},
     {0xffe0fc00, 0xbac00000, IntegerForm::kPointerDifference},
     {0x3fe00000, 0x1ac00000, IntegerForm::kRegisterData},
 };
@@ -630,6 +632,14 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
       op.flags = opc == 3;
       return op;
     }
+    case IntegerForm::kCheckedPointerOffset:
+      if (!features.checked_pointer_arithmetic) return fail("requires_cpa");
+      op.op = Op::kCheckedPointerOffset;
+      op.subtract_offset = w & (1u << 30);
+      op.distance = (w >> 10) & 7;
+      op.left_stack = n == kRegisters.zero;
+      op.destination_stack = d == kRegisters.zero;
+      return op;
     case IntegerForm::kProduct: {
       // op31 selects the product width and signedness. High products
       // reserve the subtract bit and require the accumulator field to be 31.
@@ -639,16 +649,23 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, Features features,
         kUnsignedLong,
         kSignedHigh,
         kUnsignedHigh,
+        kCheckedPointer,
         kReserved
       };
       constexpr Product forms[]{Product::kLow,          Product::kSignedLong,
-                                Product::kSignedHigh,   Product::kReserved,
+                                Product::kSignedHigh,   Product::kCheckedPointer,
                                 Product::kReserved,     Product::kUnsignedLong,
                                 Product::kUnsignedHigh, Product::kReserved};
       const auto form = forms[(w >> 21) & 7];
       const bool subtract = w & 0x8000;
       if (form == Product::kReserved || (bits == 32 && form != Product::kLow))
         return fail("unknown_encoding");
+      if (form == Product::kCheckedPointer) {
+        if (!features.checked_pointer_arithmetic) return fail("requires_cpa");
+        op.op = Op::kCheckedPointerProduct;
+        op.subtract_offset = subtract;
+        return op;
+      }
       if (form == Product::kSignedHigh || form == Product::kUnsignedHigh) {
         if (subtract || a != 31) return fail("unknown_encoding");
         op.op = form == Product::kSignedHigh ? Op::kSignedMultiplyHigh
@@ -867,7 +884,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kDescriptor128 = 1ull << 38,
     kPointerAuthentication = 1ull << 39,
     kPointerAuthenticationLR = 1ull << 40,
-    kMemoryTagging2 = 1ull << 41
+    kMemoryTagging2 = 1ull << 41,
+    kCheckedPointerArithmetic = 1ull << 42
   };
   struct Extension {
     std::string_view name;
@@ -907,6 +925,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"rprfm", kRangePrefetch},
                                       {"mte", kMemoryTagging},
                                       {"mte2", kMemoryTagging | kMemoryTagging2},
+                                      {"cpa", kCheckedPointerArithmetic},
                                       {"sha3", kSha3},
                                       {"lscp", kLscp},
                                       {"mops", kMops},
@@ -966,6 +985,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .prefetch_intent_read = bool(bits & kPrefetchIntentRead),
              .memory_tagging = bool(bits & kMemoryTagging),
              .memory_tagging2 = bool(bits & kMemoryTagging2),
+             .checked_pointer_arithmetic = bool(bits & kCheckedPointerArithmetic),
              .sha3 = bool(bits & kSha3),
              .lscp = bool(bits & kLscp),
              .mops = bool(bits & kMops),

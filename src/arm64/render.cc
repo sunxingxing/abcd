@@ -1852,6 +1852,21 @@ native::Result Render(const native::StructuredFunction& function) {
         emit("  " + Reg(o.dst, 64) + " = " + value + ";\n");
       continue;
     }
+    if (o.op == Op::kCheckedPointerOffset || o.op == Op::kCheckedPointerProduct) {
+      const string base = o.left_stack ? "s.sp" : Reg(o.left, 64);
+      const string dest = o.destination_stack ? "s.sp" : Reg(o.dst, 64);
+      const auto right = Reg(o.right, 64);
+      string call;
+      if (o.op == Op::kCheckedPointerProduct) {
+        call = "CheckedPointerProduct(" + Reg(o.extra, 64) + ", " + base + ", " + right;
+      } else {
+        call = "CheckedPointerOffset(" + base + ", " + right;
+        if (o.distance) call += " << " + to_string(o.distance);
+      }
+      call += o.subtract_offset ? ", true" : ", false";
+      emit("  " + dest + " = abcd::arm64::" + call + ", s.pointer_checks);\n");
+      continue;
+    }
     if (o.op == Op::kRandomTag) {
       const string source = o.left_stack ? "s.sp" : Reg(o.left, 64);
       const string dest = o.destination_stack ? "s.sp" : Reg(o.dst, 64);
