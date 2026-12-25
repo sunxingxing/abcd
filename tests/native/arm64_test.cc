@@ -1509,7 +1509,10 @@ void TestPointerDifference() {
         const auto word = 0x9ac0001fu | (flags << 29) | (m << 16) | (n << 5);
         CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
               "requires_mte");
-        const auto op = std::get<native::Operation>((*decoder)(word, 0));
+        const auto op = std::get<native::Operation>(
+            arm64::Decode(word, 0, {.memory_tagging = true}));
+        const auto lifted = std::get<native::Operation>((*decoder)(word, 0));
+        CHECK(lifted.op == (flags ? Op::kSub : Op::kNop));
         CHECK(op.op == Op::kSub && op.flags == bool(flags) && op.bits == 64);
         CHECK(op.left == n && op.right == m && op.dst == 31);
         CHECK(op.left_stack == (n == 31) && op.right_stack == (m == 31));
@@ -1520,6 +1523,31 @@ void TestPointerDifference() {
       }
     }
   }
+}
+
+void TestDiscardedResults() {
+  const auto decode = *arm64::SelectDecoder("arm64");
+  for (unsigned width : {0u, 1u << 31}) {
+    for (unsigned word : {0x0b01001fu, 0x1a01001fu, 0x1a81001fu, 0x1ac1081fu,
+                          0x2a01001fu, 0x5280001fu}) {
+      CHECK(std::get<native::Operation>(decode(width | word, 0)).op == Op::kNop);
+      CHECK(std::get<native::Operation>(arm64::Baseline(width | word, 0)).op !=
+            Op::kNop);
+    }
+    for (unsigned word : {0x2b01001fu, 0x3a01001fu, 0x7100001fu}) {
+      const auto op = std::get<native::Operation>(decode(width | word, 0));
+      CHECK(op.flags && op.op != Op::kNop);
+    }
+  }
+  for (unsigned word : {0xaa1303f3u, 0x91000273u, 0xd1000273u}) {
+    const auto op = std::get<native::Operation>(decode(word, 0));
+    CHECK(op.op == Op::kNop && op.identity_write && op.dst == 19);
+    CHECK(std::get<native::Operation>(decode(word ^ (1u << 31), 0)).op != Op::kNop);
+  }
+  CHECK(std::get<native::Operation>(decode(0xd10043ff, 0)).AdjustsStack());
+  CHECK(std::get<native::Operation>(decode(0xf940001f, 0)).ReadsMemory());
+  CHECK(std::get<native::Operation>(decode(0xf900001f, 0)).WritesMemory());
+  CHECK(std::holds_alternative<native::Failure>(decode(0x0b01801f, 0)));
 }
 
 void TestDecoder() {
@@ -2226,6 +2254,7 @@ int main() {
   TestTaggedOffset();
   TestTagMask();
   TestPointerDifference();
+  TestDiscardedResults();
   TestDecoder();
   TestFlagEncodings();
   TestRanges();

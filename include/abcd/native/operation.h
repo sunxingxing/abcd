@@ -507,6 +507,8 @@ struct Operation {
   bool left_stack : 1 = false;
   bool right_stack : 1 = false;
   bool destination_stack : 1 = false;
+  // A normalized no-op may still witness an explicit result definition.
+  bool identity_write : 1 = false;
 };
 constexpr ir::NormalPath LocalPath(Op op) {
   if (SynchronousTrap(op)) return ir::NormalPath::kTerminal;

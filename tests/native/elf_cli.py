@@ -699,6 +699,26 @@ def compare_integer_execution():
         body = f"cbz w1,1f\n{op} x0,x9,x1{suffix}\n1: mov w0,#8"
         unused[body] = ([(1,32)],32)
     widths.update(unused)
+    # A discarded result is transparent even when it reads a flag or
+    # a register outside the argument bank. Its PC can still be a target.
+    for discard in ("adc xzr,x9,x1", "csel wzr,w1,w9,ne", "smulh xzr,x0,x1",
+                    "eor wzr,w0,w1", "udiv xzr,x1,x0", "movz xzr,#4"):
+        widths[f"mov x0,x9\n{discard}\nmov w0,#5"] = ([],32)
+        widths[f"cbz w1,1f\nadd x0,x0,#7\n1: {discard}\nadd x0,x0,#1"] = ([(0,64),(1,32)],64)
+    widths["and x0,x0,#7\n1: adc xzr,x0,x1\ncbz x0,2f\nsub x0,x0,#1\nb 1b\n2: nop"] = ([(0,32)],64)
+    visible_flags = [f"mov w0,#5\n{op} xzr,x0,x1" for op in ("adds", "adcs", "ands")]
+    forms.extend(visible_flags)
+    widths.update({
+        "mov x0,x0": ([(0,64)],64),
+        "mov w0,w0": ([(0,32)],32),
+        "mov x1,x1\nadd x0,x0,#2": ([(0,64)],64),
+        "mov w0,#5\nsub x0,x0,#0": ([],32),
+        "cbz w1,1f\nmov x0,x0\n1: nop": ([(0,64),(1,32)],64),
+        "cbz w1,1f\nadd x1,x1,#0\n1: mov w0,#9": ([(1,32)],32),
+        "and x0,x0,#7\n1: mov x1,x1\ncbz x0,2f\nsub x0,x0,#1\nb 1b\n2: nop":
+            ([(0,32)],64),
+    })
+    forms.extend(["mov w1,w1\nmov w0,#7", "mov x1,x1", "nop", "eor xzr,x0,x1"])
     for tail in ("mov x0,#7", "add x0,x0,#7"):
         dead = tail.startswith("mov")
         body = ("mov x1,#3\n1: add x0,x0,#19\nsub x1,x1,#1\ncbnz x1,1b\n" + tail)
@@ -878,6 +898,8 @@ def compare_integer_execution():
     assert "scalar_projection" not in rows[forms.index("gmi x0,sp,xzr")]
     projections["subp x0,x0,x1"] = ([(0,64),(1,64)],64)
     for body in ("subp x0,sp,x1", "subp x0,x0,sp", "subps x0,x0,x1"):
+        assert "scalar_projection" not in rows[forms.index(body)]
+    for body in visible_flags + ["mov w1,w1\nmov w0,#7", "mov x1,x1", "nop", "eor xzr,x0,x1"]:
         assert "scalar_projection" not in rows[forms.index(body)]
     projections.update(widths)
     for reg, bits in (("w", 32), ("x", 64)):
@@ -1062,6 +1084,14 @@ template<class T> void sub_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,T
 
 
 def check():
+    # Full-width identity must preserve saved registers, but cannot repair
+    # a prior clobber. A W write loses the incoming upper half.
+    assemble("preserve", function("self", "mov x19,x19\nsub x30,x30,#0\nmov w0,#9\nret") +
+             function("narrow", "mov w19,w19\nret") +
+             function("dirty", "mov x19,x0\nmov x19,x19\nret"))
+    kept, narrow, dirty = export("preserve.o", "preserve-out", 3)
+    assert kept["scalar_projection"] == {"inputs": [], "result_register": 0, "result_bits": 32}
+    assert narrow["refused"] == dirty["refused"] == "preserved_register_modified"
     # Only use independently authored instructions and a freestanding exit harness.
     code = function("mix", """add w0,w0,w1
     cbz w0, 1f
