@@ -1,7 +1,10 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 """Model ERETAA/B routing and nonlocal completion with an opaque auth provider."""
+import os
 from pathlib import Path
+import re
+import signal
 import subprocess
 
 import elf_cli as cli
@@ -95,9 +98,44 @@ void verify(void (*run)(RegisterState&),ReturnKey key,bool plain=false) {
 """
 
 
-def verify(compiler, rows, plain=False):
+def check_user_faults(obj, order, sites, evidence, gate=None):
+    # Each exported leaf branches over the terminal instruction for X0=0.
+    # Exercise that path first so a broken launcher cannot count as a trap.
+    big = order=="be"
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    step = "-one-insn-per-tb" if "-one-insn-per-tb" in cli.call(emulator,"-help") else "-singlestep"
+    version = cli.call(emulator,"--version").splitlines()[0]
+    cpus = ["cortex-a53","max"]
+    entries = []
+    for i,(symbol,_) in enumerate(sites):
+        entries.append(cli.function(f"skip{i}",f"mov x0,#0\nbl {symbol}\nmov x0,#42\nmov x8,#93\nsvc #0"))
+        entries.append(cli.function(f"take{i}",f"mov x0,#1\nbl {symbol}\nbrk #0"))
+    cli.assemble("return_entry","".join(entries),big=big)
+    probes = []
+    for i,(symbol,word) in enumerate(sites):
+        for path in ("skip","take"):
+            cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-Ttext=0x400000",
+                     "-e",f"{path}{i}","-o","return_entry","return_entry.o",obj)
+            pc = cli.verify_instruction("return_entry",symbol,4,word)
+            for cpu in cpus:
+                if path=="skip":
+                    cli.call(emulator,"-cpu",cpu,"return_entry",code=42)
+                    continue
+                result = cli.trace_fault(emulator,cpu,step,"return_entry",pc,syscall_trace=True)
+                log = (cli.root/"fault.trace").read_bytes()+result.stderr
+                fault = re.search(rb"SIGILL .*si_code=1, si_addr=(0x[0-9a-fA-F]+)",log)
+                assert result.returncode==-signal.SIGILL and fault and int(fault[1],16)==pc, (
+                    symbol,order,cpu,result)
+        probes.append(dict(word=word,probe=symbol+"+4",byte_order=order,executions=1,oracle="qemu",
+                           disabled=gate,signal="SIGILL",code=1,bypass_exit=42,
+                           runtime=dict(environment="linux-user",version=version,cpus=cpus,
+                                        observed=["bypass_exit","fault_pc","signal","si_code","si_addr"])))
+    if os.environ.get("ABCD_ARM64_EVIDENCE"):
+        cli.write_evidence(evidence,order,probes)
+
+
+def verify(compiler, rows, *, folder, plain=False):
     code = HOST
-    folder = "controls-on" if plain else "eret-on"
     for row in rows:
         code += (cli.root/folder/row["source"]).read_text()+"\n"
     code += "int main(){\n"

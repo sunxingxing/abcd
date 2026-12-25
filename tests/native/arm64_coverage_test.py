@@ -656,15 +656,29 @@ class Coverage(unittest.TestCase):
         with self.assertRaises(ValueError):
             matrix.check_prefetch(rows)
 
+    def return_faults(self,word,site,gate=None):
+        return [dict(word=word,probe=site,byte_order=order,executions=1,oracle="qemu",
+                     scope="exception_return_fault",test="native_call_execution_test",disabled=gate,
+                     signal="SIGILL",code=1,bypass_exit=42,
+                     runtime=self.base_profile(order,["bypass_exit","fault_pc","signal","si_code","si_addr"]))
+                for order in ("le","be")]
+
     def test_exception_returns(self):
         rows = {}
         for i,key in enumerate("AB"):
             probe = dict(word=0xd69f0bff | i << 10, oracle="callback", executions=2,
                          test="native_call_execution_test", disabled="requires_pauth")
-            probe.update(byte_order="le",scope="host_callback")
+            site = "transfer"+key.lower()+"+4"
+            probe.update(byte_order="le",scope="host_callback",probe=site)
             model = dict(probe, oracle="integer_model", scope="exception_return_routing", executions=4096)
-            rows["ERETA"+key+"_64E_branch_reg"] = dict(features="FEAT_PAuth", probes=[probe,model])
+            faults = self.return_faults(probe["word"],site,"requires_pauth")
+            rows["ERETA"+key+"_64E_branch_reg"] = dict(features="FEAT_PAuth",
+                probes=[probe,model,dict(probe,byte_order="be"),dict(model,byte_order="be"),*faults])
         matrix.check_exception_returns(rows)
+        for diff in (dict(signal="SIGSEGV"),dict(code=2),dict(bypass_exit=0),dict(probe="transferb+8"),
+                     dict(byte_order="le"),dict(runtime={}),dict(scope="exception_return_routing")):
+            with patch.dict(faults[-1],diff), self.assertRaises(ValueError):
+                matrix.check_exception_returns(rows)
         for diff in (dict(scope="host_callback"), dict(byte_order="be"), dict(executions=2)):
             with patch.dict(model,diff), self.assertRaises(ValueError):
                 matrix.check_exception_returns(rows)
@@ -951,7 +965,12 @@ class Coverage(unittest.TestCase):
             if name=="ERET_64E_branch_reg":
                 probes.append(dict(probe,oracle="integer_model",scope="exception_return_routing",
                                    executions=2048))
+        for i,name in enumerate(("ERET_64E_branch_reg","DRPS_64E_branch_reg")):
+            probes = rows[name]["probes"]
+            probes[:0] = self.return_faults(probes[0]["word"],f"control{i}+4")
         matrix.check_system_controls(rows)
+        with patch.dict(probes[0],probe="control0+4"), self.assertRaises(ValueError):
+            matrix.check_system_controls(rows)
         for name in ("ERET_64E_branch_reg","BTI_HB_hints","DSB_BOn_barriers","WFE_HI_hints"):
             probe = rows[name]["probes"][-1]
             for change in (dict(word=0),dict(executions=1),dict(oracle="qemu")):

@@ -140,11 +140,17 @@ def verify_sequences(compiler, pc, order="le"):
 def exception_returns(compiler):
     words = [(0xd69f0bff | i << 10, "ereta"+key, key) for i,key in enumerate("ab")]
     cli.check_assembler(words, "armv8.3-a")
+    for order in ("le","be"):
+        return_order(compiler,words,order)
+
+
+def return_order(compiler,words,order):
+    folder = "eret-on-"+order
     cli.assemble("eret", "".join(cli.function("transfer"+key, "cbz x0,1f\n"+insn+"\n1: ret")
-                                 for _,insn,key in words), "armv8.3-a")
-    disabled = cli.export("eret.o", "eret-off", 3)
+                                 for _,insn,key in words), "armv8.3-a",big=order=="be")
+    disabled = cli.export("eret.o", "eret-off-"+order, 3)
     assert len(disabled)==2 and all(r.get("refused")=="requires_pauth" for r in disabled)
-    rows = cli.export("eret.o", "eret-on", profile="arm64+pauth")
+    rows = cli.export("eret.o", folder, profile="arm64+pauth")
     assert [r["symbol"] for r in rows] == ["transfera", "transferb"]
     code = r"""
 #include <cstdlib>
@@ -161,7 +167,7 @@ struct RegisterState {
 };
 """
     for row in rows:
-        code += (cli.root/"eret-on"/row["source"]).read_text()+"\n"
+        code += (cli.root/folder/row["source"]).read_text()+"\n"
     code += "int main(){\n"
     for i,row in enumerate(rows,1):
         code += f"""
@@ -177,16 +183,18 @@ struct RegisterState {
     cli.call("ccache", compiler, "-std=c++20", "-c", "eret.cc", "-o", "eret_host.o")
     cli.call(compiler, "eret_host.o", "-o", "eret_host")
     cli.call("./eret_host")
-    exception_return.verify(compiler, rows)
+    exception_return.verify(compiler, rows, folder=folder)
+    exception_return.check_user_faults("eret.o",order,[("transfer"+key,w) for w,_,key in words],
+                                       "eret_fault","requires_pauth")
     if os.environ.get("ABCD_ARM64_EVIDENCE"):
-        cli.write_evidence("eret_controls","le",[
-            dict(word=word, probe=insn, executions=4096, byte_order="le",
+        cli.write_evidence("eret_controls",order,[
+            dict(word=word, probe="transfer"+key+"+4", executions=4096, byte_order=order,
                  oracle="integer_model", disabled=disabled[i]["refused"])
-            for i,(word,insn,_) in enumerate(words)])
-        cli.write_evidence("eret.o","le",[
-            dict(word=word, probe=insn, executions=2, byte_order="le",
+            for i,(word,_,key) in enumerate(words)])
+        cli.write_evidence("eret.o",order,[
+            dict(word=word, probe="transfer"+key+"+4", executions=2, byte_order=order,
                  oracle="callback", disabled=disabled[i]["refused"])
-            for i,(word,insn,_) in enumerate(words)])
+            for i,(word,_,key) in enumerate(words)])
 
 
 def register_sites(compiler):

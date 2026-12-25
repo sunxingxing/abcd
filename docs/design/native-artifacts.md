@@ -292,6 +292,8 @@ MemoryAccess 单独携带内存顺序、元素宽度、符号扩展和寻址方�
 
 `+pauth` 下的 ERETAA 和 ERETAB 是独立的异常返回终结点。它们可触发异常，成功时也没有本地后继，不为调用者提供普通返回证明。运行时接口必须按架构顺序处理特权检查、陷入、使用当前 SP 认证 ELR 和从 SPSR 恢复状态并转移控制，不能正常返回。主机回调测试验证选择的密钥、修饰值、分支和非局部完成。
 
+ERET、DRPS、ERETAA 和 ERETAB 共用用户态故障验证。在大端和小端下分别链接自建目标文件，用 QEMU linux-user 的 cortex-a53 和 max 运行。先走旁路并检查退出码 42，再执行目标指令，核对链接后的指令字、故障位置、SIGILL、si_code 和 si_addr。覆盖矩阵将这类证据单列为用户态故障。EL0 陷入无法证明认证已执行，也无法验证特权级成功返回后的寄存器和控制流。
+
 运行环境可以在这两个回调中使用 `abcd/arm64/exception_return.h` 的 `AuthenticatedExceptionReturn`。先拒绝 EL0，再按有效细粒度陷阱、嵌套虚拟化和保存模式决定是否陷入 EL2。只有需要保存模式时才读取该字段。普通路径先读取异常链接寄存器，再交给环境认证，通过后才读取和恢复保存状态。每条终结路径均不得返回本地后继。矩阵以 `exception_return_routing` 记录两种密钥选择各 4096 组控制输入的路由与顺序验证。认证由测试替身提供结果或故障，证据不包括硬件密钥运算、真实特权陷阱或完整的处理器状态恢复。
 
 `+pauth` 支持 PACIASP、PACIBSP、AUTIASP、AUTIBSP、RETAA 和 RETAB。未声明特性时继续拒绝这些编码，防止静默删除签名。显式 `+pauth-lr` 支持 PACIASPPC、PACIBSPPC、PACNBIASPPC、PACNBIBSPPC 以及使用立即数指定原签名位置的 AUTIASPPC、AUTIBSPPC、RETAASPPC 和 RETABSPPC。若该配置下的栈指针形式需要未知的 PACM 模式或 X16 关系，保留 `unproven_link_modifier`。使用 SP 修饰值的证明要求签名和认证时的 SP 都是入口 SP。

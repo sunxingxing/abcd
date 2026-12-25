@@ -113,7 +113,8 @@ for form in ATOMIC_PAIRS:
                           effects="native_arm64_test")
 
 
-FAULT_SCOPES = {"guarded_store_fault": ("SIGSEGV",10), "tag_block_fault": ("SIGILL",1)}
+FAULT_SCOPES = {"guarded_store_fault": ("SIGSEGV",10), "tag_block_fault": ("SIGILL",1),
+                "exception_return_fault": ("SIGILL",1)}
 
 PROBES = {
     "tag_block_fault.le": "native_memory_execution_test",
@@ -146,6 +147,12 @@ PROBES = {
     "branch_guest.le": "native_call_execution_test",
     "branch_guest.be": "native_call_execution_test",
     "eret.o.le": "native_call_execution_test",
+    "eret.o.be": "native_call_execution_test",
+    "eret_controls.be": "native_call_execution_test",
+    "eret_fault.le": "native_call_execution_test",
+    "eret_fault.be": "native_call_execution_test",
+    "system_return_fault.le": "native_call_execution_test",
+    "system_return_fault.be": "native_call_execution_test",
     "pointer_controls.le": "native_call_execution_test",
     "site_link_controls.le": "native_call_execution_test",
     "modifier_controls.le": "native_call_execution_test",
@@ -638,7 +645,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             checked = obj in ("checked.o.le", "checked.o.be")
             pointer = obj in ("pointer.o.le", "pointer.o.be", "auth_load.o.le", "auth_load.o.be",
                               "stack_link.o.le", "stack_link.o.be", "site_link.o.le", "modifier.o.le",
-                              "branch_auth.o.le", "branch_auth.o.be", "eret.o.le")
+                              "branch_auth.o.le", "branch_auth.o.be", "eret.o.le", "eret.o.be")
             tags = obj in ("tags.o.le", "tags.o.be")
             block = obj in ("block.o.le", "block.o.be")
             guarded = obj in ("guarded.o.le", "guarded.o.be")
@@ -665,6 +672,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
+                "eret_fault", "system_return_fault",
                 "cpa_guest", "checked_guest", "rcpc3_guest", "lscp_guest", "lsui_guest", "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
@@ -701,7 +709,12 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             elif obj in ("system_controls.le","plain_return.le"):
                 require(name in SYSTEM_CONTROLS,(name,case))
                 case["scope"] = "host_callback" if callback else "exception_return_routing"
-            elif obj == "eret_controls.le":
+            elif obj.startswith(("eret_fault.","system_return_fault.")):
+                names = (("ERETAA_64E_branch_reg","ERETAB_64E_branch_reg") if obj.startswith("eret_fault.")
+                         else ("ERET_64E_branch_reg","DRPS_64E_branch_reg"))
+                require(name in names and case["oracle"]=="qemu", (obj,name,case))
+                case["scope"] = "exception_return_fault"
+            elif obj in ("eret_controls.le","eret_controls.be"):
                 require(name in ("ERETAA_64E_branch_reg","ERETAB_64E_branch_reg") and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "exception_return_routing"
@@ -1274,6 +1287,19 @@ def check_pointer_hints(rows):
                     p["test"]=="native_call_execution_test",(key,p))
 
 
+def check_return_faults(name,probes,word,site,gate):
+    faults = [p for p in probes if p["oracle"]=="qemu"]
+    require(Counter(p["byte_order"] for p in faults)=={"le":1,"be":1},("return fault orders",name))
+    for p in faults:
+        check_guest_profile(name,p,["cortex-a53","max"],["bypass_exit","fault_pc","signal","si_code","si_addr"])
+        require(p["test"]=="native_call_execution_test" and p["executions"]==1
+                and p["word"]==word and p["probe"]==site and p["disabled"]==gate
+                and p.get("scope")=="exception_return_fault" and p.get("bypass_exit")==42
+                and (p.get("signal"),p.get("code"))==FAULT_SCOPES["exception_return_fault"],
+                ("return fault",name,p))
+    return [p for p in probes if p["oracle"]!="qemu"]
+
+
 def check_system_controls(rows):
     for name,(base,gate) in SYSTEM_CONTROLS.items():
         require(name in rows and rows[name]["group"]=="system", name)
@@ -1288,6 +1314,9 @@ def check_system_controls(rows):
         if name=="ERET_64E_branch_reg":
             expected[base,"integer_model"] += 1
         probes = rows[name].get("probes",[])
+        if name in ("ERET_64E_branch_reg","DRPS_64E_branch_reg"):
+            site = "control0+4" if name=="ERET_64E_branch_reg" else "control1+4"
+            probes = check_return_faults(name,probes,base,site,None)
         require(Counter((p["word"],p["oracle"]) for p in probes)==expected, name)
         for p in probes:
             model = p["oracle"]=="integer_model"
@@ -1301,11 +1330,14 @@ def check_exception_returns(rows):
     for i,key in enumerate("AB"):
         name = "ERETA"+key+"_64E_branch_reg"
         require(name in rows and rows[name]["features"] == "FEAT_PAuth", name)
-        probes = rows[name].get("probes", [])
-        require(len(probes)==2 and {p["oracle"] for p in probes}=={"callback","integer_model"},name)
+        word = 0xd69f0bff | i << 10
+        site = "transfer"+key.lower()+"+4"
+        probes = check_return_faults(name,rows[name].get("probes",[]),word,site,"requires_pauth")
+        expected = {(order,kind) for order in ("le","be") for kind in ("callback","integer_model")}
+        require(len(probes)==4 and {(p["byte_order"],p["oracle"]) for p in probes}==expected,name)
         for p in probes:
             model = p["oracle"]=="integer_model"
-            require(p["word"] == (0xd69f0bff | i << 10) and p["byte_order"]=="le"
+            require(p["word"]==word and p["probe"]==site and "runtime" not in p
                     and p["scope"]==("exception_return_routing" if model else "host_callback")
                     and p["test"]=="native_call_execution_test" and p["executions"]==(4096 if model else 2)
                     and p["disabled"]=="requires_pauth", ("exception return", name, p))
