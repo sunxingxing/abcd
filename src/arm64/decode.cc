@@ -977,15 +977,19 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, const Features& featur
   }
   return fail("unknown_encoding");
 }
-// Fold only register forms with ordinary zero sources. Run after feature
-// checks, before discovery, so address facts and SSA see the same inputs.
-void FoldRegisterInputs(Operation& op) {
+// Fold after feature and register-role checks, before discovery, so address
+// facts and SSA see the same inputs. A W copy still clears the upper word.
+void FoldScalarInputs(Operation& op) {
   if (op.flags || op.left_stack || op.right_stack ||
       (op.op == Op::kSub && op.left_extension.width))
     return;
   constexpr auto zero = kRegisters.zero;
-  const bool left_zero = op.left == zero, right_zero = op.right == zero;
-  const bool same = !op.distance && op.left == op.right;
+  const bool left_zero = op.left == zero;
+  const bool right_zero = op.immediate ? op.value == 0 : op.right == zero;
+  // Matching register numbers alone do not imply matching values after
+  // extension. Only full-width extensions preserve every input bit.
+  const bool same = !op.immediate && !op.distance && op.left == op.right &&
+                    (!op.right_extension.width || op.right_extension.width == op.bits);
   auto constant = [&](std::uint64_t value) {
     op = Operation{Op::kConstant, op.bits, op.dst};
     op.value = value;
@@ -995,6 +999,29 @@ void FoldRegisterInputs(Operation& op) {
     op = Operation{Op::kOr, op.bits, op.dst, zero, source};
   };
   switch (op.op) {
+    case Op::kMinUnsigned:
+      if (left_zero || right_zero) return constant(0);
+      if (same) return copy(op.left);
+      break;
+    case Op::kMaxUnsigned:
+      if (left_zero && !op.immediate) return copy(op.right);
+      if (left_zero) return constant(op.value);
+      if (right_zero) return copy(op.left);
+      [[fallthrough]];
+    case Op::kMaxSigned:
+    case Op::kMinSigned:
+      if (same) return copy(op.left);
+      break;
+    case Op::kSignedField:
+    case Op::kUnsignedField:
+      if (left_zero) return constant(0);
+      [[fallthrough]];
+    case Op::kMergeField:
+      if (op.field.width == op.bits ||
+          (op.op == Op::kMergeField && op.left == op.dst &&
+           op.field.source == op.field.destination))
+        return copy(op.left);
+      break;
     case Op::kAnd:
       if (left_zero || right_zero) return constant(0);
       if (same) return copy(op.left);
@@ -1057,8 +1084,10 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
         !native::ProjectEffects(*op).Observable())
       return Operation{Op::kNop, op->bits, kRegisters.zero};
     if (form == IntegerForm::kAddShifted || form == IntegerForm::kLogicalShifted ||
-        form == IntegerForm::kProduct || form == IntegerForm::kRegisterData)
-      FoldRegisterInputs(*op);
+        form == IntegerForm::kProduct || form == IntegerForm::kRegisterData ||
+        form == IntegerForm::kAddExtended || form == IntegerForm::kMinMax ||
+        form == IntegerForm::kBitfield)
+      FoldScalarInputs(*op);
     // A W-register write clears the upper word. Only a full-width copy
     // preserves the register and its incoming ABI and address proofs.
     if (op->bits == 64 && !op->flags && !op->distance &&

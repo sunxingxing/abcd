@@ -983,7 +983,18 @@ def compare_integer_execution():
             widths[f"{op} {dst},{src},{src}"] = ([(1,bits)],bits)
     for op in ("smaddl", "smsubl", "umaddl", "umsubl"):
         widths[f"{op} x0,w9,wzr,x1"] = ([(1,64)],64)
-    forms.extend(["subs x0,x1,x1", "ands w0,wzr,w1,lsr #7", "bics x0,x1,x1"])
+    widths.update({
+        "sub x0,x9,x9,sxtx": ([],64),
+        "sub w0,w9,w9,uxtw": ([],32),
+        "sub x0,x1,w1,sxtw": ([(1,64)],64),
+        "sub x0,x1,x1,uxtx #1": ([(1,64)],64),
+        "add x0,x1,wzr,sxtb #3": ([(1,64)],64),
+        "bfxil x0,x0,#1,#8": ([(0,64)],64),
+        "bfxil w0,w0,#0,#8": ([(0,32)],32),
+        "bfi x0,xzr,#7,#8": ([(0,64)],64),
+    })
+    forms.extend(["subs x0,x1,x1", "ands w0,wzr,w1,lsr #7", "bics x0,x1,x1",
+                  "subs x0,x1,x1,sxtx", "bfxil x0,x0,#0,#8"])
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
     forms.extend(widths)
@@ -998,6 +1009,18 @@ def compare_integer_execution():
             forms.append(f"{op} {reg}0,{reg}0,{reg}1")
             for imm in ((-128, -1, 0, 127) if op[0]=="s" else (0, 127, 128, 255)):
                 forms.append(f"{op} {reg}0,{reg}1,#{imm}")
+    folded_cssc = {}
+    for reg,bits in (("w",32), ("x",64)):
+        for op in ("smin","smax","umin","umax"):
+            folded_cssc[f"{op} {reg}0,{reg}1,{reg}1"] = ([(1,bits)],bits)
+        for rhs in ("#0",reg+"zr"):
+            folded_cssc[f"umin {reg}0,{reg}9,{rhs}"] = ([],bits)
+            folded_cssc[f"umax {reg}0,{reg}1,{rhs}"] = ([(1,bits)],bits)
+        folded_cssc[f"umin {reg}0,{reg}zr,{reg}9"] = ([],bits)
+        folded_cssc[f"umax {reg}0,{reg}zr,#255"] = ([],bits)
+        forms.extend([f"smin {reg}0,{reg}1,{reg}zr",f"smax {reg}0,{reg}1,{reg}zr"])
+    forms.extend(body for body in folded_cssc if body not in forms)
+    widths.update(folded_cssc)
     flag_start = len(forms)
     forms.extend(["cfinv", "cfinv\nadc x0,x0,x1", "setf8 w0", "setf16 w1",
                   "setf8 wzr", "setf16 wzr", "rmif xzr,#63,#15",
@@ -1114,6 +1137,9 @@ def compare_integer_execution():
         assert "scalar_projection" not in rows[forms.index(body)]
     for body in visible_flags + ["mov w1,w1\nmov w0,#7", "mov x1,x1", "nop", "eor xzr,x0,x1"]:
         assert "scalar_projection" not in rows[forms.index(body)]
+    for body in folded_cssc:
+        source = (root/"integer-output"/rows[forms.index(body)]["source"]).read_text()
+        assert "_max(" not in source and "_min(" not in source, (body,source)
     projections.update(widths)
     for reg, bits in (("w", 32), ("x", 64)):
         for op in ("csel", "csinc", "csinv", "csneg"):
