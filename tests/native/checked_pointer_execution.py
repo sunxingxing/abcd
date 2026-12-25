@@ -84,16 +84,35 @@ def reference(asm):
     return "\n".join(code)
 
 
+def compatible_controls(results, actual, enabled, stride):
+    # The driver varies the reference controls, not the guest controls.
+    # Only original leaves constrain the common effective control setting.
+    size = len(enabled)*stride
+    assert len(results)==4 and all(len(row)==size for row in results)
+    assert any(enabled) and len(actual)==4*size
+    compatible = set(range(4))
+    for index,native in enumerate(enabled):
+        start = index*stride
+        observed = [actual[i*size+start:i*size+start+stride] for i in range(4)]
+        expected = [row[start:start+stride] for row in results]
+        if not native:
+            assert observed==expected, ("CPA fallback mismatch",index)
+            continue
+        assert len(set(observed))==1, ("CPA guest depends on reference selector",index)
+        compatible.intersection_update(i for i,value in enumerate(expected) if value==observed[0])
+        assert compatible, ("inconsistent CPA controls",index)
+    return sorted(compatible)
+
+
 def guest(cli, items, inputs, big):
     # A single driver exercises either the model leaves or the original
     # object. X19 selects the reference mode only. Never assume the
     # effective CPA controls from the presence of the extension.
-    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
     endian = ">" if big else "<"
     driver = [".text",".global _start","_start:","mov x23,sp","adr x22,results","mov x19,#0","mode:"]
-    leaves = []
-    for i,(_,asm) in enumerate(items):
-        leaves.append(cli.function(f"checked{i}",reference(asm)))
+    leaves = {}
+    for i,(word,asm) in enumerate(items):
+        leaves[f"checked{i}"] = (word,reference(asm))
         driver.extend(["adr x20,inputs",f"mov x21,#{len(inputs)}",
                        "1: ldp x0,x1,[x20]","ldp x2,x3,[x20,#16]","ldr x4,[x20,#32]",
                        "mov sp,x4","lsl x5,x21,#28","msr nzcv,x5",f"bl checked{i}",
@@ -109,30 +128,24 @@ def guest(cli, items, inputs, big):
                    "failed: mov x0,#1","mov x8,#93","svc #0",".ltorg",".balign 8","inputs:",
                    '.incbin "cpa_inputs.bin"',".bss",".balign 8",f"results: .skip {4*size}"])
     (cli.root/"cpa_inputs.bin").write_bytes(b"".join(struct.pack(endian+"5Q",*v) for v in inputs))
-    cli.assemble("cpa_driver","\n".join(driver)+"\n",big=big)
-    cli.assemble("cpa_reference","".join(leaves),big=big)
-
-    def run(obj,cpu):
-        cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-o","cpa_guest",
-                 "cpa_driver.o",obj)
-        raw = subprocess.check_output([emulator,"-cpu",cpu,"cpa_guest"],cwd=cli.root)
-        assert len(raw)==4*size
-        return [raw[i:i+size] for i in range(0,len(raw),size)]
-
-    results = run("cpa_reference.o","cortex-a53")
+    raw,actual,versions = cli.run_leaf_guests("cpa",big,"\n".join(driver)+"\n",leaves)
+    assert len(raw)==4*size
+    results = [raw[i:i+size] for i in range(0,len(raw),size)]
     for ctrl,result in enumerate(results):
         values = struct.iter_unpack(endian+"Q",result)
         for (word,asm),state in itertools.product(items,inputs):
-            actual, = next(values)
-            assert actual==expected(word,state,ctrl),(asm,state,ctrl,actual)
+            sample, = next(values)
+            assert sample==expected(word,state,ctrl),(asm,state,ctrl,sample)
     assert len(set(results))==4
-    if not cli.supports_instruction("CPA",big,f".inst {items[0][0]:#x}\nmov x0,#0\nmov x8,#93\nsvc #0",0):
-        return None
-    native = run("cpa.o","max")
-    assert len(set(native))==1 and native[0] in results, "inconsistent CPA controls"
-    return dict(environment="linux-user",version=cli.call(emulator,"--version").splitlines()[0],
-                cpus=["max"],observed=["x0","x1","x2","x3","sp","nzcv"],nzcv_inputs=16,
-                matched_controls=results.index(native[0]))
+    if actual is None:
+        return {}
+    enabled = [bool(versions[word]) for word,_ in items]
+    modes = compatible_controls(results,actual,enabled,len(inputs)*8)
+    assert len(modes)==1 or not all(enabled)
+    controls = dict(matched_controls=modes[0]) if len(modes)==1 else dict(compatible_controls=modes)
+    return {word:dict(environment="linux-user",version=version,cpus=["max"],
+                      observed=["x0","x1","x2","x3","sp","nzcv"],nzcv_inputs=16,**controls)
+            for word,version in versions.items() if version}
 
 
 def verify(cli, compiler):
@@ -205,7 +218,9 @@ int main(){
         _, probes = cli.record_differential("cpa.o",rows,off,4*len(inputs),oracle="integer_model",
                                              controls=[0,1,2,3])
         cli.write_evidence("cpa_sequence",order,
-                           [dict(p,oracle="qemu_sequence",controls=[0,1,2,3],native_available=bool(runtime))
+                           [dict(p,oracle="qemu_sequence",controls=[0,1,2,3],native_available=p["word"] in runtime)
                             for p in probes])
         if runtime:
-            cli.write_evidence("cpa_guest",order,[dict(p,oracle="qemu",runtime=runtime) for p in probes])
+            cli.write_evidence("cpa_guest",order,
+                               [dict(p,oracle="qemu",runtime=runtime[p["word"]])
+                                for p in probes if p["word"] in runtime])
