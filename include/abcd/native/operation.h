@@ -485,10 +485,15 @@ struct Operation {
     return link_modifier == LinkModifier::kProgramCounter ||
            link_modifier == LinkModifier::kNonLandingProgramCounter;
   }
+  bool PlainJump() const { return op == Op::kBranch && !AuthenticatesTarget(); }
   bool PlainReturn() const { return op == Op::kReturn && !TransformsLink(); }
   bool relocated_call = false;
   // Read left before any link write. Both jumps and calls require target proof.
   bool register_target = false;
+  bool AuthenticatesTarget() const {
+    return register_target && (pointer_action == PointerAction::kAuthenticateCodeA ||
+                               pointer_action == PointerAction::kAuthenticateCodeB);
+  }
   // Packed operations use bits for the active vector width (input width
   // for reductions). Widening names the narrower inputs explicitly.
   std::uint8_t element_bits = 0;
@@ -666,7 +671,8 @@ struct NativePhase {
     if (op.op == Op::kExceptionReturn) return ir::Completion::kMayFault;
     if (SynchronousTrap(op.op)) return ir::Completion::kAlwaysFault;
     // Key access can trap independently of whether authentication succeeds.
-    if (op.AccessesMemory() || op.TransformsLink() || op.UsesPointerKey())
+    if (op.AccessesMemory() || op.TransformsLink() || op.UsesPointerKey() ||
+        op.AuthenticatesTarget())
       return ir::Completion::kMayFault;
     if (op.op == Op::kPointerTransform) return ir::Completion::kImpossible;
     if (op.op == Op::kNop || LocalControl() || op.OrderedHint() ||

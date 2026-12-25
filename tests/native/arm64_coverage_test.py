@@ -8,6 +8,7 @@ from pathlib import Path
 
 import atomic_block_execution
 import guarded_store_execution
+import authenticated_branch_execution
 import authenticated_loads
 import checked_pointer_execution
 import arm64_coverage as matrix
@@ -365,6 +366,24 @@ class Coverage(unittest.TestCase):
         del rows["STGP_64_ldstpair_pre"]
         with self.assertRaises(ValueError):
             matrix.check_tag_transfers(rows)
+
+    def test_authenticated_branches(self):
+        rows = {}
+        for word,asm,*_ in authenticated_branch_execution.cases():
+            op = asm.split()[0].upper()
+            name = op+("_64_branch_reg" if op.endswith("Z") else "_64P_branch_reg")
+            row = rows.setdefault(name,dict(features="FEAT_PAuth",probes=[]))
+            probe = dict(test="native_call_execution_test",oracle="callback",
+                         executions=6,word=word,disabled="requires_pauth",images=["fixed","rebased"])
+            row["probes"].append(probe)
+        matrix.check_authenticated_branches(rows)
+        for diff in (dict(word=word^1024),dict(disabled=None),dict(images=["fixed"]),
+                     dict(executions=3),dict(oracle="qemu")):
+            with patch.dict(probe,diff), self.assertRaises(ValueError):
+                matrix.check_authenticated_branches(rows)
+        rows["BRAA_64P_branch_reg"]["probes"].pop()
+        with self.assertRaises(ValueError):
+            matrix.check_authenticated_branches(rows)
 
     def test_exception_returns(self):
         rows = {}

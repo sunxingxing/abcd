@@ -1625,6 +1625,27 @@ native::Result Render(const native::StructuredFunction& function) {
       indent += 2;
     }
     const auto& o = *point.operation;
+    // Authentication belongs to the original transfer, even if its edge
+    // becomes fallthrough, a loop latch, a break or a shared return.
+    if (o.AuthenticatesTarget()) {
+      const bool link = o.op == Op::kCall;
+      const bool local = o.op == Op::kBranch;
+      const string modifier = o.right_stack ? "s.sp" : Reg(o.right, 64);
+      string expected;
+      if (local) {
+        expected = ProgramAddress(o, graph[point.target].Word(point.target) * 4);
+      } else if (o.symbolic_pc) {
+        expected = "s.function_address(" + to_string(point.target) + ")";
+      } else {
+        expected = Constant(o.value + static_cast<std::uint64_t>(o.displacement), 64);
+      }
+      string check = link ? "s.authenticate_call_" : "s.authenticate_jump_";
+      check += o.pointer_action == native::PointerAction::kAuthenticateCodeB ? "b" : "a";
+      check += "(" + Reg(o.left, 64) + ", " + modifier + ", " +
+               to_string(o.left) + ", " + expected;
+      if (link) check += ", " + ProgramAddress(o, point.Word(i) * 4 + 4);
+      emit("  " + check + ");\n");
+    }
     if (step.transfer == Transfer::kFallthrough) continue;
     if (step.transfer == Transfer::kLoopEnd ||
         step.transfer == Transfer::kExitTest) {

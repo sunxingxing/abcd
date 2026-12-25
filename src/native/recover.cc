@@ -283,6 +283,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
     if (o.op == Op::kCall) {
       flow.calls.push_back(i);
       flow.has_register_targets |= o.register_target;
+      flow.has_authenticated_calls |= o.AuthenticatesTarget();
       // Exceptional regions have no ordinary successor after the call.
       // The owner must still verify its destination before accepting it.
       if constexpr (StopAtCall) continue;

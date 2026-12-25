@@ -32,6 +32,7 @@ struct FlowStorage {
   }
   bool has_register_targets = false;
   bool has_register_jumps = false;
+  bool has_authenticated_calls = false;
   bool has_exit = false;
   std::size_t leaders = 1;
   std::size_t instructions = 0;
@@ -241,7 +242,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       effects.has_return_path = true;
     if (effects.no_abrupt) {
       const auto projected = ProjectEffects(op);
-      effects.no_abrupt = projected.normal.Calls() ||
+      effects.no_abrupt = (projected.normal.Calls() && !op.AuthenticatesTarget()) ||
                           projected.abrupt == ir::Completion::kImpossible;
     }
     if (effects.table && op.op == Op::kCall && effects.table->verified) {

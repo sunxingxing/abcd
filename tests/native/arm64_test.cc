@@ -50,6 +50,35 @@ void TestGuardedStores() {
   }
 }
 
+void TestAuthenticatedBranches() {
+  const auto decode = *arm64::SelectDecoder("arm64+pauth");
+  for (unsigned call = 0; call < 2; ++call) {
+    for (unsigned key = 0; key < 2; ++key) {
+      const auto base = 0xd61f0800u | call << 21 | key << 10;
+      for (unsigned reg = 0; reg < 32; ++reg) {
+        const auto word = base | (31 - reg) << 5 | reg;
+        if (reg != 31)
+          CHECK(std::get<native::Failure>(decode(word, 0)).reason == "reserved_pointer_modifier");
+        for (auto form : {word | (1u << 24), word | 31u}) {
+          CHECK(std::get<native::Failure>(arm64::Baseline(form, 0)).reason == "requires_pauth");
+          const auto op = std::get<native::Operation>(decode(form, 0));
+          CHECK(op.AuthenticatesTarget() && !op.PlainJump());
+          CHECK(op.op == (call ? Op::kCall : Op::kBranch));
+          CHECK(op.left == 31-reg && op.right == (form & 31));
+          CHECK(op.right_stack == (reg == 31 && (form & (1u << 24))));
+          CHECK(op.pointer_action == (key ? native::PointerAction::kAuthenticateCodeB
+                                          : native::PointerAction::kAuthenticateCodeA));
+          const auto effects = native::ProjectEffects(op);
+          CHECK(effects.abrupt == ir::Completion::kMayFault && effects.Observable());
+          CHECK(effects.Normal().calls == bool(call));
+        }
+      }
+    }
+  }
+  const auto plain = std::get<native::Operation>(decode(0xd61f0200, 0));
+  CHECK(plain.PlainJump() && !plain.AuthenticatesTarget());
+}
+
 void TestAtomicBlocks() {
   const auto plain = *arm64::SelectDecoder("arm64+ls64");
   const auto status = *arm64::SelectDecoder("arm64+ls64-v");
@@ -2676,6 +2705,7 @@ int main() {
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
   TestGuardedStores();
+  TestAuthenticatedBranches();
   TestAtomicBlocks();
   TestCheckedPointers();
   TestAllocationTags();

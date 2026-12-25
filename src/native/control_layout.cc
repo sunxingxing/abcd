@@ -155,7 +155,8 @@ ControlLayout BuildLayout(std::span<const Point> graph,
     const auto split = graph[i].target;
     if (split > limit) {
       if (!stack.empty() && !stack.back().loop && split == stack.back().end &&
-          i + 1 < limit &&
+          i + 1 < limit && graph[limit].operation &&
+          graph[limit].operation->PlainJump() &&
           control.SharesContinuation(stack.back().start, start, limit, split))
         stack.push_back({start, limit, limit, false});
       continue;
@@ -205,7 +206,7 @@ ControlLayout BuildLayout(std::span<const Point> graph,
            edges[cursor].path == ReturnPath::kUnknown) {
       auto& path = edges[cursor].path;
       const auto& op = graph[cursor].operation;
-      if (!op || (op->op != Op::kNop && op->op != Op::kBranch)) {
+      if (!op || (op->op != Op::kNop && !op->PlainJump())) {
         path = op && op->PlainReturn() ? ReturnPath::kReturns
                                            : ReturnPath::kOther;
         break;

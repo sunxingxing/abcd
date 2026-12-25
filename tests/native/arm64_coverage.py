@@ -123,6 +123,7 @@ PROBES = {
     "pointer.o.le": "native_call_execution_test",
     "stack_link.o.le": "native_call_execution_test",
     "site_link.o.le": "native_call_execution_test",
+    "branch_auth.o.le": "native_call_execution_test",
     "eret.o.le": "native_call_execution_test",
     "modifier.o.le": "native_call_execution_test",
     "guarded.o.le": "native_memory_execution_test",
@@ -341,7 +342,7 @@ def link_probes(rows, patterns, directory):
             checked = obj in ("checked.o.le", "checked.o.be")
             pointer = obj in ("pointer.o.le", "auth_load.o.le", "auth_load.o.be",
                               "stack_link.o.le", "site_link.o.le", "modifier.o.le",
-                              "eret.o.le")
+                              "branch_auth.o.le", "eret.o.le")
             tags = obj in ("tags.o.le", "tags.o.be")
             block = obj in ("block.o.le", "block.o.be")
             guarded = obj in ("guarded.o.le", "guarded.o.be")
@@ -578,6 +579,23 @@ def check_floating_atomics(rows):
         require(len(modes["le"]) == 2 and sorted(modes["le"]) == sorted(modes["be"]) and
                 {(word >> 16 & 31, word & 31) for word in modes["le"]} == {(1, dest), (31, 31)},
                 ("LSFE register and byte order coverage", name, modes))
+
+
+def check_authenticated_branches(rows):
+    for link,stem in enumerate(("BRA","BLRA")):
+        for b,key in enumerate("AB"):
+            base = 0xd61f0800 | link<<21 | b<<10
+            for zero in (False,True):
+                name = stem+key+("Z_64_branch_reg" if zero else "_64P_branch_reg")
+                require(name in rows and rows[name]["features"]=="FEAT_PAuth",name)
+                expected = ({base | 9<<5 | 31} if zero else
+                            {base | 1<<24 | n<<5 | m for n,m in ((16,7),(17,31))})
+                probes = rows[name].get("probes",[])
+                require(len(probes)==len(expected) and {p["word"] for p in probes}==expected,name)
+                for p in probes:
+                    require(p["test"]=="native_call_execution_test" and p["oracle"]=="callback"
+                            and p["executions"]==6 and p["disabled"]=="requires_pauth"
+                            and p.get("images")==["fixed","rebased"],(name,p))
 
 
 def check_exception_returns(rows):
@@ -980,6 +998,7 @@ if __name__ == "__main__":
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
+            check_authenticated_branches(rows)
             check_exception_returns(rows)
             check_register_link_sites(rows)
             check_link_operations(rows)
