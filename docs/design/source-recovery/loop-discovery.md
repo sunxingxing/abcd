@@ -24,7 +24,7 @@ source/template is vendored or linked and no new runtime dependency is added.
 
 Unlike the reference's inclusive block vectors and outer-loop parent walks,
 we retain only each block's innermost owner and each loop's immediate parent.
-Union by rank with path compression tracks the currently contracted outer loop;
+Union by rank with path halving tracks the currently contracted outer loop;
 a separate semantic label prevents the union representative from becoming an
 accidental header identity. Existing simple Lengauer-Tarjan dominance is reused.
 
@@ -61,13 +61,18 @@ required merely to identify and reject a residual irreducible cycle.
 Let B be blocks, E normal edges and L natural headers (L <= B). Predecessor CSR,
 dominator ordering, owner/parent arrays and the residual topological pass are
 O(B+E). Each edge seeds at most one initial backedge visit and one predecessor
-expansion, so a work stack reserved for 2E entries bounds pending pushes. Each
-block is claimed once and each child loop is contracted once. Set operations
-have union-by-rank/path-compression cost O((B+E) alpha(B)); existing dominance
+expansion. Claim each block or contract each child before scheduling its
+predecessor row. Parallel edges keep their individual backedge identities
+without scheduling duplicate work. Each non-header is scheduled at most
+once on first claim, each header at most once on attachment to its parent.
+Set operations have O((B+E) alpha(B)) cost with path halving. Existing dominance
 has its documented O((B+E) log B) bound. Storage is O(B+E), including results.
 
-The predecessor walk is iterative. Allocate the contraction workspace
-only at the first backedge and append one loop record per distinct header.
+The iterative work stack grows with the maximum pending frontier and is
+reused across headers. Independent loops need no union storage. On first
+encountering a different owner, materialize parent, rank and semantic label
+together by dense loop ID, growing to at most L entries. A representative
+can change without changing the innermost owner or the semantic parent.
 Remove each backedge from the target indegree when discovering it. The
 dominance preorder buffer becomes the forward order buffer after discovery.
 
