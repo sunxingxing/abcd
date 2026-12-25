@@ -1733,6 +1733,43 @@ void TestBFloatConversions() {
     CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
 }
 
+void TestFloat8Products() {
+  const auto prior = *arm64::SelectDecoder("arm64+fp8+fp16+bf16");
+  struct Product {
+    const char* profile;
+    native::Op kind;
+    unsigned bits, encoding, indexed, last;
+  };
+  using enum native::Op;
+  for (auto test : {
+           Product{"arm64+fp8dot2", kFloat8DotProduct, 16, 0x0e42fc20, 0x0f720820, 7},
+           Product{"arm64+fp8dot4", kFloat8DotProduct, 32, 0x0e02fc20, 0x0f220820, 3},
+           Product{"arm64+fp8fma", kFloat8MultiplyAdd, 16, 0x0ec2fc20, 0x0ffa0820, 15},
+           Product{"arm64+fp8fma", kFloat8MultiplyAdd, 32, 0x0e02c420, 0x2f3a8820, 15},
+           Product{"arm64+f8f16mm", kFloat8MatrixProduct, 16, 0x6e02ec20, 0, 0},
+           Product{"arm64+f8f32mm", kFloat8MatrixProduct, 32, 0x6e82ec20, 0, 0}}) {
+    const auto decode = *arm64::SelectDecoder(test.profile);
+    for (unsigned word : {test.encoding, test.indexed}) {
+      if (!word) continue;
+      CHECK(std::holds_alternative<native::Failure>(prior(word, 0)));
+      const unsigned selectors = test.kind == kFloat8MultiplyAdd ? test.bits / 8
+                                 : test.kind == kFloat8DotProduct ? 2 : 1;
+      for (unsigned i = 0; i < selectors; ++i) {
+        const unsigned select = selectors == 4 ? ((i >> 1) << 30) | ((i & 1) << 22)
+                                                : i << 30;
+        const auto op = std::get<native::Operation>(decode(word | select | 2, 0));
+        CHECK(op.op == test.kind && op.element_bits == test.bits && op.input_element_bits == 8);
+        CHECK(op.bits == (test.kind == kFloat8DotProduct ? 64u << i : 128u));
+        CHECK(op.left == 1 && op.right == 2 && op.dst == 2 && op.extra == op.dst);
+        CHECK(op.indexed_right == (word == test.indexed));
+        CHECK(op.source_lane == (op.indexed_right ? test.last : 0));
+        CHECK(op.product_byte == (test.kind == kFloat8MultiplyAdd ? i : 0));
+        CHECK(!op.GeneralData() && !native::ProjectEffects(op).Normal().memory.Accesses());
+      }
+    }
+  }
+}
+
 void TestFloat8() {
   const auto decode = *arm64::SelectDecoder("arm64+fp8");
   const auto prior = *arm64::SelectDecoder("arm64+fp16+bf16");
@@ -2776,6 +2813,7 @@ int main() {
   TestBFloatDot();
   TestBFloatProducts();
   TestBFloatConversions();
+  TestFloat8Products();
   TestFloat8();
   TestAbsoluteExtrema();
   TestPackedLookup();

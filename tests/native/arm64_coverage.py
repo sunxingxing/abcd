@@ -147,6 +147,7 @@ PROBES = {
     "direct.o.le": "native_elf_cli_test",
     "absolute.o.le": "native_vector_execution_test",
     "fp8.o.le": "native_vector_execution_test",
+    "products.o.le": "native_vector_execution_test",
     "half_dot.o.le": "native_vector_execution_test",
     "f16mm.o.le": "native_vector_execution_test",
     "f16f32mm.o.le": "native_vector_execution_test",
@@ -331,6 +332,10 @@ REFERENCE_SEQUENCES = {
 }
 
 
+FLOAT8_PRODUCTS = {"FEAT_FP8DOT2", "FEAT_FP8DOT4", "FEAT_FP8FMA",
+                   "FEAT_F8F16MM", "FEAT_F8F32MM"}
+
+
 def link_probes(rows, patterns, directory):
     by_mask = defaultdict(lambda: defaultdict(list))
     for name, (mask, value, _) in patterns.items():
@@ -359,7 +364,9 @@ def link_probes(rows, patterns, directory):
                         floating_atomic or ordered_pair or
                         obj in ("lsui.o.le", "lsui.o.be"))
             sequence = REFERENCE_SEQUENCES.get(obj)
-            allowed = (("numeric_model",) if obj == "fp8.o.le" else ("callback",) if callback else ("qemu_sequence",) if sequence
+            numeric = obj in ("fp8.o.le","products.o.le")
+            allowed = (("numeric_model",) if numeric else ("callback",) if callback
+                       else ("qemu_sequence",) if sequence
                        else ("qemu", "integer_model"))
             require(case["oracle"] in allowed, case)
             require(case["probe"] not in seen, case)
@@ -388,8 +395,9 @@ def link_probes(rows, patterns, directory):
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if obj == "fp8.o.le":
-                require(rows[name]["features"] == "FEAT_FP8", (name,case))
+            if numeric:
+                allowed_features = FLOAT8_PRODUCTS if obj == "products.o.le" else {"FEAT_FP8"}
+                require(rows[name]["features"] in allowed_features, (name,case))
                 case["scope"] = "independent_numeric_model"
             elif obj in ("load_guest.le","load_guest.be","branch_guest.le","return_guest.le"):
                 require(rows[name]["features"] == "FEAT_PAuth" and case["oracle"] == "qemu",
@@ -439,7 +447,7 @@ def link_probes(rows, patterns, directory):
             stages = evidence.setdefault(name, {})
             if name in ("SUBP_64S_dp_2src", "SUBPS_64S_dp_2src", "GMI_64G_dp_2src"):
                 stages["negative"] = "native_arm64_test"
-            if obj == "fp8.o.le":
+            if numeric:
                 stages["negative"] = stages["effects"] = "native_arm64_test"
             if obj == "cpa.o.le":
                 require(rows[name]["features"]=="FEAT_CPA" and case["oracle"]=="integer_model",case)
@@ -552,6 +560,39 @@ def check_half_dot(rows):
                     ("FDOT operands, gate or samples", name, probe))
             required.remove(key)
         require(not required, ("FDOT missing cases", name, required))
+
+
+def check_float8_products(rows):
+    inventory = {k:r for k,r in rows.items()
+                 if r["group"]=="advsimd" and r["features"] in FLOAT8_PRODUCTS}
+    require(Counter(r["features"] for r in inventory.values()) ==
+            Counter({feature:12 if feature=="FEAT_FP8FMA" else
+                     2 if "DOT" in feature else 1 for feature in FLOAT8_PRODUCTS}),
+            "FP8 product inventory")
+    seen = set()
+    for name,row in inventory.items():
+        feature = row["features"]
+        dot = "DOT" in feature
+        indexed = "_asimdelem_" in name
+        lengths = (0,1) if dot else (None,)
+        count = (8 if feature=="FEAT_FP8DOT2" else 4 if dot else 16) if indexed else 1
+        required = {(q,i,d) for q in lengths for i in range(count)
+                    for d in ((0,) if i else (0,1,2))}
+        for p in row.get("probes",[]):
+            w = p["word"]
+            # Decode H:L:M:Rm[3] independently of the test generator.
+            index = ((w>>11 & 1)*8 + (w>>21 & 1)*4 + (w>>20 & 1)*2 + (w>>19 & 1))
+            lane = index*count//16 if indexed else 0
+            right = (w>>16)&((128//count-1) if indexed else 31)
+            key = (w>>30 & 1 if dot else None,lane,w & 31)
+            require(key in required and w not in seen and (w>>5 & 31)==1
+                    and right==(128//count-1 if indexed and lane==count-1 else 2)
+                    and p["test"]=="native_vector_execution_test" and p["executions"]==64
+                    and p["oracle"]=="numeric_model" and p["disabled"]=="requires_"+feature[5:].lower(),
+                    ("FP8 product operand or evidence",name,p))
+            required.remove(key)
+            seen.add(w)
+        require(not required, ("missing FP8 product operands",name,required))
 
 
 def check_float8(rows):
@@ -1128,6 +1169,7 @@ if __name__ == "__main__":
             check_half_dot(rows)
             check_absolute_extrema(rows)
             check_float8(rows)
+            check_float8_products(rows)
             check_bfloat(rows)
             check_atomic_pairs(rows)
             check_consistent_branches(rows)

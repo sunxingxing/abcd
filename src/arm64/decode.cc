@@ -904,7 +904,12 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kLs64V = 1ull << 44,
     kLs64AccessData = 1ull << 45,
     kGuardedControlStack = 1ull << 46,
-    kFp8 = 1ull << 47
+    kFp8 = 1ull << 47,
+    kFp8Dot2 = 1ull << 48,
+    kFp8Dot4 = 1ull << 49,
+    kFp8Fma = 1ull << 50,
+    kF8F16Mm = 1ull << 51,
+    kF8F32Mm = 1ull << 52
   };
   struct Extension {
     std::string_view name;
@@ -932,6 +937,11 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"frintts", kFrintts},
                                       {"fprcvt", kFprcvt},
                                       {"fp8", kFp8},
+                                      {"fp8dot2", kFp8Dot2},
+                                      {"fp8dot4", kFp8Dot4},
+                                      {"fp8fma", kFp8Fma},
+                                      {"f8f16mm", kF8F16Mm},
+                                      {"f8f32mm", kF8F32Mm},
                                       {"hbc", kHbc},
                                       {"cmpbr", kCompareBranch},
                                       {"crc", kCrc},
@@ -996,6 +1006,11 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .frintts = bool(bits & kFrintts),
              .fprcvt = bool(bits & kFprcvt),
              .fp8 = bool(bits & kFp8),
+             .fp8dot2 = bool(bits & kFp8Dot2),
+             .fp8dot4 = bool(bits & kFp8Dot4),
+             .fp8fma = bool(bits & kFp8Fma),
+             .f8f16mm = bool(bits & kF8F16Mm),
+             .f8f32mm = bool(bits & kF8F32Mm),
              .hbc = bool(bits & kHbc),
              .compare_branch = bool(bits & kCompareBranch),
              .crc = bool(bits & kCrc),

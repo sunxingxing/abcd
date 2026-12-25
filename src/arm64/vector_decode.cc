@@ -48,6 +48,9 @@ enum class VectorForm {
   kUnsignedEstimate,
   kFloatRound,
   kFloatInteger,
+  kFloat8Dot,
+  kFloat8Matrix,
+  kFloat8Multiply,
   kFloat8Widen,
   kFloat8Narrow,
   kFloatConvert,
@@ -61,6 +64,10 @@ enum class VectorForm {
   kMinAcross
 };
 constexpr Encoding<VectorForm> kVectorPatterns[]{
+    {0xbfa0fc00, 0x0e00fc00, VectorForm::kFloat8Dot},
+    {0xff60fc00, 0x6e00ec00, VectorForm::kFloat8Matrix},
+    {0xbfe0fc00, 0x0ec0fc00, VectorForm::kFloat8Multiply},
+    {0xbfa0fc00, 0x0e00c400, VectorForm::kFloat8Multiply},
     {0xbf3ffc00, 0x2e217800, VectorForm::kFloat8Widen},
     {0xbfa0fc00, 0x0e00f400, VectorForm::kFloat8Narrow},
     {0xbf20f400, 0x2e008400, VectorForm::kRoundedProduct},
@@ -562,12 +569,52 @@ native::Decoded ComplexOperation(unsigned word, std::size_t pc,
   return op;
 }
 
+native::Decoded Float8Product(unsigned word, std::size_t pc, Features features,
+                              VectorForm form, bool indexed) {
+  const unsigned q = (word >> 30) & 1, size = (word >> 22) & 3;
+  Operation op{Op::kFloat8MultiplyAdd, 128, word & 31, (word >> 5) & 31,
+               (word >> 16) & 31};
+  op.extra = op.dst;
+  op.left_view = op.data_view = RegisterView::kVectorFull;
+  op.input_element_bits = 8;
+  op.indexed_right = indexed;
+  if (form == VectorForm::kFloat8Matrix) {
+    if (size == 0 && !features.f8f16mm) return native::Failure{pc, "requires_f8f16mm"};
+    if (size == 2 && !features.f8f32mm) return native::Failure{pc, "requires_f8f32mm"};
+    op.op = Op::kFloat8MatrixProduct;
+    op.element_bits = size == 0 ? 16 : 32;
+  } else if (form == VectorForm::kFloat8Dot) {
+    if (size == 1 && !features.fp8dot2) return native::Failure{pc, "requires_fp8dot2"};
+    if (size == 0 && !features.fp8dot4) return native::Failure{pc, "requires_fp8dot4"};
+    op.op = Op::kFloat8DotProduct;
+    op.bits = 64u << q;
+    op.element_bits = size == 1 ? 16 : 32;
+  } else {
+    if (!features.fp8fma) return native::Failure{pc, "requires_fp8fma"};
+    op.element_bits = size == 3 ? 16 : 32;
+    op.product_byte = size == 3 ? q : 2 * q + size;
+  }
+  if (indexed) {
+    // H:L:M:Rm[3] selects a byte. For larger groups the low index
+    // bits belong to the register number instead.
+    const unsigned lane_bits = form == VectorForm::kFloat8Multiply ? 4 : size + 2;
+    const unsigned index = ((word >> 8) & 8) | ((word >> 19) & 7);
+    op.source_lane = index >> (4 - lane_bits);
+    op.right &= (1u << (7 - lane_bits)) - 1;
+  }
+  return op;
+}
+
 native::Decoded IndexedProduct(unsigned word, std::size_t pc,
                                Features features) {
   const bool scalar = word & (1u << 28), q = word & (1u << 30);
   const bool u = word & (1u << 29);
   const unsigned size = (word >> 22) & 3, code = (word >> 12) & 15;
   const auto unknown = native::Failure{pc, "unknown_encoding"};
+  if ((word & 0xbf80f400) == 0x0f000000)
+    return Float8Product(word, pc, features, VectorForm::kFloat8Dot, true);
+  if ((word & 0xbfc0f400) == 0x0fc00000 || (word & 0xbf80f400) == 0x2f008000)
+    return Float8Product(word, pc, features, VectorForm::kFloat8Multiply, true);
   if ((word & 0xbfc0f400) == 0x0f409000) {
     if (!features.f16f32dot) return native::Failure{pc, "requires_f16f32dot"};
     return GroupProduct(word, Op::kHalfDotProduct, 16, true);
@@ -934,6 +981,9 @@ native::Decoded DecodeVector(std::uint32_t w, std::size_t pc,
   Operation op{Op::kNop, width, w & 31, (w >> 5) & 31};
   op.left_view = op.data_view = RegisterView::kVectorFull;
   const auto form = VectorTable::Classify(w);
+  if (form == VectorForm::kFloat8Matrix || form == VectorForm::kFloat8Dot ||
+      form == VectorForm::kFloat8Multiply)
+    return Float8Product(w, pc, features, form, false);
   if (form == VectorForm::kFloat8Widen) {
     if (!features.fp8) return native::Failure{pc, "requires_fp8"};
     op.op = w & (1u << 23) ? Op::kFloat8ToBFloat : Op::kFloat8ToHalf;

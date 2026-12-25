@@ -221,6 +221,9 @@ enum class Op {
   kFloatRound,
   kFloatConvert,
   kFloatScale,
+  kFloat8MultiplyAdd,
+  kFloat8DotProduct,
+  kFloat8MatrixProduct,
   kFloat8ToHalf,
   kFloat8ToBFloat,
   kFloatToFloat8,
@@ -505,6 +508,7 @@ struct Operation {
   LanePattern lane_pattern = LanePattern::kIndependent;
   bool upper_half = false;
   bool second_float8_format = false;
+  std::uint8_t product_byte = 0;  // Byte within each widening product group.
   // A selected right operand reads source_lane from the full register,
   // independently of the active width or the left operand's source half.
   bool indexed_right = false;

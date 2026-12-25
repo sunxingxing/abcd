@@ -210,6 +210,27 @@ string PackedExpression(const Operation& op) {
            (op.immediate ? "0" : "b") + "); }, " + reg(op.left) +
            (op.immediate ? "" : ", " + reg(op.right)) + ");";
   }
+  if (op.op == Op::kFloat8MatrixProduct || op.op == Op::kFloat8DotProduct ||
+      op.op == Op::kFloat8MultiplyAdd) {
+    const bool matrix = op.op == Op::kFloat8MatrixProduct;
+    const bool multiply = op.op == Op::kFloat8MultiplyAdd;
+    const auto bits = to_string(element);
+    const auto count = to_string(multiply ? 1 : element / (matrix ? 4 : 8));
+    auto right = reg(op.right);
+    if (op.indexed_right)
+      right = "abcd::native::SelectedLane<" + bits + ">{abcd::native::ReadLane<" +
+              (multiply ? "8" : bits) + ">(" + right + ", " + to_string(op.source_lane) + ")}";
+    const auto shift = " >> " + to_string(8 * op.product_byte);
+    const auto left_value = matrix ? "a | (b << " + bits + ")" : multiply ? "a" + shift : "a";
+    const auto right_value = matrix ? "c | (d << " + bits + ")"
+                             : multiply && !op.indexed_right ? "b" + shift : "b";
+    return prefix + (matrix ? "MapMatrixTiles<" + bits : "MapLanes<" + shape) +
+           ">([&s, mode = s.fp8_mode()](auto a, auto b, " +
+           (matrix ? "auto c, auto d, " : "") +
+           "auto sum) { return abcd::arm64::Float8DotAdd<" + bits + ", " + count +
+           ">(s.fpcr, mode, " + left_value + ", " + right_value + ", sum); }, " +
+           reg(op.left) + ", " + right + ", " + reg(op.extra) + ");";
+  }
   if (op.op == Op::kFloat8ToHalf || op.op == Op::kFloat8ToBFloat) {
     return prefix + "ConvertLanes<16, 8, " + (op.upper_half ? "true" : "false") +
            ">([&s, mode = s.fp8_mode()](auto a) { return abcd::arm64::WidenFloat8<" +
