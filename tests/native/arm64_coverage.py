@@ -364,9 +364,47 @@ def load_spec(path, patterns=None):
     return rows, sorted(reserved)
 
 
+def runtime_kind(probe):
+    scope = probe.get("scope")
+    if scope in FAULT_SCOPES:
+        return "fault_only"
+    if scope=="synchronous_trap":
+        return "expected_trap"
+    if scope=="preserved_hint_state":
+        return "hint_state"
+    if scope=="architectural_snapshot":
+        return "snapshot"
+    return "observed"
+
+
+def general_runtime_class(probes):
+    # Pair the same test site and machine word. Two unrelated one-sided
+    # observations do not establish a cross-endian differential.
+    orders = defaultdict(set)
+    for p in probes:
+        runtime = p.get("runtime",{})
+        if runtime.get("environment")=="linux-user" and "max" in runtime.get("cpus",[]):
+            key = (runtime_kind(p),p["test"],p["probe"],p["word"])
+            orders[key].add(p["byte_order"])
+    paired = {key[0] for key,modes in orders.items() if modes=={"le","be"}}
+    for kind in ("observed","expected_trap","hint_state","fault_only","snapshot"):
+        if kind in paired:
+            return kind
+    if orders:
+        return "unpaired"
+    if any(p.get("native_available") is False for p in probes):
+        return "extension_unavailable"
+    oracles = {p["oracle"] for p in probes}
+    for oracle in ("qemu","qemu_sequence","integer_model","callback"):
+        if oracle in oracles:
+            return "other_guest" if oracle=="qemu" else oracle
+    return "unmeasured"
+
+
 def report(rows, reserved, evidence, passed):
     require(evidence.keys() <= rows.keys(), "unknown or alias evidence key")
     groups = defaultdict(Counter)
+    general = defaultdict(lambda:defaultdict(list))
     for name, row in sorted(rows.items()):
         tests = evidence.get(name, {})
         require(tests.keys() <= set(STAGES), name)
@@ -377,15 +415,14 @@ def report(rows, reserved, evidence, passed):
         # One count per encoding and observed CPU/data-order combination.
         # This is separate from complete runtime-state coverage.
         profiles = set()
-        for p in row.get("probes",[]):
-            if p.get("test") not in passed or "runtime" not in p:
+        probes = [p for p in row.get("probes",[]) if p.get("test") in passed]
+        if row["group"]=="general":
+            category = general_runtime_class(probes)
+            general[category][row["features"]].append(name)
+        for p in probes:
+            if "runtime" not in p:
                 continue
-            # Faults cannot prove a successful store. RPRFM may act as a no-op.
-            prefix = "observed"
-            if p.get("scope") in FAULT_SCOPES:
-                prefix = "fault_only"
-            elif name=="RPRFM_R_ldst_regoff":
-                prefix = "hint_state"
+            prefix = runtime_kind(p)
             for cpu in p["runtime"].get("cpus",[]):
                 profiles.add(f"{prefix}/{p['runtime']['environment']}/{cpu}/{p['byte_order']}")
         for axis in ("group", "revision", "features"):
@@ -399,7 +436,11 @@ def report(rows, reserved, evidence, passed):
             bucket.update(profiles)
     for bucket in groups.values():
         bucket["verified_fraction"] = bucket["verified"] / bucket["forms"]
+    counts = {kind:sum(map(len,features.values())) for kind,features in general.items()}
+    require(sum(counts.values())==groups.get("group=general",{}).get("forms",0),
+            "incomplete general runtime inventory")
     return dict(release=RELEASE, sha256=DIGEST, forms=rows, groups=groups,
+                general_linux_user_max=dict(counts=counts,by_feature=general),
                 unallocated=reserved)
 
 
@@ -2100,7 +2141,8 @@ def check_regression(previous, current):
                 if "byte_order" in p and "oracle" in p}
 
     def runtimes(row):
-        return {(p["test"],p["byte_order"],p["runtime"]["environment"],cpu)
+        return {(p["test"],p["byte_order"],p["runtime"]["environment"],cpu,
+                 runtime_kind(p),p["word"],p["probe"])
                 for p in row.get("probes",[]) for cpu in p.get("runtime",{}).get("cpus",[])}
 
     def profiles(row):
@@ -2213,3 +2255,4 @@ if __name__ == "__main__":
         staged.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf8")
         staged.replace(args.output)
     print(len(rows), "canonical forms", Counter(r["status"] for r in rows.values()))
+    print("General linux-user/max, paired data orders:",data["general_linux_user_max"]["counts"])

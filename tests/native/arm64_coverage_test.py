@@ -1366,6 +1366,46 @@ class Coverage(unittest.TestCase):
             with patch.dict(probes[-1], change), self.assertRaises(ValueError):
                 matrix.check_atomic_pairs(rows)
 
+    def test_general_runtime_inventory_separates_non_data_observations(self):
+        def row(scope):
+            return dict(group="general",revision="unspecified",features="FEAT_test",
+                        probes=[dict(test="run",byte_order=order,word=1,probe="site",oracle="qemu",
+                                     scope=scope,runtime=dict(environment="linux-user",cpus=["max"]))
+                                for order in ("le","be")])
+
+        rows = {scope:row(scope) for scope in ("ordered_guest","preserved_hint_state",
+                                                "synchronous_trap","guarded_store_fault","tag_block_fault")}
+        rows["different_sites"] = row("ordered_guest")
+        rows["different_sites"]["probes"][1]["probe"] = "other"
+        rows["different_words"] = row("ordered_guest")
+        rows["different_words"]["probes"][1]["word"] = 2
+        rows["unsupported"] = dict(row("ordered_guest"),probes=[
+            dict(test="run",oracle="qemu_sequence",native_available=False)])
+        data = matrix.report(rows,[],{},{"run"})
+        inventory = data["general_linux_user_max"]
+        self.assertEqual(inventory["counts"],dict(observed=1,hint_state=1,expected_trap=1,
+                                                  fault_only=2,unpaired=2,extension_unavailable=1))
+        self.assertEqual(inventory["by_feature"]["observed"]["FEAT_test"],["ordered_guest"])
+        for order in ("le","be"):
+            bucket = data["groups"]["group=general"]
+            self.assertEqual(bucket["observed/linux-user/max/"+order],3)
+            self.assertEqual(bucket["hint_state/linux-user/max/"+order],1)
+            self.assertEqual(bucket["expected_trap/linux-user/max/"+order],1)
+            self.assertEqual(bucket["fault_only/linux-user/max/"+order],2)
+        skipped = matrix.report(rows,[],{},set())
+        self.assertEqual(skipped["general_linux_user_max"]["counts"],{"unmeasured":len(rows)})
+
+    def test_runtime_category_and_site_cannot_silently_regress(self):
+        def snapshot(**changes):
+            p = dict(test="run",word=42,probe="leaf",byte_order="le",oracle="qemu",
+                     scope="ordered_guest",runtime=dict(environment="linux-user",cpus=["max"]))
+            p.update(changes)
+            return dict(sha256="same",forms={"A":dict(evidence={},probes=[p])})
+        for change in (dict(word=43),dict(probe="other"),dict(scope="guarded_store_fault"),
+                       dict(scope="preserved_hint_state"),dict(scope="synchronous_trap")):
+            with self.assertRaises(ValueError):
+                matrix.check_regression(snapshot(),snapshot(**change))
+
     def test_stage_loss_despite_equal_totals(self):
         def snapshot(first, second):
             return {"sha256": "same", "forms": {
