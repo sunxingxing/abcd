@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Validate guarded-stack requests, including privilege intent and fault delivery."""
 import os
+import re
+import signal
 
 import elf_cli as cli
 import memory_controls as controls
@@ -11,6 +13,39 @@ def cases():
     for mode,op in enumerate(("gcsstr","gcssttr")):
         for fields,operands in ((0x20,"x0,[x1]"),(0x21,"x1,[x1]"),(0x3ff,"xzr,[sp]")):
             yield 0xd91f0c00 | mode << 12 | fields, op+" "+operands
+
+
+def guarded_faults(order, items, names):
+    big = order == "be"
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    step = "-one-insn-per-tb" if "-one-insn-per-tb" in cli.call(emulator,"-help") else "-singlestep"
+    version = cli.call(emulator,"--version").splitlines()[0]
+    # Both X1 and SP point at the same writable slot. Verify it with a
+    # conventional store/load before entering the actual exported leaf.
+    cli.assemble("guarded_entries", "".join(
+        f".global start{i}\nstart{i}:\nsub sp,sp,#16\nmov x1,sp\nmov x0,#37\n"
+        f"str x0,[x1]\nldr x2,[sp]\ncmp x0,x2\nb.ne 1f\nbl {name}\n1: brk #0\n"
+        for i,name in enumerate(names)), big=big)
+    probes = []
+    for i,((word,_),name) in enumerate(zip(items,names)):
+        cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-Ttext=0x400000",
+                 "-e",f"start{i}","-o","guarded_guest","guarded_entries.o","guarded.o")
+        pc = cli.verify_instruction("guarded_guest",name,0,word)
+        old = cli.trace_fault(emulator,"cortex-a53",step,"guarded_guest",pc)
+        assert old.returncode == -signal.SIGILL, (name,old)
+        result = cli.trace_fault(emulator,"max",step,"guarded_guest",pc,syscall_trace=True)
+        if result.returncode == -signal.SIGILL and not os.environ.get("ABCD_ARM64_EVIDENCE"):
+            print("GCS fault observation unavailable:",version)
+            return
+        log = (cli.root/"fault.trace").read_bytes()+result.stderr
+        fault = re.search(rb"SIGSEGV .*si_code=10, si_addr=(0x[0-9a-fA-F]+)",log)
+        assert result.returncode == -signal.SIGSEGV and fault and int(fault[1],16)==pc, (name,result)
+        probes.append(dict(word=word,probe=name,byte_order=order,executions=1,
+                           disabled="requires_gcs",oracle="qemu",signal="SIGSEGV",code=10,
+                           runtime=dict(environment="linux-user",version=version,cpus=["max"],
+                                        observed=["fault_pc","signal","si_code","si_addr"])))
+    if os.environ.get("ABCD_ARM64_EVIDENCE"):
+        cli.write_evidence("guarded_fault",order,probes)
 
 
 def verify(compiler):
@@ -27,6 +62,7 @@ def verify(compiler):
         rows = cli.export("guarded.o",directory,profile="arm64+gcs")
         assert [r["symbol"] for r in rows]==names==[r["symbol"] for r in off]
         assert all(r.get("refused")=="requires_gcs" for r in off)
+        guarded_faults(order,items,names)
         code = controls.HEADER + r"""
 using u64 = unsigned long long;
 struct RegisterState {
