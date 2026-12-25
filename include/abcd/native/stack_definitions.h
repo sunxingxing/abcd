@@ -30,7 +30,7 @@ class StackDefinitions {
     // Pre-index allocation changes the active interval before the write.
     // Post-index release expires slots only after a successful transfer.
     const ir::MemoryRange active{std::min(stack, next), 0};
-    if (local && effect.WritesData() && !effect.conditional &&
+    if (local && effect.WritesData() && !effect.guarded_stack && !effect.conditional &&
         !effect.atomic_update && active.Contains({begin, end}) &&
         !bytes_->Covers({begin, end}))
       Edit().Define({begin, end});

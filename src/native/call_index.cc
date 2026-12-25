@@ -154,8 +154,14 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
       return {};
     }
     if (op.memory.Writeback() && !op.memory.stack) state.known &= ~bit(op.left);
+    if (op.AtomicBlock()) {
+      op.BlockResults(roles.zero, [&](unsigned reg) { state.known &= ~bit(reg); });
+      return {};
+    }
     if (op.ConditionalStore()) state.known &= ~bit(op.memory.status);
-    if (op.op == Op::kStore || op.TagStore() || !op.GeneralData()) return {};
+    if (op.op == Op::kStore || op.op == Op::kGuardedStore || op.TagStore() ||
+        !op.GeneralData())
+      return {};
     if (op.memory.pair) state.known &= ~bit(op.memory.second);
     if (op.dst == roles.zero || op.dst >= roles.size) return {};
     auto& dst = state.address[op.dst];

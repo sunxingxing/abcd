@@ -9,6 +9,8 @@ import tempfile
 from pathlib import Path
 
 import elf_cli as cli
+import atomic_block_execution
+import guarded_store_execution
 import authenticated_loads
 import tag_execution
 import bulk_execution
@@ -1598,6 +1600,8 @@ if __name__ == "__main__":
         rcpc3()
         lscp()
         authenticated_loads.verify(sys.argv[2])
+        atomic_block_execution.verify(sys.argv[2])
+        guarded_store_execution.verify(sys.argv[2])
         tag_execution.verify(sys.argv[2])
         bulk_execution.verify(sys.argv[2])
         checked_execution.verify(sys.argv[2])

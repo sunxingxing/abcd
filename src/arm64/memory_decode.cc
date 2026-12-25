@@ -16,6 +16,8 @@ enum class MemoryForm {
   kLiteral,
   kAuthenticatedLoad,
   kAllocationTags,
+  kGuardedStore,
+  kAtomicBlock,
   kStructure,
   kExclusivePair,
   kExclusive,
@@ -42,6 +44,7 @@ enum class MemoryForm {
 };
 constexpr Encoding<MemoryForm> kMemoryPatterns[]{
     {0x3b000000, 0x18000000, MemoryForm::kLiteral},
+    {0xffffec00, 0xd91f0c00, MemoryForm::kGuardedStore},
     {0xff200000, 0xd9200000, MemoryForm::kAllocationTags},
     {0xff200400, 0xf8200400, MemoryForm::kAuthenticatedLoad},
     {0xbe000000, 0x0c000000, MemoryForm::kStructure},
@@ -72,6 +75,10 @@ constexpr Encoding<MemoryForm> kMemoryPatterns[]{
     // atomic group, in particular LDAPR in slot 12.
     {0x3f208c00, 0x38200000, MemoryForm::kAtomic},
     {0x3f20fc00, 0x38208000, MemoryForm::kAtomic},
+    // LD64B and ST64B fix Rs, the status-returning forms use all five bits.
+    {0xfffffc00, 0xf83fd000, MemoryForm::kAtomicBlock},
+    {0xfffffc00, 0xf83f9000, MemoryForm::kAtomicBlock},
+    {0xffe0ec00, 0xf820a000, MemoryForm::kAtomicBlock},
     // LSFE: ADD or MAX/MIN/MAXNM/MINNM. Store forms fix A=0 and Rt=31.
     {0x3f20fc00, 0x3c200000, MemoryForm::kFloatingAtomic},
     {0x3f20cc00, 0x3c204000, MemoryForm::kFloatingAtomic},
@@ -235,6 +242,32 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
                  a = (w >> 10) & 31;
   Operation op{Op::kNop, bits, d, n, m, a};
   switch (form) {
+    case MemoryForm::kGuardedStore:
+      if (!features.guarded_control_stack) return fail("requires_gcs");
+      op.op = Op::kGuardedStore;
+      op.memory.stack = n == kRegisters.zero;
+      op.memory.unprivileged_request = w & (1u << 12);
+      op.memory.bits = 64;
+      return op;
+    case MemoryForm::kAtomicBlock: {
+      if ((d & 1) || d >= 24) return fail("reserved_block_register");
+      const unsigned kind = (w >> 12) & 7;
+      if (kind == 2) {
+        if (!features.ls64_accdata) return fail("requires_ls64_accdata");
+        op.op = Op::kAtomicBlockStoreAccessData;
+      } else if (kind == 3) {
+        if (!features.ls64_v) return fail("requires_ls64_v");
+        op.op = Op::kAtomicBlockStoreStatus;
+      } else {
+        if (!features.ls64) return fail("requires_ls64");
+        op.op = kind == 5 ? Op::kAtomicBlockLoad : Op::kAtomicBlockStore;
+      }
+      op.memory.stack = n == kRegisters.zero;
+      op.memory.status = m;
+      op.register_count = 8;
+      op.memory.bits = 64;
+      return op;
+    }
     case MemoryForm::kAllocationTags: {
       using native::AddressMode;
       const unsigned kind = (w >> 22) & 3, mode = (w >> 10) & 3;
