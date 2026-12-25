@@ -926,11 +926,30 @@ def check_vector_transfers(rows):
     covered = set(vector_transfers())
     require(covered == expected, ("vector transfer inventory", sorted(covered ^ expected)))
     for key in sorted(expected):
-        modes = {p["byte_order"] for p in rows[key].get("probes", [])
-                 if p["test"] in ("native_structure_execution_test",
-                                  "native_structure_big_endian_test")
-                 and p["oracle"] == "qemu"}
-        require(modes == {"le", "be"}, ("missing vector execution", key, modes))
+        probes = paired_register_probes(key, rows[key].get("probes", []), "structure_guest")
+        require(all(p["disabled"] is None for p in probes), ("unexpected transfer gate", key))
+        check_transfer_offsets(key, [p["word"] for p in probes])
+
+
+def check_transfer_offsets(key, words):
+    if key.endswith("_regoff"):
+        # Rm, extension and scale distinguish the signed W and X index sites.
+        modes = Counter(((w >> 16) & 31, (w >> 13) & 7, (w >> 12) & 1) for w in words)
+        if not key.startswith(("LDR_B_", "STR_B_")):
+            require(modes[4,3,0] and modes[5,3,1], ("missing shifted index", key))
+        if "_BL_" not in key:
+            require(modes[4,6,0] and modes[4,6,1] and modes[5,7,1] >= 2,
+                    ("missing signed index sites", key))
+        return
+    if key.endswith("_pos"):
+        offsets = {(w >> 10) & 4095 for w in words}
+        require(0 in offsets and max(offsets) > 0, ("unsigned offsets", key))
+        return
+    shift, bits = (5,19) if key.endswith("_loadlit") else (15,7) if "pair_" in key else (12,9)
+    sign = 1 << (bits - 1)
+    offsets = {(((w >> shift) & (2 * sign - 1)) ^ sign) - sign for w in words}
+    require(any(x < 0 for x in offsets) and any(x >= 0 for x in offsets),
+            ("signed offsets", key, offsets))
 
 
 def check_mixed_conversions(rows):
@@ -965,7 +984,7 @@ def check_mixed_conversions(rows):
                 ("mixed conversion execution",name))
 
 
-def paired_float_probes(name, probes, scope):
+def paired_register_probes(name, probes, scope):
     fields,tests = {
         "structure_guest": (["v31","v0","v1","v2","memory64","x3_offset","x0"],
                             ("native_structure_execution_test","native_structure_big_endian_test")),
@@ -977,9 +996,9 @@ def paired_float_probes(name, probes, scope):
         check_guest_profile(name,p,["max"],fields)
         order = sites[p["byte_order"]]
         require(p["test"]==tests[p["byte_order"]=="be"] and p.get("scope")==scope and p["probe"] not in order
-                and p["executions"]>0, ("floating site",name,p))
+                and p["executions"]>0, ("register site",name,p))
         order[p["probe"]] = (p["word"],p["executions"],p["disabled"],p.get("transfer"))
-    require(sites["le"] and sites["le"]==sites["be"], ("floating data orders",name))
+    require(sites["le"] and sites["le"]==sites["be"], ("register data orders",name))
     return [p for p in probes if p["byte_order"]=="le"]
 
 
@@ -988,7 +1007,7 @@ def check_floating_orders(rows):
         if row["group"]!="float" or row["features"] in ("FEAT_BF16","FEAT_FPRCVT"):
             continue
         scope = "structure_guest" if row["mnemonic"]=="FMOV" else "floating_guest"
-        paired_float_probes(name,row.get("probes",[]),scope)
+        paired_register_probes(name,row.get("probes",[]),scope)
 
 
 def check_bfloat(rows):
@@ -1008,7 +1027,7 @@ def check_bfloat(rows):
     for name, bases in forms.items():
         destinations = (0, 1) if name.startswith("BFCVT") else (0, 1, 2)
         required = {base | dst for base in bases for dst in destinations}
-        for probe in paired_float_probes(name,rows[name].get("probes", []),"bfloat_guest"):
+        for probe in paired_register_probes(name,rows[name].get("probes", []),"bfloat_guest"):
             word = probe["word"]
             require(word in required and probe["oracle"] == "qemu" and
                     probe["disabled"] == "requires_bf16" and probe["executions"] == 8192,

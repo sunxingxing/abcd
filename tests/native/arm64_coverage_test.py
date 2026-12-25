@@ -134,17 +134,36 @@ class Coverage(unittest.TestCase):
                                        {"A": (0xffffffff, case["word"], ())}, Path("."))
 
     def test_vector_transfer_inventory(self):
-        little = dict(byte_order="le", oracle="qemu", test="native_structure_execution_test")
-        big = dict(byte_order="be", oracle="qemu", test="native_structure_big_endian_test")
-        rows = {name: dict(group="fpsimd", features="FEAT_FP", probes=[little, big])
-                for name in matrix.vector_transfers()}
+        fields = ["v31","v0","v1","v2","memory64","x3_offset","x0"]
+        def probe(order, i, word):
+            return dict(byte_order=order, oracle="qemu", probe=str(i), word=word,
+                        scope="structure_guest", executions=1, disabled=None,
+                        runtime=self.pointer_profile(order, fields),
+                        test="native_structure_execution_test" if order=="le"
+                        else "native_structure_big_endian_test")
+
+        rows = {}
+        for name in matrix.vector_transfers():
+            # Only address fields are consumed here. Opcode identity is checked at import.
+            words = [0, 0xffffffff, 1024]
+            if name.endswith("_regoff"):
+                words = [0x46000,0x57000,0x4c000,0x4d000,0x5f000,0x5f000]
+            rows[name] = dict(group="fpsimd", features="FEAT_FP",
+                              probes=[probe(order,i,w) for i,w in enumerate(words)
+                                      for order in ("le","be")])
         self.assertEqual(len(rows), 79)
         matrix.check_vector_transfers(rows)
         key = "LDR_BL_ldst_regoff"
-        for replacement in (little, dict(big, oracle="integer_model")):
-            rows[key]["probes"] = [little, replacement]
-            with self.assertRaisesRegex(ValueError, "missing vector execution"):
+        probes = rows[key]["probes"]
+        for change in (dict(byte_order="le"), dict(oracle="integer_model"),
+                       dict(executions=2), dict(word=0), dict(probe="other")):
+            rows[key]["probes"] = probes[:-1] + [dict(probes[-1], **change)]
+            with self.assertRaises(ValueError):
                 matrix.check_vector_transfers(rows)
+        for name in ("LDUR_Q_ldst_unscaled","LDP_D_ldstpair_pre","LDR_S_loadlit",
+                     "STNP_S_ldstnapair_offs","STR_Q_ldst_regoff"):
+            with self.assertRaises(ValueError):
+                matrix.check_transfer_offsets(name,[0,1024])
         del rows[key]
         with self.assertRaisesRegex(ValueError, "inventory"):
             matrix.check_vector_transfers(rows)
