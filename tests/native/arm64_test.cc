@@ -9,6 +9,8 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "abcd/abi/aapcs64.h"
@@ -3250,9 +3252,42 @@ void TestRanges() {
     CHECK(std::get<native::Source>(result).instructions == size);
   }
 }
+// Batch mode for the independent XML inventory. The driver owns expected
+// profiles and feature boundaries. This side only reports the actual lift.
+int ProbeProfiles() {
+  std::string profile, prior;
+  native::Decoder decode;
+  std::uint32_t word;
+  while (std::cin >> profile) {
+    if (!(std::cin >> word)) return 1;
+    if (profile != prior) {
+      auto selected = arm64::SelectDecoder(profile);
+      if (!selected) {
+        std::cerr << "invalid test profile " << profile << '\n';
+        return 1;
+      }
+      decode = std::move(*selected);
+      prior = profile;
+    }
+    const auto result = decode(word, 0);
+    if (const auto* fail = std::get_if<native::Failure>(&result)) {
+      std::cout << fail->reason << '\n';
+      continue;
+    }
+    const auto op = std::get<native::Operation>(result).op;
+    std::cout << (op == Op::kNop ? "nop"
+                  : op == Op::kPrefetch ? "prefetch"
+                  : op == Op::kRangePrefetch ? "range_prefetch"
+                  : "accepted") << '\n';
+  }
+  return std::cin.eof() && std::cout ? 0 : 1;
+}
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--probe-profiles")
+    return ProbeProfiles();
+  if (argc != 1) return 1;
   for (unsigned imm = 0; imm <= 0xffff; ++imm) {
     for (const bool breakpoint : {false, true}) {
       const auto word = breakpoint ? 0xd4200000u | (imm << 5) : imm;
