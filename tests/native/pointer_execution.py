@@ -88,10 +88,18 @@ def verify(compiler):
     verify_invalidation()
     cases = list(forms())
     cross_check(cases)
+    verify_order(compiler, cases, "le")
+    # Dual modifiers use a separate model, with no guest execution credit.
+    verify_order(compiler, [case for case in cases if case[-1]!=17], "be")
+
+
+def verify_order(compiler, cases, order):
+    folder = "pointer-" + order
     cli.assemble("pointer", "".join(cli.function(f"pointer{i}", f".inst {word:#x}\nret")
-                                    for i,(word,*_) in enumerate(cases)))
-    off = cli.export("pointer.o", "pointer-off", 3)
-    rows = cli.export("pointer.o", "pointer-on", profile="arm64+pauth-lr")
+                                    for i,(word,*_) in enumerate(cases)), big=order=="be")
+    off = cli.export("pointer.o", folder+"-off", 3)
+    profile = "arm64+pauth-lr" if order=="le" else "arm64+pauth"
+    rows = cli.export("pointer.o", folder, profile=profile)
     assert [r["symbol"] for r in rows] == [f"pointer{i}" for i in range(len(cases))]
     code = r"""
 #include <cstdlib>
@@ -132,13 +140,14 @@ struct RegisterState {
 """)
     code += "};\n"
     for row in rows:
-        code += (cli.root/"pointer-on"/row["source"]).read_text()+"\n"
+        code += (cli.root/folder/row["source"]).read_text()+"\n"
     (cli.root/"pointer.cc").write_text(code+"int main(){\n"+"".join(tests)+"}\n")
     cli.call("ccache",compiler,"-std=c++20","-c","pointer.cc","-o","pointer_host.o")
     cli.call(compiler,"pointer_host.o","-o","pointer_host")
     cli.call("./pointer_host")
     dual = [(row,case[0]) for row,case in zip(rows,cases) if case[-1]==17]
-    dual_modifier.verify(compiler,"pointer","pointer-on",[r for r,_ in dual],
-                         [(word,r["symbol"]) for r,word in dual])
-    pointer_guest.verify(cases,rows)
+    if dual:
+        dual_modifier.verify(compiler,"pointer",folder,[r for r,_ in dual],
+                             [(word,r["symbol"]) for r,word in dual])
+    pointer_guest.verify(cases,rows,folder,order)
     cli.record_differential("pointer.o", rows, off, 2, oracle="callback")

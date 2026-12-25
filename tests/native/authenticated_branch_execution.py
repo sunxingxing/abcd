@@ -82,8 +82,8 @@ struct RegisterState {
 """
 
 
-def run(compiler, rows, directory, trials, addresses=None):
-    host = HOST
+def run(compiler, rows, directory, trials, addresses=None, order="le"):
+    host = HOST.replace("pair_le","pair_"+order)
     if addresses:
         entries = ",".join(str(addresses[r["symbol"]])+"ull" for r in rows)
         host = host.replace("return 0x100000000ull+256*id;",
@@ -124,9 +124,15 @@ def verify(compiler):
     cli.check_assembler(items,"armv8.3-a")
     negative()
     local_edges(compiler)
+    for order in ("le","be"):
+        verify_order(compiler,items,order)
+
+
+def verify_order(compiler,items,order):
+    big = order=="be"
     cli.assemble("gate_auth","".join(cli.function(f"gate{i}",f".inst {word:#x}\nret")
-                                    for i,(word,*_) in enumerate(items)))
-    off = cli.export("gate_auth.o","auth-off",3)
+                                    for i,(word,*_) in enumerate(items)), big=big)
+    off = cli.export("gate_auth.o","auth-off-"+order,3)
     assert len(off)==len(items) and all(r.get("refused")=="requires_pauth" for r in off)
     program = ""
     for i,(_,transfer,sign,link,_,reg,_) in enumerate(items):
@@ -135,25 +141,25 @@ def verify(compiler):
             body = "stp x29,x30,[sp,#-16]!\n"+body+"\nldp x29,x30,[sp],#16\nret"
         program += cli.function(f"test{i}",body)
     program += ".hidden worker\n"+cli.function("worker","mov x0,x30\nret")
-    cli.assemble("branch_auth",program,"armv8.3-a")
+    cli.assemble("branch_auth",program,"armv8.3-a",big=big)
     guest = arm64_guest.available()
-    images = [linked(compiler,items,movable,guest) for movable in (False,True)]
+    images = [linked(compiler,items,movable,guest,order) for movable in (False,True)]
     if guest:
         assert images == ["fixed","rebased"]
         arm64_guest.record("branch_guest",[
             dict(word=word,probe=f"test{i}",executions=8*len(images),images=images)
-            for i,(word,*_) in enumerate(items)])
+            for i,(word,*_) in enumerate(items)], order, observed=authenticated_control_guest.OBSERVED)
     if os.environ.get("ABCD_ARM64_EVIDENCE"):
-        cli.write_evidence("branch_auth.o","le",[
-            dict(word=word,probe=f"test{i}",executions=6,byte_order="le",
+        cli.write_evidence("branch_auth.o",order,[
+            dict(word=word,probe=f"test{i}",executions=6,byte_order=order,
                  oracle="callback",disabled=off[i]["refused"],images=["fixed","rebased"])
             for i,(word,*_) in enumerate(items)])
 
 
-def linked(compiler, items, movable, guest):
+def linked(compiler, items, movable, guest, order):
     options = ["-pie","--no-dynamic-linker"] if movable else ["-static"]
-    directory = "auth-pie" if movable else "auth-fixed"
-    cli.call("aarch64-linux-gnu-ld",*options,"-e","test0","-o","auth_exe","branch_auth.o")
+    directory = ("auth-pie-" if movable else "auth-fixed-")+order
+    cli.call("aarch64-linux-gnu-ld","-EB" if order=="be" else "-EL",*options,"-e","test0","-o","auth_exe","branch_auth.o")
     rows = cli.export("auth_exe",directory,profile="arm64+pauth")
     delta = 0x100000000 if movable else 0
     symbols = {line.split()[2]:delta+int(line.split()[0],16)
@@ -176,6 +182,6 @@ def linked(compiler, items, movable, guest):
            s.x{reg}!=(fail==1 ? s.target : 123)) std::abort();
     }}
 """
-    run(compiler,rows,directory,trials,symbols if movable else None)
+    run(compiler,rows,directory,trials,symbols if movable else None,order)
     if guest:
-        return authenticated_control_guest.branches(rows,directory,items,symbols,movable)
+        return authenticated_control_guest.branches(rows,directory,items,symbols,movable,order)

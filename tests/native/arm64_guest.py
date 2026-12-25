@@ -33,8 +33,13 @@ def run(name, original, source, program, order="le", text_address=None):
     cli.call("qemu-aarch64_be" if big else "qemu-aarch64","-cpu","max",name)
 
 
-def record(name, probes, order="le"):
+def record(name, probes, order="le", *, observed=None):
     print(name,"QEMU instruction observations:",sum(p["executions"] for p in probes))
     if os.environ.get("ABCD_ARM64_EVIDENCE"):
-        cli.write_evidence(name,order,[dict(p,oracle="qemu",byte_order=order,disabled=None)
+        metadata = {}
+        if observed:
+            emulator = "qemu-aarch64_be" if order=="be" else "qemu-aarch64"
+            metadata["runtime"] = dict(environment="linux-user", cpus=["max"], observed=observed,
+                                       version=cli.call(emulator,"--version").splitlines()[0])
+        cli.write_evidence(name,order,[dict(p,oracle="qemu",byte_order=order,disabled=None,**metadata)
                                        for p in probes])

@@ -464,6 +464,10 @@ class Coverage(unittest.TestCase):
         with self.assertRaises(ValueError):
             matrix.check_float8(rows)
 
+    def control_profile(self, order):
+        return self.pointer_profile(order,["x0","x7","x9","x16","x17","x29","x30","sp",
+                                           "destination","link"])
+
     def test_authenticated_branches(self):
         rows = {}
         for word,asm,*_ in authenticated_branch_execution.cases():
@@ -472,11 +476,13 @@ class Coverage(unittest.TestCase):
             row = rows.setdefault(name,dict(features="FEAT_PAuth",probes=[]))
             probe = dict(test="native_call_execution_test",oracle="callback",
                          executions=6,word=word,disabled="requires_pauth",images=["fixed","rebased"])
-            probe.update(byte_order="le",probe=asm)
-            guest = dict(probe,oracle="qemu",executions=16,disabled=None,scope="branch_guest")
-            row["probes"].extend([probe,guest])
+            for order in ("le","be"):
+                probe = dict(probe,byte_order=order,probe=asm)
+                guest = dict(probe,oracle="qemu",executions=16,disabled=None,scope="branch_guest",
+                             runtime=self.control_profile(order))
+                row["probes"].extend([probe,guest])
         matrix.check_authenticated_branches(rows)
-        for diff in (dict(images=["fixed"]),dict(executions=8),dict(probe="other")):
+        for diff in (dict(images=["fixed"]),dict(executions=8),dict(probe="other"),dict(runtime={})):
             with patch.dict(guest,diff), self.assertRaises(ValueError):
                 matrix.check_authenticated_branches(rows)
         for diff in (dict(word=word^1024),dict(disabled=None),dict(images=["fixed"]),
@@ -808,10 +814,10 @@ class Coverage(unittest.TestCase):
                 if pc:
                     self.add_dual_models(probes,320 if name.startswith("PAC") else 256)
                 else:
-                    for p in probes:
-                        p.update(byte_order="le",word=123)
-                    probes += [dict(p,oracle="qemu",disabled=None,scope="return_guest",executions=8)
-                               for p in probes]
+                    probes = [dict(p,byte_order=order,word=123)
+                              for order in ("le","be") for p in probes]
+                    probes += [dict(p,oracle="qemu",disabled=None,scope="return_guest",executions=8,
+                                    runtime=self.control_profile(p["byte_order"])) for p in probes]
                 rows[name] = dict(features="FEAT_PAuth_LR" if pc else "FEAT_PAuth", probes=probes)
         matrix.check_link_operations(rows)
         for diff in (dict(probe=0), dict(oracle="qemu"), dict(disabled="requires_pauth")):
@@ -823,6 +829,12 @@ class Coverage(unittest.TestCase):
         with self.assertRaises(ValueError):
             matrix.check_link_operations(rows)
 
+    @staticmethod
+    def pointer_profile(order,fields):
+        emulator = "qemu-aarch64_be" if order=="be" else "qemu-aarch64"
+        return dict(environment="linux-user",version=emulator+" version 10",
+                    cpus=["max"],observed=fields)
+
     def test_authenticated_load_coverage(self):
         rows = {}
         for word, _, key, update, *_ in authenticated_loads.forms():
@@ -833,9 +845,9 @@ class Coverage(unittest.TestCase):
                                    byte_order=order, word=word, probe=str(word),
                                    disabled="requires_pauth", executions=2))
                 probes.append(dict(probes[-1],oracle="qemu",disabled=None,scope="load_guest",
-                                   executions=4))
+                                   runtime=self.pointer_profile(order,["x0","x1","sp"]),executions=4))
         matrix.check_authenticated_loads(rows)
-        for diff in (dict(scope="return_guest"),dict(byte_order="le"),dict(executions=2),dict(word=0)):
+        for diff in (dict(scope="return_guest"),dict(runtime={}),dict(byte_order="le"),dict(executions=2),dict(word=0)):
             with patch.dict(probes[-1],diff), self.assertRaises(ValueError):
                 matrix.check_authenticated_loads(rows)
         for diff in (dict(disabled=None), dict(byte_order="le"), dict(oracle="qemu"), dict(word=0)):
@@ -865,20 +877,25 @@ class Coverage(unittest.TestCase):
             if link:
                 self.add_dual_models(rows[name]["probes"],320)
             else:
-                for d,n,m in fields:
-                    if d or (name.startswith("AUT") and not n):
-                        continue
-                    rows[name]["probes"].append(dict(
-                        test="native_call_execution_test",oracle="qemu",byte_order="le",
-                        scope="same_process_registers",disabled=None,executions=32,
-                        word=(i<<21)|(m<<16)|(n<<5)|d))
+                callbacks = rows[name]["probes"]
+                probes = rows[name]["probes"] = []
+                for order in ("le","be"):
+                    for p,(d,n,m) in zip(callbacks,fields):
+                        probe = dict(p,byte_order=order,probe=str(p["word"]))
+                        probes.append(probe)
+                        if d or (name.startswith("AUT") and not n):
+                            continue
+                        probes.append(dict(probe,oracle="qemu",disabled=None,executions=32,
+                                           scope="same_process_registers",
+                                           runtime=self.pointer_profile(order,["x0","x1","x2","sp"])))
         matrix.check_pointer_registers(rows)
         probes = rows["PACIA_64P_dp_1src"]["probes"]
         for diff in (dict(disabled=None),dict(oracle="qemu"),dict(word=probes[0]["word"])):
-            with patch.dict(probes[1],diff), self.assertRaises(ValueError):
+            with patch.dict(probes[2],diff), self.assertRaises(ValueError):
                 matrix.check_pointer_registers(rows)
-        for diff in (dict(scope="host_callback"),dict(executions=1),dict(byte_order="be"),
-                     dict(word=probes[-2]["word"]),dict(disabled="requires_pauth")):
+        for diff in (dict(scope="host_callback"),dict(executions=1),dict(byte_order="le"),
+                     dict(word=probes[0]["word"]),dict(disabled="requires_pauth"),
+                     dict(probe="wrong_site"),dict(runtime={})):
             with patch.dict(probes[-1],diff), self.assertRaises(ValueError):
                 matrix.check_pointer_registers(rows)
         probes.pop()

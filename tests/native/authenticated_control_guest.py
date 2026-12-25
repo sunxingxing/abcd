@@ -85,8 +85,11 @@ def reference(name):
     ret""")
 
 
-def compare(rows, directory, transfers, original, base=None):
-    source = [STATE,KEY.replace("KEY","a"),KEY.replace("KEY","b"),"};"]
+OBSERVED = ["x0","x7","x9","x16","x17","x29","x30","sp","destination","link"]
+
+
+def compare(rows, directory, transfers, original, order, base=None):
+    source = [STATE.replace("pair_le","pair_"+order),KEY.replace("KEY","a"),KEY.replace("KEY","b"),"};"]
     program, checks = [], []
     assert len(rows) == len(transfers) + int(base is not None)
     for row in rows:
@@ -125,22 +128,22 @@ def compare(rows, directory, transfers, original, base=None):
     source.extend(checks)
     source.append("}return 0;}")
     arm64_guest.run("control_guest",original,"\n".join(source),"\n".join(program),
-                    text_address=base)
+                    order, text_address=base)
 
 
-def links(rows, pairs):
+def links(rows, pairs, directory, order):
     if not arm64_guest.available():
         return
-    compare(rows,"stack_link",[(0,False,end[2].startswith("return")) for _,end in pairs],
-            "stack_link.o")
+    compare(rows,directory,[(0,False,end[2].startswith("return")) for _,end in pairs],
+            "stack_link.o",order)
     arm64_guest.record("return_guest",[
         dict(word=item[0],probe=f"stack_link{i}",executions=8)
-        for i,item in enumerate(item for pair in pairs for item in pair)])
+        for i,item in enumerate(item for pair in pairs for item in pair)], order, observed=OBSERVED)
 
 
-def branches(rows, directory, items, symbols, movable):
+def branches(rows, directory, items, symbols, movable, order):
     # Relink the same text at a different base for the symbolic path.
     base = 0x600000 if movable else symbols["test0"]
     compare(rows,directory,[(reg,link,False) for _,_,_,link,_,reg,_ in items],
-            "branch_auth.o",base)
+            "branch_auth.o",order,base)
     return "rebased" if movable else "fixed"

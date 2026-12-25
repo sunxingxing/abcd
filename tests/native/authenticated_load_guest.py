@@ -82,4 +82,4 @@ def verify(order, rows, cases):
     source.extend(checks)
     source.append("}return 0;}")
     arm64_guest.run("load_guest","auth_load.o","\n".join(source),"\n".join(program),order)
-    arm64_guest.record("load_guest",probes,order)
+    arm64_guest.record("load_guest",probes,order,observed=["x0","x1","sp"])
