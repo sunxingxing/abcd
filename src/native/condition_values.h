@@ -126,4 +126,16 @@ inline Sum AddWithFlags(unsigned width, std::uint64_t left, std::uint64_t right,
   return {result, Tuple((result & sign ? 8 : 0) | (!result ? 4 : 0) |
                         (out ? 2 : 0) | overflow)};
 }
+// For x + known + carry, the input sign changes at sign, the output
+// sign at zero and sign, and carry at the wrap to zero. Overflow depends
+// only on the signs. Also include the successor of zero to distinguish Z.
+// Evaluate the start of each interval modulo the operation width.
+inline FlagSet VariableSumFlags(unsigned width, std::uint64_t known, bool carry) {
+  const auto sign = std::uint64_t{1} << (width - 1);
+  const auto zero = std::uint64_t{0} - known - carry;
+  FlagSet result = 0;
+  for (auto x : std::array<std::uint64_t, 5>{0, sign, zero, zero + 1, zero + sign})
+    result |= AddWithFlags(width, x, known, carry).flags;
+  return result;
+}
 }  // namespace abcd::native::detail

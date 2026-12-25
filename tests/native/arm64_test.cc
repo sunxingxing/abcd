@@ -3164,6 +3164,69 @@ void TestDecoder() {
       std::holds_alternative<native::Failure>(arm64::Baseline(0xd503201f, 2)));
 }
 
+void TestArithmeticFlagBounds() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {6};
+  auto& p = flow.graph;
+  p.resize(8);
+  p[0].operation.emplace(Op::kConstant, 64, 4).value = 64;
+  p[1].operation.emplace(Op::kConstant, 64, 5).value = 128;
+  auto& bound = p[2].operation.emplace(Op::kConstant, 64, 6);
+  auto& prior = p[3].operation.emplace(Op::kWriteFlags, 64, 31, 2);
+  prior.flags = true;
+  auto& select = p[5].operation.emplace(Op::kSelect, 64, 3, 4, 5);
+  p[6].operation.emplace(Op::kCall, 64, 0, 3).register_target = true;
+  p[7].operation.emplace(Op::kReturn, 64);
+  auto target = [&](unsigned condition) {
+    select.condition = condition;
+    return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, true})
+        .At(6, native::RegisterFacts::Purpose::kCallTarget);
+  };
+  for (unsigned bits : {32u, 64u}) {
+    const auto sign = std::uint64_t{1} << (bits - 1);
+    const auto mask = UINT64_MAX >> (64 - bits);
+    auto& op = p[4].operation.emplace(Op::kSub, bits, 31, 1, 6);
+    op.flags = true;
+    bound.value = ~mask;
+    CHECK(target(2) == 64 && target(6) == 128 && !target(0));
+    bound.value = 1;
+    CHECK(!target(2) && !target(6));
+    bound.value = mask;
+    CHECK(target(8) == 128 && !target(2));  // Never above UINT_MAX.
+    bound.value = sign;
+    CHECK(target(10) == 64 && !target(4) && !target(6));
+    bound.value = sign + 1;
+    CHECK(!target(10));
+    bound.value = sign - 1;
+    CHECK(target(12) == 128);
+    bound.value = sign - 2;
+    CHECK(!target(12));
+    std::swap(op.left, op.right);
+    bound.value = 0;
+    CHECK(target(8) == 128 && !target(2));
+    std::swap(op.left, op.right);
+    op.op = Op::kAdd;
+    CHECK(target(2) == 128 && target(6) == 128);
+    op.op = Op::kCompareSub;
+    op.condition = 0;
+    op.fallback_flags = 2;
+    CHECK(target(2) == 64);
+    op.fallback_flags = 0;
+    CHECK(!target(2));
+    op.op = Op::kSubCarry;
+    CHECK(!target(2));
+    prior.left = 6;
+    CHECK(!target(2));  // Borrow is possible with carry clear.
+    prior.left = 2;
+    op.op = Op::kAddCarry;
+    CHECK(!target(2));
+    prior.left = 6;
+    CHECK(target(2) == 128);
+    prior.left = 2;
+  }
+}
+
 void TestLogicalFlagBounds() {
   native::Flow flow;
   flow.leaders = 1;
@@ -3750,6 +3813,7 @@ int main(int argc, char** argv) {
   TestScalarIdentityWrites();
   TestDiscardedResults();
   TestDecoder();
+  TestArithmeticFlagBounds();
   TestLogicalFlagBounds();
   TestCancellingRegisterReads();
   TestFlagEncodings();
