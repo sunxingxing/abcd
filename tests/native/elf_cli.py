@@ -1320,6 +1320,19 @@ def compare_integer_execution():
         "cbz w0,1f\nadd x0,x1,x1\nb 2f\n1: mov x0,x1\n2: ubfx x0,x0,#32,#1":
             ([(0,32),(1,64)],64),
     }
+    # An unused count outside the argument bank must not block recovery.
+    arithmetic.update({
+        "and x0,x0,#255\ncbz w1,1f\nlsrv x0,x0,x9\nlsr x0,x0,#8\n1: nop":
+            ([(0,32),(1,32)],64),
+        "mov x0,#7\ncbz w1,1f\nlsrv x0,x0,x9\nlsr x0,x0,#8\n1: nop":
+            ([(1,32)],64),
+        "mov x0,#256\ncbz w1,1f\nlsrv x0,x0,x1\nlsr x0,x0,#8\n1: nop":
+            ([(1,32)],64),
+        "mov x0,#257\ncbz w1,1f\nlsrv x0,x0,x1\nlsr x0,x0,#8\nb 2f\n1: lslv x0,x0,x1\nand x0,x0,#255\n2: nop":
+            ([(1,32)],64),
+        "mov x0,#1\ncbz w1,1f\nlsrv x0,x0,x9\nlsr x0,x0,#8\nb 2f\n1: lslv x0,x0,x1\nand x0,x0,#255\n2: nop":
+            ([(1,32)],64),
+    })
     forms.extend(arithmetic)
     widths.update(arithmetic)
     # Hold both low halves fixed while independently changing each high
