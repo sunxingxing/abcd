@@ -540,6 +540,18 @@ string PackedExpression(const Operation& op) {
         element = 64;
         expr = "a ^ b";
         break;
+      case Op::kXorThree:
+      case Op::kXorAndNot:
+        element = 64;
+        third = true;
+        expr = op.op == Op::kXorThree ? "a ^ b ^ c" : "a ^ (b & ~c)";
+        break;
+      case Op::kXorRotatedRightOperand:
+        expr = "a ^ std::rotr(b, " + to_string(op.distance) + ")";
+        break;
+      case Op::kRotateXorResult:
+        expr = "std::rotr(a ^ b, " + to_string(op.distance) + ")";
+        break;
       case Op::kBitSelect:
         element = 64;
         third = true;

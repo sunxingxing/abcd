@@ -99,6 +99,10 @@ enum class Op {
   kMatrixProduct,
   kMultiply,
   kPolynomialMultiply,
+  kXorThree,
+  kXorAndNot,
+  kXorRotatedRightOperand,
+  kRotateXorResult,
   kBitSelect,  // extra is the mask, selecting left when set, right otherwise.
   kEqualMask,
   kTestMask,

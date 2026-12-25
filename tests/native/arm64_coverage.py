@@ -560,6 +560,27 @@ def check_atomic_pairs(rows):
                 ("atomic pair execution", name, modes))
 
 
+def check_vector_logic(rows):
+    for name in ("EOR3_VVV16_crypto4", "BCAX_VVV16_crypto4",
+                 "RAX1_VVV2_cryptosha512_3", "XAR_VVV2_crypto3_imm6"):
+        row = rows[name]
+        require(row["features"] == "FEAT_SHA3", name)
+        observed = set()
+        for case in row.get("probes", []):
+            if case["test"] != "native_vector_execution_test":
+                continue
+            word = case["word"]
+            require(case["oracle"] == "qemu" and case["disabled"] == "requires_sha3"
+                    and case["executions"] and word & 31 == 0, case)
+            observed.add(((word >> 5) & 31, (word >> 16) & 31, (word >> 10) & 63))
+        if row["mnemonic"] in ("EOR3", "BCAX"):
+            required = {(0,1,2),(1,0,2),(1,2,0),(2,2,1),(1,2,2),(0,0,0)}
+        else:
+            fields = (0,1,31,32,63) if row["mnemonic"] == "XAR" else (35,)
+            required = {(n,m,f) for n,m in ((1,2),(0,2),(1,0),(0,0)) for f in fields}
+        require(required <= observed, (name, "missing vector logic", required - observed))
+
+
 def check_tagged_offsets(rows):
     expected = {(src, units, step) for src in (0,1,31) for units in (0,1,63)
                 for step in (0,1,7,15)}
@@ -688,6 +709,7 @@ if __name__ == "__main__":
             check_atomic_pairs(rows)
             check_consistent_branches(rows)
             check_tag_arithmetic(rows)
+            check_vector_logic(rows)
             check_tagged_offsets(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)
