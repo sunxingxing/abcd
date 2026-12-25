@@ -28,6 +28,55 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void TestCheckedAtomics() {
+  using enum native::AtomicAction;
+  using enum ir::Ordering;
+  const auto decode = *arm64::SelectDecoder("arm64+the+d128");
+  const auto single = *arm64::SelectDecoder("arm64+the");
+  const auto other = *arm64::SelectDecoder("arm64+lse128+lsui+d128");
+  CHECK(!arm64::SelectDecoder("arm64+the+the"));
+  constexpr ir::Ordering orders[]{kPlain, kRelease, kAcquire, kAcquireRelease};
+  constexpr native::AtomicAction actions[]{kCompareExchange, kClear, kExchange, kSet};
+  constexpr unsigned words[]{0x19200800, 0x19200c00, 0x38209000, 0x19209000,
+                             0x3820a000, 0x1920a000, 0x3820b000, 0x1920b000};
+  for (unsigned i = 0; i < 8; ++i) {
+    const bool pair = i & 1, compare = i < 2;
+    for (unsigned mode = 0; mode < 8; ++mode) {
+      const auto code = words[i] | ((mode & 3) << 22) | ((mode >> 2) << 30);
+      const auto word = code | (4 << 5) | (compare ? 2 : 2 << 16);
+      CHECK(std::get<native::Failure>(other(word, 0)).reason == "requires_the");
+      if (pair)
+        CHECK(std::get<native::Failure>(single(word, 0)).reason == "requires_d128");
+      else
+        CHECK(std::holds_alternative<native::Operation>(single(word, 0)));
+      const auto op = std::get<native::Operation>(decode(word, 0));
+      CHECK(op.op == Op::kAtomic && op.flags && op.bits == 64 && op.left == 4);
+      CHECK(op.dst == 0 && op.right == (pair && !compare ? 0 : 2));
+      CHECK(op.memory.action == actions[i / 2] && op.memory.pair == pair);
+      CHECK(!pair || (op.extra == (compare ? 3 : 2) && op.memory.second == (compare ? 1 : 2)));
+      const auto effects = native::ProjectEffects(op);
+      CHECK(effects.abrupt == ir::Completion::kMayFault && effects.Normal().other);
+      for (auto phase : {effects.Normal(), effects.BeforeAbrupt()}) {
+        auto access = phase.memory;
+        CHECK(access.atomic_update && access.conditional && !access.unprivileged_request);
+        CHECK(access.sequence.Bytes() == (pair ? 16 : 8) && access.order == orders[mode & 3]);
+        CHECK(access.write_check == (mode & 4 ? ir::WriteCheck::kSoftRestricted
+                                              : ir::WriteCheck::kRestricted));
+      }
+      if (pair) {
+        for (auto invalid : {compare ? 1u : 31u, compare ? 1u << 16 : 31u << 16})
+          CHECK(std::holds_alternative<native::Failure>(decode(code | invalid, 0)));
+        if (!compare) CHECK(std::holds_alternative<native::Failure>(decode(code, 0)));
+      } else {
+        const auto discard = std::get<native::Operation>(decode(
+            code | (31u << 5) | (compare ? 31u << 16 : 31u), 0));
+        CHECK(discard.dst == 31 && discard.memory.stack && discard.flags);
+        CHECK(discard.memory.order == orders[mode & 1]);
+      }
+    }
+  }
+}
+
 void TestBulkTransfers() {
   using Transfer = ir::BulkTransfer;
   using Action = Transfer::Action;
@@ -2345,6 +2394,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestCheckedAtomics();
   TestBulkTransfers();
   TestLscp();
   TestRcpc3();

@@ -294,7 +294,8 @@ enum class AtomicAction : std::uint8_t {
 };
 struct MemoryAccess {
   StructureLayout layout = StructureLayout::kNone;
-  bool register_post_index = false;
+  bool register_post_index : 1 = false;
+  ir::WriteCheck write_check : 2 = ir::WriteCheck::kNone;
   // For kAtomic, left is the address, right the new input, and dst receives
   // the old value unless discarded. Compare-exchange also reads dst.
   AtomicAction action = AtomicAction::kAdd;
@@ -373,10 +374,11 @@ struct Operation {
         memory.combined_pair && op == Op::kStore && displacement < 0;
     effect.exclusive = memory.exclusive;
     effect.unprivileged_request = memory.unprivileged_request;
+    effect.write_check = memory.write_check;
     effect.atomic_update = op == Op::kAtomic;
     effect.conditional =
-        ConditionalStore() || (effect.atomic_update &&
-                               memory.action == AtomicAction::kCompareExchange);
+        ConditionalStore() || effect.write_check != ir::WriteCheck::kNone ||
+        (effect.atomic_update && memory.action == AtomicAction::kCompareExchange);
     return effect;
   }
   // dst is the destination pointer, left the count and right the source

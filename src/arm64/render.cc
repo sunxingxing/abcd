@@ -1030,6 +1030,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
   string call = atomic ? "s.atomic" : load ? "s.load" : "s.store";
+  // This callback owns the runtime descriptor-width check and commits
+  // NZCV on normal completion only, even when the data result goes to XZR.
+  if (memory.write_check == ir::WriteCheck::kRestricted) call += "_checked";
+  if (memory.write_check == ir::WriteCheck::kSoftRestricted) call += "_soft_checked";
   if (memory.unprivileged_request) call += "_unprivileged";
   if (memory.exclusive) call += "_exclusive";
   if (access.pair) call += "_pair";

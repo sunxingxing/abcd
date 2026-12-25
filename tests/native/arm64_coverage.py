@@ -139,6 +139,8 @@ PROBES = {
     "lsui.o.le": "native_memory_execution_test",
     "lsui.o.be": "native_memory_execution_test",
     "bulk.o.le": "native_memory_execution_test",
+    "checked.o.le": "native_memory_execution_test",
+    "checked.o.be": "native_memory_execution_test",
     "memory.o.le": "native_memory_execution_test",
     "structures.o.le": "native_structure_execution_test",
     "structures.o.be": "native_structure_big_endian_test",
@@ -322,7 +324,9 @@ def link_probes(rows, patterns, directory):
             floating_atomic = obj in ("lsfe.o.le", "lsfe.o.be")
             ordered_pair = obj in ("lscp.o.le", "lscp.o.be")
             bulk = obj == "bulk.o.le"
-            callback = bulk or floating_atomic or ordered_pair or obj in ("lsui.o.le", "lsui.o.be")
+            checked = obj in ("checked.o.le", "checked.o.be")
+            callback = (checked or bulk or floating_atomic or ordered_pair or
+                        obj in ("lsui.o.le", "lsui.o.be"))
             sequence = REFERENCE_SEQUENCES.get(obj)
             allowed = (("callback",) if callback else ("qemu_sequence",) if sequence
                        else ("qemu", "integer_model"))
@@ -356,7 +360,9 @@ def link_probes(rows, patterns, directory):
             if callback:
                 features = rows[name]["features"]
                 expected = "FEAT_LSFE" if floating_atomic else "FEAT_LSCP" if ordered_pair else None
-                if bulk:
+                if checked:
+                    require(features in ("FEAT_THE", "FEAT_D128 && FEAT_THE"), (name, case))
+                elif bulk:
                     require(features in ("FEAT_MOPS", "FEAT_MOPS && FEAT_MTE"), (name, case))
                 else:
                     require(features == expected if expected else "FEAT_LSUI" in features,
@@ -540,6 +546,27 @@ def check_floating_atomics(rows):
         require(len(modes["le"]) == 2 and sorted(modes["le"]) == sorted(modes["be"]) and
                 {(word >> 16 & 31, word & 31) for word in modes["le"]} == {(1, dest), (31, 31)},
                 ("LSFE register and byte order coverage", name, modes))
+
+
+def check_checked_atomics(rows):
+    counts = Counter()
+    seen = set()
+    for name, row in rows.items():
+        feature = row["features"]
+        if feature not in ("FEAT_THE", "FEAT_D128 && FEAT_THE"):
+            continue
+        counts[feature] += 1
+        probes = row.get("probes", [])
+        require(len(probes) == 2 and {p["byte_order"] for p in probes} == {"le", "be"},
+                ("checked atomic byte orders", name))
+        word = probes[0]["word"]
+        require(word not in seen, ("duplicate checked atomic", name))
+        seen.add(word)
+        for p in probes:
+            require(p["test"] == "native_memory_execution_test" and p["oracle"] == "callback"
+                    and p["executions"] == 2 and p["disabled"] == "requires_the"
+                    and p["word"] == word, ("checked atomic evidence", name, p))
+    require(counts == {"FEAT_THE":32, "FEAT_D128 && FEAT_THE":32}, ("RCW inventory", counts))
 
 
 def check_bulk_transfers(rows):
@@ -746,6 +773,7 @@ if __name__ == "__main__":
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
+            check_checked_atomics(rows)
             check_bulk_transfers(rows)
             check_ordered_pairs(rows)
             check_unprivileged_transfers(rows)

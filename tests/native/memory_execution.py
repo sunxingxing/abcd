@@ -10,6 +10,7 @@ from pathlib import Path
 
 import elf_cli as cli
 import bulk_execution
+import checked_execution
 import floating_atomics
 import unprivileged_transfers
 
@@ -1595,6 +1596,7 @@ if __name__ == "__main__":
         rcpc3()
         lscp()
         bulk_execution.verify(sys.argv[2])
+        checked_execution.verify(sys.argv[2])
         unprivileged_transfers.verify(sys.argv[2])
         floating_atomics.verify(sys.argv[2])
         flag_indices()

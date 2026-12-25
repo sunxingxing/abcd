@@ -46,6 +46,8 @@ struct Features {
   bool sha3 = false;
   bool lscp = false;
   bool mops = false;
+  bool translation_hardening = false;
+  bool descriptor128 = false;
 };
 std::optional<native::Decoder> SelectDecoder(std::string_view profile);
 native::Decoded Decode(std::uint32_t word, std::size_t offset,

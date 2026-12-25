@@ -54,6 +54,8 @@ struct BulkTransfer {
   }
 };
 
+enum class WriteCheck : std::uint8_t { kNone, kRestricted, kSoftRestricted };
+
 struct MemoryEffect {
   Storage reads = Storage::kNone;
   Storage writes = Storage::kNone;
@@ -66,6 +68,7 @@ struct MemoryEffect {
   bool unprivileged_request : 1 = false;
   // Direction within one request. It does not imply multiple fault sites.
   bool highest_address_first : 1 = false;
+  WriteCheck write_check : 2 = WriteCheck::kNone;
   BulkTransfer bulk{};
 
   constexpr bool Reads() const { return reads != Storage::kNone; }
