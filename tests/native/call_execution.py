@@ -2449,20 +2449,48 @@ debug_mixed:
     body += cli.function("stop", "udf #0\nmov x8,#93\nsvc #0")
     body += cli.function("breakpoint_choose", "cbz x0,1f\nbrk #65535\n1: mov x0,#43\nret")
     body += cli.function("breakpoint_stop", "brk #4660\nmov x8,#93\nsvc #0")
-    link("trap", setup+body)
-    rows = cli.export("trap", "trap-out")
+    for big in linked_orders():
+        trap_order(setup+body, big, no_core)
+
+
+def trap_order(program, big, no_core):
+    order = "be" if big else "le"
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    cpus = ["cortex-a53","max"]
+    link("trap", program, big=big)
+    folder = "trap-"+order
+    rows = cli.export("trap", folder)
     assert [r["symbol"] for r in rows] == [
         "choose", "stop", "breakpoint_choose", "breakpoint_stop"]
     assert not any("scalar_projection" in r for r in rows)
-    cli.call("qemu-aarch64", "trap", code=42)
-    for entry, expected in (("bad", signal.SIGILL), ("mixed", signal.SIGILL),
-                            ("debug_entry", signal.SIGTRAP),
-                            ("debug_mixed", signal.SIGTRAP)):
-        cli.call("aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000",
+    for cpu in cpus:
+        cli.call(emulator,"-cpu",cpu,"trap",code=42)
+    step = "-one-insn-per-tb" if "-one-insn-per-tb" in cli.call(emulator,"-help") else "-singlestep"
+    version = cli.call(emulator,"--version").splitlines()[0]
+    probes = []
+    for entry, symbol, offset, word, expected in (
+            ("bad","stop",0,0,signal.SIGILL),
+            ("mixed","choose",4,0xffff,signal.SIGILL),
+            ("debug_entry","breakpoint_stop",0,0xd4224680,signal.SIGTRAP),
+            ("debug_mixed","breakpoint_choose",4,0xd43fffe0,signal.SIGTRAP)):
+        cli.call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static", "-Ttext=0x400000",
                  "-e", entry, "-o", entry, "trap.o")
-        result = subprocess.run(["qemu-aarch64", entry], cwd=cli.root,
-                                capture_output=True, preexec_fn=no_core)
-        assert result.returncode == -expected, (entry, result)
+        [start] = [int(line.split()[0],16) for line in cli.call(
+            "aarch64-linux-gnu-nm","--defined-only",entry).splitlines() if line.endswith(" T "+symbol)]
+        pc = start+offset
+        cli.call("aarch64-linux-gnu-objcopy","-O","binary","-j",".text",entry,"trap.bin")
+        assert struct.unpack_from("<I",(cli.root/"trap.bin").read_bytes(),pc-0x400000)==(word,)
+        for cpu in cpus:
+            result = subprocess.run([emulator,"-cpu",cpu,step,"-d","cpu","-D","trap.trace",entry],
+                                    cwd=cli.root, capture_output=True, preexec_fn=no_core)
+            assert result.returncode == -expected, (entry,cpu,result)
+            trace = (cli.root/"trap.trace").read_text()
+            pcs = [int(x,16) for x in re.findall(r"\bPC=([0-9a-fA-F]+)",trace)]
+            assert pcs[-1]==pc and pcs.count(pc)==1, (entry,cpu,pcs)
+        runtime = dict(environment="linux-user",version=version,cpus=cpus,
+                       observed=["fault_pc","signal"])
+        probes.append(dict(probe=f"{symbol}+{offset}",word=word,disabled=None,byte_order=order,
+                           executions=1,oracle="qemu",runtime=runtime,signal=expected.name))
     host = """
 using u32 = unsigned;
 using u64 = unsigned long long;
@@ -2473,7 +2501,7 @@ struct RegisterState {
     [[noreturn]] void software_breakpoint(u32 imm) { throw Breakpoint{imm}; }
 };
 """
-    host += "\n".join((cli.root/"trap-out"/r["source"]).read_text() for r in rows)
+    host += "\n".join((cli.root/folder/r["source"]).read_text() for r in rows)
     host += """
 int main() {
     RegisterState s;
@@ -2498,6 +2526,8 @@ int main() {
     cli.call("ccache",sys.argv[2],"-std=c++20","-c","trap.cc","-o","trap-host.o")
     cli.call(sys.argv[2],"trap-host.o","-o","trap-host")
     cli.call(cli.root/"trap-host")
+    if os.environ.get("ABCD_ARM64_EVIDENCE"):
+        cli.write_evidence("traps",order,probes)
 
 
 def refusals():
