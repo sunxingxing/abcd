@@ -266,6 +266,19 @@ void TestScalarSaturation() {
   for (auto word : {0x9e7e0000u, 0x1e3e0000u, 0x1efe0000u, 0x1e7f0000u})
     CHECK(std::get<native::Failure>((*js)(word, 4)).reason ==
           "unknown_encoding");
+  const auto sha3 = arm64::SelectDecoder("arm64+sha3");
+  CHECK(sha3 && !arm64::SelectDecoder("arm64+sha3+sha3"));
+  for (unsigned distance = 0; distance < 64; ++distance) {
+    const auto word = 0xce9f03e0u | (distance << 10);
+    CHECK(std::get<native::Failure>(arm64::Baseline(word, 8)).reason ==
+          "requires_sha3");
+    const auto lane = std::get<native::Operation>((*sha3)(word, 8));
+    CHECK(lane.op == Op::kRotateXorResult && lane.bits == 128 &&
+          lane.element_bits == 64 && lane.distance == distance &&
+          lane.left == 31 && lane.right == 31 && !lane.GeneralData());
+  }
+  for (auto word : {0xce008000u, 0xce208000u, 0xce608800u, 0xcea00000u})
+    CHECK(std::holds_alternative<native::Failure>((*sha3)(word, 8)));
   const auto polynomial = arm64::SelectDecoder("arm64+pmull");
   CHECK(polynomial && !arm64::SelectDecoder("arm64+pmull+pmull"));
   for (auto q : {0u, 1u << 30}) {

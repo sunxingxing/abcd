@@ -13,6 +13,10 @@ using native::RegisterView;
 enum class FloatingForm {
   kInvalid,
   kVector,
+  kEor3,
+  kBcax,
+  kRax1,
+  kXar,
   kFused,
   kConvert,
   kRoundLimited,
@@ -30,6 +34,10 @@ enum class FloatingForm {
   kImmediate
 };
 constexpr Encoding<FloatingForm> kFloatingPatterns[]{
+    {0xffe08000, 0xce000000, FloatingForm::kEor3},
+    {0xffe08000, 0xce200000, FloatingForm::kBcax},
+    {0xffe0fc00, 0xce608c00, FloatingForm::kRax1},
+    {0xffe00000, 0xce800000, FloatingForm::kXar},
     {0x9e000000, 0x0e000000, FloatingForm::kVector},
     {0xde000000, 0x5e000000, FloatingForm::kVector},
     {0xff000000, 0x1f000000, FloatingForm::kFused},
@@ -59,6 +67,24 @@ native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
   const auto form = FloatingTable::Classify(w);
   if (form == FloatingForm::kVector) return DecodeVector(w, pc, features);
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
+  if (form == FloatingForm::kEor3 || form == FloatingForm::kBcax ||
+      form == FloatingForm::kRax1 || form == FloatingForm::kXar) {
+    if (!features.sha3) return fail("requires_sha3");
+    Operation op{Op::kNop, 128, w & 31, (w >> 5) & 31, (w >> 16) & 31};
+    op.left_view = op.data_view = RegisterView::kVectorFull;
+    if (form == FloatingForm::kEor3 || form == FloatingForm::kBcax) {
+      op.op = form == FloatingForm::kEor3 ? Op::kXorThree : Op::kXorAndNot;
+      op.element_bits = 8;
+      op.extra = (w >> 10) & 31;
+    } else {
+      const bool input = form == FloatingForm::kRax1;
+      op.op = input ? Op::kXorRotatedRightOperand : Op::kRotateXorResult;
+      op.element_bits = 64;
+      // Normalize ROL by one to a right rotation within the same lane.
+      op.distance = input ? 63 : (w >> 10) & 63;
+    }
+    return op;
+  }
   const unsigned bits = (w >> 31) ? 64 : 32;
   const unsigned d = w & 31, n = (w >> 5) & 31, m = (w >> 16) & 31,
                  a = (w >> 10) & 31;
