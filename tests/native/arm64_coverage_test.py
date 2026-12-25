@@ -624,6 +624,21 @@ class Coverage(unittest.TestCase):
             with patch.dict(branch["runtime"],change), self.assertRaises(ValueError):
                 matrix.check_linked_runtime(rows)
 
+    def test_compare_branch_evidence_is_paired_and_not_native(self):
+        probes = [dict(test="native_elf_cli_test",byte_order=order,oracle=oracle,
+                       word=123,probe="direct0",executions=1024,disabled="requires_cmpbr",
+                       scope="equivalent_sequence",nzcv_inputs=16)
+                  for order in ("le","be") for oracle in ("integer_model","qemu_sequence")]
+        check = matrix.check_compare_branch_probes
+        self.assertEqual(check("sample", probes), {"direct0"})
+        for change in (dict(oracle="qemu"),dict(nzcv_inputs=1),dict(word=124),
+                       dict(probe="direct1"),dict(runtime={}),dict(executions=1023)):
+            with patch.dict(probes[-1],change), self.assertRaises(ValueError):
+                check("sample",probes)
+        for invalid in (probes[:2], probes+probes[:1]):
+            with self.assertRaises(ValueError):
+                check("sample",invalid)
+
     def test_integer_runtime_requires_paired_guest_profiles(self):
         key = "ADD_64_addsub_imm"
         test = "native_elf_cli_test"

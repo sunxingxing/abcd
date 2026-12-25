@@ -173,6 +173,9 @@ PROBES = {
     "tagged.o.le": "native_elf_cli_test",
     "tagged.o.be": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
+    "direct.o.be": "native_elf_cli_test",
+    "compare_sequence.le": "native_elf_cli_test",
+    "compare_sequence.be": "native_elf_cli_test",
     "absolute.o.le": "native_vector_execution_test",
     "fp8.o.le": "native_vector_execution_test",
     "products.o.le": "native_vector_execution_test",
@@ -374,6 +377,8 @@ def report(rows, reserved, evidence, passed):
 
 
 REFERENCE_SEQUENCES = {
+    "compare_sequence.le": "FEAT_CMPBR",
+    "compare_sequence.be": "FEAT_CMPBR",
     "half_dot.o.le": "FEAT_F16F32DOT",
     "f16mm.o.le": "FEAT_F16MM",
     "f16f32mm.o.le": "FEAT_F16F32MM",
@@ -732,6 +737,9 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             elif accessible:
                 # Ordinary EL0 transfers cannot demonstrate LSUI permissions.
                 stages["effects"] = test
+            elif sequence=="FEAT_CMPBR":
+                # Decision only. The independent integer test owns effect evidence.
+                pass
             elif sequence:
                 stages["negative"] = "native_arm64_test"
                 stages["effects"] = test
@@ -1685,6 +1693,38 @@ def check_linked_runtime(rows):
         require(modes["le"]==modes["be"] and set(modes["le"])==sites, ("linked coverage",name,modes))
 
 
+def check_compare_branch_probes(name, probes):
+    # A base-instruction comparison verifies the decision, not execution of
+    # the CMPBR word. Retain the source model and require identical sites.
+    modes = defaultdict(dict)
+    for p in probes:
+        mode = (p["byte_order"], p["oracle"])
+        site = p["probe"]
+        require(p["test"]=="native_elf_cli_test" and p["disabled"]=="requires_cmpbr"
+                and p["executions"]>=1024 and site not in modes[mode] and "runtime" not in p,
+                ("compare branch evidence",name,p))
+        if p["oracle"]=="qemu_sequence":
+            require(p.get("scope")=="equivalent_sequence" and p.get("nzcv_inputs")==16,
+                    ("compare branch flags",name,p))
+        modes[mode][site] = (p["word"],p["executions"])
+    expected = {(order,oracle) for order in ("le","be") for oracle in ("integer_model","qemu_sequence")}
+    require(set(modes)==expected, ("compare branch modes",name,set(modes)))
+    model = modes["le","integer_model"]
+    require(all(sites==model for sites in modes.values()), ("unpaired compare branches",name))
+    return set(model)
+
+
+def check_compare_branches(rows):
+    names = [name for name,row in rows.items() if row["features"]=="FEAT_CMPBR"]
+    require(len(names)==36, ("compare branch inventory",len(names)))
+    seen = set()
+    for name in names:
+        sites = check_compare_branch_probes(name,rows[name].get("probes",[]))
+        require(not seen.intersection(sites), ("duplicate compare branch sites",name))
+        seen.update(sites)
+    require(seen=={f"direct{i}" for i in range(140)}, ("compare branch sites",len(seen)))
+
+
 def check_integer_runtime(rows, evidence):
     # Calls, register branches and PC-relative operands use separate harnesses.
     # CMPBR has an integer model, not a QEMU runtime observation.
@@ -1866,6 +1906,7 @@ if __name__ == "__main__":
             check_vector_logic(rows)
             check_tagged_offsets(rows)
             check_linked_runtime(rows)
+            check_compare_branches(rows)
             check_integer_runtime(rows, evidence)
             check_memory_runtime(rows)
             check_register_execution(rows)
