@@ -102,21 +102,41 @@ std::vector<RegionSite> IndexForwardRegions(
   };
   const auto size = static_cast<std::uint32_t>(flow.Size());
   const Parents dom{dominance, size}, post{postdominance, size};
-  std::vector<RegionSite> sites(size);
+  std::vector<RegionSite> sites(size, RegionSite{UINT32_MAX});
   RegionTree tree(dom, post, sites);
   for (std::uint32_t id = 0; id < size; ++id) {
-    // A compacted run can place a parent after a child. Do not use
-    // physical order for attachment in that case.
-    if (!dominance.nodes[id].begin || !postdominance.nodes[id].begin ||
-        (id == 0 ? dom.Parent(id) != size : dom.Parent(id) >= id))
-      return {};
-    if (flow.Count(id) == 2)
-      tree.Open(id, flow.Target(id, 0) != flow.Target(id, 1));
-    tree.Attach(id);
+    if (sites[id].enclosing != UINT32_MAX) continue;
+    // A compacted run can put a child before its immediate dominator.
+    // Walk only the unattached prefix of the parent chain. Until Attach
+    // publishes the owner, its slot links back to the waiting child.
+    auto current = id, waiting = size;
+    for (;;) {
+      const auto parent = dom.Parent(current);
+      const auto stamp = dominance.nodes[current].begin;
+      if (!stamp || !postdominance.nodes[current].begin || !flow.Valid(current) ||
+          (current == 0 ? parent != size
+                        : parent >= size || dominance.nodes[parent].begin >= stamp))
+        return {};
+      if (flow.Count(current) == 2)
+        tree.Open(current, flow.Target(current, 0) != flow.Target(current, 1));
+      if (parent == size || sites[parent].enclosing != UINT32_MAX) break;
+      sites[current].enclosing = waiting;
+      waiting = current;
+      current = parent;
+    }
+    tree.Attach(current);
+    while (waiting != size) {
+      const auto child = waiting;
+      waiting = sites[child].enclosing;
+      tree.Attach(child);
+    }
   }
   for (std::uint32_t id = 0; id < size; ++id)
-    for (std::size_t e = 0; e < flow.Count(id); ++e)
-      tree.ObserveArc(id, flow.Target(id, e).value);
+    for (std::size_t e = 0; e < flow.Count(id); ++e) {
+      const auto target = flow.Target(id, e).value;
+      if (target >= size) return {};
+      tree.ObserveArc(id, target);
+    }
   if (!tree.Seal()) return {};
   return sites;
 }

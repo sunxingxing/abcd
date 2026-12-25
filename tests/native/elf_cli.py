@@ -562,6 +562,11 @@ def compare_integer_execution():
         # An exit that returns the tested value pins its entire web.
         ("add x0,x1,#1\ncbnz x0,1f\nmov x0,#3\n1: nop",
          ("result = input1 + ", "result != 0", "return result;"), ("u64 value",)),
+        # The entry jumps past a shared continuation to a physically
+        # later dominator. The jump back to the outer test is acyclic.
+        ("b 3f\n0: cbz x1,1f\nadd x0,x0,#1\ncbz x0,2f\nadd x0,x0,#2\nb 2f\n"
+         "1: sub x0,x0,#3\n2: b 4f\n3: b 0b\n4: add x0,x0,#4",
+         ("if (", "} else {", "+ 4ull;"), ("goto ", "block_", "while (")),
         # A local leave exits the enclosing loop, then executes the suffix.
         ("and x0,x0,#7\n1: cbz x0,4f\n2: tbz x0,#0,3f\ncbz x1,4f\nsub x0,x0,#1\nb 2b\n3: cbz x0,4f\nsub x0,x0,#1\nb 1b\n4: add x0,x0,#9",
          ("[&] {", "return;", "}();", "return result;"), ("goto ", "block_")),

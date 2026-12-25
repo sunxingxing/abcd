@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 
@@ -419,7 +420,62 @@ bool CheckRegions(unsigned code) {
         if (inside & (1u << j)) owners[j] = id;
     }
   }
+  // Renumber all non-entry blocks, including layouts in which a parent
+  // follows its descendants. Compare against the vertex-deletion oracle
+  // above, with the synthetic boundary mapped to itself.
+  std::array<unsigned, count + 1> ids{0, 1, 2, 3, 4, count};
+  do {
+    std::array<Block, count> moved{};
+    for (unsigned id = 0; id < count; ++id) {
+      auto& block = moved[ids[id]];
+      block = blocks[id];
+      for (unsigned i = 0; i < block.successor_count; ++i) {
+        auto& target = block.successors[i].target.value;
+        target = ids[target];
+      }
+    }
+    const ir::ControlFlow<Block> view{moved};
+    const auto index = graph::BuildDominanceIndex(view, ir::BlockId{},
+                                                  graph::DominanceMode::kBoth);
+    const auto reordered = graph::IndexForwardRegions(view, index.forward, index.reverse);
+    if (reordered.size() != count) return false;
+    const auto program = graph::RecoverAcyclic(view, index.forward, index.reverse);
+    if (!program.empty() && !Trace(view, program)) return false;
+    for (unsigned id = 0; id < count; ++id) {
+      const auto& site = reordered[ids[id]];
+      if (site.enclosing != ids[owners[id]] ||
+          site.opens_region != sites[id].opens_region)
+        return false;
+    }
+  } while (std::next_permutation(ids.begin() + 1, ids.end() - 1));
   return true;
+}
+
+bool CheckReverseChain() {
+  // The first physical child must wait for the entire descending chain.
+  constexpr unsigned count = 65536;
+  std::vector<Block> blocks(count);
+  for (unsigned id = 0; id < count; ++id) {
+    if (id == 1) continue;
+    blocks[id].successor_count = 1;
+    blocks[id].successors[0] = {{id ? id - 1 : count - 1}, ir::FlowEdgeKind::kTaken};
+  }
+  const ir::ControlFlow<Block> flow{blocks};
+  auto index = graph::BuildDominanceIndex(flow, ir::BlockId{}, graph::DominanceMode::kBoth);
+  const auto regions = [&] {
+    return graph::IndexForwardRegions(flow, index.forward, index.reverse);
+  };
+  const auto sites = regions();
+  if (sites.size() != count) return false;
+  for (const auto& site : sites)
+    if (site.enclosing != count || site.opens_region) return false;
+
+  // A mismatched view must not turn a temporary link into a region owner.
+  index.forward.nodes[2].parent = ir::BlockId{1};
+  if (!regions().empty()) return false;
+  index.forward.nodes[2].parent = ir::BlockId{3};
+  blocks[2].successors[0].target = {count};
+  return regions().empty();
 }
 
 bool CheckPredicateOwnership() {
@@ -550,6 +606,7 @@ bool CheckBoundaries() {
 }  // namespace
 
 int main() {
+  if (!CheckReverseChain()) return 6;
   if (!CheckLoops()) return 5;
   if (!CheckBoundaries() || !CheckProjection()) return 2;
   if (!CheckReplay() || !CheckPredicateOwnership()) return 4;
