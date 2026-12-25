@@ -298,9 +298,13 @@ enum class AtomicAction : std::uint8_t {
   kBFloatMaxNumber,
   kBFloatMinNumber
 };
+enum class AddressAuthentication : std::uint8_t { kNone, kDataA, kDataB };
 struct MemoryAccess {
   StructureLayout layout = StructureLayout::kNone;
   bool register_post_index : 1 = false;
+  AddressAuthentication authentication : 2 = AddressAuthentication::kNone;
+  bool Authenticated() const { return authentication != AddressAuthentication::kNone; }
+  bool DirectStack() const { return stack && !Authenticated(); }
   ir::WriteCheck write_check : 2 = ir::WriteCheck::kNone;
   // For kAtomic, left is the address, right the new input, and dst receives
   // the old value unless discarded. Compare-exchange also reads dst.
@@ -364,7 +368,7 @@ struct Operation {
   // width, base or stack slot of its own.
   ir::MemoryEffect DirectMemory() const {
     ir::MemoryEffect effect{};
-    const auto storage = memory.stack ? ir::Storage::kStack : ir::Storage::kAny;
+    const auto storage = memory.DirectStack() ? ir::Storage::kStack : ir::Storage::kAny;
     if (ReadsMemory()) effect.reads = storage;
     if (WritesMemory()) effect.writes = storage;
     if (!effect.Accesses()) return effect;
@@ -380,6 +384,7 @@ struct Operation {
         memory.combined_pair && op == Op::kStore && displacement < 0;
     effect.exclusive = memory.exclusive;
     effect.unprivileged_request = memory.unprivileged_request;
+    effect.authenticated_address = memory.Authenticated();
     effect.write_check = memory.write_check;
     effect.atomic_update = op == Op::kAtomic;
     effect.conditional =
@@ -476,9 +481,12 @@ struct Operation {
     return (!Prefetch() && (memory.stack || indirect) && memory.Indexed()) ||
            (AdjustsStack() && StackRegisterOffset());
   }
+  // Only a direct base can establish frame and input-relative addresses.
+  // An authenticated load reads left, but the access uses a transformed value.
   bool ReadsAddressBase() const {
-    return op == Op::kSetStack || (AccessesMemory() && !Bulk() && !memory.stack &&
-                                   memory.mode != AddressMode::kLiteral);
+    return op == Op::kSetStack ||
+           (AccessesMemory() && !Bulk() && !memory.stack &&
+            !memory.Authenticated() && memory.mode != AddressMode::kLiteral);
   }
   // The CRC seed and result are 32-bit even when the data operand
   // consumes a full 64-bit register. Subword data uses a 32-bit container.

@@ -69,6 +69,7 @@ struct MemoryEffect {
   // Direction within one request. It does not imply multiple fault sites.
   bool highest_address_first : 1 = false;
   WriteCheck write_check : 2 = WriteCheck::kNone;
+  bool authenticated_address : 1 = false;
   BulkTransfer bulk{};
 
   constexpr bool Reads() const { return reads != Storage::kNone; }

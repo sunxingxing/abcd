@@ -317,8 +317,10 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // A byte offset alone cannot prove restoration of the caller's SP tag.
   if (op.destination_stack) return "unproven_stack_tag";
   StackAccess location{state.offset};
-  bool stack_access = access.stack;
-  if (access.stack || op.AdjustsStack()) {
+  if (access.stack && access.Authenticated() && access.Writeback())
+    return "unproven_authenticated_stack";
+  bool stack_access = access.DirectStack();
+  if (stack_access || op.AdjustsStack()) {
     if (op.op == Op::kSetStack && !frame_base) return "unproven_stack_base";
     const auto base = op.op == Op::kSetStack
                           ? std::bit_cast<Offset>(*frame_base)

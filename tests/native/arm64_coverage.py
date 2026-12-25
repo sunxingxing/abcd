@@ -121,6 +121,8 @@ PROBES = {
     "calls2.le": "native_call_execution_test",
     "pc.le": "native_call_execution_test",
     "pointer.o.le": "native_call_execution_test",
+    "auth_load.o.le": "native_memory_execution_test",
+    "auth_load.o.be": "native_memory_execution_test",
     "integer.o.le": "native_elf_cli_test",
     "tagged.o.le": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
@@ -326,7 +328,7 @@ def link_probes(rows, patterns, directory):
             ordered_pair = obj in ("lscp.o.le", "lscp.o.be")
             bulk = obj == "bulk.o.le"
             checked = obj in ("checked.o.le", "checked.o.be")
-            pointer = obj == "pointer.o.le"
+            pointer = obj in ("pointer.o.le", "auth_load.o.le", "auth_load.o.be")
             callback = (pointer or checked or bulk or floating_atomic or ordered_pair or
                         obj in ("lsui.o.le", "lsui.o.be"))
             sequence = REFERENCE_SEQUENCES.get(obj)
@@ -550,6 +552,27 @@ def check_floating_atomics(rows):
         require(len(modes["le"]) == 2 and sorted(modes["le"]) == sorted(modes["be"]) and
                 {(word >> 16 & 31, word & 31) for word in modes["le"]} == {(1, dest), (31, 31)},
                 ("LSFE register and byte order coverage", name, modes))
+
+
+def check_authenticated_loads(rows):
+    expected = {k for k in rows if k.endswith("_ldst_pac")}
+    require(len(expected) == 4, ("authenticated load inventory", expected))
+    for name in expected:
+        row = rows[name]
+        require(row["features"] == "FEAT_PAuth", name)
+        writeback = "_64W_" in name
+        fields = {(0,1,d) for d in (512,1023,0,1,511)} | {(31,1,1)}
+        if not writeback:
+            fields.update(((1,1,1023),(0,31,1)))
+        modes = defaultdict(set)
+        for p in row.get("probes", []):
+            word = p["word"]
+            require(p["test"] == "native_memory_execution_test" and p["oracle"] == "callback"
+                    and p["disabled"] == "requires_pauth" and p["executions"] == 2
+                    and bool(word & 0x800) == writeback, ("authenticated load probe", name, p))
+            imm = ((word >> 13) & 512) | ((word >> 12) & 511)
+            modes[p["byte_order"]].add((word & 31, (word >> 5) & 31, imm))
+        require(modes["le"] == fields == modes["be"], ("authenticated load operands", name, modes))
 
 
 def check_pointer_registers(rows):
@@ -812,6 +835,7 @@ if __name__ == "__main__":
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
+            check_authenticated_loads(rows)
             check_pointer_registers(rows)
             check_checked_atomics(rows)
             check_bulk_transfers(rows)

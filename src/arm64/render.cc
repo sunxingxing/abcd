@@ -986,11 +986,31 @@ string AddressExpression(unsigned input, const artifact::AddressIndex& term) {
   return address + (term.Subtract() ? " - " : " + ") + index;
 }
 
+// Authentication, SP checks, target address arithmetic and the load form
+// one fault boundary. Only the runtime knows the effective writeback address.
+string AuthenticatedLoad(const Operation& op, artifact::ByteOrder order) {
+  const auto& access = op.memory;
+  const string base = access.stack ? "s.sp" : Reg(op.left, 64);
+  const bool discard = op.dst == kRegisters.zero;
+  string call = access.authentication == native::AddressAuthentication::kDataA
+                    ? "s.load_authenticated_a" : "s.load_authenticated_b";
+  call += order == artifact::ByteOrder::kLittle ? "_le" : "_be";
+  call += "<64>(" + base + ", " + to_string(op.displacement);
+  call += access.stack ? ", true" : ", false";
+  call += access.Writeback() ? ", true)" : ", false)";
+  if (!access.Writeback() && discard) return call + ";";
+  string result = "{\n    const auto loaded = " + call + ";";
+  if (!discard) result += "\n    " + Reg(op.dst, 64) + " = loaded.value;";
+  if (access.Writeback()) result += "\n    " + base + " = loaded.address;";
+  return result + "\n  }";
+}
+
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
                        const native::ControlLayout& plan,
                        const native::AddressUse* use) {
   const auto& access = op.memory;
+  if (access.Authenticated()) return AuthenticatedLoad(op, order);
   const auto input = use ? use->input : op.left;
   const auto inputs = plan.addresses.Registers();
   const bool named = inputs && op.AccessesMemory() && op.ReadsAddressBase() &&

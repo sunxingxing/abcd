@@ -28,6 +28,41 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void TestAuthenticatedLoads() {
+  const auto decode = *arm64::SelectDecoder("arm64+pauth");
+  using native::AddressAuthentication;
+  for (unsigned key = 0; key < 2; ++key) {
+    for (unsigned update = 0; update < 2; ++update) {
+      const auto code = 0xf8200400u | (key << 23) | (update << 11);
+      for (unsigned imm = 0; imm < 1024; ++imm) {
+        const auto word = code | ((imm >> 9) << 22) | ((imm & 511) << 12) | 32;
+        CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_pauth");
+        const auto op = std::get<native::Operation>(decode(word, 0));
+        CHECK(op.op == Op::kLoad && op.left == 1 && !op.dst && op.bits == 64);
+        CHECK(op.displacement == (int(imm) - (imm >= 512 ? 1024 : 0)) * 8);
+        CHECK(op.memory.authentication == (key ? AddressAuthentication::kDataB
+                                               : AddressAuthentication::kDataA));
+        CHECK(op.memory.Writeback() == bool(update) && !op.ReadsAddressBase());
+        const auto effects = native::ProjectEffects(op);
+        CHECK(effects.abrupt == ir::Completion::kMayFault && effects.Observable());
+        CHECK(effects.FaultAt(0) && effects.FaultAt(0)->bytes == 8 && !effects.FaultAt(1));
+        for (const auto phase : {effects.Normal(), effects.BeforeAbrupt()}) {
+          CHECK(phase.memory.authenticated_address && phase.memory.reads == ir::Storage::kAny);
+          CHECK(!phase.memory.Writes() && !phase.memory.atomic_update);
+        }
+      }
+      const auto sp = std::get<native::Operation>(decode(code | 1023, 0));
+      CHECK(sp.memory.stack && !sp.memory.DirectStack() && sp.dst == 31);
+      CHECK(sp.DirectMemory().reads == ir::Storage::kAny);
+      const auto alias = decode(code, 0);
+      if (update)
+        CHECK(std::get<native::Failure>(alias).reason == "overlapping_writeback");
+      else
+        CHECK(std::holds_alternative<native::Operation>(alias));
+    }
+  }
+}
+
 void TestPointerRegisters() {
   const auto base = *arm64::SelectDecoder("arm64+pauth");
   const auto extended = *arm64::SelectDecoder("arm64+pauth-lr");
@@ -2436,6 +2471,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestAuthenticatedLoads();
   TestPointerRegisters();
   TestCheckedAtomics();
   TestBulkTransfers();
