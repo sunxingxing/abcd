@@ -37,13 +37,13 @@ using u64=std::uint64_t;
 struct RegisterState {
     u64 sp=0x100000010ULL, x0=1;
     unsigned x=0, trace=0, calls=0;
-    bool mode_read=false;
+    bool mode_read=false,plain=false;
     ReturnKey expected_key{};
     bool bit(unsigned i) const {return (x & (1u<<i))!=0;}
     void event(unsigned id) {trace=trace*10+id;}
     [[noreturn]] void UndefinedReturn() {event(1); throw 1;}
     [[noreturn]] void TrapReturnToEL2(unsigned syndrome) {
-        if(syndrome!=(expected_key==ReturnKey::kA?2u:3u)) std::abort();
+        if(syndrome!=(plain?0u:expected_key==ReturnKey::kA?2u:3u)) std::abort();
         event(2); throw 2;
     }
     unsigned SavedReturnMode() {
@@ -60,32 +60,34 @@ struct RegisterState {
     }
     u64 SavedReturnState() {event(5); return 0x80000000ULL+x;}
     [[noreturn]] void RestoreException(u64 target,u64 state) {
-        if(target!=0x13579bdf00ULL || state!=0x80000000ULL+x) std::abort();
+        if(target!=(plain?0xfedcba9876543210ULL:0x13579bdf00ULL) || state!=0x80000000ULL+x) std::abort();
         event(6); throw 4;
     }
     template<ReturnKey key> void transfer(u64 modifier) {
         if(++calls!=1 || key!=expected_key || modifier!=sp) std::abort();
         AccessContext access{ExceptionLevel(x&3),std::uint8_t(bit(7)),false,false,false};
         ExceptionReturnControls controls{bit(2),bit(3),bit(4),bit(5),bit(6),bit(8),bit(9)};
+        if(plain) PlainExceptionReturn(*this,access,controls);
         AuthenticatedExceptionReturn<key>(*this,modifier,access,controls);
     }
+    void exception_return(){if(!plain) std::abort(); transfer<ReturnKey::kA>(sp);}
     void exception_return_authenticated_a(u64 m){transfer<ReturnKey::kA>(m);}
     void exception_return_authenticated_b(u64 m){transfer<ReturnKey::kB>(m);}
 };
 
-void verify(void (*run)(RegisterState&),ReturnKey key) {
+void verify(void (*run)(RegisterState&),ReturnKey key,bool plain=false) {
     constexpr unsigned traces[]={0,1,2,34,3456};
-    for(unsigned x=0;x<4096;++x) {
+    for(unsigned x=0;x<(plain?2048u:4096u);++x) {
         int wanted=std::getchar();
         if(wanted<0) std::abort();
         RegisterState s;
-        s.expected_key=key; s.x=x; s.x0=0;
+        s.plain=plain; s.expected_key=key; s.x=x; s.x0=0;
         run(s);
         if(s.calls || s.trace || s.mode_read) std::abort();
         s.x0=1;
         try {run(s); std::abort();}
         catch(int result) {
-            if(result!=(wanted&15) || s.calls!=1 || s.trace!=traces[result] ||
+            if(result!=(wanted&15) || s.calls!=1 || s.trace!=(plain && result==4?356:traces[result]) ||
                s.mode_read!=bool(wanted&16) || s.sp!=0x100000010ULL) std::abort();
         }
     }
@@ -93,16 +95,19 @@ void verify(void (*run)(RegisterState&),ReturnKey key) {
 """
 
 
-def verify(compiler, rows):
+def verify(compiler, rows, plain=False):
     code = HOST
+    folder = "controls-on" if plain else "eret-on"
     for row in rows:
-        code += (cli.root/"eret-on"/row["source"]).read_text()+"\n"
+        code += (cli.root/folder/row["source"]).read_text()+"\n"
     code += "int main(){\n"
-    for row,key in zip(rows,"AB"):
-        code += f"verify({row['id']},ReturnKey::k{key});\n"
+    keys = "A" if plain else "AB"
+    assert len(rows)==len(keys)
+    for row,key in zip(rows,keys):
+        code += f"verify({row['id']},ReturnKey::k{key},{str(plain).lower()});\n"
     (cli.root/"return_model.cc").write_text(code+"}\n")
     cli.call("ccache",compiler,"-std=c++20","-I",str(Path(__file__).resolve().parents[2]/"include"),
              "-c","return_model.cc","-o","return_model.o")
     cli.call(compiler,"return_model.o","-o","return_model")
     subprocess.run(["./return_model"],cwd=cli.root,
-                   input=bytes(expected(x) for x in range(4096))*2,check=True)
+                   input=bytes(expected(x) for x in range(2048 if plain else 4096))*len(keys),check=True)

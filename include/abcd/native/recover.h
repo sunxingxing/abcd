@@ -79,7 +79,7 @@ struct FunctionBase {
 using CodeBase =
     std::variant<std::monostate, artifact::VirtualAddress, FunctionBase>;
 std::optional<Failure> DecodeFlow(
-    artifact::Bytes code, Decoder decode, Flow& flow, CodeBase base = {},
+    artifact::Bytes code, const Decoder& decode, Flow& flow, CodeBase base = {},
     std::span<const artifact::DirectCallFixup> fixups = {},
     std::span<const artifact::DataRange> embedded_data = {});
 
@@ -101,7 +101,7 @@ std::optional<Failure> ProveRegisterTargets(FlowStorage<Graph>& flow,
 // Extend only the newly reachable portion. Existing instruction slots never
 // move. Record splits so the original fallthrough is not lost at a new join.
 template <bool StopAtCall = false, class Graph>
-std::optional<Failure> ExtendFlow(artifact::Bytes code, Decoder decode,
+std::optional<Failure> ExtendFlow(artifact::Bytes code, const Decoder& decode,
                                   FlowStorage<Graph>& flow,
                                   const CodeBase& base, std::size_t first,
                                   std::vector<std::size_t>* splits);

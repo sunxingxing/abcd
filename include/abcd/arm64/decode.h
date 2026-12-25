@@ -62,6 +62,14 @@ struct Features {
   bool sm3 = false;
   bool sm4 = false;
   bool sha3 = false;
+  bool wfxt = false;
+  bool xs = false;
+  bool bti = false;
+  bool clrbhb = false;
+  bool ras = false;
+  bool spe = false;
+  bool trf = false;
+  bool cmh = false;
   bool lscp = false;
   bool mops = false;
   bool translation_hardening = false;

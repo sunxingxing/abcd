@@ -525,6 +525,27 @@ class Coverage(unittest.TestCase):
         probes += [dict(p,oracle="integer_model",scope="dual_modifier_control",executions=count)
                    for p in probes]
 
+    def test_system_controls(self):
+        import system_controls
+        rows = {}
+        for word,_,_,gate in system_controls.forms():
+            name = max((n for n,(base,g) in matrix.SYSTEM_CONTROLS.items()
+                        if gate==g and base<=word),key=lambda n:matrix.SYSTEM_CONTROLS[n][0])
+            probes = rows.setdefault(name,dict(group="system",probes=[]))["probes"]
+            probe = dict(word=word,test="native_call_execution_test",byte_order="le",
+                         oracle="callback",scope="host_callback",executions=2,
+                         disabled="requires_"+gate if gate else None)
+            probes.append(probe)
+            if name=="ERET_64E_branch_reg":
+                probes.append(dict(probe,oracle="integer_model",scope="exception_return_routing",
+                                   executions=2048))
+        matrix.check_system_controls(rows)
+        for name in ("ERET_64E_branch_reg","BTI_HB_hints","DSB_BOn_barriers","WFE_HI_hints"):
+            probe = rows[name]["probes"][-1]
+            for change in (dict(word=0),dict(executions=1),dict(oracle="qemu")):
+                with patch.dict(probe,change), self.assertRaises(ValueError):
+                    matrix.check_system_controls(rows)
+
     def test_register_link_sites(self):
         rows = {}
         for key in "AB":

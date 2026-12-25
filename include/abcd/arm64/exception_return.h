@@ -36,19 +36,33 @@ struct ExceptionReturnControls {
 
 // The provider owns authentication, saved state, exception delivery and
 // the final transfer. None of the terminal paths may resume this function.
+template <class State, class Resolve>
+[[noreturn]] void RouteExceptionReturn(State& state, AccessContext access,
+                                       ExceptionReturnControls controls,
+                                       unsigned syndrome, Resolve resolve) {
+  if (access.level == ExceptionLevel::kEL0) {
+    state.UndefinedReturn();
+  } else if (controls.TrapsToEL2(access, [&] { return state.SavedReturnMode(); })) {
+    state.TrapReturnToEL2(syndrome);
+  } else {
+    const auto target = resolve(state.ExceptionLink());
+    state.RestoreException(target, state.SavedReturnState());
+  }
+  std::terminate();
+}
+
+template <class State>
+[[noreturn]] void PlainExceptionReturn(State& state, AccessContext access,
+                                       ExceptionReturnControls controls) {
+  RouteExceptionReturn(state, access, controls, 0u, [](auto link) { return link; });
+}
+
 template <ReturnKey Key, class State>
 [[noreturn]] void AuthenticatedExceptionReturn(State& state, std::uint64_t stack,
                                               AccessContext access,
                                               ExceptionReturnControls controls) {
-  if (access.level == ExceptionLevel::kEL0) {
-    state.UndefinedReturn();
-  } else if (controls.TrapsToEL2(access, [&] { return state.SavedReturnMode(); })) {
-    state.TrapReturnToEL2(Key == ReturnKey::kA ? 2u : 3u);
-  } else {
-    const auto target = state.AuthenticateExceptionLink(Key, state.ExceptionLink(), stack);
-    state.RestoreException(target, state.SavedReturnState());
-  }
-  std::terminate();
+  RouteExceptionReturn(state, access, controls, Key == ReturnKey::kA ? 2u : 3u,
+                       [&](auto link) { return state.AuthenticateExceptionLink(Key, link, stack); });
 }
 
 }  // namespace abcd::arm64

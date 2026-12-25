@@ -2173,6 +2173,30 @@ void TestDiscardedResults() {
 }
 
 void TestDecoder() {
+  const auto system = *arm64::SelectDecoder(
+      "arm64+wfxt+xs+bti+clrbhb+ras+spe+trf+cmh+pcdphint+gcs");
+  CHECK(!arm64::SelectDecoder("arm64+cmh+wfxt+cmh"));
+  CHECK(!arm64::SelectDecoder("arm64+ls64-accdata+ls64"));
+  for (unsigned rt = 0; rt < 32; ++rt) {
+    for (auto word : {0xd5031000u | rt, 0xd5031020u | rt}) {
+      CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_wfxt");
+      const auto wait = std::get<native::Operation>(system(word, 0));
+      CHECK(wait.Waits() && wait.left == rt && wait.dst == 31 && !wait.left_stack);
+    }
+  }
+  for (auto word : {0xd69f03e0u, 0xd6bf03e0u}) {
+    const auto transfer = std::get<native::Operation>(system(word, 0));
+    CHECK(!transfer.right_stack && !transfer.PlainReturn());
+    CHECK(native::LocalPath(transfer.op) == ir::NormalPath::kTerminal);
+    for (unsigned bit = 0; bit < 10; ++bit)
+      CHECK(std::holds_alternative<native::Failure>(system(word ^ (1u << bit), 0)));
+  }
+  for (unsigned option = 0; option < 4; ++option) {
+    const auto barrier = std::get<native::Operation>(system(0xd503323fu | option << 10, 0));
+    CHECK(barrier.op == Op::kDataSyncBarrierNonXS && barrier.value == option);
+    const auto landing = std::get<native::Operation>(system(0xd503241fu | option << 6, 0));
+    CHECK(landing.op == Op::kBranchTargetIdentification && landing.value == option);
+  }
   const auto barriers = *arm64::SelectDecoder("arm64+sb");
   for (const auto decode : {*arm64::SelectDecoder("arm64"), barriers}) {
     for (auto [hint, expected] : {std::pair{0u, Op::kNop},
@@ -2186,8 +2210,11 @@ void TestDecoder() {
       CHECK(std::holds_alternative<native::Failure>(decode(word ^ 1, 0)));
     }
     // Waiting may block or trap. Never treat it as sending an event.
-    for (auto word : {0xd503205fu, 0xd503207fu})
-      CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
+    for (auto word : {0xd503205fu, 0xd503207fu}) {
+      const auto wait = std::get<native::Operation>(decode(word, 0));
+      CHECK(wait.Waits() && !wait.ExecutionHint() && wait.PreservesRegisterFile());
+      CHECK(std::holds_alternative<native::Failure>(decode(word ^ 1, 0)));
+    }
     for (unsigned hint : {6u, 20u}) {
       const auto word = 0xd503201fu | (hint << 5);
       const auto op = std::get<native::Operation>(decode(word, 0));

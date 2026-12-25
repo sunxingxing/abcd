@@ -990,7 +990,39 @@ string ProgramAddress(const Operation& op, std::size_t offset) {
   return Adjusted(address, op.displacement);
 }
 
-string BarrierStatement(const Operation& op) {
+string SystemStatement(const Operation& op) {
+  switch (op.op) {
+    case Op::kWaitEvent:
+      return "s.wait_for_event();";
+    case Op::kWaitInterrupt:
+      return "s.wait_for_interrupt();";
+    case Op::kWaitEventTimed:
+      return "s.wait_for_event_until(" + Reg(op.left, 64) + ");";
+    case Op::kWaitInterruptTimed:
+      return "s.wait_for_interrupt_until(" + Reg(op.left, 64) + ");";
+    case Op::kBranchTargetIdentification:
+      return "s.branch_target_identification(" + to_string(op.value) + ");";
+    case Op::kClearBranchHistory:
+      return "s.clear_branch_history();";
+    case Op::kSharedUpdateHint:
+      return "s.shared_update_hint(" + to_string(op.value) + ");";
+    case Op::kStorePriorityHint:
+      return "s.store_priority_hint();";
+    case Op::kStoreSharedHint:
+      return "s.store_shared_hint(" + to_string(op.value) + ");";
+    case Op::kErrorSyncBarrier:
+      return "s.error_sync_barrier();";
+    case Op::kGuardedStackBarrier:
+      return "s.guarded_stack_barrier();";
+    case Op::kProfileSyncBarrier:
+      return "s.profile_sync_barrier();";
+    case Op::kTraceSyncBarrier:
+      return "s.trace_sync_barrier();";
+    case Op::kDataSyncBarrierNonXS:
+      return "s.data_sync_barrier_non_xs(" + to_string(op.value) + ");";
+    default:
+      break;
+  }
   if (op.op == Op::kConsumptionOfSpeculativeDataBarrier)
     return "s.consumption_of_speculative_data_barrier();";
   if (op.op == Op::kDataGatheringHint) return "s.data_gathering_hint();";
@@ -1824,7 +1856,15 @@ native::Result Render(const native::StructuredFunction& function) {
            "  throw;\n");
       continue;
     }
+    if (o.op == Op::kDebugRestore) {
+      emit("  return s.debug_restore_undefined();\n");
+      continue;
+    }
     if (o.op == Op::kExceptionReturn) {
+      if (!o.right_stack) {
+        emit("  return s.exception_return();\n");
+        continue;
+      }
       emit(o.pointer_action == native::PointerAction::kAuthenticateCodeB
                ? "  return s.exception_return_authenticated_b(s.sp);\n"
                : "  return s.exception_return_authenticated_a(s.sp);\n");
@@ -1853,8 +1893,8 @@ native::Result Render(const native::StructuredFunction& function) {
                                     : "  s.send_local_event();\n");
       continue;
     }
-    if (o.Barrier()) {
-      emit("  " + BarrierStatement(o) + "\n");
+    if (o.Barrier() || o.SystemHint() || o.Waits()) {
+      emit("  " + SystemStatement(o) + "\n");
       continue;
     }
     if (o.op == Op::kClearExclusive) {

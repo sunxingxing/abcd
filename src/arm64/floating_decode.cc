@@ -121,7 +121,7 @@ using FloatingTable = EncodingTable<kFloatingMask, kFloatingBits, FloatingIndex,
                                     kFloatingPatterns>;
 }  // namespace
 native::Decoded DecodeFloatingGroup(std::uint32_t w, std::size_t pc,
-                                    Features features) {
+                                    const Features& features) {
   if (const auto id = TransformTable::Classify(w); id != TransformId::kInvalid)
     return DecodeTransform(id, w, pc, features);
   const auto form = FloatingTable::Classify(w);

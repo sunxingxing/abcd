@@ -4,6 +4,7 @@
 #pragma once
 #include <bit>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -49,6 +50,21 @@ enum class Op {
   kYieldHint,
   kSendEvent,
   kSendLocalEvent,
+  kWaitEvent,
+  kWaitInterrupt,
+  kWaitEventTimed,
+  kWaitInterruptTimed,
+  kBranchTargetIdentification,
+  kClearBranchHistory,
+  kSharedUpdateHint,
+  kStorePriorityHint,
+  kStoreSharedHint,
+  kErrorSyncBarrier,
+  kGuardedStackBarrier,
+  kProfileSyncBarrier,
+  kTraceSyncBarrier,
+  kDataSyncBarrierNonXS,
+  kDebugRestore,
   kAdjustStack,
   kSetStack,
   kStackAddress,
@@ -365,7 +381,10 @@ struct MemoryAccess {
   }
 };
 constexpr bool SynchronousTrap(Op op) {
-  return op == Op::kUndefinedInstruction || op == Op::kSoftwareBreakpoint;
+  // This execution view models fetched ELF code, never instructions
+  // injected by a debugger while the processing element is halted.
+  return op == Op::kUndefinedInstruction || op == Op::kSoftwareBreakpoint ||
+         op == Op::kDebugRestore;
 }
 
 struct Operation {
@@ -377,12 +396,24 @@ struct Operation {
     return op == Op::kYieldHint || op == Op::kSendEvent ||
            op == Op::kSendLocalEvent;
   }
+  bool Waits() const {
+    return op == Op::kWaitEvent || op == Op::kWaitInterrupt ||
+           op == Op::kWaitEventTimed || op == Op::kWaitInterruptTimed;
+  }
+  bool SystemHint() const {
+    return op == Op::kBranchTargetIdentification || op == Op::kClearBranchHistory ||
+           op == Op::kSharedUpdateHint || op == Op::kStorePriorityHint ||
+           op == Op::kStoreSharedHint;
+  }
   bool OrderedHint() const {
     return op == Op::kConsumptionOfSpeculativeDataBarrier ||
            op == Op::kDataGatheringHint;
   }
   bool Barrier() const {
     return op == Op::kDataMemoryBarrier || op == Op::kDataSyncBarrier ||
+           op == Op::kDataSyncBarrierNonXS || op == Op::kErrorSyncBarrier ||
+           op == Op::kGuardedStackBarrier || op == Op::kProfileSyncBarrier ||
+           op == Op::kTraceSyncBarrier ||
            op == Op::kInstructionSyncBarrier || op == Op::kSpeculationBarrier ||
            OrderedHint();
   }
@@ -390,6 +421,7 @@ struct Operation {
   // exclusive monitor and hint effects are still observable.
   bool PreservesRegisterFile() const {
     return op == Op::kNop || Prefetch() || Barrier() || ExecutionHint() ||
+           Waits() || SystemHint() ||
            op == Op::kClearExclusive || SynchronousTrap(op);
   }
   // Direct operands only. A call may touch memory but has no transfer
@@ -680,7 +712,13 @@ struct NativePhase {
   // Tail calls and resume are terminal transfers with non-local effects.
   bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
-    if (op.op == Op::kExceptionReturn) return ir::Completion::kMayFault;
+    if (op.op == Op::kExceptionReturn ||
+        op.Waits() || op.op == Op::kErrorSyncBarrier ||
+        op.op == Op::kProfileSyncBarrier || op.op == Op::kTraceSyncBarrier ||
+        op.op == Op::kBranchTargetIdentification)
+      return ir::Completion::kMayFault;
+    if (op.SystemHint() || op.op == Op::kGuardedStackBarrier)
+      return ir::Completion::kImpossible;
     if (SynchronousTrap(op.op)) return ir::Completion::kAlwaysFault;
     // Key access can trap independently of whether authentication succeeds.
     if (op.AccessesMemory() || op.TransformsLink() || op.UsesPointerKey() ||
@@ -765,6 +803,7 @@ struct NativePhase {
     } else {
       phase.other = op.Bulk() ||
                     (!abrupt && (LocalControl() || op.ExecutionHint() ||
+                                 op.Waits() || op.SystemHint() ||
                                  op.op == Op::kExceptionReturn ||
                                  op.op == Op::kPointerTransform ||
                                  op.destination_stack || op.op == Op::kRandomTag ||
@@ -791,14 +830,9 @@ using artifact::Failure;
 using artifact::Result;
 using artifact::Source;
 using Decoded = std::variant<Operation, Failure>;
-// Target-specific feature bits are opaque to the generic control-flow layer.
-struct Decoder {
-  Decoded (*invoke)(std::uint32_t, std::size_t, std::uint64_t);
-  std::uint64_t features;
-  Decoded operator()(std::uint32_t word, std::size_t at) const {
-    return invoke(word, at, features);
-  }
-};
+// Bind the immutable target profile once. Instruction and graph walkers
+// borrow the callable, so they never rebuild or copy its captured state.
+using Decoder = std::function<Decoded(std::uint32_t, std::size_t)>;
 struct ScalarConvention {
   std::uint32_t inputs;
   unsigned result;
@@ -841,5 +875,5 @@ struct Target {
   Result (*render)(const StructuredFunction&);
   artifact::ByteOrder data_order = artifact::ByteOrder::kLittle;
 };
-Decoded DecodeWord(artifact::Bytes code, std::size_t offset, Decoder decode);
+Decoded DecodeWord(artifact::Bytes code, std::size_t offset, const Decoder& decode);
 }  // namespace abcd::native
