@@ -1005,6 +1005,38 @@ string AuthenticatedLoad(const Operation& op, artifact::ByteOrder order) {
   return result + "\n  }";
 }
 
+// The runtime owns address translation, tag state and partial faults.
+// Pass the old operands together and commit writeback only on success.
+string TagStatement(const Operation& op, artifact::ByteOrder order,
+                    const string& base, const string& destination) {
+  const auto& access = op.memory;
+  const string stack = access.stack ? ", true" : ", false";
+  const string data = Reg(op.dst, 64);
+  const string assign = op.dst == kRegisters.zero ? "(void)" : data + " = ";
+  if (op.op == Op::kLoadTagBlock)
+    return assign + "s.load_tag_block(" + base + stack + ");";
+  if (op.DynamicTagBlock()) {
+    const string method = op.op == Op::kStoreZeroTagBlock
+                              ? "s.zero_tag_block" : "s.store_tag_block";
+    return method + "(" + base + stack + ", " + data + ");";
+  }
+  const string address = base + stack + ", " + to_string(op.displacement);
+  if (op.op == Op::kLoadTag)
+    return assign + "s.load_tag(" + address + ", " + data + ");";
+  string call = access.Writeback() ? destination + " = " : "(void)";
+  const bool pair = op.op == Op::kStoreTaggedPair;
+  if (pair)
+    call += order == artifact::ByteOrder::kLittle ? "s.store_tagged_pair_le"
+                                                  : "s.store_tagged_pair_be";
+  else
+    call += op.op == Op::kStoreZeroTag ? "s.zero_granules" : "s.store_tags";
+  call += "(" + address;
+  call += access.mode == native::AddressMode::kPostIndex ? ", true, " : ", false, ";
+  if (pair) return call + data + ", " + Reg(access.second, 64) + ");";
+  call += op.dst == kRegisters.zero ? "s.sp" : data;
+  return call + (access.two_granules ? ", 2);" : ", 1);");
+}
+
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
                        const native::ControlLayout& plan,
@@ -1028,6 +1060,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                         ? Adjusted(origin, std::bit_cast<std::int64_t>(displacement))
                         : std::move(origin);
   auto writeback = [&] { return named ? Reg(op.left, 64) : base; };
+  if (op.TagLoad() || op.TagStore())
+    return TagStatement(op, order, base, writeback());
   const bool literal = access.mode == native::AddressMode::kLiteral;
   auto adjusted =
       literal ? ProgramAddress(op, offset)
@@ -1816,6 +1850,12 @@ native::Result Render(const native::StructuredFunction& function) {
         emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       else if (o.dst != kRegisters.zero)
         emit("  " + Reg(o.dst, 64) + " = " + value + ";\n");
+      continue;
+    }
+    if (o.op == Op::kRandomTag) {
+      const string source = o.left_stack ? "s.sp" : Reg(o.left, 64);
+      const string dest = o.destination_stack ? "s.sp" : Reg(o.dst, 64);
+      emit("  " + dest + " = s.random_tag(" + source + ", " + Reg(o.right, 64) + ");\n");
       continue;
     }
     if (o.op == Op::kPointerTransform) {

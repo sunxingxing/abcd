@@ -39,6 +39,7 @@ consteval auto RegisterTable() {
   };
   define(kBinary, 2, Op::kUDiv, Op::kUDiv);
   define(kBinary, 3, Op::kSDiv, Op::kSDiv);
+  define(kBinary, 4, Op::kNop, Op::kRandomTag, kMemoryTagging);
   define(kBinary, 5, Op::kNop, Op::kSetIndexedBit, kMemoryTagging);
   define(kBinary, 8, Op::kLsl, Op::kLsl);
   define(kBinary, 9, Op::kLsr, Op::kLsr);
@@ -152,6 +153,11 @@ native::Decoded DecodeRegisterData(unsigned word, Operation op, std::size_t pc,
     return native::Failure{pc, unary ? "reserved_reverse" : "unknown_encoding"};
   if (form.feature == Requirement::kMemoryTagging) {
     if (!features.memory_tagging) return native::Failure{pc, "requires_mte"};
+    if (op.op == Op::kRandomTag) {
+      op.left_stack = op.left == kRegisters.zero;
+      op.destination_stack = op.dst == kRegisters.zero;
+      return op;
+    }
     // GMI selects a mask bit using the allocation tag. Only Rn can be SP.
     op.left_stack = op.left == kRegisters.zero;
     op.field = {56, 0, 4};
@@ -860,7 +866,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kTranslationHardening = 1ull << 37,
     kDescriptor128 = 1ull << 38,
     kPointerAuthentication = 1ull << 39,
-    kPointerAuthenticationLR = 1ull << 40
+    kPointerAuthenticationLR = 1ull << 40,
+    kMemoryTagging2 = 1ull << 41
   };
   struct Extension {
     std::string_view name;
@@ -899,6 +906,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"pmull", kPolynomialMultiply64},
                                       {"rprfm", kRangePrefetch},
                                       {"mte", kMemoryTagging},
+                                      {"mte2", kMemoryTagging | kMemoryTagging2},
                                       {"sha3", kSha3},
                                       {"lscp", kLscp},
                                       {"mops", kMops},
@@ -957,6 +965,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .range_prefetch = bool(bits & kRangePrefetch),
              .prefetch_intent_read = bool(bits & kPrefetchIntentRead),
              .memory_tagging = bool(bits & kMemoryTagging),
+             .memory_tagging2 = bool(bits & kMemoryTagging2),
              .sha3 = bool(bits & kSha3),
              .lscp = bool(bits & kLscp),
              .mops = bool(bits & kMops),

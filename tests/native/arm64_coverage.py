@@ -125,6 +125,8 @@ PROBES = {
     "site_link.o.le": "native_call_execution_test",
     "eret.o.le": "native_call_execution_test",
     "modifier.o.le": "native_call_execution_test",
+    "tags.o.le": "native_memory_execution_test",
+    "tags.o.be": "native_memory_execution_test",
     "auth_load.o.le": "native_memory_execution_test",
     "auth_load.o.be": "native_memory_execution_test",
     "integer.o.le": "native_elf_cli_test",
@@ -335,7 +337,8 @@ def link_probes(rows, patterns, directory):
             pointer = obj in ("pointer.o.le", "auth_load.o.le", "auth_load.o.be",
                               "stack_link.o.le", "site_link.o.le", "modifier.o.le",
                               "eret.o.le")
-            callback = (pointer or checked or bulk or floating_atomic or ordered_pair or
+            tags = obj in ("tags.o.le", "tags.o.be")
+            callback = (tags or pointer or checked or bulk or floating_atomic or ordered_pair or
                         obj in ("lsui.o.le", "lsui.o.be"))
             sequence = REFERENCE_SEQUENCES.get(obj)
             allowed = (("callback",) if callback else ("qemu_sequence",) if sequence
@@ -370,7 +373,9 @@ def link_probes(rows, patterns, directory):
             if callback:
                 features = rows[name]["features"]
                 expected = "FEAT_LSFE" if floating_atomic else "FEAT_LSCP" if ordered_pair else None
-                if pointer:
+                if tags:
+                    require(features in ("FEAT_MTE", "FEAT_MTE2"), (name, case))
+                elif pointer:
                     require(features in ("FEAT_PAuth", "FEAT_PAuth_LR"), (name, case))
                 elif checked:
                     require(features in ("FEAT_THE", "FEAT_D128 && FEAT_THE"), (name, case))
@@ -786,6 +791,28 @@ def check_tagged_offsets(rows):
         require(expected <= observed, (name, "missing tagged offsets", expected - observed))
 
 
+def check_tag_transfers(rows):
+    expected = {"IRG_64I_dp_2src","LDG_64Loffset_ldsttags"}
+    blocks = {op+"_64bulk_ldsttags" for op in ("LDGM","STGM","STZGM")}
+    expected.update(blocks)
+    for mode in ("post","pre","offset"):
+        expected.update(op+"_64S"+mode+"_ldsttags" for op in ("STG","STZG","ST2G","STZ2G"))
+        expected.add("STGP_64_ldstpair_"+("off" if mode=="offset" else mode))
+    for name in sorted(expected):
+        block = name in blocks
+        require(name in rows and rows[name]["features"] == ("FEAT_MTE2" if block else "FEAT_MTE"), name)
+        probes = rows[name].get("probes", [])
+        orders = defaultdict(set)
+        for p in probes:
+            require(p["test"]=="native_memory_execution_test" and p["oracle"]=="callback"
+                    and p["executions"]==(1 if name.startswith("IRG_") else 2)
+                    and p["disabled"]==("requires_mte2" if block else "requires_mte"),
+                    ("tag evidence",name,p))
+            orders[p["byte_order"]].add(p["word"])
+        require(set(orders)=={"le","be"} and orders["le"]==orders["be"], ("tag endian",name))
+        require(len(probes)==2*len(orders["le"]), ("duplicate tag probe",name))
+
+
 def check_tag_arithmetic(rows):
     for name in ("SUBP_64S_dp_2src", "SUBPS_64S_dp_2src", "GMI_64G_dp_2src"):
         row = rows[name]
@@ -904,6 +931,7 @@ if __name__ == "__main__":
             check_bfloat(rows)
             check_atomic_pairs(rows)
             check_consistent_branches(rows)
+            check_tag_transfers(rows)
             check_tag_arithmetic(rows)
             check_vector_logic(rows)
             check_tagged_offsets(rows)

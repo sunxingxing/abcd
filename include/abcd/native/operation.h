@@ -55,6 +55,14 @@ enum class Op {
   // Apply signed displacement, then replace the address tag using the
   // original source, tag increment (value) and current target controls.
   kTaggedOffset,
+  kRandomTag,
+  kLoadTag,
+  kLoadTagBlock,
+  kStoreTag,
+  kStoreTagBlock,
+  kStoreZeroTag,
+  kStoreZeroTagBlock,
+  kStoreTaggedPair,
   kPointerTransform,
   kReturn,
   // Align PC by clearing distance low bits before adding the displacement.
@@ -306,6 +314,7 @@ enum class AddressAuthentication : std::uint8_t { kNone, kDataA, kDataB };
 struct MemoryAccess {
   StructureLayout layout = StructureLayout::kNone;
   bool register_post_index : 1 = false;
+  bool two_granules : 1 = false;
   AddressAuthentication authentication : 2 = AddressAuthentication::kNone;
   bool Authenticated() const { return authentication != AddressAuthentication::kNone; }
   bool DirectStack() const { return stack && !Authenticated(); }
@@ -370,18 +379,35 @@ struct Operation {
   }
   // Direct operands only. A call may touch memory but has no transfer
   // width, base or stack slot of its own.
+  bool TagLoad() const { return op == Op::kLoadTag || op == Op::kLoadTagBlock; }
+  bool TagStore() const {
+    return op == Op::kStoreTag || op == Op::kStoreTagBlock ||
+           op == Op::kStoreZeroTag || op == Op::kStoreZeroTagBlock ||
+           op == Op::kStoreTaggedPair;
+  }
+  bool DynamicTagBlock() const {
+    return op == Op::kLoadTagBlock || op == Op::kStoreTagBlock ||
+           op == Op::kStoreZeroTagBlock;
+  }
   ir::MemoryEffect DirectMemory() const {
     ir::MemoryEffect effect{};
-    const auto storage = memory.DirectStack() ? ir::Storage::kStack : ir::Storage::kAny;
+    const auto storage = memory.DirectStack() && !DynamicTagBlock()
+                             ? ir::Storage::kStack : ir::Storage::kAny;
     if (ReadsMemory()) effect.reads = storage;
     if (WritesMemory()) effect.writes = storage;
     if (!effect.Accesses()) return effect;
     if (Bulk()) {
       effect.bulk = bulk;
+      if (bulk.action == ir::BulkTransfer::Action::kTaggedFill)
+        effect.tags = ir::AllocationTags::kWithData;
       effect.conditional = true;
       effect.unprivileged_request = bulk.read_unprivileged || bulk.write_unprivileged;
       return effect;
     }
+    if (TagLoad() || op == Op::kStoreTag || op == Op::kStoreTagBlock)
+      effect.tags = ir::AllocationTags::kOnly;
+    else if (TagStore())
+      effect.tags = ir::AllocationTags::kWithData;
     effect.sequence = TransferSequence();
     effect.order = memory.order;
     effect.highest_address_first =
@@ -407,14 +433,16 @@ struct Operation {
   }
   bool ReadsMemory() const {
     if (Bulk()) return bulk.Copies();
-    return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad;
+    return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad ||
+           TagLoad();
   }
   bool NoDataResult() const {
-    return op == Op::kStore || (op == Op::kAtomic && memory.discard_result);
+    return op == Op::kStore || TagStore() ||
+           (op == Op::kAtomic && memory.discard_result);
   }
   bool ConditionalStore() const { return op == Op::kStore && memory.exclusive; }
   bool WritesMemory() const {
-    return op == Op::kStore || op == Op::kAtomic || Bulk();
+    return op == Op::kStore || op == Op::kAtomic || Bulk() || TagStore();
   }
   bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
   unsigned bits;
@@ -538,7 +566,10 @@ struct Operation {
     return std::bit_cast<std::int64_t>(origin);
   }
   ir::MemorySequence TransferSequence() const {
-    if (!AccessesMemory() || Bulk()) return {};
+    if (!AccessesMemory() || Bulk() || DynamicTagBlock()) return {};
+    // One runtime request, including any partial data and tag effects.
+    if (TagStore() || TagLoad())
+      return {1, memory.two_granules ? 32u : 16u};
     if (memory.layout != StructureLayout::kNone)
       return StructureSequence(memory.layout, bits, memory.bits,
                                register_count);
@@ -620,6 +651,7 @@ struct NativePhase {
       case Op::kConstant:
       case Op::kRelativeAddress:
       case Op::kStackAddress:
+      case Op::kRandomTag:
       case Op::kTaggedOffset:
       case Op::kAdd:
       case Op::kSub:
@@ -687,6 +719,7 @@ struct NativePhase {
                     (!abrupt && (LocalControl() || op.ExecutionHint() ||
                                  op.op == Op::kExceptionReturn ||
                                  op.op == Op::kPointerTransform ||
+                                 op.op == Op::kRandomTag ||
                                  op.op == Op::kTaggedOffset || op.flags ||
                                  op.op == Op::kReadFlags));
       phase.prefetch = !abrupt && op.Prefetch();

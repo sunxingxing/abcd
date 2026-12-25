@@ -292,7 +292,8 @@ std::string_view Locate(const native::Operation& op, Offset stack,
       (access.bits != 8 && access.bits != 16 && access.bits != 32 &&
        access.bits != 64 &&
        !(access.bits == 128 &&
-         op.data_view == native::RegisterView::kVectorFull)))
+         (op.data_view == native::RegisterView::kVectorFull || op.TagLoad() ||
+          op.TagStore()))))
     return "unsupported_stack_access";
   const auto span = transfer.sequence.Bytes();
   if (!span) return "unsupported_stack_access";
@@ -359,7 +360,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   StackAccess location{state.offset};
   if (access.stack && access.Authenticated() && access.Writeback())
     return "unproven_authenticated_stack";
-  bool stack_access = access.DirectStack();
+  // Block size and alignment depend on runtime control registers.
+  bool stack_access = access.DirectStack() && !op.DynamicTagBlock();
   if (stack_access || op.AdjustsStack()) {
     if (op.op == Op::kSetStack && !frame_base) return "unproven_stack_base";
     const auto base = op.op == Op::kSetStack
@@ -371,7 +373,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (auto error = Locate(op, state.offset, *address, transfer, location);
         !error.empty())
       return error;
-  } else if (frame_base && transfer.Accesses()) {
+  } else if (frame_base && transfer.Accesses() && !op.DynamicTagBlock()) {
     // Refine only the footprint. General addressing keeps its original
     // tag checks and never updates the stack pointer.
     if (auto range = native::AddressProjection::InFrame(
@@ -458,9 +460,10 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   if (access.Writeback() && !access.stack) {
     if (auto error = write(op.left, 0, false); !error.empty()) return error;
   }
-  if (transfer.Writes()) {
-    if (private_writes && (!stack_access || location.end > 0))
-      *private_writes = false;
+  if (transfer.Writes() && private_writes &&
+      (!stack_access || location.end > 0 || op.TagStore()))
+    *private_writes = false;
+  if (transfer.WritesData()) {
     if (!stack_access)
       state.slots.reset();
     else {

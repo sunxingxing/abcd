@@ -43,6 +43,7 @@ struct Features {
   bool range_prefetch = false;
   bool prefetch_intent_read = false;
   bool memory_tagging = false;
+  bool memory_tagging2 = false;
   bool sha3 = false;
   bool lscp = false;
   bool mops = false;

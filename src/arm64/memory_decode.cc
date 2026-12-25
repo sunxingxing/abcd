@@ -15,6 +15,7 @@ enum class MemoryForm {
   kInvalid,
   kLiteral,
   kAuthenticatedLoad,
+  kAllocationTags,
   kStructure,
   kExclusivePair,
   kExclusive,
@@ -41,6 +42,7 @@ enum class MemoryForm {
 };
 constexpr Encoding<MemoryForm> kMemoryPatterns[]{
     {0x3b000000, 0x18000000, MemoryForm::kLiteral},
+    {0xff200000, 0xd9200000, MemoryForm::kAllocationTags},
     {0xff200400, 0xf8200400, MemoryForm::kAuthenticatedLoad},
     {0xbe000000, 0x0c000000, MemoryForm::kStructure},
     {0xbfa00000, 0x88200000, MemoryForm::kExclusivePair},
@@ -128,7 +130,18 @@ native::Decoded DecodeMemory(
     const auto mode = (word >> 23) & 3;
     const bool load = (word >> 22) & 1;
     access.unprivileged_request = unprivileged_pair;
-    if (!vector && size == 1 && (!load || !mode))
+    if (!vector && size == 1 && !load && mode) {
+      if (!features.memory_tagging) return native::Failure{pc, "requires_mte"};
+      op.op = Op::kStoreTaggedPair;
+      op.bits = access.bits = 64;
+      access.second = (word >> 10) & 31;
+      access.mode = mode == 1   ? AddressMode::kPostIndex
+                    : mode == 3 ? AddressMode::kPreIndex
+                                : AddressMode::kOffset;
+      op.displacement = SignedField((word >> 15) & 127, 7) * 16;
+      return op;
+    }
+    if (!vector && size == 1 && !mode)
       return native::Failure{pc, "unsupported_pair"};
     op.op = load ? Op::kLoad : Op::kStore;
     access.second = (word >> 10) & 31;
@@ -222,6 +235,29 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
                  a = (w >> 10) & 31;
   Operation op{Op::kNop, bits, d, n, m, a};
   switch (form) {
+    case MemoryForm::kAllocationTags: {
+      using native::AddressMode;
+      const unsigned kind = (w >> 22) & 3, mode = (w >> 10) & 3;
+      const auto units = (w >> 12) & 511;
+      auto& access = op.memory;
+      access.stack = n == kRegisters.zero;
+      if (!mode && kind != 1) {
+        if (units) return fail("reserved_tag_offset");
+        if (!features.memory_tagging2) return fail("requires_mte2");
+        op.op = kind == 3 ? Op::kLoadTagBlock
+                : kind == 2 ? Op::kStoreTagBlock : Op::kStoreZeroTagBlock;
+        return op;
+      }
+      if (!features.memory_tagging) return fail("requires_mte");
+      op.op = !mode ? Op::kLoadTag : (kind & 1) ? Op::kStoreZeroTag : Op::kStoreTag;
+      access.bits = 128;
+      access.two_granules = kind >= 2;
+      access.mode = mode == 1   ? AddressMode::kPostIndex
+                    : mode == 3 ? AddressMode::kPreIndex
+                                : AddressMode::kOffset;
+      op.displacement = SignedField(units, 9) * 16;
+      return op;
+    }
     case MemoryForm::kAuthenticatedLoad: {
       if (!features.pointer_authentication) return fail("requires_pauth");
       const bool update = w & (1u << 11);
