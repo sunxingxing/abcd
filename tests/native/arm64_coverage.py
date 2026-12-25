@@ -1865,7 +1865,7 @@ def check_tagged_offsets(rows):
 
 def check_pointer_arithmetic(rows):
     matched = {}
-    capabilities = set()
+    executed = Counter()
     seen = set()
     for index, mnemonic in enumerate(("ADDPT","SUBPT","MADDPT","MSUBPT")):
         product = index >= 2
@@ -1879,19 +1879,29 @@ def check_pointer_arithmetic(rows):
             required.update(w | index<<30 for w in (0x9a1f23e0,0x9a022000,0x9a002020))
         probes = rows[name].get("probes",[])
         sites = scalar_guest_sites(name,probes,"requires_cpa","pointer_arithmetic_guest",
-                                   ["x0","x1","x2","x3","sp","nzcv"])
+                                   ["x0","x1","x2","x3","sp","nzcv"], per_word=True)
         require(len(sites)==len(required) and {w for w,_ in sites.values()}==required,name)
         require(not seen.intersection(sites), ("duplicate CPA sites",name))
         seen.update(sites)
-        capabilities.add(frozenset(p["byte_order"] for p in probes if p["oracle"]=="qemu"))
         for p in probes:
             if p["oracle"]=="qemu":
-                mode = p["runtime"].get("matched_controls")
-                require(type(mode) is int and mode in range(4) and
-                        matched.setdefault(p["byte_order"],mode)==mode, ("CPA controls",name,p))
+                runtime = p["runtime"]
+                order = p["byte_order"]
+                executed[order] += 1
+                if "matched_controls" in runtime:
+                    modes = [runtime["matched_controls"]]
+                    require("compatible_controls" not in runtime, ("ambiguous CPA fields",name))
+                else:
+                    modes = runtime.get("compatible_controls")
+                    require(isinstance(modes,list) and len(modes)>1, ("CPA candidates",name))
+                require(all(type(mode) is int and mode in range(4) for mode in modes)
+                        and modes==sorted(set(modes)) and matched.setdefault(order,modes)==modes,
+                        ("CPA controls",name,p))
             else:
                 require(p.get("controls")==[0,1,2,3], ("checked pointer evidence",name,p))
-    require(len(capabilities)==1 and seen=={f"checked{i}" for i in range(34)}, "CPA guest inventory")
+    require(seen=={f"checked{i}" for i in range(34)}, "CPA guest inventory")
+    for order,modes in matched.items():
+        require(executed[order]<len(seen) or len(modes)==1, ("ambiguous full CPA suite",order))
 
 
 def control_words(name, row, gate, calls, *, fault_scope=None, model_calls=8192):
@@ -2049,11 +2059,11 @@ def check_linked_runtime(rows):
         require(modes["le"]==modes["be"] and set(modes["le"])==sites, ("linked coverage",name,modes))
 
 
-def scalar_guest_sites(name, probes, gate, scope, fields):
+def scalar_guest_sites(name, probes, gate, scope, fields, *, per_word=False):
     # Base sequences cannot prove execution of the original word. Require
-    # identical sites across the source model and all available guest modes.
+    # identical sites across both models and exactly the supported guest sites.
     modes = defaultdict(dict)
-    available = {}
+    available = defaultdict(set)
     for p in probes:
         mode = (p["byte_order"], p["oracle"])
         site = p["probe"]
@@ -2066,15 +2076,23 @@ def scalar_guest_sites(name, probes, gate, scope, fields):
                     ("scalar guest flags",name,p))
         if p["oracle"]=="qemu_sequence":
             native = p.get("native_available")
-            require(type(native) is bool and available.setdefault(p["byte_order"],native)==native,
-                    ("scalar guest capability",name,p))
+            require(type(native) is bool, ("scalar guest capability",name,p))
+            if native:
+                available[p["byte_order"]].add(site)
             require(p.get("scope")=="equivalent_sequence",("scalar reference",name,p))
         modes[mode][site] = (p["word"],p["executions"])
     expected = {(order,oracle) for order in ("le","be") for oracle in ("integer_model","qemu_sequence")}
-    expected.update((order,"qemu") for order,on in available.items() if on)
+    expected.update((order,"qemu") for order in available)
     require(set(modes)==expected, ("scalar guest modes",name,set(modes)))
     model = modes["le","integer_model"]
-    require(all(sites==model for sites in modes.values()), ("unpaired scalar guests",name))
+    for (order,oracle),sites in modes.items():
+        required = model
+        if per_word and oracle=="qemu":
+            required = {site:value for site,value in model.items() if site in available[order]}
+        require(sites==required, ("unpaired scalar guests",name,order,oracle))
+    if not per_word:
+        require(all(sites==model.keys() for sites in available.values()),
+                ("scalar guest capability",name))
     return model
 
 

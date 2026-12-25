@@ -333,8 +333,8 @@ def transfer_capabilities(feature, big, leaves, emulator):
     return versions
 
 
-def transfer_guests(feature, big, driver, leaves, *, arch="armv8-a", cpu="cortex-a53"):
-    """Compare supported leaves with reference implementations on identical inputs."""
+def run_leaf_guests(feature, big, driver, leaves, *, arch="armv8-a", cpu="cortex-a53"):
+    """Execute reference and supported original leaves under one driver."""
     assemble("transfer_driver",driver,big=big)
     assemble("transfer_reference","".join(function(name,body) for name,(_,body) in leaves.items()),
              arch,big=big)
@@ -347,7 +347,7 @@ def transfer_guests(feature, big, driver, leaves, *, arch="armv8-a", cpu="cortex
     reference = run("transfer_reference.o",cpu)
     versions = transfer_capabilities(feature,big,leaves,emulator)
     if not any(versions.values()):
-        return reference,versions
+        return reference,None,versions
     # Keep the original object intact. Redirect only unsupported call sites
     # to the same reference bodies; never report those as guest execution.
     missing = {name:body for name,(word,body) in leaves.items() if not versions[word]}
@@ -358,7 +358,12 @@ def transfer_guests(feature, big, driver, leaves, *, arch="armv8-a", cpu="cortex
         extra = ["transfer_fallback.o", *("--wrap="+name for name in missing)]
     actual = run(feature+".o","max",*extra)
     assert len(actual)==len(reference), (feature,big,len(actual),len(reference))
-    if actual!=reference:
+    return reference,actual,versions
+
+
+def transfer_guests(feature, big, driver, leaves, *, arch="armv8-a", cpu="cortex-a53"):
+    reference,actual,versions = run_leaf_guests(feature,big,driver,leaves,arch=arch,cpu=cpu)
+    if actual is not None and actual!=reference:
         offset = next(i for i,(a,b) in enumerate(zip(actual,reference)) if a!=b)
         raise AssertionError((feature,big,"guest mismatch at byte",offset))
     return reference,versions

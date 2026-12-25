@@ -419,6 +419,19 @@ class Coverage(unittest.TestCase):
                 with patch.dict(cases[-1], change), self.assertRaises(ValueError):
                     matrix.check_packed_lookup(rows)
 
+    def test_partial_pointer_controls(self):
+        compare = checked_pointer_execution.compatible_controls
+        # The first leaf distinguishes bit 0, the second distinguishes bit 1.
+        refs = [b"aa",b"ba",b"ab",b"bb"]
+        self.assertEqual(compare(refs,b"ba"*4,[True,True],1),[1])
+        self.assertEqual(compare(refs,b"bababbbb",[True,False],1),[1,3])
+        self.assertEqual(compare(refs,b"abbbabbb",[False,True],1),[2,3])
+        for actual in (b"baaaabbb",b"babababa",b"cacacbcb"):
+            with self.assertRaises(AssertionError):
+                compare(refs,actual,[True,False],1)
+        with self.assertRaises(AssertionError):
+            compare([b"aa",b"bb",b"cc",b"dd"],b"ab"*4,[True,True],1)
+
     def test_pointer_arithmetic(self):
         rows = {}
         for i,(word,asm) in enumerate(checked_pointer_execution.cases()):
@@ -449,7 +462,25 @@ class Coverage(unittest.TestCase):
         for diff in (dict(matched_controls=0),dict(matched_controls=4),dict(nzcv_inputs=1)):
             with patch.dict(guest["runtime"],diff), self.assertRaises(ValueError):
                 matrix.check_pointer_arithmetic(rows)
-        rows["ADDPT_64_addsub_pt"]["probes"].pop()
+        add = rows["ADDPT_64_addsub_pt"]["probes"]
+        removed = add.pop()
+        with self.assertRaises(ValueError):
+            matrix.check_pointer_arithmetic(rows)
+        ref = next(p for p in add if p["probe"]==removed["probe"] and p["oracle"]=="qemu_sequence"
+                   and p["byte_order"]=="be")
+        ref["native_available"] = False
+        matrix.check_pointer_arithmetic(rows)
+        for row in rows.values():
+            for p in row["probes"]:
+                if p["oracle"]=="qemu":
+                    del p["runtime"]["matched_controls"]
+                    p["runtime"]["compatible_controls"] = [0,2]
+        matrix.check_pointer_arithmetic(rows)
+        for bad in ([0], [2,0], [0,0], [0,4], [1,3], [False,2]):
+            with patch.dict(guest["runtime"],compatible_controls=bad), self.assertRaises(ValueError):
+                matrix.check_pointer_arithmetic(rows)
+        ref["native_available"] = True
+        add.append(dict(removed,runtime=guest["runtime"]))
         with self.assertRaises(ValueError):
             matrix.check_pointer_arithmetic(rows)
 
