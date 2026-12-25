@@ -565,6 +565,32 @@ class Coverage(unittest.TestCase):
                 with patch.dict(p,change), self.assertRaises(ValueError):
                     matrix.check_environment(rows)
 
+    def test_integer_effects_preserve_control_and_stack_variants(self):
+        branch, add = "BC_only_condbranch", "ADD_64_addsub_imm"
+        def fixture(feature,disabled):
+            return dict(group="general",features=feature,
+                        probes=[dict(oracle="qemu",executions=1,disabled=disabled)])
+        rows = {branch:fixture("FEAT_HBC","requires_hbc"),add:fixture("unspecified",None)}
+        lookup = matrix.encoding_index({branch:(0xff000010,0x54000010,()),
+                                        add:(0xff800000,0x91000000,())})
+        lines = [f"{0x54000010 | cond} requires_hbc 0" for cond in (0,14,15)]
+        lines += [f"{0x91000000 | regs} - 0" for regs in (0,31,1023)]
+        def validate(cases):
+            evidence = {branch:{},add:{}}
+            matrix.check_integer_effects(rows,evidence,lookup,cases)
+            return evidence
+        evidence = validate(lines)
+        self.assertIn("negative",evidence[branch])
+        self.assertNotIn("negative",evidence[add])
+        for i in range(len(lines)):
+            with self.assertRaises(ValueError):
+                validate(lines[:i]+lines[i+1:])
+        for extra in (lines[0], "1 - 0", lines[0].replace("requires_hbc","-")):
+            with self.assertRaises(ValueError):
+                validate([extra]+lines[1:] if extra!=lines[0] else lines+[extra])
+        with patch.dict(rows[branch]["probes"][0],oracle="callback"), self.assertRaises(ValueError):
+            validate(lines)
+
     def test_scalar_effects_need_independent_execution_and_exact_form(self):
         key = "LDAPRB_32L_memop"
         probe = dict(test="native_memory_execution_test",oracle="qemu",executions=1)
