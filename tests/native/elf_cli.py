@@ -1078,7 +1078,7 @@ def compare_integer_execution():
         "add x0,x9,x1\nmadd x0,x0,x1,x0\nmov x0,#5": ([],64),
         "csel x0,x9,x1,hi\nmov w0,#7": ([],32),
         "add x0,x1,#1\nmov x0,x9\nmov w0,w1": ([(1,32)],32),
-        "cbz w1,1f\nadd x0,x9,x1\nb 2f\n1: sub x0,x9,x1\n2: mov w0,#7": ([(1,32)],32),
+        "cbz w1,1f\nadd x0,x9,x1\nb 2f\n1: sub x0,x9,x1\n2: mov w0,#7": ([],32),
         "add x0,x9,x1\ncbz w1,1f\nmov w0,#7\nret\n1: mov w0,#8": ([(1,32)],32),
         "add x0,x1,#1\ncbz w1,1f\nmov w0,#7\n1: nop": ([(1,64)],64),
         "add x0,x1,#1\ncbz w0,1f\nmov w0,#7\nret\n1: mov w0,#8": ([(1,32)],32),
@@ -1089,7 +1089,7 @@ def compare_integer_execution():
     for op in ("csel", "csinc", "csinv", "csneg", "adc", "sbc"):
         suffix = ",ne" if op.startswith("cs") else ""
         body = f"cbz w1,1f\n{op} x0,x9,x1{suffix}\n1: mov w0,#8"
-        unused[body] = ([(1,32)],32)
+        unused[body] = ([],32)
     widths.update(unused)
     # A discarded result is transparent even when it reads a flag or
     # a register outside the argument bank. Its PC can still be a target.
@@ -1106,7 +1106,7 @@ def compare_integer_execution():
         "mov x1,x1\nadd x0,x0,#2": ([(0,64)],64),
         "mov w0,#5\nsub x0,x0,#0": ([],32),
         "cbz w1,1f\nmov x0,x0\n1: nop": ([(0,64),(1,32)],64),
-        "cbz w1,1f\nadd x1,x1,#0\n1: mov w0,#9": ([(1,32)],32),
+        "cbz w1,1f\nadd x1,x1,#0\n1: mov w0,#9": ([],32),
         "and x0,x0,#7\n1: mov x1,x1\ncbz x0,2f\nsub x0,x0,#1\nb 1b\n2: nop":
             ([(0,32)],64),
     })
@@ -1380,6 +1380,14 @@ def compare_integer_execution():
         "mov x0,#1\ncbz w1,1f\nlsrv x0,x0,x9\nlsr x0,x0,#8\nb 2f\n1: lslv x0,x0,x1\nand x0,x0,#255\n2: nop":
             ([(1,32)],64),
     })
+    uniform = {
+        "cbz x1,1f\nmov x0,#3\nb 2f\n2: add x0,x0,#4\nret\n1: mov w0,#3\nb 2b": "7ull",
+        "cbz w1,1f\nmov w0,#-1\nadd w0,w0,#1\nb 2f\n1: mov x0,#0\n2: add x0,x0,#9": "9ull",
+        "tbz x9,#35,1f\nmov x0,#7\nret\n1: mov w0,#7": "7ull",
+        "cbnz x1,1f\nmov x0,#9\nmovk x0,#1,lsl #16\nret\n1: mov x0,#1\nlsl x0,x0,#16\nadd x0,x0,#9": "65545ull",
+    }
+    arithmetic.update({body: ([],64) for body in uniform})
+    constants.update(uniform)
     forms.extend(arithmetic)
     widths.update(arithmetic)
     # Hold both low halves fixed while independently changing each high
@@ -1471,7 +1479,12 @@ def compare_integer_execution():
         if "x9" in body and "cbz w1" in body:
             row = rows[forms.index(body)]
             source = (root/"integer-output"/row["source"]).read_text()
-            assert "u32 result;" in source and "input9" not in source, (body, source)
+            assert "input9" not in source, (body, source)
+            if unused[body][0]:
+                assert "u32 result;" in source and "if (" in source, (body,source)
+            else:
+                expected = body.rsplit("mov w0,#",1)[1]
+                assert f"return {expected}u;" in source and "if (" not in source, (body,source)
     for body in conditional_aliases:
         assert "scalar_projection" not in rows[forms.index(body)], body
     for op in ("lslv", "lsrv", "asrv", "rorv"):
