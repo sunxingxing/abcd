@@ -2329,6 +2329,35 @@ void TestPointerDifference() {
   }
 }
 
+void TestScalarIdentityWrites() {
+  const auto lift = *arm64::SelectDecoder("arm64+cssc");
+  auto operation = [&](unsigned word) {
+    return std::get<native::Operation>(lift(word, 0));
+  };
+  // The raw decoder retains the instruction. Only a full-width self-copy
+  // can preserve an existing saved register or an address proof.
+  for (unsigned word : {0xb3401e73u, 0xd340fe73u, 0x9340fe73u, 0xb340fe73u,
+                        0x8b3f8e73u, 0x91c40273u, 0x9ad36273u}) {
+    CHECK(std::get<native::Operation>(arm64::Decode(word, 0, {true})).op != Op::kNop);
+    const auto op = operation(word);
+    CHECK(op.op == Op::kNop && op.identity_write && op.dst == 19);
+  }
+  // A W write clears the high half, even for a same-position merge.
+  for (unsigned word : {0x33001e73u, 0x0b3f8e73u, 0x11c40273u, 0x1ad36273u}) {
+    const auto op = operation(word);
+    CHECK(op.op == Op::kOr && op.bits == 32 && !op.identity_write);
+  }
+  CHECK(operation(0xb3412273).op == Op::kMergeField);
+  CHECK(operation(0xcb33e273).op == Op::kConstant);
+  CHECK(operation(0xeb33e273).op == Op::kSub && operation(0xeb33e273).flags);
+  CHECK(operation(0xcb33c273).op == Op::kSub);
+  CHECK(operation(0xcb336673).op == Op::kSub);
+  CHECK(operation(0x9adf6273).op == Op::kMaxSigned);
+  // An immediate sharing encoding bits with XZR is still nonzero.
+  CHECK(operation(0x91cfe273).op == Op::kMinUnsigned);
+  CHECK(operation(0x91c7e273).op == Op::kMaxUnsigned);
+}
+
 void TestDiscardedResults() {
   const auto decode = *arm64::SelectDecoder("arm64");
   for (unsigned width : {0u, 1u << 31}) {
@@ -3223,6 +3252,7 @@ int main() {
   TestTaggedOffset();
   TestTagMask();
   TestPointerDifference();
+  TestScalarIdentityWrites();
   TestDiscardedResults();
   TestDecoder();
   TestFlagEncodings();
