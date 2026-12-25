@@ -644,6 +644,8 @@ FMADD、FMSUB、FNMADD、FNMSUB 的第三个输入使用 extra 指定加数寄�
 
 `arm64+gcs` 支持受保护控制栈（Guarded Control Stack）的 GCSSTR 和 GCSSTTR。两者均以一次可故障的 64 位写保留控制栈属性。GCSSTTR 保留非特权访问请求，实际权限和启用检查由运行时依据当前异常级和配置决定。基址编码 31 表示 SP，源编码 31 表示零寄存器。保守失效可能重叠的普通栈数据，禁止将此类请求作为普通寄存器保存或初始化证明。这里只覆盖显式存储指令，不推断调用和返回时的隐式控制栈状态。
 
+受保护控制栈的故障证据在矩阵中以 `fault_only/` 单列。自建客体先在相同栈地址完成普通写入和读回，再调用链接后的受保护存储函数。按符号和机器字确认目标指令，单步轨迹必须在此结束。两种数据端序分别核验 cortex-a53 的 SIGILL 和 max 的 SIGSEGV、信号代码 10 及指令地址。该观察仅描述当前 QEMU 用户态配置的拒绝路径，不能证明成功写入受保护页面或特权模式下的行为。
+
 生成源码的 `store_guarded_le` 和 `store_guarded_be` 现在接收地址、数据和 `abcd::arm64::GuardedStoreAccess`。接入方需要包含 `abcd/arm64/memory_controls.h`，用该描述替换旧的两个布尔参数。描述携带基址编号、源编号和非特权请求，以便在两个寄存器数值相等时仍能形成正确的异常信息。基址编号为 31 时检查 SP 对齐。运行环境先使用当前 `AccessContext` 及 `GuardedStoreControls` 查询 `TrapTarget`，若发生陷阱则用 `Syndrome` 形成异常信息，不访问内存。只有有效异常级等于当前级时才检查当前级的存储使能。成功路径依据 `EffectiveLevel` 执行一次受保护控制栈写入。
 
 ### 64 字节原子块访问

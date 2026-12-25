@@ -6,7 +6,6 @@ from pathlib import Path
 import json
 import os
 import re
-import resource
 import shutil
 import signal
 import struct
@@ -2424,9 +2423,6 @@ br x9"""
 def synchronous_traps():
     # Select an entry in the same static image. Both fault paths must
     # terminate before the following instruction. No guest core files.
-    def no_core():
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-
     setup = """.text
 .global _start, bad, mixed, debug_entry, debug_mixed
 _start:
@@ -2450,10 +2446,10 @@ debug_mixed:
     body += cli.function("breakpoint_choose", "cbz x0,1f\nbrk #65535\n1: mov x0,#43\nret")
     body += cli.function("breakpoint_stop", "brk #4660\nmov x8,#93\nsvc #0")
     for big in linked_orders():
-        trap_order(setup+body, big, no_core)
+        trap_order(setup+body, big)
 
 
-def trap_order(program, big, no_core):
+def trap_order(program, big):
     order = "be" if big else "le"
     emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
     cpus = ["cortex-a53","max"]
@@ -2475,18 +2471,10 @@ def trap_order(program, big, no_core):
             ("debug_mixed","breakpoint_choose",4,0xd43fffe0,signal.SIGTRAP)):
         cli.call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static", "-Ttext=0x400000",
                  "-e", entry, "-o", entry, "trap.o")
-        [start] = [int(line.split()[0],16) for line in cli.call(
-            "aarch64-linux-gnu-nm","--defined-only",entry).splitlines() if line.endswith(" T "+symbol)]
-        pc = start+offset
-        cli.call("aarch64-linux-gnu-objcopy","-O","binary","-j",".text",entry,"trap.bin")
-        assert struct.unpack_from("<I",(cli.root/"trap.bin").read_bytes(),pc-0x400000)==(word,)
+        pc = cli.verify_instruction(entry,symbol,offset,word)
         for cpu in cpus:
-            result = subprocess.run([emulator,"-cpu",cpu,step,"-d","cpu","-D","trap.trace",entry],
-                                    cwd=cli.root, capture_output=True, preexec_fn=no_core)
+            result = cli.trace_fault(emulator,cpu,step,entry,pc)
             assert result.returncode == -expected, (entry,cpu,result)
-            trace = (cli.root/"trap.trace").read_text()
-            pcs = [int(x,16) for x in re.findall(r"\bPC=([0-9a-fA-F]+)",trace)]
-            assert pcs[-1]==pc and pcs.count(pc)==1, (entry,cpu,pcs)
         runtime = dict(environment="linux-user",version=version,cpus=cpus,
                        observed=["fault_pc","signal"])
         probes.append(dict(probe=f"{symbol}+{offset}",word=word,disabled=None,byte_order=order,

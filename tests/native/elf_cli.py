@@ -13,6 +13,31 @@ import sys
 import tempfile
 
 
+def verify_instruction(entry, symbol, offset, word, text_base=0x400000):
+    [start] = [int(line.split()[0],16) for line in call(
+        "aarch64-linux-gnu-nm","--defined-only",entry).splitlines() if line.endswith(" T "+symbol)]
+    pc = start+offset
+    call("aarch64-linux-gnu-objcopy","-O","binary","-j",".text",entry,"fault.bin")
+    assert pc>=text_base and struct.unpack_from("<I",(root/"fault.bin").read_bytes(),pc-text_base)==(word,)
+    return pc
+
+
+def trace_fault(emulator, cpu, step, entry, pc, *, syscall_trace=False):
+    import re
+    import resource
+
+    def no_core():
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    options = ["-strace"] if syscall_trace else []
+    result = subprocess.run([emulator,"-cpu",cpu,step,"-d","cpu","-D","fault.trace",*options,entry],
+                            cwd=root, capture_output=True, preexec_fn=no_core)
+    trace = (root/"fault.trace").read_text()
+    pcs = [int(x,16) for x in re.findall(r"\bPC=([0-9a-fA-F]+)",trace)]
+    assert pcs and pcs[-1]==pc and pcs.count(pc)==1, (entry,cpu,pcs)
+    return result
+
+
 def call(*args, code=0):
     result = subprocess.run(args, cwd=root, capture_output=True, text=True)
     if result.returncode != code:

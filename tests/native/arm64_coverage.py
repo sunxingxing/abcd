@@ -157,6 +157,8 @@ PROBES = {
     "guarded_controls.be": "native_memory_execution_test",
     "block_controls.le": "native_memory_execution_test",
     "block_controls.be": "native_memory_execution_test",
+    "guarded_fault.le": "native_memory_execution_test",
+    "guarded_fault.be": "native_memory_execution_test",
     "guarded.o.le": "native_memory_execution_test",
     "guarded.o.be": "native_memory_execution_test",
     "block.o.le": "native_memory_execution_test",
@@ -365,18 +367,24 @@ def report(rows, reserved, evidence, passed):
         row.update(status=status, evidence=observed, gaps=gaps)
         # One count per encoding and observed CPU/data-order combination.
         # This is separate from complete runtime-state coverage.
-        profiles = {f"{p['runtime']['environment']}/{cpu}/{p['byte_order']}"
-                    for p in row.get("probes",[]) if p.get("test") in passed
-                    for cpu in p.get("runtime",{}).get("cpus",[])}
+        profiles = set()
+        for p in row.get("probes",[]):
+            if p.get("test") not in passed or "runtime" not in p:
+                continue
+            # Faults cannot prove a successful store. RPRFM may act as a no-op.
+            prefix = "observed"
+            if p.get("scope")=="guarded_store_fault":
+                prefix = "fault_only"
+            elif name=="RPRFM_R_ldst_regoff":
+                prefix = "hint_state"
+            for cpu in p["runtime"].get("cpus",[]):
+                profiles.add(f"{prefix}/{p['runtime']['environment']}/{cpu}/{p['byte_order']}")
         for axis in ("group", "revision", "features"):
             bucket = groups[axis + "=" + row[axis]]
             bucket["forms"] += 1
             bucket[status] += 1
             bucket.update(observed.keys())
-            # RPRFM can act as a no-op on a CPU without the extension.
-            # State preservation alone must not promote it to extension coverage.
-            prefix = "hint_state/" if name=="RPRFM_R_ldst_regoff" else "observed/"
-            bucket.update(prefix+profile for profile in profiles)
+            bucket.update(profiles)
     for bucket in groups.values():
         bucket["verified_fraction"] = bucket["verified"] / bucket["forms"]
     return dict(release=RELEASE, sha256=DIGEST, forms=rows, groups=groups,
@@ -584,7 +592,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
-                "traps", "hint_state", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
+                "traps", "hint_state", "guarded_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
@@ -624,6 +632,10 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require(name in ("ERETAA_64E_branch_reg","ERETAB_64E_branch_reg") and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "exception_return_routing"
+            elif obj in ("guarded_fault.le","guarded_fault.be"):
+                require(name in ("GCSSTR_64_ldst_gcs","GCSSTTR_64_ldst_gcs") and
+                        case["oracle"]=="qemu",(name,case))
+                case["scope"] = "guarded_store_fault"
             elif obj in ("traps.le","traps.be"):
                 require(name in ("UDF_only_perm_undef","BRK_EX_exception"), (name,case))
                 case["scope"] = "synchronous_trap"
@@ -760,7 +772,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             elif callback:
                 for stage in ("negative", "effects"):
                     stages[stage] = "native_arm64_test"
-            elif not state_only:
+            elif not state_only and case.get("scope")!="guarded_store_fault":
                 stages.setdefault("execution", test)
             for stage in ("decode", "lift", "output"):
                 stages.setdefault(stage, test)
@@ -1613,12 +1625,20 @@ def check_pointer_arithmetic(rows):
                     and p.get("controls")==[0,1,2,3],("checked pointer evidence",name,p))
 
 
-def control_words(name, row, gate, calls):
+def control_words(name, row, gate, calls, *, faults=False):
     variants = defaultdict(list)
     for p in row.get("probes", []):
         variants[p["word"]].append(p)
     for probes in variants.values():
-        memory_evidence(name, probes, gate, {"callback": calls, "integer_model": 8192})
+        counts = {"callback": calls, "integer_model": 8192}
+        if faults:
+            counts["qemu"] = 1
+            for p in probes:
+                if p["oracle"]=="qemu":
+                    check_guest_profile(name,p,["max"],["fault_pc","signal","si_code","si_addr"])
+                    require(p.get("scope")=="guarded_store_fault" and
+                            p.get("signal")=="SIGSEGV" and p.get("code")==10,(name,p))
+        memory_evidence(name, probes, gate, counts)
     return set(variants)
 
 
@@ -1627,7 +1647,7 @@ def check_guarded_stores(rows):
         name = mnemonic+"_64_ldst_gcs"
         require(name in rows and rows[name]["features"]=="FEAT_GCS",name)
         expected = {0xd91f0c00 | i<<12 | operands for operands in (0x20,0x21,0x3ff)}
-        words = control_words(name, rows[name], "requires_gcs", 2)
+        words = control_words(name, rows[name], "requires_gcs", 2, faults=True)
         require(words==expected, ("guarded store operand coverage", name, words))
 
 
@@ -1829,7 +1849,7 @@ def check_runtime_profiles(rows, expected, test, fields, gates=None):
                 continue
             # Dedicated harnesses validate their own observed fields and input sets.
             if p.get("scope") in ("stage_registers_sequence_memory","user_allocation_tags_data_registers",
-                                  "tagged_offset_masks","load_guest","preserved_hint_state"):
+                                  "tagged_offset_masks","load_guest","preserved_hint_state","guarded_store_fault"):
                 continue
             runtime = p["runtime"]
             order = p["byte_order"]

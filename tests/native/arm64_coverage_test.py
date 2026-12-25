@@ -316,7 +316,16 @@ class Coverage(unittest.TestCase):
                     p = dict(word=word, byte_order=order, oracle=kind, executions=n, probe=str(word),
                              test="native_memory_execution_test",disabled="requires_gcs")
                     row["probes"].append(p)
+                fault = dict(p,oracle="qemu",executions=1,signal="SIGSEGV",code=10,
+                             scope="guarded_store_fault",runtime=dict(environment="linux-user",
+                             version="qemu-aarch64"+("_be" if order=="be" else "")+" version 10",
+                             cpus=["max"],observed=["fault_pc","signal","si_code","si_addr"]))
+                row["probes"].append(fault)
         matrix.check_guarded_stores(rows)
+        for diff in (dict(signal="SIGILL"),dict(code=1),dict(scope="host_callback"),
+                     dict(runtime={}),dict(probe="wrong_site")):
+            with patch.dict(fault,diff), self.assertRaises(ValueError):
+                matrix.check_guarded_stores(rows)
         for diff in (dict(word=word^4096),dict(disabled=None),dict(executions=1),
                      dict(byte_order="le"),dict(oracle="qemu")):
             with patch.dict(p,diff), self.assertRaises(ValueError):
