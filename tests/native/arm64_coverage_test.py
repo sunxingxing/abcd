@@ -565,6 +565,28 @@ class Coverage(unittest.TestCase):
                 with patch.dict(p,change), self.assertRaises(ValueError):
                     matrix.check_environment(rows)
 
+    def test_memory_runtime_requires_both_orders_and_actual_gate(self):
+        def probe(order):
+            emulator = "qemu-aarch64_be" if order=="be" else "qemu-aarch64"
+            runtime = dict(environment="linux-user", version=emulator+" version 10",
+                           cpus=["max"], observed=["x0","x1","x2","x3_delta","x8","x9","sp","memory48"])
+            return dict(test="native_memory_execution_test", oracle="qemu", probe="transfer1",
+                        word=0xc8a07c61, byte_order=order, executions=2, disabled="requires_lse",
+                        runtime=runtime)
+        le,be = probe("le"),probe("be")
+        row = dict(features="FEAT_LSE", group="general", probes=[le,be])
+        rows = {"CAS_C64_comswap":row}
+        matrix.check_memory_runtime(rows)
+        for change in (dict(word=0), dict(disabled=None), dict(executions=1)):
+            with patch.dict(be, change), self.assertRaises(ValueError):
+                matrix.check_memory_runtime(rows)
+        for change in (dict(cpus=["cortex-a53","max"]), dict(observed=["x0","x1"])):
+            with patch.dict(be["runtime"], change), self.assertRaises(ValueError):
+                matrix.check_memory_runtime(rows)
+        for probes in ([le], []):
+            with patch.dict(row, probes=probes), self.assertRaises(ValueError):
+                matrix.check_memory_runtime(rows)
+
     def test_integer_runtime_requires_paired_guest_profiles(self):
         key = "ADD_64_addsub_imm"
         test = "native_elf_cli_test"

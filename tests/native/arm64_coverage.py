@@ -198,6 +198,8 @@ PROBES = {
     "descriptors.le": "native_memory_execution_test",
     "descriptors.be": "native_memory_execution_test",
     "memory.o.le": "native_memory_execution_test",
+    "transfers.o.le": "native_memory_execution_test",
+    "transfers.o.be": "native_memory_execution_test",
     "structures.o.le": "native_structure_execution_test",
     "structures.o.be": "native_structure_big_endian_test",
 }
@@ -556,7 +558,8 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 unmatched.append(dict(case, test=test, candidates=candidates))
                 continue
             name = candidates[0]
-            require(("runtime" in case)==(obj in ("integer.o.le","integer.o.be")), (obj,case))
+            require(("runtime" in case)==(obj in ("integer.o.le","integer.o.be",
+                                                   "transfers.o.le","transfers.o.be")), (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
                 operation = rows[name]["mnemonic"]
@@ -1611,27 +1614,47 @@ def check_integer_runtime(rows, evidence):
                  row["features"]!="FEAT_CMPBR" and
                  not key.endswith(("_pcreladdr","_branch_reg")) and key!="BL_only_branch_imm")
                 or key in ("MRS_RS_systemmove","MSR_SR_systemmove","NOP_HI_hints")}
+    check_runtime_profiles(rows, expected, "native_elf_cli_test", ["x0","x1","nzcv","sp"])
+
+
+def check_memory_runtime(rows):
+    families = {"memop", "comswap", "comswappr", "ldstord", "ldstexclr", "ldstexclp",
+                "ldapstl_unscaled", "ldst_immpost", "ldst_immpre", "ldst_pos", "ldst_regoff",
+                "ldst_unpriv", "ldst_unscaled", "ldstpair_off", "ldstpair_post", "ldstpair_pre",
+                "ldstnapair_offs"}
+    gates = {"unspecified":None, "FEAT_LSE":"requires_lse", "FEAT_LOR":"requires_lor",
+             "FEAT_LRCPC":"requires_rcpc", "FEAT_LRCPC2":"requires_rcpc2"}
+    expected = {k for k,row in rows.items() if row["group"]=="general" and row["features"] in gates
+                and k.split("_",2)[-1] in families and not k.startswith(("PRFM_", "PRFUM_"))}
+    check_runtime_profiles(rows, expected, "native_memory_execution_test",
+                           ["x0","x1","x2","x3_delta","x8","x9","sp","memory48"], gates)
+
+
+def check_runtime_profiles(rows, expected, test, fields, gates=None):
     observed = set()
     for name,row in rows.items():
         modes = {"le":Counter(),"be":Counter()}
         for p in row.get("probes",[]):
-            if "runtime" not in p:
+            if "runtime" not in p or p["test"]!=test:
                 continue
             runtime = p["runtime"]
             order = p["byte_order"]
             cpus = ["cortex-a53","max"] if row["features"]=="unspecified" else ["max"]
             emulator = "qemu-aarch64_be" if order=="be" else "qemu-aarch64"
-            require(p["test"]=="native_elf_cli_test" and p["oracle"]=="qemu"
-                    and order in modes and p["executions"]>=256 and p["executions"]%16==0
+            require(name in expected and p["oracle"]=="qemu" and order in modes
                     and runtime.get("environment")=="linux-user"
                     and runtime.get("version","").startswith(emulator+" version ")
-                    and runtime.get("cpus")==cpus and runtime.get("nzcv_inputs")==16
-                    and runtime.get("observed")==["x0","x1","nzcv","sp"],(name,p))
+                    and runtime.get("cpus")==cpus and runtime.get("observed")==fields,(name,p))
+            if gates is None:
+                require(p["executions"]>=256 and p["executions"]%16==0
+                        and runtime.get("nzcv_inputs")==16, (name,p))
+            else:
+                require(p["executions"]==2 and p["disabled"]==gates[row["features"]], (name,p))
             modes[order][p["probe"],p["word"],p["executions"],p["disabled"]] += 1
             observed.add(name)
         if name in observed:
-            require(modes["le"]==modes["be"], ("unpaired integer runtime",name))
-    require(observed==expected, ("integer runtime inventory",sorted(expected^observed)))
+            require(modes["le"]==modes["be"], ("unpaired runtime",test,name))
+    require(observed==expected, ("runtime inventory",test,sorted(expected^observed)))
 
 
 def check_register_execution(rows):
@@ -1753,6 +1776,7 @@ if __name__ == "__main__":
             check_vector_logic(rows)
             check_tagged_offsets(rows)
             check_integer_runtime(rows, evidence)
+            check_memory_runtime(rows)
             check_register_execution(rows)
     data = report(rows, reserved, evidence, passed)
     data["unmatched_probes"] = unmatched

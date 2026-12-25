@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import elf_cli as cli
+import memory_profiles
 import atomic_block_execution
 import guarded_store_execution
 import authenticated_loads
@@ -684,6 +685,7 @@ def execute():
         ("add x8,x2,w2,sxtw #1\nstr x0,[x3,x8,lsl #3]", 1, None),
     ])
     bodies.extend(body for body, _, _ in indexed)
+    scalar_start = len(bodies)
     for suffix, reg in (("b","w"), ("h","w"), ("","w"), ("","x")):
         for op in ("str", "ldr"):
             for address in ("[x3,#8]", "[x3,#1]!", "[x3],#-8", "[x3,x2]"):
@@ -801,6 +803,8 @@ def execute():
             bodies.append(f"casp{mode} {reg}0,{reg}1,{reg}8,{reg}9,[x3]")
             match[len(bodies)] = 4 if reg == "w" else 8
             bodies.append(bodies[-1])
+    memory_profiles.verify(sys.argv[2], bodies[scalar_start:shared_index] + bodies[cleared:lse_start],
+                           bodies[lse_start:])
     program = "".join(cli.function(f"memory{i}", body+"\nret") for i, body in enumerate(bodies))
     cli.assemble("memory", program,"armv8.5-a+fp16")
     rows = cli.export("memory.o", "memory-out",profile="arm64+lor+rcpc2+lse+sb+fp16")
