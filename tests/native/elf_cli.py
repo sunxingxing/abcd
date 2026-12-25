@@ -223,20 +223,29 @@ struct RegisterState { u64 x0,x1; bool n,z,c,v; };
 
 
 def compare_tagged_offsets():
+    for big, emulator in ((False,"qemu-aarch64"),(True,"qemu-aarch64_be")):
+        if not shutil.which(emulator) and not os.environ.get("ABCD_ARM64_EVIDENCE"):
+            print("missing", emulator)
+            continue
+        compare_tagged_order(big, emulator)
+
+
+def compare_tagged_order(big, emulator):
+    folder = "offsets-be" if big else "offsets-le"
     forms = [f"{op} x0,{src},#{amount},#{step}"
              for op in ("addg","subg") for src in ("x0","x1","sp")
              for amount in (0,16,1008) for step in (0,1,7,15)]
     assemble("tagged", "".join(function(f"tag{i}", form+"\nret")
-                                for i,form in enumerate(forms)), "armv8.5-a+memtag")
-    off = export("tagged.o","tags-off",3)
+                                for i,form in enumerate(forms)), "armv8.5-a+memtag", big=big)
+    off = export("tagged.o",folder+"-off",3)
     assert all(row["refused"] == "requires_mte" for row in off)
-    rows = export("tagged.o","tags-on",profile="arm64+mte")
+    rows = export("tagged.o",folder,profile="arm64+mte")
     assert [row["symbol"] for row in rows] == [f"tag{i}" for i in range(len(forms))]
     assert all("scalar_projection" not in row for row in rows)
     assemble("tag_sp", "".join(function(f"write{i}", body+"\nret") for i,body in
                                  enumerate(("addg sp,sp,#0,#0","subg sp,x0,#16,#1"))),
-             "armv8.5-a+memtag")
-    refused = export("tag_sp.o","tags-sp",3,profile="arm64+mte")
+             "armv8.5-a+memtag", big=big)
+    refused = export("tag_sp.o",folder+"-sp",3,profile="arm64+mte")
     assert [r["refused"] for r in refused] == ["unproven_stack_tag"]*2, refused
 
     # Linux PR_SET_TAGGED_ADDR_CTRL supplies an inclusion mask. Run a fresh
@@ -261,7 +270,7 @@ def compare_tagged_offsets():
 using u64 = unsigned long long;
 struct RegisterState { u64 x0,x1,nzcv,sp; abcd::arm64::TagControl tag_control; };
 """
-    cpp += "\n".join((root/"tags-on"/r["source"]).read_text() for r in rows)
+    cpp += "\n".join((root/folder/r["source"]).read_text() for r in rows)
     cpp += "\nvoid (*run[])(RegisterState&)={" + ",".join(r["id"] for r in rows) + "};\n"
     cpp += """
 int main() {
@@ -283,17 +292,24 @@ int main() {
     for mask in masks:
         init = ["mov x0,#55",f"ldr x1,={1 | (mask<<3)}","mov x2,#0","mov x3,#0","mov x4,#0",
                 "mov x8,#167","svc #0","cbnz x0,2f"]
-        assemble("tag_driver","\n".join(guest[:3]+init+guest[3:])+"\n")
-        call("aarch64-linux-gnu-ld","-static","-o","tag-guest","tag_driver.o","tagged.o")
-        expected = subprocess.check_output(["qemu-aarch64","-cpu","max","tag-guest"],cwd=root)
+        assemble("tag_driver","\n".join(guest[:3]+init+guest[3:])+"\n", big=big)
+        call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-o","tag-guest","tag_driver.o","tagged.o")
+        expected = subprocess.check_output([emulator,"-cpu","max","tag-guest"],cwd=root)
         assert len(expected) == size
+        if big:
+            values = array.array("Q", expected)
+            values.byteswap()
+            expected = values.tobytes()
         sp = struct.unpack_from("<Q",expected,24)[0]
         actual = subprocess.check_output([root/"tags-host"],input=f"{sp} {mask}\n".encode(),cwd=root)
         assert len(actual) == size
         for offset in range(0,size,32):
             i,j = divmod(offset//32,len(vectors))
             assert expected[offset:offset+32] == actual[offset:offset+32], (mask,forms[i],vectors[j])
-    record_differential("tagged.o", rows, off, len(vectors)*len(masks))
+    version = call(emulator,"--version").splitlines()[0]
+    observations = dict(observed=["x0","x1","nzcv","sp"],nzcv_inputs=16,tag_masks=list(masks))
+    record_differential("tagged.o", rows, off, len(vectors)*len(masks),
+                        runtime=(version, {"max":len(rows)}, observations))
     print("QEMU tagged offsets:", len(forms)*len(vectors)*len(masks), "snapshots")
 
 
