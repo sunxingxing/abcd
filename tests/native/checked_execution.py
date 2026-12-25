@@ -1,7 +1,9 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 """Check generated Read-Check-Write transactions against a per-bit model."""
+import os
 from pathlib import Path
+from random import Random
 import struct
 import subprocess
 
@@ -57,9 +59,21 @@ def flags(bits, old, new, soft, protection, mask, soft_mask):
     return 4 * hard + 2 * (not (soft and software))
 
 
+SAMPLES = 1024
+
+
 def vectors(cases, big):
-    data = bytearray()
+    # Ordering suffixes select different callbacks but share the pure data rule.
+    cached = {}
     for _, _, action, pair, soft, _ in cases:
+        key = action, pair, soft
+        if key in cached:
+            continue
+        data = cached[key] = bytearray()
+        random = Random(0x524357)
+        outcomes = set()
+        mismatches = set()
+        saw_wide_write = False
         bits = 128 if pair else 64
         guard = 114 if pair else 52
         full = (1 << bits) - 1
@@ -68,16 +82,29 @@ def vectors(cases, big):
             parts = (value & (2**64 - 1), value >> 64)
             return parts[::-1] if pair and reverse else parts
 
-        for index in range(768):
-            bit = index % 128 % bits
-            toggle = 1 << bit
-            group = index // 128
-            old = (1 << guard | 1, 1 << guard | 1, 1, 0, 1 << guard, full)[group]
-            mask = (full, 0, full, 0, full, (1 << 17) | (1 << 16))[group]
-            soft_mask = (full, full, 0, full, 0, full ^ mask)[group]
-            protection = group != 2
-            compare = old if group != 3 else (old ^ toggle)
-            operand = old ^ toggle
+        for index in range(SAMPLES):
+            if index < 768:
+                bit = index % 128 % bits
+                toggle = 1 << bit
+                group = index // 128
+                old = (1 << guard | 1, 1 << guard | 1, 1, 0, 1 << guard, full)[group]
+                mask = (full, 0, full, 0, full, (1 << 17) | (1 << 16))[group]
+                soft_mask = (full, full, 0, full, 0, full ^ mask)[group]
+                protection = group != 2
+                compare = old if group != 3 else (old ^ toggle)
+                operand = old ^ toggle
+            else:
+                # Vary both limbs independently. Include valid and invalid
+                # descriptors, protected and unprotected, and CAS mismatches
+                # confined to either limb even when both updates would fail.
+                old, toggle, mask, soft_mask = (random.getrandbits(bits) for _ in range(4))
+                protection = bool(index & 1)
+                compare = old
+                if index % 4 == 2 and action == "CompareExchange":
+                    bit = ((index - 768) // 4 * 17) % bits
+                    mismatches.add(bit // 64)
+                    compare ^= 1 << bit
+                operand = old ^ toggle
             if action == "Clear":
                 operand = toggle
                 new = old & ~operand
@@ -88,14 +115,25 @@ def vectors(cases, big):
                 new = operand
             nzcv = (10 if action == "CompareExchange" and compare != old else
                     flags(bits, old, new, soft, protection, mask, soft_mask))
+            outcomes.add(nzcv)
+            changed = old ^ new
+            if nzcv == 2 and changed.bit_count() > 1:
+                if not pair or (changed >> 64 and changed & ((1 << 64) - 1)):
+                    saw_wide_write = True
             data.extend(struct.pack("=15Q", *words(old, big), *words(operand, big),
                                     *words(compare, big), *words(mask), *words(soft_mask),
                                     protection, *words(new if nzcv == 2 else old, big), nzcv,
                                     int(action == "CompareExchange")))
-    return data
+        assert {2, 6} <= outcomes and (not soft or {0, 4} <= outcomes), (key, outcomes)
+        assert saw_wide_write, key
+        if action == "CompareExchange":
+            assert mismatches == set(range(bits // 64)) and 10 in outcomes, key
+        else:
+            assert 10 not in outcomes, key
+    return b"".join(cached[action,pair,soft] for _,_,action,pair,soft,_ in cases)
 
 
-def host(compiler, order, cases, rows):
+def host(compiler, order, cases, rows, consumers):
     code = r"""
 #include <algorithm>
 #include <cstdio>
@@ -108,7 +146,13 @@ enum class AtomicAction { CompareExchange, Clear, Set, Exchange };
 struct RegisterState {
     u64 x0=10, x1=11, x2=12, x3=13, x4=14, nzcv=1;
     int expected, count=0;
-    bool fault;
+    u64 x5=5, x6=6, x7=7, x8=8;
+    bool n=false, z=false, c=false, v=true;
+    bool fault=false;
+    void publish(unsigned flags) {
+        nzcv=flags;
+        n=flags&8; z=flags&4; c=flags&2; v=flags&1;
+    }
     u64 *sample=nullptr;
     AtomicAction action;
 """
@@ -141,7 +185,7 @@ struct RegisterState {
             auto r=update(old,op,operand,comparison,DescriptorControls{{{{v[6],v[7]}},{{v[8],v[9]}},bool(v[10])}});
             if(r.value[0]!=v[11] || r.value[1]!=v[12] || r.nzcv!=v[13] ||
                r.RequiresWrite()!=(v[13]==2)) std::abort();
-            nzcv=r.nzcv;
+            publish(r.nzcv);
             return { "std::array<u64,2>{v[0],v[1]}" if pair else "u64(v[0])" };
         }}
         auto check = [&](std::initializer_list<u64> values){{
@@ -151,7 +195,7 @@ struct RegisterState {
         if(op==AtomicAction::CompareExchange) check({{{compare},0,1}});
         else check({{{ordinary},0,1}});
         if(fault) throw 1;
-        nzcv=7;
+        publish(7);
         return {result};
     }}
 """
@@ -159,7 +203,7 @@ struct RegisterState {
         assert "s."+method+"<64>" in source, (asm,source)
         second = 1 if action == "CompareExchange" else 2
         tests.append(f"""
-    for(unsigned i=0;i<768;++i){{
+    for(unsigned i=0;i<{SAMPLES};++i){{
         u64 v[15];
         if(std::fread(v,8,15,stdin)!=15) std::abort();
         RegisterState s{{}};
@@ -168,7 +212,13 @@ struct RegisterState {
         else if({int(pair)}) {{ s.x0=v[2]; s.x2=v[3]; }}
         else s.x2=v[2];
         const auto before=s;
+        RegisterState observed=s;
+        consumer::{row['id']}(observed);
+        if(observed.count!=1 || observed.x5!=((v[13]>>3)&1) || observed.x6!=((v[13]>>2)&1) ||
+           observed.x7!=((v[13]>>1)&1) || observed.x8!=(v[13]&1)) std::abort();
         {row['id']}(s);
+        if(observed.x0!=s.x0 || observed.x1!=s.x1 || observed.x2!=s.x2 ||
+           observed.x3!=s.x3 || observed.x4!=s.x4) std::abort();
         if(s.count!=1 || s.nzcv!=v[13] || s.x0!=v[0] ||
            s.x1!=({int(pair and second==1)}?v[1]:before.x1) ||
            s.x2!=({int(pair and second==2)}?v[1]:before.x2) ||
@@ -177,6 +227,13 @@ struct RegisterState {
     for(bool fault:{{false,true}}){{
         RegisterState s{{}};
         s.expected={key}; s.fault=fault; s.action=AtomicAction::{action};
+        if(fault) {{
+            RegisterState observed=s;
+            try{{ consumer::{row['id']}(observed); std::abort(); }}catch(int){{}}
+            if(observed.count!=1 || observed.x5!=5 || observed.x6!=6 || observed.x7!=7 ||
+               observed.x8!=8 || observed.nzcv!=1 || observed.x0!=10 || observed.x1!=11 ||
+               observed.x2!=12 || observed.x3!=13 || observed.x4!=14) std::abort();
+        }}
         try{{ {row['id']}(s); if(fault) std::abort(); }}
         catch(int){{ if(!fault) std::abort(); }}
         if(s.count!=1 || s.nzcv!=(fault?1:7) || s.x0!=(fault?10:20) ||
@@ -188,6 +245,10 @@ struct RegisterState {
     code += "};\n"
     for row in rows:
         code += (cli.root/("checked-on-"+order)/row["source"]).read_text()+"\n"
+    code += "namespace consumer {\n"
+    for row in consumers:
+        code += (cli.root/("flags-"+order)/row["source"]).read_text()+"\n"
+    code += "}\n"
     (cli.root/"checked.cc").write_text(code+"int main(){\n"+"".join(tests)+"}\n")
     cli.call("ccache", compiler, "-std=c++20", "-I", str(Path(__file__).resolve().parents[2]/"include"),
              "-c", "checked.cc", "-o", "checked_host.o")
@@ -209,7 +270,25 @@ def verify(compiler):
         assert len(off) == 64 and all(r.get("refused") == "requires_the" for r in off)
         rows = cli.export("checked.o", "checked-on-"+order, profile="arm64+the+d128")
         assert [r["symbol"] for r in rows] == [f"checked{i}" for i in range(64)]
-        host(compiler, order, cases, rows)
-        cli.record_differential("checked.o", rows, off, 2, oracle="callback")
-        cli.record_differential("checked.o", rows, off, 768, oracle="integer_model",
-                                evidence_name="descriptors")
+        narrow = cli.export("checked.o","checked-narrow-"+order,3,profile="arm64+the")
+        assert len(narrow)==len(rows)
+        for case,row,base in zip(cases,rows,narrow):
+            assert base["symbol"]==row["symbol"]
+            if case[3]:
+                assert base.get("refused")=="requires_d128" and "source" not in base
+            else:
+                assert "source" in base and "refused" not in base
+        # Read each architectural flag in generated code after the transaction.
+        suffix = "\ncset x5,mi\ncset x6,eq\ncset x7,cs\ncset x8,vs\nret"
+        cli.assemble("checked_flags","".join(
+            cli.function(f"checked{i}",f".inst {word:#x}"+suffix)
+            for i,(word,*_) in enumerate(cases)),big=order=="be")
+        consumers = cli.export("checked_flags.o","flags-"+order,profile="arm64+the+d128")
+        assert [(r["symbol"],r["id"]) for r in consumers]==[(r["symbol"],r["id"]) for r in rows]
+        host(compiler, order, cases, rows, consumers)
+        if os.environ.get("ABCD_ARM64_EVIDENCE"):
+            _, probes = cli.record_differential("checked.o", rows, off, 2, oracle="callback")
+            assert len(probes)==len(cases)
+            cli.write_evidence("descriptors",order,[
+                dict(p,oracle="integer_model",executions=SAMPLES,d128_disabled=r.get("refused"),
+                     consumed_flags=["n","z","c","v"]) for p,r in zip(probes,narrow)])
