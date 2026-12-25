@@ -4,6 +4,7 @@
 #pragma once
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -77,6 +78,9 @@ struct ScalarPlan {
   // Referenced entry registers whose bits cannot affect any observation.
   // Only these inputs may be replaced by a typed zero in scalar syntax.
   std::uint32_t ignored_inputs = 0;
+  // Only for a pure straight-line result with no observable input bits.
+  // This fact belongs to the return interface, not to intermediate registers.
+  std::optional<std::uint64_t> constant_result;
 };
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             const RegisterRoles& roles,

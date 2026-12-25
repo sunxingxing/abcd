@@ -1336,6 +1336,10 @@ void TestScalarBitDemand() {
         const auto joined = native::PlanScalarJoins(flow, roles, abi::Aapcs64::scalar);
         // The 64-bit test operand is a local, both returned constants are narrow.
         CHECK(joined.result_storage_bits == 32);
+        // A branch with no observable input still owns its control flow.
+        CHECK(!joined.constant_result);
+        CHECK(direct.constant_result.has_value() == !live);
+        if (!live) CHECK(*direct.constant_result == 0);
         for (const auto* plan : {&direct, &joined}) {
           CHECK(plan->interface_facts.result_bits != 0);
           CHECK(plan->interface_facts.inputs == live);
