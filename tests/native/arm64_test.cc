@@ -3164,6 +3164,59 @@ void TestDecoder() {
       std::holds_alternative<native::Failure>(arm64::Baseline(0xd503201f, 2)));
 }
 
+void TestBranchFlagInputs() {
+  native::Flow flow;
+  flow.leaders = 3;
+  flow.calls = {5};
+  auto& p = flow.graph;
+  p.resize(7);
+  p[0].operation.emplace(Op::kConstant, 64, 4).value = 64;
+  p[1].operation.emplace(Op::kConstant, 64, 5).value = 128;
+  auto& branch = p[2].operation.emplace(Op::kConditional, 64);
+  p[3].leader = 1;
+  p[3].operation.emplace(Op::kReturn, 64);
+  p[4].leader = 2;
+  auto& select = p[4].operation.emplace(Op::kSelect, 64, 3, 4, 5);
+  p[5].operation.emplace(Op::kCall, 64, 0, 3).register_target = true;
+  p[6].operation.emplace(Op::kReturn, 64);
+  auto target = [&] {
+    return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, true})
+        .At(5, native::RegisterFacts::Purpose::kCallTarget);
+  };
+  for (unsigned condition = 0; condition < 14; ++condition) {
+    branch.condition = condition;
+    p[2].target = 4;
+    select.condition = condition;
+    CHECK(target() == 64);
+    select.condition = condition ^ 1;
+    CHECK(target() == 128);
+  }
+  // Both ordinals now reach the same successor. Its outgoing flag
+  // definition must join the two contributions, not pick the first.
+  p[2].target = 3;
+  p[3].operation.emplace(Op::kNop, 64);
+  CHECK(!target());
+  // A loop can re-enter the select with flags independent of the entry test.
+  p[2].target = 4;
+  p[3].operation.emplace(Op::kReturn, 64);
+  p[5].operation.emplace(Op::kWriteFlags, 64, 31, 2).flags = true;
+  p[6].operation.emplace(Op::kZero, 64, 0, 1);
+  p[6].target = 4;
+  p.resize(9);
+  flow.leaders = 4;
+  flow.calls = {7};
+  p[7].leader = 3;
+  p[7].operation.emplace(Op::kCall, 64, 0, 3).register_target = true;
+  p[8].operation.emplace(Op::kReturn, 64);
+  auto loop = [&] {
+    return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, true})
+        .At(7, native::RegisterFacts::Purpose::kCallTarget);
+  };
+  CHECK(!loop());
+  p[5].operation.emplace(Op::kNop, 64);
+  CHECK(loop() == 128);
+}
+
 void TestArithmeticFlagBounds() {
   native::Flow flow;
   flow.leaders = 1;
@@ -3813,6 +3866,7 @@ int main(int argc, char** argv) {
   TestScalarIdentityWrites();
   TestDiscardedResults();
   TestDecoder();
+  TestBranchFlagInputs();
   TestArithmeticFlagBounds();
   TestLogicalFlagBounds();
   TestCancellingRegisterReads();

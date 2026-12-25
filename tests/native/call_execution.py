@@ -2351,6 +2351,10 @@ def sealed_reads():
         "lost_base": "adr x8,.Lleaf\nmov w8,w8\nblr x8",
         "selected": "adr x8,.Lleaf\ncmp xzr,xzr\ncsel x8,x8,x0,eq\nblr x8",
         "compare_zero": "adr x8,.Lleaf\ncmp x0,#0\ncsel x8,x8,x1,cs\nblr x8",
+        "edge_taken": "adr x8,.Lleaf\ncmp x0,x1\nb.eq 1f\nb 2f\n1: csel x8,x8,x1,eq\n2: blr x8",
+        "edge_fallthrough": "adr x8,.Lleaf\ncmp x0,x1\nb.hi 1f\ncsel x8,x1,x8,hi\n1: blr x8",
+        "edge_parallel": "adr x8,.Lleaf\ncmp x0,x1\nb.eq 1f\n1: csel x8,x8,x1,eq\nblr x8",
+        "edge_clobber": "adr x8,.Lleaf\ncmp x0,x1\nb.ne 1f\ncmp x0,#1\ncsel x8,x8,x1,eq\n1: blr x8",
         "compare_min": "adr x8,.Lleaf\nmov x9,#0x8000000000000000\ncmp x0,x9\ncsel x8,x8,x1,ge\nblr x8",
         "compare_near": "adr x8,.Lleaf\nmov x9,#0x8000000000000001\ncmp x0,x9\ncsel x8,x8,x1,ge\nblr x8",
         "compare_fallback": "adr x8,.Lleaf\ntst x1,x1\nccmp x0,#0,#2,eq\ncsel x8,x8,x1,cs\nblr x8",
@@ -2380,7 +2384,7 @@ def sealed_reads():
         for name in cases:
             reason = None
             if name in ("mixed_base", "unavailable", "mixed_select", "variable_sign",
-                        "compare_near", "compare_conflict") or (
+                        "compare_near", "compare_conflict", "edge_parallel", "edge_clobber") or (
                     not fixed and name in ("vector", "lost_base", "inverted_relative", "narrow_relative")):
                 reason = "unproven_register_target"
             if name == "as_index" and not fixed:
