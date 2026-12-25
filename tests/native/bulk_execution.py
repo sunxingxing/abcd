@@ -1,6 +1,8 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 """Generated MOPS stage callbacks and complete small-block guest sequences."""
+import os
+import re
 import signal
 import struct
 import subprocess
@@ -54,6 +56,60 @@ def guest(cases, trials):
     return run.stdout
 
 
+def stage_guest(cases):
+    # QEMU's forward option A on aligned pages leaves a negative count.
+    # Two pages plus a granule make *every* stage consume data. Keep the
+    # three words adjacent and observe the next PC instead of inserting
+    # guest instrumentation that would break the architectural sequence.
+    lines = [".text", ".global _start", "_start:", "adr x10,samples"]
+    for i in range(0, len(cases), 3):
+        lines += ["add x0,x10,#12288", "mov x1,#8208",
+                  "mov x2,x10" if i < 96 else "mov x2,#421", "cmp x1,x1",
+                  f"trial{i}:"]
+        lines += [f".inst {word:#x}" for word,*_ in cases[i:i+3]]
+        lines.append("add x10,x10,#24576")
+    lines += ["adr x1,samples", f"mov x2,#{24576*(len(cases)//3)}", "mov x8,#64",
+              "1: mov x0,#1", "svc #0", "cmp x0,#0", "b.le 2f", "add x1,x1,x0",
+              "subs x2,x2,x0", "b.ne 1b", "mov x0,#0", "2: mov x8,#93", "svc #0",
+              ".data", ".balign 4096", "samples:", f".rept {len(cases)//3}",
+              ".rept 48", ".byte "+",".join(str(i) for i in range(256)),
+              ".endr", ".zero 12288", ".endr"]
+    cli.assemble("stages", "\n".join(lines)+"\n")
+    cli.call("aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", "stages", "stages.o")
+    step = "-one-insn-per-tb" if "-one-insn-per-tb" in cli.call(
+        "qemu-aarch64", "-help") else "-singlestep"
+    memory = subprocess.check_output(["qemu-aarch64", "-cpu", "max", step, "-d", "cpu",
+                                      "-D", "stages.trace", "stages"], cwd=cli.root)
+    assert len(memory) == 24576*(len(cases)//3)
+    labels = {name:int(pc,16) for pc,_,name in (line.split() for line in
+              cli.call("aarch64-linux-gnu-nm", "--defined-only", "stages").splitlines())}
+    cli.call("aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", "stages", "linked.bin")
+    text = (cli.root/"linked.bin").read_bytes()
+    snapshots = {}
+    for block in (cli.root/"stages.trace").read_text().split("PC=")[1:]:
+        pc = int(block.split()[0],16)
+        regs = {k:int(v,16) for k,v in re.findall(r"\b(X00|X01|X02|X10|PSTATE)=([0-9a-fA-F]+)",block)}
+        snapshots.setdefault(pc,[]).append(regs)
+    result = bytearray()
+    for i in range(0,len(cases),3):
+        start = labels[f"trial{i}"]
+        offset = i//3*24576
+        base = labels["samples"] + offset
+        assert struct.unpack_from("<3I",text,start-0x400000) == tuple(x[0] for x in cases[i:i+3])
+        remaining = []
+        for pc in range(start,start+16,4):
+            [regs] = snapshots[pc]
+            assert regs["X10"] == base
+            remaining.append(regs["X01"])
+            if pc != start:
+                result += struct.pack("<4Q",regs["X00"]-base,regs["X01"],
+                                      regs["X02"]-(base if i<96 else 0),
+                                      regs["PSTATE"] & 0xf0000000)
+        assert len(set(remaining)) == 4, (i,remaining)
+        result += memory[offset:offset+24576]
+    return result
+
+
 def host(cases, rows, trials, compiler):
     # A small-block target model. Fault mode mutates the reference operands
     # before throwing, including on main and epilogue entered independently.
@@ -64,7 +120,8 @@ def host(cases, rows, trials, compiler):
 #include <cstring>
 using u64 = unsigned long long;
 struct RegisterState {
-    unsigned char bytes[96];
+    unsigned char bytes[24576];
+    bool pages = false;
     u64 x0, x1, x2, nzcv = 0x60000000;
     int stage = 0;
     int fault = -1;
@@ -76,6 +133,19 @@ struct RegisterState {
             throw 1;
         }
         if (stage++ != step) std::abort();
+        if (pages) {
+            const u64 chunk = step == 2 ? 16 : 4096;
+            if (!step) {
+                nzcv = 0;
+                d += n;
+                if (kind < 2) s += n;
+                n = -n;
+            }
+            if (kind < 2) std::memcpy(bytes+(d+n),bytes+(s+n),chunk);
+            else std::memset(bytes+(d+n),int(s & 255),chunk);
+            n += chunk;
+            return;
+        }
         if (step) return;
         nzcv = 0;
         if (kind < 2) {
@@ -113,6 +183,15 @@ struct RegisterState {
         for(auto v:{s.x0,s.x1,s.x2,s.nzcv})
             for(int i=0;i<8;++i)std::putchar(int(v>>(8*i))&255);
         }\n"""
+    for i in range(0,len(rows),3):
+        code += ("{RegisterState s{};s.pages=true;s.x0=12288;s.x1=8208;"
+                 f"s.x2={0 if i<96 else 421};"
+                 "for(int k=0;k<12288;++k)s.bytes[k]=k&255;")
+        for row in rows[i:i+3]:
+            code += (f"{row['id']}(s);"
+                     "for(auto v:{s.x0,s.x1,s.x2,s.nzcv})"
+                     "for(int j=0;j<8;++j)std::putchar(int(v>>(8*j))&255);")
+        code += "if(s.stage!=3)std::abort();std::fwrite(s.bytes,1,sizeof s.bytes,stdout);}\n"
     (cli.root/"bulk.cc").write_text(code+"}\n")
     cli.call("ccache",compiler,"-std=c++20","-c","bulk.cc","-o","bulk_host.o")
     cli.call(compiler,"bulk_host.o","-o","bulk_host")
@@ -165,9 +244,26 @@ def verify(compiler):
             trials.append((i,16,32,0))
     actual = host(cases, rows, trials, compiler)
     expected = guest(cases, trials)
+    cli.record_differential("bulk.o", rows, off, 1, oracle="callback")
+    if expected is None and os.environ.get("ABCD_ARM64_EVIDENCE"):
+        raise RuntimeError("MOPS stage evidence requires a QEMU CPU with FEAT_MOPS")
     if expected is not None:
         for i,trial in enumerate(trials):
             a,b = (struct.unpack_from("<96s4Q",data,i*128) for data in (actual,expected))
             assert a == b, (trial,a,b)
         print("MOPS complete QEMU sequences:",len(trials))
-    cli.record_differential("bulk.o", rows, off, 1, oracle="callback")
+        pages = actual[len(expected):]
+        reference = stage_guest(cases)
+        assert len(pages) == len(reference)
+        for offset in range(0,len(pages),24576+96):
+            for stage in range(3):
+                pos = offset+stage*32
+                a,b = (struct.unpack_from("<4Q",data,pos) for data in (pages,reference))
+                assert a == b, (offset//24672,stage,a,b)
+            assert pages[offset+96:offset+24672] == reference[offset+96:offset+24672], offset
+        print("MOPS QEMU stage snapshots:",len(cases))
+        if os.environ.get("ABCD_ARM64_EVIDENCE"):
+            cli.write_evidence("stages", "le", [
+                dict(word=word, probe=f"trial{i-step}+{4*step}", executions=1,
+                     byte_order="le", oracle="qemu", disabled=None)
+                for i,(word,_,_,step,_) in enumerate(cases)])
