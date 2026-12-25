@@ -132,6 +132,8 @@ PROBES = {
     "site_link_controls.le": "native_call_execution_test",
     "modifier_controls.le": "native_call_execution_test",
     "system_access.o.le": "native_call_execution_test",
+    "pointer_hints.le": "native_call_execution_test",
+    "hint_guest.le": "native_call_execution_test",
     "services.le": "native_call_execution_test",
     "fallback.o.le": "native_call_execution_test",
     "system_controls.le": "native_call_execution_test",
@@ -389,7 +391,7 @@ def link_probes(rows, patterns, directory):
             tags = obj in ("tags.o.le", "tags.o.be")
             block = obj in ("block.o.le", "block.o.be")
             guarded = obj in ("guarded.o.le", "guarded.o.be")
-            callback = (obj in ("system_controls.le","services.le","system_access.o.le") or guarded or block or
+            callback = (obj in ("system_controls.le","services.le","system_access.o.le","pointer_hints.le") or guarded or block or
                         tags or pointer or checked or bulk or
                         floating_atomic or ordered_pair or rcpc3 or
                         obj in ("lsui.o.le", "lsui.o.be"))
@@ -433,6 +435,11 @@ def link_probes(rows, patterns, directory):
             elif obj=="system_access.o.le":
                 require(rows[name]["group"]=="system",name)
                 case["scope"] = "system_access"
+            elif obj in ("pointer_hints.le","hint_guest.le"):
+                require(name.endswith("_HI_hints") and rows[name]["features"] ==
+                        ("FEAT_PAuth_LR" if name=="PACM_HI_hints" else "FEAT_PAuth"),name)
+                case["scope"] = "pointer_hint_callback" if callback else "pointer_hint_guest"
+                state_only = callback
             elif obj=="services.le":
                 require(name.endswith("_exception"),name)
                 case["scope"] = "environment_callback"
@@ -914,6 +921,24 @@ def check_environment(rows):
                     and p["scope"]==("hint_registers" if hint else "environment_callback")
                     and p["disabled"]==("requires_chk" if name=="CHKFEAT_HF" else None),
                     (key,p))
+
+
+def check_pointer_hints(rows):
+    # Independent HINT indices. PACIAZ also signs the input to XPACLRI.
+    for index,name,count in ((7,"XPACLRI",2),(8,"PACIA1716",4),(10,"PACIB1716",4),
+                             (12,"AUTIA1716",4),(14,"AUTIB1716",4),(24,"PACIAZ",10),
+                             (26,"PACIBZ",6),(28,"AUTIAZ",4),(30,"AUTIBZ",4),(39,"PACM",32)):
+        key = name+"_HI_hints"
+        probes = rows.get(key,{}).get("probes",[])
+        gate = "requires_pauth_lr" if name=="PACM" else "requires_pauth"
+        expected = Counter({("callback","pointer_hint_callback",gate,count):1})
+        if name!="PACM":
+            expected["qemu","pointer_hint_guest",None,32] = 2 if name=="PACIAZ" else 1
+        require(Counter((p["oracle"],p["scope"],p["disabled"],p["executions"])
+                        for p in probes)==expected,key)
+        for p in probes:
+            require(p["word"]==0xd503201f | (index<<5) and p["byte_order"]=="le" and
+                    p["test"]=="native_call_execution_test",(key,p))
 
 
 def check_system_controls(rows):
@@ -1472,6 +1497,7 @@ if __name__ == "__main__":
             check_prefetch(rows)
             check_system_access(rows)
             check_environment(rows)
+            check_pointer_hints(rows)
             check_system_controls(rows)
             check_exception_returns(rows)
             check_register_link_sites(rows)

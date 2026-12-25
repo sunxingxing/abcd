@@ -10,6 +10,7 @@ import exception_return
 import environment_execution
 import elf_cli as cli
 import pointer_execution
+import pointer_hints
 import system_access
 import system_controls
 
@@ -269,6 +270,7 @@ def register_sites(compiler):
 def verify(compiler):
     register_sites(compiler)
     exception_returns(compiler)
+    pointer_hints.verify(compiler)
     system_controls.verify(compiler)
     system_access.verify(compiler)
     environment_execution.verify(compiler)

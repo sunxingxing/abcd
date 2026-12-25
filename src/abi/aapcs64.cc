@@ -319,7 +319,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   if (roles.size > 32) return "invalid_register_roles";
   if (op.TransformsLink()) {
     using enum native::PointerAction;
-    if (roles.link != 30 || state.offset || (state.dirty & (std::uint64_t{1} << 30)))
+    const bool zero_modifier = op.link_modifier == native::LinkModifier::kZero;
+    if (roles.link != 30 || (!zero_modifier && state.offset) ||
+        (state.dirty & (std::uint64_t{1} << 30)))
       return "unproven_link_origin";
     // With PACM enabled these hints can use different secondary operands.
     // Do not assume a runtime mode or a matching value in X16.
@@ -331,9 +333,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       return "invalid_link_site";
     const auto action = op.pointer_action;
     const bool key_b = action == kSignCodeB || action == kAuthenticateCodeB;
-    // Tokens 1/2 identify SP alone. Each aligned PC gets two disjoint
+    // Tokens 1/2 identify SP, 5/6 identify zero. Each aligned PC gets two disjoint
     // tokens, independent of relocation, ELF base and landing-pad status.
-    const auto origin = (link_site ? *link_site + 3 : 1) + key_b;
+    const auto origin = (link_site ? *link_site + 3 : zero_modifier ? 5 : 1) + key_b;
     if (action == kSignCodeA || action == kSignCodeB) {
       if (state.link_origin) return "link_already_signed";
       state.link_origin = origin;
