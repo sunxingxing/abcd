@@ -28,6 +28,41 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void TestLinkAuthentication() {
+  const auto base = *arm64::SelectDecoder("arm64+pauth");
+  const auto extended = *arm64::SelectDecoder("arm64+pauth-lr");
+  for (unsigned b = 0; b < 2; ++b) {
+    for (auto word : {0xd503233fu | (b << 6), 0xd50323bfu | (b << 6),
+                      0xd65f0bffu | (b << 10)}) {
+      CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_pauth");
+      const auto op = std::get<native::Operation>(base(word, 0));
+      CHECK(op.link_modifier == native::LinkModifier::kStack);
+      CHECK(op.left == 30 && op.right_stack && !op.PlainReturn());
+      CHECK(op.op == (word >= 0xd6000000 ? Op::kReturn : Op::kPointerTransform));
+      CHECK(native::ProjectEffects(op).abrupt == ir::Completion::kMayFault);
+      CHECK(std::get<native::Operation>(extended(word, 0)).link_modifier ==
+            native::LinkModifier::kDynamic);
+    }
+    for (auto word : {0xdac183feu | (b << 10), 0xdac1a3feu | (b << 10)}) {
+      CHECK(std::get<native::Failure>(base(word, 0)).reason == "requires_pauth_lr");
+      const auto op = std::get<native::Operation>(extended(word, 12));
+      CHECK(op.UsesLinkPC() && op.dst == 30 && op.displacement == 12);
+      CHECK(native::ProjectEffects(op).abrupt == ir::Completion::kMayFault);
+    }
+    for (unsigned back : {0u, 1u, 32768u, 65535u}) {
+      for (auto prefix : {0x5500001fu, 0xf380001fu}) {
+        const auto word = prefix | (b << 21) | (back << 5);
+        CHECK(std::get<native::Failure>(base(word, 0)).reason == "requires_pauth_lr");
+        const auto op = std::get<native::Operation>(extended(word, 262144));
+        CHECK(op.UsesLinkPC() && op.displacement == 262144 - 4 * back);
+        CHECK(op.op == (prefix == 0x5500001fu ? Op::kReturn : Op::kPointerTransform));
+        CHECK(!op.PlainReturn() && native::ProjectEffects(op).abrupt == ir::Completion::kMayFault);
+      }
+    }
+  }
+  CHECK(std::get<native::Operation>(base(0xd65f03c0, 0)).PlainReturn());
+}
+
 void TestAuthenticatedLoads() {
   const auto decode = *arm64::SelectDecoder("arm64+pauth");
   using native::AddressAuthentication;
@@ -2471,6 +2506,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestLinkAuthentication();
   TestAuthenticatedLoads();
   TestPointerRegisters();
   TestCheckedAtomics();

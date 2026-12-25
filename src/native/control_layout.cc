@@ -206,7 +206,7 @@ ControlLayout BuildLayout(std::span<const Point> graph,
       auto& path = edges[cursor].path;
       const auto& op = graph[cursor].operation;
       if (!op || (op->op != Op::kNop && op->op != Op::kBranch)) {
-        path = op && op->op == Op::kReturn ? ReturnPath::kReturns
+        path = op && op->PlainReturn() ? ReturnPath::kReturns
                                            : ReturnPath::kOther;
         break;
       }

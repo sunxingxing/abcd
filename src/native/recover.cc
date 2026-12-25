@@ -228,7 +228,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
         (point.fixup == Point::Fixup::kCall &&
          (o.op != Op::kCall || o.register_target)))
       return Failure{at, "invalid_call_fixup", artifact::Stage::kControl};
-    if (o.op == Op::kRelativeAddress || o.op == Op::kRelativeLoad ||
+    if (o.UsesLinkPC() || o.op == Op::kRelativeAddress || o.op == Op::kRelativeLoad ||
         (o.Prefetch() && o.memory.mode == AddressMode::kLiteral)) {
       if (o.distance >= 64)
         return Failure{at, "invalid_pc_address", artifact::Stage::kControl};
@@ -236,11 +236,11 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
         if (at > UINT64_MAX - address->value)
           return Failure{at, "invalid_pc_address", artifact::Stage::kControl};
         const auto mask = UINT64_MAX << o.distance;
-        o.value = ((address->value + at) & mask) +
+        o.value = ((address->value + (o.UsesLinkPC() ? 0 : at)) & mask) +
                   static_cast<std::uint64_t>(o.displacement);
         if (o.op == Op::kRelativeAddress) o.op = Op::kConstant;
         o.distance = 0;
-        o.displacement = 0;
+        if (!o.UsesLinkPC()) o.displacement = 0;
       } else if (auto* function = std::get_if<FunctionBase>(&base)) {
         o.symbolic_pc = true;
         o.value = function->index;

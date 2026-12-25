@@ -1612,6 +1612,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       continue;
     }
     if (op.op == Op::kReturn) {
+      if (!op.PlainReturn()) return {};
       returns = true;
       continue;
     }
@@ -1687,7 +1688,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   // a second graph. All architectural registers are live at the return.
   if (graph.size() < 2 || graph.size() > UINT32_MAX || !roles.Valid() ||
       roles.size > 32 || !graph.back().operation ||
-      graph.back().operation->op != Op::kReturn)
+      !graph.back().operation->PlainReturn())
     return {};
   ScalarPlan result;
   auto& plan = result.bindings;

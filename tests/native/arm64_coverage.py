@@ -121,6 +121,8 @@ PROBES = {
     "calls2.le": "native_call_execution_test",
     "pc.le": "native_call_execution_test",
     "pointer.o.le": "native_call_execution_test",
+    "stack_link.o.le": "native_call_execution_test",
+    "site_link.o.le": "native_call_execution_test",
     "auth_load.o.le": "native_memory_execution_test",
     "auth_load.o.be": "native_memory_execution_test",
     "integer.o.le": "native_elf_cli_test",
@@ -328,7 +330,8 @@ def link_probes(rows, patterns, directory):
             ordered_pair = obj in ("lscp.o.le", "lscp.o.be")
             bulk = obj == "bulk.o.le"
             checked = obj in ("checked.o.le", "checked.o.be")
-            pointer = obj in ("pointer.o.le", "auth_load.o.le", "auth_load.o.be")
+            pointer = obj in ("pointer.o.le", "auth_load.o.le", "auth_load.o.be",
+                              "stack_link.o.le", "site_link.o.le")
             callback = (pointer or checked or bulk or floating_atomic or ordered_pair or
                         obj in ("lsui.o.le", "lsui.o.be"))
             sequence = REFERENCE_SEQUENCES.get(obj)
@@ -552,6 +555,26 @@ def check_floating_atomics(rows):
         require(len(modes["le"]) == 2 and sorted(modes["le"]) == sorted(modes["be"]) and
                 {(word >> 16 & 31, word & 31) for word in modes["le"]} == {(1, dest), (31, 31)},
                 ("LSFE register and byte order coverage", name, modes))
+
+
+def check_link_operations(rows):
+    for key in "AB":
+        for stem, count in (("PACI"+key+"SP_HI_hints",2), ("AUTI"+key+"SP_HI_hints",1),
+                            ("RETA"+key+"_64E_branch_reg",1),
+                            ("PACI"+key+"SPPC_64LR_dp_1src",2),
+                            ("PACNBI"+key+"SPPC_64LR_dp_1src",2),
+                            ("AUTI"+key+"SPPC_only_dp_1src_imm",2),
+                            ("RETA"+key+"SPPC_only_miscbranch",2)):
+            extended = "SPPC" in stem
+            expected = "FEAT_PAuth_LR" if extended else "FEAT_PAuth"
+            gate = "requires_pauth_lr" if extended else "requires_pauth"
+            require(stem in rows and rows[stem]["features"] == expected, ("link inventory", stem))
+            probes = rows[stem].get("probes", [])
+            require(len(probes) == count and len({p["probe"] for p in probes}) == count,
+                    ("link sequence coverage", stem))
+            for p in probes:
+                require(p["test"] == "native_call_execution_test" and p["oracle"] == "callback"
+                        and p["executions"] == 6 and p["disabled"] == gate, ("link evidence", stem, p))
 
 
 def check_authenticated_loads(rows):
@@ -835,6 +858,7 @@ if __name__ == "__main__":
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
+            check_link_operations(rows)
             check_authenticated_loads(rows)
             check_pointer_registers(rows)
             check_checked_atomics(rows)
