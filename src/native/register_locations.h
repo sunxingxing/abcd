@@ -44,6 +44,33 @@ struct RegisterSet {
   }
 };
 
+// Register-only logic never mixes the two 64-bit halves. Operand order
+// matters even when physical registers alias. Immediate masks have a
+// different expansion and do not read a second register.
+inline unsigned LogicArity(const Operation& op) {
+  if (op.GeneralData() || op.immediate) return 0;
+  switch (op.op) {
+    case Op::kAnd:
+    case Op::kAndNot:
+    case Op::kOr:
+    case Op::kOrNot:
+    case Op::kXor:
+    case Op::kXorRotatedRightOperand:
+    case Op::kRotateXorResult:
+      return 2;
+    case Op::kBitSelect:
+    case Op::kXorThree:
+    case Op::kXorAndNot:
+      return 3;
+    default:
+      return 0;
+  }
+}
+
+inline std::array<unsigned, 3> LogicSources(const Operation& op, unsigned half) {
+  return {Half(op.left, half), Half(op.right, half), Half(op.extra, half)};
+}
+
 // One output half of ZIP/TRN alternates between two input halves.
 // UZP and EXT read a monotone slice spanning at most two halves. Thus
 // the first and last lanes name every half needed, even under aliasing.

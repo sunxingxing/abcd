@@ -1229,6 +1229,32 @@ def permutation_indices():
            "1: uzp1 v0.16b,v0.16b,v1.16b\numov w2,v0.b[1]")
 
 
+def vector_logic_indices():
+    # Recover the actual 64-bit result, not just an in-range stack slot.
+    setup = ("movi v0.16b,#0x5a\nmovi v1.16b,#0x87\nmovi v2.16b,#0xb6\n"
+             "ins v0.b[8],w9\nins v1.b[7],w8\nins v2.b[15],w9\n")
+    for opcode in ("and", "bic", "orr", "orn", "eor", "bsl", "bit", "bif"):
+        for width in (8,16):
+            for output in ("d0", "v0.d[1]"):
+                yield (setup + f"{opcode} v0.{width}b,v1.{width}b,v2.{width}b\n"
+                       f"fmov x2,{output}")
+    for dst in (0,1,2):
+        for output in (f"d{dst}", f"v{dst}.d[1]"):
+            for opcode in ("eor3", "bcax"):
+                yield (setup + f"{opcode} v{dst}.16b,v0.16b,v1.16b,v2.16b\n"
+                       f"fmov x2,{output}")
+            yield setup + f"rax1 v{dst}.2d,v0.2d,v1.2d\nfmov x2,{output}"
+            for distance in (0,1,8,31,63):
+                yield (setup + f"xar v{dst}.2d,v0.2d,v1.2d,#{distance}\n"
+                       f"fmov x2,{output}")
+    yield ("mov w3,#2\nmovi v0.16b,#8\nmovi v1.16b,#0\n"
+           "1: eor v0.16b,v0.16b,v1.16b\nsubs w3,w3,#1\nb.ne 1b\nfmov x2,d0")
+    yield "eor v0.16b,v1.16b,v1.16b\nfmov x2,v0.d[1]"
+    yield "ins v0.b[15],w9\neor3 v0.16b,v1.16b,v0.16b,v1.16b\numov w2,v0.b[15]"
+    yield ("ins v1.b[8],w9\nins v1.b[9],w8\nmovi v2.16b,#0\n"
+           "xar v1.2d,v1.2d,v2.2d,#1\numov w2,v1.b[8]")
+
+
 def vector_indices():
     forms = [
         "fmov d0,x9\nfmov v0.d[1],x8\nfmov x2,d0",
@@ -1253,7 +1279,14 @@ def vector_indices():
             forms.append(f"dup v31.{lanes}{size},{reg}8\numov {reg}2,{elem}")
     check_indices("vector", forms)
     check_indices("permutation", list(permutation_indices()))
+    check_scalar_results("logic", list(vector_logic_indices()),
+                         "armv8.5-a+sha3", "arm64+sha3")
     lost = [
+        "eor v0.16b,v1.16b,v2.16b\nfmov x2,d0",
+        "movi v0.16b,#0\nmovi v1.16b,#8\n1: umov w2,v0.b[0]\neor v0.16b,v0.16b,v1.16b\ncbnz x1,1b",
+        "movi v0.16b,#0\nmovi v1.16b,#0\neor3 v0.16b,v0.16b,v1.16b,v2.16b\nfmov x2,d0",
+        "ins v1.b[8],w9\nmovi v2.16b,#0\nxar v1.2d,v1.2d,v2.2d,#1\numov w2,v1.b[8]",
+        "movi v0.16b,#0\ncbz x0,1f\nins v0.b[0],w9\n1: orr v0.16b,v0.16b,v0.16b\nfmov x2,d0",
         "ins v0.b[8],w9\nzip2 v0.16b,v0.16b,v1.16b\numov w2,v0.h[0]",
         "ins v0.b[1],w9\ntrn2 v0.4s,v0.4s,v1.4s\numov w2,v0.b[1]",
         "ins v0.b[15],w9\next v0.16b,v0.16b,v0.16b,#1\numov w2,v0.b[15]",
@@ -1269,8 +1302,8 @@ def vector_indices():
     program = "".join(cli.function(f"lost{i}", "sub sp,sp,#16\nmov x8,#0\nmov x9,#8\n"+
                                     form+"\nldr x0,[sp,x2]\nadd sp,sp,#16\nret")
                       for i, form in enumerate(lost))
-    cli.assemble("lost_vectors", program)
-    rows = cli.export("lost_vectors.o", "lost-vector-out", 3)
+    cli.assemble("lost_vectors", program, "armv8.5-a+sha3")
+    rows = cli.export("lost_vectors.o", "lost-vector-out", 3, profile="arm64+sha3")
     assert len(rows) == len(lost)
     for form,row in zip(lost,rows):
         assert row.get("refused") == "unproven_stack_index", (form,row)
