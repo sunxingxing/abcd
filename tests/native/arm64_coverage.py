@@ -134,6 +134,8 @@ PROBES = {
     "floating.o.le": "native_floating_execution_test",
     "lsfe.o.le": "native_memory_execution_test",
     "lsfe.o.be": "native_memory_execution_test",
+    "lscp.o.le": "native_memory_execution_test",
+    "lscp.o.be": "native_memory_execution_test",
     "lsui.o.le": "native_memory_execution_test",
     "lsui.o.be": "native_memory_execution_test",
     "memory.o.le": "native_memory_execution_test",
@@ -317,7 +319,8 @@ def link_probes(rows, patterns, directory):
             require(0 <= word < 2**32 and case["executions"] > 0, case)
             require(obj.endswith("." + case["byte_order"]), case)
             floating_atomic = obj in ("lsfe.o.le", "lsfe.o.be")
-            callback = floating_atomic or obj in ("lsui.o.le", "lsui.o.be")
+            ordered_pair = obj in ("lscp.o.le", "lscp.o.be")
+            callback = floating_atomic or ordered_pair or obj in ("lsui.o.le", "lsui.o.be")
             sequence = REFERENCE_SEQUENCES.get(obj)
             allowed = (("callback",) if callback else ("qemu_sequence",) if sequence
                        else ("qemu", "integer_model"))
@@ -350,7 +353,8 @@ def link_probes(rows, patterns, directory):
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
             if callback:
                 features = rows[name]["features"]
-                require(features == "FEAT_LSFE" if floating_atomic else "FEAT_LSUI" in features,
+                expected = "FEAT_LSFE" if floating_atomic else "FEAT_LSCP" if ordered_pair else None
+                require(features == expected if expected else "FEAT_LSUI" in features,
                         (name, case))
                 case["scope"] = "host_callback"
             elif sequence:
@@ -533,6 +537,23 @@ def check_floating_atomics(rows):
                 ("LSFE register and byte order coverage", name, modes))
 
 
+def check_ordered_pairs(rows):
+    expected = {k for k, row in rows.items() if row["features"] == "FEAT_LSCP"}
+    require(expected == {op+"_64_ldiappstilp" for op in ("LDAP","LDAPP","STLP")},
+            ("LSCP inventory", expected))
+    for name in expected:
+        modes = defaultdict(set)
+        for probe in rows[name].get("probes", []):
+            require(probe["oracle"] == "callback" and probe["disabled"] == "requires_lscp"
+                    and probe["executions"] == 2, ("LSCP gate and fault checks", probe))
+            word = probe["word"]
+            modes[probe["byte_order"]].add((word & 31, (word >> 16) & 31))
+        pairs = {(0,1), (31,1), (0,31)}
+        if rows[name]["mnemonic"] == "STLP":
+            pairs.add((31,31))
+        require(modes["le"] == pairs == modes["be"], ("LSCP destinations", name, modes))
+
+
 def check_unprivileged_transfers(rows):
     expected = {k for k, row in rows.items() if "FEAT_LSUI" in row["features"]}
     require(len(expected) == 64, ("LSUI inventory", len(expected)))
@@ -699,6 +720,7 @@ if __name__ == "__main__":
             evidence, unmatched = link_probes(rows, patterns, Path(tmp))
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
+            check_ordered_pairs(rows)
             check_unprivileged_transfers(rows)
             check_floating_atomics(rows)
             check_packed_lookup(rows)

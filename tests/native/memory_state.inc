@@ -311,6 +311,14 @@ struct RegisterState {
       write<64,Big>(address, u32(a) | (b << 32), stack, tag);
   }
   template <unsigned bits, class... Args>
+  auto load_pair_combined_le(Args... args) { return ordered_pair_read<bits,false>(args...); }
+  template <unsigned bits, class... Args>
+  auto load_pair_combined_be(Args... args) { return ordered_pair_read<bits,true>(args...); }
+  template <unsigned bits, class... Args>
+  auto load_pair_acquire_le(Args... args) { return ordered_pair_read<bits,false>(args...); }
+  template <unsigned bits, class... Args>
+  auto load_pair_acquire_be(Args... args) { return ordered_pair_read<bits,true>(args...); }
+  template <unsigned bits, class... Args>
   auto load_pair_acquire_rcpc_le(Args... args) { return ordered_pair_read<bits,false>(args...); }
   template <unsigned bits, class... Args>
   auto load_pair_acquire_rcpc_be(Args... args) { return ordered_pair_read<bits,true>(args...); }
