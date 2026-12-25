@@ -1,7 +1,10 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 """Compare mixed scalar register conversions with equivalent guest sequences."""
+import os
 from pathlib import Path
+import shutil
+import struct
 import subprocess
 
 import elf_cli as cli
@@ -83,11 +86,56 @@ void check(void (*run)(RegisterState&), unsigned bits, unsigned src, bool traps)
 """
 
 
+def execute_original(cases, vectors, big):
+    # Read lanes separately so a big-endian Q store cannot exchange them.
+    # Match the existing scalar oracle's little-endian result records.
+    driver = [".text", ".global _start", "_start:", "adr x20,results",
+              "mov x23,#-1", "mov x24,#0x8000000"]
+    for i,(*_,src) in enumerate(cases):
+        driver.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
+                       "ldp x0,x1,[x21],#16", "ldp x2,x3,[x21],#16",
+                       "fmov d0,x0", "fmov d31,x0" if src==31 else "fmov d31,x23",
+                       "fmov v31.d[1],x23", "msr nzcv,x2", "msr fpcr,x3", "msr fpsr,x24",
+                       "mrs x3,fpcr", f"bl mixed{i}", "mrs x6,nzcv", "mrs x7,fpsr",
+                       "mrs x8,fpcr", "cmp x3,x8", "b.ne failed",
+                       "fmov x4,d31", "fmov x5,v31.d[1]"])
+        if not src:
+            driver.extend(["fmov x8,d0", "cmp x0,x8", "b.ne failed"])
+        if big:
+            driver.extend(f"rev x{r},x{r}" for r in range(4,8))
+        driver.extend(["stp x4,x5,[x20],#16", "stp x6,x7,[x20],#16",
+                       "subs x22,x22,#1", "b.ne 1b"])
+    size = len(vectors)*len(cases)*32
+    driver.extend(["adr x1,results", f"ldr x2,={size}", "mov x8,#64",
+                   "1: mov x0,#1", "svc #0", "cmp x0,#0", "b.le failed",
+                   "add x1,x1,x0", "subs x2,x2,x0", "b.ne 1b",
+                   "mov x0,#0", "b done", "failed: mov x0,#1", "done: mov x8,#93",
+                   "svc #0", ".ltorg", ".balign 16", "inputs:", '.incbin "mixed-inputs"',
+                   ".bss", ".balign 16", "results:", f".skip {size}"])
+    fmt = struct.Struct(">4Q" if big else "<4Q")
+    (cli.root/"mixed-inputs").write_bytes(b"".join(fmt.pack(*v[:4]) for v in vectors))
+    cli.assemble("mixed_driver","\n".join(driver)+"\n",big=big)
+    cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-o","mixed-run",
+             "mixed_driver.o","mixed.o")
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    actual = subprocess.check_output([emulator,"-cpu","max","mixed-run"],cwd=cli.root)
+    expected = (cli.root/"expected").read_bytes()
+    assert len(actual)==len(expected)==size
+    if actual!=expected:
+        offset = next(i for i in range(0,size,32) if actual[i:i+32]!=expected[i:i+32])
+        case,index = divmod(offset//32,len(vectors))
+        raise AssertionError((emulator,cases[case],vectors[index],
+                              struct.unpack_from("<4Q",actual,offset),
+                              struct.unpack_from("<4Q",expected,offset)))
+    return cli.call(emulator,"--version").splitlines()[0]
+
+
 def compare(compiler, forms, vectors, guest):
     cases = list(probes())
     assert len(set(word for word, *_ in cases)) == len(cases) == 96
-    cli.assemble("mixed", "".join(cli.function(f"mixed{i}", f".inst {word:#x}\nret")
-                                 for i, (word, *_) in enumerate(cases)))
+    program = "".join(cli.function(f"mixed{i}", f".inst {word:#x}\nret")
+                      for i, (word, *_) in enumerate(cases))
+    cli.assemble("mixed",program)
     off = cli.export("mixed.o", "mixed-disabled", 3, profile="arm64+fp16+frintts+jscvt")
     assert len(off) == len(cases) and all(r.get("refused") == "requires_fprcvt" for r in off)
     rows = cli.export("mixed.o", "mixed-output", profile="arm64+fprcvt")
@@ -118,6 +166,28 @@ def compare(compiler, forms, vectors, guest):
         assert row["symbol"] == f"boundary{i}"
         expected = "preserved_register_modified" if (word & 31) in (8, 15) else None
         assert row.get("refused") == expected, row
-    cli.record_differential("mixed.o", rows, off, 2*len(vectors), oracle="qemu_sequence")
+    for big in (False,True):
+        if big:
+            if not shutil.which("qemu-aarch64_be") and not os.environ.get("ABCD_ARM64_EVIDENCE"):
+                continue
+            cli.assemble("mixed",program,big=True)
+            off = cli.export("mixed.o","mixed-be-off",3,profile="arm64+fp16+frintts+jscvt")
+            other = cli.export("mixed.o","mixed-be",profile="arm64+fprcvt")
+            for row,alt,disabled in zip(rows,other,off,strict=True):
+                assert row["symbol"]==alt["symbol"]==disabled["symbol"]
+                assert disabled.get("refused")=="requires_fprcvt"
+                assert ((cli.root/"mixed-output"/row["source"]).read_bytes()==
+                        (cli.root/"mixed-be"/alt["source"]).read_bytes())
+            rows = other
+        native = cli.supports_instruction("FPRCVT",big,
+            f".inst {cases[0][0]:#x}\nmov x0,#0\nmov x8,#93\nsvc #0",0)
+        if native:
+            version = execute_original(cases,vectors,big)
+            cli.record_differential("mixed.o",rows,off,len(vectors),oracle="qemu",
+                                    evidence_name="mixed_guest",runtime=(version,{"max":len(rows)},
+                                    dict(observed=["v31","nzcv","fpcr","fpsr"])))
+            print("FPRCVT guest:",version,len(rows)*len(vectors),"snapshots")
+        cli.record_differential("mixed.o",rows,off,2*len(vectors),oracle="qemu_sequence",
+                                native_available=native)
     print("Mixed scalar reference sequences:", len(cases), "functions,",
           len(cases)*2*len(vectors), "host executions")
