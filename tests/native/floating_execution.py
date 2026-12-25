@@ -11,6 +11,7 @@ import tempfile
 
 import elf_cli as cli
 import mixed_conversions
+import floating_guest
 
 
 def compare(all_scales=False):
@@ -146,8 +147,8 @@ def compare(all_scales=False):
         # all directed rounding modes and integer sign boundaries.
         vectors = vectors[::16] + vectors[integer_start:integer_end]
     (cli.root / "vectors").write_bytes(b"".join(struct.pack("<5Q", *v) for v in vectors))
-    cli.assemble("floating", "".join(cli.function(f"fp{i}", body+"\nret")
-                                     for i, body in enumerate(forms)), "armv8.5-a+fp16")
+    leaves = "".join(cli.function(f"fp{i}", body+"\nret") for i,body in enumerate(forms))
+    cli.assemble("floating",leaves,"armv8.5-a+fp16")
     baseline = cli.export("floating.o", "baseline", 3)
     assert len(baseline) == len(forms)
     for i, entry in enumerate(baseline):
@@ -164,22 +165,20 @@ def compare(all_scales=False):
             if body.startswith("fcsel "):
                 _, left, right, cond = body.split(",")
                 assert (" ? " in source) == (left != right and cond not in ("al", "nv")), body
-    # The two lanes, NZCV and sticky FPSR are raw bytes, never host floats.
-    setup = [".text", ".global _start", "_start:", "adr x20,results", "mov x23,#0x10", "mov x24,#0x8000000"]
-    for i in range(len(forms)):
-        setup.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
-                      "ldp d0,d1,[x21],#16", "fmov v0.d[1],x23", "ldp x2,x3,[x21],#16",
-                      "ldr d2,[x21],#8", "msr nzcv,x2", "msr fpcr,x3", "msr fpsr,x24", f"bl fp{i}",
-                      "mrs x2,nzcv", "mrs x3,fpsr", "str q0,[x20],#16",
-                      "stp x2,x3,[x20],#16", "subs x22,x22,#1", "b.ne 1b"])
-    size = len(forms)*len(vectors)*32
-    setup.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size}", "mov x8,#64",
-                  "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", ".ltorg", ".balign 8",
-                  "inputs:", '.incbin "vectors"', ".bss", ".balign 16", "results:", f".skip {size}"])
-    cli.assemble("oracle", "\n".join(setup)+"\n")
-    cli.call("aarch64-linux-gnu-ld", "-static", "-o", "oracle", "oracle.o", "floating.o")
-    expected = subprocess.check_output(["qemu-aarch64", "-cpu", "max", "oracle"], cwd=cli.root)
-    assert len(expected) == size
+    def driver(big):
+        fmt = struct.Struct(">5Q" if big else "<5Q")
+        (cli.root/"fp-inputs").write_bytes(b"".join(fmt.pack(*v) for v in vectors))
+        setup = [".text",".global _start","_start:","adr x20,results","mov x23,#0x10","mov x24,#0x8000000"]
+        for i in range(len(forms)):
+            setup.extend(["adr x21,inputs",f"mov x22,#{len(vectors)}","1:",
+                          "ldp d0,d1,[x21],#16","fmov v0.d[1],x23","ldp x2,x3,[x21],#16",
+                          "ldr d2,[x21],#8","msr nzcv,x2","msr fpcr,x3","msr fpsr,x24",f"bl fp{i}",
+                          "mrs x2,nzcv","mrs x3,fpsr","st1 {v0.16b},[x20],#16"])
+            if big:
+                setup.extend(["rev x2,x2","rev x3,x3"])
+            setup.extend(["stp x2,x3,[x20],#16","subs x22,x22,#1","b.ne 1b"])
+        return setup
+
     cpp = """
 #include <array>
 #include <cstdio>
@@ -276,13 +275,9 @@ int main() {
     cli.call(sys.argv[2], "host.o", "-o", "host")
     with (cli.root/"vectors").open("rb") as data:
         actual = subprocess.check_output([cli.root/"host"], stdin=data, cwd=cli.root)
-    assert len(actual) == size
-    if actual != expected:
-        pos = next(i for i in range(size) if expected[i] != actual[i]) // 32
-        form, vector = divmod(pos, len(vectors))
-        raise AssertionError((forms[form], vectors[vector], struct.unpack_from("<4Q", expected, pos*32),
-                              struct.unpack_from("<4Q", actual, pos*32)))
-    mixed_conversions.compare(sys.argv[2], forms, vectors, expected)
+    floating_guest.verify("floating",leaves,"armv8.5-a+fp16","arm64+fp16+frintts+jscvt",None,
+                          "sources",rows,baseline,len(vectors),actual,driver,["v0","nzcv","fpsr"],conversions)
+    mixed_conversions.compare(sys.argv[2], forms, vectors, actual)
     boundaries = {
         "unsaved_modulo": (".inst 0x1e7e0013", "preserved_register_modified"),
         "discard_modulo": (".inst 0x1e7e001f", None),
@@ -312,9 +307,6 @@ int main() {
     assert len(results) == len(boundaries)
     for row in results:
         assert row.get("refused") == boundaries[row["symbol"]][1], row
-    cli.record_differential("floating.o", rows, baseline, len(vectors),
-                            conversions=conversions)
-    print("Scalar FP differential:", len(forms), "functions,", size//32, "executions")
 
 
 if __name__ == "__main__":

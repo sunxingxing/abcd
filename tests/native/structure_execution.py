@@ -258,7 +258,10 @@ int main() {
             assert row.get("refused")==cases[name][1],row
             if name in bad_offsets:
                 assert row["byte_offset"]==bad_offsets[name],row
-    cli.record_differential("structures.o", rows, baseline, 1)
+    version = cli.call(emulator,"--version").splitlines()[0]
+    cli.record_differential("structures.o", rows, baseline, 1,
+                            runtime=(version,{"max":len(rows)},dict(
+                                observed=["v31","v0","v1","v2","memory64","x3_offset","x0"])))
     print("Structure differential:",emulator,structure_count,"structures,",len(forms)-structure_count,"register transfer functions,",len(cases),"ABI and encoding cases")
 
 

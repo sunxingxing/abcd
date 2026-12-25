@@ -7,6 +7,7 @@ import struct
 import subprocess
 
 import elf_cli as cli
+import floating_guest
 
 
 def forms():
@@ -114,8 +115,9 @@ void run(void (*fn)(RegisterState&), unsigned dst, bool dot) {
 def verify(compiler):
     cases = list(forms())
     cli.check_assembler(cases, "armv8.6-a+bf16")
-    cli.assemble("bfloat", "".join(cli.function(f"bfloat{i}", f".inst {word:#x}\nret")
-                                      for i, (word, *_) in enumerate(cases)))
+    leaves = "".join(cli.function(f"bfloat{i}", f".inst {word:#x}\nret")
+                     for i,(word,*_) in enumerate(cases))
+    cli.assemble("bfloat",leaves)
     off = cli.export("bfloat.o", "bfloat-off", 3, profile="arm64+fp16")
     assert len(off) == len(cases) and all(r.get("refused") == "requires_bf16" for r in off)
     rows = cli.export("bfloat.o", "bfloat-on", profile="arm64+bf16")
@@ -123,31 +125,31 @@ def verify(compiler):
     code = HOST + "\n".join((cli.root/"bfloat-on"/r["source"]).read_text() for r in rows)
     code += "\nint main(){\n"
     data = b"".join(inputs())
-    program = [".global _start", "_start:", "adr x2,results", "mov x5,#0x8000000"]
-    for row, (word, asm, dst) in zip(rows, cases):
+    for row, (_, asm, dst) in zip(rows, cases, strict=True):
         dot = int(asm.startswith(("bfdot", "bfmmla")))
         code += f"run({row['id']},{dst},{dot});\n"
-        program.extend(["adr x1,inputs", "mov x3,#8192", "1: ldp q0,q1,[x1],#32",
-                        "ldr q2,[x1],#16",
-                        "ldr x4,[x1],#8", "msr fpcr,x4", "mrs x6,fpcr", "cmp x4,x6",
-                        "b.ne unsupported", "msr fpsr,x5", f".inst {word:#x}", "mrs x4,fpsr",
-                        f"str q{dst},[x2],#16", "str x4,[x2],#8", "subs x3,x3,#1", "b.ne 1b"])
-    size = len(cases)*8192*24
-    program.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size}", "mov x8,#64",
-                    "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", "unsupported: mov x0,#1", "svc #0", ".ltorg", ".balign 16",
-                    'inputs: .incbin "bfloat.bin"', ".bss", ".balign 16", f"results: .skip {size}"])
-    (cli.root/"bfloat.bin").write_bytes(data)
-    cli.assemble("bfloat_ref", "\n".join(program)+"\n", "armv8.2-a+fp16")
-    cli.call("aarch64-linux-gnu-ld","-static","bfloat_ref.o","-o","bfloat_ref")
-    expected = subprocess.check_output(["qemu-aarch64","-cpu","max","bfloat_ref"],cwd=cli.root)
+
+    def driver(big):
+        # Byte lanes preserve the input order. Only FPCR and FPSR are
+        # transferred as full-width scalar words.
+        (cli.root/"fp-inputs").write_bytes(data)
+        program = [".global _start","_start:","adr x2,results","mov x5,#0x8000000"]
+        for i,(_,_,dst) in enumerate(cases):
+            program.extend(["adr x1,inputs","mov x3,#8192",
+                            "1: ld1 {v0.16b,v1.16b,v2.16b},[x1],#48","ldr x4,[x1],#8"])
+            if big:
+                program.append("rev x4,x4")
+            program.extend(["msr fpcr,x4","mrs x6,fpcr","cmp x4,x6","b.ne failed","msr fpsr,x5",
+                            f"bl bfloat{i}","mrs x4,fpsr",f"st1 {{v{dst}.16b}},[x2],#16"])
+            if big:
+                program.append("rev x4,x4")
+            program.extend(["str x4,[x2],#8","subs x3,x3,#1","b.ne 1b"])
+        return program
+
     (cli.root/"bfloat.cc").write_text(code+"}\n")
     include = Path(__file__).resolve().parents[2]/"include"
     cli.call("ccache",compiler,"-std=c++20","-O2","-I",str(include),"-c","bfloat.cc","-o","bfloat_host.o")
     cli.call(compiler,"bfloat_host.o","-o","bfloat_host")
     actual = subprocess.check_output([cli.root/"bfloat_host"],cwd=cli.root,input=data*len(cases))
-    assert len(actual) == len(expected) == size
-    for i in range(0, size, 24):
-        assert actual[i:i+24] == expected[i:i+24], (
-            cases[i//24//8192], i//24%8192, actual[i:i+24].hex(), expected[i:i+24].hex())
-    cli.record_differential("bfloat.o", rows, off, 8192)
-    print("BF16 conversions and products against QEMU:", size//24)
+    floating_guest.verify("bfloat",leaves,"armv8-a","arm64+bf16","arm64+fp16",
+                          "bfloat-on",rows,off,8192,actual,driver,["destination","fpsr"])

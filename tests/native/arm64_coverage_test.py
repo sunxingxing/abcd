@@ -124,7 +124,8 @@ class Coverage(unittest.TestCase):
 
     def test_conversion_evidence_direction(self):
         case = dict(probe="fp0", word=0x9e780000, byte_order="le", oracle="qemu",
-                    transfer="to_integer", executions=1, disabled=None)
+                    transfer="to_integer", executions=1, disabled=None,
+                    runtime=self.pointer_profile("le",["v0","nzcv","fpsr"]))
         with patch.object(matrix, "PROBES", {"floating.o.le": "test"}), \
                 patch.object(Path, "read_text", return_value=matrix.json.dumps([case])):
             for mnemonic in ("SCVTF", "FMOV", "FADD"):
@@ -290,6 +291,23 @@ class Coverage(unittest.TestCase):
             with patch.dict(references[-1],change), self.assertRaises(ValueError):
                 matrix.check_mixed_conversions(family)
 
+    def test_scalar_float_orders_require_identical_sites_and_observations(self):
+        probes = [dict(word=123,probe="fp0",disabled=None,executions=6521,
+                       test="native_floating_execution_test",scope="floating_guest",
+                       byte_order=order,oracle="qemu",transfer="to_integer",
+                       runtime=self.pointer_profile(order,["v0","nzcv","fpsr"]))
+                  for order in ("le","be")]
+        rows = {"conversion":dict(group="float",features="FEAT_FP",mnemonic="FCVTNS",probes=probes)}
+        matrix.check_floating_orders(rows)
+        for diff in (dict(word=124),dict(probe="fp1"),dict(disabled="requires_fp16"),
+                     dict(executions=1),dict(transfer="from_integer"),dict(scope="bfloat_guest"),
+                     dict(runtime=probes[0]["runtime"]),dict(oracle="qemu_sequence")):
+            with patch.dict(probes[1],diff), self.assertRaises(ValueError):
+                matrix.check_floating_orders(rows)
+        for invalid in ([],probes[1:],probes[:1],probes*2):
+            with patch.dict(rows["conversion"],probes=invalid), self.assertRaises(ValueError):
+                matrix.check_floating_orders(rows)
+
     def test_bfloat_requires_both_halves_aliases_and_direct_execution(self):
         rows = {}
         for name, bases in (("BFCVT_BS_floatdp1", (0x1e634020,)),
@@ -311,6 +329,11 @@ class Coverage(unittest.TestCase):
             probes = [dict(word=base | dst, disabled="requires_bf16", executions=8192,
                            oracle="qemu") for base in bases for dst in range(3)]
             rows[name] = dict(features="FEAT_BF16", probes=probes)
+        for row in rows.values():
+            row["probes"] = [dict(p,probe=str(p["word"]),byte_order=order,
+                                  test="native_vector_execution_test",scope="bfloat_guest",
+                                  runtime=self.pointer_profile(order,["destination","fpsr"]))
+                             for p in row["probes"] for order in ("le","be")]
         matrix.check_bfloat(rows)
         for row in rows.values():
             cases = row["probes"]
