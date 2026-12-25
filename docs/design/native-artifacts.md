@@ -846,7 +846,7 @@ ELF 前端从公共信息项和帧描述项解码调用帧信息（CFI）。采�
 
 [Arm A64 XML 2026-03](https://developer.arm.com/-/cdn-downloads/permalink/Exploration-Tools-A64-ISA/ISA_A64/ISA_A64_xml_A_profile-2026-03.tar.gz) 是独立规范输入。压缩包同时包含旧版和新版，工具验证归档摘要、目录和指令页版本。不向仓库提交规范、外部二进制或生成清单。规范仅用于核对分母，测试仍由项目独立构造。
 
-在仓库根目录用以下命令重建本地报告。先构建同一修订的 abc_structure、native_arm64_test 和 common_effects_test。省略 --build 仅核对清单，不导入旧的测试结果。
+在仓库根目录用以下命令重建本地报告。先构建同一修订的 abc_structure（生成 abcd）、native_arm64_test、native_integer_effects_test、native_recovery_boundaries_test、native_branch_offsets_test 和 common_effects_test。省略 --build 仅核对清单，不导入旧的测试结果。
 
 ~~~sh
 python3 -B tests/native/arm64_coverage.py artifacts/elf/tools/arm64-2026-03.tar.gz artifacts/elf/logs/arm64-coverage.json --build artifacts/build/elf-clang
@@ -854,6 +854,8 @@ python3 -B tests/native/arm64_coverage.py artifacts/elf/tools/arm64-2026-03.tar.
 
 - 对照 encodingindex.xml 和逐指令页，要求 4,331 个具名编码的页面归属完全一致。MSR_SI_pstate 的三条索引行共用一个编码。291 个别名按等价链接归属，792 个未分配索引项只进入反例清单。
 - 版本与特性保留规范中的原始逻辑组合，未注明的字段显式标为 unspecified。不能将表达式中的每个可选条件都算成已经独立验证的目标。运行状态、特性启禁和执行差分分别列缺口。当前统计单位是规范编码形式，未展开全部运行状态组合。
+- 通用指令的 decoder_profiles 由当前构建的 native_arm64_test 批量调用生产解码器生成。规范编码按扩展表达式确定最小配置，机器字来自同轮自建样例，每个不同机器字检查最小配置和混合配置。组合依赖逐个移除，有等级关系时保留低一级，同时排除会隐式恢复被测扩展的更高级选项。未标注扩展的编码检查基础配置。预取提示单独检查空操作回退、范围请求和 PCDPHINT 对操作码 24 的影响。
+- 同一编码至少需要一个启用后仍有实际操作的样例。寄存器自复制和丢弃结果允许归约为空操作。检查结果记录机器字、配置和实际提升结果或拒绝原因，基线比较禁止静默丢失。分组 profile_checked_forms 统计规范编码数，profile_checks 统计机器字与配置组合数。两者仅说明配置边界，不能证明运行状态、硬件支持或所有位组合。
 - 每条证据必须指向实际检查该属性的测试。未登记是 unverified，部分阶段通过是 partial。只有全部适用证明齐备才能认定 verified。测试未找到、失败或跳过都不得发布新的通过报告。分组 verified_fraction 表示现有证据完备率，不能推断实现支持率。
 - HINT_HM_hints 描述提示指令的完整编码空间。与唯一具体提示同时匹配时仅归入具体编码，多个具体匹配仍报告冲突。提示和屏障的单指令 QEMU 探针以 architectural_snapshot 标识寄存器和内存快照，仅 NOP 的空操作可由该差分直接计入执行阶段。独占监视器变化、调度、跨核事件、推测与排序需要独立证据。
 - CSDB 和 DGH 的顺序与状态检查覆盖输出调用位置、寄存器和清理路径。客户机寄存器和内存相同不能证明处理器推测或数据聚合行为，故不为其登记完整执行差分。

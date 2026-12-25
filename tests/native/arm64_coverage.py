@@ -4,6 +4,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -384,6 +385,9 @@ def report(rows, reserved, evidence, passed):
             bucket["forms"] += 1
             bucket[status] += 1
             bucket.update(observed.keys())
+            if row.get("decoder_profiles") and "native_arm64_test" in passed:
+                bucket["profile_checked_forms"] += 1
+                bucket["profile_checks"] += len(row["decoder_profiles"])
             bucket.update(profiles)
     for bucket in groups.values():
         bucket["verified_fraction"] = bucket["verified"] / bucket["forms"]
@@ -1883,6 +1887,105 @@ def check_register_execution(rows):
                     ("missing half precision gate", key))
 
 
+# The XML inventory supplies the required features independently of the
+# production decoder. A profile token may include an older feature level.
+GENERAL_EXTENSIONS = {
+    "FEAT_"+token.upper(): token for token in (
+        "cmpbr", "cpa", "cssc", "gcs", "hbc", "lor", "ls64", "lscp", "lse",
+        "lse128", "lsui", "mops", "mte", "mte2", "rprfm", "the", "d128")
+}
+GENERAL_EXTENSIONS.update({
+    "FEAT_CRC32":"crc", "FEAT_FlagM":"flagm", "FEAT_LRCPC":"rcpc",
+    "FEAT_LRCPC2":"rcpc2", "FEAT_LRCPC3":"rcpc3", "FEAT_LS64_V":"ls64-v",
+    "FEAT_LS64_ACCDATA":"ls64-accdata", "FEAT_PAuth":"pauth", "FEAT_PAuth_LR":"pauth-lr",
+})
+PRIOR_LEVEL = {"flagm2":"flagm", "rcpc2":"rcpc", "rcpc3":"rcpc2", "ls64-v":"ls64",
+               "ls64-accdata":"ls64-v", "lse128":"lse", "mte2":"mte", "pauth-lr":"pauth"}
+
+
+@lru_cache(maxsize=None)
+def combined_profile(without=None):
+    # Disable the entire upper part of an implication chain. Otherwise
+    # another token could silently restore the level under test.
+    levels = set(GENERAL_EXTENSIONS.values()) | {"pcdphint","flagm2"}
+    if without:
+        disabled = {without}
+        for token in levels:
+            current = token
+            while current in PRIOR_LEVEL:
+                current = PRIOR_LEVEL[current]
+                if current == without:
+                    disabled.add(token)
+        levels -= disabled
+    levels -= {PRIOR_LEVEL[t] for t in levels if t in PRIOR_LEVEL}
+    return "arm64+"+"+".join(sorted(levels))
+
+
+def profile_cases(name, features, word):
+    def profile(tokens):
+        return "arm64"+"".join("+"+token for token in tokens if token)
+    if features=="unspecified":
+        if name=="PRFM_P_ldst_pos" and word & 31 == 24:
+            yield "arm64+pcdphint","prefetch"
+            yield combined_profile(),"prefetch"
+            yield "arm64","nop"
+            yield combined_profile("pcdphint"),"nop"
+        elif name.startswith(("PRFM_", "PRFUM_")):
+            for target in ("arm64",combined_profile()):
+                yield target,"prefetch" if word & 31 < 24 else "nop"
+        else:
+            yield "arm64","enabled"
+            yield combined_profile(),"enabled"
+        return
+    members = features.split(" && ")
+    require(all(m in GENERAL_EXTENSIONS for m in members), (name,features))
+    tokens = [GENERAL_EXTENSIONS[m] for m in members]
+    for target in (profile(tokens),combined_profile()):
+        yield target,"range_prefetch" if tokens==["rprfm"] else "enabled"
+    for index,token in enumerate(tokens):
+        disabled = tokens.copy()
+        disabled[index] = PRIOR_LEVEL.get(token)
+        for target in (profile(disabled),combined_profile(token)):
+            yield target,"nop" if token=="rprfm" else "requires_"+token.replace("-","_")
+
+
+def profile_decoder(build):
+    metadata = subprocess.check_output(["ctest","--test-dir",str(build),"--show-only=json-v1",
+                                        "-R","^native_arm64_test$"],text=True)
+    [test] = json.loads(metadata)["tests"]
+    [binary] = test["command"]
+    return binary
+
+
+def check_general_profiles(rows, binary):
+    cases = []
+    for name,row in rows.items():
+        if row["group"]!="general":
+            continue
+        words = {p["word"] for p in row.get("probes",[])}
+        require(words, ("missing profile words",name))
+        for word in words:
+            for profile,expected in profile_cases(name,row["features"],word):
+                cases.append((profile,word,name,expected))
+    cases.sort()
+    commands = "".join(f"{profile} {word}\n" for profile,word,_,_ in cases)
+    observed = subprocess.run([binary,"--probe-profiles"],input=commands,text=True,
+                              stdout=subprocess.PIPE,check=True).stdout.splitlines()
+    require(len(observed)==len(cases),("profile responses",len(observed),len(cases)))
+    checks = defaultdict(list)
+    outcomes = {}
+    for (profile,word,name,expected),actual in zip(cases,observed):
+        valid = actual in ("accepted","nop") if expected=="enabled" else actual==expected
+        require(valid, ("decoder profile",name,hex(word),profile,expected,actual))
+        require(outcomes.setdefault((word,expected),actual)==actual,
+                ("inconsistent decoder profiles",name,hex(word),profile,actual))
+        checks[name].append(dict(word=word,profile=profile,outcome=actual))
+    for name,records in checks.items():
+        require(any(r["outcome"] in ("accepted","prefetch","range_prefetch") for r in records),
+                ("no active operation",name))
+        rows[name]["decoder_profiles"] = records
+
+
 def check_regression(previous, current):
     require(previous["sha256"] == current["sha256"], "different Arm release")
     require(previous["forms"].keys() == current["forms"].keys(), "different inventory")
@@ -1896,6 +1999,9 @@ def check_regression(previous, current):
         return {(p["test"],p["byte_order"],p["runtime"]["environment"],cpu)
                 for p in row.get("probes",[]) for cpu in p.get("runtime",{}).get("cpus",[])}
 
+    def profiles(row):
+        return {(p["profile"],p["word"],p["outcome"]) for p in row.get("decoder_profiles",[])}
+
     def checks(row):
         return {(p["test"],p["stage"],p["reason"],p["word"])
                 for p in row.get("recovery_checks",[])}
@@ -1906,6 +2012,7 @@ def check_regression(previous, current):
         missing = old["evidence"].keys() - new["evidence"].keys()
         removed = dimensions(old) - dimensions(new)
         removed.update(checks(old)-checks(new))
+        removed.update(profiles(old)-profiles(new))
         removed.update(runtimes(old)-runtimes(new))
         if missing or removed:
             lost[name] = (sorted(missing), sorted(removed))
@@ -1992,6 +2099,7 @@ if __name__ == "__main__":
             check_integer_runtime(rows, evidence)
             check_memory_runtime(rows)
             check_register_execution(rows)
+            check_general_profiles(rows, profile_decoder(args.build))
     data = report(rows, reserved, evidence, passed)
     data["unmatched_probes"] = unmatched
     if args.baseline:

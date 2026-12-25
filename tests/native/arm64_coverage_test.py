@@ -37,6 +37,59 @@ def documents():
 
 
 class Coverage(unittest.TestCase):
+    def test_profile_dependencies(self):
+        for features,expected in (("FEAT_MOPS && FEAT_MTE",
+                                   {"arm64+mte":"requires_mops","arm64+mops":"requires_mte"}),
+                                  ("FEAT_D128 && FEAT_THE",
+                                   {"arm64+the":"requires_d128","arm64+d128":"requires_the"})):
+            cases = dict(matrix.profile_cases("pair",features,0))
+            self.assertEqual(len(cases),6)
+            for profile,reason in expected.items():
+                self.assertEqual(cases[profile],reason)
+        cases = dict(matrix.profile_cases("load","FEAT_LRCPC3",0))
+        self.assertEqual(cases["arm64+rcpc2"],"requires_rcpc3")
+        self.assertNotIn("+rcpc",matrix.combined_profile("rcpc"))
+        self.assertNotIn("+ls64-",matrix.combined_profile("ls64-v"))
+        self.assertNotIn("+pauth",matrix.combined_profile("pauth"))
+        with self.assertRaises(ValueError):
+            list(matrix.profile_cases("unknown","FEAT_missing",0))
+
+    def test_profile_observations(self):
+        name = "RPRFM_R_ldst_regoff"
+        rows = {name:dict(group="general",features="FEAT_RPRFM",probes=[dict(word=0xf8a24838)])}
+        def check(outcomes):
+            with patch.object(matrix.subprocess,"run") as runner:
+                runner.return_value.stdout = "\n".join(outcomes)
+                matrix.check_general_profiles(rows,"decoder")
+        observations = ["range_prefetch" if "rprfm" in p else "nop"
+                        for p,_ in sorted(matrix.profile_cases(name,"FEAT_RPRFM",0xf8a24838))]
+        check(observations)
+        self.assertEqual(len(rows[name]["decoder_profiles"]),4)
+        for bad in (observations[:-1],["nop"]*4,["range_prefetch"]*4,["requires_rprfm"]*4):
+            with self.assertRaises(ValueError):
+                check(bad)
+        rows[name]["probes"] = []
+        with self.assertRaises(ValueError):
+            check([])
+
+    def test_profile_requires_active_and_consistent_lift(self):
+        rows = {"example":dict(group="general",features="unspecified",probes=[dict(word=4)])}
+        with patch.object(matrix.subprocess,"run") as runner:
+            for output in ("nop\nnop\n","nop\naccepted\n","accepted\nrequires_crc\n"):
+                runner.return_value.stdout = output
+                with self.assertRaises(ValueError):
+                    matrix.check_general_profiles(rows,"decoder")
+            runner.return_value.stdout = "accepted\naccepted\n"
+            matrix.check_general_profiles(rows,"decoder")
+        self.assertEqual(len(rows["example"]["decoder_profiles"]),2)
+
+    def test_decoder_profile_regression(self):
+        before = dict(sha256="a",forms={"op":dict(evidence={},decoder_profiles=[
+            dict(profile="arm64+crc",word=1,outcome="accepted")])})
+        after = dict(sha256="a",forms={"op":dict(evidence={})})
+        with self.assertRaises(ValueError):
+            matrix.check_regression(before,after)
+
     def test_conversion_observation(self):
         ret, out, init = 0xd65f03c0, 0x9e670000, 0x9e660000
         signed, floating = 0x9e780000, 0x9e620000
