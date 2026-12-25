@@ -555,8 +555,10 @@ class Coverage(unittest.TestCase):
 
     def test_checked_atomic_probes(self):
         rows = {i: dict(features="FEAT_THE" if i < 32 else "FEAT_D128 && FEAT_THE",
-                        probes=[dict(test="native_memory_execution_test", oracle="callback",
-                                     disabled="requires_the", byte_order=b, word=i, executions=2)
+                        probes=[dict(test="native_memory_execution_test", oracle=oracle,
+                                     disabled="requires_the", byte_order=b, word=i, executions=n,
+                                     probe=f"checked{i}")
+                                for oracle,n in (("callback",2), ("integer_model",768))
                                 for b in ("le","be")]) for i in range(64)}
         matrix.check_checked_atomics(rows)
         for diff in (dict(byte_order="le"), dict(disabled=None), dict(word=0),
@@ -646,13 +648,32 @@ class Coverage(unittest.TestCase):
         with patch.dict(rows[0], mnemonic="STFADD"), self.assertRaises(ValueError):
             matrix.check_floating_atomics(rows)
 
+    def test_accessible_memory_does_not_prove_lsui_execution(self):
+        probe = dict(word=1, probe="transfer0", disabled="requires_lsui", executions=4,
+                     byte_order="le", oracle="qemu_sequence")
+        rows = {"access": dict(features="FEAT_FP && FEAT_LSUI")}
+        with patch.object(matrix, "PROBES", {"accessible.le": "test"}), patch.object(
+                Path, "read_text", return_value=matrix.json.dumps([probe])):
+            evidence, gaps = matrix.link_probes(rows, {"access": (3, 1, ())}, Path("."))
+            self.assertFalse(gaps)
+            self.assertNotIn("execution", evidence["access"])
+            self.assertEqual(rows["access"]["probes"][0]["scope"], "accessible_memory_sequence")
+
     def test_lsui_requires_matching_forms_and_faults(self):
-        modes = [dict(oracle="callback", byte_order=order, word=1,
-                      executions=2, disabled="requires_lsui") for order in ("le", "be")]
-        rows = {str(i): dict(features="FEAT_LSUI", probes=modes) for i in range(64)}
+        modes = [dict(oracle=oracle, byte_order=order, word=1, probe="transfer0",
+                      test="native_memory_execution_test",
+                      executions=count, disabled="requires_lsui")
+                 for oracle, count in (("callback", 2), ("qemu_sequence", 4))
+                 for order in ("le", "be")]
+        rows = {str(i): dict(features="FEAT_LSUI", probes=[dict(p, word=i+1) for p in modes])
+                for i in range(64)}
+        modes = rows["0"]["probes"]
         matrix.check_unprivileged_transfers(rows)
+        for i in range(len(modes)):
+            with patch.dict(rows["0"], probes=modes[:i]+modes[i+1:]), self.assertRaises(ValueError):
+                matrix.check_unprivileged_transfers(rows)
         for change in (dict(word=2), dict(byte_order="le"), dict(executions=1),
-                       dict(disabled="requires_lse")):
+                       dict(disabled="requires_lse"), dict(probe="other"), dict(oracle="qemu")):
             with patch.dict(modes[-1], change), self.assertRaises(ValueError):
                 matrix.check_unprivileged_transfers(rows)
 

@@ -68,7 +68,7 @@ def conversion_word(words, to_integer):
 
 
 def record_differential(obj, rows, baseline, executions, *, branch=False,
-                        decisions=(), conversions=None, oracle=None):
+                        decisions=(), conversions=None, oracle=None, evidence_name=None):
     """Join the executed probes to assembler words without trusting abcd offsets."""
     output = os.environ.get("ABCD_ARM64_EVIDENCE")
     if not output:
@@ -119,7 +119,7 @@ def record_differential(obj, rows, baseline, executions, *, branch=False,
         if conversion is not None:
             cases[-1]["transfer"] = "to_integer" if conversion else "from_integer"
     assert cases and not symbols and not pending and not transfers
-    write_evidence(obj, order, cases)
+    write_evidence(evidence_name or obj, order, cases)
 
 
 def write_evidence(obj, order, cases):

@@ -3,6 +3,7 @@
 """Exercise LSUI callback arguments and fault boundaries without guest support."""
 from pathlib import Path
 
+import accessible_transfers
 import elf_cli as cli
 
 
@@ -130,3 +131,4 @@ def verify(compiler):
         cli.call(compiler, "lsui-host.o", "-o", "lsui-host")
         cli.call(cli.root/"lsui-host")
         cli.record_differential("lsui.o", rows, off, 2, oracle="callback")
+        accessible_transfers.verify(compiler, order, cases, rows, off, sources)
