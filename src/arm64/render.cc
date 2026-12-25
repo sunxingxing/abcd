@@ -799,6 +799,11 @@ string Expression(const Operation& o, const string& left, const string& right,
       return left + " + " + right;
     case Op::kSub:
       return left + " - " + right;
+    case Op::kSetIndexedBit: {
+      const auto bit = Transfer(o.bits, o.field, false, left);
+      const auto flag = "(" + Constant(1, o.bits) + " << " + bit + ")";
+      return o.right == kRegisters.zero ? flag : right + " | " + flag;
+    }
     case Op::kAnd:
       return left + " & " + right;
     case Op::kOr:
@@ -1173,9 +1178,9 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     return "evaluate_flags<" + to_string(o.field.width) + ">(s, " +
            Reg(o.left, 32) + ");";
   auto operand = [&](unsigned id, native::Extension extension,
-                     std::uint32_t definition, unsigned bits) {
+                     std::uint32_t definition, unsigned bits, bool stack = false) {
     string value;
-    if (o.stack_sources && id == kRegisters.zero) {
+    if (stack) {
       value = "s.sp";
     } else if (extension.sign && extension.width && extension.width < bits) {
       value = definition ? "value" + to_string(definition)
@@ -1194,13 +1199,13 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   const auto left = o.op == Op::kStackAddress
                         ? (o.bits == 32 ? "u32(s.sp)" : "s.sp")
                         : operand(o.op == Op::kInsert ? o.dst : o.left,
-                                  o.left_extension, binding.left, o.bits);
+                                  o.left_extension, binding.left, o.bits, o.left_stack);
   auto right = o.op == Op::kMergeField ? operand(o.dst, {}, binding.right, o.bits)
                : o.op == Op::kExtractPair && !o.value
                    ? operand(o.right, {}, binding.left, o.bits)
                : o.immediate ? Constant(o.value, o.bits)
                : operand(o.right, o.right_extension, binding.right,
-                         o.RightRegisterBits());
+                         o.RightRegisterBits(), o.right_stack);
   if (o.right_extension.width && o.distance) {
     right = "(" + right + " << " + to_string(o.distance) + ")";
   } else if (!o.immediate && o.distance && o.op != Op::kInsert &&
