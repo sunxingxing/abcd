@@ -1294,7 +1294,16 @@ class Coverage(unittest.TestCase):
                                             version="qemu-aarch64 version 11",
                                             observed=["x0","x1","v0","base","memory128"]))
                           for p in probes[:] if p["native_available"])
-            self.assertEqual(matrix.check_ordered_forms(row, op, "requires_rcpc3"), {"le"})
+            matrix.check_ordered_forms(row, op, "requires_rcpc3")
+            # Support may differ even between two variants of one mnemonic.
+            one = probes[-1]
+            ref = next(p for p in probes if p["oracle"]=="qemu_sequence" and
+                       p["word"]==one["word"] and p["byte_order"]=="le")
+            with patch.dict(ref,native_available=False):
+                with self.assertRaises(ValueError):
+                    matrix.check_ordered_forms(row, op, "requires_rcpc3")
+                with patch.dict(row,probes=probes[:-1]):
+                    matrix.check_ordered_forms(row, op, "requires_rcpc3")
             for change in (dict(probe="wrong"),dict(executions=1),dict(byte_order="be"),
                            dict(runtime={}),dict(scope="ordered_reference")):
                 with patch.dict(probes[-1],change), self.assertRaises(ValueError):
@@ -1396,6 +1405,8 @@ class Coverage(unittest.TestCase):
                 runtime=dict(environment="linux-user",version="qemu-aarch64_be version 11",cpus=["max"],
                              observed=["x0","x1","x2","x3","x4","v0","v1","memory64"])))
         matrix.check_unprivileged_transfers(rows)
+        with patch.dict(modes[3],native_available=False), patch.dict(rows["0"],probes=modes[:-1]):
+            matrix.check_unprivileged_transfers(rows)
         for change in (dict(word=2),dict(executions=1),dict(probe="wrong"),dict(runtime={}),
                        dict(scope="ordered_guest"),dict(byte_order="le")):
             with patch.dict(modes[-1],change), self.assertRaises(ValueError):

@@ -193,8 +193,8 @@ int main() {
         cli.call(sys.argv[2],"ordered.o","-o","ordered")
         data = ordered_transfers.samples(cases, order)
         subprocess.run([cli.root/"ordered"], cwd=cli.root, input=data, check=True)
-        version = ordered_transfers.compare_guest(feature,cases,order,data)
-        cli.record_transfer_guests(feature,rows,off,16,version,["x0","x1","v0","base","memory128"],
+        versions = ordered_transfers.compare_guest(feature,cases,order,data)
+        cli.record_transfer_guests(feature,rows,off,16,versions,["x0","x1","v0","base","memory128"],
                                    feature+"_sequence")
         cli.record_differential(feature+".o", rows, off, 2, oracle="callback")
         cli.record_differential(feature+".o", rows, off, 16, oracle="integer_model",
@@ -1649,6 +1649,30 @@ def check_paths():
         assert "refused" in row and "source" not in row, (row,body)
 
 
+def mixed_transfer_support():
+    # Put UDF first to exercise partial availability on every guest CPU.
+    # A missing wrapper traps, while a missing call leaves the sum wrong.
+    leaves = {"missing_leaf": (0, "mov x1,#7\nret"),
+              "load_leaf": (0xf9400060, "ldr x0,[x3]\nret")}
+    driver = cli.function("_start", """sub sp,sp,#16
+mov x3,sp
+mov x0,#23
+str x0,[sp]
+mov x0,#0
+mov x1,#0
+bl missing_leaf
+bl load_leaf
+add x0,x0,x1
+sub x0,x0,#30
+mov x8,#93
+svc #0""")
+    for big in (False,True):
+        cli.assemble("mixed_access","".join(cli.function(name,f".inst {word:#x}\nret")
+                     for name,(word,_) in leaves.items()),big=big)
+        _,versions = cli.transfer_guests("mixed_access",big,driver,leaves)
+        assert versions[0] is None and versions[0xf9400060]
+
+
 if __name__ == "__main__":
     cli.cli = Path(sys.argv[1]).resolve()
     for tool in ("ccache","aarch64-linux-gnu-gcc","aarch64-linux-gnu-ld","qemu-aarch64"):
@@ -1657,6 +1681,7 @@ if __name__ == "__main__":
             sys.exit(77)
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
+        mixed_transfer_support()
         prefetch()
         prefetch_execution.verify(sys.argv[2])
         rcpc3()
