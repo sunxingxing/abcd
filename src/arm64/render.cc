@@ -1130,8 +1130,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     const string method = order == artifact::ByteOrder::kLittle
                               ? "s.store_guarded_le" : "s.store_guarded_be";
     return method + "(" + base + ", " + Reg(op.dst, 64) +
-           (access.stack ? ", true" : ", false") +
-           (access.unprivileged_request ? ", true);" : ", false);");
+           ", abcd::arm64::GuardedStoreAccess{" + to_string(op.left) + ", " +
+           to_string(op.dst) + (access.unprivileged_request ? ", true});" : ", false});");
   }
   if (op.AtomicBlock()) return AtomicBlockStatement(op, order, base);
   if (op.TagLoad() || op.TagStore())

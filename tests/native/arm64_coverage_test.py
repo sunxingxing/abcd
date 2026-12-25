@@ -312,9 +312,10 @@ class Coverage(unittest.TestCase):
             name = asm.split()[0].upper()+"_64_ldst_gcs"
             row = rows.setdefault(name,dict(features="FEAT_GCS",probes=[]))
             for order in ("le","be"):
-                p = dict(word=word, byte_order=order, oracle="callback", executions=2,
-                         test="native_memory_execution_test",disabled="requires_gcs")
-                row["probes"].append(p)
+                for kind,n in (("callback",2), ("integer_model",8192)):
+                    p = dict(word=word, byte_order=order, oracle=kind, executions=n, probe=str(word),
+                             test="native_memory_execution_test",disabled="requires_gcs")
+                    row["probes"].append(p)
         matrix.check_guarded_stores(rows)
         for diff in (dict(word=word^4096),dict(disabled=None),dict(executions=1),
                      dict(byte_order="le"),dict(oracle="qemu")):
@@ -328,10 +329,11 @@ class Coverage(unittest.TestCase):
             name = asm.split()[0].upper()+("_64_memop" if suffix else "_64L_memop")
             row = rows.setdefault(name,dict(features="FEAT_LS64"+suffix,probes=[]))
             for order in ("le","be"):
-                p = dict(word=word, byte_order=order, oracle="callback",
-                         executions=3 if suffix else 2, test="native_memory_execution_test",
-                         disabled="requires_ls64"+suffix.lower())
-                row["probes"].append(p)
+                for oracle,n in (("callback",3 if suffix else 2), ("integer_model",8192)):
+                    p = dict(word=word, byte_order=order, oracle=oracle, probe=str(word),
+                             executions=n, test="native_memory_execution_test",
+                             disabled="requires_ls64"+suffix.lower())
+                    row["probes"].append(p)
         matrix.check_atomic_blocks(rows)
         for diff in (dict(word=word|1),dict(disabled="requires_ls64"),dict(executions=2),
                      dict(byte_order="le"),dict(oracle="qemu")):
@@ -356,7 +358,14 @@ class Coverage(unittest.TestCase):
                                test="native_memory_execution_test",
                                disabled="requires_mte2" if block else "requires_mte")
                           for order in ("le","be")]
-                if not block:
+                if block:
+                    zero = mnemonic=="STZGM"
+                    words = (0x3f,0x3e0) if zero else (0x20,0x3ff)
+                    probes = [dict(word=w, byte_order=b, oracle=k, executions=n, probe=str(w),
+                                   test="native_memory_execution_test", disabled="requires_mte2")
+                              for w in words for b in ("be","le")
+                              for k,n in (("callback",2),("integer_model",1152 if zero else 656))]
+                else:
                     probes.extend(dict(word=1, byte_order=order, oracle="qemu", executions=2,
                                        test="native_memory_execution_test", disabled=None,
                                        scope="user_allocation_tags_data_registers")
@@ -368,6 +377,9 @@ class Coverage(unittest.TestCase):
                      dict(oracle="qemu"), dict(word=2), dict(executions=1)):
             with patch.dict(probes[1],diff), self.assertRaises(ValueError):
                 matrix.check_tag_transfers(rows)
+        zero = rows["STZGM_64bulk_ldsttags"]
+        with patch.dict(zero, probes=zero["probes"][:4]), self.assertRaises(ValueError):
+            matrix.check_tag_transfers(rows)
         pair = rows["STGP_64_ldstpair_pre"]
         for diff in (dict(byte_order="le"),dict(scope="host_callback"),dict(executions=1),
                      dict(disabled="requires_mte"),dict(word=2),dict(oracle="callback")):

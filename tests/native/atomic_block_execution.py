@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Execute lifted 64-byte requests against a recording, faultable runtime."""
 import os
+import struct
 
 import elf_cli as cli
+import memory_controls as controls
 
 
 def cases():
@@ -20,30 +22,40 @@ def cases():
             yield encoded, f"{op} {prefix}x{first},[{address}]", kind, first, base, result
 
 
-HOST = r"""
-#include <array>
-#include <cstdlib>
-using u64 = unsigned long long;
-using Block = std::array<u64,8>;
+HOST = controls.HEADER + r"""
+using u64 = std::uint64_t;
+using Block = BlockRegisters;
+constexpr bool big=BIG;
+constexpr std::uint32_t access_data=0xa9b8c7d6;
 constexpr u64 origin = 0x1234567800000000ull;
 constexpr u64 response = 0xfedcba9876543210ull;
 struct RegisterState {
     REGISTERS
     u64 sp=64;
-    int calls=0, expected=0, first=0, mode=0;
+    int calls=0, expected=0, mode=0;
     u64 base=0;
+    bool stack_base=false;
+    Mode control{};
+    BlockBytes bytes{};
     void observe(int kind,u64 address,bool stack,Block data={}){
-        if(++calls!=1 || expected!=kind || address!=base || stack!=(base==64))
+        if(++calls!=1 || expected!=kind || address!=base || stack!=stack_base)
             std::abort();
-        if(kind) for(int i=0;i<8;++i)
-            if(data[i]!=origin+first+i) std::abort();
-        if(mode==1) throw 1;
+        const auto transfer=kind<2 ? BlockTransfer::kPlain :
+                            kind==2 ? BlockTransfer::kStatus : BlockTransfer::kAccessData;
+        auto c=control;
+        BlockControls flags{c.traps(),c.bit(6),c.bit(7),c.bit(8),c.bit(9),c.bit(10),c.bit(11),c.bit(12)};
+        if(auto trap=CheckBlockTransfer(transfer,c.access(),flags)) {
+            if(!trap->target) throw 4;
+            if(trap->syndrome!=(kind<2 ? 2u : unsigned(kind==3))) std::abort();
+            throw int(*trap->target);
+        }
+        if(mode==1) throw 5;
+        if(kind && mode!=2)
+            bytes=EncodeBlock<big>(data,kind==3 ? std::optional{access_data} : std::nullopt);
     }
     Block load_atomic_block_ORDER(u64 b,bool s){
         observe(0,b,s);
-        Block data{};
-        for(int i=0;i<8;++i) data[i]=response+i;
-        return data;
+        return DecodeBlock<big>(bytes);
     }
     void store_atomic_block_ORDER(u64 b,bool s,Block d){observe(1,b,s,d);}
     u64 store_atomic_block_status_ORDER(u64 b,bool s,Block d){
@@ -58,36 +70,52 @@ struct RegisterState {
 
 def run_host(compiler, order, items, rows, directory):
     fields = " ".join(f"u64 x{i}=origin+{i};" for i in range(18))
-    code = HOST.replace("REGISTERS",fields).replace("_ORDER","_"+order)
+    code = HOST.replace("REGISTERS",fields).replace("_ORDER","_"+order).replace("BIG",str(int(order=="be")))
     for row in rows:
         code += (cli.root/directory/row["source"]).read_text()+"\n"
-    code += "int main(){\n"
+    code += "int main(){read_routes();\n"
     registers = ",".join(f"s.x{i}" for i in range(18))
     for row,(_,_,kind,first,base,result) in zip(rows,items):
         request = ("load","store","status","accdata").index(kind)
+        # Pack register words in increasing address order independently of
+        # the runtime. Snapshot aliases before any load or status writeback.
+        fmt = ("<" if order=="le" else ">")+"8Q"
+        original = struct.pack(fmt, *(0xfedcba9876543210+i for i in range(8)))
+        words = [128 if i==base else 0x1234567800000000+i for i in range(first,first+8)]
+        if kind=="accdata":
+            words[0] = (words[0] & 0xffffffff00000000) | 0xa9b8c7d6
+        stored = struct.pack(fmt, *words)
         code += f"""
-    for(int mode=0;mode<{3 if request>=2 else 2};++mode){{
+    for(unsigned n=0;n<states+{3 if request>=2 else 2};++n){{
         RegisterState s;
-        s.expected={request}; s.mode=mode; s.first={first};
-        s.base={"64" if base==31 else "origin+"+str(base)};
-        try {{ {row['id']}(s); if(mode==1) std::abort(); }}
-        catch(int) {{ if(mode!=1) std::abort(); }}
-        if(s.calls!=1 || s.sp!=64) std::abort();
+        s.expected={request};
+        s.stack_base={int(base==31)};
+        s.control.index=n<states ? n : 3; // EL3 for the original callback checks
+        s.mode=n<states ? 0 : int(n-states);
+        s.base={64 if base==31 else 128};
+        s.{"sp" if base==31 else "x"+str(base)}=s.base;
+        const u64 before[]{{{registers}}};
+        const unsigned route=routes[{int(request==3)}][s.control.index];
+        const int fault=s.mode==1 ? 5 : int(route);
+        s.bytes={{{",".join(map(str,original))}}};
+        const BlockBytes stored{{{",".join(map(str,stored))}}};
+        const auto wanted_bytes=s.expected && !fault && s.mode!=2 ? stored : s.bytes;
+        try {{ {row['id']}(s); if(fault) std::abort(); }}
+        catch(int code) {{ if(!fault || code!=fault) std::abort(); }}
+        if(s.calls!=1 || s.sp!=64 || s.bytes!=wanted_bytes) std::abort();
         const u64 regs[]{{{registers}}};
         for(int i=0;i<18;++i){{
-            u64 wanted=origin+i;
-            if(mode!=1 && s.expected==0 && i>=s.first && i<s.first+8)
-                wanted=response+i-s.first;
-            if(mode!=1 && s.expected>=2 && i=={result})
-                wanted=mode==2 ? response : 0;
+            u64 wanted=before[i];
+            if(!fault && s.expected==0 && i>={first} && i<{first+8})
+                wanted=response+i-{first};
+            if(!fault && s.expected>=2 && i=={result})
+                wanted=s.mode==2 ? response : 0;
             if(regs[i]!=wanted) std::abort();
         }}
     }}
 """
     (cli.root/"block.cc").write_text(code+"}\n")
-    cli.call("ccache",compiler,"-std=c++20","-c","block.cc","-o","block_host.o")
-    cli.call(compiler,"block_host.o","-o","block_host")
-    cli.call("./block_host")
+    controls.run(compiler, "block", controls.block_route)
 
 
 def proof_cases():
@@ -141,5 +169,7 @@ def verify(compiler):
             probes.append(dict(word=word, probe=names[i], executions=3 if response else 2,
                                byte_order=order, oracle="callback", disabled=gate))
         run_host(compiler,order,items,rows,directory)
+        cli.record_differential("block.o", rows, off, controls.STATES,
+                                oracle="integer_model", evidence_name="block_controls")
         if os.environ.get("ABCD_ARM64_EVIDENCE"):
             cli.write_evidence("block.o",order,probes)
