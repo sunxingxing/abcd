@@ -1458,8 +1458,9 @@ void TestShiftCountMerge() {
       data.value = initial;
       const auto plan = native::PlanScalarJoins(
           flow, arm64::kRegisters, abi::Aapcs64::scalar);
-      CHECK(plan.interface_facts.inputs == (initial ? 0xeu : 4u));
-      CHECK(plan.ignored_inputs == (initial ? 0u : 0xau));
+      CHECK(plan.interface_facts.inputs == (initial ? 0xeu : 0u));
+      CHECK(!plan.ignored_inputs);
+      if (!initial) CHECK(plan.constant_result == 0);
       CHECK(!plan.interface_facts.wide_inputs);
       CHECK(plan.interface_facts.result_bits == 64);
     }
@@ -1487,16 +1488,17 @@ void TestShiftCountMerge() {
       p[0].operation->value = value;
       const auto plan = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
       const auto counts = (value & 255 ? 2u : 0u) | (value >= 256 ? 8u : 0u);
-      CHECK(plan.interface_facts.inputs == (4u | counts));
-      CHECK(plan.ignored_inputs == (0xau & ~counts));
+      CHECK(plan.interface_facts.inputs == (value ? 4u | counts : 0u));
+      CHECK(plan.ignored_inputs == (value ? 0xau & ~counts : 0u));
       CHECK(plan.interface_facts.result_bits == 64);
 
       // Both arms now read the same count. Either byte must keep it live,
       // even if the other successor's contribution arrived first.
       p[5].operation->right = 1;
       const auto shared = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
-      CHECK(shared.interface_facts.inputs == (value ? 6u : 4u));
-      CHECK(shared.ignored_inputs == (value ? 0u : 2u));
+      CHECK(shared.interface_facts.inputs == (value ? 6u : 0u));
+      CHECK(!shared.ignored_inputs);
+      if (!value) CHECK(plan.constant_result == 0 && shared.constant_result == 0);
       p[5].operation->right = 3;
     }
   }

@@ -1216,13 +1216,11 @@ def compare_integer_execution():
     })
     # At joins every incoming definition must exclude the observed bit.
     # Retain the count if either arm can set it, irrespective of arm order.
-    for left,right in ((255,8),(256,8),(8,256),(256,256)):
+    for left,right in ((256,8),(8,256),(256,256)):
         body = (f"cbz w0,1f\nmov x0,#{left}\nb 2f\n1: mov x0,#{right}\n"
                 "2: lsrv x0,x0,x1\nlsr x0,x0,#8")
-        widths[body] = ([(0,32)] + ([(1,32)] if max(left,right)>=256 else []),64)
+        widths[body] = ([(0,32),(1,32)],64)
     widths.update({
-        "cbz w1,1f\nmov x0,#255\nb 2f\n1: mov x0,#8\n2: lsrv x0,x0,x9\nlsr x0,x0,#8":
-            ([(1,32)],64),
         "and x0,x0,#255\ncbz w1,1f\nlsrv x0,x0,x9\n1: lsr x0,x0,#8": ([(1,32)],64),
         "mov x0,#0\n1: lsrv x0,x0,x9\ncbnz x0,1b": ([],64),
         "mov x0,#7\n1: sub x0,x0,#1\ncbnz x0,1b\nand x0,x0,#255\nb 2f\n2: lsrv x0,x0,x9\nlsr x0,x0,#8":
@@ -1238,6 +1236,8 @@ def compare_integer_execution():
         "lsl w0,w0,#16\nlslv w0,w0,w9\nand w0,w0,#65535": "0u",
         "clz x0,x9\nlsr x0,x0,#7": "0ull",
         "cls w0,w9\nlsr w0,w0,#5": "0u",
+        "cbz w0,1f\nmov x0,#255\nb 2f\n1: mov x0,#8\n2: lsrv x0,x0,x1\nlsr x0,x0,#8": "0ull",
+        "cbz w1,1f\nmov x0,#255\nb 2f\n1: mov x0,#8\n2: lsrv x0,x0,x9\nlsr x0,x0,#8": "0ull",
         "mov x0,#3\nmadd x0,x0,x0,x0": "12ull",
         "mov w0,#1\nmovk w0,#2,lsl #16": "131073u",
         "mov x0,#-1\nbfi x0,xzr,#0,#8": "18446744073709551360ull",
@@ -1404,7 +1404,22 @@ def compare_integer_execution():
         "cbz w1,1f\nmov w0,#-1\nadd w0,w0,#1\nb 2f\n1: mov x0,#0\n2: add x0,x0,#9": "9ull",
         "tbz x9,#35,1f\nmov x0,#7\nret\n1: mov w0,#7": "7ull",
         "cbnz x1,1f\nmov x0,#9\nmovk x0,#1,lsl #16\nret\n1: mov x0,#1\nlsl x0,x0,#16\nadd x0,x0,#9": "65545ull",
+        "mov x0,#0\nmul x0,x0,x9": "0ull",
+        "mov x0,#0\nmadd x0,x1,x0,x0": "0ull",
+        "mov x0,#0\nudiv x0,x1,x0": "0ull",
+        "mov x0,#-1\nbic x0,x1,x0": "0ull",
+        "mov x0,#-1\norr x0,x9,x0\nand x0,x0,#255": "255ull",
+        "mov w0,#-1\nasrv w0,w0,w9\nand x0,x0,#255": "255ull",
+        "mov x0,#0x100000000\numull x0,w0,w1": "0ull",
+        "cbz w1,1f\nmov x0,#0\nb 2f\n1: mov x0,#0\n2: mul x0,x0,x9": "0ull",
+        "cbz w1,1f\nmov x0,#7\nret\n1: mov x0,#0\nmul x0,x0,x9\nadd x0,x0,#7": "7ull",
     }
+    arithmetic.update({
+        "mov x0,#-1\norr x0,x1,x0,lsl #1": ([(1,64)],64),
+        "mov w0,#-1\norr x0,x1,x0": ([(1,64)],64),
+        "mov x0,#0\nmadd x0,x0,x1,x1": ([(1,64)],64),
+        "mov x0,#1\nudiv x0,x1,x0": ([(1,64)],64),
+    })
     arithmetic.update({body: ([],64) for body in uniform})
     constants.update(uniform)
     forms.extend(arithmetic)
