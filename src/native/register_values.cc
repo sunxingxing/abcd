@@ -255,6 +255,7 @@ struct Definition {
   bool flag_set = false, vector = false;
   bool address_delta : 1 = false;
   bool upper : 1 = false;
+  bool taken : 1 = false;
   std::uint8_t input_count =
       0;  // Explicit operands only, excluding prior NZCV.
   const Operation* transform = nullptr;
@@ -747,7 +748,7 @@ class RegisterValues {
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
     values_.push_back({fact, static_cast<Id>(uses_.size()), flag_set, vector,
-                       false, false, 0, transform});
+                       false, false, false, 0, transform});
     return id;
   }
 
@@ -785,6 +786,11 @@ class RegisterValues {
   }
 
   void LiftOperation(Id block, std::size_t i, const Operation& op) {
+    if (op.op == Op::kConditional && tracked_.Has(flags) &&
+        op.condition < detail::conditions.size()) {
+      if (branch_tests_.empty()) branch_tests_.resize(flow_.leaders);
+      branch_tests_[block] = &op;
+    }
     if (op.ReadsLinkSite() && flow_.link_modifiers && op.extra < roles_.size &&
         op.extra != roles_.zero)
       reads_.push_back({i, ReadValue(block, op.extra), Purpose::kLinkSite});
@@ -1070,6 +1076,16 @@ class RegisterValues {
   // all operands on either notification, including loss of precision.
   Fact Evaluate(const Definition& node) {
     const auto& op = *node.transform;
+    if (op.op == Op::kConditional) {
+      // Only flag Phi inputs receive these transfers. An empty intersection
+      // contributes nothing until a later predecessor widens the source.
+      const auto prior = values_[uses_[node.first_use].definition].fact;
+      if (prior.kind == Kind::kPending) return {};
+      const auto possible = prior.kind == Kind::kExact ? prior.bits : UINT16_MAX;
+      const auto test = detail::conditions[op.condition];
+      const auto feasible = possible & static_cast<detail::FlagSet>(node.taken ? test : ~test);
+      return feasible ? Fact{feasible, Kind::kExact} : Fact{};
+    }
     if (node.address_delta) {
       auto source = values_[uses_[node.first_use].definition].fact;
       if (source.kind == Kind::kPending) return {};
@@ -1341,7 +1357,7 @@ class RegisterValues {
       const auto bind = [&](std::optional<Id> edge) {
         if (uses_.size() >= absent)
           throw std::length_error("register use overflow");
-        const ir::PhiInput<Id, Id, Id> input{phi.value, edge,
+        ir::PhiInput<Id, Id, Id> input{phi.value, edge,
                                              static_cast<Id>(uses_.size())};
         // Project the edge-specific operand only after predecessor writes
         // have been sealed. Parallel edges retain separate use ordinals.
@@ -1349,6 +1365,19 @@ class RegisterValues {
         if (input.edge) {
           const auto& arc = incoming_[*input.edge].edge;
           source = read(arc.source.value, phi.reg);
+          if (phi.reg == flags && !branch_tests_.empty()) {
+            if (const auto* test = branch_tests_[arc.source.value]) {
+              // Keep both ordinals even when taken and fallthrough reach
+              // the same block. A later write supersedes the entry flags.
+              const auto filtered = Define({}, test, true);
+              values_[filtered].taken = arc.ordinal == 0;
+              uses_.push_back({source, filtered});
+              if (uses_.size() >= absent)
+                throw std::length_error("register use overflow");
+              input.use = static_cast<Id>(uses_.size());
+              source = filtered;
+            }
+          }
         } else if (phi.reg == stack_pointer) {
           source = entry_stack_;
         } else if (flow_.track_inputs && phi.reg < roles_.size) {
@@ -1409,6 +1438,7 @@ class RegisterValues {
   std::pmr::monotonic_buffer_resource memory_{local_.data(), local_.size()};
   std::pmr::vector<Id> outgoing_{&memory_}, first_{&memory_};
   std::pmr::vector<Incoming> incoming_{&memory_};
+  std::pmr::vector<const Operation*> branch_tests_{&memory_};
   std::pmr::vector<Definition> values_{&memory_};
   std::pmr::vector<Phi> phis_{&memory_};
   std::pmr::vector<Use> uses_{&memory_};
