@@ -5,6 +5,8 @@
 #include <array>
 #include <bit>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <vector>
@@ -30,6 +32,158 @@ void Check(bool condition, int line) {
   }
 }
 #define CHECK(test) Check((test), __LINE__)
+
+// Export representative words only after their effect assertions ran. The
+// matrix joins these with independent execution probes by Arm encoding ID.
+void RecordScalarAccess(unsigned word) {
+  static const auto* directory = std::getenv("ABCD_ARM64_EVIDENCE");
+  if (!directory) return;
+  static std::ofstream words(std::filesystem::path(directory) / "scalar_access.txt");
+  words << word << std::endl;
+  CHECK(words.good());
+}
+
+void CheckScalarAccess(const native::Operation& op, bool load, unsigned bytes,
+                       bool stack, native::MemoryOrder order, bool pair = false,
+                       bool exclusive = false) {
+  const bool literal = op.memory.mode == native::AddressMode::kLiteral;
+  CHECK(op.op == (load ? (literal ? Op::kRelativeLoad : Op::kLoad) : Op::kStore));
+  CHECK(op.memory.stack == stack && op.memory.bits == bytes * 8);
+  CHECK(op.memory.pair == pair && op.memory.exclusive == exclusive);
+  const auto storage = stack ? ir::Storage::kStack : ir::Storage::kAny;
+  const auto effects = native::ProjectEffects(op);
+  CHECK(effects.abrupt == ir::Completion::kMayFault);
+  const bool conditional = exclusive && !load;
+  const unsigned steps = pair && !conditional ? 2 : 1;
+  const unsigned width = pair && conditional ? 2 * bytes : bytes;
+  for (const auto& phase : {effects.Normal(), effects.BeforeAbrupt()}) {
+    const auto& access = phase.memory;
+    CHECK(access.reads == (load ? storage : ir::Storage::kNone));
+    CHECK(access.writes == (load ? ir::Storage::kNone : storage));
+    CHECK(access.order == order && access.exclusive == exclusive);
+    CHECK(access.conditional == conditional && !access.unprivileged_request);
+    CHECK(!access.atomic_transfer && !access.atomic_update);
+    CHECK(access.sequence.count == steps && access.sequence.step_bytes == width);
+  }
+  for (unsigned i = 0; i < steps; ++i) {
+    const auto step = effects.FaultAt(i);
+    CHECK(step && step->offset == i * width && step->bytes == width);
+  }
+  CHECK(!effects.FaultAt(steps));
+}
+
+void TestScalarAddressing() {
+  using enum native::AddressMode;
+  using enum native::MemoryOrder;
+  for (unsigned kind = 0; kind < 3; ++kind) {
+    for (int offset : {-262144, -1, 0, 262143}) {
+      const unsigned word = 0x18000000 | (kind << 30) | ((unsigned(offset) & 0x7ffff) << 5);
+      const auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+      CHECK(op.memory.mode == kLiteral && op.displacement == 4 * offset);
+      CHECK(op.bits == (kind ? 64u : 32u) && op.memory.sign == (kind == 2));
+      CheckScalarAccess(op, true, kind == 1 ? 8 : 4, false, kPlain);
+      if (offset == 0) RecordScalarAccess(word);
+    }
+  }
+  for (unsigned base : {3u, 31u}) {
+    for (unsigned size = 0; size < 4; ++size) {
+      for (unsigned kind = 0; kind < 4; ++kind) {
+        const auto fields = (size << 30) | (kind << 22) | (base << 5);
+        const bool reserved = size >= 2 && kind == 3;
+        if (size == 3 && kind == 2) continue;  // Prefetch has its own effects.
+        const auto check = [&](unsigned code, native::AddressMode mode, int offset) {
+          const auto decoded = arm64::Baseline(fields | code, 0);
+          if (reserved) {
+            CHECK(std::holds_alternative<native::Failure>(decoded));
+            return;
+          }
+          const auto& op = std::get<native::Operation>(decoded);
+          CheckScalarAccess(op, kind != 0, 1u << size, base == 31, kPlain);
+          CHECK(op.displacement == offset && op.memory.mode == mode);
+          CHECK(op.left == base && op.dst == 0 && op.memory.sign == (kind >= 2));
+          CHECK(op.bits == (size == 3 || kind == 2 ? 64u : 32u));
+          if (mode == kRegisterOffset) {
+            CHECK(op.right == 2 && op.right_extension.width == (code & 8192 ? 64u : 32u));
+            CHECK(op.right_extension.sign == bool(code & 32768));
+            CHECK(op.distance == (code & 4096 ? size : 0));
+          }
+          if (base == 3 && !offset) {
+            const auto option = (code >> 13) & 7;
+            if (mode != kRegisterOffset ||
+                (!(code & 4096) && (option == 3 || (!size && option == 2))))
+              RecordScalarAccess(fields | code);
+          }
+          if (op.memory.Writeback() && base != 31)
+            CHECK(std::get<native::Failure>(arm64::Baseline(fields | code | base, 0)).reason ==
+                  "overlapping_writeback");
+        };
+        for (unsigned imm : {0u, 1u, 4095u})
+          check(0x39000000 | (imm << 10), kOffset, imm << size);
+        for (int offset : {-256, -1, 0, 255}) {
+          const auto code = 0x38000000 | ((unsigned(offset) & 511) << 12);
+          check(code, kOffset, offset);
+          check(code | 1024, kPostIndex, offset);
+          check(code | 3072, kPreIndex, offset);
+        }
+        for (unsigned option = 0; option < 8; ++option) {
+          const auto code = 0x38220800 | (option << 13);
+          if (!(option & 2)) {
+            CHECK(std::holds_alternative<native::Failure>(arm64::Baseline(fields | code, 0)));
+            continue;
+          }
+          check(code, kRegisterOffset, 0);
+          check(code | 4096, kRegisterOffset, 0);
+        }
+      }
+    }
+    constexpr native::AddressMode modes[]{kOffset, kPostIndex, kOffset, kPreIndex};
+    for (unsigned size = 0; size < 3; ++size)
+      for (unsigned mode = 0; mode < 4; ++mode)
+        for (bool load : {false, true})
+          for (int imm : {-64, -1, 0, 63}) {
+            const auto word = 0x28000400 | (size << 30) | (mode << 23) |
+                              (unsigned(load) << 22) | ((unsigned(imm) & 127) << 15) |
+                              (base << 5);
+            const auto decoded = arm64::Baseline(word, 0);
+            if (size == 1 && (!mode || !load)) {
+              CHECK(std::holds_alternative<native::Failure>(decoded));
+              continue;
+            }
+            const auto& op = std::get<native::Operation>(decoded);
+            const int bytes = size == 2 ? 8 : 4;
+            CheckScalarAccess(op, load, bytes, base == 31, kPlain, true);
+            CHECK(op.memory.non_temporal == !mode && op.memory.mode == modes[mode]);
+            CHECK(op.memory.sign == (size == 1) && op.bits == (size ? 64u : 32u));
+            CHECK(op.memory.second == 1 && op.displacement == imm * bytes);
+            if (base == 3 && !imm) RecordScalarAccess(word);
+            if (load) CHECK(std::get<native::Failure>(arm64::Baseline(word | 1, 0)).reason ==
+                            "duplicate_load_destination");
+            if ((mode & 1) && base != 31)
+              for (auto alias : {base, base << 10})
+                CHECK(std::get<native::Failure>(arm64::Baseline(word | alias, 0)).reason ==
+                      "overlapping_writeback");
+          }
+    for (unsigned wide : {0u, 1u})
+      for (bool load : {false, true})
+        for (bool ordered : {false, true}) {
+          const auto word = 0x88200400 | (wide << 30) | (unsigned(load) << 22) |
+                            (unsigned(ordered) << 15) | (base << 5);
+          for (unsigned status = 0; status < 32; ++status) {
+            const auto decoded = arm64::Baseline(word | (status << 16), 0);
+            if (load ? status != 31 : status < 2 || (base != 31 && status == base)) {
+              CHECK(std::holds_alternative<native::Failure>(decoded));
+              continue;
+            }
+            const auto& op = std::get<native::Operation>(decoded);
+            CHECK(op.memory.second == 1 && (load || op.memory.status == status));
+            CheckScalarAccess(op, load, 4u << wide, base == 31,
+                              ordered ? (load ? kAcquire : kRelease) : kPlain, true, true);
+            if (base == 3 && status == (load ? 31u : 2u))
+              RecordScalarAccess(word | (status << 16));
+          }
+        }
+  }
+}
 
 void TestMemoryControls() {
   using namespace arm64;
@@ -2478,7 +2632,13 @@ void TestDecoder() {
         CHECK(op.bits == (size == 3 ? 64u : 32u) &&
               op.left == (operands >> 5) && op.dst == (operands & 31));
         CHECK(op.memory.stack == (op.left == 31) && !op.memory.Writeback());
-        CHECK(op.op == (mode % 2 ? Op::kStore : Op::kLoad));
+        CheckScalarAccess(op, !(mode % 2), 1u << size, (operands >> 5) == 31, orders[mode]);
+        if (operands == 32) RecordScalarAccess(word);
+        if (mode < 2)
+          CHECK(std::holds_alternative<native::Failure>(ordered(word ^ (1u << 16), 0)));
+        else
+          CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
+                (mode == 4 ? "requires_rcpc" : "requires_lor"));
         CHECK(std::holds_alternative<native::Operation>(
                   arm64::Baseline(word, 0)) == (mode < 2));
       }
@@ -2494,8 +2654,10 @@ void TestDecoder() {
         }
         const auto op = std::get<native::Operation>(decoded);
         CHECK(op.displacement == (imm < 256 ? int(imm) : int(imm) - 512));
-        CHECK(op.memory.order ==
-              (kind == 0 ? MemoryOrder::kRelease : MemoryOrder::kAcquireRcpc));
+        CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_rcpc2");
+        if (!imm) RecordScalarAccess(word);
+        CheckScalarAccess(op, kind != 0, 1u << size, false,
+                          kind == 0 ? MemoryOrder::kRelease : MemoryOrder::kAcquireRcpc);
         CHECK(op.memory.sign == (kind >= 2) && op.memory.bits == (8u << size));
       }
   }
@@ -2518,9 +2680,10 @@ void TestDecoder() {
           CHECK(op.dst == data && op.left == 1 &&
                 op.ConditionalStore() == !load);
           CHECK(load || op.memory.status == status);
-          CHECK(op.memory.order == ((mode & 1) ? (load ? MemoryOrder::kAcquire
-                                                       : MemoryOrder::kRelease)
-                                               : MemoryOrder::kPlain));
+          CheckScalarAccess(op, load, 1u << size, false,
+                            (mode & 1) ? (load ? MemoryOrder::kAcquire : MemoryOrder::kRelease)
+                                       : MemoryOrder::kPlain, false, true);
+          if (!data && status == (load ? 31u : 2u)) RecordScalarAccess(word);
         }
   for (unsigned option = 0; option < 16; ++option) {
     auto op = std::get<native::Operation>(
@@ -3007,6 +3170,7 @@ int main() {
         arm64::Baseline(0xd43fffe0u | low, 4)));
   TestSystemAccess();
   TestSystemExceptions();
+  TestScalarAddressing();
   TestMemoryControls();
   TestAccessPrivilege();
   TestGuardedStores();

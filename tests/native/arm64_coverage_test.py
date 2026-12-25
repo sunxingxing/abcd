@@ -565,6 +565,22 @@ class Coverage(unittest.TestCase):
                 with patch.dict(p,change), self.assertRaises(ValueError):
                     matrix.check_environment(rows)
 
+    def test_scalar_effects_need_independent_execution_and_exact_form(self):
+        key = "LDAPRB_32L_memop"
+        probe = dict(test="native_memory_execution_test",oracle="qemu",executions=1)
+        rows = {key:dict(group="general",features="FEAT_LRCPC",probes=[probe])}
+        lookup = matrix.encoding_index({key:(0xfffffc00,0x38bfc000,())})
+        evidence = {key:{}}
+        word = 0x38bfc020
+        matrix.check_scalar_access(rows,evidence,lookup,[word])
+        self.assertEqual(set(evidence[key]),{"negative","effects","feature_gate"})
+        for words in ([],[word,word+1],[word ^ 1024],[word | 1 << 32]):
+            with self.assertRaises(ValueError):
+                matrix.check_scalar_access(rows,{key:{}},lookup,words)
+        for change in (dict(oracle="callback"),dict(executions=0),dict(test="other")):
+            with patch.dict(probe,change), self.assertRaises(ValueError):
+                matrix.check_scalar_access(rows,{key:{}},lookup,[word])
+
     def test_lse_requires_distinct_execution_and_disabled_profile(self):
         rows = {i:dict(group="general",features="FEAT_LSE",probes=[
                     dict(word=word|0x10062,test="native_memory_execution_test",
