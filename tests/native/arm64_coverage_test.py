@@ -1505,13 +1505,22 @@ class Coverage(unittest.TestCase):
 
     def test_require_general_execution(self):
         probes = [dict(test="run",byte_order=order,word=1,probe="site",oracle="qemu",
-                       scope="compare_branch_guest",runtime=dict(environment="linux-user",cpus=["max"]))
+                       scope="compare_branch_guest",executions=1,
+                       runtime=dict(environment="linux-user",cpus=["max"],observed=["x0"]))
                   for order in ("le","be")]
         def inventory(extra,passed=True):
             rows = {name:dict(group="general",revision="test",features="FEAT_test",probes=items)
                     for name,items in (("first",probes),("second",extra))}
             return matrix.report(rows,[],{},{"run"} if passed else set())
         matrix.require_general_execution(inventory(probes),["FEAT_test"])
+        for change in (dict(executions=2), dict(disabled="requires_cmpbr"),
+                       dict(scope="ordered_guest"), dict(oracle="callback"),
+                       dict(runtime=dict(probes[1]["runtime"],observed=["x1"])),
+                       dict(runtime=dict(probes[1]["runtime"],nzcv_inputs=16))):
+            mismatched = [probes[0], dict(probes[1], **change)]
+            self.assertEqual(matrix.general_runtime_class(mismatched), "unpaired")
+            with self.assertRaises(ValueError):
+                matrix.require_general_execution(inventory(mismatched), ["FEAT_test"])
         for data in (inventory(probes[:1]), inventory([]), inventory(probes,False),
                      inventory([dict(p,scope="guarded_store_fault") for p in probes])):
             with self.assertRaises(ValueError):
@@ -1523,7 +1532,8 @@ class Coverage(unittest.TestCase):
         def row(scope):
             return dict(group="general",revision="unspecified",features="FEAT_test",
                         probes=[dict(test="run",byte_order=order,word=1,probe="site",oracle="qemu",
-                                     scope=scope,runtime=dict(environment="linux-user",cpus=["max"]))
+                                     scope=scope,executions=1,
+                                     runtime=dict(environment="linux-user",cpus=["max"],observed=["x0"]))
                                 for order in ("le","be")])
 
         rows = {scope:row(scope) for scope in ("ordered_guest","preserved_hint_state",

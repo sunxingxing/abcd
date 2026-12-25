@@ -400,13 +400,15 @@ def runtime_kind(probe):
 
 
 def general_runtime_class(probes):
-    # Pair the same test site and machine word. Two unrelated one-sided
-    # observations do not establish a cross-endian differential.
+    # Never pair a smaller sample or a different observation contract with
+    # the same machine word. Emulator names differ between data orders.
     orders = defaultdict(set)
     for p in probes:
         runtime = p.get("runtime",{})
         if runtime.get("environment")=="linux-user" and "max" in runtime.get("cpus",[]):
-            key = (runtime_kind(p),p["test"],p["probe"],p["word"])
+            key = (runtime_kind(p), p["test"], p["probe"], p["word"], p["oracle"],
+                   p.get("scope"), p.get("disabled"), p["executions"],
+                   tuple(runtime["observed"]), runtime.get("nzcv_inputs"))
             orders[key].add(p["byte_order"])
     paired = {key[0] for key,modes in orders.items() if modes=={"le","be"}}
     for kind in ("observed","expected_trap","hint_state","fault_only","snapshot"):
