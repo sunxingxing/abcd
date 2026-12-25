@@ -1,6 +1,7 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 """Authenticated loads use the returned address, not an offset from the raw base."""
+import authenticated_load_guest
 import elf_cli as cli
 
 
@@ -100,4 +101,5 @@ def verify(compiler):
         rows = cli.export("auth_load.o", "auth-on-"+order, profile="arm64+pauth")
         assert [r["symbol"] for r in rows] == [f"auth{i}" for i in range(len(cases))]
         host(compiler, order, rows, cases)
+        authenticated_load_guest.verify(order,rows,cases)
         cli.record_differential("auth_load.o", rows, off, 2, oracle="callback")

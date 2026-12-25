@@ -387,8 +387,13 @@ class Coverage(unittest.TestCase):
             row = rows.setdefault(name,dict(features="FEAT_PAuth",probes=[]))
             probe = dict(test="native_call_execution_test",oracle="callback",
                          executions=6,word=word,disabled="requires_pauth",images=["fixed","rebased"])
-            row["probes"].append(probe)
+            probe.update(byte_order="le",probe=asm)
+            guest = dict(probe,oracle="qemu",executions=16,disabled=None,scope="branch_guest")
+            row["probes"].extend([probe,guest])
         matrix.check_authenticated_branches(rows)
+        for diff in (dict(images=["fixed"]),dict(executions=8),dict(probe="other")):
+            with patch.dict(guest,diff), self.assertRaises(ValueError):
+                matrix.check_authenticated_branches(rows)
         for diff in (dict(word=word^1024),dict(disabled=None),dict(images=["fixed"]),
                      dict(executions=3),dict(oracle="qemu")):
             with patch.dict(probe,diff), self.assertRaises(ValueError):
@@ -433,11 +438,18 @@ class Coverage(unittest.TestCase):
                 probes = [dict(test="native_call_execution_test", oracle="callback",
                                executions=6, disabled="requires_pauth_lr" if pc else "requires_pauth",
                                probe=i) for i in range(2 if pc or name.startswith("PAC") else 1)]
+                if not pc:
+                    for p in probes:
+                        p.update(byte_order="le",word=123)
+                    probes += [dict(p,oracle="qemu",disabled=None,scope="return_guest",executions=8)
+                               for p in probes]
                 rows[name] = dict(features="FEAT_PAuth_LR" if pc else "FEAT_PAuth", probes=probes)
         matrix.check_link_operations(rows)
         for diff in (dict(probe=0), dict(oracle="qemu"), dict(disabled="requires_pauth")):
             with patch.dict(probes[1], diff), self.assertRaises(ValueError):
                 matrix.check_link_operations(rows)
+        with patch.dict(rows["PACIASP_HI_hints"]["probes"][-1],probe=0), self.assertRaises(ValueError):
+            matrix.check_link_operations(rows)
         rows.pop("PACIASP_HI_hints")
         with self.assertRaises(ValueError):
             matrix.check_link_operations(rows)
@@ -449,10 +461,16 @@ class Coverage(unittest.TestCase):
             probes = rows.setdefault(name, dict(features="FEAT_PAuth", probes=[]))["probes"]
             for order in ("le", "be"):
                 probes.append(dict(test="native_memory_execution_test", oracle="callback",
-                                   byte_order=order, word=word, disabled="requires_pauth", executions=2))
+                                   byte_order=order, word=word, probe=str(word),
+                                   disabled="requires_pauth", executions=2))
+                probes.append(dict(probes[-1],oracle="qemu",disabled=None,scope="load_guest",
+                                   executions=4))
         matrix.check_authenticated_loads(rows)
+        for diff in (dict(scope="return_guest"),dict(byte_order="le"),dict(executions=2),dict(word=0)):
+            with patch.dict(probes[-1],diff), self.assertRaises(ValueError):
+                matrix.check_authenticated_loads(rows)
         for diff in (dict(disabled=None), dict(byte_order="le"), dict(oracle="qemu"), dict(word=0)):
-            with patch.dict(probes[-1], diff), self.assertRaises(ValueError):
+            with patch.dict(probes[-2], diff), self.assertRaises(ValueError):
                 matrix.check_authenticated_loads(rows)
 
     def test_pointer_register_coverage(self):

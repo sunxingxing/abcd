@@ -3,6 +3,8 @@
 """Prove signed targets and execute their host control boundaries, without keys."""
 import os
 
+import arm64_guest
+import authenticated_control_guest
 import elf_cli as cli
 
 
@@ -134,8 +136,13 @@ def verify(compiler):
         program += cli.function(f"test{i}",body)
     program += ".hidden worker\n"+cli.function("worker","mov x0,x30\nret")
     cli.assemble("branch_auth",program,"armv8.3-a")
-    for movable in (False,True):
-        linked(compiler,items,movable)
+    guest = arm64_guest.available()
+    images = [linked(compiler,items,movable,guest) for movable in (False,True)]
+    if guest:
+        assert images == ["fixed","rebased"]
+        arm64_guest.record("branch_guest",[
+            dict(word=word,probe=f"test{i}",executions=8*len(images),images=images)
+            for i,(word,*_) in enumerate(items)])
     if os.environ.get("ABCD_ARM64_EVIDENCE"):
         cli.write_evidence("branch_auth.o","le",[
             dict(word=word,probe=f"test{i}",executions=6,byte_order="le",
@@ -143,7 +150,7 @@ def verify(compiler):
             for i,(word,*_) in enumerate(items)])
 
 
-def linked(compiler, items, movable):
+def linked(compiler, items, movable, guest):
     options = ["-pie","--no-dynamic-linker"] if movable else ["-static"]
     directory = "auth-pie" if movable else "auth-fixed"
     cli.call("aarch64-linux-gnu-ld",*options,"-e","test0","-o","auth_exe","branch_auth.o")
@@ -170,3 +177,5 @@ def linked(compiler, items, movable):
     }}
 """
     run(compiler,rows,directory,trials,symbols if movable else None)
+    if guest:
+        return authenticated_control_guest.branches(rows,directory,items,symbols,movable)

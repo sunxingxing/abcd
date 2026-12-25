@@ -1,8 +1,7 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 """Run original register operations and generated code in one guest key context."""
-import os
-import shutil
+import arm64_guest
 
 import elf_cli as cli
 
@@ -57,13 +56,10 @@ def prepare(asm):
 
 
 def verify(cases, rows):
-    if not shutil.which("clang++"):
-        if os.environ.get("ABCD_ARM64_EVIDENCE"):
-            raise RuntimeError("pointer execution evidence requires Clang with an Arm target")
-        print("No cross Clang for same-process register comparison")
+    if not arm64_guest.available():
         return
     source = [STATE]
-    program = [".text",".global _start","_start:","bl compare","mov x8,93","svc 0"]
+    program = []
     checks = []
     probes = []
     assert len(cases) == len(rows)
@@ -107,20 +103,10 @@ def verify(cases, rows):
         if (s.x0!=expected.x0 || s.x1!=expected.x1 ||
             s.x2!=expected.x2 || s.sp!=expected.sp) return {len(checks)+1};
     }}""")
-        probes.append(dict(probe=name,word=word,oracle="qemu",byte_order="le",
-                           executions=32,disabled=None))
+        probes.append(dict(probe=name,word=word,executions=32))
     assert len(probes)==32
     source.append('extern "C" int compare(){bool changed[32]{};for(u64 i=0;i<32;++i){')
     source.extend(checks)
     source.append("}for(int j=0;j<32;++j)if(!changed[j])return 33+j;return 0;}")
-    (cli.root/"pointer_compare.cc").write_text("\n".join(source))
-    cli.assemble("pointer_reference","\n".join(program),"armv8.3-a")
-    cli.call("ccache","clang++","--target=aarch64-linux-gnu","-march=armv8.3-a",
-             "-ffreestanding","-fno-stack-protector","-fno-exceptions","-fno-rtti",
-             "-O2","-std=c++20","-c","pointer_compare.cc","-o","pointer_compare.o")
-    cli.call("aarch64-linux-gnu-ld","-static","-o","pointer_guest",
-             "pointer_reference.o","pointer_compare.o","pointer.o")
-    cli.call("qemu-aarch64","-cpu","max","pointer_guest")
-    print("Pointer register QEMU comparisons:",sum(p["executions"] for p in probes))
-    if os.environ.get("ABCD_ARM64_EVIDENCE"):
-        cli.write_evidence("pointer_guest","le",probes)
+    arm64_guest.run("pointer_guest","pointer.o","\n".join(source),"\n".join(program))
+    arm64_guest.record("pointer_guest",probes)
