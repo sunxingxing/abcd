@@ -9,10 +9,11 @@ import elf_cli as cli
 # The state adapter delegates primitives to Arm instructions with explicit
 # register operands. In particular it does not know the original instruction's
 # destination, aliasing, zero-modifier encoding or SP selection.
-STATE = r"""
+def register_state(fields):
+    return r"""
 using u64 = unsigned long long;
 struct RegisterState {
-    u64 x0, x1, x2, sp;
+""" + fields + r"""
 #define TRANSFORM(name, mnemonic) \
     u64 name(u64 pointer, u64 modifier) { \
         asm volatile(mnemonic " %0,%1" : "+r"(pointer) : "r"(modifier)); \
@@ -40,6 +41,10 @@ struct RegisterState {
         return result;
     }
 };
+"""
+
+
+STATE = register_state("    u64 x0, x1, x2, sp;") + """
 static_assert(sizeof(RegisterState)==32);
 """
 

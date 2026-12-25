@@ -73,16 +73,16 @@ native::Decoded LinkOperation(std::size_t pc, const Features& features, bool key
                               unsigned backwards = 0) {
   using enum native::PointerAction;
   using enum native::LinkModifier;
-  if (modifier == kStack) {
+  if (modifier == kStack || modifier == kZero) {
     if (!features.pointer_authentication) return native::Failure{pc, "requires_pauth"};
-    if (features.pointer_authentication_lr) modifier = kDynamic;
+    if (modifier == kStack && features.pointer_authentication_lr) modifier = kDynamic;
   } else if (!features.pointer_authentication_lr) {
     return native::Failure{pc, "requires_pauth_lr"};
   }
   Operation op{returns ? Op::kReturn : Op::kPointerTransform, 64,
                returns ? 31u : 30u, 30, 31, 31};
   op.link_modifier = modifier;
-  op.right_stack = true;
+  op.right_stack = modifier != kZero;
   op.pointer_action = sign ? (key_b ? kSignCodeB : kSignCodeA)
                            : (key_b ? kAuthenticateCodeB : kAuthenticateCodeA);
   if (op.UsesLinkPC()) op.displacement = static_cast<std::int64_t>(pc) - backwards;
@@ -189,6 +189,9 @@ enum class ControlForm {
   kAuthenticatedBranch,
   kReturn,
   kLinkHint,
+  kScratchPointerHint,
+  kStripLinkHint,
+  kPointerModeHint,
   kAuthenticatedReturn,
   kAuthenticatedExceptionReturn,
   kReturnSite,
@@ -245,7 +248,10 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0xfedff800, 0xd61f0800, ControlForm::kAuthenticatedBranch},
     {0xffdffc1f, 0xd61f0000, ControlForm::kRegisterBranch},
     {0xfffffc1f, 0xd65f0000, ControlForm::kReturn},
-    {0xffffff3f, 0xd503233f, ControlForm::kLinkHint},
+    {0xffffff1f, 0xd503231f, ControlForm::kLinkHint},
+    {0xffffff3f, 0xd503211f, ControlForm::kScratchPointerHint},
+    {0xffffffff, 0xd50320ff, ControlForm::kStripLinkHint},
+    {0xffffffff, 0xd50324ff, ControlForm::kPointerModeHint},
     {0xfffffbff, 0xd69f0bff, ControlForm::kAuthenticatedExceptionReturn},
     {0xfffffbe0, 0xd65f0be0, ControlForm::kAuthenticatedReturn},
     {0xffc0001f, 0x5500001f, ControlForm::kReturnSite},
@@ -531,7 +537,28 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
     }
     case ControlForm::kLinkHint:
       return LinkOperation(pc, features, w & 64, !(w & 128), false,
-                           native::LinkModifier::kStack);
+                           w & 32 ? native::LinkModifier::kStack : native::LinkModifier::kZero);
+    case ControlForm::kPointerModeHint:
+      if (!features.pointer_authentication_lr) return fail("requires_pauth_lr");
+      return Operation{Op::kSetPointerModifierMode, 64, kRegisters.zero};
+    case ControlForm::kStripLinkHint:
+    case ControlForm::kScratchPointerHint: {
+      if (!features.pointer_authentication) return fail("requires_pauth");
+      using enum native::PointerAction;
+      if (form == ControlForm::kStripLinkHint) {
+        Operation strip{Op::kPointerTransform, 64, 30, 30, kRegisters.zero, kRegisters.zero};
+        strip.pointer_action = kStripCode;
+        return strip;
+      }
+      Operation transform{Op::kPointerTransform, 64, 17, 17, 16, kRegisters.zero};
+      transform.pointer_action = w & 128 ? (w & 64 ? kAuthenticateCodeB : kAuthenticateCodeA)
+                                         : (w & 64 ? kSignCodeB : kSignCodeA);
+      if (features.pointer_authentication_lr) {
+        transform.conditional_second_modifier = true;
+        transform.extra = 15;
+      }
+      return transform;
+    }
     case ControlForm::kAuthenticatedExceptionReturn:
       if (!features.pointer_authentication) return fail("requires_pauth");
       // ELR and saved PSTATE are implicit system state, not the ABI link.

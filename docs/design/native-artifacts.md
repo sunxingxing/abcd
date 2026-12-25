@@ -274,7 +274,13 @@ MemoryAccess 单独携带内存顺序、元素宽度、符号扩展和寻址方�
 
 运行环境可以在这两个回调中使用 `abcd/arm64/exception_return.h` 的 `AuthenticatedExceptionReturn`。先拒绝 EL0，再按有效细粒度陷阱、嵌套虚拟化和保存模式决定是否陷入 EL2。只有需要保存模式时才读取该字段。普通路径先读取异常链接寄存器，再交给环境认证，通过后才读取和恢复保存状态。每条终结路径均不得返回本地后继。矩阵以 `exception_return_routing` 记录两种密钥选择各 4096 组控制输入的路由与顺序验证。认证由测试替身提供结果或故障，证据不包括硬件密钥运算、真实特权陷阱或完整的处理器状态恢复。
 
-`+pauth` 支持 PACIASP、PACIBSP、AUTIASP、AUTIBSP、RETAA 和 RETAB。未声明特性时继续拒绝这些编码，防止静默删除签名。显式 `+pauth-lr` 支持 PACIASPPC、PACIBSPPC、PACNBIASPPC、PACNBIBSPPC 以及使用立即数指定原签名位置的 AUTIASPPC、AUTIBSPPC、RETAASPPC 和 RETABSPPC。若该配置下的栈指针形式需要未知的 PACM 模式或 X16 关系，保留 `unproven_link_modifier`。当前证明要求签名和认证时的 SP 都是入口 SP。
+`+pauth` 支持 PACIASP、PACIBSP、AUTIASP、AUTIBSP、RETAA 和 RETAB。未声明特性时继续拒绝这些编码，防止静默删除签名。显式 `+pauth-lr` 支持 PACIASPPC、PACIBSPPC、PACNBIASPPC、PACNBIBSPPC 以及使用立即数指定原签名位置的 AUTIASPPC、AUTIBSPPC、RETAASPPC 和 RETABSPPC。若该配置下的栈指针形式需要未知的 PACM 模式或 X16 关系，保留 `unproven_link_modifier`。使用 SP 修饰值的证明要求签名和认证时的 SP 都是入口 SP。
+
+隐式操作数的 HINT 编码复用指针操作。PACIAZ、PACIBZ、AUTIAZ、AUTIBZ 使用 X30 和常量零。调用约定证明分别跟踪零、SP 和 PC 修饰值以及密钥选择，保存和恢复栈槽时保留身份。XPACLRI 只对 X30 调用 strip_code，不建立认证或合法返回的证明。缺少目标特性时沿用显式拒绝策略，以免将影响指针的指令误删为 NOP。
+
+PACIA1716、PACIB1716、AUTIA1716、AUTIB1716 读写 X17，使用 X16。在 +pauth-lr 下，PACM 将运行环境的 pacm_enabled() 结果写入处理器状态 pacm。运行环境负责入口状态及跨异常或调用的状态同步。仅当执行时 pacm 为真才传递第二修饰值 X15。回调正常返回后才写回结果。静态目标分析不能把这种条件操作当成已知的单修饰值签名。
+
+自建函数在同一 QEMU 进程中对照九种基础编码与生成代码，检查临时寄存器、保存的链接寄存器、签名中间值和返回路径。扩展模式通过主机回调核对实参、选择次序和异常边界。PACM 的回调证据单独记录，不计作客体执行。
 
 ARM64 前端记录密钥选择、操作种类及修饰值来源。程序计数器（PC）修饰值以签名指令相对函数入口的字节偏移标识，装载后再用固定虚拟地址或运行时函数基址生成实参。相对身份不因重定位改变。普通签名和不充当分支落点的签名使用不同的运行时回调。目标环境负责密钥、分支目标约束、认证失败、控制栈检查和实际返回行为。单独认证成功才提交 X30，合并认证返回保留 X30。
 

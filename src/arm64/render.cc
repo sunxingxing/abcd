@@ -1401,15 +1401,17 @@ string PointerStatement(const Operation& op) {
       "authenticate_data_b", "strip_code", "strip_data", "generic_code"};
   string result;
   if (op.dst != kRegisters.zero) result = Reg(op.dst, 64) + " = ";
-  result += "s.";
-  result += actions[static_cast<unsigned>(op.pointer_action)];
-  result += "(" + Reg(op.left, 64);
+  string call = "s.";
+  call += actions[static_cast<unsigned>(op.pointer_action)];
+  call += "(" + Reg(op.left, 64);
   if (op.UsesPointerKey()) {
-    result += ", ";
-    result += op.right_stack ? "s.sp" : Reg(op.right, 64);
-    if (op.extra != kRegisters.zero) result += ", " + Reg(op.extra, 64);
+    call += ", ";
+    call += op.right_stack ? "s.sp" : Reg(op.right, 64);
+    if (op.conditional_second_modifier)
+      return result + "s.pacm ? " + call + ", " + Reg(op.extra, 64) + ") : " + call + ");";
+    if (op.extra != kRegisters.zero) call += ", " + Reg(op.extra, 64);
   }
-  return result + ");";
+  return result + call + ");";
 }
 
 // Keep each restart point visible. The state owns progress, NZCV, tag
@@ -1893,6 +1895,10 @@ native::Result Render(const native::StructuredFunction& function) {
       emit(string("  s.") + method + "(" + Constant(o.value, 32) + ");\n");
       continue;
     }
+    if (o.op == Op::kSetPointerModifierMode) {
+      emit("  s.pacm = s.pacm_enabled();\n");
+      continue;
+    }
     if (o.op == Op::kFeatureCheck) {
       emit("  s.x16 &= s.guarded_control_stack_enabled() ? ~1ull : ~0ull;\n");
       continue;
@@ -1923,7 +1929,7 @@ native::Result Render(const native::StructuredFunction& function) {
       emit(string("  return s.") + callback + "(" + Constant(o.value, 32) + ");\n");
       continue;
     }
-    if (o.TransformsLink()) {
+    if (o.TransformsLink() && o.link_modifier != native::LinkModifier::kZero) {
       emit("  " + LinkStatement(o) + "\n");
       if (o.op == Op::kReturn) emit("  " + return_statement);
       continue;

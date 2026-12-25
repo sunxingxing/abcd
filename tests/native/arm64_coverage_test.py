@@ -565,6 +565,25 @@ class Coverage(unittest.TestCase):
                 with patch.dict(p,change), self.assertRaises(ValueError):
                     matrix.check_environment(rows)
 
+    def test_pointer_hint_evidence(self):
+        import pointer_hints
+        rows = {}
+        for (word,asm),count in zip(pointer_hints.forms(),[4,4,4,4,10,6,4,4,2,32],strict=True):
+            base = dict(word=word,byte_order="le",test="native_call_execution_test")
+            probes = [dict(base,oracle="callback",scope="pointer_hint_callback",executions=count,
+                           disabled="requires_pauth_lr" if asm=="pacm" else "requires_pauth")]
+            if asm!="pacm":
+                probes.extend(dict(base,oracle="qemu",scope="pointer_hint_guest",
+                                   executions=32,disabled=None)
+                              for _ in range(2 if asm=="paciaz" else 1))
+            rows[asm.upper()+"_HI_hints"] = dict(probes=probes)
+        matrix.check_pointer_hints(rows)
+        for row in rows.values():
+            for p in row["probes"]:
+                for change in (dict(word=0xd503201f),dict(executions=0),dict(scope="other")):
+                    with patch.dict(p,change), self.assertRaises(ValueError):
+                        matrix.check_pointer_hints(rows)
+
     def test_system_controls(self):
         import system_controls
         rows = {}

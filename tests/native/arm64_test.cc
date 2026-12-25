@@ -256,6 +256,34 @@ void TestAllocationTags() {
 void TestLinkAuthentication() {
   const auto base = *arm64::SelectDecoder("arm64+pauth");
   const auto extended = *arm64::SelectDecoder("arm64+pauth-lr");
+  for (auto word : {0xd50320ffu, 0xd50324ffu}) {
+    const bool mode = word == 0xd50324ffu;
+    CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
+          (mode ? "requires_pauth_lr" : "requires_pauth"));
+    if (mode) CHECK(std::holds_alternative<native::Failure>(base(word, 0)));
+    auto op = std::get<native::Operation>(extended(word, 0));
+    CHECK(op.PreservesRegisterFile() == mode);
+    CHECK(mode ? op.op == Op::kSetPointerModifierMode
+               : (op.pointer_action == native::PointerAction::kStripCode &&
+                  op.dst == 30 && op.left == 30 && !op.TransformsLink()));
+    CHECK(native::ProjectEffects(op).abrupt == ir::Completion::kImpossible);
+    CHECK(native::ProjectEffects(op).Normal().other && !op.AccessesMemory());
+  }
+  for (unsigned code = 0; code < 4; ++code) {
+    for (auto word : {0xd503211fu | code << 6, 0xd503231fu | code << 6}) {
+      CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_pauth");
+      const bool link = word & 512;
+      for (bool lr : {false, true}) {
+        auto op = std::get<native::Operation>((lr ? extended : base)(word, 0));
+        CHECK(op.dst == (link ? 30 : 17) && op.left == op.dst);
+        CHECK(!op.right_stack && op.right == (link ? 31 : 16));
+        CHECK(op.TransformsLink() == link && op.conditional_second_modifier == (!link && lr));
+        CHECK(op.extra == (!link && lr ? 15 : 31));
+        CHECK(native::ProjectEffects(op).abrupt == ir::Completion::kMayFault);
+        CHECK(native::ProjectEffects(op).Normal().other && !op.AccessesMemory());
+      }
+    }
+  }
   for (unsigned b = 0; b < 2; ++b) {
     const auto eret = 0xd69f0bffu | (b << 10);
     CHECK(std::get<native::Failure>(arm64::Baseline(eret, 0)).reason == "requires_pauth");

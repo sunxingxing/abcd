@@ -25,7 +25,7 @@ enum class Rounding : std::uint8_t {
   kOdd
 };
 enum class LinkModifier : std::uint8_t {
-  kNone, kStack, kDynamic, kProgramCounter, kNonLandingProgramCounter, kRegister
+  kNone, kStack, kDynamic, kProgramCounter, kNonLandingProgramCounter, kRegister, kZero
 };
 enum class PointerAction : std::uint8_t {
   kSignCodeA, kSignCodeB, kSignDataA, kSignDataB,
@@ -71,6 +71,7 @@ enum class Op {
   kHypervisorCall,
   kMonitorCall,
   kFeatureCheck,
+  kSetPointerModifierMode,
   kSystemReadPair,
   kSystemWritePair,
   kSystemInstruction,
@@ -451,7 +452,7 @@ struct Operation {
   // exclusive monitor and hint effects are still observable.
   bool PreservesRegisterFile() const {
     return op == Op::kNop || Prefetch() || Barrier() || ExecutionHint() ||
-           Waits() || SystemHint() ||
+           Waits() || SystemHint() || op == Op::kSetPointerModifierMode ||
            op == Op::kClearExclusive || SynchronousTrap(op);
   }
   // Direct operands only. A call may touch memory but has no transfer
@@ -712,6 +713,7 @@ struct Operation {
   bool identity_write : 1 = false;
   // Pointer transforms read left and use right (or SP) as modifier.
   // A second modifier is an explicit input, never an implicit read of dst.
+  bool conditional_second_modifier : 1 = false;
   PointerAction pointer_action : 4 = PointerAction::kSignCodeA;
   bool UsesPointerKey() const {
     return op == Op::kPointerTransform && pointer_action != PointerAction::kStripCode &&
@@ -758,7 +760,8 @@ struct NativePhase {
         op.op == Op::kProfileSyncBarrier || op.op == Op::kTraceSyncBarrier ||
         op.op == Op::kBranchTargetIdentification)
       return ir::Completion::kMayFault;
-    if (op.SystemHint() || op.op == Op::kFeatureCheck || op.op == Op::kGuardedStackBarrier)
+    if (op.SystemHint() || op.op == Op::kSetPointerModifierMode ||
+        op.op == Op::kFeatureCheck || op.op == Op::kGuardedStackBarrier)
       return ir::Completion::kImpossible;
     if (SynchronousTrap(op.op)) return ir::Completion::kAlwaysFault;
     // Key access can trap independently of whether authentication succeeds.
@@ -849,7 +852,7 @@ struct NativePhase {
       phase.other = op.Bulk() ||
                     (!abrupt && (LocalControl() || op.ExecutionHint() ||
                                  op.SystemAccess() || op.Waits() || op.SystemHint() ||
-                                 op.op == Op::kFeatureCheck ||
+                                 op.op == Op::kFeatureCheck || op.op == Op::kSetPointerModifierMode ||
                                  op.op == Op::kExceptionReturn ||
                                  op.op == Op::kPointerTransform ||
                                  op.destination_stack || op.op == Op::kRandomTag ||
