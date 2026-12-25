@@ -1718,6 +1718,14 @@ native::Result Render(const native::StructuredFunction& function) {
              ProgramAddress(o, point.Word(i) * 4) + ";\n");
       continue;
     }
+    if (o.op == Op::kTaggedOffset) {
+      const auto base = o.left_stack ? "s.sp" : Reg(o.left, 64);
+      const auto dest = o.destination_stack ? "s.sp" : Reg(o.dst, 64);
+      emit("  " + dest + " = abcd::arm64::TaggedOffset(" + base + ", " +
+           to_string(o.displacement) + ", " + to_string(o.value) +
+           ", s.tag_control);\n");
+      continue;
+    }
     if ((o.DerivesFrameAddress() && !o.flags) || o.AdjustsStack()) {
       const auto base = o.op == Op::kSetStack ? Reg(o.left, 64) : "s.sp";
       const auto dest = o.AdjustsStack() ? "s.sp" : Reg(o.dst, 64);

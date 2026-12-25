@@ -730,6 +730,10 @@ class RegisterValues {
             AddressValue(op, ReadValue(block, stack_pointer), block);
         return;
       }
+      if (op.destination_stack) {
+        Slot(block, stack_pointer) = unknown;
+        return;
+      }
       if (op.op == Op::kSetStack) {
         // Rebase on the source's incoming definition, never on the old SP.
         Slot(block, stack_pointer) =

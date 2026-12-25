@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdlib>
@@ -10,6 +11,7 @@
 
 #include "abcd/abi/aapcs64.h"
 #include "abcd/arm64/decode.h"
+#include "abcd/arm64/tagged_address.h"
 #include "abcd/elf/image.h"
 #include "abcd/native/control_layout.h"
 #include "abcd/native/recover.h"
@@ -1384,6 +1386,60 @@ void TestAtomicPairs() {
   }
 }
 
+void TestTagSelection() {
+  // Independent oracle: rank in a sorted list, including wrap and carry
+  // past the tag field. No bit rotation or successive tag searches.
+  for (unsigned mask = 0; mask <= 0xffff; ++mask) {
+    std::array<unsigned, 16> allowed{};
+    unsigned count = 0;
+    for (unsigned i = 0; i < 16; ++i)
+      if (mask & (1u << i)) allowed[count++] = i;
+    for (unsigned tag = 0; tag < 16; ++tag) {
+      const auto first = std::lower_bound(allowed.begin(), allowed.begin() + count, tag);
+      const auto rank = static_cast<unsigned>(first - allowed.begin());
+      const auto source = 0xe0fffffffffffff0ull | (std::uint64_t{tag} << 56);
+      const auto high = tag == 15 ? 0xf000000000000000ull : 0xe000000000000000ull;
+      for (unsigned step = 0; step < 16; ++step) {
+        auto index = rank + step;
+        if (step && !(mask & (1u << tag))) --index;
+        const auto expected = count ? allowed[index % count] : 0u;
+        const auto actual = arm64::TaggedOffset(
+            source, 16, step, {true, static_cast<std::uint16_t>(~mask)});
+        CHECK(actual == (high | (std::uint64_t{expected} << 56)));
+      }
+    }
+  }
+}
+
+void TestTaggedOffset() {
+  const auto decoder = arm64::SelectDecoder("arm64+mte");
+  CHECK(decoder.has_value());
+  for (const auto base : {0x91800000u, 0xd1800000u}) {
+    for (unsigned units = 0; units < 64; ++units) {
+      for (unsigned increment = 0; increment < 16; ++increment) {
+        const auto word = base | (units << 16) | (increment << 10);
+        CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
+              "requires_mte");
+        const auto op = std::get<native::Operation>((*decoder)(word, 0));
+        CHECK(op.op == Op::kTaggedOffset && op.value == increment && !op.flags);
+        CHECK(op.displacement == int(units) * (base == 0x91800000u ? 16 : -16));
+        const auto effects = native::ProjectEffects(op);
+        CHECK(effects.abrupt == ir::Completion::kImpossible && effects.Normal().other);
+        CHECK(!effects.Normal().memory.Accesses() && !op.AdjustsStack());
+        for (unsigned reserved : {1u << 14, 1u << 15, 1u << 29})
+          CHECK(std::holds_alternative<native::Failure>((*decoder)(word | reserved, 0)));
+      }
+    }
+    const auto sp = std::get<native::Operation>((*decoder)(base | 1023, 0));
+    CHECK(sp.left_stack && sp.destination_stack && sp.AdjustsStack());
+  }
+  // Disabled tag access clears the tag, including when every tag is allowed.
+  CHECK(arm64::TaggedOffset(0xab00000000000000ull, -16, 7, {false, 0}) ==
+        0xa0fffffffffffff0ull);
+  CHECK(arm64::TaggedOffset(0xafffffffffffffffull, 16, 1, {true, 0xffff}) ==
+        0xb00000000000000full);
+}
+
 void TestTagMask() {
   const auto decoder = arm64::SelectDecoder("arm64+mte");
   CHECK(decoder.has_value());
@@ -2166,6 +2222,8 @@ int main() {
   TestPackedLookup();
   TestFloatingAtomics();
   TestAtomicPairs();
+  TestTagSelection();
+  TestTaggedOffset();
   TestTagMask();
   TestPointerDifference();
   TestDecoder();
