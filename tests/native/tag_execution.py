@@ -4,6 +4,7 @@
 import os
 
 import elf_cli as cli
+import tag_mapping
 
 
 def cases():
@@ -151,5 +152,6 @@ def verify(compiler):
             probes.append(dict(word=word, probe=names[i], executions=1 if kind==1 else 2,
                                byte_order=order, oracle="callback", disabled=gate))
         run_host(compiler,order,items,rows,directory)
+        tag_mapping.compare(compiler,order,items,rows,directory)
         if os.environ.get("ABCD_ARM64_EVIDENCE"):
             cli.write_evidence("tags.o",order,probes)

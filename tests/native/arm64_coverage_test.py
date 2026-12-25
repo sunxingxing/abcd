@@ -356,6 +356,11 @@ class Coverage(unittest.TestCase):
                                test="native_memory_execution_test",
                                disabled="requires_mte2" if block else "requires_mte")
                           for order in ("le","be")]
+                if not block:
+                    probes.extend(dict(word=1, byte_order=order, oracle="qemu", executions=2,
+                                       test="native_memory_execution_test", disabled=None,
+                                       scope="user_allocation_tags_data_registers")
+                                  for order in ("le","be"))
                 rows[mnemonic+"_"+form] = dict(features="FEAT_MTE2" if block else "FEAT_MTE",
                                                 probes=probes)
         matrix.check_tag_transfers(rows)
@@ -363,6 +368,13 @@ class Coverage(unittest.TestCase):
                      dict(oracle="qemu"), dict(word=2), dict(executions=1)):
             with patch.dict(probes[1],diff), self.assertRaises(ValueError):
                 matrix.check_tag_transfers(rows)
+        pair = rows["STGP_64_ldstpair_pre"]
+        for diff in (dict(byte_order="le"),dict(scope="host_callback"),dict(executions=1),
+                     dict(disabled="requires_mte"),dict(word=2),dict(oracle="callback")):
+            with patch.dict(pair["probes"][-1],diff), self.assertRaises(ValueError):
+                matrix.check_tag_transfers(rows)
+        with patch.dict(pair, probes=pair["probes"][:2]), self.assertRaises(ValueError):
+            matrix.check_tag_transfers(rows)
         del rows["STGP_64_ldstpair_pre"]
         with self.assertRaises(ValueError):
             matrix.check_tag_transfers(rows)
