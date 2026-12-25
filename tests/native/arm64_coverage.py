@@ -124,12 +124,18 @@ PROBES = {
     "pc.le": "native_call_execution_test",
     "pc.be": "native_call_execution_test",
     "pointer.o.le": "native_call_execution_test",
+    "pointer.o.be": "native_call_execution_test",
     "pointer_guest.le": "native_call_execution_test",
+    "pointer_guest.be": "native_call_execution_test",
     "stack_link.o.le": "native_call_execution_test",
+    "stack_link.o.be": "native_call_execution_test",
     "return_guest.le": "native_call_execution_test",
+    "return_guest.be": "native_call_execution_test",
     "site_link.o.le": "native_call_execution_test",
     "branch_auth.o.le": "native_call_execution_test",
+    "branch_auth.o.be": "native_call_execution_test",
     "branch_guest.le": "native_call_execution_test",
+    "branch_guest.be": "native_call_execution_test",
     "eret.o.le": "native_call_execution_test",
     "pointer_controls.le": "native_call_execution_test",
     "site_link_controls.le": "native_call_execution_test",
@@ -540,9 +546,9 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             rcpc3 = obj in ("rcpc3.o.le", "rcpc3.o.be")
             bulk = obj in ("bulk.o.le","bulk.o.be")
             checked = obj in ("checked.o.le", "checked.o.be")
-            pointer = obj in ("pointer.o.le", "auth_load.o.le", "auth_load.o.be",
-                              "stack_link.o.le", "site_link.o.le", "modifier.o.le",
-                              "branch_auth.o.le", "eret.o.le")
+            pointer = obj in ("pointer.o.le", "pointer.o.be", "auth_load.o.le", "auth_load.o.be",
+                              "stack_link.o.le", "stack_link.o.be", "site_link.o.le", "modifier.o.le",
+                              "branch_auth.o.le", "branch_auth.o.be", "eret.o.le")
             tags = obj in ("tags.o.le", "tags.o.be")
             block = obj in ("block.o.le", "block.o.be")
             guarded = obj in ("guarded.o.le", "guarded.o.be")
@@ -566,7 +572,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
-                "calls0", "calls2", "pc"}
+                "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
@@ -638,18 +644,18 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 allowed_features = FLOAT8_PRODUCTS if obj == "products.o.le" else {"FEAT_FP8"}
                 require(rows[name]["features"] in allowed_features, (name,case))
                 case["scope"] = "independent_numeric_model"
-            elif obj in ("load_guest.le","load_guest.be","branch_guest.le","return_guest.le"):
+            elif obj.rsplit(".",1)[0] in ("load_guest","branch_guest","return_guest"):
                 require(rows[name]["features"] == "FEAT_PAuth" and case["oracle"] == "qemu",
                         (name,case))
                 case["scope"] = obj.split(".")[0]
                 # Only the signed-link sequences observe the effect of
                 # these HINT encodings on LR and successful return.
-                if obj == "return_guest.le":
+                if obj in ("return_guest.le","return_guest.be"):
                     state_only = False
             elif obj == "transforms.o.le":
                 require("_crypto" in name and case["oracle"]=="qemu", (name,case))
                 case["scope"] = "vector_intrinsic"
-            elif obj == "pointer_guest.le":
+            elif obj in ("pointer_guest.le","pointer_guest.be"):
                 require(rows[name]["features"] == "FEAT_PAuth" and case["oracle"] == "qemu"
                         and name.endswith(("_dp_1src","_dp_2src")), (name,case))
                 case["scope"] = "same_process_registers"
@@ -963,10 +969,19 @@ def paired_pointer_probes(row, scope, executions):
         require(p["oracle"] == "qemu" and p.get("scope") == scope and p["disabled"] is None
                 and p["executions"] == executions and identity(p) in pending,
                 ("unmatched execution",scope,p))
+        if scope == "load_guest":
+            check_guest_profile(scope,p,["max"],["x0","x1","sp"])
+        else:
+            check_guest_profile(scope,p,["max"],["x0","x7","x9","x16","x17","x29","x30","sp",
+                                                 "destination","link"])
         if scope == "branch_guest":
             require(p.get("images") == ["fixed","rebased"],p)
         pending.remove(identity(p))
     require(not pending, ("missing execution",scope,pending))
+    modes = defaultdict(set)
+    for p in callbacks:
+        modes[p["byte_order"]].add((p["probe"],p["word"]))
+    require(set(modes)=={"le","be"} and modes["le"]==modes["be"], ("unpaired sites",scope))
     return callbacks
 
 
@@ -980,7 +995,7 @@ def check_authenticated_branches(rows):
                 expected = ({base | 9<<5 | 31} if zero else
                             {base | 1<<24 | n<<5 | m for n,m in ((16,7),(17,31))})
                 probes = paired_pointer_probes(rows[name],"branch_guest",16)
-                require(len(probes)==len(expected) and {p["word"] for p in probes}==expected,name)
+                require(len(probes)==2*len(expected) and {p["word"] for p in probes}==expected,name)
                 for p in probes:
                     require(p["test"]=="native_call_execution_test" and p["oracle"]=="callback"
                             and p["executions"]==6 and p["disabled"]=="requires_pauth"
@@ -1186,7 +1201,8 @@ def check_link_operations(rows):
             require(stem in rows and rows[stem]["features"] == expected, ("link inventory", stem))
             probes = (dual_callbacks(stem, rows[stem]) if extended else
                       paired_pointer_probes(rows[stem],"return_guest",8))
-            require(len(probes) == count and len({p["probe"] for p in probes}) == count,
+            require(len(probes) == (count if extended else 2*count)
+                    and len({p["probe"] for p in probes}) == count,
                     ("link sequence coverage", stem))
             for p in probes:
                 require(p["test"] == "native_call_execution_test" and p["oracle"] == "callback"
@@ -1230,25 +1246,30 @@ def check_pointer_registers(rows):
         inputs = set()
         observable = set()
         executed = set()
+        callbacks = defaultdict(set)
         for probe in probes:
             word = probe["word"]
+            order = probe["byte_order"]
+            site = (word,probe["probe"])
             if probe["oracle"] == "qemu":
+                check_guest_profile(name,probe,["max"],["x0","x1","x2","sp"])
                 require(not link and probe["test"] == "native_call_execution_test"
                         and probe.get("scope") == "same_process_registers"
-                        and probe["executions"] == 32 and probe["byte_order"] == "le"
-                        and probe["disabled"] is None and word not in executed,
+                        and probe["executions"] == 32 and (order,site) not in executed
+                        and probe["disabled"] is None,
                         ("pointer execution",name,probe))
-                executed.add(word)
+                executed.add((order,site))
                 continue
             # Only inputs with a visible result and an independent
             # modifier can be compared for successful authentication.
             if not link and (word & 31) == 0 and not (
                     name.startswith("AUT") and ((word >> 5) & 31) == 0):
-                observable.add(word)
+                observable.add((order,site))
             require(probe["test"] == "native_call_execution_test" and
                     probe["oracle"] == "callback" and probe["executions"] == 2 and
-                    probe["disabled"] == gate and word not in words, ("pointer probe", name, probe))
-            words.add(word)
+                    probe["disabled"] == gate and (order,word) not in words, ("pointer probe", name, probe))
+            words.add((order,word))
+            callbacks[order].add(site)
             inputs.add((word & 31, (word >> 5) & 31, (word >> 16) & 31))
         if link:
             expected = {(30,31,1)}
@@ -1260,6 +1281,9 @@ def check_pointer_registers(rows):
             expected = {(0,31,1),(31,31,1)}
         else:
             expected = {(0,1,1),(0,0,1),(0,31,1)}
+        if not link:
+            require(set(callbacks)=={"le","be"} and callbacks["le"]==callbacks["be"],
+                    ("unpaired register callbacks",name))
         require(inputs == expected, ("pointer operands", name, inputs))
         require(executed == observable, ("pointer execution words",name,executed,observable))
     require(counts == {"FEAT_PAuth":19, "FEAT_PAuth_LR":4}, ("pointer inventory", counts))
@@ -1704,7 +1728,7 @@ def check_runtime_profiles(rows, expected, test, fields, gates=None):
                 continue
             # Dedicated harnesses validate their own observed fields and input sets.
             if p.get("scope") in ("stage_registers_sequence_memory","user_allocation_tags_data_registers",
-                                  "tagged_offset_masks"):
+                                  "tagged_offset_masks","load_guest"):
                 continue
             runtime = p["runtime"]
             order = p["byte_order"]

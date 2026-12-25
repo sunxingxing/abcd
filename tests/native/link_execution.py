@@ -87,8 +87,9 @@ struct RegisterState {
     cli.call("./link_host")
 
 
-def verify_sequences(compiler, pc):
+def verify_sequences(compiler, pc, order="le"):
     name = "site_link" if pc else "stack_link"
+    directory = name if order=="le" else name+"-be"
     profile = "arm64+pauth-lr" if pc else "arm64+pauth"
     gate = "requires_pauth_lr" if pc else "requires_pauth"
     pairs = list(sequences(pc))
@@ -99,8 +100,8 @@ def verify_sequences(compiler, pc):
     else:
         cli.check_assembler(words, "armv8.3-a")
     cli.assemble("gate", "".join(cli.function(f"gate{i}", f".inst {word:#x}\nret")
-                                 for i,(word,*_) in enumerate(words)))
-    disabled = cli.export("gate.o", name+"-off", 3, profile="arm64+pauth" if pc else None)
+                                 for i,(word,*_) in enumerate(words)), big=order=="be")
+    disabled = cli.export("gate.o", directory+"-off", 3, profile="arm64+pauth" if pc else None)
     assert len(disabled)==len(words) and all(r.get("refused")==gate for r in disabled)
     program, raw = "", []
     for i, (sign, end) in enumerate(pairs):
@@ -109,16 +110,16 @@ def verify_sequences(compiler, pc):
             body.append(0xd65f03c0)
         program += cli.function(f"link{i}", "\n".join(f".inst {w:#x}" for w in body))
         raw.extend(body)
-    cli.assemble(name, program)
+    cli.assemble(name, program, big=order=="be")
     cli.call("aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", name+".o", "link.bin")
     assert (cli.root/"link.bin").read_bytes() == struct.pack(f"<{len(raw)}I", *raw)
-    rows = cli.export(name+".o", name, profile=profile)
+    rows = cli.export(name+".o", directory, profile=profile)
     assert [r["symbol"] for r in rows] == [f"link{i}" for i in range(len(pairs))]
     methods = {m:i for i,(_,_,m) in enumerate(words)}
     trials = [(rows[i], a[2], b[2], 4100+64*i if pc else 0) for i,(a,b) in enumerate(pairs)]
-    verify_host(compiler, rows, name, methods, trials)
+    verify_host(compiler, rows, directory, methods, trials)
     if not pc:
-        authenticated_control_guest.links(rows,pairs)
+        authenticated_control_guest.links(rows,pairs,directory,order)
     if pc:
         dual_modifier.verify(compiler,name,name,rows,[(w,f"{name}{i}") for i,(w,*_) in enumerate(words)])
         cli.call("aarch64-linux-gnu-ld", "-static", "-e", "link0", "-o", "fixed", name+".o")
@@ -130,8 +131,8 @@ def verify_sequences(compiler, pc):
         verify_host(compiler, fixed, "fixed-on", methods, [
             (r, trial[1], trial[2], symbols[r["symbol"]]+4) for r,trial in zip(fixed,trials)])
     if os.environ.get("ABCD_ARM64_EVIDENCE"):
-        cli.write_evidence(name+".o","le",[
-            dict(word=word, probe=f"{name}{i}", executions=6, byte_order="le",
+        cli.write_evidence(name+".o",order,[
+            dict(word=word, probe=f"{name}{i}", executions=6, byte_order=order,
                  oracle="callback", disabled=disabled[i]["refused"])
             for i,(word,*_) in enumerate(words)])
 
@@ -276,6 +277,8 @@ def verify(compiler):
     environment_execution.verify(compiler)
     for pc in (False, True):
         verify_sequences(compiler, pc)
+        if not pc:
+            verify_sequences(compiler, pc, 'be')
     # Both paths must execute the authenticated return exactly once.
     prologue = "paciasp\nstp x29,x30,[sp,#-16]!\n"
     restore = "ldp x29,x30,[sp],#16\nretaa"

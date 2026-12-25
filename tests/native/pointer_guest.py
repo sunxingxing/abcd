@@ -60,7 +60,7 @@ def prepare(asm):
     return ""
 
 
-def verify(cases, rows):
+def verify(cases, rows, folder, order):
     if not arm64_guest.available():
         return
     source = [STATE]
@@ -75,7 +75,7 @@ def verify(cases, rows):
             continue
         name = row["symbol"]
         ref = "original_"+name
-        source.append((cli.root/"pointer-on"/row["source"]).read_text())
+        source.append((cli.root/folder/row["source"]).read_text())
         source.append(f'extern "C" void {ref}(RegisterState*, RegisterState*);')
         # X19 and X20 survive the original two-word leaf. Capture SP at
         # that call boundary, not inside the generated C++ implementation.
@@ -113,5 +113,5 @@ def verify(cases, rows):
     source.append('extern "C" int compare(){bool changed[32]{};for(u64 i=0;i<32;++i){')
     source.extend(checks)
     source.append("}for(int j=0;j<32;++j)if(!changed[j])return 33+j;return 0;}")
-    arm64_guest.run("pointer_guest","pointer.o","\n".join(source),"\n".join(program))
-    arm64_guest.record("pointer_guest",probes)
+    arm64_guest.run("pointer_guest","pointer.o","\n".join(source),"\n".join(program),order)
+    arm64_guest.record("pointer_guest",probes,order,observed=["x0","x1","x2","sp"])
