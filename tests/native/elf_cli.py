@@ -376,6 +376,10 @@ def compare_branch_order(cases, inputs, relations, local, big, *, backward):
                     32: "int", 64: "static_cast<long long>"}[width]
             assert cast+"(" in source and " ^ " not in source, (text, source)
         registers = (0, 1) if immediate is None else (0,)
+        # The source relation is independent of the assembler alias. Neither
+        # adding one nor wrapping can move an unsigned value below zero.
+        if (immediate == 0 and relation in ("hs","lo")) or (immediate == -1 and relation == "ls"):
+            registers = ()
         assert row.get("scalar_projection") == {
             "inputs": [{"register": reg, "bits": max(32, width)}
                        for reg in registers],
