@@ -565,6 +565,41 @@ class Coverage(unittest.TestCase):
                 with patch.dict(p,change), self.assertRaises(ValueError):
                     matrix.check_environment(rows)
 
+    def test_integer_runtime_requires_paired_guest_profiles(self):
+        key = "ADD_64_addsub_imm"
+        test = "native_elf_cli_test"
+        def probe(order):
+            emulator = "qemu-aarch64_be" if order=="be" else "qemu-aarch64"
+            runtime = dict(environment="linux-user",version=emulator+" version 10",
+                           cpus=["cortex-a53","max"],nzcv_inputs=16,observed=["x0","x1","nzcv","sp"])
+            return dict(test=test,oracle="qemu",probe="probe1",word=0x91000420,
+                        byte_order=order,executions=256,disabled=None,runtime=runtime)
+        le,be = probe("le"),probe("be")
+        rows = {key:dict(features="unspecified",group="general",revision="unspecified",
+                         probes=[le,be])}
+        evidence = {key:dict(effects=matrix.INTEGER_EFFECT_TEST,execution=test)}
+        matrix.check_integer_runtime(rows,evidence)
+        result = matrix.report(rows,[],evidence,{test,matrix.INTEGER_EFFECT_TEST})
+        self.assertIn("runtime_state",rows[key]["gaps"])
+        for cpu in ("max","cortex-a53"):
+            for order in ("le","be"):
+                field = f"observed/linux-user/{cpu}/{order}"
+                self.assertEqual(result["groups"]["group=general"][field],1)
+        for change in (dict(cpus=["max"]),dict(nzcv_inputs=15),dict(environment="system"),
+                       dict(observed=["x0","x1","nzcv"]),dict(version="unknown")):
+            with patch.dict(be["runtime"],change), self.assertRaises(ValueError):
+                matrix.check_integer_runtime(rows,evidence)
+        for change in (dict(word=0),dict(oracle="integer_model"),dict(executions=512)):
+            with patch.dict(be,change), self.assertRaises(ValueError):
+                matrix.check_integer_runtime(rows,evidence)
+        with patch.dict(rows[key],probes=[le]), self.assertRaises(ValueError):
+            matrix.check_integer_runtime(rows,evidence)
+        reduced = probe("be")
+        reduced["runtime"]["cpus"] = ["max"]
+        current = dict(result,forms={key:dict(rows[key],probes=[le,reduced])})
+        with self.assertRaises(ValueError):
+            matrix.check_regression(result,current)
+
     def test_recovery_rejections_are_scoped_to_form_and_stage(self):
         key = "BL_only_branch_imm"
         probe = dict(oracle="qemu",executions=1)

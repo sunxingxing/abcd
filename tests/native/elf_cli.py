@@ -1,6 +1,7 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 """Generate and link all ELF inputs locally. Never load system objects as fixtures."""
+import array
 import json
 import operator
 import os
@@ -19,9 +20,11 @@ def call(*args, code=0):
     return result.stdout
 
 
-def assemble(name, program, arch="armv8-a"):
+def assemble(name, program, arch="armv8-a", *, big=False):
     (root / (name + ".S")).write_text(program, encoding="ascii")
-    call("ccache", "aarch64-linux-gnu-gcc", "-Wa,-march=" + arch, "-c", name + ".S", "-o", name + ".o")
+    options = ["-mbig-endian"] if big else []
+    call("ccache", "aarch64-linux-gnu-gcc", *options,
+         "-Wa,-march=" + arch, "-c", name + ".S", "-o", name + ".o")
 
 
 def check_assembler(cases, architecture):
@@ -68,7 +71,8 @@ def conversion_word(words, to_integer):
 
 
 def record_differential(obj, rows, baseline, executions, *, branch=False,
-                        decisions=(), conversions=None, oracle=None, evidence_name=None):
+                        decisions=(), conversions=None, oracle=None, evidence_name=None,
+                        integer_runtime=None):
     """Join the executed probes to assembler words without trusting abcd offsets."""
     output = os.environ.get("ABCD_ARM64_EVIDENCE")
     if not output:
@@ -116,6 +120,11 @@ def record_differential(obj, rows, baseline, executions, *, branch=False,
         cases.append(dict(word=word, probe=name, executions=executions,
                           byte_order=order, oracle=oracle or ("integer_model" if branch else "qemu"),
                           disabled=off.get("refused")))
+        if integer_runtime:
+            version,profiles = integer_runtime
+            cases[-1]["runtime"] = dict(environment="linux-user",version=version,
+                                        cpus=[cpu for cpu,count in profiles.items() if index<count],
+                                        nzcv_inputs=16,observed=["x0","x1","nzcv","sp"])
         if conversion is not None:
             cases[-1]["transfer"] = "to_integer" if conversion else "from_integer"
     assert cases and not symbols and not pending and not transfers
@@ -286,6 +295,87 @@ int main() {
             assert expected[offset:offset+32] == actual[offset:offset+32], (mask,forms[i],vectors[j])
     record_differential("tagged.o", rows, off, len(vectors)*len(masks))
     print("QEMU tagged offsets:", len(forms)*len(vectors)*len(masks), "snapshots")
+
+
+def integer_guest(obj, order, cpu, count, vectors):
+    """Return a native-order register trace from this guest's actual entry SP."""
+    big = order=="be"
+    name = "oracle_"+order+"_"+cpu
+    setup = [".text", ".global _start", "_start:", "adr x20,results",
+             "mov x23,sp", "stp x23,xzr,[x20],#16"]
+    for i in range(count):
+        setup.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
+                      "ldp x0,x1,[x21],#16", "ldr x2,[x21],#8", "msr nzcv,x2",
+                      f"bl probe{i}", "mrs x2,nzcv", "cmp sp,x23", "b.ne bad_stack",
+                      "stp x0,x1,[x20],#16", "str x2,[x20],#8", "subs x22,x22,#1", "b.ne 1b"])
+    size = 24*len(vectors)*count
+    setup.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size+16}", "mov x8,#64",
+                  "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", "bad_stack:",
+                  "mov x0,#1", "mov x8,#93", "svc #0", ".ltorg", ".balign 8", "inputs:"])
+    setup.extend(f".quad {a},{b},{flags<<28}" for a,b,flags in vectors)
+    setup.extend([".bss", ".balign 8", "results:", f".skip {size+16}"])
+    assemble(name, "\n".join(setup)+"\n", big=big)
+    call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static", "-o", name, name+".o", obj)
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    raw = subprocess.check_output([emulator,"-cpu",cpu,name], cwd=root)
+    assert len(raw)==size+16, (order,cpu,len(raw),size)
+    registers = array.array("Q",raw)
+    if big != (sys.byteorder=="big"):
+        registers.byteswap()
+    assert registers[0] and registers[0]%16==0 and registers[1]==0
+    return registers[0],memoryview(registers).cast("B")[16:]
+
+
+def integer_profiles(forms, program, rows, baseline, base_count, vectors, decisions):
+    # Register-only functions must lower identically in both data orders.
+    # Check this before reusing the compiled host translation.
+    masks = {}
+    for a,b,flags in vectors:
+        masks.setdefault((a,b),set()).add(flags)
+    assert masks and all(flags==set(range(16)) for flags in masks.values())
+    for order in ("le","be"):
+        big = order=="be"
+        if big:
+            if not shutil.which("qemu-aarch64_be") and not os.environ.get("ABCD_ARM64_EVIDENCE"):
+                print("No big-endian QEMU for integer state comparison")
+                continue
+            assemble("integer_be",program,INTEGER_ARCH,big=True)
+            obj = "integer_be.o"
+            off = export(obj,"integer-be-base",3)
+            current = export(obj,"integer-be-output",profile=INTEGER_PROFILE)
+            for ref,other in zip(baseline,off,strict=True):
+                assert (ref["symbol"],ref.get("refused"))==(other["symbol"],other.get("refused"))
+            for ref,other in zip(rows,current,strict=True):
+                assert ref["symbol"]==other["symbol"] and ref["id"]==other["id"]
+                assert ref.get("scalar_projection")==other.get("scalar_projection")
+                assert ((root/"integer-output"/ref["source"]).read_bytes()==
+                        (root/"integer-be-output"/other["source"]).read_bytes()),ref["symbol"]
+        else:
+            obj,off,current = "integer.o",baseline,rows
+        version = call("qemu-aarch64_be" if big else "qemu-aarch64","--version").splitlines()[0]
+        profiles = {}
+        for cpu,count in (("cortex-a53",base_count),("max",len(forms))):
+            sp,expected = integer_guest(obj,order,cpu,count,vectors)
+            actual = subprocess.check_output([root/"integer-host",str(sp),str(count)],cwd=root)
+            assert len(actual)==len(expected)
+            if expected!=actual:
+                offset = next(i for i in range(0,len(actual),24) if expected[i:i+24]!=actual[i:i+24])
+                i,j = divmod(offset//24,len(vectors))
+                raise AssertionError((order,cpu,forms[i],vectors[j],expected[offset:offset+24].hex(),
+                                      actual[offset:offset+24].hex()))
+            for i,outcomes in decisions.items():
+                if i<count:
+                    values = {struct.unpack_from("<Q",expected,24*(i*len(vectors)+j))[0]
+                              for j in range(len(vectors))}
+                    assert values==outcomes,(order,cpu,forms[i],values)
+            profiles[cpu] = count
+            print("QEMU integer differential:",order,cpu,count,"forms,",len(actual)//24,"comparisons")
+        record_differential(obj,current,off,len(vectors),decisions=[f"probe{i}" for i in decisions],
+                            evidence_name="integer.o",integer_runtime=(version,profiles))
+
+
+INTEGER_ARCH = "armv8.8-a+cssc+memtag"
+INTEGER_PROFILE = "arm64+flagm2+cssc+crc+hbc+mte"
 
 
 def compare_integer_execution():
@@ -851,7 +941,7 @@ def compare_integer_execution():
                 for b in (0, 0xfedcba9800000000))
     vectors = [(a, b, flags) for a, b in data for flags in range(16)]
     program = "".join(function(f"probe{i}", form+"\nret") for i, form in enumerate(forms))
-    assemble("integer", program, "armv8.8-a+cssc+memtag")
+    assemble("integer", program, INTEGER_ARCH)
     baseline = export("integer.o", "integer-base", 3)
     assert all("source" in row for row in baseline[:base_count])
     assert all(row["refused"] == "requires_cssc" for row in baseline[base_count:flag_start])
@@ -869,7 +959,7 @@ def compare_integer_execution():
     invalid = call(cli,"d","--json","--target-profile=unknown","integer.o","-o","invalid-profile",code=1)
     assert json.loads(invalid)["error"] == "unsupported_profile"
     assert not (root/"invalid-profile").exists()
-    rows = export("integer.o", "integer-output", profile="arm64+flagm2+cssc+crc+hbc+mte")
+    rows = export("integer.o", "integer-output", profile=INTEGER_PROFILE)
     assert [r["symbol"] for r in rows] == [f"probe{i}" for i in range(len(forms))]
     projections = {
         "add w0,w0,w1\neor x0,x0,x1": ([(0,32),(1,64)],64),
@@ -948,27 +1038,8 @@ def compare_integer_execution():
         if "[&s] {" in required:
             assert source.count("[&s] {") == source.count("}();") == 1, source
             assert source.index("[&s] {") < source.index("return;") < source.index("}();") < source.index("add_flags("), source
-    # The freestanding harness sets NZCV immediately before each call.
-    # Supply the guest's entry SP to the host as an input, including its
-    # upper address bits. No test operation is allowed to write SP.
-    setup = [".text", ".global _start", "_start:", "adr x20,results",
-             "mov x23,sp", "stp x23,xzr,[x20],#16"]
-    for i in range(len(forms)):
-        setup.extend(["adr x21,inputs", f"mov x22,#{len(vectors)}", "1:",
-                      "ldp x0,x1,[x21],#16", "ldr x2,[x21],#8", "msr nzcv,x2",
-                      f"bl probe{i}", "mrs x2,nzcv", "stp x0,x1,[x20],#16", "str x2,[x20],#8", "subs x22,x22,#1", "b.ne 1b"])
-    size = 24*len(vectors)*len(forms)
-    setup.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size+16}", "mov x8,#64",
-                  "svc #0", "mov x0,#0", "mov x8,#93", "svc #0", ".ltorg", ".balign 8", "inputs:"])
-    setup.extend(f".quad {a},{b},{flags<<28}" for a, b, flags in vectors)
-    setup.extend([".bss", ".balign 8", "results:", f".skip {size+16}"])
-    assemble("oracle", "\n".join(setup)+"\n")
-    call("aarch64-linux-gnu-ld", "-static", "-o", "oracle", "oracle.o", "integer.o")
-    expected = subprocess.check_output(["qemu-aarch64", "-cpu", "max", "oracle"], cwd=root)
-    entry_sp = struct.unpack_from("<Q",expected)[0]
-    expected = expected[16:]
-    assert len(expected) == size
     cpp = """#include <cstdio>
+#include <cstdlib>
 #include <bit>
 #include <type_traits>
 template<unsigned Width, unsigned Polynomial, class Word>
@@ -1062,10 +1133,14 @@ template<class T> void add_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,b
 template<class T> void sub_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,T(~b),true);}
 """
     cpp += "\n".join((root/"integer-output"/r["source"]).read_text() for r in rows)
-    cpp += "int main(){void (*cases[])(RegisterState&)={"+",".join(r["id"] for r in rows)+"};\n"
+    cpp += "int main(int argc,char** argv){void (*cases[])(RegisterState&)={"+",".join(r["id"] for r in rows)+"};\n"
     cpp += "const u64 inputs[][3]={"+",".join(f"{{{a}ull,{b}ull,{f}}}" for a,b,f in vectors)+"};\n"
-    cpp += f"constexpr u64 entry_sp={entry_sp}ull;\n"
-    cpp += """for(auto run: cases) for(auto &v: inputs){
+    cpp += """if(argc!=3) return 3;
+    const u64 entry_sp=std::strtoull(argv[1],nullptr,10);
+    const auto count=std::strtoul(argv[2],nullptr,10);
+    if(count>sizeof(cases)/sizeof(cases[0])) return 4;
+    for(unsigned long i=0;i<count;++i) for(auto &v: inputs){
+    auto run=cases[i];
     auto f=v[2];
     RegisterState s{v[0],v[1],bool(f&8),bool(f&4),bool(f&2),bool(f&1),entry_sp};
     run(s);
@@ -1078,24 +1153,10 @@ template<class T> void sub_flags(RegisterState& s,T a,T b){add_carry_flags(s,a,T
     (root/"integer.cc").write_text(cpp)
     call("ccache", sys.argv[2], "-std=c++20", "-O2", "-c", "integer.cc", "-o", "integer-host.o")
     call(sys.argv[2], "integer-host.o", "-o", "integer-host")
-    actual = subprocess.check_output([root/"integer-host"], cwd=root)
-    assert len(actual) == size
-    for offset in range(0, size, 24):
-        i, j = divmod(offset//24, len(vectors))
-        assert expected[offset:offset+24] == actual[offset:offset+24], (forms[i], vectors[j])
-    for i, op in enumerate(decisions, first_decision):
-        outcomes = {struct.unpack_from("<Q", expected, 24*(i*len(vectors)+j))[0]
-                    for j in range(len(vectors))}
-        assert outcomes == ({1} if op == "b" else {0, 1}), (op, outcomes)
-    for i, cc in enumerate(conditions, hbc_start):
-        outcomes = {struct.unpack_from("<Q", expected, 24*(i*len(vectors)+j))[0]
-                    for j in range(len(vectors))}
-        assert outcomes == ({1} if cc in ("al", "nv") else {0, 1}), (cc, outcomes)
-    record_differential("integer.o", rows, baseline, len(vectors),
-                        decisions=[f"probe{i}" for indices in (range(first_decision, first_decision + len(decisions)),
-                                                               range(hbc_start, hbc_start + len(conditions)))
-                                   for i in indices])
-    print("QEMU integer differential:", len(forms), "forms,", size//24, "X0, X1 and NZCV comparisons")
+    outcomes = {i:({1} if op=="b" else {0,1}) for i,op in enumerate(decisions,first_decision)}
+    outcomes.update({i:({1} if cc in ("al","nv") else {0,1})
+                     for i,cc in enumerate(conditions,hbc_start)})
+    integer_profiles(forms,program,rows,baseline,base_count,vectors,outcomes)
 
 
 def check():
