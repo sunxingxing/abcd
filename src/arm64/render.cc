@@ -29,6 +29,7 @@ string ScalarStorage(const native::ScalarPlan* plan, unsigned id) {
   if (!plan || !plan->interface_facts.result_bits) return Reg(id, 64);
   if (plan->result_storage_bits && id == plan->interface_facts.result_register)
     return "result";
+  if (plan->ignored_inputs & (std::uint32_t{1} << id)) return "0u";
   return "input" + to_string(id);
 }
 
@@ -1344,6 +1345,9 @@ native::Result Render(const native::StructuredFunction& function) {
         plan.scalars.result_storage_bits == 64 ? "  u64 result" : "  u32 result";
     if (scalar.inputs & (std::uint32_t{1} << scalar.result_register))
       declaration += " = input" + to_string(scalar.result_register);
+    else if (plan.scalars.ignored_inputs &
+             (std::uint32_t{1} << scalar.result_register))
+      declaration += " = 0u";
     emit(declaration + ";\n");
   }
   for (auto mask = plan.addresses.Registers(); mask; mask &= mask - 1) {

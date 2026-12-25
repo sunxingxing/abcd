@@ -74,6 +74,9 @@ struct ScalarPlan {
   artifact::ScalarInterface interface_facts{};
   // Multi-block results can be read by predicates or returned on several paths.
   unsigned result_storage_bits = 0;
+  // Referenced entry registers whose bits cannot affect any observation.
+  // Only these inputs may be replaced by a typed zero in scalar syntax.
+  std::uint32_t ignored_inputs = 0;
 };
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             const RegisterRoles& roles,
