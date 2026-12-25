@@ -424,7 +424,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   const auto data_register = [&](unsigned i) {
     return data_id(i ? (op.dst + i) % 32 : op.dst);
   };
-  const unsigned count = structure ? op.register_count : 1;
+  const unsigned count = structure || op.AtomicBlock() ? op.register_count : 1;
   auto write = [&](unsigned id, Offset from, bool reload) -> std::string_view {
     if (id < 32) state.entry_inputs &= ~(std::uint32_t{1} << id);
     if (id == roles.platform) return "platform_register_modified";
@@ -461,7 +461,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (auto error = write(op.left, 0, false); !error.empty()) return error;
   }
   if (transfer.Writes() && private_writes &&
-      (!stack_access || location.end > 0 || op.TagStore()))
+      (!stack_access || location.end > 0 || op.TagStore() || transfer.guarded_stack))
     *private_writes = false;
   if (transfer.WritesData()) {
     if (!stack_access)
@@ -478,7 +478,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
         }
       };
       // Neither a computed value nor a conditional write establishes a save.
-      if (!transfer.atomic_update && !transfer.conditional) {
+      if (!transfer.atomic_update && !transfer.conditional && !transfer.guarded_stack) {
         for (unsigned i = 0; i < count; ++i)
           save(data_register(i), slot + i * stride);
         if (access.pair) save(data_id(access.second), slot + access.bits / 8);
@@ -498,7 +498,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   } else if (!op.NoDataResult() && !op.AdjustsStack()) {
     for (unsigned i = 0; i < count; ++i)
       if (auto error =
-              write(data_register(i), slot + i * stride, op.op == Op::kLoad);
+              write(data_register(i), slot + i * stride,
+                    op.op == Op::kLoad || op.op == Op::kAtomicBlockLoad);
           !error.empty())
         return error;
     if (access.pair) {

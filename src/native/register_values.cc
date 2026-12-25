@@ -905,6 +905,10 @@ class RegisterValues {
               ? AddressValue(op, ReadValue(block, op.left), block)
               : unknown;
     }
+    if (op.AtomicBlock()) {
+      op.BlockResults(roles_.zero, forget);
+      return;
+    }
     if (op.ConditionalStore()) forget(op.memory.status);
     if (!op.NoDataResult() &&
         (!op.GeneralData() || detail::TransfersBits(op.op))) {

@@ -45,6 +45,10 @@ struct Features {
   bool memory_tagging = false;
   bool memory_tagging2 = false;
   bool checked_pointer_arithmetic = false;
+  bool ls64 = false;
+  bool ls64_v = false;
+  bool ls64_accdata = false;
+  bool guarded_control_stack = false;
   bool sha3 = false;
   bool lscp = false;
   bool mops = false;

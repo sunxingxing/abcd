@@ -125,6 +125,10 @@ PROBES = {
     "site_link.o.le": "native_call_execution_test",
     "eret.o.le": "native_call_execution_test",
     "modifier.o.le": "native_call_execution_test",
+    "guarded.o.le": "native_memory_execution_test",
+    "guarded.o.be": "native_memory_execution_test",
+    "block.o.le": "native_memory_execution_test",
+    "block.o.be": "native_memory_execution_test",
     "tags.o.le": "native_memory_execution_test",
     "tags.o.be": "native_memory_execution_test",
     "auth_load.o.le": "native_memory_execution_test",
@@ -339,7 +343,10 @@ def link_probes(rows, patterns, directory):
                               "stack_link.o.le", "site_link.o.le", "modifier.o.le",
                               "eret.o.le")
             tags = obj in ("tags.o.le", "tags.o.be")
-            callback = (tags or pointer or checked or bulk or floating_atomic or ordered_pair or
+            block = obj in ("block.o.le", "block.o.be")
+            guarded = obj in ("guarded.o.le", "guarded.o.be")
+            callback = (guarded or block or tags or pointer or checked or bulk or
+                        floating_atomic or ordered_pair or
                         obj in ("lsui.o.le", "lsui.o.be"))
             sequence = REFERENCE_SEQUENCES.get(obj)
             allowed = (("callback",) if callback else ("qemu_sequence",) if sequence
@@ -374,7 +381,11 @@ def link_probes(rows, patterns, directory):
             if callback:
                 features = rows[name]["features"]
                 expected = "FEAT_LSFE" if floating_atomic else "FEAT_LSCP" if ordered_pair else None
-                if tags:
+                if guarded:
+                    require(features == "FEAT_GCS", (name,case))
+                elif block:
+                    require(features in ("FEAT_LS64", "FEAT_LS64_V", "FEAT_LS64_ACCDATA"), (name, case))
+                elif tags:
                     require(features in ("FEAT_MTE", "FEAT_MTE2"), (name, case))
                 elif pointer:
                     require(features in ("FEAT_PAuth", "FEAT_PAuth_LR"), (name, case))
@@ -814,6 +825,38 @@ def check_pointer_arithmetic(rows):
                     and p.get("controls")==[0,1,2,3],("checked pointer evidence",name,p))
 
 
+def check_guarded_stores(rows):
+    for i, mnemonic in enumerate(("GCSSTR","GCSSTTR")):
+        name = mnemonic+"_64_ldst_gcs"
+        require(name in rows and rows[name]["features"]=="FEAT_GCS",name)
+        expected = {(order,0xd91f0c00 | i<<12 | operands)
+                    for order in ("le","be") for operands in (0x20,0x21,0x3ff)}
+        probes = rows[name].get("probes",[])
+        require(len(probes)==len(expected) and
+                {(p["byte_order"],p["word"]) for p in probes}==expected,name)
+        for p in probes:
+            require(p["test"]=="native_memory_execution_test" and p["oracle"]=="callback"
+                    and p["executions"]==2 and p["disabled"]=="requires_gcs",(name,p))
+
+
+def check_atomic_blocks(rows):
+    for name, suffix in (("LD64B_64L_memop",""),("ST64B_64L_memop",""),
+                         ("ST64BV_64_memop","_V"),("ST64BV0_64_memop","_ACCDATA")):
+        require(name in rows and rows[name]["features"]=="FEAT_LS64"+suffix,name)
+        expected = {(0,7,7),(2,31,31),(8,0,9),(10,1,1)} if suffix else {
+            (0,7,31),(2,31,31),(8,0,31)}
+        probes = rows[name].get("probes",[])
+        seen = defaultdict(set)
+        for p in probes:
+            word = p["word"]
+            require(p["test"]=="native_memory_execution_test" and p["oracle"]=="callback"
+                    and p["executions"]==(3 if suffix else 2)
+                    and p["disabled"]=="requires_ls64"+suffix.lower(),(name,p))
+            seen[p["byte_order"]].add((word & 31,(word>>5)&31,(word>>16)&31))
+        require(len(probes)==2*len(expected) and seen=={"le":expected,"be":expected},
+                ("atomic block operand coverage", name, seen))
+
+
 def check_tag_transfers(rows):
     expected = {"IRG_64I_dp_2src","LDG_64Loffset_ldsttags"}
     blocks = {op+"_64bulk_ldsttags" for op in ("LDGM","STGM","STZGM")}
@@ -955,6 +998,8 @@ if __name__ == "__main__":
             check_atomic_pairs(rows)
             check_consistent_branches(rows)
             check_pointer_arithmetic(rows)
+            check_guarded_stores(rows)
+            check_atomic_blocks(rows)
             check_tag_transfers(rows)
             check_tag_arithmetic(rows)
             check_vector_logic(rows)

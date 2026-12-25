@@ -65,6 +65,11 @@ enum class Op {
   kStoreZeroTag,
   kStoreZeroTagBlock,
   kStoreTaggedPair,
+  kGuardedStore,
+  kAtomicBlockLoad,
+  kAtomicBlockStore,
+  kAtomicBlockStoreStatus,
+  kAtomicBlockStoreAccessData,
   kPointerTransform,
   kReturn,
   // Align PC by clearing distance low bits before adding the displacement.
@@ -418,6 +423,8 @@ struct Operation {
     effect.unprivileged_request = memory.unprivileged_request;
     effect.authenticated_address = memory.Authenticated();
     effect.write_check = memory.write_check;
+    effect.guarded_stack = op == Op::kGuardedStore;
+    effect.atomic_transfer = AtomicBlock();
     effect.atomic_update = op == Op::kAtomic;
     effect.conditional =
         ConditionalStore() || effect.write_check != ir::WriteCheck::kNone ||
@@ -433,18 +440,36 @@ struct Operation {
     visit(left);
     if (bulk.Copies()) visit(right);
   }
+  bool BlockStoreStatus() const {
+    return op == Op::kAtomicBlockStoreStatus || op == Op::kAtomicBlockStoreAccessData;
+  }
+  bool BlockStore() const { return op == Op::kAtomicBlockStore || BlockStoreStatus(); }
+  bool AtomicBlock() const { return op == Op::kAtomicBlockLoad || BlockStore(); }
+  // A block load publishes all destinations together. A store only defines
+  // its optional status. Both address discovery and SSA must kill the same facts.
+  template <class Visit>
+  void BlockResults(unsigned zero, Visit visit) const {
+    if (op == Op::kAtomicBlockLoad) {
+      for (unsigned i = 0; i < register_count; ++i) visit(dst + i);
+    } else if (BlockStoreStatus() && memory.status != zero) {
+      visit(memory.status);
+    }
+  }
   bool ReadsMemory() const {
     if (Bulk()) return bulk.Copies();
     return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad ||
-           TagLoad();
+           TagLoad() || op == Op::kAtomicBlockLoad;
   }
   bool NoDataResult() const {
-    return op == Op::kStore || TagStore() ||
+    return op == Op::kStore || op == Op::kGuardedStore || TagStore() || BlockStore() ||
            (op == Op::kAtomic && memory.discard_result);
   }
-  bool ConditionalStore() const { return op == Op::kStore && memory.exclusive; }
+  bool ConditionalStore() const {
+    return (op == Op::kStore && memory.exclusive) || BlockStoreStatus();
+  }
   bool WritesMemory() const {
-    return op == Op::kStore || op == Op::kAtomic || Bulk() || TagStore();
+    return op == Op::kStore || op == Op::kGuardedStore || op == Op::kAtomic ||
+           Bulk() || TagStore() || BlockStore();
   }
   bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
   unsigned bits;
@@ -569,6 +594,7 @@ struct Operation {
   }
   ir::MemorySequence TransferSequence() const {
     if (!AccessesMemory() || Bulk() || DynamicTagBlock()) return {};
+    if (AtomicBlock()) return {1, register_count * (memory.bits / 8u)};
     // One runtime request, including any partial data and tag effects.
     if (TagStore() || TagLoad())
       return {1, memory.two_granules ? 32u : 16u};

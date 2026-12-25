@@ -28,6 +28,71 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void TestGuardedStores() {
+  const auto decode = *arm64::SelectDecoder("arm64+gcs");
+  for (unsigned mode = 0; mode < 8; ++mode) {
+    const auto word = 0xd91f0fffu | mode << 12;
+    const auto decoded = decode(word, 0);
+    if (mode > 1) {
+      CHECK(std::holds_alternative<native::Failure>(decoded));
+      continue;
+    }
+    CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_gcs");
+    const auto op = std::get<native::Operation>(decoded);
+    CHECK(op.op == Op::kGuardedStore && op.NoDataResult() && op.memory.stack);
+    const auto effects = native::ProjectEffects(op);
+    CHECK(effects.abrupt == ir::Completion::kMayFault);
+    for (auto memory : {effects.Normal().memory, effects.BeforeAbrupt().memory}) {
+      CHECK(memory.guarded_stack && memory.unprivileged_request == bool(mode));
+      CHECK(memory.WritesData() && !memory.Reads() && !memory.atomic_transfer);
+      CHECK(memory.sequence.Bytes() == 8 && !memory.conditional);
+    }
+  }
+}
+
+void TestAtomicBlocks() {
+  const auto plain = *arm64::SelectDecoder("arm64+ls64");
+  const auto status = *arm64::SelectDecoder("arm64+ls64-v");
+  const auto all = *arm64::SelectDecoder("arm64+ls64-accdata");
+  for (unsigned reg = 0; reg < 32; ++reg) {
+    for (auto base : {0xf83fd000u, 0xf83f9000u, 0xf827b000u, 0xf827a000u}) {
+      const auto word = base | reg;
+      const auto decoded = all(word, 0);
+      if (reg >= 24 || (reg & 1)) {
+        CHECK(std::get<native::Failure>(decoded).reason == "reserved_block_register");
+        continue;
+      }
+      const bool load = base == 0xf83fd000u;
+      const bool accdata = base == 0xf827a000u;
+      const bool response = accdata || base == 0xf827b000u;
+      const auto gate = accdata ? "requires_ls64_accdata"
+                        : response ? "requires_ls64_v" : "requires_ls64";
+      CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == gate);
+      CHECK(std::holds_alternative<native::Failure>(plain(word, 0)) == response);
+      CHECK(std::holds_alternative<native::Failure>(status(word, 0)) == accdata);
+      const auto op = std::get<native::Operation>(decoded);
+      CHECK(op.AtomicBlock() && op.register_count == 8 && op.dst == reg);
+      CHECK(op.NoDataResult() == !load && op.BlockStoreStatus() == response);
+      CHECK((op.op == Op::kAtomicBlockStoreAccessData) == accdata);
+      unsigned writes = 0;
+      op.BlockResults(31, [&](unsigned id) { writes |= 1u << id; });
+      CHECK(writes == (load ? 255u << reg : response ? 128u : 0u));
+      const auto effects = native::ProjectEffects(op);
+      CHECK(effects.abrupt == ir::Completion::kMayFault);
+      for (auto memory : {effects.Normal().memory, effects.BeforeAbrupt().memory}) {
+        CHECK(memory.Reads() == load && memory.Writes() == !load);
+        CHECK(memory.atomic_transfer && !memory.atomic_update && !memory.exclusive);
+        CHECK(memory.conditional == response && memory.sequence.Bytes() == 64);
+      }
+      CHECK(effects.FaultAt(0)->bytes == 64 && !effects.FaultAt(1));
+    }
+  }
+  for (unsigned rs = 0; rs < 31; ++rs) {
+    for (auto word : {0xf820d000u, 0xf8209000u})
+      CHECK(std::holds_alternative<native::Failure>(all(word | rs << 16, 0)));
+  }
+}
+
 void TestCheckedPointers() {
   const auto decode = *arm64::SelectDecoder("arm64+cpa");
   CHECK(!arm64::SelectDecoder("arm64+cpa+cpa"));
@@ -2610,6 +2675,8 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestGuardedStores();
+  TestAtomicBlocks();
   TestCheckedPointers();
   TestAllocationTags();
   TestLinkAuthentication();

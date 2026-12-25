@@ -6,6 +6,8 @@ import xml.etree.ElementTree as ET
 from unittest.mock import patch
 from pathlib import Path
 
+import atomic_block_execution
+import guarded_store_execution
 import authenticated_loads
 import checked_pointer_execution
 import arm64_coverage as matrix
@@ -302,6 +304,41 @@ class Coverage(unittest.TestCase):
         rows["ADDPT_64_addsub_pt"]["probes"].pop()
         with self.assertRaises(ValueError):
             matrix.check_pointer_arithmetic(rows)
+
+    def test_guarded_stores(self):
+        rows = {}
+        for word,asm in guarded_store_execution.cases():
+            name = asm.split()[0].upper()+"_64_ldst_gcs"
+            row = rows.setdefault(name,dict(features="FEAT_GCS",probes=[]))
+            for order in ("le","be"):
+                p = dict(word=word, byte_order=order, oracle="callback", executions=2,
+                         test="native_memory_execution_test",disabled="requires_gcs")
+                row["probes"].append(p)
+        matrix.check_guarded_stores(rows)
+        for diff in (dict(word=word^4096),dict(disabled=None),dict(executions=1),
+                     dict(byte_order="le"),dict(oracle="qemu")):
+            with patch.dict(p,diff), self.assertRaises(ValueError):
+                matrix.check_guarded_stores(rows)
+
+    def test_atomic_blocks(self):
+        rows = {}
+        for word,asm,kind,*_ in atomic_block_execution.cases():
+            suffix = {"status":"_V","accdata":"_ACCDATA"}.get(kind,"")
+            name = asm.split()[0].upper()+("_64_memop" if suffix else "_64L_memop")
+            row = rows.setdefault(name,dict(features="FEAT_LS64"+suffix,probes=[]))
+            for order in ("le","be"):
+                p = dict(word=word, byte_order=order, oracle="callback",
+                         executions=3 if suffix else 2, test="native_memory_execution_test",
+                         disabled="requires_ls64"+suffix.lower())
+                row["probes"].append(p)
+        matrix.check_atomic_blocks(rows)
+        for diff in (dict(word=word|1),dict(disabled="requires_ls64"),dict(executions=2),
+                     dict(byte_order="le"),dict(oracle="qemu")):
+            with patch.dict(p,diff), self.assertRaises(ValueError):
+                matrix.check_atomic_blocks(rows)
+        del rows["LD64B_64L_memop"]
+        with self.assertRaises(ValueError):
+            matrix.check_atomic_blocks(rows)
 
     def test_tag_transfers(self):
         rows = {}

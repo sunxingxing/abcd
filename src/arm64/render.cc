@@ -1037,6 +1037,33 @@ string TagStatement(const Operation& op, artifact::ByteOrder order,
   return call + (access.two_granules ? ", 2);" : ", 1);");
 }
 
+// Snapshot all store inputs before publishing an overlapping status.
+// A throwing load has not defined any of its destination registers.
+string AtomicBlockStatement(const Operation& op, artifact::ByteOrder order,
+                            const string& base) {
+  const string suffix = order == artifact::ByteOrder::kLittle ? "_le" : "_be";
+  const string address = base + (op.memory.stack ? ", true" : ", false");
+  if (op.op == Op::kAtomicBlockLoad) {
+    string result = "{\n    const auto block = s.load_atomic_block" + suffix +
+                    "(" + address + ");";
+    for (unsigned i = 0; i < op.register_count; ++i)
+      result += "\n    " + Reg(op.dst + i, 64) + " = block[" + to_string(i) + "];";
+    return result + "\n  }";
+  }
+  string call;
+  if (op.BlockStoreStatus() && op.memory.status != kRegisters.zero)
+    call = Reg(op.memory.status, 64) + " = ";
+  call += "s.store_atomic_block";
+  if (op.op == Op::kAtomicBlockStoreAccessData) call += "_accdata";
+  else if (op.BlockStoreStatus()) call += "_status";
+  call += suffix + "(" + address + ", {";
+  for (unsigned i = 0; i < op.register_count; ++i) {
+    if (i) call += ", ";
+    call += Reg(op.dst + i, 64);
+  }
+  return call + "});";
+}
+
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
                        const native::ControlLayout& plan,
@@ -1060,6 +1087,14 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                         ? Adjusted(origin, std::bit_cast<std::int64_t>(displacement))
                         : std::move(origin);
   auto writeback = [&] { return named ? Reg(op.left, 64) : base; };
+  if (op.op == Op::kGuardedStore) {
+    const string method = order == artifact::ByteOrder::kLittle
+                              ? "s.store_guarded_le" : "s.store_guarded_be";
+    return method + "(" + base + ", " + Reg(op.dst, 64) +
+           (access.stack ? ", true" : ", false") +
+           (access.unprivileged_request ? ", true);" : ", false);");
+  }
+  if (op.AtomicBlock()) return AtomicBlockStatement(op, order, base);
   if (op.TagLoad() || op.TagStore())
     return TagStatement(op, order, base, writeback());
   const bool literal = access.mode == native::AddressMode::kLiteral;

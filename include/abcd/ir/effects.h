@@ -75,6 +75,9 @@ struct MemoryEffect {
   bool authenticated_address : 1 = false;
   BulkTransfer bulk{};
   AllocationTags tags = AllocationTags::kNone;
+  // A single atomic payload transfer, distinct from a read-modify-write.
+  bool atomic_transfer : 1 = false;
+  bool guarded_stack : 1 = false;
   constexpr bool WritesData() const {
     return Writes() && tags != AllocationTags::kOnly;
   }

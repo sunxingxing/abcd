@@ -885,7 +885,11 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kPointerAuthentication = 1ull << 39,
     kPointerAuthenticationLR = 1ull << 40,
     kMemoryTagging2 = 1ull << 41,
-    kCheckedPointerArithmetic = 1ull << 42
+    kCheckedPointerArithmetic = 1ull << 42,
+    kLs64 = 1ull << 43,
+    kLs64V = 1ull << 44,
+    kLs64AccessData = 1ull << 45,
+    kGuardedControlStack = 1ull << 46
   };
   struct Extension {
     std::string_view name;
@@ -926,6 +930,10 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"mte", kMemoryTagging},
                                       {"mte2", kMemoryTagging | kMemoryTagging2},
                                       {"cpa", kCheckedPointerArithmetic},
+                                      {"gcs", kGuardedControlStack},
+                                      {"ls64", kLs64},
+                                      {"ls64-v", kLs64 | kLs64V},
+                                      {"ls64-accdata", kLs64 | kLs64V | kLs64AccessData},
                                       {"sha3", kSha3},
                                       {"lscp", kLscp},
                                       {"mops", kMops},
@@ -986,6 +994,10 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .memory_tagging = bool(bits & kMemoryTagging),
              .memory_tagging2 = bool(bits & kMemoryTagging2),
              .checked_pointer_arithmetic = bool(bits & kCheckedPointerArithmetic),
+             .ls64 = bool(bits & kLs64),
+             .ls64_v = bool(bits & kLs64V),
+             .ls64_accdata = bool(bits & kLs64AccessData),
+             .guarded_control_stack = bool(bits & kGuardedControlStack),
              .sha3 = bool(bits & kSha3),
              .lscp = bool(bits & kLscp),
              .mops = bool(bits & kMops),
