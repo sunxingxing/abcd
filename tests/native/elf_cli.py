@@ -727,6 +727,10 @@ def compare_integer_execution():
         forms.extend([f"{op} x0,x0,x1", f"{op} x0,x1,x0", f"{op} x0,x0,x0",
                       f"{op} x0,xzr,x1", f"{op} x0,x0,xzr", f"{op} xzr,x0,x1",
                       f"{op} x0,x0,x1\nlsr x0,x0,#3"])
+    for reg in ("w","x"):
+        forms.extend(f"{op} {reg}0,{reg}1,{reg}1" for op in ("subs","sbcs","bics"))
+        forms.extend(f"ccmp {reg}1,{reg}1,#{fallback},eq\nmrs x0,nzcv" for fallback in (6,9))
+        forms.append(f"subs {reg}0,{reg}1,{reg}1,lsl #1")
     # Chains consume the previous flags, including writes to the zero register.
     forms.extend([
         "ngcs w0, w1",
@@ -1348,7 +1352,11 @@ def compare_integer_execution():
         # Equal low 56 bits under distinct tags, then opposite sides of bit 55.
         forms.extend([f"mov x0,#0x1200000000000000\nmov x1,#0xee00000000000000\n{op} x0,x0,x1",
                       f"mov x0,#0x80000000000000\nmov x1,#0x7fffffffffffff\n{op} x0,x0,x1"])
-    forms.extend(["cmpp x0,x1", "cmpp sp,x1", "cmpp x0,sp"])
+    forms.extend(["cmpp x0,x1", "cmpp sp,x1", "cmpp x0,sp", "subps x0,x1,x1"])
+    for body in ("subp x0,x1,x1", "cbz w1,1f\nsubp x0,x0,x0\nret\n1: subp x0,x1,x1"):
+        forms.append(body)
+        widths[body] = ([],64)
+        constants[body] = "0ull"
     for addr in ("x0","x1","sp"):
         for mask in ("x0","x1","xzr"):
             for dst in ("x0","x1","xzr"):
