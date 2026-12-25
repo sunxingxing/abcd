@@ -141,7 +141,7 @@ int main() {
     }
   }
   // Check nearby unassigned and exception encodings cannot alias branches.
-  for (auto word : {0x55000010u, 0xd4000001u, 0xd65f0001u, 0xd503201eu})
+  for (auto word : {0x55000010u, 0xd4000000u, 0xd65f0001u, 0xd503201eu})
     if (!std::holds_alternative<Failure>((*hinted)(word, 0))) ++failures;
   // Signed 14-bit imm14 boundaries for TBZ.
   if (!DecodesTo(EncodeTbz(0x00001FFF), 32764)) ++failures;

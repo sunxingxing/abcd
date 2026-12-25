@@ -65,6 +65,12 @@ enum class Op {
   kTraceSyncBarrier,
   kDataSyncBarrierNonXS,
   kDebugRestore,
+  kDebugChangeState,
+  kDebugHalt,
+  kSupervisorCall,
+  kHypervisorCall,
+  kMonitorCall,
+  kFeatureCheck,
   kAdjustStack,
   kSetStack,
   kStackAddress,
@@ -384,7 +390,7 @@ constexpr bool SynchronousTrap(Op op) {
   // This execution view models fetched ELF code, never instructions
   // injected by a debugger while the processing element is halted.
   return op == Op::kUndefinedInstruction || op == Op::kSoftwareBreakpoint ||
-         op == Op::kDebugRestore;
+         op == Op::kDebugRestore || op == Op::kDebugChangeState;
 }
 
 struct Operation {
@@ -395,6 +401,12 @@ struct Operation {
   bool ExecutionHint() const {
     return op == Op::kYieldHint || op == Op::kSendEvent ||
            op == Op::kSendLocalEvent;
+  }
+  // An environment handler may resume at the following instruction.
+  // It is not a direct call and does not establish a new link register.
+  bool EnvironmentTransfer() const {
+    return op == Op::kSupervisorCall || op == Op::kHypervisorCall ||
+           op == Op::kMonitorCall || op == Op::kDebugHalt;
   }
   bool Waits() const {
     return op == Op::kWaitEvent || op == Op::kWaitInterrupt ||
@@ -540,6 +552,7 @@ struct Operation {
   std::uint8_t input_element_bits = 0;
   // Target-local selector, meaningful only for kVectorIntrinsic.
   std::uint8_t vector_intrinsic = 0;
+  std::uint8_t destination_level = 0;  // Debug change-state exception level.
   LanePattern lane_pattern = LanePattern::kIndependent;
   bool upper_half = false;
   bool second_float8_format = false;
@@ -712,12 +725,12 @@ struct NativePhase {
   // Tail calls and resume are terminal transfers with non-local effects.
   bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
-    if (op.op == Op::kExceptionReturn ||
+    if (op.EnvironmentTransfer() || op.op == Op::kExceptionReturn ||
         op.Waits() || op.op == Op::kErrorSyncBarrier ||
         op.op == Op::kProfileSyncBarrier || op.op == Op::kTraceSyncBarrier ||
         op.op == Op::kBranchTargetIdentification)
       return ir::Completion::kMayFault;
-    if (op.SystemHint() || op.op == Op::kGuardedStackBarrier)
+    if (op.SystemHint() || op.op == Op::kFeatureCheck || op.op == Op::kGuardedStackBarrier)
       return ir::Completion::kImpossible;
     if (SynchronousTrap(op.op)) return ir::Completion::kAlwaysFault;
     // Key access can trap independently of whether authentication succeeds.
@@ -797,13 +810,17 @@ struct NativePhase {
   }
   ir::EffectPhase Describe() const {
     ir::EffectPhase phase{};
-    if (Calls()) {
+    if (op.EnvironmentTransfer()) {
+      // Both a resume and a non-local transfer may expose external writes.
+      phase.other = true;
+      phase.memory.reads = phase.memory.writes = ir::Storage::kAny;
+    } else if (Calls()) {
       phase.calls = true;
       phase.memory.reads = phase.memory.writes = ir::Storage::kAny;
     } else {
       phase.other = op.Bulk() ||
                     (!abrupt && (LocalControl() || op.ExecutionHint() ||
-                                 op.Waits() || op.SystemHint() ||
+                                 op.Waits() || op.SystemHint() || op.op == Op::kFeatureCheck ||
                                  op.op == Op::kExceptionReturn ||
                                  op.op == Op::kPointerTransform ||
                                  op.destination_stack || op.op == Op::kRandomTag ||

@@ -849,11 +849,11 @@ class RegisterValues {
     const auto forget = [&](unsigned reg) {
       if (tracked_.Has(reg)) Slot(block, reg) = unknown;
     };
-    if (op.op == Op::kCall) {
+    if (op.op == Op::kCall || op.EnvironmentTransfer()) {
       auto killed = tracked_;
       while (!killed.Empty()) {
         const auto reg = killed.Pop();
-        // Only validated, stack-balanced callees can reach publication.
+        // Normal callees and resuming environments must restore SP and preserved GPRs.
         // A preserved GPR keeps its SSA definition, including code provenance.
         // Do not manufacture a call definition for an unchanged value.
         if (reg == stack_pointer || (reg >= roles_.first_preserved &&

@@ -185,7 +185,7 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
       }
       point.target_observed = true;
     }
-    if (op.op == Op::kCall) {
+    if (op.op == Op::kCall || op.EnvironmentTransfer()) {
       state.known = state.signed_targets = 0;
       return {};
     }

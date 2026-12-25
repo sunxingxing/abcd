@@ -525,6 +525,28 @@ class Coverage(unittest.TestCase):
         probes += [dict(p,oracle="integer_model",scope="dual_modifier_control",executions=count)
                    for p in probes]
 
+    def test_environment_evidence(self):
+        rows = {}
+        for name,base in (("SVC_EX",0xd4000001),("HVC_EX",0xd4000002),("SMC_EX",0xd4000003),
+                          ("HLT_EX",0xd4400000),("DCPS1_DC",0xd4a00001),
+                          ("DCPS2_DC",0xd4a00002),("DCPS3_DC",0xd4a00003)):
+            probes = [dict(test="native_call_execution_test",word=base|(i<<5),byte_order="le",
+                           executions=2,scope="environment_callback",oracle="callback",disabled=None)
+                      for i in (0,1,32768,65535)]
+            rows[name+"_exception"] = dict(group="system",probes=probes)
+        for name,values in (("CHKFEAT_HF",[40]),
+                            ("HINT_HM",[9,11,13,15,21,23,33,35,37,*range(41,48),*range(53,128)])):
+            probes = [dict(test="native_call_execution_test",word=0xd503201f|(i<<5),byte_order="le",
+                           executions=32,scope="hint_registers",oracle="integer_model",
+                           disabled="requires_chk" if i==40 else None) for i in values]
+            rows[name+"_hints"] = dict(group="system",probes=probes)
+        matrix.check_environment(rows)
+        for name in ("HINT_HM_hints","SVC_EX_exception","CHKFEAT_HF_hints"):
+            p = rows[name]["probes"][0]
+            for change in (dict(oracle="qemu"),dict(word=0xd503201f),dict(executions=0)):
+                with patch.dict(p,change), self.assertRaises(ValueError):
+                    matrix.check_environment(rows)
+
     def test_system_controls(self):
         import system_controls
         rows = {}

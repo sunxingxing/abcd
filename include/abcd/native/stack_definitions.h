@@ -19,6 +19,10 @@ class StackDefinitions {
  public:
   void Enable() { bytes_ = std::make_shared<ir::DefinedBytes>(); }
 
+  void Forget() {
+    if (bytes_) Edit() = {};
+  }
+
   bool CanRead(Offset stack, Offset begin, Offset end) const {
     return bytes_ && ir::MemoryRange{stack, 0}.Contains({begin, end}) &&
            bytes_->Covers({begin, end});

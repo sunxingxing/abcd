@@ -200,6 +200,12 @@ enum class ControlForm {
   kBarrier,
   kClearExclusive,
   kSoftwareBreakpoint,
+  kSupervisorCall,
+  kHypervisorCall,
+  kMonitorCall,
+  kDebugHalt,
+  kDebugChangeState,
+  kFeatureCheck,
   kNop,
   kConsumptionOfSpeculativeDataBarrier,
   kDataGatheringHint,
@@ -246,6 +252,14 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0xfffff09f, 0xd503309f, ControlForm::kBarrier},
     {0xfffff0ff, 0xd503305f, ControlForm::kClearExclusive},
     {0xffe0001f, 0xd4200000, ControlForm::kSoftwareBreakpoint},
+    {0xffe0001f, 0xd4000001, ControlForm::kSupervisorCall},
+    {0xffe0001f, 0xd4000002, ControlForm::kHypervisorCall},
+    {0xffe0001f, 0xd4000003, ControlForm::kMonitorCall},
+    {0xffe0001f, 0xd4400000, ControlForm::kDebugHalt},
+    {0xffe0001f, 0xd4a00001, ControlForm::kDebugChangeState},
+    {0xffe0001f, 0xd4a00002, ControlForm::kDebugChangeState},
+    {0xffe0001f, 0xd4a00003, ControlForm::kDebugChangeState},
+    {0xffffffff, 0xd503251f, ControlForm::kFeatureCheck},
     {0xffffffff, 0xd503201f, ControlForm::kNop},
     {0xffffffff, 0xd503203f, ControlForm::kYieldHint},
     {0xffffffff, 0xd503209f, ControlForm::kSendEvent},
@@ -287,11 +301,30 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
   Operation op{Op::kNop,      (w >> 31) ? 64u : 32u, w & 31,
                (w >> 5) & 31, (w >> 16) & 31,        (w >> 10) & 31};
   const auto form = ControlTable::Classify(w);
+  const auto exception = [w](Op action) {
+    Operation result{action, 32, kRegisters.zero};
+    result.value = (w >> 5) & 0xffff;
+    if (action == Op::kDebugChangeState) result.destination_level = w & 3;
+    return result;
+  };
   switch (form) {
+    case ControlForm::kSupervisorCall:
+      return exception(Op::kSupervisorCall);
+    case ControlForm::kHypervisorCall:
+      return exception(Op::kHypervisorCall);
+    case ControlForm::kMonitorCall:
+      return exception(Op::kMonitorCall);
+    case ControlForm::kDebugHalt:
+      return exception(Op::kDebugHalt);
+    case ControlForm::kDebugChangeState:
+      return exception(Op::kDebugChangeState);
     case ControlForm::kSoftwareBreakpoint:
-      op = Operation{Op::kSoftwareBreakpoint, 32, kRegisters.zero};
-      op.value = (w >> 5) & 0xffff;
-      return op;
+      return exception(Op::kSoftwareBreakpoint);
+    case ControlForm::kFeatureCheck:
+      if (!features.feature_check) return fail("requires_chk");
+      // The pinned revision defines only selector bit zero (FEAT_GCS).
+      if (!features.guarded_control_stack) return Operation{Op::kNop, 64, kRegisters.zero};
+      return Operation{Op::kFeatureCheck, 64, 16, 16};
     case ControlForm::kNop:
       return op;
     case ControlForm::kConsumptionOfSpeculativeDataBarrier:
@@ -499,6 +532,15 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
       return op;
     }
     case ControlForm::kInvalid:
+      // Only unallocated HINT slots in the pinned architecture are NOPs.
+      // Never absorb an allocated extension that still lacks a decoder.
+      if ((w & 0xfffff01f) == 0xd503201f) {
+        const auto hint = (w >> 5) & 127;
+        if ((hint >= 9 && hint <= 15 && (hint & 1)) || hint == 21 || hint == 23 ||
+            (hint >= 33 && hint <= 37 && (hint & 1)) ||
+            (hint >= 41 && hint <= 47) || hint >= 53)
+          return Operation{Op::kNop, 64, kRegisters.zero};
+      }
       break;
   }
   return fail("unknown_encoding");
@@ -1004,6 +1046,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
       {"pauth", {&Features::pointer_authentication}},
       {"pauth-lr", {&Features::pointer_authentication, &Features::pointer_authentication_lr}},
       {"pcdphint", {&Features::prefetch_intent_read}},
+      {"chk", {&Features::feature_check}},
       {"wfxt", {&Features::wfxt}},
       {"xs", {&Features::xs}},
       {"bti", {&Features::bti}},
