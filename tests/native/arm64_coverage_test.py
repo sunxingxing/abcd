@@ -1061,10 +1061,11 @@ class Coverage(unittest.TestCase):
         rows = {i: dict(features="FEAT_THE" if i < 32 else "FEAT_D128 && FEAT_THE",
                         probes=[dict(test="native_memory_execution_test", oracle=oracle,
                                      disabled="requires_the", byte_order=b, word=i, executions=n,
-                                     probe=f"checked{i}", scope="descriptor_data_and_flags",
+                                     probe=f"checked{i}", native_available=False, nzcv_inputs=16,
+                                     scope="descriptor_reference" if oracle=="qemu_sequence" else "descriptor_data_and_flags",
                                      d128_disabled="requires_d128" if i>=32 else None,
                                      consumed_flags=["n","z","c","v"])
-                                for oracle,n in (("callback",2), ("integer_model",1024))
+                                for oracle,n in (("callback",2), ("qemu_sequence",16), ("integer_model",1040))
                                 for b in ("le","be")]) for i in range(64)}
         matrix.check_checked_atomics(rows)
         for diff in (dict(d128_disabled=None),dict(consumed_flags=["n"]),dict(runtime={}),
@@ -1075,6 +1076,24 @@ class Coverage(unittest.TestCase):
                      dict(oracle="qemu"), dict(executions=1)):
             with patch.dict(rows[63]["probes"][1], diff), self.assertRaises(ValueError):
                 matrix.check_checked_atomics(rows)
+
+        # One emulator may enable D128 while the other only supports scalar RCW.
+        for i,row in rows.items():
+            ref = row["probes"][2 if i<32 else 3]
+            ref["native_available"] = True
+            row["probes"].append(dict(ref,oracle="qemu",scope="descriptor_guest",
+                runtime=dict(environment="linux-user",cpus=["max"],nzcv_inputs=16,
+                             version=("qemu-aarch64" if i<32 else "qemu-aarch64_be")+" version 11",
+                             observed=["x0","x1","x2","x3","x4","nzcv","memory16"])))
+        matrix.check_checked_atomics(rows)
+        for diff in (dict(nzcv_inputs=1),dict(observed=["x0","x1","memory16"])):
+            with patch.dict(rows[0]["probes"][-1]["runtime"],diff), self.assertRaises(ValueError):
+                matrix.check_checked_atomics(rows)
+        with patch.dict(rows[0]["probes"][2],nzcv_inputs=0), self.assertRaises(ValueError):
+            matrix.check_checked_atomics(rows)
+        rows[0]["probes"].pop()
+        with self.assertRaises(ValueError):
+            matrix.check_checked_atomics(rows)
 
     def test_bulk_stage_evidence(self):
         from bulk_execution import forms
