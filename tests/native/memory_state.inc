@@ -48,11 +48,13 @@ struct RegisterState {
   std::array<unsigned char, 128> memory{};
   bool n = false, z = false, c = false, v = false;
   bool last_tag_check = false;
+  bool last_stack = false;
   unsigned accesses = 0;
   int fault = -1;
 
   void check(u64 address, unsigned bytes, bool stack, bool tag) {
     last_tag_check = tag;
+    last_stack = stack;
     if (stack && sp % 16) std::abort();
     if (!stack && !tag && address != literal) std::abort();
     if (int(accesses++) == fault) throw 1;

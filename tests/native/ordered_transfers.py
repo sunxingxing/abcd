@@ -7,12 +7,12 @@ import struct
 
 def samples(cases, order):
     # Read the instruction, not the callback plan or its expected displacement.
-    # The generator fixes the base to X3, and uses only X0/X1, XZR and V0.
+    # The generator selects X3 or SP, and uses only X0/X1, XZR and V0.
     endian = "little" if order == "le" else "big"
     rng = random.Random(0x3108)
     data = bytearray()
     for word, *_ in cases:
-        assert (word >> 5) & 31 == 3
+        assert (word >> 5) & 31 in (3, 31)
         load = bool(word & (1 << 22))
         family = (word >> 24) & 0x3f
         vector = family == 0x1d
@@ -59,22 +59,50 @@ def samples(cases, order):
 
 
 CHECK = r"""
-void compare_data(void (*run)(RegisterState&)) {
+void compare_data(void (*run)(RegisterState&), bool stack) {
     for (unsigned i=0;i<16;++i) {
         RegisterState state;
-        auto read=[](RegisterState& s) {
+        auto read=[stack](RegisterState& s) {
             u64 words[5];
             if(std::fread(words,8,5,stdin)!=5 ||
                std::fread(s.memory.data(),1,s.memory.size(),stdin)!=s.memory.size()) std::abort();
-            s.x0=words[0]; s.x1=words[1]; s.vectors[0]={words[2],words[3]}; s.x3=words[4];
+            s.x0=words[0]; s.x1=words[1]; s.vectors[0]={words[2],words[3]}; (stack ? s.sp : s.x3)=words[4];
         };
         read(state);
         RegisterState expected;
         read(expected);
         run(state);
-        if(state.accesses!=1 || !state.last_tag_check || state.x0!=expected.x0 ||
+        if(state.accesses!=1 || state.last_stack!=stack || state.sp!=expected.sp ||
+           state.last_tag_check!=(!stack || expected.sp!=64) || state.x0!=expected.x0 ||
            state.x1!=expected.x1 || state.x3!=expected.x3 ||
            state.vectors!=expected.vectors || state.memory!=expected.memory) std::abort();
+    }
+}
+"""
+
+
+FRAME = r"""
+void check_frame(void (*run)(RegisterState&), bool big) {
+    RegisterState before;
+    auto stored=before.memory;
+    for(unsigned i=0;i<8;++i) {
+        const unsigned offset=big ? 7-i : i;
+        stored[112+offset]=before.x0>>(8*i);
+        stored[120+offset]=before.x1>>(8*i);
+    }
+    for(int fault : {-1,0,1}) {
+        auto s=before;
+        s.fault=fault;
+        try {
+            run(s);
+            if(fault>=0) std::abort();
+        } catch(int) {
+            if(fault<0 || s.accesses!=unsigned(fault+1)) std::abort();
+        }
+        if(!s.last_stack || !s.last_tag_check || s.accesses!=(fault==0 ? 1u : 2u) ||
+           s.sp!=(fault==1 ? 112u : 128u) || s.memory!=(fault==0 ? before.memory : stored) ||
+           s.x0!=(fault<0 ? before.x1 : before.x0) ||
+           s.x1!=(fault<0 ? before.x0 : before.x1)) std::abort();
     }
 }
 """
