@@ -3,10 +3,12 @@
 """Generate and link all ELF inputs locally. Never load system objects as fixtures."""
 import array
 import json
+from functools import lru_cache
 import operator
 import os
 from pathlib import Path
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -192,17 +194,15 @@ def compare_operand_branches(*, local=False):
         compare_branch_order(cases, inputs, relations, local, big)
 
 
-def branch_reference(cases, inputs, local, big):
+def assemble_branch_reference(cases, local, big):
     # Execute only base instructions. Use the source operands before assembly
     # aliases can exchange registers or change the immediate and relation.
-    program = [".text", ".global _start", "_start:", "adr x9,results"]
-    for _,width,relation,value in cases:
+    leaves = []
+    for i,(_,width,relation,value) in enumerate(cases):
         reg = "x" if width==64 else "w"
-        program.extend(["adr x10,inputs", f"mov x11,#{len(inputs)}",
-                        "1: ldr x0,[x10],#8", "adr x12,inputs", f"mov x13,#{len(inputs)}"])
+        program = ["mrs x5,nzcv", "mov x6,x1"]
         if local:
             program.append("add x0,x0,#1")
-        program.append("2: ldr x1,[x12],#8")
         if value is not None:
             program.append(f"mov x1,#{value}")
         if width>=32 and value is not None and relation in ("lo","hs","hi","ls"):
@@ -224,21 +224,67 @@ def branch_reference(cases, inputs, local, big):
             program.extend([f"{extension} w2,w0", f"{extension} w3,w1", "cmp w2,w3"])
         else:
             program.append(f"cmp {reg}0,{reg}1")
-        program.extend([f"cset w4,{relation}", "strb w4,[x9],#1",
+        program.extend([f"cset w0,{relation}", "mov x1,x6", "msr nzcv,x5", "ret"])
+        leaves.append(function(f"direct{i}", "\n".join(program)))
+    assemble("compare_reference", "".join(leaves), big=big)
+
+
+def assemble_branch_driver(cases, inputs, big):
+    # Link exactly the same caller against either the exported object or
+    # independent baseline leaves. Check all flags before any loop arithmetic.
+    program = [".text", ".global _start", "_start:", "adr x9,results"]
+    for i in range(len(cases)):
+        program.extend(["adr x10,inputs", f"mov x11,#{len(inputs)}",
+                        "1: ldr x14,[x10],#8", "adr x12,inputs", f"mov x13,#{len(inputs)}",
+                        "2: ldr x15,[x12],#8", "mov x16,#0",
+                        "3: mov x0,x14", "mov x1,x15", "lsl x17,x16,#28", "msr nzcv,x17",
+                        f"bl direct{i}", "mrs x2,nzcv", "cmp x2,x17", "b.ne failed",
+                        "cmp x1,x15", "b.ne failed", "cmp x0,#1", "b.hi failed",
+                        "cbz x16,4f", "cmp x0,x18", "b.ne failed", "4: mov x18,x0",
+                        "add x16,x16,#1", "cmp x16,#16", "b.ne 3b", "strb w0,[x9],#1",
                         "subs x13,x13,#1", "b.ne 2b", "subs x11,x11,#1", "b.ne 1b"])
     size = len(cases)*len(inputs)**2
     program.extend(["adr x1,results", f"ldr x2,={size}", "mov x8,64",
                     "1: mov x0,1", "svc 0", "cmp x0,0", "b.le 2f", "add x1,x1,x0",
                     "subs x2,x2,x0", "b.ne 1b", "mov x0,0", "2: mov x8,93", "svc 0",
+                    "failed: mov x0,1", "mov x8,93", "svc 0",
                     ".ltorg", ".balign 8", "inputs:", ".quad "+",".join(map(str,inputs)),
                     ".bss", f"results: .skip {size}"])
-    assemble("compare_reference", "\n".join(program)+"\n", big=big)
-    call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static", "-o",
-         "compare_reference", "compare_reference.o")
+    assemble("compare_driver", "\n".join(program)+"\n", big=big)
+
+
+def run_branch_guest(obj, big, cpu):
+    call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static", "-Ttext=0x400000",
+         "-o", "compare_guest", "compare_driver.o", obj)
     emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
-    result = subprocess.check_output([emulator,"-cpu","cortex-a53","compare_reference"],cwd=root)
-    assert len(result)==size
-    return result
+    return subprocess.check_output([emulator,"-cpu",cpu,"compare_guest"],cwd=root)
+
+
+@lru_cache(maxsize=2)
+def supports_compare_branch(big):
+    # A missing extension is only recognized at the exact test instruction.
+    # Once the probe succeeds, failures anywhere in the real suite are fatal.
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    assemble("compare_probe",function("_start","mov x0,#0\ncbeq x0,#0,1f\nbrk #0\n1: mov x8,#93\nsvc #0"),
+             "armv9.6-a",big=big)
+    call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-Ttext=0x400000",
+         "-o","compare_probe","compare_probe.o")
+    call("aarch64-linux-gnu-objcopy","-O","binary","-j",".text","compare_probe.o","compare_probe.bin")
+    word = struct.unpack_from("<I",(root/"compare_probe.bin").read_bytes(),4)[0]
+    pc = verify_instruction("compare_probe","_start",4,word)
+    import resource
+    def no_core():
+        resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    result = subprocess.run([emulator,"-cpu","max","compare_probe"],cwd=root,
+                            capture_output=True,preexec_fn=no_core)
+    if result.returncode == -signal.SIGILL:
+        step = "-one-insn-per-tb" if "-one-insn-per-tb" in call(emulator,"-help") else "-singlestep"
+        fault = trace_fault(emulator,"max",step,"compare_probe",pc)
+        assert fault.returncode == -signal.SIGILL
+        print("CMPBR unavailable:",call(emulator,"--version").splitlines()[0])
+        return False
+    result.check_returncode()
+    return True
 
 
 def compare_branch_order(cases, inputs, relations, local, big):
@@ -292,7 +338,14 @@ struct RegisterState { u64 x0,x1; bool n,z,c,v; };
     call("ccache",sys.argv[2],"-std=c++20","-O2","-c","direct.cc","-o","direct-host.o")
     call(sys.argv[2],"direct-host.o","-o","direct-host")
     actual = subprocess.check_output([root/"direct-host"],cwd=root)
-    reference = branch_reference(cases, inputs, local, big)
+    assemble_branch_reference(cases, local, big)
+    assemble_branch_driver(cases, inputs, big)
+    reference = run_branch_guest("compare_reference.o",big,"cortex-a53")
+    assert len(reference)==len(actual)
+    native = supports_compare_branch(big)
+    if native:
+        guest = run_branch_guest(stem+".o",big,"max")
+        assert guest==actual, folder
     count = 0
     for text,width,name,value in cases:
         def narrow(n):
@@ -308,8 +361,15 @@ struct RegisterState { u64 x0,x1; bool n,z,c,v; };
     assert count == len(actual)
     if not local and os.environ.get("ABCD_ARM64_EVIDENCE"):
         order, probes = record_differential("direct.o", rows, off, len(inputs)**2, branch=True)
+        if native:
+            emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+            version = call(emulator,"--version").splitlines()[0]
+            record_differential("direct.o", rows, off, len(inputs)**2, branch=True, oracle="qemu",
+                                evidence_name="compare_guest",
+                                runtime=(version,{"max":len(rows)},dict(nzcv_inputs=16,
+                                         observed=["x0","x1","nzcv"])))
         write_evidence("compare_sequence", order,
-                       [dict(p, oracle="qemu_sequence", nzcv_inputs=16) for p in probes])
+                       [dict(p, oracle="qemu_sequence", nzcv_inputs=16, native_available=native) for p in probes])
     print("Compare branches:",folder,len(cases),"forms,",count,"model and sequence comparisons")
 
 

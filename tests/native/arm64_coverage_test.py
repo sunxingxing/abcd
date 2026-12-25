@@ -749,7 +749,7 @@ class Coverage(unittest.TestCase):
     def test_compare_branch_evidence_is_paired_and_not_native(self):
         probes = [dict(test="native_elf_cli_test",byte_order=order,oracle=oracle,
                        word=123,probe="direct0",executions=1024,disabled="requires_cmpbr",
-                       scope="equivalent_sequence",nzcv_inputs=16)
+                       scope="equivalent_sequence",nzcv_inputs=16,native_available=False)
                   for order in ("le","be") for oracle in ("integer_model","qemu_sequence")]
         check = matrix.check_compare_branch_probes
         self.assertEqual(check("sample", probes), {"direct0"})
@@ -760,6 +760,24 @@ class Coverage(unittest.TestCase):
         for invalid in (probes[:2], probes+probes[:1]):
             with self.assertRaises(ValueError):
                 check("sample",invalid)
+
+        # A successful probe requires a complete guest differential for
+        # that byte order only. The other emulator can be an older release.
+        probes[-1]["native_available"] = True
+        with self.assertRaises(ValueError):
+            check("sample", probes)
+        guest = dict(probes[-1],oracle="qemu",scope="compare_branch_guest",
+                     runtime=dict(environment="linux-user",version="qemu-aarch64_be version 11",
+                                  cpus=["max"],nzcv_inputs=16,observed=["x0","x1","nzcv"]))
+        probes.append(guest)
+        self.assertEqual(check("sample",probes),{"direct0"})
+        for diff in (dict(word=124),dict(probe="other"),dict(byte_order="le"),
+                     dict(executions=2048),dict(scope="equivalent_sequence")):
+            with patch.dict(guest,diff), self.assertRaises(ValueError):
+                check("sample",probes)
+        for diff in (dict(nzcv_inputs=1),dict(observed=["x0","x1"]),dict(cpus=["cortex-a53"])):
+            with patch.dict(guest["runtime"],diff), self.assertRaises(ValueError):
+                check("sample",probes)
 
     def test_integer_runtime_requires_paired_guest_profiles(self):
         key = "ADD_64_addsub_imm"
