@@ -157,6 +157,69 @@ Fact TransferBits(const Operation& op, Fact source, Fact prior) {
           static_cast<std::uint8_t>(known)};
 }
 
+// A byte crossing a rotation boundary needs both original bytes.
+// Never infer equality from the shared unknown SSA sentinel.
+Fact RotateBytes(Fact value, unsigned distance) {
+  value.bits = std::rotr(value.bits, distance);
+  auto mask = std::rotr(static_cast<std::uint8_t>(value.Bytes()), distance / 8);
+  if (distance % 8) mask &= std::rotr(mask, 1);
+  return {value.bits, mask ? Kind::kExact : Kind::kUnknown, mask};
+}
+
+Fact VectorLogic(const Operation& op, Fact a, Fact b, Fact c) {
+  if (a.kind == Kind::kPending || b.kind == Kind::kPending ||
+      c.kind == Kind::kPending)
+    return {};
+  auto known = a.Bytes() & b.Bytes() & c.Bytes();
+  std::uint64_t bits;
+  switch (op.op) {
+    case Op::kAnd:
+      bits = a.bits & b.bits;
+      break;
+    case Op::kAndNot:
+      if (op.left == op.right) return {0, Kind::kExact};
+      bits = a.bits & ~b.bits;
+      break;
+    case Op::kOr:
+      bits = a.bits | b.bits;
+      break;
+    case Op::kOrNot:
+      if (op.left == op.right) return {UINT64_MAX, Kind::kExact};
+      bits = a.bits | ~b.bits;
+      break;
+    case Op::kXorRotatedRightOperand:
+      b = RotateBytes(b, op.distance);
+      known = a.Bytes() & b.Bytes();
+      bits = a.bits ^ b.bits;
+      break;
+    case Op::kRotateXorResult:
+    case Op::kXor:
+      if (op.left == op.right) return {0, Kind::kExact};
+      bits = a.bits ^ b.bits;
+      break;
+    case Op::kXorThree:
+      if (op.left == op.right) return c;
+      if (op.left == op.extra) return b;
+      if (op.right == op.extra) return a;
+      bits = a.bits ^ b.bits ^ c.bits;
+      break;
+    case Op::kXorAndNot:
+      if (op.right == op.extra) return a;
+      bits = a.bits ^ (b.bits & ~c.bits);
+      break;
+    case Op::kBitSelect:
+      if (op.left == op.right) return a;
+      bits = (a.bits & c.bits) | (b.bits & ~c.bits);
+      break;
+    default:
+      return {0, Kind::kUnknown};
+  }
+  Fact result{bits, known ? Kind::kExact : Kind::kUnknown,
+              static_cast<std::uint8_t>(known)};
+  return op.op == Op::kRotateXorResult ? RotateBytes(result, op.distance)
+                                       : result;
+}
+
 struct Definition {
   Fact fact;
   // The first use indexes the original ordered operand occurrences.
@@ -462,6 +525,21 @@ class RegisterValues {
             tracked_.Add(op.right);
         }
       }
+      if (const auto count = detail::LogicArity(op)) {
+        if (op.dst >= 32 || op.left >= 32 || op.right >= 32 ||
+            (count == 3 && op.extra >= 32) ||
+            op.data_view != RegisterView::kVectorFull ||
+            op.left_view != RegisterView::kVectorFull ||
+            (op.bits != 64 && op.bits != 128) || op.distance >= 64 ||
+            op.indexed_right || op.lane_pattern != LanePattern::kIndependent)
+          return false;
+        for (unsigned half = 0; half < op.bits / 64; ++half) {
+          const auto inputs = detail::LogicSources(op, half);
+          for (unsigned i = 0; i < count; ++i)
+            dependencies[detail::Half(op.dst, half)].Add(inputs[i]);
+        }
+        continue;
+      }
       if (const auto permutation = op.Permutation()) {
         // Check the borrowed operation before forming a register index or
         // dividing by a lane width. Synthetic flows can bypass decoding.
@@ -640,6 +718,27 @@ class RegisterValues {
   void WriteVector(Id block, const Operation& op) {
     if (const auto permutation = op.Permutation())
       return WritePermutation(block, op, permutation);
+    if (const auto count = detail::LogicArity(op)) {
+      for (unsigned half = 0; half < 2; ++half) {
+        const auto dest = detail::Half(op.dst, half);
+        if (!tracked_.Has(dest)) continue;
+        if (half && op.bits == 64) {
+          Slot(block, dest) = zero;
+          continue;
+        }
+        auto inputs = detail::LogicSources(op, half);
+        for (unsigned i = 0; i < count; ++i)
+          inputs[i] = ReadValue(block, inputs[i]);
+        if (uses_.size() > absent - count)
+          throw std::length_error("register use overflow");
+        const auto result = Define({}, &op, false, true);
+        values_[result].input_count = static_cast<std::uint8_t>(count);
+        for (unsigned i = 0; i < count; ++i)
+          uses_.push_back({inputs[i], result});
+        Slot(block, dest) = result;
+      }
+      return;
+    }
     const bool move = detail::TransfersBits(op.op);
     const bool lane =
         op.op == Op::kInsertLane || op.memory.layout == StructureLayout::kLane;
@@ -914,6 +1013,9 @@ class RegisterValues {
         return Fact{0, Kind::kUnknown};
       return value;
     };
+    if (node.vector && detail::LogicArity(op))
+      return VectorLogic(op, input(0), input(1),
+                         node.input_count == 3 ? input(2) : Fact{0, Kind::kExact});
     if (const auto permutation = op.Permutation()) {
       const auto a = input(0);
       const auto b = node.input_count == 1 ? a : input(1);

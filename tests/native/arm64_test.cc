@@ -852,6 +852,14 @@ void TestPermutationShape() {
   CHECK(proved());
   shuffle.bits = 256;
   CHECK(!proved());
+  shuffle = std::get<native::Operation>(
+      (*arm64::SelectDecoder("arm64+sha3"))(0xce027c20, 0));
+  CHECK(shuffle.op == Op::kXorThree && shuffle.extra == 31 && proved());
+  shuffle.extra = 32;
+  CHECK(!proved());
+  shuffle.extra = 0;
+  shuffle.indexed_right = true;
+  CHECK(!proved());
 }
 
 void TestDataRanges() {
