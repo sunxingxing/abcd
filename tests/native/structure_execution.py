@@ -105,9 +105,29 @@ def compare(big):
     forms.append("ldr q0,1f\nb 2f\n"+pool+"2: nop")
     forms.extend(f"ldr {reg}0,1f" for reg in "qsd")
     shapes.extend((1,width,16) for width in (16,16,4,8))
+    # Keep existing symbol ordinals. A preceding pool tests signed PC offsets.
+    backward = len(forms)
+    forms.extend(f"ldr {reg}0,1b" for reg in "qsd")
+    shapes.extend((1,width,16) for width in (16,4,8))
+    # Center the base in the same 64-byte window. The high half of X4
+    # must be ignored by SXTW, while the full value of X5 is negative.
+    negative = len(forms)
+    for shift,reg in enumerate("bhsdq"):
+        width = 1 << shift
+        for prefix in ("ld","st"):
+            transfer(f"{prefix}ur {reg}1,[x3,#-23]",width,9)
+            for address,offset in (("[x3,#-16]!",16),("[x3],#-16",32),
+                                   (f"[x3,w4,sxtw #{shift}]",32-width),
+                                   (f"[x3,x5,sxtx #{shift}]",32-width)):
+                transfer(f"{prefix}r {reg}1,{address}",width,offset)
+            if width>=4:
+                for address,offset in (("[x3,#-32]",0),("[x3,#-32]!",0),("[x3],#-32",32)):
+                    transfer(f"{prefix}p {reg}0,{reg}2,{address}",width,offset,2)
+                transfer(f"{prefix}np {reg}0,{reg}2,[x3,#-32]",width,0,2)
     assert len(shapes)==len(forms)
-    assemble("structures", "".join(cli.function(f"transfer{i}", body+"\nret")
-                                   + (pool if i > literal else "")
+    assemble("structures", "".join((pool if backward <= i < negative else "")
+                                   + cli.function(f"transfer{i}", body+"\nret")
+                                   + (pool if literal < i < backward else "")
                                    for i,body in enumerate(forms)))
     baseline = cli.export("structures.o","baseline",3)
     assert len(baseline)==len(forms)
@@ -131,8 +151,12 @@ def compare(big):
     for i in range(len(forms)):
         guest.extend(["ldp q31,q0,[x21]", "ldp q1,q2,[x21,#32]",
                       "ldp q3,q4,[x21,#64]", "ldp q5,q6,[x21,#96]",
-                      "add x3,x20,#64", "mov x4,#23", "mov x5,#2", "stp q3,q4,[x3]", "stp q5,q6,[x3,#32]",
-                      "ldr x0,=0xabcd1234cafe8123", f"bl transfer{i}", "stp q31,q0,[x20]", "stp q1,q2,[x20,#32]",
+                      "add x3,x20,#64", "stp q3,q4,[x3]", "stp q5,q6,[x3,#32]"])
+        if i >= negative:
+            guest.extend(["add x3,x3,#32","ldr x4,=0x12345678ffffffff","mov x5,#-1"])
+        else:
+            guest.extend(["mov x4,#23","mov x5,#2"])
+        guest.extend(["ldr x0,=0xabcd1234cafe8123", f"bl transfer{i}", "stp q31,q0,[x20]", "stp q1,q2,[x20,#32]",
                       "sub x3,x3,x20", "stp x3,x0,[x20,#128]", "add x20,x20,#144"])
     size = len(forms)*144
     guest.extend(["mov x0,#1", "adr x1,results", f"ldr x2,={size}", "mov x8,#64",
@@ -158,7 +182,7 @@ def compare(big):
     # decoder and the common IR sequence. Check every possible cutoff.
     cpp += "struct Shape { unsigned count, bytes, start; }; constexpr Shape shapes[] = {"
     cpp += ",".join(f"{{{count},{unit},{start}}}" for count,unit,start in shapes)+"};\n"
-    cpp += f"constexpr unsigned literal_case={literal};\n"
+    cpp += f"constexpr unsigned literal_case={literal}, backward={backward}, negative={negative};\n"
     cpp += """
 int main() {
   RegisterState initial;
@@ -173,6 +197,13 @@ int main() {
     if(i==literal_case){
       initial.literal=16;
       for(unsigned j=0;j<16;++j) initial.memory[16+j]=j;
+    }
+    if(i==backward) initial.literal_pc=32;
+    if(i==negative){
+      initial.literal=~0ull;
+      initial.x3=96;
+      initial.x4=0x12345678ffffffffull;
+      initial.x5=~0ull;
     }
     auto final=initial;
     run[i](final);

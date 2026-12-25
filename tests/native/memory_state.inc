@@ -61,7 +61,8 @@ struct RegisterState {
     if (address > memory.size() - bytes) std::abort();
   }
   u64 literal = ~0ull;
-  u64 function_address(unsigned) const { return literal - 8; }
+  u64 literal_pc = 8;
+  u64 function_address(unsigned) const { return literal_pc; }
   template <unsigned bits>
   using Data = std::conditional_t<bits == 128, std::array<u64, 2>, u64>;
   template <unsigned bits, bool Big>
