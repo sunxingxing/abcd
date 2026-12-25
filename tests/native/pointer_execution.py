@@ -6,6 +6,7 @@ import struct
 import subprocess
 
 import elf_cli as cli
+import dual_modifier
 import pointer_guest
 
 
@@ -136,5 +137,8 @@ struct RegisterState {
     cli.call("ccache",compiler,"-std=c++20","-c","pointer.cc","-o","pointer_host.o")
     cli.call(compiler,"pointer_host.o","-o","pointer_host")
     cli.call("./pointer_host")
+    dual = [(row,case[0]) for row,case in zip(rows,cases) if case[-1]==17]
+    dual_modifier.verify(compiler,"pointer","pointer-on",[r for r,_ in dual],
+                         [(word,r["symbol"]) for r,word in dual])
     pointer_guest.verify(cases,rows)
     cli.record_differential("pointer.o", rows, off, 2, oracle="callback")
