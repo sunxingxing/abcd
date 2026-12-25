@@ -284,6 +284,20 @@ class Coverage(unittest.TestCase):
                 with patch.dict(cases[-1], change), self.assertRaises(ValueError):
                     matrix.check_packed_lookup(rows)
 
+    def test_register_link_sites(self):
+        rows = {}
+        for key in "AB":
+            for name, shift in (("AUTI"+key+"SPPCR_64LRR_dp_1src",5),
+                                ("RETA"+key+"SPPCR_64M_branch_reg",0)):
+                probes = [dict(test="native_call_execution_test", oracle="callback",
+                               executions=6, disabled="requires_pauth_lr", word=reg << shift)
+                          for reg in (7,16)]
+                rows[name] = dict(features="FEAT_PAuth_LR", probes=probes)
+        matrix.check_register_link_sites(rows)
+        for diff in (dict(word=7), dict(disabled=None), dict(oracle="qemu")):
+            with patch.dict(probes[1], diff), self.assertRaises(ValueError):
+                matrix.check_register_link_sites(rows)
+
     def test_link_probes_need_distinct_sequences(self):
         rows = {}
         for key in "AB":

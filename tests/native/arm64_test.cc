@@ -60,6 +60,23 @@ void TestLinkAuthentication() {
       }
     }
   }
+  for (unsigned b : {0u, 1024u}) {
+    for (unsigned reg = 0; reg < 32; ++reg) {
+      for (bool combined : {false, true}) {
+        if (combined && reg == 31) continue;  // The stack form was checked above.
+        const auto word = (combined ? 0xd65f0be0u | reg : 0xdac1901eu | reg << 5) | b;
+        CHECK(std::get<native::Failure>(base(word, 0)).reason == "requires_pauth_lr");
+        const auto op = std::get<native::Operation>(extended(word, 4));
+        CHECK(op.ReadsLinkSite() && !op.UsesLinkPC() && op.extra == reg);
+        CHECK(op.left == 30 && op.right_stack && !op.PlainReturn());
+        CHECK(op.op == (combined ? Op::kReturn : Op::kPointerTransform));
+        CHECK(op.pointer_action == (b ? native::PointerAction::kAuthenticateCodeB
+                                     : native::PointerAction::kAuthenticateCodeA));
+        CHECK(native::ProjectEffects(op).abrupt == ir::Completion::kMayFault);
+      }
+    }
+    CHECK(std::holds_alternative<native::Failure>(extended(0xdac1901fu | b, 0)));
+  }
   CHECK(std::get<native::Operation>(base(0xd65f03c0, 0)).PlainReturn());
 }
 

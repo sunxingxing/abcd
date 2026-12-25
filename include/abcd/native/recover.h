@@ -19,6 +19,7 @@ struct FlowStorage {
   Graph graph;
   std::vector<std::size_t> calls;
   std::uint32_t stack_indices = 0;
+  std::uint32_t link_modifiers = 0;
   std::uint32_t address_bases = 0, address_definitions = 0;
   bool derives_stack = false;
   bool unwind_frame = false;
@@ -26,8 +27,8 @@ struct FlowStorage {
     return derives_stack && (address_bases || unwind_frame);
   }
   bool TrackInputs() const { return address_bases & address_definitions; }
-  bool NeedsMemoryFacts() const {
-    return stack_indices || TrackBases() || TrackInputs();
+  bool NeedsRegisterFacts() const {
+    return stack_indices || link_modifiers || TrackBases() || TrackInputs();
   }
   bool has_register_targets = false;
   bool has_register_jumps = false;
@@ -37,7 +38,9 @@ struct FlowStorage {
 };
 // Observations are ordered by instruction, before writes or call clobbers.
 struct RegisterFacts {
-  enum class Purpose { kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex };
+  enum class Purpose {
+    kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite
+  };
   struct Read {
     std::size_t instruction;
     std::uint64_t value;
@@ -177,7 +180,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!target.roles.Valid())
     return Failure{0, "invalid_register_roles",
                    artifact::Stage::kCallingConvention};
-  const auto local = flow.NeedsMemoryFacts() && !flow.sealed_reads
+  const auto local = flow.NeedsRegisterFacts() && !flow.sealed_reads
                          ? ProveRegisterReads(flow, target.roles)
                          : RegisterFacts{};
   const auto& reads = flow.sealed_reads ? *flow.sealed_reads : local;
@@ -283,6 +286,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         }
       }
     }
+    if (op.ReadsLinkSite())
+      return Policy::Transfer(op, target.roles, state, &effects.private_writes,
+                              target.data_order, index, base, false, nullptr,
+                              reads.At(i, Purpose::kLinkSite));
     if (effects.cleanup || !op.AccessesMemory() || (!op.memory.stack && !base))
       return Policy::Transfer(op, target.roles, state, &effects.private_writes,
                               target.data_order, index, base);

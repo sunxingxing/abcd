@@ -24,7 +24,7 @@ enum class Rounding : std::uint8_t {
   kOdd
 };
 enum class LinkModifier : std::uint8_t {
-  kNone, kStack, kDynamic, kProgramCounter, kNonLandingProgramCounter
+  kNone, kStack, kDynamic, kProgramCounter, kNonLandingProgramCounter, kRegister
 };
 enum class PointerAction : std::uint8_t {
   kSignCodeA, kSignCodeB, kSignDataA, kSignDataB,
@@ -424,6 +424,7 @@ struct Operation {
   bool symbolic_pc : 1 = false;
   LinkModifier link_modifier : 3 = LinkModifier::kNone;
   bool TransformsLink() const { return link_modifier != LinkModifier::kNone; }
+  bool ReadsLinkSite() const { return link_modifier == LinkModifier::kRegister; }
   bool UsesLinkPC() const {
     return link_modifier == LinkModifier::kProgramCounter ||
            link_modifier == LinkModifier::kNonLandingProgramCounter;
