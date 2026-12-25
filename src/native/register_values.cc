@@ -1079,7 +1079,9 @@ class RegisterValues {
                             std::uint64_t{1} << shift);
       }
     }
-    if (flow_.track_inputs && !node.flag_set && op.bits == 64 &&
+    const bool cancel = !node.vector && node.input_count == 2 &&
+                        ScalarTransfer::CancelsInputs(op);
+    if (!cancel && flow_.track_inputs && !node.flag_set && op.bits == 64 &&
         !op.immediate && !op.left_extension.width &&
         (op.op == Op::kAdd || op.op == Op::kSub) &&
         node.input_count == 2) {
@@ -1195,13 +1197,16 @@ class RegisterValues {
                                       : std::nullopt),
               Kind::kExact};
     }
-    const auto left = input(0);
+    // Use zero as the common representative, retaining the prior flags
+    // and both original use edges for the normal register analysis.
+    const Fact zero{0, Kind::kExact};
+    const auto left = cancel ? zero : input(0);
     if (left.kind == Kind::kRelative || left.kind == Kind::kFrame ||
         left.InputExpression())
       return {ScalarTransfer::Evaluate(op, left.bits, 0), left.kind, 0xff,
               left.origin, left.index};
     const auto right =
-        node.input_count >= 2 ? input(1) : Fact{op.value, Kind::kExact};
+        cancel ? zero : node.input_count >= 2 ? input(1) : Fact{op.value, Kind::kExact};
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
     bool yes = true, no = false;
     if (ReadsFlags(op.op)) {
@@ -1540,6 +1545,8 @@ Fact ScalarResultAfter(const Operation& op, const ScalarTransfer& inputs,
                        const RegisterRoles& roles, unsigned result, Fact prior) {
   std::array<std::uint64_t, ScalarTransfer::max_inputs> values{};
   unsigned missing = ScalarTransfer::max_inputs;
+  if (inputs.count == 2 && ScalarTransfer::CancelsInputs(op))
+    return {0, Kind::kExact};
   for (unsigned j = 0; j < inputs.count; ++j) {
     const auto reg = inputs.inputs[j];
     if (reg == roles.zero) continue;
@@ -1897,7 +1904,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                           !flow.graph[point.target].operation ||
                           (point.target && !flow.graph[point.target].leader)))
       return {};
-    has_constant |= op.op == Op::kConstant;
+    has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
     if (op.op == Op::kTailCall) {
       if (!pure || tail == tails.end() || tail->site != i || op.relocated_call ||
           op.register_target) {
@@ -2011,10 +2018,16 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   // inside the proven scalar run, starting at its first private definition.
   std::size_t end = graph.size() - 1, first_local = end;
   bool has_constant = false;
+  const Operation* result_op = nullptr;
   auto bind_run = [&](bool pure_result) {
     const bool fold_result = pure_result && !demanded;
     Fact partial{0, Kind::kUnknown};
-    if (first_local == end) return;
+    if (first_local == end) {
+      // One live definition needs no local binding, but the same backward
+      // independence proof still allows a constant result.
+      if (fold_result) result.constant_result = ScalarTransfer::Evaluate(*result_op, 0, 0);
+      return;
+    }
     std::uint64_t value = 0;
     std::array<std::uint32_t, 32> current{};
     for (auto i = first_local; i < end; ++i) {
@@ -2041,7 +2054,6 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     }
   };
   bool pure = true, identity_result = false;
-  unsigned result_bits = 0;
   std::uint64_t demand = UINT64_MAX;
   ShiftCounts counts;
   for (auto i = graph.size() - 1; i-- > 0;) {
@@ -2073,8 +2085,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       plan[i].local = true;
     }
     if (inputs->reads_flags || op.dst != convention.result) pure = false;
-    has_constant |= op.op == Op::kConstant;
-    if (!result_bits) result_bits = op.bits;
+    has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
+    if (!result_op) result_op = &op;
     const auto output = demand;
     bool external = false;
     demand = 0;
@@ -2101,6 +2113,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     if (pure) counts.Resolve(op, output, demand, external, demanded);
   }
   demanded |= counts.pending;
+  const unsigned result_bits = result_op ? result_op->bits : 0;
   bind_run(pure && result_bits);
   // Preserve explicit pass-through evidence without inferring a return
   // value from a bare RET or from a discarded computation.

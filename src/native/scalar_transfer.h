@@ -129,13 +129,35 @@ struct ScalarTransfer {
     }
   }
 
+  // Only the two data operands cancel. Carry and conditional fallback
+  // still belong to the flag transfer. Equal unknown facts are not proof
+  // of identity: require the same register and the same transformation.
+  static bool CancelsInputs(const Operation& op) {
+    if (op.left != op.right || op.immediate || op.distance ||
+        op.left_stack || op.right_stack)
+      return false;
+    switch (op.op) {
+      case Op::kSub: {
+        const auto a = op.left_extension, b = op.right_extension;
+        if ((!a.width || a.width == op.bits) && (!b.width || b.width == op.bits))
+          return true;
+        return a.width == b.width && a.sign == b.sign;
+      }
+      case Op::kCompareSub:
+      case Op::kSubCarry:
+      case Op::kAndNot:
+        return !op.left_extension.width && !op.right_extension.width;
+      default: return false;
+    }
+  }
+
   // Inverse data dependencies for a demanded subset of the result.
   // Unknown transforms conservatively require every bit in the operand.
   static std::uint64_t RequiredBits(const Operation& op, unsigned index,
                                     std::uint64_t demand) {
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
     demand &= mask;
-    if (!demand) return 0;
+    if (!demand || CancelsInputs(op)) return 0;
     if (BitFieldTransfer(op.op)) {
       const auto [source, destination, width] = op.field;
       const auto field = UINT64_MAX >> (64 - width);

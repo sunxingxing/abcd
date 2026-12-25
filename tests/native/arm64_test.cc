@@ -3164,6 +3164,61 @@ void TestDecoder() {
       std::holds_alternative<native::Failure>(arm64::Baseline(0xd503201f, 2)));
 }
 
+void TestCancellingRegisterReads() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {4};
+  auto& p = flow.graph;
+  p.resize(6);
+  p[0].operation.emplace(Op::kConstant, 64, 3);
+  p[1].operation.emplace(Op::kWriteFlags, 64, 31, 3).flags = true;
+  p[3].operation.emplace(Op::kReadFlags, 64, 2);
+  p[4].operation.emplace(Op::kCall, 64, 0, 0).register_target = true;
+  p[5].operation.emplace(Op::kReturn, 64);
+  auto value = [&](unsigned reg) {
+    p[4].operation->left = reg;
+    return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, true})
+        .At(4, native::RegisterFacts::Purpose::kCallTarget);
+  };
+  for (unsigned bits : {32u, 64u}) {
+    auto& sub = p[2].operation.emplace(Op::kSub, bits, 0, 1, 1);
+    sub.flags = true;
+    CHECK(value(0) == 0 && value(2) == 0x60000000);
+    sub.right = 4;
+    CHECK(!value(0) && !value(2));
+    sub.right = 1;
+    sub.distance = 1;
+    CHECK(!value(0) && !value(2));
+    sub.distance = 0;
+    sub.right_extension = {16, true};
+    CHECK(!value(0) && !value(2));
+    sub.left_extension = {16, false};
+    CHECK(!value(0) && !value(2));
+    sub.left_extension = sub.right_extension;
+    CHECK(value(0) == 0 && value(2) == 0x60000000);
+    p[2].operation.emplace(Op::kAndNot, bits, 0, 1, 1).flags = true;
+    CHECK(value(0) == 0 && value(2) == 0x40000000);
+    for (std::uint64_t flags = 0; flags < 16; ++flags) {
+      p[0].operation->value = flags << 28;
+      p[2].operation.emplace(Op::kSubCarry, bits, 0, 1, 1).flags = true;
+      CHECK(value(0) == ((flags & 2) ? 0 : UINT64_MAX >> (64 - bits)));
+      CHECK(value(2) == ((flags & 2) ? 0x60000000u : 0x80000000u));
+      auto& compare = p[2].operation.emplace(Op::kCompareSub, bits, 31, 1, 1);
+      compare.flags = true;
+      compare.condition = 0;
+      compare.fallback_flags = 9;
+      CHECK(value(2) == ((flags & 4) ? 0x60000000u : 0x90000000u));
+    }
+    p[1].operation->left = 4;
+    CHECK(!value(2));
+    p[2].operation->fallback_flags = 6;
+    CHECK(value(2) == 0x60000000);
+    p[2].operation.emplace(Op::kSubCarry, bits, 0, 1, 1).flags = true;
+    CHECK(!value(0) && !value(2));
+    p[1].operation->left = 3;
+  }
+}
+
 void TestFlagEncodings() {
   for (unsigned reg = 0; reg < 32; ++reg) {
     const auto read =
@@ -3647,6 +3702,7 @@ int main(int argc, char** argv) {
   TestScalarIdentityWrites();
   TestDiscardedResults();
   TestDecoder();
+  TestCancellingRegisterReads();
   TestFlagEncodings();
   TestRanges();
   TestCallIndex();
