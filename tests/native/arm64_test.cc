@@ -32,6 +32,17 @@ void TestLinkAuthentication() {
   const auto base = *arm64::SelectDecoder("arm64+pauth");
   const auto extended = *arm64::SelectDecoder("arm64+pauth-lr");
   for (unsigned b = 0; b < 2; ++b) {
+    const auto eret = 0xd69f0bffu | (b << 10);
+    CHECK(std::get<native::Failure>(arm64::Baseline(eret, 0)).reason == "requires_pauth");
+    const auto transfer = std::get<native::Operation>(base(eret, 0));
+    CHECK(transfer.op == Op::kExceptionReturn && transfer.right_stack);
+    CHECK(transfer.pointer_action == (b ? native::PointerAction::kAuthenticateCodeB
+                                        : native::PointerAction::kAuthenticateCodeA));
+    CHECK(native::LocalPath(transfer.op) == ir::NormalPath::kTerminal);
+    const auto effects = native::ProjectEffects(transfer);
+    CHECK(effects.abrupt == ir::Completion::kMayFault && effects.Normal().other);
+    for (unsigned bit = 0; bit < 10; ++bit)
+      CHECK(std::holds_alternative<native::Failure>(base(eret ^ (1u << bit), 0)));
     for (auto word : {0xd503233fu | (b << 6), 0xd50323bfu | (b << 6),
                       0xd65f0bffu | (b << 10)}) {
       CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_pauth");

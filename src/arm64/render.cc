@@ -1675,6 +1675,12 @@ native::Result Render(const native::StructuredFunction& function) {
            "  throw;\n");
       continue;
     }
+    if (o.op == Op::kExceptionReturn) {
+      emit(o.pointer_action == native::PointerAction::kAuthenticateCodeB
+               ? "  return s.exception_return_authenticated_b(s.sp);\n"
+               : "  return s.exception_return_authenticated_a(s.sp);\n");
+      continue;
+    }
     if (native::SynchronousTrap(o.op)) {
       const auto callback = o.op == Op::kSoftwareBreakpoint
                                 ? "software_breakpoint"

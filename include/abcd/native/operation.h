@@ -135,6 +135,7 @@ enum class Op {
   kTailCall,
   // Verified non-returning unwind transfer. value holds its physical link.
   kResume,
+  kExceptionReturn,
   kUndefinedInstruction,
   kSoftwareBreakpoint,
   // Region-entry predicate over the runtime landing address. No instruction
@@ -573,6 +574,7 @@ constexpr ir::NormalPath LocalPath(Op op) {
   switch (op) {
     case Op::kReturn:
     case Op::kTailCall:
+    case Op::kExceptionReturn:
     case Op::kResume:
       return ir::NormalPath::kTerminal;
     case Op::kBranch:
@@ -602,6 +604,7 @@ struct NativePhase {
   // Tail calls and resume are terminal transfers with non-local effects.
   bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
+    if (op.op == Op::kExceptionReturn) return ir::Completion::kMayFault;
     if (SynchronousTrap(op.op)) return ir::Completion::kAlwaysFault;
     // Key access can trap independently of whether authentication succeeds.
     if (op.AccessesMemory() || op.TransformsLink() || op.UsesPointerKey())
@@ -682,6 +685,7 @@ struct NativePhase {
     } else {
       phase.other = op.Bulk() ||
                     (!abrupt && (LocalControl() || op.ExecutionHint() ||
+                                 op.op == Op::kExceptionReturn ||
                                  op.op == Op::kPointerTransform ||
                                  op.op == Op::kTaggedOffset || op.flags ||
                                  op.op == Op::kReadFlags));
