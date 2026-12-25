@@ -366,10 +366,58 @@ FLOAT8_PRODUCTS = {"FEAT_FP8DOT2", "FEAT_FP8DOT4", "FEAT_FP8FMA",
                    "FEAT_F8F16MM", "FEAT_F8F32MM"}
 
 
-def link_probes(rows, patterns, directory):
+def encoding_index(patterns):
     by_mask = defaultdict(lambda: defaultdict(list))
     for name, (mask, value, _) in patterns.items():
         by_mask[mask][value].append(name)
+
+    def lookup(word):
+        candidates = [name for mask, values in by_mask.items()
+                      for name in values.get(word & mask, ())
+                      if not any(word & excluded == bits
+                                 for excluded, bits in patterns[name][2])]
+        # Arm's HINT page covers the entire allocation space. Only
+        # discard that fallback for a uniquely allocated hint.
+        if len(candidates) == 2 and "HINT_HM_hints" in candidates and all(
+                key.endswith("_hints") for key in candidates):
+            candidates.remove("HINT_HM_hints")
+        return candidates
+    return lookup
+
+
+def check_scalar_access(rows, evidence, lookup, words):
+    families = {"ldst_regoff", "ldst_immpre", "ldst_immpost", "ldst_pos",
+                "ldst_unscaled", "ldapstl_unscaled", "ldstpair_off", "ldstpair_pre",
+                "ldstpair_post", "ldstnapair_offs", "ldstexclp", "ldstexclr",
+                "ldstord", "memop", "loadlit"}
+    gates = {"FEAT_LRCPC", "FEAT_LRCPC2", "FEAT_LOR"}
+    expected = {name for name,row in rows.items()
+                if row["group"]=="general" and name.startswith(("LD","ST"))
+                and (row["features"]=="unspecified" or row["features"] in gates)
+                and name.split("_",2)[-1] in families}
+    seen = set()
+    for word in words:
+        matches = lookup(word)
+        require(0 <= word < 2**32 and len(matches)==1, ("scalar effect",word,matches))
+        name = matches[0]
+        require(name in expected and name not in seen, ("unexpected scalar effect",name))
+        row = rows[name]
+        literal = name.endswith("_loadlit")
+        test = "native_call_execution_test" if literal else "native_memory_execution_test"
+        require(any(p["test"]==test and p["oracle"]=="qemu" and p["executions"]>0
+                    for p in row.get("probes",[])), ("missing scalar execution",name))
+        seen.add(name)
+        evidence[name]["effects"] = "native_arm64_test"
+        # Literal loads have signed offset boundary checks only.
+        if not literal:
+            evidence[name]["negative"] = "native_arm64_test"
+        if row["features"] in gates:
+            evidence[name]["feature_gate"] = "native_arm64_test"
+    require(seen==expected, ("missing scalar effects",sorted(expected-seen)))
+
+
+def link_probes(rows, patterns, directory, *, scalar_words=None):
+    lookup = encoding_index(patterns)
     evidence = {name: dict(stages) for name, stages in EVIDENCE.items()}
     unmatched = []
     for obj, test in PROBES.items():
@@ -404,15 +452,7 @@ def link_probes(rows, patterns, directory):
             require(case["oracle"] in allowed, case)
             require(case["probe"] not in seen, case)
             seen.add(case["probe"])
-            candidates = [name for mask, values in by_mask.items()
-                          for name in values.get(word & mask, ())
-                          if not any(word & excluded == bits
-                                     for excluded, bits in patterns[name][2])]
-            # Arm's HINT page covers the entire allocation space. Only
-            # discard that fallback for a uniquely allocated hint.
-            if len(candidates) == 2 and "HINT_HM_hints" in candidates and all(
-                    key.endswith("_hints") for key in candidates):
-                candidates.remove("HINT_HM_hints")
+            candidates = lookup(word)
             if len(candidates) != 1:
                 unmatched.append(dict(case, test=test, candidates=candidates))
                 continue
@@ -585,6 +625,8 @@ def link_probes(rows, patterns, directory):
             if case["disabled"]:
                 require(case["disabled"].startswith("requires_"), case)
                 stages.setdefault("feature_gate", test)
+    if scalar_words is not None:
+        check_scalar_access(rows, evidence, lookup, scalar_words)
     return evidence, unmatched
 
 
@@ -1520,7 +1562,9 @@ if __name__ == "__main__":
     if args.build:
         with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
             passed = measure(args.build, Path(tmp) / "results.xml")
-            evidence, unmatched = link_probes(rows, patterns, Path(tmp))
+            scalar_words = (Path(tmp)/"scalar_access.txt").read_text().splitlines()
+            evidence, unmatched = link_probes(rows, patterns, Path(tmp),
+                                               scalar_words=map(int,scalar_words))
             check_vector_transfers(rows)
             check_mixed_conversions(rows)
             check_authenticated_branches(rows)
