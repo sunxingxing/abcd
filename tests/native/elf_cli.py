@@ -992,9 +992,41 @@ def compare_integer_execution():
         "bfxil x0,x0,#1,#8": ([(0,64)],64),
         "bfxil w0,w0,#0,#8": ([(0,32)],32),
         "bfi x0,xzr,#7,#8": ([(0,64)],64),
+        # Counts fit in a bounded result. CLZ includes the word width,
+        # whereas CLS excludes the sign bit even for all-zero input.
+        "clz x0,x9\nlsr x0,x0,#7": ([],64),
+        "clz x0,x1\nlsr x0,x0,#6": ([(1,64)],64),
+        "cls x0,x9\nlsr x0,x0,#6": ([],64),
+        "cls x0,x1\nlsr x0,x0,#5": ([(1,64)],64),
+        "clz w0,w9\nlsr w0,w0,#6": ([],32),
+        "clz w0,w1\nlsr w0,w0,#5": ([(1,32)],32),
+        "cls w0,w9\nlsr w0,w0,#5": ([],32),
+        "clz x0,x9\ntbz x0,#7,1f\nmov w0,#1\nret\n1: mov w0,#2": ([],32),
+        "clz x0,x1\ntbz x0,#6,1f\nmov w0,#1\nret\n1: mov w0,#2": ([(1,64)],32),
+        "cbz w1,1f\nclz x0,x0\nb 2f\n1: cls x0,x0\n2: lsr x0,x0,#7": ([(1,32)],64),
+        "cbz w1,1f\nclz x0,x0\nb 2f\n1: cls x0,x0\n2: lsr x0,x0,#6": ([(0,64),(1,32)],64),
+        "ubfx x0,x9,#16,#8\nlsrv x0,x0,x1\nlsr x0,x0,#8": ([(1,32)],64),
+        "ubfx x0,x9,#16,#8\nasrv x0,x0,x1\nlsr x0,x0,#8": ([(1,32)],64),
+        "ubfx x0,x0,#16,#8\nrorv x0,x0,x1\nlsr x0,x0,#8": ([(0,32),(1,32)],64),
+        "ubfx x0,x0,#16,#8\nlsrv x0,x0,x1\nlsr x0,x0,#7": ([(0,32),(1,32)],64),
+        "sbfx x0,x0,#32,#8\nasrv x0,x0,x1\nlsr x0,x0,#63": ([(0,64),(1,32)],64),
     })
     forms.extend(["subs x0,x1,x1", "ands w0,wzr,w1,lsr #7", "bics x0,x1,x1",
                   "subs x0,x1,x1,sxtx", "bfxil x0,x0,#0,#8"])
+    # Constant returns use the same logical operands as the local bindings,
+    # including read-modify-write, implicit zeros and the third accumulator.
+    constants = {
+        "clz x0,x9\nlsr x0,x0,#7": "0ull",
+        "cls w0,w9\nlsr w0,w0,#5": "0u",
+        "mov x0,#3\nmadd x0,x0,x0,x0": "12ull",
+        "mov w0,#1\nmovk w0,#2,lsl #16": "131073u",
+        "mov x0,#-1\nbfi x0,xzr,#0,#8": "18446744073709551360ull",
+        "mov x0,#-1\nadd w0,w0,#2": "1u",
+        "mov x0,#5\nextr x0,x9,x0,#0": "5ull",
+        "mov x0,#3\nmsub x0,x0,x0,xzr": "18446744073709551607ull",
+    }
+    for body,value in constants.items():
+        widths[body] = ([],64 if value.endswith("ull") else 32)
     first_layout = len(forms)
     forms.extend(body for body,_,_ in layouts)
     forms.extend(widths)
@@ -1021,6 +1053,20 @@ def compare_integer_execution():
         forms.extend([f"smin {reg}0,{reg}1,{reg}zr",f"smax {reg}0,{reg}1,{reg}zr"])
     forms.extend(body for body in folded_cssc if body not in forms)
     widths.update(folded_cssc)
+    bounded = {
+        "cnt x0,x9\nand x0,x0,#128": ([],64),
+        "cnt x0,x1\nand x0,x0,#64": ([(1,64)],64),
+        "ctz x0,x9\nlsr x0,x0,#7": ([],64),
+        "ctz x0,x1\nlsr x0,x0,#6": ([(1,64)],64),
+        "umin x0,x9,#128\nlsr x0,x0,#8": ([],64),
+        "umin x0,x1,#128\nand x0,x0,#1": ([(1,64)],64),
+        "umin x0,x1,#128\nlsr x0,x0,#7": ([(1,64)],64),
+        "smin x0,x1,#127\nlsr x0,x0,#8": ([(1,64)],64),
+        "abs x0,x1\nand x0,x0,#1": ([(1,32)],64),
+        "abs x0,x1\nand x0,x0,#2": ([(1,64)],64),
+    }
+    forms.extend(bounded)
+    widths.update(bounded)
     flag_start = len(forms)
     forms.extend(["cfinv", "cfinv\nadc x0,x0,x1", "setf8 w0", "setf16 w1",
                   "setf8 wzr", "setf16 wzr", "rmif xzr,#63,#15",
@@ -1065,6 +1111,13 @@ def compare_integer_execution():
     for tag in range(16):
         forms.append(f"movz x0,#{(0xf0 | tag) << 8},lsl #48\ngmi x0,x0,x1")
     forms.append("gmi x0,x0,x1\nand x0,x0,#0xffff")
+    masks = {
+        "gmi x0,x9,x1\nlsr x0,x0,#16": ([(1,64)],64),
+        "gmi x0,x0,x1\nlsr x0,x0,#15": ([(0,64),(1,64)],64),
+        "gmi x0,x0,x0\nlsr x0,x0,#16": ([(0,64)],64),
+    }
+    forms.extend(masks)
+    widths.update(masks)
     # Hold both low halves fixed while independently changing each high
     # half, including a carry across bit 31 and a masked shift distance.
     data.extend((a | 0xffffffff, b | 33)
@@ -1137,6 +1190,9 @@ def compare_integer_execution():
         assert "scalar_projection" not in rows[forms.index(body)]
     for body in visible_flags + ["mov w1,w1\nmov w0,#7", "mov x1,x1", "nop", "eor xzr,x0,x1"]:
         assert "scalar_projection" not in rows[forms.index(body)]
+    for body,value in constants.items():
+        source = (root/"integer-output"/rows[forms.index(body)]["source"]).read_text()
+        assert f"return {value};" in source and "value1" not in source, (body,source)
     for body in folded_cssc:
         source = (root/"integer-output"/rows[forms.index(body)]["source"]).read_text()
         assert "_max(" not in source and "_min(" not in source, (body,source)

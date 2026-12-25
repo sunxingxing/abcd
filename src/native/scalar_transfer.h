@@ -148,7 +148,28 @@ struct ScalarTransfer {
     switch (op.op) {
       case Op::kSetIndexedBit:
         if (index) return demand;
+        // Only positions representable by the index can observe it.
+        if (std::countr_zero(demand) >= (1 << op.field.width)) return 0;
         return ((std::uint64_t{1} << op.field.width) - 1) << op.field.source;
+      case Op::kCountLeadingSign:
+        // The sign bit itself is not counted.
+        return (demand & (op.bits - 1)) ? mask : 0;
+      case Op::kClz:
+      case Op::kCtz:
+      case Op::kPopcount:
+        // The endpoint (all zero or all one) needs one extra result bit.
+        return (demand & (2 * op.bits - 1)) ? mask : 0;
+      case Op::kMinUnsigned: {
+        // A bound is not a bit mask. The lowest demanded bit determines
+        // the smallest unsigned result observable through that mask.
+        const auto lowest = demand & (std::uint64_t{0} - demand);
+        return op.immediate && lowest > op.value ? 0 : mask;
+      }
+      case Op::kAbs:
+        // Modular negation preserves parity. Other bits also need the sign.
+        if (demand == 1) return 1;
+        return (UINT64_MAX >> std::countl_zero(demand)) |
+               (std::uint64_t{1} << (op.bits - 1));
       case Op::kInsert:
         return demand & ~(std::uint64_t{0xffff} << op.distance);
       case Op::kExtractPair:
@@ -170,7 +191,11 @@ struct ScalarTransfer {
       case Op::kAsr:
       case Op::kRor:
         if (index) return op.bits - 1;
-        if (op.op != Op::kLsl) return mask;
+        if (op.op == Op::kRor) return mask;
+        // Right shifts can only draw from the lowest observed position
+        // upwards, including the sign bit for arithmetic fill.
+        if (op.op != Op::kLsl)
+          return mask & (UINT64_MAX << std::countr_zero(demand));
         [[fallthrough]];
       case Op::kMultiplyAdd:
       case Op::kMultiplySub:

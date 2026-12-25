@@ -1712,16 +1712,26 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   // Every effect boundary observes the complete register file. Bind only
   // inside the proven scalar run, starting at its first private definition.
   std::size_t end = graph.size() - 1, first_local = end;
-  auto bind_run = [&] {
+  auto bind_run = [&](bool fold_result) {
     if (first_local == end) return;
+    std::uint64_t value = 0;
     std::array<std::uint32_t, 32> current{};
     for (auto i = first_local; i < end; ++i) {
       const auto& op = *graph[i].operation;
       if (op.op == Op::kNop || plan[i].dead) continue;
-      BindInputs(plan[i], *Describe(op, roles),
-                 [&](unsigned reg) { return current[reg]; });
+      const auto inputs = *Describe(op, roles);
+      BindInputs(plan[i], inputs, [&](unsigned reg) { return current[reg]; });
       current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
+      if (fold_result) {
+        // The backward proof excludes all external inputs. Evaluate one
+        // representative execution while binding the same logical operands.
+        auto operand = [&](unsigned j) -> std::uint64_t {
+          return j < inputs.count && inputs.inputs[j] == convention.result ? value : 0;
+        };
+        value = ScalarTransfer::Evaluate(op, operand(0), operand(1), operand(2));
+      }
     }
+    if (fold_result) result.constant_result = value;
   };
   bool pure = true, identity_result = false;
   unsigned result_bits = 0;
@@ -1736,7 +1746,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     const auto inputs = LocalInputs(op, roles);
     if (!inputs) {
       if (Branch(op.op) || op.op == Op::kReturn) return {};
-      bind_run();
+      bind_run(false);
       first_local = end = i;
       overwritten = read = demanded = wide = 0;
       pure = false;
@@ -1774,7 +1784,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (required > UINT32_MAX) wide |= source;
     }
   }
-  bind_run();
+  bind_run(pure && result_bits && !demanded);
   // Preserve explicit pass-through evidence without inferring a return
   // value from a bare RET or from a discarded computation.
   if (pure && !result_bits && identity_result && convention.result < roles.size) {

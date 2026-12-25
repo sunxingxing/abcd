@@ -1601,6 +1601,11 @@ native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
   const auto& layout = plan.points;
+  if (const auto value = plan.scalars.constant_result) {
+    const auto& scalar = plan.scalars.interface_facts;
+    return Source{"  return " + Constant(*value, scalar.result_bits) + ";\n",
+                  count, 0, scalar};
+  }
   string body;
   std::size_t indent = 0;
   auto emit = [&](std::string_view lines) {
