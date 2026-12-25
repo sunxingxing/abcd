@@ -1005,17 +1005,36 @@ def compare_integer_execution():
         "clz x0,x1\ntbz x0,#6,1f\nmov w0,#1\nret\n1: mov w0,#2": ([(1,64)],32),
         "cbz w1,1f\nclz x0,x0\nb 2f\n1: cls x0,x0\n2: lsr x0,x0,#7": ([(1,32)],64),
         "cbz w1,1f\nclz x0,x0\nb 2f\n1: cls x0,x0\n2: lsr x0,x0,#6": ([(0,64),(1,32)],64),
-        "ubfx x0,x9,#16,#8\nlsrv x0,x0,x1\nlsr x0,x0,#8": ([(1,32)],64),
-        "ubfx x0,x9,#16,#8\nasrv x0,x0,x1\nlsr x0,x0,#8": ([(1,32)],64),
+        "ubfx x0,x9,#16,#8\nlsrv x0,x0,x1\nlsr x0,x0,#8": ([],64),
+        "ubfx x0,x9,#16,#8\nasrv x0,x0,x1\nlsr x0,x0,#8": ([],64),
         "ubfx x0,x0,#16,#8\nrorv x0,x0,x1\nlsr x0,x0,#8": ([(0,32),(1,32)],64),
         "ubfx x0,x0,#16,#8\nlsrv x0,x0,x1\nlsr x0,x0,#7": ([(0,32),(1,32)],64),
         "sbfx x0,x0,#32,#8\nasrv x0,x0,x1\nlsr x0,x0,#63": ([(0,64),(1,32)],64),
     })
     forms.extend(["subs x0,x1,x1", "ands w0,wzr,w1,lsr #7", "bics x0,x1,x1",
                   "subs x0,x1,x1,sxtx", "bfxil x0,x0,#0,#8"])
+    # Variable shift counts are conditional on a possible data bit. The
+    # same count can also be observed independently on another path.
+    widths.update({
+        "ubfx x0,x1,#16,#8\nlsrv x0,x0,x9\nlsr x0,x0,#8": ([],64),
+        "and x0,x1,#255\nlsrv x0,x0,x9\nlsrv x0,x0,x1\nlsr x0,x0,#8": ([],64),
+        "lsl w0,w0,#16\nlslv w0,w0,w9\nand w0,w0,#65535": ([],32),
+        "lsl w0,w0,#15\nlslv w0,w0,w1\nand w0,w0,#65535": ([(0,32),(1,32)],32),
+        "mov x0,#256\nlsrv x0,x0,x1\nlsr x0,x0,#8": ([(1,32)],64),
+        "mov x0,#1\nlslv x0,x0,x1": ([(1,32)],64),
+        "mov x0,#0\nrorv x0,x0,x9": ([],64),
+        "orr x0,x0,#256\nlsrv x0,x0,x1\nlsr x0,x0,#8": ([(0,64),(1,32)],64),
+        "and x0,x0,#255\norr x0,x0,#256\nlsrv x0,x0,x1\nlsr x0,x0,#8": ([(1,32)],64),
+        "and x0,x0,#255\nasrv x0,x0,x1\nlsr x0,x0,#8\nadd x0,x0,x1": ([(1,64)],64),
+        "cbz w1,1f\nubfx x0,x0,#16,#8\nlsrv x0,x0,x9\nlsr x0,x0,#8\nret\n1: mov x0,#2": ([(1,32)],64),
+        "cbz w0,1f\nmov x0,#0\nb 2f\n1: mov x0,#1\n2: lslv x0,x0,x1": ([(0,32),(1,32)],64),
+        "cbz w0,1f\nmov x0,#0\nlslv x0,x0,x1\nret\n1: mov x0,x1": ([(0,32),(1,64)],64),
+    })
     # Constant returns use the same logical operands as the local bindings,
     # including read-modify-write, implicit zeros and the third accumulator.
     constants = {
+        "and x0,x1,#255\nlsrv x0,x0,x9\nlsrv x0,x0,x1\nlsr x0,x0,#8": "0ull",
+        "lsl w0,w0,#16\nlslv w0,w0,w9\nand w0,w0,#65535": "0u",
         "clz x0,x9\nlsr x0,x0,#7": "0ull",
         "cls w0,w9\nlsr w0,w0,#5": "0u",
         "mov x0,#3\nmadd x0,x0,x0,x0": "12ull",
