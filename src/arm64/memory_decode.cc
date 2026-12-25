@@ -21,6 +21,10 @@ enum class MemoryForm {
   kCompare,
   kAtomic,
   kAtomicPair,
+  kCheckedCompare,
+  kCheckedComparePair,
+  kCheckedUpdate,
+  kCheckedUpdatePair,
   kFloatingAtomic,
   kUnprivilegedAtomic,
   kAcquireRcpc,
@@ -46,6 +50,15 @@ constexpr Encoding<MemoryForm> kMemoryPatterns[]{
     {0xbfa07c00, 0x89007c00, MemoryForm::kExclusive},
     {0xffa07c00, 0x49807c00, MemoryForm::kComparePair},
     {0xffa07c00, 0xc9807c00, MemoryForm::kCompare},
+    // Read-check-write uses bit 30 for soft checks, not operand size.
+    {0xbf20fc00, 0x19200800, MemoryForm::kCheckedCompare},
+    {0xbf20fc00, 0x19200c00, MemoryForm::kCheckedComparePair},
+    {0xbf20fc00, 0x38209000, MemoryForm::kCheckedUpdate},
+    {0xbf20fc00, 0x3820a000, MemoryForm::kCheckedUpdate},
+    {0xbf20fc00, 0x3820b000, MemoryForm::kCheckedUpdate},
+    {0xbf20fc00, 0x19209000, MemoryForm::kCheckedUpdatePair},
+    {0xbf20fc00, 0x1920a000, MemoryForm::kCheckedUpdatePair},
+    {0xbf20fc00, 0x1920b000, MemoryForm::kCheckedUpdatePair},
     // Only add, clear, set and exchange have unprivileged forms.
     {0xbf20fc00, 0x19200400, MemoryForm::kUnprivilegedAtomic},
     {0xbf20fc00, 0x19201400, MemoryForm::kUnprivilegedAtomic},
@@ -314,20 +327,38 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       op.memory.order = AtomicOrder(w & (1u << 23), w & (1u << 22));
       return op;
     }
+    case MemoryForm::kCheckedCompare:
+    case MemoryForm::kCheckedComparePair:
+    case MemoryForm::kCheckedUpdate:
+    case MemoryForm::kCheckedUpdatePair:
     case MemoryForm::kComparePair:
     case MemoryForm::kCompare:
     case MemoryForm::kUnprivilegedAtomic:
     case MemoryForm::kAtomicPair:
     case MemoryForm::kAtomic: {
-      const bool pair_exchange = form == MemoryForm::kComparePair;
-      const bool compare_exchange = pair_exchange || form == MemoryForm::kCompare;
-      const bool in_place_pair = form == MemoryForm::kAtomicPair;
+      const bool checked_pair = form == MemoryForm::kCheckedComparePair ||
+                                form == MemoryForm::kCheckedUpdatePair;
+      const bool checked = checked_pair || form == MemoryForm::kCheckedCompare ||
+                           form == MemoryForm::kCheckedUpdate;
+      const bool pair_exchange = form == MemoryForm::kComparePair ||
+                                 form == MemoryForm::kCheckedComparePair;
+      const bool compare_exchange = pair_exchange || form == MemoryForm::kCompare ||
+                                    form == MemoryForm::kCheckedCompare;
+      const bool in_place_pair = form == MemoryForm::kAtomicPair ||
+                                 form == MemoryForm::kCheckedUpdatePair;
       const auto action = (w >> 12) & 15;
-      if (in_place_pair && !features.lse128) return fail("requires_lse128");
+      if (form == MemoryForm::kAtomicPair && !features.lse128)
+        return fail("requires_lse128");
       const bool unprivileged = form == MemoryForm::kUnprivilegedAtomic ||
-                                (compare_exchange && (w & (1u << 24)));
+                                (!checked && compare_exchange && (w & (1u << 24)));
       op.memory.unprivileged_request = unprivileged;
-      if (unprivileged) {
+      if (checked) {
+        if (!features.translation_hardening) return fail("requires_the");
+        if (checked_pair && !features.descriptor128) return fail("requires_d128");
+        op.memory.write_check = (w & (1u << 30)) ? ir::WriteCheck::kSoftRestricted
+                                                 : ir::WriteCheck::kRestricted;
+        op.flags = true;
+      } else if (unprivileged) {
         if (!features.lsui) return fail("requires_lsui");
       } else if (!features.lse && !features.lse128) {
         return fail("requires_lse");
@@ -338,7 +369,9 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
           AtomicAction::kXor,         AtomicAction::kSet,
           AtomicAction::kSignedMax,   AtomicAction::kSignedMin,
           AtomicAction::kUnsignedMax, AtomicAction::kUnsignedMin,
-          AtomicAction::kExchange};
+          AtomicAction::kExchange,
+          // The checked forms allocate opcodes 9 through 11.
+          AtomicAction::kClear, AtomicAction::kExchange, AtomicAction::kSet};
       op.op = Op::kAtomic;
       op.dst = compare_exchange ? m : d;
       op.right = compare_exchange ? d : m;
@@ -358,12 +391,12 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
         op.memory.pair = true;
         op.memory.second = static_cast<std::uint8_t>(m + 1);
         op.extra = d + 1;
-        op.bits = (w & (1u << 30)) ? 64 : 32;
+        op.bits = checked || (w & (1u << 30)) ? 64 : 32;
         op.memory.bits = static_cast<std::uint8_t>(op.bits);
       } else {
-        const unsigned size = form == MemoryForm::kUnprivilegedAtomic
-                                  ? 2u + (w >> 30)
-                                  : w >> 30;
+        const unsigned size = checked ? 3u
+                              : form == MemoryForm::kUnprivilegedAtomic ? 2u + (w >> 30)
+                                                                        : w >> 30;
         op.bits = size == 3 ? 64 : 32;
         op.memory.bits = static_cast<std::uint8_t>(8u << size);
       }
@@ -371,9 +404,10 @@ native::Decoded DecodeMemoryGroup(std::uint32_t w, std::size_t pc,
       op.memory.action =
           compare_exchange ? AtomicAction::kCompareExchange : actions[action];
       // CAS returns through Rs, while other operations return through Rt.
+      const bool legacy_cas = compare_exchange && !checked;
       const bool acquire = op.dst != kRegisters.zero &&
-                           (w & (1u << (compare_exchange ? 22 : 23)));
-      const bool release = w & (1u << (compare_exchange ? 15 : 22));
+                           (w & (1u << (legacy_cas ? 22 : 23)));
+      const bool release = w & (1u << (legacy_cas ? 15 : 22));
       op.memory.order = AtomicOrder(acquire, release);
       return op;
     }

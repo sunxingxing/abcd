@@ -283,6 +283,17 @@ class Coverage(unittest.TestCase):
                 with patch.dict(cases[-1], change), self.assertRaises(ValueError):
                     matrix.check_packed_lookup(rows)
 
+    def test_checked_atomic_probes(self):
+        rows = {i: dict(features="FEAT_THE" if i < 32 else "FEAT_D128 && FEAT_THE",
+                        probes=[dict(test="native_memory_execution_test", oracle="callback",
+                                     disabled="requires_the", byte_order=b, word=i, executions=2)
+                                for b in ("le","be")]) for i in range(64)}
+        matrix.check_checked_atomics(rows)
+        for diff in (dict(byte_order="le"), dict(disabled=None), dict(word=0),
+                     dict(oracle="qemu"), dict(executions=1)):
+            with patch.dict(rows[63]["probes"][1], diff), self.assertRaises(ValueError):
+                matrix.check_checked_atomics(rows)
+
     def test_bulk_stage_evidence(self):
         rows = {i: dict(features="FEAT_MOPS" if i < 108 else "FEAT_MOPS && FEAT_MTE",
                         probes=[dict(test="native_memory_execution_test", oracle="callback",

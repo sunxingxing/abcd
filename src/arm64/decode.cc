@@ -746,7 +746,9 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
     kMemoryTagging = 1ull << 33,
     kSha3 = 1ull << 34,
     kLscp = 1ull << 35,
-    kMops = 1ull << 36
+    kMops = 1ull << 36,
+    kTranslationHardening = 1ull << 37,
+    kDescriptor128 = 1ull << 38
   };
   struct Extension {
     std::string_view name;
@@ -788,6 +790,8 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
                                       {"sha3", kSha3},
                                       {"lscp", kLscp},
                                       {"mops", kMops},
+                                      {"the", kTranslationHardening},
+                                      {"d128", kDescriptor128},
                                       {"pcdphint", kPrefetchIntentRead}};
   std::uint64_t mask = 0;
   while (!profile.empty()) {
@@ -841,7 +845,9 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
              .memory_tagging = bool(bits & kMemoryTagging),
              .sha3 = bool(bits & kSha3),
              .lscp = bool(bits & kLscp),
-             .mops = bool(bits & kMops)},
+             .mops = bool(bits & kMops),
+             .translation_hardening = bool(bits & kTranslationHardening),
+             .descriptor128 = bool(bits & kDescriptor128)},
             true);
       },
       mask};
