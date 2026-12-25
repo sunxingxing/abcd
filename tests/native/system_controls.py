@@ -95,7 +95,13 @@ struct RegisterState {
     cli.call("ccache",compiler,"-std=c++20","-c","controls.cc","-o","control_host.o")
     cli.call(compiler,"control_host.o","-o","control_host")
     cli.call("./control_host")
-    exception_return.verify(compiler,rows[:1],plain=True)
+    exception_return.verify(compiler,rows[:1],plain=True,folder="controls-on")
+    sites = [(rows[i]["symbol"],cases[i][0]) for i in range(2)]
+    exception_return.check_user_faults("system_controls.o","le",sites,"system_return_fault")
+    cli.assemble("controls_be",program,big=True)
+    big = cli.export("controls_be.o","controls-be",profile=profile)
+    assert [r["symbol"] for r in big]==[r["symbol"] for r in rows]
+    exception_return.check_user_faults("controls_be.o","be",sites,"system_return_fault")
     if os.environ.get("ABCD_ARM64_EVIDENCE"):
         cli.write_evidence("plain_return","le",[
             dict(word=cases[0][0],probe=rows[0]["symbol"],byte_order="le",
