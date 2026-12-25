@@ -475,10 +475,22 @@ class Coverage(unittest.TestCase):
                                            disabled="requires_pauth_lr" if link else "requires_pauth",
                                            word=(i<<21)|(m<<16)|(n<<5)|d, executions=2)
                                       for d,n,m in fields])
+            if not link:
+                for d,n,m in fields:
+                    if d or (name.startswith("AUT") and not n):
+                        continue
+                    rows[name]["probes"].append(dict(
+                        test="native_call_execution_test",oracle="qemu",byte_order="le",
+                        scope="same_process_registers",disabled=None,executions=32,
+                        word=(i<<21)|(m<<16)|(n<<5)|d))
         matrix.check_pointer_registers(rows)
         probes = rows["PACIA_64P_dp_1src"]["probes"]
-        for diff in (dict(disabled=None), dict(oracle="qemu"), dict(word=probes[0]["word"])):
-            with patch.dict(probes[-1], diff), self.assertRaises(ValueError):
+        for diff in (dict(disabled=None),dict(oracle="qemu"),dict(word=probes[0]["word"])):
+            with patch.dict(probes[1],diff), self.assertRaises(ValueError):
+                matrix.check_pointer_registers(rows)
+        for diff in (dict(scope="host_callback"),dict(executions=1),dict(byte_order="be"),
+                     dict(word=probes[-2]["word"]),dict(disabled="requires_pauth")):
+            with patch.dict(probes[-1],diff), self.assertRaises(ValueError):
                 matrix.check_pointer_registers(rows)
         probes.pop()
         with self.assertRaises(ValueError):

@@ -6,6 +6,7 @@ import struct
 import subprocess
 
 import elf_cli as cli
+import pointer_guest
 
 
 def forms():
@@ -135,4 +136,5 @@ struct RegisterState {
     cli.call("ccache",compiler,"-std=c++20","-c","pointer.cc","-o","pointer_host.o")
     cli.call(compiler,"pointer_host.o","-o","pointer_host")
     cli.call("./pointer_host")
+    pointer_guest.verify(cases,rows)
     cli.record_differential("pointer.o", rows, off, 2, oracle="callback")

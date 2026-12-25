@@ -121,6 +121,7 @@ PROBES = {
     "calls2.le": "native_call_execution_test",
     "pc.le": "native_call_execution_test",
     "pointer.o.le": "native_call_execution_test",
+    "pointer_guest.le": "native_call_execution_test",
     "stack_link.o.le": "native_call_execution_test",
     "site_link.o.le": "native_call_execution_test",
     "branch_auth.o.le": "native_call_execution_test",
@@ -382,7 +383,11 @@ def link_probes(rows, patterns, directory):
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if obj in ("tag_mapping.le", "tag_mapping.be"):
+            if obj == "pointer_guest.le":
+                require(rows[name]["features"] == "FEAT_PAuth" and case["oracle"] == "qemu"
+                        and name.endswith(("_dp_1src","_dp_2src")), (name,case))
+                case["scope"] = "same_process_registers"
+            elif obj in ("tag_mapping.le", "tag_mapping.be"):
                 require(rows[name]["features"] == "FEAT_MTE" and case["oracle"] == "qemu",
                         (name,case))
                 case["scope"] = "user_allocation_tags_data_registers"
@@ -690,8 +695,23 @@ def check_pointer_registers(rows):
         probes = row.get("probes", [])
         gate = "requires_pauth_lr" if link else "requires_pauth"
         inputs = set()
+        observable = set()
+        executed = set()
         for probe in probes:
             word = probe["word"]
+            if probe["oracle"] == "qemu":
+                require(not link and probe["test"] == "native_call_execution_test"
+                        and probe.get("scope") == "same_process_registers"
+                        and probe["executions"] == 32 and probe["byte_order"] == "le"
+                        and probe["disabled"] is None and word not in executed,
+                        ("pointer execution",name,probe))
+                executed.add(word)
+                continue
+            # Only inputs with a visible result and an independent
+            # modifier can be compared for successful authentication.
+            if not link and (word & 31) == 0 and not (
+                    name.startswith("AUT") and ((word >> 5) & 31) == 0):
+                observable.add(word)
             require(probe["test"] == "native_call_execution_test" and
                     probe["oracle"] == "callback" and probe["executions"] == 2 and
                     probe["disabled"] == gate and word not in words, ("pointer probe", name, probe))
@@ -708,6 +728,7 @@ def check_pointer_registers(rows):
         else:
             expected = {(0,1,1),(0,0,1),(0,31,1)}
         require(inputs == expected, ("pointer operands", name, inputs))
+        require(executed == observable, ("pointer execution words",name,executed,observable))
     require(counts == {"FEAT_PAuth":19, "FEAT_PAuth_LR":4}, ("pointer inventory", counts))
 
 
