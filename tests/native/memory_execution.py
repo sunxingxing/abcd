@@ -18,6 +18,7 @@ import checked_execution
 import floating_atomics
 import unprivileged_transfers
 import ordered_transfers
+import prefetch_execution
 
 
 def rcpc3():
@@ -171,6 +172,7 @@ ret"""
     cli.assemble("prefetch", cli.function("hints", body))
     host = r"""
 #include <cstdio>
+#include "abcd/arm64/prefetch.h"
 using u64 = unsigned long long;
 struct RegisterState {
     u64 x1=4096, x2=0x12345678fffffffeull, sp=8192;
@@ -178,8 +180,9 @@ struct RegisterState {
     void prefetch(u64 address,unsigned code) {
         std::printf("%llu %u\n",address,code);
     }
-    void range_prefetch(u64 address,u64 metadata,unsigned code) {
-        std::printf("%llu %llu %u\n",address,metadata,code);
+    void range_prefetch(u64 address,abcd::arm64::PrefetchRange range,unsigned code) {
+        std::printf("%llu %d %d %u %u %u\n",address,range.length,range.stride,
+                    range.count,range.reuse.value_or(0),code);
     }
 };
 """
@@ -195,11 +198,12 @@ struct RegisterState {
             text = (cli.root/directory/row["source"]).read_text()
             code = host + text + "\nint main(){RegisterState s;function_0(s);}\n"
             (cli.root/"hint.cc").write_text(code)
-            cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","hint.cc","-o","hint.o")
+            cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-I",
+                     str(Path(__file__).resolve().parents[2]/"include"),"-c","hint.cc","-o","hint.o")
             cli.call(sys.argv[2],"hint.o","-o","hint")
             expected = base + (["4104 24"] if intent else [])
             if ranges:
-                expected.append(f"4096 {metadata} 56")
+                expected.append("4096 -2 577881 58368 536870912 56")
             assert cli.call("./hint").splitlines() == expected, (profile, text)
 
 
@@ -1606,6 +1610,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
         prefetch()
+        prefetch_execution.verify(sys.argv[2])
         rcpc3()
         lscp()
         authenticated_loads.verify(sys.argv[2])

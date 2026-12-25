@@ -1148,8 +1148,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   if (op.Prefetch()) {
     const auto code = to_string(access.prefetch_code);
     if (op.op == Op::kRangePrefetch)
-      return "s.range_prefetch(" + base + ", " + Reg(op.right, 64) + ", " +
-             code + ");";
+      return "s.range_prefetch(" + base + ", abcd::arm64::DecodePrefetchRange(" +
+             Reg(op.right, 64) + "), " + code + ");";
     return "s.prefetch(" + adjusted + ", " + code + ");";
   }
   const auto memory = native::ProjectEffects(op).Normal().memory;
