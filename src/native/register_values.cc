@@ -308,6 +308,33 @@ ScalarTransfer PredicateInputs(const Operation& op) {
   }
 }
 
+// Keep syntactic uses for register binding. Only the scalar interface can
+// discard bits that have no influence on the decision or any successor.
+std::uint64_t PredicateBits(const Operation& op, const RegisterRoles& roles) {
+  const auto mask = UINT64_MAX >> (64 - op.bits);
+  if ((op.op == Op::kBitClear || op.op == Op::kBitSet) && op.value < 64)
+    return std::uint64_t{1} << op.value;
+  if (op.op != Op::kCompareBranch) return mask;
+  if (!op.immediate && op.left == op.right) return 0;
+  if (op.relation == IntegerRelation::kEqual ||
+      op.relation == IntegerRelation::kNotEqual)
+    return mask;
+
+  const auto sign = std::uint64_t{1} << (op.bits - 1);
+  if (!op.immediate && op.right != roles.zero) {
+    if (op.left == roles.zero && op.relation == IntegerRelation::kGreater)
+      return op.unsigned_integer ? 0 : sign;
+    return mask;
+  }
+  // x > k switches at k+1, while x < k and x >= k switch at k.
+  // Low bits below an aligned boundary cannot change the decision.
+  const auto bound = op.immediate ? op.value : 0;
+  if (bound >= sign) return mask;
+  const auto boundary = bound + (op.relation == IntegerRelation::kGreater);
+  if (!boundary) return op.unsigned_integer ? 0 : sign;
+  return mask & (UINT64_MAX << std::countr_zero(boundary));
+}
+
 // An expression may read the current flags at its original execution point
 // without exposing its destination. A register-only function signature, on
 // the other hand, cannot supply this implicit input.
@@ -1577,15 +1604,12 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
         before = {};
         before.counts = after.counts;
       }
+      const auto predicate = branch ? PredicateBits(op, roles) : 0;
       bool external = false;
       for (unsigned j = 0; j < inputs.count; ++j) {
         const auto reg = inputs.inputs[j];
         if (reg == roles.zero) continue;
-        auto bits = UINT64_MAX >> (64 - op.bits);
-        if (!branch)
-          bits = ScalarTransfer::RequiredBits(op, j, after.bits);
-        else if ((op.op == Op::kBitClear || op.op == Op::kBitSet) && op.value < 64)
-          bits = std::uint64_t{1} << op.value;
+        const auto bits = branch ? predicate : ScalarTransfer::RequiredBits(op, j, after.bits);
         if (reg == result) {
           before.read = true;
           before.bits |= bits;

@@ -1427,6 +1427,66 @@ void TestShiftCountMerge() {
   }
 }
 
+void TestScalarPredicateDemand() {
+  using Relation = native::IntegerRelation;
+  native::Flow flow;
+  flow.graph.resize(6);
+  flow.leaders = 3;
+  auto& p = flow.graph;
+  auto& mask = p[0].operation.emplace(Op::kAnd, 64, 0, 1);
+  mask.immediate = true;
+  auto& branch = p[1].operation.emplace(Op::kCompareBranch, 64, 0, 0, 0);
+  branch.immediate = true;
+  p[1].target = 4;
+  for (unsigned i : {2u, 4u}) {
+    p[i].leader = i / 2;
+    p[i].operation.emplace(Op::kConstant, 64, 0).value = i;
+    p[i + 1].operation.emplace(Op::kReturn, 64);
+  }
+  auto check = [&](unsigned inputs, unsigned wide) {
+    const auto plan = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+    CHECK(plan.interface_facts.result_bits == 64);
+    CHECK(plan.interface_facts.inputs == inputs);
+    CHECK(plan.interface_facts.wide_inputs == wide);
+  };
+  branch.unsigned_integer = true;
+  branch.relation = Relation::kGreater;
+  for (unsigned n = 1; n <= 6; ++n) {
+    branch.value = (1u << n) - 1;
+    mask.value = branch.value;
+    check(0, 0);
+    mask.value |= 1u << n;
+    check(2, 0);
+  }
+  mask.value = UINT32_MAX;
+  branch.value = 0;
+  branch.relation = Relation::kLess;
+  check(0, 0);
+  branch.unsigned_integer = false;
+  check(0, 0);
+  mask.value = UINT64_MAX;
+  check(2, 2);
+  branch.bits = 32;
+  check(2, 0);
+  branch.immediate = false;
+  branch.right = branch.left;
+  check(0, 0);
+  branch.right = 2;
+  check(6, 0);
+  branch.left = arm64::kRegisters.zero;
+  branch.right = 0;
+  branch.relation = Relation::kGreater;
+  check(2, 0);
+  branch.unsigned_integer = true;
+  check(0, 0);
+  // An invariant predicate must not erase the value returned on one edge.
+  p[1].target = 5;
+  p[4].leader = 0;
+  p[4].operation.reset();
+  p[5].leader = 2;
+  check(2, 2);
+}
+
 void TestLiveScalarRequirements() {
   native::Flow flow;
   flow.graph.resize(5);
@@ -3340,6 +3400,7 @@ int main(int argc, char** argv) {
   TestScalarBitDemand();
   TestVariableShiftDemand();
   TestShiftCountMerge();
+  TestScalarPredicateDemand();
   TestLiveScalarRequirements();
   TestScalarTailContract();
   TestJoinedBindings();
