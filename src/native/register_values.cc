@@ -1480,7 +1480,24 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
 struct ResultWidths {
   unsigned input = 0, output = 0, storage = 0;
   std::uint32_t inputs = 0, wide_inputs = 0, demanded = 0;
+  std::optional<std::uint64_t> constant;
 };
+
+// Only the result register can change in this projection. A later overwrite
+// can establish a new exact value after a join of incompatible definitions.
+Fact ScalarResultAfter(const Operation& op, const RegisterRoles& roles,
+                       unsigned result, Fact prior) {
+  const auto inputs = ScalarTransfer::Describe(op, roles);
+  if (!inputs) return {0, Kind::kUnknown};
+  std::array<std::uint64_t, ScalarTransfer::max_inputs> values{};
+  for (unsigned j = 0; j < inputs->count; ++j) {
+    const auto reg = inputs->inputs[j];
+    if (reg == roles.zero) continue;
+    if (reg != result || prior.kind != Kind::kExact) return {0, Kind::kUnknown};
+    values[j] = prior.bits;
+  }
+  return {ScalarTransfer::Evaluate(op, values[0], values[1], values[2]), Kind::kExact};
+}
 
 // A variable shift of the result register needs its count only if some
 // observable data bit can be one. Straight-line code has one continuation.
@@ -1592,7 +1609,8 @@ class ShiftPaths {
 ResultWidths TraceResult(const Flow& flow, unsigned result,
                          const RegisterRoles& roles,
                          std::span<const ScalarCall> tails,
-                         std::span<const ScalarBinding> bindings) {
+                         std::span<const ScalarBinding> bindings,
+                         bool check_constant) {
   const auto& graph = flow.graph;
   struct Demand {
     std::uint64_t bits = 0;
@@ -1604,6 +1622,8 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     std::uint64_t bits = 0;
     Id first = absent, next = absent, fallthrough = absent, last = absent;
     ShiftPaths::Entry* paths = nullptr;
+    Id begin = absent;
+    Kind incoming = Kind::kPending;
     bool read = false, returned = false, queued = false;
   };
   std::array<std::byte, 1024> storage;
@@ -1639,6 +1659,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     if (point.leader || !i) {
       const auto previous = block;
       block = static_cast<Id>(point.leader);
+      states[block].begin = i;
       if (i && graph[i - 1].operation &&
           ir::HasNext(LocalPath(graph[i - 1].operation->op)))
         states[block].fallthrough = previous;
@@ -1727,6 +1748,59 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
   };
   graph::PropagateValues(pending, merge, roots, expand,
                          [&](Id i) -> bool& { return states[i].queued; });
+  if (!check_constant || !widths.output) return widths;
+
+  // Reuse the sealed incoming edges and the now empty worklist. Only
+  // process a block after every predecessor has contributed. A cycle
+  // prevents completion even if all reachable returns agree.
+  std::size_t blocks = 0;
+  for (Id id = 0; id < states.size(); ++id) {
+    auto& state = states[id];
+    if (state.last == absent) continue;
+    ++blocks;
+    state.bits = 0;
+    Id degree = state.fallthrough != absent;
+    for (auto pred = state.first; pred != absent; pred = states[pred].next) ++degree;
+    // The list head is no longer needed. Its links belong to other lists.
+    state.first = degree;
+    if (!degree) pending.push_back(id);
+  }
+  if (pending.size() != 1 || pending.front() != 0) return widths;
+  states[0].incoming = Kind::kUnknown;
+  Fact returned;
+  for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
+    const auto& state = states[pending[cursor]];
+    Fact value{state.bits, state.incoming};
+    for (Id i = state.begin; i <= state.last; ++i) {
+      const auto& op = *graph[i].operation;
+      if (Branch(op.op) || op.op == Op::kReturn || op.op == Op::kNop ||
+          (!bindings.empty() && bindings[i].dead))
+        continue;
+      value = ScalarResultAfter(op, roles, result, value);
+    }
+    auto contribute = [&](Id id) {
+      auto& successor = states[id];
+      Fact incoming{successor.bits, successor.incoming};
+      incoming.Merge(value, false, false, {});
+      successor.bits = incoming.bits;
+      successor.incoming = incoming.kind;
+      if (!--successor.first) pending.push_back(id);
+    };
+    const auto& end = graph[state.last];
+    const auto path = LocalPath(end.operation->op);
+    if (ir::HasTaken(path)) contribute(graph[end.target].leader);
+    if (ir::HasNext(path)) {
+      if (state.last + 1 >= graph.size() || !graph[state.last + 1].operation)
+        return widths;
+      contribute(graph[state.last + 1].leader);
+    }
+    if (end.operation->op == Op::kReturn) {
+      returned.Merge(value, false, false, {});
+      if (returned.kind != Kind::kExact) return widths;
+    }
+  }
+  if (pending.size() == blocks && returned.kind == Kind::kExact)
+    widths.constant = returned.bits;
   return widths;
 }
 
@@ -1746,6 +1820,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   bool returns = false;
   auto tail = tails.begin();
   bool replaces_result = false, identity_result = false;
+  bool has_constant = false;
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
     if (!point.operation) continue;
@@ -1755,6 +1830,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                           !flow.graph[point.target].operation ||
                           (point.target && !flow.graph[point.target].leader)))
       return {};
+    has_constant |= op.op == Op::kConstant;
     if (op.op == Op::kTailCall) {
       if (!pure || tail == tails.end() || tail->site != i || op.relocated_call ||
           op.register_target) {
@@ -1826,7 +1902,14 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   if (pure && (written || identity_result || !tails.empty()) && returns &&
       !(facts.inputs & ~convention.inputs)) {
     facts.result_register = convention.result;
-    const auto widths = TraceResult(flow, convention.result, roles, tails, plan.bindings);
+    const auto widths = TraceResult(flow, convention.result, roles, tails, plan.bindings,
+                                    tails.empty() && has_constant);
+    if (widths.output && widths.constant) {
+      facts.result_bits = widths.output;
+      plan.interface_facts = facts;
+      plan.constant_result = widths.constant;
+      return plan;
+    }
     // Tail arguments other than the result are already in facts.inputs.
     // A syntactic read may precede the first nonzero demand on a backedge.
     // Decide only after all control and return paths have converged.

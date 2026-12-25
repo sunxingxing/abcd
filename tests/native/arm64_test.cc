@@ -1583,8 +1583,8 @@ void TestLiveScalarRequirements() {
     p[3].operation.emplace(Op::kConstant, 32, 0);
     const auto plan = project();
     CHECK(plan.bindings.size() == p.size() && plan.bindings[1].dead);
-    CHECK(plan.interface_facts.inputs == 2 && !plan.interface_facts.wide_inputs);
-    CHECK(plan.interface_facts.result_bits == 32 && plan.result_storage_bits == 32);
+    CHECK(!plan.interface_facts.inputs && !plan.interface_facts.wide_inputs);
+    CHECK(plan.interface_facts.result_bits == 32 && plan.constant_result == 0);
     p[1].operation->flags = true;
     CHECK(!project().interface_facts.result_bits);
     p[1].operation->flags = false;
@@ -1592,6 +1592,51 @@ void TestLiveScalarRequirements() {
     p[3].operation.emplace(Op::kAdd, 32, 0, 0, 1);
     CHECK(!project().interface_facts.result_bits);
   }
+}
+
+void TestCommonScalarReturn() {
+  native::Flow flow;
+  flow.leaders = 4;
+  flow.graph.resize(7);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kNonzero, 64, 0, 1);
+  p[0].target = 4;
+  p[1].leader = 2;
+  p[1].operation.emplace(Op::kConstant, 32, 0).value = UINT32_MAX;
+  auto& increment = p[2].operation.emplace(Op::kAdd, 32, 0, 0);
+  increment.immediate = true;
+  increment.value = 1;
+  p[3].operation.emplace(Op::kBranch, 64);
+  p[3].target = 5;
+  p[4].leader = 1;
+  p[4].operation.emplace(Op::kConstant, 64, 0);
+  p[5].leader = 3;
+  auto& add = p[5].operation.emplace(Op::kAdd, 64, 0, 0);
+  add.immediate = true;
+  add.value = 9;
+  p[6].operation.emplace(Op::kReturn, 64);
+  auto project = [&] {
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+  };
+  const auto common = project();
+  CHECK(common.constant_result == 9 && common.interface_facts.result_bits == 64);
+  CHECK(!common.interface_facts.inputs);
+  p[4].operation->value = 1;
+  const auto distinct = project();
+  CHECK(!distinct.constant_result && distinct.interface_facts.inputs == 2);
+  p[4].operation->value = std::uint64_t{1} << 32;
+  CHECK(!project().constant_result);  // Low words agree, full results do not.
+  p[4].operation->value = 0;
+  p[3].target = 1;  // One arm never returns.
+  CHECK(!project().constant_result);
+  p[3].target = 5;
+  increment.flags = true;
+  CHECK(!project().constant_result);
+  increment.flags = false;
+  p[0].target = 5;  // Direct entry to the suffix carries an unknown result.
+  p[4].operation.reset();
+  const auto passthrough = project();
+  CHECK(!passthrough.constant_result && passthrough.interface_facts.inputs == 3);
 }
 
 void TestScalarTailContract() {
@@ -3477,6 +3522,7 @@ int main(int argc, char** argv) {
   TestShiftCountMerge();
   TestScalarPredicateDemand();
   TestLiveScalarRequirements();
+  TestCommonScalarReturn();
   TestScalarTailContract();
   TestJoinedBindings();
   TestPermutationShape();
