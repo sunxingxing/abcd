@@ -28,6 +28,54 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void TestAllocationTags() {
+  const auto base = *arm64::SelectDecoder("arm64+mte");
+  const auto extended = *arm64::SelectDecoder("arm64+mte2");
+  for (unsigned kind = 0; kind < 4; ++kind) {
+    for (unsigned mode = 0; mode < 4; ++mode) {
+      const auto word = 0xd9200020u | kind << 22 | mode << 10;
+      const bool block = !mode && kind != 1;
+      const bool load = !mode && (kind & 1);
+      CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
+            (block ? "requires_mte2" : "requires_mte"));
+      if (block) {
+        CHECK(std::holds_alternative<native::Failure>(base(word, 0)));
+        for (unsigned bit = 12; bit <= 20; ++bit)
+          CHECK(std::holds_alternative<native::Failure>(extended(word | 1u << bit, 0)));
+      }
+      const auto op = std::get<native::Operation>((block ? extended : base)(word, 0));
+      CHECK(op.TagLoad() == load && op.TagStore() == !load);
+      CHECK(op.NoDataResult() == !load && op.DynamicTagBlock() == block);
+      CHECK(op.memory.Writeback() == (mode == 1 || mode == 3));
+      const auto effect = native::ProjectEffects(op);
+      CHECK(effect.abrupt == ir::Completion::kMayFault);
+      const bool zero = block ? !kind : mode && (kind & 1);
+      for (auto memory : {effect.Normal().memory, effect.BeforeAbrupt().memory}) {
+        CHECK(memory.WritesData() == zero && memory.Reads() == load);
+        CHECK(memory.tags == (zero ? ir::AllocationTags::kWithData
+                                   : ir::AllocationTags::kOnly));
+        CHECK(memory.sequence.Bytes() == (block ? 0u : kind >= 2 ? 32u : 16u));
+      }
+      CHECK(bool(effect.FaultAt(0)) == !block && !effect.FaultAt(1));
+    }
+  }
+  for (unsigned mode = 1; mode <= 3; ++mode) {
+    const auto word = 0x68200820u | mode << 23;
+    CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == "requires_mte");
+    const auto op = std::get<native::Operation>(base(word, 0));
+    CHECK(op.op == Op::kStoreTaggedPair && op.memory.second == 2);
+    CHECK(op.displacement == -1024 && op.TransferBytes() == 16);
+    CHECK(op.DirectMemory().tags == ir::AllocationTags::kWithData);
+    CHECK(native::ProjectEffects(op).abrupt == ir::Completion::kMayFault);
+  }
+  CHECK(std::holds_alternative<native::Failure>(base(0x68000820, 0)));
+  CHECK(std::holds_alternative<native::Failure>(base(0x1ac21020, 0)));
+  CHECK(std::get<native::Failure>(arm64::Baseline(0x9ac21020, 0)).reason == "requires_mte");
+  const auto random = std::get<native::Operation>(base(0x9adf13ff, 0));
+  CHECK(random.op == Op::kRandomTag && random.left_stack && random.destination_stack);
+  CHECK(native::ProjectEffects(random).Normal().other && !random.AccessesMemory());
+}
+
 void TestLinkAuthentication() {
   const auto base = *arm64::SelectDecoder("arm64+pauth");
   const auto extended = *arm64::SelectDecoder("arm64+pauth-lr");
@@ -2534,6 +2582,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestAllocationTags();
   TestLinkAuthentication();
   TestAuthenticatedLoads();
   TestPointerRegisters();

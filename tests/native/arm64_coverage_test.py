@@ -284,6 +284,32 @@ class Coverage(unittest.TestCase):
                 with patch.dict(cases[-1], change), self.assertRaises(ValueError):
                     matrix.check_packed_lookup(rows)
 
+    def test_tag_transfers(self):
+        rows = {}
+        for mnemonic, forms in (
+                ("IRG", ["64I_dp_2src"]), ("LDG", ["64Loffset_ldsttags"]),
+                ("STGP", ["64_ldstpair_"+mode for mode in ("off","pre","post")]),
+                *((op, ["64S"+mode+"_ldsttags" for mode in ("offset","pre","post")])
+                  for op in ("STG","STZG","ST2G","STZ2G")),
+                *((op, ["64bulk_ldsttags"]) for op in ("LDGM","STGM","STZGM"))):
+            block = mnemonic.endswith("M")
+            for form in forms:
+                probes = [dict(word=1, byte_order=order, oracle="callback",
+                               executions=1 if mnemonic=="IRG" else 2,
+                               test="native_memory_execution_test",
+                               disabled="requires_mte2" if block else "requires_mte")
+                          for order in ("le","be")]
+                rows[mnemonic+"_"+form] = dict(features="FEAT_MTE2" if block else "FEAT_MTE",
+                                                probes=probes)
+        matrix.check_tag_transfers(rows)
+        for diff in (dict(byte_order="le"), dict(disabled="requires_mte"),
+                     dict(oracle="qemu"), dict(word=2), dict(executions=1)):
+            with patch.dict(probes[1],diff), self.assertRaises(ValueError):
+                matrix.check_tag_transfers(rows)
+        del rows["STGP_64_ldstpair_pre"]
+        with self.assertRaises(ValueError):
+            matrix.check_tag_transfers(rows)
+
     def test_exception_returns(self):
         rows = {}
         for i,key in enumerate("AB"):

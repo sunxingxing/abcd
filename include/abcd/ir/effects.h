@@ -56,6 +56,9 @@ struct BulkTransfer {
 
 enum class WriteCheck : std::uint8_t { kNone, kRestricted, kSoftRestricted };
 
+// A tag-only footprint names the granules, not their payload bytes.
+enum class AllocationTags : std::uint8_t { kNone, kOnly, kWithData };
+
 struct MemoryEffect {
   Storage reads = Storage::kNone;
   Storage writes = Storage::kNone;
@@ -71,6 +74,10 @@ struct MemoryEffect {
   WriteCheck write_check : 2 = WriteCheck::kNone;
   bool authenticated_address : 1 = false;
   BulkTransfer bulk{};
+  AllocationTags tags = AllocationTags::kNone;
+  constexpr bool WritesData() const {
+    return Writes() && tags != AllocationTags::kOnly;
+  }
 
   constexpr bool Reads() const { return reads != Storage::kNone; }
   constexpr bool Writes() const { return writes != Storage::kNone; }
