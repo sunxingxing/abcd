@@ -4,6 +4,7 @@
 import os
 import struct
 
+import authenticated_control_guest
 import elf_cli as cli
 import pointer_execution
 
@@ -110,6 +111,8 @@ def verify_sequences(compiler, pc):
     methods = {m:i for i,(_,_,m) in enumerate(words)}
     trials = [(rows[i], a[2], b[2], 4100+64*i if pc else 0) for i,(a,b) in enumerate(pairs)]
     verify_host(compiler, rows, name, methods, trials)
+    if not pc:
+        authenticated_control_guest.links(rows,pairs)
     if pc:
         cli.call("aarch64-linux-gnu-ld", "-static", "-e", "link0", "-o", "fixed", name+".o")
         fixed = cli.export("fixed", "fixed-on", profile=profile)

@@ -123,8 +123,10 @@ PROBES = {
     "pointer.o.le": "native_call_execution_test",
     "pointer_guest.le": "native_call_execution_test",
     "stack_link.o.le": "native_call_execution_test",
+    "return_guest.le": "native_call_execution_test",
     "site_link.o.le": "native_call_execution_test",
     "branch_auth.o.le": "native_call_execution_test",
+    "branch_guest.le": "native_call_execution_test",
     "eret.o.le": "native_call_execution_test",
     "modifier.o.le": "native_call_execution_test",
     "guarded.o.le": "native_memory_execution_test",
@@ -136,7 +138,9 @@ PROBES = {
     "tags.o.le": "native_memory_execution_test",
     "tags.o.be": "native_memory_execution_test",
     "auth_load.o.le": "native_memory_execution_test",
+    "load_guest.le": "native_memory_execution_test",
     "auth_load.o.be": "native_memory_execution_test",
+    "load_guest.be": "native_memory_execution_test",
     "integer.o.le": "native_elf_cli_test",
     "cpa.o.le": "native_elf_cli_test",
     "tagged.o.le": "native_elf_cli_test",
@@ -383,7 +387,15 @@ def link_probes(rows, patterns, directory):
             # Register/memory equality cannot observe event delivery,
             # speculation, ordering or the exclusive monitor itself.
             state_only = name.endswith(("_hints", "_barriers")) and name != "NOP_HI_hints"
-            if obj == "pointer_guest.le":
+            if obj in ("load_guest.le","load_guest.be","branch_guest.le","return_guest.le"):
+                require(rows[name]["features"] == "FEAT_PAuth" and case["oracle"] == "qemu",
+                        (name,case))
+                case["scope"] = obj.split(".")[0]
+                # Only the signed-link sequences observe the effect of
+                # these HINT encodings on LR and successful return.
+                if obj == "return_guest.le":
+                    state_only = False
+            elif obj == "pointer_guest.le":
                 require(rows[name]["features"] == "FEAT_PAuth" and case["oracle"] == "qemu"
                         and name.endswith(("_dp_1src","_dp_2src")), (name,case))
                 case["scope"] = "same_process_registers"
@@ -597,6 +609,27 @@ def check_floating_atomics(rows):
                 ("LSFE register and byte order coverage", name, modes))
 
 
+def paired_pointer_probes(row, scope, executions):
+    """Match every isolated host check with the same executed encoding and site."""
+    probes = row.get("probes",[])
+    callbacks = [p for p in probes if p["oracle"] == "callback"]
+    def identity(p):
+        return p["test"],p["probe"],p["word"],p["byte_order"]
+    pending = {identity(p) for p in callbacks}
+    require(len(pending) == len(callbacks), ("duplicate callback",scope))
+    for p in probes:
+        if p["oracle"] == "callback":
+            continue
+        require(p["oracle"] == "qemu" and p.get("scope") == scope and p["disabled"] is None
+                and p["executions"] == executions and identity(p) in pending,
+                ("unmatched execution",scope,p))
+        if scope == "branch_guest":
+            require(p.get("images") == ["fixed","rebased"],p)
+        pending.remove(identity(p))
+    require(not pending, ("missing execution",scope,pending))
+    return callbacks
+
+
 def check_authenticated_branches(rows):
     for link,stem in enumerate(("BRA","BLRA")):
         for b,key in enumerate("AB"):
@@ -606,7 +639,7 @@ def check_authenticated_branches(rows):
                 require(name in rows and rows[name]["features"]=="FEAT_PAuth",name)
                 expected = ({base | 9<<5 | 31} if zero else
                             {base | 1<<24 | n<<5 | m for n,m in ((16,7),(17,31))})
-                probes = rows[name].get("probes",[])
+                probes = paired_pointer_probes(rows[name],"branch_guest",16)
                 require(len(probes)==len(expected) and {p["word"] for p in probes}==expected,name)
                 for p in probes:
                     require(p["test"]=="native_call_execution_test" and p["oracle"]=="callback"
@@ -652,7 +685,8 @@ def check_link_operations(rows):
             expected = "FEAT_PAuth_LR" if extended else "FEAT_PAuth"
             gate = "requires_pauth_lr" if extended else "requires_pauth"
             require(stem in rows and rows[stem]["features"] == expected, ("link inventory", stem))
-            probes = rows[stem].get("probes", [])
+            probes = (rows[stem].get("probes", []) if extended else
+                      paired_pointer_probes(rows[stem],"return_guest",8))
             require(len(probes) == count and len({p["probe"] for p in probes}) == count,
                     ("link sequence coverage", stem))
             for p in probes:
@@ -671,7 +705,7 @@ def check_authenticated_loads(rows):
         if not writeback:
             fields.update(((1,1,1023),(0,31,1)))
         modes = defaultdict(set)
-        for p in row.get("probes", []):
+        for p in paired_pointer_probes(row,"load_guest",4):
             word = p["word"]
             require(p["test"] == "native_memory_execution_test" and p["oracle"] == "callback"
                     and p["disabled"] == "requires_pauth" and p["executions"] == 2
