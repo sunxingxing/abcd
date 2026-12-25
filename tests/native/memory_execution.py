@@ -194,18 +194,11 @@ int main() {
         data = ordered_transfers.samples(cases, order)
         subprocess.run([cli.root/"ordered"], cwd=cli.root, input=data, check=True)
         version = ordered_transfers.compare_guest(feature,cases,order,data)
-        if version:
-            cli.record_differential(feature+".o", rows, off, 16, oracle="qemu",
-                                    runtime=(version,{"max":len(rows)},
-                                             dict(observed=["x0","x1","v0","base","memory128"])),
-                                    evidence_name=feature+"_guest")
+        cli.record_transfer_guests(feature,rows,off,16,version,["x0","x1","v0","base","memory128"],
+                                   feature+"_sequence")
         cli.record_differential(feature+".o", rows, off, 2, oracle="callback")
-        model = cli.record_differential(feature+".o", rows, off, 16, oracle="integer_model",
-                                        evidence_name=feature+"_data")
-        if model:
-            cli.write_evidence(feature+"_sequence",order,
-                               [dict(p,oracle="qemu_sequence",native_available=bool(version))
-                                for p in model[1]])
+        cli.record_differential(feature+".o", rows, off, 16, oracle="integer_model",
+                                evidence_name=feature+"_data")
     print(feature, "host checks:",len(cases),"per byte order")
 
 

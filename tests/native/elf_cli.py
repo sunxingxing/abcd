@@ -99,7 +99,7 @@ def conversion_word(words, to_integer):
 
 def record_differential(obj, rows, baseline, executions, *, branch=False,
                         decisions=(), conversions=None, oracle=None, evidence_name=None,
-                        runtime=None):
+                        runtime=None, native_available=None):
     """Join the executed probes to assembler words without trusting abcd offsets."""
     output = os.environ.get("ABCD_ARM64_EVIDENCE")
     if not output:
@@ -147,6 +147,8 @@ def record_differential(obj, rows, baseline, executions, *, branch=False,
         cases.append(dict(word=word, probe=name, executions=executions,
                           byte_order=order, oracle=oracle or ("integer_model" if branch else "qemu"),
                           disabled=off.get("refused")))
+        if native_available is not None:
+            cases[-1]["native_available"] = native_available
         if runtime:
             version,profiles,observations = runtime
             cases[-1]["runtime"] = dict(environment="linux-user",version=version,
@@ -283,6 +285,41 @@ def supports_instruction(feature, big, program, offset, arch="armv8-a"):
         return False
     result.check_returncode()
     return True
+
+
+def transfer_guests(feature, big, first_word, driver, leaves, *, arch="armv8-a", cpu="cortex-a53"):
+    """Use one caller and initial state for ordinary and extension leaves."""
+    assemble("transfer_driver",driver,big=big)
+    assemble("transfer_reference",leaves,arch,big=big)
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    def run(obj,model):
+        call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-o","transfer_guest",
+             "transfer_driver.o",obj)
+        return subprocess.check_output([emulator,"-cpu",model,"transfer_guest"],cwd=root)
+
+    reference = run("transfer_reference.o",cpu)
+    # First fixtures store via X3. Leave aligned space on either side.
+    assert (first_word >> 5) & 31 == 3
+    probe = f"sub sp,sp,#128\nadd x3,sp,#64\n.inst {first_word:#x}\nmov x0,#0\nmov x8,#93\nsvc #0"
+    if not supports_instruction(feature,big,probe,8):
+        return reference,None
+    actual = run(feature+".o","max")
+    assert len(actual)==len(reference), (feature,big,len(actual),len(reference))
+    if actual!=reference:
+        offset = next(i for i,(a,b) in enumerate(zip(actual,reference)) if a!=b)
+        raise AssertionError((feature,big,"guest mismatch at byte",offset))
+    return reference,call(emulator,"--version").splitlines()[0]
+
+
+def record_transfer_guests(feature, rows, off, count, version, observed, sequence):
+    if not os.environ.get("ABCD_ARM64_EVIDENCE"):
+        return
+    order,probes = record_differential(feature+".o",rows,off,count,oracle="qemu_sequence",
+                                       evidence_name=sequence,native_available=bool(version))
+    if version:
+        runtime = dict(environment="linux-user",version=version,cpus=["max"],observed=observed)
+        write_evidence(feature+"_guest",order,
+                       [dict(p,oracle="qemu",runtime=runtime) for p in probes])
 
 
 @lru_cache(maxsize=2)

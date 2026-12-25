@@ -568,7 +568,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
     objects = dict(PROBES)
     for order in ("le","be"):
         for stem, test in (("compare","native_elf_cli_test"), ("lscp","native_memory_execution_test"),
-                           ("rcpc3","native_memory_execution_test")):
+                           ("rcpc3","native_memory_execution_test"), ("lsui","native_memory_execution_test")):
             if (directory / f"{stem}_guest.{order}.json").is_file():
                 objects[stem+"_guest."+order] = test
     for obj, test in objects.items():
@@ -611,7 +611,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
-                "rcpc3_guest", "lscp_guest", "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
+                "rcpc3_guest", "lscp_guest", "lsui_guest", "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
@@ -684,6 +684,9 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require(rows[name]["features"] in features and case["oracle"]=="integer_model",
                         (name,case))
                 case["scope"] = "guarded_store_routing" if gcs else "block_transfer_routing"
+            elif obj.startswith("lsui_guest."):
+                require("FEAT_LSUI" in rows[name]["features"] and case["oracle"]=="qemu", (name,case))
+                case["scope"] = "accessible_guest"
             elif ordered_sequence or obj.startswith(("lscp_guest.","rcpc3_guest.")):
                 feature = "FEAT_LSCP" if obj.startswith("lscp") else "FEAT_LRCPC3"
                 require(feature in rows[name]["features"],(name,case))
@@ -1496,6 +1499,29 @@ def check_rcpc3(rows):
     check_ordered_group(rows, expected, "requires_rcpc3")
 
 
+def check_transfer_evidence(name, probes, gate, available, count, model_count,
+                            reference_scope, guest_scope, observed):
+    model = [p for p in probes if p["oracle"]!="qemu"]
+    word = memory_evidence(name, model, gate, {"callback":2, "integer_model":model_count, "qemu_sequence":count})
+    guests = set()
+    for p in probes:
+        order = p["byte_order"]
+        if p["oracle"]=="qemu_sequence":
+            on = p.get("native_available")
+            require("runtime" not in p and p.get("scope")==reference_scope and type(on) is bool and
+                    available.setdefault(order,on)==on, ("transfer capability",name,p))
+        elif p["oracle"]=="qemu":
+            check_guest_profile(name,p,["max"],observed)
+            require(p.get("scope")==guest_scope and p["probe"]==model[0]["probe"] and
+                    p["disabled"]==gate and p["test"]=="native_memory_execution_test" and
+                    p["executions"]==count and p["word"]==word and order not in guests, ("transfer guest",name,p))
+            guests.add(order)
+        else:
+            require("runtime" not in p, (name,p))
+    require(guests=={order for order,on in available.items() if on}, ("transfer guests",name))
+    return word
+
+
 def check_ordered_group(rows, expected, gate):
     capabilities = {check_ordered_forms(rows[name],name,gate) for name in expected}
     require(len(capabilities)==1, ("inconsistent ordered guest coverage",gate))
@@ -1507,24 +1533,8 @@ def check_ordered_forms(row, name, gate):
         variants[probe["word"]].append(probe)
     available = {}
     for probes in variants.values():
-        model = [p for p in probes if p["oracle"]!="qemu"]
-        memory_evidence(name, model, gate, {"callback":2, "integer_model":16, "qemu_sequence":16})
-        guests = set()
-        for p in probes:
-            order = p["byte_order"]
-            if p["oracle"]=="qemu_sequence":
-                on = p.get("native_available")
-                require("runtime" not in p and p.get("scope")=="ordered_reference" and type(on) is bool and
-                        available.setdefault(order,on)==on, ("ordered capability",name,p))
-            elif p["oracle"]=="qemu":
-                check_guest_profile(name,p,["max"],["x0","x1","v0","base","memory128"])
-                require(p.get("scope")=="ordered_guest" and p["probe"]==model[0]["probe"] and
-                        p["disabled"]==gate and p["test"]=="native_memory_execution_test" and
-                        p["executions"]==16 and order not in guests, ("ordered guest",name,p))
-                guests.add(order)
-            else:
-                require("runtime" not in p, (name,p))
-        require(guests=={order for order,on in available.items() if on}, ("ordered guests",name))
+        check_transfer_evidence(name,probes,gate,available,16,16,
+                                "ordered_reference","ordered_guest",["x0","x1","v0","base","memory128"])
     mnemonic = row["mnemonic"]
     require(all((w >> 5) & 31 in (3, 31) for w in variants), ("ordered base", name))
     stack = {w for w in variants if (w >> 5) & 31 == 31}
@@ -1564,9 +1574,11 @@ def check_unprivileged_transfers(rows):
     expected = {k for k, row in rows.items() if "FEAT_LSUI" in row["features"]}
     require(len(expected) == 64, ("LSUI inventory", len(expected)))
     seen = set()
+    available = {}
     for name in sorted(expected):
-        word = memory_evidence(name, rows[name].get("probes", []), "requires_lsui",
-                               {"callback": 2, "qemu_sequence": 4, "integer_model": 1024})
+        word = check_transfer_evidence(name,rows[name].get("probes",[]),"requires_lsui",available,4,1024,
+                                       "accessible_memory_sequence","accessible_guest",
+                                       ["x0","x1","x2","x3","x4","v0","v1","memory64"])
         require(word not in seen, ("duplicate unprivileged transfer", name))
         seen.add(word)
 
@@ -1912,7 +1924,7 @@ def check_runtime_profiles(rows, expected, test, fields, gates=None):
             # Dedicated harnesses validate their own observed fields and input sets.
             if p.get("scope") in ("stage_registers_sequence_memory","user_allocation_tags_data_registers",
                                   "tagged_offset_masks","load_guest","preserved_hint_state",
-                                  "compare_branch_guest","ordered_guest",*FAULT_SCOPES):
+                                  "compare_branch_guest","ordered_guest","accessible_guest",*FAULT_SCOPES):
                 continue
             runtime = p["runtime"]
             order = p["byte_order"]
