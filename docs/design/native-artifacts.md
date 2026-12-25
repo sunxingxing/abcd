@@ -352,6 +352,8 @@ LDNP、STNP 保留非时序提示，通用中间表示的 `memory.non_temporal` 
 
 显式指定 arm64+cmpbr 启用比较分支（FEAT_CMPBR）。CB、CBB、CBH 将比较和跳转融合为一个谓词，不读取也不覆盖 NZCV。正常路径分类同时决定寄存器传播、控制流布局与本地控制效果，尾调用和继续展开仍保留非局部效果。比较寄存器时可以使用 8、16、32 或 64 位，立即数形式的右侧是无符号六位值。先截断操作数，再按比较关系处理符号位。解码时区分寄存器形式的大于等于和立即数形式的小于，保留汇编别名交换后的实际操作数。目标位移为带符号九位字偏移。清理路径要求两侧寄存器在所有到达路径上可用，立即数无需寄存器证明。测试以原始汇编助记符对应的独立整数模型比较分支结果和标志，不依赖模拟器提供此扩展。
 
+比较分支的 36 种规范编码使用 140 个自建汇编变体。直接比较、局部值前向分支、局部值反向分支各自核对 32 × 32 组输入和 16 种 NZCV 初值。反向分支的目标在比较之前，入口越过目标块，目标块返回，因此不构成循环。核对两种局部值布局中只有分支指令的九位位移字段发生变化。覆盖矩阵按直接比较的指令字和测试位置登记，其他布局不重复增加规范编码数。
+
 ARM64 前端在建立值依赖前统一判定恒真条件。整数和浮点条件选择在 AL、NV 下只取第一来源，普通 CSEL、FCSEL 在两来源相同的情况下也归一为相应位宽的移动。CSINC、CSINV、CSNEG 的另一分支带运算，来源相同不足以消去条件。整数比较 CCMP、CCMN 在恒真时归一为只写标志的减法或加法，寄存器 31 仍为零寄存器。浮点 FCCMP、FCCMPE 保留精度、信号 NaN 处理和异常行为，只去掉不可能执行的备用标志写入。所有特性和保留位检查仍在归一前执行。通用分析沿用移动和比较的操作数规则，无需识别具体指令编码。
 
 显式指定 arm64+hbc 启用一致条件分支提示（FEAT_HBC）。BC.cond 和 B.cond 使用相同的条件和有符号 19 位相对位移。提示不改变架构可见的求值和跳转，未启用时 BC.cond 报告 requires_hbc。AL 和 NV 对这两种分支都恒成立，仅保留目标边。自建试样分别覆盖 Armv8.8-A 和 Armv9.3-A 的引入边界、全部 16 个条件码以及跳过内嵌数据的路径。覆盖矩阵按自建目标文件的指令字核对所有条件码。每个条件码在 16 组寄存器输入和 16 种 NZCV 组合下直接执行，比较 QEMU 和恢复代码的 X0、X1、NZCV，分别检查双向分支与恒真分支的返回路径。该证据只涉及架构可见状态，不证明处理器预测行为。
@@ -863,6 +865,8 @@ ELF 前端从公共信息项和帧描述项解码调用帧信息（CFI）。采�
 [Arm A64 XML 2026-03](https://developer.arm.com/-/cdn-downloads/permalink/Exploration-Tools-A64-ISA/ISA_A64/ISA_A64_xml_A_profile-2026-03.tar.gz) 是独立规范输入。压缩包同时包含旧版和新版，工具验证归档摘要、目录和指令页版本。不向仓库提交规范、外部二进制或生成清单。规范仅用于核对分母，测试仍由项目独立构造。
 
 在仓库根目录用以下命令重建本地报告。先构建同一修订的 abc_structure（生成 abcd）、native_arm64_test、native_integer_effects_test、native_recovery_boundaries_test、native_branch_offsets_test 和 common_effects_test。省略 --build 仅核对清单，不导入旧的测试结果。
+
+需要验证指定通用扩展的双端序原指令执行时，给下方命令追加 `--require-general-execution FEAT_CMPBR`。可多次指定，特性名按清单的完整特性字段匹配。将配套的 qemu-aarch64 和 qemu-aarch64_be 放在本次进程 PATH 的前面。每种编码至少要有一处通过测试的同指令字、同位置的 linux-user/max 大小端执行证据。未知特性、单端序、仅模型或等价序列、仅故障或提示状态均不能通过该检查。默认仍允许在扩展不可用的环境记录实际缺口。
 
 ~~~sh
 python3 -B tests/native/arm64_coverage.py artifacts/elf/tools/arm64-2026-03.tar.gz artifacts/elf/logs/arm64-coverage.json --build artifacts/build/elf-clang

@@ -1446,6 +1446,22 @@ class Coverage(unittest.TestCase):
             with patch.dict(probes[-1], change), self.assertRaises(ValueError):
                 matrix.check_atomic_pairs(rows)
 
+    def test_require_general_execution(self):
+        probes = [dict(test="run",byte_order=order,word=1,probe="site",oracle="qemu",
+                       scope="compare_branch_guest",runtime=dict(environment="linux-user",cpus=["max"]))
+                  for order in ("le","be")]
+        def inventory(extra,passed=True):
+            rows = {name:dict(group="general",revision="test",features="FEAT_test",probes=items)
+                    for name,items in (("first",probes),("second",extra))}
+            return matrix.report(rows,[],{},{"run"} if passed else set())
+        matrix.require_general_execution(inventory(probes),["FEAT_test"])
+        for data in (inventory(probes[:1]), inventory([]), inventory(probes,False),
+                     inventory([dict(p,scope="guarded_store_fault") for p in probes])):
+            with self.assertRaises(ValueError):
+                matrix.require_general_execution(data,["FEAT_test"])
+        with self.assertRaises(ValueError):
+            matrix.require_general_execution(inventory(probes),["FEAT_test","FEAT_typo"])
+
     def test_general_runtime_inventory_separates_non_data_observations(self):
         def row(scope):
             return dict(group="general",revision="unspecified",features="FEAT_test",
