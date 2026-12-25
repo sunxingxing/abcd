@@ -131,6 +131,7 @@ PROBES = {
     "pointer_controls.le": "native_call_execution_test",
     "site_link_controls.le": "native_call_execution_test",
     "modifier_controls.le": "native_call_execution_test",
+    "system_access.o.le": "native_call_execution_test",
     "services.le": "native_call_execution_test",
     "fallback.o.le": "native_call_execution_test",
     "system_controls.le": "native_call_execution_test",
@@ -388,7 +389,7 @@ def link_probes(rows, patterns, directory):
             tags = obj in ("tags.o.le", "tags.o.be")
             block = obj in ("block.o.le", "block.o.be")
             guarded = obj in ("guarded.o.le", "guarded.o.be")
-            callback = (obj in ("system_controls.le","services.le") or guarded or block or
+            callback = (obj in ("system_controls.le","services.le","system_access.o.le") or guarded or block or
                         tags or pointer or checked or bulk or
                         floating_atomic or ordered_pair or rcpc3 or
                         obj in ("lsui.o.le", "lsui.o.be"))
@@ -429,6 +430,9 @@ def link_probes(rows, patterns, directory):
                 require(rows[name]["features"]=="FEAT_PAuth_LR" and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "dual_modifier_control"
+            elif obj=="system_access.o.le":
+                require(rows[name]["group"]=="system",name)
+                case["scope"] = "system_access"
             elif obj=="services.le":
                 require(name.endswith("_exception"),name)
                 case["scope"] = "environment_callback"
@@ -544,7 +548,11 @@ def link_probes(rows, patterns, directory):
                 require(rows[name]["features"] == "FEAT_BF16" and case["oracle"] == "qemu", case)
                 stages["negative"] = "native_arm64_test"
                 stages["effects"] = test
-            if obj in ("services.le","fallback.o.le"):
+            if obj=="system_access.o.le":
+                stages["effects"] = "common_effects_test"
+                if name not in ("SYS_CR_systeminstrs","SYSL_RC_systeminstrs"):
+                    stages["negative"] = "native_arm64_test"
+            elif obj in ("services.le","fallback.o.le"):
                 stages["negative"] = "native_arm64_test"
                 stages["effects"] = "common_effects_test" if name!="HINT_HM_hints" else "native_arm64_test"
                 if not callback:
@@ -852,6 +860,34 @@ SYSTEM_CONTROLS = {
     "TSB_HC_hints": (0xd503225f, "trf"),
     "GCSB_HD_hints": (0xd503227f, "gcs"),
 }
+
+
+def check_system_access(rows):
+    forms = {
+        "MRRS_RS_systemmovepr": (0xd5700000,"sysreg128",(0,2)),
+        "MSRR_SR_systemmovepr": (0xd5500000,"sysreg128",(0,2,30)),
+        "SYS_CR_systeminstrs": (0xd5080000,None,(0,1,31)),
+        "SYSL_RC_systeminstrs": (0xd5280000,None,(0,1,31)),
+        "SYSP_CR_syspairinstrs": (0xd5480000,"sysinstr128",(0,2,30,31)),
+    }
+    expected = {}
+    for key,(base,gate,regs) in forms.items():
+        selectors = (0,0x24680,0xfffe0 if gate=="sysreg128" else 0x7ffe0)
+        expected[key] = {base|selector|rt: gate for selector in selectors for rt in regs}
+    fields = {0xd500407f:"uao",0xd500409f:"pan",0xd503403f:"ssbs",0xd503405f:"dit",
+              0xd503409f:"mte",0xd50340df:None,0xd50340ff:None}
+    immediate = {base|(imm<<8):gate for base,gate in fields.items() for imm in (0,1,14,15)}
+    immediate.update({0xd501401f|(i<<8):"nmi" if i<2 else "ebep" for i in range(4)})
+    expected["MSR_SI_pstate"] = immediate
+    for name,words in expected.items():
+        require(name in rows and rows[name]["group"]=="system",name)
+        probes = rows[name].get("probes",[])
+        require(len(probes)==len(words) and {p["word"] for p in probes}==set(words),name)
+        for p in probes:
+            gate = words[p["word"]]
+            require(p["test"]=="native_call_execution_test" and p["oracle"]=="callback"
+                    and p["scope"]=="system_access" and p["executions"]==2 and p["byte_order"]=="le"
+                    and p["disabled"]==("requires_"+gate if gate else None), (name,p))
 
 
 def check_environment(rows):
@@ -1434,6 +1470,7 @@ if __name__ == "__main__":
             check_mixed_conversions(rows)
             check_authenticated_branches(rows)
             check_prefetch(rows)
+            check_system_access(rows)
             check_environment(rows)
             check_system_controls(rows)
             check_exception_returns(rows)

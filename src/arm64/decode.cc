@@ -206,6 +206,11 @@ enum class ControlForm {
   kDebugHalt,
   kDebugChangeState,
   kFeatureCheck,
+  kSystemReadPair,
+  kSystemWritePair,
+  kSystemInstruction,
+  kSystemInstructionPair,
+  kSystemInstructionResult,
   kNop,
   kConsumptionOfSpeculativeDataBarrier,
   kDataGatheringHint,
@@ -260,6 +265,11 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0xffe0001f, 0xd4a00002, ControlForm::kDebugChangeState},
     {0xffe0001f, 0xd4a00003, ControlForm::kDebugChangeState},
     {0xffffffff, 0xd503251f, ControlForm::kFeatureCheck},
+    {0xfff00000, 0xd5700000, ControlForm::kSystemReadPair},
+    {0xfff00000, 0xd5500000, ControlForm::kSystemWritePair},
+    {0xfff80000, 0xd5080000, ControlForm::kSystemInstruction},
+    {0xfff80000, 0xd5480000, ControlForm::kSystemInstructionPair},
+    {0xfff80000, 0xd5280000, ControlForm::kSystemInstructionResult},
     {0xffffffff, 0xd503201f, ControlForm::kNop},
     {0xffffffff, 0xd503203f, ControlForm::kYieldHint},
     {0xffffffff, 0xd503209f, ControlForm::kSendEvent},
@@ -296,6 +306,50 @@ constexpr unsigned ControlIndex(unsigned word) {
 using ControlTable =
     EncodingTable<kControlMask, kControlBits, ControlIndex, kControlPatterns>;
 
+// The three flag aliases were dispatched before this class. Keep the
+// full immediate for privilege checks even for a single-bit state field.
+native::Decoded DecodeProcessorState(unsigned w, std::size_t pc, const Features& features) {
+  const auto field = ((w >> 13) & 56) | ((w >> 5) & 7);
+  const auto operand = (w >> 8) & 15;
+  const auto fail = [pc](std::string_view reason) { return native::Failure{pc, reason}; };
+  switch (field) {
+    case 3:
+      if (!features.uao) return fail("requires_uao");
+      break;
+    case 4:
+      if (!features.pan) return fail("requires_pan");
+      break;
+    case 5:
+      // Selecting another SP bank invalidates the current ABI frame.
+      return fail("unproven_stack_selection");
+    case 8:
+      if (operand > 3) return fail("reserved_processor_state");
+      if (operand < 2 && !features.nmi) return fail("requires_nmi");
+      if (operand >= 2 && !features.ebep) return fail("requires_ebep");
+      break;
+    case 25:
+      if (!features.ssbs) return fail("requires_ssbs");
+      break;
+    case 26:
+      if (!features.dit) return fail("requires_dit");
+      break;
+    case 27:
+      return fail(operand >= 2 && operand <= 7 ? "unsupported_streaming_state"
+                                               : "reserved_processor_state");
+    case 28:
+      if (!features.memory_tagging) return fail("requires_mte");
+      break;
+    case 30:
+    case 31:
+      break;
+    default:
+      return fail("reserved_processor_state");
+  }
+  Operation op{Op::kWriteProcessorState, 0, kRegisters.zero};
+  op.value = (field << 4) | operand;
+  return op;
+}
+
 native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& features) {
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
   Operation op{Op::kNop,      (w >> 31) ? 64u : 32u, w & 31,
@@ -320,6 +374,33 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
       return exception(Op::kDebugChangeState);
     case ControlForm::kSoftwareBreakpoint:
       return exception(Op::kSoftwareBreakpoint);
+    case ControlForm::kSystemReadPair:
+    case ControlForm::kSystemWritePair:
+    case ControlForm::kSystemInstruction:
+    case ControlForm::kSystemInstructionResult:
+    case ControlForm::kSystemInstructionPair: {
+      const auto rt = w & 31;
+      const bool registers = form == ControlForm::kSystemReadPair ||
+                             form == ControlForm::kSystemWritePair;
+      const bool pair = form == ControlForm::kSystemInstructionPair;
+      if (registers && !features.sysreg128) return fail("requires_sysreg128");
+      if (pair && !features.sysinstr128) return fail("requires_sysinstr128");
+      if ((rt & 1) && (registers || (pair && rt != kRegisters.zero)))
+        return fail("reserved_system_pair");
+      if (form == ControlForm::kSystemReadPair)
+        op = Operation{Op::kSystemReadPair, 64, rt};
+      else if (form == ControlForm::kSystemInstructionResult)
+        op = Operation{Op::kSystemInstructionResult, 64, rt};
+      else {
+        const auto action = registers ? Op::kSystemWritePair
+                          : pair ? Op::kSystemInstructionPair : Op::kSystemInstruction;
+        op = Operation{action, 64, kRegisters.zero, rt};
+        if (registers || pair) op.right = rt == kRegisters.zero ? rt : rt + 1;
+      }
+      // op0:op1:CRn:CRm:op2, excluding Rt and the read/write direction.
+      op.value = (w >> 5) & 0xffff;
+      return op;
+    }
     case ControlForm::kFeatureCheck:
       if (!features.feature_check) return fail("requires_chk");
       // The pinned revision defines only selector bit zero (FEAT_GCS).
@@ -532,6 +613,7 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
       return op;
     }
     case ControlForm::kInvalid:
+      if ((w & 0xfff8f01f) == 0xd500401f) return DecodeProcessorState(w, pc, features);
       // Only unallocated HINT slots in the pinned architecture are NOPs.
       // Never absorb an allocated extension that still lacks a decoder.
       if ((w & 0xfffff01f) == 0xd503201f) {
@@ -1046,6 +1128,14 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
       {"pauth", {&Features::pointer_authentication}},
       {"pauth-lr", {&Features::pointer_authentication, &Features::pointer_authentication_lr}},
       {"pcdphint", {&Features::prefetch_intent_read}},
+      {"sysreg128", {&Features::sysreg128}},
+      {"sysinstr128", {&Features::sysinstr128}},
+      {"uao", {&Features::uao}},
+      {"pan", {&Features::pan}},
+      {"nmi", {&Features::nmi}},
+      {"ebep", {&Features::ebep}},
+      {"dit", {&Features::dit}},
+      {"ssbs", {&Features::ssbs}},
       {"chk", {&Features::feature_check}},
       {"wfxt", {&Features::wfxt}},
       {"xs", {&Features::xs}},

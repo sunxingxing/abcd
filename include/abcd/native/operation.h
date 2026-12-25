@@ -71,6 +71,12 @@ enum class Op {
   kHypervisorCall,
   kMonitorCall,
   kFeatureCheck,
+  kSystemReadPair,
+  kSystemWritePair,
+  kSystemInstruction,
+  kSystemInstructionPair,
+  kSystemInstructionResult,
+  kWriteProcessorState,
   kAdjustStack,
   kSetStack,
   kStackAddress,
@@ -408,6 +414,18 @@ struct Operation {
     return op == Op::kSupervisorCall || op == Op::kHypervisorCall ||
            op == Op::kMonitorCall || op == Op::kDebugHalt;
   }
+  bool SystemAccess() const {
+    return op == Op::kSystemReadPair || op == Op::kSystemWritePair ||
+           op == Op::kSystemInstruction || op == Op::kSystemInstructionPair ||
+           op == Op::kSystemInstructionResult || op == Op::kWriteProcessorState;
+  }
+  // Target-defined system operations may affect storage without an
+  // ordinary load/store address, e.g. cache maintenance by address.
+  bool UnknownStorageEffect() const {
+    return EnvironmentTransfer() || op == Op::kSystemInstruction ||
+           op == Op::kSystemInstructionPair || op == Op::kSystemInstructionResult ||
+           op == Op::kSystemWritePair;
+  }
   bool Waits() const {
     return op == Op::kWaitEvent || op == Op::kWaitInterrupt ||
            op == Op::kWaitEventTimed || op == Op::kWaitInterruptTimed;
@@ -512,8 +530,18 @@ struct Operation {
     return op == Op::kLoad || op == Op::kAtomic || op == Op::kRelativeLoad ||
            TagLoad() || op == Op::kAtomicBlockLoad;
   }
+  // Consecutive system-register pairs and encoded memory pairs share
+  // destination invalidation, but only the latter have memory footprints.
+  bool HasPairedResult() const {
+    return op == Op::kSystemReadPair || (memory.pair && !NoDataResult());
+  }
+  unsigned SecondResult() const {
+    return op == Op::kSystemReadPair ? dst + 1 : memory.second;
+  }
   bool NoDataResult() const {
-    return op == Op::kStore || op == Op::kGuardedStore || TagStore() || BlockStore() ||
+    return op == Op::kSystemWritePair || op == Op::kSystemInstruction ||
+           op == Op::kSystemInstructionPair || op == Op::kWriteProcessorState ||
+           op == Op::kStore || op == Op::kGuardedStore || TagStore() || BlockStore() ||
            (op == Op::kAtomic && memory.discard_result);
   }
   bool ConditionalStore() const {
@@ -725,7 +753,7 @@ struct NativePhase {
   // Tail calls and resume are terminal transfers with non-local effects.
   bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
-    if (op.EnvironmentTransfer() || op.op == Op::kExceptionReturn ||
+    if (op.SystemAccess() || op.EnvironmentTransfer() || op.op == Op::kExceptionReturn ||
         op.Waits() || op.op == Op::kErrorSyncBarrier ||
         op.op == Op::kProfileSyncBarrier || op.op == Op::kTraceSyncBarrier ||
         op.op == Op::kBranchTargetIdentification)
@@ -810,8 +838,8 @@ struct NativePhase {
   }
   ir::EffectPhase Describe() const {
     ir::EffectPhase phase{};
-    if (op.EnvironmentTransfer()) {
-      // Both a resume and a non-local transfer may expose external writes.
+    if (op.UnknownStorageEffect()) {
+      // External writes can be visible even if the operation faults.
       phase.other = true;
       phase.memory.reads = phase.memory.writes = ir::Storage::kAny;
     } else if (Calls()) {
@@ -820,7 +848,8 @@ struct NativePhase {
     } else {
       phase.other = op.Bulk() ||
                     (!abrupt && (LocalControl() || op.ExecutionHint() ||
-                                 op.Waits() || op.SystemHint() || op.op == Op::kFeatureCheck ||
+                                 op.SystemAccess() || op.Waits() || op.SystemHint() ||
+                                 op.op == Op::kFeatureCheck ||
                                  op.op == Op::kExceptionReturn ||
                                  op.op == Op::kPointerTransform ||
                                  op.destination_stack || op.op == Op::kRandomTag ||

@@ -217,7 +217,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   auto transfer = [&](std::size_t i, const Operation& op,
                       typename Policy::State& state) {
     using Purpose = RegisterFacts::Purpose;
-    environment_access |= op.EnvironmentTransfer();
+    environment_access |= op.UnknownStorageEffect();
     if (candidates && op.AccessesMemory() && op.ReadsAddressBase() && op.left < 32) {
       const auto bit = candidates & (std::uint32_t{1} << op.left);
       if (!(state.entry_inputs & bit)) {
