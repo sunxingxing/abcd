@@ -118,8 +118,11 @@ PROBES = {
     "pairs.o.le": "native_atomic_pair_execution_test",
     "pairs.o.be": "native_atomic_pair_execution_test",
     "calls0.le": "native_call_execution_test",
+    "calls0.be": "native_call_execution_test",
     "calls2.le": "native_call_execution_test",
+    "calls2.be": "native_call_execution_test",
     "pc.le": "native_call_execution_test",
+    "pc.be": "native_call_execution_test",
     "pointer.o.le": "native_call_execution_test",
     "pointer_guest.le": "native_call_execution_test",
     "stack_link.o.le": "native_call_execution_test",
@@ -561,12 +564,10 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 unmatched.append(dict(case, test=test, candidates=candidates))
                 continue
             name = candidates[0]
-            require(("runtime" in case)==(obj in ("integer.o.le","integer.o.be",
-                                                   "transfers.o.le","transfers.o.be",
-                                                   "stages.le","stages.be",
-                                                   "pairs.o.le","pairs.o.be",
-                                                   "tag_mapping.le","tag_mapping.be",
-                                                   "tagged.o.le","tagged.o.be")), (obj,case))
+            runtime_object = obj.rsplit(".",1)[0] in {
+                "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
+                "calls0", "calls2", "pc"}
+            require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
                 operation = rows[name]["mnemonic"]
@@ -1628,6 +1629,38 @@ def check_consistent_branches(rows):
     require(conditions == set(range(16)), ("missing HBC conditions", conditions))
 
 
+# Offsets in the independently linked probe functions, after linker relaxation.
+LINKED_SITES = {
+    "BL_only_branch_imm": {"outer+8"},
+    "RET_64R_branch_reg": {"outer+24"},
+    "BR_64_branch_reg": {"outer+12","outer+24"},
+    "BLR_64_branch_reg": {"outer+72","outer+84"},
+    "ADRP_only_pcreladdr": {"probe+0","probe+4"},
+    "ADR_only_pcreladdr": {"probe+8","probe+12","probe+28"},
+    "LDR_32_loadlit": {"probe+16"},
+    "LDRSW_64_loadlit": {"probe+20"},
+    "LDR_64_loadlit": {"probe+24"},
+}
+
+
+def check_linked_runtime(rows):
+    for name,sites in LINKED_SITES.items():
+        require(name in rows and rows[name]["features"]=="unspecified", name)
+        relative = name.endswith(("_loadlit","_pcreladdr"))
+        fields = (["x0-x7","next_pc"] if relative else
+                  ["x0","x1","x2","x19","x29","x30","sp","stack128","next_pc"])
+        modes = {"le":{}, "be":{}}
+        for p in rows[name].get("probes",[]):
+            if p["test"]!="native_call_execution_test":
+                continue
+            check_guest_profile(name,p,["cortex-a53","max"],fields)
+            observed = modes[p["byte_order"]]
+            require(p["disabled"] is None and p["executions"]==1 and p["probe"] not in observed,
+                    ("linked site",name,p))
+            observed[p["probe"]] = p["word"]
+        require(modes["le"]==modes["be"] and set(modes["le"])==sites, ("linked coverage",name,modes))
+
+
 def check_integer_runtime(rows, evidence):
     # Calls, register branches and PC-relative operands use separate harnesses.
     # CMPBR has an integer model, not a QEMU runtime observation.
@@ -1808,6 +1841,7 @@ if __name__ == "__main__":
             check_vector_transforms(rows)
             check_vector_logic(rows)
             check_tagged_offsets(rows)
+            check_linked_runtime(rows)
             check_integer_runtime(rows, evidence)
             check_memory_runtime(rows)
             check_register_execution(rows)

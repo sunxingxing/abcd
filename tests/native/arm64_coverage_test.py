@@ -594,6 +594,30 @@ class Coverage(unittest.TestCase):
             with patch.dict(row, probes=probes), self.assertRaises(ValueError):
                 matrix.check_memory_runtime(rows)
 
+    def test_linked_runtime_requires_identical_sites_and_cpu_profiles(self):
+        rows = {}
+        for name,sites in matrix.LINKED_SITES.items():
+            fields = (["x0-x7","next_pc"] if name.endswith(("_loadlit","_pcreladdr")) else
+                      ["x0","x1","x2","x19","x29","x30","sp","stack128","next_pc"])
+            probes = []
+            for order in ("le","be"):
+                emulator = "qemu-aarch64_be" if order=="be" else "qemu-aarch64"
+                runtime = dict(environment="linux-user", version=emulator+" version 10",
+                               cpus=["cortex-a53","max"], observed=fields)
+                for word,site in enumerate(sorted(sites)):
+                    probes.append(dict(test="native_call_execution_test", probe=site, word=word,
+                                       byte_order=order, executions=1, oracle="qemu",
+                                       runtime=runtime, disabled=None))
+            rows[name] = dict(features="unspecified",probes=probes)
+        matrix.check_linked_runtime(rows)
+        branch = rows["BLR_64_branch_reg"]["probes"][-1]
+        for change in (dict(word=9),dict(probe="outer+72"),dict(executions=0),dict(byte_order="le")):
+            with patch.dict(branch,change), self.assertRaises(ValueError):
+                matrix.check_linked_runtime(rows)
+        for change in (dict(cpus=["max"]),dict(observed=["x0","x1"])):
+            with patch.dict(branch["runtime"],change), self.assertRaises(ValueError):
+                matrix.check_linked_runtime(rows)
+
     def test_integer_runtime_requires_paired_guest_profiles(self):
         key = "ADD_64_addsub_imm"
         test = "native_elf_cli_test"
