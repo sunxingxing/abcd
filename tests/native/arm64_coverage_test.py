@@ -54,13 +54,34 @@ class Coverage(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(matrix.profile_cases("unknown","FEAT_missing",0))
 
+    def test_vector_profile_boundaries(self):
+        def cases(name, word, features="FEAT_AdvSIMD"):
+            return dict(matrix.profile_cases(name,features,word,"advsimd"))
+
+        for name,word,extension in (("FCVTZS_asimdshf_C",0x0f1ffc00,"fp16"),
+                                    ("PMULL_asimddiff_L",0x0ee2e020,"pmull")):
+            gated = cases(name,word)
+            self.assertEqual(gated["arm64"],"requires_"+extension)
+            self.assertEqual(gated["arm64+"+extension],"enabled")
+            self.assertNotIn("+"+extension+"+",matrix.combined_profile(extension,True)+"+")
+        self.assertEqual(cases("FCVTZS_asimdshf_C",0x0f3ffc00)["arm64"],"enabled")
+        self.assertEqual(cases("PMULL_asimddiff_L",0x0e22e020)["arm64"],"enabled")
+        for name,word in (("FCMLA_advsimd_elt",0x2f401020),("FCADD_asimdsame2_C",0x2e42e420)):
+            half = cases(name,word,"FEAT_FCMA")
+            self.assertEqual(half["arm64+fcma"],"requires_fp16")
+            self.assertEqual(half["arm64+fp16"],"requires_fcma")
+            self.assertEqual(half["arm64+fcma+fp16"],"enabled")
+        pair = dict(matrix.profile_cases("pair","FEAT_FP && FEAT_LRCPC3",0,"fpsimd"))
+        self.assertEqual(pair["arm64+rcpc2"],"requires_rcpc3")
+        self.assertEqual(len(dict(matrix.profile_cases("base","FEAT_FP",0,"float"))),2)
+
     def test_profile_observations(self):
         name = "RPRFM_R_ldst_regoff"
         rows = {name:dict(group="general",features="FEAT_RPRFM",probes=[dict(word=0xf8a24838)])}
         def check(outcomes):
             with patch.object(matrix.subprocess,"run") as runner:
                 runner.return_value.stdout = "\n".join(outcomes)
-                matrix.check_general_profiles(rows,"decoder")
+                matrix.check_decoder_profiles(rows,"decoder")
         observations = ["range_prefetch" if "rprfm" in p else "nop"
                         for p,_ in sorted(matrix.profile_cases(name,"FEAT_RPRFM",0xf8a24838))]
         check(observations)
@@ -78,9 +99,9 @@ class Coverage(unittest.TestCase):
             for output in ("nop\nnop\n","nop\naccepted\n","accepted\nrequires_crc\n"):
                 runner.return_value.stdout = output
                 with self.assertRaises(ValueError):
-                    matrix.check_general_profiles(rows,"decoder")
+                    matrix.check_decoder_profiles(rows,"decoder")
             runner.return_value.stdout = "accepted\naccepted\n"
-            matrix.check_general_profiles(rows,"decoder")
+            matrix.check_decoder_profiles(rows,"decoder")
         self.assertEqual(len(rows["example"]["decoder_profiles"]),2)
 
     def test_decoder_profile_regression(self):

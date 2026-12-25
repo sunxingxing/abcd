@@ -1899,15 +1899,44 @@ GENERAL_EXTENSIONS.update({
     "FEAT_LRCPC2":"rcpc2", "FEAT_LRCPC3":"rcpc3", "FEAT_LS64_V":"ls64-v",
     "FEAT_LS64_ACCDATA":"ls64-accdata", "FEAT_PAuth":"pauth", "FEAT_PAuth_LR":"pauth-lr",
 })
+VECTOR_EXTENSIONS = {
+    "FEAT_"+token.upper(): token for token in (
+        "fp16", "bf16", "fprcvt", "frintts", "jscvt", "lsui", "faminmax", "lut",
+        "aes", "f16f32dot", "f16f32mm", "f16mm", "f8f16mm", "f8f32mm", "fcma",
+        "fp8", "fp8dot2", "fp8dot4", "fp8fma", "i8mm", "lsfe", "rdm", "sha1",
+        "sha256", "sha3", "sha512", "sm3", "sm4", "pmull")
+}
+VECTOR_EXTENSIONS.update({"FEAT_LRCPC3":"rcpc3", "FEAT_DotProd":"dotprod", "FEAT_FHM":"fp16fml"})
+VECTOR_GROUPS = ("float","fpsimd","advsimd")
+
+
+def vector_requirements(name, features, word):
+    # FP and AdvSIMD are always available in the project's base profile.
+    members = [m for m in features.split(" && ") if m not in ("FEAT_FP","FEAT_AdvSIMD")]
+    size = (word >> 22) & 3
+    if name=="PMULL_asimddiff_L" and size==3:
+        members.append("FEAT_PMULL")
+    elif (name.partition("_")[0] in ("FCVTZS","FCVTZU","SCVTF","UCVTF") and
+          name.endswith(("_asimdshf_C","_asisdshf_C")) and ((word >> 20) & 7)==1):
+        # Fixed-point conversions select half precision via immh=001x.
+        members.append("FEAT_FP16")
+    elif "FEAT_FCMA" in members and size==1:
+        # Project policy follows element width. For indexed FCMLA the
+        # 2026-03 pseudocode instead tests size=10. See native-artifacts.md.
+        members.append("FEAT_FP16")
+    return members
+
+
 PRIOR_LEVEL = {"flagm2":"flagm", "rcpc2":"rcpc", "rcpc3":"rcpc2", "ls64-v":"ls64",
                "ls64-accdata":"ls64-v", "lse128":"lse", "mte2":"mte", "pauth-lr":"pauth"}
 
 
 @lru_cache(maxsize=None)
-def combined_profile(without=None):
+def combined_profile(without=None, vector=False):
     # Disable the entire upper part of an implication chain. Otherwise
     # another token could silently restore the level under test.
-    levels = set(GENERAL_EXTENSIONS.values()) | {"pcdphint","flagm2"}
+    levels = (set(VECTOR_EXTENSIONS.values()) | {"rcpc","rcpc2"} if vector else
+              set(GENERAL_EXTENSIONS.values()) | {"pcdphint","flagm2"})
     if without:
         disabled = {without}
         for token in levels:
@@ -1921,10 +1950,10 @@ def combined_profile(without=None):
     return "arm64+"+"+".join(sorted(levels))
 
 
-def profile_cases(name, features, word):
+def profile_cases(name, features, word, group="general"):
     def profile(tokens):
         return "arm64"+"".join("+"+token for token in tokens if token)
-    if features=="unspecified":
+    if features=="unspecified" and group=="general":
         if name=="PRFM_P_ldst_pos" and word & 31 == 24:
             yield "arm64+pcdphint","prefetch"
             yield combined_profile(),"prefetch"
@@ -1937,15 +1966,17 @@ def profile_cases(name, features, word):
             yield "arm64","enabled"
             yield combined_profile(),"enabled"
         return
-    members = features.split(" && ")
-    require(all(m in GENERAL_EXTENSIONS for m in members), (name,features))
-    tokens = [GENERAL_EXTENSIONS[m] for m in members]
-    for target in (profile(tokens),combined_profile()):
+    vector = group in VECTOR_GROUPS
+    extensions = VECTOR_EXTENSIONS if vector else GENERAL_EXTENSIONS
+    members = vector_requirements(name,features,word) if vector else features.split(" && ")
+    require(all(m in extensions for m in members), (name,features))
+    tokens = [extensions[m] for m in members]
+    for target in (profile(tokens),combined_profile(vector=vector)):
         yield target,"range_prefetch" if tokens==["rprfm"] else "enabled"
     for index,token in enumerate(tokens):
         disabled = tokens.copy()
         disabled[index] = PRIOR_LEVEL.get(token)
-        for target in (profile(disabled),combined_profile(token)):
+        for target in (profile(disabled),combined_profile(token,vector)):
             yield target,"nop" if token=="rprfm" else "requires_"+token.replace("-","_")
 
 
@@ -1957,15 +1988,15 @@ def profile_decoder(build):
     return binary
 
 
-def check_general_profiles(rows, binary):
+def check_decoder_profiles(rows, binary):
     cases = []
     for name,row in rows.items():
-        if row["group"]!="general":
+        if row["group"]!="general" and row["group"] not in VECTOR_GROUPS:
             continue
         words = {p["word"] for p in row.get("probes",[])}
         require(words, ("missing profile words",name))
         for word in words:
-            for profile,expected in profile_cases(name,row["features"],word):
+            for profile,expected in profile_cases(name,row["features"],word,row["group"]):
                 cases.append((profile,word,name,expected))
     cases.sort()
     commands = "".join(f"{profile} {word}\n" for profile,word,_,_ in cases)
@@ -1984,6 +2015,8 @@ def check_general_profiles(rows, binary):
         require(any(r["outcome"] in ("accepted","prefetch","range_prefetch") for r in records),
                 ("no active operation",name))
         rows[name]["decoder_profiles"] = records
+        if name=="FCMLA_advsimd_elt":
+            rows[name]["profile_policy"] = "project_element_width_differs_from_2026_03_pseudocode"
 
 
 def check_regression(previous, current):
@@ -2099,7 +2132,7 @@ if __name__ == "__main__":
             check_integer_runtime(rows, evidence)
             check_memory_runtime(rows)
             check_register_execution(rows)
-            check_general_profiles(rows, profile_decoder(args.build))
+            check_decoder_profiles(rows, profile_decoder(args.build))
     data = report(rows, reserved, evidence, passed)
     data["unmatched_probes"] = unmatched
     if args.baseline:
