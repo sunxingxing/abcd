@@ -5,6 +5,7 @@ import itertools
 import os
 from pathlib import Path
 import random
+import shutil
 import struct
 import subprocess
 
@@ -64,16 +65,92 @@ def expected(word, state, controls):
     return state[0] if word & 31 == 31 else result
 
 
+def reference(asm):
+    # Use source operands before encoding, independently of the word model.
+    op, operands = asm.split(" ",1)
+    dest, left, right, *tail = operands.split(",")
+    last = tail[0] if tail else "lsl #0"
+    code = ["mrs x8,nzcv"]
+    if op.startswith("m"):
+        code.extend([f"mov x9,{last}", f"mul x10,{left},{right}", f"smulh x11,{left},{right}",
+                     "cmp x11,x10,asr #63","cset w12,ne","and w12,w19,w12,lsl #1"])
+    else:
+        code.extend([f"mov x9,{left}",f"lsl x10,{right},{last.split()[1]}","mov w12,wzr"])
+    code.append(("sub" if "sub" in op else "add")+" x13,x9,x10")
+    code.extend(["cbnz w12,1f","tbz w19,#0,2f","eor x14,x13,x9","lsr x14,x14,#56",
+                 "cbnz x14,1f","eor x14,x9,x9,lsr #1","tbz x14,#54,2f",
+                 "1: mvn x14,x9","lsr x14,x14,#55","bfi x13,x14,#54,#1","mov x14,x9","bfxil x14,x13,#0,#55","mov x13,x14",
+                 f"2: mov {dest},x13","msr nzcv,x8","ret"])
+    return "\n".join(code)
+
+
+def guest(cli, items, inputs, big):
+    # A single driver exercises either the model leaves or the original
+    # object. X19 selects the reference mode only. Never assume the
+    # effective CPA controls from the presence of the extension.
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    endian = ">" if big else "<"
+    driver = [".text",".global _start","_start:","mov x23,sp","adr x22,results","mov x19,#0","mode:"]
+    leaves = []
+    for i,(_,asm) in enumerate(items):
+        leaves.append(cli.function(f"checked{i}",reference(asm)))
+        driver.extend(["adr x20,inputs",f"mov x21,#{len(inputs)}",
+                       "1: ldp x0,x1,[x20]","ldp x2,x3,[x20,#16]","ldr x4,[x20,#32]",
+                       "mov sp,x4","lsl x5,x21,#28","msr nzcv,x5",f"bl checked{i}",
+                       "mrs x6,nzcv","mov x7,sp","mov sp,x23","eor x6,x6,x5",
+                       "tst x6,#0xf0000000","b.ne failed","cmp x7,x4","b.ne failed",
+                       "ldp x5,x6,[x20,#8]","cmp x1,x5","b.ne failed","cmp x2,x6","b.ne failed",
+                       "ldr x5,[x20,#24]","cmp x3,x5","b.ne failed","str x0,[x22],#8",
+                       "add x20,x20,#40","subs x21,x21,#1","b.ne 1b"])
+    size = len(items)*len(inputs)*8
+    driver.extend(["add x19,x19,#1","cmp x19,#4","b.ne mode","adr x1,results",f"ldr x2,={4*size}",
+                   "mov x8,#64","1: mov x0,#1","svc #0","cmp x0,#0","b.le failed",
+                   "add x1,x1,x0","subs x2,x2,x0","b.ne 1b","mov x0,#0","mov x8,#93","svc #0",
+                   "failed: mov x0,#1","mov x8,#93","svc #0",".ltorg",".balign 8","inputs:",
+                   '.incbin "cpa_inputs.bin"',".bss",".balign 8",f"results: .skip {4*size}"])
+    (cli.root/"cpa_inputs.bin").write_bytes(b"".join(struct.pack(endian+"5Q",*v) for v in inputs))
+    cli.assemble("cpa_driver","\n".join(driver)+"\n",big=big)
+    cli.assemble("cpa_reference","".join(leaves),big=big)
+
+    def run(obj,cpu):
+        cli.call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-o","cpa_guest",
+                 "cpa_driver.o",obj)
+        raw = subprocess.check_output([emulator,"-cpu",cpu,"cpa_guest"],cwd=cli.root)
+        assert len(raw)==4*size
+        return [raw[i:i+size] for i in range(0,len(raw),size)]
+
+    results = run("cpa_reference.o","cortex-a53")
+    for ctrl,result in enumerate(results):
+        values = struct.iter_unpack(endian+"Q",result)
+        for (word,asm),state in itertools.product(items,inputs):
+            actual, = next(values)
+            assert actual==expected(word,state,ctrl),(asm,state,ctrl,actual)
+    assert len(set(results))==4
+    if not cli.supports_instruction("CPA",big,f".inst {items[0][0]:#x}\nmov x0,#0\nmov x8,#93\nsvc #0",0):
+        return None
+    native = run("cpa.o","max")
+    assert len(set(native))==1 and native[0] in results, "inconsistent CPA controls"
+    return dict(environment="linux-user",version=cli.call(emulator,"--version").splitlines()[0],
+                cpus=["max"],observed=["x0","x1","x2","x3","sp","nzcv"],nzcv_inputs=16,
+                matched_controls=results.index(native[0]))
+
+
 def verify(cli, compiler):
     items = list(cases())
     cli.check_assembler(items, "armv9.5-a+cpa")
     names = [f"checked{i}" for i in range(len(items))]
-    cli.assemble("cpa", "".join(cli.function(name,f".inst {word:#x}\nret")
-                                for name,(word,_) in zip(names,items)))
-    off = cli.export("cpa.o","cpa-off",3)
-    rows = cli.export("cpa.o","cpa-on",profile="arm64+cpa")
-    assert [r["symbol"] for r in rows] == names == [r["symbol"] for r in off]
-    assert all(r.get("refused")=="requires_cpa" for r in off)
+    program = "".join(cli.function(name,f".inst {word:#x}\nret")
+                      for name,(word,_) in zip(names,items))
+    for order in ("le","be"):
+        if order=="be" and not shutil.which("qemu-aarch64_be") and not os.environ.get("ABCD_ARM64_EVIDENCE"):
+            print("missing qemu-aarch64_be")
+            continue
+        cli.assemble("cpa",program,big=order=="be")
+        off = cli.export("cpa.o","cpa-off-"+order,3)
+        rows = cli.export("cpa.o","cpa-on-"+order,profile="arm64+cpa")
+        assert [r["symbol"] for r in rows] == names == [r["symbol"] for r in off]
+        assert all(r.get("refused")=="requires_cpa" for r in off)
+        compare(cli,compiler,items,order,rows,off)
     cli.assemble("cpa_sp",cli.function("unsafe",".inst 0x9a02203f\nret"))
     assert cli.export("cpa_sp.o","cpa-sp",3,profile="arm64+cpa")[0]["refused"]=="unproven_stack_tag"
     # Zero offsets still apply the prior-detection check. No transfer may
@@ -83,6 +160,9 @@ def verify(cli, compiler):
         for i,(base,word) in enumerate(((1,0x9a1f2020),(3,0x9b7f0c20)))))
     targets = cli.export("cpa_target.o","cpa-target",3,profile="arm64+cpa")
     assert len(targets)==2 and all(r.get("refused")=="unproven_register_target" for r in targets)
+
+
+def compare(cli,compiler,items,order,rows,off):
     code = r"""
 #include <cstdio>
 #include "abcd/arm64/checked_pointer.h"
@@ -92,7 +172,7 @@ struct RegisterState {
     abcd::arm64::PointerChecks pointer_checks;
 };
 """
-    code += "\n".join((cli.root/"cpa-on"/r["source"]).read_text() for r in rows)
+    code += "\n".join((cli.root/("cpa-on-"+order)/r["source"]).read_text() for r in rows)
     code += "\nvoid (*run[])(RegisterState&)={" + ",".join(r["id"] for r in rows) + "};\n"
     code += r"""
 int main(){
@@ -113,15 +193,19 @@ int main(){
     cli.call(compiler,"cpa_host.o","-o","cpa_host")
     inputs = list(vectors())
     raw = subprocess.check_output(["./cpa_host"],cwd=cli.root,
-                                  input=b"".join(struct.pack("<5Q",*v) for v in inputs))
+                                  input=b"".join(struct.pack("=5Q",*v) for v in inputs))
     assert len(raw)==8*len(inputs)*4*len(items)
-    values = struct.iter_unpack("<Q",raw)
+    values = struct.iter_unpack("=Q",raw)
     for state,ctrl,(word,asm) in itertools.product(inputs,range(4),items):
         actual, = next(values)
         want = expected(word,state,ctrl)
         assert actual==want,(asm,state,ctrl,actual,want)
+    runtime = guest(cli,items,inputs,order=="be")
     if os.environ.get("ABCD_ARM64_EVIDENCE"):
-        cli.write_evidence("cpa.o","le",[
-            dict(word=word, probe=name, executions=4*len(inputs), byte_order="le",
-                 controls=[0,1,2,3], oracle="integer_model", disabled="requires_cpa")
-            for name,(word,_) in zip(names,items)])
+        _, probes = cli.record_differential("cpa.o",rows,off,4*len(inputs),oracle="integer_model",
+                                             controls=[0,1,2,3])
+        cli.write_evidence("cpa_sequence",order,
+                           [dict(p,oracle="qemu_sequence",controls=[0,1,2,3],native_available=bool(runtime))
+                            for p in probes])
+        if runtime:
+            cli.write_evidence("cpa_guest",order,[dict(p,oracle="qemu",runtime=runtime) for p in probes])

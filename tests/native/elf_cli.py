@@ -99,7 +99,7 @@ def conversion_word(words, to_integer):
 
 def record_differential(obj, rows, baseline, executions, *, branch=False,
                         decisions=(), conversions=None, oracle=None, evidence_name=None,
-                        runtime=None, native_available=None):
+                        runtime=None, native_available=None, controls=None):
     """Join the executed probes to assembler words without trusting abcd offsets."""
     output = os.environ.get("ABCD_ARM64_EVIDENCE")
     if not output:
@@ -147,6 +147,8 @@ def record_differential(obj, rows, baseline, executions, *, branch=False,
         cases.append(dict(word=word, probe=name, executions=executions,
                           byte_order=order, oracle=oracle or ("integer_model" if branch else "qemu"),
                           disabled=off.get("refused")))
+        if controls is not None:
+            cases[-1]["controls"] = controls
         if native_available is not None:
             cases[-1]["native_available"] = native_available
         if runtime:

@@ -181,6 +181,9 @@ PROBES = {
     "integer.o.le": "native_elf_cli_test",
     "integer.o.be": "native_elf_cli_test",
     "cpa.o.le": "native_elf_cli_test",
+    "cpa.o.be": "native_elf_cli_test",
+    "cpa_sequence.le": "native_elf_cli_test",
+    "cpa_sequence.be": "native_elf_cli_test",
     "tagged.o.le": "native_elf_cli_test",
     "tagged.o.be": "native_elf_cli_test",
     "direct.o.le": "native_elf_cli_test",
@@ -447,6 +450,8 @@ def report(rows, reserved, evidence, passed):
 
 
 REFERENCE_SEQUENCES = {
+    "cpa_sequence.le": "FEAT_CPA",
+    "cpa_sequence.be": "FEAT_CPA",
     "compare_sequence.le": "FEAT_CMPBR",
     "compare_sequence.be": "FEAT_CMPBR",
     "half_dot.o.le": "FEAT_F16F32DOT",
@@ -610,7 +615,8 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
     unmatched = []
     objects = dict(PROBES)
     for order in ("le","be"):
-        for stem, test in (("compare","native_elf_cli_test"), ("lscp","native_memory_execution_test"),
+        for stem, test in (("compare","native_elf_cli_test"), ("cpa","native_elf_cli_test"),
+                           ("lscp","native_memory_execution_test"),
                            ("rcpc3","native_memory_execution_test"), ("lsui","native_memory_execution_test"),
                            ("checked","native_memory_execution_test")):
             if (directory / f"{stem}_guest.{order}.json").is_file():
@@ -656,7 +662,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             name = candidates[0]
             runtime_object = obj.rsplit(".",1)[0] in {
                 "integer.o", "transfers.o", "stages", "pairs.o", "tag_mapping", "tagged.o",
-                "checked_guest", "rcpc3_guest", "lscp_guest", "lsui_guest", "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
+                "cpa_guest", "checked_guest", "rcpc3_guest", "lscp_guest", "lsui_guest", "compare_guest", "traps", "hint_state", "guarded_fault", "tag_block_fault", "calls0", "calls2", "pc", "pointer_guest", "load_guest", "branch_guest", "return_guest"}
             require(("runtime" in case)==runtime_object, (obj,case))
             if "transfer" in case:
                 require(obj == "floating.o.le", case)
@@ -696,6 +702,9 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 require(name in ("ERETAA_64E_branch_reg","ERETAB_64E_branch_reg") and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "exception_return_routing"
+            elif obj.startswith("cpa_guest."):
+                require(rows[name]["features"]=="FEAT_CPA" and case["oracle"]=="qemu",(name,case))
+                case["scope"] = "pointer_arithmetic_guest"
             elif obj in ("compare_guest.le","compare_guest.be"):
                 require(rows[name]["features"]=="FEAT_CMPBR" and case["oracle"]=="qemu",(name,case))
                 case["scope"] = "compare_branch_guest"
@@ -819,7 +828,7 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
                 stages["negative"] = "native_arm64_test"
             if numeric:
                 stages["negative"] = stages["effects"] = "native_arm64_test"
-            if obj == "cpa.o.le":
+            if obj in ("cpa.o.le","cpa.o.be"):
                 require(rows[name]["features"]=="FEAT_CPA" and case["oracle"]=="integer_model",case)
                 stages["negative"] = stages["effects"] = "native_arm64_test"
             if obj in ("tagged.o.le","tagged.o.be"):
@@ -846,8 +855,8 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
             elif accessible:
                 # Ordinary EL0 transfers cannot demonstrate LSUI permissions.
                 stages["effects"] = test
-            elif sequence=="FEAT_CMPBR":
-                # Decision only. The independent integer test owns effect evidence.
+            elif sequence in ("FEAT_CMPBR","FEAT_CPA"):
+                # The independent integer test owns effect evidence.
                 pass
             elif sequence:
                 stages["negative"] = "native_arm64_test"
@@ -1729,6 +1738,9 @@ def check_tagged_offsets(rows):
 
 
 def check_pointer_arithmetic(rows):
+    matched = {}
+    capabilities = set()
+    seen = set()
     for index, mnemonic in enumerate(("ADDPT","SUBPT","MADDPT","MSUBPT")):
         product = index >= 2
         name = mnemonic + ("_64A_dp_3src" if product else "_64_addsub_pt")
@@ -1740,11 +1752,20 @@ def check_pointer_arithmetic(rows):
             required = {0x9a022020 | index<<30 | shift<<10 for shift in range(8)}
             required.update(w | index<<30 for w in (0x9a1f23e0,0x9a022000,0x9a002020))
         probes = rows[name].get("probes",[])
-        require(len(probes)==len(required) and {p["word"] for p in probes}==required,name)
+        sites = scalar_guest_sites(name,probes,"requires_cpa","pointer_arithmetic_guest",
+                                   ["x0","x1","x2","x3","sp","nzcv"])
+        require(len(sites)==len(required) and {w for w,_ in sites.values()}==required,name)
+        require(not seen.intersection(sites), ("duplicate CPA sites",name))
+        seen.update(sites)
+        capabilities.add(frozenset(p["byte_order"] for p in probes if p["oracle"]=="qemu"))
         for p in probes:
-            require(p["test"]=="native_elf_cli_test" and p["oracle"]=="integer_model"
-                    and p["disabled"]=="requires_cpa" and p["executions"]>=1024
-                    and p.get("controls")==[0,1,2,3],("checked pointer evidence",name,p))
+            if p["oracle"]=="qemu":
+                mode = p["runtime"].get("matched_controls")
+                require(type(mode) is int and mode in range(4) and
+                        matched.setdefault(p["byte_order"],mode)==mode, ("CPA controls",name,p))
+            else:
+                require(p.get("controls")==[0,1,2,3], ("checked pointer evidence",name,p))
+    require(len(capabilities)==1 and seen=={f"checked{i}" for i in range(34)}, "CPA guest inventory")
 
 
 def control_words(name, row, gate, calls, *, fault_scope=None, model_calls=8192):
@@ -1892,34 +1913,41 @@ def check_linked_runtime(rows):
         require(modes["le"]==modes["be"] and set(modes["le"])==sites, ("linked coverage",name,modes))
 
 
-def check_compare_branch_probes(name, probes):
-    # A base-instruction comparison verifies the decision, not execution of
-    # the CMPBR word. Retain the source model and require identical sites.
+def scalar_guest_sites(name, probes, gate, scope, fields):
+    # Base sequences cannot prove execution of the original word. Require
+    # identical sites across the source model and all available guest modes.
     modes = defaultdict(dict)
     available = {}
     for p in probes:
         mode = (p["byte_order"], p["oracle"])
         site = p["probe"]
-        require(p["test"]=="native_elf_cli_test" and p["disabled"]=="requires_cmpbr"
+        require(p["test"]=="native_elf_cli_test" and p["disabled"]==gate
                 and p["executions"]>=1024 and site not in modes[mode]
-                and ("runtime" in p)==(p["oracle"]=="qemu"), ("compare branch evidence",name,p))
+                and ("runtime" in p)==(p["oracle"]=="qemu"), ("scalar guest evidence",name,p))
         if p["oracle"]=="qemu":
-            check_guest_profile(name,p,["max"],["x0","x1","nzcv"])
-            require(p.get("scope")=="compare_branch_guest" and p["runtime"].get("nzcv_inputs")==16,
-                    ("compare guest flags",name,p))
+            check_guest_profile(name,p,["max"],fields)
+            require(p.get("scope")==scope and p["runtime"].get("nzcv_inputs")==16,
+                    ("scalar guest flags",name,p))
         if p["oracle"]=="qemu_sequence":
             native = p.get("native_available")
             require(type(native) is bool and available.setdefault(p["byte_order"],native)==native,
-                    ("compare branch capability",name,p))
-            require(p.get("scope")=="equivalent_sequence" and p.get("nzcv_inputs")==16,
-                    ("compare branch flags",name,p))
+                    ("scalar guest capability",name,p))
+            require(p.get("scope")=="equivalent_sequence",("scalar reference",name,p))
         modes[mode][site] = (p["word"],p["executions"])
     expected = {(order,oracle) for order in ("le","be") for oracle in ("integer_model","qemu_sequence")}
     expected.update((order,"qemu") for order,on in available.items() if on)
-    require(set(modes)==expected, ("compare branch modes",name,set(modes)))
+    require(set(modes)==expected, ("scalar guest modes",name,set(modes)))
     model = modes["le","integer_model"]
-    require(all(sites==model for sites in modes.values()), ("unpaired compare branches",name))
-    return set(model)
+    require(all(sites==model for sites in modes.values()), ("unpaired scalar guests",name))
+    return model
+
+
+def check_compare_branch_probes(name, probes):
+    sites = scalar_guest_sites(name,probes,"requires_cmpbr","compare_branch_guest",["x0","x1","nzcv"])
+    for p in probes:
+        if p["oracle"]=="qemu_sequence":
+            require(p.get("nzcv_inputs")==16, ("compare branch flags",name,p))
+    return set(sites)
 
 
 def check_compare_branches(rows):
@@ -1981,7 +2009,7 @@ def check_runtime_profiles(rows, expected, test, fields, gates=None):
             # Dedicated harnesses validate their own observed fields and input sets.
             if p.get("scope") in ("stage_registers_sequence_memory","user_allocation_tags_data_registers",
                                   "tagged_offset_masks","load_guest","preserved_hint_state",
-                                  "compare_branch_guest","ordered_guest","accessible_guest","descriptor_guest",*FAULT_SCOPES):
+                                  "pointer_arithmetic_guest","compare_branch_guest","ordered_guest","accessible_guest","descriptor_guest",*FAULT_SCOPES):
                 continue
             runtime = p["runtime"]
             order = p["byte_order"]
