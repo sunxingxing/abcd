@@ -1464,6 +1464,42 @@ void TestShiftCountMerge() {
       CHECK(plan.interface_facts.result_bits == 64);
     }
   }
+  // Separate the high and low byte demands. One arm shifts into a
+  // discarded region, while the other can still depend on its count.
+  flow.graph.resize(8);
+  p[1].target = 5;
+  p[3].operation.emplace(Op::kAnd, 64, 0, 0);
+  p[3].operation->immediate = true;
+  p[3].operation->value = 255;
+  p[4] = {};
+  p[4].operation.emplace(Op::kBranch, 64);
+  p[4].target = 7;
+  p[5].leader = 2;
+  p[5].operation.emplace(Op::kLsr, 64, 0, 0, 3);
+  p[6].operation = p[3].operation;
+  p[6].operation->value = 0xff00;
+  p[7].leader = 3;
+  p[7].operation.emplace(Op::kReturn, 64);
+  for (bool swap : {false, true}) {
+    p[2].leader = swap ? 2 : 1;
+    p[5].leader = swap ? 1 : 2;
+    for (unsigned value : {0u, 1u, 255u, 256u, 257u, 65536u}) {
+      p[0].operation->value = value;
+      const auto plan = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+      const auto counts = (value & 255 ? 2u : 0u) | (value >= 256 ? 8u : 0u);
+      CHECK(plan.interface_facts.inputs == (4u | counts));
+      CHECK(plan.ignored_inputs == (0xau & ~counts));
+      CHECK(plan.interface_facts.result_bits == 64);
+
+      // Both arms now read the same count. Either byte must keep it live,
+      // even if the other successor's contribution arrived first.
+      p[5].operation->right = 1;
+      const auto shared = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+      CHECK(shared.interface_facts.inputs == (value ? 6u : 4u));
+      CHECK(shared.ignored_inputs == (value ? 0u : 2u));
+      p[5].operation->right = 3;
+    }
+  }
 }
 
 void TestScalarPredicateDemand() {

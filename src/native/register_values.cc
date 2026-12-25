@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <memory>
 #include <memory_resource>
 
 #include "abcd/graph/disjoint_sets.h"
@@ -1482,9 +1483,8 @@ struct ResultWidths {
 };
 
 // A variable shift of the result register needs its count only if some
-// observable data bit can be one. Propagate the count obligations alongside
-// inverse data masks. Both sets grow by union at block exits, so an unrelated
-// demand can conservatively retain a count but never hide a required bit.
+// observable data bit can be one. Straight-line code has one continuation.
+// At a split each count needs its own data mask across the incoming edges.
 struct ShiftCounts {
   std::uint32_t pending = 0;
 
@@ -1512,6 +1512,83 @@ struct ShiftCounts {
   }
 };
 
+// Allocate only for live (block, count register) pairs. One scratch row
+// suffices: PropagateValues merges each offer before the next expansion.
+class ShiftPaths {
+ public:
+  struct Entry {
+    std::uint64_t bits;
+    unsigned reg;
+    Entry* next;
+  };
+
+  explicit ShiftPaths(std::pmr::memory_resource* memory) : arena_(memory) {}
+
+  ShiftCounts Load(const Entry* head) {
+    ShiftCounts counts;
+    for (; head; head = head->next) {
+      counts.pending |= std::uint32_t{1} << head->reg;
+      masks_[head->reg] = head->bits;
+    }
+    return counts;
+  }
+
+  bool Merge(Entry*& head, ShiftCounts incoming) {
+    bool changed = false;
+    auto** cursor = &head;
+    for (auto bits = incoming.pending; bits; bits &= bits - 1) {
+      const auto reg = static_cast<unsigned>(std::countr_zero(bits));
+      while (*cursor && (*cursor)->reg < reg) cursor = &(*cursor)->next;
+      auto* entry = *cursor;
+      if (!entry || entry->reg != reg) {
+        *cursor = std::construct_at(arena_.allocate(1), Entry{masks_[reg], reg, entry});
+        changed = true;
+      } else if (masks_[reg] & ~entry->bits) {
+        entry->bits |= masks_[reg];
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  ShiftCounts Transfer(const Operation& op, const ScalarTransfer& inputs,
+                       const RegisterRoles& roles, unsigned result,
+                       ShiftCounts existing, ShiftCounts added,
+                       std::uint64_t output, std::uint64_t input,
+                       bool external, std::uint32_t& demanded) {
+    ShiftCounts live;
+    for (auto bits = existing.pending | added.pending; bits; bits &= bits - 1) {
+      const auto reg = std::countr_zero(bits);
+      const auto source = std::uint32_t{1} << reg;
+      // A new shift reads all demanded output bits. Otherwise use only
+      // those that can reach the shift on this continuation.
+      const auto observed = (added.pending & source) ? output : masks_[reg];
+      auto required = input;
+      bool other = external;
+      if (observed != output) {
+        required = 0;
+        other = false;
+        for (unsigned j = 0; j < inputs.count; ++j) {
+          const auto operand = inputs.inputs[j];
+          if (operand == roles.zero || (j == 1 && added.pending)) continue;
+          const auto mask = ScalarTransfer::RequiredBits(op, j, observed);
+          if (operand == result) required |= mask;
+          else other |= mask != 0;
+        }
+      }
+      ShiftCounts count{source};
+      count.Resolve(op, observed, required, other, demanded);
+      live.pending |= count.pending;
+      masks_[reg] = required;
+    }
+    return live;
+  }
+
+ private:
+  std::pmr::polymorphic_allocator<Entry> arena_;
+  std::array<std::uint64_t, 32> masks_;  // Only active registers are read.
+};
+
 ResultWidths TraceResult(const Flow& flow, unsigned result,
                          const RegisterRoles& roles,
                          std::span<const ScalarCall> tails,
@@ -1526,7 +1603,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
   struct State {
     std::uint64_t bits = 0;
     Id first = absent, next = absent, fallthrough = absent, last = absent;
-    ShiftCounts counts;
+    ShiftPaths::Entry* paths = nullptr;
     bool read = false, returned = false, queued = false;
   };
   std::array<std::byte, 1024> storage;
@@ -1534,16 +1611,16 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
   std::pmr::vector<State> states(flow.leaders, &memory);
   std::pmr::vector<Id> pending(&memory);
   ResultWidths widths;
+  ShiftPaths paths(&memory);
   const auto initial = std::uint32_t{1} << result;
   auto merge = [&](Id i, Demand incoming) {
     auto& state = states[i];
     // A backedge may add a new count without changing the observed bits.
-    if (!(incoming.bits & ~state.bits) &&
-        !(incoming.counts.pending & ~state.counts.pending) &&
+    if (!paths.Merge(state.paths, incoming.counts) &&
+        !(incoming.bits & ~state.bits) &&
         (!incoming.read || state.read) && (!incoming.returned || state.returned))
       return false;
     state.bits |= incoming.bits;
-    state.counts.pending |= incoming.counts.pending;
     state.read |= incoming.read;
     state.returned |= incoming.returned;
     return true;
@@ -1602,7 +1679,6 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
           widths.storage = std::max(widths.storage, unsigned(op.bits));
         if (after.returned) widths.output = std::max(widths.output, unsigned(op.bits));
         before = {};
-        before.counts = after.counts;
       }
       const auto predicate = branch ? PredicateBits(op, roles) : 0;
       bool external = false;
@@ -1623,14 +1699,15 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
           if (bits > UINT32_MAX) widths.wide_inputs |= source;
         }
       }
-      if (!branch)
-        before.counts.Resolve(op, after.bits, before.bits, external, widths.demanded);
+      if (!branch && (after.counts.pending || before.counts.pending))
+        before.counts = paths.Transfer(op, inputs, roles, result, after.counts, before.counts,
+                                       after.bits, before.bits, external, widths.demanded);
     }
     return before;
   };
   auto expand = [&](Id block, const auto& offer) {
     const auto& state = states[block];
-    Demand before{state.bits, state.read, state.returned, state.counts};
+    Demand before{state.bits, state.read, state.returned, paths.Load(state.paths)};
     for (Id i = state.last;; --i) {
       before = transfer(i, before);
       if (!i || graph[i].leader) break;
