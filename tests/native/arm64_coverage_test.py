@@ -448,6 +448,11 @@ class Coverage(unittest.TestCase):
                                    test="native_memory_execution_test", disabled="requires_mte2")
                               for w in words for b in ("be","le")
                               for k,n in (("callback",2),("integer_model",1152 if zero else 656))]
+                    probes.extend(dict(p,oracle="qemu",executions=1,scope="tag_block_fault",
+                                       signal="SIGILL",code=1,runtime=dict(environment="linux-user",
+                                       version="qemu-aarch64"+("_be" if p["byte_order"]=="be" else "")+" version 10",
+                                       cpus=["max"],observed=["fault_pc","signal","si_code","si_addr"]))
+                                  for p in probes[:] if p["oracle"]=="callback")
                 else:
                     probes.extend(dict(word=1, byte_order=order, oracle="qemu", executions=2,
                                        test="native_memory_execution_test", disabled=None,
@@ -466,6 +471,11 @@ class Coverage(unittest.TestCase):
         guest = rows["LDG_64Loffset_ldsttags"]["probes"][-1]
         for diff in (dict(observed=["x0","x1","x2","sp","memory64"]),dict(cpus=["cortex-a53"])):
             with patch.dict(guest["runtime"],diff), self.assertRaises(ValueError):
+                matrix.check_tag_transfers(rows)
+        fault = rows["LDGM_64bulk_ldsttags"]["probes"][-1]
+        for diff in (dict(signal="SIGSEGV"),dict(code=10),dict(scope="guarded_store_fault"),
+                     dict(runtime={}),dict(probe="wrong"),dict(byte_order="be"),dict(word=0x20)):
+            with patch.dict(fault,diff), self.assertRaises(ValueError):
                 matrix.check_tag_transfers(rows)
         zero = rows["STZGM_64bulk_ldsttags"]
         with patch.dict(zero, probes=zero["probes"][:4]), self.assertRaises(ValueError):
