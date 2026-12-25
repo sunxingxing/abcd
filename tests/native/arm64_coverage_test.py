@@ -921,10 +921,16 @@ class Coverage(unittest.TestCase):
         rows = {i: dict(features="FEAT_THE" if i < 32 else "FEAT_D128 && FEAT_THE",
                         probes=[dict(test="native_memory_execution_test", oracle=oracle,
                                      disabled="requires_the", byte_order=b, word=i, executions=n,
-                                     probe=f"checked{i}")
-                                for oracle,n in (("callback",2), ("integer_model",768))
+                                     probe=f"checked{i}", scope="descriptor_data_and_flags",
+                                     d128_disabled="requires_d128" if i>=32 else None,
+                                     consumed_flags=["n","z","c","v"])
+                                for oracle,n in (("callback",2), ("integer_model",1024))
                                 for b in ("le","be")]) for i in range(64)}
         matrix.check_checked_atomics(rows)
+        for diff in (dict(d128_disabled=None),dict(consumed_flags=["n"]),dict(runtime={}),
+                     dict(executions=768),dict(scope="host_callback")):
+            with patch.dict(rows[63]["probes"][-1],diff), self.assertRaises(ValueError):
+                matrix.check_checked_atomics(rows)
         for diff in (dict(byte_order="le"), dict(disabled=None), dict(word=0),
                      dict(oracle="qemu"), dict(executions=1)):
             with patch.dict(rows[63]["probes"][1], diff), self.assertRaises(ValueError):

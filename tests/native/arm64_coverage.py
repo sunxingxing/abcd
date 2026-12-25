@@ -1349,8 +1349,15 @@ def check_checked_atomics(rows):
         if feature not in ("FEAT_THE", "FEAT_D128 && FEAT_THE"):
             continue
         counts[feature] += 1
-        word = memory_evidence(name, row.get("probes", []), "requires_the",
-                               {"callback": 2, "integer_model": 768})
+        probes = row.get("probes", [])
+        word = memory_evidence(name, probes, "requires_the", {"callback":2, "integer_model":1024})
+        gate = "requires_d128" if feature=="FEAT_D128 && FEAT_THE" else None
+        for p in probes:
+            if p["oracle"]=="integer_model":
+                require("d128_disabled" in p and p["d128_disabled"]==gate
+                        and p.get("consumed_flags")==["n","z","c","v"]
+                        and p.get("scope")=="descriptor_data_and_flags" and "runtime" not in p,
+                        ("checked descriptor evidence",name,p))
         require(word not in seen, ("duplicate checked atomic", name))
         seen.add(word)
     require(counts == {"FEAT_THE":32, "FEAT_D128 && FEAT_THE":32}, ("RCW inventory", counts))
