@@ -417,6 +417,31 @@ Fact LogicalResult(const Operation& op, Fact left, Fact right, bool flags) {
   return {0, Kind::kUnknown};
 }
 
+// A transformed unknown may occupy only a subset of the word. Widen
+// that operand to the full word, keeping the other operand exact.
+Fact ArithmeticFlags(const Operation& op, Fact left, Fact right, bool yes, bool no) {
+  if (left.kind == Kind::kPending || right.kind == Kind::kPending) return {};
+  const bool lhs_known = left.kind == Kind::kExact;
+  const bool rhs_known = right.kind == Kind::kExact;
+  if (!lhs_known && !rhs_known) return {0, Kind::kUnknown};
+  const bool sub = op.op == Op::kSub || op.op == Op::kCompareSub || op.op == Op::kSubCarry;
+  const bool uses_carry = detail::UsesCarry(op.op);
+  if (!sub && op.op != Op::kAdd && op.op != Op::kCompareAdd && !uses_carry)
+    return {0, Kind::kUnknown};
+  const auto lhs = ScalarTransfer::LeftOperand(op, left.bits);
+  const auto source = ScalarTransfer::RightOperand(op, right.bits);
+  const auto rhs = sub ? ~source : source;
+  const auto flags = [&](bool carry) {
+    if (lhs_known && rhs_known)
+      return detail::AddWithFlags(op.bits, lhs, rhs, carry).flags;
+    return detail::VariableSumFlags(op.bits, lhs_known ? lhs : rhs, carry);
+  };
+  auto result = flags(uses_carry ? yes : sub);
+  if (uses_carry && yes && no) result |= flags(false);
+  if (!uses_carry && no) result |= detail::Tuple(op.fallback_flags);
+  return {result, Kind::kExact};
+}
+
 // Slice all requested reads together once local edges are sealed. A call
 // reads its target before killing the outgoing register file.
 class RegisterValues {
@@ -1273,11 +1298,12 @@ class RegisterValues {
       if (detail::ConditionalCompare(op.op) && !yes)
         return {detail::Tuple(op.fallback_flags), Kind::kExact};
     }
+    if (node.flag_set) return ArithmeticFlags(op, left, right, yes, no);
     if (left.kind != Kind::kExact || right.kind != Kind::kExact) {
       // An unknown first operand must not force the result to top while
       // the other definition could still supply an absorbing value.
       if (left.kind == Kind::kPending || right.kind == Kind::kPending) return {};
-      if (node.flag_set || node.vector || ReadsFlags(op.op) ||
+      if (node.vector || ReadsFlags(op.op) ||
           (left.kind != Kind::kExact && right.kind != Kind::kExact))
         return {0, Kind::kUnknown};
       const unsigned missing = left.kind == Kind::kExact ? 1 : 0;
@@ -1299,23 +1325,9 @@ class RegisterValues {
           Kind::kExact};
     }
     if (detail::UsesCarry(op.op)) {
+      if (yes && no) return {0, Kind::kUnknown};
       const auto rhs = op.op == Op::kSubCarry ? ~right.bits : right.bits;
-      auto sum = detail::AddWithFlags(op.bits, left.bits, rhs, yes);
-      if (yes && no) {
-        if (!node.flag_set) return {0, Kind::kUnknown};
-        sum.flags |= detail::AddWithFlags(op.bits, left.bits, rhs, false).flags;
-      }
-      return {node.flag_set ? sum.flags : sum.result, Kind::kExact};
-    }
-    if (node.flag_set) {
-      const bool sub = op.op == Op::kSub || op.op == Op::kCompareSub;
-      if (!sub && op.op != Op::kAdd && op.op != Op::kCompareAdd)
-        return {0, Kind::kUnknown};
-      const auto rhs = ScalarTransfer::RightOperand(op, right.bits);
-      const auto lhs = ScalarTransfer::LeftOperand(op, left.bits);
-      auto sum = detail::AddWithFlags(op.bits, lhs, sub ? ~rhs : rhs, sub);
-      if (no) sum.flags |= detail::Tuple(op.fallback_flags);
-      return {sum.flags, Kind::kExact};
+      return {detail::AddWithFlags(op.bits, left.bits, rhs, yes).result, Kind::kExact};
     }
     return {ScalarTransfer::Evaluate(op, left.bits, right.bits), Kind::kExact};
   }
