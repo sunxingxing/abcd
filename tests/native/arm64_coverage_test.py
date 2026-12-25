@@ -565,6 +565,32 @@ class Coverage(unittest.TestCase):
                 with patch.dict(p,change), self.assertRaises(ValueError):
                     matrix.check_environment(rows)
 
+    def test_recovery_rejections_are_scoped_to_form_and_stage(self):
+        key = "BL_only_branch_imm"
+        probe = dict(oracle="qemu",executions=1)
+        rows = {key:dict(group="general",features="unspecified",mnemonic="BL",probes=[probe])}
+        lookup = matrix.encoding_index({key:(0xfc000000,0x94000000,())})
+        lines = [f"{0x94000003} {reason}" for reason in
+                 ("unresolved_call_target","invalid_call_fixup")]
+        def check(cases):
+            evidence = {key:{}}
+            matrix.check_recovery_boundaries(rows,evidence,lookup,cases)
+            return evidence[key]
+        for bad in (lines[:1],lines*2,[lines[0],"0 invalid_call_fixup"],
+                    [lines[0],f"{0x94000003} external_target"]):
+            with self.assertRaises(ValueError):
+                check(bad)
+        with patch.dict(probe,oracle="callback"), self.assertRaises(ValueError):
+            check(lines)
+        stages = check(lines)
+        self.assertEqual(stages, {"negative":matrix.RECOVERY_BOUNDARY_TEST})
+        checks = rows[key]["recovery_checks"]
+        self.assertEqual([p["stage"] for p in checks],["control","control"])
+        def report(records):
+            return dict(sha256="same",forms={key:dict(evidence=stages,recovery_checks=records)})
+        with self.assertRaises(ValueError):
+            matrix.check_regression(report(checks),report(checks[:1]))
+
     def test_integer_effects_preserve_control_and_stack_variants(self):
         branch, add = "BC_only_condbranch", "ADD_64_addsub_imm"
         def fixture(feature,disabled):

@@ -118,6 +118,7 @@ struct Function {
   std::string_view name;
   Bytes code;
   std::string_view refusal;
+  // Strictly increasing function-relative byte offsets, one target per site.
   std::vector<DirectCallFixup> calls{};
   bool preemptible = false;
   std::vector<DataRange> embedded_data{};

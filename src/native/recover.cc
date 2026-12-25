@@ -183,10 +183,17 @@ std::optional<Failure> DecodeFlow(
   }
   // An unresolved branch immediate can point back to itself. Establish its
   // transfer kind before following any placeholder displacement.
+  // Resolve uses lower_bound on this same span. Check uniqueness and order
+  // while marking the graph, before a later record can overwrite a site.
+  std::uint64_t next_site = 0;
   for (const auto& fixup : fixups) {
     if (fixup.offset % 4 || fixup.offset >= code.size() ||
         graph[fixup.offset / 4].overlaps_data)
       return Failure{0, "invalid_call_fixup", artifact::Stage::kControl};
+    if (fixup.offset < next_site)
+      return Failure{static_cast<std::size_t>(fixup.offset), "invalid_call_fixup",
+                     artifact::Stage::kControl};
+    next_site = fixup.offset + 4;
     graph[fixup.offset / 4].fixup =
         fixup.tail ? Point::Fixup::kTail : Point::Fixup::kCall;
   }

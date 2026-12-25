@@ -1,0 +1,164 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <iostream>
+#include <span>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include "abcd/abi/aapcs64.h"
+#include "abcd/arm64/decode.h"
+#include "abcd/native/recover.h"
+
+namespace {
+using namespace abcd;
+using artifact::Stage;
+using artifact::VirtualAddress;
+using native::Op;
+constexpr unsigned kNop = 0xd503201f;
+constexpr unsigned kRet = 0xd65f03c0;
+const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+
+void Require(bool valid, unsigned word, int line) {
+  if (!valid) {
+    std::cerr << "recovery boundary at " << line << ", word 0x" << std::hex << word << '\n';
+    std::exit(1);
+  }
+}
+#define CHECK(expr) Require((expr), word, __LINE__)
+
+std::vector<std::uint8_t> Code(std::initializer_list<unsigned> words) {
+  std::vector<std::uint8_t> bytes;
+  for (auto word : words)
+    for (unsigned i = 0; i < 32; i += 8) bytes.push_back(static_cast<std::uint8_t>(word >> i));
+  return bytes;
+}
+
+// The instruction must decode before its surrounding context can be rejected.
+void Rejected(unsigned word, const artifact::Failure* failure, Stage stage,
+              std::string_view reason, std::size_t offset = 4) {
+  CHECK(std::holds_alternative<native::Operation>(arm64::Baseline(word, offset)));
+  if (failure && failure->reason != reason) std::cerr << failure->reason << '\n';
+  CHECK(failure && failure->stage == stage && failure->reason == reason);
+  CHECK(failure->offset == offset);
+}
+
+void Record(unsigned word, std::string_view reason) {
+  if (const auto* dir = std::getenv("ABCD_ARM64_EVIDENCE")) {
+    static std::ofstream out(std::filesystem::path(dir) / "recovery_boundaries.txt");
+    out << word << ' ' << reason << std::endl;
+    CHECK(out.good());
+  }
+}
+
+void RegisterPreservation() {
+  for (unsigned prefix = 0; prefix < 8; ++prefix) {
+    // ADD(S)/SUB(S) W19 or X19, W0 or X0, #1. Narrow writes also clobber X19.
+    const unsigned word = 0x11000413 | (prefix << 29);
+    auto recover = [&](unsigned before, unsigned after) {
+      return native::Recover<abi::Aapcs64>(Code({before, word, after, kRet}), target);
+    };
+    const auto missing = recover(kNop, kNop);
+    Rejected(word, std::get_if<artifact::Failure>(&missing), Stage::kCallingConvention,
+             "preserved_register_modified");
+    // STR X19,[SP,#-16]! and LDR X19,[SP],#16 bracket the same operation.
+    const auto saved = recover(0xf81f0ff3, 0xf84107f3);
+    CHECK(std::holds_alternative<artifact::Source>(saved));
+    Record(word, "preserved_register_modified");
+  }
+}
+
+void RelativeOperands() {
+  for (unsigned word : {0x10000020u, 0xb0000000u, 0x18000040u, 0x58000040u, 0x98000040u}) {
+    const auto code = Code({kNop, word, kRet});
+    native::Flow missing, overflow, fixed, symbolic;
+    const auto absent = native::DecodeFlow(code, target.decode, missing);
+    Rejected(word, absent ? &*absent : nullptr, Stage::kControl, "unverified_pc_address");
+    const auto wrapped = native::DecodeFlow(code, target.decode, overflow,
+                                            VirtualAddress{UINT64_MAX - 3});
+    Rejected(word, wrapped ? &*wrapped : nullptr, Stage::kControl, "invalid_pc_address");
+    // Entry is in the previous page. The operand is relative to the second word.
+    CHECK(!native::DecodeFlow(code, target.decode, fixed, VirtualAddress{0x1ffc}));
+    CHECK(!native::DecodeFlow(code, target.decode, symbolic, native::FunctionBase{7}));
+    CHECK(fixed.graph[1].operation && symbolic.graph[1].operation);
+    const auto& absolute = *fixed.graph[1].operation;
+    const auto& relative = *symbolic.graph[1].operation;
+    const bool literal = (word & 0x3f000000) == 0x18000000;
+    const bool page = word == 0xb0000000;
+    CHECK(absolute.op == (literal ? Op::kLoad : Op::kConstant));
+    CHECK(!absolute.symbolic_pc && absolute.value == (page ? 0x3000 : literal ? 0x2008 : 0x2004));
+    CHECK(relative.symbolic_pc && relative.value == 7);
+    CHECK(relative.op == (literal ? Op::kLoad : Op::kRelativeAddress));
+    CHECK(relative.distance == (page ? 12u : 0u));
+    CHECK(relative.displacement == (page ? 4096 : literal ? 8 : 4));
+    Record(word, "unverified_pc_address");
+    Record(word, "invalid_pc_address");
+  }
+}
+
+void LocalBranches() {
+  for (unsigned base : {0x14000000u, 0x54000000u, 0x34000000u, 0xb4000000u,
+                        0x35000000u, 0xb5000000u, 0x36000000u, 0x37000000u}) {
+    const unsigned word = base | (base == 0x14000000 ? 2u : 2u << 5);
+    const auto code = Code({kNop, word, kRet, kRet});
+    native::Flow valid, truncated, data;
+    CHECK(!native::DecodeFlow(code, target.decode, valid));
+    CHECK(valid.graph[1].target == 3 && valid.graph[3].operation &&
+          valid.graph[3].operation->op == Op::kReturn);
+    CHECK(valid.graph[2].operation.has_value() == (base != 0x14000000));
+    const auto outside = native::DecodeFlow(artifact::Bytes(code).first(12), target.decode, truncated);
+    Rejected(word, outside ? &*outside : nullptr, Stage::kControl, "external_target");
+    const artifact::DataRange ranges[]{{15, 16}};
+    const auto overlap = native::DecodeFlow(code, target.decode, data, {}, {}, ranges);
+    Rejected(word, overlap ? &*overlap : nullptr, Stage::kControl, "control_enters_data", 12);
+    Record(word, "external_target");
+    Record(word, "control_enters_data");
+  }
+}
+
+void DirectCalls() {
+  using namespace artifact;
+  const unsigned word = 0x94000003;
+  const auto caller = Code({0xf81f0ffe, word, 0xf84107fe, kRet});
+  const auto callee = Code({kRet});
+  Function functions[] = {{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, caller, {}},
+                          {VirtualAddress{0x1010}, Evidence::kDefinedFunction, {}, callee, {}}};
+  auto recover = [&](std::span<const Function> entries) {
+    const native::CallIndex index(entries, native::AddressModel::kFixed, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    return index.Recover(0);
+  };
+  const auto missing = recover(std::span(functions).first(1));
+  Rejected(word, std::get_if<Failure>(&missing), Stage::kControl, "unresolved_call_target");
+  CHECK(std::holds_alternative<Source>(recover(functions)));
+  Record(word, "unresolved_call_target");
+
+  const auto code = Code({kNop, word, word, kRet});
+  const DirectCallFixup first{4, {1, 64}}, second{8, {1, 128}};
+  const DirectCallFixup conflict{4, {1, 256}};
+  const auto decode = [&](DirectCallFixup a, DirectCallFixup b) {
+    native::Flow flow;
+    const DirectCallFixup fixups[]{a, b};
+    return native::DecodeFlow(code, target.decode, flow, native::FunctionBase{0}, fixups);
+  };
+  CHECK(!decode(first, second));
+  for (auto a : {first, conflict, second}) {
+    const auto invalid = decode(a, first);
+    Rejected(word, invalid ? &*invalid : nullptr, Stage::kControl, "invalid_call_fixup");
+  }
+  Record(word, "invalid_call_fixup");
+}
+}  // namespace
+
+int main() {
+  RegisterPreservation();
+  RelativeOperands();
+  LocalBranches();
+  DirectCalls();
+}
