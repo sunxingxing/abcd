@@ -131,6 +131,8 @@ PROBES = {
     "pointer_controls.le": "native_call_execution_test",
     "site_link_controls.le": "native_call_execution_test",
     "modifier_controls.le": "native_call_execution_test",
+    "services.le": "native_call_execution_test",
+    "fallback.o.le": "native_call_execution_test",
     "system_controls.le": "native_call_execution_test",
     "plain_return.le": "native_call_execution_test",
     "eret_controls.le": "native_call_execution_test",
@@ -386,7 +388,8 @@ def link_probes(rows, patterns, directory):
             tags = obj in ("tags.o.le", "tags.o.be")
             block = obj in ("block.o.le", "block.o.be")
             guarded = obj in ("guarded.o.le", "guarded.o.be")
-            callback = (obj=="system_controls.le" or guarded or block or tags or pointer or checked or bulk or
+            callback = (obj in ("system_controls.le","services.le") or guarded or block or
+                        tags or pointer or checked or bulk or
                         floating_atomic or ordered_pair or rcpc3 or
                         obj in ("lsui.o.le", "lsui.o.be"))
             accessible = obj in ("accessible.le", "accessible.be")
@@ -426,6 +429,14 @@ def link_probes(rows, patterns, directory):
                 require(rows[name]["features"]=="FEAT_PAuth_LR" and
                         case["oracle"]=="integer_model", (name,case))
                 case["scope"] = "dual_modifier_control"
+            elif obj=="services.le":
+                require(name.endswith("_exception"),name)
+                case["scope"] = "environment_callback"
+            elif obj=="fallback.o.le":
+                require(name in ("HINT_HM_hints","CHKFEAT_HF_hints") and
+                        case["oracle"]=="integer_model",name)
+                case["scope"] = "hint_registers"
+                state_only = False
             elif obj in ("system_controls.le","plain_return.le"):
                 require(name in SYSTEM_CONTROLS,(name,case))
                 case["scope"] = "host_callback" if callback else "exception_return_routing"
@@ -533,7 +544,12 @@ def link_probes(rows, patterns, directory):
                 require(rows[name]["features"] == "FEAT_BF16" and case["oracle"] == "qemu", case)
                 stages["negative"] = "native_arm64_test"
                 stages["effects"] = test
-            if obj=="system_controls.le":
+            if obj in ("services.le","fallback.o.le"):
+                stages["negative"] = "native_arm64_test"
+                stages["effects"] = "common_effects_test" if name!="HINT_HM_hints" else "native_arm64_test"
+                if not callback:
+                    stages["execution"] = test
+            elif obj=="system_controls.le":
                 stages["effects"] = "common_effects_test"
                 if case["disabled"] or name in ("ERET_64E_branch_reg","DRPS_64E_branch_reg",
                                                 "WFE_HI_hints","WFI_HI_hints"):
@@ -836,6 +852,32 @@ SYSTEM_CONTROLS = {
     "TSB_HC_hints": (0xd503225f, "trf"),
     "GCSB_HD_hints": (0xd503227f, "gcs"),
 }
+
+
+def check_environment(rows):
+    for name,base in (("SVC_EX",0xd4000001),("HVC_EX",0xd4000002),("SMC_EX",0xd4000003),
+                      ("HLT_EX",0xd4400000),("DCPS1_DC",0xd4a00001),("DCPS2_DC",0xd4a00002),
+                      ("DCPS3_DC",0xd4a00003),("CHKFEAT_HF",0xd503251f),("HINT_HM",0xd503201f)):
+        hint = name in ("CHKFEAT_HF","HINT_HM")
+        key = name+("_hints" if hint else "_exception")
+        require(key in rows and rows[key]["group"]=="system",key)
+        probes = rows[key].get("probes",[])
+        if name=="CHKFEAT_HF":
+            expected = {base}
+        elif hint:
+            allocated = {*range(9),10,12,14,*range(16,21),22,*range(24,33),34,36,38,39,40,
+                         *range(48,53)}
+            expected = {base | i<<5 for i in range(128) if i not in allocated}
+        else:
+            expected = {base | i<<5 for i in (0,1,32768,65535)}
+        require(len(probes)==len(expected) and {p["word"] for p in probes}==expected,key)
+        for p in probes:
+            require(p["test"]=="native_call_execution_test" and p["byte_order"]=="le"
+                    and p["executions"]==(32 if hint else 2)
+                    and p["oracle"]==("integer_model" if hint else "callback")
+                    and p["scope"]==("hint_registers" if hint else "environment_callback")
+                    and p["disabled"]==("requires_chk" if name=="CHKFEAT_HF" else None),
+                    (key,p))
 
 
 def check_system_controls(rows):
@@ -1392,6 +1434,7 @@ if __name__ == "__main__":
             check_mixed_conversions(rows)
             check_authenticated_branches(rows)
             check_prefetch(rows)
+            check_environment(rows)
             check_system_controls(rows)
             check_exception_returns(rows)
             check_register_link_sites(rows)

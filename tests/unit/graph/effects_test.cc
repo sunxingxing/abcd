@@ -139,6 +139,19 @@ bool CheckCompletion() {
         effects.abrupt != ir::Completion::kImpossible)
       return false;
   }
+  for (auto service : {Op::kSupervisorCall, Op::kHypervisorCall, Op::kMonitorCall,
+                       Op::kDebugHalt}) {
+    op.op = service;
+    const auto effects = native::ProjectEffects(op);
+    if (effects.abrupt != ir::Completion::kMayFault || effects.normal.Calls() ||
+        !effects.Normal().other || !effects.BeforeAbrupt().other ||
+        effects.Normal().memory.reads != ir::Storage::kAny ||
+        effects.BeforeAbrupt().memory.writes != ir::Storage::kAny) return false;
+  }
+  op.op = Op::kDebugChangeState;
+  if (native::ProjectEffects(op).abrupt != ir::Completion::kAlwaysFault) return false;
+  op.op = Op::kFeatureCheck;
+  if (!native::ProjectEffects(op).Normal().other || op.PreservesRegisterFile()) return false;
   for (auto control : {Op::kWaitEvent, Op::kWaitInterrupt, Op::kWaitEventTimed,
                        Op::kWaitInterruptTimed, Op::kBranchTargetIdentification,
                        Op::kExceptionReturn, Op::kDebugRestore}) {

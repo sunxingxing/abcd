@@ -351,6 +351,15 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (state.dirty) return "unrestored_register";
     return {};
   }
+  if (op.EnvironmentTransfer()) {
+    // A resumable handler must preserve the ABI frame and LR. Its writes
+    // are not confined to private storage, including through pointer inputs.
+    if (private_writes) *private_writes = false;
+    state.entry_inputs = 0;
+    state.slots.reset();
+    state.initialized.Forget();
+    return {};
+  }
   if (op.PreservesRegisterFile() || native::Branch(op.op)) return {};
   const auto& access = op.memory;
   const auto transfer =

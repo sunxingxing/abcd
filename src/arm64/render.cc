@@ -1856,6 +1856,22 @@ native::Result Render(const native::StructuredFunction& function) {
            "  throw;\n");
       continue;
     }
+    if (o.EnvironmentTransfer()) {
+      const auto method = o.op == Op::kSupervisorCall ? "supervisor_call"
+                        : o.op == Op::kHypervisorCall ? "hypervisor_call"
+                        : o.op == Op::kMonitorCall ? "monitor_call" : "debug_halt";
+      emit(string("  s.") + method + "(" + Constant(o.value, 32) + ");\n");
+      continue;
+    }
+    if (o.op == Op::kFeatureCheck) {
+      emit("  s.x16 &= s.guarded_control_stack_enabled() ? ~1ull : ~0ull;\n");
+      continue;
+    }
+    if (o.op == Op::kDebugChangeState) {
+      emit("  return s.debug_change_state_undefined(" + to_string(o.destination_level) +
+           ", " + Constant(o.value, 32) + ");\n");
+      continue;
+    }
     if (o.op == Op::kDebugRestore) {
       emit("  return s.debug_restore_undefined();\n");
       continue;

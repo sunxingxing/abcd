@@ -211,11 +211,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     else
       distinct_offsets |= *first_offset != offset;
   };
+  bool environment_access = false;
   std::vector<FrameAccess> frame_accesses;
   std::vector<bool> observed;
   auto transfer = [&](std::size_t i, const Operation& op,
                       typename Policy::State& state) {
     using Purpose = RegisterFacts::Purpose;
+    environment_access |= op.EnvironmentTransfer();
     if (candidates && op.AccessesMemory() && op.ReadsAddressBase() && op.left < 32) {
       const auto bit = candidates & (std::uint32_t{1} << op.left);
       if (!(state.entry_inputs & bit)) {
@@ -342,7 +344,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   }
   if (distinct_offsets && layout.addresses.Registers())
     PlanAddressFields(flow.graph, layout, derived);
-  if (frame_accesses.size() > 1 &&
+  if (!environment_access && frame_accesses.size() > 1 &&
       std::ranges::none_of(layout.ranges, [](const LayoutRange& part) {
         return part.kind == LayoutRange::Kind::kBeginScope;
       }))

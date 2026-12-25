@@ -2172,6 +2172,50 @@ void TestDiscardedResults() {
   CHECK(std::holds_alternative<native::Failure>(decode(0x0b01801f, 0)));
 }
 
+void TestSystemExceptions() {
+  constexpr std::pair<unsigned, Op> forms[] = {
+      {0xd4000001, Op::kSupervisorCall}, {0xd4000002, Op::kHypervisorCall},
+      {0xd4000003, Op::kMonitorCall}, {0xd4400000, Op::kDebugHalt},
+      {0xd4a00001, Op::kDebugChangeState}, {0xd4a00002, Op::kDebugChangeState},
+      {0xd4a00003, Op::kDebugChangeState}};
+  for (const auto& [base, expected] : forms) {
+    for (unsigned imm = 0; imm <= 0xffff; ++imm) {
+      const auto word = base | (imm << 5);
+      const auto decoded = arm64::Baseline(word, 4);
+      const auto* op = std::get_if<native::Operation>(&decoded);
+      CHECK(op && op->op == expected && op->value == imm);
+      const bool debug = expected == Op::kDebugChangeState;
+      CHECK(op->destination_level == (debug ? (base & 3) : 0));
+      CHECK(op->EnvironmentTransfer() == !debug);
+      CHECK(native::LocalPath(expected) == (debug ? ir::NormalPath::kTerminal
+                                                 : ir::NormalPath::kFallthrough));
+      CHECK(std::holds_alternative<native::Failure>(
+          arm64::Baseline(word ^ 16, 4)));
+    }
+  }
+  auto state = abi::Aapcs64::Entry(true);
+  state.entry_inputs = 0xff;
+  bool private_writes = true;
+  const auto svc = std::get<native::Operation>(arm64::Baseline(0xd4000001, 0));
+  CHECK(abi::Aapcs64::Transfer(svc, arm64::kRegisters, state, &private_writes).empty());
+  CHECK(!private_writes && state.entry_inputs == 0);
+  const auto profile = *arm64::SelectDecoder("arm64+chk+gcs");
+  const auto check = std::get<native::Operation>(profile(0xd503251f, 0));
+  CHECK(check.op == Op::kFeatureCheck && check.left == 16 && check.dst == 16);
+  CHECK(std::get<native::Failure>(arm64::Baseline(0xd503251f, 0)).reason == "requires_chk");
+  CHECK(std::get<native::Operation>((*arm64::SelectDecoder("arm64+chk"))(
+            0xd503251f, 0)).op == Op::kNop);
+  for (unsigned hint = 0; hint < 128; ++hint) {
+    const auto decoded = arm64::Baseline(0xd503201f | (hint << 5), 0);
+    const auto* op = std::get_if<native::Operation>(&decoded);
+    const bool unassigned = hint == 9 || hint == 11 || hint == 13 || hint == 15 ||
+                            hint == 21 || hint == 23 || hint == 33 || hint == 35 ||
+                            hint == 37 || (hint > 40 && hint < 48) || hint > 52;
+    CHECK(bool(op && op->op == Op::kNop) == (unassigned || hint == 0));
+    if (unassigned) CHECK(!native::ProjectEffects(*op).Observable());
+  }
+}
+
 void TestDecoder() {
   const auto system = *arm64::SelectDecoder(
       "arm64+wfxt+xs+bti+clrbhb+ras+spe+trf+cmh+pcdphint+gcs");
@@ -2224,7 +2268,9 @@ void TestDecoder() {
       // The predecessor of DGH is SEVL, checked above.
       if (hint == 20)
         CHECK(std::holds_alternative<native::Failure>(decode(word - 32, 0)));
-      for (auto other : {word + 32, word ^ 1, word ^ 2})
+      if (hint == 20)
+        CHECK(std::get<native::Operation>(decode(word + 32, 0)).op == Op::kNop);
+      for (auto other : {word ^ 1, word ^ 2})
         CHECK(std::holds_alternative<native::Failure>(decode(other, 0)));
     }
   }
@@ -2866,6 +2912,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestSystemExceptions();
   TestMemoryControls();
   TestAccessPrivilege();
   TestGuardedStores();
