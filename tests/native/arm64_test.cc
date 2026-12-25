@@ -28,6 +28,48 @@ void Check(bool condition, int line) {
 }
 #define CHECK(test) Check((test), __LINE__)
 
+void TestPointerRegisters() {
+  const auto base = *arm64::SelectDecoder("arm64+pauth");
+  const auto extended = *arm64::SelectDecoder("arm64+pauth-lr");
+  CHECK(!arm64::SelectDecoder("arm64+pauth+pauth-lr"));
+  const auto check = [&](unsigned word, bool keyed, bool link = false) {
+    const auto gate = link ? "requires_pauth_lr" : "requires_pauth";
+    CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason == gate);
+    CHECK(std::holds_alternative<native::Operation>(base(word, 0)) == !link);
+    auto op = std::get<native::Operation>(extended(word, 0));
+    CHECK(op.op == Op::kPointerTransform && op.bits == 64 && !op.flags);
+    CHECK(!op.AccessesMemory() && op.UsesPointerKey() == keyed);
+    const auto effects = native::ProjectEffects(op);
+    CHECK(effects.Observable() && effects.Normal().other);
+    CHECK(effects.abrupt == (keyed ? ir::Completion::kMayFault
+                                    : ir::Completion::kImpossible));
+    return op;
+  };
+  for (unsigned code = 0; code < 8; ++code) {
+    const auto word = 0xdac10000u | (code << 10);
+    const auto alias = check(word, true);
+    CHECK(!alias.left && !alias.right && !alias.dst && !alias.right_stack);
+    const auto sp = check(word | 0x3e0, true);
+    const auto zero = check(word | 0x23ff, true);
+    CHECK(sp.right == 31 && sp.right_stack && zero.right == 31 && !zero.right_stack);
+    CHECK(zero.dst == 31 && zero.left == 31 && !zero.left_stack);
+    CHECK(std::get<native::Failure>(extended(word | 0x2000, 0)).reason ==
+          "reserved_pointer_modifier");
+    CHECK(std::holds_alternative<native::Failure>(extended(word ^ (1u << 31), 0)));
+  }
+  for (unsigned word : {0xdac143e0u, 0xdac147e0u}) {
+    CHECK(check(word, false).right == 31);
+    CHECK(std::holds_alternative<native::Failure>(extended(word ^ 32, 0)));
+  }
+  const auto generic = check(0x9adf33e0, true);
+  CHECK(generic.left == 31 && !generic.left_stack && generic.right_stack);
+  for (unsigned word : {0xdac18bfeu, 0xdac18ffeu, 0xdac1bbfeu, 0xdac1bffeu}) {
+    const auto op = check(word, true, true);
+    CHECK(op.left == 17 && op.dst == 17 && op.right == 16 && op.extra == 15);
+    CHECK(std::holds_alternative<native::Failure>(extended(word ^ 1, 0)));
+  }
+}
+
 void TestCheckedAtomics() {
   using enum native::AtomicAction;
   using enum ir::Ordering;
@@ -2394,6 +2436,7 @@ int main() {
   for (unsigned low = 1; low < 32; ++low)
     CHECK(std::holds_alternative<native::Failure>(
         arm64::Baseline(0xd43fffe0u | low, 4)));
+  TestPointerRegisters();
   TestCheckedAtomics();
   TestBulkTransfers();
   TestLscp();

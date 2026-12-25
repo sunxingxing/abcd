@@ -23,6 +23,11 @@ enum class Rounding : std::uint8_t {
   kCurrent,
   kOdd
 };
+enum class PointerAction : std::uint8_t {
+  kSignCodeA, kSignCodeB, kSignDataA, kSignDataB,
+  kAuthenticateCodeA, kAuthenticateCodeB, kAuthenticateDataA, kAuthenticateDataB,
+  kStripCode, kStripData, kGenericCode
+};
 enum class Op {
   kNop,
   kLoad,
@@ -47,6 +52,7 @@ enum class Op {
   // Apply signed displacement, then replace the address tag using the
   // original source, tag increment (value) and current target controls.
   kTaggedOffset,
+  kPointerTransform,
   kReturn,
   // Align PC by clearing distance low bits before adding the displacement.
   // An unfixed address remains symbolic and cannot establish a constant.
@@ -535,6 +541,13 @@ struct Operation {
   bool destination_stack : 1 = false;
   // A normalized no-op may still witness an explicit result definition.
   bool identity_write : 1 = false;
+  // Pointer transforms read left and use right (or SP) as modifier.
+  // A second modifier is an explicit input, never an implicit read of dst.
+  PointerAction pointer_action : 4 = PointerAction::kSignCodeA;
+  bool UsesPointerKey() const {
+    return op == Op::kPointerTransform && pointer_action != PointerAction::kStripCode &&
+           pointer_action != PointerAction::kStripData;
+  }
 };
 constexpr ir::NormalPath LocalPath(Op op) {
   if (SynchronousTrap(op)) return ir::NormalPath::kTerminal;
@@ -571,7 +584,10 @@ struct NativePhase {
   bool LocalControl() const { return op.op == Op::kReturn || Branch(op.op); }
   ir::Completion Completion() const {
     if (SynchronousTrap(op.op)) return ir::Completion::kAlwaysFault;
-    if (op.AccessesMemory()) return ir::Completion::kMayFault;
+    // Key access can trap independently of whether authentication succeeds.
+    if (op.AccessesMemory() || op.UsesPointerKey())
+      return ir::Completion::kMayFault;
+    if (op.op == Op::kPointerTransform) return ir::Completion::kImpossible;
     if (op.op == Op::kNop || LocalControl() || op.OrderedHint() ||
         op.ExecutionHint() || op.Prefetch())
       return ir::Completion::kImpossible;
@@ -647,6 +663,7 @@ struct NativePhase {
     } else {
       phase.other = op.Bulk() ||
                     (!abrupt && (LocalControl() || op.ExecutionHint() ||
+                                 op.op == Op::kPointerTransform ||
                                  op.op == Op::kTaggedOffset || op.flags ||
                                  op.op == Op::kReadFlags));
       phase.prefetch = !abrupt && op.Prefetch();

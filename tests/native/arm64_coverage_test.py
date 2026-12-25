@@ -283,6 +283,35 @@ class Coverage(unittest.TestCase):
                 with patch.dict(cases[-1], change), self.assertRaises(ValueError):
                     matrix.check_packed_lookup(rows)
 
+    def test_pointer_register_coverage(self):
+        rows = {}
+        for action in ("PAC", "AUT"):
+            for kind in ("I", "D"):
+                for key in ("A", "B"):
+                    regular = action+kind+key+"_64P_dp_1src"
+                    rows[regular] = [(0,1,1),(0,0,1),(0,31,1)]
+                    rows[action+kind+"Z"+key+"_64Z_dp_1src"] = [(0,31,1),(31,31,1)]
+                    if kind == "I":
+                        rows[action+kind+key+"171615_64LR_dp_1src"] = [(30,31,1)]
+        for kind in ("I", "D"):
+            rows["XPAC"+kind+"_64Z_dp_1src"] = [(0,31,1)]
+        rows["PACGA_64P_dp_2src"] = [(0,1,2),(0,31,31)]
+        for i, (name, fields) in enumerate(rows.items()):
+            link = "171615" in name
+            rows[name] = dict(features="FEAT_PAuth_LR" if link else "FEAT_PAuth",
+                              probes=[dict(test="native_call_execution_test", oracle="callback",
+                                           disabled="requires_pauth_lr" if link else "requires_pauth",
+                                           word=(i<<21)|(m<<16)|(n<<5)|d, executions=2)
+                                      for d,n,m in fields])
+        matrix.check_pointer_registers(rows)
+        probes = rows["PACIA_64P_dp_1src"]["probes"]
+        for diff in (dict(disabled=None), dict(oracle="qemu"), dict(word=probes[0]["word"])):
+            with patch.dict(probes[-1], diff), self.assertRaises(ValueError):
+                matrix.check_pointer_registers(rows)
+        probes.pop()
+        with self.assertRaises(ValueError):
+            matrix.check_pointer_registers(rows)
+
     def test_checked_atomic_probes(self):
         rows = {i: dict(features="FEAT_THE" if i < 32 else "FEAT_D128 && FEAT_THE",
                         probes=[dict(test="native_memory_execution_test", oracle="callback",

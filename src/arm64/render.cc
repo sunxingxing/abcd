@@ -1166,6 +1166,26 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   return statement;
 }
 
+// The execution context owns authentication state and fault behavior.
+// Capture the prior destination before committing any returned pointer.
+string PointerStatement(const Operation& op) {
+  constexpr const char* actions[]{
+      "sign_code_a", "sign_code_b", "sign_data_a", "sign_data_b",
+      "authenticate_code_a", "authenticate_code_b", "authenticate_data_a",
+      "authenticate_data_b", "strip_code", "strip_data", "generic_code"};
+  string result;
+  if (op.dst != kRegisters.zero) result = Reg(op.dst, 64) + " = ";
+  result += "s.";
+  result += actions[static_cast<unsigned>(op.pointer_action)];
+  result += "(" + Reg(op.left, 64);
+  if (op.UsesPointerKey()) {
+    result += ", ";
+    result += op.right_stack ? "s.sp" : Reg(op.right, 64);
+    if (op.extra != kRegisters.zero) result += ", " + Reg(op.extra, 64);
+  }
+  return result + ");";
+}
+
 // Keep each restart point visible. The state owns progress, NZCV, tag
 // storage and any synchronous fault. Do not snapshot progress operands.
 string BulkStatement(const Operation& op) {
@@ -1745,6 +1765,10 @@ native::Result Render(const native::StructuredFunction& function) {
         emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
       else if (o.dst != kRegisters.zero)
         emit("  " + Reg(o.dst, 64) + " = " + value + ";\n");
+      continue;
+    }
+    if (o.op == Op::kPointerTransform) {
+      emit("  " + PointerStatement(o) + "\n");
       continue;
     }
     if (o.Bulk()) {

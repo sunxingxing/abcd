@@ -48,6 +48,8 @@ struct Features {
   bool mops = false;
   bool translation_hardening = false;
   bool descriptor128 = false;
+  bool pointer_authentication = false;
+  bool pointer_authentication_lr = false;
 };
 std::optional<native::Decoder> SelectDecoder(std::string_view profile);
 native::Decoded Decode(std::uint32_t word, std::size_t offset,
