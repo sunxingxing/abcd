@@ -288,6 +288,7 @@ struct RegisterProjection {
   bool track_bases;
   FrameEntry entry{};
   bool track_inputs = false;
+  std::uint32_t link_modifiers = 0;
 };
 
 // Control reads participate in the same definition webs as arithmetic.
@@ -364,7 +365,7 @@ class RegisterValues {
     Solve();
     RegisterFacts result;
     if (flow_.track_inputs && !flow_.track_bases && !flow_.stack_indices &&
-        !flow_.unwind_frame && !calls_)
+        !flow_.unwind_frame && !flow_.link_modifiers && !calls_)
       result.address_uses.reserve(reads_.size());
     else
       result.reads.reserve(reads_.size());
@@ -388,6 +389,16 @@ class RegisterValues {
             !(fact.index && op.memory.register_post_index))
           result.address_uses.push_back(
               {read.instruction, fact.origin, fact.bits, Term(fact.index)});
+      }
+      if (read.purpose == Purpose::kLinkSite) {
+        const auto& op = *flow_.graph[read.instruction].operation;
+        // Fixed ELF uses absolute addresses. For a movable image only
+        // provenance-preserving relative values survive relocation.
+        const auto origin = op.symbolic_pc ? (calls_ ? calls_->start : 0) : op.value;
+        if (fact.kind == (op.symbolic_pc ? Kind::kRelative : Kind::kExact) &&
+            fact.bits >= origin)
+          result.reads.push_back({read.instruction, fact.bits - origin, read.purpose});
+        continue;
       }
       auto expected = Kind::kExact;
       if (read.purpose == Purpose::kCallTarget && !calls_->fixed)
@@ -515,7 +526,8 @@ class RegisterValues {
   }
 
   bool SelectRegisters() {
-    tracked_.core = flow_.stack_indices & ~(std::uint64_t{1} << roles_.zero);
+    tracked_.core = (flow_.stack_indices | flow_.link_modifiers) &
+                    ~(std::uint64_t{1} << roles_.zero);
     if (calls_) {
       for (const auto i : flow_.calls) {
         const auto& op = *flow_.graph[i].operation;
@@ -666,6 +678,9 @@ class RegisterValues {
   }
 
   void LiftOperation(Id block, std::size_t i, const Operation& op) {
+    if (op.ReadsLinkSite() && flow_.link_modifiers && op.extra < roles_.size &&
+        op.extra != roles_.zero)
+      reads_.push_back({i, ReadValue(block, op.extra), Purpose::kLinkSite});
     if (flow_.unwind_frame && op.op == Op::kCall)
       reads_.push_back(
           {i, ReadValue(block, roles_.frame), Purpose::kUnwindFrame});
@@ -684,10 +699,11 @@ class RegisterValues {
     const auto path = LocalPath(op.op);
     if (path == ir::NormalPath::kTerminal) return;
     if (!ir::HasTaken(path)) {
-      if (calls_ && !calls_->fixed && op.op == Op::kRelativeAddress &&
+      if ((calls_ ? !calls_->fixed : flow_.link_modifiers != 0) &&
+          op.op == Op::kRelativeAddress &&
           op.symbolic_pc && !op.distance && op.dst < roles_.size &&
           tracked_.Has(op.dst)) {
-        const auto pc = calls_->start + flow_.graph[i].Word(i) * 4;
+        const auto pc = (calls_ ? calls_->start : 0) + flow_.graph[i].Word(i) * 4;
         Slot(block, op.dst) =
             Define({pc + static_cast<std::uint64_t>(op.displacement),
                     Kind::kRelative});
@@ -823,7 +839,7 @@ class RegisterValues {
     if (uses_.size() >= absent - static_cast<Id>(indexed))
       throw std::length_error("register use overflow");
     const auto result = Define({}, &op);
-    values_[result].address_delta = op.op != Op::kCall;
+    values_[result].address_delta = true;
     uses_.push_back({source, result});
     if (indexed) uses_.push_back({ReadValue(block, op.right), result});
     return result;
@@ -838,13 +854,12 @@ class RegisterValues {
       while (!killed.Empty()) {
         const auto reg = killed.Pop();
         // Only validated, stack-balanced callees can reach publication.
-        if (reg == stack_pointer) continue;
-        if ((flow_.track_bases || flow_.track_inputs) &&
-            reg >= roles_.first_preserved &&
-            reg <= roles_.last_preserved)
-          Slot(block, reg) = AddressValue(op, ReadValue(block, reg), block);
-        else
-          forget(reg);
+        // A preserved GPR keeps its SSA definition, including code provenance.
+        // Do not manufacture a call definition for an unchanged value.
+        if (reg == stack_pointer || (reg >= roles_.first_preserved &&
+                                     reg <= roles_.last_preserved))
+          continue;
+        forget(reg);
       }
       return;
     }
@@ -944,7 +959,7 @@ class RegisterValues {
   // all operands on either notification, including loss of precision.
   Fact Evaluate(const Definition& node) {
     const auto& op = *node.transform;
-    if (node.address_delta || op.op == Op::kCall) {
+    if (node.address_delta) {
       auto source = values_[uses_[node.first_use].definition].fact;
       if (source.kind == Kind::kPending) return {};
       if (op.memory.Writeback() && !op.memory.stack) {
@@ -952,19 +967,16 @@ class RegisterValues {
         source.bits += static_cast<std::uint64_t>(op.displacement);
         return source;
       }
-      if (source.InputExpression() && op.op == Op::kCall) return source;
       if (source.kind != Kind::kFrame) return {0, Kind::kUnknown};
-      if (node.address_delta) {
-        auto delta = op.displacement;
-        if (op.StackRegisterOffset()) {
-          const auto index = values_[uses_[node.first_use + 1].definition].fact;
-          if (index.kind == Kind::kPending) return {};
-          if (index.kind != Kind::kExact ||
-              !AddressProjection::IndexOffset(op, roles_, index.bits, delta))
-            return {0, Kind::kUnknown};
-        }
-        source.bits += static_cast<std::uint64_t>(delta);
+      auto delta = op.displacement;
+      if (op.StackRegisterOffset()) {
+        const auto index = values_[uses_[node.first_use + 1].definition].fact;
+        if (index.kind == Kind::kPending) return {};
+        if (index.kind != Kind::kExact ||
+            !AddressProjection::IndexOffset(op, roles_, index.bits, delta))
+          return {0, Kind::kUnknown};
       }
+      source.bits += static_cast<std::uint64_t>(delta);
       return source;
     }
     if (flow_.track_inputs && op.bits == 64 && !node.flag_set &&
@@ -1780,7 +1792,7 @@ RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
   if (!roles.Valid() || roles.size > 32) return {};
   return RegisterValues({flow.graph, flow.leaders, flow.stack_indices,
                          flow.calls, flow.unwind_frame, flow.TrackBases(), {},
-                         flow.TrackInputs()},
+                         flow.TrackInputs(), flow.link_modifiers},
                         roles, calls)
       .Run();
 }

@@ -313,7 +313,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    std::optional<std::uint64_t> stack_index,
                                    std::optional<std::uint64_t> frame_base,
                                    bool require_defined_load,
-                                   ir::MemoryRange* frame_access) {
+                                   ir::MemoryRange* frame_access,
+                                   std::optional<std::uint64_t> link_site) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.TransformsLink()) {
     using enum native::PointerAction;
@@ -323,13 +324,15 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     // Do not assume a runtime mode or a matching value in X16.
     if (op.link_modifier == native::LinkModifier::kDynamic)
       return "unproven_link_modifier";
-    if (op.UsesLinkPC() && (op.displacement < 0 || op.displacement % 4))
+    if (op.ReadsLinkSite() && !link_site) return "unproven_link_site";
+    if (op.UsesLinkPC()) link_site = static_cast<std::uint64_t>(op.displacement);
+    if (link_site && (*link_site > INT64_MAX || *link_site % 4))
       return "invalid_link_site";
     const auto action = op.pointer_action;
     const bool key_b = action == kSignCodeB || action == kAuthenticateCodeB;
     // Tokens 1/2 identify SP alone. Each aligned PC gets two disjoint
     // tokens, independent of relocation, ELF base and landing-pad status.
-    const auto origin = (op.UsesLinkPC() ? std::uint64_t(op.displacement) + 3 : 1) + key_b;
+    const auto origin = (link_site ? *link_site + 3 : 1) + key_b;
     if (action == kSignCodeA || action == kSignCodeB) {
       if (state.link_origin) return "link_already_signed";
       state.link_origin = origin;

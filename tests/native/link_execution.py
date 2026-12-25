@@ -33,7 +33,7 @@ def verify_host(compiler, rows, directory, methods, trials):
 #include <cstdlib>
 using u64 = unsigned long long;
 struct RegisterState {
-    u64 sp=64,x0=0,x29=29,x30=30,site=0;
+    u64 sp=64,x0=0,x7=0,x16=0,x19=19,x29=29,x30=30,site=0;
     int calls=0,fail=0;
     std::array<int,2> expected;
     std::array<u64,2> saved;
@@ -54,7 +54,7 @@ struct RegisterState {
     }
 """
     for method, index in methods.items():
-        pc = method.endswith(("_pc","_nonlanding"))
+        pc = method.endswith(("_pc","_nonlanding","_register"))
         code += f"u64 {method}(u64 lr,u64 stack"+(",u64 addr" if pc else "")+"){"
         code += f"return observe({index},lr,stack,"+("addr" if pc else "0")+");}\n"
     code += "};\n"
@@ -69,7 +69,7 @@ struct RegisterState {
         s.expected={{{methods[first]}, {methods[second]}}};
         try{{ {row['id']}(s); if(fault) std::abort(); }}
         catch(int){{ if(!fault) std::abort(); }}
-        if(s.calls!=(fault?fault:2) || s.sp!=64 || s.x29!=29 ||
+        if(s.calls!=(fault?fault:2) || s.sp!=64 || s.x19!=19 || s.x29!=29 ||
            s.x30!=(fault==1?30:fault==2?101:{101 if second.startswith('return') else 30}))
             std::abort();
     }}
@@ -126,7 +126,85 @@ def verify_sequences(compiler, pc):
             for i,(word,*_) in enumerate(words)])
 
 
+def register_sites(compiler):
+    # The same signing site reaches the consumer on both arms. The second
+    # arm uses a copy to exercise transfer of a relocation-relative value.
+    profile = "arm64+pauth-lr"
+    methods, cases, words = {}, [], []
+    program = ""
+    for key, bit in (("a",0),("b",1024)):
+        for combined in (False,True):
+            for reg in (7,16):
+                word = (0xd65f0be0 | reg if combined else 0xdac1901e | reg << 5) | bit
+                asm = ("reta" if combined else "auti")+key+"sppcr x"+str(reg)
+                words.append((word,asm))
+                sign = "sign_link_"+key+"_pc"
+                end = ("return_authenticated_" if combined else "authenticate_link_")+key+"_register"
+                for method in (sign,end):
+                    methods.setdefault(method,len(methods)+1)
+                other = 7 if reg==16 else 16
+                body = (f"nop\n1: .inst {0xdac1a3fe|bit:#x}\ncbz x0,2f\nadr x{reg},1b\nb 3f\n"
+                        f"2: adr x{other},1b\nmov x{reg},x{other}\n3: .inst {word:#x}")
+                if not combined:
+                    body += "\nret"
+                program += cli.function(f"site{len(cases)}",body)
+                cases.append((sign,end))
+    pointer_execution.check_link_extension(words)
+    cli.assemble("modifier", program)
+    cli.call("aarch64-linux-gnu-objcopy","-O","binary","-j",".text","modifier.o","modifier.bin")
+    data = (cli.root/"modifier.bin").read_bytes()
+    offset = 0
+    for (word,_),(_,end) in zip(words,cases):
+        assert struct.unpack_from("<I",data,offset+28)[0] == word
+        offset += 32 if end.startswith("return") else 36
+    assert offset == len(data)
+    off = cli.export("modifier.o","modifier-off",3,profile="arm64+pauth")
+    # Test each gate in isolation, since the signing instruction is also gated.
+    cli.assemble("modifier_gate","".join(cli.function(f"gate{i}",f".inst {w:#x}\nret")
+                                        for i,(w,_) in enumerate(words)))
+    gates = cli.export("modifier_gate.o","modifier-gates",3,profile="arm64+pauth")
+    assert len(gates)==len(off)==len(words)
+    assert all(r["refused"]=="requires_pauth_lr" and r["byte_offset"]==0 for r in gates)
+    cli.call("aarch64-linux-gnu-ld","-static","-e","site0","-o","modifier-fixed","modifier.o")
+    for obj in ("modifier.o","modifier-fixed"):
+        folder = obj+"-on"
+        rows = cli.export(obj,folder,profile=profile)
+        assert [r["symbol"] for r in rows]==[f"site{i}" for i in range(len(cases))]
+        verify_host(compiler,rows,folder,methods,[
+            (r,*cases[i],4+(4096+64*i if obj=="modifier.o" else r["va"]))
+            for i,r in enumerate(rows)])
+    if os.environ.get("ABCD_ARM64_EVIDENCE"):
+        cli.write_evidence("modifier.o","le",[
+            dict(word=w,probe=f"site{i}",executions=6,byte_order="le",
+                 oracle="callback",disabled=gates[i]["refused"]) for i,(w,_) in enumerate(words)])
+
+    prefix = "1: .inst 0xdac1a3fe\n"
+    ret = "\n.inst 0xd65f0be7"
+    bad = ["mov x7,#0","adr x7,1b\nmov w7,w7","adr x7,1b\nadd x7,x7,#4",
+           "cbz x0,2f\nadr x7,1b\nb 3f\n2: adr x7,2b\n3: nop",
+           "adr x7,1b\n2: cbz x0,3f\nmov x7,xzr\nb 2b\n3: nop"]
+    cli.assemble("bad_sites","".join(cli.function(f"bad{i}",prefix+body+ret)
+                                     for i,body in enumerate(bad)))
+    rows = cli.export("bad_sites.o","bad-sites",3,profile=profile)
+    assert len(rows)==len(bad)
+    for row in rows:
+        assert row["refused"] in ("unproven_link_site","mismatched_link_authentication"), row
+
+    frame = prefix+"stp x19,x30,[sp,#-16]!\n"
+    restore = "\nldp x19,x30,[sp],#16"+ret
+    bodies = ["adr x19,1b\nbl leaf\nmov x7,x19","adr x7,1b\nbl leaf","bl leaf\nadr x7,1b"]
+    cli.assemble("across","".join(cli.function(f"across{i}",frame+body+restore)
+                                  for i,body in enumerate(bodies))+cli.function("leaf","ret"))
+    cli.call("aarch64-linux-gnu-ld","-static","-e","across0","-o","across","across.o")
+    rows = cli.export("across","across-on",3,profile=profile)
+    assert rows[1]["refused"]=="unproven_link_site" and len(rows)==4
+    verify_host(compiler,[rows[0],rows[2],rows[3]],"across-on",methods,
+                [(r,"sign_link_a_pc","return_authenticated_a_register",r["va"])
+                 for r in (rows[0],rows[2])])
+
+
 def verify(compiler):
+    register_sites(compiler)
     for pc in (False, True):
         verify_sequences(compiler, pc)
     # Both paths must execute the authenticated return exactly once.

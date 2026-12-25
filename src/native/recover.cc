@@ -228,6 +228,16 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, Decoder decode,
         (point.fixup == Point::Fixup::kCall &&
          (o.op != Op::kCall || o.register_target)))
       return Failure{at, "invalid_call_fixup", artifact::Stage::kControl};
+    if (o.ReadsLinkSite()) {
+      if (o.extra >= 32) return Failure{at, "invalid_link_modifier", artifact::Stage::kControl};
+      flow.link_modifiers |= std::uint32_t{1} << o.extra;
+      if (const auto* address = std::get_if<artifact::VirtualAddress>(&base))
+        o.value = address->value;
+      else if (std::holds_alternative<FunctionBase>(base))
+        o.symbolic_pc = true;
+      else
+        return Failure{at, "unverified_pc_address", artifact::Stage::kControl};
+    }
     if (o.UsesLinkPC() || o.op == Op::kRelativeAddress || o.op == Op::kRelativeLoad ||
         (o.Prefetch() && o.memory.mode == AddressMode::kLiteral)) {
       if (o.distance >= 64)

@@ -1195,12 +1195,14 @@ string LinkStatement(const Operation& op) {
   string call = op.op == Op::kReturn ? "s.return_authenticated"
                 : sign ? "s.x30 = s.sign_link" : "s.x30 = s.authenticate_link";
   call += key_b ? "_b" : "_a";
+  if (op.ReadsLinkSite()) call += "_register";
   if (op.UsesLinkPC()) {
     call += op.link_modifier == native::LinkModifier::kNonLandingProgramCounter
                 ? "_nonlanding" : "_pc";
   }
   call += "(s.x30, s.sp";
   if (op.UsesLinkPC()) call += ", " + ProgramAddress(op, 0);
+  if (op.ReadsLinkSite()) call += ", " + Reg(op.extra, 64);
   return call + ");";
 }
 

@@ -112,6 +112,11 @@ native::Decoded DecodePointerTransform(unsigned word, std::size_t pc,
     op.right_stack = !zero_modifier && n == zero;
   } else if ((code == 16 || code == 17) && n == zero) {
     op.pointer_action = code == 16 ? kStripCode : kStripData;
+  } else if (d == 30 && (code == 36 || code == 37)) {
+    auto auth = LinkOperation(pc, features, code & 1, false, false,
+                              native::LinkModifier::kRegister);
+    if (auto* link = std::get_if<Operation>(&auth)) link->extra = n;
+    return auth;
   } else if (n == zero && d == 30 && (code == 32 || code == 33 ||
                                       code == 40 || code == 41)) {
     return LinkOperation(pc, features, code & 1, true, false,
@@ -205,7 +210,7 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0xffdffc1f, 0xd61f0000, ControlForm::kRegisterBranch},
     {0xfffffc1f, 0xd65f0000, ControlForm::kReturn},
     {0xffffff3f, 0xd503233f, ControlForm::kLinkHint},
-    {0xfffffbff, 0xd65f0bff, ControlForm::kAuthenticatedReturn},
+    {0xfffffbe0, 0xd65f0be0, ControlForm::kAuthenticatedReturn},
     {0xffc0001f, 0x5500001f, ControlForm::kReturnSite},
     {0xff000010, 0x54000000, ControlForm::kConditionalBranch},
     {0xff000010, 0x54000010, ControlForm::kConsistentBranch},
@@ -307,9 +312,14 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, Features features) {
     case ControlForm::kLinkHint:
       return LinkOperation(pc, features, w & 64, !(w & 128), false,
                            native::LinkModifier::kStack);
-    case ControlForm::kAuthenticatedReturn:
-      return LinkOperation(pc, features, w & 1024, false, true,
-                           native::LinkModifier::kStack);
+    case ControlForm::kAuthenticatedReturn: {
+      // Rm=31 is the original stack form, not a zero second modifier.
+      const auto modifier = op.dst == kRegisters.zero ? native::LinkModifier::kStack
+                                                       : native::LinkModifier::kRegister;
+      auto ret = LinkOperation(pc, features, w & 1024, false, true, modifier);
+      if (auto* link = std::get_if<Operation>(&ret)) link->extra = op.dst;
+      return ret;
+    }
     case ControlForm::kReturnSite:
       return LinkOperation(pc, features, w & (1u << 21), false, true,
                            native::LinkModifier::kProgramCounter, ((w >> 5) & 65535) * 4);

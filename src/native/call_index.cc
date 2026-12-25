@@ -75,7 +75,7 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
     op.value = *value;
     point.target_observed = true;
   }
-  if (flow.NeedsMemoryFacts()) flow.sealed_reads.emplace(std::move(reads));
+  if (flow.NeedsRegisterFacts()) flow.sealed_reads.emplace(std::move(reads));
   return {};
 }
 
@@ -432,6 +432,7 @@ Result CallIndex::Recover(std::size_t index) const {
       frame.flow.instructions = sparse.instructions;
       frame.flow.leaders = sparse.leaders;
       frame.flow.stack_indices = sparse.stack_indices;
+      frame.flow.link_modifiers = sparse.link_modifiers;
       frame.flow.derives_stack = sparse.derives_stack;
       frame.flow.address_bases = sparse.address_bases;
       frame.flow.address_definitions = sparse.address_definitions;
