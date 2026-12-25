@@ -196,12 +196,24 @@ struct ScalarTransfer {
         // upwards, including the sign bit for arithmetic fill.
         if (op.op != Op::kLsl)
           return mask & (UINT64_MAX << std::countr_zero(demand));
-        [[fallthrough]];
+        demand = UINT64_MAX >> std::countl_zero(demand);
+        break;
       case Op::kMultiplyAdd:
       case Op::kMultiplySub:
+        // The two factors have identical extension. Changing x by 2^n
+        // leaves x*x unchanged modulo 2^(n+1) for n >= 1. The accumulator
+        // still needs its own carry chain, even if it aliases a factor.
+        demand = UINT64_MAX >> std::countl_zero(demand);
+        if (index < 2 && op.left == op.right && demand > 1) demand >>= 1;
+        break;
       case Op::kAdd:
       case Op::kSub:
-        // Carry and multiplication can only propagate towards higher bits.
+        // Within the common unshifted low field, x+x is a shift and
+        // x-x vanishes. Above it an extension can change either operand.
+        if (!op.immediate && !op.distance && op.left == op.right &&
+            (!op.left_extension.width || op.left_extension.width >= std::bit_width(demand)) &&
+            (!op.right_extension.width || op.right_extension.width >= std::bit_width(demand)))
+          return op.op == Op::kAdd ? demand >> 1 : 0;
         demand = UINT64_MAX >> std::countl_zero(demand);
         break;
       case Op::kOr:

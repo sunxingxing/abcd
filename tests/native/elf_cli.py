@@ -1286,6 +1286,32 @@ def compare_integer_execution():
     }
     forms.extend(masks)
     widths.update(masks)
+    # Append composite leaves so the instruction inventory keeps stable sites.
+    arithmetic_start = len(forms)
+    arithmetic = {
+        "add x0,x1,x1\nand x0,x0,#1": ([],64),
+        "add x0,x1,x1\nubfx x0,x0,#32,#1": ([(1,32)],64),
+        "add x0,x1,x1\nubfx x0,x0,#33,#1": ([(1,64)],64),
+        "add x0,x1,x1,lsl #1\nand x0,x0,#1": ([(1,32)],64),
+        "add x0,x1,w1,sxtb\nubfx x0,x0,#7,#1": ([(1,32)],64),
+        "sub x0,x1,w1,sxtb\nand x0,x0,#255": ([],64),
+        "sub x0,x1,w1,sxtb\nubfx x0,x0,#8,#1": ([(1,32)],64),
+        "sub x0,x1,w1,uxtw\nand x0,x0,#0xffffffff": ([],64),
+        "sub x0,x1,w1,uxtw\nubfx x0,x0,#32,#1": ([(1,64)],64),
+        "sub x0,x1,w1,uxtw #1\nand x0,x0,#255": ([(1,32)],64),
+        "mul x0,x1,x1\nubfx x0,x0,#32,#1": ([(1,32)],64),
+        "mul x0,x1,x1\nubfx x0,x0,#33,#1": ([(1,64)],64),
+        "mul x0,x1,x1\nand x0,x0,#1": ([(1,32)],64),
+        "mul x0,x0,x1\nubfx x0,x0,#32,#1": ([(0,64),(1,64)],64),
+        "madd x0,x1,x1,x0\nubfx x0,x0,#32,#1": ([(0,64),(1,32)],64),
+        "msub x0,x1,x1,x1\nubfx x0,x0,#32,#1": ([(1,64)],64),
+        "cbz w0,1f\nadd x0,x1,x1\nb 2f\n1: mul x0,x1,x1\n2: ubfx x0,x0,#32,#1":
+            ([(0,32),(1,32)],64),
+        "cbz w0,1f\nadd x0,x1,x1\nb 2f\n1: mov x0,x1\n2: ubfx x0,x0,#32,#1":
+            ([(0,32),(1,64)],64),
+    }
+    forms.extend(arithmetic)
+    widths.update(arithmetic)
     # Hold both low halves fixed while independently changing each high
     # half, including a carry across bit 31 and a masked shift distance.
     data.extend((a | 0xffffffff, b | 33)
@@ -1301,13 +1327,15 @@ def compare_integer_execution():
     assert all(row["refused"] == "requires_flagm2" for row in baseline[flag2_start:crc_start])
     assert all(row["refused"] == "requires_crc" for row in baseline[crc_start:hbc_start])
     assert all(row["refused"] == "requires_hbc" for row in baseline[hbc_start:mte_start])
-    assert all(row["refused"] == "requires_mte" for row in baseline[mte_start:])
+    assert all(row["refused"] == "requires_mte" for row in baseline[mte_start:arithmetic_start])
+    assert all("source" in row for row in baseline[arithmetic_start:])
     partial = export("integer.o", "integer-partial", 3, profile="arm64+cssc+flagm")
     assert all("source" in row for row in partial[:flag2_start])
     assert all(row["refused"] == "requires_flagm2" for row in partial[flag2_start:crc_start])
     assert all(row["refused"] == "requires_crc" for row in partial[crc_start:hbc_start])
     assert all(row["refused"] == "requires_hbc" for row in partial[hbc_start:mte_start])
-    assert all(row["refused"] == "requires_mte" for row in partial[mte_start:])
+    assert all(row["refused"] == "requires_mte" for row in partial[mte_start:arithmetic_start])
+    assert all("source" in row for row in partial[arithmetic_start:])
     invalid = call(cli,"d","--json","--target-profile=unknown","integer.o","-o","invalid-profile",code=1)
     assert json.loads(invalid)["error"] == "unsupported_profile"
     assert not (root/"invalid-profile").exists()
