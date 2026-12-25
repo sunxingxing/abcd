@@ -1462,6 +1462,21 @@ def check_ordered_forms(row, name, gate):
     for probes in variants.values():
         memory_evidence(name, probes, gate, {"callback": 2, "integer_model": 16})
     mnemonic = row["mnemonic"]
+    require(all((w >> 5) & 31 in (3, 31) for w in variants), ("ordered base", name))
+    stack = {w for w in variants if (w >> 5) & 31 == 31}
+    variants = {w for w in variants if (w >> 5) & 31 == 3}
+    # Single-operation leaves must restore SP and remain above the active
+    # stack boundary. Balanced writeback is exercised in a separate function.
+    def stack_leaf(word):
+        if mnemonic in ("LDAPUR", "STLUR"):
+            return not (word & (1 << 20))
+        if mnemonic in ("LDAPR", "STLR"):
+            return False
+        if mnemonic in ("LDIAPP", "STILP"):
+            return bool(word & (1 << 12))
+        return True
+    require(stack == {w | (31 << 5) for w in variants if stack_leaf(w)},
+            ("ordered stack variants", name, stack))
     if mnemonic in ("LDAPUR", "STLUR"):
         observed = {(w >> 12) & 511 for w in variants}
         expected = {16, 496}

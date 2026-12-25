@@ -63,15 +63,41 @@ def lscp():
 
 
 def ordered_checks(feature, prior, cases):
+    # Rn=31 denotes SP even when a data register encodes XZR.
+    assert all((word >> 5) & 31 == 3 for word, *_ in cases)
+    rejected = {}
+    for word, *_, offset, delta in cases:
+        if delta > 0:
+            reason = "stack_above_entry"
+        elif delta:
+            reason = "unaligned_stack_adjustment" if delta % 16 else "unbalanced_stack"
+        elif offset < 0:
+            reason = "below_stack_pointer"
+        else:
+            continue
+        rejected[word | (31 << 5)] = reason
+    cases = cases + [(word | (31 << 5), *rest) for word, *rest in cases
+                     if (word | (31 << 5)) not in rejected]
     program = "".join(cli.function(f"ordered{i}", f".inst {word:#x}\nret")
                       for i,(word,*_) in enumerate(cases))
+    invalid = "".join(cli.function(f"invalid{i}", f".inst {word:#x}\nret")
+                       for i,word in enumerate(rejected))
     (cli.root/(feature+".S")).write_text(program)
+    if rejected:
+        (cli.root/"invalid.S").write_text(invalid)
     for order in ("le","be"):
         cli.call("ccache","aarch64-linux-gnu-gcc",
                  "-mbig-endian" if order=="be" else "-mlittle-endian",
                  "-c",feature+".S","-o",feature+".o")
         off = cli.export(feature+".o",feature+"-prior-"+order,3,profile=prior)
         assert len(off)==len(cases) and all(r.get("refused")=="requires_"+feature for r in off)
+        if rejected:
+            cli.call("ccache","aarch64-linux-gnu-gcc",
+                     "-mbig-endian" if order=="be" else "-mlittle-endian",
+                     "-c","invalid.S","-o","invalid.o")
+            bad = cli.export("invalid.o",feature+"-invalid-"+order,3,profile="arm64+"+feature)
+            assert [(r["symbol"],r["refused"]) for r in bad] == [
+                (f"invalid{i}",reason) for i,reason in enumerate(rejected.values())]
         rows = cli.export(feature+".o",feature+"-ordered-"+order,profile="arm64+"+feature)
         assert [r["symbol"] for r in rows]==[f"ordered{i}" for i in range(len(cases))]
         code = Path(__file__).with_name("memory_state.inc").read_text()
@@ -98,13 +124,27 @@ def ordered_checks(feature, prior, cases):
             assert text.count(f"s.{callback}_{order}<{8*width}>(")==1, text
             code += "\n"+text
             lane = word >> 30 if kind=="lane" else -1
-            checks.append(f"compare_data({row['id']});")
+            stack = int(((word >> 5) & 31) == 31)
+            checks.append(f"compare_data({row['id']},{stack});")
             checks.append(f"check({row['id']},{int(load)},{width},{int(kind=='vector')},"
-                          f"{offset},{delta},{int(kind=='pair')},{lane},{discard});")
+                          f"{offset},{delta},{int(kind=='pair')},{lane},{discard},{stack});")
+        if feature == "rcpc3":
+            # STILP X0,X1,[SP,#-16]! then LDIAPP X1,X0,[SP],#16.
+            (cli.root/"balanced.S").write_text(cli.function(
+                "balanced", ".inst 0xd9010be0\n.inst 0xd9400be1\nret"))
+            cli.call("ccache","aarch64-linux-gnu-gcc",
+                     "-mbig-endian" if order=="be" else "-mlittle-endian",
+                     "-c","balanced.S","-o","balanced.o")
+            output = "balanced-"+order
+            frame, = cli.export("balanced.o",output,profile="arm64+rcpc3")
+            code += "\nnamespace balanced {\n"+(cli.root/output/frame["source"]).read_text()+"\n}\n"
+            code += ordered_transfers.FRAME
+            checks.append(f"check_frame(balanced::{frame['id']},{int(order=='be')});")
         code += r"""
-void check(void (*run)(RegisterState&), bool load, int width, bool vector, int offset, int delta, bool pair, int lane, int discard) {
+void check(void (*run)(RegisterState&), bool load, int width, bool vector, int offset, int delta, bool pair, int lane, int discard, bool stack) {
     RegisterState before;
-    before.x3=64;
+    (stack ? before.sp : before.x3)=64;
+    const bool tagged = !stack || delta != 0;
     before.x0=0x123456789abcdef0ull;
     before.x1=0x1122334455667788ull;
     before.vectors[0]={0x0123456789abcdefull,0xffaabbccddeeff33ull};
@@ -112,14 +152,15 @@ void check(void (*run)(RegisterState&), bool load, int width, bool vector, int o
     auto failed=before;
     failed.fault=0;
     try { run(failed); std::abort(); } catch(int) {
-        if(failed.accesses!=1 || !failed.last_tag_check || failed.x3!=before.x3 ||
+        if(failed.accesses!=1 || failed.last_stack!=stack || failed.last_tag_check!=tagged ||
+           failed.sp!=before.sp || failed.x3!=before.x3 ||
            failed.x0!=before.x0 || failed.x1!=before.x1 || failed.vectors!=before.vectors ||
            failed.memory!=before.memory) std::abort();
     }
     auto actual=before;
     run(actual);
     auto expected=before;
-    expected.x3+=delta;
+    (stack ? expected.sp : expected.x3)+=delta;
     if(load) {
         if(vector) expected.vectors[0]={};
         else if(lane>=0) expected.vectors[0][lane]=0;
@@ -140,7 +181,8 @@ void check(void (*run)(RegisterState&), bool load, int width, bool vector, int o
         if(load) reg|=u64(before.memory[pos])<<shift;
         else expected.memory[pos]=reg>>shift;
     }
-    if(actual.accesses!=1 || !actual.last_tag_check || actual.x3!=expected.x3 ||
+    if(actual.accesses!=1 || actual.last_stack!=stack || actual.last_tag_check!=tagged ||
+           actual.sp!=expected.sp || actual.x3!=expected.x3 ||
        actual.x0!=expected.x0 || actual.x1!=expected.x1 || actual.vectors!=expected.vectors ||
        actual.memory!=expected.memory) std::abort();
 }

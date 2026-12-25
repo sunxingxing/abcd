@@ -1000,16 +1000,18 @@ class Coverage(unittest.TestCase):
     def test_ordered_pairs_require_both_orders_and_discard_forms(self):
         rows = {}
         for op in ("LDAP", "LDAPP", "STLP"):
-            cases = [dict(word=a | b << 16, byte_order=order, oracle=kind, probe=f"{a}_{b}",
+            cases = [dict(word=a | b << 16 | base << 5, byte_order=order, oracle=kind, probe=f"{base}_{a}_{b}",
                           test="native_memory_execution_test", disabled="requires_lscp", executions=count)
                      for kind,count in (("callback",2), ("integer_model",16))
-                     for order in ("le","be") for a in (0,31) for b in (1,31)
+                     for order in ("le","be") for base in (3,31) for a in (0,31) for b in (1,31)
                      if op == "STLP" or a != b]
             rows[op+"_64_ldiappstilp"] = dict(features="FEAT_LSCP", mnemonic=op,
                                               probes=cases)
         matrix.check_ordered_pairs(rows)
         for row in rows.values():
             cases = row["probes"]
+            with patch.dict(row, probes=[p for p in cases if (p["word"] >> 5) & 31 == 3]), self.assertRaises(ValueError):
+                matrix.check_ordered_pairs(rows)
             with patch.dict(row, probes=cases[:-1]), self.assertRaises(ValueError):
                 matrix.check_ordered_pairs(rows)
             for change in (dict(disabled=None), dict(oracle="qemu"), dict(executions=1)):
@@ -1019,6 +1021,8 @@ class Coverage(unittest.TestCase):
     def test_ordered_variants_require_matching_words_and_complete_pairs(self):
         for op, words in (("LDAPUR", [16<<12, 496<<12]), ("STL1", [0,1<<30]),
                           ("LDAPR", [0,31]), ("LDIAPP", [1<<16, (1<<16)|31, 31<<16])):
+            stack = {"LDAPUR": words[:1], "STL1": words}.get(op, [])
+            words = [w | (3 << 5) for w in words] + [w | (31 << 5) for w in stack]
             probes = [dict(word=w, byte_order=order, oracle=kind, probe=str(w),
                            test="native_memory_execution_test", disabled="requires_rcpc3", executions=n)
                       for kind,n in (("callback",2), ("integer_model",16))
