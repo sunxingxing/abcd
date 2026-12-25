@@ -1119,6 +1119,36 @@ def memory_evidence(name, probes, gate, counts):
     return probes[0]["word"]
 
 
+def lse_selectors():
+    # Ignore only Rs, Rn and Rt. Other extensions
+    # have separate evidence. These are the selectors exercised by the LSE loops.
+    for mode in range(4):
+        ordering = ((mode & 2) << 21) | ((mode & 1) << 15)
+        for size in range(4):
+            yield 0x08a07c00 | size << 30 | ordering
+            for action in range(9):
+                yield 0x38200000 | size << 30 | mode << 22 | action << 12
+        for wide in range(2):
+            yield 0x08207c00 | wide << 30 | ordering
+
+
+def check_lse(rows, evidence):
+    expected = set(lse_selectors())
+    seen = set()
+    for name,row in rows.items():
+        if row["group"]!="general" or row["features"]!="FEAT_LSE":
+            continue
+        probes = row.get("probes",[])
+        selectors = {p["word"] & 0xffe0fc00 for p in probes}
+        require(len(selectors)==1 and selectors <= expected and not seen & selectors,name)
+        for p in probes:
+            require(p["test"]=="native_memory_execution_test" and p["oracle"]=="qemu"
+                    and p["disabled"]=="requires_lse" and p["executions"]>0,name)
+        seen.update(selectors)
+        evidence[name].update(effects="native_arm64_test",negative="native_arm64_test")
+    require(seen==expected, ("LSE missing selectors",expected-seen))
+
+
 def check_checked_atomics(rows):
     counts = Counter()
     seen = set()
@@ -1504,6 +1534,7 @@ if __name__ == "__main__":
             check_link_operations(rows)
             check_authenticated_loads(rows)
             check_pointer_registers(rows)
+            check_lse(rows, evidence)
             check_checked_atomics(rows)
             check_bulk_transfers(rows)
             check_ordered_pairs(rows)

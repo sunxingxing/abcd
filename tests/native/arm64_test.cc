@@ -2367,6 +2367,19 @@ void TestDecoder() {
     }
   using native::MemoryOrder;
   const auto atomic = *arm64::SelectDecoder("arm64+lse");
+  const auto check_update = [](const native::Operation& op, unsigned bytes,
+                               bool conditional, MemoryOrder order, ir::Storage storage) {
+    const auto effects = native::ProjectEffects(op);
+    CHECK(effects.abrupt == ir::Completion::kMayFault);
+    for (const auto& phase : {effects.Normal(), effects.BeforeAbrupt()}) {
+      const auto& access = phase.memory;
+      CHECK(access.reads == storage && access.writes == storage);
+      CHECK(access.atomic_update && !access.exclusive && !access.atomic_transfer);
+      CHECK(access.conditional == conditional && access.order == order);
+      CHECK(access.sequence.Bytes() == bytes && !access.unprivileged_request);
+      CHECK(access.write_check == ir::WriteCheck::kNone);
+    }
+  };
   for (unsigned size = 0; size < 4; ++size)
     for (unsigned mode = 0; mode < 4; ++mode)
       for (unsigned action = 0; action < 10; ++action)
@@ -2383,11 +2396,12 @@ void TestDecoder() {
           CHECK(op.memory.bits == (8u << size) &&
                 unsigned(op.memory.action) == action);
           const bool acquire = (mode & 2) && result != 31;
-          CHECK(op.memory.order ==
-                (acquire ? (mode & 1 ? MemoryOrder::kAcquireRelease
-                                     : MemoryOrder::kAcquire)
-                         : (mode & 1 ? MemoryOrder::kRelease
-                                     : MemoryOrder::kPlain)));
+          const auto order = acquire ? (mode & 1 ? MemoryOrder::kAcquireRelease
+                                                 : MemoryOrder::kAcquire)
+                                     : (mode & 1 ? MemoryOrder::kRelease
+                                                 : MemoryOrder::kPlain);
+          CHECK(op.memory.order == order);
+          check_update(op, 1u << size, cas, order, ir::Storage::kAny);
           CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
                 "requires_lse");
         }
@@ -2410,6 +2424,9 @@ void TestDecoder() {
           CHECK(op.dst == expected && op.memory.second == expected + 1);
           CHECK(op.right == replacement && op.extra == replacement + 1);
           CHECK(op.bits == (wide ? 64u : 32u) && op.memory.bits == op.bits);
+          constexpr MemoryOrder orders[]{MemoryOrder::kPlain, MemoryOrder::kRelease,
+                                         MemoryOrder::kAcquire, MemoryOrder::kAcquireRelease};
+          check_update(op, 8u << wide, true, orders[mode], ir::Storage::kStack);
           CHECK(std::get<native::Failure>(arm64::Baseline(word, 0)).reason ==
                 "requires_lse");
         }

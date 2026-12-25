@@ -565,6 +565,21 @@ class Coverage(unittest.TestCase):
                 with patch.dict(p,change), self.assertRaises(ValueError):
                     matrix.check_environment(rows)
 
+    def test_lse_requires_distinct_execution_and_disabled_profile(self):
+        rows = {i:dict(group="general",features="FEAT_LSE",probes=[
+                    dict(word=word|0x10062,test="native_memory_execution_test",
+                         oracle="qemu",disabled="requires_lse",executions=1)])
+                for i,word in enumerate(matrix.lse_selectors())}
+        self.assertEqual(len(rows),168)
+        evidence = {i:{} for i in rows}
+        matrix.check_lse(rows,evidence)
+        self.assertTrue(all(e["effects"]==e["negative"]=="native_arm64_test"
+                            for e in evidence.values()))
+        for change in (dict(word=rows[1]["probes"][0]["word"]),dict(oracle="callback"),
+                       dict(disabled=None),dict(executions=0)):
+            with patch.dict(rows[0]["probes"][0],change), self.assertRaises(ValueError):
+                matrix.check_lse(rows,evidence)
+
     def test_pointer_hint_evidence(self):
         import pointer_hints
         rows = {}
