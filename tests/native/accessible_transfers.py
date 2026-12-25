@@ -86,10 +86,10 @@ def guest(cases, big):
     # immediately before STXR, without intervening memory operations.
     program = [".global _start", "_start:", "ldr x19,=fixtures"]
     fixtures = []
-    leaves = []
+    leaves = {}
     for index,(_, asm, *_) in enumerate(cases):
         operation = ordinary(asm)
-        leaves.append(cli.function(f"transfer{index}",operation+"\nret"))
+        leaves[f"transfer{index}"] = (cases[index][0],operation+"\nret")
         for i in range(4):
             x = [0xffeeddccbbaa9988, 0x8877665544332211, 0x13579bdf12345678, 0xabcdef0187654321]
             mem = [x[0] ^ (i & 1), x[1] ^ (i >> 1), 2, 3,
@@ -119,10 +119,10 @@ def guest(cases, big):
                     "failed: mov x0,#1", "mov x8,#93", "svc #0",
                     ".data", ".balign 16", "fixtures:"])
     program.extend(".quad " + ",".join(map(str, values)) for values in fixtures)
-    out,version = cli.transfer_guests("lsui",big,cases[0][0],"\n".join(program)+"\n",
-                                      "".join(leaves),arch="armv8.1-a+lse",cpu="max")
+    out,versions = cli.transfer_guests("lsui",big,"\n".join(program)+"\n",
+                                      leaves,arch="armv8.1-a+lse",cpu="max")
     assert len(out) == 128*len(fixtures)
-    return fixtures, list(struct.iter_unpack((">" if big else "<")+"16Q", out)), version
+    return fixtures, list(struct.iter_unpack((">" if big else "<")+"16Q", out)), versions
 
 
 STATE = r"""
@@ -207,7 +207,7 @@ def callback(name):
 
 def verify(compiler, order, cases, rows, off, sources):
     big = order == "be"
-    fixtures, expected, version = guest(cases, big)
+    fixtures, expected, versions = guest(cases, big)
     code = f"constexpr bool big={int(big)};\n" + STATE
     for name in sorted({case[2] for case in cases}):
         body, params = callback(name)
@@ -268,7 +268,7 @@ def verify(compiler, order, cases, rows, off, sources):
     assert len(actual) == 128*len(fixtures)
     for i, got in enumerate(struct.iter_unpack("=16Q", actual)):
         assert got == expected[i], (order, cases[i//4][1], i%4, got, expected[i])
-    cli.record_transfer_guests("lsui",rows,off,4,version,
+    cli.record_transfer_guests("lsui",rows,off,4,versions,
                                ["x0","x1","x2","x3","x4","v0","v1","memory64"],"accessible")
     cli.record_differential("lsui.o", rows, off, 1024, oracle="integer_model",
                             evidence_name="privilege")

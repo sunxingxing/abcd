@@ -95,9 +95,9 @@ def compare_guest(feature, cases, order, data):
     assert len(fixtures)==len(cases)*16*layout.size
     (cli.root/"ordered_inputs.bin").write_bytes(fixtures)
     driver = [".text", ".global _start", "_start:", "mov x20,sp", "adr x19,fixtures"]
-    leaves = []
+    leaves = {}
     for i,case in enumerate(cases):
-        leaves.append(cli.function(f"ordered{i}",ordinary_transfer(*case)+"\nret"))
+        leaves[f"ordered{i}"] = (case[0],ordinary_transfer(*case)+"\nret")
         stack = (case[0] >> 5) & 31 == 31
         base = "sp" if stack else "x3"
         driver.extend(["mov x21,#16","1: ldp x0,x1,[x19]", "ldp x4,x5,[x19,#16]",
@@ -111,13 +111,13 @@ def compare_guest(feature, cases, order, data):
                    "svc #0","cmp x0,#0","b.le 2f","add x1,x1,x0","subs x2,x2,x0","b.ne 1b",
                    "mov x0,#0","2: mov x8,#93","svc #0",".ltorg",".data",".balign 16",
                    'fixtures: .incbin "ordered_inputs.bin"'])
-    result,version = cli.transfer_guests(feature,big,cases[0][0],"\n".join(driver)+"\n","".join(leaves))
+    result,versions = cli.transfer_guests(feature,big,"\n".join(driver)+"\n",leaves)
     assert len(result)==len(expected)
     for pos in range(0,len(result),layout.size):
         sample = pos//layout.size
         assert result[pos:pos+layout.size]==expected[pos:pos+layout.size], (
             feature,order,cases[sample//16],sample%16)
-    return version
+    return versions
 
 
 CHECK = r"""

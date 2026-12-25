@@ -24,7 +24,7 @@ def verify_instruction(entry, symbol, offset, word, text_base=0x400000):
     return pc
 
 
-def trace_fault(emulator, cpu, step, entry, pc, *, syscall_trace=False):
+def trace_instruction(emulator, cpu, step, entry, pc, *, syscall_trace=False, arguments=(), fault=True):
     import re
     import resource
 
@@ -32,12 +32,18 @@ def trace_fault(emulator, cpu, step, entry, pc, *, syscall_trace=False):
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
     options = ["-strace"] if syscall_trace else []
-    result = subprocess.run([emulator,"-cpu",cpu,step,"-d","cpu","-D","fault.trace",*options,entry],
+    result = subprocess.run([emulator,"-cpu",cpu,step,"-d","cpu","-D","fault.trace",*options,entry,*arguments],
                             cwd=root, capture_output=True, preexec_fn=no_core)
     trace = (root/"fault.trace").read_text()
     pcs = [int(x,16) for x in re.findall(r"\bPC=([0-9a-fA-F]+)",trace)]
-    assert pcs and pcs[-1]==pc and pcs.count(pc)==1, (entry,cpu,pcs)
+    assert pcs.count(pc)==1, (entry,cpu,pc,pcs)
+    if fault or result.returncode:
+        assert pcs[-1]==pc, (entry,cpu,pc,pcs)
     return result
+
+
+def trace_fault(emulator, cpu, step, entry, pc, *, syscall_trace=False):
+    return trace_instruction(emulator,cpu,step,entry,pc,syscall_trace=syscall_trace)
 
 
 def call(*args, code=0):
@@ -150,7 +156,8 @@ def record_differential(obj, rows, baseline, executions, *, branch=False,
         if controls is not None:
             cases[-1]["controls"] = controls
         if native_available is not None:
-            cases[-1]["native_available"] = native_available
+            cases[-1]["native_available"] = (bool(native_available[word])
+                                              if isinstance(native_available,dict) else native_available)
         if runtime:
             version,profiles,observations = runtime
             cases[-1]["runtime"] = dict(environment="linux-user",version=version,
@@ -291,42 +298,82 @@ def supports_instruction(feature, big, program, offset, arch="armv8-a"):
     return True
 
 
-def transfer_guests(feature, big, first_word, driver, leaves, *, arch="armv8-a", cpu="cortex-a53"):
-    """Use one caller and initial state for ordinary and extension leaves."""
+def transfer_capabilities(feature, big, leaves, emulator):
+    # One executable per byte order. argc selects one actual leaf in a fresh
+    # process, so an unavailable instruction cannot mask any later variant.
+    dispatch = ["ldr x9,[sp]", "sub x9,x9,#1", "sub sp,sp,#256", "add sp,sp,#128",
+                "mov x3,sp", "mov x4,sp", "stp xzr,xzr,[sp]", "stp xzr,xzr,[sp,#16]",
+                "mov x0,#1", "adr x10,1f", "add x10,x10,x9,lsl #3", "br x10", "1:"]
+    for name in leaves:
+        dispatch.extend([f"bl {name}", "b 2f"])
+    dispatch.extend(["2: mov x0,#0", "mov x8,#93", "svc #0"])
+    assemble("transfer_dispatch",function("_start","\n".join(dispatch)),big=big)
+    entry = "transfer_capabilities"
+    call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-Ttext=0x400000",
+         "-o",entry,"transfer_dispatch.o",feature+".o")
+    symbols = {name:int(address,16) for address,kind,name in
+               (line.split() for line in call("aarch64-linux-gnu-nm","--defined-only",entry).splitlines())
+               if kind=="T"}
+    call("aarch64-linux-gnu-objcopy","-O","binary","-j",".text",entry,"transfer.bin")
+    text = (root/"transfer.bin").read_bytes()
+    step = "-one-insn-per-tb" if "-one-insn-per-tb" in call(emulator,"-help") else "-singlestep"
+    version = call(emulator,"--version").splitlines()[0]
+    versions = {}
+    for index,(name,(word,_)) in enumerate(leaves.items()):
+        pc = symbols[name]
+        assert pc>=0x400000 and struct.unpack_from("<I",text,pc-0x400000)==(word,)
+        assert word not in versions
+        result = trace_instruction(emulator,"max",step,entry,pc,arguments=["x"]*index,fault=False)
+        if result.returncode == -signal.SIGILL:
+            versions[word] = None
+        else:
+            result.check_returncode()
+            versions[word] = version
+    print(feature,version,"available transfer words:",sum(map(bool,versions.values())),len(leaves))
+    return versions
+
+
+def transfer_guests(feature, big, driver, leaves, *, arch="armv8-a", cpu="cortex-a53"):
+    """Compare supported leaves with reference implementations on identical inputs."""
     assemble("transfer_driver",driver,big=big)
-    assemble("transfer_reference",leaves,arch,big=big)
+    assemble("transfer_reference","".join(function(name,body) for name,(_,body) in leaves.items()),
+             arch,big=big)
     emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
-    def run(obj,model):
+    def run(obj,model,*extra):
         call("aarch64-linux-gnu-ld","-EB" if big else "-EL","-static","-o","transfer_guest",
-             "transfer_driver.o",obj)
+             "transfer_driver.o",obj,*extra)
         return subprocess.check_output([emulator,"-cpu",model,"transfer_guest"],cwd=root)
 
     reference = run("transfer_reference.o",cpu)
-    # Probe an aligned, initialized slot. Use a nonmatching expected value
-    # for compare-exchange and allow space on either side for writeback.
-    base = (first_word >> 5) & 31
-    assert base in (3,4)
-    setup = f"sub sp,sp,#128\nadd x{base},sp,#64\nstp xzr,xzr,[x{base}]\nmov x0,#1\n"
-    probe = setup+f".inst {first_word:#x}\nmov x0,#0\nmov x8,#93\nsvc #0"
-    if not supports_instruction(feature,big,probe,4*setup.count("\n")):
-        return reference,None
-    actual = run(feature+".o","max")
+    versions = transfer_capabilities(feature,big,leaves,emulator)
+    if not any(versions.values()):
+        return reference,versions
+    # Keep the original object intact. Redirect only unsupported call sites
+    # to the same reference bodies; never report those as guest execution.
+    missing = {name:body for name,(word,body) in leaves.items() if not versions[word]}
+    extra = []
+    if missing:
+        assemble("transfer_fallback","".join(function("__wrap_"+name,body)
+                                               for name,body in missing.items()),arch,big=big)
+        extra = ["transfer_fallback.o", *("--wrap="+name for name in missing)]
+    actual = run(feature+".o","max",*extra)
     assert len(actual)==len(reference), (feature,big,len(actual),len(reference))
     if actual!=reference:
         offset = next(i for i,(a,b) in enumerate(zip(actual,reference)) if a!=b)
         raise AssertionError((feature,big,"guest mismatch at byte",offset))
-    return reference,call(emulator,"--version").splitlines()[0]
+    return reference,versions
 
 
-def record_transfer_guests(feature, rows, off, count, version, observed, sequence):
+def record_transfer_guests(feature, rows, off, count, versions, observed, sequence):
     if not os.environ.get("ABCD_ARM64_EVIDENCE"):
         return
     order,probes = record_differential(feature+".o",rows,off,count,oracle="qemu_sequence",
-                                       evidence_name=sequence,native_available=bool(version))
-    if version:
-        runtime = dict(environment="linux-user",version=version,cpus=["max"],observed=observed)
-        write_evidence(feature+"_guest",order,
-                       [dict(p,oracle="qemu",runtime=runtime) for p in probes])
+                                       evidence_name=sequence,native_available=versions)
+    assert {p["word"] for p in probes} == versions.keys()
+    guests = [dict(p,oracle="qemu",runtime=dict(environment="linux-user",version=versions[p["word"]],
+                   cpus=["max"],observed=observed)) for p in probes if p["native_available"]]
+    if guests:
+        write_evidence(feature+"_guest",order,guests)
 
 
 @lru_cache(maxsize=2)

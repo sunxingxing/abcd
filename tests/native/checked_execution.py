@@ -177,12 +177,12 @@ def compare_guest(cases, big, data, pair):
     fixtures = bytearray()
     expected = bytearray()
     driver = [".text",".global _start","_start:","adr x19,fixtures"]
-    leaves = []
+    leaves = {}
     selected = [i for i,c in enumerate(cases) if c[3]==pair]
     for i in selected:
         action = cases[i][2]
         cas = action=="CompareExchange"
-        leaves.append(cli.function(f"checked{i}",reference_leaf(action,pair)))
+        leaves[f"checked{i}"] = (cases[i][0],reference_leaf(action,pair))
         for flag in range(NEUTRAL):
             offset = ((i+1)*SAMPLES-NEUTRAL+flag)*120
             v = struct.unpack_from("=15Q",data,offset)
@@ -210,8 +210,8 @@ def compare_guest(cases, big, data, pair):
                    "subs x2,x2,x0","b.ne 1b","mov x0,#0","mov x8,#93","svc #0",
                    "failed: mov x0,#1","mov x8,#93","svc #0",".data",".balign 16",
                    'fixtures: .incbin "checked_inputs.bin"'])
-    out,version = cli.transfer_guests("checked",big,cases[selected[0]][0],
-                                      "\n".join(driver)+"\n","".join(leaves))
+    out,version = cli.transfer_guests("checked",big,
+                                      "\n".join(driver)+"\n",leaves)
     assert len(out)==len(expected)
     for pos in range(0,len(out),layout.size):
         assert out[pos:pos+layout.size]==expected[pos:pos+layout.size], (
@@ -381,7 +381,7 @@ def verify(compiler):
             sequence = []
             guests = []
             for p,case in zip(probes,cases):
-                version = versions[case[3]]
+                version = versions[case[3]][p["word"]]
                 sequence.append(dict(p,oracle="qemu_sequence",executions=NEUTRAL,
                                      nzcv_inputs=NEUTRAL,native_available=bool(version)))
                 if version:

@@ -1614,8 +1614,6 @@ def check_lse(rows, evidence):
 
 
 def check_checked_atomics(rows):
-    # Scalar and pair forms require opposite D128 runtime modes.
-    available = defaultdict(dict)
     counts = Counter()
     seen = set()
     for name, row in rows.items():
@@ -1624,7 +1622,7 @@ def check_checked_atomics(rows):
             continue
         counts[feature] += 1
         probes = row.get("probes", [])
-        word = check_transfer_evidence(name,probes,"requires_the",available[feature],16,1040,
+        word = check_transfer_evidence(name,probes,"requires_the",16,1040,
                                        "descriptor_reference","descriptor_guest",
                                        ["x0","x1","x2","x3","x4","nzcv","memory16"])
         gate = "requires_d128" if feature=="FEAT_D128 && FEAT_THE" else None
@@ -1694,8 +1692,10 @@ def check_rcpc3(rows):
     check_ordered_group(rows, expected, "requires_rcpc3")
 
 
-def check_transfer_evidence(name, probes, gate, available, count, model_count,
+def check_transfer_evidence(name, probes, gate, count, model_count,
                             reference_scope, guest_scope, observed):
+    # The runtime capability belongs to this machine word and data order.
+    available = {}
     model = [p for p in probes if p["oracle"]!="qemu"]
     word = memory_evidence(name, model, gate, {"callback":2, "integer_model":model_count, "qemu_sequence":count})
     guests = set()
@@ -1718,17 +1718,16 @@ def check_transfer_evidence(name, probes, gate, available, count, model_count,
 
 
 def check_ordered_group(rows, expected, gate):
-    capabilities = {check_ordered_forms(rows[name],name,gate) for name in expected}
-    require(len(capabilities)==1, ("inconsistent ordered guest coverage",gate))
+    for name in sorted(expected):
+        check_ordered_forms(rows[name],name,gate)
 
 
 def check_ordered_forms(row, name, gate):
     variants = defaultdict(list)
     for probe in row.get("probes", []):
         variants[probe["word"]].append(probe)
-    available = {}
     for probes in variants.values():
-        check_transfer_evidence(name,probes,gate,available,16,16,
+        check_transfer_evidence(name,probes,gate,16,16,
                                 "ordered_reference","ordered_guest",["x0","x1","v0","base","memory128"])
     mnemonic = row["mnemonic"]
     require(all((w >> 5) & 31 in (3, 31) for w in variants), ("ordered base", name))
@@ -1762,16 +1761,14 @@ def check_ordered_forms(row, name, gate):
             expected.add((31,31))
     require(observed == expected and len(variants) == len(expected),
             ("ordered variants", name, observed))
-    return frozenset(order for order,on in available.items() if on)
 
 
 def check_unprivileged_transfers(rows):
     expected = {k for k, row in rows.items() if "FEAT_LSUI" in row["features"]}
     require(len(expected) == 64, ("LSUI inventory", len(expected)))
     seen = set()
-    available = {}
     for name in sorted(expected):
-        word = check_transfer_evidence(name,rows[name].get("probes",[]),"requires_lsui",available,4,1024,
+        word = check_transfer_evidence(name,rows[name].get("probes",[]),"requires_lsui",4,1024,
                                        "accessible_memory_sequence","accessible_guest",
                                        ["x0","x1","x2","x3","x4","v0","v1","memory64"])
         require(word not in seen, ("duplicate unprivileged transfer", name))
