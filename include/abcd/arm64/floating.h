@@ -618,6 +618,122 @@ FloatOrder CompareValues(State& s, std::uint64_t a, std::uint64_t b,
 }
 }  // namespace detail
 
+
+// Effective floating-point mode register (FPMR) fields. The target checks
+// access once per instruction and supplies the signed narrowing scale.
+struct Float8Mode {
+  std::uint8_t source1, source2, destination;
+  std::uint8_t downscale1, downscale2;
+  std::int8_t scale;
+  bool saturate;
+};
+
+template <bool BFloat, class State>
+std::uint64_t WidenFloat8(State& s, unsigned input, Float8Mode mode, bool second) {
+  using Out = detail::ScalarFloat<16, BFloat>;
+  const unsigned format = second ? mode.source2 : mode.source1;
+  const unsigned magnitude = input & 127;
+  const bool finite_only = format == 1;  // E4M3 reserves only 0x7f.
+  const auto sign = input & 128 ? Out::sign : 0;
+  if (format > 1 || (finite_only ? magnitude == 127 : magnitude > 124)) {
+    if (format > 1 || finite_only || magnitude == 125) Out::Raise(s, 1);
+    return Out::infinity | Out::quiet | ((s.fpcr & 2) ? Out::sign : 0);
+  }
+  if (!magnitude) return sign;
+  if (!finite_only && magnitude == 124) return sign | Out::infinity;
+  const unsigned fraction = finite_only ? 3 : 2;
+  const unsigned exp = magnitude >> fraction;
+  unsigned mantissa = magnitude & ((1u << fraction) - 1);
+  if (exp) mantissa |= 1u << fraction;
+  const unsigned shift = std::countl_zero(mantissa) - std::countl_zero(1u << fraction);
+  const unsigned scale = (second ? mode.downscale2 : mode.downscale1) & (BFloat ? 63 : 15);
+  const int exponent = int(exp ? exp : 1) - (finite_only ? 7 : 15) - int(shift + scale);
+  // Force nearest-even with gradual underflow, preserving traps and flags.
+  struct Conversion {
+    unsigned fpcr;
+    decltype(s.fpsr)& fpsr;
+    State& target;
+    void fp_trap(unsigned bit) { target.fp_trap(bit); }
+  } control{unsigned(s.fpcr) & ~((3u << 22) | (1u << Out::flush)), s.fpsr, s};
+  return Out::Pack(control, sign, exponent,
+                   std::uint64_t(mantissa) << (Out::fraction + 3 + shift - fraction));
+}
+
+template <unsigned Bits, class State>
+unsigned NarrowFloat8(State& s, std::uint64_t input, Float8Mode mode) {
+  static_assert(Bits == 16 || Bits == 32);
+  using In = detail::ScalarFloat<Bits>;
+  if (mode.destination > 1) {
+    In::Raise(s, 1);
+    return 255;
+  }
+  const bool finite_only = mode.destination == 1;
+  const unsigned sign = input & In::sign ? 128 : 0;
+  const unsigned limit = finite_only ? 127 : 124;
+  const unsigned overflow = sign | (limit - unsigned(mode.saturate));
+  if (In::Nan(input)) {
+    if (In::Signaling(input)) In::Raise(s, 1);
+    return (finite_only ? 127 : 126) | ((s.fpcr & 2) ? 128 : 0);
+  }
+  if ((input & In::magnitude) == In::infinity) return overflow;
+  if (!(input & In::magnitude)) return sign;
+  const auto x = In::Normalize(input);
+  const int scale = Bits == 16 ? ((int(mode.scale) & 31) ^ 16) - 16 : mode.scale;
+  const int exponent = x.exponent + scale;
+  const int minimum = finite_only ? -6 : -14;
+  const unsigned fraction = finite_only ? 3 : 2;
+  const unsigned unit = 1u << fraction;
+  const auto full = In::ShiftSticky(x.significand, In::fraction - fraction - 3);
+  auto rounded = [](std::uint64_t value) {
+    return unsigned(value >> 3) + unsigned(In::RoundUp(0, false, value & 7, value >> 3));
+  };
+  const bool tiny = exponent < minimum;
+  const auto value = tiny ? In::ShiftSticky(full, unsigned(minimum - exponent)) : full;
+  // AH tests tininess with an unbounded exponent after rounding.
+  const bool promoted = (s.fpcr & 2) && exponent == minimum - 1 && rounded(full) == 2 * unit;
+  if (tiny && !promoted && ((value & 7) || (s.fpcr & (8u << 8)))) In::Raise(s, 8);
+  const unsigned result = (tiny ? 0u : unsigned(exponent - minimum) * unit) + rounded(value);
+  if (result >= limit) {
+    In::Raise(s, 4);
+    In::Raise(s, 16);
+    return overflow;
+  }
+  if (value & 7) In::Raise(s, 16);
+  return sign | result;
+}
+
+template <unsigned Bits, class State>
+std::uint64_t FloatScale(State& s, std::uint64_t input, std::uint64_t amount) {
+  using Format = detail::ScalarFloat<Bits>;
+  const bool alternative = s.fpcr & 2;
+  const bool denormal = (input & Format::magnitude) && !(input & Format::infinity);
+  if (Bits != 16 && denormal && (s.fpcr & 1) &&
+      (alternative || !(s.fpcr & (1u << 24))))
+    return input & Format::sign;
+  const auto value = Bits != 16 && alternative ? input : Format::Unpack(s, input);
+  if (Format::Nan(value)) {
+    const auto result = Format::PropagateNan(s, value, value);
+    return alternative && (s.fpcr & (1u << 25)) ? result | Format::sign : result;
+  }
+  if (!(value & Format::magnitude) || (value & Format::magnitude) == Format::infinity)
+    return value;
+  const auto x = Format::Normalize(value);
+  const auto scale = std::bit_cast<std::int64_t>((amount ^ Format::sign) - Format::sign);
+  const int exp = int((value & Format::infinity) >> Format::fraction);
+  const int precision = Format::fraction + 1;
+  const int low = -precision - exp;
+  const int high = int(Format::infinity >> Format::fraction) + precision - exp;
+  const int shift = scale < low ? low : scale > high ? high : int(scale);
+  const int exponent = x.exponent + shift;
+  // Scaling by a power of two changes no significand bits before
+  // subnormal rounding. AH with output flush additionally signals inexact.
+  const auto result = Format::Pack(s, value & Format::sign, exponent, x.significand << 3);
+  if (alternative && exponent < Format::minimum && (s.fpcr & (1u << Format::flush)))
+    Format::Raise(s, 16);
+  if (Bits != 16 && alternative && denormal) Format::Raise(s, 128);
+  return result;
+}
+
 // The memory implementation invokes this pure transform inside the atomic
 // transaction. An exclusive retry must never publish floating exceptions.
 enum class FloatUpdate { Add, Max, Min, MaxNumber, MinNumber };

@@ -220,6 +220,10 @@ enum class Op {
   kFloatMinNumber,
   kFloatRound,
   kFloatConvert,
+  kFloatScale,
+  kFloat8ToHalf,
+  kFloat8ToBFloat,
+  kFloatToFloat8,
   kBFloatConvert,
   kBFloatMultiplyAdd,
   kHalfDotProduct,
@@ -500,6 +504,7 @@ struct Operation {
   std::uint8_t input_element_bits = 0;
   LanePattern lane_pattern = LanePattern::kIndependent;
   bool upper_half = false;
+  bool second_float8_format = false;
   // A selected right operand reads source_lane from the full register,
   // independently of the active width or the left operand's source half.
   bool indexed_right = false;

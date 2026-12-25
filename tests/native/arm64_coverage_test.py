@@ -379,6 +379,28 @@ class Coverage(unittest.TestCase):
         with self.assertRaises(ValueError):
             matrix.check_tag_transfers(rows)
 
+    def test_float8(self):
+        import float8_execution
+        rows = {}
+        for word,asm,action,size,_,_ in float8_execution.forms():
+            if action == "wide":
+                name = asm.split()[0].upper().removesuffix("2")+"_asimdmisc_V"
+            elif action == "narrow":
+                name = "FCVTN_asimdsame2_"+("D" if size==16 else "H")
+            else:
+                name = "FSCALE_asimdsame"+("fp16" if size==16 else "")+"_only"
+            row = rows.setdefault(name,dict(features="FEAT_FP8",group="advsimd",probes=[]))
+            probe = dict(word=word,test="native_vector_execution_test",disabled="requires_fp8",
+                         oracle="numeric_model",executions=256)
+            row["probes"].append(probe)
+        matrix.check_float8(rows)
+        for change in (dict(word=0),dict(oracle="qemu"),dict(disabled=None),dict(executions=1)):
+            with patch.dict(probe,change), self.assertRaises(ValueError):
+                matrix.check_float8(rows)
+        row["probes"].pop()
+        with self.assertRaises(ValueError):
+            matrix.check_float8(rows)
+
     def test_authenticated_branches(self):
         rows = {}
         for word,asm,*_ in authenticated_branch_execution.cases():

@@ -30,6 +30,7 @@ struct Features {
   bool fp16 = false;
   bool frintts = false;
   bool fprcvt = false;
+  bool fp8 = false;
   bool hbc = false;
   bool compare_branch = false;
   bool crc = false;

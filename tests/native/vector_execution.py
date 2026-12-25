@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 import absolute_extrema
+import float8_execution
 import bfloat_execution
 import half_dot
 import elf_cli as cli
@@ -893,6 +894,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         cli.root = Path(work)
         absolute_extrema.verify(sys.argv[2])
+        float8_execution.verify(sys.argv[2])
         bfloat_execution.verify(sys.argv[2])
         half_dot.verify(sys.argv[2])
         packed_lookup.verify(sys.argv[2])

@@ -1733,6 +1733,38 @@ void TestBFloatConversions() {
     CHECK(std::holds_alternative<native::Failure>(decode(word, 0)));
 }
 
+void TestFloat8() {
+  const auto decode = *arm64::SelectDecoder("arm64+fp8");
+  const auto prior = *arm64::SelectDecoder("arm64+fp16+bf16");
+  CHECK(!arm64::SelectDecoder("arm64+fp8+fp8"));
+  CHECK(std::holds_alternative<native::Failure>(decode(0x2ee2fc20, 0)));
+  for (unsigned q : {0u, 1u}) {
+    for (auto base : {0x2e217820u, 0x2e617820u, 0x2ea17820u, 0x2ee17820u,
+                      0x0e42f420u, 0x0e02f420u, 0x2ec23c20u, 0x2ea2fc20u, 0x2ee2fc20u}) {
+      if (!q && base == 0x2ee2fc20u) continue;
+      const auto word = base | (q << 30);
+      CHECK(std::get<native::Failure>(prior(word, 0)).reason == "requires_fp8");
+      const auto op = std::get<native::Operation>(decode(word, 0));
+      CHECK(op.dst == 0 && op.left == 1 && !op.GeneralData());
+      CHECK(!native::ProjectEffects(op).Normal().memory.Accesses());
+      if ((base & 0xffffu) == 0x7820u) {
+        CHECK(op.op == ((base & (1u << 23)) ? native::Op::kFloat8ToBFloat
+                                             : native::Op::kFloat8ToHalf));
+        CHECK(op.bits == 128 && op.input_element_bits == 8 && op.element_bits == 16);
+        CHECK(op.upper_half == bool(q) && op.second_float8_format == bool(base & (1u << 22)));
+      } else if (base < 0x10000000) {
+        CHECK(op.op == native::Op::kFloatToFloat8 && op.right == 2 && op.element_bits == 8);
+        CHECK(op.input_element_bits == (base == 0x0e42f420 ? 16 : 32));
+        CHECK((op.data_view == native::RegisterView::kVectorHigh) ==
+              (q && op.input_element_bits == 32));
+      } else {
+        CHECK(op.op == native::Op::kFloatScale && op.right == 2 && op.bits == (64u << q));
+        CHECK(op.element_bits == (base == 0x2ec23c20 ? 16 : base == 0x2ea2fc20 ? 32 : 64));
+      }
+    }
+  }
+}
+
 void TestAbsoluteExtrema() {
   const auto decode = *arm64::SelectDecoder("arm64+faminmax");
   const auto prior = *arm64::SelectDecoder("arm64+fp16");
@@ -2744,6 +2776,7 @@ int main() {
   TestBFloatDot();
   TestBFloatProducts();
   TestBFloatConversions();
+  TestFloat8();
   TestAbsoluteExtrema();
   TestPackedLookup();
   TestFloatingAtomics();
