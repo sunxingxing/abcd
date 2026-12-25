@@ -692,8 +692,29 @@ class Coverage(unittest.TestCase):
             p.setdefault("probe",i)
             p.setdefault("word",123)
             p["byte_order"] = "le"
-        probes += [dict(p,oracle="integer_model",scope="dual_modifier_control",executions=count)
+        probes += [dict(p,byte_order="be") for p in probes]
+        probes += [dict(p,oracle="integer_model",scope="dual_modifier_control",executions=count,
+                        native_available=False)
                    for p in probes]
+
+    def test_dual_modifier_requires_independent_order_pairs(self):
+        probes = [dict(test="native_call_execution_test",oracle="callback",disabled="requires_pauth_lr")]
+        self.add_dual_models(probes,256)
+        def check(items):
+            return matrix.dual_callbacks("AUTIASPPCR",dict(probes=items))
+        self.assertEqual(len(check(probes)),2)
+        self.assertEqual(matrix.general_runtime_class(probes),"extension_unavailable")
+        for items in (probes[::2],probes[1::2],probes*2,probes[:-1]):
+            with self.assertRaises(ValueError):
+                check(items)
+        for diff in (dict(native_available=0),dict(byte_order="le"),dict(runtime={}),dict(word=124)):
+            with patch.dict(probes[-1],diff), self.assertRaises(ValueError):
+                check(probes)
+        with patch.dict(probes[1],runtime={}), self.assertRaises(ValueError):
+            check(probes)
+        for p in probes[2:]:
+            p["native_available"] = True
+        self.assertEqual(matrix.general_runtime_class(probes),"integer_model")
 
     def test_system_access_evidence(self):
         import system_access

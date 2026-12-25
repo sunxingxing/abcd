@@ -89,8 +89,7 @@ def verify(compiler):
     cases = list(forms())
     cross_check(cases)
     verify_order(compiler, cases, "le")
-    # Dual modifiers use a separate model, with no guest execution credit.
-    verify_order(compiler, [case for case in cases if case[-1]!=17], "be")
+    verify_order(compiler, cases, "be")
 
 
 def verify_order(compiler, cases, order):
@@ -98,7 +97,7 @@ def verify_order(compiler, cases, order):
     cli.assemble("pointer", "".join(cli.function(f"pointer{i}", f".inst {word:#x}\nret")
                                     for i,(word,*_) in enumerate(cases)), big=order=="be")
     off = cli.export("pointer.o", folder+"-off", 3)
-    profile = "arm64+pauth-lr" if order=="le" else "arm64+pauth"
+    profile = "arm64+pauth-lr"
     rows = cli.export("pointer.o", folder, profile=profile)
     assert [r["symbol"] for r in rows] == [f"pointer{i}" for i in range(len(cases))]
     code = r"""
@@ -148,6 +147,6 @@ struct RegisterState {
     dual = [(row,case[0]) for row,case in zip(rows,cases) if case[-1]==17]
     if dual:
         dual_modifier.verify(compiler,"pointer",folder,[r for r,_ in dual],
-                             [(word,r["symbol"]) for r,word in dual])
+                             [(word,r["symbol"]) for r,word in dual],order)
     pointer_guest.verify(cases,rows,folder,order)
     cli.record_differential("pointer.o", rows, off, 2, oracle="callback")
