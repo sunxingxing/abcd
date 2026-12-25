@@ -84,6 +84,7 @@ struct Fact {
     if (index == other.index) return true;
     return index && other.index && terms[index - 1] == terms[other.index - 1];
   }
+  bool SymbolicAddress() const { return kind == Kind::kRelative || InputExpression(); }
   unsigned Bytes() const { return kind == Kind::kExact ? known : 0; }
   bool Merge(Fact input, bool flag_set, bool vector,
              std::span<const artifact::AddressIndex> terms) {
@@ -396,6 +397,24 @@ bool IndependentOfOperand(const Operation& op, unsigned index,
       return index && (!other || other == mask);
     default: return false;
   }
+}
+
+// For each output bit the shifted operand selects one input bit or
+// zero. BIC complements it, so reverse the two representatives on the
+// right. These bounds are safe even if both operands share a definition.
+Fact LogicalResult(const Operation& op, Fact left, Fact right, bool flags) {
+  if (left.kind == Kind::kPending || right.kind == Kind::kPending) return {};
+  const bool invert = op.op == Op::kAndNot;
+  const auto required = ScalarTransfer::Evaluate(
+      op, left.kind == Kind::kExact ? left.bits : 0,
+      right.kind == Kind::kExact ? right.bits : invert ? UINT64_MAX : 0);
+  const auto possible = left.kind == Kind::kExact && right.kind == Kind::kExact
+      ? required
+      : ScalarTransfer::Evaluate(op, left.kind == Kind::kExact ? left.bits : UINT64_MAX,
+                                 right.kind == Kind::kExact ? right.bits : invert ? 0 : UINT64_MAX);
+  if (flags) return {detail::LogicalFlags(op.bits, required, possible), Kind::kExact};
+  if (required == possible) return {required, Kind::kExact};
+  return {0, Kind::kUnknown};
 }
 
 // Slice all requested reads together once local edges are sealed. A call
@@ -1207,6 +1226,8 @@ class RegisterValues {
               left.origin, left.index};
     const auto right =
         cancel ? zero : node.input_count >= 2 ? input(1) : Fact{op.value, Kind::kExact};
+    if (op.op == Op::kAnd || op.op == Op::kAndNot)
+      return LogicalResult(op, left, right, node.flag_set);
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
     bool yes = true, no = false;
     if (ReadsFlags(op.op)) {
@@ -1220,13 +1241,13 @@ class RegisterValues {
       no = possible & ~test;
       if (detail::Selects(op.op)) {
         // Selects merge only feasible alternatives. Keep the identity of an
-        // intact input (including its affine index), never its numeric bits
+        // intact input or section-relative address, never its numeric bits
         // alone. Narrowing, negation and inversion lose the address proof.
-        if (flow_.track_inputs && op.bits == 64) {
+        if (op.bits == 64) {
           const auto a = values_[uses_[node.first_use].definition].fact;
           auto b = values_[uses_[node.first_use + 1].definition].fact;
-          if ((yes && a.InputExpression()) || (no && b.InputExpression())) {
-            if (no && b.InputExpression()) {
+          if ((yes && a.SymbolicAddress()) || (no && b.SymbolicAddress())) {
+            if (no && b.SymbolicAddress()) {
               if (op.op == Op::kSelectIncrement)
                 ++b.bits;
               else if (op.op != Op::kSelect)
@@ -1287,13 +1308,6 @@ class RegisterValues {
       return {node.flag_set ? sum.flags : sum.result, Kind::kExact};
     }
     if (node.flag_set) {
-      if (op.op == Op::kAnd || op.op == Op::kAndNot) {
-        const auto result = ScalarTransfer::Evaluate(op, left.bits, right.bits);
-        return {detail::Tuple(!result                     ? 4
-                              : (result >> (op.bits - 1)) ? 8
-                                                          : 0),
-                Kind::kExact};
-      }
       const bool sub = op.op == Op::kSub || op.op == Op::kCompareSub;
       if (!sub && op.op != Op::kAdd && op.op != Op::kCompareAdd)
         return {0, Kind::kUnknown};

@@ -3164,6 +3164,54 @@ void TestDecoder() {
       std::holds_alternative<native::Failure>(arm64::Baseline(0xd503201f, 2)));
 }
 
+void TestLogicalFlagBounds() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {6};
+  auto& p = flow.graph;
+  p.resize(8);
+  p[0].operation.emplace(Op::kConstant, 64, 4).value = 64;
+  p[1].operation.emplace(Op::kConstant, 64, 5).value = 128;
+  auto& mask = p[2].operation.emplace(Op::kConstant, 64, 6);
+  auto& select = p[4].operation.emplace(Op::kSelect, 64, 3, 4, 5);
+  p[5].operation.emplace(Op::kReadFlags, 64, 7);
+  p[6].operation.emplace(Op::kCall, 64, 0, 0).register_target = true;
+  p[7].operation.emplace(Op::kReturn, 64);
+  auto value = [&](unsigned reg, unsigned condition = 0) {
+    select.condition = condition;
+    p[6].operation->left = reg;
+    return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, true})
+        .At(6, native::RegisterFacts::Purpose::kCallTarget);
+  };
+  for (unsigned bits : {32u, 64u}) {
+    const auto sign = std::uint64_t{1} << (bits - 1);
+    auto& op = p[3].operation.emplace(Op::kAnd, bits, 0, 1, 6);
+    op.flags = true;
+    mask.value = 0;
+    CHECK(value(0) == 0 && value(7) == 0x40000000 && value(3) == 64);
+    mask.value = sign - 1;
+    CHECK(!value(0) && !value(7) && !value(3));
+    CHECK(value(3, 4) == 128);  // MI cannot hold.
+    mask.value = sign;
+    CHECK(!value(3, 4) && value(3, 12) == 128);  // Zero or negative, never GT.
+    op.right = 2;
+    CHECK(!value(3, 12) && !value(3, 4) && !value(3));
+    CHECK(value(3, 2) == 128 && value(3, 6) == 128);  // C and V clear.
+    op.left = 6;
+    op.shift = native::Shift::kRight;
+    op.distance = 1;
+    CHECK(value(0) == 0 && value(7) == 0x40000000);
+    op.op = Op::kAndNot;
+    CHECK(value(0) == sign && value(7) == 0x80000000 && value(3, 4) == 64);
+    mask.value = sign | 1;
+    CHECK(!value(0) && value(7) == 0x80000000);
+    op.shift = native::Shift::kArithmetic;
+    CHECK(!value(7) && !value(3, 4));
+    op.shift = native::Shift::kRotate;
+    CHECK(!value(7) && !value(3, 4));
+  }
+}
+
 void TestCancellingRegisterReads() {
   native::Flow flow;
   flow.leaders = 1;
@@ -3702,6 +3750,7 @@ int main(int argc, char** argv) {
   TestScalarIdentityWrites();
   TestDiscardedResults();
   TestDecoder();
+  TestLogicalFlagBounds();
   TestCancellingRegisterReads();
   TestFlagEncodings();
   TestRanges();

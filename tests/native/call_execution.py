@@ -2350,6 +2350,15 @@ def sealed_reads():
         "as_index": "adr x8,.Lleaf\nldr x7,[sp,x8]\nblr x8",
         "lost_base": "adr x8,.Lleaf\nmov w8,w8\nblr x8",
         "selected": "adr x8,.Lleaf\ncmp xzr,xzr\ncsel x8,x8,x0,eq\nblr x8",
+        "masked_sign": "adr x8,.Lleaf\ntst x0,#255\ncsel x8,x8,x1,pl\nblr x8",
+        "cleared_carry": "adr x8,.Lleaf\nands xzr,x0,x1\ncsel x8,x1,x8,cs\nblr x8",
+        "forced_sign": "adr x8,.Lleaf\nmov x9,#0x8000000000000001\nbics xzr,x9,x1,lsr #1\ncsel x8,x8,x0,mi\nblr x8",
+        "equal_relative": "adr x8,.Lleaf\nadr x9,.Lleaf\ntst x0,x1\ncsel x8,x8,x9,eq\nblr x8",
+        "increment_relative": "adr x8,.Lleaf-1\ntst x0,#255\ncsinc x8,x1,x8,mi\nblr x8",
+        "inverted_relative": "adr x8,.Lleaf\ntst x0,#255\ncsinv x8,x1,x8,mi\nmvn x8,x8\nblr x8",
+        "narrow_relative": "adr x8,.Lleaf\ntst x0,#255\ncsel w8,w8,w1,pl\nblr x8",
+        "mixed_select": "adr x8,.Lleaf\nmov x9,#0\ntst x0,x1\ncsel x8,x8,x9,eq\nblr x8",
+        "variable_sign": "adr x8,.Lleaf\nmov x9,#0x8000000000000001\nbics xzr,x9,x1,asr #1\ncsel x8,x8,x0,mi\nblr x8",
         "vector": "adr x8,.Lleaf\nfmov d0,x8\nfmov x9,d0\nblr x9",
         "unavailable": "adr x8,.Lleaf\nldr x8,[sp,x4]\nblr x8",
     }
@@ -2365,8 +2374,8 @@ def sealed_reads():
         by_name = {row["symbol"]: row for row in rows}
         for name in cases:
             reason = None
-            if name in ("mixed_base", "unavailable") or (
-                    not fixed and name in ("selected", "vector", "lost_base")):
+            if name in ("mixed_base", "unavailable", "mixed_select", "variable_sign") or (
+                    not fixed and name in ("vector", "lost_base", "inverted_relative", "narrow_relative")):
                 reason = "unproven_register_target"
             if name == "as_index" and not fixed:
                 reason = "unproven_stack_index"

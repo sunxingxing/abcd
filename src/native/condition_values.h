@@ -29,6 +29,18 @@ inline constexpr auto conditions = [] {
   return masks;
 }();
 
+// ANDS/BICS clear C and V. Bits in required are always set, bits
+// outside possible are always clear. Retain the N/Z correlation even
+// when the possible bits cannot all be varied independently.
+inline FlagSet LogicalFlags(unsigned bits, std::uint64_t required,
+                            std::uint64_t possible) {
+  const auto sign = std::uint64_t{1} << (bits - 1);
+  FlagSet flags = required ? 0 : Tuple(4);
+  if (possible & sign) flags |= Tuple(8);
+  if (!(required & sign) && (possible & (sign - 1))) flags |= Tuple(0);
+  return flags;
+}
+
 inline bool Selects(Op op) {
   return op == Op::kSelect || op == Op::kSelectIncrement ||
          op == Op::kSelectInvert || op == Op::kSelectNegate;
