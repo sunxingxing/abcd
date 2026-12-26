@@ -672,7 +672,9 @@ int main() {
 
 void CheckLinearLoad(const string& source, bool byte) {
   const auto before = source.find("const u64 value1 = s.x0 + s.x1;\n  s.x2 = value1;");
-  const auto first_use = source.find("s.x0 = value1 ^ s.x1;");
+  // The fault must see X0, but a successful load into X2 leaves its
+  // pre-load SSA definition available to the following addition.
+  const auto first_use = source.find("const u64 value2 = value1 ^ s.x1;\n  s.x0 = value2;");
   const auto definition = source.find(byte ? "const u32 value3 = " : "const u64 value3 = s.load_le<64>(");
   const auto load = source.find(byte ? "s.load_le<8>(" : "s.load_le<64>(");
   Require(before < first_use && first_use < definition && definition < load &&
@@ -680,7 +682,7 @@ void CheckLinearLoad(const string& source, bool byte) {
   const auto publish = source.find(";\n  s.x2 = value3;", load);
   Require(publish != string::npos && publish == source.find(';', definition), source);
   const string operand = byte ? "u64(value3)" : "value3";
-  const auto after = source.find("const u64 value4 = " + operand + " + s.x0;\n  s.x1 = value4;");
+  const auto after = source.find("const u64 value4 = " + operand + " + value2;\n  s.x1 = value4;");
   const auto last_use = source.find("s.x0 = value4 ^ " + operand + ";");
   Require(publish < after && after < last_use && last_use != string::npos, source);
   Require(source.rfind("value1") < load && source.find("value4") > load, source);
@@ -709,7 +711,9 @@ void CheckJoinedLoads(const string& source) {
             assignment < load && code.find(';', assignment) == end, source);
     if (publish > join) join = publish;
   }
-  const auto sum = code.find("=" + shared + "+s.x0;", join);
+  const auto saved = code.find("constu64value2=value1^s.x1;s.x0=value2;");
+  Require(saved < code.find("s.load_le<"), source);
+  const auto sum = code.find("=" + shared + "+value2;", join);
   const auto result = code.find("^" + shared + ";", join);
   Require(sum < result && result != string::npos, source);
 }
