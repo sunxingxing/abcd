@@ -682,18 +682,19 @@ Result CallIndex::Recover(std::size_t index) const {
         (!proven || !HasReturnPaths(root, frames, active, current)))
       return false;
     if (!recursive && !proven && frame.effects.has_return_path &&
-        frame.flow.calls.empty() && !frame.effects.cleanup) {
-      const auto* leaf = std::get_if<Source>(&result);
-      if (leaf && leaf->store_bits) {
-        const auto proof = Published::From(Summary::kSingleStore, *leaf);
+        !frame.effects.cleanup && (frame.flow.calls.empty() || frame.flow.BareDirectTail())) {
+      const auto* writer = std::get_if<Source>(&result);
+      if (writer && writer->store_bits) {
+        const auto proof = Published::From(Summary::kSingleStore, *writer);
         if (proof.Status() == Summary::kSingleStore) {
           publish(frame.id, proof);
           if (!current) {
             output.emplace(std::move(result));
             return true;
           }
-          // Retire the proven leaf even if this caller cannot consume it.
-          // Otherwise reject() would poison later compatible tail sites.
+          // Retire the writer before checking its caller. Only wrappers
+          // have an active slot, which the next child can now reuse.
+          if (!frame.flow.calls.empty()) active.erase(frame.id);
           frames.resize(current - 1);
           auto& caller = at(parent);
           return attach_store(caller, caller.flow.calls[caller.cursor - 1], proof);

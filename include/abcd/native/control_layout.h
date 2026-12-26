@@ -193,7 +193,8 @@ struct AddressCall {
   // A nonzero width with no data register represents a zero store.
   std::optional<unsigned> store_input{};
   unsigned store_bits = 0;
-  std::int32_t store_displacement = 0;
+  // Absence cannot establish a frame footprint, even at offset zero.
+  std::optional<std::int32_t> store_displacement{};
   bool frame_store = false;  // Established by the caller's ABI transfer.
 
   artifact::MemoryParameters Parameters() const {

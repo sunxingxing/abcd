@@ -121,7 +121,8 @@ struct Source {
   AddressInputs forwarded_addresses{};
   // Single faulting read. The adapter commits this register on success only.
   std::optional<unsigned> load_result{};
-  // Stateful leaf only. Never authorizes a caller to assume private writes.
+  // A single transfer or a proven forwarding tail. The caller must still
+  // establish the write footprint in its own frame.
   // Nonzero store_bits with no input denotes a constant zero. A shared
   // base or index slot is one parameter with the widest required input.
   std::optional<unsigned> store_input{};
