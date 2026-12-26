@@ -147,14 +147,14 @@ EvidenceReader::EvidenceReader(string engine_digest, string probe_digest,
   }
 }
 
-void EvidenceReader::Read(const fs::path& file, const Consumer& consume) const {
+EvidenceInput EvidenceReader::Read(const fs::path& file, const Consumer& consume) const {
   const auto path = fs::canonical(file);
   const auto evidence = Metadata(path);
   Check(evidence.at("schema") == 1 && Number(evidence.at("cases")) > 0,
         "oracle schema or executed-case count");
   const auto producer = trusted_.find(Path(evidence.at("producer")));
   Check(producer != trusted_.end(), "unregistered oracle producer");
-  for (const auto* key : {"writer", "producer", "engine", "probe", "abc", "original"})
+  for (const auto* key : {"writer", "producer", "engine", "probe", "original"})
     VerifyArtifact(evidence.at(key));
   if (evidence.contains("dependencies"))
     for (const auto& dependency : evidence.at("dependencies")) VerifyArtifact(dependency);
@@ -166,6 +166,7 @@ void EvidenceReader::Read(const fs::path& file, const Consumer& consume) const {
         evidence.at("probe").at("sha256") == probe_digest_, "oracle belongs to stale production/probe binary");
   Check(evidence.at("contract") == kContract, "unknown oracle recovery contract");
   const auto manifest = Metadata(VerifyArtifact(evidence.at("manifest")));
+  const auto abc = VerifyArtifact(evidence.at("abc"));
   const auto& digest = evidence.at("abc").at("sha256");
   Check(manifest.at("sha256") == digest && manifest.at("source_contract") == kContract,
         "oracle manifest identity");
@@ -196,6 +197,7 @@ void EvidenceReader::Read(const fs::path& file, const Consumer& consume) const {
     }
     consume(key, passes);
   });
+  return {abc, digest.get<string>()};
 }
 
 Json EvidenceReader::Lookup(const Json& instruction, const Json& passes) {
@@ -211,5 +213,69 @@ Json EvidenceReader::Lookup(const Json& instruction, const Json& passes) {
           "oracle occurrence opcode/family changed");
   }
   return passes;
+}
+
+namespace {
+Json NoPasses() {
+  return {{"node", nullptr}, {"ark_round_trip", nullptr}, {"ark_runtime", nullptr}};
+}
+
+void MergePasses(Json& previous, const Json& incoming) {
+  for (const auto* kind : {"node", "ark_round_trip"}) {
+    const auto& next = incoming.at(kind);
+    if (next.is_null()) continue;
+    for (const auto* existing : {"node", "ark_round_trip"}) {
+      const auto& old = previous.at(existing);
+      if (old.is_null()) continue;
+      Check(old.at("opcode") == next.at("opcode") &&
+            old.at("semantic_family") == next.at("semantic_family"),
+            "conflicting occurrence identity");
+    }
+    previous[kind] = next;
+  }
+}
+}  // namespace
+
+void OccurrenceIndex::Import(const EvidenceReader& reader, const fs::path& file) {
+  Check(!joining_, "cannot import during probe join");
+  // No mutation until the entire stream, including its gzip trailer, is valid.
+  std::map<OccurrenceKey, Entry> pending;
+  auto input = reader.Read(file, [&](const OccurrenceKey& key, const Json& passes) {
+    const auto prior = entries_.find(key);
+    auto [it, inserted] = pending.try_emplace(key);
+    Check(inserted, "duplicate occurrence within evidence");
+    if (prior == entries_.end()) it->second.passes = passes;
+    else {
+      it->second.passes = prior->second.passes;
+      MergePasses(it->second.passes, passes);
+    }
+  });
+  Check(input_.digest.empty() || input_.digest == input.digest, "mixed ABC occurrence index");
+  if (input_.digest.empty()) input_ = std::move(input);
+  imported_ += pending.size();
+  entries_.merge(pending);
+  for (auto& [key, entry] : pending) entries_.at(key).passes.swap(entry.passes);
+}
+
+Json OccurrenceIndex::Lookup(const Json& instruction) const {
+  const auto it = entries_.find(Key(instruction));
+  return it == entries_.end() ? NoPasses() : EvidenceReader::Lookup(instruction, it->second.passes);
+}
+
+Json OccurrenceIndex::Join(const Json& instruction) {
+  joining_ = true;
+  const auto key = Key(instruction);
+  Check(std::get<0>(key) == input_.digest, "raw fingerprint mismatch");
+  const auto it = entries_.find(key);
+  if (it == entries_.end()) return NoPasses();
+  Check(!it->second.matched, "duplicate probe occurrence");
+  auto passes = EvidenceReader::Lookup(instruction, it->second.passes);
+  it->second.matched = true;
+  ++matched_;
+  return passes;
+}
+
+void OccurrenceIndex::RequireComplete() const {
+  Check(joining_ && matched_ == entries_.size(), "unmatched oracle occurrence");
 }
 }  // namespace isa_oracle

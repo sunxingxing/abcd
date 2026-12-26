@@ -1,0 +1,2 @@
+# Keep the pinned SHA-256 identical across checkouts.
+docs/design/source-recovery/isa-branches-runtime-evidence.md text eol=lf

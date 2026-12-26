@@ -13954,7 +13954,8 @@
     },
     {
       "test": "class_initializer_composition_source_test",
-      "producer": "tests/integration/class_initializer_composition_test.cc"
+      "producer": "tests/integration/class_initializer_composition_test.cc",
+      "subsets": ["class_initializer_independent_owners_source_test"]
     },
     {
       "test": "for_of_multiple_source_test",
