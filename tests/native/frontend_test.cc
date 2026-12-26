@@ -66,6 +66,25 @@ std::vector<std::uint8_t> Object(bool big) {
   store(376, 8, 8);
   return bytes;
 }
+void CheckLocalSymbolBoundary(bool big, std::uint8_t table_type) {
+  auto bytes = Object(big);
+  bytes[big ? 263 : 260] = table_type;
+  bytes[364] = 0x02;  // STB_LOCAL | STT_FUNC
+  const auto local_count_byte = big ? 303 : 300;  // Low byte of sh_info.
+  bytes[local_count_byte] = 2;
+  const auto* factory = SelectFrontend(bytes);
+  CHECK(factory);
+  auto visit = [&] {
+    return factory->Visit(bytes, [](const Backend& backend) {
+      CHECK(backend.Functions().size() == 1);
+      return 0;
+    });
+  };
+  CHECK(std::get<int>(visit()) == 0);
+  bytes[local_count_byte] = 3;
+  const auto failure = std::get<Failure>(visit());
+  CHECK(failure.stage == Stage::kFormat && failure.reason == "symbol_table");
+}
 std::string Run(bool big) {
   auto bytes = Object(big);
   const auto* factory = SelectFrontend(bytes);
@@ -137,6 +156,8 @@ int main() {
   CHECK(source.find("s.x0 = scalar_0(u32(s.x0));") != std::string::npos);
   CHECK(source == Run(true));
   for (bool big : {false, true}) {
+    CheckLocalSymbolBoundary(big, 2);   // SHT_SYMTAB
+    CheckLocalSymbolBoundary(big, 11);  // SHT_DYNSYM
     auto memory = Object(big);
     // LDR X0,[X1]. Decode the same instruction but request different data
     // order.

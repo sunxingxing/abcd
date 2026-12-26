@@ -94,9 +94,7 @@ struct Parser {
                                                    U64 symbol,
                                                    U64 addend) const {
     // Only STB_LOCAL definitions in ordinary allocated executable sections.
-    if (table.type != 2 || table.info > table.size / 24 || !symbol ||
-        symbol >= table.info)
-      return {};
+    if (table.type != 2 || !symbol || symbol >= table.info) return {};
     const auto p = table.file + 24 * symbol;
     const auto info = r.Get(p + 4, 1);
     const auto section = static_cast<U32>(r.Get(p + 6, 2));
@@ -581,6 +579,12 @@ struct Parser {
               "section_alignment");
       Require(Contains(UINT64_MAX, s.addr, s.size), "section_range");
       if (s.type != 8 && s.type != 0) r.Range(s.file, s.size);
+      if (s.type == 2 || s.type == 11) {
+        // sh_info ends the local symbol prefix, which may span the whole table.
+        Require(s.stride == 24 && s.size % 24 == 0 &&
+                    s.info <= s.size / 24 && s.link < ns,
+                "symbol_table");
+      }
     }
     Require(!names || sections[names].type == 3, "section_name_table");
     if (!names || Relative()) return;
@@ -612,8 +616,6 @@ struct Parser {
   void Symbols() {
     for (const auto& s : sections) {
       if (s.type != 2 && s.type != 11) continue;
-      Require(s.stride == 24 && s.size % 24 == 0 && s.link < sections.size(),
-              "symbol_table");
       const auto& str = sections[s.link];
       Require(
           str.type == 3 && str.size && r.Get(str.file + str.size - 1, 1) == 0,
@@ -693,9 +695,7 @@ struct Parser {
       if (s.type == 19) continue;  // Streamed after indexing ordinary fixups.
       Require(s.link < sections.size(), "relocation_link");
       const auto& symbols = sections[s.link];
-      Require((symbols.type == 2 || symbols.type == 11) &&
-                  symbols.stride == 24 && symbols.size % 24 == 0,
-              "relocation_link");
+      Require(symbols.type == 2 || symbols.type == 11, "relocation_link");
       for (U64 off = 0; off < s.size; off += width) {
         const auto info = r.Get(s.file + off + 8, 8);
         Require((info >> 32) < symbols.size / 24, "relocation_symbol");
