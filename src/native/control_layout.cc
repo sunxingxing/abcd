@@ -392,11 +392,55 @@ std::span<const LocalArgument> ScalarPlan::OutputsAt(std::size_t site) const {
   return AtCall(call_outputs, site);
 }
 
+namespace {
+// A terminal selection requires no mutable result storage. Verify each arm
+// against the sealed bindings so a second use or a join cannot disappear.
+bool ConditionalResult(const ControlLayout& layout, std::span<const Point> graph,
+                       const RegisterRoles& roles) {
+  const auto& plan = layout.scalars;
+  const auto& scalar = plan.interface_facts;
+  if (!scalar.result_bits || plan.constant_result || plan.extra_outputs ||
+      graph.size() < 5 || layout.points.size() != graph.size() || !layout.ranges.empty() ||
+      (!plan.bindings.empty() && plan.bindings.size() != graph.size()) ||
+      !roles.Valid() || !graph.front().operation || !graph.back().operation ||
+      !graph.back().operation->PlainReturn())
+    return false;
+  const auto split = graph.front().target;
+  const auto join = graph.size() - 1;
+  if (split < 3 || split >= join || !graph[split - 1].operation ||
+      !graph[split - 1].operation->PlainJump() || graph[split - 1].operation->register_target ||
+      graph[split - 1].target != join || layout.points.front().transfer != Transfer::kGuard ||
+      layout.points[split - 1].transfer != Transfer::kElse || layout.points.back().closes != 1)
+    return false;
+  const auto test = graph.front().operation->op;
+  if (test != Op::kZero && test != Op::kNonzero && test != Op::kBitClear &&
+      test != Op::kBitSet && test != Op::kCompareBranch)
+    return false;
+  for (const auto& point : layout.points) {
+    if (point.label || point.loop != LoopKind::kNone || point.after != PredicateJoin::kLeaf)
+      return false;
+  }
+  auto expression = [&](std::size_t first, std::size_t end) {
+    for (auto i = first; i < end; ++i) {
+      if (!graph[i].operation || (i != first && graph[i].leader)) return false;
+      const auto& op = *graph[i].operation;
+      if (op.dst != scalar.result_register || op.bits != scalar.result_bits ||
+          (!ScalarBinding::PlainBinary(op, roles) && op.op != Op::kConstant))
+        return false;
+      const auto binding = plan.bindings.empty() ? ScalarBinding{} : plan.bindings[i];
+      if (binding.dead || binding.inline_next != (i + 1 < end)) return false;
+      if (i == first && (binding.left || binding.right || binding.accumulator)) return false;
+    }
+    return true;
+  };
+  return expression(1, split - 1) && expression(split, join);
+}
+
 // Follow the selected structured order, including reordered blocks. A
 // private SSA name can be initialized at its definition only if no other
 // definition shares the name and all uses occur while it is in scope.
-void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph,
-                           const RegisterRoles& roles) {
+void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
+                 const RegisterRoles& roles) {
   auto& bindings = layout.scalars.bindings;
   if (bindings.empty()) return;
   layout.local_declarations.clear();
@@ -570,6 +614,13 @@ void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph,
   for (std::uint32_t id = 0; id < scopes.size(); ++id)
     for (auto name = scopes[id].first; name; name = names[name - 1].scope)
       layout.local_declarations.push_back({id, name});
+}
+}  // namespace
+
+void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph,
+                           const RegisterRoles& roles) {
+  PlaceLocals(layout, graph, roles);
+  layout.scalars.conditional_result = ConditionalResult(layout, graph, roles);
 }
 
 ControlLayout PlanControl(std::span<const Point> graph) {

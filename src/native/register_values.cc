@@ -404,25 +404,6 @@ std::optional<LocalTransfer> LocalInputs(const Operation& op,
   return LocalTransfer{*inputs, reads_flags};
 }
 
-// Only ordinary binary operands can replace a named value without a
-// conversion, implicit input, helper call or duplicated evaluation.
-bool PlainBinary(const Operation& op, const RegisterRoles& roles) {
-  if (op.flags || op.dst == roles.zero || op.distance || op.left_extension.width ||
-      op.right_extension.width ||
-      op.left_stack || op.right_stack || op.left == roles.zero ||
-      (!op.immediate && op.right == roles.zero))
-    return false;
-  switch (op.op) {
-    case Op::kAdd:
-    case Op::kSub:
-    case Op::kAnd:
-    case Op::kOr:
-    case Op::kXor: return true;
-    case Op::kMultiplyAdd: return op.extra == roles.zero;
-    default: return false;
-  }
-}
-
 // Both binding paths have already validated LocalInputs. Use the transfer's
 // logical sources, including implicit old destinations and zero-shift extracts.
 template <class Read>
@@ -2579,6 +2560,24 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     }
   }
   return plan;
+}
+
+// Only ordinary binary operands can replace a named value without a
+// conversion, implicit input, helper call or duplicated evaluation.
+bool ScalarBinding::PlainBinary(const Operation& op, const RegisterRoles& roles) {
+  if (op.flags || op.dst == roles.zero || op.distance || op.left_extension.width ||
+      op.right_extension.width || op.left_stack || op.right_stack || op.left == roles.zero ||
+      (!op.immediate && op.right == roles.zero))
+    return false;
+  switch (op.op) {
+    case Op::kAdd:
+    case Op::kSub:
+    case Op::kAnd:
+    case Op::kOr:
+    case Op::kXor: return true;
+    case Op::kMultiplyAdd: return op.extra == roles.zero;
+    default: return false;
+  }
 }
 
 bool ScalarBinding::CanChain(const Operation& op, const Operation& next,
