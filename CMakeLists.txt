@@ -852,7 +852,10 @@ if(BUILD_TESTING)
     add_test(NAME isa_phase_nested_callees_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phase_nested_callees_test.py $<TARGET_FILE:abc_structure>)
     if(ABCD_NODE_EXECUTABLE)
-      foreach(suite IN ITEMS module_entry_try guarded_imports protected_conditions long_forms)
+      foreach(suite IN ITEMS module_entry_try guarded_imports protected_conditions long_forms
+                             phased_static_fields descendant_derived guarded_module_writes
+                             module_guard_copies module_this self_classes
+                             module_creation_states phased_accessors)
         set(target "isa_${suite}_source_test")
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)
@@ -862,25 +865,9 @@ if(BUILD_TESTING)
           "${CMAKE_CURRENT_SOURCE_DIR}" "${ABCD_NODE_EXECUTABLE}")
       endforeach()
     endif()
-    add_test(NAME isa_phased_static_fields_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phased_static_fields_test.py)
     add_test(NAME isa_computed_literals_source_test COMMAND ${CMAKE_COMMAND} -E env
       "ABCD_COMPUTED_LITERALS_STRUCTURE=$<TARGET_FILE:abc_structure>" ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/computed_literals_test.py)
-    add_test(NAME isa_descendant_derived_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/descendant_derived_test.py)
-    add_test(NAME isa_guarded_module_writes_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/guarded_module_writes_test.py)
-    add_test(NAME isa_module_guard_copies_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/module_guard_copies_test.py)
-    add_test(NAME isa_module_this_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/module_this_test.py)
-    add_test(NAME isa_self_classes_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/self_classes_test.py)
-    add_test(NAME isa_module_creation_states_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/module_creation_states_test.py)
-    add_test(NAME isa_phased_accessors_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phased_accessors_test.py)
     add_test(NAME isa_entry_cell_defaults_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/entry_cell_defaults_test.py)
     add_test(NAME isa_selection_arguments_source_test COMMAND ${Python3_EXECUTABLE}
