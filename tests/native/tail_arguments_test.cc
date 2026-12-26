@@ -530,6 +530,31 @@ struct PreservedX0Case {
   unsigned writes;
 };
 
+string CheckPublishedX2(const string& source, unsigned writes) {
+  // Each definition must publish the same local on the immediately following line.
+  const string prefix = "s.x2 = ";
+  const auto first = source.find(prefix);
+  Require(first != string::npos, source);
+  const auto begin = first + prefix.size();
+  const auto name = source.substr(begin, source.find(';', begin) - begin);
+  Require(name.starts_with("value") && name.size() > 5 &&
+          name.find_first_not_of("0123456789", 5) == string::npos, source);
+  const bool linear = writes == 1;
+  const string declaration = linear ? "const u32 " + name + " = " : "u64 " + name + ";";
+  Require(source.find(declaration) < first, source);
+  std::size_t cursor = 0;
+  for (unsigned i = 0; i < writes; ++i) {
+    const auto definition = source.find(name + " = ", cursor);
+    const auto mirror = source.find(prefix, cursor);
+    Require(definition < mirror && mirror != string::npos &&
+            source.find_first_not_of(" \t\n", source.find(';', definition) + 1) == mirror &&
+            source.find(prefix + name + ";", mirror) == mirror, source);
+    cursor = mirror + prefix.size();
+  }
+  Require(source.find(prefix, cursor) == string::npos, source);
+  return linear ? "u64(" + name + ")" : name;
+}
+
 void ComparePreservedX0(const PreservedX0Case& test, const char* cli, const char* compiler,
                         const string& state) {
   std::ofstream("guest.S") << ".equ entry_x0, " << test.entry << '\n' << start
@@ -540,29 +565,8 @@ void ComparePreservedX0(const PreservedX0Case& test, const char* cli, const char
   Require(source.find("scalar_0(") == string::npos && source.find("compute_0(") == string::npos &&
           source.find("s.x0 = ") == string::npos, source);
 
-  // Each definition must publish the same local on the immediately following line.
-  const string prefix = "s.x2 = ";
-  const auto first = source.find(prefix);
-  Require(first != string::npos, source);
-  const auto begin = first + prefix.size();
-  const auto name = source.substr(begin, source.find(';', begin) - begin);
-  Require(name.starts_with("value") && name.size() > 5 &&
-          name.find_first_not_of("0123456789", 5) == string::npos, source);
-  const bool linear = test.writes == 1;
-  const string declaration = linear ? "const u32 " + name + " = " : "u64 " + name + ";";
-  Require(source.find(declaration) < first, source);
-  std::size_t cursor = 0;
-  for (unsigned i = 0; i < test.writes; ++i) {
-    const auto definition = source.find(name + " = ", cursor);
-    const auto mirror = source.find(prefix, cursor);
-    Require(definition < mirror && mirror != string::npos &&
-            source.find_first_not_of(" \t\n", source.find(';', definition) + 1) == mirror &&
-            source.find(prefix + name + ";", mirror) == mirror, source);
-    cursor = mirror + prefix.size();
-  }
-  const string operand = linear ? "u64(" + name + ")" : name;
-  Require(source.find(prefix, cursor) == string::npos &&
-          source.find(operand + " ^ s.x1", cursor) != string::npos, source);
+  const auto operand = CheckPublishedX2(source, test.writes);
+  Require(source.find(operand + " ^ s.x1", source.rfind("s.x2 = ")) != string::npos, source);
 
   std::ofstream host("host.cc");
   host << state << '\n' << source << R"(
@@ -667,6 +671,50 @@ int main() {
   const std::uint64_t loaded = byte ? 254 : ~1ull;
   const std::array<std::uint64_t, 3> expected{(loaded + 43) ^ loaded, loaded + 43, loaded};
   Require(std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0, source);
+}
+
+void CompareComputedStore(const PreservedX0Case& test, const char* cli, const char* compiler,
+                          const string& state) {
+  std::ofstream("guest.S") << ".equ entry_x0, " << test.entry << "\n.equ first_word, -2\n"
+                              ".equ address_case, 1\n"
+                           << start << Function("outer", test.body + "\nstr x2,[x3]\nret");
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
+  const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+  const auto operand = CheckPublishedX2(source, test.writes);
+  const auto store = source.find("s.store_le<64>(");
+  Require(store != string::npos && source.rfind("s.x2 = ") < store, source);
+  const auto data = source.find(',', store);
+  Require(data != string::npos && source.compare(data, operand.size() + 3, ", " + operand + ",") == 0,
+          source);
+
+  std::ofstream host("host.cc");
+  host << state << '\n' << source << R"(
+int main() {
+  RegisterState s;
+  s.sp = 96; s.x0 = )" << test.entry << R"(; s.x1 = 1; s.x2 = 0; s.x3 = 112; s.x30 = 0x400004;
+  s.write<64, false>(112, ~1ull, false, true);
+  s.write<64, false>(120, ~2ull, false, true);
+  const u64 value = )" << test.x2 << R"(ull;
+  const auto initial = s;
+  auto failed = s;
+  failed.fault = failed.accesses;
+  try {
+    function_0(failed);
+    return 1;
+  } catch (int error) {
+    if (error != 1 || failed.accesses != initial.accesses + 1 || failed.last_stack ||
+        !failed.last_tag_check || failed.memory != initial.memory || failed.x2 != value ||
+        failed.x0 != initial.x0 || failed.x1 != initial.x1 || failed.x3 != initial.x3 ||
+        failed.sp != initial.sp || failed.x30 != initial.x30) return 2;
+  }
+  auto expected = initial.memory;
+  for (unsigned i = 0; i < 8; ++i) expected[112 + i] = value >> (8 * i);
+  function_0(s);
+  if (s.memory != expected || s.x2 != value || s.accesses != initial.accesses + 1 ||
+      s.last_stack || !s.last_tag_check || s.sp != initial.sp || s.x3 != initial.x3) return 3;
+)";
+  CompareHost(host, compiler, source);
 }
 
 enum class StoreValue { Input, Zero, Index };
@@ -1196,6 +1244,17 @@ int main(int argc, char** argv) try {
       CompareLoadBoundary(cli.c_str(), argv[2], state, byte, branch);
     }
   }
+  // The low words match, but the full store must preserve the X2 arm's upper bits.
+  const string store_diamond = "cbz x0,1f\nadd w2,w0,w1\nb 2f\n1: sub x2,x0,x1\n2:";
+  const PreservedX0Case computed_stores[] = {
+      {"add w2,w0,w1", -2, 0xffffffffull, 1},
+      {store_diamond, -2, 0xffffffffull, 2},
+      {store_diamond, 0, ~0ull, 2},
+  };
+  for (const auto& test : computed_stores) {
+    cli_fixture::Workspace workspace;
+    CompareComputedStore(test, cli.c_str(), argv[2], state);
+  }
   const StoreCase stores[] = {
       {"str x1,[x3]", "u64", 8, 0, 112},
       {"strb w1,[x3]", "std::uint8_t", 1, 0, 112},
@@ -1213,7 +1272,8 @@ int main(int argc, char** argv) try {
     CompareStore(test, cli.c_str(), argv[2], state);
   }
   if (!leaves_only) std::cout << 2 * std::size(cases) << " tail layouts and ";
-  std::cout << std::size(leaves) + std::size(preserved) + 4 << " state leaves and " << std::size(stores)
+  std::cout << std::size(leaves) + std::size(preserved) + 4 << " state leaves and "
+            << std::size(stores) + std::size(computed_stores)
             << " store leaves matched 176 bytes of registers and stack each\n";
   return 0;
 } catch (const std::exception& error) {

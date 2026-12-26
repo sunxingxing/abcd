@@ -395,11 +395,12 @@ struct LocalTransfer : ScalarTransfer {
   bool reads_flags;
 };
 
-// Eligibility for a single normal-path definition. The transfer remains
-// observable even when the register result is immediately overwritten.
-bool ScalarLoad(const Operation& op, const RegisterRoles& roles) {
+// The data operand can use scalar identities. Address inputs and the
+// observable transfer itself remain owned by the memory operation.
+bool ScalarMemoryData(const Operation& op, const RegisterRoles& roles) {
   const auto& access = op.memory;
-  return op.op == Op::kLoad && op.GeneralData() && op.dst < roles.size &&
+  return (op.op == Op::kLoad || op.op == Op::kStore) &&
+         op.GeneralData() && op.dst < roles.size &&
          op.dst != roles.zero && (op.bits == 32 || op.bits == 64) &&
          access.bits <= op.bits &&
          (access.bits == 8 || access.bits == 16 || access.bits == 32 || access.bits == 64) &&
@@ -1788,6 +1789,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         replaced = ReplacedRegisters(*terminal);
         pending.core &= ~(replaced & ~terminal->scalar.inputs);
       }
+      const bool scalar_data = mode == JoinMode::kStateRegions &&
+                               ScalarMemoryData(op, roles_) && tracked_.Has(op.dst);
+      if (scalar_data && op.op == Op::kStore) plan[i].left = read(block, op.dst);
       // An effect may observe the whole architectural file, including on
       // failure. Pin reaching definitions before forgetting outgoing values.
       // Adjacent effects only need to expose intervening scalar writes.
@@ -1804,7 +1808,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       // The fault edge observes only the pre-transfer file above. Pin
       // publication on success independently of later scalar demand.
-      if (mode == JoinMode::kStateRegions && ScalarLoad(op, roles_) && tracked_.Has(op.dst)) {
+      if (scalar_data && op.op == Op::kLoad) {
         const auto loaded = fresh();
         plan[i].destination = Slot(block, op.dst) = loaded;
         pending.Add(op.dst);
@@ -2579,7 +2583,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     const auto inputs = LocalInputs(op, roles);
     register_only &= inputs && !inputs->reads_flags;
     if (!inputs) {
-      if (ScalarLoad(op, roles)) written |= std::uint32_t{1} << op.dst;
+      if (ScalarMemoryData(op, roles)) {
+        auto& mask = op.op == Op::kLoad ? written : consumed;
+        mask |= std::uint32_t{1} << op.dst;
+      }
       pure = false;
       continue;
     }
@@ -2738,6 +2745,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   std::uint32_t cross_reads = 0;
   bool register_only = true, connected_outputs = false;
   unsigned return_width = 0;
+  unsigned store_data = roles.zero;
   auto bind_run = [&](bool pure_result, bool state_locals = false,
                       std::uint32_t loaded = 0) {
     if (loaded) {
@@ -2750,7 +2758,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     }
     const bool fold_result = pure_result && !demanded;
     ir::KnownBits partial;
-    if (first_local == end) {
+    if (first_local == end && !loaded) {
       // One live definition needs no local binding, but the same backward
       // independence proof still allows a constant result.
       if (fold_result) result.constant_result = ScalarTransfer::Evaluate(*result_op, 0, 0);
@@ -2759,6 +2767,17 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     std::uint64_t value = 0;
     std::array<std::uint32_t, 32> current{};
     if (loaded) current[graph[loaded - 1].operation->dst] = loaded;
+    auto consume = [&](unsigned reg) {
+      const auto definition = current[reg];
+      if (state_locals && definition) {
+        auto& producer = plan[definition - 1];
+        if (!producer.local) {
+          producer.local = true;
+          producer.write_state = true;
+        }
+      }
+      return definition;
+    };
     auto previous = end;
     for (auto i = first_local; i < end; ++i) {
       const auto& op = *graph[i].operation;
@@ -2770,19 +2789,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         plan[i].publish = !plan[i].local;
         plan[i].local = true;
       }
-      BindInputs(plan[i], inputs, [&](unsigned reg) {
-        const auto definition = current[reg];
-        // Materialize a final register only on its first actual use. Do not
-        // infer a calling convention or defer the architectural write.
-        if (state_locals && definition) {
-          auto& producer = plan[definition - 1];
-          if (!producer.local) {
-            producer.local = true;
-            producer.write_state = true;
-          }
-        }
-        return definition;
-      });
+      BindInputs(plan[i], inputs, consume);
       if (previous != end && plan[previous].inline_next) {
         // Keep physical definition IDs even across elided instructions.
         const bool helper = result.extra_outputs ||
@@ -2804,6 +2811,9 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         partial = ScalarResultAfter(op, inputs, roles, convention.result, partial);
       }
     }
+    // A store consumes its payload before the barrier, even when the
+    // previous operation was itself a load and the scalar run is empty.
+    if (store_data != roles.zero) plan[end].left = consume(store_data);
     if (fold_result) result.constant_result = value;
     if (partial.Covers(UINT64_MAX)) {
       result.constant_result = partial.value;
@@ -2830,11 +2840,15 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       register_only = false;
       // Only the normal successor sees a completed transfer. Seed its
       // fresh table with the loaded version, never with pre-access values.
-      const bool consumed_load = ScalarLoad(op, roles) && (read & (std::uint32_t{1} << op.dst));
+      const bool scalar_data = ScalarMemoryData(op, roles);
+      const bool consumed_load = scalar_data && op.op == Op::kLoad &&
+                                 (read & (std::uint32_t{1} << op.dst));
       bind_run(false, true, consumed_load ? static_cast<std::uint32_t>(i + 1) : 0);
       first_visible_use = first_local = next_live = end = i;
       connected_outputs = false;
       overwritten = read = repeated = demanded = wide = cross_reads = 0;
+      store_data = scalar_data && op.op == Op::kStore ? op.dst : roles.zero;
+      if (store_data != roles.zero) read = std::uint32_t{1} << store_data;
       pure = false;
       continue;
     }
