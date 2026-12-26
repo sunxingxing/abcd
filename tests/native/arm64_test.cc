@@ -2506,6 +2506,116 @@ void TestScalarTailContract() {
   passthrough(0x0f, 0x03, 2);
 }
 
+void TestScalarCallArguments() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {2};
+  flow.graph.resize(5);
+  auto& p = flow.graph;
+  // Define X1 before X0 so argument order differs from definition order.
+  p[0].operation.emplace(Op::kAdd, 64, 1, 2, 3);
+  p[1].operation.emplace(Op::kXor, 32, 0, 4, 5);
+  auto& call = p[2].operation.emplace(Op::kCall, 64);
+  call.value = 64;
+  p[3].operation.emplace(Op::kAdd, 64, 0, 0, 1);
+  p[4].operation.emplace(Op::kReturn, 64);
+
+  std::vector<native::ScalarCall> calls{{2, {3, 2, 0, 64}, 2}};
+  auto analyze = [&] {
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar, calls);
+  };
+  auto check = [&](unsigned arguments, unsigned dead) {
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    CHECK(b.empty() || b.size() == p.size());
+    unsigned seen = 0;
+    for (const auto& row : plan.call_arguments) {
+      CHECK(row.site == 2 && row.reg < 2);
+      const auto bit = 1u << row.reg;
+      CHECK(!(seen & bit));
+      seen |= bit;
+      CHECK(row.definition == 2u - row.reg);
+    }
+    CHECK(seen == arguments);
+    if (arguments || dead) CHECK(!b.empty());
+    if (b.empty()) return;  // No bindings means both writes stay in state.
+    for (unsigned reg : {0u, 1u}) {
+      const auto& write = b[1 - reg];
+      CHECK(write.dead == bool(dead & (1u << reg)));
+      CHECK(write.destination == ((arguments & (1u << reg)) ? 2u - reg : 0u));
+    }
+    // The add observes the state after the call, never an argument local.
+    CHECK(!b[3].dead && !b[3].left && !b[3].right);
+  };
+  check(3, 0);
+  calls[0].scalar.inputs = 2;
+  check(2, 1);  // The worker replaces X0 without reading it.
+  calls[0].scalar.inputs = 1;
+  calls[0].scalar.wide_inputs = 0;
+  check(1, 2);  // The same rule applies to the extra output.
+  calls[0].scalar.inputs = 0;
+  check(0, 3);  // Both writes die even though the add reads both outputs.
+  calls[0].scalar.inputs = 3;
+  calls[0].extra_outputs = 0;
+  check(1, 0);  // X1 is read but not replaced, so its write remains observable.
+
+  calls[0].extra_outputs = 2;
+  call.register_target = true;
+  call.left = 6;
+  check(0, 0);
+  call.register_target = false;
+  call.left = 0;
+  call.relocated_call = true;
+  check(0, 0);
+  call.relocated_call = false;
+  calls[0].scalar.inputs = 1;
+  calls[0].scalar.wide_inputs = 2;  // Invalid summary cannot justify killing X1.
+  check(0, 0);
+  calls.clear();
+  check(0, 0);
+
+  // A second call consumes the first call's result, not the original
+  // pre-call definitions. Repeat across a sealed successor as well.
+  p[3].operation = p[2].operation;
+  flow.calls = {2, 3};
+  calls = {{2, {3, 3, 0, 64}, 2}, {3, {3, 3, 0, 64}, 2}};
+  for (unsigned leader : {0u, 1u}) {
+    p[3].leader = leader;
+    flow.leaders = leader + 1;
+    const auto plan = analyze();
+    CHECK(plan.ArgumentsAt(2).size() == 2);
+    CHECK(plan.ArgumentsAt(2)[0].reg == 0 && plan.ArgumentsAt(2)[1].reg == 1);
+    CHECK(plan.ArgumentsAt(3).empty());
+  }
+  // An unsummarized call remains a state barrier even if the next call
+  // has a complete contract.
+  calls.erase(calls.begin());
+  CHECK(analyze().call_arguments.empty());
+
+  // Call uses are not limited to the three operands of an instruction.
+  // Prepare the full integer argument bank in reverse order.
+  p.clear();
+  p.resize(10);
+  flow.leaders = 1;
+  flow.calls = {8};
+  for (unsigned reg = 0; reg < 8; ++reg)
+    p[7 - reg].operation.emplace(Op::kConstant, 64, reg).value = reg + 1;
+  p[8].operation.emplace(Op::kCall, 64).value = 64;
+  p[9].operation.emplace(Op::kReturn, 64);
+  calls = {{8, {0xff, 0x55, 0, 64}, 0xfe}};
+  native::ControlLayout layout;
+  layout.scalars = analyze();
+  native::PlanLocalDeclarations(layout);
+  const auto arguments = layout.scalars.ArgumentsAt(8);
+  CHECK(arguments.size() == 8);
+  for (unsigned reg = 0; reg < 8; ++reg) {
+    CHECK(arguments[reg].reg == reg && arguments[reg].definition == 8 - reg);
+    CHECK(layout.scalars.bindings[7 - reg].initialize);
+  }
+  calls.push_back(calls.front());
+  CHECK(analyze().call_arguments.empty());  // Duplicate summaries cannot justify replacement.
+}
+
 void TestLocalDeclarations() {
   using native::Transfer;
   using Kind = native::LayoutRange::Kind;
@@ -2535,6 +2645,17 @@ void TestLocalDeclarations() {
   b[2].destination = 0;
   linear.points[2].label = true;
   CHECK(!initializes(linear, 1));
+
+  auto argument = layout(4);
+  argument.points[0].transfer = Transfer::kGuard;
+  argument.points[3].closes = 1;
+  argument.scalars.bindings[1].destination = 2;
+  argument.scalars.call_arguments = {{2, 5, 2}};
+  CHECK(initializes(argument, 1));
+  argument.scalars.call_arguments[0].site = 3;
+  CHECK(!initializes(argument, 1));  // The call is outside the definition scope.
+  argument.points.clear();
+  CHECK(initializes(argument, 1));  // Straight-line layout has no scope table.
 
   auto branch = layout(6);
   branch.points[0].transfer = Transfer::kGuard;
@@ -5226,6 +5347,7 @@ int main(int argc, char** argv) {
   TestScalarJoinMasks();
   TestJoinedScalarComputation();
   TestScalarTailContract();
+  TestScalarCallArguments();
   TestJoinedBindings();
   TestLocalDeclarations();
   TestPermutationShape();

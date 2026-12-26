@@ -74,7 +74,14 @@ struct ScalarBinding {
   // The sole definition dominates every use in the final lexical layout.
   bool initialize = false;
 };
+struct LocalArgument {
+  std::uint32_t site, reg, definition;
+};
 struct ScalarPlan {
+  // Only arguments whose old register value need not be published.
+  // Ordered by physical call site, then by argument register.
+  std::vector<LocalArgument> call_arguments;
+  std::span<const LocalArgument> ArgumentsAt(std::size_t site) const;
   std::vector<ScalarBinding> bindings;
   artifact::ScalarInterface interface_facts{};
   // A helper with extra writes cannot replace a call via interface_facts.

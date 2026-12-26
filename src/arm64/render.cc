@@ -1573,7 +1573,11 @@ struct ScalarSyntax {
 ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
                             std::size_t index,
                             const native::ScalarPlan* caller = nullptr,
-                            std::uint32_t outputs = 0) {
+                            std::uint32_t outputs = 0,
+                            const native::StructuredFunction* function = nullptr,
+                            std::size_t site = 0) {
+  auto locals = function ? function->layout.scalars.ArgumentsAt(site)
+                         : std::span<const native::LocalArgument>{};
   string parameters, arguments;
   for (unsigned id = 0; id < kRegisters.size; ++id) {
     const auto bit = std::uint32_t{1} << id;
@@ -1584,8 +1588,13 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
     }
     const bool wide = scalar.wide_inputs & bit;
     parameters += (wide ? "u64 input" : "u32 input") + to_string(id);
-    arguments += caller ? ScalarRead(*caller, id, wide ? 64 : 32)
-                        : Reg(id, wide ? 64 : 32);
+    const unsigned bits = wide ? 64 : 32;
+    if (!locals.empty() && locals.front().reg == id) {
+      arguments += LocalRead(*function, locals.front().definition, bits);
+      locals = locals.subspan(1);
+    } else {
+      arguments += caller ? ScalarRead(*caller, id, bits) : Reg(id, bits);
+    }
   }
   const bool multi = outputs != 0;
   for (; outputs; outputs &= outputs - 1) {
@@ -1911,7 +1920,8 @@ native::Result Render(const native::StructuredFunction& function) {
       if (call != plan.scalar_calls.end() && call->site == i) {
         const bool forwarding = scalar.result_bits != 0;
         const auto syntax = ScalarFunction(
-            call->scalar, point.target, forwarding ? &plan.scalars : nullptr, call->extra_outputs);
+            call->scalar, point.target, forwarding ? &plan.scalars : nullptr,
+            call->extra_outputs, &function, i);
         emit("  {\n    " + syntax.declaration + ";\n");
         if (o.op == Op::kCall)
           emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
