@@ -417,20 +417,20 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
   const auto split = graph[last].target;
   const auto terminal = graph.size() - 1;
   if (split <= last + 1 || split > terminal || !layout.points[last].negated) return {};
-  const bool bypass = split == terminal;
+  const bool bypass = split == terminal || layout.points[split - 1].transfer != Transfer::kElse;
+  ScalarPlan::Selection selection;
   if (bypass) {
-    if (scalar.result_register >= 32 || scalar.result_bits != 64) return {};
+    if (scalar.result_register >= 32 || (split == terminal && scalar.result_bits != 64)) return {};
     const auto bit = std::uint32_t{1} << scalar.result_register;
-    if (!(scalar.inputs & bit) || ((plan.ignored_inputs | plan.local_outputs) & bit) ||
-        !(scalar.wide_inputs & bit))
-      return {};
+    if (!(scalar.inputs & bit) || ((plan.ignored_inputs | plan.local_outputs) & bit)) return {};
+    selection.entry_bits = scalar.wide_inputs & bit ? 64 : 32;
+    if (split == terminal && selection.entry_bits != scalar.result_bits) return {};
   } else if (split < last + 3 || !graph[split - 1].operation ||
-             !graph[split - 1].operation->PlainJump() || graph[split - 1].operation->register_target ||
-             layout.points[split - 1].transfer != Transfer::kElse) {
+             !graph[split - 1].operation->PlainJump() || graph[split - 1].operation->register_target) {
     return {};
   }
   const auto first_end = bypass ? split : split - 1;
-  const auto join = bypass ? terminal : graph[split - 1].target;
+  const auto join = bypass ? split : graph[split - 1].target;
   if ((!bypass && join <= split) || join > terminal || layout.points[join].closes != 1 ||
       !graph[join - 1].operation)
     return {};
@@ -463,15 +463,22 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
   };
   if (!expression(last + 1, first_end) || !expression(split, join)) return {};
   if (join < terminal) {
-    if (plan.bindings.empty()) return {};
-    auto name = plan.bindings[join - 1].destination;
-    // The selected name must be owned by one of the two final definitions.
-    if ((name != split - 1 && name != join) || name != plan.bindings[split - 2].destination)
+    auto binding_at = [&](std::size_t i) {
+      return plan.bindings.empty() ? ScalarBinding{} : plan.bindings[i];
+    };
+    auto name = binding_at(join - 1).destination;
+    if (bypass) {
+      // Zero denotes the incoming register on both paths. Project a name
+      // only for the first use after the join, leaving SSA facts untouched.
+      if (name || binding_at(join - 1).publish) return {};
+      selection.entry_phi = static_cast<std::uint32_t>(join);
+    } else if ((name != split - 1 && name != join) || name != binding_at(split - 2).destination) {
       return {};
+    }
     for (auto i = join; i < terminal; ++i) {
       if (!graph[i].operation || (i != join && graph[i].leader)) return {};
       const auto& op = *graph[i].operation;
-      const auto& binding = plan.bindings[i];
+      const auto binding = binding_at(i);
       if (op.dst != scalar.result_register || !ScalarBinding::PlainBinary(op, roles) ||
           binding.dead || binding.accumulator || binding.publish)
         return {};
@@ -480,6 +487,10 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
       if ((!left && !right) || binding.left != (left ? name : 0) ||
           binding.right != (right ? name : 0))
         return {};
+      if (i == join && bypass) {
+        selection.left = left;
+        selection.right = right;
+      }
       name = binding.destination;
       if (i + 1 < terminal) {
         if (name != i + 1 || !binding.initialize) return {};
@@ -488,8 +499,11 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
       }
     }
   }
-  return {static_cast<std::uint32_t>(last + 1), static_cast<std::uint32_t>(first_end),
-          static_cast<std::uint32_t>(split), static_cast<std::uint32_t>(join)};
+  selection.predicate_count = static_cast<std::uint32_t>(last + 1);
+  selection.fallthrough_end = static_cast<std::uint32_t>(first_end);
+  selection.target = static_cast<std::uint32_t>(split);
+  selection.join = static_cast<std::uint32_t>(join);
+  return selection;
 }
 
 // Follow the selected structured order, including reordered blocks. A

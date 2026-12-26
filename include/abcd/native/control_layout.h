@@ -130,6 +130,11 @@ struct ScalarPlan {
     std::uint32_t fallthrough_end = 0;
     std::uint32_t target = 0;
     std::uint32_t join = 0;
+    // Entry-connected Phi nodes share mutable register storage in the
+    // underlying analysis. Only the first continuation reads this local.
+    std::uint32_t entry_phi = 0;
+    std::uint8_t entry_bits = 0;
+    bool left = false, right = false;
   } selection;
   // Referenced entry registers whose bits cannot affect any observation.
   // Only these inputs may be replaced by a typed zero in scalar syntax.

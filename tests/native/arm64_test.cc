@@ -3288,6 +3288,33 @@ void TestConditionalScalarResult() {
     // A stale scalar signature cannot justify discarding a memory write.
     p[1].operation.emplace(Op::kStore, 64, 0, 2);
     CHECK(replan() == 0);
+
+    // Both paths now reach MUL. Its X0 is either the incoming value or
+    // the ADD result, while X1 must still read the original argument.
+    p[1].operation.emplace(Op::kAdd, 64, 0, left, 1);
+    p[2].operation.emplace(Op::kMultiplyAdd, 64, 0, 0, 1, arm64::kRegisters.zero);
+    p.emplace_back().operation.emplace(Op::kReturn, 64);
+    layout = native::PlanControl(p);
+    layout.scalars = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+    CHECK(replan() == 1);
+    CHECK(layout.scalars.selection.target == 2 && layout.scalars.selection.join == 2 &&
+          layout.scalars.selection.fallthrough_end == 2);
+    const auto inputs = scalar;
+    scalar.inputs &= ~1u;
+    scalar.wide_inputs &= ~1u;
+    CHECK(replan() == 0);
+    scalar = inputs;
+    CHECK(replan() == 1);
+
+    auto& bindings = layout.scalars.bindings;
+    if (bindings.empty()) bindings.resize(p.size());
+    CHECK(bindings.size() == p.size() && !bindings[2].right);
+    bindings[2].right = 2;  // The ADD cannot define X1 on either path.
+    CHECK(replan() == 0);
+    bindings[2].right = 0;
+    CHECK(replan() == 1);
+    p[2].operation.emplace(Op::kStore, 64, 0, 2);
+    CHECK(replan() == 0);
   }
 
   // The first CBZ either shares the SUB target or short-circuits to ADD.

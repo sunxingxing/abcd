@@ -372,6 +372,26 @@ int main(int argc, char** argv) try {
        "cbnz x1,1f\n" + arms + "\nadd x0,x0,x1\nsub x0,x0,#3\nmul x0,x0,x1", 164, 4, 0,
        "const u64 value2 = (input1 != 0) ? input0 - input1 : input0 + input1;\n"
        "  return (value2 + input1 - 3ull) * input1;"},
+      // The shared subtraction reads the selected value on its right.
+      {Kind::Expression, prepare, "cbz x1,1f\nadd w0,w0,#5\n1: sub x0,x1,x0", 1, 4, 0,
+       "const u64 value2 = (input1 == 0) ? input0 : u32(input0) + 5u;\n"
+       "  return input1 - value2;", -5},
+      {Kind::Expression, prepare, "cbnz x1,1f\nadd w0,w0,#5\n1: sub x0,x1,x0", 6, 4, 0,
+       "const u64 value2 = (input1 != 0) ? input0 : u32(input0) + 5u;\n"
+       "  return input1 - value2;", -5},
+      // The bypass carries the original X0 into the shared multiply.
+      {Kind::Expression, prepare, "cbz x1,1f\nadd x0,x0,x1\n1: mul x0,x0,x1", 192, 4, 0,
+       "const u64 value2 = (input1 == 0) ? input0 : input0 + input1;\n"
+       "  return value2 * input1;"},
+      {Kind::Expression, prepare, "cbnz x1,1f\nadd x0,x0,x1\n1: mul x0,x0,x1", 176, 4, 0,
+       "const u64 value2 = (input1 != 0) ? input0 : input0 + input1;\n"
+       "  return value2 * input1;"},
+      {Kind::Expression, prepare, "cbz x1,1f\nadd x0,x0,x1\n1: mul x0,x0,x0", 2304, 4, 0,
+       "const u64 value2 = (input1 == 0) ? input0 : input0 + input1;\n"
+       "  return value2 * value2;"},
+      {Kind::Expression, prepare, "cbnz x1,1f\nadd x0,x0,x1\n1: mul x0,x0,x0", 1936, 4, 0,
+       "const u64 value2 = (input1 != 0) ? input0 : input0 + input1;\n"
+       "  return value2 * value2;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);
