@@ -261,16 +261,18 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     if (indexed) Require(body.find("address3") != body.rfind("address3"), body);
     Require(source.find(adapter) == string::npos, source);
     if (copied || test.computed_index) {
-      const string local = ordinary ? "value2" : "value1";
+      const string local = !test.expected_phi.empty() ? "value4" : ordinary ? "value2" : "value1";
       const string reg = copied ? "s.x3" : "s.x1";
-      const string rhs = copied ? "s.x2" : test.kind == Kind::SignedIndex ? "s.x1 + 2ull" :
-                                                                        "s.x1 - 1ull";
+      const string rhs = !test.expected_phi.empty() ? test.expected_phi :
+                         copied ? "s.x2" : test.kind == Kind::SignedIndex ? "s.x1 + 2ull" :
+                                                                           "s.x1 - 1ull";
       const string definition = "const u64 " + local + " = " + rhs + ";";
       const string publish = reg + " = " + local + ";";
       const string args = copied ? local : "s.x3, " + index_type + "(" + local + ")";
       const string invoke = "s.x0 = " + helper + "(s, " + args + ");";
       once(definition);
       once(publish);
+      if (!test.expected_phi.empty()) once("s.x1 = ");
       once(invoke);
       Require(source.find_first_not_of(" \t\n", source.find(definition) + definition.size()) ==
                   source.find(publish), source);
@@ -408,15 +410,14 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     before("s.x1 = s.x1 | ", "s.x0 = compute_");
     check("s.x0 = compute_" + id + "(u32(value3), u32(s.x1), s.x2);");
   } else {
-    once("u64 value7;");
     once("const u64 value3 = s.x1 + 2ull;\n  s.x1 = value3;");
     once("s.x1 = ");
-    before("s.x1 = value3;", "if (");
-    const auto predicate = source.find("value3", source.find("if ("));
-    Require(predicate < source.find("value7 = "), source);
-    before("value7 = ", "s.x0 = scalar_");
-    check("s.x0 = scalar_" + id + "(value7, s.x1);");
-    Require(source.find("value7 = ") != source.rfind("value7 = "), source);
+    const string condition = test.caller.find("cbnz") == string::npos ? " == 0" : " != 0";
+    const string selection = "const u64 value7 = (value3" + condition +
+                             ") ? s.x0 - 43ull : u32(s.x0) - 43u;";
+    once("value7 = ");
+    before("s.x1 = value3;", selection);
+    before(selection, "s.x0 = scalar_" + id + "(value7, s.x1);");
   }
   if (test.kind == Kind::Narrow || test.kind == Kind::Multiple)
     Require(source.find("s.x1 = ") == string::npos, source);
@@ -513,6 +514,12 @@ void CompareStateLocals(StateLeaf test, const char* cli, const char* compiler, c
   if (linear) {
     Require(source.find("const u32 value1 = ") != string::npos &&
             source.find("const u64 value2 = ") != string::npos, source);
+  } else if (test == StateLeaf::WordArm || test == StateLeaf::WideArm) {
+    const auto select = source.find("const u64 value4 = (s.x0 == 0) ? s.x8 + s.x1 : "
+                                    "u32(s.x8) + u32(s.x1);\n  s.x2 = value4;");
+    const auto use = source.find("value4 ^ s.x1");
+    Require(select < use && use != string::npos && source.find("s.x2 = ") == source.rfind("s.x2 = "),
+            source);
   } else {
     const string prefix = "s.x2 = ";
     const auto first = source.find(prefix);
@@ -561,14 +568,23 @@ int main() {
   }
 }
 
+constexpr auto mixed_selection = "(s.x0 == 0) ? s.x0 - s.x1 : u32(s.x0) + u32(s.x1)";
+
 struct PreservedX0Case {
   string body;
   int entry;
   std::uint64_t x2;
   unsigned writes;
+  string selection = {};
 };
 
-string CheckPublishedX2(const string& source, unsigned writes, bool wide = false) {
+string CheckPublishedX2(const string& source, const PreservedX0Case& test, bool wide = false) {
+  const auto writes = test.writes;
+  if (!test.selection.empty()) {
+    Require(source.find("const u64 value4 = " + test.selection + ";") != string::npos &&
+            source.find("value4 = ") == source.rfind("value4 = "), source);
+    wide = true;
+  }
   // Each definition must publish the same local on the immediately following line.
   const string prefix = "s.x2 = ";
   const auto first = source.find(prefix);
@@ -577,6 +593,7 @@ string CheckPublishedX2(const string& source, unsigned writes, bool wide = false
   const auto name = source.substr(begin, source.find(';', begin) - begin);
   Require(name.starts_with("value") && name.size() > 5 &&
           name.find_first_not_of("0123456789", 5) == string::npos, source);
+  if (!test.selection.empty()) Require(name == "value4" && writes == 1, source);
   const bool linear = writes == 1;
   const string declaration = linear ? (wide ? "const u64 " : "const u32 ") + name + " = "
                                     : "u64 " + name + ";";
@@ -604,7 +621,7 @@ void ComparePreservedX0(const PreservedX0Case& test, const char* cli, const char
   Require(source.find("scalar_0(") == string::npos && source.find("compute_0(") == string::npos &&
           source.find("s.x0 = ") == string::npos, source);
 
-  const auto operand = CheckPublishedX2(source, test.writes);
+  const auto operand = CheckPublishedX2(source, test);
   Require(source.find(operand + " ^ s.x1", source.rfind("s.x2 = ")) != string::npos, source);
 
   std::ofstream host("host.cc");
@@ -833,7 +850,7 @@ void CompareComputedStore(const PreservedX0Case& test, const char* cli, const ch
   const auto entries = ExportGuest(cli);
   Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
   const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
-  const auto operand = CheckPublishedX2(source, test.writes, folded.starts_with("const u64"));
+  const auto operand = CheckPublishedX2(source, test, folded.starts_with("const u64"));
   if (!folded.empty()) {
     Require(source.find(folded + ";") != string::npos && source.find("value1 = ") == string::npos,
             source);
@@ -1081,11 +1098,13 @@ void CheckMemoryBindings(const char* cli) {
   check(0, {"const u32 value1", "value2 = u64(value1) ^ s.x1;", "s.x0 = value2;",
             "s.store_le<64>(address3, value2,", "s.x0 = value2 - 3ull + s.x1;"});
   for (unsigned index : {1u, 2u}) {
-    const auto text = check(index, {"u64 value4;", "value4 = ", "value4 = ",
-                                    "value5 = value4 ^ s.x1;", "s.x0 = value5;",
+    const auto selection = index == 1
+        ? "const u64 value4 = (s.x2 == 0) ? s.x0 - 1ull : u32(s.x0) + 1u;"
+        : "const u64 value4 = (s.x2 != 0) ? s.x0 - 1ull : u32(s.x0) + 1u;";
+    const auto text = check(index, {selection, "value5 = value4 ^ s.x1;", "s.x0 = value5;",
                                     "s.store_le<64>(address3, value5,", "s.x0 = value5 + 3ull - s.x1;"});
-    const auto first = text.find("value4 = ");
-    Require(text.find("value4 = ", first + 1) == text.rfind("value4 = "), text);
+    Require(text.find("value4 = ") == text.rfind("value4 = ") &&
+            text.find("s.x0 = value4;") == string::npos, text);
   }
   check(3, {"value1 = s.x0 + 7ull;", "s.x0 = value1;", "s.store_le", "s.x0 = value1 - 1ull + s.x1;"});
   check(4, {"value3 = s.load_le", "s.x0 = value3;", "s.x0 = value3 - 1ull + s.x1;"});
@@ -1308,8 +1327,8 @@ std::size_t CompareStores(const char* cli, const char* compiler, const string& s
   const string store_diamond = "cbz x0,1f\nadd w2,w0,w1\nb 2f\n1: sub x2,x0,x1\n2:";
   const PreservedX0Case computed_stores[] = {
       {"add w2,w0,w1", -2, 0xffffffffull, 1},
-      {store_diamond, -2, 0xffffffffull, 2},
-      {store_diamond, 0, ~0ull, 2},
+      {store_diamond, -2, 0xffffffffull, 1, mixed_selection},
+      {store_diamond, 0, ~0ull, 1, mixed_selection},
   };
   for (const auto& test : computed_stores) {
     cli_fixture::Workspace workspace;
@@ -1380,6 +1399,8 @@ int main(int argc, char** argv) try {
   const string published_square = "add x2,x0,x1\nb 2f\n1: sub x2,x0,x1\n2: mul x0,x2,x2";
   const string mixed_square = "sub w2,w0,#4\nb 2f\n1: sub x2,x0,x1\n2: mul x0,x2,x2";
   const string direct_call = "str x30,[sp,#-16]!\nbl worker\nldr x30,[sp],#16\nret";
+  const string select_index = "cbz x0,1f\nmov w1,#1\nb 2f\n1: sub x1,x1,#1\n2: b worker";
+  const string index_phi = "(s.x0 == 0) ? s.x1 - 1ull : 1u";
   const Case reads[] = {
       // X3 points into the harness frame, above the caller's saved link.
       {Kind::Address, direct_call, "ldr x0,[x3]", ~1ull, 1},
@@ -1399,6 +1420,10 @@ int main(int argc, char** argv) try {
        .worker = "ldr x0,[x3,w1,sxtw #3]", .x0 = ~2ull, .x1 = 0x100000001ull, .computed_index = true},
       {.kind = Kind::UnsignedIndex, .caller = "sub x1,x1,#1\nb worker",
        .worker = "ldr x0,[x3,w1,uxtw #3]", .x0 = ~1ull, .x1 = 0x100000000ull, .computed_index = true},
+      {.kind = Kind::UnsignedIndex, .caller = select_index, .worker = "ldr x0,[x3,w1,uxtw #3]",
+       .x0 = ~2ull, .x1 = 1, .entry_x0 = 41, .expected_phi = index_phi, .computed_index = true},
+      {.kind = Kind::UnsignedIndex, .caller = select_index, .worker = "ldr x0,[x3,w1,uxtw #3]",
+       .x0 = ~1ull, .x1 = 0x100000000ull, .entry_x0 = 0, .expected_phi = index_phi, .computed_index = true},
       // Incoming X3 points at the other word, so omitting the copy changes the load.
       {Kind::CopiedAddress, "str x30,[sp,#-16]!\nmov x3,x2\nbl worker\nldr x30,[sp],#16\nret",
        "ldr x0,[x3]", ~1ull, 1, 112},
@@ -1815,7 +1840,15 @@ int main(int argc, char** argv) try {
                            cli.c_str(), argv[2], state,
                            "const u32 value2 = (u32(s.x0) ^ u32(s.x1)) + u32(s.x0)");
     }
-    std::cout << std::size(addresses) + 3 << " direct addresses matched 176 bytes of registers and stack each\n";
+    // The store can fault after either arm. Both outcomes must expose the selected X2.
+    const string select = "cbnz x0,1f\nmov w2,#7\nb 2f\n1: sub x2,x0,x1\n2:";
+    for (int entry : {0, -2}) {
+      cli_fixture::Workspace workspace;
+      CompareComputedStore({select, entry, entry ? ~2ull : 7ull, 1,
+                            "(s.x0 != 0) ? s.x0 - s.x1 : 7u"},
+                           cli.c_str(), argv[2], state);
+    }
+    std::cout << std::size(addresses) + 5 << " direct addresses matched 176 bytes of registers and stack each" << std::endl;
     if (addresses_only) return 0;
   }
   if (stores_only) {
@@ -1868,8 +1901,8 @@ int main(int argc, char** argv) try {
   const string diamond = "cbz x0,1f\nadd w2,w0,w1\nb 2f\n1: sub x2,x0,x1\n2: eor x1,x2,x1\nret";
   const PreservedX0Case preserved[] = {
       {"add w2,w0,w1\neor x1,x2,x1\nret", -2, 0xffffffffull, 1},
-      {diamond, -2, 0xffffffffull, 2},
-      {diamond, 0, ~0ull, 2},
+      {diamond, -2, 0xffffffffull, 1, mixed_selection},
+      {diamond, 0, ~0ull, 1, mixed_selection},
       {"add x2,x0,x1\n1: sub x2,x2,#1\ncbnz x2,1b\neor x1,x2,x1\nret", 3, 0, 2},
   };
   for (const auto& test : preserved) {

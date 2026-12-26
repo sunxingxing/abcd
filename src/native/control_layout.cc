@@ -589,13 +589,15 @@ std::optional<LocalSelection> LocalDiamond(const ControlLayout& layout,
         return 0;
       const auto& op = *graph[i].operation;
       const auto& binding = binding_at(i);
-      if (binding.publish || binding.local || binding.call_result_bits || binding.accumulator)
+      if (binding.publish || binding.local || binding.call_result_bits || binding.accumulator ||
+          binding.entry_value || (binding.write_state && (binding.inline_next || binding.dead)))
         return 0;
       if (plan.Elided(i, op)) {
         if (!ElidableSelectionStep(op, binding, roles)) return 0;
         continue;
       }
-      if ((op.bits != 32 && op.bits != 64) ||
+      if ((op.bits != 32 && op.bits != 64) || op.flags || !op.GeneralData() ||
+          op.dst >= roles.size || op.dst == roles.zero ||
           (!ScalarBinding::PlainBinary(op, roles) && !(op.op == Op::kConstant && !prior)))
         return 0;
       if (prior && (!binding_at(prior - 1).inline_next || !binding_at(prior - 1).initialize ||
@@ -616,7 +618,11 @@ std::optional<LocalSelection> LocalDiamond(const ControlLayout& layout,
     return {};
   const auto& lhs = *graph[first - 1].operation;
   const auto& rhs = *graph[second - 1].operation;
-  if (lhs.dst != rhs.dst) return {};
+  // The selected value may replace both publications only if either
+  // path writes the same register and no intermediate write is visible.
+  if (lhs.dst != rhs.dst || a.write_state != b.write_state ||
+      (a.write_state && (!name || plan.BodyInterface().result_bits)))
+    return {};
   if (!name) {
     // Both pinned writes must initialize the same output at entry. Its
     // lifetime includes every return. Only one guard can own this suffix.
@@ -710,6 +716,10 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     return true;
   };
   const bool chain = graph.size() == bindings.size() && roles.Valid();
+  // Single-result helpers use PlanSelection. A stateful body may also
+  // own a local Phi, even when it has no projected call interface.
+  const bool local_choices = chain && layout.ranges.empty() &&
+                             (layout.scalars.extra_outputs || !layout.scalars.BodyInterface().result_bits);
   auto reference = [&](std::uint32_t name, bool definition = false, bool adjacent = false) {
     if (!name) return;
     auto& placement = names[name - 1];
@@ -779,8 +789,8 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
         previous = 0;
         operands(bindings[i]);
       }
-      if (chain && layout.ranges.empty() && layout.scalars.extra_outputs &&
-          point.transfer == Transfer::kGuard && scopes[current].lifetime == current &&
+      if (local_choices && point.transfer == Transfer::kGuard &&
+          scopes[current].lifetime == current &&
           graph.size() <= UINT32_MAX)
         guards.push_back({static_cast<std::uint32_t>(first_leaf),
                           static_cast<std::uint32_t>(i), current});
