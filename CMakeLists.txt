@@ -619,6 +619,9 @@ if(ABCD_BUILD_TOOLS)
   add_executable(abc_structure tools/abc_structure.cc tools/native_export.cc tools/record_failure_json.cc tools/cpu_policy.cc tools/record_pipeline.cc
     tools/record_source_cache.cc)
   set_target_properties(abc_structure PROPERTIES OUTPUT_NAME abcd)
+  if(TARGET wsl_es2abc)
+    add_dependencies(abc_structure wsl_es2abc)
+  endif()
   if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     foreach(suite tail_arguments frontend_dispatch)
       add_executable(native_${suite}_test tests/native/${suite}_test.cc)
@@ -785,8 +788,6 @@ if(BUILD_TESTING)
     add_executable(isa_oracle_import_test tests/isa/oracle_import_test.cc)
     target_link_libraries(isa_oracle_import_test PRIVATE isa_coverage_support)
     add_test(NAME isa_oracle_import_test COMMAND isa_oracle_import_test)
-    add_test(NAME isa_super_stores_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/super_stores_test.py)
     add_test(NAME isa_wide_calls_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/wide_calls_test.py)
     add_test(NAME isa_templates_source_test COMMAND ${Python3_EXECUTABLE}
@@ -795,8 +796,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/regexp_test.py)
     add_test(NAME isa_object_rest_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_rest_test.py)
-    add_test(NAME isa_object_proto_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_proto_test.py)
     add_test(NAME isa_throw_evidence_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/throw_evidence_test.py)
     add_test(NAME isa_construct_spread_source_test COMMAND ${Python3_EXECUTABLE}
@@ -816,8 +815,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/array_patterns_test.py)
     add_test(NAME isa_normalized_protocols_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/normalized_protocols_test.py)
-    add_test(NAME isa_phased_defaults_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phased_defaults_test.py)
     add_test(NAME isa_environment_renewal_source_test COMMAND ${CMAKE_COMMAND} -E env
       "ABCD_STRUCTURE=$<TARGET_FILE:abc_structure>" ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_test.py)
@@ -835,7 +832,8 @@ if(BUILD_TESTING)
                              async_arguments for_in_rhs deferred_stores captured_loop_bindings
                              control_shapes for_of_user_try inherited_modules const_assignment
                              phased_classes instance_fields object_methods for_of_scopes
-                             loop_corridors phased_member_calls guarded_catch_payload iterator_continuation)
+                             loop_corridors phased_member_calls guarded_catch_payload iterator_continuation
+                             phased_defaults)
         set(target "isa_${suite}_source_test")
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)
@@ -887,7 +885,7 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_spread_test.py)
     target_sources(isa_coverage_support PRIVATE tests/isa/node_evidence.cc)
     function(add_isa_recovery_test suite fixtures)
-      set(target "isa_${suite}_test")
+      set(target "isa_${suite}${ARGV2}_test")
       add_executable(${target} tests/isa/${suite}_test.cc)
       target_link_libraries(${target} PRIVATE isa_coverage_support)
       add_dependencies(${target} abc_structure isa_coverage_probe abc_scan abc_decode)
@@ -899,11 +897,17 @@ if(BUILD_TESTING)
         add_test(NAME ${target} COMMAND ${target} ${args})
         add_test(NAME isa_${suite}_sdk_test COMMAND ${target} ${args} --sdk-only)
         set_tests_properties(isa_${suite}_sdk_test PROPERTIES SKIP_RETURN_CODE 77)
+        if(suite STREQUAL "object_proto")
+          add_test(NAME isa_object_proto_scale_test COMMAND ${target} ${args} --scale-only)
+          set_tests_properties(isa_object_proto_scale_test PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
       endif()
     endfunction()
     add_isa_recovery_test(native_frame native_frame)
     add_isa_recovery_test(recovery_variants recovery)
     add_isa_recovery_test(verified_variants verified)
+    add_isa_recovery_test(super_stores super_stores _source)
+    add_isa_recovery_test(object_proto object_proto _source)
     if(ABCD_NODE_EXECUTABLE)
       add_executable(isa_module_entry_input_test tests/isa/module_entry_input_test.cc)
       target_link_libraries(isa_module_entry_input_test PRIVATE isa_coverage_support)

@@ -14003,7 +14003,7 @@
     },
     {
       "test": "isa_super_stores_source_test",
-      "producer": "tests/isa/super_stores_test.py"
+      "producer": "tests/isa/super_stores_test.cc"
     },
     {
       "test": "isa_wide_calls_source_test",
@@ -14011,7 +14011,7 @@
     },
     {
       "test": "isa_object_proto_source_test",
-      "producer": "tests/isa/object_proto_test.py"
+      "producer": "tests/isa/object_proto_test.cc"
     },
     {
       "test": "isa_throw_evidence_test",
@@ -14131,7 +14131,7 @@
     },
     {
       "test": "isa_phased_defaults_source_test",
-      "producer": "tests/isa/phased_defaults_test.py"
+      "producer": "tests/isa/phased_defaults_test.cc"
     },
     {
       "test": "isa_guarded_catch_payload_source_test",

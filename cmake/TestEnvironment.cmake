@@ -44,11 +44,13 @@ set(ABCD_ES2ABC "$ENV{ABCD_ES2ABC}" CACHE FILEPATH "Standalone compiler for test
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND DEFINED ENV{WSL_INTEROP})
   set(_win_loader "/mnt/c/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader")
   set(_win_compiler "${_win_loader}/bin/ark/build-win/bin/es2abc.exe")
-  if(NOT ABCD_ES2ABC AND NOT EXISTS "${ABCD_SDK_COMPILER}" AND EXISTS "${_win_compiler}")
+  if(NOT CMAKE_CROSSCOMPILING AND NOT ABCD_ES2ABC AND NOT EXISTS "${ABCD_SDK_COMPILER}" AND EXISTS "${_win_compiler}")
     set(ABCD_ES2ABC "${CMAKE_CURRENT_BINARY_DIR}/test-tools/es2abc")
-    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/wsl_es2abc.py.in"
-      "${ABCD_ES2ABC}" @ONLY NEWLINE_STYLE UNIX)
-    file(CHMOD "${ABCD_ES2ABC}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+    add_executable(wsl_es2abc tests/tools/wsl_es2abc.cc)
+    target_compile_features(wsl_es2abc PRIVATE cxx_std_20)
+    target_compile_definitions(wsl_es2abc PRIVATE ABCD_WINDOWS_COMPILER="${_win_compiler}")
+    set_target_properties(wsl_es2abc PROPERTIES OUTPUT_NAME es2abc
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-tools/$<0:>")
   endif()
   if(NOT EXISTS "${ABCD_SDK_TYPESCRIPT}" AND EXISTS "${_win_loader}/node_modules/typescript/lib/typescript.js")
     set(ABCD_SDK_TYPESCRIPT "${_win_loader}/node_modules/typescript/lib/typescript.js")
