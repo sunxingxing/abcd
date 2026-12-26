@@ -613,6 +613,16 @@ if(ABCD_BUILD_TOOLS)
   add_executable(abc_structure tools/abc_structure.cc tools/native_export.cc tools/record_failure_json.cc tools/cpu_policy.cc tools/record_pipeline.cc
     tools/record_source_cache.cc)
   set_target_properties(abc_structure PROPERTIES OUTPUT_NAME abcd)
+  if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(native_tail_arguments_test tests/native/tail_arguments_test.cc)
+    target_compile_features(native_tail_arguments_test PRIVATE cxx_std_20)
+    target_link_libraries(native_tail_arguments_test PRIVATE abcd_json)
+    add_dependencies(native_tail_arguments_test abc_structure)
+    add_test(NAME native_tail_arguments_test COMMAND native_tail_arguments_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)
+    set_tests_properties(native_tail_arguments_test PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
   include(cmake/ReleasePgo.cmake)
   # Packaged binaries report the revision of the configured source checkout.
   find_package(Git QUIET)
