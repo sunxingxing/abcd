@@ -1299,6 +1299,38 @@ void TestScalarComputation() {
   graph[1].operation.emplace(Op::kAdd, 64, 9, 9, 3);
   no_helper();
 
+  // Only the private X2 sum feeds another output. MUL reads it twice
+  // before an independent SUB replaces it with the published X2.
+  graph[0].operation.emplace(Op::kAdd, 64, 2, 0, 1);
+  graph[1].operation.emplace(Op::kMultiplyAdd, 64, 0, 2, 2, arm64::kRegisters.zero);
+  graph[2].operation.emplace(Op::kSub, 64, 2, 1, 1);
+  graph[3].operation.emplace(Op::kNop, 64);
+  for (unsigned width : {32u, 64u}) {
+    graph[1].operation->bits = width;
+    const auto plan = analyze();
+    CHECK(!plan.interface_facts.result_bits && plan.extra_outputs == (1u << 2));
+    CHECK(plan.computation.result_register == 0 && plan.computation.result_bits == width);
+    CHECK(plan.computation.inputs == 3 && plan.computation.wide_inputs == (width == 64 ? 3u : 0u));
+    const auto& b = plan.bindings;
+    CHECK(b.size() == graph.size());
+    CHECK(b[0].local && !b[0].dead && !b[0].publish && !b[0].inline_next);
+    CHECK(b[1].local && b[1].publish && b[1].left == 1 && b[1].right == 1);
+    CHECK(b[2].local && b[2].publish && !b[2].left && !b[2].right);
+  }
+  // A cancelled read does not carry the private definition to the return.
+  graph[1].operation.emplace(Op::kXor, 64, 0, 2, 2);
+  no_helper();
+  graph[1].operation.emplace(Op::kMultiplyAdd, 64, 0, 2, 2, arm64::kRegisters.zero);
+  graph[0].operation->right = 9;  // The private sum now requires a non-ABI input.
+  no_helper();
+  graph[0].operation->right = 1;
+  graph[3].operation = graph[2].operation;
+  graph[2].operation = graph[1].operation;
+  for (auto effect : {Op::kCall, Op::kStore}) {
+    graph[1].operation.emplace(effect, 64);
+    no_helper();
+  }
+
   // Only the low word of the private X9 sum reaches the two W outputs.
   std::array<native::Point, 4> chain{};
   auto& source = chain[0].operation.emplace(Op::kAdd, 64, 9, 0, 1);

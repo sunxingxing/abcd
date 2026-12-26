@@ -79,7 +79,8 @@ string Function(const string& name, const string& body) {
 
 enum class Kind {
   Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join, NarrowPhi, WidePhi, EntryZero,
-  MutableZero, NarrowWrapper, WideWrapper, NarrowMultiWrapper, WideMultiWrapper, Expression, NarrowExpression
+  MutableZero, NarrowWrapper, WideWrapper, NarrowMultiWrapper, WideMultiWrapper, Expression,
+  NarrowExpression, Private
 };
 struct Case {
   Kind kind;
@@ -162,6 +163,15 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     before("const u64 value3 = s.x0 + 3ull;", "s.x0 = scalar_" + id + arguments);
     const auto body = Read(fs::path("out") / target.at("source").get<string>());
     Require(body.find(test.expected_return) != string::npos, test.expected_return + "\n" + body);
+  } else if (test.kind == Kind::Private) {
+    before("const u64 value3 = s.x0 + 3ull;", "s.x0 = compute_" + id + "(value3, s.x1, s.x2);");
+    const auto body = Read(fs::path("out") / target.at("source").get<string>());
+    const string signature = "u64 compute_" + id + "(u64 input0, u64 input1, u64& output2) {";
+    Require(body.find(signature) != string::npos, body);
+    const auto use = body.find(test.expected_return);
+    Require(use != string::npos, test.expected_return + "\n" + body);
+    const auto sum = body.find("const u64 value1 = input0 + input1;");
+    Require(test.expected_return.starts_with("value1") ? sum < use : sum == string::npos, body);
   } else if (test.kind == Kind::Narrow) {
     before("const u64 value3 = s.x0 - 43ull;", "s.x0 = scalar_");
     check("s.x0 = scalar_" + id + "(u32(value3));");
@@ -429,6 +439,10 @@ int main(int argc, char** argv) try {
        2308, 4, 0, square_join},
       {Kind::Expression, prepare, "cbnz x1,1f\n" + square_arms + "\nadd x0,x0,x1",
        44, 4, 0, square_join},
+      {Kind::Private, prepare, "add x2,x0,x1\nmul x0,x2,x2\nsub x2,x1,#1",
+       2304, 4, 3, "value1 * value1;"},
+      {Kind::Private, prepare, "add x2,x0,x1\nsub x0,x2,x1\nadd x2,x1,#1",
+       44, 4, 5, "input0 + input1 - input1;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);

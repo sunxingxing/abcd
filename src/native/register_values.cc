@@ -2608,7 +2608,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   std::size_t end = graph.size() - 1, first_local = end;
   bool has_constant = false;
   const Operation* result_op = nullptr;
-  bool register_only = true, consumed_output = false;
+  // A private version can connect two output registers even when the
+  // final write to its register has no consumers. Track uses per version.
+  std::uint32_t cross_reads = 0;
+  bool register_only = true, connected_outputs = false;
   unsigned return_width = 0;
   auto bind_run = [&](bool pure_result) {
     const bool fold_result = pure_result && !demanded;
@@ -2675,7 +2678,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       register_only = false;
       bind_run(false);
       first_local = end = i;
-      overwritten = read = repeated = demanded = wide = 0;
+      overwritten = read = repeated = demanded = wide = cross_reads = 0;
       pure = false;
       continue;
     }
@@ -2693,11 +2696,12 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (!(repeated & bit) && i + 1 < end && !plan[i + 1].dead)
         plan[i].inline_next = ScalarBinding::CanChain(
             op, *graph[i + 1].operation, roles, plan[i + 1].inline_next);
-    }
-    if (!(overwritten & bit)) {
-      consumed_output |= (read & bit) != 0;
+      connected_outputs |= (cross_reads & bit) != 0;
+    } else {
+      connected_outputs |= (read & bit) != 0;
       if (op.dst == convention.result) return_width = op.bits;
     }
+    cross_reads &= ~bit;
     register_only &= !inputs->reads_flags;
     if (inputs->reads_flags || op.dst != convention.result) pure = false;
     has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
@@ -2718,6 +2722,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       read |= source;
       if (!register_only) continue;
       const auto required = ScalarTransfer::RequiredBits(op, j, output);
+      if (required) cross_reads |= source & ~bit;
       needs[reg] |= required;
       if (required > UINT32_MAX) wide |= source;
       if (!pure) continue;
@@ -2732,7 +2737,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   }
   demanded |= counts.pending;
   const unsigned result_bits = result_op ? result_op->bits : 0;
-  if (register_only && consumed_output && return_width && !pure) {
+  if (register_only && connected_outputs && return_width && !pure) {
     // ShiftCounts is specific to the single-result chain. In a computation
     // every output can independently observe a shift count.
     std::uint32_t inputs = read;
