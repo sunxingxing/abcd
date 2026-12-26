@@ -436,7 +436,6 @@ Fact ArithmeticFlags(const Operation& op, Fact left, Fact right, bool yes, bool 
   if (left.kind == Kind::kPending || right.kind == Kind::kPending) return {};
   const bool lhs_known = left.kind == Kind::kExact;
   const bool rhs_known = right.kind == Kind::kExact;
-  if (!lhs_known && !rhs_known) return {0, Kind::kUnknown};
   const bool sub = op.op == Op::kSub || op.op == Op::kCompareSub || op.op == Op::kSubCarry;
   const bool uses_carry = detail::UsesCarry(op.op);
   if (!sub && op.op != Op::kAdd && op.op != Op::kCompareAdd && !uses_carry)
@@ -445,6 +444,7 @@ Fact ArithmeticFlags(const Operation& op, Fact left, Fact right, bool yes, bool 
   const auto source = ScalarTransfer::RightOperand(op, right.bits);
   const auto rhs = sub ? ~source : source;
   const auto flags = [&](bool carry) {
+    if (!lhs_known && !rhs_known) return detail::UnconstrainedSumFlags(carry);
     if (lhs_known && rhs_known)
       return detail::AddWithFlags(op.bits, lhs, rhs, carry).flags;
     return detail::VariableSumFlags(op.bits, lhs_known ? lhs : rhs, carry);

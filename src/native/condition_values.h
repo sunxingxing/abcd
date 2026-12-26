@@ -138,6 +138,16 @@ inline Sum AddWithFlags(unsigned width, std::uint64_t left, std::uint64_t right,
   return {result, Tuple((result & sign ? 8 : 0) | (!result ? 4 : 0) |
                         (out ? 2 : 0) | overflow)};
 }
+// With both operands unconstrained, opposite signs cannot overflow.
+// Two nonnegative inputs can overflow only into a negative result without
+// carry out. Two negative inputs can overflow only with carry out.
+// A zero sum is either 0 + 0, or wraps once. Wrapping to zero with
+// overflow requires min + min. Neither special case admits carry in.
+constexpr FlagSet UnconstrainedSumFlags(bool carry) {
+  constexpr auto nonzero = Tuple(0) | Tuple(2) | Tuple(3) |
+                           Tuple(8) | Tuple(9) | Tuple(10);
+  return nonzero | Tuple(6) | (carry ? 0 : Tuple(4) | Tuple(7));
+}
 // For x + known + carry, the input sign changes at sign, the output
 // sign at zero and sign, and carry at the wrap to zero. Overflow depends
 // only on the signs. Also include the successor of zero to distinguish Z.
