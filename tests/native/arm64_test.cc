@@ -6031,6 +6031,94 @@ void TestCallIndex() {
       CHECK(caller.text.find("load_le<64>(s.x4,") != std::string::npos);
     }
   }
+  {
+    constexpr unsigned x3 = 1u << 3;
+    constexpr std::uint8_t jump[] = {4, 0, 0, 0x14};  // B .+16
+    constexpr std::uint8_t load[] = {0x60, 0, 0x40, 0xf9, 0xc0, 3, 0x5f, 0xd6};
+    // LDR X0,[X3,X4]; RET. Only X3 is the address base.
+    constexpr std::uint8_t indexed[] = {0x60, 0x68, 0x64, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    auto forwarded = [](const Source& source, unsigned reads, unsigned index_mask) {
+      const auto& facts = source.forwarded_addresses;
+      CHECK(facts.reads == reads && !facts.writes && facts.indexed == index_mask);
+      CHECK(!source.addresses.Registers() && !source.addresses.indexed);
+    };
+    // Exercise both BL -> B and B -> BL so each transfer directly calls
+    // the leaf and also consumes a transitive summary.
+    for (bool indexed_load : {false, true}) {
+      for (bool tail_first : {false, true}) {
+        for (bool warm : {false, true}) {
+          const Function chain[] = {
+              {VirtualAddress{0}, Evidence::kDefinedFunction, {},
+               tail_first ? Bytes{jump} : Bytes{call}, {}},
+              {VirtualAddress{16}, Evidence::kDefinedFunction, {},
+               tail_first ? Bytes{call} : Bytes{jump}, {}},
+              {VirtualAddress{32}, Evidence::kDefinedFunction, {},
+               indexed_load ? Bytes{indexed} : Bytes{load}, {}}};
+          const native::CallIndex index(chain, native::AddressModel::kFixed, target, solve);
+          const unsigned mask = indexed_load ? x3 : 0;
+          auto recover = [&](unsigned slot) { return std::get<Source>(index.Recover(slot)); };
+          if (warm) forwarded(recover(1), x3, mask);
+          auto outer = [&] { forwarded(recover(0), x3, mask); };
+          auto reader = std::async(std::launch::async, outer);
+          outer();
+          reader.get();
+          outer();
+          forwarded(recover(1), x3, mask);
+          const auto leaf = recover(2);
+          CHECK(leaf.addresses.reads == x3 && leaf.addresses.indexed == mask);
+          CHECK(!leaf.forwarded_addresses.Registers());
+        }
+      }
+    }
+
+    // MOV X3,#1 kills the incoming base even if one edge skips the write.
+    constexpr std::uint8_t replace[] = {0x23, 0, 0x80, 0xd2, 3, 0, 0, 0x14};
+    constexpr std::uint8_t conditional[] = {
+        0x41, 0, 0, 0xb4, 0x23, 0, 0x80, 0xd2, 2, 0, 0, 0x14};
+    for (auto code : {Bytes{replace}, Bytes{conditional}}) {
+      const Function pair[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, code, {}},
+          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, load, {}}};
+      const native::CallIndex index(pair, native::AddressModel::kFixed, target, solve);
+      forwarded(std::get<Source>(index.Recover(0)), 0, 0);
+    }
+
+    // Even a prior call to a bare RET ends the ABI proof for incoming X3.
+    constexpr std::uint8_t twice[] = {
+        0xfe, 0x0f, 0x1f, 0xf8, 5, 0, 0, 0x94, 6, 0, 0, 0x94,
+        0xfe, 7, 0x41, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    const Function calls[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, twice, {}},
+        {VirtualAddress{24}, Evidence::kDefinedFunction, {}, ret, {}},
+        {VirtualAddress{32}, Evidence::kDefinedFunction, {}, load, {}}};
+    const native::CallIndex prior(calls, native::AddressModel::kFixed, target, solve);
+    forwarded(std::get<Source>(prior.Recover(0)), 0, 0);
+
+    // The leaf reads entry X3. The caller's LDR after BL and MOV X3,#1
+    // must use the current register, never the forwarded address alias.
+    constexpr std::uint8_t after[] = {
+        0xfe, 0x0f, 0x1f, 0xf8, 5, 0, 0, 0x94, 0x23, 0, 0x80, 0xd2,
+        0x60, 0, 0x40, 0xf9, 0xfe, 7, 0x41, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    const Function pair[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, after, {}},
+        {VirtualAddress{24}, Evidence::kDefinedFunction, {}, load, {}}};
+    const native::CallIndex aliases(pair, native::AddressModel::kFixed, target, solve);
+    const auto caller = std::get<Source>(aliases.Recover(0));
+    forwarded(caller, x3, 0);
+    CHECK(caller.text.find("load_le<64>(s.x3,") != std::string::npos);
+    CHECK(caller.text.find("address3") == std::string::npos);
+
+    // STR X0,[X3] is still an external write, even with a known base.
+    constexpr std::uint8_t store[] = {0x60, 0, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
+    for (auto code : {Bytes{call}, Bytes{jump}}) {
+      const Function writer[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, code, {}},
+          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, store, {}}};
+      const native::CallIndex index(writer, native::AddressModel::kFixed, target, solve);
+      for (unsigned run = 0; run < 2; ++run)
+        CHECK(std::get<Failure>(index.Recover(0)).reason == "unproven_callee");
+    }
+  }
   // Two simultaneous readers must see the same scalar proof on the cold
   // and cached paths. A bare tail can forward the contract through a chain.
   constexpr std::uint8_t tail[] = {4, 0, 0, 0x14};  // b .+16

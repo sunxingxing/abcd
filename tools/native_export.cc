@@ -184,8 +184,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   row["narrow_parameters"].push_back({{"register", id}, {"bits", bits}});
               }
             }
-            const auto& addresses = source->addresses;
-            if (addresses.Registers()) {
+            auto address_inputs = [&](const char* key, const artifact::AddressInputs& addresses) {
+              if (!addresses.Registers()) return;
               auto inputs = Json::array();
               for (unsigned id = 0; id < 32; ++id) {
                 const auto bit = std::uint32_t{1} << id;
@@ -195,8 +195,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                   {"write", bool(addresses.writes & bit)},
                                   {"indexed", bool(addresses.indexed & bit)}});
               }
-              row["address_inputs"] = std::move(inputs);
-            }
+              row[key] = std::move(inputs);
+            };
+            address_inputs("address_inputs", source->addresses);
+            address_inputs("forwarded_address_inputs", source->forwarded_addresses);
             auto address = [](const auto& use) {
               Json item = {{"base_register", use.base},
                            {"displacement", use.displacement}};

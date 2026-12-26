@@ -65,6 +65,11 @@ struct FrameSlot {
 struct AddressInputs {
   std::uint32_t reads = 0, writes = 0, indexed = 0;
   std::uint32_t Registers() const { return reads | writes; }
+  void Include(AddressInputs other, std::uint32_t mask) {
+    reads |= other.reads & mask;
+    writes |= other.writes & mask;
+    indexed |= other.indexed & other.Registers() & mask;
+  }
 };
 // Observed address = base + displacement + extend(index) * coefficient.
 // Width zero denotes no dynamic term. All arithmetic is machine-width.
@@ -106,6 +111,8 @@ struct Source {
   // so this is never a single-result scalar call contract.
   ScalarInterface computation{};
   std::uint32_t extra_outputs = 0;
+  // Evidence from callees does not authorize rewriting local memory operands.
+  AddressInputs forwarded_addresses{};
 };
 using Result = std::variant<Source, Failure>;
 struct Description {

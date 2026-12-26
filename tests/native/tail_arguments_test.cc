@@ -39,6 +39,11 @@ finished:
   adr x9,finished
   cmp x30,x9
   b.ne fail
+.ifdef address_case
+  add x9,x21,#16
+  cmp x3,x9
+  b.ne fail
+.endif
   adr x9,results
   stp x0,x1,[x9]
   stp x2,x19,[x9,#16]
@@ -57,6 +62,13 @@ exit:
   svc #0
 setup:
   adr x21,stack_top
+.ifdef address_case
+  sub x21,x21,#32
+  add x3,x21,#16
+  mov x9,#-2
+  mov x10,#-3
+  stp x9,x10,[x3]
+.endif
   mov sp,x21
   mov x0,#entry_x0
   mov x1,#1
@@ -80,7 +92,7 @@ string Function(const string& name, const string& body) {
 enum class Kind {
   Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join, NarrowPhi, WidePhi, EntryZero,
   MutableZero, NarrowWrapper, WideWrapper, NarrowMultiWrapper, WideMultiWrapper, Expression,
-  NarrowExpression, Private, ByteProduct, HalfProduct, SignedByte, WordCount
+  NarrowExpression, Private, ByteProduct, HalfProduct, SignedByte, WordCount, Address, IndexedAddress
 };
 struct Case {
   Kind kind;
@@ -96,8 +108,10 @@ struct Case {
 
 void Compare(const Case& test, bool reverse, const char* cli, const char* compiler,
              const string& state) {
-  const auto caller = Function("outer", "str x30,[sp,#-16]!\nldr x30,[sp],#16\n" +
-                                           test.caller + "\nb worker");
+  const bool indexed = test.kind == Kind::IndexedAddress;
+  const bool address = test.kind == Kind::Address || indexed;
+  const auto caller = Function("outer", address ? test.caller :
+      "str x30,[sp,#-16]!\nldr x30,[sp],#16\n" + test.caller + "\nb worker");
   const bool multi = test.kind == Kind::NarrowMultiWrapper || test.kind == Kind::WideMultiWrapper;
   const bool wrapper = multi || test.kind == Kind::NarrowWrapper || test.kind == Kind::WideWrapper;
   const auto worker = Function("worker", test.worker + (wrapper ? "\nb leaf" : "\nret"));
@@ -105,7 +119,8 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   if (multi) leaf_body += test.leaf_reads_x1 ? "\nadd x1,x0,x1" : "\nadd x1,x0,#1";
   const auto leaf = wrapper ? Function("leaf", leaf_body + "\nret") : string{};
   std::ofstream("guest.S") << ".equ entry_x0, " << test.entry_x0 << '\n'
-                           << start << (reverse ? leaf + worker + caller : caller + worker + leaf);
+                           << (address ? ".equ address_case, 1\n" : "") << start
+                           << (reverse ? leaf + worker + caller : caller + worker + leaf);
   RunTo({"ccache", "aarch64-linux-gnu-gcc", "-c", "guest.S", "-o", "guest.o"});
   RunTo({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", "guest", "guest.o"});
   RunTo({"qemu-aarch64", "guest"}, "expected");
@@ -133,13 +148,27 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     check(second);
     Require(source.find(first) < source.find(second), source);
   };
-  once("s.x0 = ");
-  const string link = "s.x30 = ";
-  const auto write = source.find(link);
-  Require(write == source.rfind(link), source);
-  if (write != string::npos)
-    Require(source.find_first_of("0123456789", write + link.size()) != write + link.size(), source);
-  if (wrapper) {
+  if (!address) {
+    once("s.x0 = ");
+    const string link = "s.x30 = ";
+    const auto write = source.find(link);
+    Require(write == source.rfind(link), source);
+    if (write != string::npos)
+      Require(source.find_first_of("0123456789", write + link.size()) != write + link.size(), source);
+  }
+  if (address) {
+    const auto inputs = nlohmann::json::array({
+        {{"register", 3}, {"read", true}, {"write", false}, {"indexed", indexed}}});
+    Require(target.at("address_inputs") == inputs && !target.contains("forwarded_address_inputs"),
+            target.dump());
+    Require(outer.at("forwarded_address_inputs") == inputs && !outer.contains("address_inputs"),
+            outer.dump());
+    const auto body = Read(fs::path("out") / target.at("source").get<string>());
+    Require(body.find("const u64 address3 = s.x3;") != string::npos &&
+                body.find("address3") != body.rfind("address3"), body);
+    Require(source.find("address3") == string::npos, source);
+    once(target.at("id").get<string>() + "(s);");
+  } else if (wrapper) {
     const auto leaf_index = reverse ? 0 : 2;
     const auto& last = entries.at(leaf_index);
     Require(last.at("symbol") == "leaf", "unexpected leaf order");
@@ -280,9 +309,16 @@ template <class T> T ror_masked(T value, T count) {
 )";
   for (const auto& entry : entries)
     host << Read(fs::path("out") / entry.at("source").get<string>()) << '\n';
-  host << "int main() { RegisterState s; s.x0=" << test.entry_x0 << "; s.x1=1; s.x30=0x400004;\n"
-       << outer.at("id").get<string>() << R"((s);
-  if (s.sp != 128) return 1;
+  host << "int main() { RegisterState s; s.x0=" << test.entry_x0 << "; s.x1=1; s.x30=0x400004;\n";
+  if (address) host << R"(
+  s.sp = 96;
+  s.x3 = 112;
+  s.write<64, false>(112, ~1ull, false, true);
+  s.write<64, false>(120, ~2ull, false, true);
+)";
+  host << outer.at("id").get<string>() << "(s);\n";
+  if (address) host << "  if (s.x3 != 112) return 1;\n";
+  host << "  if (s.sp != " << (address ? 96 : 128) << ") return 1;" << R"(
   u64 regs[]{s.x0,s.x1,s.x2,s.x19,s.x29,s.x30};
   std::fwrite(regs, sizeof(regs), 1, stdout);
   std::fwrite(s.memory.data(), 1, s.memory.size(), stdout);
@@ -327,7 +363,13 @@ int main(int argc, char** argv) try {
                                "2: mul x0,x2,x2\n3: add x2,x1,#1";
   const string published_square = "add x2,x0,x1\nb 2f\n1: sub x2,x0,x1\n2: mul x0,x2,x2";
   const string mixed_square = "sub w2,w0,#4\nb 2f\n1: sub x2,x0,x1\n2: mul x0,x2,x2";
+  const string direct_call = "str x30,[sp,#-16]!\nbl worker\nldr x30,[sp],#16\nret";
   const Case cases[] = {
+      // X3 points into the harness frame, above the caller's saved link.
+      {Kind::Address, direct_call, "ldr x0,[x3]", ~1ull, 1},
+      {Kind::Address, "b worker", "ldr x0,[x3]", ~1ull, 1},
+      {Kind::IndexedAddress, direct_call, "ldr x0,[x3,x1,lsl #3]", ~2ull, 1},
+      {Kind::IndexedAddress, "b worker", "ldr x0,[x3,x1,lsl #3]", ~2ull, 1},
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
       // Both low halves are 65535. Their product must be evaluated in unsigned arithmetic.

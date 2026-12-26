@@ -572,12 +572,9 @@ Result CallIndex::Recover(std::size_t index) const {
       const auto id = frame.flow.graph[site].target;
       // Never wait for an in-progress dependency in another reader.
       const auto summary = summaries_[id].load(std::memory_order_relaxed);
-      if (summary.Status() == Summary::kPrivateNoAbrupt) {
+      if (summary.Status() == Summary::kPrivateNoAbrupt || summary.Status() == Summary::kPrivate) {
+        frame.effects.no_abrupt &= summary.Status() == Summary::kPrivateNoAbrupt;
         summary.Attach(frame.effects, site);
-        continue;
-      }
-      if (summary.Status() == Summary::kPrivate) {
-        frame.effects.no_abrupt = false;
         continue;
       }
       if (summary.Status() == Summary::kUnproven) return {Step::kReject};
