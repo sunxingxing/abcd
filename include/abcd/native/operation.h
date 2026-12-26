@@ -669,7 +669,14 @@ struct Operation {
   }
   // A narrow stack write zero-extends even when the displacement is zero.
   bool TruncatesStack() const {
-    return bits == 32 && (op == Op::kAdjustStack || op == Op::kSetStack);
+    return bits == 32 && AdjustsStack();
+  }
+  bool LogicalStackWrite() const {
+    return destination_stack && immediate &&
+           (op == Op::kAnd || op == Op::kOr || op == Op::kXor);
+  }
+  bool ReplacesStackBase() const {
+    return op == Op::kSetStack || LogicalStackWrite();
   }
   bool StackRegisterOffset() const {
     return (AdjustsStack() || op == Op::kStackAddress) && right_extension.width;
@@ -683,7 +690,7 @@ struct Operation {
   // Only a direct base can establish frame and input-relative addresses.
   // An authenticated load reads left, but the access uses a transformed value.
   bool ReadsAddressBase() const {
-    return op == Op::kSetStack ||
+    return ReplacesStackBase() ||
            (AccessesMemory() && !Bulk() && !memory.stack &&
             !memory.Authenticated() && memory.mode != AddressMode::kLiteral);
   }
@@ -940,6 +947,7 @@ struct ScalarConvention {
 };
 struct RegisterRoles {
   unsigned link, platform, first_preserved, last_preserved, zero, size, frame;
+  unsigned entry_stack_alignment = 1;  // No alignment assumed without an ABI.
   constexpr bool Valid() const {
     auto special = [&](unsigned id) {
       return id < size && (id < first_preserved || id > last_preserved);

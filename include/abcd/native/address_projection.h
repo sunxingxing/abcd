@@ -17,6 +17,20 @@ struct AddressProjection {
   std::optional<Offset> adjusted;
   std::optional<ir::MemoryRange> bytes;
 
+  // For an aligned but unknown entry address, only the low offset bits
+  // are known. Any mask that touches a higher bit loses the frame proof.
+  static std::optional<std::uint64_t> MaskedStackOffset(
+      const Operation& op, const RegisterRoles& roles, std::uint64_t offset) {
+    if (!std::has_single_bit(roles.entry_stack_alignment) || op.bits != 64)
+      return {};
+    const auto changed = op.op == Op::kAnd ? ~op.value : op.value;
+    if (changed >= roles.entry_stack_alignment) return {};
+    if (op.op == Op::kAnd) return offset & op.value;
+    if (op.op == Op::kOr) return offset | op.value;
+    if (op.op == Op::kXor) return offset ^ op.value;
+    return {};
+  }
+
   static std::optional<AddressProjection> Project(
       const Operation& op, const RegisterRoles& roles,
       const ir::MemoryEffect& effect, Offset base,
@@ -25,6 +39,12 @@ struct AddressProjection {
         op.memory.mode == AddressMode::kRuntimeScaled || op.memory.Authenticated())
       return {};
     AddressProjection result;
+    if (op.LogicalStackWrite()) {
+      const auto offset = MaskedStackOffset(op, roles, std::bit_cast<std::uint64_t>(base));
+      if (!offset) return {};
+      result.adjusted = std::bit_cast<Offset>(*offset);
+      return result;
+    }
     auto delta = op.displacement;
     if ((!op.memory.Indexed() && !op.StackRegisterOffset()) ||
         IndexOffset(op, roles, index, delta))

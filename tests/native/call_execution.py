@@ -759,11 +759,34 @@ ret
         reloc = get("Q",load+8)+rela-get("Q",load+16)
         sh = get("Q",40)
         symbols = next(p for p in range(sh,sh+64*get("H",60),64) if get("I",p+4)==11)
+        # A local prefix past the last entry is a malformed section, distinct
+        # from a short but internally consistent table below the hash lower bound.
+        malformed = bytearray(raw)
+        struct.pack_into(order+"I", malformed, symbols+44, get("Q",symbols+32)//24+1)
+        (cli.root/name).write_bytes(malformed)
+        error = json.loads(cli.call(cli.cli, "d", "--json", name, "-o", name+"-invalid-prefix",
+                                    "--require-complete", code=1))
+        assert error["error"] == "symbol_table", error
         for tag,at,value in (("bad-symbols",tags[6],get("Q",tags[6])+24),
                              ("short-symbols",symbols+32,get("Q",symbols+32)-24),
                              ("write-code",reloc,get("Q",24))):
             changed = bytearray(raw)
             struct.pack_into(order+"Q",changed,at,value)
+            if tag == "short-symbols":
+                struct.pack_into(order+"I", changed, symbols+44, min(get("I",symbols+44),value//24))
+                if 4 not in tags:
+                    # GNU ld can emit empty buckets with symoffset=1 even
+                    # when .dynsym contains additional local section symbols.
+                    # Make the lower bound explicit before dropping one local.
+                    gnu = next(p for p in range(sh,sh+64*get("H",60),64)
+                               if get("I",p+4)==0x6ffffff6)
+                    count = get("Q",symbols+32)//24
+                    assert count == get("I",symbols+44)
+                    control = bytearray(raw)
+                    struct.pack_into(order+"I", control, get("Q",gnu+24)+4, count)
+                    (cli.root/name).write_bytes(control)
+                    assert len(cli.export(name,name+"-explicit-bound")) == 2
+                    struct.pack_into(order+"I", changed, get("Q",gnu+24)+4, count)
             (cli.root/name).write_bytes(changed)
             assert not cli.export(name,name+"-"+tag,3)
     print("PIE entry differential:",prefix,"interpreter, sectionless, rebasing and relocation checks")
@@ -2279,12 +2302,80 @@ local_target:
     print("CALL26 boundaries: immediate and register opcode checks, 2 resolved callers")
 
 
+def masked_stack(big):
+    # Return relative stack addresses so the host and guest need not share
+    # a stack. The middle two writes depend on the preceding masked result.
+    start = """.text
+.global _start
+_start:
+    bl probe
+    sub sp,sp,#32
+    stp x0,x1,[sp]
+    stp x2,x3,[sp,#16]
+    mov x1,sp
+    mov x0,#1
+    mov x2,#32
+    mov x8,#64
+    svc #0
+    mov x0,#0
+    mov x8,#93
+    svc #0
+"""
+    probe = """mov x9,sp
+sub x8,sp,#1
+and sp,x8,#-16
+sub x0,sp,x9
+add x8,sp,#7
+eor sp,x8,#7
+sub x1,sp,x9
+add x8,sp,#31
+and sp,x8,#-16
+sub x2,sp,x9
+sub x3,x8,x9
+ret"""
+    name = "stack-be" if big else "stack-le"
+    link(name, start + cli.function("probe", probe), big=big)
+    folder = name + "-out"
+    [row] = cli.export(name, folder)
+    host = """
+#include <cstdio>
+using u64 = unsigned long long;
+struct RegisterState {
+    u64 sp=0x1111222233334440ull, x0=0, x1=0, x2=0, x3=0, x8=0, x9=0;
+};
+"""
+    host += (cli.root/folder/row["source"]).read_text()
+    host += """
+int main() {
+    RegisterState s;
+    const auto entry = s.sp;
+    function_0(s);
+    if (s.sp != entry) return 1;
+    u64 values[]{s.x0, s.x1, s.x2, s.x3};
+    return std::fwrite(values, 8, 4, stdout) != 4;
+}
+"""
+    (cli.root/"masked.cc").write_text(host)
+    cli.call("ccache", sys.argv[2], "-std=c++20", "-O2", "-c", "masked.cc", "-o", "masked.o")
+    cli.call(sys.argv[2], "masked.o", "-o", "masked-host")
+    actual = struct.unpack("<4q", subprocess.check_output([cli.root/"masked-host"], cwd=cli.root))
+    assert actual == (-16, -16, 0, 15), actual
+    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
+    for cpu in ("cortex-a53", "max"):
+        raw = subprocess.check_output([emulator, "-cpu", cpu, name], cwd=cli.root)
+        expected = struct.unpack(">4q" if big else "<4q", raw)
+        assert expected == actual, (name, cpu, expected, actual)
+
+
 def frame_aliases():
     # Use a dirty saved register so dropping the stack origin, or silently
     # accepting an overlapping store, changes the observable outcome.
     prefix = "stp x29,x30,[sp,#-32]!\nmov x29,sp\n"
     suffix = "\nldp x29,x30,[sp],#32\nret"
     ok = {
+        "aligned_mask": "add x8,x29,#15\nand sp,x8,#-16",
+        "negative_mask": "sub x8,x29,#1\nand sp,x8,#-16\nadd sp,sp,#16",
+        "xor_low": "add x8,x29,#1\neor sp,x8,#1",
         "flag_address": "adds x8,sp,#16\nstr x0,[x8]",
         "flag_index_alias": "mov w8,#1\nadds x8,sp,w8,uxtb #4\nstr x0,[x8]",
         "flag_restore": "subs x8,sp,#16\nmov sp,x8\nmov sp,x29",
@@ -2302,6 +2393,7 @@ def frame_aliases():
         "copied": "mov x8,x29\nmov x9,x8\nstr x1,[x9,#24]",
     }
     bad = {
+        "masked_overlap": "add x8,x29,#7\nand sp,x8,#-16\nmov x9,sp\nstr x0,[x9]",
         "released_save": "add sp,x29,#32\nmov sp,x29",
         "lost_writeback": "add x8,sp,#16\nst1 {v0.16b},[x8],x1\nstr x0,[x8]",
         "overlap": "strb w0,[x29,#7]",
@@ -2319,6 +2411,10 @@ def frame_aliases():
     }
     rejected = {
         "narrow_stack_value": ("add w8,wsp,#0\nmov sp,x8","unproven_stack_base"),
+        "narrow_mask": ("and wsp,w29,#-16","stack_pointer_operand"),
+        "unknown_mask": ("and sp,x29,#-32","unproven_stack_mask"),
+        "or_misaligned": ("orr sp,x29,#1","unaligned_stack_adjustment"),
+        "mask_zero": ("orr sp,xzr,#0xff","unproven_stack_base"),
         "narrow_stack_base": ("mov wsp,w29","stack_pointer_operand"),
         "narrow_stack_index": ("add wsp,wsp,wzr,uxtw","stack_pointer_operand"),
         "narrow_stack_dest": ("add wsp,wsp,#0","stack_pointer_operand"),
@@ -2349,6 +2445,9 @@ def frame_aliases():
     rows = {r["symbol"]: r for r in cli.export("frame_aliases", "frame-out", 3)}
     for name in (*ok, "caller"):
         assert "source" in rows[name], rows[name]
+    for name, operation in (("aligned_mask", "&"), ("negative_mask", "&"), ("xor_low", "^")):
+        source = (cli.root/"frame-out"/rows[name]["source"]).read_text()
+        assert f"s.sp = s.x8 {operation} " in source, source
     for name in bad:
         assert rows[name].get("refused") == "preserved_register_modified", rows[name]
     for name,(_,reason) in rejected.items():
@@ -2711,6 +2810,8 @@ if __name__ == "__main__":
         packed_images(True)
         relocation_boundaries()
         frame_aliases()
+        for big in linked_orders():
+            masked_stack(big)
         sealed_reads()
         register_jumps()
         synchronous_traps()

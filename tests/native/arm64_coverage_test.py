@@ -37,6 +37,31 @@ def documents():
 
 
 class Coverage(unittest.TestCase):
+    def test_generated_version_inventory(self):
+        rows = {"add": {"group": "general"}}
+        def fixtures():
+            yield "base", "add w0,w0,#1", 0x11000400
+            yield "base", "add w1,w0,#1", 0x11000401
+        def inventory(names, count=2):
+            return matrix.version_inventory(rows, lambda word: names, [(fixtures, count)])
+        before = inventory(["add"])
+        self.assertEqual(before["groups"], {"general": 1})
+        self.assertEqual(before["words"], 2)
+        self.assertEqual(rows, {"add": {"group": "general"}})
+        for names in ([], ["add", "other"]):
+            with self.assertRaises(ValueError):
+                inventory(names)
+        with self.assertRaises(ValueError):
+            inventory(["add"], 3)
+        with self.assertRaises(ValueError):
+            matrix.version_inventory(rows, lambda word: ["add"], [(fixtures, 2)] * 2)
+        after = inventory(["add"])
+        after["forms"]["add"][0] = "different:11000400"
+        def snapshot(data):
+            return dict(sha256="same", forms={}, generated_version_inventory=data)
+        with self.assertRaisesRegex(ValueError, "lost version fixtures"):
+            matrix.check_regression(snapshot(before), snapshot(after))
+
     def test_profile_dependencies(self):
         for features,expected in (("FEAT_MOPS && FEAT_MTE",
                                    {"arm64+mte":"requires_mops","arm64+mops":"requires_mte"}),

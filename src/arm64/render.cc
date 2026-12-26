@@ -1523,6 +1523,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                                : string{};
   auto value = Expression(o, left, right, accumulator);
   if (value.empty()) return {};
+  if (o.LogicalStackWrite())
+    return "s.sp = " + (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if (o.dst == kRegisters.zero && (o.op == Op::kAddCarry || o.op == Op::kSubCarry))
     return value + ";";
   if (binding.destination)
@@ -2207,6 +2209,10 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  " + dest + " = abcd::arm64::TaggedOffset(" + base + ", " +
            to_string(o.displacement) + ", " + to_string(o.value) +
            ", s.tag_control);\n");
+      continue;
+    }
+    if (o.LogicalStackWrite()) {
+      emit("  " + Assignment(o, function, i) + "\n");
       continue;
     }
     if ((o.DerivesFrameAddress() && !o.flags) || o.AdjustsStack()) {

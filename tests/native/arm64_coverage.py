@@ -2630,9 +2630,32 @@ def require_general_execution(data, features):
         require(inventory.get("observed",{}).get(feature), ("unknown general feature",feature))
 
 
+def version_inventory(rows, lookup, generators):
+    # Inventory only. An expected encoding alone never establishes a passed
+    # version probe, a runtime observation or any semantic coverage stage.
+    seen = set()
+    forms = defaultdict(list)
+    for generate, count in generators:
+        before = len(seen)
+        for feature, asm, word in generate():
+            require(word not in seen, ("duplicate version word", asm, word))
+            seen.add(word)
+            matches = lookup(word)
+            require(len(matches) == 1, ("ambiguous or missing version form", asm, matches))
+            name, = matches
+            forms[name].append(f"{feature}:{word:08x}")
+        require(len(seen) - before == count, ("version fixture count", generate.__name__))
+    return dict(words=len(seen), groups=Counter(rows[k]["group"] for k in forms),
+                forms={k: sorted(v) for k, v in forms.items()})
+
+
 def check_regression(previous, current):
     require(previous["sha256"] == current["sha256"], "different Arm release")
     require(previous["forms"].keys() == current["forms"].keys(), "different inventory")
+    field = "generated_version_inventory"
+    for name, cases in previous.get(field, {}).get("forms", {}).items():
+        retained = current.get(field, {}).get("forms", {}).get(name, [])
+        require(set(cases) <= set(retained), ("lost version fixtures", name))
     def dimensions(row):
         # Reports predating byte-order capture only attest to stages.
         return {(p["test"], p["byte_order"], p["oracle"], p.get("transfer", ""))
@@ -2775,7 +2798,9 @@ if __name__ == "__main__":
             check_scalable_predicate_logic(rows)
             check_scalable_predicate_permute(rows)
             check_decoder_profiles(rows, profile_decoder(args.build))
+    from version_profiles import GENERATORS
     data = report(rows, reserved, evidence, passed)
+    data["generated_version_inventory"] = version_inventory(rows, encoding_index(patterns), GENERATORS)
     require_general_execution(data,args.require_general_execution)
     data["unmatched_probes"] = unmatched
     if args.baseline:

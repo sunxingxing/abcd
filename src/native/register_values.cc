@@ -1014,11 +1014,11 @@ class RegisterValues {
             AddressValue(op, ReadValue(block, stack_pointer), block);
         return;
       }
-      if (op.destination_stack || op.TruncatesStack()) {
+      if (op.TruncatesStack() || (op.destination_stack && !op.LogicalStackWrite())) {
         Slot(block, stack_pointer) = unknown;
         return;
       }
-      if (op.op == Op::kSetStack) {
+      if (op.ReplacesStackBase()) {
         // Rebase on the source's incoming definition, never on the old SP.
         Slot(block, stack_pointer) =
             AddressValue(op, ReadValue(block, op.left), block);
@@ -1124,6 +1124,10 @@ class RegisterValues {
         return source;
       }
       if (source.kind != Kind::kFrame) return {0, Kind::kUnknown};
+      if (op.LogicalStackWrite()) {
+        const auto offset = AddressProjection::MaskedStackOffset(op, roles_, source.bits);
+        return offset ? Fact{*offset, Kind::kFrame} : Fact{0, Kind::kUnknown};
+      }
       auto delta = op.displacement;
       if (op.StackRegisterOffset()) {
         const auto index = values_[uses_[node.first_use + 1].definition].fact;

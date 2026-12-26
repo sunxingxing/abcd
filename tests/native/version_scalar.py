@@ -56,6 +56,13 @@ def _integer(width):
                    0x0a000000 | (code >> 1) << 29 | (code & 1) << 21 |
                    kind << 22 | amount << 10 | triple)
 
+    # Rd=31 selects SP except when flags are set. Rn=31 always reads zero.
+    for opc, name in enumerate(('and', 'orr', 'eor', 'ands')):
+        out = f'{reg}zr' if opc == 3 else stack
+        for rn, source in ((17, lhs), (31, f'{reg}zr')):
+            yield (f'{name} {out},{source},#0xff',
+                   sf | opc << 29 | 0x12000000 | (width == 64) << 22 | 7 << 10 | rn << 5 | 31)
+
     # A rotated run of ones repeated across the register. N:imms encodes
     # both the element size and run length. Use the minimal rotation field.
     for size in (2, 4, 8, 16, 32, 64):
