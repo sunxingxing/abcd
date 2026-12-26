@@ -4088,10 +4088,13 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/optional_abrupt)
     add_test(NAME optional_statement_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_statement.mjs $<TARGET_FILE:optional_statement_test>)
-    add_test(NAME forward_tree_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/forward_tree.mjs $<TARGET_FILE:forward_tree_test>)
-    add_test(NAME forward_layout_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/forward_layout.mjs $<TARGET_FILE:forward_layout_test>)
+    add_executable(forward_source_test tests/integration/forward_source_test.cc)
+    target_link_libraries(forward_source_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(forward_source_test forward_tree_test forward_layout_test)
+    foreach(shape IN ITEMS tree layout)
+      add_test(NAME forward_${shape}_source_test COMMAND forward_source_test
+        ${shape} $<TARGET_FILE:forward_${shape}_test> "${ABCD_NODE_EXECUTABLE}")
+    endforeach()
     add_test(NAME optional_composition_effects_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_composition_effects.mjs $<TARGET_FILE:optional_composition_test>)
     add_test(NAME nullish_fallback_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
