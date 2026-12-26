@@ -25,17 +25,23 @@ class NativeBackend final : public Backend {
     return image_.functions;
   }
   Result Recover(std::size_t index) const override {
-    std::call_once(initialize_, [&] {
-      calls_.emplace(image_.functions, model_, target_,
-                     native::detail::Solve<Policy>);
-    });
-    auto result = calls_->Recover(index);
+    auto result = Calls().Recover(index);
     if (auto* source = std::get_if<Source>(&result))
       DefineFunction(*source, index);
     return result;
   }
+  std::optional<EntryRegion> RecoverEntry(std::size_t index) const override {
+    return Calls().RecoverEntry(index);
+  }
 
  private:
+  const native::CallIndex& Calls() const {
+    std::call_once(initialize_, [&] {
+      calls_.emplace(image_.functions, model_, target_,
+                     native::detail::Solve<Policy>);
+    });
+    return *calls_;
+  }
   const Image& image_;
   const Description description_;
   const native::Target target_;

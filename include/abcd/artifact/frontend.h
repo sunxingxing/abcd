@@ -126,6 +126,13 @@ struct Source {
   unsigned load_bits = 0;
 };
 using Result = std::variant<Source, Failure>;
+// A verified body fragment. Execution stops before the listed operations.
+// It has no callable interface and cannot be published as a callee proof.
+struct EntryRegion {
+  std::string text;
+  std::size_t instructions;
+  std::vector<std::size_t> stop_offsets;
+};
 struct Description {
   std::string_view format, machine, coverage, profile;
   unsigned bits, type;
@@ -141,6 +148,7 @@ class Backend {
   virtual Description Describe() const = 0;
   virtual std::span<const Function> Functions() const = 0;
   virtual Result Recover(std::size_t index) const = 0;
+  virtual std::optional<EntryRegion> RecoverEntry(std::size_t index) const = 0;
 };
 using Visitor = std::function<int(const Backend&)>;
 using VisitResult = std::variant<int, Failure>;

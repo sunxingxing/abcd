@@ -168,6 +168,7 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
   return {};
 }
 struct CallEffects {
+  bool entry_region = false;
   std::vector<ScalarCall> scalar_calls;
   std::vector<AddressCall> address_calls;
   bool private_writes = true;
@@ -232,6 +233,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   auto transfer = [&](std::size_t i, const Operation& op,
                       typename Policy::State& state) {
     using Purpose = RegisterFacts::Purpose;
+    if (op.op == Op::kRegionExit)
+      return effects.entry_region ? std::string_view{} : std::string_view{"incomplete_control"};
     environment_access |= op.UnknownStorageEffect();
     // Observe before ABI transfer clears caller-saved registers. A replay
     // after a join can revoke provenance at this site, not at other sites.
@@ -392,13 +395,14 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   }
   if (distinct_offsets && layout.addresses.Registers())
     PlanAddressFields(flow.graph, layout, derived);
-  if (!environment_access && frame_accesses.size() > 1 &&
+  if (!effects.entry_region && !environment_access && frame_accesses.size() > 1 &&
       std::ranges::none_of(layout.ranges, [](const LayoutRange& part) {
         return part.kind == LayoutRange::Kind::kBeginScope;
       }))
     layout.frame =
         PlanFrameSlots(flow.graph, target.roles, std::move(frame_accesses));
-  if (!effects.cleanup) {
+  // Every register and memory write remains observable at a region exit.
+  if (!effects.entry_region && !effects.cleanup) {
     layout.address_calls = calls;
     // A single plain transfer can name its arguments without becoming a
     // pure scalar call. External writes still require caller alias proofs.
@@ -636,6 +640,7 @@ class CallIndex {
   CallIndex(std::span<const artifact::Function> functions, AddressModel model,
             Target target, Solver solve);
   Result Recover(std::size_t index) const;
+  std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
 
  private:
   // Domain zero denotes linked virtual addresses. Section IDs are nonzero.

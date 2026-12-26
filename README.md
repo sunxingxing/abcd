@@ -39,11 +39,14 @@
 ```sh
 ./abcd i app.elf --target-profile arm64+cssc --json
 ./abcd d app.elf --target-profile arm64+cssc -o elf-output --json
+./abcd d /lib64/libz.so.1 -o libz-output --json
 ```
 
 `arm64+sve` 可恢复 `CNTB/CNTH/CNTW/CNTD` 与 `RDVL` 标量查询、以通用寄存器为目的的 `ADDVL/ADDPL`、标量 `INCB/H/W/D` 和 `DECB/H/W/D`。非流式谓词操作包括初始化、`PTEST`、基础 `CNTP`、布尔逻辑和 `ZIP/UZP/TRN` 排列。生成代码依赖目标执行上下文提供经检查的 SVE 向量长度；谓词使用独立的 P 寄存器。动态写 SP、未列出的 SVE 指令和 SME 流式模式不在上述范围内。
 
 ELF 导出要求新目录。`manifest.json` 区分已恢复和拒绝的函数；不保证还原原始类型和源码。未支持的变体调用约定不按普通 AAPCS64 恢复。ABC 专用的 `--shard`、`--entities`、`--workers`、`--performance-summary` 等选项不能用于 ELF。覆盖边界和测试要求见[多制品规格](docs/design/native-artifacts.md)与[统一入口和版本验证](docs/design/unified-frontend-phi.md)。
+
+已链接 ELF 的部分函数在调用或跳转处缺少完整控制流证据。此时可在清单的 `entry_region` 中查看独立验证的入口片段（`.entry.inc`）、覆盖的指令数和相对入口的停止字节偏移。片段中的 `s.incomplete_before(offset)` 表示执行在该指令之前停止。原函数仍列为 `refused`，只生成片段时退出码为 3。汇总中的 `entry_regions` 是拒绝项的子集，不能与 `written` 合计为恢复成功数。
 
 ## 输出文件与后缀
 

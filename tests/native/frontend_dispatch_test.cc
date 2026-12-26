@@ -189,6 +189,90 @@ void VariantCallingConvention(const string& cli) {
     }
   }
 }
+
+void ExecuteRegion(const string& compiler, const string& body) {
+  Write("region.cc", R"cpp(
+#include <cstdint>
+#include <initializer_list>
+using u64 = std::uint64_t;
+struct State {
+  u64 x0, x1, x2 = 31, x3 = 42, x4 = 100, x30 = 55;
+  unsigned stop = 0;
+  u64 stored = 0;
+  template<unsigned bits> void store_le(u64 address, u64 value, bool, bool) {
+    static_assert(bits == 64);
+    stored = address + value;
+  }
+  void incomplete_before(unsigned offset) { stop = offset; }
+};
+void run(State& s) {
+)cpp" + body + R"cpp(
+}
+int main() {
+  for (u64 input : {0ull, 1ull, 1ull << 32}) {
+    State state{~u64{1}, input};
+    run(state);
+    if (state.x0 != 7 || state.x30 != 55 ||
+        state.stop != (input ? 8 : 24) || state.stored != (input ? 0 : 142))
+      return 1;
+  }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", "region.cc", "-o", "region.o"});
+  RunChecked({compiler, "region.o", "-o", "execute-region"});
+  RunChecked({"./execute-region"});
+}
+
+void IncompleteEntryRegions(const string& cli, const string& compiler) {
+  for (bool big : {false, true}) {
+    const string stem = big ? "regions_be" : "regions_le";
+    Assemble(stem,
+             Function("split", "add x0,x0,#9\ncbz x1,1f\nblr x2\nsub x0,x0,#7\nret\n"
+                               "1: str x3,[x4]\nbl imported\nret") +
+             Function("head", "blr x3\nret") +
+             Function("padding", "nop\nb 1f\n1: blr x3\nret") +
+             Function("tail", "sub x1,x1,#2\nbr x5") +
+             Function("normal", "add x0,x0,#2\nret") +
+             Function("unsafe_prefix", "mov x18,x1\nblr x2\nret") +
+             Function("end_call", "str x30,[sp,#-16]!\nbl imported"),
+             big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
+                stem + ".o", "-o", stem + ".so"});
+    const auto output = stem + "-out";
+    auto entries = PartialExport(cli, stem + ".so", output);
+    const auto manifest = Json::parse(Read(fs::path(output) / "manifest.json"));
+    Require(manifest.at("entry_regions") == 3 && manifest.at("written") == 1,
+            "partial entry counted as complete");
+    auto region = [&](const string& name, Json exits, unsigned count) {
+      const auto& row = entries.at(name);
+      const auto& part = row.at("entry_region");
+      Require(row.contains("refused") && !row.contains("source") &&
+                  part.at("stop_offsets") == exits && part.at("instructions") == count,
+              name + " boundary " + row.dump());
+      const auto text = Read(fs::path(output) / part.at("path").get<string>());
+      Require(text.starts_with("// Incomplete") && text.find("s.incomplete_before(") != string::npos,
+              name + " missing stop");
+      return text;
+    };
+    const auto split = region("split", {8, 24}, 3);
+    Require(split.find("s.x0 =") != string::npos && split.find("s.x30 =") == string::npos &&
+                split.find("s.incomplete_before(8)") != string::npos &&
+                split.find("s.incomplete_before(24)") != string::npos,
+            "lost state or executed a call");
+    if (!big) ExecuteRegion(compiler, split);
+    region("tail", {4}, 1);
+    region("end_call", {4}, 1);
+    for (const auto* name : {"head", "padding", "normal", "unsafe_prefix"})
+      Require(!entries.at(name).contains("entry_region"), string(name) + " spurious fragment");
+    Assemble(stem, Function("unresolved", "add x0,x0,#2\nblr x3\nret"), big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
+                stem + ".o", "-o", stem + ".so"});
+    const auto empty = Json::parse(RunChecked(
+        {cli, "d", "--json", stem + ".so", "-o", stem + "-only"}, 3));
+    Require(empty.at("written") == 0 && empty.at("refused") == 1 &&
+                empty.at("entry_regions") == 1, "fragment-only exit status");
+  }
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -198,7 +282,7 @@ int main(int argc, char** argv) try {
       return 77;
     }
   }
-  Require(argc == 2, "usage: frontend_dispatch_test <cli>");
+  Require(argc == 3, "usage: frontend_dispatch_test <cli> <compiler>");
   const auto cli = fs::canonical(argv[1]).string();
   cli_fixture::Workspace workspace;
   Profile(cli);
@@ -207,6 +291,7 @@ int main(int argc, char** argv) try {
   ExclusiveSave(cli);
   RecordOptions(cli);
   VariantCallingConvention(cli);
+  IncompleteEntryRegions(cli, argv[2]);
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

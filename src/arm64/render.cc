@@ -2120,6 +2120,10 @@ native::Result Render(const native::StructuredFunction& function) {
       enter_scope();
     }
     const auto& o = *point.operation;
+    if (o.op == Op::kRegionExit) {
+      emit("  return s.incomplete_before(" + to_string(point.Word(i) * 4) + ");\n");
+      continue;
+    }
     // Authentication belongs to the original transfer, even if its edge
     // becomes fallthrough, a loop latch, a break or a shared return.
     if (o.AuthenticatesTarget()) {
