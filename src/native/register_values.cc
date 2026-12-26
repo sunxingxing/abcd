@@ -2282,6 +2282,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   std::size_t end = graph.size() - 1, first_local = end;
   bool has_constant = false;
   const Operation* result_op = nullptr;
+  bool register_only = true, consumed_output = false;
+  unsigned return_width = 0;
   auto bind_run = [&](bool pure_result) {
     const bool fold_result = pure_result && !demanded;
     ir::KnownBits partial;
@@ -2297,6 +2299,18 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       const auto& op = *graph[i].operation;
       if (op.op == Op::kNop || plan[i].dead) continue;
       const auto inputs = *Describe(op, roles);
+      if (result.extra_outputs) {
+        // The backward walk marked private definitions. The remaining
+        // definitions must be committed even if the ABI permits clobbering.
+        plan[i].publish = !plan[i].local;
+        plan[i].local = true;
+        for (unsigned j = 0; j < inputs.count; ++j) {
+          const auto reg = inputs.inputs[j];
+          if (reg == roles.zero || current[reg]) continue;
+          if (ScalarTransfer::RequiredBits(op, j, UINT64_MAX) > UINT32_MAX)
+            result.computation.wide_inputs |= std::uint32_t{1} << reg;
+        }
+      }
       BindInputs(plan[i], inputs, [&](unsigned reg) { return current[reg]; });
       current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
       if (fold_result) {
@@ -2329,6 +2343,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     const auto inputs = LocalInputs(op, roles);
     if (!inputs) {
       if (Branch(op.op) || op.op == Op::kReturn) return {};
+      register_only = false;
       bind_run(false);
       first_local = end = i;
       overwritten = read = demanded = wide = 0;
@@ -2347,6 +2362,11 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       first_local = i;
       plan[i].local = true;
     }
+    if (!(overwritten & bit)) {
+      consumed_output |= (read & bit) != 0;
+      if (op.dst == convention.result) return_width = op.bits;
+    }
+    register_only &= !inputs->reads_flags;
     if (inputs->reads_flags || op.dst != convention.result) pure = false;
     has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
     if (!result_op) result_op = &op;
@@ -2377,6 +2397,13 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   }
   demanded |= counts.pending;
   const unsigned result_bits = result_op ? result_op->bits : 0;
+  if (register_only && consumed_output && return_width && !pure &&
+      !(read & ~convention.inputs)) {
+    result.extra_outputs = overwritten & ~(std::uint32_t{1} << convention.result);
+    result.computation = {read, 0, convention.result, return_width};
+    if (plan.empty()) plan.resize(graph.size());
+    first_local = 0;
+  }
   bind_run(pure && result_bits);
   // Preserve explicit pass-through evidence without inferring a return
   // value from a bare RET or from a discarded computation.

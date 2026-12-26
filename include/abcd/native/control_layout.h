@@ -69,10 +69,19 @@ struct ScalarBinding {
   bool local = false;
   // A non-observable write with no path to a live use or effect boundary.
   bool dead = false;
+  // Final visible definition of a register in a multi-output computation.
+  bool publish = false;
 };
 struct ScalarPlan {
   std::vector<ScalarBinding> bindings;
   artifact::ScalarInterface interface_facts{};
+  // A helper with extra writes cannot replace a call via interface_facts.
+  artifact::ScalarInterface computation{};
+  std::uint32_t extra_outputs = 0;
+
+  const artifact::ScalarInterface& BodyInterface() const {
+    return extra_outputs ? computation : interface_facts;
+  }
   // Multi-block results can be read by predicates or returned on several paths.
   unsigned result_storage_bits = 0;
   // Referenced entry registers whose bits cannot affect any observation.

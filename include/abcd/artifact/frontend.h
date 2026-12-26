@@ -78,6 +78,10 @@ struct Source {
   AddressInputs addresses{};
   std::vector<IndexedAccess> indexed_accesses{};
   std::vector<AddressField> address_fields{};
+  // Internal computation signature. The adapter also commits these outputs,
+  // so this is never a single-result scalar call contract.
+  ScalarInterface computation{};
+  std::uint32_t extra_outputs = 0;
 };
 using Result = std::variant<Source, Failure>;
 struct Description {
