@@ -181,7 +181,7 @@ std::optional<CallTarget> DirectTarget(const Unit& caller, const Unit& target) {
   const auto* callee = std::get_if<artifact::Source>(&target.result);
   const auto transfer = DirectTransfer(caller, target);
   if (!callee || !transfer) return {};
-  return CallTarget{target.index, callee->adapter_commits_result, transfer->offset, transfer->tail};
+  return CallTarget{target.index, callee->adapter_commits_result, transfer->offset, transfer->tail, callee};
 }
 
 // The caller and callee proofs use linked bytes alone. A missing recovery
@@ -396,6 +396,16 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       const string key = example.product_call ? "forwarded_high_product_results" : "high_product_results";
       Count(metrics, key, 0, example.high_product_result.has_value());
       Count(metrics, "published_" + key, 0, 0);
+      if (example.read_argument) {
+        const auto& argument = *example.read_argument;
+        Count(metrics, "address_steps", 0, 1);
+        Count(metrics, "address_call_arguments", 0, 1);
+        Count(metrics, "member_definitions", 0, argument.displacement != 0);
+        Count(metrics, "member_arguments", 0, argument.displacement != 0);
+        Count(metrics, "element_definitions", 0, argument.stride != 0);
+        Count(metrics, "element_arguments", 0, argument.stride != 0);
+        Count(metrics, "address_passthrough", 0, !argument.displacement && !argument.stride);
+      }
     }
     std::vector<IntegerUse> machine_uses, forwarded;
     if (example.product_call) {
@@ -451,8 +461,12 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       }
       Count(metrics, "published_stateful_calls", matched, source.stateful_calls.size());
       std::optional<CallTarget> target;
-      if (example.stateful_call) {
-        const auto found = units.find(example.stateful_call->symbol);
+      if (example.read_argument || example.stateful_call) {
+        const auto& symbol_name = example.read_argument ? example.read_argument->target
+                                                        : example.stateful_call->symbol;
+        Require(!example.stateful_call || example.stateful_call->symbol == symbol_name,
+                symbol + ": inconsistent call expectations");
+        const auto found = units.find(symbol_name);
         if (found != units.end()) target = DirectTarget(unit->second, found->second);
       }
       auto assessment = Assess(example, source, target, machine_uses, forwarded);
@@ -557,7 +571,16 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 9;
+  report["schema"] = 10;
+  report["address_step_contract"] = {
+      {"address_steps", "Direct linked call site, argument slot, target and matching layouts at both ends."},
+      {"published_address_steps", "Exact single hops out of all published address steps."},
+      {"address_call_arguments", "Actual read or effect helper calls consuming the expected address."},
+      {"member_definitions", "Immutable address definitions adding this hop's positive byte displacement."},
+      {"member_arguments", "Member definitions passed to the linked helper."},
+      {"element_definitions", "Immutable array addresses with the expected base, stride and word index."},
+      {"element_arguments", "Element definitions reaching the helper directly or through a member."},
+      {"address_passthrough", "Base and index forwarded separately without local element or member formation."}};
   report["high_product_result_contract"] = {
       {"high_product_results", "Local recall per source function returning the high half of a 64-by-64 product."},
       {"published_high_product_results", "Exact source slot pair in nondecreasing order and product signedness "
@@ -612,6 +635,16 @@ int Main(int argc, char** argv) {
           total.at("metrics").at("parameter_layouts").at("total") == 60 &&
           total.at("metrics").at("stateful_calls").at("total") == 30,
           "incomplete corpus or behavior differs, inspect the quality report");
+  const auto& addresses = overall.at("metrics");
+  Require(addresses.at("address_steps").at("total") == 60 &&
+          addresses.at("published_address_steps").at("total") == 60 &&
+          addresses.at("address_call_arguments").at("total") == 60 &&
+          addresses.at("member_definitions").at("total") == 40 &&
+          addresses.at("member_arguments").at("total") == 40 &&
+          addresses.at("element_definitions").at("total") == 30 &&
+          addresses.at("element_arguments").at("total") == 30 &&
+          addresses.at("address_passthrough").at("total") == 10,
+          "incomplete address expression coverage, inspect the quality report");
   const auto& calls = report.at("categories").at("product_call");
   const auto& metrics = calls.at("metrics");
   Require(overall.at("rows") == 240 && calls.at("rows") == 40 &&
@@ -630,13 +663,23 @@ int Main(int argc, char** argv) {
           "incomplete product forwarding or behavior differs, inspect the quality report");
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
+    if (row.at("assessment").contains("expected_address_step")) {
+      for (const auto* key : {"address_call_arguments", "member_definitions", "member_arguments",
+                              "element_definitions", "element_arguments", "address_passthrough"}) {
+        const auto& score = row.at("metrics").at(key);
+        Require(score.at("matched") == score.at("total"),
+                row.at("symbol").get<string>() + " lost " + key + " at " +
+                row.at("optimization").get<string>() + ": " + row.at("assessment").at("address_expression").dump());
+      }
+    }
     if (row.at("metrics").contains("direct_integer_uses")) {
       const auto& uses = row.at("metrics").at("direct_integer_uses");
       Require(uses.at("matched") == uses.at("total"),
               row.at("symbol").get<string>() + " lost integer use evidence");
     }
     for (const auto* key : {"abi_signature", "field_accesses", "indexed_accesses", "address_directions",
-                            "address_arguments", "parameter_layouts", "stateful_calls",
+                            "address_arguments", "parameter_layouts", "address_steps", "published_address_steps",
+                            "stateful_calls",
                             "published_stateful_calls",
                             forwarded ? "forwarded_high_product_results" : "high_product_results",
                             forwarded ? "published_forwarded_high_product_results" : "published_high_product_results",

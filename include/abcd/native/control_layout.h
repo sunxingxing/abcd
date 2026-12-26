@@ -94,6 +94,10 @@ struct ScalarBinding {
   bool selected : 1 = false;
   // A private definition consumed once by the next live binary expression.
   bool inline_next : 1 = false;
+  // Names describe a proved argument producer at its original definition.
+  // They never substitute an entry snapshot for a local operand.
+  bool member_address : 1 = false;
+  bool element_address : 1 = false;
   // The caller proves single use and adjacency. Substitution must not
   // suppress a state write, an output or a shared Phi initializer.
   bool CanSubstitute(std::uint32_t definition, const ScalarBinding& consumer) const {

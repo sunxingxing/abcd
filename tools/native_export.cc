@@ -290,6 +290,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
               row["address_arguments"] = std::move(arguments);
             }
+            for (const auto& step : source->address_steps)
+              row["address_steps"].push_back({{"argument_index", step.argument_index}, {"target", step.target}});
             for (const auto& layout : source->parameter_layouts) {
               if (!layout.members || layout.members->empty()) continue;
               auto item = address(layout);

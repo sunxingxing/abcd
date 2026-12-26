@@ -233,6 +233,9 @@ std::vector<artifact::ParameterLayout> ProjectParameterLayouts(
     const Flow& flow, const RegisterFacts& facts, std::uint32_t inputs,
     const ControlLayout& layout, const ParameterSites& sites, bool derived,
     std::span<const artifact::AddressArgument> arguments);
+std::vector<artifact::AddressStep> PlanAddressSteps(
+    const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
+    std::span<const artifact::AddressArgument> arguments);
 template <class Policy>
 Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!target.roles.Valid())
@@ -619,6 +622,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   for (const auto& shape : layout.parameter_layouts)
     if (shape.through_call && shape.index.width)
       roles.indices |= (1u << shape.index.input) & layout.stateful.signature.inputs;
+  std::vector<artifact::AddressStep> steps;
+  if (!arguments.empty() && !layout.parameter_layouts.empty())
+    steps = PlanAddressSteps(flow, target.roles, layout, arguments);
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {
@@ -656,6 +662,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       }
     }
     source->address_arguments = std::move(arguments);
+    source->address_steps = std::move(steps);
     for (const auto& argument : source->address_arguments) {
       if (argument.displacement || argument.index.width) continue;
       const auto bit = std::uint32_t{1} << argument.base;

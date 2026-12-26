@@ -147,28 +147,28 @@ Catalog Examples(bool cpp) {
   add("q12", "nested_call", "u64 q12(const struct Window* window)",
       "  return q06(&window->current) + 1;", {kPointer}, kU64, 0, {}, true);
   const abcd::artifact::AddressMembers packet_reads{{0, 32, true, false}, {8, 64, true, false}};
-  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0, packet_reads};
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0, packet_reads, 0, 0, "q06"};
   add("q13", "element_call", "u64 q13(const struct Packet* packets, u32 index)",
       "  return q06(&packets[index]) ^ 3;", {kPointer, kU32}, kU64, 0);
-  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 16, packet_reads};
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 16, packet_reads, 0, 0, "q06"};
   add("q14", "member_call", "u64 q14(const struct Packet* packets, u32 index)",
       "  return q05(&packets[index].total) + 7;", {kPointer, kU32}, kU64, 0);
-  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 16, {{0, 64, true, false}}};
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 16, {{0, 64, true, false}}, 0, 0, "q05"};
   // A second call transfers Window.current. The first edge carries +8,
   // while the inner Packet is reached at +16 from the selected Envelope.
   add("q15", "nested_chain", "u64 q15(const struct Envelope* entry)",
       "  return q12(&entry->window) + 13;", {kPointer}, kU64, 0, {}, true);
-  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0, packet_reads, 8};
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0, packet_reads, 8, 0, "q12"};
   catalog.examples.back().stateful_call = ExpectedStatefulCall{"q12", 1u, 1u, 0, 64, 0};
   add("q16", "indexed_chain", "u64 q16(const struct Envelope* entries, u32 index)",
       "  return q12(&entries[index].window) ^ 11;", {kPointer, kU32}, kU64, 0, {}, true);
-  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 32, packet_reads, 8};
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 32, packet_reads, 8, 0, "q12"};
   catalog.examples.back().stateful_call = ExpectedStatefulCall{"q12", 1u, 1u, 0, 64, 0};
   // Pass the base and index separately. Optimizers can turn the whole
   // wrapper into a tail branch. At -O0 both arguments can be spilled.
   add("q17", "forwarded_chain", "u64 q17(const struct Envelope* entries, u32 index)",
       "  return q16(entries, index);", {kPointer, kU32}, kU64, 0, {}, true);
-  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 0, packet_reads, 16, 32};
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 0, packet_reads, 16, 32, "q16"};
   catalog.examples.back().stateful_call = ExpectedStatefulCall{"q16", 3u, 1u, 0, 64, 0};
   // Both products fit in their widened type. Shift the unsigned bit
   // representation so negative products do not rely on signed right shift.

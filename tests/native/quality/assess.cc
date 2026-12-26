@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "address_expression.h"
 #include "contract.h"
 #include "cli_fixture.h"
 
@@ -539,6 +540,68 @@ string_view NextToken(string_view& text) {
   return {};
 }
 
+void AssessAddressSteps(Json& report, const Example& example, const Source& source,
+                        std::optional<CallTarget> target) {
+  const auto& steps = source.address_steps;
+  const auto* wanted = example.read_argument ? &*example.read_argument : nullptr;
+  const auto* callee = target ? target->callee : nullptr;
+  auto& metrics = report["metrics"];
+  bool downstream = false;
+  string helper;
+  if (wanted && callee) {
+    const auto& layouts = callee->parameter_layouts;
+    const auto index = wanted->callee_stride ? AddressIndex{1, 32, false, wanted->callee_stride}
+                                             : AddressIndex{};
+    downstream = layouts.size() == 1 && layouts.front().base == wanted->slot &&
+                 layouts.front().displacement == wanted->callee_displacement &&
+                 layouts.front().index == index && layouts.front().members &&
+                 *layouts.front().members == wanted->members &&
+                 layouts.front().through_call == bool(wanted->callee_displacement || wanted->callee_stride);
+    if (callee->load_result) helper = "read_" + std::to_string(target->index);
+    else if (callee->stateful.result_bits) helper = "effect_" + std::to_string(target->index);
+  }
+  // Each source example has one direct address edge. Verify the immediate
+  // displacement separately from the composed anchor and the target layout.
+  const bool match = downstream && steps.size() == 1 && steps.front().argument_index == 0 &&
+      steps.front().target == target->index && source.address_arguments.size() == 1 &&
+      source.address_arguments.front().offset == target->offset &&
+      metrics.at("address_arguments").at("matched") == 1 && metrics.at("parameter_layouts").at("matched") == 1;
+  metrics["address_steps"] = Score{match, wanted != nullptr}.Report();
+  metrics["published_address_steps"] = Score{match, steps.size()}.Report();
+  if (wanted || !steps.empty()) {
+    auto actual = Json::array();
+    for (const auto& step : steps)
+      actual.push_back({{"argument_index", step.argument_index}, {"target", step.target}});
+    report["address_steps"] = std::move(actual);
+  }
+  if (!wanted) return;
+  report["expected_address_step"] = {
+      {"symbol", wanted->target}, {"argument_index", 0}, {"callee_layout_match", downstream},
+      {"target", target ? Json(target->index) : Json(nullptr)},
+      {"call_offset", target ? Json(target->offset) : Json(nullptr)},
+      {"tail", target ? Json(target->tail) : Json(nullptr)}};
+
+  std::vector<string_view> tokens;
+  string_view text = source.text;
+  while (!text.empty()) tokens.push_back(NextToken(text));
+  AddressExpression expression;
+  expression.Inspect(tokens, *wanted, helper);
+  const bool consumed = !helper.empty() && expression.consumed;
+  const bool member = wanted->displacement != 0, element = wanted->stride != 0;
+  const bool pass = !member && !element;
+  metrics["address_call_arguments"] = Score{consumed, 1}.Report();
+  metrics["member_definitions"] = Score{!expression.member.empty() && expression.members == 1, member}.Report();
+  metrics["element_definitions"] = Score{!expression.element.empty() && expression.elements == 1, element}.Report();
+  metrics["member_arguments"] = Score{member && consumed, member}.Report();
+  metrics["element_arguments"] = Score{element && consumed, element}.Report();
+  metrics["address_passthrough"] = Score{pass && consumed, pass}.Report();
+  report["address_expression"] = {
+      {"helper", helper}, {"calls", expression.calls}, {"base", expression.base}, {"index", expression.index},
+      {"element", expression.element}, {"member", expression.member}, {"arguments", expression.argument},
+      {"members", expression.members}, {"elements", expression.elements},
+      {"reloads_valid", expression.reloads_valid}, {"consumed", consumed}};
+}
+
 Json Lexical(string_view text, bool helper) {
   LexicalCounts body, wrapper;
   auto numbered = [](string_view name, string_view prefix) {
@@ -547,6 +610,7 @@ Json Lexical(string_view text, bool helper) {
   };
   bool adapter = false;
   bool previous_register = false;
+  unsigned temporary_array_depth = 0;
   unsigned depth = 0;
   string_view older, previous;
   while (!text.empty()) {
@@ -557,9 +621,24 @@ Json Lexical(string_view text, bool helper) {
         ++(adapter ? wrapper : body).views;
       ++depth;
     } else if (token == "}") {
+      if (temporary_array_depth && depth == temporary_array_depth) {
+        auto suffix = text;
+        (adapter ? wrapper : body).subscripts += NextToken(suffix) == "[";
+        temporary_array_depth = 0;
+      }
       if (depth && --depth == 0) adapter = helper;
     } else if (depth) {
       auto& counts = adapter ? wrapper : body;
+      // An inline AddressArray<stride>{local}[index] has neither a
+      // declaration nor an arrayN identifier. Count only its own braces.
+      if (token == "AddressArray") {
+        auto suffix = text;
+        if (NextToken(suffix) == "<" && !NextToken(suffix).empty() && NextToken(suffix) == ">" &&
+            NextToken(suffix) == "{") {
+          ++counts.views;
+          temporary_array_depth = depth + 1;
+        }
+      }
       counts.jumps += token == "goto";
       counts.registers += state_register;
       // The backend writes directly with '='. NextToken consumes one
@@ -657,6 +736,88 @@ void AssessHighProductResult(Json& report, const Example& example, const Source&
     return {{"first", product->first}, {"second", product->second}, {"signed", product->is_signed}};
   };
   report["high_product_result"] = {{"expected", describe(expected)}, {"observed", describe(observed)}};
+}
+
+void CheckAddressStepScoring() {
+  using cli_fixture::Require;
+  Example caller{"caller", "member_call", "", {Type::kPointer, Type::kU32}, Type::kU64};
+  caller.read_argument = ReadArgument{0, 0, 8, 16, {{0, 64, true, false}}, 0, 0, "callee"};
+  const auto members = std::make_shared<const AddressMembers>(caller.read_argument->members);
+  Source callee{}, source{};
+  callee.load_result = 0;
+  callee.load_bits = 64;
+  callee.parameter_layouts.push_back({0, 0, {}, members, false});
+  const CallTarget target{7, false, 20, false, &callee};
+  const AddressIndex index{1, 32, false, 16};
+  source.address_arguments.push_back({20, 0, 0, 8, index, true, false, false});
+  source.address_steps.push_back({0, 7});
+  source.parameter_layouts.push_back({0, 8, index, members, true});
+  const string entry = "u64 f(RegisterState& s, u64 address0, u32 index1) {";
+  const string element = "const abcd::native::AddressArray<16> array0{address0};"
+                         "const u64 element4_address = array0[index1];";
+  const string member = "const u64 member_8_address5 = element4_address + 8ull;";
+  const string invoke = "return read_7(s, member_8_address5);}";
+  auto check = [&](string_view key, Score expected) {
+    const auto report = Assess(caller, source, target);
+    Require(report.at("metrics").at(key) == expected.Report(), string(key) + ": " + report.dump());
+  };
+  source.text = entry + element + member + invoke;
+  check("address_steps", {1, 1});
+  check("element_arguments", {1, 1});
+  check("member_arguments", {1, 1});
+  source.address_steps.front().target = 8;
+  check("published_address_steps", {0, 1});
+  source.address_steps.front() = {1, 7};
+  check("address_steps", {0, 1});
+  source.address_steps.front() = {0, 7};
+  source.address_arguments.front().offset = 16;
+  check("address_steps", {0, 1});
+  source.address_arguments.front().offset = 20;
+  callee.parameter_layouts.front().displacement = 8;
+  check("address_steps", {0, 1});
+  callee.parameter_layouts.front().displacement = 0;
+  source.address_steps.push_back({0, 7});
+  check("published_address_steps", {0, 2});
+  source.address_steps.pop_back();
+  source.text = entry + element + member + "s.x0 = member_8_address5; u64 read_7(RegisterState&,u64);"
+                "/* read_7(s, member_8_address5); */ return read_7(s, s.x0);}";
+  check("member_definitions", {1, 1});
+  check("member_arguments", {0, 1});
+  source.text = entry + element + member + "return read_8(s, member_8_address5);}";
+  check("address_call_arguments", {0, 1});
+  source.text = entry + element + "const u64 member_8_address5 = element4_address + 16ull;" + invoke;
+  check("member_definitions", {0, 1});
+  source.text = entry + "const u64 element4_address = abcd::native::AddressArray<32>{address0}[index1];" +
+                member + invoke;
+  check("element_definitions", {0, 1});
+
+  const string reloads = entry +
+      "s.store_le<64>(stack_24_address,address0,true,false);"
+      "s.store_le<32>(stack_28_address,index1,true,false);"
+      "const u64 stack_24_value6 = s.load_le<64>(stack_24_address,true,false);"
+      "const u32 stack_28_value7 = u32(s.load_le<32>(stack_28_address,true,false));";
+  source.text = reloads +
+      "const u64 element8_address = abcd::native::AddressArray<16>{stack_24_value6}[u64(stack_28_value7)];"
+      "const u64 member_8_address9 = element8_address + 8ull; return read_7(s, member_8_address9);}";
+  check("element_arguments", {1, 1});
+  source.text = reloads + element + member + invoke;
+  check("element_arguments", {0, 1});
+  source.text = entry + "const abcd::native::AddressArray<16> array0{address0};"
+                       "const u32 value2 = index1; const u64 element4_address = array0[u64(value2)];" +
+                member + invoke;
+  check("element_arguments", {1, 1});
+
+  // The same ultimate layout can belong entirely to the next call.
+  caller.read_argument = ReadArgument{0, 0, 0, 0, *members, 8, 16, "callee"};
+  source.address_arguments.front() = {20, 0, 0, 0, {}, true, false, true};
+  callee.parameter_layouts = source.parameter_layouts;
+  callee.load_result.reset();
+  callee.stateful.result_bits = 64;
+  source.text = entry + "{u64 effect_7(RegisterState&, u64, u32); return effect_7(s, address0, index1);}}";
+  check("address_steps", {1, 1});
+  check("address_passthrough", {1, 1});
+  source.text = entry + element + member + "return effect_7(s, address0, index1);}";
+  check("address_passthrough", {0, 1});
 }
 
 void CheckRegisterCounts() {
@@ -801,6 +962,7 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
   AssessHighProductResult(report, example, recovered);
   AssessAccesses(report, example, recovered, signature.addresses);
   AssessLayouts(report, example, recovered);
+  AssessAddressSteps(report, example, recovered, target);
   AssessStatefulCalls(report, example, recovered, target);
   report["source_locals"] = example.source_locals;
   report["nested_expected"] = example.nested;
@@ -814,6 +976,7 @@ void CheckScoring() {
   using cli_fixture::Require;
   CheckRegisterCounts();
   CheckLayoutScoring();
+  CheckAddressStepScoring();
   CheckStatefulCallScoring();
   CheckIntegerScoring();
   CheckHighProductScoring();
@@ -847,6 +1010,10 @@ void CheckScoring() {
   Require(views.at("body").at("address_views") == 2 && views.at("body").at("field_references") == 1 &&
           views.at("body").at("array_subscripts") == 1 && views.at("body").at("local_declarations") == 0 &&
           views.at("wrapper").at("state_registers") == 1, "address view counted as a source local");
+  const auto inline_view = Lexical("u64 f() { const u64 p = abcd::native::AddressArray<16>{a}[u64(i)];"
+                                   "return Other<8>{p}[i]; }", false).at("body");
+  Require(inline_view.at("address_views") == 1 && inline_view.at("array_subscripts") == 1 &&
+          inline_view.at("local_declarations") == 1, "incorrect inline array counts");
   Require(matched("abi_signature") && matched("field_accesses") && matched("indexed_accesses") &&
           counts.at("body").at("goto") == 0 && counts.at("body").at("state_registers") == 1 &&
           counts.at("body").at("state_aliases") == 1 && counts.at("wrapper").at("state_aliases") == 0 &&

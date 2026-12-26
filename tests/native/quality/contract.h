@@ -42,6 +42,7 @@ struct ReadArgument {
   abcd::artifact::AddressMembers members{};
   std::int64_t callee_displacement = 0;
   unsigned callee_stride = 0;
+  string target{};  // Direct source callee, including plain reader calls.
 };
 struct ExpectedStatefulCall {
   string symbol;
@@ -56,6 +57,7 @@ struct CallTarget {
   bool adapter_commits_result;
   std::size_t offset;
   bool tail;
+  const abcd::artifact::Source* callee = nullptr;  // Borrowed for this assessment.
 };
 // One arithmetic interpretation, independent of the parameter declaration.
 // Source and linked-instruction expectations are collected separately.

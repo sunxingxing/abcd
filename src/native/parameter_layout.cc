@@ -49,6 +49,85 @@ void Single(std::vector<ParameterLayout>& result, const Flow& flow, const Contro
   members->push_back({offset, access.bits, op.op == Op::kLoad, op.op == Op::kStore});
   result.push_back({base, 0, term, std::move(members), false});
 }
+
+// Local names are one-based and can represent a mutable Phi, an extra
+// output or a selection. Only an immutable instruction definition may
+// describe an address calculation at its original evaluation point.
+struct AddressDefinitions {
+  const Flow& flow;
+  const RegisterRoles& roles;
+  ControlLayout& layout;
+
+  const Operation* Producer(std::uint32_t name, unsigned reg) const {
+    const auto& bindings = layout.scalars.bindings;
+    if (!name || name > bindings.size()) return nullptr;
+    const auto& binding = bindings[name - 1];
+    if ((!binding.local && !binding.initialize) || binding.dead || binding.entry_value ||
+        binding.selected || binding.inline_next || (binding.destination && binding.destination != name))
+      return nullptr;
+    const auto& op = flow.graph[name - 1].operation;
+    if (!op || op->dst != reg || !op->GeneralData() || op->flags ||
+        op->left_stack || op->right_stack || op->LogicalStackWrite()) return nullptr;
+    return &*op;
+  }
+
+  // The closed argument fact proves the entry identity. Here we also
+  // require that each operand can be rendered from its actual definition.
+  bool Input(std::size_t site, std::uint32_t name, unsigned reg, unsigned entry,
+             unsigned bits) const {
+    if (!name)
+      return reg == entry && !layout.stateful.Aliases(reg) && layout.stateful.Reads(site, reg);
+    const auto* op = Producer(name, reg);
+    if (!op || op->bits < bits) return false;
+    if (op->op == Op::kLoad)
+      return layout.frame.At(name - 1) && op->memory.bits >= bits && !op->memory.pair;
+    return op->RegisterMove(roles.zero) && op->right == entry &&
+           !layout.stateful.Aliases(entry) && layout.stateful.Reads(name - 1, entry);
+  }
+
+  void Mark(const artifact::AddressArgument& argument, std::uint32_t name) const {
+    unsigned reg = argument.argument;
+    const auto* op = Producer(name, reg);
+    if (!op || op->bits != 64 || op->left_extension.width) return;
+    auto& bindings = layout.scalars.bindings;
+    ScalarBinding* member = nullptr;
+    if (argument.displacement) {
+      // The local displacement must be one exact operation. In particular,
+      // never use a flattened callee offset or the last of two partial adds.
+      if (argument.displacement < 0 || op->op != Op::kAdd || !op->immediate ||
+          op->value != static_cast<std::uint64_t>(argument.displacement)) return;
+      member = &bindings[name - 1];
+      if (!argument.index.width) {
+        if (Input(name - 1, member->left, op->left, argument.base, 64))
+          member->member_address = true;
+        return;
+      }
+      reg = op->left;
+      name = member->left;
+      op = Producer(name, reg);
+    }
+    const auto& term = argument.index;
+    if (!term.width || !op || op->bits != 64 || op->left_extension.width || op->immediate ||
+        op->op != (term.Subtract() ? Op::kSub : Op::kAdd) ||
+        op->distance >= 64 || term.Stride() != (std::uint64_t{1} << op->distance))
+      return;
+    auto& element = bindings[name - 1];
+    if (!Input(name - 1, element.left, op->left, argument.base, 64) ||
+        !Input(name - 1, element.right, op->right, term.input, term.width)) return;
+    const auto extension = op->right_extension;
+    if (extension.width) {
+      if (term.width != extension.width || (term.width < 64 && term.sign != extension.sign)) return;
+    } else {
+      if (op->shift != Shift::kLeft || term.sign) return;
+      if (term.width != 64) {
+        const auto* word = Producer(element.right, op->right);
+        if (term.width != 32 || !word || word->bits != 32) return;
+      }
+    }
+    element.element_address = true;
+    if (member) member->member_address = true;
+  }
+};
 }  // namespace
 
 std::vector<ParameterLayout> ProjectParameterLayouts(
@@ -135,5 +214,40 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     std::erase_if(result, [conflicts](const auto& item) { return conflicts & (1u << item.base); });
   if (result.size() > 1) std::ranges::sort(result, {}, &ParameterLayout::base);
   return result;
+}
+
+std::vector<artifact::AddressStep> PlanAddressSteps(
+    const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
+    std::span<const artifact::AddressArgument> arguments) {
+  // Only after all layout conflicts have been retracted is it safe to
+  // expose a path. Every surviving base passed the per-site slot, index
+  // and range checks above. Reuse those proofs without copying any suffix.
+  std::uint32_t accepted = 0;
+  for (const auto& shape : layout.parameter_layouts)
+    if (shape.through_call) accepted |= 1u << shape.base;
+  if (!accepted) return {};
+  std::vector<artifact::AddressStep> steps;
+  const AddressDefinitions definitions{flow, roles, layout};
+  auto calls = layout.state_calls;
+  std::span<const LocalArgument> locals = layout.scalars.call_arguments;
+  for (std::size_t i = 0; i < arguments.size(); ++i) {
+    const auto& argument = arguments[i];
+    if (!(accepted & (1u << argument.base))) continue;
+    while (!calls.empty() && flow.graph[calls.front().site].Word(calls.front().site) * 4 < argument.offset)
+      calls = calls.subspan(1);
+    if (calls.empty()) break;
+    const auto& call = calls.front();
+    const auto& point = flow.graph[call.site];
+    if (point.Word(call.site) * 4 != argument.offset) continue;
+    steps.push_back({i, point.target});
+    if ((!argument.displacement && !argument.index.width) ||
+        (call.normal.references & (1u << argument.argument))) continue;
+    while (!locals.empty() && (locals.front().site < call.site ||
+           (locals.front().site == call.site && locals.front().reg < argument.argument)))
+      locals = locals.subspan(1);
+    if (!locals.empty() && locals.front().site == call.site && locals.front().reg == argument.argument)
+      definitions.Mark(argument, locals.front().definition);
+  }
+  return steps;
 }
 }  // namespace abcd::native::detail

@@ -1,0 +1,240 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <algorithm>
+#include <barrier>
+#include <cstdint>
+#include <fstream>
+#include <future>
+#include <initializer_list>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "abcd/artifact/frontend.h"
+#include "cli_fixture.h"
+
+namespace {
+namespace artifact = abcd::artifact;
+using cli_fixture::Require;
+using std::string;
+using Slots = std::map<string, std::size_t>;
+
+struct Step {
+  std::size_t argument_index;
+  string target;
+  std::int64_t anchor;
+};
+
+struct Example {
+  string symbol, body;
+  std::vector<artifact::AddressArgument> arguments;
+  std::vector<Step> steps;
+};
+
+string Call(const string& prepare, const string& target) {
+  return "str x30,[sp,#-16]!\n" + prepare + "\nbl " + target + "\nldr x30,[sp],#16\nret";
+}
+
+std::vector<Example> Examples() {
+  const artifact::AddressIndex scaled{1, 32, false, 16};
+  return {
+      // The first two wrappers inherit a layout at +24. Only the second
+      // computes an address, and its own instruction adds just 16 bytes.
+      {"forward", "b outer", {{0, 0, 0, 0, {}, true, false, false}}, {{0, "outer", 24}}},
+      {"outer", Call("add x0,x0,#16", "middle"),
+       {{8, 0, 0, 16, {}, true, false, false}}, {{0, "middle", 24}}},
+      {"middle", Call("add x3,x0,#8", "leaf"),
+       {{8, 3, 0, 8, {}, true, false, false}}, {{0, "leaf", 8}}},
+      {"forward_index", "b indexed",
+       {{0, 0, 0, 0, {}, true, false, true}}, {{0, "indexed", 8}}},
+      {"indexed", Call("add x8,x0,w1,uxtw #4\nadd x3,x8,#8", "leaf"),
+       {{12, 3, 0, 8, scaled, true, false, false}}, {{0, "leaf", 8}}},
+      {"full_width", Call("add x8,x0,x1,sxtx #4\nadd x3,x8,#8", "leaf"),
+       {{12, 3, 0, 8, {1, 64, false, 16}, true, false, false}}, {{0, "leaf", 8}}},
+      {"spilled", "sub sp,sp,#32\nstr x30,[sp,#16]\nstr x0,[sp,#8]\nstr w1,[sp,#4]\n"
+                  "ldr x8,[sp,#8]\nldr w9,[sp,#4]\nadd x8,x8,x9,lsl #4\nadd x3,x8,#8\n"
+                  "bl leaf\nldr x30,[sp,#16]\nadd sp,sp,#32\nret",
+       {{32, 3, 0, 8, scaled, true, false, false}}, {{0, "leaf", 8}}},
+      // Equal addresses at a join do not make the shared definition immutable.
+      {"same_phi", "cbz x2,1f\nadd x3,x0,#8\nb 2f\n1: add x3,x0,#8\n2: b leaf",
+       {{16, 3, 0, 8, {}, true, false, false}}, {{0, "leaf", 8}}},
+      {"split_offset", Call("add x8,x0,#4\nadd x3,x8,#4", "leaf"),
+       {{12, 3, 0, 8, {}, true, false, false}}, {{0, "leaf", 8}}},
+      {"negative", Call("sub x3,x0,#8", "leaf"),
+       {{8, 3, 0, -8, {}, true, false, false}}, {{0, "leaf", -8}}},
+      {"two_sites", "cbz x2,1f\nadd x3,x0,#8\nb leaf\n1: add x3,x0,#8\nb other_leaf",
+       {{8, 3, 0, 8, {}, true, false, false}, {16, 3, 0, 8, {}, true, false, false}},
+       {{0, "leaf", 8}, {1, "other_leaf", 8}}},
+      {"conflict", "cbz x2,1f\nadd x3,x0,#8\nb leaf\n1: add x3,x0,#16\nb leaf",
+       {{8, 3, 0, 8, {}, true, false, false}, {16, 3, 0, 16, {}, true, false, false}}, {}},
+      {"short_stride", "add x3,x0,w1,uxtw #2\nb leaf",
+       {{4, 3, 0, 0, {1, 32, false, 4}, true, false, false}}, {}},
+      {"narrowed", "mov w3,w0\nb leaf", {}, {}},
+      {"write_tail", "b writer", {{0, 3, 3, 0, {}, false, true, false}}, {{0, "writer", 0}}},
+      {"writer", "str x1,[x3]\nret", {}, {}},
+      {"leaf", "ldr x0,[x3]\nret", {}, {}},
+      {"other_leaf", "ldr x0,[x3]\nret", {}, {}},
+  };
+}
+
+string Assemble(const std::vector<Example>& examples, bool big) {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("steps.S");
+  out << ".text\n";
+  for (const auto& example : examples) {
+    const auto& name = example.symbol;
+    out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
+        << example.body << "\n.size " << name << ",.-" << name << '\n';
+  }
+  out.close();
+  cli_fixture::RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
+                           big ? "-mbig-endian" : "-mlittle-endian",
+                           "-c", "steps.S", "-o", "steps.o"});
+  cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static",
+                           "-Ttext=0x400000", "-e", "forward", "-o", "sample", "steps.o"});
+  return cli_fixture::Read("sample");
+}
+
+void CheckRendering(const string& name, const artifact::Source& source, const Slots& slots, bool big) {
+  string text = source.text;
+  std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
+  auto ordered = [&](std::initializer_list<string> fragments) {
+    std::size_t cursor = 0;
+    for (const auto& fragment : fragments) {
+      const auto at = text.find(fragment, cursor);
+      Require(at != string::npos, name + ": missing or misplaced " + fragment + "\n" + source.text);
+      cursor = at + fragment.size();
+    }
+  };
+  const auto read = "read_" + std::to_string(slots.at("leaf")) + "(s,";
+  const auto effect = "effect_" + std::to_string(slots.at("middle")) + "(s,";
+  if (name == "middle") {
+    ordered({"constu64member_8_address2=", "+8ull;", "s.x3=member_8_address2;", "s.x30=",
+             read + "member_8_address2)"});
+  } else if (name == "outer") {
+    ordered({"constu64member_16_address2=", "+16ull;", "s.x0=member_16_address2;", "s.x30=",
+             effect + "member_16_address2)"});
+    Require(text.find("member_24_") == string::npos, "composed displacement used locally");
+  } else if (name == "indexed" || name == "full_width") {
+    ordered({"AddressArray<16>array0{address0}", "constu64element2_address=array0[index1];",
+             "s.x8=element2_address;",
+             "constu64member_8_address3=element2_address+8ull;", "s.x3=member_8_address3;",
+             "s.x30=", read + "member_8_address3)"});
+  } else if (name == "spilled") {
+    const string load = big ? "s.load_be<" : "s.load_le<";
+    ordered({"stack_24_value5=" + load + "64>", "stack_28_value6=", load + "32>",
+             "constu64element7_address=abcd::native::AddressArray<16>{stack_24_value5}[u64(stack_28_value6)];",
+             "s.x8=element7_address;",
+             "constu64member_8_address8=element7_address+8ull;", "s.x3=member_8_address8;",
+             "s.x30=", read + "member_8_address8)", load + "64>"});
+    const auto element = text.find("constu64element7_address=");
+    const auto definition = text.substr(element, text.find(';', element) - element);
+    Require(text.find("#include\"abcd/native/address_array.h\"") != string::npos &&
+                text.find(load + "32>") == text.rfind(load + "32>") &&
+                definition.find("stack_24_value5") != string::npos &&
+                definition.find("stack_28_value6") != string::npos &&
+                text.find("array0[index1]") == string::npos,
+            "entry operands bypassed stack reloads\n" + source.text);
+  } else if (name != "two_sites") {
+    Require(text.find("member_") == string::npos && text.find("constu64element") == string::npos,
+            name + ": named an unproved definition\n" + source.text);
+  }
+}
+
+void Check(const Example& example, const artifact::Source& source, const Slots& slots, bool big) {
+  const auto& name = example.symbol;
+  Require(source.address_arguments == example.arguments, name + ": unexpected call arguments");
+  Require(source.address_steps.size() == example.steps.size(), name + ": wrong step count");
+  for (const auto& expected : example.steps) {
+    const auto step = std::ranges::find(source.address_steps, expected.argument_index,
+                                        &artifact::AddressStep::argument_index);
+    Require(step != source.address_steps.end() && step->target == slots.at(expected.target),
+            name + ": missing direct target");
+    const auto& argument = source.address_arguments.at(step->argument_index);
+    const auto& layouts = source.parameter_layouts;
+    const auto shape = std::ranges::find(layouts, argument.base, &artifact::ParameterLayout::base);
+    Require(shape != layouts.end() && shape->through_call && shape->displacement == expected.anchor,
+            name + ": incorrect composed layout");
+  }
+  if (name == "forward_index") {
+    const artifact::AddressIndex inherited{1, 32, false, 16};
+    Require(source.parameter_layouts.front().index == inherited, "lost downstream stride");
+  }
+  if (example.steps.empty() && !example.arguments.empty())
+    Require(source.parameter_layouts.empty(), name + ": conflicting layout survived");
+  CheckRendering(name, source, slots, big);
+}
+
+using Sources = std::map<string, string>;
+Sources Inspect(const string& image, const std::vector<Example>& examples, bool big, bool parallel) {
+  const artifact::Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
+  const auto* frontend = artifact::SelectFrontend(bytes);
+  Require(frontend && frontend->Format() == "elf", "expected ELF frontend");
+  Sources sources;
+  const auto status = frontend->Visit(bytes, [&](const artifact::Backend& backend) {
+    Require(backend.Describe().machine == "arm64", "expected ARM64 target");
+    const auto order = big ? artifact::ByteOrder::kBig : artifact::ByteOrder::kLittle;
+    Require(backend.Describe().order == order, "wrong ELF byte order");
+    Slots slots;
+    for (const auto& function : backend.Functions())
+      Require(slots.emplace(string(function.name), slots.size()).second, "duplicate function");
+    auto sweep = [&](bool reverse) {
+      Sources texts;
+      for (std::size_t i = 0; i < examples.size(); ++i) {
+        const auto& example = examples[reverse ? examples.size() - 1 - i : i];
+        auto result = backend.Recover(slots.at(example.symbol));
+        if (const auto* failure = std::get_if<artifact::Failure>(&result))
+          throw std::runtime_error(example.symbol + ": " + string(failure->reason));
+        auto& source = std::get<artifact::Source>(result);
+        Check(example, source, slots, big);
+        texts.emplace(example.symbol, std::move(source.text));
+      }
+      return texts;
+    };
+    if (parallel) {
+      std::barrier start(2);
+      auto reader = [&] {
+        start.arrive_and_wait();
+        return sweep(false);
+      };
+      auto other = std::async(std::launch::async, reader);
+      sources = reader();
+      Require(other.get() == sources, "concurrent recovery changed source");
+    } else {
+      sources = sweep(false);
+      Require(sweep(true) == sources, "warm recovery changed source");
+    }
+    return 0;
+  });
+  if (const auto* failure = std::get_if<artifact::Failure>(&status))
+    throw std::runtime_error("ELF rejected: " + string(failure->reason));
+  Require(std::get<int>(status) == 0 && sources.size() == examples.size(), "incomplete ELF visit");
+  return sources;
+}
+}  // namespace
+
+int main() try {
+  for (const auto* tool : {"ccache", "clang", "aarch64-linux-gnu-ld"}) {
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  }
+  cli_fixture::Workspace workspace;
+  const auto examples = Examples();
+  for (bool big : {false, true}) {
+    const auto image = Assemble(examples, big);
+    const auto first = Inspect(image, examples, big, false);
+    Require(Inspect(image, examples, big, true) == first, "thread-dependent source");
+  }
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

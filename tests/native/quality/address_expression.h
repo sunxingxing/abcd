@@ -1,0 +1,145 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include "contract.h"
+
+#include <map>
+#include <string_view>
+
+namespace quality {
+// These callers are straight-line functions with one address argument.
+// Follow immutable copies and real stack reloads in statement order. A
+// helper declaration, a state mirror or a mention in the adapter is not a use.
+struct AddressExpression {
+  using Token = std::string_view;
+  using Tokens = std::span<const Token>;
+
+  string base, index, element, member, argument;
+  unsigned elements = 0, members = 0, calls = 0;
+  bool reloads_valid = true, consumed = false;
+
+  static bool Numbered(Token token, Token prefix, Token suffix = {}) {
+    if (!token.starts_with(prefix) || !token.ends_with(suffix) ||
+        token.size() <= prefix.size() + suffix.size()) return false;
+    token.remove_prefix(prefix.size());
+    token.remove_suffix(suffix.size());
+    return token.front() != '0' && token.find_first_not_of("0123456789") == token.npos;
+  }
+
+  static string Join(Tokens tokens) {
+    string result;
+    for (auto token : tokens) result += token;
+    return result;
+  }
+
+  void Inspect(Tokens tokens, const ReadArgument& expected, const string& helper) {
+    const auto offset = std::to_string(expected.displacement);
+    const auto slot = std::to_string(expected.base);
+    base = "address" + slot;
+    index = "index1";
+    const string array = "array" + slot;
+    const string type = "abcd::native::AddressArray<" + std::to_string(expected.stride) + ">";
+    string array_base;
+    std::map<string, string> saved;
+    unsigned depth = 0, scopes = 0;
+    std::size_t begin = 0;
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+      const auto token = tokens[i];
+      if (token == "{") {
+        // Calls can be enclosed in a bare block containing a prototype.
+        // Braced array initialization stays part of its enclosing statement.
+        if (!depth || (depth == scopes && i == begin)) {
+          begin = i + 1;
+          ++scopes;
+        }
+        ++depth;
+        continue;
+      }
+      if (!depth) {
+        if (token == "input" + slot) base = token;
+        if (token == "input1") index = token;
+        continue;
+      }
+      if (token == "}") {
+        if (depth == scopes) {
+          --scopes;
+          begin = i + 1;
+        }
+        if (!--depth) break;
+        continue;
+      }
+      if (token != ";" || depth != scopes) continue;
+      const auto statement = tokens.subspan(begin, i - begin);
+      begin = i + 1;
+      const auto text = Join(statement);
+      if (text == "const" + type + array + "{" + base + "}") array_base = base;
+
+      // Only a matching store and load of the same full slot can replace an
+      // entry snapshot. Do not let a later use silently revert to the entry.
+      if (statement.size() > 9 && statement[2] == "store_le" && statement[7].starts_with("stack_")) {
+        const string address(statement[7]);
+        saved.erase(address);
+        for (const auto* value : {&base, &index}) {
+          const string width = value == &base ? "64" : "32";
+          if (text.starts_with("s.store_le<" + width + ">(" + address + "," + *value + ","))
+            saved[address] = *value;
+        }
+      }
+      if (statement.size() > 4 && statement[0] == "const" && statement[3] == "=") {
+        const string name(statement[2]);
+        const auto rhs = Join(statement.subspan(4));
+        const bool wide = statement[1] == "u64";
+        if (name.starts_with("stack_")) {
+          const auto split = name.find("_value");
+          if (split == string::npos || !Numbered(Token(name).substr(split), "_value")) continue;
+          const auto address = name.substr(0, split) + "_address";
+          const auto prior = saved.find(address);
+          const string load = "s.load_le<" + string(wide ? "64" : "32") + ">(" + address + ",true,false)";
+          if (prior != saved.end() && wide && prior->second == base && rhs == load)
+            base = name;
+          else if (prior != saved.end() && statement[1] == "u32" && prior->second == index &&
+                   (rhs == "u32(" + load + ")" || rhs == load))
+            index = name;
+          else
+            reloads_valid = false;
+        } else if (statement[1] == "u32" && Numbered(name, "value") && rhs == index) {
+          index = name;
+        } else if (Numbered(name, "element", "_address")) {
+          ++elements;
+          const auto subscript = [&](const string& operand) {
+            const auto brackets = "[" + operand + "]";
+            return (array_base == base && rhs == array + brackets) ||
+                   rhs == type + "{" + base + "}" + brackets;
+          };
+          if (wide && expected.stride &&
+              (subscript(index) || subscript("u64(" + index + ")") || subscript("u32(" + index + ")") ||
+               subscript("u64(u32(" + index + "))") || subscript("(u64(" + index + ")&4294967295ull)")))
+            element = name;
+        } else if (name.starts_with("member_")) {
+          ++members;
+          const auto& origin = expected.stride ? element : base;
+          if (wide && expected.displacement > 0 && !origin.empty() &&
+              Numbered(name, "member_" + offset + "_address") && rhs == origin + "+" + offset + "ull")
+            member = name;
+        }
+      }
+      for (std::size_t j = 0; j + 4 < statement.size(); ++j) {
+        if (statement[j] != helper || statement[j + 1] != "(" || statement[j + 2] != "s" ||
+            statement[j + 3] != "," || statement.back() != ")") continue;
+        if (j && statement[j - 1] != "=" && !(j == 1 && statement.front() == "return")) continue;
+        ++calls;
+        const auto& wanted = expected.displacement ? member : expected.stride ? element : base;
+        argument = Join(statement.subspan(j + 4, statement.size() - j - 5));
+        if (!wanted.empty())
+          consumed = expected.callee_stride ? argument == wanted + "," + index ||
+                                             argument == wanted + ",u32(" + index + ")"
+                                           : argument == wanted;
+      }
+    }
+    consumed &= reloads_valid && calls == 1 && members == unsigned(expected.displacement != 0) &&
+                elements == unsigned(expected.stride != 0);
+  }
+};
+}  // namespace quality

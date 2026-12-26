@@ -115,8 +115,9 @@ void Check(const Example& example, const artifact::Source& source) {
   Require(source.address_arguments == example.arguments, example.symbol + ": wrong address arguments");
   if (example.symbol == "scaled_field") {
     Require(source.text.find("AddressArray<16> array1{address1}") != string::npos &&
-                source.text.find("array1[index2]") < source.text.find("value2 + 8ull") &&
-                source.text.find("value2 + 8ull") != string::npos &&
+                source.text.find("element2_address = array1[index2]") <
+                    source.text.find("member_8_address3 = element2_address + 8ull") &&
+                source.text.find("member_8_address3 = element2_address + 8ull") != string::npos &&
                 source.stateful.ParameterBits(2) == 32, "missing word subscript\n" + source.text);
   } else if (example.symbol == "word_field") {
     Require(source.text.find("AddressArray<32> array1{address1}") != string::npos &&

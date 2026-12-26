@@ -754,9 +754,14 @@ string StackName(std::int64_t offset) {
 string LocalName(const native::StructuredFunction& function, std::size_t name,
                  const native::FrameAccess* access = nullptr) {
   const auto& plan = function.layout;
-  if (!plan.frame.accesses.empty() && name && name <= plan.scalars.bindings.size()) {
+  if (name && name <= plan.scalars.bindings.size()) {
     const auto& binding = plan.scalars.bindings[name - 1];
-    if ((binding.local || binding.initialize) && function.graph[name - 1].operation->op == Op::kLoad) {
+    if (binding.member_address)
+      return "member_" + to_string(function.graph[name - 1].operation->value) +
+             "_address" + to_string(name);
+    if (binding.element_address) return "element" + to_string(name) + "_address";
+    if (!plan.frame.accesses.empty() && (binding.local || binding.initialize) &&
+        function.graph[name - 1].operation->op == Op::kLoad) {
       if (!access) access = plan.frame.At(name - 1);
       if (access) return StackName(access->range.begin) + "_value" + to_string(name);
     }
@@ -1225,8 +1230,13 @@ string Subscript(const native::ControlLayout& plan, unsigned input, const artifa
   return Subscript(input, term, word ? InputIndex(term.input) : IndexExpression(term));
 }
 
+string ArrayType(std::uint64_t stride) {
+  return "abcd::native::AddressArray<" + to_string(stride) +
+         (stride > INT64_MAX ? "ull>" : ">");
+}
+
 string DeclareArray(unsigned base, std::uint64_t stride) {
-  return "  const abcd::native::AddressArray<" + to_string(stride) + "> array" +
+  return "  const " + ArrayType(stride) + " array" +
          to_string(base) + "{" + InputAddress(base) + "};\n";
 }
 
@@ -1690,15 +1700,20 @@ const artifact::ParameterLayout* ElementProjection(const native::StructuredFunct
         move.right != term.input || entry.Aliases(move.right) ||
         !entry.Reads(definition - 1, move.right)) return nullptr;
   } else if (term.input != op.right || term.width != (extension.width ? extension.width : 64) ||
-             term.sign != extension.sign) {
+             (term.width < 64 && term.sign != extension.sign)) {
     return nullptr;
   }
   return &*shape;
 }
 
+struct ArgumentArrays {
+  std::uint32_t entries = 0;
+  bool local = false;
+};
+
 string Assignment(const Operation& o, const native::StructuredFunction& function,
                   std::size_t index, std::uint32_t pending = 0, FoldedExpression* folded = nullptr,
-                  bool expression_only = false, std::uint32_t* argument_arrays = nullptr) {
+                  bool expression_only = false, ArgumentArrays* argument_arrays = nullptr) {
   const auto& bindings = function.layout.scalars.bindings;
   const auto& scalar = function.layout.scalars.BodyInterface();
   auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
@@ -1778,21 +1793,31 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   // Express a proven subscript in bytes. Keep unsigned 64-bit arithmetic,
   // including the encoded extension, before applying the scale.
   const bool scaled = (o.op == Op::kAdd || o.op == Op::kSub) && o.bits == 64 && !commute &&
-                      !o.immediate && o.distance && o.distance < 64 && o.right < 32 &&
+                      !o.immediate && (o.distance || binding.element_address) &&
+                      o.distance < 64 && o.right < 32 &&
                       (o.right_extension.width || o.shift == native::Shift::kLeft);
   const bool entry_index = scaled && !binding.right && (entry.roles.indices & (1u << o.right)) &&
                            entry.Reads(index, o.right);
   if (scaled && (entry_index || binding.right) && argument_arrays && !binding.left &&
       !function.layout.parameter_layouts.empty())
     element = ElementProjection(function, o, index, binding.right);
+  const bool local_element = !element && scaled && binding.element_address && argument_arrays &&
+                             !o.flags && !o.left_stack && !o.right_stack &&
+                             !o.left_extension.width;
   if (element) {
     if (element->through_call) {
-      *argument_arrays |= 1u << element->base;
+      argument_arrays->entries |= 1u << element->base;
       right = binding.right ? Subscript(element->base, element->index, std::move(right))
                             : Subscript(function.layout, element->base, element->index);
     } else {
       right = ElementAddress(element->base);
     }
+  } else if (local_element) {
+    // Preserve the actual loads and extensions. The temporary view performs
+    // only the scale and addition, without taking another entry snapshot.
+    argument_arrays->local = true;
+    if (o.op == Op::kSub) right = "0ull - (" + right + ")";
+    right = ArrayType(std::uint64_t{1} << o.distance) + "{" + left + "}[" + right + "]";
   } else if (entry_index) {
     right += " * " + Constant(std::uint64_t{1} << o.distance, 64);
   } else if (o.right_extension.width && o.distance) {
@@ -1821,7 +1846,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                                : string{};
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
-  auto value = element ? std::move(right)
+  auto value = element || local_element ? std::move(right)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
                    ? Adjusted("s.sp", o.displacement)
                    : Expression(o, o.flags ? string(left) : std::move(left), right, accumulator);
@@ -1835,8 +1860,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     return "value" + to_string(binding.destination) + " = " +
            (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if (binding.local || binding.initialize)
-    return string(o.bits == 32 ? "const u32 " : "const u64 ") + "value" +
-           to_string(index + 1) + " = " + value + ";";
+    return string(o.bits == 32 ? "const u32 " : "const u64 ") +
+           LocalName(function, index + 1) + " = " + value + ";";
   if (pending && (pending & (std::uint32_t{1} << o.dst))) {
     const auto& plan = function.layout.scalars;
     const bool wide = o.dst == scalar.result_register ? plan.result_storage_bits == 64
@@ -2050,7 +2075,8 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
 }  // namespace
 
 void DefineFunction(Source& source, std::size_t index) {
-  const string prelude = source.address_arrays ? "#include \"abcd/native/address_array.h\"\n" : "";
+  const string prelude = source.address_arrays || source.uses_local_address_array
+                             ? "#include \"abcd/native/address_array.h\"\n" : "";
   const auto& scalar = source.extra_outputs ? source.computation : source.scalar;
   const auto suffix = to_string(index);
   const auto adapter = "void function_" + suffix + "(RegisterState& s) {\n";
@@ -2078,7 +2104,7 @@ void DefineFunction(Source& source, std::size_t index) {
   string prologue;
   auto [declaration, expression] =
       ScalarFunction(scalar, index, nullptr, source.extra_outputs, nullptr, 0, &prologue);
-  source.text = "// Observed integer inputs and result, unsigned bit patterns.\n" +
+  source.text = prelude + "// Observed integer inputs and result, unsigned bit patterns.\n" +
                 declaration + " {\n" + prologue + source.text + "}\n" + adapter + "  " +
                 Reg(scalar.result_register, 64) + " = " + expression + ";\n}\n";
 }
@@ -2116,8 +2142,8 @@ native::Result Render(const native::StructuredFunction& function) {
   const auto& selection = plan.scalars.selection;
   auto declare_value = [&](std::uint32_t name, std::size_t indent) {
     body.append(indent, ' ');
-    body += LocalWidth(function, name) == 32 ? "const u32 value" : "const u64 value";
-    body += to_string(name) + " = ";
+    body += LocalWidth(function, name) == 32 ? "const u32 " : "const u64 ";
+    body += LocalName(function, name) + " = ";
   };
   auto expression = [&](std::size_t first, std::size_t end, unsigned indent,
                         std::uint32_t inputs = 0) {
@@ -2289,7 +2315,7 @@ native::Result Render(const native::StructuredFunction& function) {
   }
   DeclareAddressViews(body, plan);
   const auto prologue = body.size();
-  std::uint32_t argument_arrays = 0;
+  ArgumentArrays argument_arrays;
   if (linear_read) {
     // Emit after shared field addresses are declared. Even coincident
     // offsets are separate reads and have separate fault points.
@@ -2358,7 +2384,9 @@ native::Result Render(const native::StructuredFunction& function) {
            ");\n"
            "    s.x0 = unwind.object;\n    s.x1 = unwind.selector;\n");
       indent += 2;
-      emit(std::get<Source>(nested).text);
+      const auto& cleanup = std::get<Source>(nested);
+      argument_arrays.local |= cleanup.uses_local_address_array;
+      emit(cleanup.text);
       indent -= 2;
       emit("  };\n");
     }
@@ -2370,16 +2398,17 @@ native::Result Render(const native::StructuredFunction& function) {
   for (std::size_t i = 0;; ++i) {
     while (i == end) {
       if (range == plan.ranges.size()) {
-        if (argument_arrays) {
+        if (argument_arrays.entries) {
           string declarations;
           for (const auto& shape : plan.parameter_layouts)
-            if (argument_arrays & (1u << shape.base))
+            if (argument_arrays.entries & (1u << shape.base))
               declarations += DeclareArray(shape.base, shape.index.Stride());
           body.insert(prologue, declarations);
         }
         Source source{std::move(body), count, cleanups ? cleanups->edges.size() : 0,
                       plan.scalars.interface_facts};
-        source.address_arrays = argument_arrays;
+        source.address_arrays = argument_arrays.entries;
+        source.uses_local_address_array = argument_arrays.local;
         source.computation = plan.scalars.computation;
         source.extra_outputs = plan.scalars.extra_outputs;
         return source;
@@ -3070,11 +3099,11 @@ native::Result Render(const native::StructuredFunction& function) {
         !(structured_read && plan.load_result == o.dst)) {
       const auto destination = plan.scalars.bindings[i].destination;
       const auto output = plan.stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
-      emit("  " + output + " = value" + to_string(destination ? destination : i + 1) + ";\n");
+      emit("  " + output + " = " + LocalName(function, destination ? destination : i + 1) + ";\n");
     }
     if (plan.scalars.extra_outputs && !plan.scalars.bindings.empty() &&
         plan.scalars.bindings[i].publish) {
-      const auto value = "value" + to_string(i + 1);
+      const auto value = LocalName(function, i + 1);
       if (o.dst == plan.scalars.computation.result_register)
         return_statement = "return " + value + ";\n";
       else

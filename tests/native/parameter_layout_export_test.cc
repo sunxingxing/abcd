@@ -33,6 +33,7 @@ constexpr Example examples[] = {
     {"offset_argument", "add x3,x0,#8\nb single_read"},
     {"negative_argument", "sub x3,x1,#8\nb single_read"},
     {"single_read", "ldr w0,[x3,#12]\nret"},
+    {"write_tail", "b single_write"},
     {"single_write", "strh w1,[x2,#6]\nret"},
     // Visit X4 first. Layout order follows the base, independent of instruction order.
     {"two_bases", "ldr w5,[x4,#4]\nldr w6,[x4]\nstr w1,[x3,#8]\n"
@@ -43,6 +44,9 @@ constexpr Example examples[] = {
     {"two_indices", "add x0,x0,x3,lsl #4\nb scaled"},
     {"unknown_base", "cbz x2,1f\nmov x0,x1\n1: b inner"},
     {"conflict", "ldr w1,[x0]\nldr x0,[x0]\nret"},
+    // Argument zero violates the stride constraint. Argument one still
+    // indexes the original argument list, not the surviving step list.
+    {"selective", "cbz x4,1f\nadd x0,x1,x2,lsl #3\nb inner\n1: add x3,x5,#8\nb single_read"},
     {"arithmetic", "add x0,x0,x1\nret"},
 };
 
@@ -77,9 +81,33 @@ void CheckExport(const string& cli) {
   Require(report.at("written") == std::size(examples) && entries.size() == std::size(examples),
           report.dump());
   std::map<string, Json> rows;
+  std::map<string, std::size_t> targets;
   for (auto& row : entries) {
     const auto name = row.at("symbol").get<string>();
+    Require(row.at("id") == "function_" + std::to_string(targets.size()), row.dump());
+    targets.emplace(name, targets.size());
     Require(row.contains("source") && rows.emplace(name, std::move(row)).second, name);
+  }
+
+  auto step = [&](const char* caller, std::size_t index, const char* callee,
+                  unsigned offset, unsigned argument) {
+    const auto& row = rows.at(caller);
+    const auto& address = row.at("address_arguments").at(index);
+    const auto expected = Json::array({{{"argument_index", index}, {"target", targets.at(callee)}}});
+    Require(row.at("address_steps") == expected && address.at("offset") == offset &&
+                address.at("argument_register") == argument, row.dump());
+  };
+  step("outer", 0, "middle", 4, 0);
+  step("middle", 0, "inner", 4, 0);
+  step("offset_argument", 0, "single_read", 4, 3);
+  step("negative_argument", 0, "single_read", 4, 3);
+  step("write_tail", 0, "single_write", 0, 2);
+  step("scaled", 0, "inner", 4, 0);
+  step("selective", 1, "single_read", 16, 3);
+  for (const auto* name : {"inner", "single_read", "single_write", "two_bases", "arithmetic",
+                           "unknown_base", "conflict", "two_indices", "crosses_element"}) {
+    const auto& row = rows.at(name);
+    Require(!row.contains("address_steps"), row.dump());
   }
 
   auto check = [&](const char* name, const Json& expected) {
@@ -96,8 +124,10 @@ void CheckExport(const string& cli) {
   const auto word = Json::array({Member(12, 32, true, false)});
   check("single_read", Json::array({Layout(3, 0, false, word)}));
   check("offset_argument", Json::array({Layout(0, 8, true, word)}));
+  check("selective", Json::array({Layout(5, 8, true, word)}));
   check("negative_argument", Json::array({Layout(1, -8, true, word)}));
   const auto half = Json::array({Member(6, 16, false, true)});
+  check("write_tail", Json::array({Layout(2, 0, true, half)}));
   check("single_write", Json::array({Layout(2, 0, false, half)}));
   const auto mixed = Json::array({Member(0, 64, true, false), Member(8, 32, true, true)});
   const auto words = Json::array({Member(0, 32, true, false), Member(4, 32, true, false)});

@@ -119,6 +119,13 @@ struct AddressArgument {
   bool read, write, indexed;
   bool operator==(const AddressArgument&) const = default;
 };
+// One verified hop toward a parameter layout. The argument index refers
+// to this Source, the target to the same artifact's function directory.
+// The target slot and the *local* offset are in the referenced argument.
+struct AddressStep {
+  std::size_t argument_index, target;
+  bool operator==(const AddressStep&) const = default;
+};
 // Observations inside a subobject, relative to its anchor. No object size,
 // access count, alias or host pointer semantics can be inferred from these.
 struct AddressMember {
@@ -219,6 +226,10 @@ struct Source {
   // Callee uses projected back to this function's entry slots. Do not
   // conflate these observations with instructions in this function.
   std::vector<IntegerParameterUse> forwarded_integer_uses{};
+  std::vector<AddressStep> address_steps{};
+  // An array view built at the instruction from live local values does
+  // not imply a named array at the function's entry.
+  bool uses_local_address_array = false;
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.
