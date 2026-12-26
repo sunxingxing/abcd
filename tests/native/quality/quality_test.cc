@@ -113,7 +113,8 @@ std::vector<Trial> Inputs(const Catalog& catalog, const Units& units) {
       Trial trial;
       trial.symbol = example.symbol;
       trial.pointer = example.inputs.front() == Type::kPointer;
-      const bool array = std::ranges::any_of(example.accesses, &Access::stride);
+      const bool array = std::ranges::any_of(example.accesses, &Access::stride) ||
+                         (example.read_argument && example.read_argument->stride);
       const std::uint64_t second = array ? i % 4 : words[(i + 3) % std::size(words)];
       trial.arguments = {trial.pointer ? 0 : words[i], second, words[std::size(words) - 1 - i]};
       for (unsigned j = 0; j < trial.memory.size(); ++j)
@@ -280,7 +281,7 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 1;
+  report["schema"] = 2;
   report["abi"] = "AAPCS64";
   report["unassessable"] = {
     {"source_local_identity", "No value-to-declaration mapping after optimization. Counts only."},
@@ -297,11 +298,13 @@ int Main(int argc, char** argv) {
   Write(output, report.dump(2) + "\n");
   const auto& total = report.at("overall");
   std::cout << total.dump() << '\n';
-  Require(total.at("rows") == 120 && total.at("statuses").value("matched", 0) == 120 &&
-          total.at("metrics").at("matching_trials").at("matched") == 960,
+  Require(total.at("rows") == 150 && total.at("statuses").value("matched", 0) == 150 &&
+          total.at("metrics").at("matching_trials").at("matched") == 1200 &&
+          total.at("metrics").at("address_arguments").at("total") == 30,
           "incomplete corpus or behavior differs, inspect the quality report");
   for (const auto& row : report.at("functions")) {
-    for (const auto* key : {"abi_signature", "field_accesses", "indexed_accesses", "address_directions"}) {
+    for (const auto* key : {"abi_signature", "field_accesses", "indexed_accesses", "address_directions",
+                            "address_arguments"}) {
       const auto& score = row.at("metrics").at(key);
       Require(score.at("matched") == score.at("total"),
               row.at("symbol").get<string>() + " lost " + key + " at " +

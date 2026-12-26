@@ -189,7 +189,14 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             ScalarConvention convention,
                             const ControlLayout* layout = nullptr);
 
-struct AddressCall {
+// A call through register state may also have a memory parameter. Keep its
+// normal return in the same entry as the address demand, without granting
+// permission to substitute a typed reader for an arbitrary state adapter.
+struct StateReturn {
+  std::uint16_t inputs = 0;
+  std::uint8_t result_register = 0, bits = 0;
+};
+struct StateCall {
   std::size_t site;
   artifact::AddressInputs inputs;
   std::optional<unsigned> load_result{};
@@ -210,6 +217,7 @@ struct AddressCall {
   // Initial destination only. This calling interface never certifies how
   // many accesses occur or preserves any other register across the call.
   std::optional<unsigned> load_destination{};
+  StateReturn normal{};
 
   artifact::MemoryParameters Parameters() const {
     return {static_cast<std::uint8_t>(std::countr_zero(inputs.Registers())),
@@ -217,7 +225,7 @@ struct AddressCall {
   }
 
   bool ValidSignature(const RegisterRoles& roles, ScalarConvention convention) const {
-    if (wide_inputs & ~scalar_inputs) return false;
+    if (normal.bits || (wide_inputs & ~scalar_inputs)) return false;
     if (load_result) {
       const auto loaded = load_destination.value_or(*load_result);
       if (store_bits || store_input || store_output || inputs.writes || frame_store ||
@@ -310,6 +318,7 @@ struct LocalSelection {
 // proven to read the entry version may use a parameter in the body.
 struct StatefulPlan {
   artifact::ScalarInterface signature{};
+  artifact::ParameterRoles roles{};
   std::vector<std::uint32_t> entry_reads;
   std::uint32_t references = 0;
   std::optional<std::size_t> deferred_result;
@@ -333,7 +342,7 @@ struct ControlLayout {
   FramePlan frame;
   // Only proven calls, ordered by instruction identity, not emission order.
   std::vector<ScalarCall> scalar_calls;
-  std::span<const AddressCall> address_calls{};
+  std::span<const StateCall> state_calls{};
   std::optional<unsigned> load_result{};
   artifact::MemoryParameters memory_parameters{};
   // Physical source, including the target zero register when applicable.

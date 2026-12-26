@@ -22,6 +22,10 @@ struct FlowStorage {
   std::uint32_t stack_indices = 0;
   std::uint32_t link_modifiers = 0;
   std::uint32_t address_bases = 0, address_definitions = 0;
+  // A successful pre/post-index access can define a later argument. This
+  // demand alone must not force full register analysis of ordinary leaves.
+  std::uint32_t address_writebacks = 0;
+  std::uint32_t ArgumentDefinitions() const { return address_definitions | address_writebacks; }
   bool derives_stack = false;
   bool unwind_frame = false;
   bool TrackBases() const {
@@ -42,7 +46,7 @@ struct FlowStorage {
 struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
-    kFrameArgument, kStoredInput
+    kFrameArgument, kStoredInput, kDerivedArgument
   };
   struct Read {
     std::size_t instruction;
@@ -52,6 +56,14 @@ struct RegisterFacts {
   };
   std::vector<Read> reads;
   std::vector<AddressUse> address_uses;
+  // Only nonidentity arguments need an expression. kDerivedArgument reads
+  // index this table. Identity and frame proofs remain separate contracts.
+  struct ArgumentExpression {
+    unsigned base;
+    std::int64_t displacement;
+    artifact::AddressIndex index;
+  };
+  std::vector<ArgumentExpression> derived_arguments;
   std::optional<std::uint64_t> At(std::size_t instruction,
                                   Purpose purpose, unsigned argument = 0) const;
 };
@@ -68,18 +80,10 @@ struct Flow : FlowStorage<std::vector<Point>> {
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            ScalarConvention convention,
                            std::span<const ScalarCall> tails = {},
-                           std::span<const AddressCall> memory_calls = {},
+                           std::span<const StateCall> state_calls = {},
                            const ControlLayout* layout = nullptr);
-// A normal return through the original state adapter. Does not authorize
-// scalar substitution or imply preservation of any caller-saved register.
-struct StatefulCall {
-  std::size_t site;
-  std::uint32_t inputs;
-  unsigned result_register, result_bits;
-};
 StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout,
-                                   const RegisterRoles& roles, ScalarConvention convention,
-                                   std::span<const StatefulCall> stateful_calls);
+                                   const RegisterRoles& roles, ScalarConvention convention);
 struct CallDomain {
   std::uint64_t start;
   bool fixed;
@@ -184,8 +188,7 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
 struct CallEffects {
   bool entry_region = false;
   std::vector<ScalarCall> scalar_calls;
-  std::vector<StatefulCall> stateful_calls;
-  std::vector<AddressCall> address_calls;
+  std::vector<StateCall> state_calls;
   bool private_writes = true;
   bool has_return_path = false;
   bool no_abrupt = true;
@@ -199,19 +202,22 @@ struct CallEffects {
     return it != frames->end() && it->second;
   }
 };
+std::vector<artifact::AddressArgument> ProjectAddressArguments(
+    const Flow& flow, const RegisterFacts& facts, std::uint32_t inputs,
+    const ControlLayout& layout, artifact::ParameterRoles& roles);
 template <class Policy>
 Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!target.roles.Valid())
     return Failure{0, "invalid_register_roles",
                    artifact::Stage::kCallingConvention};
-  auto& calls = effects.address_calls;
-  if (calls.size() > 1) std::ranges::sort(calls, {}, &AddressCall::site);
+  auto& calls = effects.state_calls;
+  if (calls.size() > 1) std::ranges::sort(calls, {}, &StateCall::site);
   std::uint32_t forwarded = 0;
   if (!effects.cleanup)
     for (const auto& call : calls) forwarded |= call.inputs.Registers() & Policy::scalar.inputs;
   // Unmodified arguments need only the ABI transfer. Ask the existing
   // register solver for origins if an address argument can be redefined.
-  const auto copies = forwarded & flow.address_definitions;
+  const auto copies = forwarded & flow.ArgumentDefinitions();
   const auto local = (flow.NeedsRegisterFacts() || copies) && !flow.sealed_reads
                          ? ProveRegisterReads(flow, target.roles, {}, copies)
                          : RegisterFacts{};
@@ -253,9 +259,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     environment_access |= op.UnknownStorageEffect();
     // Observe before ABI transfer clears caller-saved registers. A replay
     // after a join can revoke provenance at this site, not at other sites.
-    AddressCall* writer = nullptr;
+    StateCall* writer = nullptr;
     if (!calls.empty() && op.PlainDirectCall()) {
-      auto call = std::ranges::lower_bound(calls, i, {}, &AddressCall::site);
+      auto call = std::ranges::lower_bound(calls, i, {}, &StateCall::site);
       if (call != calls.end() && call->site == i) {
         call->retained = (call->observed ? call->retained : forwarded) & state.entry_inputs;
         call->observed = true;
@@ -424,7 +430,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   // Every register and memory write remains observable at a region exit.
   std::size_t transfer_site = 0;
   if (!effects.entry_region && !effects.cleanup) {
-    layout.address_calls = calls;
+    layout.state_calls = calls;
     const bool linear = layout.points.empty() && flow.calls.empty();
     if (linear)
       layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar, &layout);
@@ -459,7 +465,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       // Local bindings can survive even when the whole function cannot
       // publish a scalar interface. Always seal on the execution graph.
       layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar,
-                                       layout.scalar_calls, layout.address_calls, &layout);
+                                       layout.scalar_calls, layout.state_calls, &layout);
       PlanLocalDeclarations(layout, flow.graph, target.roles);
     }
     // An ordered read prefix or a final store can name arguments without
@@ -515,10 +521,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   }
   if (!effects.entry_region && !effects.cleanup && !layout.load_result && !layout.store_operand &&
       !layout.scalars.BodyInterface().result_bits) {
-    if (effects.stateful_calls.size() > 1)
-      std::ranges::sort(effects.stateful_calls, {}, &StatefulCall::site);
-    layout.stateful = PlanStatefulInterface(flow, layout, target.roles, Policy::scalar,
-                                           effects.stateful_calls);
+    layout.stateful = PlanStatefulInterface(flow, layout, target.roles, Policy::scalar);
   }
   std::size_t instructions = flow.instructions;
   if (effects.cleanup) {
@@ -533,11 +536,17 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       instructions += path.instructions;
     }
   }
+  auto& roles = layout.stateful.roles;
+  roles = {layout.addresses.Registers(), layout.index_inputs};
+  std::vector<artifact::AddressArgument> arguments;
+  if (forwarded && !effects.entry_region)
+    arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles);
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {
     source->frame_slots = std::move(layout.frame.slots);
     source->stateful = layout.stateful.signature;
+    source->stateful_roles = roles;
     source->stateful_references = layout.stateful.references;
     source->adapter_commits_result = layout.stateful.deferred_result.has_value();
     source->addresses = layout.addresses;
@@ -560,24 +569,14 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           source->store_input = layout.store_operand;
       }
     }
-    if (copies) {
-      // Both lists follow instruction order. A sealed indirect-call solve
-      // can precede callee discovery, so apply the actual demand here.
-      auto call = calls.begin();
-      for (const auto& read : reads.reads) {
-        if (read.purpose != RegisterFacts::Purpose::kForwardedAddress) continue;
-        while (call != calls.end() && call->site < read.instruction) ++call;
-        if (call == calls.end()) break;
-        if (call->site != read.instruction) continue;
-        const auto from = std::uint32_t{1} << read.argument;
-        const auto to = Policy::scalar.inputs & (std::uint32_t{1} << read.value);
-        if (call->inputs.reads & from) source->forwarded_addresses.reads |= to;
-        if (call->inputs.writes & from) source->forwarded_addresses.writes |= to;
-        if (call->inputs.indexed & from) source->forwarded_addresses.indexed |= to;
-      }
+    source->address_arguments = std::move(arguments);
+    for (const auto& argument : source->address_arguments) {
+      if (argument.displacement || argument.index.width) continue;
+      const auto bit = std::uint32_t{1} << argument.base;
+      if (argument.read) source->forwarded_addresses.reads |= bit;
+      if (argument.write) source->forwarded_addresses.writes |= bit;
+      if (argument.indexed) source->forwarded_addresses.indexed |= bit;
     }
-    for (const auto& call : calls)
-      source->forwarded_addresses.Include(call.inputs, call.retained);
     source->address_fields = std::move(layout.address_fields);
     source->indexed_accesses = std::move(layout.indexed_accesses);
   }
@@ -839,8 +838,25 @@ class CallIndex {
         }
         return result;
       }
-      if ((status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt) &&
-          (addresses.Registers() & UINT8_MAX) && !source.extra_outputs && !source.scalar.result_bits) {
+      const bool local = status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt;
+      const auto& body = source.stateful;
+      if (local && !source.load_result && !source.extra_outputs && !source.scalar.result_bits &&
+          body.inputs && body.inputs <= UINT16_MAX && body.result_register < 32 &&
+          (body.result_bits == 32 || body.result_bits == 64) &&
+          !(addresses.Registers() & ~(body.inputs & UINT8_MAX))) {
+        // The low byte describes the normal result. The remaining three
+        // bytes carry address roles on that same proof revision. This is
+        // not a typed load and never encodes a derived input as identity.
+        Published result(status);
+        result.shape = stateful_shape;
+        result.inputs = static_cast<std::uint16_t>(body.inputs);
+        result.payload = body.result_register | (body.result_bits == 64 ? wide_result : 0) |
+                         (addresses.reads << 8) | (addresses.writes << 16) |
+                         ((addresses.indexed & addresses.Registers()) << 24);
+        return result;
+      }
+      if (local && (addresses.Registers() & UINT8_MAX) && !source.extra_outputs &&
+          !source.scalar.result_bits) {
         Published result(status);
         result.shape = address_shape;
         const auto& params = source.memory_parameters;
@@ -871,16 +887,6 @@ class CallIndex {
           if ((result.inputs >> 8) && params.signed_index && params.index_width == 32)
             result.payload |= signed_index;
         }
-        return result;
-      }
-      const auto& body = source.stateful;
-      if ((status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt) &&
-          !addresses.Registers() && body.inputs && body.inputs <= UINT16_MAX &&
-          body.result_register < 32 && (body.result_bits == 32 || body.result_bits == 64)) {
-        Published result(status);
-        result.shape = stateful_shape;
-        result.inputs = static_cast<std::uint16_t>(body.inputs);
-        result.payload = body.result_register | (body.result_bits == 64 ? wide_result : 0);
         return result;
       }
       const auto outputs = source.extra_outputs;
@@ -915,15 +921,17 @@ class CallIndex {
     void Attach(detail::CallEffects& effects, std::size_t site) const {
       if (shape == stateful_shape &&
           (Status() == Summary::kPrivate || Status() == Summary::kPrivateNoAbrupt)) {
-        effects.stateful_calls.push_back({site, inputs, payload & 31u,
-                                          payload & wide_result ? 64u : 32u});
+        auto& call = effects.state_calls.emplace_back(StateCall{
+            site, {(payload >> 8) & UINT8_MAX, (payload >> 16) & UINT8_MAX, payload >> 24}});
+        call.normal = {inputs, static_cast<std::uint8_t>(payload & 31u),
+                       static_cast<std::uint8_t>(payload & wide_result ? 64 : 32)};
         return;
       }
       const auto store_shape = shape & store_shape_mask;
       if (Status() == Summary::kSingleStore &&
           (store_shape == computed_offset || store_shape == computed_index)) {
         const auto base = 1u << ((state >> status_bits) & 7u);
-        auto& call = effects.address_calls.emplace_back(AddressCall{site, {0, base, 0}});
+        auto& call = effects.state_calls.emplace_back(StateCall{site, {0, base, 0}});
         call.store_output = shape >> 3;
         call.store_bits = 8u << (state >> 6);
         call.scalar_inputs = static_cast<std::uint8_t>(inputs);
@@ -939,8 +947,8 @@ class CallIndex {
         return;
       }
       if (shape == offset_store_shape && Status() == Summary::kSingleStore) {
-        auto& call = effects.address_calls.emplace_back(
-            AddressCall{site, {0, inputs & 0xffu, 0}});
+        auto& call = effects.state_calls.emplace_back(
+            StateCall{site, {0, inputs & 0xffu, 0}});
         if (const auto data = (inputs >> 8) & 63u) call.store_input = data - 1;
         call.store_bits = 8u << (inputs >> 14);
         call.store_displacement = std::bit_cast<std::int32_t>(payload);
@@ -948,7 +956,7 @@ class CallIndex {
       }
       if (shape == address_shape || shape == reader_shape) {
         const auto base = payload & UINT8_MAX;
-        auto& call = effects.address_calls.emplace_back(AddressCall{site, {base}});
+        auto& call = effects.state_calls.emplace_back(StateCall{site, {base}});
         if (shape == reader_shape) {
           call.load_result = (inputs & UINT8_MAX) - 1;
           call.load_destination = (payload >> 26) & 31u;

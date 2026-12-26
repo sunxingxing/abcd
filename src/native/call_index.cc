@@ -63,7 +63,7 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
     return Failure{0, "invalid_register_roles", Stage::kControl};
   // Published call summaries describe the low eight argument slots. Capture
   // possible copies now, before resolving the other callees and their uses.
-  const auto copies = (flow.calls.size() > 1) ? flow.address_definitions & UINT8_MAX : 0u;
+  const auto copies = (flow.calls.size() > 1) ? flow.ArgumentDefinitions() & UINT8_MAX : 0u;
   auto reads = ProveRegisterReads(flow, roles, domain, copies);
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
@@ -563,6 +563,7 @@ Result CallIndex::Recover(std::size_t index) const {
       frame.flow.derives_stack = sparse.derives_stack;
       frame.flow.address_bases = sparse.address_bases;
       frame.flow.address_definitions = sparse.address_definitions;
+      frame.flow.address_writebacks = sparse.address_writebacks;
       frame.flow.has_exit = true;
     } else {
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,

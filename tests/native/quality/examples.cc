@@ -134,6 +134,17 @@ Catalog Examples(bool cpp) {
   add("q11", "scalar", "u64 q11(u64 word, u64 salt)",
       "  const u64 rotated = " + rotate + "(word);\n  return rotated + salt;\n",
       {kU64, kU64}, kU64, 1);
+  // Unlike a direct access, these callees own the fault sites. Handing
+  // over a subobject does not prove that the caller read its fields.
+  add("q12", "nested_call", "u64 q12(const struct Window* window)",
+      "  return q06(&window->current) + 1;", {kPointer}, kU64, 0, {}, true);
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0};
+  add("q13", "element_call", "u64 q13(const struct Packet* packets, u32 index)",
+      "  return q06(&packets[index]) ^ 3;", {kPointer, kU32}, kU64, 0);
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 16};
+  add("q14", "member_call", "u64 q14(const struct Packet* packets, u32 index)",
+      "  return q05(&packets[index].total) + 7;", {kPointer, kU32}, kU64, 0);
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 16};
   return catalog;
 }
 }  // namespace quality

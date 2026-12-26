@@ -11,6 +11,59 @@
 #include "discovery.h"
 
 namespace abcd::native {
+// ABI transfer proves untouched slots. The sealed register graph supplies
+// copies and translated values. A prepass for indirect calls may have asked
+// about more operands, so intersect with the actual callee at this site.
+std::vector<artifact::AddressArgument> detail::ProjectAddressArguments(
+    const Flow& flow, const RegisterFacts& facts, std::uint32_t inputs,
+    const ControlLayout& layout, artifact::ParameterRoles& roles) {
+  using Purpose = RegisterFacts::Purpose;
+  std::vector<artifact::AddressArgument> arguments;
+  arguments.reserve(layout.state_calls.size());
+  auto read = facts.reads.begin();
+  const auto end = facts.reads.end();
+  // Within a site, operand reads follow ascending register order. Advance
+  // across both lists once, ignoring frame arguments and unrelated uses.
+  auto origin = [&](std::size_t site, unsigned slot) -> std::optional<RegisterFacts::ArgumentExpression> {
+    for (; read != end && read->instruction <= site; ++read) {
+      if (read->instruction != site || read->argument < slot ||
+          (read->purpose != Purpose::kForwardedAddress && read->purpose != Purpose::kDerivedArgument))
+        continue;
+      if (read->argument > slot) break;
+      if (read->purpose == Purpose::kDerivedArgument)
+        return facts.derived_arguments[read->value];
+      return RegisterFacts::ArgumentExpression{static_cast<unsigned>(read->value), 0, {}};
+    }
+    return {};
+  };
+  auto bit = [](unsigned reg) { return reg < 32 ? std::uint32_t{1} << reg : 0u; };
+  for (const auto& call : layout.state_calls) {
+    if (!call.observed) continue;
+    const auto& point = flow.graph[call.site];
+    if (!point.operation || !point.operation->PlainDirectCall()) continue;
+    if (call.index_width && layout.stateful.Reads(call.site, call.index_input))
+      roles.indices |= bit(call.index_input);
+    for (auto mask = call.inputs.Registers() & inputs; mask; mask &= mask - 1) {
+      const auto slot = static_cast<unsigned>(std::countr_zero(mask));
+      const auto from = bit(slot);
+      RegisterFacts::ArgumentExpression expression{slot, 0, {}};
+      if (!(call.retained & from)) {
+        const auto value = origin(call.site, slot);
+        if (!value) continue;
+        expression = *value;
+      }
+      const auto& [base, displacement, index] = expression;
+      if (!(inputs & bit(base)) || (index.width && !(inputs & bit(index.input)))) continue;
+      arguments.push_back({point.Word(call.site) * 4, slot, base, displacement, index,
+                           bool(call.inputs.reads & from), bool(call.inputs.writes & from),
+                           bool(call.inputs.indexed & from)});
+      roles.addresses |= bit(base);
+      if (index.width) roles.indices |= bit(index.input);
+    }
+  }
+  return arguments;
+}
+
 Decoded DecodeWord(artifact::Bytes code, std::size_t at, const Decoder& decode) {
   if (at > code.size() || code.size() - at < 4)
     return Failure{at, "instruction_extent", artifact::Stage::kControl};
@@ -284,6 +337,9 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
     if (o.memory.mode == AddressMode::kRegisterOffset && o.ReadsAddressBase() &&
         o.left < 32)
       flow.address_definitions |= std::uint32_t{1} << o.left;
+    if (o.memory.Writeback() && !o.memory.stack && !o.memory.Indexed() &&
+        !o.memory.Authenticated() && o.left < 32)
+      flow.address_writebacks |= std::uint32_t{1} << o.left;
     if (o.op == Op::kBranch && o.register_target) {
       if (std::holds_alternative<std::monostate>(base))
         return Failure{at, "unproven_register_target",

@@ -1743,11 +1743,12 @@ void CompareForwardedRead(const ForwardedReadCase& test, const char* cli, const 
   auto source = [&](unsigned i) { return Read(fs::path("out") / entries[i].at("source").get<string>()); };
   const auto outer = source(0), wrapper = source(1), leaf = source(2);
   const string type = test.result_bits == 32 ? "u32 " : "u64 ";
-  string parameter, argument, forwarded, types;
+  string parameter, argument, forwarded, caller_arguments, types;
   auto append = [&](const string& kind, const string& name, const string& reg) {
     parameter += ", const " + kind + " " + name;
     argument += ", " + (kind == "u64" ? reg : kind + "(" + reg + ")");
     forwarded += ", " + name;
+    caller_arguments += ", " + (kind == "std::int32_t" ? kind + "(" + name + ")" : name);
     types += ", " + kind;
   };
   if (indexed) {
@@ -1780,7 +1781,7 @@ void CompareForwardedRead(const ForwardedReadCase& test, const char* cli, const 
   Require(wrapper.find(type + "read_1" + signature) < wrapper.find(forward) &&
           wrapper.find(forward) != string::npos && wrapper.find("s.x30 = ") == string::npos &&
           wrapper.find("s.x0 = read_1(s, s.x3" + argument + ");") != string::npos, wrapper);
-  const auto call = outer.find("s.x0 = read_1(s, s.x3" + argument + ");");
+  const auto call = outer.find("s.x0 = read_1(s, address3" + caller_arguments + ");");
   Require(outer.find("s.x30 = ") < call && call < outer.rfind("s.x30 = ") &&
           outer.rfind("s.x30 = ") != string::npos, outer);
 

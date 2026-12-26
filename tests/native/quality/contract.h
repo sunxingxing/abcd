@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -27,6 +28,13 @@ struct Access {
   unsigned stride = 0;  // Nonzero for a positive dynamic index in slot 1
   bool write = false;
 };
+// Expected argument of a single read-only callee. A stride denotes the
+// zero-extended word index in slot 1, as for local array accesses.
+struct ReadArgument {
+  unsigned slot, base;
+  std::int64_t displacement;
+  unsigned stride;
+};
 struct Example {
   string symbol, category, source;
   std::vector<Type> inputs;
@@ -34,6 +42,7 @@ struct Example {
   unsigned source_locals = 0;
   std::vector<Access> accesses{};
   bool nested = false;
+  std::optional<ReadArgument> read_argument{};
 };
 struct Catalog {
   string preamble;

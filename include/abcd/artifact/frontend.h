@@ -107,6 +107,22 @@ struct IndexedAccess {
   unsigned base, element_bits;
   AddressIndex index;
 };
+// The value passed to a callee, relative to this function's entry. The
+// displacement and dynamic term describe the argument, not a dereference.
+// The callee may index the argument again or read several different fields.
+struct AddressArgument {
+  std::size_t offset;  // Call site in bytes.
+  unsigned argument, base;
+  std::int64_t displacement;
+  AddressIndex index{};
+  bool read, write, indexed;
+  bool operator==(const AddressArgument&) const = default;
+};
+// Names of entry operands in the emitted interface, independent of the
+// proof that allows a particular memory operation to use one of them.
+struct ParameterRoles {
+  std::uint32_t addresses = 0, indices = 0;
+};
 struct Source {
   std::string text;
   std::size_t instructions;
@@ -151,6 +167,8 @@ struct Source {
   std::uint32_t stateful_references = 0;
   // Only a terminal, unobservable write can move to the state adapter.
   bool adapter_commits_result = false;
+  std::vector<AddressArgument> address_arguments{};
+  ParameterRoles stateful_roles{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.

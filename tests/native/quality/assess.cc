@@ -65,6 +65,11 @@ Signature Interface(const Source& source) {
   Signature signature;
   signature.addresses = source.addresses;
   signature.addresses.Include(source.forwarded_addresses, UINT32_MAX);
+  for (const auto& arg : source.address_arguments) {
+    if (arg.base >= 32) continue;
+    if (arg.read) signature.addresses.reads |= 1u << arg.base;
+    if (arg.write) signature.addresses.writes |= 1u << arg.base;
+  }
   if (source.load_result || source.store_bits) {
     const auto& memory = source.memory_parameters;
     signature.kind = source.store_bits ? "writer" : "reader";
@@ -234,6 +239,27 @@ void AssessAccesses(Json& report, const Example& example, const Source& source,
   metrics["array_indices"] = array_indices.Report();
   metrics["array_strides"] = array_strides.Report();
   metrics["indexed_accesses"] = array_accesses.Report();
+  Score arguments;
+  if (example.read_argument) {
+    const auto wanted = *example.read_argument;
+    const auto& actual = source.address_arguments;
+    bool match = false;
+    if (actual.size() == 1) {
+      const auto& arg = actual.front();
+      match = arg.read && !arg.write && !arg.indexed && arg.base == wanted.base &&
+              arg.argument == wanted.slot && arg.displacement == wanted.displacement &&
+              (wanted.stride ? ValidIndex(arg.index) && arg.index.Stride() == wanted.stride
+                             : !arg.index.width);
+      report["argument"] = {{"slot", arg.argument}, {"base", arg.base}, {"offset", arg.displacement},
+                            {"stride", arg.index.Stride()}, {"index_width", arg.index.width},
+                            {"index_slot", arg.index.input}, {"sign_extend", arg.index.sign},
+                            {"subtract", arg.index.Subtract()}, {"call_offset", arg.offset}};
+    }
+    report["expected_argument"] = {{"slot", wanted.slot}, {"base", wanted.base},
+                                   {"offset", wanted.displacement}, {"stride", wanted.stride}};
+    arguments.Observe(match);
+  }
+  metrics["address_arguments"] = arguments.Report();
   report["accesses"] = std::move(details);
 }
 
@@ -360,6 +386,17 @@ void CheckScoring() {
   term.sign = false;
   term.coefficient = 0ull - 16;
   Require(!matched("indexed_accesses"), "negative stride credited");
+  Example caller{"caller", "member_call", "", {Type::kPointer, Type::kU32}, Type::kU64};
+  caller.read_argument = ReadArgument{0, 0, 8, 16};
+  Source call{};
+  call.address_arguments.push_back({12, 0, 0, 8, index, true, false, false});
+  auto argument = [&] { return Assess(caller, call).at("metrics").at("address_arguments").at("matched") == 1; };
+  Require(argument(), "missed valid argument");
+  call.address_arguments.front().index.sign = true;
+  Require(!argument(), "wrong index extension credited");
+  call.address_arguments.front().index = index;
+  call.address_arguments.front().displacement = 0;
+  Require(!argument(), "wrong subobject offset credited");
 
   const Example arguments{"", "", "", {Type::kPointer, Type::kI32, Type::kU64}, Type::kI64};
   Source body{};

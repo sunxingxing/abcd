@@ -3752,7 +3752,7 @@ void TestStackAddressBindings() {
   p[4].operation.emplace(Op::kCall, 64).value = 64;
   p[5].operation.emplace(Op::kReturn, 64);
   constexpr unsigned x3 = 1u << 3;
-  native::AddressCall calls[] = {{4, {x3, 0, 0}, 0}};
+  native::StateCall calls[] = {{4, {x3, 0, 0}, 0}};
   auto joins = [&] {
     return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar, {}, calls);
   };
@@ -3794,7 +3794,7 @@ void TestAddressCallArguments() {
       p[4].operation.emplace(Op::kAdd, 64, 7, 5, 2);
       p[5].operation.emplace(Op::kReturn, 64);
     }
-    std::vector<native::AddressCall> readers{{3, {base, 0, base}, 0}};
+    std::vector<native::StateCall> readers{{3, {base, 0, base}, 0}};
     auto& reader = readers.front();
     reader.observed = true;
     reader.index_input = 2;
@@ -3889,7 +3889,7 @@ void TestAddressCallResult() {
   p[4].operation.emplace(Op::kReturn, 64);
 
   constexpr unsigned x3 = 1u << 3;
-  std::vector<native::AddressCall> reads{{2, {x3, 0, 0}, 0}};
+  std::vector<native::StateCall> reads{{2, {x3, 0, 0}, 0}};
   reads[0].retained = x3;
   reads[0].observed = true;
   auto analyze = [&] {
@@ -8420,7 +8420,7 @@ void TestCallIndex() {
               // BL followed by a restore and RET consumes the helper in state.
               CHECK(!wrapper.load_result);
               if (indexed_load)
-                CHECK(wrapper.text.find("read_2(s, s.x3, s.x4)") != std::string::npos);
+                CHECK(wrapper.text.find("read_2(s, address3, index4)") != std::string::npos);
             } else {
               CHECK(wrapper.load_result == 0 && wrapper.load_bits == 64);
               const auto invocation = indexed_load ? "return read_2(s, address3, index4);"
@@ -8435,8 +8435,11 @@ void TestCallIndex() {
             forwarded(caller, x3, mask);
             CHECK(!caller.load_result);
             if (!tail_first) {
-              const auto invocation = indexed_load ? "s.x0 = read_1(s, s.x3, s.x4);"
-                                                   : "s.x0 = read_1(s, s.x3);";
+              CHECK(caller.stateful.inputs == (indexed_load ? 24u : 8u));
+              CHECK(caller.stateful_roles.addresses == x3);
+              CHECK(caller.stateful_roles.indices == (indexed_load ? 16u : 0u));
+              const auto invocation = indexed_load ? "s.x0 = read_1(s, address3, index4);"
+                                                   : "s.x0 = read_1(s, address3);";
               CHECK(caller.text.find(invocation) != std::string::npos);
             }
           };
@@ -8489,7 +8492,8 @@ void TestCallIndex() {
             CHECK(!caller.load_result);
             CHECK(caller.text.find("u32 read_1(RegisterState&, u64, std::int32_t);") !=
                   std::string::npos);
-            CHECK(caller.text.find("s.x0 = read_1(s, s.x3, std::int32_t(s.x4));") !=
+            CHECK(caller.stateful.ParameterBits(4) == 32);
+            CHECK(caller.text.find("s.x0 = read_1(s, address3, std::int32_t(index4));") !=
                   std::string::npos);
           }
           check_tail(1);
@@ -8539,6 +8543,24 @@ void TestCallIndex() {
       const native::CallIndex index(mixed, native::AddressModel::kFixed, target, solve);
       const auto mask = direct_first ? 1u << 1 : 0u;
       forwarded(std::get<Source>(index.Recover(0)), mask, mask);
+      // The prepass also has to capture a writeback-only definition before
+      // it knows the reader signature. A preceding BLR kills the entry base.
+      auto code = direct_first ? std::to_array(before) : std::to_array(after);
+      constexpr std::uint8_t advance[] = {0x68, 0x84, 0x40, 0xf8};  // LDR X8,[X3],#8
+      std::ranges::copy(advance, code.begin() + (direct_first ? 4 : 12));
+      const Function writebacks[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, Bytes{code}, {}}, mixed[1], mixed[2]};
+      const native::CallIndex adjusted_calls(writebacks, native::AddressModel::kFixed, target, solve);
+      for (unsigned run = 0; run < 2; ++run) {
+        const auto source = std::get<Source>(adjusted_calls.Recover(0));
+        CHECK(!source.forwarded_addresses.Registers());
+        CHECK(source.address_arguments.size() == (direct_first ? 1u : 0u));
+        if (direct_first) {
+          const auto& arg = source.address_arguments.front();
+          CHECK(arg.offset == 8 && arg.base == 3 && arg.argument == 3 && arg.displacement == 8);
+          CHECK(!arg.index.width && arg.read && arg.indexed && !arg.write);
+        }
+      }
     }
 
     // CBZ X0,taken; MOV X3,X1; B join; taken: MOV X3,X1; join: B leaf.
@@ -8586,7 +8608,9 @@ void TestCallIndex() {
     forwarded(caller, x3, 0);
     CHECK(caller.text.find("const u64 value3 = 1ull;\n  s.x3 = value3;\n  "
                            "s.x0 = s.load_le<64>(value3,") != std::string::npos);
-    CHECK(caller.text.find("address3") == std::string::npos);
+    CHECK(caller.text.find("read_1(s, address3)") != std::string::npos);
+    CHECK(caller.text.find("address3") == caller.text.rfind("address3"));
+    CHECK(caller.text.find("load_le<64>(address3") == std::string::npos);
 
     auto store_leaf = [&](std::uint32_t word) {
       const std::uint8_t code[] = {

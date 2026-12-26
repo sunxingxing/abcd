@@ -60,13 +60,26 @@ std::optional<std::size_t> DeferredResult(const Flow& flow, const ControlLayout&
 }  // namespace
 
 StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout,
-                                   const RegisterRoles& roles, ScalarConvention convention,
-                                   std::span<const StatefulCall> stateful_calls) {
+                                   const RegisterRoles& roles, ScalarConvention convention) {
   if (!roles.Valid() || roles.size > 32 || convention.result >= roles.size ||
       convention.result == roles.zero || flow.graph.empty() || flow.has_register_jumps ||
       flow.has_authenticated_calls ||
-      flow.calls.size() != layout.scalar_calls.size() + stateful_calls.size())
+      flow.calls.size() != layout.scalar_calls.size() + layout.state_calls.size())
     return {};
+  // Address observations alone do not describe a callable reader. Check the
+  // sealed summaries once, before replaying any loop or join transfers.
+  for (const auto& call : layout.state_calls) {
+    if (!call.observed || call.site >= flow.graph.size()) return {};
+    if (call.normal.bits) {
+      if (call.normal.result_register != convention.result ||
+          (call.normal.bits != 32 && call.normal.bits != 64) || call.load_result ||
+          call.store_bits || (call.inputs.Registers() & ~call.normal.inputs)) return {};
+    } else if (!call.load_result || call.store_displacement ||
+               !call.ValidSignature(roles, convention)) return {};
+    const auto& op = flow.graph[call.site].operation;
+    if (!op || op->op != Op::kCall || !op->PlainDirectCall() ||
+        layout.scalars.Elided(call.site, *op)) return {};
+  }
   StatefulPlan plan;
   auto& signature = plan.signature;
   signature.result_register = convention.result;
@@ -105,14 +118,25 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
         width = call->scalar.result_bits;
         writes = result | call->extra_outputs | Bit(roles.link);
       } else {
-        const auto body = std::ranges::lower_bound(stateful_calls, site, {}, &StatefulCall::site);
-        // The original call consumes the actual state. Only prepared arguments
-        // have no hidden demand on this function's entry interface.
-        if (body == stateful_calls.end() || body->site != site ||
-            body->result_register != convention.result || (state.incoming & body->inputs))
-          return "unproven_arguments";
-        uses = body->inputs;
-        width = body->result_bits;
+        const auto reader = std::ranges::lower_bound(
+            layout.state_calls, site, {}, &StateCall::site);
+        if (reader == layout.state_calls.end() || reader->site != site) return "opaque_call";
+        if (!reader->normal.bits) {
+          // A prepared base need not be the original entry slot. Consume
+          // the physical operands here and let Versions select entry reads.
+          uses = reader->OperandMask();
+          wide = reader->inputs.reads | reader->wide_inputs;
+          if (reader->index_width == 64) wide |= Bit(reader->index_input);
+          width = reader->load_bits;
+        } else {
+          // The original call consumes the actual state. Only prepared arguments
+          // have no hidden demand on this function's entry interface.
+          uses = reader->normal.inputs;
+          if (state.incoming & uses) return "unproven_arguments";
+          width = reader->normal.bits;
+        }
+        // A reader can publish scratch registers before a later load faults.
+        // Only its normal result and the link are known volatile definitions.
         writes = result | Bit(roles.link);
         clobbers = ~(saved | writes | Bit(roles.zero));
       }

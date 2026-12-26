@@ -3,12 +3,14 @@
 
 #include "quality/contract.h"
 
+#include <algorithm>
 #include <bit>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -154,17 +156,120 @@ constexpr Example examples[] = {
   str x0,[x8]
   ret
 )", true},
+    // Keep both callees after their first caller to exercise cold reader discovery.
+    {"call_word", R"(
+  str x30,[sp,#-16]!
+  bl word_leaf
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"call_index", R"(
+  str x30,[sp,#-16]!
+  bl indexed_leaf
+  eor x0,x0,#1
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"offset_word", R"(
+  str x30,[sp,#-16]!
+  add x0,x0,#8
+  bl word_leaf
+  add x0,x0,#7
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"fixed_index", R"(
+  str x30,[sp,#-16]!
+  mov x1,#7
+  bl indexed_leaf
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"prepared_index", R"(
+  str x30,[sp,#-16]!
+  add w1,w2,#1
+  bl indexed_leaf
+  sub x0,x0,#3
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"word_leaf", R"(
+  ldr w0,[x0]
+  ret
+)", true},
+    {"indexed_leaf", R"(
+  ldr x0,[x0,x1,lsl #3]
+  ret
+)", true},
+    // Both calls pass the same derived address. Only the first also prepares X1.
+    {"prepared_address", R"(
+  str x30,[sp,#-16]!
+  add x0,x0,#8
+  add x1,x1,#7
+  bl address_target
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"unprepared_address", R"(
+  str x30,[sp,#-16]!
+  add x0,x0,#8
+  bl address_target
+  ldr x30,[sp],#16
+  ret
+)", true},
+    // The nested frame makes this a state adapter with observable effects.
+    {"address_target", R"(
+  str x30,[sp,#-16]!
+  ldr x8,[x0]
+  add x0,x8,x1
+  ldr x30,[sp],#16
+  ret
+)", true},
 };
+
+bool AddressCaller(std::string_view symbol) {
+  return symbol == "prepared_address" || symbol == "unprepared_address";
+}
+
+// X8 has no defined value at the call boundary. Check recovery only.
+constexpr Example volatile_read{"volatile_read", R"(
+  str x30,[sp,#-16]!
+  bl word_leaf
+  add x0,x0,x8
+  ldr x30,[sp],#16
+  ret
+)", true};
+
+struct ReaderCall {
+  std::string_view caller, target;
+  unsigned inputs, wide_inputs, result_bits;
+};
+
+constexpr ReaderCall reader_calls[] = {
+    {"call_word", "word_leaf", 1, 1, 32},
+    {"call_index", "indexed_leaf", 3, 3, 64},
+    {"offset_word", "word_leaf", 1, 1, 64},
+    {"fixed_index", "indexed_leaf", 1, 1, 64},
+    {"prepared_index", "indexed_leaf", 5, 1, 64},
+};
+
+const ReaderCall* ReaderFor(std::string_view symbol) {
+  for (const auto& call : reader_calls)
+    if (symbol == call.caller) return &call;
+  return nullptr;
+}
 
 void Assemble() {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("stateful.S");
   out << ".text\n";
-  for (const auto& item : examples) {
+  auto emit = [&](const Example& item) {
     out << ".global " << item.symbol << "\n.type " << item.symbol << ",%function\n"
         << item.symbol << ':' << item.body << ".size " << item.symbol << ",.-" << item.symbol << '\n';
-  }
+  };
+  for (const auto& item : examples) emit(item);
+  emit(volatile_read);
   out.close();
   cli_fixture::RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
                            "-c", "stateful.S", "-o", "stateful.o"});
@@ -172,11 +277,67 @@ void Assemble() {
                            "-o", "sample", "stateful.o"});
 }
 
-void CheckInterface(const string& symbol, const artifact::Source& source) {
+void CheckInterface(const string& symbol, const artifact::Source& source,
+                    std::span<const artifact::Function> functions) {
   const auto& entry = source.stateful;
   Require(!source.scalar.result_bits && !source.computation.result_bits,
           symbol + ": effects exposed as pure computation");
-  if (symbol == "clobbered" || symbol == "unprepared") {
+  if (AddressCaller(symbol) || symbol == "address_target") {
+    Require(!source.load_result && source.text.find("read_") == string::npos,
+            symbol + ": stateful call replaced by a reader\n" + source.text);
+    if (AddressCaller(symbol)) {
+      const bool prepared = symbol == "prepared_address";
+      Require(source.address_arguments.size() == 1, symbol + ": missing or duplicate address argument");
+      const auto& argument = source.address_arguments.front();
+      Require(argument.offset == (prepared ? 12u : 8u) && argument.argument == 0 &&
+                  argument.base == 0 && argument.displacement == 8 && !argument.index.width &&
+                  argument.read && !argument.write && !argument.indexed &&
+                  !(source.forwarded_addresses.Registers() & 1u),
+              symbol + ": misclassified X0 + 8 address argument");
+      const auto target = std::ranges::find(functions, std::string_view{"address_target"},
+                                            &artifact::Function::name);
+      Require(target != functions.end(), symbol + ": missing stateful target");
+      const auto call = "function_" + std::to_string(target - functions.begin()) + "(s);";
+      Require(source.text.find(call) != string::npos, symbol + ": missing state adapter\n" + source.text);
+      if (!prepared) {
+        Require(!entry.inputs && !entry.result_bits, symbol + ": consumed an unprepared X1");
+        return;
+      }
+    } else {
+      Require(source.addresses.reads == 1 && !source.addresses.writes && !source.addresses.indexed,
+              symbol + ": lost read-only X0 dependency");
+    }
+    Require(entry.inputs == 3 && entry.wide_inputs == 3 && entry.result_register == 0 &&
+                entry.result_bits == 64 && !source.adapter_commits_result,
+            symbol + ": lost stateful return or inputs\n" + source.text);
+    return;
+  }
+  if (symbol == "word_leaf" || symbol == "indexed_leaf") {
+    const bool indexed = symbol == "indexed_leaf";
+    const auto& memory = source.memory_parameters;
+    Require(source.load_result == 0 && source.load_bits == (indexed ? 64u : 32u) &&
+                memory.base == 0 && memory.index_width == (indexed ? 64u : 0u) &&
+                (!indexed || memory.index == 1),
+            symbol + ": lost typed reader\n" + source.text);
+    return;
+  }
+  if (const auto* call = ReaderFor(symbol)) {
+    const auto target = std::ranges::find(functions, call->target, &artifact::Function::name);
+    Require(target != functions.end(), symbol + ": missing reader");
+    const auto name = "read_" + std::to_string(target - functions.begin());
+    const auto invoke = source.text.find(name + "(s, ");
+    Require(entry.inputs == call->inputs && entry.wide_inputs == call->wide_inputs &&
+                entry.result_register == 0 && entry.result_bits == call->result_bits &&
+                source.text.find("s.x30 = ") < invoke && invoke != string::npos,
+            symbol + ": wrong reader call or stateful interface\n" + source.text);
+    for (auto mask = call->inputs; mask; mask &= mask - 1) {
+      const unsigned slot = std::countr_zero(mask);
+      Require(entry.ParameterBits(slot) == (call->wide_inputs & (1u << slot) ? 64u : 32u),
+              symbol + ": wrong reader parameter width");
+    }
+    return;
+  }
+  if (symbol == "clobbered" || symbol == "unprepared" || symbol == volatile_read.symbol) {
     Require(!entry.result_bits && !entry.inputs, symbol + ": unproven call state");
     return;
   }
@@ -232,18 +393,22 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
       const string symbol(function.name);
       const auto address = std::get<artifact::VirtualAddress>(function.start).value;
       code.emplace(symbol, Code{address, string(function.code.begin(), function.code.end())});
-      if (translations) {
+      // The sample discovers address_target via prepared_address. On the
+      // independent guest image, let unprepared_address discover it first.
+      if (translations || symbol == "unprepared_address") {
         auto result = backend.Recover(index);
         if (const auto* failure = std::get_if<artifact::Failure>(&result))
           throw std::runtime_error(symbol + ": " + string(failure->reason));
         auto& source = std::get<artifact::Source>(result);
-        CheckInterface(symbol, source);
-        if (symbol == "prepared") {
+        CheckInterface(symbol, source, backend.Functions());
+        if (symbol == "prepared" || ReaderFor(symbol) || symbol == volatile_read.symbol ||
+            AddressCaller(symbol) || symbol == "address_target") {
           const auto cached = std::get<artifact::Source>(backend.Recover(index));
-          CheckInterface(symbol, cached);
+          CheckInterface(symbol, cached, backend.Functions());
           Require(source.text == cached.text, "cold and cached signatures disagree");
         }
-        translations->push_back({symbol, index, std::move(source.text)});
+        if (translations && symbol != volatile_read.symbol)
+          translations->push_back({symbol, index, std::move(source.text)});
       }
       ++index;
     }
@@ -258,16 +423,107 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
 // A failure on the second access must distinguish a result already
 // published before a store from a result computed only after the store.
 void CheckFaults(const std::vector<quality::Translation>& functions,
-                 const string& compiler, const fs::path& state) {
+                 const std::map<string, Code>& sample, const string& compiler, const fs::path& state) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("faults.cc");
   out << cli_fixture::Read(state) << '\n';
   for (const auto& fn : functions) {
-    if (fn.symbol != "update" && fn.symbol != "before_store") continue;
+    const bool caller = ReaderFor(fn.symbol) != nullptr || AddressCaller(fn.symbol);
+    if (!caller && fn.symbol != "word_leaf" && fn.symbol != "indexed_leaf" &&
+        fn.symbol != "address_target" && fn.symbol != "update" && fn.symbol != "before_store") continue;
     out << fn.text << "\nauto " << fn.symbol << " = function_" << fn.index << ";\n";
+    if (caller)
+      out << "constexpr u64 " << fn.symbol << "_pc = " << sample.at(fn.symbol).first << "ull;\n";
   }
   out << R"cpp(
+bool check_reader(Procedure run, u64 link, u64 base, u64 index, u64 result) {
+  RegisterState initial;
+  initial.x0 = 16;
+  initial.x1 = 5;
+  initial.x2 = 0x100000002ull;
+  initial.x30 = 0x12345678abcdef00ull;
+  initial.sp = 128;
+  initial.write<64, false>(16, 0xaaaaaaaa80000001ull, false, true);
+  initial.write<64, false>(24, 0xbbbbbbbbffffffffull, false, true);
+  initial.write<64, false>(40, 0x100000002ull, false, true);
+  initial.write<64, false>(56, 0x8000000000000000ull, false, true);
+  initial.write<64, false>(72, 0xfffffff000000007ull, false, true);
+  auto saved = initial.memory;
+  for (unsigned i = 0; i < 8; ++i) saved[112 + i] = initial.x30 >> (8 * i);
+
+  // STR pre-index, BL reader, LDR post-index. The arithmetic result must
+  // already be visible if restoring the link fails.
+  for (int site : {0, 1, 2}) {
+    auto s = initial;
+    s.fault = initial.accesses + site;
+    try {
+      run(s);
+      return false;
+    } catch (int error) {
+      if (error != 1 || s.accesses != initial.accesses + site + 1 ||
+          s.last_stack != (site != 1) || !s.last_tag_check ||
+          s.memory != (site ? saved : initial.memory) || s.sp != (site ? 112 : initial.sp) ||
+          s.x30 != (site ? link : initial.x30) || s.x1 != (site ? index : initial.x1) ||
+          s.x2 != initial.x2 || s.x0 != (site == 2 ? result : site ? base : initial.x0))
+        return false;
+    }
+  }
+  auto s = initial;
+  run(s);
+  return s.accesses == initial.accesses + 3 && s.memory == saved && s.sp == initial.sp &&
+         s.x30 == initial.x30 && s.x0 == result && s.x1 == index && s.x2 == initial.x2;
+}
+
+bool check_address_call(Procedure run, u64 link, u64 argument) {
+  RegisterState initial;
+  initial.sp = 128;
+  initial.x0 = 16;
+  initial.x1 = 5;
+  initial.x8 = 0xabcdef01;
+  initial.x30 = 0x12345678abcdef00ull;
+  const u64 word = 0xfffffffffffffffaull;
+  initial.write<64, false>(24, word, false, true);
+  auto expected = initial;
+  auto matches = [&](const RegisterState& s) {
+    return s.memory == expected.memory && s.sp == expected.sp && s.x30 == expected.x30 &&
+           s.x0 == expected.x0 && s.x1 == expected.x1 && s.x8 == expected.x8;
+  };
+  auto fault = [&](int site, bool stack) {
+    auto s = initial;
+    s.fault = initial.accesses + site;
+    try {
+      run(s);
+      return false;
+    } catch (int error) {
+      return error == 1 && s.accesses == initial.accesses + site + 1 &&
+             s.last_stack == stack && s.last_tag_check && matches(s);
+    }
+  };
+
+  // Compare each fault against exactly the writes preceding that access.
+  if (!fault(0, true)) return false;
+  expected.sp -= 16;
+  expected.write<64, false>(expected.sp, expected.x30, true, true);
+  expected.x0 += 8;
+  expected.x1 = argument;
+  expected.x30 = link;
+  if (!fault(1, true)) return false;
+  expected.sp -= 16;
+  expected.write<64, false>(expected.sp, link, true, true);
+  if (!fault(2, false)) return false;
+  expected.x8 = word;
+  expected.x0 = word + argument;
+  if (!fault(3, true)) return false;
+  expected.sp += 16;
+  if (!fault(4, true)) return false;
+  expected.sp += 16;
+  expected.x30 = initial.x30;
+  auto s = initial;
+  run(s);
+  return s.accesses == initial.accesses + 5 && matches(s);
+}
+
 int main() {
   for (auto run : {before_store, update}) {
     for (int fault : {0, 1}) {
@@ -286,6 +542,13 @@ int main() {
       }
     }
   }
+  if (!check_reader(call_word, call_word_pc + 8, 16, 5, 0x80000001ull)) return 4;
+  if (!check_reader(call_index, call_index_pc + 8, 16, 5, 0x8000000000000001ull)) return 5;
+  if (!check_reader(offset_word, offset_word_pc + 12, 24, 5, 0x100000006ull)) return 6;
+  if (!check_reader(fixed_index, fixed_index_pc + 12, 16, 7, 0xfffffff000000007ull)) return 7;
+  if (!check_reader(prepared_index, prepared_index_pc + 12, 16, 3, 0xffffffffull)) return 8;
+  if (!check_address_call(prepared_address, prepared_address_pc + 16, 12)) return 9;
+  if (!check_address_call(unprepared_address, unprepared_address_pc + 12, 5)) return 10;
 }
 )cpp";
   out.close();
@@ -299,6 +562,7 @@ std::vector<quality::Trial> Inputs() {
   constexpr std::uint64_t values[]{0, 0xffffffffu, 0x80000000ffffffffull,
                                    0x100000000ull, 0xffffffffffffffffull};
   std::vector<quality::Trial> trials;
+  unsigned row = 0;
   for (auto value : values) {
     for (auto guard : {0ull, 0x100000000ull}) {
       for (const auto& item : examples) {
@@ -306,10 +570,21 @@ std::vector<quality::Trial> Inputs() {
         trial.symbol = item.symbol;
         trial.pointer = item.pointer;
         trial.arguments = {item.pointer ? 0ull : 0x12345678fffffff0ull, value, guard};
+        // Each indexed load must fit wholly inside the 64-byte buffer.
+        if (trial.symbol == "call_index" || trial.symbol == "indexed_leaf")
+          trial.arguments[1] = row % 8;
+        if (trial.symbol == "fixed_index" || trial.symbol == "prepared_index")
+          trial.arguments[1] = 0;  // The caller must replace this before the load.
+        if (trial.symbol == "prepared_index")
+          trial.arguments[2] = guard | (row % 7);  // W2 + 1 selects slots 1 through 7.
+        const bool reader = ReaderFor(trial.symbol) || trial.symbol == "word_leaf" ||
+                            trial.symbol == "indexed_leaf" || AddressCaller(trial.symbol) ||
+                            trial.symbol == "address_target";
         for (std::size_t i = 0; i < trial.memory.size(); ++i)
-          trial.memory[i] = static_cast<std::uint8_t>(37 * i + 11);
+          trial.memory[i] = static_cast<std::uint8_t>(37 * i + 11 + (reader ? 29 * row : 0));
         trials.push_back(trial);
       }
+      ++row;
     }
   }
   return trials;
@@ -336,6 +611,7 @@ int main(int argc, char** argv) try {
   std::vector<quality::Translation> translations;
   const auto sample = Inspect(cli_fixture::Read("sample"), &translations);
   const auto guest = Inspect(cli_fixture::Read("guest"), nullptr);
+  Require(sample.contains(volatile_read.symbol), "missing volatile reader negative");
   Require(translations.size() == std::size(examples), "incomplete translation batch");
   for (const auto& item : examples) {
     Require(sample.contains(item.symbol) && guest.contains(item.symbol) &&
@@ -343,7 +619,7 @@ int main(int argc, char** argv) try {
             string(item.symbol) + ": guest address or code mismatch");
   }
 
-  CheckFaults(translations, compiler, state);
+  CheckFaults(translations, sample, compiler, state);
   const auto runs = quality::Host(trials, translations, compiler, include_dir, state);
   Require(runs.size() == translations.size(), "incomplete host batch");
   for (std::size_t i = 0; i < runs.size(); ++i) {

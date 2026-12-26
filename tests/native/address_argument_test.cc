@@ -1,0 +1,173 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <cstdint>
+#include <exception>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "abcd/artifact/frontend.h"
+#include "cli_fixture.h"
+
+namespace {
+namespace artifact = abcd::artifact;
+using cli_fixture::Require;
+using std::string;
+
+struct Example {
+  string symbol, prepare, access;
+  bool ordinary;
+  std::vector<artifact::AddressArgument> arguments;
+  artifact::AddressInputs forwarded{};
+  unsigned local_reads = 0;
+};
+
+// The access describes the callee. Only the caller's instructions contribute
+// to the displacement and index in the argument passed at the call site.
+const std::vector<Example> examples{
+    {"unchanged", "", "ldr x0,[x3]", false,
+     {{0, 3, 3, 0, {}, true, false, false}}, {8, 0, 0}},
+    {"renamed", "mov x3,x1", "ldr x0,[x3,x4,lsl #3]", false,
+     {{4, 3, 1, 0, {}, true, false, true}}, {2, 0, 2}},
+    {"writer", "", "str x0,[x3]", false,
+     {{0, 3, 3, 0, {}, false, true, false}}, {0, 8, 0}},
+    {"ordinary", "", "ldr x0,[x3]", true,
+     {{4, 3, 3, 0, {}, true, false, false}}, {8, 0, 0}},
+    {"displaced", "add x3,x1,#24", "ldr x0,[x3,#8]", true,
+     {{8, 3, 1, 24, {}, true, false, false}}},
+    {"negative_offset", "sub x3,x3,#16", "ldr x0,[x3]", false,
+     {{4, 3, 3, -16, {}, true, false, false}}},
+    {"post_increment", "ldr x8,[x3],#8", "ldr x0,[x3]", false,
+     {{4, 3, 3, 8, {}, true, false, false}}, {}, 8},
+    {"pre_decrement", "ldr x8,[x3,#-8]!", "ldr x0,[x3]", false,
+     {{4, 3, 3, -8, {}, true, false, false}}, {}, 8},
+    {"two_increments", "ldr x8,[x3],#8\nldr x9,[x3],#8", "ldr x0,[x3]", false,
+     {{8, 3, 3, 16, {}, true, false, false}}},
+    {"conditional_update", "cbz x0,1f\nldr x8,[x3],#8\n1:", "ldr x0,[x3]", false, {}, {}, 8},
+    {"scaled", "add x3,x1,x2,lsl #3", "ldr x0,[x3]", false,
+     {{4, 3, 1, 0, {2, 64, false, 8}, true, false, false}}},
+    {"signed_index", "add x3,x1,w2,sxtw #2", "ldr w0,[x3]", true,
+     {{8, 3, 1, 0, {2, 32, true, 4}, true, false, false}}},
+    {"scaled_field", "add x3,x1,w2,uxtw #4\nadd x3,x3,#8", "ldr x0,[x3]", true,
+     {{12, 3, 1, 8, {2, 32, false, 16}, true, false, false}}},
+    {"negative_stride", "sub x3,x1,x2,lsl #3", "ldr w0,[x3]", true,
+     {{8, 3, 1, 0, {2, 64, false, 0ull - 8}, true, false, false}}},
+    {"distinct_terms", "cbz x0,1f\nadd x3,x1,w2,sxtw #3\nb 2f\n1: add x3,x1,w2,uxtw #3\n2:",
+     "ldr x0,[x3]", false, {}},
+    {"double_index", "add x3,x1,x2,lsl #3\nadd x3,x3,x4,lsl #2", "ldr x0,[x3]", false, {}},
+    {"argument_and_index", "add x3,x1,w2,uxtw #4", "ldr x0,[x3,x4,lsl #3]", true,
+     {{8, 3, 1, 0, {2, 32, false, 16}, true, false, true}}},
+    {"same_origin", "cbz x0,1f\nmov x3,x1\nb 2f\n1: mov x3,x1\n2:", "ldr x0,[x3]", false,
+     {{16, 3, 1, 0, {}, true, false, false}}, {2, 0, 0}},
+    {"same_offset", "cbz x0,1f\nadd x3,x1,#8\nb 2f\n1: add x3,x1,#8\n2:", "ldr x0,[x3]", false,
+     {{16, 3, 1, 8, {}, true, false, false}}},
+    {"narrow", "mov w3,w1", "ldr x0,[x3]", false, {}},
+    {"different_origin", "cbz x0,1f\nmov x3,x1\nb 2f\n1: mov x3,x2\n2:", "ldr x0,[x3]", false, {}},
+    {"different_offset", "cbz x0,1f\nadd x3,x1,#8\nb 2f\n1: add x3,x1,#16\n2:",
+     "ldr x0,[x3]", false, {}},
+    {"frame", "mov x3,sp", "ldr x0,[x3,#8]", true, {}},
+    {"outside_abi", "mov x3,x8", "ldr x0,[x3]", false, {}},
+    {"constant", "mov x3,#32", "ldr x0,[x3]", false, {}},
+};
+
+void Assemble() {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("arguments.S");
+  out << ".text\n";
+  auto function = [&](const string& name, const string& body) {
+    out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
+        << body << "\n.size " << name << ",.-" << name << '\n';
+  };
+  // Each caller owns a distinct leaf so no earlier example warms its summary.
+  for (const auto& example : examples) {
+    const auto leaf = "leaf_" + example.symbol;
+    string body;
+    if (example.ordinary) body = "str x30,[sp,#-16]!\n";
+    body += example.prepare + (example.ordinary ? "\nbl " : "\nb ") + leaf;
+    if (example.ordinary) body += "\nldr x30,[sp],#16\nret";
+    function(example.symbol, body);
+    function(leaf, example.access + "\nret");
+  }
+  out.close();
+  cli_fixture::RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
+                           "-c", "arguments.S", "-o", "arguments.o"});
+  cli_fixture::RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", "unchanged",
+                           "-o", "sample", "arguments.o"});
+}
+
+artifact::Source Recover(const artifact::Backend& backend, std::size_t index) {
+  auto result = backend.Recover(index);
+  if (const auto* failure = std::get_if<artifact::Failure>(&result))
+    throw std::runtime_error(string(backend.Functions()[index].name) + ": " + string(failure->reason));
+  return std::get<artifact::Source>(std::move(result));
+}
+
+void Check(const Example& example, const artifact::Source& source) {
+  Require(source.address_arguments == example.arguments, example.symbol + ": wrong address arguments");
+  if (example.symbol == "scaled_field") {
+    Require(source.text.find("address1 + u64(index2) * 16ull") != string::npos &&
+                source.stateful.ParameterBits(2) == 32, "missing word subscript\n" + source.text);
+  } else if (example.symbol == "negative_stride") {
+    Require(source.text.find("address1 - index2 * 8ull") != string::npos &&
+                source.stateful.ParameterBits(2) == 64, "missing reverse subscript\n" + source.text);
+  }
+  const auto& actual = source.forwarded_addresses;
+  const auto& expected = example.forwarded;
+  Require(actual.reads == expected.reads && actual.writes == expected.writes &&
+              actual.indexed == expected.indexed,
+          example.symbol + ": incorrect identity forwarding");
+  Require(source.addresses.reads == example.local_reads && !source.addresses.writes &&
+              !source.addresses.indexed,
+          example.symbol + ": attributed a callee access to the caller");
+}
+
+void Inspect(const string& image) {
+  const artifact::Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
+  const auto* frontend = artifact::SelectFrontend(bytes);
+  Require(frontend && frontend->Format() == "elf", "expected ELF frontend");
+  const auto status = frontend->Visit(bytes, [](const artifact::Backend& backend) {
+    Require(backend.Describe().machine == "arm64", "expected ARM64 target");
+    std::map<string, std::size_t> slots;
+    for (const auto& function : backend.Functions())
+      Require(slots.emplace(string(function.name), slots.size()).second, "duplicate function");
+    for (const auto& example : examples) {
+      const auto caller = slots.at(example.symbol);
+      const auto cold = Recover(backend, caller);
+      Check(example, cold);
+      const auto leaf = Recover(backend, slots.at("leaf_" + example.symbol));
+      Require(leaf.address_arguments.empty(), example.symbol + ": leaf has no calls");
+      const auto warm = Recover(backend, caller);
+      Check(example, warm);
+      Require(cold.text == warm.text && cold.address_arguments == warm.address_arguments,
+              example.symbol + ": cold and cached recovery disagree");
+    }
+    return 0;
+  });
+  if (const auto* failure = std::get_if<artifact::Failure>(&status))
+    throw std::runtime_error("ELF rejected: " + string(failure->reason));
+  Require(std::get<int>(status) == 0, "ELF visit failed");
+}
+}  // namespace
+
+int main() try {
+  for (const auto* tool : {"ccache", "clang", "aarch64-linux-gnu-ld"}) {
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  }
+  cli_fixture::Workspace workspace;
+  Assemble();
+  Inspect(cli_fixture::Read("sample"));
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

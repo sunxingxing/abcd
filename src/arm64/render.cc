@@ -32,8 +32,9 @@ string StateParameter(unsigned reg, std::uint32_t addresses, std::uint32_t indic
 }
 
 string EntryValue(const native::ControlLayout& layout, unsigned reg, unsigned bits) {
+  const auto roles = layout.stateful.roles;
   auto value = layout.stateful.Aliases(reg) ? "inout" + to_string(reg)
-                                            : StateParameter(reg, layout.addresses.Registers(), layout.index_inputs);
+                                           : StateParameter(reg, roles.addresses, roles.indices);
   if (bits == layout.stateful.signature.ParameterBits(reg)) return value;
   return (bits == 64 ? "u64(" : "u32(") + value + ")";
 }
@@ -1635,6 +1636,10 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
       value = "s.sp";
     } else if (!definition && function.layout.stateful.Reads(index, id)) {
       value = EntryValue(function.layout, id, bits);
+      // The ABI parameter already excludes the high bits. A wider input
+      // reused as a word, or a signed extension, still needs Transfer.
+      if (!extension.sign && extension.width >= function.layout.stateful.signature.ParameterBits(id))
+        return value;
     } else if (!definition && HasMemoryInput(function.layout, id)) {
       value = MemoryOperand(function.layout.memory_parameters, id, bits);
     } else if (extension.sign && extension.width && extension.width < bits) {
@@ -1669,7 +1674,15 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                : operand(o.right, o.right_extension, binding.right,
                          o.RightRegisterBits(), o.right_stack);
   if (commute) left.swap(right);
-  if (o.right_extension.width && o.distance) {
+  const auto& entry = function.layout.stateful;
+  // Express a proven subscript in bytes. Keep unsigned 64-bit arithmetic,
+  // including the encoded extension, before applying the scale.
+  if ((o.op == Op::kAdd || o.op == Op::kSub) && o.bits == 64 && !commute &&
+      !o.immediate && o.distance && o.distance < 64 && !binding.right &&
+      (o.right_extension.width || o.shift == native::Shift::kLeft) &&
+      o.right < 32 && (entry.roles.indices & (1u << o.right)) && entry.Reads(index, o.right)) {
+    right += " * " + Constant(std::uint64_t{1} << o.distance, 64);
+  } else if (o.right_extension.width && o.distance) {
     right = "(" + right + " << " + to_string(o.distance) + ")";
   } else if (!o.immediate && o.distance && o.op != Op::kInsert &&
              o.op != Op::kConstant) {
@@ -1769,7 +1782,11 @@ ScalarSyntax MemoryFunction(std::size_t id, artifact::MemoryParameters inputs,
                              : std::span<const native::LocalArgument>{};
   auto operand = [&](unsigned reg, unsigned bits, bool explicit_cast = false) {
     const auto it = std::ranges::find(locals, reg, &native::LocalArgument::reg);
-    if (it == locals.end()) return Reg(reg, explicit_cast ? 64 : bits);
+    if (it == locals.end()) {
+      if (caller && caller->layout.stateful.Reads(site, reg))
+        return EntryValue(caller->layout, reg, bits);
+      return Reg(reg, explicit_cast ? 64 : bits);
+    }
     return explicit_cast ? LocalName(*caller, it->definition) : LocalRead(*caller, it->definition, bits);
   };
   string arguments = "s, " + (forward ? InputAddress(base) : operand(base, 64));
@@ -1895,9 +1912,7 @@ void DefineFunction(Source& source, std::size_t index) {
   if (source.stateful.result_bits) {
     const auto& signature = source.stateful;
     const auto name = "effect_" + suffix;
-    std::uint32_t indices = 0;
-    for (const auto& access : source.indexed_accesses)
-      indices |= std::uint32_t{1} << access.index.input;
+    const auto roles = source.stateful_roles;
     string parameters = "RegisterState& s", arguments = "s";
     for (auto mask = signature.inputs; mask; mask &= mask - 1) {
       const unsigned reg = std::countr_zero(mask);
@@ -1906,7 +1921,7 @@ void DefineFunction(Source& source, std::size_t index) {
         parameters += ", u64& inout" + to_string(reg);
       else
         parameters += (bits == 64 ? ", const u64 " : ", const u32 ") +
-                      StateParameter(reg, source.addresses.Registers(), indices);
+                      StateParameter(reg, roles.addresses, roles.indices);
       arguments += ", " + Reg(reg, bits);
     }
     const auto commit = source.adapter_commits_result ? Reg(signature.result_register, 64) + " = " : "";
@@ -1939,7 +1954,7 @@ native::Result Render(const native::StructuredFunction& function) {
   if ((plan.load_result && !transformed_read) || (plan.store_operand && !computed_store)) {
     const auto& op = *graph.front().operation;
     if (op.op == Op::kTailCall) {
-      const auto& call = plan.address_calls.front();
+      const auto& call = plan.state_calls.front();
       const auto syntax = MemoryFunction(graph.front().target, plan.memory_parameters,
                                          MemorySyntax::kForward,
                                          {call.store_input, call.store_bits, call.load_bits});
@@ -2114,7 +2129,7 @@ native::Result Render(const native::StructuredFunction& function) {
   // Typed memory helpers already receive these snapshots as parameters.
   const bool memory_helper = computed_store || transformed_read;
   if (stateful.result_bits) {
-    for (auto mask = plan.addresses.Registers() & plan.index_inputs; mask; mask &= mask - 1) {
+    for (auto mask = plan.stateful.roles.addresses & plan.index_inputs; mask; mask &= mask - 1) {
       const unsigned reg = std::countr_zero(mask);
       emit("  const u64 " + InputIndex(reg) + " = " + InputAddress(reg) + ";\n");
     }
@@ -2441,9 +2456,9 @@ native::Result Render(const native::StructuredFunction& function) {
         if (binding.write_state) emit("  " + Reg(result, 64) + " = " + value + ";\n");
         return true;
       };
-      if (!plan.address_calls.empty() && o.PlainDirectCall()) {
-        const auto access = std::ranges::lower_bound(plan.address_calls, i, {}, &native::AddressCall::site);
-        if (access != plan.address_calls.end() && access->site == i &&
+      if (!plan.state_calls.empty() && o.PlainDirectCall()) {
+        const auto access = std::ranges::lower_bound(plan.state_calls, i, {}, &native::StateCall::site);
+        if (access != plan.state_calls.end() && access->site == i &&
             (access->load_result || access->frame_store || (o.op == Op::kTailCall && access->store_bits))) {
           const auto syntax = MemoryFunction(point.target, access->Parameters(), MemorySyntax::kCall,
               {access->store_input, access->store_bits, access->load_bits},

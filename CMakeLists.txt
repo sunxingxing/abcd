@@ -652,6 +652,10 @@ if(ABCD_BUILD_TOOLS)
     add_library(native_execution_fixture STATIC
       tests/native/quality/guest.cc tests/native/quality/host.cc)
     target_link_libraries(native_execution_fixture PUBLIC abcd_native cli_test_fixture abcd_json)
+    add_executable(native_address_argument_test tests/native/address_argument_test.cc)
+    target_link_libraries(native_address_argument_test PRIVATE abcd_native cli_test_fixture)
+    add_test(NAME native_address_argument_test COMMAND native_address_argument_test)
+    set_tests_properties(native_address_argument_test PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(native_stateful_interface_test tests/native/stateful_interface_test.cc)
     target_link_libraries(native_stateful_interface_test PRIVATE native_execution_fixture)
     add_test(NAME native_stateful_interface_test COMMAND native_stateful_interface_test

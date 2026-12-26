@@ -314,6 +314,7 @@ struct RegisterProjection {
   bool track_inputs = false;
   std::uint32_t link_modifiers = 0;
   std::uint32_t address_arguments = 0;
+  bool TrackExpressions() const { return track_inputs || address_arguments; }
 };
 
 // Control reads participate in the same definition webs as arithmetic.
@@ -700,7 +701,7 @@ class RegisterValues {
                                        std::span<const ScalarCall> tails,
                                        ScalarConvention convention, ScalarPlan& projection,
                                        JoinMode mode, std::span<const ScalarCall> ordinary,
-                                       std::span<const AddressCall> memory_calls,
+                                       std::span<const StateCall> state_calls,
                                        const ControlLayout* layout, MemoryLeaf transfer);
 
   RegisterFacts Run() {
@@ -734,8 +735,15 @@ class RegisterValues {
           continue;
         }
         // A displacement or index proves a derived address, not identity.
-        if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < 32)
+        if (fact.kind != Kind::kInput || fact.origin >= 32) continue;
+        if (!fact.bits && !fact.index) {
           result.reads.push_back({read.instruction, fact.origin, read.purpose, read.argument});
+        } else if (read.purpose == Purpose::kForwardedAddress) {
+          result.reads.push_back({read.instruction, result.derived_arguments.size(),
+                                  Purpose::kDerivedArgument, read.argument});
+          result.derived_arguments.push_back(
+              {fact.origin, std::bit_cast<std::int64_t>(fact.bits), Term(fact.index)});
+        }
         continue;
       }
       if (read.purpose == Purpose::kAddressIndex ||
@@ -918,7 +926,7 @@ class RegisterValues {
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
-      if ((flow_.track_inputs || flow_.address_arguments) && SpillOperand(op)) {
+      if (flow_.TrackExpressions() && SpillOperand(op)) {
         (op.op == Op::kStore ? stores : loads).Add(op.dst);
       }
       if (flow_.track_inputs && ReadsBase(op)) {
@@ -1111,7 +1119,7 @@ class RegisterValues {
   }
 
   void LiftOperation(Id block, std::size_t i, const Operation& op) {
-    if ((flow_.track_inputs || flow_.address_arguments) && flow_.graph[i].leader)
+    if (flow_.TrackExpressions() && flow_.graph[i].leader)
       spills_.clear();
     if (op.op == Op::kConditional && tracked_.Has(flags) &&
         op.condition < detail::conditions.size()) {
@@ -1153,7 +1161,7 @@ class RegisterValues {
         Slot(block, op.dst) =
             Define({pc + static_cast<std::uint64_t>(op.displacement),
                     Kind::kRelative});
-      } else if (!(flow_.track_inputs || flow_.address_arguments) || !LiftSpill(block, i, op)) {
+      } else if (!flow_.TrackExpressions() || !LiftSpill(block, i, op)) {
         Write(block, op);
       }
     }
@@ -1347,7 +1355,7 @@ class RegisterValues {
       // The access observes the old base. Publish the translated definition
       // only on the normal continuation. Register post-index remains opaque.
       Slot(block, op.left) =
-          flow_.track_inputs && !op.memory.Indexed() && !op.memory.Authenticated()
+          flow_.TrackExpressions() && !op.memory.Indexed() && !op.memory.Authenticated()
               ? AddressValue(op, ReadValue(block, op.left), block)
               : unknown;
     }
@@ -1453,7 +1461,7 @@ class RegisterValues {
       source.bits += static_cast<std::uint64_t>(delta);
       return source;
     }
-    if (flow_.track_inputs && op.bits == 64 && !node.flag_set &&
+    if (flow_.TrackExpressions() && op.bits == 64 && !node.flag_set &&
         node.input_count >= 2 &&
         (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub ||
          op.op == Op::kLsl)) {
@@ -1473,7 +1481,7 @@ class RegisterValues {
     }
     // A low field reaching bit 63 is a full-width left shift, including
     // the signed alias. Other low fields extend before the shift.
-    if (flow_.track_inputs && op.bits == 64 && !node.flag_set &&
+    if (flow_.TrackExpressions() && op.bits == 64 && !node.flag_set &&
         (op.op == Op::kSignedField || op.op == Op::kUnsignedField) &&
         !op.field.source) {
       const auto value = values_[uses_[node.first_use].definition].fact;
@@ -1494,7 +1502,7 @@ class RegisterValues {
       const auto& b = values_[uses_[node.first_use + 1].definition].fact;
       cancel = op.left == op.right || (a.SymbolicAddress() && a.SamePayload(b, terms_));
     }
-    if (!cancel && flow_.track_inputs && !node.flag_set && op.bits == 64 &&
+    if (!cancel && flow_.TrackExpressions() && !node.flag_set && op.bits == 64 &&
         !op.immediate && !op.left_extension.width &&
         (op.op == Op::kAdd || op.op == Op::kSub) &&
         node.input_count == 2) {
@@ -1575,7 +1583,7 @@ class RegisterValues {
     if (detail::TransfersBits(op.op) || op.op == Op::kLoad) {
       // Read the selected half, never the old destination. A full lane
       // replacement cannot depend on any byte of that prior definition.
-      if (flow_.track_inputs && op.CopiesAddressWord()) {
+      if (flow_.TrackExpressions() && op.CopiesAddressWord()) {
         const auto& source = values_[uses_[node.first_use].definition].fact;
         if (source.InputExpression()) return source;
       }
@@ -1756,7 +1764,7 @@ class RegisterValues {
           }
         } else if (phi.reg == stack_pointer) {
           source = entry_stack_;
-        } else if ((flow_.track_inputs || flow_.address_arguments) && phi.reg < roles_.size) {
+        } else if (flow_.TrackExpressions() && phi.reg < roles_.size) {
           source = Define({0, Kind::kInput, 0xff,
                            static_cast<std::uint8_t>(phi.reg)});
         } else if (phi.reg == roles_.frame) {
@@ -1888,7 +1896,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     std::uint32_t candidates, std::span<const ScalarCall> tails,
     ScalarConvention convention, ScalarPlan& projection,
     JoinMode mode, std::span<const ScalarCall> ordinary,
-    std::span<const AddressCall> memory_calls,
+    std::span<const StateCall> state_calls,
     const ControlLayout* layout, MemoryLeaf transfer) {
   auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
   // A bypass edge can carry the original register through a conditional
@@ -1979,7 +1987,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   };
   auto tail = tails.begin();
   MemoryOperandCursor<> cursor(layout);
-  auto memory_call = memory_calls.begin();
+  auto memory_call = state_calls.begin();
   Lift([&](Id block, std::size_t i, const Operation& op) {
     if (flow_.graph[i].leader) dirty = available = tracked_;
     if (Branch(op.op)) {
@@ -2023,10 +2031,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       memory.Bind(plan[i], [&](unsigned reg) {
         return tracked_.Has(reg) ? read(block, reg) : Id{0};
       });
-      const AddressCall* load = nullptr;
-      if (memory_call != memory_calls.end() && op.PlainDirectCall()) {
-        while (memory_call != memory_calls.end() && memory_call->site < i) ++memory_call;
-        if (memory_call != memory_calls.end() && memory_call->site == i &&
+      const StateCall* load = nullptr;
+      if (memory_call != state_calls.end() && op.PlainDirectCall()) {
+        while (memory_call != state_calls.end() && memory_call->site < i) ++memory_call;
+        if (memory_call != state_calls.end() && memory_call->site == i &&
             (memory_call->load_result || memory_call->frame_store ||
              (memory_call->store_bits && op.op == Op::kTailCall))) {
           // Capture base, index and data by value. A fault can observe all
@@ -2759,7 +2767,7 @@ static bool ValidCallShape(const ScalarCall& call, const RegisterRoles& roles,
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            ScalarConvention convention,
                            std::span<const ScalarCall> tails,
-                           std::span<const AddressCall> memory_calls,
+                           std::span<const StateCall> state_calls,
                            const ControlLayout* layout) {
   if (!roles.Valid() || roles.size > 32 || flow.graph.empty() ||
       flow.graph.size() > UINT32_MAX || !flow.leaders ||
@@ -2905,7 +2913,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t loaded = 0;
   std::size_t next_memory = 0;
   auto scalar_site = tails.begin();
-  for (const auto& call : memory_calls) {
+  for (const auto& call : state_calls) {
     if (call.site < next_memory || call.site >= flow.graph.size()) return {};
     next_memory = call.site + 1;
     if (!call.load_result && !call.store_bits && !call.store_input) continue;
@@ -2945,7 +2953,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                                    roles, std::nullopt)
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
-                                   memory_calls, layout, transfer);
+                                   state_calls, layout, transfer);
   // With only the primary result mutable, untouched outputs on bypass
   // paths must retain every entry bit, independent of callee input width.
   const auto preserved = tail_outputs & ~common_outputs;
@@ -3523,7 +3531,8 @@ std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
   for (auto it = found; it != reads.end() && it->instruction == instruction;
        ++it)
     if (it->purpose == purpose &&
-        ((purpose != Purpose::kFrameArgument && purpose != Purpose::kForwardedAddress) ||
+        ((purpose != Purpose::kFrameArgument && purpose != Purpose::kForwardedAddress &&
+          purpose != Purpose::kDerivedArgument) ||
          it->argument == argument))
       return it->value;
   return {};

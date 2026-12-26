@@ -258,6 +258,19 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
               return item;
             };
+            if (!source->address_arguments.empty()) {
+              auto arguments = Json::array();
+              for (const auto& argument : source->address_arguments) {
+                auto item = address(argument);
+                item["offset"] = argument.offset;
+                item["argument_register"] = argument.argument;
+                item["callee_read"] = argument.read;
+                item["callee_write"] = argument.write;
+                item["callee_indexed"] = argument.indexed;
+                arguments.push_back(std::move(item));
+              }
+              row["address_arguments"] = std::move(arguments);
+            }
             if (!source->address_fields.empty()) {
               auto fields = Json::array();
               for (const auto& field : source->address_fields) {
