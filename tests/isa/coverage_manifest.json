@@ -14107,7 +14107,7 @@
     },
     {
       "test": "isa_loop_corridors_source_test",
-      "producer": "tests/isa/loop_corridors_test.py"
+      "producer": "tests/isa/loop_corridors_test.cc"
     },
     {
       "test": "isa_array_patterns_source_test",
@@ -14123,7 +14123,7 @@
     },
     {
       "test": "isa_phased_member_calls_source_test",
-      "producer": "tests/isa/phased_member_calls_test.py"
+      "producer": "tests/isa/phased_member_calls_test.cc"
     },
     {
       "test": "isa_normalized_protocols_source_test",
@@ -14135,7 +14135,7 @@
     },
     {
       "test": "isa_guarded_catch_payload_source_test",
-      "producer": "tests/isa/guarded_catch_payload_test.py"
+      "producer": "tests/isa/guarded_catch_payload_test.cc"
     },
     {
       "test": "isa_environment_renewal_source_test",
@@ -14239,7 +14239,7 @@
     },
     {
       "test": "isa_iterator_continuation_source_test",
-      "producer": "tests/isa/iterator_continuation_test.py"
+      "producer": "tests/isa/iterator_continuation_test.cc"
     },
     {
       "test": "isa_single_pass_source_test",
