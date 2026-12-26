@@ -898,8 +898,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/single_pass_test.py)
     add_test(NAME isa_iterator_continuation_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/iterator_continuation_test.py)
-    add_test(NAME iterator_continuation_scale_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/iterator_continuation_scale_test.py)
     add_test(NAME environment_renewal_scale_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_scale.py)
     add_test(NAME isa_environment_renewal_scale_o1_test COMMAND ${Python3_EXECUTABLE}
@@ -1351,6 +1349,7 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/iterator_continuation/choose-O1.abc" choose 0 ${variation})
   endforeach()
   add_test(NAME iterator_continuation_test COMMAND iterator_continuation_test)
+  add_test(NAME iterator_continuation_scale_test COMMAND iterator_continuation_test --scale)
   add_test(NAME iterator_continuation_registers_test COMMAND iterator_continuation_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/iterator_continuation/choose-O0.abc" choose 0 registers)
   add_test(NAME iterator_continuation_copies_test COMMAND iterator_continuation_test
