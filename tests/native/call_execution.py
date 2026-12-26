@@ -289,7 +289,7 @@ ldr x30,[sp],#16
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
     extensions = ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx")
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 25):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 27):
         name = f"calls{i}"
         selected = bodies.copy()
         if i >= 36:
@@ -298,7 +298,15 @@ ldr x30,[sp],#16
             selected["worker"] = "add x1,x0,x1\neor x0,x1,x0\nret"
             selected["middle"] = "b worker"
             setup = ""
-            if i >= 48:
+            if i >= 52:
+                # A full read precedes a W write to the same register.
+                mask = "0x100000000" if i == 52 else "0x1ffffffff"
+                setup = f"orr x1,x1,#{mask}\n"
+                selected["middle"] = "add x0,x0,x1\nadd w1,w1,#1\nb worker"
+            elif i >= 50:
+                # X0 consumes the updated X1, which itself reads incoming X0.
+                selected["middle"] = "add x1,x1,x0\nadd x0,x0,x1\nb worker"
+            elif i >= 48:
                 # Keep W0 identical and the upper half nonzero on both paths.
                 # Only the predicate needs X0; both exits define W0.
                 bit = 41 if i == 48 else 40
@@ -419,7 +427,7 @@ def compare_layout(i, name, order, program, big):
         middle = "compute_" + str(order.index("middle"))
         narrow_arg = 46 <= i < 48
         middle_arg = "u32(s.x1)" if narrow_arg else "s.x1"
-        result = "u32" if i >= 48 else "u64"
+        result = "u32" if 48 <= i < 50 else "u64"
         for key, helper in (("worker", worker), ("middle", middle)):
             text = sources[key]
             width = "u32" if key == "middle" and narrow_arg else "u64"
@@ -428,13 +436,23 @@ def compare_layout(i, name, order, program, big):
             assert signature in text, text
             assert f"s.x0 = {helper}(s.x0, {arg}, s.x1);" in text, text
         wrapper = sources["middle"]
-        if 40 <= i < 44 or narrow_arg:
+        if i >= 50:
+            if i >= 52:
+                first = "const u64 result = input0 + input1;"
+                second = "const u64 local1 = u32(u32(input1) + 1u);"
+            else:
+                first = "const u64 local1 = input1 + input0;"
+                second = "const u64 result = input0 + local1;"
+            tail = f"return {worker}(result, local1, output1);"
+            assert 0 <= wrapper.find(first) < wrapper.find(second) < wrapper.find(tail), wrapper
+        elif 40 <= i < 44 or narrow_arg:
             # Preparing X1 leaves X0 untouched, including on the bypass.
-            local_type = "u32" if narrow_arg else "u64"
+            init = ("const u32 local1 = input1 + 1u;" if narrow_arg else
+                    "const u64 local1 = input1 + 1ull;")
             arg1 = "u64(local1)" if narrow_arg else "local1"
-            assert re.search(rf"\b{local_type} local1\b", wrapper), wrapper
+            tail = f"return {worker}(input0, {arg1}, output1);"
+            assert 0 <= wrapper.find(init) < wrapper.find(tail), wrapper
             assert not re.search(r"\bu(?:32|64) result\b", wrapper), wrapper
-            assert f"return {worker}(input0, {arg1}, output1);" in wrapper, wrapper
         else:
             arg0 = "result" if 38 <= i < 40 else "input0"
             assert f"return {worker}({arg0}, input1, output1);" in wrapper, wrapper
@@ -511,7 +529,15 @@ int main() {
                       skipped=(4, 7, 16, 17))
     else:
         assert len(actual)==176 and actual==run_guest(name), (name,order)
-        if i >= 48:
+        if i >= 52:
+            entry = 0x100000001 if i == 52 else 0x1ffffffff
+            prepared = entry + 41
+            written = prepared + ((entry + 1) & 0xffffffff)
+            assert struct.unpack_from("<QQ", actual) == (written ^ prepared, written), (name,order)
+        elif i >= 50:
+            # Worker receives (83, 42), writes X1 = 125 and X0 = 125 XOR 83.
+            assert struct.unpack_from("<QQ", actual) == (46, 125), (name,order)
+        elif i >= 48:
             # On the taken path X1 wraps to -2 and W0 zero-extends -43.
             expected = (47, 6) if i == 48 else (0xffffffd5, 0xfffffffffffffffe)
             assert struct.unpack_from("<QQ", actual) == expected, (name,order)

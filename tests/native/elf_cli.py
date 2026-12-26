@@ -1657,7 +1657,7 @@ def compare_integer_execution():
     # high half, whereas skipping the write preserves the entire input.
     control_cases = (
         ("add x1,x1,#5\ncbz x0,1f\nadd x0,x0,x1\n1: ret",
-         ("if (", "local1 = local1 + 5ull;", "result = result + local1;"), 1),
+         ("if (", "const u64 local1 = input1 + 5ull;", "result = result + local1;"), 1),
         ("cbz x0,1f\nadd w1,w0,#3\nb 2f\n1: sub x1,x1,#5\n2: eor x0,x0,x1",
          ("if (", "} else {", "result = result ^ local1;"), 1),
         ("tbz x0,#0,1f\nadd w1,w0,#7\n1: add x0,x0,x1",

@@ -2198,6 +2198,46 @@ void TestJoinedScalarComputation() {
     return plan.wide_local_outputs;
   };
 
+  // Both definitions read their own entry values. Each can initialize a
+  // constant local when it runs once and dominates all exits.
+  native::Flow entry;
+  entry.leaders = 3;
+  entry.graph.resize(5);
+  auto& e = entry.graph;
+  e[0].operation.emplace(Op::kAdd, 64, 0, 0, 2);
+  auto& step = e[1].operation.emplace(Op::kSub, 32, 1, 1);
+  step.immediate = true;
+  step.value = 1;
+  e[2].operation.emplace(Op::kZero, 32, 0, 1);
+  e[2].target = 4;
+  e[3].leader = 1;
+  e[3].operation.emplace(Op::kNop, 64);
+  e[4].leader = 2;
+  e[4].operation.emplace(Op::kReturn, 64);
+  auto check_entry = [&](unsigned constants) {
+    const auto plan = analyze(entry);
+    CHECK(!plan.interface_facts.result_bits && plan.computation.result_bits == 64);
+    CHECK(plan.computation.inputs == 7 && plan.computation.wide_inputs == 5);
+    CHECK(plan.entry_constants == constants);
+    CHECK(plan.result_storage_bits == 64 && plan.extra_outputs == 2);
+    CHECK(plan.local_outputs == 2 && !plan.wide_local_outputs);
+  };
+  check_entry(3);
+
+  // Both W1 definitions reach the return Phi, one on each edge.
+  e[3].operation.emplace(Op::kAdd, 32, 1, 1, 2);
+  check_entry(1);
+  // A single X0 write on the fallthrough path cannot initialize the
+  // output on the bypass path. W1 still has a single entry definition.
+  e[3].operation = e[0].operation;
+  e[0].operation.emplace(Op::kNop, 64);
+  check_entry(2);
+  // The same entry writes can execute repeatedly with a backedge to entry.
+  e[0].operation = e[3].operation;
+  e[3].operation.emplace(Op::kBranch, 64);
+  e[3].target = 0;
+  check_entry(0);
+
   native::Flow diamond;
   diamond.leaders = 4;
   diamond.graph.resize(6);
