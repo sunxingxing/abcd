@@ -1367,8 +1367,14 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       if (access.pair) call += ", " + Reg(access.second, op.bits);
     }
   } else if (!load) {
-    call += ", " + (plan.store_input ? "input" + to_string(*plan.store_input)
-                                    : ReadBits(op.data_view, op.dst, op.bits));
+    if (!plan.store_operand || op.dst == kRegisters.zero)
+      call += ", " + ReadBits(op.data_view, op.dst, op.bits);
+    else if (op.dst == input)
+      call += ", " + InputAddress(input);
+    else if (indexed && op.dst == term.input)
+      call += ", " + InputIndex(term.input);
+    else
+      call += ", input" + to_string(op.dst);
     if (access.pair)
       call += ", " + ReadBits(op.data_view, access.second, op.bits);
   }
@@ -1630,12 +1636,16 @@ ScalarSyntax MemoryFunction(std::size_t id, unsigned base, unsigned index, unsig
   string parameters = definition ? "RegisterState& s, const u64 " + InputAddress(base)
                                  : "RegisterState&, u64";
   string arguments = "s, " + Reg(base, 64);
+  const bool shared_index = width && writer && writer->store_input == index;
   if (width) {
+    // W-index extension still happens in AddressExpression. A simultaneous
+    // X-store needs the original high bits of the very same incoming value.
+    if (shared_index && writer->store_bits > width) width = writer->store_bits;
     const string type = width == 32 ? "u32" : "u64";
     parameters += definition ? ", const " + type + " " + InputIndex(index) : ", " + type;
     arguments += ", " + Reg(index, width);
   }
-  if (writer) {
+  if (writer && writer->store_input && writer->store_input != base && !shared_index) {
     const unsigned slot = *writer->store_input;
     const unsigned bits = writer->store_bits;
     const string type = bits == 8 ? "std::uint8_t" : bits == 16 ? "std::uint16_t" :
@@ -1715,12 +1725,12 @@ void DefineFunction(Source& source, std::size_t index) {
   const auto& scalar = source.extra_outputs ? source.computation : source.scalar;
   const auto suffix = to_string(index);
   const auto adapter = "void function_" + suffix + "(RegisterState& s) {\n";
-  if (source.load_result || source.store_input) {
+  if (source.load_result || source.store_bits) {
     const unsigned base = std::countr_zero(source.addresses.Registers());
     const auto term = source.indexed_accesses.empty() ? artifact::AddressIndex{}
                                                       : source.indexed_accesses.front().index;
     const auto syntax = MemoryFunction(index, base, term.input, term.width, true,
-                                       source.store_input ? &source : nullptr);
+                                       source.store_bits ? &source : nullptr);
     const auto commit = source.load_result ? Reg(*source.load_result, 64) + " = " : "";
     source.text = syntax.declaration + " {\n" + source.text + "}\n" + adapter + "  " +
                   commit + syntax.expression + ";\n}\n";
@@ -1743,13 +1753,15 @@ native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
   const auto& layout = plan.points;
-  if (plan.load_result || plan.store_input) {
+  if (plan.load_result || plan.store_operand) {
     const auto& op = *graph.front().operation;
     const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
     Source source{"  " + MemoryStatement(op, order, 0, nullptr, plan, use) + "\n", count};
     source.load_result = plan.load_result;
-    source.store_input = plan.store_input;
-    if (plan.store_input) source.store_bits = op.memory.bits;
+    if (plan.store_operand) {
+      source.store_bits = op.memory.bits;
+      if (op.dst != kRegisters.zero) source.store_input = op.dst;
+    }
     return source;
   }
   if (const auto value = plan.scalars.constant_result) {
@@ -2592,6 +2604,8 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     emit("  " + statement + "\n");
+    if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].write_state)
+      emit("  " + Reg(o.dst, 64) + " = value" + to_string(i + 1) + ";\n");
     if (plan.scalars.extra_outputs && !plan.scalars.bindings.empty() &&
         plan.scalars.bindings[i].publish) {
       const auto value = "value" + to_string(i + 1);

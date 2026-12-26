@@ -116,6 +116,8 @@ struct Source {
   // Single faulting read. The adapter commits this register on success only.
   std::optional<unsigned> load_result{};
   // Stateful leaf only. Never authorizes a caller to assume private writes.
+  // Nonzero store_bits with no input denotes a constant zero. A shared
+  // base or index slot is one parameter with the widest required input.
   std::optional<unsigned> store_input{};
   unsigned store_bits = 0;
 };

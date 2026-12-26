@@ -381,8 +381,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       const auto& op = *flow.graph[0].operation;
       const auto& access = op.memory;
       const bool load = op.op == Op::kLoad && op.dst == Policy::scalar.result;
-      const bool store = op.op == Op::kStore && op.dst < 32 && op.dst != op.left &&
-                         op.dst != target.roles.zero && (Policy::scalar.inputs & (1u << op.dst)) &&
+      const bool store = op.op == Op::kStore && op.dst < 32 &&
+                         (op.dst == target.roles.zero || (Policy::scalar.inputs & (1u << op.dst))) &&
                          (access.bits == 8 || access.bits == 16 || access.bits == 32 || access.bits == 64);
       if ((load || store) && op.GeneralData() && op.left < 32 &&
           (load ? layout.addresses.reads : layout.addresses.writes) == (1u << op.left) &&
@@ -394,11 +394,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           // Require a named ABI input, never the physical-register fallback.
           const auto& use = layout.address_uses.front();
           named = !use.site && use.input == op.left && use.index.input == op.right &&
-                  op.right != op.left && (!store || op.right != op.dst) &&
-                  !use.folded_offset && !use.displacement &&
+                  op.right != op.left && !use.folded_offset && !use.displacement &&
                   (use.index.width == 32 || use.index.width == 64);
         }
-        if (named) (load ? layout.load_result : layout.store_input) = op.dst;
+        if (named) (load ? layout.load_result : layout.store_operand) = op.dst;
       }
     }
     layout.scalar_calls = std::move(effects.scalar_calls);

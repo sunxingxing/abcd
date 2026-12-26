@@ -71,6 +71,8 @@ struct ScalarBinding {
   bool dead : 1 = false;
   // Final visible definition of a register in a multi-output computation.
   bool publish : 1 = false;
+  // A reused final definition without a helper still commits at its site.
+  bool write_state : 1 = false;
   // The sole definition dominates every use in the final lexical layout.
   bool initialize : 1 = false;
   // The shared declaration is emitted at its guard, not at either write.
@@ -227,7 +229,8 @@ struct ControlLayout {
   std::vector<ScalarCall> scalar_calls;
   std::span<const AddressCall> address_calls{};
   std::optional<unsigned> load_result{};
-  std::optional<unsigned> store_input{};
+  // Physical source, including the target zero register when applicable.
+  std::optional<unsigned> store_operand{};
   artifact::AddressInputs addresses{};
   std::vector<artifact::AddressField> address_fields;
   std::uint32_t index_inputs = 0;
