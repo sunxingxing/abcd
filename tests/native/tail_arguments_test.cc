@@ -617,6 +617,29 @@ int main(int argc, char** argv) try {
       {Kind::Private, prepare, "cbnz x1,3f\n" + nested_square,
        44, 4, 5, "value3 * value3;", 41, 1, false,
        "const u64 value3 = (result == 0) ? result - input1 : result + input1;"},
+      // Overwritten writes occupy instruction slots but cannot name the X2 join.
+      {Kind::Private, prepare,
+       "cbz x1,1f\nmov x2,#7\nadd x2,x0,x1\nb 2f\n1: sub x2,x0,x1\n" + square_x2,
+       2304, 4, 5, "value3 * value3;", 41, 1, false,
+       "const u64 value3 = (input1 == 0) ? input0 - input1 : input0 + input1;"},
+      {Kind::Private, prepare,
+       "cbnz x1,1f\nadd x2,x0,x1\nb 2f\n1: add x2,x0,x1\nsub x2,x0,x1\n" + square_x2,
+       1600, 4, 5, "value2 * value2;", 41, 1, false,
+       "const u64 value2 = (input1 != 0) ? input0 - input1 : input0 + input1;"},
+      // The live X write owns a mixed-width join even when a dead X write precedes W2.
+      {Kind::Private, prepare,
+       "cbz x1,1f\nmov x2,#7\nadd w2,w0,#5\nb 2f\n1: sub x2,x0,x1\n" + square_x2,
+       9, 4, 5, "value5 * value5;", -5, 1, false,
+       "const u64 value5 = (input1 == 0) ? input0 - input1 : u32(input0) + 5u;"},
+      {Kind::Private, prepare,
+       "cbnz x1,1f\nadd w2,w0,#5\nb 2f\n1: mov x2,#7\nsub x2,x0,x1\n" + square_x2,
+       36, 4, 5, "value5 * value5;", -5, 1, false,
+       "const u64 value5 = (input1 != 0) ? input0 - input1 : u32(input0) + 5u;"},
+      {Kind::Private, prepare,
+       "cbnz x1,1f\nmov x2,#7\nadd x2,x0,x1\nb 2f\n1: add x2,x0,x1\nsub w2,w0,#4\n" +
+           square_x2,
+       0xfffffff400000024ull, 4, 5, "value3 * value3;", -5, 1, false,
+       "const u64 value3 = (input1 != 0) ? u32(input0) - 4u : input0 + input1;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);

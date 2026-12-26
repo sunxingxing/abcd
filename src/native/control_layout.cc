@@ -417,6 +417,19 @@ bool VerifySelectionGuard(const ControlLayout& layout, std::span<const Point> gr
 
 // A selection produces either the return value or a single local Phi.
 // Keep the shared continuation after the selection, including repeated uses.
+// A dead definition has no surviving operand links. Require the same
+// side-effect and binding proof for result and local selections.
+bool ElidableSelectionStep(const Operation& op, const ScalarBinding& binding,
+                           const RegisterRoles& roles) {
+  if (binding.initialize || binding.local || binding.left || binding.right ||
+      binding.destination || binding.inline_next || binding.accumulator ||
+      binding.publish || binding.call_result_bits || binding.selected)
+    return false;
+  return op.op == Op::kNop ||
+         (binding.dead && !op.flags &&
+          (op.op == Op::kConstant || ScalarBinding::PlainBinary(op, roles)));
+}
+
 ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const Point> graph,
                                     const RegisterRoles& roles) {
   const auto& plan = layout.scalars;
@@ -465,9 +478,7 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
       if (binding.accumulator || binding.publish || binding.call_result_bits) return std::nullopt;
       if (plan.Elided(i, op)) {
         transparent &= op.op == Op::kNop;
-        if (binding.initialize || binding.local || binding.left || binding.right || binding.destination || binding.inline_next ||
-            (op.op != Op::kNop && op.op != Op::kConstant && !ScalarBinding::PlainBinary(op, roles)))
-          return std::nullopt;
+        if (!ElidableSelectionStep(op, binding, roles)) return std::nullopt;
         continue;
       }
       const bool initial = !continuation && !prior;
@@ -574,11 +585,11 @@ std::optional<LocalSelection> LocalDiamond(const ControlLayout& layout,
       const auto& binding = bindings[i];
       if (binding.publish || binding.local || binding.call_result_bits || binding.accumulator)
         return 0;
-      if (op.op == Op::kNop) {
-        if (binding.destination || binding.left || binding.right || binding.inline_next) return 0;
+      if (plan.Elided(i, op)) {
+        if (!ElidableSelectionStep(op, binding, roles)) return 0;
         continue;
       }
-      if (binding.dead || !binding.destination || (op.bits != 32 && op.bits != 64) ||
+      if (!binding.destination || (op.bits != 32 && op.bits != 64) ||
           (!ScalarBinding::PlainBinary(op, roles) && !(op.op == Op::kConstant && !prior)))
         return 0;
       if (prior && (!bindings[prior - 1].inline_next || !bindings[prior - 1].initialize ||
