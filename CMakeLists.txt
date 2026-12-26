@@ -853,8 +853,14 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phase_nested_callees_test.py $<TARGET_FILE:abc_structure>)
     add_test(NAME isa_protected_conditions_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/protected_conditions_test.py)
-    add_test(NAME isa_module_entry_try_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/module_entry_try_test.py)
+    if(ABCD_NODE_EXECUTABLE)
+      add_executable(isa_module_entry_try_source_test tests/isa/module_entry_try_test.cc)
+      target_link_libraries(isa_module_entry_try_source_test PRIVATE isa_coverage_support)
+      add_dependencies(isa_module_entry_try_source_test abc_structure isa_coverage_probe)
+      add_test(NAME isa_module_entry_try_source_test COMMAND isa_module_entry_try_source_test
+        $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
+        "${CMAKE_CURRENT_SOURCE_DIR}" "${ABCD_NODE_EXECUTABLE}")
+    endif()
     add_test(NAME isa_guarded_imports_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/guarded_imports_test.py)
     add_test(NAME isa_long_forms_source_test COMMAND ${Python3_EXECUTABLE}
