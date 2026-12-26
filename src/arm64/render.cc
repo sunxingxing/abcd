@@ -28,8 +28,10 @@ string Reg(unsigned reg, unsigned bits) {
 string ScalarStorage(const native::ScalarPlan* plan, unsigned id) {
   if (id == kRegisters.zero) return "0";
   if (!plan || !plan->BodyInterface().result_bits) return Reg(id, 64);
-  if (plan->result_storage_bits && id == plan->interface_facts.result_register)
-    return "result";
+  if (plan->result_storage_bits) {
+    if (id == plan->BodyInterface().result_register) return "result";
+    if (plan->extra_outputs & (std::uint32_t{1} << id)) return "local" + to_string(id);
+  }
   if (plan->ignored_inputs & (std::uint32_t{1} << id)) return "0u";
   return "input" + to_string(id);
 }
@@ -38,8 +40,9 @@ string ScalarRead(const native::ScalarPlan& plan, unsigned id, unsigned bits) {
   const auto& scalar = plan.BodyInterface();
   if (!scalar.result_bits || id == kRegisters.zero) return Reg(id, bits);
   const bool result = plan.result_storage_bits && id == scalar.result_register;
+  const auto storage = scalar.wide_inputs | (plan.result_storage_bits ? plan.extra_outputs : 0);
   const bool wide = result ? plan.result_storage_bits == 64
-                           : (scalar.wide_inputs & (std::uint32_t{1} << id)) != 0;
+                           : (storage & (std::uint32_t{1} << id)) != 0;
   auto value = ScalarStorage(&plan, id);
   if (wide != (bits == 64)) value = (wide ? "u32(" : "u64(") + value + ")";
   return value;
@@ -1534,7 +1537,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     return string(o.bits == 32 ? "const u32 " : "const u64 ") + "value" +
            to_string(index + 1) + " = " + value + ";";
   if (function.layout.scalars.result_storage_bits)
-    return "result = " + (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
+    return ScalarStorage(&function.layout.scalars, o.dst) + " = " +
+           (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if (scalar.result_bits) return "return " + value + ";";
   string result;
   // Flags use the old operands, even if the destination aliases an input.
@@ -1633,7 +1637,7 @@ native::Result Render(const native::StructuredFunction& function) {
       lines.remove_prefix(newline + 1);
     }
   };
-  const auto& scalar = plan.scalars.interface_facts;
+  const auto& scalar = plan.scalars.BodyInterface();
   string publications;
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
@@ -1646,6 +1650,14 @@ native::Result Render(const native::StructuredFunction& function) {
              (std::uint32_t{1} << scalar.result_register))
       declaration += " = 0u";
     emit(declaration + ";\n");
+    for (auto regs = plan.scalars.extra_outputs; regs; regs &= regs - 1) {
+      const auto id = std::countr_zero(regs);
+      const auto name = "local" + to_string(id);
+      const auto init = (scalar.inputs & (std::uint32_t{1} << id))
+                            ? " = input" + to_string(id) : string{};
+      emit("  u64 " + name + init + ";\n");
+      publications += "  output" + to_string(id) + " = " + name + ";\n";
+    }
   }
   for (auto mask = plan.addresses.Registers(); mask; mask &= mask - 1) {
     const unsigned reg = std::countr_zero(mask);
@@ -1816,7 +1828,16 @@ native::Result Render(const native::StructuredFunction& function) {
         emit(line + "{\n");
         indent += 2;
       } else if (step.transfer == Transfer::kReturn) {
-        emit(line + return_statement);
+        if (publications.empty()) {
+          emit(line + return_statement);
+        } else {
+          emit(line + "{\n");
+          indent += 2;
+          emit(publications);
+          emit("  " + return_statement);
+          indent -= 2;
+          emit("  }\n");
+        }
       } else {
         emit(line +
              (step.transfer == Transfer::kBreak ? "break;\n" : "continue;\n"));
@@ -2045,7 +2066,7 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     if (o.op == Op::kReturn) {
       if (plan.scalars.extra_outputs) emit(publications);
-      if (!scalar.result_bits || plan.scalars.result_storage_bits)
+      if (!plan.scalars.interface_facts.result_bits || plan.scalars.result_storage_bits)
         emit("  " + return_statement);
       continue;
     }
@@ -2258,7 +2279,8 @@ native::Result Render(const native::StructuredFunction& function) {
       return Failure{point.Word(i) * 4, "missing_effect",
                      artifact::Stage::kRender};
     emit("  " + statement + "\n");
-    if (plan.scalars.extra_outputs && plan.scalars.bindings[i].publish) {
+    if (plan.scalars.extra_outputs && !plan.scalars.result_storage_bits &&
+        plan.scalars.bindings[i].publish) {
       const auto value = "value" + to_string(i + 1);
       if (o.dst == plan.scalars.computation.result_register)
         return_statement = "return " + value + ";\n";

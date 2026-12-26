@@ -866,7 +866,7 @@ def compare_integer_execution():
         # The early edge restarts at the header. The other paths still
         # execute the final test, including the path that skips the add.
         ("mov x1,#4\n1: sub x1,x1,#1\ntbnz x1,#1,1b\ncbz x0,2f\nadd x0,x0,#1\n2: cbnz x1,1b",
-         ("for (;;)", "continue;", "break;", "s.x1 != 0"), ("goto ", "block_", "do {")),
+         ("for (;;)", "continue;", "break;", "local1 != 0", "output1 = local1;"), ("goto ", "block_", "do {")),
         # Physical order puts the body before the header. Both exits
         # preserve the effects between the ordinary exit and the join.
         ("mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\n2: cbnz x1,1b\nadds x0,x0,#9",
@@ -1008,7 +1008,8 @@ def compare_integer_execution():
         ("add x0,x0,#1\ncbz x1,1f\nsub x0,x0,#1\n1: nop",
          ("result = result + ",), ("u64 value",)),
         ("mov x1,#3\nadd x0,x0,#1\n1: eor x0,x0,x1\nsub x1,x1,#1\ncbnz x1,1b\nadd x0,x0,#2",
-         ("u64 value2;", "value2 = value2 ^ s.x1;", "s.x0 = value2 + "), ()),
+         ("u64 result", "u64 value2;", "do {", "value2 = value2 ^ local1;", "} while (",
+          "result = value2 + 2ull;", "output1 = local1;", "return result;"), ("goto ",)),
     ])
     layouts.extend([
         ("add w0,w0,w1\neor x0,x0,x1",
@@ -1651,6 +1652,24 @@ def compare_integer_execution():
     state_cases = ["add x1,x0,x1\n" + tail for tail in
                    ("adc x0,x1,x0", "sbc x0,x1,x0", "csel x0,x1,x0,eq")]
     forms.extend(state_cases)
+
+    # Both registers are observed at every return. A W1 write clears the
+    # high half, whereas skipping the write preserves the entire input.
+    control_cases = (
+        ("add x1,x1,#5\ncbz x0,1f\nadd x0,x0,x1\n1: ret",
+         ("if (", "local1 = local1 + 5ull;", "result = result + local1;"), 1),
+        ("cbz x0,1f\nadd w1,w0,#3\nb 2f\n1: sub x1,x1,#5\n2: eor x0,x0,x1",
+         ("if (", "} else {", "result = result ^ local1;"), 1),
+        ("tbz x0,#0,1f\nadd w1,w0,#7\n1: add x0,x0,x1",
+         ("if (", "local1 = input1;", "result = result + local1;"), 1),
+        # The high two bits plus one give exactly one to four iterations.
+        ("lsr x1,x1,#62\nadd x1,x1,#1\n1: add x0,x0,x1\nsub x1,x1,#1\ncbnz x1,1b",
+         ("do {", "result = result + local1;", "local1 = local1 - 1ull;", "} while ("), 1),
+        ("cbz x0,1f\nadd x1,x1,#9\neor x0,x0,x1\nret\n"
+         "1: sub x1,x1,#3\nadd x0,x0,x1", ("if (",), 2),
+    )
+    first_control = len(forms)
+    forms.extend(body for body,_,_ in control_cases)
     # Hold both low halves fixed while independently changing each high
     # half, including a carry across bit 31 and a masked shift distance.
     data.extend((a | 0xffffffff, b | 33)
@@ -1780,6 +1799,20 @@ def compare_integer_execution():
         assert computation.split() == (
             f"{first} {second} output1 = value1; return value2;").split(), (body,source)
         assert f"s.x0 = {helper}({args}, s.x1);" in source, (body,source)
+    for index,(body,required,exits) in enumerate(control_cases, first_control):
+        row = rows[index]
+        assert "scalar_projection" not in row, (body,row)
+        source = (root/"integer-output"/row["source"]).read_text()
+        helper = f"compute_{index}"
+        signature = f"u64 {helper}(u64 input0, u64 input1, u64& output1) {{"
+        assert signature in source, (body,source)
+        # Keep nested blocks and all early returns, excluding the state adapter.
+        computation, end, adapter = source.split(signature, 1)[1].partition("\n}\n")
+        assert end and "s." not in computation and "goto " not in computation, (body,source)
+        assert all(token in computation for token in required), (body,source)
+        assert computation.count("return ") == computation.count("output1 =") == exits, (body,source)
+        assert len(re.findall(r"output1 = local1;\s*return result;", computation)) == exits, (body,source)
+        assert f"s.x0 = {helper}(s.x0, s.x1, s.x1);" in adapter, (body,source)
     print("Scalar projections:", sum("scalar_projection" in r for r in rows), "of", len(rows))
     for index,(body,required,excluded) in enumerate(layouts, first_layout):
         if index >= first_layout + flag_layout:
