@@ -856,10 +856,15 @@ if(BUILD_TESTING)
     add_test(NAME isa_completion_ports_source_test COMMAND ${CMAKE_COMMAND} -E env
       ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/completion_ports_test.py)
-    add_test(NAME environment_renewal_scale_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_scale.py)
-    add_test(NAME isa_environment_renewal_scale_o1_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_scale.py --opt-level 1)
+    add_executable(environment_renewal_scale_test tests/isa/environment_renewal_scale_test.cc)
+    target_link_libraries(environment_renewal_scale_test PRIVATE cli_test_fixture abcd_json)
+    if(TARGET wsl_es2abc)
+      add_dependencies(environment_renewal_scale_test wsl_es2abc)
+    endif()
+    add_test(NAME environment_renewal_scale_test COMMAND environment_renewal_scale_test
+      $<TARGET_FILE:environment_renewal_test>)
+    add_test(NAME isa_environment_renewal_scale_o1_test COMMAND environment_renewal_scale_test
+      $<TARGET_FILE:environment_renewal_test> --opt-level 1)
     add_test(NAME isa_derived_phases_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/derived_phases.mjs $<TARGET_FILE:abc_structure>)
     target_sources(isa_coverage_support PRIVATE tests/isa/node_evidence.cc)
@@ -1100,6 +1105,9 @@ if(BUILD_TESTING)
   endforeach()
   add_test(NAME completion_ports_scale_test COMMAND completion_ports_test --scale)
   target_link_libraries(environment_renewal_test PRIVATE abcd_source abcd_corpus)
+  if(TARGET environment_renewal_scale_test)
+    add_dependencies(environment_renewal_scale_test environment_renewal_test)
+  endif()
   target_compile_definitions(environment_renewal_test PRIVATE ABCD_ENVIRONMENT_RENEWAL_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/environment_renewal/renewal-O0.abc")
   add_test(NAME environment_renewal_test COMMAND environment_renewal_test)
   add_test(NAME environment_renewal_o1_test COMMAND environment_renewal_test
