@@ -623,6 +623,7 @@ class CallIndex {
     kUnknown,
     kPrivate,
     kPrivateNoAbrupt,
+    kSingleStore,
     kUnproven
   };
   std::span<const artifact::Function> functions_;
@@ -657,6 +658,31 @@ class CallIndex {
     static Published From(Summary status, const Source& source) {
       auto addresses = source.addresses;
       addresses.Include(source.forwarded_addresses, UINT8_MAX);
+      if (status == Summary::kSingleStore) {
+        // Only the named, plain single transfer proven by the layout is
+        // eligible. External effects never become private scalar facts.
+        if (!std::has_single_bit(addresses.writes) || addresses.writes > UINT8_MAX ||
+            addresses.reads || source.load_result || source.scalar.result_bits ||
+            source.extra_outputs || (source.store_input && *source.store_input >= 32) ||
+            !std::has_single_bit(source.store_bits) || source.store_bits < 8 ||
+            source.store_bits > 64) return {Summary::kUnproven};
+        Published result(status);
+        result.shape = address_shape;
+        // Status disambiguates the two width bits from reader flags.
+        result.payload = (addresses.writes << 8) | ((std::countr_zero(source.store_bits) - 3u) << 24);
+        if (source.store_input) result.inputs = static_cast<std::uint16_t>(*source.store_input + 1);
+        if (addresses.indexed) {
+          if (addresses.indexed != addresses.writes || source.indexed_accesses.size() != 1)
+            return {Summary::kUnproven};
+          const auto& term = source.indexed_accesses.front().index;
+          if (term.input >= 32 || (term.width != 32 && term.width != 64))
+            return {Summary::kUnproven};
+          result.inputs |= static_cast<std::uint16_t>(((term.input + 1) << 8) |
+                                                     (term.width == 64 ? 0x8000 : 0));
+          result.payload |= addresses.indexed << 16;
+        }
+        return result;
+      }
       if ((status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt) &&
           (addresses.Registers() & UINT8_MAX) && !source.extra_outputs && !source.scalar.result_bits) {
         Published result(status);
@@ -717,7 +743,10 @@ class CallIndex {
         effects.address_calls.push_back({site, {payload & UINT8_MAX, (payload >> 8) & UINT8_MAX,
                                                (payload >> 16) & UINT8_MAX}});
         auto& call = effects.address_calls.back();
-        if (inputs) {
+        if (Status() == Summary::kSingleStore) {
+          call.store_bits = 8u << ((payload >> 24) & 3u);
+          if (inputs & UINT8_MAX) call.store_input = (inputs & UINT8_MAX) - 1;
+        } else if (inputs) {
           call.load_result = (inputs & UINT8_MAX) - 1;
           call.load_bits = payload & word_load ? 32 : 64;
           call.signed_index = (payload & signed_index) != 0;

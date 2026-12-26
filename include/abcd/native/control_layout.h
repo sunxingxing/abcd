@@ -177,9 +177,15 @@ struct AddressCall {
   std::uint8_t load_bits = 64;
   bool signed_index = false;
 
+  // A nonzero width with no data register represents a zero store.
+  std::optional<unsigned> store_input{};
+  unsigned store_bits = 0;
+
   // The indexed mask identifies base registers, not the offset operand.
   constexpr std::uint32_t OperandMask() const {
-    return inputs.reads | (index_width && index_input < 32 ? std::uint32_t{1} << index_input : 0u);
+    return inputs.reads | inputs.writes |
+           (index_width && index_input < 32 ? std::uint32_t{1} << index_input : 0u) |
+           (store_input && *store_input < 32 ? std::uint32_t{1} << *store_input : 0u);
   }
 };
 struct ScalarCall {

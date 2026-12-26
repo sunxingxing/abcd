@@ -867,7 +867,11 @@ struct StoreCase {
   StoreValue value = StoreValue::Input;
 };
 
-void CompareStore(const StoreCase& test, const char* cli, const char* compiler, const string& state) {
+void CompareStore(const StoreCase& test, bool tail, const char* cli, const char* compiler,
+                  const string& state) {
+  const bool computed = tail && test.value == StoreValue::Input && !test.index_bits;
+  const string caller = computed ? "add x1,x1,#3\nb worker" : "b worker";
+  const auto leaf = Function(tail ? "worker" : "outer", test.instruction + "\nret");
   const bool word = test.index_bits == 32;
   const bool negative = test.offset < 112;
   const auto index = negative ? 0xffffffffull : word ? 0x100000001ull : 1ull;
@@ -875,10 +879,10 @@ void CompareStore(const StoreCase& test, const char* cli, const char* compiler, 
                               ".equ address_case, 1\n.equ store_case, 1\n"
                            << (word ? ".equ word_index, 1\n" : "")
                            << (negative ? ".equ negative_index, 1\n" : "")
-                           << start << Function("outer", test.instruction + "\nret");
+                           << start << (tail ? Function("outer", caller) : "") << leaf;
   const auto entries = ExportGuest(cli);
-  Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
-  const auto& entry = entries.at(0);
+  Require(entries.size() == (tail ? 2u : 1u) && entries.at(0).at("id") == "function_0", entries.dump());
+  const auto& entry = entries.at(tail ? 1 : 0);
   const auto inputs = nlohmann::json::array({
       {{"register", 3}, {"read", false}, {"write", true}, {"indexed", test.index_bits != 0}}});
   Require(entry.at("address_inputs") == inputs, entry.dump());
@@ -891,20 +895,43 @@ void CompareStore(const StoreCase& test, const char* cli, const char* compiler, 
     parameters += ", const " + test.type + " input1";
     arguments += test.bytes == 8 ? ", s.x1" : ", " + test.type + "(s.x1)";
   }
-  const string signature = "void write_0(RegisterState& s, const u64 address3" + parameters + ") {";
-  const string adapter = "void function_0(RegisterState& s) {\n  write_0(s, s.x3" + arguments + ");";
+  const string id = tail ? "1" : "0";
+  const string helper = "write_" + id;
+  const string signature = "void " + helper + "(RegisterState& s, const u64 address3" + parameters + ") {";
+  const string adapter = "void function_" + id + "(RegisterState& s) {\n  " + helper +
+                         "(s, s.x3" + arguments + ");";
   const string value = test.value == StoreValue::Zero ? "0ull" :
-                       test.value == StoreValue::Index ? "s.x2" : "s.x1";
+                       test.value == StoreValue::Index ? "s.x2" : "expected_x1";
   Require(source.find(signature) != string::npos && source.find(adapter) != string::npos, source);
 
+  string outer;
+  if (tail) {
+    outer = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+    const string data = computed ? (test.bytes == 8 ? ", value1" : ", " + test.type + "(value1)")
+                                 : arguments;
+    const string invoke = helper + "(s, s.x3" + data + ");";
+    const auto call = outer.find(invoke);
+    Require(call != string::npos && call == outer.rfind(invoke) &&
+            outer.find("function_1(s);") == string::npos && outer.find("s.x30 = ") == string::npos,
+            outer);
+    if (computed) {
+      const string definition = "const u64 value1 = s.x1 + 3ull;";
+      const auto init = outer.find(definition);
+      const auto publish = outer.find("s.x1 = value1;");
+      Require(init < publish && publish < call &&
+              outer.find_first_not_of(" \t\n", init + definition.size()) == publish, outer);
+    }
+  }
+
   std::ofstream host("host.cc");
-  host << state << '\n' << source << R"(
+  host << state << '\n' << outer << '\n' << source << R"(
 int main() {
   RegisterState s;
   s.sp = 96; s.x0 = 41; s.x1 = 0x8877665544332211ull;
   s.x2 = )" << index << R"(ull; s.x3 = 112; s.x30 = 0x400004;
   s.write<64, false>(112, ~1ull, false, true);
   s.write<64, false>(120, ~2ull, false, true);
+  const u64 expected_x1 = s.x1 + )" << (computed ? 3 : 0) << R"(ull;
   auto failed = s;
   failed.fault = failed.accesses;
   try {
@@ -913,17 +940,51 @@ int main() {
   } catch (int error) {
     if (error != 1 || failed.accesses != s.accesses + 1 || failed.last_stack ||
         !failed.last_tag_check || failed.memory != s.memory || failed.x0 != s.x0 ||
-        failed.x1 != s.x1 || failed.x2 != s.x2 || failed.x3 != s.x3 ||
+        failed.x1 != expected_x1 || failed.x2 != s.x2 || failed.x3 != s.x3 ||
         failed.sp != s.sp || failed.x30 != s.x30) return 2;
   }
   auto expected = s.memory;
   for (unsigned i = 0; i < )" << test.bytes << R"(; ++i)
     expected[)" << test.offset << R"( + i] = )" << value << R"( >> (8 * i);
   function_0(s);
-  if (s.memory != expected || s.accesses != failed.accesses || s.last_stack ||
+  if (s.x1 != expected_x1 || s.memory != expected || s.accesses != failed.accesses || s.last_stack ||
       !s.last_tag_check || s.sp != 96 || s.x3 != 112) return 3;
 )";
-  CompareHost(host, compiler, source);
+  CompareHost(host, compiler, outer + source);
+}
+
+std::size_t CompareStores(const char* cli, const char* compiler, const string& state, bool leaves_only) {
+  // The low words match, but the full store must preserve the X2 arm's upper bits.
+  const string store_diamond = "cbz x0,1f\nadd w2,w0,w1\nb 2f\n1: sub x2,x0,x1\n2:";
+  const PreservedX0Case computed_stores[] = {
+      {"add w2,w0,w1", -2, 0xffffffffull, 1},
+      {store_diamond, -2, 0xffffffffull, 2},
+      {store_diamond, 0, ~0ull, 2},
+  };
+  for (const auto& test : computed_stores) {
+    cli_fixture::Workspace workspace;
+    CompareComputedStore(test, cli, compiler, state);
+  }
+  const StoreCase stores[] = {
+      {"str x1,[x3]", "u64", 8, 0, 112},
+      {"strb w1,[x3]", "std::uint8_t", 1, 0, 112},
+      {"strh w1,[x3]", "std::uint16_t", 2, 0, 112},
+      {"str w1,[x3]", "u32", 4, 0, 112},
+      {"str x1,[x3,x2,lsl #3]", "u64", 8, 64, 120},
+      {"str w1,[x3,w2,uxtw #2]", "u32", 4, 32, 116},
+      {"strh w1,[x3,w2,sxtw #1]", "std::uint16_t", 2, 32, 110},
+      {"str xzr,[x3]", {}, 8, 0, 112, StoreValue::Zero},
+      {"str x2,[x3,w2,uxtw #3]", {}, 8, 32, 120, StoreValue::Index},
+      {"strb w2,[x3,x2]", {}, 1, 64, 113, StoreValue::Index},
+  };
+  for (const auto& test : stores) {
+    for (bool tail : {false, true}) {
+      if (tail && leaves_only) continue;
+      cli_fixture::Workspace workspace;
+      CompareStore(test, tail, cli, compiler, state);
+    }
+  }
+  return std::size(computed_stores) + (leaves_only ? 1 : 2) * std::size(stores);
 }
 
 }  // namespace
@@ -931,8 +992,9 @@ int main() {
 int main(int argc, char** argv) try {
   const bool leaves_only = argc == 5 && string(argv[4]) == "--leaves-only";
   const bool reads_only = argc == 5 && string(argv[4]) == "--reads-only";
-  Require(argc == 4 || leaves_only || reads_only,
-          "expected abcd, C++ compiler, state header and optional --leaves-only or --reads-only");
+  const bool stores_only = argc == 5 && string(argv[4]) == "--stores-only";
+  Require(argc == 4 || leaves_only || reads_only || stores_only,
+          "expected abcd, C++ compiler, state header and optional --leaves-only, --reads-only or --stores-only");
   for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
                            "qemu-aarch64"}) {
     if (!cli_fixture::Available(tool)) {
@@ -1367,6 +1429,11 @@ int main(int argc, char** argv) try {
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);
+  if (stores_only) {
+    const auto count = CompareStores(cli.c_str(), argv[2], state, false);
+    std::cout << count << " store layouts matched 176 bytes of registers and stack each\n";
+    return 0;
+  }
   auto compare_both_orders = [&](const Case& test) {
     for (bool reverse : {false, true}) {
       cli_fixture::Workspace workspace;
@@ -1425,38 +1492,12 @@ int main(int argc, char** argv) try {
       CompareLoadBoundary(cli.c_str(), argv[2], state, byte, branch);
     }
   }
-  // The low words match, but the full store must preserve the X2 arm's upper bits.
-  const string store_diamond = "cbz x0,1f\nadd w2,w0,w1\nb 2f\n1: sub x2,x0,x1\n2:";
-  const PreservedX0Case computed_stores[] = {
-      {"add w2,w0,w1", -2, 0xffffffffull, 1},
-      {store_diamond, -2, 0xffffffffull, 2},
-      {store_diamond, 0, ~0ull, 2},
-  };
-  for (const auto& test : computed_stores) {
-    cli_fixture::Workspace workspace;
-    CompareComputedStore(test, cli.c_str(), argv[2], state);
-  }
-  const StoreCase stores[] = {
-      {"str x1,[x3]", "u64", 8, 0, 112},
-      {"strb w1,[x3]", "std::uint8_t", 1, 0, 112},
-      {"strh w1,[x3]", "std::uint16_t", 2, 0, 112},
-      {"str w1,[x3]", "u32", 4, 0, 112},
-      {"str x1,[x3,x2,lsl #3]", "u64", 8, 64, 120},
-      {"str w1,[x3,w2,uxtw #2]", "u32", 4, 32, 116},
-      {"strh w1,[x3,w2,sxtw #1]", "std::uint16_t", 2, 32, 110},
-      {"str xzr,[x3]", {}, 8, 0, 112, StoreValue::Zero},
-      {"str x2,[x3,w2,uxtw #3]", {}, 8, 32, 120, StoreValue::Index},
-      {"strb w2,[x3,x2]", {}, 1, 64, 113, StoreValue::Index},
-  };
-  for (const auto& test : stores) {
-    cli_fixture::Workspace workspace;
-    CompareStore(test, cli.c_str(), argv[2], state);
-  }
+  const auto store_count = CompareStores(cli.c_str(), argv[2], state, leaves_only);
   if (!leaves_only) std::cout << 2 * std::size(cases) << " tail layouts and ";
   std::cout << std::size(leaves) + std::size(preserved) + 6 << " state leaves, "
             << read_count << " read calls, 4 scalar calls and "
-            << std::size(stores) + std::size(computed_stores)
-            << " store leaves matched 176 bytes of registers and stack each\n";
+            << store_count
+            << " store layouts matched 176 bytes of registers and stack each\n";
   return 0;
 } catch (const std::exception& error) {
   std::cerr << fs::current_path() << ": " << error.what() << '\n';
