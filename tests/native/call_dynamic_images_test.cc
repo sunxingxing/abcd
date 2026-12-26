@@ -1,0 +1,376 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "cli_fixture.h"
+#include "floating_guest.h"
+
+#include <array>
+#include <cstdint>
+#include <elf.h>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+namespace {
+using cli_fixture::Read;
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
+using floating_guest::Export;
+using floating_guest::Source;
+using floating_guest::Tools;
+using floating_guest::Write;
+using Json = nlohmann::json;
+using std::string;
+using std::uint64_t;
+
+// Read offsets from the linked ELF64 fixture, independently of the decompiler.
+// Every mutation starts from an intact image, never a previous negative case.
+struct Image {
+  string bytes;
+  bool big;
+
+  uint64_t Get(std::size_t offset, unsigned width = 8) const {
+    uint64_t value = 0;
+    for (unsigned i = 0; i < width; ++i) {
+      const auto byte = static_cast<unsigned char>(bytes.at(offset + (big ? i : width - 1 - i)));
+      value = (value << 8) | byte;
+    }
+    return value;
+  }
+
+  void Set(std::size_t offset, uint64_t value, unsigned width = 8) {
+    for (unsigned i = 0; i < width; ++i) {
+      bytes.at(offset + (big ? width - 1 - i : i)) = static_cast<char>(value & 255);
+      value >>= 8;
+    }
+    Require(value == 0, "ELF field overflow");
+  }
+
+  void RemoveSections() {
+    Set(40, 0);
+    Set(58, 0, 6);
+  }
+
+  uint64_t Segment(unsigned type, uint64_t address = 0) const {
+    const auto first = Get(32);
+    const auto end = first + 56 * Get(56, 2);
+    for (auto p = first; p < end; p += 56) {
+      if (Get(p, 4) != type) continue;
+      const auto base = Get(p + 16);
+      if (type != PT_LOAD || (address >= base && address - base < Get(p + 32))) return p;
+    }
+    throw std::runtime_error("missing segment type " + std::to_string(type));
+  }
+
+  uint64_t Offset(uint64_t address) const {
+    const auto load = Segment(PT_LOAD, address);
+    return Get(load + 8) + (address - Get(load + 16));
+  }
+
+  std::map<uint64_t, uint64_t> TagValues(bool stop_at_null) const {
+    const auto dynamic = Segment(PT_DYNAMIC);
+    const auto start = Get(dynamic + 8);
+    const auto end = start + Get(dynamic + 32);
+    std::map<uint64_t, uint64_t> tags;
+    for (auto p = start; p < end; p += 16) {
+      const auto tag = Get(p);
+      if (stop_at_null && tag == DT_NULL) break;
+      tags[tag] = p + 8;
+    }
+    return tags;
+  }
+};
+
+struct Mutation {
+  const char* label;
+  uint64_t offset;
+  uint64_t value;
+  bool check_bare = false;
+};
+
+void PackedImages(const Tools& tools, bool big) {
+  const string name = big ? "packed-be" : "packed-le";
+  // Keep one ordinary RELA record alongside 130 consecutive and one sparse relative pointer.
+  Write(name + ".S", floating_guest::Function("identity", "add x0,x0,#7\nret") + R"(
+.data
+.balign 8
+.rept 130
+.quad .text
+.endr
+.space 1024
+.quad .text
+.quad external_data
+)");
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-c", name + ".S", "-o", name + ".o"});
+  const auto link = [&](const string& path, const string& mode) {
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-z", mode, name + ".o", "-o", path});
+    const auto rows = Export(tools, path, path + "-out", 0);
+    Require(rows.size() == 1 && rows.at(0).at("symbol") == "identity", path + ": " + rows.dump());
+    return Source(path + "-out", rows.at(0));
+  };
+  const auto packed = link(name, "pack-relative-relocs");
+  Require(packed == link(name + "-plain", "nopack-relative-relocs"), name + ": RELR and RELA sources differ");
+  const Image raw{Read(name), big};
+  auto bare = raw;
+  bare.RemoveSections();
+  Write(name + "-bare", bare.bytes);
+  const auto rows = Export(tools, name + "-bare", name + "-bare-out", 0);
+  Require(rows.size() == 1 && Source(name + "-bare-out", rows.at(0)) == packed, name + ": sectionless mismatch");
+
+  // ELF64 RELR tags are not declared by older host elf.h versions.
+  constexpr unsigned relr_size = 35, relr_table = 36, relr_stride = 37;
+  const auto tags = raw.TagValues(false);
+  const auto table = raw.Offset(raw.Get(tags.at(relr_table)));
+  const auto first = raw.Get(table);
+  const auto rela = raw.Offset(raw.Get(tags.at(DT_RELA)));
+  Require(raw.Get(tags.at(relr_size)) == 40 && raw.Get(table + 8) == UINT64_MAX,
+          name + ": unexpected RELR size or first bitmap");
+  Require(raw.Get(rela) == first + 2072, name + ": unexpected RELA location");
+
+  // An empty bitmap still advances 63 slots. The next high bit selects slot 126.
+  constexpr uint64_t high_bit = (uint64_t{1} << 63) | 1;
+  auto padded = raw;
+  padded.Set(table + 8, 1);
+  padded.Set(table + 16, high_bit);
+  Write(name + "-empty", padded.bytes);
+  const auto empty = Export(tools, name + "-empty", name + "-empty-out", 0);
+  Require(Source(name + "-empty-out", empty.at(0)) == packed, name + ": empty bitmap changed source");
+
+  const auto reject = [&](Image image, const Mutation& change) {
+    image.Set(change.offset, change.value);
+    const auto path = name + "-" + change.label;
+    Write(path, image.bytes);
+    const auto refused = Export(tools, path, path + "-out", 3);
+    Require(refused.size() == 1 && refused.at(0).at("refused") == "dynamic_binding_unverified",
+            path + ": " + refused.dump());
+    if (change.check_bare) {
+      image.RemoveSections();
+      Write(path + "-bare", image.bytes);
+      const auto stripped = Export(tools, path + "-bare", path + "-bare-out", 3);
+      Require(stripped == refused, path + ": sectionless refusal differs: " + stripped.dump());
+    }
+  };
+  const Mutation changes[]{
+      {"bitmap_first", table, 3},
+      {"duplicate", table + 8, first},
+      {"partial_overlap", table + 8, first + 6},
+      {"backward", table + 32, first + 8},
+      {"overflow", table, UINT64_MAX - 1},
+      {"dynamic", table, raw.Get(raw.Segment(PT_DYNAMIC) + 16), true},
+      {"bad_size", tags.at(relr_size), 32},
+      {"bad_stride", tags.at(relr_stride), 16, true},
+      {"missing", tags.at(relr_stride) - 8, 24},
+      {"wrong_table", tags.at(relr_table), raw.Get(tags.at(relr_table)) + 8},
+      {"rela_conflict", table + 32, first + 2072},
+      {"rela_partial", table + 32, first + 2066},
+      {"bitmap_conflict", rela, first + 63 * 8, true},
+      {"past_end", table + 32, first + 2080},
+  };
+  for (const auto& change : changes) reject(raw, change);
+  auto overrun = raw;
+  overrun.Set(table + 32, high_bit);
+  reject(overrun, {"bitmap_overrun", table + 24, first + 2064, true});
+  reject(padded, {"empty_advance", table + 32, first + 1400});
+}
+
+string Program(bool register_call, bool public_target) {
+  string program = R"(.text
+.global _start
+_start:
+    bl outer
+    adr x3,outer
+    sub sp,sp,#32
+    stp x0,x1,[sp]
+    stp x2,x3,[sp,#16]
+    mov x0,#1
+    mov x1,sp
+    mov x2,#32
+    mov x8,#64
+    svc #0
+    mov x0,#0
+    mov x8,#93
+    svc #0
+.global outer
+.protected outer
+.type outer,%function
+outer:
+    str x30,[sp,#-16]!
+    adr x0,inner
+    adrp x1,inner
+)";
+  program += register_call ? "    adr x9,1f\n    br x9\n    .quad 0xffffffffffffffff\n1:  adr x0,inner\n    blr x0\n"
+                           : "    bl inner\n";
+  program += "    ldr x30,[sp],#16\n    ret\n.size outer,.-outer\n";
+  if (public_target) program += ".global inner\n";
+  program += R"(.type inner,%function
+inner:
+    mov x2,x30
+    ret
+.size inner,.-inner
+.data
+.balign 8
+.quad inner
+)";
+  return program;
+}
+
+string Recovered(const string& folder, const Json& rows) {
+  return Source(folder, rows.at(0)) + "\n" + Source(folder, rows.at(1));
+}
+
+void CompareExecution(const Tools& tools, const string& recovered, uint64_t outer, uint64_t inner,
+                      bool register_call) {
+  const string host = R"(#include <cstdlib>
+#include <cstdio>
+using u64=unsigned long long;
+struct RegisterState {
+  u64 x0=0,x1=0,x2=0,x9=0,x30=42,sp=16,slot=0,anchor=0;
+  u64 function_address(unsigned id) const {if(id)std::abort();return anchor;}
+  template<unsigned bits> void store_le(u64 a,u64 v,bool stack,bool tag){
+    if(bits!=64 || a || !stack || !tag) std::abort();
+    slot=v;
+  }
+  template<unsigned bits> u64 load_le(u64 a,bool stack,bool tag){
+    if(bits!=64 || a || !stack || !tag) std::abort();
+    return slot;
+  }
+};
+)" + recovered + R"(
+int main(int argc,char** argv){
+  RegisterState s;
+  s.anchor=std::strtoull(argv[1],nullptr,10);
+  function_0(s);
+  if(s.sp!=16 || s.x30!=42)return 1;
+  u64 data[]={s.x0,s.x1,s.x2,s.anchor};
+  return std::fwrite(data,8,4,stdout)!=4;
+}
+)";
+  Write("pie.cc", host);
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-O2", "-c", "pie.cc", "-o", "pie-host.o"});
+  RunChecked({tools.compiler, "pie-host.o", "-o", "pie-host"});
+  const Image guest{floating_guest::Capture({"qemu-aarch64", "pie"}, 32), false};
+  const auto anchor = guest.Get(24);
+  const std::array<uint64_t, 3> bases{anchor, outer + 0x200000, outer + 0x180000000};
+  for (const auto base : bases) {
+    const auto argument = std::to_string(base);
+    const Image result{floating_guest::Capture({"./pie-host", argument}, 32), false};
+    const auto context = string(register_call ? "BLR" : "BL") + " at " + argument;
+    if (base == anchor) Require(result.bytes == guest.bytes, context + ": QEMU snapshot mismatch");
+    const auto address = base + inner - outer;
+    Require(result.Get(0) == address && result.Get(8) == (address & ~uint64_t{4095}) &&
+                result.Get(16) == base + (register_call ? 36 : 16) && result.Get(24) == base,
+            context + ": incorrect rebased address, page, link or anchor");
+  }
+}
+
+void CheckLoader(const Tools& tools, uint64_t outer) {
+  // Preserve the section metadata while corrupting only the loader's view.
+  const Image raw{Read("pie"), false};
+  const auto dynamic = raw.Segment(PT_DYNAMIC);
+  const auto tags = raw.TagValues(true);
+  const auto table = raw.Get(tags.at(DT_RELA));
+  const auto relocation = raw.Offset(table);
+  const Mutation changes[]{
+      {"bad_dynamic", dynamic + 16, raw.Get(dynamic + 16) + 16},
+      {"dynamic_write", relocation, raw.Get(dynamic + 16)},
+      {"bad_table", tags.at(DT_RELA), table + 8},
+      {"bad_entry", tags.at(DT_RELAENT), 16},
+      {"text_tag", tags.at(DT_RELA) - 8, DT_TEXTREL},
+      {"text_write", relocation, outer},
+      {"unknown_write", relocation + 8, 0xdead},
+  };
+  for (const auto& change : changes) {
+    auto image = raw;
+    image.Set(change.offset, change.value);
+    const string name = change.label;
+    Write(name, image.bytes);
+    const auto rows = Export(tools, name, name + "-out", 3);
+    Require(rows.size() == 2, name + ": " + rows.dump());
+    for (const auto& row : rows) {
+      const auto& reason = row.at("refused");
+      Require(reason == "dynamic_binding_unverified" || reason == "unresolved_relocation",
+              name + ": " + row.dump());
+    }
+  }
+}
+
+void DynamicImages(const Tools& tools, bool register_call) {
+  cli_fixture::Workspace workspace;
+  const auto program = Program(register_call, false);
+  floating_guest::Assemble("rebased", program);
+  RunChecked({"aarch64-linux-gnu-ld", "-pie", "--no-dynamic-linker", "--no-relax", "rebased.o", "-o", "pie"});
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "--no-relax", "rebased.o", "-o", "shared"});
+  const auto check = [&](const string& name) {
+    const auto rows = Export(tools, name, name + "-out", 0);
+    Require(rows.size() == 2 && rows.at(0).at("symbol") == "outer" && rows.at(1).at("symbol") == "inner",
+            name + ": " + rows.dump());
+    const auto source = Recovered(name + "-out", rows);
+    Require(source.find("s.function_address(0)") != string::npos && source.find("function_1(s);") != string::npos,
+            name + ": " + source);
+    return rows;
+  };
+  const auto pie = check("pie");
+  check("shared");
+  const auto outer = pie.at(0).at("va").get<uint64_t>();
+  const auto inner = pie.at(1).at("va").get<uint64_t>();
+
+  // Discover from outer while retaining the original _start for the execution oracle.
+  RunChecked({"aarch64-linux-gnu-ld", "-pie", "--no-dynamic-linker", "--no-relax",
+              "-e", "outer", "-s", "rebased.o", "-o", "pie-entry"});
+  const auto rows = Export(tools, "pie-entry", "pie-entry-out", 0);
+  Require(rows.size() == 2 && rows.at(0).at("va") == outer && rows.at(0).at("evidence") == "entry" &&
+              rows.at(1).at("va") == inner &&
+              rows.at(1).at("evidence") == (register_call ? "register_call" : "direct_call"),
+          "pie-entry: " + rows.dump());
+  const auto discovered = Recovered("pie-entry-out", rows);
+  Require(discovered == Recovered("pie-out", pie), "stripped PIE sources differ: " + discovered);
+  CompareExecution(tools, discovered, outer, inner, register_call);
+  CheckLoader(tools, outer);
+
+  // The linker resolved the call locally, but inner still has default visibility.
+  floating_guest::Assemble("public", Program(register_call, true));
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "public.o", "-o", "public"});
+  const auto results = Export(tools, "public", "public-out", 3);
+  Require(results.at(0).at("refused") == "preemptible_call_target" && results.at(1).contains("source"),
+          "public: " + results.dump());
+
+  // An unproven PLT call must not invalidate the unrelated outer and inner functions.
+  const auto importer = floating_guest::Function("importer", "str x30,[sp,#-16]!\nbl imported\nldr x30,[sp],#16\nret");
+  floating_guest::Assemble("mixed", program + importer);
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "mixed.o", "-o", "mixed"});
+  const auto mixed = Export(tools, "mixed", "mixed-out", 3);
+  std::map<string, Json> entries;
+  for (const auto& row : mixed) entries[row.at("symbol").get<string>()] = row;
+  Require(entries.at("outer").contains("source") && entries.at("inner").contains("source") &&
+              entries.at("importer").at("refused") == "unresolved_call_target",
+          "mixed: " + mixed.dump());
+}
+
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Require(argc == 3, "usage: native_call_dynamic_images_test abcd host_cxx");
+  namespace fs = std::filesystem;
+  const fs::path compiler = argv[2];
+  const Tools tools{fs::absolute(argv[1]).string(),
+                    compiler.has_parent_path() ? fs::absolute(compiler).string() : compiler.string(), {}, {}};
+  for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld", "qemu-aarch64",
+                           tools.compiler.c_str(), tools.engine.c_str()}) {
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  }
+  for (bool register_call : {false, true}) DynamicImages(tools, register_call);
+  cli_fixture::Workspace workspace;
+  for (bool big : {false, true}) PackedImages(tools, big);
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}
