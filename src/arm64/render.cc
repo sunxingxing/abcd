@@ -1690,17 +1690,18 @@ native::Result Render(const native::StructuredFunction& function) {
   const auto& selection = plan.scalars.selection;
   if (const auto predicates = selection.predicate_count) {
     string body;
-    auto declare = [&](std::uint32_t name) {
-      body += LocalWidth(function, name) == 32 ? "  const u32 value" : "  const u64 value";
+    auto declare = [&](std::uint32_t name, unsigned indent) {
+      body.append(indent, ' ');
+      body += LocalWidth(function, name) == 32 ? "const u32 value" : "const u64 value";
       body += to_string(name) + " = ";
     };
-    auto expression = [&](std::size_t first, std::size_t end) {
+    auto expression = [&](std::size_t first, std::size_t end, unsigned indent) {
       string prefix;
       for (auto i = first; i < end; ++i) {
         auto value = Assignment(*graph[i].operation, function, i, 0, &prefix);
         if (value.empty() || !prefix.empty()) return string{};
         if (i + 1 < end && !plan.scalars.bindings[i].inline_next) {
-          declare(plan.scalars.bindings[i].destination);
+          declare(plan.scalars.bindings[i].destination, indent);
           body += value + ";\n";
         } else {
           prefix = std::move(value);
@@ -1711,23 +1712,43 @@ native::Result Render(const native::StructuredFunction& function) {
     const auto join = selection.join;
     const auto terminal = graph.size() - 1;
     const auto& scalar = plan.scalars.interface_facts;
-    const auto taken = selection.target == join
-                           ? ScalarRead(plan.scalars, scalar.result_register, selection.entry_bits)
-                           : expression(selection.target, join);
-    const auto fallthrough = expression(predicates, selection.fallthrough_end);
-    if (taken.empty() || fallthrough.empty())
-      return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
-    if (join == terminal)
+    if (selection.scoped) {
+      if (selection.phi) {
+        body += selection.phi_bits == 32 ? "  u32 value" : "  u64 value";
+        body += to_string(selection.phi) + ";\n";
+      }
+      body += predicates == 1 ? "  if " : "  if (";
+    } else if (selection.phi) {
+      declare(selection.phi, 2);
+    } else {
       body += "  return ";
-    else
-      declare(selection.phi);
-    if (predicates != 1) body += '(';
+    }
+    const bool wrap = !selection.scoped && predicates != 1;
+    if (wrap) body += '(';
     std::size_t leaf = 0;
     AppendPredicate(body, function, leaf, true);
-    if (predicates != 1) body += ')';
-    body += " ? " + taken + " : " + fallthrough + ";\n";
+    if (wrap) body += ')';
+    if (selection.scoped) body += predicates == 1 ? " {\n" : ") {\n";
+    const auto taken = selection.target == join
+                           ? ScalarRead(plan.scalars, scalar.result_register, selection.entry_bits)
+                           : expression(selection.target, join, 4);
+    if (taken.empty()) return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
+    if (selection.scoped) {
+      if (selection.phi)
+        body += "    value" + to_string(selection.phi) + " = " + taken + ";\n  } else {\n";
+      else
+        body += "    return " + taken + ";\n  }\n";
+    }
+    const auto fallthrough = expression(predicates, selection.fallthrough_end, selection.phi ? 4 : 2);
+    if (fallthrough.empty()) return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
+    if (!selection.scoped)
+      body += " ? " + taken + " : " + fallthrough + ";\n";
+    else if (selection.phi)
+      body += "    value" + to_string(selection.phi) + " = " + fallthrough + ";\n  }\n";
+    else
+      body += "  return " + fallthrough + ";\n";
     if (join < terminal) {
-      const auto result = expression(join, terminal);
+      const auto result = expression(join, terminal, 2);
       if (result.empty())
         return Failure{graph[join].Word(join) * 4, "missing_scalar_expression", artifact::Stage::kRender};
       body += "  return " + result + ";\n";

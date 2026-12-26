@@ -451,29 +451,43 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
   const unsigned taken_bits = bypass ? selection.entry_bits : graph[join - 1].operation->bits;
   const auto joined_bits = std::max(fallthrough_bits, taken_bits);
   if (join == terminal && joined_bits != scalar.result_bits) return {};
-  auto expression = [&](std::size_t first, std::size_t end, unsigned width) {
-    if (width != 32 && width != 64) return false;
+  auto binding_at = [&](std::size_t i) {
+    return plan.bindings.empty() ? ScalarBinding{} : plan.bindings[i];
+  };
+  // Each use after the first operation must read the immediately preceding
+  // SSA definition, whether it is folded once or materialized as a local.
+  auto path = [&](std::size_t first, std::size_t end, bool continuation, std::uint32_t name) {
     for (auto i = first; i < end; ++i) {
       if (!graph[i].operation || (i != first && graph[i].leader)) return false;
       const auto& op = *graph[i].operation;
-      if (op.dst != scalar.result_register || op.bits != width ||
-          (!ScalarBinding::PlainBinary(op, roles) && op.op != Op::kConstant))
+      const auto binding = binding_at(i);
+      const bool initial = !continuation && i == first;
+      if (op.dst != scalar.result_register || (op.bits != 32 && op.bits != 64) ||
+          (!ScalarBinding::PlainBinary(op, roles) && !(initial && op.op == Op::kConstant)) ||
+          binding.dead || binding.accumulator || binding.publish || binding.call_result_bits)
         return false;
-      const auto binding = plan.bindings.empty() ? ScalarBinding{} : plan.bindings[i];
-      if (binding.dead || binding.publish || binding.call_result_bits ||
-          binding.inline_next != (i + 1 < end))
+      const bool left = op.left == scalar.result_register;
+      const bool right = !op.immediate && op.right == scalar.result_register;
+      if ((!initial && !left && !right) || binding.left != (left ? name : 0) ||
+          binding.right != (right ? name : 0))
         return false;
-      if (i == first && (binding.left || binding.right || binding.accumulator)) return false;
+      if (continuation && i == first) {
+        selection.left = left;
+        selection.right = right;
+      }
+      name = binding.destination;
+      if (i + 1 < end) {
+        if (name != i + 1 || !binding.initialize) return false;
+        if (!continuation && !binding.inline_next) selection.scoped = true;
+      } else if (binding.inline_next || (end == terminal && name)) {
+        return false;
+      }
     }
     return true;
   };
-  if (!expression(last + 1, first_end, fallthrough_bits) || !expression(split, join, taken_bits))
-    return {};
+  if (!path(last + 1, first_end, false, 0) || !path(split, join, false, 0)) return {};
   if (join < terminal) {
-    auto binding_at = [&](std::size_t i) {
-      return plan.bindings.empty() ? ScalarBinding{} : plan.bindings[i];
-    };
-    auto name = binding_at(join - 1).destination;
+    const auto name = binding_at(join - 1).destination;
     if (bypass) {
       // Zero denotes the incoming register on both paths. Project a name
       // only for the first use after the join, leaving SSA facts untouched.
@@ -486,29 +500,8 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
       selection.phi = name;
     }
     selection.phi_bits = static_cast<std::uint8_t>(joined_bits);
-    for (auto i = join; i < terminal; ++i) {
-      if (!graph[i].operation || (i != join && graph[i].leader)) return {};
-      const auto& op = *graph[i].operation;
-      const auto binding = binding_at(i);
-      if (op.dst != scalar.result_register || !ScalarBinding::PlainBinary(op, roles) ||
-          binding.dead || binding.accumulator || binding.publish)
-        return {};
-      const bool left = op.left == scalar.result_register;
-      const bool right = !op.immediate && op.right == scalar.result_register;
-      if ((!left && !right) || binding.left != (left ? name : 0) ||
-          binding.right != (right ? name : 0))
-        return {};
-      if (i == join) {
-        selection.left = left;
-        selection.right = right;
-      }
-      name = binding.destination;
-      if (i + 1 < terminal) {
-        if (name != i + 1 || !binding.initialize) return {};
-      } else if (name || binding.inline_next || op.bits != scalar.result_bits) {
-        return {};
-      }
-    }
+    if (!path(join, terminal, true, name) || graph[terminal - 1].operation->bits != scalar.result_bits)
+      return {};
   }
   selection.predicate_count = static_cast<std::uint32_t>(last + 1);
   selection.fallthrough_end = static_cast<std::uint32_t>(first_end);

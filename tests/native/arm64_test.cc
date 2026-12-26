@@ -3209,9 +3209,28 @@ void TestConditionalScalarResult() {
     const auto extended = plan();
     CHECK(extended.scalars.BodyInterface().result_bits == bits);
     CHECK(extended.scalars.selection.predicate_count == 1);
-    // Reading the same intermediate twice prevents substitution.
-    p[4].operation->right = 0;
-    CHECK(plan().scalars.selection.predicate_count == 0);
+    // Both ADD operands read the same SUB result. Evaluate it once in
+    // the taken arm and keep its local declaration inside that scope.
+    p[4].operation.emplace(Op::kAdd, bits, 0, 0, 0);
+    auto repeated = plan();
+    const auto& selection = repeated.scalars.selection;
+    CHECK(selection.predicate_count == 1 && selection.scoped);
+    auto& arm = repeated.scalars.bindings;
+    CHECK(arm.size() == p.size() && arm[3].destination == 4);
+    CHECK(arm[3].initialize && !arm[3].inline_next);
+    CHECK(arm[4].left == 4 && arm[4].right == 4);
+
+    arm[4].right = 0;  // A stale binding would read the incoming X0.
+    native::PlanLocalDeclarations(repeated, p, arm64::kRegisters);
+    CHECK(selection.predicate_count == 0);
+    arm[4].right = 4;
+    native::PlanLocalDeclarations(repeated, p, arm64::kRegisters);
+    CHECK(selection.predicate_count == 1 && selection.scoped);
+
+    // An escaping use after the join prevents initialization in the arm.
+    arm[5].left = 4;
+    native::PlanLocalDeclarations(repeated, p, arm64::kRegisters);
+    CHECK(!arm[3].initialize && selection.predicate_count == 0);
 
     // Move the join before the last operation. MUL consumes the shared Phi,
     // so both arms must define the same private name.
