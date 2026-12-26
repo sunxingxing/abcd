@@ -4208,6 +4208,69 @@ void TestScalarCallArguments() {
   CHECK(analyze().call_arguments.empty());  // Duplicate summaries cannot justify replacement.
 }
 
+void TestStateScalarInlining() {
+  for (unsigned bits : {32u, 64u}) {
+    native::Flow flow;
+    flow.leaders = 3;
+    flow.graph.resize(7);
+    auto& p = flow.graph;
+    p[0].operation.emplace(Op::kAdd, bits, 0, 0, 1);
+    p[1].operation.emplace(Op::kSub, bits, 0, 0, 2);
+    p[2].operation.emplace(Op::kAdd, bits, 5, 0, 4);
+    p[3].operation.emplace(Op::kStore, bits, 5, 3).memory.bits = bits;
+    p[4].operation.emplace(Op::kZero, 64, 0, 6);
+    p[4].target = 6;
+    p[5].leader = 1;
+    p[5].operation.emplace(Op::kReturn, 64);
+    p[6].leader = 2;
+    p[6].operation.emplace(Op::kReturn, 64);
+
+    auto check = [&](bool fold) {
+      auto linear = p;
+      linear.resize(5);
+      linear[4].operation.emplace(Op::kReturn, 64);
+      linear[4].target = 0;
+      const auto local = native::PlanScalarLocals(linear, arm64::kRegisters, abi::Aapcs64::scalar);
+      auto layout = native::PlanControl(p);
+      layout.scalars = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+      native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+      const native::ScalarPlan* plans[] = {&local, &layout.scalars};
+      for (const auto* plan : plans) {
+        CHECK(!plan->BodyInterface().result_bits && !plan->extra_outputs);
+        const auto& b = plan->bindings;
+        if (!fold) {
+          for (const auto& binding : b) CHECK(!binding.inline_next);
+          continue;
+        }
+        CHECK(b.size() >= 4 && b[0].inline_next && b[1].left == 1);
+        CHECK(!b[0].write_state && !b[0].publish && !b[0].dead);
+        // SUB feeds just one adjacent ADD, but X0 must be committed before STR.
+        CHECK(b[1].write_state && !b[1].inline_next && b[2].left == 2);
+        CHECK(b[2].write_state && !b[2].inline_next && b[3].left == 3);
+      }
+    };
+    check(true);
+    p[1].operation->right = 0;
+    check(false);  // Both operands consume the sum.
+    p[1].operation->right = 2;
+    p[0].operation->bits = bits == 32 ? 64 : 32;
+    check(false);
+    p[0].operation->bits = bits;
+    p[0].operation->flags = true;
+    check(false);
+    p[0].operation->flags = false;
+    p[1].operation->flags = true;
+    check(false);
+    p[1].operation->flags = false;
+
+    // Even an unrelated faulting access observes X0 before its replacement.
+    p[2].operation = p[1].operation;
+    p[1].operation.emplace(Op::kStore, bits, 4, 3).memory.bits = bits;
+    p[3].operation->dst = 0;
+    check(false);
+  }
+}
+
 void TestJoinedScalarInlining() {
   native::Flow flow;
   flow.leaders = 4;
@@ -4263,6 +4326,24 @@ void TestJoinedScalarInlining() {
   add.bits = 32;
   check(false);
   add.bits = 64;
+
+  // The same diamond in a stateful body can inline the private arm
+  // prefix, but neither definition of the shared Phi can move to its use.
+  {
+    auto state = flow;
+    auto& g = state.graph;
+    g[6].operation.emplace(Op::kStore, 64, 0, 3).memory.bits = 64;
+    g.emplace_back().operation.emplace(Op::kReturn, 64);
+    auto layout = native::PlanControl(g);
+    layout.scalars = native::PlanScalarJoins(state, arm64::kRegisters, abi::Aapcs64::scalar);
+    native::PlanLocalDeclarations(layout, g, arm64::kRegisters);
+    CHECK(!layout.scalars.BodyInterface().result_bits);
+    const auto& b = layout.scalars.bindings;
+    CHECK(b.size() == g.size() && b[1].inline_next && b[2].left == 2);
+    CHECK(b[2].destination && b[2].destination == b[4].destination);
+    CHECK(!b[2].inline_next && !b[4].inline_next && b[5].left == b[4].destination);
+    CHECK(b[5].write_state && !b[5].inline_next && b[6].left == 6);
+  }
 
   // Split the fallthrough arm without changing its operands or lexical scope.
   flow.leaders = 5;
@@ -8240,6 +8321,7 @@ int main(int argc, char** argv) {
   TestObservableScalarCallResult();
   TestScalarCallArguments();
   TestJoinedBindings();
+  TestStateScalarInlining();
   TestJoinedScalarInlining();
   TestConditionalScalarResult();
   TestScalarShiftSelection();

@@ -709,8 +709,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     current = scopes[current].parent;
     return true;
   };
-  const bool chain = layout.scalars.BodyInterface().result_bits &&
-                     graph.size() == bindings.size() && roles.Valid();
+  const bool chain = graph.size() == bindings.size() && roles.Valid();
   auto reference = [&](std::uint32_t name, bool definition = false, bool adjacent = false) {
     if (!name) return;
     auto& placement = names[name - 1];
@@ -839,14 +838,15 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     }
     if (i < bindings.size() && placement.initialize) {
       bindings[i].initialize = true;
-      if (placement.adjacent && graph[i].operation) {
+      if (placement.adjacent && placement.definitions == 1 && graph[i].operation) {
         // These intervals are disjoint: each starts at a live producer
         // and stops at the next live operation within its layout range.
         auto use = i + 1;
         while (use < graph.size() && graph[use].operation &&
                layout.scalars.Elided(use, *graph[use].operation))
           ++use;
-        if (use < graph.size() && graph[use].operation)
+        if (use < graph.size() && graph[use].operation &&
+            bindings[i].CanSubstitute(static_cast<std::uint32_t>(i + 1), bindings[use]))
           bindings[i].inline_next = ScalarBinding::CanChain(
               *graph[i].operation, *graph[use].operation, roles, bindings[use].inline_next);
       }

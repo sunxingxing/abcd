@@ -2954,12 +2954,11 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       }
       BindInputs(plan[i], inputs, consume);
       if (previous != end && plan[previous].inline_next) {
-        // Keep physical definition IDs even across elided instructions.
-        const bool helper = result.extra_outputs ||
-                            (pure_result && !(demanded & ~convention.inputs));
-        const auto definition = previous + 1;
-        plan[previous].inline_next =
-            helper && ((plan[i].left == definition) != (plan[i].right == definition));
+        // A private definition can feed a state write as well as a
+        // helper result. Use the physical ID even across elided sites.
+        auto& producer = plan[previous];
+        producer.inline_next = producer.CanSubstitute(static_cast<std::uint32_t>(previous + 1),
+                                                      plan[i]);
       }
       previous = i;
       current[op.dst] = (plan[i].local || state_locals) ? static_cast<std::uint32_t>(i + 1) : 0;

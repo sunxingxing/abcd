@@ -83,6 +83,14 @@ struct ScalarBinding {
   bool selected : 1 = false;
   // A private definition consumed once by the next live binary expression.
   bool inline_next : 1 = false;
+  // The caller proves single use and adjacency. Substitution must not
+  // suppress a state write, an output or a shared Phi initializer.
+  bool CanSubstitute(std::uint32_t definition, const ScalarBinding& consumer) const {
+    return (local || (initialize && destination == definition)) &&
+           !write_state && !publish && !entry_value && !selected &&
+           consumer.accumulator != definition &&
+           ((consumer.left == definition) != (consumer.right == definition));
+  }
   static bool PlainBinary(const Operation& op, const RegisterRoles& roles);
   // Both operations must already satisfy PlainBinary. Only a pure, same-width
   // integer link may consume its right-hand prefix as a left operand.
