@@ -563,6 +563,10 @@ std::optional<LocalSelection> LocalDiamond(const ControlLayout& layout,
   const auto& steps = layout.points;
   const auto& plan = layout.scalars;
   const auto& bindings = plan.bindings;
+  const ScalarBinding empty{};
+  auto binding_at = [&](std::size_t i) -> const ScalarBinding& {
+    return bindings.empty() ? empty : bindings[i];
+  };
   const auto target = graph[last].target;
   if (target >= graph.size() || target <= std::size_t{last} + 2 ||
       steps[target - 1].transfer != Transfer::kElse ||
@@ -571,7 +575,8 @@ std::optional<LocalSelection> LocalDiamond(const ControlLayout& layout,
   const auto& jump = graph[target - 1];
   const auto join = jump.target;
   if (!jump.operation || !jump.operation->PlainJump() || jump.operation->register_target ||
-      jump.leader || steps[target - 1].closes || join <= target || join >= graph.size() ||
+      jump.leader || steps[target - 1].label || steps[target - 1].closes ||
+      join <= target || join >= graph.size() ||
       !graph[join].operation || steps[join].closes != 1)
     return {};
   auto arm = [&](std::size_t begin, std::size_t end) -> std::size_t {
@@ -579,20 +584,21 @@ std::optional<LocalSelection> LocalDiamond(const ControlLayout& layout,
     for (auto i = begin; i < end; ++i) {
       const auto& step = steps[i];
       if (!graph[i].operation || (i != begin && graph[i].leader) ||
-          step.transfer != Transfer::kOriginal || step.closes || step.loop != LoopKind::kNone)
+          step.transfer != Transfer::kOriginal || step.label || step.closes ||
+          step.loop != LoopKind::kNone)
         return 0;
       const auto& op = *graph[i].operation;
-      const auto& binding = bindings[i];
+      const auto& binding = binding_at(i);
       if (binding.publish || binding.local || binding.call_result_bits || binding.accumulator)
         return 0;
       if (plan.Elided(i, op)) {
         if (!ElidableSelectionStep(op, binding, roles)) return 0;
         continue;
       }
-      if (!binding.destination || (op.bits != 32 && op.bits != 64) ||
+      if ((op.bits != 32 && op.bits != 64) ||
           (!ScalarBinding::PlainBinary(op, roles) && !(op.op == Op::kConstant && !prior)))
         return 0;
-      if (prior && (!bindings[prior - 1].inline_next || !bindings[prior - 1].initialize ||
+      if (prior && (!binding_at(prior - 1).inline_next || !binding_at(prior - 1).initialize ||
                     ((binding.left == prior) == (binding.right == prior))))
         return 0;
       prior = i + 1;
@@ -602,16 +608,36 @@ std::optional<LocalSelection> LocalDiamond(const ControlLayout& layout,
   const auto first = arm(last + 1, target - 1);
   const auto second = arm(target, join);
   if (!first || !second) return {};
-  const auto& a = bindings[first - 1];
-  const auto& b = bindings[second - 1];
+  const auto& a = binding_at(first - 1);
+  const auto& b = binding_at(second - 1);
   const auto name = a.destination;
-  if (name != b.destination || (name != first && name != second) ||
+  if (name != b.destination || (name && name != first && name != second) ||
       a.inline_next || b.inline_next || a.initialize || b.initialize)
     return {};
   const auto& lhs = *graph[first - 1].operation;
   const auto& rhs = *graph[second - 1].operation;
-  if (lhs.dst != rhs.dst || graph[name - 1].operation->bits != std::max(lhs.bits, rhs.bits))
-    return {};
+  if (lhs.dst != rhs.dst) return {};
+  if (!name) {
+    // Both pinned writes must initialize the same output at entry. Its
+    // lifetime includes every return. Only one guard can own this suffix.
+    if (guard || lhs.dst >= 32 || !plan.computation.result_bits || !layout.scalar_calls.empty())
+      return {};
+    const auto bit = std::uint32_t{1} << lhs.dst;
+    if (!(plan.local_outputs & plan.extra_outputs & bit) ||
+        ((plan.computation.inputs | plan.ignored_inputs | plan.entry_constants) & bit) ||
+        (std::max(lhs.bits, rhs.bits) == 64) != bool(plan.wide_local_outputs & bit))
+      return {};
+    for (auto i = join; i < graph.size(); ++i) {
+      if (!graph[i].operation || steps[i].label) return {};
+      const auto& op = *graph[i].operation;
+      if (Branch(op.op) && graph[i].target < join) return {};
+      if (op.dst == lhs.dst && !binding_at(i).destination && !plan.Elided(i, op))
+        return {};
+    }
+    return LocalSelection{guard, last, static_cast<std::uint32_t>(target),
+                          static_cast<std::uint32_t>(join), 0, lhs.dst};
+  }
+  if (graph[name - 1].operation->bits != std::max(lhs.bits, rhs.bits)) return {};
   return LocalSelection{guard, last, static_cast<std::uint32_t>(target),
                         static_cast<std::uint32_t>(join), name};
 }
@@ -620,7 +646,6 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
                  const RegisterRoles& roles) {
   auto& bindings = layout.scalars.bindings;
   layout.local_selections.clear();
-  if (bindings.empty()) return;
   layout.local_declarations.clear();
   bool candidates = layout.scalars.output_names != 0;
   for (auto& binding : bindings) {
@@ -628,7 +653,23 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     if (binding.destination) binding.inline_next = false;
     candidates |= binding.destination != 0;
   }
-  if (!candidates || (!layout.points.empty() && bindings.size() != layout.points.size())) return;
+  if (!candidates) {
+    // A purely pinned web needs no binding or lexical placement table.
+    if (!layout.scalars.local_outputs || !layout.ranges.empty() || graph.empty() ||
+        graph.size() > UINT32_MAX || layout.points.size() != graph.size() ||
+        (!bindings.empty() && bindings.size() != graph.size()) || !roles.Valid() ||
+        layout.points.front().transfer != Transfer::kGuard)
+      return;
+    std::size_t last = 0;
+    while (last < graph.size() && layout.points[last].after != PredicateJoin::kLeaf) ++last;
+    std::vector<graph::PredicateFrame> stack;
+    if (last < graph.size()) {
+      if (auto select = LocalDiamond(layout, graph, roles, 0, static_cast<std::uint32_t>(last), stack))
+        layout.local_selections.push_back(*select);
+    }
+    return;
+  }
+  if (bindings.empty() || (!layout.points.empty() && bindings.size() != layout.points.size())) return;
   // Direct calls may have local arguments in a single straight-line block.
   // No layout table is needed for such a block.
   const LayoutPoint linear{};
@@ -814,6 +855,10 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
   for (const auto guard : guards) {
     const auto select = LocalDiamond(layout, graph, roles, guard.first, guard.last, stack);
     if (!select) continue;
+    if (!select->name) {
+      layout.local_selections.push_back(*select);
+      continue;
+    }
     const auto& placement = names[select->name - 1];
     if (placement.scope != guard.scope || placement.definitions != 2 || !placement.used) continue;
     bindings[select->name - 1].selected = true;
