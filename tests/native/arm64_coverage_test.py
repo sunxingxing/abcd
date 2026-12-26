@@ -951,6 +951,12 @@ class Coverage(unittest.TestCase):
                        dict(observed=["x0","x1","nzcv"]),dict(version="unknown")):
             with patch.dict(be["runtime"],change), self.assertRaises(ValueError):
                 matrix.check_integer_runtime(rows,evidence)
+        with patch.dict(le, case_id="a"*64), patch.dict(be, case_id="a"*64, probe="probe2"):
+            matrix.check_integer_runtime(rows,evidence)
+            with patch.dict(be, case_id="b"*64), self.assertRaises(ValueError):
+                matrix.check_integer_runtime(rows,evidence)
+        with patch.dict(be["runtime"], version="qemu-aarch64_be version 11"), self.assertRaises(ValueError):
+            matrix.check_integer_runtime(rows,evidence)
         for change in (dict(word=0),dict(oracle="integer_model"),dict(executions=512)):
             with patch.dict(be,change), self.assertRaises(ValueError):
                 matrix.check_integer_runtime(rows,evidence)
@@ -1548,6 +1554,30 @@ class Coverage(unittest.TestCase):
                        dict(disabled="requires_lse"), dict(runtime={}), dict(executions=0)):
             with patch.dict(probes[-1], change), self.assertRaises(ValueError):
                 matrix.check_atomic_pairs(rows)
+
+    def test_general_pair_requires_same_body_and_runtime_contract(self):
+        def probe(order, site, version="11", **fields):
+            emulator = "qemu-aarch64_be" if order == "be" else "qemu-aarch64"
+            return dict(test="run", byte_order=order, word=42, probe=site, oracle="qemu",
+                        case_id="a"*64, executions=16, runtime=dict(
+                            environment="linux-user", cpus=["max"], observed=["nzcv"],
+                            version=emulator+" version "+version, **fields))
+
+        def snapshot(pair):
+            return dict(sha256="same", forms={"A":dict(group="general", evidence={}, probes=pair)})
+
+        left, right = probe("le", "probe1"), probe("be", "probe2")
+        self.assertEqual(matrix.general_runtime_class([left, right]), "observed")
+        legacy = dict(right)
+        del legacy["case_id"]
+        for other in (dict(right, case_id="b"*64), legacy, probe("be", "probe2", "10"),
+                      probe("be", "probe2", tag_masks=[1, 2])):
+            other["probe"] = left["probe"]
+            self.assertEqual(matrix.general_runtime_class([left, other]), "unpaired")
+            with self.assertRaises(ValueError):
+                matrix.check_regression(snapshot([left, right]), snapshot([left, other]))
+        matrix.check_regression(snapshot([left, right]),
+                                snapshot([probe("le", "p", "12"), probe("be", "q", "12")]))
 
     def test_require_general_execution(self):
         probes = [dict(test="run",byte_order=order,word=1,probe="site",oracle="qemu",
