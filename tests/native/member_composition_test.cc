@@ -19,6 +19,7 @@ using abcd::artifact::AddressMembers;
 using abcd::artifact::ParameterLayout;
 using abcd::native::detail::MergeAddressMembers;
 using abcd::native::detail::MergeCallMembers;
+using abcd::native::detail::MergeElementMembers;
 
 void Check(bool value, std::source_location where = std::source_location::current()) {
   if (!value) {
@@ -128,6 +129,85 @@ void CheckCallBounds() {
   Check(!valid());
 }
 
+void CheckElements() {
+  // Independent subscripts share a byte layout, never a concrete position.
+  auto a = Forwarded(4, {{0, 32, true, false}, {8, 32, true, false}});
+  auto b = Forwarded(0, {{0, 16, true, false}, {4, 32, false, true}});
+  auto c = Forwarded(8, {{0, 32, false, true}});
+  a.index = {1, 32, false, 16};
+  b.index = {2, 32, true, std::uint64_t{0} - 16};
+  c.index = {4, 64, false, 16};
+  const auto original = *a.members;
+  const std::array sources{a, b, c};
+  const AddressMembers expected{{0, 16, true, false}, {4, 32, true, true},
+                                {8, 32, false, true}, {12, 32, true, false}};
+  std::array order{0, 1, 2};
+  do {
+    const std::array calls{sources[order[0]], sources[order[1]], sources[order[2]], a};
+    const auto result = MergeElementMembers(calls);
+    Check(result && *result == expected);
+    Check(!MergeCallMembers(calls, 0));
+  } while (std::next_permutation(order.begin(), order.end()));
+  Check(*a.members == original && !b.members->back().read);
+  Check(!MergeElementMembers({}));
+  Check(!MergeElementMembers(std::array{a}));
+  Check(!MergeElementMembers(std::array{a, a}));
+  auto other = a;
+  other.index = b.index;
+  Check(MergeElementMembers(std::array{a, other}) != nullptr);
+  other.index.input = a.index.input;
+  Check(!MergeElementMembers(std::array{a, other}));
+
+  // A late invalid observation revokes even a complete compatible prefix.
+  auto valid = [&](const ParameterLayout& last) {
+    return bool(MergeElementMembers(std::array{a, b, last}));
+  };
+  auto bad = c;
+  bad.base = 5;
+  Check(!valid(bad));
+  bad = c;
+  bad.index = {};
+  Check(!valid(bad));
+  bad.index = {4, 64, false, 32};
+  Check(!valid(bad));
+  bad.index.coefficient = 0;
+  Check(!valid(bad));
+  auto zero = a;
+  zero.index.coefficient = 0;
+  Check(!MergeElementMembers(std::array{zero, bad}));
+  bad = c;
+  bad.displacement = 9;  // Overlaps [12,16) by one byte.
+  Check(!valid(bad));
+  bad.displacement = -1;
+  Check(!valid(bad));
+  bad = Forwarded(std::numeric_limits<std::int64_t>::max(), {{1, 8, true, false}});
+  bad.index = c.index;
+  Check(!valid(bad));
+  bad = Forwarded(4, {{0, 16, true, false}});
+  bad.index = c.index;
+  Check(!valid(bad));  // Same start, different width.
+  bad = Forwarded(8, {{0, 32, false, false}});
+  bad.index = c.index;
+  Check(!valid(bad));
+
+  // Independent byte oracle for the end of a stride and a nonzero anchor.
+  auto first = Forwarded(0, {{0, 32, true, false}});
+  first.index = a.index;
+  for (unsigned bytes : {1, 2, 4, 8}) {
+    for (int offset = -1; offset <= 16; ++offset) {
+      auto last = Forwarded(offset - 2, {{2, bytes * 8, false, true}});
+      last.index = b.index;
+      const auto result = MergeElementMembers(std::array{first, last});
+      const bool identical = offset == 0 && bytes == 4;
+      const bool separate = offset >= 4 && offset + static_cast<int>(bytes) <= 16;
+      Check(bool(result) == (identical || separate));
+      if (identical) Check(*result == AddressMembers{{0, 32, true, true}});
+      if (separate) Check(*result == AddressMembers{{0, 32, true, false},
+                                                   {offset, bytes * 8, false, true}});
+    }
+  }
+}
+
 void CheckIntervals() {
   // Compare all relative positions against an independent byte overlap test.
   for (unsigned a : {1, 2, 4, 8}) {
@@ -216,6 +296,7 @@ int main() {
   CheckUnion();
   CheckCalls();
   CheckCallBounds();
+  CheckElements();
   CheckIntervals();
   CheckBounds();
   CheckInvalid();

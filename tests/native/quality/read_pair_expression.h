@@ -27,6 +27,9 @@ class ReadPairExpression {
     // Zero denotes an entry value. Otherwise all components must have
     // been reloaded in this same interval between physical calls.
     std::size_t reload = 0;
+    // A copy retains the original producer. Renaming scalar arithmetic
+    // cannot turn it into an actual subscript or named member definition.
+    bool local_array = false;
   };
 
   const ReadArgument& expected_;
@@ -143,7 +146,7 @@ class ReadPairExpression {
     if ((is_member || (arithmetic && copy)) && expected_.displacement > 0 && rhs.size() == 3 &&
         rhs[1] == "+" && rhs[2] == offset_ + "ull" &&
         input.kind == (expected_.stride ? Kind::kElement : Kind::kBase))
-      return {Kind::kMember, input.element, name, 0, input.reload};
+      return {Kind::kMember, input.element, name, 0, input.reload, input.local_array};
     auto element = [&](Value base, Tokens subscript) -> Value {
       const auto index = Index(subscript);
       if (!index) return {};
@@ -170,7 +173,9 @@ class ReadPairExpression {
     const bool temporary = pos > 3 && rhs[pos - 3] == "{" && rhs[pos - 1] == "}" &&
         Lookup(rhs[pos - 2]).kind == Kind::kBase && Join(rhs.first(pos - 3)) == type_;
     if (!(array || temporary)) return {};
-    return element(array ? input : Lookup(rhs[pos - 2]), rhs.subspan(pos + 1, rhs.size() - pos - 2));
+    auto result = element(array ? input : Lookup(rhs[pos - 2]), rhs.subspan(pos + 1, rhs.size() - pos - 2));
+    result.local_array = temporary && result.kind == Kind::kElement && Numbered(name, "element", "_address");
+    return result;
   }
 
  public:
@@ -181,6 +186,7 @@ class ReadPairExpression {
 
   string argument, element, member, failure;
   bool loaded_base = false, loaded_index = false, consumes_reload = false;
+  bool local_array = false, named_member = false;
   bool Matched() const { return failure.empty() && !argument.empty(); }
 
   void Inspect(Tokens tokens, Token helper, bool arithmetic,
@@ -272,6 +278,8 @@ class ReadPairExpression {
         if (args.size() != 1 || value.kind != kind) return reject("unproven_argument");
         member = value.member;
         element = value.element;
+        local_array = value.local_array;
+        named_member = Numbered(value.member, "member_" + offset_ + "_address", {});
         consumes_reload = value.reload == interval && loaded_base && (!expected_.stride || loaded_index);
       }
     }

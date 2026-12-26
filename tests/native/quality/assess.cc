@@ -398,8 +398,7 @@ void CheckStatefulCallScoring() {
   check({1, 1}, "zero call offset or target treated as absent");
 }
 
-Json DescribeLayout(unsigned base, std::int64_t displacement, const AddressIndex& index,
-                    const AddressMembers* members, bool through_call, bool combined) {
+Json DescribeMembers(const AddressMembers* members) {
   Json summary;
   if (members) {
     summary = Json::array();
@@ -407,10 +406,46 @@ Json DescribeLayout(unsigned base, std::int64_t displacement, const AddressIndex
       summary.push_back({{"offset", member.displacement}, {"bits", member.bits},
                          {"read", member.read}, {"write", member.write}});
   }
+  return summary;
+}
+
+Json DescribeLayout(unsigned base, std::int64_t displacement, const AddressIndex& index,
+                    const AddressMembers* members, bool through_call, bool combined) {
   return {{"base", base}, {"offset", displacement}, {"index_slot", index.input},
           {"index_width", index.width}, {"sign_extend", index.sign}, {"subtract", index.Subtract()},
           {"stride", index.Stride()}, {"through_call", through_call}, {"combined", combined},
-          {"members", std::move(summary)}};
+          {"members", DescribeMembers(members)}};
+}
+
+void AssessElementLayouts(Json& report, const ReadPair* pair, const Source& source) {
+  const bool expected = pair && pair->IndependentElements();
+  const auto& layouts = source.element_layouts;
+  bool match = false;
+  if (expected) {
+    const auto& [left, right] = pair->calls;
+    cli_fixture::Require(pair->Conflict() && left.base == right.base && left.stride &&
+                         left.stride == right.stride && left.index_slot != right.index_slot &&
+                         !left.callee_stride && !right.callee_stride, "invalid independent element expectation");
+    report["expected_element_layout"] = {{"base", left.base}, {"stride", left.stride},
+                                         {"members", DescribeMembers(&pair->element_members)}};
+    match = layouts.size() == 1 && layouts.front().base == left.base &&
+            layouts.front().stride == left.stride && layouts.front().members &&
+            *layouts.front().members == pair->element_members;
+    report["local_element_view"] = {{"uses_local_address_array", source.uses_local_address_array},
+                                    {"address_arrays", source.address_arrays}};
+  }
+  if (expected || !layouts.empty()) {
+    auto& actual = report["actual_element_layouts"];
+    actual = Json::array();
+    for (const auto& layout : layouts)
+      actual.push_back({{"base", layout.base}, {"stride", layout.stride},
+                        {"members", DescribeMembers(layout.members.get())}});
+  }
+  auto& metrics = report["metrics"];
+  metrics["element_layouts"] = Score{match, expected}.Report();
+  metrics["published_element_layouts"] = Score{match, layouts.size()}.Report();
+  metrics["local_element_views"] = Score{
+      expected && source.uses_local_address_array && !source.address_arrays, expected}.Report();
 }
 
 void AssessLayouts(Json& report, const Example& example, const Source& source) {
@@ -791,6 +826,8 @@ void AssessReadPair(Json& report, const ReadPair& pair, const Source& source, co
                           (conflict || evidence.at("step_match").get<bool>());
     expressions.push_back({{"target", wanted.target}, {"argument", use.argument}, {"member", use.member},
                            {"element", use.element}, {"verified", verified}, {"failure", use.failure},
+                           {"local_array", use.local_array}, {"named_member", use.named_member},
+                           {"callee_layout_match", evidence.at("callee_layout_match")},
                            {"base_reload", use.loaded_base}, {"index_reload", use.loaded_index},
                            {"consumes_reload", use.consumes_reload}});
   }
@@ -858,6 +895,17 @@ void CheckReadExpressions() {
   check(prefix + base + second, false);  // Scalar arithmetic is not a named element.
   check(prefix + member + invoke + "}", false, true);  // First index reused for the second call.
 
+  const string subscript = "const u64 element7_address=abcd::native::AddressArray<16>{address0}[u64(index2)];";
+  const string offset = "const u64 member_8_address8=element7_address+8ull;";
+  check(prefix + subscript + offset + invoke + "}", true, true);
+  check(prefix + "const u64 element7_address=abcd::native::AddressArray<16>{address0}[index1];" +
+        offset + invoke + "}", false, true);
+  check(prefix + "const u64 element7_address=abcd::native::AddressArray<16>{address0}[std::int32_t(index2)];" +
+        offset + invoke + "}", false, true);
+  check(prefix + "const u64 element7_address=abcd::native::AddressArray<32>{address0}[index2];" +
+        offset + invoke + "}", false, true);
+  check(prefix + subscript + "const u64 member_8_address8=element7_address+4ull;" + invoke + "}", false, true);
+
   const abcd::artifact::FrameSlot slots[]{{-16, 64, 2, 1}, {-20, 32, 1, 1}};
   const string save = entry + "const auto stack_16_address=s.sp-16ull;"
       "const auto stack_20_address=s.sp-20ull;"
@@ -883,6 +931,14 @@ void CheckReadExpressions() {
   };
   const auto loads = save + previous + load_base + load_index;
   reload(loads + forward("stack_16_value9", "stack_20_value10"), true, true, true);
+  auto view = [&](string pointer, string index) {
+    return "const u64 element7_address=abcd::native::AddressArray<16>{" + pointer + "}[u64(" +
+           index + ")];" + offset + invoke + "}";
+  };
+  reload(loads + view("stack_16_value9", "stack_20_value10"), true, true, true);
+  reload(loads + view("address0", "stack_20_value10"), true, true);
+  reload(loads + view("stack_16_value9", "index2"), true, true);
+  reload(save + load_base + load_index + previous + view("stack_16_value9", "stack_20_value10"), false, false);
   reload(loads + forward("address0", "stack_20_value10"), true, true);
   reload(loads + forward("stack_16_value9", "index2"), true, true);
   const string pass = forward("stack_16_value9", "stack_20_value10");
@@ -942,10 +998,96 @@ void CheckReadPairScoring() {
   check(2, false);
   caller.address_steps.clear();
   check(2, true);
+  // Two different index slots still share one source element shape.
+  // The call at byte 8 is the second source target, not the first.
+  pair.element_members = {{4, 32, true, false}, {8, 64, true, false}};
+  left.load_result = 0;
+  right.stateful.result_bits = 64;
+  const string entry = "u64 f(RegisterState& s,const u64 address0,const u32 index1,const u32 index2){";
+  const string second = "const u64 element2_address=abcd::native::AddressArray<16>{address0}[index2];"
+                        "const u64 member_8_address3=element2_address+8ull;"
+                        "const u64 value4=effect_3(s,member_8_address3);";
+  const string first = "const u64 element5_address=abcd::native::AddressArray<16>{address0}[index1];"
+                       "const u64 member_4_address6=element5_address+4ull;";
+  auto operand = [&](const string& body, bool verified, bool local_array, bool named) {
+    caller.text = entry + second + body + "}";
+    Json report;
+    AssessReadPair(report, pair, caller, targets);
+    const auto& uses = report.at("read_arguments");
+    cli_fixture::Require(uses.at(1).at("verified") == true && uses.at(1).at("local_array") == true &&
+                         uses.at(1).at("named_member") == true && uses.at(0).at("verified") == verified &&
+                         uses.at(0).at("local_array") == local_array && uses.at(0).at("named_member") == named,
+                         uses.dump());
+  };
+  operand(first + "const u64 value7=member_4_address6;return read_7(s,value7);", true, true, true);
+  operand(first + "return read_7(s,member_8_address3);", false, false, false);
+  operand(first + "const u64 value7=address0+index1*16ull;const u64 value8=value7+4ull;"
+                  "return read_7(s,value8);", true, false, false);
+  operand(first + "const u64 value7=element5_address+4ull;return read_7(s,value7);", true, true, false);
+  operand("const u64 value5=address0+index1*16ull;const u64 element6_address=value5;"
+          "const u64 member_4_address7=element6_address+4ull;return read_7(s,member_4_address7);",
+          true, false, true);
   caller.address_arguments.front().index.sign = true;
   check(1, false);
+  caller.address_arguments.front().index = pair.calls.back().Index();
+  caller.address_arguments.front().index.coefficient = 0ull - pair.calls.back().stride;
+  check(1, false);
+  caller.address_arguments.front().index = pair.calls.front().Index();
+  caller.address_arguments.back().index = pair.calls.back().Index();
+  check(0, false);
   caller.address_arguments.clear();
   check(0, false);
+}
+
+void CheckElementLayouts() {
+  ReadPair pair{{ReadArgument{0, 0, 4, 16}, ReadArgument{0, 0, 8, 16, {}, 0, 0, "other", 2}},
+                {}, {{4, 32, true, false}, {8, 64, true, false}}};
+  Source source{};
+  auto check = [&](bool match, bool view) {
+    Json report;
+    AssessElementLayouts(report, &pair, source);
+    const auto& metrics = report.at("metrics");
+    const Score precision{match, source.element_layouts.size()};
+    cli_fixture::Require(metrics.at("element_layouts") == Score{match, 1}.Report() &&
+                         metrics.at("published_element_layouts") == precision.Report() &&
+                         metrics.at("local_element_views") == Score{view, 1}.Report(), report.dump());
+  };
+  check(false, false);
+  const auto members = std::make_shared<const AddressMembers>(pair.element_members);
+  source.element_layouts.push_back({0, 16, members});
+  check(true, false);
+  source.uses_local_address_array = true;
+  check(true, true);
+  source.address_arrays = 1;
+  check(true, false);
+  source.address_arrays = 0;
+  source.element_layouts.push_back({0, 16, members});
+  check(false, true);
+  source.element_layouts.pop_back();
+  auto& layout = source.element_layouts.front();
+  layout.base = 1;
+  check(false, true);
+  layout.base = 0;
+  layout.stride = 32;
+  check(false, true);
+  layout.stride = 16;
+  layout.members.reset();
+  check(false, true);
+  auto reject = [&](AddressMembers changed) {
+    layout.members = std::make_shared<const AddressMembers>(std::move(changed));
+    check(false, true);
+  };
+  reject({{4, 32, true, false}});
+  reject({{-4, 32, true, false}, {8, 64, true, false}});
+  reject({{8, 64, true, false}, {4, 32, true, false}});
+  reject({{4, 64, true, false}, {8, 64, true, false}});
+  reject({{4, 32, true, false}, {12, 64, true, false}});
+  reject({{4, 32, true, true}, {8, 64, true, false}});
+  layout.members = members;
+  Json unexpected;
+  AssessElementLayouts(unexpected, nullptr, source);
+  cli_fixture::Require(unexpected.at("metrics").at("published_element_layouts") == Score{0, 1}.Report(),
+                       "unexpected element publication was ignored");
 }
 
 void AssessAddressSteps(Json& report, const Example& example, const Source& source,
@@ -1763,6 +1905,7 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
   AssessAccesses(report, example, recovered, example.Combined() || example.Joined() || example.read_pair
       ? recovered.addresses : signature.addresses);
   AssessLayouts(report, example, recovered);
+  AssessElementLayouts(report, example.read_pair ? &*example.read_pair : nullptr, recovered);
   if (example.read_pair) AssessReadPair(report, *example.read_pair, recovered, targets);
   else AssessAddressSteps(report, example, recovered, target, joined_slot);
   if (example.Joined()) AssessJoin(report, example, recovered);
@@ -1793,6 +1936,7 @@ void CheckScoring() {
   CheckRegisterCounts();
   CheckLayoutScoring();
   CheckReadPairScoring();
+  CheckElementLayouts();
   CheckReadExpressions();
   CheckAddressStepScoring();
   CheckCombinedScoring();

@@ -36,12 +36,15 @@ bool Fits(const AddressMembers& members, std::int64_t displacement, AddressIndex
 struct CallLayouts {
   std::size_t position = 0, first = 0, last = 0;
   std::vector<ParameterLayout> sources;
+  bool direct_indices = true;
+  bool different_terms = false;
 
   void Add(const ParameterLayout& initial, std::int64_t anchor, const ParameterLayout& shape,
-           std::size_t site) {
+           AddressIndex index, std::size_t site) {
     last = site;
+    different_terms |= initial.index != index;
     auto same = [&](const ParameterLayout& prior) {
-      return prior.displacement == anchor &&
+      return prior.displacement == anchor && prior.index == index &&
              (prior.members == shape.members || *prior.members == *shape.members);
     };
     if (same(initial) || (!sources.empty() && same(sources.back()))) return;
@@ -49,10 +52,11 @@ struct CallLayouts {
       sources.reserve(2);
       sources.push_back(initial);
     }
-    sources.push_back({initial.base, anchor, initial.index, shape.members, true});
+    sources.push_back({initial.base, anchor, index, shape.members, true});
   }
 
-  bool Resolve(const Flow& flow, ParameterLayout& layout) const {
+  bool Resolve(const Flow& flow, ParameterLayout& layout,
+               std::vector<artifact::ElementLayout>& elements) const {
     if (sources.empty()) return true;
     const bool common = std::ranges::all_of(sources, [&](const auto& source) {
       return source.displacement == layout.displacement;
@@ -62,6 +66,12 @@ struct CallLayouts {
       // this base's first and last actual call, including equal repeats.
       for (auto i = first + 1; i <= last; ++i)
         if (flow.graph[i].leader || !flow.graph[i].operation) return false;
+    }
+    if (different_terms) {
+      auto members = MergeElementMembers(sources);
+      if (!members) return false;
+      elements.push_back({layout.base, layout.index.Stride(), std::move(members)});
+      return true;
     }
     const auto anchor = common ? layout.displacement : 0;
     auto members = MergeCallMembers(sources, anchor);
@@ -119,14 +129,22 @@ struct AddressDefinitions {
   // require that each operand can be rendered from its actual definition.
   bool Input(std::size_t site, std::uint32_t name, unsigned reg, unsigned entry,
              unsigned bits) const {
-    if (!name)
-      return reg == entry && !layout.stateful.Aliases(reg) && layout.stateful.Reads(site, reg);
-    const auto* op = Producer(name, reg);
-    if (!op || op->bits < bits) return false;
-    if (op->op == Op::kLoad)
-      return layout.frame.At(name - 1) && op->memory.bits >= bits && !op->memory.pair;
-    return op->RegisterMove(roles.zero) && op->right == entry &&
-           !layout.stateful.Aliases(entry) && layout.stateful.Reads(name - 1, entry);
+    // A preserved register can supply a second copy after a call. Follow
+    // the actual immutable input chain without substituting its root for
+    // a reload. Each copy must preserve every bit the address consumes.
+    while (name) {
+      const auto* op = Producer(name, reg);
+      if (!op || op->bits < bits) return false;
+      site = name - 1;
+      if (op->op == Op::kLoad)
+        return layout.frame.At(site) && op->memory.bits >= bits && !op->memory.pair;
+      if (!op->RegisterMove(roles.zero)) return false;
+      reg = op->right;
+      const auto next = layout.scalars.bindings[site].right;
+      if (next >= name) return false;
+      name = next;
+    }
+    return reg == entry && !layout.stateful.Aliases(reg) && layout.stateful.Reads(site, reg);
   }
 
   void Arithmetic(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg) const {
@@ -343,25 +361,35 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       continue;
     }
     auto& group = groups[argument.base];
+    group.direct_indices &= argument.index.width != 0;
     if (!group.position) {
       result.push_back({argument.base, *anchor, index, shape->members, true});
       group.position = result.size();
       group.first = call.site;
     } else {
       const auto& prior = result[group.position - 1];
-      if (prior.index != index) {
+      // A term introduced inside a callee has no local operand here.
+      // Mixed local and forwarded fields still need one exact address.
+      if ((prior.index != index || group.different_terms) &&
+          ((shared & bit) || !group.direct_indices || prior.index.Stride() != index.Stride())) {
         conflicts |= bit;
         continue;
       }
-      group.Add(prior, *anchor, *shape, call.site);
+      group.Add(prior, *anchor, *shape, index, call.site);
     }
   }
   // Validate every downstream interval before a local member can promote
   // an otherwise provisional record. No partial layout escapes on conflict.
+  std::uint32_t independent = 0;
   for (auto& item : std::span(result).subspan(locals)) {
     const auto bit = 1u << item.base;
-    if (!(conflicts & bit) && !groups[item.base].Resolve(flow, item)) conflicts |= bit;
+    if (conflicts & bit) continue;
+    const auto& group = groups[item.base];
+    if (!group.Resolve(flow, item, layout.element_layouts)) conflicts |= bit;
+    else if (group.different_terms) independent |= bit;
   }
+  if (layout.element_layouts.size() > 1)
+    std::ranges::sort(layout.element_layouts, {}, &artifact::ElementLayout::base);
   std::uint32_t promoted = 0;
   if (shared) {
     for (auto& item : std::span(result).first(locals)) {
@@ -387,10 +415,10 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       });
     }
   }
-  if (conflicts || shared)
-    std::erase_if(result, [conflicts, shared](const auto& item) {
+  if (conflicts || shared || independent)
+    std::erase_if(result, [conflicts, shared, independent](const auto& item) {
       const auto bit = 1u << item.base;
-      return (conflicts & bit) || ((shared & bit) && !item.combined);
+      return ((conflicts | independent) & bit) || ((shared & bit) && !item.combined);
     });
   return finish();
 }
@@ -404,21 +432,26 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
   std::uint32_t accepted = 0;
   for (const auto& shape : layout.parameter_layouts)
     if (shape.through_call) accepted |= 1u << shape.base;
-  if (!accepted) return {};
+  std::uint32_t elements = 0;
+  for (const auto& shape : layout.element_layouts) elements |= 1u << shape.base;
+  if (!(accepted | elements)) return {};
   std::vector<artifact::AddressStep> steps;
   AddressDefinitions definitions{flow, roles, layout, facts.frame_sources.get()};
   auto calls = layout.state_calls;
   std::span<const LocalArgument> locals = layout.scalars.call_arguments;
   for (std::size_t i = 0; i < arguments.size(); ++i) {
     const auto& argument = arguments[i];
-    if (!(accepted & (1u << argument.base))) continue;
+    const auto base = 1u << argument.base;
+    if (!((accepted | elements) & base)) continue;
     while (!calls.empty() && flow.graph[calls.front().site].Word(calls.front().site) * 4 < argument.offset)
       calls = calls.subspan(1);
     if (calls.empty()) break;
     const auto& call = calls.front();
     const auto& point = flow.graph[call.site];
     if (point.Word(call.site) * 4 != argument.offset) continue;
-    steps.push_back({i, point.target});
+    // Element layout evidence can name each real computation, but it
+    // never certifies one shared object at a concrete argument path.
+    if (accepted & base) steps.push_back({i, point.target});
     if ((!argument.displacement && !argument.index.width) ||
         (call.normal.references & (1u << argument.argument))) continue;
     while (!locals.empty() && (locals.front().site < call.site ||

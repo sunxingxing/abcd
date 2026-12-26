@@ -292,19 +292,28 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
             for (const auto& step : source->address_steps)
               row["address_steps"].push_back({{"argument_index", step.argument_index}, {"target", step.target}});
+            auto member_list = [](const abcd::artifact::AddressMembers& fields) {
+              auto members = Json::array();
+              for (const auto& member : fields)
+                members.push_back({{"displacement", member.displacement},
+                                   {"bits", member.bits},
+                                   {"read", member.read},
+                                   {"write", member.write}});
+              return members;
+            };
             for (const auto& layout : source->parameter_layouts) {
               if (!layout.members || layout.members->empty()) continue;
               auto item = address(layout);
               item["through_call"] = layout.through_call;
               if (layout.combined) item["combined"] = true;
-              auto members = Json::array();
-              for (const auto& member : *layout.members)
-                members.push_back({{"displacement", member.displacement},
-                                   {"bits", member.bits},
-                                   {"read", member.read},
-                                   {"write", member.write}});
-              item["members"] = std::move(members);
+              item["members"] = member_list(*layout.members);
               row["parameter_layouts"].push_back(std::move(item));
+            }
+            for (const auto& element : source->element_layouts) {
+              if (!element.members || element.members->empty()) continue;
+              row["element_layouts"].push_back({{"base_register", element.base},
+                                                {"stride_bytes", element.stride},
+                                                {"members", member_list(*element.members)}});
             }
             if (!source->address_fields.empty()) {
               auto fields = Json::array();

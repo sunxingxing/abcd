@@ -422,6 +422,7 @@ struct ControlLayout {
   // observed parameter across a call.
   std::uint32_t complete_fields = 0;
   std::vector<artifact::ParameterLayout> parameter_layouts;
+  std::vector<artifact::ElementLayout> element_layouts;
   std::vector<AddressUpdate> address_updates;
   std::vector<CarriedAddress> carried_addresses;
   // All scalar accesses per entry base agree on a natural element width. Indexed

@@ -145,6 +145,14 @@ struct ParameterLayout {
   // A pure forwarding hop does not inherit this bit.
   bool combined = false;
 };
+// Member observations shared by several independently indexed elements.
+// No index belongs to the type. Each actual subscript, extension and sign
+// still belongs to its AddressArgument. Offsets start at the element base.
+struct ElementLayout {
+  unsigned base;
+  std::uint64_t stride;
+  std::shared_ptr<const AddressMembers> members;
+};
 // Names of entry operands in the emitted interface, independent of the
 // proof that allows a particular memory operation to use one of them.
 struct ParameterRoles {
@@ -233,6 +241,8 @@ struct Source {
   // An array view built at the instruction from live local values does
   // not imply a named array at the function's entry.
   bool uses_local_address_array = false;
+  // Distinct elements never publish a single concrete parameter layout.
+  std::vector<ElementLayout> element_layouts{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.

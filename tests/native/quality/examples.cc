@@ -290,7 +290,8 @@ Catalog Examples(bool cpp) {
 )", {kPointer, kU32, kU32}, kU64, 1, {}, true);
   catalog.examples.back().read_pair = ReadPair{{
       ReadArgument{0, 0, 8, 32, window_reads, 0, 0, "q07"},
-      ReadArgument{0, 0, 16, 32, packet_reads, 0, 0, "q06", 2}}};
+      ReadArgument{0, 0, 16, 32, packet_reads, 0, 0, "q06", 2}},
+      {}, {{8, 64, true, false}, {16, 32, true, false}, {20, 32, true, false}, {24, 64, true, false}}};
   return catalog;
 }
 }  // namespace quality

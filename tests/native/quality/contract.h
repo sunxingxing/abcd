@@ -52,9 +52,13 @@ struct ReadArgument {
 struct ReadPair {
   std::array<ReadArgument, 2> calls;
   // Independent source expectation in caller coordinates. An empty union
-  // requires rejection of the layout, never deletion of either argument.
+  // rejects a unique position, never either argument.
   abcd::artifact::AddressMembers members{};
+  // An element shape describes possible fields, not one shared location.
+  // Keep its source expectation independent of the single-position union.
+  abcd::artifact::AddressMembers element_members{};
   bool Conflict() const { return members.empty(); }
+  bool IndependentElements() const { return !element_members.empty(); }
 };
 struct ExpectedStatefulCall {
   string symbol;

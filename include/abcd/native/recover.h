@@ -642,7 +642,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     if (shape.through_call && shape.index.width)
       roles.indices |= (1u << shape.index.input) & layout.stateful.signature.inputs;
   std::vector<artifact::AddressStep> steps;
-  if (!arguments.empty() && !layout.parameter_layouts.empty())
+  if (!arguments.empty() && (!layout.parameter_layouts.empty() || !layout.element_layouts.empty()))
     steps = PlanAddressSteps(flow, reads, target.roles, layout, arguments);
   if (layout.scalars.mirrored_moves && layout.stateful.signature.result_bits)
     PlanCopyNames(layout, flow.graph, target.roles);
@@ -650,6 +650,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {
     source->parameter_layouts = std::move(layout.parameter_layouts);
+    source->element_layouts = std::move(layout.element_layouts);
     source->frame_slots = std::move(layout.frame.slots);
     source->stateful = layout.stateful.signature;
     source->stateful_roles = roles;

@@ -345,6 +345,26 @@ constexpr Example examples[] = {
   ldr x30,[sp],#32
   ret
 )", true},
+    // Reuse W1 for the second subscript, but reload it from the W2 spill.
+    // Equal runtime subscripts still describe two independent entry slots.
+    {"independent_pair", R"(
+  str x30,[sp,#-32]!
+  str x0,[sp,#8]
+  str w2,[sp,#16]
+  add x0,x0,w1,uxtw #4
+  bl word_leaf
+  ldr w1,[sp,#16]
+  ldr x0,[sp,#8]
+  add x0,x0,w1,uxtw #4
+  add x0,x0,#8
+  bl member_leaf
+  ldr x30,[sp],#32
+  ret
+)", true},
+    {"member_leaf", R"(
+  ldr x0,[x0]
+  ret
+)", true},
     // The second STP must observe both writes without killing the X20
     // definition. The callee writes W19 and then restores X19 from memory.
     {"saved_pair", R"(
@@ -706,7 +726,34 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
             symbol + ": expected fresh X19 and surviving X20 definition\n" + text);
     return;
   }
+  if (symbol == "independent_pair") {
+    const std::vector<artifact::AddressArgument> arguments{
+        {16, 0, 0, 0, {1, 32, false, 16}, true, false, false},
+        {36, 0, 0, 8, {2, 32, false, 16}, true, false, false}};
+    Require(source.address_arguments == arguments && source.parameter_layouts.empty() &&
+                source.address_steps.empty() && source.element_layouts.size() == 1,
+            symbol + ": conflated independent element addresses\n" + source.text);
+    const auto& layout = source.element_layouts.front();
+    const artifact::AddressMembers fields{{0, 32, true, false}, {8, 64, true, false}};
+    Require(layout.base == 0 && layout.stride == 16 && layout.members && *layout.members == fields &&
+                source.uses_local_address_array && !source.address_arrays,
+            symbol + ": expected one shared element shape with local subscripts");
+    string text = source.text;
+    std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
+    const auto first = text.find("element4_address=abcd::native::AddressArray<16>{");
+    const auto first_call = text.find("(s,element4_address)", first);
+    const auto index = text.find("s.load_le<32>(", first_call);
+    const auto base = text.find("s.load_le<64>(", index);
+    const auto second = text.find("element8_address=abcd::native::AddressArray<16>{", base);
+    const auto member = text.find("member_8_address9=element8_address+8ull;", second);
+    Require(first < first_call && first_call < index && index < base &&
+                base < second && second < member &&
+                text.find("(s,member_8_address9)", member) != string::npos,
+            symbol + ": missing ordered element and member computations\n" + source.text);
+    return;
+  }
   if (symbol == "reload_pair") {
+    Require(source.element_layouts.empty(), symbol + ": one index is not a multi-index layout");
     const artifact::AddressIndex index{1, 32, false, 16};
     const std::vector<artifact::AddressArgument> arguments{
         {16, 0, 0, 0, index, true, false, false}, {32, 0, 0, 0, index, true, false, false}};
@@ -828,7 +875,8 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
         CheckInterface(symbol, source, backend.Functions());
         CheckEffect(symbol, source, backend);
         if (EffectFor(symbol) || ReaderFor(symbol) || DynamicTail(symbol) || symbol == "reload_pair" ||
-            symbol == "saved_pair" || symbol == volatile_read.symbol || symbol == "address_target") {
+            symbol == "independent_pair" || symbol == "saved_pair" ||
+            symbol == volatile_read.symbol || symbol == "address_target") {
           const auto cached = std::get<artifact::Source>(backend.Recover(index));
           CheckInterface(symbol, cached, backend.Functions());
           CheckEffect(symbol, cached, backend);
@@ -987,19 +1035,25 @@ struct RegisterState : ::RegisterState {
 };
 )cpp";
   for (const auto& fn : functions) {
-    if (fn.symbol == "reload_pair" || fn.symbol == "word_leaf" || fn.symbol == "upper_leaf") {
+    if (fn.symbol == "reload_pair" || fn.symbol == "independent_pair") {
+      out << fn.text << "\nauto " << fn.symbol << " = function_" << fn.index << ";\n"
+          << "constexpr u64 " << fn.symbol << "_pc = " << sample.at(fn.symbol).first << "ull;\n";
+    } else if (fn.symbol == "word_leaf" || fn.symbol == "upper_leaf" || fn.symbol == "member_leaf") {
       out << fn.text << '\n';
-      if (fn.symbol == "reload_pair") out << "auto run = function_" << fn.index << ";\n";
     }
   }
-  out << "constexpr u64 pc = " << sample.at("reload_pair").first << "ull;\n";
   out << R"cpp(
-bool check(u64 base, u64 index) {
+bool check(u64 base, u64 index, bool independent = false) {
+  const auto run = independent ? independent_pair : reload_pair;
+  const u64 pc = independent ? independent_pair_pc : reload_pair_pc;
   RegisterState initial;
   initial.base = base;
   initial.index = index;
   initial.x0 = 8;
   initial.x1 = 0x100000001ull;
+  // With distinct sources, the saved low word equals W1. Replacing it
+  // alone must still redirect the second read without changing X2.
+  if (independent) initial.x2 = 0x200000001ull;
   initial.x30 = 0x12345678abcdef00ull;
   constexpr u64 first = 0x80000003ull;
   const u64 last = 0xfeed000000000000ull + initial.second();
@@ -1009,7 +1063,7 @@ bool check(u64 base, u64 index) {
   auto expected = initial;
   auto matches = [&](const RegisterState& s) {
     return s.memory == expected.memory && s.sp == expected.sp && s.x30 == expected.x30 &&
-           s.x0 == expected.x0 && s.x1 == expected.x1;
+           s.x0 == expected.x0 && s.x1 == expected.x1 && s.x2 == expected.x2;
   };
   auto fault = [&](int site) {
     auto s = initial;
@@ -1027,7 +1081,7 @@ bool check(u64 base, u64 index) {
   if (!fault(1)) return false;
   expected.write<64, false>(104, initial.x0, true, false);
   if (!fault(2)) return false;
-  expected.write<32, false>(112, initial.x1, true, false);
+  expected.write<32, false>(112, independent ? initial.x2 : initial.x1, true, false);
   expected.x0 = 24;
   expected.x30 = pc + 20;
   if (!fault(3)) return false;
@@ -1035,8 +1089,10 @@ bool check(u64 base, u64 index) {
   if (!fault(4)) return false;
   expected.x1 = index;
   if (!fault(5)) return false;
-  expected.x0 = base + 16 * index;
-  expected.x30 = pc + 36;
+  // The independent caller computes the member offset itself. The
+  // original caller leaves that displacement to upper_leaf.
+  expected.x0 = base + 16 * index + (independent ? 8 : 0);
+  expected.x30 = pc + (independent ? 40 : 36);
   if (!fault(6)) return false;
   expected.x0 = last;
   if (!fault(7)) return false;
@@ -1556,8 +1612,10 @@ int main() {
   if (!check_reader(discard_word, discard_word_pc + 8, 16, 5, 41)) return 20;
   if (!reload_probe::check(0) || !reload_probe::check(0x100000000ull)) return 21;
   for (u64 base : {8ull, 32ull})
-    for (u64 index : {0ull, 1ull})
+    for (u64 index : {0ull, 1ull}) {
       if (!pair_probe::check(base, index)) return 24;
+      if (!pair_probe::check(base, index, true)) return 30;
+    }
   if (!saved_probe::check(8) || !saved_probe::check(32)) return 25;
   if (!check_pre(0x7fffffffu, 1, 0x80000000u, 9) ||
       !check_pre(0xffffffffu, 1, 0, 6) ||
@@ -1600,6 +1658,11 @@ std::vector<quality::Trial> Inputs() {
         // Each indexed load must fit wholly inside the 64-byte buffer.
         if (trial.symbol == "reload_pair")
           trial.arguments[1] = guard | ((row / 2) % 4);  // Four 16-byte elements, upper word ignored.
+        if (trial.symbol == "independent_pair") {
+          const auto left = (row / 2) % 4;
+          trial.arguments[1] = 0x100000000ull | left;
+          trial.arguments[2] = guard ? left : (left + 1) % 4;
+        }
         if (trial.symbol == "call_index" || trial.symbol == "indexed_leaf")
           trial.arguments[1] = row % 8;
         if (trial.symbol == "fixed_index" || trial.symbol == "prepared_index")
@@ -1607,7 +1670,8 @@ std::vector<quality::Trial> Inputs() {
         if (trial.symbol == "prepared_index")
           trial.arguments[2] = guard | (row % 7);  // W2 + 1 selects slots 1 through 7.
         const bool reader = trial.symbol == "saved_pair" || trial.symbol == "reload_pair" ||
-                            trial.symbol == "upper_leaf" ||
+                            trial.symbol == "upper_leaf" || trial.symbol == "independent_pair" ||
+                            trial.symbol == "member_leaf" ||
                             ReaderFor(trial.symbol) || trial.symbol == "word_leaf" ||
                             trial.symbol == "indexed_leaf" || AddressCaller(trial.symbol) ||
                             trial.symbol == "address_target";

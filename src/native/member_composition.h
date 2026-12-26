@@ -89,15 +89,19 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeAddressMembers(
   return same_local ? local.members : forwarded.members;
 }
 
+enum class MemberCoordinates { kSingleAddress, kIndependentElements };
+
 // The caller proves which anchors can coexist. Check intervals in entry
 // coordinates even when the resulting layout keeps a common child anchor.
 // Merge sorted runs once instead of copying a growing union at every call.
-inline std::shared_ptr<const artifact::AddressMembers> MergeCallMembers(
-    std::span<const artifact::ParameterLayout> calls, std::int64_t anchor) {
+inline std::shared_ptr<const artifact::AddressMembers> MergeMemberRuns(
+    std::span<const artifact::ParameterLayout> calls, std::int64_t anchor,
+    MemberCoordinates coordinates) {
   using artifact::AddressMember;
   using artifact::AddressMembers;
   if (calls.empty()) return {};
-  if (calls.size() == 2 && !anchor) {
+  const bool elements = coordinates == MemberCoordinates::kIndependentElements;
+  if (!elements && calls.size() == 2 && !anchor) {
     if (!calls[0].displacement) return MergeAddressMembers(calls[0], calls[1]);
     if (!calls[1].displacement) return MergeAddressMembers(calls[1], calls[0]);
   }
@@ -107,17 +111,29 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeCallMembers(
     ir::MemoryRange range;
   };
   const auto index = calls.front().index;
+  bool distinct_inputs = false;
   std::vector<Cursor> heap;
   heap.reserve(calls.size());
   std::size_t largest = 0;
   for (const auto& call : calls) {
-    if (call.base != calls.front().base || call.index != index ||
+    if (call.base != calls.front().base ||
         (anchor && anchor != call.displacement) || !call.members || call.members->empty()) return {};
-    const auto range = MemberRange(call.members->front(), call.displacement, index);
+    if (elements) {
+      // Extension and direction affect the selected element, never the
+      // coordinates inside it. A different extension alone is not proof
+      // of two independently supplied indices.
+      if ((call.index.width != 32 && call.index.width != 64) || !call.index.Stride() ||
+          call.index.Stride() != index.Stride() || call.index.input >= 32) return {};
+      distinct_inputs |= call.index.input != index.input;
+    } else if (call.index != index) {
+      return {};
+    }
+    const auto range = MemberRange(call.members->front(), call.displacement, call.index);
     if (!range) return {};
     heap.push_back({*call.members, call.displacement, *range});
     largest = std::max(largest, call.members->size());
   }
+  if (elements && !distinct_inputs) return {};
   const auto later = [](const Cursor& a, const Cursor& b) { return a.range.begin > b.range.begin; };
   std::ranges::make_heap(heap, later);
   auto members = std::make_shared<AddressMembers>();
@@ -149,5 +165,15 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeCallMembers(
   for (const auto& call : calls)
     if (call.displacement == anchor && *call.members == *members) return call.members;
   return members;
+}
+
+inline std::shared_ptr<const artifact::AddressMembers> MergeCallMembers(
+    std::span<const artifact::ParameterLayout> calls, std::int64_t anchor) {
+  return MergeMemberRuns(calls, anchor, MemberCoordinates::kSingleAddress);
+}
+
+inline std::shared_ptr<const artifact::AddressMembers> MergeElementMembers(
+    std::span<const artifact::ParameterLayout> calls) {
+  return MergeMemberRuns(calls, 0, MemberCoordinates::kIndependentElements);
 }
 }  // namespace abcd::native::detail

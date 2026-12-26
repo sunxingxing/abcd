@@ -709,6 +709,7 @@ void ScoreReadArguments(Json& row, const ReadPair& pair, bool recovered) {
   const bool indexed = pair.calls.front().stride != 0;
   const auto* uses = recovered ? &row.at("assessment").at("read_arguments") : nullptr;
   unsigned matched = 0, members = 0, requested = 0, reloads = 0;
+  unsigned arrays = 0, named = 0;
   for (std::size_t i = 0; i < pair.calls.size(); ++i) {
     const auto& expected = pair.calls[i];
     const bool member = optimized && !pair.Conflict() && expected.displacement != 0;
@@ -718,9 +719,16 @@ void ScoreReadArguments(Json& row, const ReadPair& pair, bool recovered) {
     const bool correct = use.at("verified").get<bool>();
     matched += correct;
     members += member && correct;
-    if (!optimized && correct && use.at("consumes_reload").get<bool>() &&
-        use.at("base_reload").get<bool>() &&
-        (!expected.stride || use.at("index_reload").get<bool>())) ++reloads;
+    const bool reloaded = !optimized && correct && use.at("consumes_reload").get<bool>() &&
+        use.at("base_reload").get<bool>() && (!expected.stride || use.at("index_reload").get<bool>());
+    reloads += reloaded;
+    // Preserve the arithmetic-compatible pair score. The stricter source
+    // scores require the actual definition at each independently linked call.
+    if (pair.IndependentElements() && correct && (optimized || reloaded) &&
+        use.at("callee_layout_match").get<bool>()) {
+      arrays += use.at("local_array").get<bool>();
+      named += use.at("named_member").get<bool>();
+    }
   }
   const bool both = matched == pair.calls.size() && uses->at(0).at("element") != "" &&
                     uses->at(1).at("element") != "";
@@ -732,6 +740,11 @@ void ScoreReadArguments(Json& row, const ReadPair& pair, bool recovered) {
         shared ? pair.calls.size() : 0);
   Count(metrics, "independent_element_pairs", separate && distinct, separate);
   Count(metrics, "read_argument_reloads", reloads, optimized ? 0 : pair.calls.size());
+  const auto required = pair.IndependentElements() ? pair.calls.size() : 0;
+  Count(metrics, "independent_array_arguments", arrays, required);
+  Count(metrics, "independent_member_arguments", named, required);
+  Count(metrics, "independent_array_pairs", required && distinct && arrays == required && named == required,
+        pair.IndependentElements());
 }
 
 void CheckReadArgumentScores() {
@@ -784,9 +797,47 @@ void CheckReadArgumentScores() {
   Require(metrics.at("read_argument_reloads").at("matched") == 0 &&
           metrics.at("read_argument_reloads").at("total") == 2, row.dump());
 
+  pair.element_members = {{4, 32, true, false}, {8, 64, true, false}};
+  for (auto& use : uses) {
+    use["callee_layout_match"] = true;
+    use["local_array"] = true;
+    use["named_member"] = true;
+  }
+  auto independent = [&](unsigned arrays, unsigned named, unsigned pairs) {
+    ScoreReadArguments(row, pair, true);
+    Require(metrics.at("independent_array_arguments").at("matched") == arrays &&
+            metrics.at("independent_member_arguments").at("matched") == named &&
+            metrics.at("independent_array_pairs").at("matched") == pairs, row.dump());
+  };
+  uses[1]["element"] = "b";
+  independent(0, 0, 0);  // Each call is missing one of its two reloads.
+  uses[0]["base_reload"] = true;
+  uses[1]["index_reload"] = true;
+  independent(2, 2, 1);
+  uses[1]["consumes_reload"] = false;
+  independent(1, 1, 0);
+  row["optimization"] = "-O2";
+  independent(2, 2, 1);
+  uses[1]["element"] = "a";
+  independent(2, 2, 0);
+  uses[1]["element"] = "b";
+  uses[1]["local_array"] = false;
+  independent(1, 2, 0);
+  check(0, 0, 1);  // The original arithmetic-compatible score is unchanged.
+  uses[1]["local_array"] = true;
+  uses[0]["named_member"] = false;
+  independent(2, 1, 0);
+  uses[0]["named_member"] = true;
+  uses[0]["callee_layout_match"] = false;
+  independent(1, 1, 0);
+
   row.erase("assessment");
   row["optimization"] = "-O2";
   ScoreReadArguments(row, pair, false);
+  Require(metrics.at("independent_array_arguments").at("total") == 2 &&
+          metrics.at("independent_member_arguments").at("total") == 2 &&
+          metrics.at("independent_array_pairs").at("total") == 1 &&
+          metrics.at("independent_array_pairs").at("matched") == 0, row.dump());
   Require(metrics.at("independent_element_pairs").at("matched") == 0 &&
           metrics.at("independent_element_pairs").at("total") == 1,
           "refusal removed a conflict case");
@@ -815,7 +866,8 @@ void AssessReadPairRow(Json& row, const ReadPair& pair, bool recovered) {
   for (const auto* key : {"verified_read_calls", "single_call_block", "address_arguments",
                           "published_address_arguments", "callee_layouts", "parameter_layouts",
                           "address_steps", "published_address_steps", "no_local_accesses",
-                          "multiple_call_layouts", "multiple_call_conflicts"}) {
+                          "multiple_call_layouts", "multiple_call_conflicts",
+                          "element_layouts", "published_element_layouts"}) {
     const auto& score = metrics.at(key);
     if (score.at("matched") != score.at("total")) gaps.push_back(key);
   }
@@ -823,6 +875,8 @@ void AssessReadPairRow(Json& row, const ReadPair& pair, bool recovered) {
   row["layout_gaps"] = gaps;
   for (const auto* key : {"multiple_call_rendering", "rendered_read_calls", "read_member_arguments",
                           "shared_element_arguments", "independent_element_pairs", "read_argument_reloads",
+                          "local_element_views", "independent_array_arguments", "independent_member_arguments",
+                          "independent_array_pairs",
                           "published_stateful_calls", "abi_signature"}) {
     const auto& score = metrics.at(key);
     if (score.at("matched") != score.at("total")) gaps.push_back(key);
@@ -838,6 +892,8 @@ void AssessReadPairRow(Json& row, const ReadPair& pair, bool recovered) {
                 << " operands=" << assessment.at("read_arguments")
                 << " expected=" << assessment.at("expected_calls") << " actual=" << assessment.at("actual_arguments")
                 << " steps=" << assessment.at("address_steps") << " layouts=" << assessment.at("actual_parameter_layouts");
+      if (assessment.contains("actual_element_layouts"))
+        std::cerr << " elements=" << assessment.at("actual_element_layouts");
     }
     std::cerr << '\n';
   }
@@ -984,6 +1040,10 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     }
     // Establish the denominator before inspecting recovery success or output.
     if (!recovered) {
+      const bool elements = example.read_pair && example.read_pair->IndependentElements();
+      Count(metrics, "element_layouts", 0, elements);
+      Count(metrics, "published_element_layouts", 0, 0);
+      Count(metrics, "local_element_views", 0, elements);
       const string key = example.product_call ? "forwarded_high_product_results" : "high_product_results";
       Count(metrics, key, 0, example.high_product_result.has_value());
       Count(metrics, "published_" + key, 0, 0);
@@ -1216,7 +1276,7 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 17;
+  report["schema"] = 18;
   report["writeback_contract"] = {
       {"writeback_shapes", "Linked non-SP writeback loads classified as verified, no_writeback or unverified."},
       {"writeback_classified", "Combined 64-bit field and member calls with no unknown machine shapes."},
@@ -1230,6 +1290,12 @@ int Main(int argc, char** argv) {
       {"read_member_arguments", "Optimized calls consuming the correct named member of a proven base or element."},
       {"shared_element_arguments", "Both optimized member arguments use the same immutable element definition."},
       {"independent_element_pairs", "Conflicting indices feed distinct elements, including ordinary arithmetic."},
+      {"element_layouts", "Exact per-element member union for calls using independent indices."},
+      {"published_element_layouts", "Precision across all functions, including unexpected and duplicate shapes."},
+      {"local_element_views", "Local address arrays without a new entry array declaration."},
+      {"independent_array_arguments", "Linked calls consuming a local subscript of the right base, index and stride."},
+      {"independent_member_arguments", "Linked calls consuming a named member at the required element offset."},
+      {"independent_array_pairs", "Both operands use distinct local elements and named members, including reloads at -O0."},
       {"read_argument_reloads", "Unoptimized calls whose actual argument consumes fresh stack reads of the saved base and any index."},
       {"single_call_block", "Both calls in a straight-line body ending in RET."},
       {"address_arguments", "Read-only arguments matched by byte site, slot, origin, offset and full index."},
@@ -1471,6 +1537,14 @@ int Main(int argc, char** argv) {
   require_multiple("shared_element_arguments", 16);
   require_multiple("independent_element_pairs", 8);
   require_multiple("read_argument_reloads", 12);
+  require_multiple("element_layouts", 10);
+  require_multiple("local_element_views", 10);
+  require_multiple("independent_array_arguments", 20);
+  require_multiple("independent_member_arguments", 20);
+  require_multiple("independent_array_pairs", 10);
+  const auto& published_elements = report.at("overall").at("metrics").at("published_element_layouts");
+  Require(published_elements.at("matched") == 10 && published_elements.at("total") == 10,
+          "missing or unexpected element layouts: " + published_elements.dump());
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
     const bool joined = row.contains("join_case");
@@ -1490,7 +1564,7 @@ int Main(int argc, char** argv) {
     }
     for (const auto* key : {"abi_signature", "field_accesses", "indexed_accesses", "address_directions",
                             "address_arguments", "parameter_layouts", "address_steps", "published_address_steps",
-                            "published_combined_layouts", "stateful_calls",
+                            "published_combined_layouts", "published_element_layouts", "stateful_calls",
                             "published_stateful_calls",
                             forwarded ? "forwarded_high_product_results" : "high_product_results",
                             forwarded ? "published_forwarded_high_product_results" : "published_high_product_results",

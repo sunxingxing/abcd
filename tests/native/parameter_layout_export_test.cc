@@ -58,6 +58,9 @@ constexpr Example examples[] = {
                        "add x3,x19,#8\nbl wide_read\nldp x19,x30,[sp],#16\nret"},
     {"overlap_reads", "stp x19,x30,[sp,#-16]!\nmov x19,x1\nadd x3,x19,#8\nbl single_read\n"
                       "add x3,x19,#16\nbl wide_read\nldp x19,x30,[sp],#16\nret"},
+    {"independent_reads", "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x1\nmov w20,w4\n"
+                          "add x3,x19,w2,uxtw #4\nbl single_read\nsub x3,x19,w20,sxtw #4\n"
+                          "bl wide_read\nldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret"},
     {"wide_read", "ldr x0,[x3]\nret"},
     {"arithmetic", "add x0,x0,x1\nret"},
 };
@@ -168,6 +171,22 @@ void CheckExport(const string& cli) {
   Require(!rejected.contains("parameter_layouts") && !rejected.contains("address_steps") &&
               rejected.at("address_arguments") == Json::array({argument(12, 8), argument(20, 16)}),
           rejected.dump());
+  // Coordinates are shared. Input slots, signed extension, subtraction
+  // and physical call sites belong only to the individual arguments.
+  const auto& independent = rows.at("independent_reads");
+  const auto fields_by_element = Json::array({Member(0, 64, true, false), Member(12, 32, true, false)});
+  const auto elements = Json::array({{{"base_register", 1}, {"stride_bytes", 16},
+                                     {"members", fields_by_element}}});
+  auto first = argument(20, 0), second = argument(28, 0);
+  first.update({{"index_register", 2}, {"index_bits", 32}, {"sign_extend", false},
+                {"subtract", false}, {"stride_bytes", 16}});
+  second.update({{"index_register", 4}, {"index_bits", 32}, {"sign_extend", true},
+                 {"subtract", true}, {"stride_bytes", 16}});
+  Require(!independent.contains("parameter_layouts") && !independent.contains("address_steps") &&
+              independent.value("element_layouts", Json::array()) == elements &&
+              independent.at("address_arguments") == Json::array({first, second}), independent.dump());
+  for (const auto& [name, row] : rows)
+    if (name != "independent_reads") Require(!row.contains("element_layouts"), row.dump());
 
   // Only the layer that combines its own observations with a call emits
   // combined. Its caller shares the shape but has no local field counts.
