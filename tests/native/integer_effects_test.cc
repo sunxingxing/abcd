@@ -225,6 +225,32 @@ void CheckFieldConditions(unsigned word) {
         CHECK(!target(0, 2) && !target(0, 6));
       }
     }
+    // Doubling correlates unsigned carry with signed comparison even
+    // when the incoming carry is unknown. Neither sign alone is fixed.
+    for (auto kind : {Op::kAdd, Op::kAddCarry}) {
+      auto& sum = p[3].operation.emplace(kind, bits, 3, 0, 0);
+      sum.flags = true;
+      CHECK(target(2, 11) == 64 && target(3, 10) == 64);
+      CHECK(!target(2, 4) && !target(3, 4));
+      sum.right = 1;
+      CHECK(!target(3, 10));
+    }
+    auto& shifted = p[3].operation.emplace(Op::kAdd, bits, 3, 0, 0);
+    shifted.flags = true;
+    shifted.distance = 1;
+    CHECK(!target(3, 10));
+    shifted.distance = 0;
+    shifted.right_extension.width = 8;
+    CHECK(!target(3, 10));
+
+    auto& conditional = p[3].operation.emplace(Op::kCompareAdd, bits, 31, 0, 0);
+    conditional.flags = true;
+    conditional.condition = 0;
+    conditional.fallback_flags = 0;
+    CHECK(target(3, 10) == 64);
+    conditional.fallback_flags = 8;  // A skipped compare can set N with C and V clear.
+    CHECK(!target(3, 10));
+
     for (auto kind : {Op::kCompareSub, Op::kCompareAdd}) {
       auto& compare = p[3].operation.emplace(kind, bits, 31, 0, 1);
       compare.flags = true;

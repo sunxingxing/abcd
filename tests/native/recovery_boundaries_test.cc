@@ -74,6 +74,50 @@ void RegisterPreservation() {
   }
 }
 
+void ExclusiveSaveJoin() {
+  using abi::Aapcs64;
+  // STXR W0,X19,[SP], STXP W0,X19,X1,[SP] and STXR W0,X1,[SP].
+  for (unsigned word : {0xc8007ff3u, 0xc82007f3u, 0xc8007fe1u}) {
+    auto step = [&](Aapcs64::State& state, unsigned instruction) {
+      auto decoded = arm64::Baseline(instruction, 0);
+      const auto* op = std::get_if<native::Operation>(&decoded);
+      CHECK(op);
+      return Aapcs64::Transfer(*op, arm64::kRegisters, state);
+    };
+    auto saved = Aapcs64::Entry();
+    CHECK(step(saved, 0xa9bf53f3).empty());  // STP X19,X20,[SP,#-16]!
+    for (bool release : {false, true}) {
+      auto branch = saved;
+      if (release) {
+        CHECK(step(branch, 0x910043ff).empty());  // ADD SP,SP,#16
+        CHECK(step(branch, 0xd10043ff).empty());  // SUB SP,SP,#16
+      }
+      CHECK(step(branch, word).empty());
+      auto joined = saved;
+      CHECK(Aapcs64::Join(joined, branch).failure.empty());
+      auto second = joined;
+      const auto change20 = step(second, 0xaa0103f4);  // MOV X20,X1
+      if (release || word == 0xc82007f3u)
+        CHECK(change20 == "preserved_register_modified");
+      else
+        CHECK(change20.empty());
+      const auto change19 = step(joined, 0xaa0103f3);  // MOV X19,X1
+      if (release || word == 0xc8007fe1u) {
+        CHECK(change19 == "preserved_register_modified");
+        continue;
+      }
+      CHECK(change19.empty());
+      CHECK(step(joined, 0xf84107f3).empty());  // LDR X19,[SP],#16
+      CHECK(step(joined, kRet).empty());
+    }
+    // Same register number, different value: success can destroy the save.
+    auto dirty = saved;
+    CHECK(step(dirty, 0xaa0103f3).empty());
+    CHECK(step(dirty, word).empty());
+    CHECK(step(dirty, 0xf84107f3) == "preserved_register_modified");
+  }
+}
+
 void VectorSaveJoin() {
   using abi::Aapcs64;
   using artifact::ByteOrder;
@@ -194,6 +238,7 @@ void DirectCalls() {
 
 int main() {
   RegisterPreservation();
+  ExclusiveSaveJoin();
   VectorSaveJoin();
   RelativeOperands();
   LocalBranches();

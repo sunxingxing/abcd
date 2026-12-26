@@ -85,6 +85,30 @@ void CheckLocalSymbolBoundary(bool big, std::uint8_t table_type) {
   const auto failure = std::get<Failure>(visit());
   CHECK(failure.stage == Stage::kFormat && failure.reason == "symbol_table");
 }
+void CheckSymbolStrings(bool big, std::uint8_t table_type) {
+  auto bytes = Object(big);
+  bytes[big ? 263 : 260] = table_type;
+  const auto* factory = SelectFrontend(bytes);
+  CHECK(factory);
+  auto visit = [&] {
+    return factory->Visit(bytes, [](const Backend& backend) {
+      CHECK(backend.Functions().size() == 1);
+      return 0;
+    });
+  };
+  // The name at index 1 stays intact when only the leading NUL is lost.
+  CHECK(std::get<int>(visit()) == 0);
+  for (auto boundary : {328, 330}) {
+    bytes[boundary] = 'x';
+    const auto failure = std::get<Failure>(visit());
+    CHECK(failure.stage == Stage::kFormat && failure.reason == "symbol_strings");
+    bytes[boundary] = 0;
+  }
+  // A single NUL serves both boundaries for an unnamed symbol.
+  bytes[big ? 231 : 224] = 1;  // sh_size
+  bytes[big ? 363 : 360] = 0;  // st_name
+  CHECK(std::get<int>(visit()) == 0);
+}
 std::string Run(bool big) {
   auto bytes = Object(big);
   const auto* factory = SelectFrontend(bytes);
@@ -156,8 +180,11 @@ int main() {
   CHECK(source.find("s.x0 = scalar_0(u32(s.x0));") != std::string::npos);
   CHECK(source == Run(true));
   for (bool big : {false, true}) {
-    CheckLocalSymbolBoundary(big, 2);   // SHT_SYMTAB
-    CheckLocalSymbolBoundary(big, 11);  // SHT_DYNSYM
+    for (std::uint8_t type : std::array<std::uint8_t, 2>{2, 11}) {
+      // SHT_SYMTAB and SHT_DYNSYM share the same string table contract.
+      CheckLocalSymbolBoundary(big, type);
+      CheckSymbolStrings(big, type);
+    }
     auto memory = Object(big);
     // LDR X0,[X1]. Decode the same instruction but request different data
     // order.

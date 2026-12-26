@@ -444,7 +444,19 @@ Fact ArithmeticFlags(const Operation& op, Fact left, Fact right, bool yes, bool 
   const auto source = ScalarTransfer::RightOperand(op, right.bits);
   const auto rhs = sub ? ~source : source;
   const auto flags = [&](bool carry) {
-    if (!lhs_known && !rhs_known) return detail::UnconstrainedSumFlags(carry);
+    if (!lhs_known && !rhs_known) {
+      const auto possible = detail::UnconstrainedSumFlags(carry);
+      if (sub || !ScalarTransfer::SameRegisterInputs(op) ||
+          op.left_extension.width || op.right_extension.width)
+        return possible;
+      // For x + x + carry, C is the input sign and V says that the
+      // result sign changed. Thus C == (N != V). Carry-in still
+      // determines whether zero is possible. Apply before fallback.
+      constexpr auto& test = detail::conditions;
+      constexpr detail::FlagSet doubled =
+          (test[2] & test[11]) | (test[3] & test[10]);  // CS & LT, CC & GE
+      return static_cast<detail::FlagSet>(possible & doubled);
+    }
     if (lhs_known && rhs_known)
       return detail::AddWithFlags(op.bits, lhs, rhs, carry).flags;
     return detail::VariableSumFlags(op.bits, lhs_known ? lhs : rhs, carry);
@@ -1431,18 +1443,15 @@ class RegisterValues {
                                         values_[id].vector, terms_);
         },
         [&](Id source, std::span<const Id> row, const auto& offer) {
-          Id previous = absent;
-          for (const auto consumer : row) {
-            // An operation reads all operands on each evaluation. Repeated
-            // occurrences of the same source need only one wakeup. Phi
-            // contributions here carry no per-edge filter. Keep self edges.
-            if (consumer == previous && consumer != source) continue;
-            previous = consumer;
+          // Operations read all operands. Phi filters are separate
+          // definitions, so the consumer ID is the full notification key.
+          graph::VisitIdempotentUsers(source, row, [](Id id) { return id; },
+                                      [&](Id consumer) {
             const auto& node = values_[consumer];
-            if (node.fact.kind == Kind::kUnknown) continue;
+            if (node.fact.kind == Kind::kUnknown) return;
             offer(consumer,
                   node.transform ? Evaluate(node) : values_[source].fact);
-          }
+          });
         });
   }
 

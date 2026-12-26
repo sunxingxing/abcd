@@ -63,6 +63,30 @@ ldp {restored},x30,[sp],#16
                         self.assertEqual(entries[name].get('refused'), reason, name)
                         self.assertEqual('source' in entries[name], reason is None, name)
 
+    def test_exclusive_save_across_indirect_call(self):
+        # Equal addends make carry imply signed LT. On the call path,
+        # an exclusive store can preserve the prior X19 save but cannot
+        # establish a new one or preserve it when storing another value.
+        cases = (
+            ('same', 'x0', 'x19', None),
+            ('other_value', 'x0', 'x1', 'preserved_register_modified'),
+            ('other_addend', 'x1', 'x19', 'unproven_register_target'),
+        )
+        program = cli.function('leaf', '.Lleaf: ret')
+        for name, rhs, saved, _ in cases:
+            body = (f'cmn x0,{rhs}\nb.cc 1f\nstp x19,x30,[sp,#-16]!\n'
+                    f'ldxr x10,[sp]\nstxr w9,{saved},[sp]\nadr x19,.Lleaf\n'
+                    'csel x8,x19,x1,lt\nblr x8\nldp x19,x30,[sp],#16\n1: ret')
+            program += cli.function(name, body)
+        for big in (False, True):
+            with self.subTest(big=big):
+                cli.assemble('exclusive', program, big=big)
+                rows = cli.export('exclusive.o', f'exclusive-{big}', 3)
+                entries = {row['symbol']: row for row in rows}
+                for name, _, _, reason in cases:
+                    self.assertEqual(entries[name].get('refused'), reason, name)
+                    self.assertEqual('source' in entries[name], reason is None, name)
+
     def test_record_options(self):
         cli.assemble('leaf', cli.function('leaf', 'ret'))
         (cli.root / 'ids').write_text('1\n')
