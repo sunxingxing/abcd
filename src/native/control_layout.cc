@@ -376,12 +376,20 @@ ControlLayout BuildLayout(std::span<const Point> graph,
 }
 }  // namespace
 
-std::span<const LocalArgument> ScalarPlan::ArgumentsAt(std::size_t site) const {
-  const auto rows = std::span<const LocalArgument>(call_arguments);
+static std::span<const LocalArgument> AtCall(std::span<const LocalArgument> rows,
+                                              std::size_t site) {
   auto first = std::ranges::lower_bound(rows, site, {}, &LocalArgument::site);
   auto last = first;
   while (last != rows.end() && last->site == site) ++last;
   return {first, last};
+}
+
+std::span<const LocalArgument> ScalarPlan::ArgumentsAt(std::size_t site) const {
+  return AtCall(call_arguments, site);
+}
+
+std::span<const LocalArgument> ScalarPlan::OutputsAt(std::size_t site) const {
+  return AtCall(call_outputs, site);
 }
 
 // Follow the selected structured order, including reordered blocks. A
@@ -391,7 +399,7 @@ void PlanLocalDeclarations(ControlLayout& layout) {
   auto& bindings = layout.scalars.bindings;
   if (bindings.empty()) return;
   layout.local_declarations.clear();
-  bool candidates = false;
+  bool candidates = layout.scalars.output_names != 0;
   for (auto& binding : bindings) {
     binding.initialize = false;
     candidates |= binding.destination != 0;
@@ -411,7 +419,8 @@ void PlanLocalDeclarations(ControlLayout& layout) {
   };
   std::byte buffer[1024];
   std::pmr::monotonic_buffer_resource memory(buffer, sizeof(buffer));
-  std::pmr::vector<Placement> names(bindings.size(), Placement{}, &memory);
+  std::pmr::vector<Placement> names(bindings.size() + layout.scalars.output_names,
+                                    Placement{}, &memory);
   std::pmr::vector<Scope> scopes(&memory);
   scopes.push_back({0, 0});
   std::uint32_t current = 0;
@@ -452,6 +461,8 @@ void PlanLocalDeclarations(ControlLayout& layout) {
     reference(binding.accumulator);
   };
   auto visit = [&](std::size_t first, std::size_t end) {
+    const auto& outputs = layout.scalars.call_outputs;
+    auto output = std::ranges::lower_bound(outputs, first, {}, &LocalArgument::site);
     const auto& arguments = layout.scalars.call_arguments;
     auto argument = std::ranges::lower_bound(arguments, first, {}, &LocalArgument::site);
     for (auto i = first; i < end; ++i) {
@@ -469,6 +480,8 @@ void PlanLocalDeclarations(ControlLayout& layout) {
       while (argument != arguments.end() && argument->site == i)
         reference((argument++)->definition);
       reference(bindings[i].destination, true);
+      while (output != outputs.end() && output->site == i)
+        reference((output++)->definition, true);
       // All short-circuit leaves are evaluated in the enclosing scope.
       while (!layout.points.empty() && layout.points[i].after != PredicateJoin::kLeaf) {
         if (++i == end || layout.points[i].label) return false;
@@ -519,10 +532,11 @@ void PlanLocalDeclarations(ControlLayout& layout) {
   // slot as the next link. Reverse insertion preserves physical name order.
   std::size_t count = 0;
   bool nested = false;
-  for (auto i = bindings.size(); i-- > 0;) {
+  for (auto i = names.size(); i-- > 0;) {
     auto& placement = names[i];
-    if (bindings[i].destination != i + 1 || placement.scope == UINT32_MAX) continue;
-    if (placement.initialize) {
+    if (placement.scope == UINT32_MAX) continue;
+    if (i < bindings.size() && bindings[i].destination != i + 1) continue;
+    if (i < bindings.size() && placement.initialize) {
       bindings[i].initialize = true;
       continue;
     }

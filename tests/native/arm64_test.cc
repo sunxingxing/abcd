@@ -2544,8 +2544,7 @@ void TestScalarCallArguments() {
       CHECK(write.dead == bool(dead & (1u << reg)));
       CHECK(write.destination == ((arguments & (1u << reg)) ? 2u - reg : 0u));
     }
-    // Only the primary result can become a private definition. X1 stays
-    // in state even when its pre-call value was passed as a local.
+    // X1 reaches RET in state even when its pre-call value was a local.
     CHECK(!b[2].dead && !b[3].dead && !b[3].right);
     CHECK(b[2].destination == (result_bits ? 3u : 0u));
     CHECK(b[3].left == b[2].destination);
@@ -2602,7 +2601,11 @@ void TestScalarCallArguments() {
     CHECK(plan.ArgumentsAt(2)[0].reg == 0 && plan.ArgumentsAt(2)[1].reg == 1);
     CHECK(plan.ArgumentsAt(2)[0].definition == 2);
     const auto forwarded = plan.ArgumentsAt(3);
-    CHECK(forwarded.size() == 1 && forwarded[0].reg == 0 && forwarded[0].definition == 3);
+    CHECK(forwarded.size() == 2 && forwarded[0].reg == 0 && forwarded[0].definition == 3);
+    const auto outputs = plan.OutputsAt(2);
+    CHECK(outputs.size() == 1 && outputs[0].reg == 1 && outputs[0].definition == p.size() + 1);
+    CHECK(forwarded[1].reg == 1 && forwarded[1].definition == outputs[0].definition);
+    CHECK(plan.OutputsAt(3).empty());  // The second X1 reaches RET.
     CHECK(plan.bindings.size() == p.size());
     CHECK(plan.bindings[2].destination == 3 && plan.bindings[2].call_result_bits == 64);
     CHECK(!plan.bindings[2].dead && !plan.bindings[3].dead);
@@ -2649,6 +2652,59 @@ void TestScalarCallArguments() {
   CHECK(phi.size() == p.size());
   CHECK(!phi[1].dead && phi[1].call_result_bits == 32);
   CHECK(phi[1].destination == 4 && phi[3].destination == 4 && phi[4].left == 4);
+
+  // Both arms produce X1. Its joined use precedes an unconditional
+  // overwrite, while the primary result remains visible at RET.
+  p[3].operation.emplace(Op::kCall, 64).value = 128;
+  p[4].operation.emplace(Op::kAdd, 64, 1, 1, 0);
+  flow.calls = {1, 3};
+  calls = {{1, {0, 0, 0, 64}, 2}, {3, {0, 0, 0, 64}, 2}};
+  const auto merged = analyze();
+  CHECK(merged.bindings.size() == p.size());
+  for (unsigned site : {1u, 3u}) {
+    const auto rows = merged.OutputsAt(site);
+    CHECK(rows.size() == 1 && rows[0].site == site && rows[0].reg == 1);
+    CHECK(rows[0].definition == p.size() + 1);
+    CHECK(merged.bindings[4].left == rows[0].definition);
+  }
+  CHECK(!merged.bindings[4].right);
+
+  // X1 is both an argument and a new output. X5 has no earlier definition.
+  p.clear();
+  p.resize(7);
+  flow.leaders = 1;
+  flow.calls = {1};
+  p[0].operation.emplace(Op::kConstant, 64, 1).value = 17;
+  p[1].operation.emplace(Op::kCall, 64).value = 64;
+  p[2].operation.emplace(Op::kAdd, 64, 0, 1, 5);
+  p[3].operation.emplace(Op::kConstant, 64, 5).value = 23;
+  p[4].operation.emplace(Op::kNop, 64);
+  p[5].operation.emplace(Op::kConstant, 64, 1).value = 31;
+  p[6].operation.emplace(Op::kReturn, 64);
+  calls = {{1, {2, 2, 0, 64}, (1u << 1) | (1u << 5)}};
+  const auto multiple = analyze();
+  const auto input = multiple.ArgumentsAt(1);
+  CHECK(input.size() == 1 && input[0].reg == 1 && input[0].definition == 1);
+  const auto outputs = multiple.OutputsAt(1);
+  CHECK(outputs.size() == 2 && multiple.bindings.size() == p.size());
+  CHECK(outputs[0].site == 1 && outputs[0].reg == 1 && outputs[0].definition == p.size() + 1);
+  CHECK(outputs[1].site == 1 && outputs[1].reg == 5 && outputs[1].definition == p.size() + 2);
+  CHECK(multiple.bindings[2].left == outputs[0].definition);
+  CHECK(multiple.bindings[2].right == outputs[1].definition);
+  CHECK(!multiple.bindings[1].dead);
+
+  // Bypassing the final X1 write exposes that output on one path. X5
+  // is still overwritten on every path and remains a local.
+  flow.leaders = 3;
+  p[4].operation.emplace(Op::kZero, 64, 0, 2);
+  p[4].target = 6;
+  p[5].leader = 1;
+  p[6].leader = 2;
+  const auto bypass = analyze();
+  const auto remaining = bypass.OutputsAt(1);
+  CHECK(remaining.size() == 1 && remaining[0].reg == 5 && remaining[0].definition);
+  CHECK(bypass.bindings.size() == p.size() && !bypass.bindings[2].left);
+  CHECK(bypass.bindings[2].right == remaining[0].definition);
 
   // Call uses are not limited to the three operands of an instruction.
   // Prepare the full integer argument bank in reverse order.

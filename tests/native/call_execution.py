@@ -289,10 +289,28 @@ ldr x30,[sp],#16
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
     extensions = ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx")
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 32):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 36):
         name = f"calls{i}"
         selected = bodies.copy()
-        if i >= 60:
+        if i >= 68:
+            # A helper reference and a W write join in full-width storage.
+            order = [key for key in order if key != "middle"]
+            branch = "cbz" if i < 70 else "cbnz"
+            selected["outer"] = ("str x30,[sp,#-16]!\n"
+                                 f"{branch} x0,1f\nbl worker\nb 2f\n"
+                                 "1: movz w1,#9\n2: add x0,x0,x1\nmovz x1,#17\n"
+                                 "ldr x30,[sp],#16\nret")
+            selected["worker"] = "orr x1,x1,#0x100000000\nadd x0,x0,x1\nret"
+        elif i >= 64:
+            # Both call outputs feed the sum. The later overwrite makes
+            # the worker's X1 private, including when only W1 is consumed.
+            order = [key for key in order if key != "middle"]
+            reg = "x" if i < 66 else "w"
+            selected["outer"] = ("str x30,[sp,#-16]!\nbl worker\n"
+                                 f"add {reg}0,{reg}0,{reg}1\nmovz x1,#17\n"
+                                 "ldr x30,[sp],#16\nret")
+            selected["worker"] = "orr x1,x1,#0x100000000\nadd x0,x0,x1\nret"
+        elif i >= 60:
             # The first return feeds only the next BL. Underflow gives
             # distinct high halves when the consumer changes width.
             src, dst = ("w", "x") if i < 62 else ("x", "w")
@@ -446,7 +464,25 @@ def compare_layout(i, name, order, program, big):
     output = name+("-be-out" if big else "-out")
     rows = cli.export(name, output)
     assert [r["symbol"] for r in rows] == order
-    if i >= 60:
+    if i >= 68:
+        row = rows[order.index("outer")]
+        caller = (cli.root/output/row["source"]).read_text()
+        call = f"compute_{order.index('worker')}(s.x0, s.x1, value10);"
+        assert 0 <= caller.find("u64 value10;") < caller.find(call), caller
+        assert "value10 = u32(9u);" in caller and "s.x0 = s.x0 + value10;" in caller, caller
+    elif i >= 64:
+        assert all("scalar_projection" not in row for row in rows), rows
+        row = rows[order.index("outer")]
+        caller = (cli.root/output/row["source"]).read_text()
+        # The reference output follows the six instruction-based names.
+        call = f"const u64 value2 = compute_{order.index('worker')}(s.x0, s.x1, value7);"
+        use = ("s.x0 = value2 + value7;" if i < 66 else
+               "s.x0 = u32(u32(value2) + u32(value7));")
+        assert 0 <= caller.find("u64 value7;") < caller.find(call) < caller.find(use), caller
+        assert 0 <= caller.find(f"s.x30 = {row['va'] + 8}ull;") < caller.find(call), caller
+        assert caller.find(use) < caller.find("s.x1 = 17ull;"), caller
+        assert caller.count("s.x1") == 2, caller
+    elif i >= 60:
         row = rows[order.index("outer")]
         assert "scalar_projection" not in row, row
         caller = (cli.root/output/row["source"]).read_text()
@@ -601,7 +637,14 @@ int main() {
                       skipped=(4, 7, 16, 17))
     else:
         assert len(actual)==176 and actual==run_guest(name), (name,order)
-        if i >= 60:
+        if i >= 68:
+            expected = 0x20000002b if i < 70 else 50
+            assert struct.unpack_from("<QQ", actual) == (expected, 17), (name,order)
+        elif i >= 64:
+            # X1 contributes bit 32 twice to the wide sum, then becomes 17.
+            expected = 0x20000002b if i < 66 else 43
+            assert struct.unpack_from("<QQ", actual) == (expected, 17), (name,order)
+        elif i >= 60:
             expected = 0x100000001 if i < 62 else 1
             assert struct.unpack_from("<QQ", actual) == (expected, 1), (name,order)
         elif i >= 58:

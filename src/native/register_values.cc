@@ -1659,6 +1659,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   };
   std::pmr::vector<Observation> exposed(&memory_);
   std::pmr::vector<LocalArgument> arguments(&memory_);
+  std::pmr::vector<LocalArgument> results(&memory_);
   auto direct = ordinary.begin();
   RegisterSet pending = tracked_;
   auto tail = tails.begin();
@@ -1674,9 +1675,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     const auto inputs = LocalInputs(op, roles_);
     if (!inputs) {
       unsigned result_bits = 0;
+      std::uint32_t extra = 0;
       if (direct != ordinary.end() && DirectScalarCall(op)) {
         while (direct != ordinary.end() && direct->site < i) ++direct;
         if (direct != ordinary.end() && direct->site == i) {
+          extra = direct->extra_outputs & tracked_.core;
           if (tracked_.Has(convention.result)) result_bits = direct->scalar.result_bits;
           // A consumed old value is live, but need not be published to
           // the register that the helper replaces. No old identity may
@@ -1721,6 +1724,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         plan[i].call_result_bits = static_cast<std::uint8_t>(result_bits);
         plan[i].destination = Slot(block, convention.result) = fresh();
         pending.Add(convention.result);
+      }
+      for (; extra; extra &= extra - 1) {
+        const unsigned reg = std::countr_zero(extra);
+        const auto id = Slot(block, reg) = fresh();
+        results.push_back({static_cast<Id>(i), reg, id});
+        pending.Add(reg);
       }
       return;
     }
@@ -1790,6 +1799,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   };
   for (const auto& observation : exposed) mark(observation.value, observation.demand);
   for (const auto& argument : arguments) mark(argument.definition, Demand::kFull);
+  for (const auto& result : results) info[result.definition].first = result.site;
   for (Id i = 0; i < plan.size(); ++i) {
     if (plan[i].destination)
       info[plan[i].destination].first = i;
@@ -1865,6 +1875,21 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     const auto& group = web(id);
     return group.pinned ? 0 : group.name;
   };
+  // Output references require full-width lvalues, even when every scalar
+  // definition reaching the same Phi is narrow. Name each live web once.
+  for (auto result : results) {
+    if (info[result.definition].demand == Demand::kDead) continue;
+    auto& group = web(result.definition);
+    if (group.pinned) continue;
+    if (group.name <= plan.size()) {
+      if (plan.size() >= absent - projection.output_names - 1)
+        throw std::length_error("register name overflow");
+      group.name = static_cast<Id>(plan.size()) + ++projection.output_names;
+    }
+    result.definition = group.name;
+    projection.call_outputs.push_back(result);
+    changed = true;
+  }
   for (auto argument : arguments) {
     argument.definition = resolve(argument.definition);
     if (argument.definition) projection.call_arguments.push_back(argument);
@@ -2406,7 +2431,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                      (!tails.empty() || (written & (std::uint32_t{1} << convention.result)));
   // A stateful caller can still consume proven scalar summaries. The
   // list can be partial. Missing sites retain the full effect barrier.
-  std::uint32_t replaced = 0;
+  std::uint32_t replaced = 0, repeated_outputs = 0;
   if (!pure && !multi && (written || tails.size() > 1)) {
     std::size_t next = 0;
     for (const auto& call : tails) {
@@ -2417,12 +2442,15 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       }
       next = call.site + 1;
       const auto& op = flow.graph[call.site].operation;
-      if (op && DirectScalarCall(*op))
-        replaced |= call.extra_outputs | (std::uint32_t{1} << convention.result);
+      if (op && DirectScalarCall(*op)) {
+        const auto mask = call.extra_outputs | (std::uint32_t{1} << convention.result);
+        repeated_outputs |= replaced & mask;
+        replaced |= mask;
+      }
     }
   }
   // Consecutive calls can replace the same result without a scalar write.
-  if (replaced && tails.size() > 1) repeated |= std::uint32_t{1} << convention.result;
+  if (replaced) repeated |= repeated_outputs;
   const auto candidates = multi ? written | tail_outputs |
                                       (std::uint32_t{1} << convention.result)
                                 : trace_tails ? written : repeated | (written & replaced);
