@@ -811,8 +811,8 @@ if(BUILD_TESTING)
                              loop_corridors phased_member_calls guarded_catch_payload iterator_continuation
                              phased_defaults array_patterns computed_literals construct_spread generators
                              computed_names dynamic_import module_namespace normalized_protocols
-                             global_scripts global_evidence throw_evidence)
-        if(suite MATCHES "^(global|throw)_evidence$")
+                             global_scripts global_evidence throw_evidence misc_evidence single_pass)
+        if(suite MATCHES "^(global|throw|misc)_evidence$")
           set(target "isa_${suite}_test")
         else()
           set(target "isa_${suite}_source_test")
@@ -823,7 +823,7 @@ if(BUILD_TESTING)
         set(module_args $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
           "${CMAKE_CURRENT_SOURCE_DIR}" "${ABCD_NODE_EXECUTABLE}")
         add_test(NAME ${target} COMMAND ${target} ${module_args})
-        if(suite MATCHES "^(global|throw)_evidence$")
+        if(suite MATCHES "^(global|throw|misc)_evidence$")
           add_test(NAME isa_${suite}_sdk_test COMMAND ${target} ${module_args} --sdk-only)
           set_tests_properties(isa_${suite}_sdk_test PROPERTIES SKIP_RETURN_CODE 77)
         elseif(suite MATCHES "^(construct_spread|computed_names|dynamic_import|module_namespace|global_scripts)$")
@@ -856,16 +856,12 @@ if(BUILD_TESTING)
     add_test(NAME isa_completion_ports_source_test COMMAND ${CMAKE_COMMAND} -E env
       ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/completion_ports_test.py)
-    add_test(NAME isa_single_pass_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/single_pass_test.py)
     add_test(NAME environment_renewal_scale_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_scale.py)
     add_test(NAME isa_environment_renewal_scale_o1_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_scale.py --opt-level 1)
     add_test(NAME isa_derived_phases_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/derived_phases.mjs $<TARGET_FILE:abc_structure>)
-    add_test(NAME isa_misc_evidence_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/misc_evidence_test.py)
     target_sources(isa_coverage_support PRIVATE tests/isa/node_evidence.cc)
     function(add_isa_recovery_test suite fixtures)
       set(target "isa_${suite}${ARGV2}_test")

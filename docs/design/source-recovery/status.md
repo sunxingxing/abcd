@@ -2569,7 +2569,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 ## 单次迭代耗尽后进入外层关闭动作
 
 - **共同原因**。[作用域放置](../../../src/source/for_of_scope_control.cc) 只按物理阶段查找后继。投影已将耗尽边上的外层关闭动作收成 ProtocolCloseUnit，原阶段没有独立控制节点。[variants](../../../tests/fixtures/isa/single_pass/variants.js) O1 和 [exhaustion](../../../tests/fixtures/isa/single_pass/exhaustion.js) O1/O2 修复前均报 SinglePassError::kCorrespondence。跟踪确认前者在放置阶段丢失落点。
-- **其他路径**。内层直接抛出、不同实参顺序、空输入、两层关闭异常和外层退出前调用均由 [Node 对照](../../../tests/integration/single_pass.mjs) 核验。更深嵌套与异步关闭同时发生时仍需验证。
+- **其他路径**。内层直接抛出、不同实参顺序、空输入、两层关闭异常和外层退出前调用均由 [Node 对照](../../../tests/isa/single_pass_test.cc) 核验。更深嵌套与异步关闭同时发生时仍需验证。
 - **适用条件**。保留普通后继。仅缺少原阶段时按已验证的耗尽边身份匹配唯一关闭单元，缺失或重复仍拒绝。中间有调用的反例须保持调用与关闭的先后顺序。两组匹配输入的 O0 八线程源码逐字节不变。
 - **共享依据**。[作用域分析](../../../src/source/for_of_scope.cc) 已验证耗尽边与物理后继，放置阶段复用该证明和现有投影，无新图或重试。缺失落点数 K、单元数 U，附加临时空间 O(K)，仅 K 非零时额外扫描单元，时间 O((K+U) log(K+1))，另有一次线性作用域遍历。
 - [单次迭代](../../../tests/unit/source/single_pass_test.cc) 和 [迭代续接](../../../tests/unit/source/iterator_continuation_test.cc) 扩展 O1 寄存器、复制、分块和 100/200/201/400/800 变体。重建同版本 abc_structure 和 abc_semantic 后，合并定向 CTest 114/114 通过。未跑全量语料或进行性能验收。

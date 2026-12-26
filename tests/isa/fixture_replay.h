@@ -6,6 +6,7 @@
 #include "cli_fixture.h"
 #include "isa/evidence_artifact.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -18,11 +19,17 @@ inline void ReplayFixture(const std::filesystem::path& compiler, const Json& ent
                           const std::filesystem::path& rebuilt) {
   auto command = entry.at("command").get<std::vector<std::string>>();
   const auto input = directory / source.filename();
-  cli_fixture::Require(command.size() >= 3 && command.back() == input.generic_string(), "invalid recorded input");
+  // Some SDK revisions record the optimization flag after the input.
+  // Preserve the original argument order and require exactly one source.
+  cli_fixture::Require(command.size() >= 3, "missing recorded arguments");
+  const auto source_position = command.size() - (command.back().starts_with("--opt-level=") ? 2 : 1);
+  const auto recorded = input.generic_string();
+  cli_fixture::Require(command[source_position] == recorded &&
+                       std::ranges::count(command, recorded) == 1, "invalid recorded input");
   std::filesystem::create_directories(directory);
   std::filesystem::copy_file(source, input, std::filesystem::copy_options::overwrite_existing);
   command.front() = compiler.string();
-  command.back() = std::filesystem::relative(input).generic_string();
+  command[source_position] = std::filesystem::relative(input).generic_string();
   int outputs = 0;
   for (auto& arg : command) {
     if (!arg.starts_with("--output=")) continue;
