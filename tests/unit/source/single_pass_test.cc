@@ -5,7 +5,11 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <nlohmann/json.hpp>
+#include <optional>
 #include <source_location>
+#include <string>
+#include <string_view>
 
 #include "../../../src/source/completion_ports.h"
 #include "../../../src/source/exception_tree.h"
@@ -47,25 +51,52 @@ T Take(std::variant<U...> result,
   std::cerr << '\n';
   std::abort();
 }
-}  // namespace
-int main(int argc, char** argv) {
-  auto file = Take<std::unique_ptr<corpus::AbcFile>>(
-      corpus::AbcFile::Open(argc > 1 ? argv[1] : ABCD_SINGLE_PASS_FIXTURE));
+
+struct ScopeCounters {
+  std::size_t nodes;
+  std::size_t scopes;
+  std::size_t scope_nodes;
+  std::uint64_t work;
+  std::size_t bytes;
+  std::size_t proof_entries = 0;
+  std::size_t retained_bytes = 0;
+
+  // Observe the proof itself even when runtime accounting is disabled.
+  // Capacity measures retained vector storage, not transient allocations.
+  void Observe(const SinglePassScopes& proof) {
+    auto count = [&](const auto& entries) {
+      proof_entries += entries.size();
+      retained_bytes += entries.capacity() * sizeof(entries.front());
+    };
+    count(proof.scopes);
+    count(proof.parents);
+    count(proof.coverage);
+    count(proof.cuts);
+    count(proof.step_exits);
+    count(proof.dead_entries);
+    count(proof.protection);
+    count(proof.parents_protection);
+    count(proof.dispatch);
+  }
+};
+
+ScopeCounters Measure(const char* path, const std::string& selector,
+                      unsigned long padding, std::string_view mode,
+                      std::ostream* details) {
+  auto file = Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto hash = Take<corpus::FileFingerprint>(file->Fingerprint());
   const auto header = Take<abc::Header>(abc::ParseHeader(
       std::span(hash.prefix).first(hash.prefix_size), hash.size));
   const auto index =
       Take<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
-  unsigned count = 0;
+  std::optional<ScopeCounters> counters;
+  const bool by_offset = std::all_of(selector.begin(), selector.end(),
+                                     [](char c) { return c >= '0' && c <= '9'; });
+  const auto offset = by_offset ? std::stoul(selector) : 0;
+  const auto suffix = "#" + selector;
   for (const auto& method : index.methods) {
-    bool selected_method = method.name.ends_with("#onceSync");
-    if (argc > 2) {
-      const std::string selected = argv[2];
-      selected_method = std::all_of(selected.begin(), selected.end(),
-                                    [](char c) { return c >= '0' && c <= '9'; })
-                            ? method.offset.value == std::stoul(selected)
-                            : method.name.ends_with("#" + selected);
-    }
+    const bool selected_method = by_offset ? method.offset.value == offset
+                                           : method.name.ends_with(suffix);
     if (!method.code || !selected_method) continue;
     const auto call = Take<abc::CallType>(
         abc::ReadCallType(*file, header, index, method.annotations));
@@ -74,7 +105,6 @@ int main(int argc, char** argv) {
                               abc::DecodeCallFlags(call.value)));
     auto body = Take<abc::MethodBody>(
         abc::DecodeMethodBody(*file, header.profile, *method.code));
-    const auto padding = argc > 3 ? std::stoul(argv[3]) : 0;
     if (padding) {
       const auto nop = test::Body({0xd5}).instructions.front();
       for (auto& instruction : body.instructions) {
@@ -88,7 +118,7 @@ int main(int argc, char** argv) {
       for (std::uint32_t i = 0; i < padding; ++i)
         body.instructions[i].offset = {i};
     }
-    if (argc > 4 && std::string_view(argv[4]) == "registers")
+    if (mode == "registers")
       for (auto& instruction : body.instructions)
         for (auto& operand : instruction.decoded.operands)
           if (operand.kind == abc::OperandKind::kRegister) {
@@ -97,7 +127,6 @@ int main(int argc, char** argv) {
             else if (operand.raw_bits == 1)
               operand.raw_bits = 0;
           }
-    const auto mode = argc > 4 ? std::string_view(argv[4]) : std::string_view{};
     if (mode == "split") {
       const auto branch =
           std::find_if(body.instructions.begin(), body.instructions.end(),
@@ -189,13 +218,15 @@ int main(int argc, char** argv) {
                       << " role=" << unsigned(m.role) << '\n';
     }
     auto ports = Take<CompletionPorts>(std::move(derived));
-    std::cout << "method=" << method.offset.value
-              << " entries=" << ports.entries.size()
-              << " exits=" << ports.exits.size()
-              << " resumes=" << ports.resumes.size() << " work=" << ports.work
-              << " bytes=" << ports.allocated_bytes
-              << " nodes=" << flow.nodes.size()
-              << " qualified=" << ports.qualified.size() << '\n';
+    if (details) {
+      *details << "method=" << method.offset.value
+               << " entries=" << ports.entries.size()
+               << " exits=" << ports.exits.size()
+               << " resumes=" << ports.resumes.size() << " work=" << ports.work
+               << " bytes=" << ports.allocated_bytes
+               << " nodes=" << flow.nodes.size()
+               << " qualified=" << ports.qualified.size() << '\n';
+    }
     const auto verify = [&](const CompletionPorts& changed) {
       return VerifyCompletionPorts(body, header.profile, graph, input, plan,
                                    keys, scan, changed);
@@ -412,12 +443,50 @@ int main(int argc, char** argv) {
         std::make_shared<const SinglePassScopes>(std::move(broken));
     Check(std::holds_alternative<TreeStructureError>(
         VerifyInitialForOfRecovery(draft.tree, changed)));
-    std::cout << "nodes=" << flow.nodes.size()
-              << " scopes=" << placed.iterator_scopes.size()
-              << " scope_nodes=" << scopes.coverage.size()
-              << " work=" << scopes.work << " bytes=" << scopes.allocated_bytes
-              << '\n';
-    ++count;
+    counters = ScopeCounters{flow.nodes.size(), placed.iterator_scopes.size(),
+                             scopes.coverage.size(), scopes.work, scopes.allocated_bytes};
+    counters->Observe(scopes);
+    if (details) {
+      *details << "nodes=" << counters->nodes << " scopes=" << counters->scopes
+               << " scope_nodes=" << counters->scope_nodes << " work=" << counters->work
+               << " bytes=" << counters->bytes << '\n';
+    }
   }
-  Check(count != 0);
+  Check(counters.has_value());
+  return *counters;
+}
+
+void CheckScaling() {
+  auto rows = nlohmann::ordered_json::array();
+  std::optional<ScopeCounters> previous;
+  for (const auto padding : {100UL, 200UL, 201UL, 400UL, 800UL}) {
+    const auto row = Measure(ABCD_SINGLE_PASS_FIXTURE, "onceSync", padding, {}, nullptr);
+    Check(row.scopes == 1 && row.scope_nodes > 0);
+    Check(row.proof_entries >= row.scope_nodes && row.retained_bytes > 0);
+    if (previous) {
+      Check(row.nodes > previous->nodes && row.scope_nodes == previous->scope_nodes);
+      const double ratio = static_cast<double>(row.nodes) / previous->nodes;
+      Check(row.proof_entries <= previous->proof_entries * std::max(1.1, ratio * 1.4));
+      Check(row.retained_bytes <= previous->retained_bytes * std::max(1.1, ratio * 1.15));
+      Check(row.work <= previous->work * std::max(1.1, ratio * 1.4));
+      Check(row.bytes <= previous->bytes * std::max(1.1, ratio * 1.15));
+    }
+    rows.push_back({{"nodes", row.nodes}, {"scopes", row.scopes},
+                    {"scope_nodes", row.scope_nodes}, {"work", row.work},
+                    {"bytes", row.bytes}, {"proof_entries", row.proof_entries},
+                    {"retained_bytes", row.retained_bytes}});
+    previous = row;
+  }
+  std::cout << rows.dump() << '\n';
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--scale") {
+    CheckScaling();
+    return 0;
+  }
+  Measure(argc > 1 ? argv[1] : ABCD_SINGLE_PASS_FIXTURE,
+          argc > 2 ? argv[2] : "onceSync", argc > 3 ? std::stoul(argv[3]) : 0,
+          argc > 4 ? argv[4] : "", &std::cout);
 }
