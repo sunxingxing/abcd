@@ -54,14 +54,14 @@ string ScalarRead(const native::ScalarPlan& plan, unsigned id, unsigned bits,
 }
 
 string ReadBits(native::RegisterView view, unsigned reg, unsigned bits,
-                const native::ScalarPlan* plan = nullptr) {
+                const native::ScalarPlan* plan = nullptr, std::uint32_t pending = 0) {
   if (view == native::RegisterView::kVectorFull)
     return "s.vectors[" + to_string(reg) + "]";
   if (bits < 32)
-    return "(" + ReadBits(view, reg, 32, plan) + " & " + to_string((1u << bits) - 1) +
+    return "(" + ReadBits(view, reg, 32, plan, pending) + " & " + to_string((1u << bits) - 1) +
            "u)";
   if (view == native::RegisterView::kGeneral)
-    return plan ? ScalarRead(*plan, reg, bits) : Reg(reg, bits);
+    return plan ? ScalarRead(*plan, reg, bits, pending) : Reg(reg, bits);
   auto lane = "s.vectors[" + to_string(reg) + "]" +
               (view == native::RegisterView::kVectorHigh ? "[1]" : "[0]");
   return bits == 32 ? "u32(" + lane + ")" : lane;
@@ -754,20 +754,20 @@ string LocalRead(const native::StructuredFunction& function,
 
 string Predicate(const Operation& o,
                  const native::StructuredFunction* function = nullptr,
-                 std::size_t index = 0) {
+                 std::size_t index = 0, std::uint32_t pending = 0) {
   const auto* plan = function ? &function->layout.scalars : nullptr;
   const auto binding = plan && !plan->bindings.empty()
                            ? plan->bindings[index]
                            : native::ScalarBinding{};
   auto read = [&](unsigned reg, std::uint32_t definition) {
     return definition ? LocalRead(*function, definition, o.bits)
-                      : ReadBits(o.left_view, reg, o.bits, plan);
+                      : ReadBits(o.left_view, reg, o.bits, plan, pending);
   };
   if (o.op == Op::kCompareBranch) {
     const auto operand = [&](unsigned reg, std::uint32_t definition) {
       if (o.unsigned_integer) return read(reg, definition);
       return SignedView(o.bits, definition ? "value" + to_string(definition)
-                                           : ScalarStorage(plan, reg));
+                                           : ScalarStorage(plan, reg, pending));
     };
     const auto left = operand(o.left, binding.left);
     // Encoded immediates are nonnegative six-bit quantities.
@@ -823,11 +823,11 @@ string Predicate(const Operation& o,
 // A guard is oriented toward fallthrough. Inverting every leaf and
 // connective selects the jump arm without changing evaluation order.
 void AppendPredicate(string& line, const native::StructuredFunction& function,
-                     std::size_t& i, bool invert) {
+                     std::size_t& i, bool invert, std::uint32_t pending = 0) {
   for (;;) {
     const auto& leaf = function.layout.points[i];
     if (leaf.grouping > 0) line.append(leaf.grouping, '(');
-    const auto test = Predicate(*function.graph[i].operation, &function, i);
+    const auto test = Predicate(*function.graph[i].operation, &function, i, pending);
     line += leaf.negated != invert ? "!(" + test + ")" : "(" + test + ")";
     if (leaf.grouping < 0) line.append(-leaf.grouping, ')');
     if (leaf.after == native::PredicateJoin::kLeaf) return;
@@ -1698,7 +1698,7 @@ native::Result Render(const native::StructuredFunction& function) {
   }
   string body;
   const auto& selection = plan.scalars.selection;
-  auto declare_value = [&](std::uint32_t name, unsigned indent) {
+  auto declare_value = [&](std::uint32_t name, std::size_t indent) {
     body.append(indent, ' ');
     body += LocalWidth(function, name) == 32 ? "const u32 value" : "const u64 value";
     body += to_string(name) + " = ";
@@ -1960,11 +1960,14 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto& region = *local++;
       const auto inputs = i ? pending : pending | scalar.inputs;
       const auto taken = expression(region.target, region.join, 2, inputs);
-      const auto fallthrough = expression(i + 1, region.target - 1, 2, inputs);
+      const auto fallthrough = expression(region.last + 1, region.target - 1, 2, inputs);
       if (taken.empty() || fallthrough.empty())
         return Failure{point.Word(i) * 4, "missing_scalar_expression", artifact::Stage::kRender};
-      declare_value(region.name, 2);
-      AppendPredicate(body, function, i, true);
+      declare_value(region.name, indent + 2);
+      const bool compound = region.last != region.guard;
+      if (compound) body += '(';
+      AppendPredicate(body, function, i, true, inputs);
+      if (compound) body += ')';
       body += " ? " + taken + " : " + fallthrough + ";\n";
       scope += 2;  // Preserve the numbering of later lexical declarations.
       i = region.join - 1;

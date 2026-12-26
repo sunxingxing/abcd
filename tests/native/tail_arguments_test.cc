@@ -285,6 +285,9 @@ int main(int argc, char** argv) try {
   const string square_return = "  const u64 value2 = input0 + input1;\n  return value2 * value2;";
   const string square_join = "    const u64 value2 = input0 + input1;\n    value3 = value2 * value2;";
   const string square_x2 = "2: mul x0,x2,x2\nadd x2,x1,#1";
+  const string guarded_square = "3: add x2,x0,x1\nb 2f\n1: sub x2,x0,x1\n" + square_x2;
+  const string nested_square = "cbz x0,1f\nadd x2,x0,x1\nb 2f\n1: sub x2,x0,x1\n"
+                               "2: mul x0,x2,x2\n3: add x2,x1,#1";
   const Case cases[] = {
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
@@ -586,6 +589,34 @@ int main(int argc, char** argv) try {
        "cbz x1,1f\nadd x2,x0,x1\nsub x2,x2,#3\nb 2f\n1: sub x2,x0,x1\n" + square_x2,
        2025, 4, 5, "value3 * value3;", 41, 1, false,
        "const u64 value3 = (input1 == 0) ? input0 - input1 : input0 + input1 - 3ull;"},
+      // Short-circuit heads select a private X2 before the shared square.
+      {Kind::Private, prepare, "cbz x1,1f\ncbz x0,1f\n" + guarded_square,
+       2304, 4, 5, "value3 * value3;", 41, 1, false,
+       "const u64 value3 = ((input1 == 0) || (input0 == 0)) ? input0 - input1 : input0 + input1;"},
+      {Kind::Private, prepare, "cbnz x1,1f\ncbnz x0,1f\n" + guarded_square,
+       1600, 4, 5, "value3 * value3;", 41, 1, false,
+       "const u64 value3 = ((input1 != 0) || (input0 != 0)) ? input0 - input1 : input0 + input1;"},
+      {Kind::Private, prepare, "cbz x1,3f\ncbnz x0,1f\n" + guarded_square,
+       1600, 4, 5, "value3 * value3;", 41, 1, false,
+       "const u64 value3 = (!(input1 == 0) && (input0 != 0)) ? input0 - input1 : input0 + input1;"},
+      {Kind::Private, prepare, "cbnz x1,3f\ncbnz x0,1f\n" + guarded_square,
+       2304, 4, 5, "value3 * value3;", 41, 1, false,
+       "const u64 value3 = (!(input1 != 0) && (input0 != 0)) ? input0 - input1 : input0 + input1;"},
+      {Kind::Private, prepare, "cbnz w1,3f\ncbz x0,1f\ncbnz x1,1f\n" + guarded_square,
+       2304, 4, 5, "value4 * value4;", 41, 1, false,
+       "const u64 value4 = (!(u32(input1) != 0) && ((input0 == 0) || (input1 != 0))) ? "
+       "input0 - input1 : input0 + input1;"},
+      {Kind::Private, prepare, "cbz w1,3f\ncbz x0,1f\ncbnz x1,1f\n" + guarded_square,
+       1600, 4, 5, "value4 * value4;", 41, 1, false,
+       "const u64 value4 = (!(u32(input1) == 0) && ((input0 == 0) || (input1 != 0))) ? "
+       "input0 - input1 : input0 + input1;"},
+      // The outer guard may skip the entire square while still publishing X2.
+      {Kind::Private, prepare, "cbz x1,3f\n" + nested_square,
+       2304, 4, 5, "value3 * value3;", 41, 1, false,
+       "const u64 value3 = (result == 0) ? result - input1 : result + input1;"},
+      {Kind::Private, prepare, "cbnz x1,3f\n" + nested_square,
+       44, 4, 5, "value3 * value3;", 41, 1, false,
+       "const u64 value3 = (result == 0) ? result - input1 : result + input1;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);

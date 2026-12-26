@@ -202,7 +202,7 @@ struct LocalDeclaration {
   std::uint32_t scope, name;
 };
 struct LocalSelection {
-  std::uint32_t guard, target, join, name;
+  std::uint32_t guard, last, target, join, name;
 };
 struct ControlLayout {
   // Disjoint, in lexical order. Each replaces two private writes to one Phi.
