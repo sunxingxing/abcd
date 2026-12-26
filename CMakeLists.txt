@@ -614,14 +614,20 @@ if(ABCD_BUILD_TOOLS)
     tools/record_source_cache.cc)
   set_target_properties(abc_structure PROPERTIES OUTPUT_NAME abcd)
   if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
-    add_executable(native_tail_arguments_test tests/native/tail_arguments_test.cc)
-    target_compile_features(native_tail_arguments_test PRIVATE cxx_std_20)
-    target_link_libraries(native_tail_arguments_test PRIVATE abcd_json)
-    add_dependencies(native_tail_arguments_test abc_structure)
+    add_library(native_test_fixture STATIC tests/native/fixture.cc)
+    target_compile_features(native_test_fixture PUBLIC cxx_std_20)
+    foreach(suite tail_arguments frontend_dispatch)
+      add_executable(native_${suite}_test tests/native/${suite}_test.cc)
+      target_link_libraries(native_${suite}_test PRIVATE native_test_fixture abcd_json)
+      add_dependencies(native_${suite}_test abc_structure)
+    endforeach()
+    add_test(NAME native_frontend_dispatch_test COMMAND native_frontend_dispatch_test
+      $<TARGET_FILE:abc_structure>)
     add_test(NAME native_tail_arguments_test COMMAND native_tail_arguments_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)
-    set_tests_properties(native_tail_arguments_test PROPERTIES SKIP_RETURN_CODE 77)
+    set_tests_properties(native_tail_arguments_test native_frontend_dispatch_test
+      PROPERTIES SKIP_RETURN_CODE 77)
   endif()
   include(cmake/ReleasePgo.cmake)
   # Packaged binaries report the revision of the configured source checkout.
@@ -5637,8 +5643,6 @@ if(BUILD_TESTING)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
       add_test(NAME native_arm64_coverage_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/arm64_coverage_test.py)
-      add_test(NAME native_frontend_dispatch_test COMMAND ${Python3_EXECUTABLE}
-        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/frontend_dispatch.py $<TARGET_FILE:abc_structure>)
       add_test(NAME native_arm64_versions_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/version_profiles.py $<TARGET_FILE:native_arm64_test>)
       add_test(NAME native_sve_length_test COMMAND ${Python3_EXECUTABLE}
@@ -5659,7 +5663,7 @@ if(BUILD_TESTING)
       add_test(NAME native_sve_predicate_memory_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate_memory.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
-      set_tests_properties(native_frontend_dispatch_test native_arm64_versions_test
+      set_tests_properties(native_arm64_versions_test
         native_sve_length_test native_sve_predicate_test native_sve_predicate_reads_test
         native_sve_predicate_logic_test native_sve_predicate_permute_test
         native_sve_predicate_memory_test PROPERTIES SKIP_RETURN_CODE 77)
