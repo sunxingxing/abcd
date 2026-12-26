@@ -14147,7 +14147,7 @@
     },
     {
       "test": "isa_module_entry_try_source_test",
-      "producer": "tests/isa/module_entry_try_test.py"
+      "producer": "tests/isa/module_entry_try_test.cc"
     },
     {
       "test": "isa_guarded_imports_source_test",
