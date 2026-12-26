@@ -30,7 +30,7 @@ Structurally verified uniqueness makes the matched count exact. The scan uses
 O(T log D) checks for T placements and D script stores, with no additional
 index or topology. O0/O2 and both packaging modes cover receiver identity,
 shadowed names and branch-shaped declaration placement.
-[Script regression](../../../tests/integration/script_entry_receiver.py)
+[Script regression](../../../tests/integration/script_runtime_test.cc)
 
 ## Strict checked global writes in modules (2026-11-29)
 

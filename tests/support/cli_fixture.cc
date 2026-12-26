@@ -7,6 +7,8 @@
 #define NOMINMAX
 #include <windows.h>
 #else
+#include <csignal>
+#include <thread>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -60,7 +62,8 @@ string Read(const fs::path& path) {
 }
 
 namespace {
-int Execute(const std::vector<string>& args, const char* output, bool combine = false) {
+int Execute(const std::vector<string>& args, const char* output, bool combine = false,
+            std::chrono::milliseconds timeout = {}) {
   Require(!args.empty(), "empty command");
 #ifdef _WIN32
   // Pass paths and options directly, without an intervening shell.
@@ -99,8 +102,15 @@ int Execute(const std::vector<string>& args, const char* output, bool combine = 
   Require(started, "cannot start " + args.front());
   CloseHandle(process.hThread);
   DWORD status = 0;
-  const bool done = WaitForSingleObject(process.hProcess, INFINITE) == WAIT_OBJECT_0 &&
-                    GetExitCodeProcess(process.hProcess, &status);
+  const auto wait = WaitForSingleObject(process.hProcess,
+      timeout.count() ? static_cast<DWORD>(timeout.count()) : INFINITE);
+  if (wait == WAIT_TIMEOUT) {
+    TerminateProcess(process.hProcess, 1);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    CloseHandle(process.hProcess);
+    throw std::runtime_error("timeout: " + args.front());
+  }
+  const bool done = wait == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &status);
   CloseHandle(process.hProcess);
   Require(done, "cannot wait for " + args.front());
   return static_cast<int>(status);
@@ -117,8 +127,23 @@ int Execute(const std::vector<string>& args, const char* output, bool combine = 
     _exit(errno == ENOENT ? 127 : 126);
   }
   int status;
-  while (waitpid(child, &status, 0) < 0)
-    if (errno != EINTR) throw std::runtime_error("waitpid failed");
+  if (!timeout.count()) {
+    while (waitpid(child, &status, 0) < 0)
+      if (errno != EINTR) throw std::runtime_error("waitpid failed");
+  } else {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+      const auto result = waitpid(child, &status, WNOHANG);
+      if (result == child) break;
+      if (result < 0 && errno != EINTR) throw std::runtime_error("waitpid failed");
+      if (std::chrono::steady_clock::now() >= deadline) {
+        kill(child, SIGKILL);
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+        throw std::runtime_error("timeout: " + args.front());
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  }
   Require(WIFEXITED(status), args.front() + " terminated by signal");
   return WEXITSTATUS(status);
 #endif
@@ -141,6 +166,12 @@ void RunTo(const std::vector<string>& args, const char* output, int expected) {
 
 string RunChecked(const std::vector<string>& args, int expected) {
   RunTo(args, "command.stdout", expected);
+  return Read("command.stdout");
+}
+string RunChecked(const std::vector<string>& args, std::chrono::milliseconds timeout) {
+  Require(timeout.count() > 0 && timeout.count() < 0xffffffffLL, "invalid command timeout");
+  const auto status = Execute(args, "command.stdout", false, timeout);
+  Require(status == 0, args.front() + " unexpected process status " + std::to_string(status));
   return Read("command.stdout");
 }
 }  // namespace cli_fixture
