@@ -2523,7 +2523,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 ## 独立 ISA 套件 O1
 
 - 新增 95 份自建输入。覆盖清单新增 36 条，保留此前 930 条的内容。重建并运行 59 项测试时查出两个过时的拒绝预期和两个 O1 反编译失败。
-- [构造器检查](../../../tests/isa/throw_evidence_test.py) 对两次 super 和缺失 super 验证 ReferenceError。[异步生成器对照](../../../tests/isa/normalized_protocols_test.cc) 逐步执行优化后的生成器，核对等待、关闭、返回和异常。保留 O0 的拒绝断言。
+- [构造器检查](../../../tests/isa/throw_evidence_test.cc) 对两次 super 和缺失 super 验证 ReferenceError。[异步生成器对照](../../../tests/isa/normalized_protocols_test.cc) 逐步执行优化后的生成器，核对等待、关闭、返回和异常。保留 O0 的拒绝断言。
 - 本次集成的 57 项 CTest 全部通过。未计入的两个 O1 问题分别是生成器 done 值与产出值交错、受保护条件的树语义检查。未进行全量验收。
 
 ## 编译源码对照的 O1 输入
