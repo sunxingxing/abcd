@@ -169,23 +169,32 @@ struct Target {
   }
 
   template<class Probe>
-  void Evidence(const string& stem, const std::vector<Probe>& probes, const string& input_bytes,
-                const string& sample_field, std::size_t samples) const {
+  void Evidence(const string& stem, const std::vector<Probe>& probes, const string& input_bytes = {},
+                const string& sample_field = {}, std::size_t samples = 1) const {
     if (tools.evidence.empty()) return;
     const auto version = RunChecked({emulator, "--version"});
     Require(!version.empty(), emulator + ": missing version");
+    // Initializers have no input samples and use the bare name on max.
+    // Readers identify the input bytes and qualify every CPU, including max.
+    const bool sampled = !sample_field.empty();
+    Require(sampled ? samples > 0 : samples == 1 && input_bytes.empty(), "invalid predicate sample count");
     std::vector<string> ids;
-    ids.reserve(probes.size());
-    for (const auto& probe : probes) ids.push_back(CaseId(probe.instruction, input_bytes));
+    if (sampled) {
+      ids.reserve(probes.size());
+      for (const auto& probe : probes) ids.push_back(CaseId(probe.instruction, input_bytes));
+    }
     Json cases = Json::array();
     for (const auto& model : models) {
-      const Json runtime{{"environment", "linux-user"}, {"version", version.substr(0, version.find_first_of("\r\n"))},
-                         {"cpus", Json::array({model.name})}, {"vector_bits", model.bits}, {sample_field, samples}};
+      Json runtime{{"environment", "linux-user"}, {"version", version.substr(0, version.find_first_of("\r\n"))},
+                   {"cpus", Json::array({model.name})}, {"vector_bits", model.bits}};
+      if (sampled) runtime[sample_field] = samples;
+      const auto suffix = !sampled && model.name == "max" ? string{} : ":" + model.name;
       for (std::size_t i = 0; i < probes.size(); ++i) {
         const auto& p = probes[i];
-        cases.push_back({{"word", p.word}, {"probe", p.name + ":" + model.name}, {"case_id", ids[i]},
+        cases.push_back({{"word", p.word}, {"probe", p.name + suffix},
                          {"executions", model.bits.size() * samples}, {"byte_order", order}, {"oracle", "qemu"},
                          {"disabled", "requires_sve"}, {"runtime", runtime}});
+        if (sampled) cases.back()["case_id"] = ids[i];
       }
     }
     cli_fixture::WriteEvidenceFile(tools.evidence / (stem + "." + order + ".json"), cases.dump());
