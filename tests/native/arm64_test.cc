@@ -4708,6 +4708,111 @@ void TestScalarShiftSelection() {
   }
 }
 
+void TestMultiPhiSelection() {
+  native::Flow flow;
+  flow.leaders = 4;
+  flow.graph.resize(9);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kZero, 64, 0, 1);
+  p[0].target = 4;
+  p[1].leader = 1;
+  p[1].operation.emplace(Op::kAdd, 64, 2, 0, 1);
+  p[2].operation.emplace(Op::kXor, 64, 3, 4, 5);
+  p[3].operation.emplace(Op::kBranch, 64);
+  p[3].target = 6;
+  p[4].leader = 2;
+  p[4].operation.emplace(Op::kSub, 64, 2, 0, 1);
+  p[5].operation.emplace(Op::kOr, 64, 3, 4, 5);
+  p[6].leader = 3;
+  p[6].operation.emplace(Op::kAdd, 64, 0, 2, 3);
+  p[7].operation.emplace(Op::kStore, 64, 0, 6).memory.bits = 64;
+  p[8].operation.emplace(Op::kReturn, 64);
+
+  auto plan = [&] {
+    auto layout = native::PlanControl(p);
+    layout.scalars = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+    native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+    return layout;
+  };
+  auto check = [&](bool reversed) {
+    const auto layout = plan();
+    CHECK(layout.local_selections.size() == 1 && layout.selection_values.size() == 2);
+    const auto& select = layout.local_selections.front();
+    CHECK(select.guard == 0 && select.last == 0 && select.target == 4 && select.join == 6);
+    CHECK(!select.first_value && select.value_count == 2);
+    CHECK(select.name == layout.selection_values.front().name);
+    CHECK(select.name != layout.selection_values.back().name);
+    const auto& b = layout.scalars.bindings;
+    CHECK(b.size() == p.size() && b[6].left && b[6].right && b[6].left != b[6].right);
+    const native::StructuredFunction function{p, layout, p.size(), artifact::ByteOrder::kLittle};
+    const auto text = std::get<artifact::Source>(arm64::Render(function)).text;
+    const auto guard = text.find("const bool take0 = ");
+    CHECK(guard != std::string::npos && text.find("const bool take0", guard + 1) == std::string::npos);
+    const auto suffix = text.find(" = value" + std::to_string(b[6].left) +
+                                  " + value" + std::to_string(b[6].right));
+    CHECK(suffix != std::string::npos);
+    auto first_write = suffix;
+    auto last_value = guard;
+    for (const native::SelectionValue& value : layout.selection_values) {
+      const auto fall = value.fallthrough_begin;
+      CHECK((fall == 1 || fall == 2) && value.fallthrough_end == fall + 1);
+      const auto taken = reversed ? 6 - fall : fall + 3;
+      CHECK(value.taken_begin == taken && value.taken_end == taken + 1);
+      CHECK(value.name == b[fall].destination && value.name == b[taken].destination);
+      CHECK(value.name == (fall == 1 ? b[6].left : b[6].right));
+      CHECK(b[fall].write_state && b[taken].write_state && b[value.name - 1].selected);
+      CHECK(p[value.name - 1].operation->bits == 64);
+      const auto name = "value" + std::to_string(value.name);
+      const auto init = text.find("const u64 " + name + " = take0 ? ");
+      const auto write = text.find("s.x" + std::to_string(fall + 1) + " = " + name + ";");
+      CHECK(guard < init && init < write && write < suffix);
+      const auto split = text.find(" : ", init);
+      CHECK(text.find(fall == 1 ? " - " : " | ", init) < split);
+      CHECK(text.find(fall == 1 ? " + " : " ^ ", split) < text.find(';', init));
+      first_write = std::min(first_write, write);
+      last_value = std::max(last_value, init);
+    }
+    CHECK(last_value < first_write);
+  };
+  check(false);
+  // Reverse the taken arm and give each Phi one narrow contribution.
+  p[1].operation->bits = 32;
+  p[4].operation.emplace(Op::kOr, 32, 3, 4, 5);
+  p[5].operation.emplace(Op::kSub, 64, 2, 0, 1);
+  check(true);
+
+  // Replan in place. Losing only the second result must cancel the entire
+  // group, including the first result's selected declaration.
+  {
+    auto layout = plan();
+    auto& bindings = layout.scalars.bindings;
+    const auto right = bindings[6].right;
+    bindings[6].right = 0;
+    native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+    CHECK(layout.local_selections.empty() && layout.selection_values.empty());
+    CHECK(!bindings[right - 1].selected && !bindings[bindings[6].left - 1].selected);
+    bindings[6].right = right;
+    native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+    CHECK(layout.local_selections.size() == 1 && layout.selection_values.size() == 2);
+    CHECK(bindings[right - 1].selected && bindings[bindings[6].left - 1].selected);
+  }
+  auto reject = [&] {
+    const auto layout = plan();
+    CHECK(layout.local_selections.empty() && layout.selection_values.empty());
+  };
+  p[2].operation->left = 2;  // Reads the preceding W2 definition.
+  reject();
+  p[2].operation->left = 4;
+  p[1].operation->left = 3;  // Reads entry X3 before its selected write.
+  reject();
+  p[1].operation->left = 0;
+  p[1].operation->flags = true;
+  reject();
+  p[1].operation->flags = false;
+  p[4].operation->dst = 7;
+  reject();
+}
+
 void TestStatePhiSelection() {
   native::Flow flow;
   flow.leaders = 4;
@@ -8546,6 +8651,7 @@ int main(int argc, char** argv) {
   TestJoinedScalarInlining();
   TestConditionalScalarResult();
   TestScalarShiftSelection();
+  TestMultiPhiSelection();
   TestStatePhiSelection();
   TestLocalPhiSelection();
   TestScalarSelectionGap();

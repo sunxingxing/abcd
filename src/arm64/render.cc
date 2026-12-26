@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <span>
 #include <utility>
 
 #include "abcd/arm64/decode.h"
@@ -2109,27 +2110,45 @@ native::Result Render(const native::StructuredFunction& function) {
     if (local != plan.local_selections.end() && local->guard == i) {
       const auto& region = *local++;
       const auto inputs = i ? pending : pending | scalar.inputs;
-      const auto taken = expression(region.target, region.join, 2, inputs);
-      const auto fallthrough = expression(region.last + 1, region.target - 1, 2, inputs);
-      if (taken.empty() || fallthrough.empty())
-        return Failure{point.Word(i) * 4, "missing_scalar_expression", artifact::Stage::kRender};
-      if (region.name) {
-        declare_value(region.name, indent + 2);
-      } else {
-        const bool wide = (plan.scalars.wide_local_outputs & selected_output) != 0;
-        emit(string(wide ? "  const u64 " : "  const u32 ") +
-             ScalarStorage(&plan.scalars, region.output) + " = ");
+      const native::SelectionValue single{region.name, region.last + 1, region.target - 1,
+                                          region.target, region.join};
+      std::span<const native::SelectionValue> values(&single, 1);
+      std::size_t leaf = region.guard;
+      string predicate;
+      if (region.value_count) {
+        values = std::span(plan.selection_values).subspan(region.first_value, region.value_count);
+        predicate = "take" + to_string(region.guard);
+        emit("  const bool " + predicate + " = ");
+        AppendPredicate(body, function, leaf, true, inputs);
+        body += ";\n";
       }
-      const bool compound = region.last != region.guard;
-      if (compound) body += '(';
-      AppendPredicate(body, function, i, true, inputs);
-      if (compound) body += ')';
-      body += " ? " + taken + " : " + fallthrough + ";\n";
-      // LocalDiamond proved that both arms publish this same register.
-      // Commit before entering the shared (possibly faulting) suffix.
-      if (region.name && plan.scalars.bindings[region.name - 1].write_state) {
-        const auto reg = graph[region.name - 1].operation->dst;
-        emit("  " + Reg(reg, 64) + " = " + LocalName(function, region.name) + ";\n");
+      for (const auto& value : values) {
+        const auto taken = expression(value.taken_begin, value.taken_end, 2, inputs);
+        const auto fallthrough = expression(value.fallthrough_begin, value.fallthrough_end, 2, inputs);
+        if (taken.empty() || fallthrough.empty())
+          return Failure{point.Word(i) * 4, "missing_scalar_expression", artifact::Stage::kRender};
+        if (value.name) {
+          declare_value(value.name, indent + 2);
+        } else {
+          const bool wide = (plan.scalars.wide_local_outputs & selected_output) != 0;
+          emit(string(wide ? "  const u64 " : "  const u32 ") +
+               ScalarStorage(&plan.scalars, region.output) + " = ");
+        }
+        if (region.value_count) {
+          body += predicate;
+        } else {
+          const bool compound = region.last != region.guard;
+          if (compound) body += '(';
+          AppendPredicate(body, function, leaf, true, inputs);
+          if (compound) body += ')';
+        }
+        body += " ? " + taken + " : " + fallthrough + ";\n";
+      }
+      // Finish every selection before publishing registers to the fault-visible suffix.
+      for (const auto& value : values) {
+        if (!value.name || !plan.scalars.bindings[value.name - 1].write_state) continue;
+        const auto reg = graph[value.name - 1].operation->dst;
+        emit("  " + Reg(reg, 64) + " = " + LocalName(function, value.name) + ";\n");
       }
       scope += 2;  // Preserve the numbering of later lexical declarations.
       i = region.join - 1;

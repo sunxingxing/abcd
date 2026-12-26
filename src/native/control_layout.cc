@@ -550,16 +550,14 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
   return selection;
 }
 
-// Follow the selected structured order, including reordered blocks. A
-// private SSA name can be initialized at its definition only if no other
-// definition shares the name and all uses occur while it is in scope.
-// A local diamond leaves the shared continuation and all output publication
-// in the normal layout. Only consume arms that each form one pure expression.
+// A local diamond leaves the shared continuation in the normal layout.
+// Pair independent expressions by destination, never by instruction order.
 std::optional<LocalSelection> LocalDiamond(const ControlLayout& layout,
                                            std::span<const Point> graph,
                                            const RegisterRoles& roles, std::uint32_t guard,
                                            std::uint32_t last,
-                                           std::vector<graph::PredicateFrame>& stack) {
+                                           std::vector<graph::PredicateFrame>& stack,
+                                           std::pmr::vector<SelectionValue>* values = nullptr) {
   const auto& steps = layout.points;
   const auto& plan = layout.scalars;
   const auto& bindings = plan.bindings;
@@ -579,8 +577,46 @@ std::optional<LocalSelection> LocalDiamond(const ControlLayout& layout,
       join <= target || join >= graph.size() ||
       !graph[join].operation || steps[join].closes != 1)
     return {};
-  auto arm = [&](std::size_t begin, std::size_t end) -> std::size_t {
-    std::size_t prior = 0;
+  // Only multi-result diamonds need a pairing table. Register masks use
+  // the same domain as the scalar interface. No temporary AST is built.
+  std::uint32_t outputs = 0, reads = 0, paired = 0;
+  std::uint32_t slot[32];
+  if (values) values->clear();
+  auto match = [&](std::size_t first, std::size_t second) {
+    const auto& a = binding_at(first - 1);
+    const auto& b = binding_at(second - 1);
+    const auto name = a.destination;
+    const auto& lhs = *graph[first - 1].operation;
+    const auto& rhs = *graph[second - 1].operation;
+    return name == b.destination && (!name || name == first || name == second) &&
+           !a.inline_next && !b.inline_next && !a.initialize && !b.initialize &&
+           lhs.dst == rhs.dst && a.write_state == b.write_state &&
+           (!a.write_state || (name && !plan.BodyInterface().result_bits)) &&
+           (!name || graph[name - 1].operation->bits == std::max(lhs.bits, rhs.bits));
+  };
+  auto pair_value = [&](bool taken, std::uint32_t begin, std::uint32_t end) {
+    const auto reg = graph[end - 1].operation->dst;
+    const auto name = binding_at(end - 1).destination;
+    if (!values || !name || reg >= 32) return false;
+    const auto bit = std::uint32_t{1} << reg;
+    if (!taken) {
+      if (outputs & bit) return false;
+      outputs |= bit;
+      slot[reg] = static_cast<std::uint32_t>(values->size());
+      values->push_back({name, begin, end, 0, 0});
+    } else {
+      if (!(outputs & bit) || (paired & bit)) return false;
+      auto& value = (*values)[slot[reg]];
+      if (!match(value.fallthrough_end, end)) return false;
+      paired |= bit;
+      value.taken_begin = begin;
+      value.taken_end = end;
+    }
+    return true;
+  };
+  auto arm = [&](std::size_t begin, std::size_t end, bool taken) -> std::uint32_t {
+    auto start = static_cast<std::uint32_t>(begin);
+    std::uint32_t prior = 0;
     for (auto i = begin; i < end; ++i) {
       const auto& step = steps[i];
       if (!graph[i].operation || (i != begin && graph[i].leader) ||
@@ -596,34 +632,44 @@ std::optional<LocalSelection> LocalDiamond(const ControlLayout& layout,
         if (!ElidableSelectionStep(op, binding, roles)) return 0;
         continue;
       }
+      if (prior && !binding_at(prior - 1).inline_next) {
+        if (!pair_value(taken, start, prior)) return 0;
+        start = static_cast<std::uint32_t>(i);
+        prior = 0;
+      }
       if ((op.bits != 32 && op.bits != 64) || op.flags || !op.GeneralData() ||
           op.dst >= roles.size || op.dst == roles.zero ||
           (!ScalarBinding::PlainBinary(op, roles) && !(op.op == Op::kConstant && !prior)))
         return 0;
-      if (prior && (!binding_at(prior - 1).inline_next || !binding_at(prior - 1).initialize ||
+      if (prior && (!binding_at(prior - 1).initialize ||
                     ((binding.left == prior) == (binding.right == prior))))
         return 0;
-      prior = i + 1;
+      if (op.op != Op::kConstant) {
+        if (op.left < 32) reads |= std::uint32_t{1} << op.left;
+        if (!op.immediate && op.right < 32) reads |= std::uint32_t{1} << op.right;
+      }
+      prior = static_cast<std::uint32_t>(i + 1);
     }
+    if (prior && outputs && !pair_value(taken, start, prior)) return 0;
     return prior;
   };
-  const auto first = arm(last + 1, target - 1);
-  const auto second = arm(target, join);
-  if (!first || !second) return {};
-  const auto& a = binding_at(first - 1);
-  const auto& b = binding_at(second - 1);
-  const auto name = a.destination;
-  if (name != b.destination || (name && name != first && name != second) ||
-      a.inline_next || b.inline_next || a.initialize || b.initialize)
-    return {};
-  const auto& lhs = *graph[first - 1].operation;
-  const auto& rhs = *graph[second - 1].operation;
-  // The selected value may replace both publications only if either
-  // path writes the same register and no intermediate write is visible.
-  if (lhs.dst != rhs.dst || a.write_state != b.write_state ||
-      (a.write_state && (!name || plan.BodyInterface().result_bits)))
-    return {};
+  const auto first = arm(last + 1, target - 1, false);
+  if (!first) return {};
+  const auto second = arm(target, join, true);
+  if (!second) return {};
+  if (outputs) {
+    // Hoisting the predicate and delaying architectural writes cannot
+    // change either arm's operands. Every output must have both inputs.
+    if (outputs != paired || (reads & outputs)) return {};
+    return LocalSelection{guard, last, static_cast<std::uint32_t>(target),
+                          static_cast<std::uint32_t>(join), values->front().name, 0, 0,
+                          static_cast<std::uint32_t>(values->size())};
+  }
+  if (!match(first, second)) return {};
+  const auto name = binding_at(first - 1).destination;
   if (!name) {
+    const auto& lhs = *graph[first - 1].operation;
+    const auto& rhs = *graph[second - 1].operation;
     // Both pinned writes must initialize the same output at entry. Its
     // lifetime includes every return. Only one guard can own this suffix.
     if (guard || lhs.dst >= 32 || !plan.computation.result_bits || !layout.scalar_calls.empty())
@@ -643,7 +689,6 @@ std::optional<LocalSelection> LocalDiamond(const ControlLayout& layout,
     return LocalSelection{guard, last, static_cast<std::uint32_t>(target),
                           static_cast<std::uint32_t>(join), 0, lhs.dst};
   }
-  if (graph[name - 1].operation->bits != std::max(lhs.bits, rhs.bits)) return {};
   return LocalSelection{guard, last, static_cast<std::uint32_t>(target),
                         static_cast<std::uint32_t>(join), name};
 }
@@ -652,6 +697,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
                  const RegisterRoles& roles) {
   auto& bindings = layout.scalars.bindings;
   layout.local_selections.clear();
+  layout.selection_values.clear();
   layout.local_declarations.clear();
   bool candidates = layout.scalars.output_names != 0;
   for (auto& binding : bindings) {
@@ -866,16 +912,25 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     ++count;
   }
   std::vector<graph::PredicateFrame> stack;
+  std::pmr::vector<SelectionValue> values(&memory);
   for (const auto guard : guards) {
-    const auto select = LocalDiamond(layout, graph, roles, guard.first, guard.last, stack);
+    auto select = LocalDiamond(layout, graph, roles, guard.first, guard.last, stack, &values);
     if (!select) continue;
-    if (!select->name) {
-      layout.local_selections.push_back(*select);
-      continue;
+    auto eligible = [&](std::uint32_t name) {
+      const auto& placement = names[name - 1];
+      return placement.scope == guard.scope && placement.definitions == 2 && placement.used;
+    };
+    if (select->value_count) {
+      // Commit all names together. A rejected group leaves no selected
+      // bindings or side-table entries behind.
+      if (!std::ranges::all_of(values, eligible, &SelectionValue::name)) continue;
+      select->first_value = static_cast<std::uint32_t>(layout.selection_values.size());
+      layout.selection_values.insert(layout.selection_values.end(), values.begin(), values.end());
+      for (const auto& value : values) bindings[value.name - 1].selected = true;
+    } else if (select->name) {
+      if (!eligible(select->name)) continue;
+      bindings[select->name - 1].selected = true;
     }
-    const auto& placement = names[select->name - 1];
-    if (placement.scope != guard.scope || placement.definitions != 2 || !placement.used) continue;
-    bindings[select->name - 1].selected = true;
     layout.local_selections.push_back(*select);
   }
   if (!nested) return;
