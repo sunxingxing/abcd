@@ -7461,7 +7461,8 @@ void TestScalarWriterChains() {
   constexpr auto store = 0xf9000462u;  // STR X2,[X3,#8]
   constexpr auto store_word = 0xb9000862u;  // STR W2,[X3,#8]
   const auto tail = code({0x14000004u});
-  auto writer = [&](Bytes bytes, unsigned bits, unsigned inputs, unsigned wide, bool indexed) {
+  auto writer = [&](Bytes bytes, unsigned bits, unsigned inputs, unsigned wide, bool indexed,
+                    std::optional<unsigned> guard = std::nullopt) {
     const Function functions[] = {
         {VirtualAddress{0}, Evidence::kDefinedFunction, {}, tail, {}},
         {VirtualAddress{16}, Evidence::kDefinedFunction, {}, bytes, {}}};
@@ -7473,8 +7474,8 @@ void TestScalarWriterChains() {
       forwarded += ",index4";
       actual += wide & 16 ? ",s.x4" : ",u32(s.x4)";
     }
-    for (unsigned reg = 0; reg < 3; ++reg) {
-      if (!(inputs & (1u << reg))) continue;
+    for (unsigned reg = 0; reg < 8; ++reg) {
+      if (!(inputs & (1u << reg)) || reg == 3 || (indexed && reg == 4)) continue;
       const auto slot = std::to_string(reg);
       const bool full = wide & (1u << reg);
       parameters += std::string(full ? ",constu64input" : ",constu32input") + slot;
@@ -7484,7 +7485,7 @@ void TestScalarWriterChains() {
     auto check = [&](Source source, unsigned id) {
       CHECK(source.store_bits == bits && !source.store_input && !source.load_result);
       CHECK(source.store_output == 2);
-      CHECK(source.store_displacement == (indexed ? 0 : 8));
+      CHECK(source.store_displacement == (indexed || guard ? 0 : 8));
       CHECK(!source.scalar.result_bits && !source.computation.result_bits && !source.extra_outputs);
       const auto& params = source.memory_parameters;
       CHECK(params.base == 3 && params.scalar_inputs == inputs && params.wide_inputs == wide);
@@ -7501,6 +7502,12 @@ void TestScalarWriterChains() {
         CHECK(published < effect && body.rfind("s.x2=") == commit);
         CHECK(body.find("s.store_le<") == body.rfind("s.store_le<"));
         CHECK(body.find("address3") != std::string::npos);
+        if (guard) {
+          const auto slot = std::to_string(*guard);
+          CHECK(body.find("input" + slot) < published);
+          CHECK(body.find("s.x" + slot) == std::string::npos);
+          CHECK(body.find('+') < published && body.find('-') < published);
+        }
         if (inputs & 8) CHECK(body.find("address3") < published);
         if (indexed) CHECK(body.find("index4") < published && body.rfind("index4") > published);
         CHECK(body.find("input3") == std::string::npos && body.find("input4") == std::string::npos);
@@ -7537,10 +7544,31 @@ void TestScalarWriterChains() {
   writer(code({0x8b040002u, 0xf8245862u, ret}), 64, 17, 17, true);
   writer(code({0x0b040002u, 0xb8245862u, ret}), 32, 17, 0, true);
 
+  // CBZ selects between ADD W2,W0,W1 and SUB X2,X0,X1 before STR X2,[X3].
+  constexpr auto add_word = 0x0b010002u;
+  constexpr auto join = 0x14000002u;
+  constexpr auto sub = 0xcb010002u;
+  constexpr auto store_here = 0xf9000062u;
+  auto diamond = [&](std::uint32_t guard) {
+    return code({guard, add_word, join, sub, store_here, ret});
+  };
+  writer(diamond(0xb4000060u), 64, 3, 3, false, 0);  // CBZ X0 reuses input0.
+  // Guard-only arguments retain their own width through the bare tail.
+  writer(diamond(0xb4000065u), 64, 35, 35, false, 5);  // CBZ X5
+  writer(diamond(0x34000065u), 64, 35, 3, false, 5);   // CBZ W5
+  // A second guard consumes the first Phi (X6), not an additional ABI input.
+  // CBZ W5; ADD W6,W0,W1; B; SUB X6,X0,X1; CBZ X6; ...; STR X2,[X3].
+  writer(code({0x34000065u, 0x0b010006u, join, 0xcb010006u,
+               0xb4000066u, add_word, join, sub, store_here, ret}),
+         64, 35, 3, false, 5);
+
   auto reject = [&](Bytes bytes) {
     const auto leaf = std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
     CHECK(!leaf.store_bits && !leaf.store_input);
   };
+  reject(diamond(0xb4000068u));  // CBZ X8 reads a non-ABI input.
+  // Both arms reach ADD X3,X3,#8, changing the address before the store.
+  reject(code({0xb4000060u, add_word, join, sub, 0x91002063u, store_here, ret}));
   reject(code({0x8b010003u, 0xf9000463u, ret}));  // ADD X3,X0,X1; STR X3,[X3,#8]
   reject(code({add, 0x91000445u, store, ret}));  // ADD X5,X2,#1 also escapes.
   reject(code({0xab010002u, store, ret}));  // ADDS X2,X0,X1

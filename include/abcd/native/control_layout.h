@@ -184,6 +184,10 @@ struct ScalarPlan {
   std::optional<std::uint64_t> constant_result;
 };
 struct ControlLayout;
+// Consume only sealed local selections and their SSA bindings. Address
+// identity and publication of the resulting interface are checked separately.
+void PlanSelectedStore(ControlLayout& layout, std::span<const Point> graph,
+                       const RegisterRoles& roles, ScalarConvention convention);
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             const RegisterRoles& roles,
                             ScalarConvention convention,

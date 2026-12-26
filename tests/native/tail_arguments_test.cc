@@ -887,6 +887,7 @@ void CompareSelectedStore(bool taken, const char* cli, const char* compiler, con
   const auto entries = ExportGuest(cli);
   Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
   const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+  Require(source.find("write_0(") == string::npos, source);  // X8 is outside the ABI inputs.
   const auto guard = source.find("const bool take0 = (s.x0 == 0);");
   Require(guard != string::npos && source.find("s.x0 == 0") == source.rfind("s.x0 == 0"), source);
   const auto first = source.find("s.x1 = ");
@@ -949,11 +950,16 @@ void CompareComputedStore(const PreservedX0Case& test, const char* cli, const ch
   Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
   const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
   const auto operand = CheckPublishedX2(source, test, folded.starts_with("const u64"));
-  if (test.selection.empty()) {
-    const string type = folded.starts_with("const u64") ? "u64" : "u32";
-    const string signature = "void write_0(RegisterState& s, const u64 address3, const " +
-                             type + " input0, const " + type + " input1) {";
-    Require(source.find(signature) < source.find("s.x2 = "), source);
+  const string type = !test.selection.empty() || folded.starts_with("const u64") ? "u64" : "u32";
+  const string signature = "void write_0(RegisterState& s, const u64 address3, const " +
+                           type + " input0, const " + type + " input1) {";
+  Require(source.find(signature) < source.find("s.x2 = "), source);
+  if (!test.selection.empty()) {
+    const auto selection = source.find("const u64 value4 = " + test.selection + ";");
+    const auto store = source.find("s.store_le<64>(address3, value4,");
+    const auto adapter = source.find("write_0(s, s.x3, s.x0, s.x1);");
+    Require(source.find(signature) < selection && selection < store && store < adapter &&
+            adapter != string::npos && source.rfind("s.store_le<") == store, source);
   }
   if (!folded.empty()) {
     Require(source.find(folded + ";") != string::npos && source.find("value1 = ") == string::npos,
@@ -1701,10 +1707,11 @@ int main() {
 std::size_t CompareStores(const char* cli, const char* compiler, const string& state, bool leaves_only) {
   // The low words match, but the full store must preserve the X2 arm's upper bits.
   const string store_diamond = "cbz x0,1f\nadd w2,w0,w1\nb 2f\n1: sub x2,x0,x1\n2:";
+  const string selected = "(input0 == 0) ? input0 - input1 : u32(input0) + u32(input1)";
   const PreservedX0Case computed_stores[] = {
       {"add w2,w0,w1", -2, 0xffffffffull, 1},
-      {store_diamond, -2, 0xffffffffull, 1, mixed_selection},
-      {store_diamond, 0, ~0ull, 1, mixed_selection},
+      {store_diamond, -2, 0xffffffffull, 1, selected},
+      {store_diamond, 0, ~0ull, 1, selected},
   };
   for (const auto& test : computed_stores) {
     cli_fixture::Workspace workspace;
@@ -2232,7 +2239,7 @@ int main(int argc, char** argv) try {
     for (int entry : {0, -2}) {
       cli_fixture::Workspace workspace;
       CompareComputedStore({select, entry, entry ? ~2ull : 7ull, 1,
-                            "(s.x0 != 0) ? s.x0 - s.x1 : 7u"},
+                            "(input0 != 0) ? input0 - input1 : 7u"},
                            cli.c_str(), argv[2], state);
     }
     std::cout << std::size(addresses) + 5 << " direct addresses matched 176 bytes of registers and stack each" << std::endl;

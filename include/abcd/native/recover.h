@@ -412,6 +412,42 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     const bool linear = layout.points.empty() && flow.calls.empty();
     if (linear)
       layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar, &layout);
+    layout.scalar_calls = std::move(effects.scalar_calls);
+    if (layout.scalar_calls.size() > 1)
+      std::ranges::sort(layout.scalar_calls, {}, &ScalarCall::site);
+    // A bare local jump forwards the entire proven interface. A relocation
+    // guard or register-target computation still requires architectural state.
+    const bool bare_tail = flow.BareDirectTail();
+    if (bare_tail && layout.scalar_calls.empty() && calls.size() == 1 &&
+        calls.front().site == 0 && calls.front().observed && !calls.front().frame_store &&
+        calls.front().ValidSignature(target.roles, Policy::scalar) &&
+        calls.front().retained == calls.front().inputs.Registers() &&
+        (calls.front().load_result || calls.front().index_width || calls.front().store_displacement)) {
+      // A bare tail preserves all operands. An unencoded store offset cannot
+      // become a zero-offset proof when this wrapper is published again.
+      const auto& call = calls.front();
+      layout.load_result = call.load_result;
+      if (call.store_bits)
+        layout.store_operand = call.store_output.value_or(call.store_input.value_or(target.roles.zero));
+      layout.memory_parameters = call.Parameters();
+    } else if (bare_tail && !layout.scalar_calls.empty() &&
+               layout.scalar_calls.front().site == 0) {
+      const auto& call = layout.scalar_calls.front();
+      if (call.extra_outputs) {
+        layout.scalars.computation = call.scalar;
+        layout.scalars.extra_outputs = call.extra_outputs;
+      } else {
+        layout.scalars.interface_facts = call.scalar;
+      }
+    } else if (!linear) {
+      // Local bindings can survive even when the whole function cannot
+      // publish a scalar interface. Always seal on the execution graph.
+      layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar,
+                                       layout.scalar_calls, layout.address_calls, &layout);
+      PlanLocalDeclarations(layout, flow.graph, target.roles);
+      if (flow.calls.empty() && !layout.local_selections.empty())
+        PlanSelectedStore(layout, flow.graph, target.roles, Policy::scalar);
+    }
     // A single plain transfer can name its arguments without becoming a
     // pure scalar call. Bind computations on the proper side of the effect.
     const auto transform = layout.scalars.read_transform_bits;
@@ -457,40 +493,6 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                                       term.sign, layout.scalars.memory_inputs, layout.scalars.wide_memory_inputs};
         }
       }
-    }
-    layout.scalar_calls = std::move(effects.scalar_calls);
-    if (layout.scalar_calls.size() > 1)
-      std::ranges::sort(layout.scalar_calls, {}, &ScalarCall::site);
-    // A bare local jump forwards the entire proven interface. A relocation
-    // guard or register-target computation still requires architectural state.
-    const bool bare_tail = flow.BareDirectTail();
-    if (bare_tail && layout.scalar_calls.empty() && calls.size() == 1 &&
-        calls.front().site == 0 && calls.front().observed && !calls.front().frame_store &&
-        calls.front().ValidSignature(target.roles, Policy::scalar) &&
-        calls.front().retained == calls.front().inputs.Registers() &&
-        (calls.front().load_result || calls.front().index_width || calls.front().store_displacement)) {
-      // A bare tail preserves all operands. An unencoded store offset cannot
-      // become a zero-offset proof when this wrapper is published again.
-      const auto& call = calls.front();
-      layout.load_result = call.load_result;
-      if (call.store_bits)
-        layout.store_operand = call.store_output.value_or(call.store_input.value_or(target.roles.zero));
-      layout.memory_parameters = call.Parameters();
-    } else if (bare_tail && !layout.scalar_calls.empty() &&
-               layout.scalar_calls.front().site == 0) {
-      const auto& call = layout.scalar_calls.front();
-      if (call.extra_outputs) {
-        layout.scalars.computation = call.scalar;
-        layout.scalars.extra_outputs = call.extra_outputs;
-      } else {
-        layout.scalars.interface_facts = call.scalar;
-      }
-    } else if (!linear) {
-      // Local bindings can survive even when the whole function cannot
-      // publish a scalar interface. Always seal on the execution graph.
-      layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar,
-                                       layout.scalar_calls, layout.address_calls, &layout);
-      PlanLocalDeclarations(layout, flow.graph, target.roles);
     }
   }
   std::size_t instructions = flow.instructions;

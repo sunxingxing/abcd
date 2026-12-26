@@ -774,6 +774,13 @@ string LocalRead(const native::StructuredFunction& function,
   return value;
 }
 
+bool HasMemoryInput(const native::ControlLayout& layout, unsigned reg) {
+  return reg < 8 && (layout.load_result || (layout.store_operand && layout.scalars.computed_store)) &&
+         (layout.memory_parameters.scalar_inputs & (1u << reg));
+}
+
+string MemoryOperand(const artifact::MemoryParameters& inputs, unsigned reg, unsigned bits);
+
 string Predicate(const Operation& o,
                  const native::StructuredFunction* function = nullptr,
                  std::size_t index = 0, std::uint32_t pending = 0) {
@@ -781,19 +788,24 @@ string Predicate(const Operation& o,
   const auto binding = plan && !plan->bindings.empty()
                            ? plan->bindings[index]
                            : native::ScalarBinding{};
-  auto read = [&](unsigned reg, std::uint32_t definition) {
+  auto read = [&](unsigned reg, std::uint32_t definition, bool sign = false) {
+    if (!definition && function && o.left_view == native::RegisterView::kGeneral &&
+        HasMemoryInput(function->layout, reg)) {
+      auto value = MemoryOperand(function->layout.memory_parameters, reg, std::max(32u, o.bits));
+      if (sign) return SignedView(o.bits, value);
+      if (o.bits < 32) value = "(" + value + " & " + to_string((1u << o.bits) - 1) + "u)";
+      return value;
+    }
+    if (sign)
+      return SignedView(o.bits, definition ? LocalName(*function, definition)
+                                           : ScalarStorage(plan, reg, pending));
     return definition ? LocalRead(*function, definition, o.bits)
                       : ReadBits(o.left_view, reg, o.bits, plan, pending);
   };
   if (o.op == Op::kCompareBranch) {
-    const auto operand = [&](unsigned reg, std::uint32_t definition) {
-      if (o.unsigned_integer) return read(reg, definition);
-      return SignedView(o.bits, definition ? LocalName(*function, definition)
-                                           : ScalarStorage(plan, reg, pending));
-    };
-    const auto left = operand(o.left, binding.left);
+    const auto left = read(o.left, binding.left, !o.unsigned_integer);
     // Encoded immediates are nonnegative six-bit quantities.
-    const auto right = !o.immediate ? operand(o.right, binding.right)
+    const auto right = !o.immediate ? read(o.right, binding.right, !o.unsigned_integer)
                        : o.unsigned_integer ? Constant(o.value, o.bits)
                                             : to_string(o.value);
     using Relation = native::IntegerRelation;
@@ -1590,10 +1602,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     string value;
     if (stack) {
       value = "s.sp";
-    } else if (!definition && id < 8 &&
-               (function.layout.load_result ||
-                (function.layout.store_operand && function.layout.scalars.computed_store)) &&
-               (function.layout.memory_parameters.scalar_inputs & (1u << id))) {
+    } else if (!definition && HasMemoryInput(function.layout, id)) {
       value = MemoryOperand(function.layout.memory_parameters, id, bits);
     } else if (extension.sign && extension.width && extension.width < bits) {
       value = definition ? LocalName(function, definition)

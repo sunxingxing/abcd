@@ -2864,6 +2864,89 @@ bool ScalarBinding::CanChain(const Operation& op, const Operation& next,
   return (left || CanCommuteBinary(next.op)) && !NeedsGrouping(op.op, next.op, false);
 }
 
+void PlanSelectedStore(ControlLayout& layout, std::span<const Point> graph,
+                       const RegisterRoles& roles, ScalarConvention convention) {
+  auto& plan = layout.scalars;
+  if (layout.local_selections.empty() || !layout.ranges.empty() || graph.size() < 3 ||
+      graph.size() != plan.bindings.size() || !roles.Valid() || roles.size > 32 ||
+      !graph.back().operation || !graph.back().operation->PlainReturn())
+    return;
+  const auto site = graph.size() - 2;
+  if (!graph[site].operation || !plan.bindings[site].left) return;
+  const auto& store = *graph[site].operation;
+  const auto memory = MemoryOperandCursor<>(&layout).At(site, store, roles);
+  if (!memory.plain || memory.data >= 32 || store.left >= 32 ||
+      (store.memory.Indexed() && store.right >= 32))
+    return;
+  auto address = std::uint32_t{1} << store.left;
+  if (store.memory.Indexed()) address |= std::uint32_t{1} << store.right;
+
+  // Each arm inherits the same suffix, then kills its own versions before
+  // the union. An unbound read may name an ABI input only if no definition
+  // precedes it on that path. Never replace an architectural reload with
+  // a stale argument just because another use needs the entry version.
+  struct Demand {
+    std::uint32_t live, wide, unbound;
+    void Read(const Operation& op, const ScalarTransfer& inputs,
+              const ScalarBinding& binding, unsigned zero) {
+      const std::uint32_t names[] = {binding.left, binding.right, binding.accumulator};
+      for (unsigned j = 0; j < inputs.count; ++j) {
+        const auto reg = inputs.inputs[j];
+        if (reg == zero) continue;
+        const auto bit = std::uint32_t{1} << reg;
+        live |= bit;
+        if (!names[j]) unbound |= bit;
+        if ((j == 1 ? op.RightRegisterBits() : op.bits) == 64) wide |= bit;
+      }
+    }
+  };
+  Demand demand{std::uint32_t{1} << memory.data, 0, 0};
+  auto sequence = [&](std::size_t first, std::size_t end) {
+    for (auto i = end; i > first;) {
+      if (!graph[--i].operation) return false;
+      const auto& op = *graph[i].operation;
+      if (plan.Elided(i, op)) continue;
+      const auto inputs = LocalInputs(op, roles);
+      const auto& binding = plan.bindings[i];
+      if (!inputs || inputs->reads_state || binding.entry_value) return false;
+      const auto bit = std::uint32_t{1} << op.dst;
+      if (!(demand.live & bit) || ((address | demand.unbound) & bit)) return false;
+      demand.live &= ~bit;
+      demand.wide &= ~bit;
+      demand.Read(op, *inputs, binding, roles.zero);
+    }
+    return true;
+  };
+  auto end = site;
+  for (auto it = layout.local_selections.rbegin(); it != layout.local_selections.rend(); ++it) {
+    const auto& choice = *it;
+    if (choice.join > end || (!choice.name && !choice.value_count) ||
+        !sequence(choice.join, end))
+      return;
+    const auto suffix = demand;
+    if (!sequence(choice.target, choice.join)) return;
+    const auto taken = demand;
+    demand = suffix;
+    if (!sequence(choice.last + 1, choice.target - 1)) return;
+    demand.live |= taken.live;
+    demand.wide |= taken.wide;
+    demand.unbound |= taken.unbound;
+    for (auto i = choice.guard; i <= choice.last; ++i) {
+      const auto& op = *graph[i].operation;
+      const auto inputs = PredicateInputs(op);
+      if (!inputs.count) return;
+      demand.Read(op, inputs, plan.bindings[i], roles.zero);
+    }
+    end = choice.guard;
+  }
+  if (!sequence(0, end) || demand.live != demand.unbound ||
+      (demand.live & ~convention.inputs) || demand.live > UINT8_MAX)
+    return;
+  plan.computed_store = true;
+  plan.memory_inputs = static_cast<std::uint8_t>(demand.live);
+  plan.wide_memory_inputs = static_cast<std::uint8_t>(demand.wide);
+}
+
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             const RegisterRoles& roles,
                             ScalarConvention convention,
