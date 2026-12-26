@@ -370,7 +370,12 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     check("s.x0 = compute_" + id + "(u32(value3), u32(s.x1), s.x2);");
   } else {
     once("u64 value7;");
-    before("s.x1 = s.x1 + 2ull;", "s.x0 = scalar_");
+    once("const u64 value3 = s.x1 + 2ull;\n  s.x1 = value3;");
+    once("s.x1 = ");
+    before("s.x1 = value3;", "if (");
+    const auto predicate = source.find("value3", source.find("if ("));
+    Require(predicate < source.find("value7 = "), source);
+    before("value7 = ", "s.x0 = scalar_");
     check("s.x0 = scalar_" + id + "(value7, s.x1);");
     Require(source.find("value7 = ") != source.rfind("value7 = "), source);
   }
@@ -570,6 +575,51 @@ int main() {
   const auto bytes = CompareHost(host, compiler, source);
   const std::array<std::uint64_t, 3> expected{
       static_cast<std::uint64_t>(test.entry), test.x2 ^ 1, test.x2};
+  Require(std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0, source);
+}
+
+void CompareLoadBoundary(const char* cli, const char* compiler, const string& state) {
+  std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ first_word, -2\n.equ address_case, 1\n"
+                           << start << Function("outer", "add x2,x0,x1\neor x0,x2,x1\nldr x2,[x3]\n"
+                                                        "add x1,x2,x0\neor x0,x1,x2\nret");
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
+  const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+  const auto before = source.find("const u64 value1 = s.x0 + s.x1;\n  s.x2 = value1;");
+  const auto first_use = source.find("value1 ^ s.x1;");
+  const auto load = source.find("s.load_le<64>(");
+  const auto after = source.find("const u64 value4 = s.x2 + s.x0;\n  s.x1 = value4;");
+  const auto last_use = source.find("value4 ^ s.x2;");
+  Require(before < first_use && first_use < load && load < after && after < last_use &&
+          last_use != string::npos, source);
+  Require(source.rfind("value1") < load && source.find("value4") > load, source);
+
+  std::ofstream host("host.cc");
+  host << state << '\n' << source << R"(
+int main() {
+  RegisterState s;
+  s.sp = 96; s.x0 = 41; s.x1 = 1; s.x2 = 0; s.x3 = 112; s.x30 = 0x400004;
+  s.write<64, false>(112, ~1ull, false, true);
+  s.write<64, false>(120, ~2ull, false, true);
+  const auto initial = s;
+  auto failed = s;
+  failed.fault = failed.accesses;
+  try {
+    function_0(failed);
+    return 1;
+  } catch (int error) {
+    // Both arithmetic writes precede the fault. The load and its consumers cannot commit.
+    if (error != 1 || failed.accesses != initial.accesses + 1 || failed.last_stack ||
+        !failed.last_tag_check || failed.memory != initial.memory || failed.x0 != 43 ||
+        failed.x1 != 1 || failed.x2 != 42 || failed.x3 != initial.x3 ||
+        failed.sp != initial.sp || failed.x30 != initial.x30) return 2;
+  }
+  function_0(s);
+  if (s.accesses != initial.accesses + 1 || s.last_stack || !s.last_tag_check ||
+      s.memory != initial.memory || s.sp != initial.sp || s.x3 != initial.x3) return 3;
+)";
+  const auto bytes = CompareHost(host, compiler, source);
+  const std::array<std::uint64_t, 3> expected{~40ull, 41, ~1ull};
   Require(std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0, source);
 }
 
@@ -1094,6 +1144,10 @@ int main(int argc, char** argv) try {
     cli_fixture::Workspace workspace;
     ComparePreservedX0(test, cli.c_str(), argv[2], state);
   }
+  {
+    cli_fixture::Workspace workspace;
+    CompareLoadBoundary(cli.c_str(), argv[2], state);
+  }
   const StoreCase stores[] = {
       {"str x1,[x3]", "u64", 8, 0, 112},
       {"strb w1,[x3]", "std::uint8_t", 1, 0, 112},
@@ -1111,7 +1165,7 @@ int main(int argc, char** argv) try {
     CompareStore(test, cli.c_str(), argv[2], state);
   }
   if (!leaves_only) std::cout << 2 * std::size(cases) << " tail layouts and ";
-  std::cout << std::size(leaves) + std::size(preserved) << " state leaves and " << std::size(stores)
+  std::cout << std::size(leaves) + std::size(preserved) + 1 << " state leaves and " << std::size(stores)
             << " store leaves matched 176 bytes of registers and stack each\n";
   return 0;
 } catch (const std::exception& error) {

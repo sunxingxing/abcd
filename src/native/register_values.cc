@@ -559,7 +559,7 @@ Fact ArithmeticFlags(const Operation& op, Fact left, Fact right, bool yes, bool 
 
 // Only a computation projection can publish a multi-register call interface.
 // State leaves still use sealed Phi identities, without bit-demand storage.
-enum class JoinMode { kBindings, kComputation, kStateLeaf };
+enum class JoinMode { kBindings, kComputation, kStateLeaf, kStateRegions };
 
 // Slice all requested reads together once local edges are sealed. A call
 // reads its target before killing the outgoing register file.
@@ -1675,7 +1675,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     ScalarConvention convention, ScalarPlan& projection,
     JoinMode mode, std::span<const ScalarCall> ordinary) {
   auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
-  const bool state_leaf = mode != JoinMode::kBindings && tails.empty() && ordinary.empty();
+  const bool state_leaf = (computation || mode == JoinMode::kStateLeaf) &&
+                          tails.empty() && ordinary.empty();
   tracked_.core = candidates;
   Initialize();
   // Reserve only identities for unknown and zero. This projection never
@@ -1928,21 +1929,35 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (needed[entry[reg]]) inputs |= bit;
       if (needed[entry[reg]] > UINT32_MAX) wide |= bit;
     }
-    // Missing result evidence and non-ABI inputs both require the state
-    // interface. Mirror only live internal uses, never a Phi edge alone.
-    if (state_leaf && (!computation || (inputs & ~convention.inputs))) {
-      auto consume = [&](Id id) {
-        if (id <= zero) return;
-        auto& group = web(id);
-        if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
-      };
-      for (const auto& binding : plan) {
-        if (binding.destination && info[binding.destination].demand == Demand::kDead) continue;
-        consume(binding.left);
-        consume(binding.right);
-        consume(binding.accumulator);
-      }
+  }
+  const bool mirror_leaf = state_leaf && (!computation || (inputs & ~convention.inputs));
+  if (mirror_leaf || mode == JoinMode::kStateRegions) {
+    // Mirror only live internal uses, never an observation or Phi edge alone.
+    auto consume = [&](Id id) {
+      if (id <= zero) return;
+      auto& group = web(id);
+      if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
+    };
+    for (const auto& binding : plan) {
+      if (binding.destination && info[binding.destination].demand == Demand::kDead) continue;
+      consume(binding.left);
+      consume(binding.right);
+      consume(binding.accumulator);
     }
+    // Calls publish through their own result and reference operands. An
+    // ordinary assignment sharing that Phi must use the same storage.
+    auto exclude_call = [&](Id id) {
+      auto& group = web(id);
+      if (group.storage == Storage::kMirrored) group.storage = Storage::kState;
+    };
+    for (const auto& call : ordinary) {
+      const auto& binding = plan[call.site];
+      if (binding.call_result_bits) exclude_call(binding.destination);
+    }
+    for (const auto& output : results) exclude_call(output.definition);
+    // Read-only arguments can reach a later use without being replaced.
+    // Keep observable argument webs in state, leaving private ones intact.
+    for (const auto& argument : arguments) exclude_call(argument.definition);
   }
   // Unknown internal values and zero have no register-specific initializer.
   web(unknown).storage = web(zero).storage = Storage::kState;
@@ -1982,7 +1997,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (!group.name || definition_bits(group.name - 1) < definition_bits(i))
       group.name = static_cast<Id>(i + 1);
   }
-  if (state_leaf && (!computation || (inputs & ~convention.inputs))) {
+  if (mirror_leaf) {
     for (auto regs = candidates; regs; regs &= regs - 1) {
       const auto id = entry[std::countr_zero(regs)];
       if (!id) continue;
@@ -2538,12 +2553,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       pure = false;
       continue;
     }
-    if (register_only && flow.calls.empty()) {
-      for (unsigned j = 0; j < inputs->count; ++j) {
-        const auto reg = inputs->inputs[j];
-        if (reg >= roles.size) return {};
-        consumed |= std::uint32_t{1} << reg;
-      }
+    for (unsigned j = 0; j < inputs->count; ++j) {
+      const auto reg = inputs->inputs[j];
+      if (reg >= roles.size) return {};
+      consumed |= std::uint32_t{1} << reg;
     }
     pure &= op.dst == convention.result;
     const auto bit = std::uint32_t{1} << op.dst;
@@ -2585,11 +2598,12 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   // potentially dead repeated definitions need SSA. Calls keep their barriers.
   const bool state_leaf = register_only && returns && !multi && !pure && flow.calls.empty();
   const auto mode = multi ? JoinMode::kComputation :
-                    state_leaf ? JoinMode::kStateLeaf : JoinMode::kBindings;
+                    state_leaf ? JoinMode::kStateLeaf :
+                    pure ? JoinMode::kBindings : JoinMode::kStateRegions;
   const auto candidates = multi ? written | tail_outputs |
                                       (std::uint32_t{1} << convention.result)
-                                : state_leaf ? repeated | (written & consumed)
-                                : trace_tails ? written : repeated | (written & replaced);
+                                : trace_tails ? written
+                                : repeated | (written & (replaced | (pure ? 0u : consumed)));
   if (candidates)
     plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
                                    roles, std::nullopt)
@@ -2686,7 +2700,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   std::uint32_t overwritten = 0, read = 0, repeated = 0, demanded = 0, wide = 0;
   // Every effect boundary observes the complete register file. Bind only
   // inside the proven scalar run, starting at its first private definition.
-  std::size_t end = graph.size() - 1, first_local = end;
+  std::size_t end = graph.size() - 1, first_local = end, first_visible_use = end;
   bool has_constant = false;
   const Operation* result_op = nullptr;
   // A private version can connect two output registers even when the
@@ -2695,6 +2709,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   bool register_only = true, connected_outputs = false;
   unsigned return_width = 0;
   auto bind_run = [&](bool pure_result, bool state_locals = false) {
+    if (state_locals && first_visible_use < end) {
+      if (plan.empty()) plan.resize(graph.size());
+      first_local = std::min(first_local, first_visible_use);
+    }
     const bool fold_result = pure_result && !demanded;
     ir::KnownBits partial;
     if (first_local == end) {
@@ -2774,8 +2792,11 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     if (!inputs) {
       if (Branch(op.op) || op.op == Op::kReturn) return {};
       register_only = false;
-      bind_run(false);
-      first_local = next_live = end = i;
+      // A later run has its own definition table. No local can cross this
+      // observation point, including the exceptional path of a faulting load.
+      bind_run(false, true);
+      first_visible_use = first_local = next_live = end = i;
+      connected_outputs = false;
       overwritten = read = repeated = demanded = wide = cross_reads = 0;
       pure = false;
       continue;
@@ -2796,7 +2817,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
             op, *graph[next_live].operation, roles, plan[next_live].inline_next);
       connected_outputs |= (cross_reads & bit) != 0;
     } else {
-      connected_outputs |= (read & bit) != 0;
+      if (read & bit) {
+        connected_outputs = true;
+        first_visible_use = i;
+      }
       if (op.dst == convention.result) return_width = op.bits;
     }
     next_live = i;
@@ -2856,7 +2880,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     if (plan.empty()) plan.resize(graph.size());
     first_local = 0;
   }
-  bind_run(pure && result_bits, connected_leaf && !result.extra_outputs);
+  bind_run(pure && result_bits, !pure && !result.extra_outputs);
   // Preserve explicit pass-through evidence without inferring a return
   // value from a bare RET or from a discarded computation.
   if (pure && !result_bits && identity_result && convention.result < roles.size) {
