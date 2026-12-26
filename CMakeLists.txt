@@ -2093,9 +2093,11 @@ if(BUILD_TESTING)
   if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE)
     # The C++ driver passes workspace-relative paths, including under WSL.
     set(script_compiler "${ABCD_ES2ABC}")
+    set(script_disassembler "${ABCD_SDK_DISASM}")
     if(ABCD_ES2ABC STREQUAL "${CMAKE_CURRENT_BINARY_DIR}/test-tools/es2abc" AND
         EXISTS "${_win_compiler}")
       set(script_compiler "${_win_compiler}")
+      set(script_disassembler "${_win_loader}/../../../toolchains/ark_disasm.exe")
     endif()
     if(EXISTS "${script_compiler}")
       add_executable(script_runtime_test tests/integration/script_runtime_test.cc)
@@ -2107,6 +2109,15 @@ if(BUILD_TESTING)
       add_test(NAME script_entry_receiver_source_test COMMAND script_runtime_test receiver
         $<TARGET_FILE:abc_structure> "${ABCD_NODE_EXECUTABLE}"
         "${CMAKE_CURRENT_BINARY_DIR}/script-entry-receiver" "${script_compiler}")
+      if(EXISTS "${script_disassembler}")
+        add_executable(private_record_prefix_test tests/integration/private_record_prefix_test.cc)
+        target_link_libraries(private_record_prefix_test PRIVATE cli_test_fixture abcd_json ZLIB::ZLIB)
+        add_dependencies(private_record_prefix_test abc_structure environment_cleanup_test)
+        add_test(NAME private_record_prefix_source_test COMMAND private_record_prefix_test
+          $<TARGET_FILE:abc_structure> $<TARGET_FILE:environment_cleanup_test>
+          "${CMAKE_CURRENT_BINARY_DIR}/private-record-prefix"
+          "${script_compiler}" "${ABCD_NODE_EXECUTABLE}" "${script_disassembler}")
+      endif()
     endif()
   endif()
   if(ABCD_BUILD_TOOLS AND Python3_Interpreter_FOUND AND
@@ -2201,11 +2212,6 @@ if(BUILD_TESTING)
         "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}/dynamic-generator-members")
     endif()
-    add_test(NAME private_record_prefix_source_test COMMAND ${Python3_EXECUTABLE}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/private_record_prefix.py"
-      $<TARGET_FILE:abc_structure>
-      $<TARGET_FILE:environment_cleanup_test>
-      "${CMAKE_CURRENT_BINARY_DIR}/private-record-prefix")
     add_test(NAME class_initializer_independent_owners_source_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_initializer_composition.py"
       $<TARGET_FILE:abc_structure>
