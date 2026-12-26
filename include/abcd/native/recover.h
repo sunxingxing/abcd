@@ -408,11 +408,17 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   // Every register and memory write remains observable at a region exit.
   if (!effects.entry_region && !effects.cleanup) {
     layout.address_calls = calls;
+    const bool linear = layout.points.empty() && flow.calls.empty();
+    if (linear)
+      layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar, &layout);
     // A single plain transfer can name its arguments without becoming a
-    // pure scalar call. External writes still require caller alias proofs.
-    if (flow.instructions == 2 && flow.graph.size() >= 2 && flow.graph[0].operation &&
-        flow.graph[1].operation && flow.graph[1].operation->PlainReturn() &&
-        flow.graph[1].operation->left == target.roles.link) {
+    // pure scalar call. A reader can also have a proven private suffix.
+    const auto transform = layout.scalars.read_transform_bits;
+    const auto terminal = transform ? flow.graph.size() - 1 : std::size_t{1};
+    if ((transform || flow.instructions == 2) && terminal < flow.graph.size() &&
+        flow.graph[0].operation && flow.graph[terminal].operation &&
+        flow.graph[terminal].operation->PlainReturn() &&
+        flow.graph[terminal].operation->left == target.roles.link) {
       const auto& op = *flow.graph[0].operation;
       const auto& access = op.memory;
       const bool load = op.op == Op::kLoad && op.dst == Policy::scalar.result;
@@ -466,9 +472,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       } else {
         layout.scalars.interface_facts = call.scalar;
       }
-    } else if (layout.points.empty() && flow.calls.empty())
-      layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar, &layout);
-    else {
+    } else if (!linear) {
       // Local bindings can survive even when the whole function cannot
       // publish a scalar interface. Always seal on the execution graph.
       layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar,
@@ -500,7 +504,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       const auto* tail = op.op == Op::kTailCall ? &calls.front() : nullptr;
       if (layout.load_result) {
         source->load_result = layout.load_result;
-        source->load_bits = tail ? tail->load_bits : op.bits;
+        source->load_bits = tail ? tail->load_bits :
+                            layout.scalars.read_transform_bits ? layout.scalars.read_transform_bits : op.bits;
       } else {
         source->store_bits = tail ? tail->store_bits : op.memory.bits;
         if (!tail) source->store_displacement = op.AccessDisplacement();

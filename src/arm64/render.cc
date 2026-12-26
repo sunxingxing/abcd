@@ -1415,12 +1415,18 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   call += tagged ? ", true)" : ", false)";
   auto assign = [&](unsigned id, string value) {
     if (op.GeneralData() && id == kRegisters.zero) return value + ";";
+    if (plan.load_result && plan.scalars.read_transform_bits && (!binding || !binding->local))
+      return value + ";";  // Retain the access when only its effect is live.
     if (access.sign)
       value = Transfer(op.bits, {0, 0, access.bits}, true, std::move(value));
     if (op.bits == 32 && (!access.sign || access.bits == 32))
       value = "u32(" + value + ")";
     if (!op.GeneralData()) return WriteVector(op.data_view, id, value);
-    if (plan.load_result) return "return " + value + ";";
+    if (plan.load_result) {
+      if (!plan.scalars.read_transform_bits) return "return " + value + ";";
+      return string(op.bits == 32 ? "const u32 " : "const u64 ") +
+             LocalName(function, site + 1) + " = " + value + ";";
+    }
     if (!plan.scalars.bindings.empty() && plan.scalars.bindings[site].write_state) {
       const auto& binding = plan.scalars.bindings[site];
       const auto name = LocalName(function, binding.destination ? binding.destination : site + 1, slot);
@@ -1824,7 +1830,8 @@ native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
   const auto& layout = plan.points;
-  if (plan.load_result || plan.store_operand) {
+  const bool transformed_read = plan.load_result && plan.scalars.read_transform_bits;
+  if ((plan.load_result && !transformed_read) || plan.store_operand) {
     const auto& op = *graph.front().operation;
     if (op.op == Op::kTailCall) {
       const auto& call = plan.address_calls.front();
@@ -1856,9 +1863,10 @@ native::Result Render(const native::StructuredFunction& function) {
       if (plan.scalars.Elided(i, *graph[i].operation)) continue;
       auto value = Assignment(*graph[i].operation, function, i, inputs, &prefix, true);
       if (value.empty() || !prefix.text.empty()) return string{};
-      if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].initialize &&
-          !plan.scalars.bindings[i].inline_next) {
-        declare_value(plan.scalars.bindings[i].destination, indent);
+      const auto* binding = plan.scalars.bindings.empty() ? nullptr : &plan.scalars.bindings[i];
+      if (binding && !binding->inline_next &&
+          (binding->initialize || (transformed_read && binding->local))) {
+        declare_value(binding->destination ? binding->destination : i + 1, indent);
         body += value + ";\n";
       } else {
         prefix.text = std::move(value);
@@ -1867,6 +1875,17 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     return std::move(prefix.text);
   };
+  if (transformed_read) {
+    // Materialize the load exactly once, including when later operations
+    // read it twice. Only the adapter commits the final register value.
+    const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
+    body = "  " + MemoryStatement(*graph.front().operation, order, 0, nullptr, function, use, 0) + "\n";
+    auto result = expression(1, graph.size() - 1, 2);
+    if (result.empty())
+      return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
+    body += "  return " + result + ";\n";
+    return Source{std::move(body), count};
+  }
   if (const auto predicates = selection.predicate_count) {
     const auto join = selection.join;
     const auto terminal = graph.size() - 1;

@@ -93,7 +93,7 @@ setup:
 .ifdef forwarded_index
   mov w4,#-2
   mov x9,#-4
-  stur x9,[x3,#-8]
+  stur x9,[x3,#forwarded_index]
 .endif
 .ifdef unsigned_index
   movk x1,#1,lsl #32
@@ -1328,23 +1328,44 @@ int main() {
   CompareHost(host, compiler, source);
 }
 
-void CompareForwardedRead(bool indexed, const char* cli, const char* compiler, const string& state) {
+struct ForwardedReadCase {
+  bool indexed;
+  unsigned load_bits, result_bits;
+  string operations;
+  std::uint64_t expected;
+};
+
+void CompareForwardedRead(const ForwardedReadCase& test, const char* cli, const char* compiler,
+                          const string& state) {
+  const bool indexed = test.indexed;
+  const bool word = test.load_bits == 32;
+  const string address = !indexed ? "[x3]" : word ? "[x3,w4,sxtw #2]" : "[x3,w4,sxtw #3]";
+  const string load = (word ? "ldr w0," : "ldr x0,") + address;
+  // W4 holds -2. Seed the same data at the scaled address for either access width.
   std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ first_word, -2\n.equ address_case, 1\n"
-                           << (indexed ? ".equ forwarded_index, 1\n" : "") << start
+                           << (!indexed ? "" : word ? ".equ forwarded_index, -8\n" :
+                                                     ".equ forwarded_index, -16\n") << start
                            << Function("outer", "str x30,[sp,#-16]!\nbl wrapper\nldr x30,[sp],#16\nret")
                            << Function("wrapper", "b leaf")
-                           << Function("leaf", indexed ? "ldr w0,[x3,w4,sxtw #2]\nret" : "ldr x0,[x3]\nret");
+                           << Function("leaf", load + "\n" + test.operations + "ret");
   const auto entries = ExportGuest(cli);
   Require(entries.size() == 3 && entries[0].at("symbol") == "outer" &&
           entries[1].at("symbol") == "wrapper" && entries[2].at("symbol") == "leaf", entries.dump());
   auto source = [&](unsigned i) { return Read(fs::path("out") / entries[i].at("source").get<string>()); };
   const auto outer = source(0), wrapper = source(1), leaf = source(2);
-  const string type = indexed ? "u32 " : "u64 ";
+  const string type = test.result_bits == 32 ? "u32 " : "u64 ";
   const string parameter = indexed ? ", const std::int32_t index4" : "";
   const string argument = indexed ? ", std::int32_t(s.x4)" : "";
   const string signature = "(RegisterState& s, const u64 address3" + parameter + ") {";
   const string forward = indexed ? "return read_2(s, address3, index4);" : "return read_2(s, address3);";
-  Require(leaf.find(type + "read_2" + signature) != string::npos, leaf);
+  const string prototype = indexed ? "(RegisterState&, u64, std::int32_t);" : "(RegisterState&, u64);";
+  Require(outer.find(type + "read_1" + prototype) != string::npos, outer);
+  Require(wrapper.find(type + "read_2" + prototype) != string::npos, wrapper);
+  const auto access = leaf.find("s.load_le<" + std::to_string(test.load_bits) + ">(");
+  const auto commit = leaf.find("s.x0 = read_2(s, s.x3" + argument + ");");
+  Require(leaf.find(type + "read_2" + signature) < access && access < commit &&
+          commit != string::npos && leaf.find("s.load_le<") == leaf.rfind("s.load_le<") &&
+          leaf.find("s.x0 = ") == commit && leaf.rfind("s.x0 = ") == commit, leaf);
   Require(wrapper.find(type + "read_1" + signature) < wrapper.find(forward) &&
           wrapper.find(forward) != string::npos && wrapper.find("s.x30 = ") == string::npos &&
           wrapper.find("s.x0 = read_1(s, s.x3" + argument + ");") != string::npos, wrapper);
@@ -1360,7 +1381,9 @@ int main() {
   s.write<64, false>(112, ~1ull, false, true);
   s.write<64, false>(120, ~2ull, false, true);
 )";
-  if (indexed) host << "  s.x4 = 0xfffffffeu; s.write<64, false>(104, ~3ull, false, true);\n";
+  if (indexed)
+    host << "  s.x4 = 0xfffffffeu; s.write<64, false>(" << (word ? 104 : 96)
+         << ", ~3ull, false, true);\n";
   host << R"(
   const auto initial = s;
   auto saved = s.memory;
@@ -1379,7 +1402,7 @@ int main() {
           failed.memory != (site ? saved : initial.memory) || failed.sp != (site ? 80 : 96) ||
           failed.x30 != (site ? link : initial.x30) || failed.x1 != initial.x1 ||
           failed.x2 != initial.x2 || failed.x3 != initial.x3 || failed.x4 != initial.x4 ||
-          failed.x0 != (site == 2 ? )" << (indexed ? "0xfffffffcu" : "~1ull") << R"( : initial.x0))
+          failed.x0 != (site == 2 ? )" << test.expected << R"(ull : initial.x0))
         return 2;
     }
   }
@@ -1388,7 +1411,7 @@ int main() {
       s.x3 != initial.x3 || s.x4 != initial.x4 || s.x30 != initial.x30) return 3;
 )";
   const auto bytes = CompareHost(host, compiler, outer + wrapper + leaf);
-  const std::array<std::uint64_t, 6> regs{indexed ? 0xfffffffcu : ~1ull, 1, 0, 19, 29, 0x400004};
+  const std::array<std::uint64_t, 6> regs{test.expected, 1, 0, 19, 29, 0x400004};
   Require(std::memcmp(bytes.data(), regs.data(), sizeof(regs)) == 0, outer);
 }
 
@@ -2040,9 +2063,20 @@ int main(int argc, char** argv) try {
   }
   std::size_t read_count = 0;
   if (!leaves_only) {
-    for (bool indexed : {false, true}) {
+    const ForwardedReadCase forwarded_reads[] = {
+        {false, 64, 64, "", ~1ull},
+        {true, 32, 32, "", 0xfffffffcu},
+        // W arithmetic wraps before widening. X arithmetic can carry past bit 31.
+        {false, 32, 64, "add w0,w0,#1\nadd x0,x0,#2\n", 0x100000001ull},
+        {true, 32, 64, "add w0,w0,#5\nsub x0,x0,#2\n", ~0ull},
+        {false, 64, 32, "sub x0,x0,#1\nadd w0,w0,#5\n", 2},
+        {true, 64, 32, "sub x0,x0,#1\nsub w0,w0,#1\n", 0xfffffffau},
+        // Cancellation cannot eliminate a faulting read.
+        {false, 64, 64, "eor x0,x0,x0\n", 0},
+    };
+    for (const auto& test : forwarded_reads) {
       cli_fixture::Workspace workspace;
-      CompareForwardedRead(indexed, cli.c_str(), argv[2], state);
+      CompareForwardedRead(test, cli.c_str(), argv[2], state);
       ++read_count;
     }
     if (forwarded_only) {

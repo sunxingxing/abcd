@@ -131,6 +131,9 @@ struct ScalarPlan {
   bool Elided(std::size_t site, const Operation& op) const {
     return op.op == Op::kNop || (!bindings.empty() && bindings[site].dead);
   }
+  // A straight-line result derived solely from the first load. The
+  // address proof is separate and the load remains observable.
+  std::uint8_t read_transform_bits = 0;
   artifact::ScalarInterface interface_facts{};
   // A helper with extra writes cannot replace a call via interface_facts.
   artifact::ScalarInterface computation{};

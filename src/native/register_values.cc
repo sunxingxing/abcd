@@ -2985,6 +2985,12 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       // A load consumes the old address before defining its result.
       if (memory.load) {
         const auto dst = std::uint32_t{1} << op.dst;
+        // Here pure still describes only the suffix. Its only possible
+        // live input is the loaded result, and every observable register
+        // write must target that register. A normalized constant suffix
+        // needs no input, but cannot remove the faulting read.
+        if (i == 0 && pure && op.dst == convention.result && !(read & ~dst))
+          result.read_transform_bits = static_cast<std::uint8_t>(return_width);
         if (read & dst) first_visible_use = i;
         read &= ~dst;
       }
