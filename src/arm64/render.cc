@@ -1719,8 +1719,12 @@ ScalarSyntax MemoryFunction(std::size_t id, artifact::MemoryParameters inputs,
     const string type = bits == 8 ? "std::uint8_t" : bits == 16 ? "std::uint16_t" :
                         bits == 32 ? "u32" : "u64";
     parameters += ", const " + type + " input" + to_string(slot);
-    const auto value = operand(slot, 64, bits < 64);
-    arguments += ", " + (bits == 64 ? value : type + "(" + value + ")");
+    if (forward) {
+      arguments += ", input" + to_string(slot);
+    } else {
+      const auto value = operand(slot, 64, bits < 64);
+      arguments += ", " + (bits == 64 ? value : type + "(" + value + ")");
+    }
   }
   const auto result_type = writer ? "void " : load_bits == 32 ? "u32 " : "u64 ";
   return {result_type + name + "(" + parameters + ")", name + "(" + arguments + ")"};
@@ -1819,27 +1823,18 @@ native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
   const auto& layout = plan.points;
-  if (plan.load_result && graph.front().operation->op == Op::kTailCall) {
-    const auto& call = plan.address_calls.front();
-    const auto syntax = MemoryFunction(graph.front().target, plan.memory_parameters,
-                                       MemorySyntax::kForward, {{}, 0, call.load_bits});
-    Source source{"  " + syntax.declaration + ";\n  return " + syntax.expression + ";\n", count};
-    source.load_result = plan.load_result;
-    source.load_bits = call.load_bits;
-    return source;
-  }
   if (plan.load_result || plan.store_operand) {
     const auto& op = *graph.front().operation;
-    const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
-    Source source{"  " + MemoryStatement(op, order, 0, nullptr, function, use, 0) + "\n", count};
-    source.load_result = plan.load_result;
-    if (plan.load_result) source.load_bits = op.bits;
-    if (plan.store_operand) {
-      source.store_bits = op.memory.bits;
-      source.store_displacement = op.AccessDisplacement();
-      if (op.dst != kRegisters.zero) source.store_input = op.dst;
+    if (op.op == Op::kTailCall) {
+      const auto& call = plan.address_calls.front();
+      const auto syntax = MemoryFunction(graph.front().target, plan.memory_parameters,
+                                         MemorySyntax::kForward,
+                                         {call.store_input, call.store_bits, call.load_bits});
+      return Source{"  " + syntax.declaration + ";\n  " + (plan.load_result ? "return " : "") +
+                    syntax.expression + ";\n", count};
     }
-    return source;
+    const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
+    return Source{"  " + MemoryStatement(op, order, 0, nullptr, function, use, 0) + "\n", count};
   }
   if (const auto value = plan.scalars.constant_result) {
     const auto& scalar = plan.scalars.interface_facts;

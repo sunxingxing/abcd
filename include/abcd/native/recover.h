@@ -59,6 +59,10 @@ struct Flow : FlowStorage<std::vector<Point>> {
   // Only for sealed control flow. Resolving symbolic callees preserves
   // register reads and call clobbers. No edge changes are legal afterwards.
   std::optional<RegisterFacts> sealed_reads;
+  bool BareDirectTail() const {
+    return instructions == 1 && !graph.empty() && graph.front().operation &&
+           graph.front().operation->op == Op::kTailCall && graph.front().operation->PlainDirectCall();
+  }
 };
 // Requires sealed leader identities and a validated control projection.
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
@@ -323,10 +327,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       // offset is usable only when all incoming definitions agree.
       const auto origin = reads.At(i, Purpose::kFrameArgument,
                                    std::countr_zero(writer->inputs.writes));
-      if (!origin || writer->index_width || effects.cleanup)
+      if (!origin || !writer->store_displacement || writer->index_width || effects.cleanup)
         return std::string_view{"unproven_callee"};
       const auto begin = ir::MemoryRange::Shift(std::bit_cast<std::int64_t>(*origin),
-                                                writer->store_displacement);
+                                                *writer->store_displacement);
       const auto end = begin ? ir::MemoryRange::Shift(*begin, writer->store_bits / 8) : std::nullopt;
       if (!end) return std::string_view{"unproven_callee"};
       const auto failure = Policy::Transfer(op, target.roles, state, &effects.private_writes,
@@ -441,17 +445,18 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       std::ranges::sort(layout.scalar_calls, {}, &ScalarCall::site);
     // A bare local jump forwards the entire proven interface. A relocation
     // guard or register-target computation still requires architectural state.
-    const auto& point = flow.graph.front();
-    const bool bare_tail = flow.instructions == 1 && point.operation->op == Op::kTailCall &&
-                           point.operation->PlainDirectCall();
+    const bool bare_tail = flow.BareDirectTail();
     if (bare_tail && layout.scalar_calls.empty() && calls.size() == 1 &&
-        calls.front().site == 0 && calls.front().load_result &&
+        calls.front().site == 0 && calls.front().observed && !calls.front().frame_store &&
         calls.front().ValidSignature(target.roles, Policy::scalar) &&
-        calls.front().retained == calls.front().inputs.reads) {
-      // No local transfer precedes this edge. Both base and index arrive
-      // unchanged, and the read can still fault before result publication.
-      layout.load_result = calls.front().load_result;
-      layout.memory_parameters = calls.front().Parameters();
+        calls.front().retained == calls.front().inputs.Registers() &&
+        (calls.front().load_result || calls.front().index_width || calls.front().store_displacement)) {
+      // A bare tail preserves all operands. An unencoded store offset cannot
+      // become a zero-offset proof when this wrapper is published again.
+      const auto& call = calls.front();
+      layout.load_result = call.load_result;
+      if (call.store_bits) layout.store_operand = call.store_input.value_or(target.roles.zero);
+      layout.memory_parameters = call.Parameters();
     } else if (bare_tail && !layout.scalar_calls.empty() &&
                layout.scalar_calls.front().site == 0) {
       const auto& call = layout.scalar_calls.front();
@@ -490,6 +495,19 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     source->frame_slots = std::move(layout.frame.slots);
     source->addresses = layout.addresses;
     source->memory_parameters = layout.memory_parameters;
+    if (layout.load_result || layout.store_operand) {
+      const auto& op = *flow.graph.front().operation;
+      const auto* tail = op.op == Op::kTailCall ? &calls.front() : nullptr;
+      if (layout.load_result) {
+        source->load_result = layout.load_result;
+        source->load_bits = tail ? tail->load_bits : op.bits;
+      } else {
+        source->store_bits = tail ? tail->store_bits : op.memory.bits;
+        if (!tail) source->store_displacement = op.AccessDisplacement();
+        else if (tail->store_displacement) source->store_displacement = *tail->store_displacement;
+        if (*layout.store_operand != target.roles.zero) source->store_input = layout.store_operand;
+      }
+    }
     if (copies) {
       // Both lists follow instruction order. A sealed indirect-call solve
       // can precede callee discovery, so apply the actual demand here.
@@ -706,7 +724,9 @@ class CallIndex {
       if (status == Summary::kSingleStore) {
         // Only the named, plain single transfer proven by the layout is
         // eligible. External effects never become private scalar facts.
-        if (!std::has_single_bit(addresses.writes) || addresses.writes > UINT8_MAX ||
+        const auto& params = source.memory_parameters;
+        if (params.base >= 8 || addresses.writes != (1u << params.base) ||
+            addresses.indexed != (params.index_width ? addresses.writes : 0u) ||
             addresses.reads || source.load_result || source.scalar.result_bits ||
             source.extra_outputs || (source.store_input && *source.store_input >= 32) ||
             !std::has_single_bit(source.store_bits) || source.store_bits < 8 ||
@@ -727,13 +747,10 @@ class CallIndex {
         result.payload = (addresses.writes << 8) | ((std::countr_zero(source.store_bits) - 3u) << 24);
         if (source.store_input) result.inputs = static_cast<std::uint16_t>(*source.store_input + 1);
         if (addresses.indexed) {
-          if (addresses.indexed != addresses.writes || source.indexed_accesses.size() != 1)
+          if (params.index >= 32 || (params.index_width != 32 && params.index_width != 64))
             return {Summary::kUnproven};
-          const auto& term = source.indexed_accesses.front().index;
-          if (term.input >= 32 || (term.width != 32 && term.width != 64))
-            return {Summary::kUnproven};
-          result.inputs |= static_cast<std::uint16_t>(((term.input + 1) << 8) |
-                                                     (term.width == 64 ? 0x8000 : 0));
+          result.inputs |= static_cast<std::uint16_t>(((params.index + 1) << 8) |
+                                                     (params.index_width == 64 ? 0x8000 : 0));
           result.payload |= addresses.indexed << 16;
         }
         return result;

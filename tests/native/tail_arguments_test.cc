@@ -919,6 +919,20 @@ struct StoreCase {
   StoreValue value = StoreValue::Input;
 };
 
+void CheckStoreWrapper(const string& source, unsigned index, const string& parameters,
+                       const string& forwarded, const string& arguments) {
+  const string id = std::to_string(index);
+  const string signature = "void write_" + id + "(RegisterState& s, const u64 address3" +
+                           parameters + ") {";
+  const string invoke = "write_" + std::to_string(index + 1) + "(s, address3" + forwarded + ");";
+  const string adapter = "void function_" + id + "(RegisterState& s) {\n  write_" + id +
+                         "(s, s.x3" + arguments + ");";
+  const auto call = source.find(invoke);
+  Require(source.find(signature) < call && call < source.find(adapter) &&
+          source.find(adapter) != string::npos && call == source.rfind(invoke) &&
+          source.find("return") == string::npos && source.find("s.x30 = ") == string::npos, source);
+}
+
 void CompareStore(const StoreCase& test, bool tail, const char* cli, const char* compiler,
                   const string& state) {
   const bool computed = tail && test.value == StoreValue::Input && !test.index_bits;
@@ -959,19 +973,22 @@ void CompareStore(const StoreCase& test, bool tail, const char* cli, const char*
   string outer;
   if (tail) {
     outer = Read(fs::path("out") / entries.at(0).at("source").get<string>());
-    const string data = computed ? (test.bytes == 8 ? ", value1" : ", " + test.type + "(value1)")
-                                 : arguments;
-    const string invoke = helper + "(s, s.x3" + data + ");";
-    const auto call = outer.find(invoke);
-    Require(call != string::npos && call == outer.rfind(invoke) &&
-            outer.find("function_1(s);") == string::npos && outer.find("s.x30 = ") == string::npos,
+    Require(outer.find("function_1(s);") == string::npos && outer.find("s.x30 = ") == string::npos,
             outer);
     if (computed) {
+      const string data = test.bytes == 8 ? ", value1" : ", " + test.type + "(value1)";
+      const string invoke = helper + "(s, s.x3" + data + ");";
+      const auto call = outer.find(invoke);
+      Require(call != string::npos && call == outer.rfind(invoke), outer);
       const string definition = "const u64 value1 = s.x1 + 3ull;";
       const auto init = outer.find(definition);
       const auto publish = outer.find("s.x1 = value1;");
       Require(init < publish && publish < call &&
               outer.find_first_not_of(" \t\n", init + definition.size()) == publish, outer);
+    } else {
+      string forwarded = test.index_bits ? ", index2" : "";
+      if (test.value == StoreValue::Input) forwarded += ", input1";
+      CheckStoreWrapper(outer, 0, parameters, forwarded, arguments);
     }
   }
 
@@ -1357,20 +1374,29 @@ int main() {
   CompareHost(host, compiler, outer + worker);
 }
 
-void CompareStackStoreCall(bool byte, const char* cli, const char* compiler, const string& state) {
+void CompareStackStoreCall(bool byte, bool forwarded, const char* cli, const char* compiler,
+                           const string& state) {
   // The saved link and the worker's destination occupy disjoint halves of the frame.
   std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ store_case, 1\n.equ stack_store, 1\n"
                            << start
                            << Function("outer", "str x30,[sp,#-32]!\nadd x3,sp,#16\nbl worker\n"
                                                 "ldr x30,[sp],#32\nret")
-                           << Function("worker", byte ? "strb w1,[x3,#3]\nret" : "str x1,[x3]\nret");
+                           << (forwarded ? Function("worker", "b leaf") : "")
+                           << Function(forwarded ? "leaf" : "worker",
+                                       byte ? "strb w1,[x3,#3]\nret" : "str x1,[x3]\nret");
   const auto entries = ExportGuest(cli);
-  Require(entries.size() == 2 && entries.at(0).at("symbol") == "outer" &&
+  Require(entries.size() == (forwarded ? 3u : 2u) && entries.at(0).at("symbol") == "outer" &&
           entries.at(1).at("symbol") == "worker", entries.dump());
   const auto outer = Read(fs::path("out") / entries.at(0).at("source").get<string>());
   const auto worker = Read(fs::path("out") / entries.at(1).at("source").get<string>());
   const string type = byte ? "std::uint8_t" : "u64";
   const string data = byte ? "std::uint8_t(s.x1)" : "s.x1";
+  string leaf;
+  if (forwarded) {
+    Require(entries.at(2).at("symbol") == "leaf", entries.dump());
+    leaf = Read(fs::path("out") / entries.at(2).at("source").get<string>());
+    CheckStoreWrapper(worker, 1, ", const " + type + " input1", ", input1", ", " + data);
+  }
   const auto declaration = outer.find("void write_1(RegisterState&, u64, const " + type + " input1);");
   const auto link = outer.find("s.x30 = ");
   const auto base = outer.find("const u64 value2 = s.sp + 16ull;\n  s.x3 = value2;");
@@ -1381,7 +1407,7 @@ void CompareStackStoreCall(bool byte, const char* cli, const char* compiler, con
           call == outer.rfind(invoke) && outer.find("function_1(s);") == string::npos, outer);
 
   std::ofstream host("host.cc");
-  host << state << '\n' << outer << '\n' << worker << R"(
+  host << state << '\n' << outer << '\n' << worker << '\n' << leaf << R"(
 int main() {
   RegisterState s;
   s.x0 = 41; s.x1 = 0x8877665544332211ull; s.x2 = 1; s.x30 = 0x400004;
@@ -1404,7 +1430,7 @@ int main() {
   if (s.accesses != 3 || s.memory != expected || s.sp != 128 ||
       s.x3 != 112 || s.x30 != 0x400004) return 3;
 )";
-  CompareHost(host, compiler, outer + worker);
+  CompareHost(host, compiler, outer + worker + leaf);
 }
 
 std::size_t CompareStores(const char* cli, const char* compiler, const string& state, bool leaves_only) {
@@ -1441,10 +1467,12 @@ std::size_t CompareStores(const char* cli, const char* compiler, const string& s
   const auto leaves = std::size(computed_stores) + std::size(stores);
   if (leaves_only) return leaves;
   for (bool byte : {false, true}) {
-    cli_fixture::Workspace workspace;
-    CompareStackStoreCall(byte, cli, compiler, state);
+    for (bool forwarded : {false, true}) {
+      cli_fixture::Workspace workspace;
+      CompareStackStoreCall(byte, forwarded, cli, compiler, state);
+    }
   }
-  return leaves + std::size(stores) + 2;
+  return leaves + std::size(stores) + 4;
 }
 
 }  // namespace

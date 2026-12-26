@@ -7548,7 +7548,8 @@ void TestCallIndex() {
     constexpr std::uint8_t plain[] = {0x61, 0, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
     constexpr std::uint8_t plus8[] = {0x61, 4, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
     constexpr std::uint8_t minus8[] = {0x61, 0x80, 0x1f, 0xf8, 0xc0, 3, 0x5f, 0xd6};
-    auto stack_call = [&](unsigned offset, Bytes leaf, bool accepted, bool bypass = false) {
+    auto stack_call = [&](unsigned offset, Bytes leaf, bool accepted, bool bypass = false,
+                          bool via_tail = false) {
       auto code = std::to_array(stack_writer);
       code[13] |= static_cast<std::uint8_t>(offset << 2);
       if (bypass) {
@@ -7557,9 +7558,11 @@ void TestCallIndex() {
         code[9] = code[10] = 0;
         code[11] = 0xb4;
       }
-      const Function functions[] = {
+      std::vector<Function> functions{
           {VirtualAddress{0}, Evidence::kDefinedFunction, {}, code, {}},
-          {VirtualAddress{32}, Evidence::kDefinedFunction, {}, leaf, {}}};
+          {VirtualAddress{32}, Evidence::kDefinedFunction, {}, via_tail ? Bytes{jump} : leaf, {}}};
+      if (via_tail)
+        functions.push_back({VirtualAddress{48}, Evidence::kDefinedFunction, {}, leaf, {}});
       for (bool warm : {false, true}) {
         const native::CallIndex index(functions, native::AddressModel::kFixed, target, solve);
         if (warm) CHECK(std::get<Source>(index.Recover(1)).store_bits == 64);
@@ -7594,6 +7597,14 @@ void TestCallIndex() {
     stack_call(7, minus8, false);  // One byte below active SP.
     stack_call(17, plus8, false);  // One byte beyond entry SP.
     stack_call(16, plain, false, true);
+    // The wrapper must preserve the displacement for the caller's frame proof.
+    stack_call(16, plus8, true, false, true);
+    stack_call(8, minus8, true, false, true);
+    stack_call(16, plain, false, true, true);  // One incoming edge bypasses the frame address.
+    stack_call(1, plain, false, false, true);  // One byte overlaps the saved LR.
+    stack_call(17, plus8, false, false, true);  // Ends one byte past entry SP.
+    stack_call(0, plus8, false, false, true);   // Hits saved LR only after displacement.
+    stack_call(7, minus8, false, false, true);  // Starts below SP after displacement.
 
     // Only a direct tail can delegate an unconfined external write. The two BL
     // callers target the leaf and its tail wrapper respectively.
@@ -7610,36 +7621,68 @@ void TestCallIndex() {
       (*code)[5] = (*code)[6] = 0xff;
       (*code)[7] = 0x97;
     }
-    auto check_writer = [&](Bytes code, std::string arguments) {
+    constexpr std::uint8_t back[] = {0xf0, 0xff, 0xff, 0x17};  // B from 64 to 0
+    auto check_writer = [&](Bytes code, std::optional<unsigned> input, std::string arguments,
+                            int displacement = 0, bool indexed_store = false) {
       const Function functions[] = {
           {VirtualAddress{0}, Evidence::kDefinedFunction, {}, jump, {}},
           {VirtualAddress{16}, Evidence::kDefinedFunction, {}, code, {}},
           {VirtualAddress{32}, Evidence::kDefinedFunction, {}, to_leaf, {}},
-          {VirtualAddress{48}, Evidence::kDefinedFunction, {}, to_tail, {}}};
+          {VirtualAddress{48}, Evidence::kDefinedFunction, {}, to_tail, {}},
+          {VirtualAddress{64}, Evidence::kDefinedFunction, {}, back, {}}};
       for (bool warm : {false, true}) {
         const native::CallIndex index(functions, native::AddressModel::kFixed, target, solve);
         auto reject = [&](unsigned site) {
           CHECK(std::get<Failure>(index.Recover(site)).reason == "unproven_callee");
         };
         if (warm) reject(2);  // A failed BL must not poison the leaf for a subsequent B.
-        auto recover_tail = [&] { return std::get<Source>(index.Recover(0)).text; };
-        auto concurrent = std::async(std::launch::async, recover_tail);
-        const auto body = recover_tail();
+        auto recover_tail = [&](unsigned site, unsigned target_id) {
+          const auto source = std::get<Source>(index.Recover(site));
+          CHECK(source.store_bits == 64 && source.store_input == input);
+          CHECK(source.store_displacement == displacement && !source.load_result);
+          CHECK(!source.scalar.result_bits && !source.computation.result_bits && !source.extra_outputs);
+          CHECK(!source.addresses.Registers() && !source.addresses.indexed);
+          CHECK(source.address_fields.empty() && source.indexed_accesses.empty());
+          const auto& facts = source.forwarded_addresses;
+          CHECK(!facts.reads && facts.writes == x3 && facts.indexed == (indexed_store ? x3 : 0u));
+          const auto name = "write_" + std::to_string(target_id);
+          const auto prototype = source.text.find("void " + name + "(RegisterState&, u64");
+          const auto invoke = source.text.find(name + "(s, address3" + arguments + ");");
+          CHECK(prototype < invoke && invoke != std::string::npos);
+          return source.text;
+        };
+        auto concurrent = std::async(std::launch::async, recover_tail, 0, 1);
+        const auto body = recover_tail(0, 1);
         CHECK(concurrent.get() == body);
-        const auto prototype = body.find("void write_1(RegisterState&, u64");
-        const auto invocation = body.find("write_1(s, s.x3" + arguments + ");");
-        CHECK(prototype < invocation && invocation != std::string::npos);
-        CHECK(body.find("return;", invocation) != std::string::npos);
         reject(2);
         reject(3);
         CHECK(std::get<Source>(index.Recover(1)).store_bits == 64);
-        CHECK(recover_tail() == body);
+        CHECK(recover_tail(0, 1) == body);
+        recover_tail(4, 0);
       }
     };
-    check_writer(store, ", s.x0");
-    check_writer(shared_base, "");        // STR X3,[X3]
-    check_writer(shared_index, ", s.x1");  // STR X1,[X3,X1]
-    check_writer(store_zero, "");         // STR XZR,[X3]
+    check_writer(store, 0, ", input0");
+    check_writer(plus8, 1, ", input1", 8);
+    check_writer(minus8, 1, ", input1", -8);
+    check_writer(shared_base, 3, "");                  // STR X3,[X3]
+    check_writer(shared_index, 1, ", index1", 0, true);  // STR X1,[X3,X1]
+    check_writer(store_zero, std::nullopt, "");         // STR XZR,[X3]
+
+    // An argument adjustment still permits a stateful tail invocation,
+    // but the wrapper is no longer an unchanged single-store helper.
+    constexpr std::uint8_t change_base[] = {0x63, 0x20, 0, 0x91, 3, 0, 0, 0x14};
+    constexpr std::uint8_t change_data[] = {0, 4, 0, 0x91, 3, 0, 0, 0x14};
+    for (auto code : {Bytes{change_base}, Bytes{change_data}}) {
+      const Function functions[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, code, {}},
+          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, store, {}}};
+      const native::CallIndex index(functions, native::AddressModel::kFixed, target, solve);
+      for (unsigned run = 0; run < 2; ++run) {
+        const auto wrapper = std::get<Source>(index.Recover(0));
+        CHECK(!wrapper.store_bits && !wrapper.store_input);
+        CHECK(wrapper.text.find("write_1(s, ") != std::string::npos);
+      }
+    }
 
     // A pair, writeback, or additional barrier exceeds the single-store contract.
     constexpr std::uint8_t pair_store[] = {0x61, 8, 0, 0xa9, 0xc0, 3, 0x5f, 0xd6};
