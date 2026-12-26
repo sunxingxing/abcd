@@ -127,7 +127,7 @@ struct ScalarPlan {
   // Multi-block results can be read by predicates or returned on several paths.
   unsigned result_storage_bits = 0;
   // Half-open arms [predicate_count, fallthrough_end) and [target, join).
-  // An empty taken arm supplies the proven incoming result argument.
+  // An empty arm supplies the proven incoming result argument.
   struct Selection {
     std::uint32_t predicate_count = 0;
     std::uint32_t fallthrough_end = 0;
@@ -139,6 +139,7 @@ struct ScalarPlan {
     // The physical join can precede the first live use.
     std::uint32_t phi_use = 0;
     std::uint8_t phi_bits = 0, entry_bits = 0;
+    bool fallthrough_entry = false;
     bool left = false, right = false;
     // A branch-private definition must remain under its original guard.
     bool scoped = false;

@@ -3366,6 +3366,42 @@ void TestConditionalScalarResult() {
     merged[4].left = merged[4].right = narrow;
     native::PlanLocalDeclarations(mixed, p, arm64::kRegisters);
     CHECK(mixed.scalars.selection.predicate_count == 0);
+
+    // A NOP at the physical join leaves no live consumer before RET.
+    p[3].operation->bits = bits;
+    p[4].operation.emplace(Op::kNop, 64);
+    const auto empty_suffix = plan();
+    const auto& terminal = empty_suffix.scalars.selection;
+    CHECK(terminal.predicate_count == 1 && terminal.join == 4 && !terminal.phi);
+
+    auto stale = empty_suffix;
+    stale.scalars.bindings.resize(p.size());
+    stale.scalars.bindings[4].left = 2;
+    native::PlanLocalDeclarations(stale, p, arm64::kRegisters);
+    CHECK(!stale.scalars.selection.predicate_count);
+
+    auto effect = empty_suffix;
+    p[4].operation.emplace(Op::kStore, bits, 0, 2);
+    native::PlanLocalDeclarations(effect, p, arm64::kRegisters);
+    CHECK(!effect.scalars.selection.predicate_count);
+    p[4].operation.emplace(Op::kNop, 64);
+
+    // An empty taken arm forwards the entire entry X0 past the join.
+    p[3].operation.emplace(Op::kNop, 64);
+    auto passthrough = plan();
+    const auto& selected = passthrough.scalars.selection;
+    CHECK(selected.predicate_count == 1 && selected.join == 4 && !selected.phi);
+    CHECK(passthrough.scalars.interface_facts.result_bits == 64);
+    passthrough.scalars.interface_facts.wide_inputs &= ~1u;
+    native::PlanLocalDeclarations(passthrough, p, arm64::kRegisters);
+    CHECK(!selected.predicate_count);
+
+    // A second block inside the otherwise transparent suffix is a boundary.
+    flow.leaders = 5;
+    p.insert(p.begin() + 5, native::Point{});
+    p[5].leader = 4;
+    p[5].operation.emplace(Op::kNop, 64);
+    CHECK(!plan().scalars.selection.predicate_count);
   }
 
   // CBZ skips the only update. Even when ADD reads X2 instead of X0,

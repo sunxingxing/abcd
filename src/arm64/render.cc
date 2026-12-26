@@ -1737,7 +1737,7 @@ native::Result Render(const native::StructuredFunction& function) {
     AppendPredicate(body, function, leaf, true);
     if (wrap) body += ')';
     if (selection.scoped) body += predicates == 1 ? " {\n" : ") {\n";
-    const auto taken = selection.target == join
+    const auto taken = selection.entry_bits && !selection.fallthrough_entry
                            ? ScalarRead(plan.scalars, scalar.result_register, selection.entry_bits)
                            : expression(selection.target, join, 4);
     if (taken.empty()) return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
@@ -1747,7 +1747,9 @@ native::Result Render(const native::StructuredFunction& function) {
       else
         body += "    return " + taken + ";\n  }\n";
     }
-    const auto fallthrough = expression(predicates, selection.fallthrough_end, selection.phi ? 4 : 2);
+    const auto fallthrough = selection.fallthrough_entry
+                                 ? ScalarRead(plan.scalars, scalar.result_register, selection.entry_bits)
+                                 : expression(predicates, selection.fallthrough_end, selection.phi ? 4 : 2);
     if (fallthrough.empty()) return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
     if (!selection.scoped)
       body += " ? " + taken + " : " + fallthrough + ";\n";
@@ -1755,7 +1757,7 @@ native::Result Render(const native::StructuredFunction& function) {
       body += "    value" + to_string(selection.phi) + " = " + fallthrough + ";\n  }\n";
     else
       body += "  return " + fallthrough + ";\n";
-    if (join < terminal) {
+    if (selection.phi) {
       const auto result = expression(join, terminal, 2);
       if (result.empty())
         return Failure{graph[join].Word(join) * 4, "missing_scalar_expression", artifact::Stage::kRender};
