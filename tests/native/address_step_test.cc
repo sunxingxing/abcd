@@ -63,6 +63,13 @@ std::vector<Example> Examples() {
       {"tail_signed", "add x3,x0,w1,sxtw #4\nb word_leaf",
        {{4, 3, 0, 0, signed_word, true, false, false}}, {{0, "word_leaf", 0}}},
       {"word_leaf", "ldr w0,[x3,#4]\nret", {}, {}},
+      // Different interpretations of one byte must coexist in the caller
+      // without modifying either leaf, even when recovered in reverse order.
+      {"byte_choices", "cbz x2,1f\nmov x3,x0\nb signed_byte\n1: mov x3,x0\nb unsigned_byte",
+       {{8, 3, 0, 0, {}, true, false, false}, {16, 3, 0, 0, {}, true, false, false}},
+       {{0, "signed_byte", 0}, {1, "unsigned_byte", 0}}},
+      {"signed_byte", "ldrsb w0,[x3,#4]\nret", {}, {}},
+      {"unsigned_byte", "ldrb w0,[x3,#4]\nret", {}, {}},
       {"bare_word", "b word_leaf", {{0, 3, 3, 0, {}, true, false, false}}, {{0, "word_leaf", 0}}},
       // The two normal results have a common ABI, but the index extensions
       // disagree. Neither path proves a shared element layout.
@@ -331,6 +338,18 @@ void Check(const Example& example, const artifact::Source& source, const Slots& 
     const auto shape = std::ranges::find(layouts, argument.base, &artifact::ParameterLayout::base);
     Require(shape != layouts.end() && shape->through_call && shape->displacement == expected.anchor,
             name + ": incorrect composed layout");
+  }
+  if (name == "byte_choices" || name == "signed_byte" || name == "unsigned_byte") {
+    const bool caller = name == "byte_choices";
+    const artifact::AddressMembers members{
+        {4, 8, true, false, {.sign_to_32 = name != "unsigned_byte", .zero_to_32 = name != "signed_byte"}}};
+    Require(source.parameter_layouts.size() == 1, name + ": missing byte layout");
+    const auto& shape = source.parameter_layouts.front();
+    Require(shape.base == (caller ? 0u : 3u) && shape.displacement == 0 &&
+                shape.through_call == caller && !shape.combined && shape.members &&
+                *shape.members == members && source.address_fields.empty() &&
+                source.field_extensions.empty() && source.field_updates.empty(),
+            name + ": leaked or lost single-byte interpretation");
   }
   if (name == "bare_word") {
     Require(source.load_result == 0 && source.load_bits == 32 && !source.stateful.result_bits &&

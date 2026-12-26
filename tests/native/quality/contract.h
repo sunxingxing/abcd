@@ -32,7 +32,7 @@ struct Access {
   bool write = false;
   unsigned signed_result = 0;  // Required signed load result width, if any.
 };
-// Expected argument of one read-only callee. A stride denotes a
+// Expected argument of one callee reading memory. A stride denotes a
 // zero-extended word index, normally in slot 1.
 struct ReadArgument {
   unsigned slot, base;
@@ -45,6 +45,7 @@ struct ReadArgument {
   unsigned callee_stride = 0;
   string target{};  // Direct source callee, including plain reader calls.
   std::uint8_t index_slot = 1;
+  bool write = false;  // A reader may also write through this argument.
   abcd::artifact::AddressIndex Index() const {
     return stride ? abcd::artifact::AddressIndex{index_slot, 32, false, stride}
                   : abcd::artifact::AddressIndex{};
@@ -145,6 +146,7 @@ struct Example {
   std::optional<ElementForward> element_forward{};
   std::optional<ElementProjection> projection{};
   FieldMutation mutation = FieldMutation::kNone;
+  bool MemberProbe() const { return category == "member_uses"; }
 };
 struct Catalog {
   string preamble;

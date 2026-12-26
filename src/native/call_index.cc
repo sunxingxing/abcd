@@ -342,8 +342,32 @@ struct CallFrame {
   std::size_t cursor = 0;
   std::size_t parent = 0, low = 0;
   bool self_edge = false;
+  bool forwards_writer = false;
   detail::CallEffects effects{};
 };
+
+// The ABI walk has already checked every exit. Only publish a plain
+// external writer, or a wrapper whose sole call forwards such a writer.
+// An address layout alone says nothing about ordering or extra effects.
+bool PlainTailWriter(const CallFrame& frame) {
+  if (frame.effects.table || frame.flow.derives_stack ||
+      (!frame.flow.calls.empty() && (!frame.forwards_writer || frame.flow.calls.size() != 1)))
+    return false;
+  bool writes = false;
+  for (const auto& point : frame.flow.graph) {
+    if (!point.operation) continue;
+    const auto& op = *point.operation;
+    if (op.AccessesMemory()) {
+      if (!op.PlainFieldTransfer() || op.memory.Writeback()) return false;
+      writes |= op.WritesMemory();
+    } else if (op.AdjustsStack() || op.UnknownStorageEffect() || op.SystemAccess() ||
+               op.TransformsLink() || op.register_target ||
+               (op.PreservesRegisterFile() && op.op != Op::kNop)) {
+      return false;
+    }
+  }
+  return writes != frame.forwards_writer;
+}
 
 using ActiveCalls = std::unordered_map<std::size_t, std::size_t>;
 
@@ -762,6 +786,7 @@ Result CallIndex::Recover(std::size_t index) const {
     // assume the destination is disjoint from its own stack.
     if (!op.PlainDirectCall()) return false;
     if (op.op == Op::kTailCall) {
+      if (proof.abi.Status() == Summary::kTailWriter) caller.forwards_writer = true;
       caller.effects.private_writes = false;
     } else if (!proof.abi.HasStoreOffset() || !caller.flow.derives_stack) {
       return false;
@@ -785,7 +810,7 @@ Result CallIndex::Recover(std::size_t index) const {
         summary.Attach(frame.effects, site);
         continue;
       }
-      if (status == Summary::kSingleStore) {
+      if (status == Summary::kSingleStore || status == Summary::kTailWriter) {
         if (!attach_store(frame, site, summary)) return {Step::kReject};
         continue;
       }
@@ -817,24 +842,25 @@ Result CallIndex::Recover(std::size_t index) const {
     if (recursive &&
         (!proven || !HasReturnPaths(root, frames, active, current)))
       return false;
-    if (!recursive && !proven && frame.effects.has_return_path &&
-        !frame.effects.cleanup && (frame.flow.calls.empty() || frame.flow.BareDirectTail())) {
-      const auto* writer = std::get_if<Source>(&result);
-      if (writer && writer->store_bits) {
-        const auto proof = Published::From(Summary::kSingleStore, *writer);
-        if (proof.Status() == Summary::kSingleStore) {
-          const auto attached = publish(frame.id, proof, writer);
-          if (!current) {
-            output.emplace(std::move(result));
-            return true;
-          }
-          // Retire the writer before checking its caller. Only wrappers
-          // have an active slot, which the next child can now reuse.
-          if (!frame.flow.calls.empty()) active.erase(frame.id);
-          frames.resize(current - 1);
-          auto& caller = at(parent);
-          return attach_store(caller, caller.flow.calls[caller.cursor - 1], attached);
+    if (const auto* writer = std::get_if<Source>(&result);
+        writer && !recursive && !proven && frame.effects.has_return_path && !frame.effects.cleanup) {
+      Published proof{Summary::kUnproven};
+      if (writer->store_bits && (frame.flow.calls.empty() || frame.flow.BareDirectTail()))
+        proof = Published::From(Summary::kSingleStore, *writer);
+      else if (writer->stateful.result_bits && PlainTailWriter(frame))
+        proof = Published::From(Summary::kTailWriter, *writer);
+      if (proof.Status() != Summary::kUnproven) {
+        const auto attached = publish(frame.id, proof, writer);
+        if (!current) {
+          output.emplace(std::move(result));
+          return true;
         }
+        // Retire the writer before checking its caller. Only wrappers
+        // have an active slot, which the next child can now reuse.
+        if (!frame.flow.calls.empty()) active.erase(frame.id);
+        frames.resize(current - 1);
+        auto& caller = at(parent);
+        return attach_store(caller, caller.flow.calls[caller.cursor - 1], attached);
       }
     }
     if (current && !proven) return false;

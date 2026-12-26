@@ -13,6 +13,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -186,6 +187,26 @@ std::vector<Example> Examples() {
        pair, {{0, 32, 0, 2, 0}}, {"wide"}},
       {"local_update", "ldr w8,[x0]\nstr w1,[x0]\nadd x3,x0,#8\nb wide",
        {{0, 32, true, true}, {8, 64, true, false}}, {{0, 32, 0, 1, 1}}, {"wide"}},
+      // The local halfword update survives promotion. Only its own load
+      // contributes a site, even when the child reads the same bytes signed.
+      {"promoted_update", "ldrh w8,[x0]\nadd w8,w8,#1\nstrh w8,[x0]\nadd x3,x0,#8\nb wide",
+       {{0, 16, true, true, {.zero_to_32 = true, .update = true}}, {8, 64, true, false}},
+       {{0, 16, 0, 1, 1}}, {"wide"}},
+      {"translated_update", "ldrh w8,[x0,#8]\nadd w8,w8,#1\nstrh w8,[x0,#8]\n"
+                            "ldr w9,[x0]\nadd x3,x0,#8\nb signed_half",
+       {{0, 32, true, false}, {8, 16, true, true,
+           {.sign_to_64 = true, .zero_to_32 = true, .update = true}}},
+       {word, {0, 16, 8, 1, 1}}, {"signed_half"}},
+      Calls("mixed_half", "cbz x4,1f\nadd x3,x0,#8\nb signed_half\n"
+            "1: add x3,x0,#8\nb unsigned_half", {{8, 8, "signed_half"}, {16, 8, "unsigned_half"}},
+            {{0, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}, 8),
+      // The third call enriches only the second interval after normalization.
+      Calls("mixed_runs", sequential("add x3,x19,#8\nbl unsigned_half\nmov x3,x19\nbl wide\n"
+                                     "add x3,x19,#8\nbl signed_half"),
+            {{12, 8, "unsigned_half"}, {20, 0, "wide"}, {28, 8, "signed_half"}},
+            {{0, 64, true, false}, {8, 16, true, false, {.sign_to_64 = true, .zero_to_32 = true}}}),
+      {"revoked_half", "ldrh w8,[x0,#2]\nadd w8,w8,#1\nstrh w8,[x0,#2]\nmov x3,x0\nb wide",
+       {}, {}, {}},
       {"interleave", "ldr w8,[x0,#16]\nldr w9,[x0]\nadd x3,x0,#8\nb wide",
        {{0, 32, true, false}, {8, 64, true, false}, {16, 32, true, false}},
        {word, {0, 32, 16, 1, 0}}, {"wide"}},
@@ -349,6 +370,8 @@ std::vector<Example> Examples() {
       {"post_phi", "ldr w8,[x3],#8\ncbz x1,1f\nadd x3,x3,#8\n1: b wide",
        {{0, 32, true, false}}, {}, {}, 0, 3},
       {"wide", "ldr x0,[x3]\nret", {{0, 64, true, false}}, {}, {}, 0, 3},
+      {"signed_half", "ldrsh x0,[x3]\nret", {{0, 16, true, false, {.sign_to_64 = true}}}, {}, {}, 0, 3},
+      {"unsigned_half", "ldrh w0,[x3]\nret", {{0, 16, true, false, {.zero_to_32 = true}}}, {}, {}, 0, 3},
       {"other", "ldr x0,[x3]\nret", {{0, 64, true, false}}, {}, {}, 0, 3},
       {"narrow", "ldr w0,[x3]\nret", {{0, 32, true, false}}, {}, {}, 0, 3},
       {"offset_read", "ldr w0,[x3,#8]\nret", {{8, 32, true, false}}, {}, {}, 0, 3},
@@ -365,6 +388,29 @@ string Assemble(const std::vector<Example>& examples, bool big) {
     out << ".global " << test.symbol << "\n.type " << test.symbol << ",%function\n"
         << test.symbol << ":\n" << test.body << "\n.size " << test.symbol << ",.-"
         << test.symbol << '\n';
+  // Only the reaching operand of ADD differs. The store precedes the
+  // transfer and there is no live stack save for it to alias.
+  out << R"(
+.type byte_increment,%function
+byte_increment:
+  ldrb w8,[x3]
+  add w8,w8,#1
+  strb w8,[x3]
+  b byte_signed
+.size byte_increment,.-byte_increment
+.type byte_replace,%function
+byte_replace:
+  ldrb w8,[x3]
+  add w8,w1,#1
+  strb w8,[x3]
+  b byte_signed
+.size byte_replace,.-byte_replace
+.type byte_signed,%function
+byte_signed:
+  ldrsb x0,[x3]
+  ret
+.size byte_signed,.-byte_signed
+)";
   out.close();
   cli_fixture::RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
                            big ? "-mbig-endian" : "-mlittle-endian",
@@ -542,11 +588,23 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
   if ((test.arguments && !forwarded) || name.starts_with("post_") ||
       test.check_reload) {
     const unsigned reads = (1u << test.base) | (name == "independent" ? 1u : 0u);
-    const unsigned writes = name == "local_update" ? 1u : 0u;
+    const unsigned writes = name == "local_update" || name == "promoted_update" ||
+                            name == "translated_update" || name == "revoked_half" ? 1u : 0u;
     Require(source.addresses.reads == reads && source.addresses.writes == writes,
             name + ": local access lost or remote store attributed locally");
   }
   Require(source.address_fields.size() == test.local.size(), name + ": wrong local field count");
+  if (name == "promoted_update" || name == "translated_update") {
+    Require(source.field_extensions.size() == 1 && source.field_extensions[0].offset == 0 &&
+                source.field_extensions[0].bits == 16 && source.field_extensions[0].result_bits == 32 &&
+                !source.field_extensions[0].sign && source.field_updates.size() == 1 &&
+                source.field_updates[0].load_offset == 0 && source.field_updates[0].store_offset == 8,
+            name + ": changed the local extension or update after composition");
+  } else if (name == "mixed_half" || name == "mixed_runs" || name == "revoked_half" ||
+             name == "same_range") {
+    Require(source.field_extensions.empty() && source.field_updates.empty(),
+            name + ": invented a local site or retained a revoked field");
+  }
   for (std::size_t i = 0; i < test.local.size(); ++i) {
     const auto& field = source.address_fields[i];
     const auto& expected = test.local[i];
@@ -581,6 +639,102 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
               shape.members && *shape.members == test.members, name + ": incorrect composed layout");
 }
 
+std::vector<string> ByteUses(const artifact::Backend& backend, const Slots& slots) {
+  const auto target = slots.at("byte_signed");
+  std::vector<string> definitions;
+  for (const string name : {"byte_increment", "byte_replace", "byte_signed"}) {
+    auto recovered = backend.Recover(slots.at(name));
+    if (const auto* error = std::get_if<artifact::Failure>(&recovered))
+      throw std::runtime_error(name + ": " + string(error->reason));
+    auto& source = std::get<artifact::Source>(recovered);
+    const bool caller = name != "byte_signed";
+    const Members expected{{0, 8, true, caller,
+        {.sign_to_64 = true, .zero_to_32 = caller, .update = name == "byte_increment"}}};
+    Require(source.parameter_layouts.size() == 1, name + ": expected one byte layout");
+    const auto& layout = source.parameter_layouts.front();
+    Require(layout.base == 3 && !layout.displacement && layout.index == artifact::AddressIndex{} &&
+                layout.through_call == caller && layout.combined == caller &&
+                layout.members && *layout.members == expected,
+            name + ": wrong byte interpretation or update dependency");
+    Require(source.addresses.reads == 8 && source.addresses.writes == (caller ? 8u : 0u) &&
+                !source.addresses.indexed && source.address_fields.empty() &&
+                source.field_extensions.empty() && source.field_updates.empty() &&
+                source.text.find("GuestField<") == string::npos,
+            name + ": changed local access roles or invented a physical field");
+    if (caller) {
+      Require(source.address_arguments == std::vector<artifact::AddressArgument>{
+                  {12, 3, 3, 0, {}, true, false, false}} &&
+                  source.address_steps == std::vector<artifact::AddressStep>{{0, target}} &&
+                  source.forwarded_addresses.reads == 8 && !source.forwarded_addresses.writes,
+              name + ": expected the same read-only tail argument");
+    }
+    definitions.push_back(std::move(source.text));
+  }
+  return definitions;
+}
+
+// Compile the actual recovered definitions together. The callback state
+// distinguishes the first unsigned read from the signed read after the store.
+void ExecuteByteUses(const Slots& slots, const std::vector<string>& definitions, bool big) {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("byte_uses.cc");
+  const auto order = big ? "be" : "le";
+  out << R"(
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct RegisterState {
+  u64 x0 = 91, x1 = 0x10000007full, x3 = 0x1234, x8 = 99, x30 = 42;
+  unsigned byte, fault, expected_sum, count = 0;
+  void access(u64 address, bool store, bool stack, bool tagged) {
+    ++count;
+    if (address != 0x1234 || stack || !tagged || count > 3 || store != (count == 2) ||
+        x0 != 91 || x30 != 42 || x8 != (count == 1 ? 99 : expected_sum)) throw 9u;
+    if (fault == count) throw count;
+  }
+  template<unsigned Bits> u64 load_)" << order << R"((u64 address, bool stack, bool tagged) {
+    static_assert(Bits == 8);
+    access(address, false, stack, tagged);
+    return byte;
+  }
+  template<unsigned Bits> void store_)" << order << R"((u64 address, u64 value, bool stack, bool tagged) {
+    static_assert(Bits == 8);
+    access(address, true, stack, tagged);
+    byte = value & 255;
+  }
+};
+)";
+  for (const auto& definition : definitions) out << definition << '\n';
+  out << R"(
+bool check(void (*run)(RegisterState&), bool update) {
+  for (unsigned initial = 0; initial < 256; ++initial) {
+    for (unsigned fault = 0; fault <= 3; ++fault) {
+      RegisterState s;
+      const unsigned sum = update ? initial + 1 : 128;
+      s.byte = initial;
+      s.fault = fault;
+      s.expected_sum = sum;
+      unsigned caught = 0;
+      try { run(s); } catch (unsigned site) { caught = site; }
+      const unsigned stored = sum & 255;
+      const u64 result = stored < 128 ? stored : u64(stored) - 256;
+      if (caught != fault || s.count != (fault ? fault : 3) ||
+          s.byte != (fault == 1 || fault == 2 ? initial : stored) ||
+          s.x8 != (fault == 1 ? 99 : sum) || s.x0 != (fault ? 91 : result) ||
+          s.x1 != 0x10000007full || s.x3 != 0x1234 || s.x30 != 42) return false;
+    }
+  }
+  return true;
+}
+int main() {
+  return !check(function_)" << slots.at("byte_increment") << ", true) || !check(function_"
+      << slots.at("byte_replace") << ", false);\n}\n";
+  out.close();
+  cli_fixture::RunChecked({"ccache", "clang", "-std=c++20", "-c", "byte_uses.cc", "-o", "byte_uses.o"});
+  cli_fixture::RunChecked({"clang", "--driver-mode=g++", "byte_uses.o", "-o", "byte_uses"});
+  cli_fixture::RunChecked({"./byte_uses"});
+}
+
 void Inspect(const string& image, const std::vector<Example>& examples, bool big, bool concurrent) {
   const artifact::Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
   const auto* frontend = artifact::SelectFrontend(bytes);
@@ -611,7 +765,7 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool big
           Require(outer == source.parameter_layouts.front().members, "copied forwarded members");
         texts.push_back(source.text);
       }
-      return texts;
+      return std::pair{std::move(texts), ByteUses(backend, slots)};
     };
     if (concurrent) {
       std::barrier start(2);
@@ -625,6 +779,7 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool big
     } else {
       const auto cold = sweep();
       Require(sweep() == cold, "warm recovery changed source");
+      ExecuteByteUses(slots, cold.second, big);
     }
     return 0;
   });

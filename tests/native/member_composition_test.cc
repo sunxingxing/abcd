@@ -17,6 +17,7 @@ namespace {
 using abcd::artifact::AddressMember;
 using abcd::artifact::AddressMembers;
 using abcd::artifact::ParameterLayout;
+using abcd::native::detail::MemberRange;
 using abcd::native::detail::MergeAddressMembers;
 using abcd::native::detail::MergeCallMembers;
 using abcd::native::detail::MergeElementMembers;
@@ -89,6 +90,101 @@ void CheckUnion() {
   const auto extended = MergeAddressMembers(tail, larger);
   Check(extended && *extended == AddressMembers{{0, 32, true, true}, {8, 64, false, true},
                                                 {16, 32, true, false}});
+}
+
+void CheckUseBounds() {
+  // A second observation cannot supply a missing read or write to make an
+  // invalid use valid. Check both inputs before combining their directions.
+  constexpr AddressMember invalid[]{
+      {0, 8, false, true, {.sign_to_32 = true}},
+      {0, 16, false, true, {.zero_to_64 = true}},
+      {0, 16, true, false, {.update = true}},
+      {0, 16, false, true, {.update = true}},
+      {0, 32, true, false, {.sign_to_32 = true}},
+      {0, 32, true, false, {.zero_to_32 = true}},
+      {0, 64, true, false, {.sign_to_32 = true}},
+      {0, 64, true, false, {.zero_to_32 = true}},
+      {0, 64, true, false, {.sign_to_64 = true}},
+      {0, 64, true, false, {.zero_to_64 = true}},
+  };
+  for (const auto& member : invalid) {
+    Check(!MemberRange(member, 0, {}));
+    auto bad = Forwarded(0, {member});
+    auto valid = Local({{0, member.bits, true, true}});
+    Check(!MergeAddressMembers(valid, bad));
+    Check(!MergeAddressMembers(bad, valid));
+    Check(!MergeCallMembers(std::array{valid, valid, bad}, 0));
+    bad.index = {1, 32, false, 8};
+    valid.index = {2, 32, false, 8};
+    Check(!MergeElementMembers(std::array{valid, bad}));
+  }
+  Check(MemberRange({0, 8, true, false}, 0, {}).has_value());
+  Check(MemberRange({0, 32, true, true, {.sign_to_64 = true, .zero_to_64 = true,
+                                        .update = true}}, 0, {}).has_value());
+}
+
+void CheckUseUnion() {
+  // Both lists have identical intervals and directions. Only the second
+  // member forces a copy after the first borrowed the forwarded prefix.
+  const auto local = Local({{0, 8, true, false}, {8, 16, true, true, {.sign_to_32 = true}}});
+  const auto other = Forwarded(0, {{0, 8, true, false, {.zero_to_32 = true}},
+                                   {8, 16, true, true, {.sign_to_64 = true, .update = true}}});
+  const auto before = *local.members, downstream = *other.members;
+  const auto merged = MergeAddressMembers(local, other);
+  Check(merged && merged != local.members && merged != other.members);
+  Check(*merged == AddressMembers{{0, 8, true, false, {.zero_to_32 = true}},
+                                  {8, 16, true, true, {.sign_to_32 = true, .sign_to_64 = true,
+                                                       .update = true}}});
+  const ParameterLayout complete{3, 0, {}, merged, true};
+  Check(MergeAddressMembers(local, complete) == merged);
+  Check(MergeAddressMembers(complete, other) == merged);
+  Check(MergeCallMembers(std::array{other, local, complete}, 0) == merged);
+  Check(*local.members == before && *other.members == downstream);
+
+  // A matching write alone contributes direction, never an update proof.
+  auto a = Forwarded(0, {{4, 16, true, false, {.sign_to_32 = true}}});
+  auto b = Forwarded(4, {{0, 16, false, true}});
+  auto c = Forwarded(2, {{2, 16, true, false, {.zero_to_32 = true, .zero_to_64 = true}}});
+  auto d = Forwarded(0, {{4, 16, true, true, {.sign_to_64 = true, .update = true}}});
+  const auto pair = MergeAddressMembers(a, b);
+  Check(pair && *pair == AddressMembers{{4, 16, true, true, {.sign_to_32 = true}}});
+  const AddressMembers separate{{4, 16, true, true, {.sign_to_32 = true, .zero_to_32 = true,
+                                                     .zero_to_64 = true}}};
+  const AddressMembers updated{{4, 16, true, true, {.sign_to_32 = true, .sign_to_64 = true,
+                                                    .zero_to_32 = true, .zero_to_64 = true,
+                                                    .update = true}}};
+  const auto original = *d.members;
+  std::array order{0, 1, 2};
+  const std::array sources{a, b, c};
+  do {
+    const auto& x = sources[order[0]];
+    const auto& y = sources[order[1]];
+    const auto& z = sources[order[2]];
+    const auto plain = MergeCallMembers(std::array{x, y, z}, 0);
+    const auto inherited = MergeCallMembers(std::array{x, y, z, d}, 0);
+    Check(plain && *plain == separate);
+    Check(inherited && *inherited == updated && inherited != d.members);
+  } while (std::next_permutation(order.begin(), order.end()));
+
+  a.index = {1, 32, false, 8};
+  b.index = {2, 64, false, 8};
+  c.index = {4, 32, true, 8};
+  d.index = a.index;
+  const auto elements = MergeElementMembers(std::array{c, a, b});
+  Check(elements && *elements == separate);
+  const auto inherited = MergeElementMembers(std::array{a, b, c, d});
+  Check(inherited && *inherited == updated && inherited != d.members);
+  auto complete_element = d;
+  complete_element.members = inherited;
+  Check(MergeElementMembers(std::array{a, b, c, complete_element}) == inherited);
+  auto conflict = Forwarded(4, {{0, 8, true, false, {.sign_to_32 = true}}});
+  conflict.index = a.index;
+  Check(!MergeAddressMembers(a, conflict));
+  Check(!MergeCallMembers(std::array{a, d, conflict}, 0));
+  Check(!MergeElementMembers(std::array{a, b, c, d, conflict}));
+  Check(*inherited == updated && *elements == separate && *pair != separate && *d.members == original);
+  Check(*a.members == AddressMembers{{4, 16, true, false, {.sign_to_32 = true}}});
+  Check(*b.members == AddressMembers{{0, 16, false, true}});
 }
 
 void CheckCalls() {
@@ -321,6 +417,8 @@ void CheckInvalid() {
 
 int main() {
   CheckUnion();
+  CheckUseBounds();
+  CheckUseUnion();
   CheckElementCoordinates();
   CheckCalls();
   CheckCallBounds();

@@ -245,7 +245,7 @@ struct ParameterSites {
   }
 };
 std::vector<artifact::ParameterLayout> ProjectParameterLayouts(
-    const Flow& flow, const RegisterFacts& facts, std::uint32_t inputs,
+    const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, std::uint32_t inputs,
     ControlLayout& layout, const ParameterSites& sites, bool derived, bool distinct_offsets,
     std::span<const artifact::AddressArgument> arguments);
 std::vector<artifact::AddressStep> PlanAddressSteps(
@@ -634,10 +634,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles);
   if (!effects.entry_region && !effects.cleanup &&
       (layout.addresses.Registers() || !arguments.empty()))
-    layout.parameter_layouts = ProjectParameterLayouts(flow, reads, Policy::scalar.inputs, layout,
-                                                       parameter_sites, derived, distinct_offsets, arguments);
+    layout.parameter_layouts = ProjectParameterLayouts(flow, reads, target.roles, Policy::scalar.inputs,
+                                                       layout, parameter_sites, derived, distinct_offsets, arguments);
   else if (distinct_offsets && layout.addresses.Registers())
-    PlanAddressFields(flow.graph, layout, derived, 0);
+    PlanAddressFields(flow.graph, layout, derived, 0, target.roles);
   for (const auto& shape : layout.parameter_layouts)
     if (shape.through_call && shape.index.width)
       roles.indices |= (1u << shape.index.input) & layout.stateful.signature.inputs;
@@ -649,7 +649,15 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {
-    if (!layout.address_fields.empty()) PublishFieldUses(flow.graph, layout, target.roles, *source);
+    for (const auto& [site, load, base] : layout.field_sites) {
+      const auto offset = flow.graph[site].Word(site) * 4;
+      if (site == load) {
+        const auto& op = *flow.graph[site].operation;
+        source->field_extensions.push_back({offset, op.memory.bits, op.bits, op.memory.sign});
+      } else {
+        source->field_updates.push_back({flow.graph[load].Word(load) * 4, offset});
+      }
+    }
     source->parameter_layouts = std::move(layout.parameter_layouts);
     source->element_layouts = std::move(layout.element_layouts);
     source->argument_layouts = std::move(layout.argument_layouts);
@@ -869,6 +877,9 @@ class CallIndex {
     kPrivate,
     kPrivateNoAbrupt,
     kSingleStore,
+    // A closed stateful body with external writes. No footprint guarantee
+    // is available for a caller with a live continuation.
+    kTailWriter,
     kUnproven
   };
   std::span<const artifact::Function> functions_;
@@ -889,7 +900,7 @@ class CallIndex {
     // has one base and no writes. Its optional index is already encoded
     // in inputs, freeing two masks for arithmetic operands and widths.
     static constexpr unsigned address_shape = 1, offset_store_shape = 2, reader_shape = 3;
-    // Private summaries only. Store encodings have a separate status tag.
+    // The status distinguishes a private body from a tail-only writer.
     static constexpr unsigned stateful_shape = 6;
     // This state bit is free only on closed readers and stateful bodies.
     // Scalar summaries use the same bit as part of their input encoding.
@@ -926,7 +937,8 @@ class CallIndex {
       addresses.Include(source.forwarded_addresses, UINT8_MAX);
       // A translated parameter is a pointer role, never a local access,
       // identity forwarding, or a proof of an ABI-safe store.
-      if (status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt) {
+      const bool local = status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt;
+      if (local || status == Summary::kTailWriter) {
         for (const auto& arg : source.address_arguments) {
           if (arg.base >= 8) continue;
           const auto bit = 1u << arg.base;
@@ -990,9 +1002,9 @@ class CallIndex {
         }
         return result;
       }
-      const bool local = status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt;
       const auto& body = source.stateful;
-      if (local && !source.load_result && !source.extra_outputs && !source.scalar.result_bits &&
+      if ((local || (status == Summary::kTailWriter && addresses.writes)) &&
+          !source.load_result && !source.extra_outputs && !source.scalar.result_bits &&
           body.inputs && body.inputs <= UINT16_MAX && body.result_register < 32 &&
           !(body.wide_inputs & ~body.inputs) && !(source.stateful_references & ~body.wide_inputs) &&
           (body.result_bits == 32 || body.result_bits == 64) &&
@@ -1009,6 +1021,7 @@ class CallIndex {
                          ((addresses.indexed & addresses.Registers()) << 24);
         return result;
       }
+      if (status == Summary::kTailWriter) return {Summary::kUnproven};
       if (local && (addresses.Registers() & UINT8_MAX) && !source.extra_outputs &&
           !source.scalar.result_bits) {
         Published result(status);
@@ -1074,7 +1087,8 @@ class CallIndex {
 
     void Attach(detail::CallEffects& effects, std::size_t site) const {
       if (shape == stateful_shape &&
-          (Status() == Summary::kPrivate || Status() == Summary::kPrivateNoAbrupt)) {
+          (Status() == Summary::kPrivate || Status() == Summary::kPrivateNoAbrupt ||
+           Status() == Summary::kTailWriter)) {
         auto& call = effects.state_calls.emplace_back(StateCall{
             site, {(payload >> 8) & UINT8_MAX, (payload >> 16) & UINT8_MAX, payload >> 24}});
         call.normal = {inputs, static_cast<std::uint8_t>(payload & 31u),

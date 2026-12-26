@@ -94,6 +94,29 @@ struct AddressIndex {
     return Subtract() ? 0 - coefficient : coefficient;
   }
 };
+// Possible uses of a storage interval. No observation assigns a source
+// language type. In particular, sign and zero extensions may coexist.
+struct MemberUses {
+  bool sign_to_32 : 1 = false;
+  bool sign_to_64 : 1 = false;
+  bool zero_to_32 : 1 = false;
+  bool zero_to_64 : 1 = false;
+  bool update : 1 = false;
+
+  bool operator==(const MemberUses&) const = default;
+  constexpr void Include(MemberUses other) {
+    sign_to_32 |= other.sign_to_32;
+    sign_to_64 |= other.sign_to_64;
+    zero_to_32 |= other.zero_to_32;
+    zero_to_64 |= other.zero_to_64;
+    update |= other.update;
+  }
+  static constexpr MemberUses Read(unsigned bits, unsigned result_bits, bool sign) {
+    if (bits >= result_bits) return {};
+    return {sign && result_bits == 32, sign && result_bits == 64,
+            !sign && result_bits == 32, !sign && result_bits == 64};
+  }
+};
 // Distinct stable byte ranges relative to one entry value. These are
 // observations, not a declaration of object bounds or alias freedom.
 struct AddressField {
@@ -101,6 +124,7 @@ struct AddressField {
   std::int64_t displacement;
   std::size_t loads, stores;
   AddressIndex index{};
+  MemberUses uses{};
 };
 // Per-instruction interpretations of a field. The same bytes can be
 // read both ways. No signedness is implied for the stored representation.
@@ -175,6 +199,13 @@ struct AddressMember {
   std::int64_t displacement;
   unsigned bits;
   bool read, write;
+  MemberUses uses{};
+  // Both intervals must already have been translated and proven equal.
+  void Include(const AddressMember& other) {
+    read |= other.read;
+    write |= other.write;
+    uses.Include(other.uses);
+  }
   bool operator==(const AddressMember&) const = default;
 };
 using AddressMembers = std::vector<AddressMember>;

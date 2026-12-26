@@ -265,6 +265,15 @@ constexpr Example examples[] = {
   mov x0,x8
   ret
 )", true},
+    {"update_outer", R"(
+  b update_relay
+)", true},
+    {"update_relay", R"(
+  b signed_update
+)", true},
+    {"reset_relay", R"(
+  b signed_reset
+)", true},
     // Both programs must perform the signed load even though only the
     // first store depends on its result. The last read observes the store.
     {"signed_update", R"(
@@ -623,6 +632,28 @@ constexpr Example volatile_read{"volatile_read", R"(
   ret
 )", true};
 
+// Recovery-only controls. A saved link does not authorize an external
+// write through BL, and a release store cannot use the plain writer proof.
+constexpr Example writer_controls[] = {
+    {"call_update_outer", R"(
+  str x30,[sp,#-16]!
+  bl update_outer
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"tail_release", R"(
+  b release_update
+)", true},
+    {"release_update", R"(
+  ldrsh w8,[x0]
+  add w8,w8,#3
+  stlrh w8,[x0]
+  ldr x9,[x0,#8]
+  add x0,x9,x8
+  ret
+)", true},
+};
+
 struct ReaderCall {
   std::string_view caller, target;
   unsigned inputs, wide_inputs, result_bits;
@@ -651,6 +682,9 @@ struct EffectCall {
 };
 
 constexpr EffectCall effect_calls[] = {
+    {"update_outer", "update_relay", 0, true},
+    {"update_relay", "signed_update", 0, true},
+    {"reset_relay", "signed_reset", 0, true},
     {"prepared", "stack_x", 12},
     {"clobbered", "stack_x", 12},
     {"unprepared", "stack_x", 8},
@@ -777,6 +811,7 @@ void Assemble() {
   };
   for (const auto& item : examples) emit(item);
   emit(volatile_read);
+  for (const auto& item : writer_controls) emit(item);
   out.close();
   cli_fixture::RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
                            "-c", "stateful.S", "-o", "stateful.o"});
@@ -798,6 +833,11 @@ void CheckLoadWrites(const string& symbol, const artifact::Source& source) {
     const auto& extension = source.field_extensions.front();
     Require(extension.offset == 0 && extension.bits == 8 && extension.result_bits == 64 &&
                 extension.sign, symbol + ": expected signed byte to X register");
+    const artifact::AddressMembers members{{0, 8, true, false, {.sign_to_64 = true}},
+                                            {8, 16, false, true}};
+    Require(source.parameter_layouts.size() == 1 && source.parameter_layouts.front().members &&
+                *source.parameter_layouts.front().members == members,
+            symbol + ": extension belongs only to the byte read");
   }
   Require(text.find(narrow ? "GuestField<8> field_0;" : "GuestField<64> field_0;") < load &&
               text.find(narrow ? "GuestField<16> field_8;" : "GuestField<64> field_8;") < load,
@@ -1023,8 +1063,36 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     }
   }
   if (symbol.starts_with("load_")) CheckLoadWrites(symbol, source);
+  if (symbol == "update") {
+    // One physical interval is a parameter observation, not a record view.
+    const artifact::AddressMembers members{{0, 64, true, true, {.update = true}}};
+    Require(source.parameter_layouts.size() == 1 && source.parameter_layouts.front().members &&
+                *source.parameter_layouts.front().members == members &&
+                source.address_fields.empty() && source.field_extensions.empty() &&
+                source.field_updates.empty() && source.text.find("GuestField<") == string::npos,
+            symbol + ": wrong single-member update or invented local field\n" + source.text);
+  }
+  if (symbol == "update_outer" || symbol == "update_relay" || symbol == "reset_relay") {
+    const artifact::AddressMembers members{
+        {0, 16, true, true, {.sign_to_32 = true, .update = symbol != "reset_relay"}},
+        {8, 64, true, false}};
+    Require(entry.inputs == 1 && entry.wide_inputs == 1 && entry.result_bits == 64 &&
+                entry.result_register == 0 && source.parameter_layouts.size() == 1 &&
+                source.parameter_layouts.front().base == 0 &&
+                source.parameter_layouts.front().through_call &&
+                source.parameter_layouts.front().members &&
+                *source.parameter_layouts.front().members == members &&
+                source.address_fields.empty() && source.field_extensions.empty() &&
+                source.field_updates.empty(),
+            symbol + ": wrong writer signature, inherited uses or invented local access");
+  }
   if (symbol == "signed_update" || symbol == "signed_reset") {
     const bool update = symbol == "signed_update";
+    const artifact::AddressMembers members{
+        {0, 16, true, true, {.sign_to_32 = true, .update = update}}, {8, 64, true, false}};
+    Require(source.parameter_layouts.size() == 1 && source.parameter_layouts.front().members &&
+                *source.parameter_layouts.front().members == members,
+            symbol + ": member evidence disagrees with the stored value");
     Require(source.field_extensions.size() == 1 && source.field_updates.size() == (update ? 1u : 0u),
             symbol + ": wrong field evidence");
     const auto& extension = source.field_extensions.front();
@@ -1324,6 +1392,29 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
   std::map<string, Code> code;
   const auto status = frontend->Visit(bytes, [&](const artifact::Backend& backend) {
     Require(backend.Describe().machine == "arm64", "expected ARM64 target");
+    auto check_writers = [&] {
+      const auto functions = backend.Functions();
+      auto recover = [&](std::string_view name) {
+        const auto found = std::ranges::find(functions, name, &artifact::Function::name);
+        Require(found != functions.end(), "missing writer control " + string(name));
+        return backend.Recover(static_cast<std::size_t>(found - functions.begin()));
+      };
+      for (const auto name : {"call_update_outer", "tail_release"}) {
+        auto rejected = recover(name);
+        const auto* failure = std::get_if<artifact::Failure>(&rejected);
+        Require(failure && failure->reason == "unproven_callee",
+                string(name) + ": invalid writer edge was not rejected");
+      }
+      Require(std::holds_alternative<artifact::Source>(recover("release_update")),
+              "release control must be recoverable on its own");
+      auto accepted = recover("update_outer");
+      const auto* source = std::get_if<artifact::Source>(&accepted);
+      Require(source != nullptr, "BL rejection poisoned the tail writer chain");
+      CheckInterface("update_outer", *source, functions);
+      CheckEffect("update_outer", *source, backend);
+    };
+    // Discover the invalid BL first on the guest, last on the sample.
+    if (!translations) check_writers();
     unsigned index = 0;
     for (const auto& function : backend.Functions()) {
       const string symbol(function.name);
@@ -1331,7 +1422,10 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
       code.emplace(symbol, Code{address, string(function.code.begin(), function.code.end())});
       // The sample discovers address_target via prepared_address. On the
       // independent guest image, let unprepared_address discover it first.
-      if (translations || symbol == "unprepared_address") {
+      const bool control = std::ranges::any_of(writer_controls, [&](const Example& item) {
+        return symbol == item.symbol;
+      });
+      if (!control && (translations || symbol == "unprepared_address")) {
         auto result = backend.Recover(index);
         if (const auto* failure = std::get_if<artifact::Failure>(&result))
           throw std::runtime_error(symbol + ": " + string(failure->reason));
@@ -1351,6 +1445,7 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
       }
       ++index;
     }
+    if (translations) check_writers();
     return 0;
   });
   if (const auto* failure = std::get_if<artifact::Failure>(&status))
@@ -1944,6 +2039,7 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
     if (!caller && !DynamicTail(fn.symbol) && !fn.symbol.starts_with("flags_") &&
         fn.symbol != "packet_reader" &&
         fn.symbol != "packet_writer" && !fn.symbol.starts_with("load_") &&
+        fn.symbol != "update_outer" && fn.symbol != "update_relay" && fn.symbol != "reset_relay" &&
         fn.symbol != "signed_update" && fn.symbol != "signed_reset" &&
         fn.symbol != "stack_w" && fn.symbol != "loop_value" &&
         fn.symbol != "word_leaf" && fn.symbol != "indexed_leaf" &&
@@ -2345,6 +2441,9 @@ int main() {
   if (!check_load(load_discard, 0, 41, 41)) return 18;
   if (!check_load(load_loop, 0, 27, 27)) return 19;
   if (!check_load(load_signed, 0, 0ull - 128, 0x12345 - 128)) return 34;
+  for (auto run : {update_outer, update_relay})
+    if (!check_signed_update(run, 0xffff8004ull)) return 37;
+  if (!check_signed_update(reset_relay, 0)) return 38;
   if (!check_signed_update(signed_update, 0xffff8004ull) ||
       !check_signed_update(signed_reset, 0)) return 36;
   if (!check_reader(discard_word, discard_word_pc + 8, 16, 5, 41)) return 20;

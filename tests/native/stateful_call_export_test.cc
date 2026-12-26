@@ -48,6 +48,15 @@ constexpr Example examples[] = {
     {"mixed_exits", "cbz x2,1f\nadd x3,x0,w1,uxtw #3\nb field_reader\n1: add x0,x0,#1\nret"},
     {"tail_read", "b read_leaf"},
     {"read_leaf", "ldr w0,[x0]\nret"},
+    {"call_narrow", "str x30,[sp,#-16]!\nbl tail_narrow\nldr x30,[sp],#16\nret"},
+    {"tail_narrow", "add x3,x0,w1,sxtw #3\nb read_half"},
+    {"element_access", "cbz x5,1f\nadd x3,x1,w2,uxtw #3\nb read_half\n"
+                       "1: add x3,x1,w4,sxtw #3\nb write_half"},
+    {"read_half", "ldrsh x0,[x3,#4]\nret"},
+    {"write_half", "strh w0,[x3,#4]\nret"},
+    {"byte_views", "ldrsb w8,[x3]\nldrsb x9,[x3]\nldrb w0,[x3]\n"
+                   "add x0,x0,x8\nadd x0,x0,x9\nret"},
+    {"byte_update", "ldrb w0,[x3]\nadd w0,w0,#1\nstrb w0,[x3]\nret"},
 };
 
 void Assemble() {
@@ -165,6 +174,41 @@ void CheckExport(const string& cli) {
   const Json forwarded{{"register", 0}, {"read", true}, {"write", false}, {"indexed", true}};
   Require(entry("call_element").at("forwarded_address_inputs") == Json::array({forwarded}),
           entry("call_element").dump());
+
+  // The index extension and the transferred data's extension are independent.
+  const Json half{{"displacement", 4}, {"bits", 16}, {"read", true}, {"write", false},
+                  {"uses", {{"sign_to_64", true}}}};
+  auto narrow = layout;
+  narrow["members"] = Json::array({half});
+  for (const auto* name : {"call_narrow", "tail_narrow"})
+    Require(entry(name).at("parameter_layouts") == Json::array({narrow}), entry(name).dump());
+
+  // An alternative store contributes a direction, not a read-modify-write.
+  auto both = half;
+  both["write"] = true;
+  const auto& array = entry("element_access");
+  const Json element_layout{{"base_register", 1}, {"stride_bytes", 8},
+                            {"members", Json::array({both})}};
+  Require(array.at("element_layouts") == Json::array({element_layout}) &&
+              !array.contains("parameter_layouts") && !array.contains("address_steps"), array.dump());
+
+  auto single = [&](const char* name, const Json& member) {
+    const Json shape{{"base_register", 3}, {"displacement", 0}, {"through_call", false},
+                     {"members", Json::array({member})}};
+    Require(entry(name).at("parameter_layouts") == Json::array({shape}), entry(name).dump());
+  };
+  single("read_half", half);
+  single("write_half", {{"displacement", 4}, {"bits", 16}, {"read", false}, {"write", true}});
+  single("byte_views", {{"displacement", 0}, {"bits", 8}, {"read", true}, {"write", false},
+                        {"uses", {{"sign_to_32", true}, {"sign_to_64", true}, {"zero_to_32", true}}}});
+  single("byte_update", {{"displacement", 0}, {"bits", 8}, {"read", true}, {"write", true},
+                         {"uses", {{"zero_to_32", true}, {"update", true}}}});
+  for (const auto* name : {"call_narrow", "tail_narrow", "element_access", "read_half",
+                           "write_half", "byte_views", "byte_update"}) {
+    const auto& row = entry(name);
+    Require(!row.contains("address_fields") && !row.contains("field_extensions") &&
+                !row.contains("field_updates"), row.dump());
+  }
 
   // A second independent index invalidates the composed layout, but not
   // the actual call or the address expression proved at its own site.

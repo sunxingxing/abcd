@@ -7,6 +7,7 @@
 #include "high_product.h"
 #include "join_evidence.h"
 #include "join_signature.h"
+#include "member_uses.h"
 #include "writeback_evidence.h"
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -170,6 +172,57 @@ void CheckMutationEvidence() {
   check(narrow, "uncertain_base_reloads", 0, 1);
   std::ranges::reverse(source.field_extensions);
   check(narrow, "field_extensions", 0, 2);
+}
+
+void CheckMemberEvidence() {
+  constexpr auto save = 0xa9be7bfdu, reload = 0xa8c27bfdu;
+  constexpr auto bl = 0x94000010u, store = 0x39001001u;
+  constexpr auto keep = 0xaa0003f4u, via_saved = 0x39001281u;
+  auto frame = member_uses::InspectFrame(Encode({save, keep, bl, via_saved, reload}), 8, false, 4);
+  Require(frame && frame->offset == 16 && frame->write == 12, "missing live frame after call");
+  frame = member_uses::InspectFrame(Encode({save, store, bl, reload}), 8, false, 4);
+  Require(frame && frame->offset == 8 && frame->write == 4, "missing live frame before call");
+  Require(!member_uses::InspectFrame(Encode({store, save, bl, reload}), 8, false, 4) &&
+          !member_uses::InspectFrame(Encode({save, store, bl, reload ^ 1}), 8, false, 4) &&
+          !member_uses::InspectFrame(Encode({save, store, bl, reload}), 8, false, 5) &&
+          !member_uses::InspectFrame(Encode({save, bl, store, reload}), 4, false, 4) &&
+          !member_uses::InspectFrame(Encode({save, 0x910043e9u, 0x39001121u, bl, reload}), 12, false, 4) &&
+          !member_uses::InspectFrame(Encode({save, 0x34000041u, store, bl, reload}), 12, false, 4) &&
+          !member_uses::InspectFrame(Encode({save, 0x14000010u, reload}), 4, true, 0),
+          "invented frame conflict");
+  using artifact::AddressMembers;
+  Example example{"probe", "member_uses", "", {Type::kPointer, Type::kU32}, Type::kI32};
+  const AddressMembers child{{4, 8, true, false, {.sign_to_32 = true}}};
+  example.read_argument = ReadArgument{0, 0, 0, 0, child, 0, 0, "reader"};
+  example.combined_members = {{4, 8, true, true, {.sign_to_32 = true, .zero_to_32 = true}}};
+  artifact::Source source{};
+  auto members = std::make_shared<AddressMembers>(example.combined_members);
+  source.parameter_layouts.push_back({0, 0, {}, members, true, true});
+  auto check = [&](const char* key, unsigned matched, unsigned total) {
+    Json row;
+    member_uses::Score(row, example, &source);
+    const auto& score = row.at("metrics").at(key);
+    Require(score.at("matched") == matched && score.at("total") == total, row.dump());
+  };
+  check("member_uses", 2, 2);
+  check("independent_read_write", 1, 1);
+  auto& uses = members->front().uses;
+  uses.update = true;
+  check("independent_read_write", 0, 1);
+  check("published_member_uses", 2, 3);
+  uses.update = false;
+  uses.zero_to_32 = false;
+  uses.zero_to_64 = true;
+  check("member_uses", 1, 2);
+  check("member_layouts", 0, 1);
+  uses = example.combined_members.front().uses;
+  source.parameter_layouts.front().displacement = 8;
+  check("member_uses", 0, 2);
+  source.parameter_layouts.front().displacement = 0;
+  source.parameter_layouts.front().index = {1, 32, false, 32};
+  check("member_uses", 0, 2);
+  source.parameter_layouts.clear();
+  check("member_uses", 0, 2);
 }
 
 void CheckProductEvidence() {
@@ -1217,6 +1270,169 @@ void ScoreArgumentPaths(Json& row, const argument_layouts::Paths& paths) {
   Count(metrics, "element_paths", matched[1], total[1]);
 }
 
+// Keep the guest memory oracle independent of the recovery, including
+// calls rejected before any host translation can be produced.
+void ScoreMemberTrials(Json& row, const Catalog& catalog, const Example& example,
+                       std::span<const Trial> trials, std::string_view guest) {
+  Example projected{};
+  const Example* writer = &example;
+  if (example.read_argument && example.read_argument->write) {
+    const auto& call = *example.read_argument;
+    const auto leaf = std::ranges::find(catalog.examples, call.target, &Example::symbol);
+    Require(leaf != catalog.examples.end() && !call.stride && leaf->mutation != FieldMutation::kNone,
+            "missing writer source contract");
+    projected.mutation = leaf->mutation;
+    projected.accesses = leaf->accesses;
+    for (auto& access : projected.accesses) access.displacement += call.displacement;
+    writer = &projected;
+  }
+  std::size_t buffers = 0;
+  std::set<std::pair<unsigned, unsigned>> indices;
+  for (std::size_t i = 0; i < trials.size(); ++i) {
+    const auto& trial = trials[i];
+    if (trial.symbol != example.symbol) continue;
+    const auto record = guest.substr(i * record_size, record_size);
+    const bool match = writer->mutation == FieldMutation::kNone
+        ? std::ranges::equal(trial.memory, record.substr(8), {}, {}, [](char c) { return std::uint8_t(c); })
+        : mutations::ExpectedBuffer(*writer, trial, record);
+    if (match) ++buffers;
+    else row["unexpected_guest_buffers"].push_back(i);
+    if (example.read_argument && example.read_argument->stride)
+      indices.emplace(trial.arguments[1], 0);
+    if (example.read_pair && example.read_pair->IndependentElements())
+      indices.emplace(trial.arguments[1], trial.arguments[2]);
+  }
+  Count(row["metrics"], "member_buffers", buffers, 8);
+  const auto pairs = example.read_pair && example.read_pair->IndependentElements() ? 4u :
+                     example.read_argument && example.read_argument->stride ? 2u : 0u;
+  Count(row["metrics"], "member_index_combinations", indices.size(), pairs);
+}
+
+void ScoreMemberRow(Json& group, Json& row, const Units& units, const Example& example,
+                    const ReadTargets& targets, argument_layouts::Paths& paths) {
+  const auto unit = units.find(example.symbol);
+  const bool present = unit != units.end();
+  const auto* source = present ? std::get_if<artifact::Source>(&unit->second.result) : nullptr;
+  const bool writer_call = example.read_argument && example.read_argument->write;
+  const bool leaf = !example.read_argument && !example.read_pair;
+  auto& metrics = row.at("metrics");
+  if (present && !row.contains("linked_words")) {
+    const auto& code = unit->second.code;
+    for (std::size_t i = 0; i + 4 <= code.size(); i += 4)
+      row["linked_words"].push_back(Word(code, i));
+  }
+  if (leaf) {
+    const auto code = present ? std::string_view(unit->second.code) : std::string_view{};
+    row["leaf_evidence"] = mutations::Inspect(example, code);
+  }
+  const bool verified = !leaf || row.at("leaf_evidence").at("verified") == true;
+  Count(metrics, "verified_member_leaves", leaf && verified, leaf);
+  const auto edges = argument_layouts::Expectations(example);
+  std::size_t linked = 0;
+  std::optional<member_uses::FrameConflict> conflict;
+  for (const auto& edge : edges) {
+    const auto target = units.find(edge.target);
+    if (!present || target == units.end()) continue;
+    const auto transfer = DirectTransfer(unit->second, target->second);
+    if (!transfer) continue;
+    ++linked;
+    row["member_transfers"].push_back({{"symbol", edge.target}, {"target", target->second.index},
+                                        {"offset", transfer->offset}, {"tail", transfer->tail}});
+    if (!transfer->tail && (writer_call || example.mutation != FieldMutation::kNone)) {
+      const auto displacement = writer_call ? example.read_argument->displacement
+                                             : example.accesses.back().displacement;
+      conflict = member_uses::InspectFrame(unit->second.code, transfer->offset, writer_call, displacement);
+      Require(conflict.has_value(), example.symbol + ": unverified live save at writer edge");
+      row["live_save"] = {{"save", conflict->save}, {"write", conflict->write},
+                          {"reload", conflict->reload}, {"expected_offset", conflict->offset},
+                          {"expected_reason", conflict->reason}};
+    }
+  }
+  const bool refused = conflict && row.at("status") == "refused" &&
+                       row.at("reason") == conflict->reason && row.at("offset") == conflict->offset;
+  Count(metrics, "verified_frame_refusals", refused, conflict.has_value());
+  Count(metrics, "linked_member_calls", linked, edges.size());
+  Count(metrics, "unproven_writer_calls", writer_call && refused, writer_call);
+  ScoreArgumentLayouts(row, example, source, targets, paths);
+  AssessGuestFields(row, example, source);
+  member_uses::Score(row, example, source);
+  const bool isolated = source && source->address_fields.empty() && source->field_extensions.empty() &&
+                        source->field_updates.empty() && !row.contains("guest_field_view");
+  Count(metrics, "no_invented_field_sites", isolated, 1);
+  const bool elements = example.read_pair && example.read_pair->IndependentElements();
+  const auto steps = elements ? 0u : edges.size();
+  const bool exact = source && metrics.at("member_layouts").at("matched") == 1 &&
+      source->address_arguments.size() == edges.size() && source->address_steps.size() == steps &&
+      source->argument_layouts.size() == edges.size() &&
+      metrics.at("argument_layouts").at("matched") == edges.size() &&
+      metrics.at("address_steps").at("matched") == steps;
+  Count(metrics, "member_projections", exact, 1);
+  Count(metrics, "forwarded_member_projections", exact && !edges.empty(), !edges.empty());
+  const bool success = verified && linked == edges.size() && exact && isolated &&
+                       metrics.at("member_buffers").at("matched") == 8 && row.at("status") == "matched";
+  Count(metrics, "member_end_to_end", success, 1);
+  if (conflict ? !refused : !success)
+    std::cerr << row.at("language") << " " << row.at("optimization") << " " << example.symbol
+              << " member evidence=" << metrics.at("member_uses") << " projection=" << exact
+              << " execution=" << row.at("status") << " reason=" << row.value("reason", "") << '\n';
+  Aggregate(group, row);
+  Aggregate(group["groups"][row.at("language").get<string>()][row.at("optimization").get<string>()], row);
+  const auto* kind = writer_call ? "writer_calls" :
+                     example.mutation == FieldMutation::kNone ? "read_only" : "local_writes";
+  Aggregate(group[kind], row);
+  Aggregate(group[conflict ? "live_save" : "independent_of_saves"], row);
+  group["functions"].push_back(std::move(row));
+}
+
+void RequireMemberEvidence(const Json& group) {
+  const auto& writers = group.at("writer_calls");
+  const auto& core = group.at("independent_of_saves");
+  std::cout << "member_uses " << group.at("statuses") << " writer calls "
+            << writers.at("metrics").at("member_end_to_end") << '\n';
+  Require(group.at("rows") == 130 && group.at("read_only").at("rows") == 70 &&
+          group.at("local_writes").at("rows") == 50 && writers.at("rows") == 10,
+          "incomplete member use corpus");
+  auto require = [](const Json& rows, const char* name, unsigned total) {
+    const auto& metric = rows.at("metrics").at(name);
+    Require(metric.at("matched") == total && metric.at("total") == total,
+            string("incomplete member evidence for ") + name + ": " + metric.dump());
+  };
+  // The entire source corpus remains the denominator. Classify the
+  // machine edges independently before checking the decompiler's result.
+  require(group, "member_buffers", 1040);
+  require(group, "member_index_combinations", 60);
+  require(group, "linked_member_calls", 110);
+  require(group, "verified_frame_refusals", 26);
+  Require(group.at("live_save").at("statuses").at("refused") == 26 &&
+          core.at("rows") == 104 && writers.at("statuses").at("matched") == 8 &&
+          writers.at("statuses").at("refused") == 2, "writer edge classification changed");
+  require(core, "matching_trials", 832);
+  require(core, "verified_member_leaves", 40);
+  require(core, "forwarded_member_projections", 64);
+  for (const auto* name : {"member_layouts", "published_member_layouts", "member_projections",
+                           "member_end_to_end", "machine_abi_signature", "no_invented_field_sites"})
+    require(core, name, 104);
+  for (const auto* name : {"argument_layouts", "published_argument_layouts"}) require(core, name, 84);
+  require(core, "member_uses", 158);
+  require(core, "published_member_uses", 158);
+  require(core, "member_sign_to_32", 46);
+  require(core, "member_sign_to_64", 20);
+  require(core, "member_zero_to_32", 66);
+  require(core, "member_zero_to_64", 0);
+  require(core, "member_update", 26);
+  require(core, "independent_read_write", 8);
+  const auto& metrics = group.at("metrics");
+  auto overall = [&](const char* name, unsigned hits, unsigned expected) {
+    const auto& score = metrics.at(name);
+    Require(score.at("matched") == hits && score.at("total") == expected, string(name) + score.dump());
+  };
+  overall("member_end_to_end", 104, 130);
+  overall("matching_trials", 832, 1040);
+  overall("member_update", 26, 40);
+  overall("member_uses", 158, 210);
+  overall("independent_read_write", 8, 20);
+}
+
 void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const string& level, Json& report) {
   cli_fixture::Workspace local;
   const string language = cpp ? "c++20" : "c17";
@@ -1300,7 +1516,10 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     auto& metrics = row["metrics"];
     Count(metrics, "symbol_present", present, 1);
     Count(metrics, "recovered", recovered, present);
-    if (example.mutation != FieldMutation::kNone) {
+    if (example.MemberProbe()) {
+      Count(metrics, "matching_trials", 0, 8);
+      ScoreMemberTrials(row, catalog, example, trials, expected);
+    } else if (example.mutation != FieldMutation::kNone) {
       Count(metrics, "matching_trials", 0, 8);
       std::size_t buffers = 0;
       for (std::size_t i = 0; i < trials.size(); ++i) {
@@ -1511,14 +1730,19 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     if (!machine_match)
       std::cerr << language << " " << level << " " << symbol << " signature=" << row.at("signature_status")
                 << " evidence=" << row.at("signature_evidence") << '\n';
+    if (example.MemberProbe()) {
+      ScoreMemberRow(report["member_uses"], row, units, example, read_targets, paths);
+      continue;
+    }
     if (example.mutation != FieldMutation::kNone) {
       const auto* source = present ? std::get_if<artifact::Source>(&unit->second.result) : nullptr;
       AssessGuestFields(row, example, source);
       mutations::Score(row, example, present ? std::string_view(unit->second.code) : std::string_view{}, source);
       auto& group = report["field_mutations"];
+      const bool uncertain = metrics.at("uncertain_base_reloads").at("matched") == 1;
+      if (!uncertain) member_uses::Score(row, example, source);
       Aggregate(group, row);
       Aggregate(group["groups"][language][level], row);
-      const bool uncertain = metrics.at("uncertain_base_reloads").at("matched") == 1;
       Aggregate(group[uncertain ? "reloaded_after_store" : "stable_base"], row);
       if (row.at("status") != "matched" ||
           metrics.at(uncertain ? "preserved_uncertain_bases" : "mutation_sites").at("matched") != 1)
@@ -1649,7 +1873,19 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 25;
+  report["schema"] = 26;
+  report["member_uses"]["contract"] = {
+      {"scope", "Separate from the 380 original and 100 mutation rows. One bit per member and interpretation."},
+      {"member_uses", "Source uses matched at their own anchor, index, field offset, width and direction."},
+      {"published_member_uses", "All reported uses including wrong extensions, stale updates and duplicates."},
+      {"linked_member_calls", "Direct B or BL to the expected symbol in the linked image."},
+      {"verified_member_leaves", "Linked scalar instruction evidence for each single-interval leaf."},
+      {"forwarded_member_projections", "Complete caller and callee layouts at all linked argument sites."},
+      {"member_update", "Source dependency on the old field value. Independent reads and writes do not qualify."},
+      {"no_invented_field_sites", "No local record, extension or update sites for single intervals or forwarded shapes."},
+      {"member_buffers", "Guest buffers match independently projected writes or remain unchanged."},
+      {"verified_frame_refusals", "Linked SP save, external write and restore with exact refusal reason and site."},
+      {"writer_calls", "External writes are separate. Unproven callees earn no layout or execution credit."}};
   report["field_mutations"]["contract"] = {
       {"scope", "Separate from the original 380 rows. Ten field writers per language and optimization."},
       {"uncertain_base_reloads", "A saved pointer used for a field after a potentially aliasing external store."},
@@ -1831,6 +2067,7 @@ int Main(int argc, char** argv) {
   report["trial_contract"] = "Eight deterministic inputs. Compare returned bits and all 64 external bytes.";
   try {
     CheckMutationEvidence();
+    CheckMemberEvidence();
     for (bool cpp : {false, true}) {
       const auto catalog = Examples(cpp);
       report["preamble"][cpp ? "c++20" : "c17"] = catalog.preamble;
@@ -1877,6 +2114,17 @@ int Main(int argc, char** argv) {
   for (const auto* key : {"field_updates", "published_field_updates", "zero_extensions"})
     require_mutation(key, 54);
   require_mutation("independent_replacements", 18);
+  require_mutation("member_layouts", 90);
+  require_mutation("published_member_layouts", 90);
+  require_mutation("member_uses", 144);
+  require_mutation("published_member_uses", 144);
+  require_mutation("member_update", 54);
+  require_mutation("member_sign_to_32", 18);
+  require_mutation("member_sign_to_64", 18);
+  require_mutation("member_zero_to_32", 54);
+  require_mutation("member_zero_to_64", 0);
+  require_mutation("independent_read_write", 18);
+  RequireMemberEvidence(report.at("member_uses"));
   const auto& original = report.at("schema14");
   std::cout << report.at("overall").dump() << '\n';
   const auto& total = report.at("baseline");

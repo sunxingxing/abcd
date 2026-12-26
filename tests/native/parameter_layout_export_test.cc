@@ -101,6 +101,12 @@ constexpr Example examples[] = {
     {"field_transfers", "ldrsh w8,[x3,#8]\nadd w8,w8,#1\nstrh w8,[x3,#8]\n"
                         "ldrb w9,[x3]\neor w0,w9,w1\nstrb w0,[x3]\nret"},
     {"field_cancel", "ldrsw x8,[x3]\neor x8,x8,x8\nstr w8,[x3]\nldr w0,[x3,#8]\nret"},
+    {"one_interval", "ldrh w8,[x3,#6]\nldrsh x9,[x3,#6]\nadd x0,x9,#1\nstrh w0,[x3,#6]\nret"},
+    {"signed_half", "ldrsh x0,[x3,#6]\nret"},
+    {"unsigned_half", "ldrh w0,[x3,#6]\nret"},
+    {"signed_child", "add x3,x1,#8\nb signed_half"},
+    {"half_elements", "cbz x5,1f\nadd x3,x1,w2,uxtw #4\nb unsigned_half\n"
+                      "1: add x3,x1,w4,sxtw #4\nb signed_half"},
 };
 
 void Assemble() {
@@ -118,8 +124,11 @@ void Assemble() {
               "-o", "sample", "layouts.o"});
 }
 
-Json Member(std::int64_t displacement, unsigned bits, bool read, bool write) {
-  return {{"displacement", displacement}, {"bits", bits}, {"read", read}, {"write", write}};
+Json Member(std::int64_t displacement, unsigned bits, bool read, bool write,
+            std::initializer_list<const char*> uses = {}) {
+  Json member = {{"displacement", displacement}, {"bits", bits}, {"read", read}, {"write", write}};
+  for (const auto* use : uses) member["uses"][use] = true;
+  return member;
 }
 
 Json Layout(unsigned base, std::int64_t displacement, bool through_call, const Json& members) {
@@ -363,10 +372,16 @@ void CheckExport(const string& cli) {
   };
   header("header_inner", 6, 8, Json::array({Member(4, 32, true, false)}));
   header("header_outer", 5, 16, fields_by_element);
+  const auto mixed_half = Member(6, 16, true, false, {"sign_to_64", "zero_to_32"});
+  const auto& indexed = rows.at("half_elements");
+  Require(indexed.at("element_layouts") == Json::array({{{"base_register", 1}, {"stride_bytes", 16},
+                                                         {"members", Json::array({mixed_half})}}}) &&
+              !indexed.contains("parameter_layouts") && !indexed.contains("address_steps"),
+          indexed.dump());
   for (const auto& [name, row] : rows)
     if (name != "independent_reads" && name != "outer_elements" && name != "relay_elements" &&
         name != "shifted_elements" && name != "forward_reads" &&
-        name != "header_outer" && name != "header_inner")
+        name != "header_outer" && name != "header_inner" && name != "half_elements")
       Require(!row.contains("element_layouts"), row.dump());
 
   // Only the layer that combines its own observations with a call emits
@@ -383,6 +398,9 @@ void CheckExport(const string& cli) {
 
   // Physical fields stay in displacement order. Evidence follows instruction sites.
   const auto& transfers = rows.at("field_transfers");
+  check("field_transfers", Json::array({Layout(3, 0, false, Json::array({
+      Member(0, 8, true, true, {"zero_to_32", "update"}),
+      Member(8, 16, true, true, {"sign_to_32", "update"})}))}));
   const Json physical = Json::array({
       {{"base_register", 3}, {"displacement", 0}, {"bits", 8}, {"loads", 1}, {"stores", 1}},
       {{"base_register", 3}, {"displacement", 8}, {"bits", 16}, {"loads", 1}, {"stores", 1}}});
@@ -395,6 +413,8 @@ void CheckExport(const string& cli) {
               transfers.at("field_extensions") == extensions &&
               transfers.at("field_updates") == updates, transfers.dump());
   const auto& cancel = rows.at("field_cancel");
+  check("field_cancel", Json::array({Layout(3, 0, false, Json::array({
+      Member(0, 32, true, true, {"sign_to_64"}), Member(8, 32, true, false)}))}));
   Require(cancel.at("field_extensions") == Json::array({
               {{"offset", 0}, {"bits", 32}, {"result_bits", 64}, {"sign", true}}}) &&
               !cancel.contains("field_updates"), cancel.dump());
@@ -403,7 +423,20 @@ void CheckExport(const string& cli) {
     Require(!row.contains("field_extensions") && !row.contains("field_updates"), row.dump());
   }
 
-  auto updated = Layout(2, 0, true, Json::array({Member(6, 16, true, true)}));
+  const auto signed_half = Json::array({Member(6, 16, true, false, {"sign_to_64"})});
+  check("signed_half", Json::array({Layout(3, 0, false, signed_half)}));
+  check("signed_child", Json::array({Layout(1, 8, true, signed_half)}));
+  check("unsigned_half", Json::array({Layout(3, 0, false, Json::array({
+      Member(6, 16, true, false, {"zero_to_32"})}))}));
+  check("one_interval", Json::array({Layout(3, 0, false, Json::array({
+      Member(6, 16, true, true, {"sign_to_64", "zero_to_32", "update"})}))}));
+  for (const auto* name : {"one_interval", "signed_half", "unsigned_half", "signed_child",
+                           "half_elements"}) {
+    const auto& row = rows.at(name);
+    Require(!row.contains("address_fields") && !row.contains("field_extensions") &&
+                !row.contains("field_updates"), row.dump());
+  }
+  auto updated = Layout(2, 0, true, Json::array({Member(6, 16, true, true, {"zero_to_32"})}));
   updated["combined"] = true;
   check("combined_update", Json::array({updated}));
   Require(!rows.at("combined_update").contains("address_fields"), rows.at("combined_update").dump());

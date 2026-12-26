@@ -33,7 +33,8 @@ inline Json Inspect(const Example& example, std::string_view code) {
   };
   std::array<Value, 32> registers{};
   registers[0] = {Origin::kBuffer, 64};
-  registers[1] = {Origin::kOperand, example.inputs.at(1) == Type::kU64 ? 64u : 32u};
+  if (example.inputs.size() > 1)
+    registers[1] = {Origin::kOperand, example.inputs[1] == Type::kU64 ? 64u : 32u};
   std::map<unsigned, Value> stack;
   unsigned frame = 0;
   auto remaining = example.accesses;

@@ -427,6 +427,14 @@ struct ControlLayout {
   std::optional<unsigned> store_operand{};
   artifact::AddressInputs addresses{};
   std::vector<artifact::AddressField> address_fields;
+  // Original sites in execution graph order. A load stores its own site,
+  // a store the independent load on which it depends. Borrow no member
+  // pointers across promotion or removal of a provisional field.
+  struct FieldSite {
+    std::size_t site, load;
+    unsigned base;
+  };
+  std::vector<FieldSite> field_sites;
   // A local partial layout is printable but cannot describe the whole
   // observed parameter across a call.
   std::uint32_t complete_fields = 0;
@@ -466,12 +474,10 @@ struct ControlLayout {
 };
 void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph = {},
                            const RegisterRoles& roles = {});
-// Return the bases whose single local range is provisional. Its address
-// view is useful only if a callee proves another disjoint member.
+// A repeated range can describe one parameter member. Its local record
+// view remains provisional until a callee proves a disjoint sibling.
 std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
-                                bool derived, std::uint32_t shared_bases);
-void PublishFieldUses(std::span<const Point> graph, const ControlLayout& layout,
-                      const RegisterRoles& roles, artifact::Source& source);
+                                bool derived, std::uint32_t candidates, const RegisterRoles& roles);
 // A protected call owns an exceptional edge, not another normal successor.
 // Calls sharing a landing address borrow one decoded cleanup body.
 struct CleanupPath {

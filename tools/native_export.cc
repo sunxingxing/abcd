@@ -313,11 +313,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                                     {"reloaded", value.reloaded}});
             auto member_list = [](const abcd::artifact::AddressMembers& fields) {
               auto members = Json::array();
-              for (const auto& member : fields)
-                members.push_back({{"displacement", member.displacement},
-                                   {"bits", member.bits},
-                                   {"read", member.read},
-                                   {"write", member.write}});
+              for (const auto& member : fields) {
+                Json item{{"displacement", member.displacement}, {"bits", member.bits},
+                          {"read", member.read}, {"write", member.write}};
+                const auto& uses = member.uses;
+                if (uses.sign_to_32) item["uses"]["sign_to_32"] = true;
+                if (uses.sign_to_64) item["uses"]["sign_to_64"] = true;
+                if (uses.zero_to_32) item["uses"]["zero_to_32"] = true;
+                if (uses.zero_to_64) item["uses"]["zero_to_64"] = true;
+                if (uses.update) item["uses"]["update"] = true;
+                members.push_back(std::move(item));
+              }
               return members;
             };
             for (const auto& layout : source->parameter_layouts) {

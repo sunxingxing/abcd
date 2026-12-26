@@ -59,7 +59,7 @@ inline std::vector<Edge> Expectations(const Example& example) {
   auto read = [&](const ReadArgument& call, Shape parent) {
     const auto child_index = call.callee_stride ? AddressIndex{1, 32, false, call.callee_stride} : AddressIndex{};
     edges.push_back({call.target, {0, call.slot, call.base, call.displacement, call.Index(),
-                                  true, false, bool(call.callee_stride)},
+                                  true, call.write, bool(call.callee_stride)},
                      parent, {call.members, call.callee_displacement, child_index}});
   };
   if (example.read_argument) {

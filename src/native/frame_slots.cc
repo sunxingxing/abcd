@@ -81,8 +81,12 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
   return plan;
 }
 
+namespace {
+void CollectFieldUses(std::span<const Point> graph, ControlLayout& layout, const RegisterRoles& roles);
+}  // namespace
+
 std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
-                                bool derived, std::uint32_t shared_bases) {
+                                bool derived, std::uint32_t candidates, const RegisterRoles& roles) {
   struct Access {
     ir::MemoryRange range;
     unsigned base;
@@ -130,7 +134,7 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
           op && op->AccessesMemory() && op->ReadsAddressBase())
         observe(*op, op->left, 0, {}, false);
   }
-  if (accesses.empty() || !eligible || (accesses.size() < 2 && !shared_bases)) return 0;
+  if (accesses.empty() || !eligible || (accesses.size() < 2 && !candidates)) return 0;
   std::uint32_t provisional = 0;
   std::ranges::sort(accesses, {}, [](const Access& use) {
     return std::pair{use.base, use.range.begin};
@@ -145,7 +149,7 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
     auto group = rest.first(count);
     rest = rest.subspan(count);
     const auto bit = std::uint32_t{1} << base;
-    if (!(eligible & bit) || (count < 2 && !(shared_bases & bit))) continue;
+    if (!(eligible & bit) || (count < 2 && !(candidates & bit))) continue;
     const auto before = fields.size();
     bool complete = true;
     while (!group.empty()) {
@@ -165,13 +169,14 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
       group = group.subspan(next);
     }
     if (fields.size() == before + 1) {
-      if (complete && (shared_bases & bit))
+      if (complete && (candidates & bit))
         provisional |= bit;
       else
         fields.pop_back();
     }
     if (complete && fields.size() != before) layout.complete_fields |= bit;
   }
+  CollectFieldUses(graph, layout, roles);
   return provisional;
 }
 
@@ -248,11 +253,10 @@ std::optional<std::size_t> UpdateLoad(std::span<const Point> graph, const Contro
   }
   return {};
 }
-}  // namespace
 
-void PublishFieldUses(std::span<const Point> graph, const ControlLayout& layout,
-                      const RegisterRoles& roles, artifact::Source& source) {
-  // Wait until call composition has revoked provisional single fields.
+void CollectFieldUses(std::span<const Point> graph, ControlLayout& layout, const RegisterRoles& roles) {
+  // Only physical operations supply evidence. Aggregate before immutable
+  // member publication and defer the local sites until layout validation.
   if (std::ranges::none_of(layout.address_fields, [](const auto& field) {
         return field.loads && (field.bits < 64 || field.stores);
       })) return;
@@ -261,13 +265,17 @@ void PublishFieldUses(std::span<const Point> graph, const ControlLayout& layout,
     if (!layout.NamedBase(op, use) || layout.frame.At(site)) return;
     const auto* field = layout.TransferField(op, use);
     if (!field) return;
-    const auto offset = graph[site].Word(site) * 4;
+    auto& uses = layout.address_fields[field - layout.address_fields.data()].uses;
     if (op.op == Op::kLoad) {
-      if (field->bits < op.bits)
-        source.field_extensions.push_back({offset, field->bits, op.bits, op.memory.sign});
+      if (field->bits < op.bits) {
+        uses.Include(artifact::MemberUses::Read(field->bits, op.bits, op.memory.sign));
+        layout.field_sites.push_back({site, site, field->base});
+      }
     } else if (field->loads) {
-      if (auto load = UpdateLoad(graph, layout, roles, site, *field))
-        source.field_updates.push_back({graph[*load].Word(*load) * 4, offset});
+      if (auto load = UpdateLoad(graph, layout, roles, site, *field)) {
+        uses.update = true;
+        layout.field_sites.push_back({site, *load, field->base});
+      }
     }
   };
   if (!layout.address_uses.empty()) {
@@ -277,4 +285,5 @@ void PublishFieldUses(std::span<const Point> graph, const ControlLayout& layout,
       if (graph[site].operation && graph[site].operation->AccessesMemory()) observe(site, nullptr);
   }
 }
+}  // namespace
 }  // namespace abcd::native

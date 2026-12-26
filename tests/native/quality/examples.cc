@@ -64,6 +64,11 @@ struct Counters {
   unsigned short count;
 };
 
+struct Snapshot {
+  u64 sequence;
+  struct Counters counters;
+};
+
 )";
   // Check the target compiler against the hand-computed ARM64 layout below.
   const string check = cpp ? "static_assert(" : "_Static_assert(";
@@ -86,6 +91,9 @@ struct Counters {
     __builtin_offsetof(struct Counters, flags) == 5 && __builtin_offsetof(struct Counters, adjustment) == 6 &&
     __builtin_offsetof(struct Counters, total) == 8 && __builtin_offsetof(struct Counters, count) == 16,
     "counter layout");
+)";
+  source += check + R"(sizeof(struct Snapshot) == 32 && __builtin_offsetof(struct Snapshot, counters) == 8,
+    "snapshot layout");
 )";
   return source;
 }
@@ -429,6 +437,95 @@ Catalog Examples(bool cpp) {
   return flags;
 )", {kPointer, kU32}, kU32, 1, {{0, 8, 5}, {0, 16, 16}, {0, 16, 16, 0, true}});
   catalog.examples.back().mutation = FieldMutation::kSubtract;
+  // Observe the same byte through a signed lvalue and an unsigned char
+  // view of its representation. Neither interpretation excludes the other.
+  using abcd::artifact::AddressMembers;
+  const AddressMembers signed_byte{{4, 8, true, false, {.sign_to_32 = true}}};
+  const AddressMembers raw_byte{{4, 8, true, false, {.zero_to_32 = true}}};
+  const AddressMembers adjustment{{6, 16, true, false, {.sign_to_64 = true}}};
+  add("q48", "member_uses", "i32 q48(const struct Counters* counters)",
+      "  return counters->delta;\n", {kPointer}, kI32, 0, {{0, 8, 4, 0, false, 32}});
+  add("q49", "member_uses", "u32 q49(const struct Counters* counters)",
+      "  return *(const unsigned char*)&counters->delta;\n", {kPointer}, kU32, 0, {{0, 8, 4}});
+  add("q50", "member_uses", "i64 q50(const struct Counters* counters)",
+      "  return counters->adjustment;\n", {kPointer}, kI64, 0, {{0, 16, 6, 0, false, 64}});
+
+  add("q51", "member_uses", "i64 q51(const struct Snapshot* snapshot)",
+      "  return q50(&snapshot->counters);\n", {kPointer}, kI64, 0);
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0, adjustment, 0, 0, "q50"};
+  add("q52", "member_uses", "u32 q52(const struct Snapshot* snapshots, u32 index)",
+      "  return q49(&snapshots[index].counters);\n", {kPointer, kU32}, kU32, 0);
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 32, raw_byte, 0, 0, "q49"};
+
+  add("q53", "member_uses", "u32 q53(const struct Counters* counters)",
+      R"(  const i32 delta = q48(counters);
+  return (u32)delta + q49(counters);
+)", {kPointer}, kU32, 1);
+  catalog.examples.back().read_pair = ReadPair{{
+      ReadArgument{0, 0, 0, 0, signed_byte, 0, 0, "q48"},
+      ReadArgument{0, 0, 0, 0, raw_byte, 0, 0, "q49"}},
+      {{4, 8, true, false, {.sign_to_32 = true, .zero_to_32 = true}}}};
+
+  // An actual local dependence and a separate write have identical
+  // aggregate directions. The earlier call supplies only a signed read.
+  add("q54", "member_uses", "i32 q54(struct Counters* counters, u32 mask)",
+      R"(  const i32 delta = q48(counters);
+  *(unsigned char*)&counters->delta ^= mask;
+  return delta;
+)", {kPointer, kU32}, kI32, 1, {{0, 8, 4}, {0, 8, 4, 0, true}});
+  catalog.examples.back().mutation = FieldMutation::kXor;
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 0, signed_byte, 0, 0, "q48"};
+  catalog.examples.back().combined_members = {
+      {4, 8, true, true, {.sign_to_32 = true, .zero_to_32 = true, .update = true}}};
+  add("q55", "member_uses", "i32 q55(struct Counters* counters, u32 replacement)",
+      R"(  const i32 delta = q48(counters);
+  *(unsigned char*)&counters->delta = (unsigned char)replacement;
+  return delta;
+)", {kPointer, kU32}, kI32, 1, {{0, 8, 4, 0, true}});
+  catalog.examples.back().mutation = FieldMutation::kWrite;
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 0, signed_byte, 0, 0, "q48"};
+  catalog.examples.back().combined_members = {{4, 8, true, true, {.sign_to_32 = true}}};
+
+  add("q56", "member_uses", "u32 q56(struct Counters* counters, u32 mask)",
+      R"(  counters->flags ^= mask;
+  return mask;
+)", {kPointer, kU32}, kU32, 0, {{0, 8, 5}, {0, 8, 5, 0, true}});
+  catalog.examples.back().mutation = FieldMutation::kXor;
+
+  // The external write may alias a caller's saved return address. Keep
+  // this edge separate from the readers even when it becomes a tail call.
+  add("q57", "member_uses", "u32 q57(struct Snapshot* snapshot, u32 mask)",
+      "  return q45(&snapshot->counters, mask);\n", {kPointer, kU32}, kU32, 0);
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0,
+      {{0, 32, true, false}, {5, 8, true, true, {.zero_to_32 = true, .update = true}}},
+      0, 0, "q45", 1, true};
+
+  add("q58", "member_uses", "u32 q58(const struct Snapshot* snapshots, u32 left, u32 right)",
+      R"(  const i32 delta = q48(&snapshots[left].counters);
+  return (u32)delta + q49(&snapshots[right].counters);
+)", {kPointer, kU32, kU32}, kU32, 1);
+  catalog.examples.back().read_pair = ReadPair{{
+      ReadArgument{0, 0, 8, 32, signed_byte, 0, 0, "q48"},
+      ReadArgument{0, 0, 8, 32, raw_byte, 0, 0, "q49", 2}},
+      {}, {{12, 8, true, false, {.sign_to_32 = true, .zero_to_32 = true}}}};
+
+  // Reverse the order of the local mutation and the reader. Optimizing
+  // compilers can now end the function with a direct tail transfer.
+  add("q59", "member_uses", "i32 q59(struct Counters* counters, u32 mask)",
+      R"(  *(unsigned char*)&counters->delta ^= mask;
+  return q48(counters);
+)", {kPointer, kU32}, kI32, 0, {{0, 8, 4}, {0, 8, 4, 0, true}});
+  catalog.examples.back().mutation = FieldMutation::kXor;
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 0, signed_byte, 0, 0, "q48"};
+  catalog.examples.back().combined_members = {
+      {4, 8, true, true, {.sign_to_32 = true, .zero_to_32 = true, .update = true}}};
+  add("q60", "member_uses", "i32 q60(struct Counters* counters, u32 replacement)",
+      R"(  *(unsigned char*)&counters->delta = (unsigned char)replacement;
+  return q48(counters);
+)", {kPointer, kU32}, kI32, 0, {{0, 8, 4, 0, true}});
+  catalog.examples.back().mutation = FieldMutation::kWrite;
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 0, signed_byte, 0, 0, "q48"};
+  catalog.examples.back().combined_members = {{4, 8, true, true, {.sign_to_32 = true}}};
   return catalog;
 }
 }  // namespace quality

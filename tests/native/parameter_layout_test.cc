@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -51,6 +52,7 @@ struct Example {
   bool forward_word_indices = false;
   artifact::AddressField local{};
   FieldEvidence evidence{};
+  std::optional<std::size_t> rejected_call{};
 };
 
 string Ordinary(const string& prepare, const string& callee) {
@@ -81,34 +83,43 @@ std::shared_ptr<const Members> Words(std::initializer_list<unsigned> offsets) {
 void AddFieldCases(std::vector<Example>& examples) {
   // All coordinates below are independent of instruction order. The two
   // evidence streams, in contrast, use byte offsets into the function.
-  auto add = [&](string name, string body, FieldEvidence evidence, bool complete = true) {
+  auto add = [&](string name, string body, FieldEvidence evidence,
+                 std::initializer_list<artifact::MemberUses> uses) {
     Example example{std::move(name), std::move(body) + "\nret", {}};
-    if (complete) {
+    if (uses.size()) {
+      Require(uses.size() == evidence.fields.size(), "missing expected member uses");
+      auto use = uses.begin();
       Members members;
       for (const auto& field : evidence.fields)
-        members.push_back({field.displacement, field.bits, field.loads != 0, field.stores != 0});
+        members.push_back({field.displacement, field.bits, field.loads != 0, field.stores != 0,
+                           *use++});
       example.expected.push_back({3, 0, {}, std::make_shared<const Members>(std::move(members)), false});
     }
     example.evidence = std::move(evidence);
     examples.push_back(std::move(example));
   };
+  constexpr artifact::MemberUses mixed{.sign_to_32 = true, .sign_to_64 = true, .zero_to_32 = true};
+  constexpr artifact::MemberUses zero{.zero_to_32 = true};
   add("field_extensions",
       "ldrsw x8,[x3,#8]\nldrh w9,[x3,#2]\nldrb w10,[x3]\nldrsb x11,[x3]\n"
       "ldrsh w12,[x3,#2]\nldrsb w13,[x3]\nldrsh x0,[x3,#2]",
       {{{3, 8, 0, 3, 0}, {3, 16, 2, 3, 0}, {3, 32, 8, 1, 0}},
        {{0, 32, 64, true}, {4, 16, 32, false}, {8, 8, 32, false}, {12, 8, 64, true},
-        {16, 16, 32, true}, {20, 8, 32, true}, {24, 16, 64, true}}, {}});
+        {16, 16, 32, true}, {20, 8, 32, true}, {24, 16, 64, true}}, {}},
+      {mixed, mixed, {.sign_to_64 = true}});
   add("field_same_width",
       "ldr x8,[x3,#8]\nadd x9,x8,#7\nstr x9,[x3,#8]\n"
       "ldr w10,[x3]\nsub w0,w1,w10\nstr w0,[x3]",
-      {{{3, 32, 0, 1, 1}, {3, 64, 8, 1, 1}}, {}, {{0, 8}, {12, 20}}});
+      {{{3, 32, 0, 1, 1}, {3, 64, 8, 1, 1}}, {}, {{0, 8}, {12, 20}}},
+      {{.update = true}, {.update = true}});
   add("field_narrow_updates",
       "ldrsh x8,[x3,#2]\neor x9,x8,x1\nstrh w9,[x3,#2]\n"
       "ldrb w8,[x3]\nsub w8,w8,#1\nstrb w8,[x3]\n"
       "ldrb w8,[x3]\nadd w0,w8,w2\nstrb w0,[x3]",
       {{{3, 8, 0, 2, 2}, {3, 16, 2, 1, 1}},
        {{0, 16, 64, true}, {12, 8, 32, false}, {24, 8, 32, false}},
-       {{0, 8}, {12, 20}, {24, 32}}});
+       {{0, 8}, {12, 20}, {24, 32}}},
+      {{.zero_to_32 = true, .update = true}, {.sign_to_64 = true, .update = true}});
 
   // Preserve both field observations even when the low stored byte
   // cannot depend on the load, or a barrier separates the two sites.
@@ -118,14 +129,16 @@ void AddFieldCases(std::vector<Example>& examples) {
            {"cancel", "eor w8,w8,w8"}, {"subtract_self", "sub w8,w8,w8"},
            {"cancel_copy", "mov w9,w8\nsub w8,w9,w8"},
            {"other_block", "cbz x2,1f\nnop\n1: add w8,w8,#1"}}) {
-    add("field_" + name, "ldrb w8,[x3]\n" + transform + "\nstrb w8,[x3]\nldr w0,[x3,#8]", byte);
+    add("field_" + name, "ldrb w8,[x3]\n" + transform + "\nstrb w8,[x3]\nldr w0,[x3,#8]",
+        byte, {zero, {}});
   }
   add("field_sibling",
       "ldrb w8,[x3]\nmov w9,w8\nldr w0,[x3,#8]\nadd w8,w0,w9\neor w8,w8,w1\nstrb w8,[x3]",
-      {byte.fields, byte.extensions, {{0, 20}}});
+      {byte.fields, byte.extensions, {{0, 20}}}, {{.zero_to_32 = true, .update = true}, {}});
   add("field_other_address", "ldr w8,[x3]\nadd w0,w8,#1\nstr w0,[x3,#8]",
-      {{{3, 32, 0, 1, 0}, {3, 32, 8, 0, 1}}, {}, {}});
-  add("field_alias", "ldrb w8,[x3]\nadd w8,w8,#1\nstrb w2,[x4]\nstrb w8,[x3]\nldr w0,[x3,#8]", byte);
+      {{{3, 32, 0, 1, 0}, {3, 32, 8, 0, 1}}, {}, {}}, {{}, {}});
+  add("field_alias", "ldrb w8,[x3]\nadd w8,w8,#1\nstrb w2,[x4]\nstrb w8,[x3]\nldr w0,[x3,#8]",
+      byte, {zero, {}});
   examples.back().expected.push_back({4, 0, {}, std::make_shared<const Members>(
       Members{{0, 8, false, true}}), false});
   // Restore the private frame before writing through an unknown pointer.
@@ -134,23 +147,64 @@ void AddFieldCases(std::vector<Example>& examples) {
       "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x3\nldrb w20,[x19]\n"
       "add w20,w20,#1\nbl field_helper\nmov x9,x19\nmov w8,w20\n"
       "ldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nstrb w8,[x9]\nldr w0,[x9,#8]",
-      {byte.fields, {{12, 8, 32, false}}, {}});
+      {byte.fields, {{12, 8, 32, false}}, {}}, {zero, {}});
   examples.push_back({"field_helper", "add x0,x0,#1\nret", {}});
   add("field_overlap",
       "ldrsh w8,[x3]\nadd w8,w8,#1\nstrh w8,[x3]\nldrb w9,[x3,#1]\n"
       "ldrh w10,[x3,#4]\nldr w0,[x3,#8]",
-      {{{3, 16, 4, 1, 0}, {3, 32, 8, 1, 0}}, {{16, 16, 32, false}}, {}}, false);
+      {{{3, 16, 4, 1, 0}, {3, 32, 8, 1, 0}}, {{16, 16, 32, false}}, {}}, {});
+}
+
+void AddWriterCases(std::vector<Example>& examples) {
+  const auto members = std::make_shared<const Members>(Members{
+      {6, 16, true, true, {.sign_to_32 = true, .update = true}}, {8, 64, true, false}});
+  const string body = "ldrsh w8,[x3,#6]\nadd w0,w8,#1\nstrh w0,[x3,#6]\nldr x9,[x3,#8]\nret";
+  auto reject = [&](string name, string instructions, std::size_t offset) {
+    Example caller{std::move(name), std::move(instructions), {}};
+    caller.rejected_call = offset;
+    examples.push_back(std::move(caller));
+  };
+  // Forward order discovers the entire chain through a forbidden BL.
+  // Reverse order publishes the leaf and both wrappers before any BL.
+  reject("call_writer_chain", Ordinary("mov x3,x1", "writer_outer"), 8);
+  reject("call_writer_leaf", Ordinary("mov x3,x1", "writer_leaf"), 8);
+  // Even a disjoint stack destination cannot use the single-store BL proof.
+  reject("call_writer_frame", "str x30,[sp,#-32]!\nadd x3,sp,#8\nbl writer_middle\n"
+                              "ldr x30,[sp],#32\nret", 8);
+  reject("indirect_writer", "adr x10,writer_leaf\nbr x10", 4);
+  examples.push_back({"writer_outer", "b writer_middle", {{3, 0, {}, members, true}}});
+  examples.push_back({"writer_middle", "b writer_leaf", {{3, 0, {}, members, true}}});
+  const FieldEvidence evidence{{{3, 16, 6, 1, 1}, {3, 64, 8, 1, 0}},
+                               {{0, 16, 32, true}}, {{0, 8}}};
+  Example leaf{"writer_leaf", body, {{3, 0, {}, members, false}}};
+  leaf.evidence = evidence;
+  examples.push_back(std::move(leaf));
+
+  // An otherwise identical leaf with an exception table still has local evidence.
+  // A route without a landing pad does not authorize the tail proof.
+  reject("tail_writer_table", "b writer_table", 0);
+  Example protected_leaf{"writer_table",
+      ".cfi_startproc\n.cfi_personality 0x1b,__gxx_personality_v0\n"
+      ".cfi_lsda 0x1b,.Lwriter_table\n" + body + "\n.cfi_endproc\n"
+      ".pushsection .gcc_except_table,\"a\",%progbits\n.Lwriter_table:\n"
+      ".byte 255,255,1,4,0,16,0,0\n.popsection", {{3, 0, {}, members, false}}};
+  protected_leaf.evidence = evidence;
+  examples.push_back(std::move(protected_leaf));
+  examples.push_back({"__gxx_personality_v0", "ret", {}});
+  reject("tail_writer_pair", "b writer_pair", 0);
+  reject("tail_writer_release", "b writer_release", 0);
+  reject("tail_writer_writeback", "b writer_writeback", 0);
 }
 
 std::vector<Example> Examples() {
   const auto record = std::make_shared<const Members>(
-      Members{{0, 64, true, false}, {8, 16, true, false}});
+      Members{{0, 64, true, false}, {8, 16, true, false, {.zero_to_32 = true}}});
   const auto byte = std::make_shared<const Members>(
-      Members{{5, 8, true, false}});
+      Members{{5, 8, true, false, {.sign_to_64 = true}}});
   const auto half = std::make_shared<const Members>(
       Members{{6, 16, false, true}});
   const auto updated = std::make_shared<const Members>(
-      Members{{2, 16, true, true}, {8, 32, true, false}});
+      Members{{2, 16, true, true, {.zero_to_32 = true}}, {8, 32, true, false}});
   const auto relative = std::make_shared<const Members>(
       Members{{0, 32, true, false}, {8, 64, true, false}});
   const auto merged = std::make_shared<const Members>(
@@ -160,7 +214,8 @@ std::vector<Example> Examples() {
   const auto word_gap = std::make_shared<const Members>(
       Members{{16, 32, true, false}, {20, 32, true, false}, {24, 64, true, false}});
   const auto half_gap = std::make_shared<const Members>(
-      Members{{16, 32, true, false}, {22, 16, true, false}, {24, 64, true, false}});
+      Members{{16, 32, true, false}, {22, 16, true, false, {.zero_to_32 = true}},
+              {24, 64, true, false}});
   const auto windows = std::make_shared<const Members>(
       Members{{16, 32, true, false}, {20, 32, true, false}, {24, 64, true, false},
               {48, 32, true, false}, {56, 64, true, false}});
@@ -433,7 +488,7 @@ std::vector<Example> Examples() {
       {"element_update", "cbz x5,1f\nadd x3,x1,w2,uxtw #4\nb read_half\n"
                          "1: add x3,x1,w4,sxtw #4\nb write_half",
        {}, {argument(8, scaled), argument(16, signed_word, 0, true)},
-       std::make_shared<const Members>(Members{{6, 16, true, true}})},
+       std::make_shared<const Members>(Members{{6, 16, true, true, {.zero_to_32 = true}}})},
       {"element_split", "cbz x0,1f\nadd x3,x1,x2,lsl #4\nadd x3,x3,#4\nb read_word\n"
                         "1: add x3,x1,x4,lsl #4\nb read_wide",
        {}, {argument(12, forward, 4), argument(20, other)}},
@@ -462,9 +517,22 @@ std::vector<Example> Examples() {
 
       // The same interval can be read or written on mutually exclusive exits.
       {"access_half", "cbz x1,1f\nb read_half\n1: b write_half",
-       {{3, 0, {}, std::make_shared<const Members>(Members{{6, 16, true, true}}), true}}},
+       {{3, 0, {}, std::make_shared<const Members>(
+           Members{{6, 16, true, true, {.zero_to_32 = true}}}), true}}},
       {"read_half", "ldrh w0,[x3,#6]\nret",
-       {{3, 0, {}, std::make_shared<const Members>(Members{{6, 16, true, false}}), false}}},
+       {{3, 0, {}, std::make_shared<const Members>(
+           Members{{6, 16, true, false, {.zero_to_32 = true}}}), false}}},
+
+      // One physical interval can have distinct uses without becoming a record.
+      {"repeated_half", "ldrh w8,[x3]\nldrsh w9,[x3]\nldrsh x0,[x3]\nret",
+       {{3, 0, {}, std::make_shared<const Members>(Members{
+           {0, 16, true, false, {.sign_to_32 = true, .sign_to_64 = true, .zero_to_32 = true}}}), false}}},
+      {"updated_half", "ldrh w8,[x3,#6]\nadd w0,w8,#1\nstrh w0,[x3,#6]\nret",
+       {{3, 0, {}, std::make_shared<const Members>(
+           Members{{6, 16, true, true, {.zero_to_32 = true, .update = true}}}), false}}},
+      {"replaced_half", "ldrh w0,[x3,#6]\nstrh w1,[x3,#6]\nret",
+       {{3, 0, {}, std::make_shared<const Members>(
+           Members{{6, 16, true, true, {.zero_to_32 = true}}}), false}}},
 
       // The field offset stays relative to its object at every level.
       {"byte_outer", Ordinary("mov x1,x6", "byte_middle"), {{6, -8, {}, byte, true}}},
@@ -479,6 +547,7 @@ std::vector<Example> Examples() {
        {{3, 0, {}, updated, false}}},
   };
   AddFieldCases(examples);
+  AddWriterCases(examples);
   // Exercise multiple directory pages and a deep chain in reverse
   // dependency order. Every transfer shares the leaf's relative members.
   constexpr unsigned depth = 257;
@@ -499,6 +568,13 @@ void Assemble(const std::vector<Example>& examples) {
     const auto& name = test.symbol;
     out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
         << test.body << "\n.size " << name << ",.-" << name << '\n';
+  }
+  // Each target computes the same result. Only the final transfer differs.
+  for (const auto& [name, store] : std::initializer_list<std::pair<string, string>>{
+           {"writer_pair", "stp w0,w8,[x3]"}, {"writer_release", "stlr w0,[x3]"},
+           {"writer_writeback", "str w0,[x3],#4"}}) {
+    out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
+        << "ldr w8,[x3]\nadd w0,w8,#1\n" << store << "\nret\n.size " << name << ",.-" << name << '\n';
   }
   out.close();
   cli_fixture::RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
@@ -681,6 +757,14 @@ void Check(const Example& example, const artifact::Source& source) {
   }
   if (name == "read_byte")
     Require(source.load_bits == 64 && source.load_result == 0, "expected sign-extended X0");
+  if (name == "repeated_half" || name == "updated_half" || name == "replaced_half" ||
+      name == "read_byte" || name == "read_half" || name == "access_half" ||
+      name == "element_update" || name == "byte_outer" || name == "byte_middle" ||
+      name == "shifted" || name == "ordinary" || name == "outer" || name == "scaled") {
+    Require(source.address_fields.empty() && source.field_extensions.empty() &&
+                source.field_updates.empty() && source.text.find("GuestField<") == string::npos,
+            name + ": single or forwarded member invented a local field or site");
+  }
   if (name == "conflict" || name == "same_anchor" || name == "two_bases")
     Require(source.address_arguments.size() == 2, name + ": lost one of the two call sites");
   if (name == "read_record" || name == "update_fields" || name == "indexed_leaf")
@@ -982,8 +1066,19 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
     std::map<string, std::size_t> slots;
     for (const auto& function : backend.Functions())
       Require(slots.emplace(string(function.name), slots.size()).second, "duplicate function");
+    const auto& table = backend.Functions()[slots.at("writer_table")].exceptions;
+    Require(table && table->verified && !table->routes.empty() &&
+                !backend.Functions()[slots.at("writer_leaf")].exceptions,
+            "writer exception-table control was not recognized");
     auto recover = [&](const Example& example) {
       auto result = backend.Recover(slots.at(example.symbol));
+      if (example.rejected_call) {
+        const auto* refusal = std::get_if<artifact::Failure>(&result);
+        Require(refusal && refusal->reason == "unproven_callee" &&
+                    refusal->offset == *example.rejected_call && refusal->stage == artifact::Stage::kControl,
+                example.symbol + ": expected rejection at the caller transfer");
+        return string(refusal->reason);
+      }
       if (example.symbol == "elements_read_write") {
         const auto* refusal = std::get_if<artifact::Failure>(&result);
         Require(refusal && refusal->reason == "unproven_callee" && !refusal->offset &&
@@ -1000,7 +1095,27 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       CheckProjections(name, source, slots);
       CheckForest(name, source);
       using Steps = std::vector<artifact::AddressStep>;
-      if (name == "relay_reads") {
+      if (name == "writer_outer" || name == "writer_middle") {
+        const auto target = slots.at(name == "writer_outer" ? "writer_middle" : "writer_leaf");
+        Require(source.address_steps == Steps{{0, target}} &&
+                    source.address_arguments == std::vector<artifact::AddressArgument>{
+                        {0, 3, 3, 0, {}, true, true, false}} &&
+                    source.forwarded_addresses.reads == 8 && source.forwarded_addresses.writes == 8 &&
+                    source.field_extensions.empty() && source.field_updates.empty() &&
+                    !source.store_bits && !source.load_result,
+                name + ": lost writer roles or imported local memory operations");
+        Require(source.stateful_calls.size() == 1 && source.stateful.inputs == 8 &&
+                    source.stateful.wide_inputs == 8 && source.stateful.result_bits == 32 &&
+                    source.stateful.result_register == 0 && !source.stateful_references &&
+                    source.stateful_roles.addresses == 8 && !source.adapter_commits_result,
+                name + ": incomplete stateful tail interface");
+        const auto& call = source.stateful_calls.front();
+        Require(call.offset == 0 && call.target == target && call.tail && !call.references &&
+                    !call.adapter_commits_result && call.signature.inputs == 8 &&
+                    call.signature.wide_inputs == 8 && call.signature.result_register == 0 &&
+                    call.signature.result_bits == 32,
+                name + ": incorrect writer call signature or publication");
+      } else if (name == "relay_reads") {
         Require(source.address_steps == Steps{{0, slots.at("separate_reads")}},
                 name + ": expected only the immediate hop");
       } else if (name == "access_half") {
@@ -1091,7 +1206,7 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
   Require(context && context->At(0) == Types::Field{0, 32} && context->At(1) == Types::Field{4, 32} &&
               context->At(2) == Types::Field{8, 64} && !context->At(3),
           "argument types did not survive destruction of the backend");
-  Require(retained && *retained == Members{{5, 8, true, false}},
+  Require(retained && *retained == Members{{5, 8, true, false, {.sign_to_64 = true}}},
           "members must outlive the backend and the call index");
   Require(retained_elements &&
               *retained_elements == Members{{0, 32, true, false}, {8, 64, true, false}},

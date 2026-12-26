@@ -15,9 +15,17 @@
 #include "abcd/ir/memory_range.h"
 
 namespace abcd::native::detail {
+inline bool ValidUses(const artifact::AddressMember& member) {
+  const auto& uses = member.uses;
+  return (member.read || member.write) &&
+         (!uses.update || (member.read && member.write)) &&
+         (!(uses.sign_to_32 || uses.zero_to_32) || (member.read && member.bits < 32)) &&
+         (!(uses.sign_to_64 || uses.zero_to_64) || (member.read && member.bits < 64));
+}
+
 inline std::optional<ir::MemoryRange> MemberRange(const artifact::AddressMember& member,
                                                   std::int64_t anchor, artifact::AddressIndex index) {
-  if ((!member.read && !member.write) || member.bits % 8) return {};
+  if (!ValidUses(member) || member.bits % 8) return {};
   const auto offset = ir::MemoryRange::Shift(anchor, member.displacement);
   if (!offset || *offset < 0) return {};
   const auto range = ir::MemoryRange::Project(*offset, {1, member.bits / 8});
@@ -62,19 +70,19 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeAddressMembers(
     if (!right.empty()) {
       translated = right.front();
       const auto offset = MemoryRange::Shift(forwarded.displacement, translated.displacement);
-      if (!offset || (!translated.read && !translated.write)) return {};
+      if (!offset) return {};
       translated.displacement = *offset;
     }
     const bool take_left = right.empty() ||
         (!left.empty() && left.front().displacement <= translated.displacement);
     const bool take_right = left.empty() ||
         (!right.empty() && translated.displacement <= left.front().displacement);
-    if (take_left && !left.front().read && !left.front().write) return {};
     auto member = take_left ? left.front() : translated;
     if (take_left && take_right) {
-      if (member.bits != translated.bits) return {};
-      member.read |= translated.read;
-      member.write |= translated.write;
+      // An observation from the other side must never make invalid
+      // evidence appear valid by filling in its missing direction.
+      if (member.bits != translated.bits || !ValidUses(member) || !ValidUses(translated)) return {};
+      member.Include(translated);
     }
     // The running end rejects negative offsets, overlaps and out-of-order
     // members in either input. Adjacent and unaligned intervals are valid.
@@ -162,8 +170,7 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeMemberRuns(
     auto member = next.remaining.front();
     if (next.range.begin < prior.end) {
       if (next.range.begin != prior.begin || next.range.end != prior.end) return {};
-      members->back().read |= member.read;
-      members->back().write |= member.write;
+      members->back().Include(member);
     } else {
       if (!anchor) member.displacement = next.range.begin;
       members->push_back(member);

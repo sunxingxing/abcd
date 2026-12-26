@@ -155,7 +155,9 @@ void Single(std::vector<ParameterLayout>& result, const Flow& flow, const Contro
   if (!range || (term.width && (range->begin < 0 || std::uint64_t(range->end) > term.Stride())))
     return;
   auto members = std::make_shared<AddressMembers>();
-  members->push_back({offset, access.bits, op.op == Op::kLoad, op.op == Op::kStore});
+  const auto uses = op.op == Op::kLoad ? artifact::MemberUses::Read(access.bits, op.bits, access.sign)
+                                        : artifact::MemberUses{};
+  members->push_back({offset, access.bits, op.op == Op::kLoad, op.op == Op::kStore, uses});
   result.push_back({base, 0, term, std::move(members), false});
 }
 
@@ -411,7 +413,7 @@ struct AddressDefinitions {
 }  // namespace
 
 std::vector<ParameterLayout> ProjectParameterLayouts(
-    const Flow& flow, const RegisterFacts& facts, std::uint32_t inputs,
+    const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, std::uint32_t inputs,
     ControlLayout& layout, const ParameterSites& sites, bool derived, bool distinct_offsets,
     std::span<const artifact::AddressArgument> arguments) {
   std::vector<ParameterLayout> result;
@@ -421,10 +423,11 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     for (const auto& argument : arguments)
       if (argument.base < sites.first.size()) shared |= local & (1u << argument.base);
   }
-  // Inspect the original memory sites only once, including repeated
-  // accesses at offset zero when a downstream shape may supply a sibling.
-  const auto provisional = (distinct_offsets || shared) && layout.addresses.Registers()
-      ? PlanAddressFields(flow.graph, layout, derived, shared) : 0u;
+  // Multiple accesses can establish the uses of a single range, even
+  // when the function cannot name a record with disjoint fields.
+  const auto candidates = shared | (local & sites.multiple);
+  const auto provisional = (distinct_offsets || candidates) && layout.addresses.Registers()
+      ? PlanAddressFields(flow.graph, layout, derived, candidates, roles) : 0u;
   for (auto bits = local & sites.seen & ~sites.multiple & ~shared; bits; bits &= bits - 1) {
     const unsigned base = std::countr_zero(bits);
     Single(result, flow, layout, base, sites.first[base], derived);
@@ -443,11 +446,21 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     auto members = std::make_shared<AddressMembers>();
     members->reserve(group.size());
     for (const auto& item : group)
-      members->push_back({item.displacement, item.bits, item.loads != 0, item.stores != 0});
+      members->push_back({item.displacement, item.bits, item.loads != 0, item.stores != 0, item.uses});
     result.push_back({base, 0, group.front().index, std::move(members), false});
   }
 
+  std::uint32_t promoted = 0;
   const auto finish = [&] {
+    // A single interval can still be a valid parameter observation.
+    // Revoke only its local record projection and physical record sites.
+    layout.element_arrays &= ~promoted;
+    if (const auto discard = provisional & ~promoted) {
+      layout.complete_fields &= ~discard;
+      const auto removed = [discard](const auto& value) { return discard & (1u << value.base); };
+      std::erase_if(layout.address_fields, removed);
+      std::erase_if(layout.field_sites, removed);
+    }
     if (result.size() > 1) std::ranges::sort(result, {}, &ParameterLayout::base);
     return std::move(result);
   };
@@ -536,7 +549,6 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
   }
   // Delay publication until the final call has had a chance to revoke
   // the entire base. An overlap cancels only this type, never a real use.
-  std::uint32_t promoted = 0;
   for (auto bits = inherited & ~conflicts; bits; bits &= bits - 1) {
     const unsigned base = std::countr_zero(bits);
     const auto bit = 1u << base;
@@ -567,15 +579,6 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       item.members = std::move(members);
       item.through_call = item.combined = true;
       if (item.members->size() > 1) promoted |= provisional & bit;
-    }
-    // Imported members never contribute local loads or stores. Retain
-    // exactly the physical counters of a promoted single field.
-    layout.element_arrays &= ~promoted;
-    if (const auto discard = provisional & ~promoted) {
-      layout.complete_fields &= ~discard;
-      std::erase_if(layout.address_fields, [discard](const auto& field) {
-        return discard & (1u << field.base);
-      });
     }
   }
   if (conflicts || shared || independent)

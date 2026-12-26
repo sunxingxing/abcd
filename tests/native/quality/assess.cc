@@ -5,6 +5,7 @@
 #include "contract.h"
 #include "instance_evidence.h"
 #include "joined_address.h"
+#include "member_uses.h"
 #include "read_pair_expression.h"
 #include "subobjects.h"
 #include "cli_fixture.h"
@@ -207,8 +208,14 @@ bool Consume(std::size_t& remaining, Score& score) {
 // Both the machine evidence and its rendered view are measured against
 // the source. Neither can remove a missing access from the other's score.
 bool ExpectedField(const Example& example, const Access& access) {
-  if (example.mutation != FieldMutation::kNone || example.Combined() || example.join == AddressJoin::kLocal ||
-      example.category == "fields" || example.category == "nested") return true;
+  // Several reads or writes to one interval alone do not justify a record.
+  if (example.Combined()) return example.combined_members.size() > 1;
+  if (example.mutation != FieldMutation::kNone)
+    return std::ranges::any_of(example.accesses, [&](const auto& other) {
+      return other.base == access.base && other.displacement != access.displacement;
+    });
+  if (example.join == AddressJoin::kLocal || example.category == "fields" || example.category == "nested")
+    return true;
   if (!access.stride) return false;
   return example.nested || access.displacement != 0 ||
          std::ranges::any_of(example.accesses, [&](const Access& other) {
@@ -280,7 +287,7 @@ void AssessAccesses(Json& report, const Example& example, const Source& source,
     bool match = false;
     if (actual.size() == 1) {
       const auto& arg = actual.front();
-      match = arg.read && !arg.write && arg.indexed == (wanted.callee_stride != 0) &&
+      match = arg.read && arg.write == wanted.write && arg.indexed == (wanted.callee_stride != 0) &&
               arg.base == wanted.base &&
               arg.argument == wanted.slot && arg.displacement == wanted.displacement &&
               (wanted.stride ? ValidIndex(arg.index) && arg.index.Stride() == wanted.stride
@@ -410,9 +417,13 @@ Json DescribeMembers(const AddressMembers* members) {
   Json summary;
   if (members) {
     summary = Json::array();
-    for (const auto& member : *members)
-      summary.push_back({{"offset", member.displacement}, {"bits", member.bits},
-                         {"read", member.read}, {"write", member.write}});
+    for (const auto& member : *members) {
+      Json item{{"offset", member.displacement}, {"bits", member.bits},
+                {"read", member.read}, {"write", member.write}};
+      auto uses = member_uses::Describe(member.uses);
+      if (!uses.empty()) item["uses"] = std::move(uses);
+      summary.push_back(std::move(item));
+    }
   }
   return summary;
 }
@@ -544,22 +555,15 @@ void AssessLayouts(Json& report, const Example& example, const Source& source) {
                                     layout.members.get(), layout.through_call, layout.combined));
   report["actual_parameter_layouts"] = std::move(actual);
   Score score;
-  if (example.join == AddressJoin::kLocal || example.mutation != FieldMutation::kNone) {
+  if (example.join == AddressJoin::kLocal ||
+      (!example.read_argument && !example.read_pair &&
+       (example.mutation != FieldMutation::kNone || example.MemberProbe()))) {
     AddressMembers expected;
-    if (example.mutation == FieldMutation::kNone) {
+    if (example.join == AddressJoin::kLocal) {
       for (const auto& access : example.accesses)
         expected.push_back({access.displacement, access.bits, !access.write, access.write});
     } else {
-      // Layouts coalesce identical intervals. AssessAccesses still checks
-      // each individual read and write, including independent replacements.
-      std::map<std::pair<std::int64_t, unsigned>, Counts> ranges;
-      for (const auto& access : example.accesses) {
-        auto& count = ranges[{access.displacement, access.bits}];
-        if (access.write) ++count.writes;
-        else ++count.reads;
-      }
-      for (const auto& [range, count] : ranges)
-        expected.push_back({range.first, range.second, count.reads != 0, count.writes != 0});
+      expected = member_uses::Local(example);
     }
     const auto base = example.accesses.front().base;
     report["expected_parameter_layout"] = DescribeLayout(base, 0, {}, &expected, false, false);
@@ -1655,7 +1659,7 @@ void AssessAddressSteps(Json& report, const Example& example, const Source& sour
   string_view text = source.text;
   while (!text.empty()) tokens.push_back(NextToken(text));
   AddressExpression expression;
-  const auto* local = example.Combined() ? &example.accesses.at(0) : nullptr;
+  const auto* local = example.combined_members.size() > 1 ? &example.accesses.at(0) : nullptr;
   std::vector<AddressExpression::Tokens> statements;
   const auto forest = local ? subobjects::Expected(example) : subobjects::Forest{};
   const auto view = local ? subobjects::ExpectedView(example, forest, local->base) : ChildView{};
