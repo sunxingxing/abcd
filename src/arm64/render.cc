@@ -1627,7 +1627,7 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
                             const native::ScalarPlan* caller = nullptr,
                             std::uint32_t outputs = 0,
                             const native::StructuredFunction* function = nullptr,
-                            std::size_t site = 0) {
+                            std::size_t site = 0, string* prologue = nullptr) {
   auto locals = function ? function->layout.scalars.ArgumentsAt(site)
                          : std::span<const native::LocalArgument>{};
   string parameters, arguments;
@@ -1638,15 +1638,29 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
       parameters += ", ";
       arguments += ", ";
     }
-    const bool wide = scalar.wide_inputs & bit;
-    parameters += (wide ? "u64 input" : "u32 input") + to_string(id);
-    const unsigned bits = wide ? 64 : 32;
+    const auto width = scalar.ParameterBits(id);
+    const unsigned bits = width == 64 ? 64 : 32;
+    const auto slot = to_string(id);
+    if (width < 32) {
+      const char* type = width == 8 ? "std::uint8_t" : "std::uint16_t";
+      parameters += type;
+      parameters += " low" + slot;
+      arguments += type;
+      arguments += '(';
+      // Restore W-register semantics before any operation (including
+      // predicates). Narrow integer operands promote to signed int in C++.
+      if (prologue)
+        *prologue += "  const u32 input" + slot + " = low" + slot + ";\n";
+    } else {
+      parameters += (bits == 64 ? "u64 input" : "u32 input") + slot;
+    }
     if (!locals.empty() && locals.front().reg == id) {
       arguments += LocalRead(*function, locals.front().definition, bits);
       locals = locals.subspan(1);
     } else {
       arguments += caller ? ScalarRead(*caller, id, bits) : Reg(id, bits);
     }
+    if (width < 32) arguments += ')';
   }
   const bool multi = outputs != 0;
   auto references = multi && function ? function->layout.scalars.OutputsAt(site)
@@ -1681,9 +1695,11 @@ void DefineFunction(Source& source, std::size_t index) {
                   source.text + "}\n";
     return;
   }
-  auto [declaration, expression] = ScalarFunction(scalar, index, nullptr, source.extra_outputs);
+  string prologue;
+  auto [declaration, expression] =
+      ScalarFunction(scalar, index, nullptr, source.extra_outputs, nullptr, 0, &prologue);
   source.text = "// Observed integer inputs and result, unsigned bit patterns.\n" +
-                declaration + " {\n" + source.text + "}\n" + adapter + "  " +
+                declaration + " {\n" + prologue + source.text + "}\n" + adapter + "  " +
                 Reg(scalar.result_register, 64) + " = " + expression + ";\n}\n";
 }
 

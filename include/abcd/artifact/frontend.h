@@ -47,6 +47,12 @@ struct ScalarInterface {
     const auto width = DemandWidth(slot);
     return width == 1 ? 1 : width <= 8 ? 8 : width <= 16 ? 16 : width <= 32 ? 32 : 64;
   }
+  // Unsigned helper boundary only. A low-bit dependency does not prove
+  // Boolean semantics, signedness, or a change to the machine ABI.
+  unsigned ParameterBits(unsigned slot) const {
+    const auto width = RequiredWidth(slot);
+    return width == 1 ? 8 : width;
+  }
 };
 // Shared storage relative to entry SP. Counts are static sites, not executions.
 struct FrameSlot {
