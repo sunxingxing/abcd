@@ -1372,6 +1372,38 @@ void TestScalarInlining() {
   pair[1].operation->op = Op::kAdd;
   separate();
 
+  // A flat left-associated chain needs no named intermediate between pairs.
+  constexpr unsigned length = 65, middle = length / 2;
+  std::array<native::Point, length + 1> chain{};
+  chain.back().operation.emplace(Op::kReturn, 64);
+  auto check_chain = [&](unsigned split = 0) {
+    const auto bindings = analyze(chain).bindings;
+    CHECK(bindings.size() == chain.size());
+    for (unsigned i = 1; i < length; ++i) {
+      CHECK(bindings[i].left == i && bindings[i - 1].local);
+      CHECK(bindings[i - 1].inline_next == (i != split));
+    }
+    CHECK(!bindings[length - 1].inline_next);
+  };
+  for (unsigned bits : {32u, 64u}) {
+    for (auto kind : {Op::kAdd, Op::kSub, Op::kAnd, Op::kOr, Op::kXor, Op::kMultiplyAdd}) {
+      for (unsigned i = 0; i < length; ++i)
+        chain[i].operation.emplace(kind, bits, 0, 0, 1 + i % 7, roles.zero);
+      check_chain();
+    }
+    for (unsigned i = 0; i < length; ++i)
+      chain[i].operation.emplace(i % 2 ? Op::kSub : Op::kAdd, bits, 0, 0, 1 + i % 7);
+    check_chain();
+
+    // Only the edge into the double read or width change needs a name.
+    chain[middle].operation->right = 0;
+    check_chain(middle);
+    chain[middle].operation->right = 1 + middle % 7;
+    for (unsigned i = middle; i < length; ++i)
+      chain[i].operation->bits = bits == 32 ? 64 : 32;
+    check_chain(middle);
+  }
+
   // Only the first X9 is private. X0 also has one adjacent use but must
   // remain available as a published result alongside the final X9.
   std::array<native::Point, 4> graph{};

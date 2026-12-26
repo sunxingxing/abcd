@@ -77,6 +77,13 @@ struct ScalarBinding {
   bool inline_next : 1 = false;
   // A call's instruction width does not describe its ABI result.
   std::uint8_t call_result_bits = 0;
+  // For eligible binary links only. Keep mixed bitwise expressions explicit
+  // and never reassociate the right operand of a left-associative operator.
+  static constexpr bool NeedsGrouping(Op child, Op parent, bool right) {
+    auto additive = [](Op op) { return op == Op::kAdd || op == Op::kSub; };
+    if (child == parent || (additive(child) && additive(parent))) return right;
+    return child != Op::kMultiplyAdd || !additive(parent);
+  }
   unsigned DefinitionBits(unsigned operation_bits) const {
     return call_result_bits ? call_result_bits : operation_bits;
   }
