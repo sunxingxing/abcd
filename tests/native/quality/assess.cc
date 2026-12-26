@@ -2897,6 +2897,10 @@ void CheckForwardedScoring() {
 }
 }  // namespace
 
+void AssessBodySignature(Json& report, const Example& example, const Source& source) {
+  AssessSignature(report, example, source, Interface(source), SignatureBasis::kSource);
+}
+
 void AssessGuestFields(Json& row, const Example& example, const Source* source) {
   const auto forest = subobjects::Expected(example);
   const auto text = source ? string_view(source->text) : string_view{};

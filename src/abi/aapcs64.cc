@@ -330,7 +330,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    bool require_defined_load,
                                    ir::MemoryRange* frame_access,
                                    std::optional<std::uint64_t> link_site,
-                                   std::uint32_t* preserved_writes) {
+                                   std::uint32_t* preserved_writes,
+                                   std::uint32_t* return_checks, bool external_writer) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.TransformsLink()) {
     using enum native::PointerAction;
@@ -491,6 +492,18 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     state.dirty |= bit;
     return {};
   };
+  // A normal call proof remains unconditional. A checked root can keep
+  // the save/restore pairing for ABI bookkeeping only. External writes
+  // still kill memory facts, and every reload executes at its real site.
+  const bool defer = return_checks && state.slots &&
+      (external_writer || (op.op == Op::kStore && !stack_access && !frame_base && op.PlainFieldTransfer() &&
+                           !access.Writeback()));
+  if (defer) {
+    for (const auto& [slot, origin] : state.slots->origins) {
+      if (origin.id >= 32 || origin.link) return "unsupported_checked_save";
+      *return_checks |= std::uint32_t{1} << origin.id;
+    }
+  }
   if (native::ProjectEffects(op).normal.Calls()) {
     // The callee summary guarantees balanced stack, private writes and
     // preserved registers. The call itself replaces the link register.
@@ -511,7 +524,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     *private_writes = false;
   if (transfer.WritesData()) {
     if (!stack_access) {
-      state.slots.reset();
+      if (!defer) state.slots.reset();
     } else if (op.op == Op::kStore && op.GeneralData() &&
                ((full && access.exclusive) || access.bits == 8 ||
                 access.bits == 16 || access.bits == 32)) {

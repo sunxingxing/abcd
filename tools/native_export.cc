@@ -183,7 +183,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::error_code ec;
         if (!std::filesystem::create_directories(*output, ec) || ec)
           return fail("new_output_required");
-        std::size_t emitted = 0, regions = 0;
+        std::size_t emitted = 0, regions = 0, checked_returns = 0;
         Json entries = Json::array();
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
@@ -391,6 +391,23 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               DescribeHandler(row, *f.exceptions, failure.offset);
             row["byte_offset"] = failure.offset;
             row["stage"] = static_cast<unsigned>(failure.stage);
+            // Keep the strict refusal and its accounting. An independently
+            // checked return is never a callable dependency of another body.
+            if (failure.reason == "preserved_register_modified" ||
+                failure.reason == "link_register_modified" ||
+                failure.reason == "unproven_callee") {
+              if (auto checked = backend.RecoverChecked(entries.size())) {
+                const auto path = id + ".checked.inc";
+                if (!Write(*output / path, checked->body.text)) return fail("write_checked_return");
+                auto registers = Json::array();
+                for (auto mask = checked->checked_registers; mask; mask &= mask - 1)
+                  registers.push_back(std::countr_zero(mask));
+                row["checked_return"] = {{"path", path}, {"entry", "checked_" + id},
+                                         {"registers", std::move(registers)}, {"stack_pointer", true},
+                                         {"instructions", checked->body.instructions}};
+                ++checked_returns;
+              }
+            }
             // A failure beyond a transfer says nothing about its prefix.
             // Keep format and range refusals outside the projection.
             if (failure.stage != artifact::Stage::kFormat &&
@@ -427,6 +444,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           entries.push_back(std::move(row));
         }
         report["written"] = emitted;
+        if (checked_returns) report["checked_returns"] = checked_returns;
         if (regions) report["entry_regions"] = regions;
         report["refused"] = functions.size() - emitted;
         report["coverage"] = description.coverage;
@@ -443,6 +461,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     << " function ranges recovered";
           if (regions)
             std::cout << ", " << regions << " incomplete entry regions";
+          if (checked_returns)
+            std::cout << ", " << checked_returns << " separate checked returns";
           std::cout << '\n';
         }
         return !emitted || (strict && emitted != functions.size()) ? 3 : 0;

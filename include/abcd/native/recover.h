@@ -209,12 +209,18 @@ struct CallEffects {
   std::vector<ScalarCall> scalar_calls;
   std::vector<StateCall> state_calls;
   bool private_writes = true;
+  // The external writer contract may include ordinary local spills, but
+  // no stack operand in its caller's frame. Intersect at every visit.
+  bool local_stack_transfers = true;
   bool has_return_path = false;
   bool no_abrupt = true;
   // Attach intersects callee guarantees before the local ABI walk. Only
   // a solver that also collects local writes may publish the result.
   std::uint32_t callee_preserved_writes = 0;
   std::uint32_t preserved_writes = UINT32_MAX;
+  // Owned by a separate root solve. This set only grows across visits.
+  // Its members are obligations at actual return, never SSA facts.
+  std::uint32_t* return_checks = nullptr;
   const artifact::ExceptionTable* table = nullptr;
   std::unique_ptr<CleanupPlan> cleanup;
   // Only protected calls need an entry. Revisited blocks can revoke it.
@@ -318,6 +324,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     // Observe before ABI transfer clears caller-saved registers. A replay
     // after a join can revoke provenance at this site, not at other sites.
     StateCall* writer = nullptr;
+    bool external_writer = false;
     if (!calls.empty() && op.PlainDirectCall()) {
       auto call = std::ranges::lower_bound(calls, i, {}, &StateCall::site);
       if (call != calls.end() && call->site == i) {
@@ -325,6 +332,15 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                          state.entry_inputs;
         call->observed = true;
         if (call->store_bits && op.op == Op::kCall) writer = &*call;
+        if (effects.return_checks && op.op == Op::kCall && !call->preserves_caller_frame &&
+            call->normal.bits && call->inputs.writes) {
+          // A stateful writer has no exact footprint. Never turn an
+          // established frame argument into an unknown external address.
+          for (auto mask = call->inputs.writes; mask; mask &= mask - 1)
+            if (reads.At(i, Purpose::kFrameArgument, std::countr_zero(mask)))
+              return std::string_view{"unproven_callee"};
+          external_writer = true;
+        }
       }
     }
     if (candidates && op.AccessesMemory() && op.ReadsAddressBase() && op.left < 32) {
@@ -403,7 +419,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                      std::optional<std::uint64_t> link_site = {}) {
       return Policy::Transfer(op, target.roles, state, &effects.private_writes,
                               target.data_order, index, base, false, range, link_site,
-                              &effects.preserved_writes);
+                              &effects.preserved_writes, effects.return_checks, external_writer);
     };
     if (writer) {
       // Query the pre-clobber value, not the entry ABI input. A joined
@@ -431,6 +447,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       return apply();
     ir::MemoryRange range{};
     auto failure = apply(&range);
+    if (op.memory.stack)
+      effects.local_stack_transfers &= range.begin < range.end && range.end <= 0;
     if (range.begin < 0) {
       // Sealed address facts and equal SP at joins make the footprint stable.
       // Recheck the ABI on replay, but record each memory site only once.
@@ -862,6 +880,7 @@ class CallIndex {
   CallIndex(CallIndex&&) noexcept;
   CallIndex& operator=(CallIndex&&) noexcept;
   Result Recover(std::size_t index) const;
+  std::optional<artifact::CheckedSource> RecoverChecked(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
 
  private:
@@ -1176,6 +1195,7 @@ class CallIndex {
   std::unique_ptr<ProofDirectory> proofs_;
   std::unique_ptr<std::atomic<Published>[]> summaries_;
   const AddressEntry* FindAddress(Location key) const;
+  Result RecoverRoot(std::size_t index, std::uint32_t* return_checks) const;
   void PlanCleanups(std::size_t index, const Flow& flow,
                     detail::CallEffects& effects) const;
   std::optional<Failure> Resolve(std::size_t index, Flow& flow) const;

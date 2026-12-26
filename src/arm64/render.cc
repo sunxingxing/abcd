@@ -2089,7 +2089,7 @@ struct ScalarSyntax {
 ScalarSyntax EffectFunction(std::size_t id, const artifact::ScalarInterface& signature,
                             std::uint32_t references, artifact::ParameterRoles roles,
                             const native::StructuredFunction* caller = nullptr,
-                            std::size_t site = 0) {
+                            std::size_t site = 0, bool local = false) {
   const auto name = "effect_" + to_string(id);
   string parameters = caller ? "RegisterState&" : "RegisterState& s", arguments = "s";
   auto locals = caller ? caller->layout.scalars.ArgumentsAt(site)
@@ -2120,6 +2120,9 @@ ScalarSyntax EffectFunction(std::size_t id, const artifact::ScalarInterface& sig
       arguments += ", " + Reg(reg, bits);
     }
   }
+  if (local)
+    return {"const auto execute = [](" + parameters + ") -> " +
+                (signature.result_bits == 64 ? "u64" : "u32"), "execute(" + arguments + ")"};
   return {(signature.result_bits == 64 ? "u64 " : "u32 ") + name + "(" + parameters + ")",
           name + "(" + arguments + ")"};
 }
@@ -2263,9 +2266,7 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
               parameters + ")",
           name + "(" + arguments + ")"};
 }
-}  // namespace
-
-void DefineFunction(Source& source, std::size_t index) {
+string SourcePrelude(const Source& source) {
   string prelude;
   if (source.address_arrays || source.uses_local_address_array)
     prelude += "#include \"abcd/native/address_array.h\"\n";
@@ -2273,6 +2274,47 @@ void DefineFunction(Source& source, std::size_t index) {
     prelude += "#include \"abcd/native/guest_field.h\"\n";
   if (!source.subobject_instances.empty())
     prelude += "#include \"abcd/native/guest_subobject.h\"\n";
+  return prelude;
+}
+}  // namespace
+
+void DefineChecked(artifact::CheckedSource& checked, std::size_t index) {
+  auto& source = checked.body;
+  auto text = SourcePrelude(source) +
+      "// False leaves the actual return state in s. Do not resume the caller.\n"
+      "[[nodiscard]] bool checked_function_" + to_string(index) + "(RegisterState& s) {\n"
+      "  const u64 entry_sp = s.sp;\n";
+  string condition = "s.sp == entry_sp";
+  for (auto mask = checked.checked_registers; mask; mask &= mask - 1) {
+    const unsigned id = std::countr_zero(mask);
+    const auto saved = "entry_x" + to_string(id);
+    const auto reg = Reg(id, 64);
+    text += "  const u64 " + saved + " = " + reg + ";\n";
+    condition += " && " + reg + " == " + saved;
+  }
+  // All original returns leave this local body. There is no public
+  // unchecked helper, and memory faults bypass the normal exit test.
+  ScalarSyntax syntax{"const auto execute = [](RegisterState& s)", "execute(s)"};
+  string commit;
+  if (source.stateful.result_bits) {
+    syntax = EffectFunction(index, source.stateful, source.stateful_references,
+                            source.stateful_roles, nullptr, 0, true);
+    if (source.adapter_commits_result) commit = Reg(source.stateful.result_register, 64) + " = ";
+  }
+  text += "  " + syntax.declaration + " {\n";
+  for (std::string_view lines = source.text; !lines.empty();) {
+    const auto end = lines.find('\n');
+    text += "  ";
+    text.append(lines.substr(0, end));
+    text += '\n';
+    if (end == std::string_view::npos) break;
+    lines.remove_prefix(end + 1);
+  }
+  source.text = text + "  };\n  " + commit + syntax.expression + ";\n  return " + condition + ";\n}\n";
+}
+
+void DefineFunction(Source& source, std::size_t index) {
+  const auto prelude = SourcePrelude(source);
   const auto& scalar = source.extra_outputs ? source.computation : source.scalar;
   const auto suffix = to_string(index);
   const auto adapter = "void function_" + suffix + "(RegisterState& s) {\n";

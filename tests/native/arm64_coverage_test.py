@@ -1336,7 +1336,7 @@ class Coverage(unittest.TestCase):
         rows = {}
         for op in ("LDAP", "LDAPP", "STLP"):
             cases = [dict(word=a | b << 16 | base << 5, byte_order=order, oracle=kind, probe=f"{base}_{a}_{b}",
-                          test="native_memory_execution_test", disabled="requires_lscp", executions=count,
+                          test="native_ordered_memory_test", disabled="requires_lscp", executions=count,
                           scope="ordered_reference" if kind=="qemu_sequence" else None,native_available=False)
                      for kind,count in (("callback",2), ("integer_model",16), ("qemu_sequence",16))
                      for order in ("le","be") for base in (3,31) for a in (0,31) for b in (1,31)
@@ -1360,7 +1360,7 @@ class Coverage(unittest.TestCase):
             stack = {"LDAPUR": words[:1], "STL1": words}.get(op, [])
             words = [w | (3 << 5) for w in words] + [w | (31 << 5) for w in stack]
             probes = [dict(word=w, byte_order=order, oracle=kind, probe=str(w),
-                           test="native_memory_execution_test", disabled="requires_rcpc3", executions=n,
+                           test="native_ordered_memory_test", disabled="requires_rcpc3", executions=n,
                            scope="ordered_reference" if kind=="qemu_sequence" else None,native_available=False)
                       for kind,n in (("callback",2), ("integer_model",16), ("qemu_sequence",16))
                       for order in ("le","be") for w in words]

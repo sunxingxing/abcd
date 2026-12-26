@@ -264,18 +264,18 @@ PROBES = {
     "floating.o.be": "native_floating_execution_test",
     "lsfe.o.le": "native_memory_execution_test",
     "lsfe.o.be": "native_memory_execution_test",
-    "rcpc3.o.le": "native_memory_execution_test",
-    "rcpc3.o.be": "native_memory_execution_test",
-    "rcpc3_sequence.le": "native_memory_execution_test",
-    "rcpc3_sequence.be": "native_memory_execution_test",
-    "lscp_sequence.le": "native_memory_execution_test",
-    "lscp_sequence.be": "native_memory_execution_test",
-    "rcpc3_data.le": "native_memory_execution_test",
-    "rcpc3_data.be": "native_memory_execution_test",
-    "lscp_data.le": "native_memory_execution_test",
-    "lscp_data.be": "native_memory_execution_test",
-    "lscp.o.le": "native_memory_execution_test",
-    "lscp.o.be": "native_memory_execution_test",
+    "rcpc3.o.le": "native_ordered_memory_test",
+    "rcpc3.o.be": "native_ordered_memory_test",
+    "rcpc3_sequence.le": "native_ordered_memory_test",
+    "rcpc3_sequence.be": "native_ordered_memory_test",
+    "lscp_sequence.le": "native_ordered_memory_test",
+    "lscp_sequence.be": "native_ordered_memory_test",
+    "rcpc3_data.le": "native_ordered_memory_test",
+    "rcpc3_data.be": "native_ordered_memory_test",
+    "lscp_data.le": "native_ordered_memory_test",
+    "lscp_data.be": "native_ordered_memory_test",
+    "lscp.o.le": "native_ordered_memory_test",
+    "lscp.o.be": "native_ordered_memory_test",
     "lsui.o.le": "native_memory_execution_test",
     "lsui.o.be": "native_memory_execution_test",
     "accessible.le": "native_memory_execution_test",
@@ -699,8 +699,8 @@ def link_probes(rows, patterns, directory, *, scalar_words=None, integer_lines=N
     for order in ("le","be"):
         for stem, test in (("mixed","native_floating_execution_test"),
                            ("compare","native_elf_cli_test"), ("cpa","native_elf_cli_test"),
-                           ("lscp","native_memory_execution_test"),
-                           ("rcpc3","native_memory_execution_test"), ("lsui","native_memory_execution_test"),
+                           ("lscp","native_ordered_memory_test"),
+                           ("rcpc3","native_ordered_memory_test"), ("lsui","native_memory_execution_test"),
                            ("checked","native_memory_execution_test")):
             if (directory / f"{stem}_guest.{order}.json").is_file():
                 objects[stem+"_guest."+order] = test
@@ -1791,11 +1791,11 @@ def check_pointer_registers(rows):
     require(counts == {"FEAT_PAuth":19, "FEAT_PAuth_LR":4}, ("pointer inventory", counts))
 
 
-def memory_evidence(name, probes, gate, counts):
+def memory_evidence(name, probes, gate, counts, producer="native_memory_execution_test"):
     modes = {}
     for p in probes:
         key = (p["oracle"], p["byte_order"])
-        require(p["test"] == "native_memory_execution_test" and key not in modes
+        require(p["test"] == producer and key not in modes
                 and p["disabled"] == gate and p["executions"] == counts.get(p["oracle"]),
                 ("memory evidence", name, p))
         modes[key] = (p["word"], p["probe"])
@@ -1915,11 +1915,11 @@ def check_rcpc3(rows):
 
 
 def check_transfer_evidence(name, probes, gate, count, model_count,
-                            reference_scope, guest_scope, observed):
+                            reference_scope, guest_scope, observed, producer="native_memory_execution_test"):
     # The runtime capability belongs to this machine word and data order.
     available = {}
     model = [p for p in probes if p["oracle"]!="qemu"]
-    word = memory_evidence(name, model, gate, {"callback":2, "integer_model":model_count, "qemu_sequence":count})
+    word = memory_evidence(name, model, gate, {"callback":2, "integer_model":model_count, "qemu_sequence":count}, producer)
     guests = set()
     for p in probes:
         order = p["byte_order"]
@@ -1930,7 +1930,7 @@ def check_transfer_evidence(name, probes, gate, count, model_count,
         elif p["oracle"]=="qemu":
             check_guest_profile(name,p,["max"],observed)
             require(p.get("scope")==guest_scope and p["probe"]==model[0]["probe"] and
-                    p["disabled"]==gate and p["test"]=="native_memory_execution_test" and
+                    p["disabled"]==gate and p["test"]==producer and
                     p["executions"]==count and p["word"]==word and order not in guests, ("transfer guest",name,p))
             guests.add(order)
         else:
@@ -1950,7 +1950,8 @@ def check_ordered_forms(row, name, gate):
         variants[probe["word"]].append(probe)
     for probes in variants.values():
         check_transfer_evidence(name,probes,gate,16,16,
-                                "ordered_reference","ordered_guest",["x0","x1","v0","base","memory128"])
+                                "ordered_reference","ordered_guest",["x0","x1","v0","base","memory128"],
+                                producer="native_ordered_memory_test")
     mnemonic = row["mnemonic"]
     require(all((w >> 5) & 31 in (3, 31) for w in variants), ("ordered base", name))
     stack = {w for w in variants if (w >> 5) & 31 == 31}

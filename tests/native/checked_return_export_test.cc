@@ -1,0 +1,264 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "cli_fixture.h"
+
+#include <algorithm>
+#include <cctype>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <nlohmann/json.hpp>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+namespace fs = std::filesystem;
+using cli_fixture::Read;
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
+using Json = nlohmann::json;
+using std::string;
+
+struct Example {
+  string name, body;
+  string refusal{};
+  std::vector<unsigned> registers{};
+  string stop_target{};
+  unsigned stop_offset = 0;
+};
+
+using Examples = std::vector<Example>;
+const string save_link = "str x30,[sp,#-16]!\n";
+const string restore_link = "ldr x30,[sp],#16\nret";
+const string external = save_link + "str w1,[x3]\n" + restore_link;
+constexpr auto link_modified = "link_register_modified";
+constexpr auto saved_modified = "preserved_register_modified";
+constexpr auto unproven = "unproven_callee";
+
+Examples Mixed() {
+  return {
+      // Neither recovery order may turn a conditional result into a callable summary.
+      {"before", save_link + "bl guarded\n" + restore_link, unproven, {}, "guarded", 4},
+      {"guarded", external, link_modified, {30}},
+      {"after", save_link + "bl guarded\n" + restore_link, unproven, {}, "guarded", 4},
+      // Both normal exits must check the values actually loaded on their path.
+      {"split", "stp x19,x30,[sp,#-16]!\nmov x19,x3\nstrb w1,[x19]\ncbz x2,1f\n"
+                "add x0,x0,#1\nldp x19,x30,[sp],#16\nret\n"
+                "1: sub x0,x0,#1\nldp x19,x30,[sp],#16\nret",
+       saved_modified, {19, 30}},
+      // The clean predecessor cannot erase the obligation at the common exit.
+      {"join", "stp x19,x20,[sp,#-16]!\ncbz x2,1f\nstrh w1,[x3]\n"
+               "1: ldp x19,x20,[sp],#16\nret",
+       saved_modified, {19, 20, 30}},
+      {"read_then_store", "stp x19,x30,[sp,#-16]!\nmov x19,x1\nbl reader\n"
+                          "str w0,[x19]\nldp x19,x30,[sp],#16\nret",
+       saved_modified, {19, 30}, "reader", 8},
+      {"reader", "ldr w0,[x3]\nret"},
+      {"write_call", save_link + "bl writer\n" + restore_link, unproven, {30}, "writer", 4},
+      {"writer", "ldr w8,[x3]\nadd w0,w8,#1\nstr w0,[x3]\nret"},
+      {"write_again", save_link + "bl writer\n" + restore_link, unproven, {30}, "writer", 4},
+      {"spill_call", save_link + "bl spill_writer\n" + restore_link, unproven, {30}, "spill_writer", 4},
+      {"spill_writer", "sub sp,sp,#16\nstr x3,[sp,#8]\nldr x8,[sp,#8]\nldr w0,[x8]\n"
+                       "str w1,[x8]\nadd sp,sp,#16\nret"},
+      {"outer_spill_call", save_link + "bl outer_spill\n" + restore_link, unproven, {}, "outer_spill", 4},
+      {"outer_spill", "sub sp,sp,#16\nstr x3,[sp,#16]\nldr w0,[x3]\nstr w1,[x3]\nadd sp,sp,#16\nret"},
+
+      // A known destructive write is not a conditional external alias.
+      {"direct_alias", save_link + "str w1,[sp,#4]\n" + restore_link, link_modified},
+      {"derived_alias", save_link + "add x9,sp,#4\nstr w1,[x9]\n" + restore_link, link_modified},
+      {"crossing_alias", save_link + "add x9,sp,#4\nstr x1,[x9]\n" + restore_link, link_modified},
+      {"across_entry", "stp x19,x30,[sp,#-16]!\nadd x9,sp,#12\nstr x1,[x9]\n"
+                       "ldp x19,x30,[sp],#16\nret", saved_modified},
+      {"write_to_save", save_link + "mov x3,sp\nbl writer\n" + restore_link,
+       unproven, {}, "writer", 8},
+      {"vector_save", "str d8,[sp,#-16]!\nstr w1,[x3]\nldr d8,[sp],#16\nret", saved_modified},
+      {"release_store", save_link + "stlr w1,[x3]\n" + restore_link, link_modified},
+      {"pair_store", save_link + "stp w1,w2,[x3]\n" + restore_link, link_modified},
+      {"tail_exit", save_link + "str w1,[x3]\nldr x30,[sp],#16\nb reader", link_modified},
+      {"indirect", save_link + "adr x9,reader\nblr x9\nstr w1,[x3]\n" + restore_link,
+       link_modified, {}, "x9", 8},
+      {"recursive", save_link + "bl recursive\nstr w1,[x3]\n" + restore_link,
+       unproven, {}, "recursive", 4},
+      {"authenticated", "paciaz\n" + save_link + "str w1,[x3]\nldr x30,[sp],#16\nautiaz\nret",
+       link_modified},
+      {"with_table", ".cfi_startproc\n.cfi_personality 0x1b,__gxx_personality_v0\n"
+                     ".cfi_lsda 0x1b,.Ltable\n" + external + "\n.cfi_endproc\n"
+                     ".pushsection .gcc_except_table,\"a\",%progbits\n.Ltable:\n"
+                     ".byte 255,255,1,4,0,16,0,0\n.popsection", link_modified},
+      {"__gxx_personality_v0", "ret"},
+      // The write precedes every save. Strict recovery is sufficient.
+      {"strict_store", "str w1,[x3]\n" + save_link + restore_link},
+  };
+}
+
+void Assemble(const string& image, const Examples& examples) {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open(image + ".S");
+  out << ".text\n";
+  for (const auto& test : examples)
+    out << ".global " << test.name << "\n.type " << test.name << ",%function\n"
+        << test.name << ":\n" << test.body << "\n.size " << test.name << ",.-" << test.name << '\n';
+  out.close();
+  RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8.3-a",
+              "-c", image + ".S", "-o", image + ".o"});
+  RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", examples.front().name,
+              "-o", image, image + ".o"});
+}
+
+using Rows = std::map<string, Json>;
+
+void CheckBody(const Example& test, const Json& row, const Rows& rows, const fs::path& directory) {
+  const auto id = row.at("id").get<string>();
+  const string entry = "checked_" + id;
+  const string path = id + ".checked.inc";
+  // These bodies have one line per instruction and no padding or data.
+  const auto instructions = 1 + std::ranges::count(test.body, '\n');
+  const Json expected{{"path", path}, {"entry", entry}, {"registers", test.registers},
+                      {"stack_pointer", true}, {"instructions", instructions}};
+  Require(row.at("checked_return") == expected && row.at("size") == instructions * 4, row.dump());
+  auto text = Read(directory / path);
+  std::erase_if(text, [](unsigned char c) { return std::isspace(c); });
+  const auto definition = "bool" + entry + "(RegisterState&s){";
+  const auto at = text.find(definition);
+  Require(at != string::npos && at == text.rfind(definition) &&
+              text.find("void" + id + "(") == string::npos &&
+              text.find("effect_" + id.substr(string("function_").size()) + "(") == string::npos &&
+              text.find("s.sp") != string::npos && text.find("return") != string::npos,
+          test.name + ": invalid checked entry or unchecked adapter\n" + text);
+  for (const auto reg : test.registers)
+    Require(text.find("s.x" + std::to_string(reg)) != string::npos,
+            test.name + ": missing register " + std::to_string(reg));
+  Require(text.find("s.load_") != string::npos && text.find("s.store_") != string::npos,
+          test.name + ": lost physical frame transfers");
+  if (!test.stop_target.empty()) {
+    const auto target = rows.at(test.stop_target).at("id").get<string>();
+    const auto suffix = target.substr(string("function_").size());
+    Require(text.find("read_" + suffix + "(s,") != string::npos ||
+                text.find("effect_" + suffix + "(s,") != string::npos ||
+                text.find(target + "(s)") != string::npos,
+            test.name + ": incomplete checked call body\n" + text);
+  }
+}
+
+void CheckRegion(const Example& test, const Json& row, const Rows& rows,
+                 const fs::path& directory) {
+  const auto& region = row.at("entry_region");
+  const string path = row.at("id").get<string>() + ".entry.inc";
+  const auto site = test.stop_offset;
+  Json transfer{{"byte_offset", site}, {"kind", "call"}};
+  if (test.stop_target == "x9") {
+    transfer["target_register"] = 9;
+    transfer["requires_authentication"] = false;
+  } else {
+    const auto target = rows.at(test.stop_target).at("va").get<std::int64_t>();
+    transfer["target_va"] = target;
+    transfer["displacement"] = target - row.at("va").get<std::int64_t>() - site;
+  }
+  const auto text = Read(directory / path);
+  Require(region.at("path") == path && region.at("instructions") == site / 4 &&
+              region.at("stop_offsets") == Json::array({site}) &&
+              region.at("transfers") == Json::array({transfer}) &&
+              text.find("s.incomplete_before(" + std::to_string(site) + ")") != string::npos &&
+              text.find("checked_function_") == string::npos, row.dump());
+}
+
+void Count(const Json& report, const char* key, std::size_t count) {
+  Require(count ? report.at(key) == count : !report.contains(key), report.dump());
+}
+
+using Files = std::map<string, string>;
+
+Files Export(const string& cli, const string& image, const Examples& examples, bool strict) {
+  std::size_t written = 0, checked = 0, regions = 0;
+  for (const auto& test : examples) {
+    written += test.refusal.empty();
+    checked += !test.registers.empty();
+    regions += !test.stop_target.empty();
+  }
+  const auto directory = image + (strict ? "-strict" : "-normal");
+  std::vector<string> args{cli, "d", "--json", image, "-o", directory,
+                           "--target-profile", "arm64+pauth"};
+  if (strict) args.push_back("--require-complete");
+  const int code = !written || (strict && written != examples.size()) ? 3 : 0;
+  const auto report = Json::parse(RunChecked(args, code));
+  auto manifest = Json::parse(Read(fs::path(directory) / "manifest.json"));
+  Rows rows;
+  for (const auto& row : manifest.at("entries")) {
+    const auto name = row.at("symbol").get<string>();
+    Require(row.at("id") == "function_" + std::to_string(rows.size()) &&
+                rows.emplace(name, row).second, row.dump());
+  }
+  manifest.erase("entries");
+  Require(manifest == report && rows.size() == examples.size() &&
+              report.at("functions") == examples.size() && report.at("written") == written &&
+              report.at("refused") == examples.size() - written, report.dump());
+  Count(report, "checked_returns", checked);
+  Count(report, "entry_regions", regions);
+
+  std::set<string> paths{"manifest.json"};
+  for (const auto& test : examples) {
+    const auto& row = rows.at(test.name);
+    const auto id = row.at("id").get<string>();
+    Require(row.contains("checked_return") == !test.registers.empty() &&
+                row.contains("entry_region") == !test.stop_target.empty(), row.dump());
+    if (test.refusal.empty()) {
+      Require(!row.contains("refused") && row.at("source") == id + ".pseudo.c", row.dump());
+      paths.insert(id + ".pseudo.c");
+      continue;
+    }
+    Require(row.at("refused") == test.refusal && row.contains("byte_offset") &&
+                row.contains("stage") && !row.contains("source") && !row.contains("instructions") &&
+                !row.contains("stateful_interface"), row.dump());
+    if (test.refusal == unproven)
+      Require(row.at("byte_offset") == test.stop_offset, row.dump());
+    if (!test.registers.empty()) {
+      CheckBody(test, row, rows, directory);
+      paths.insert(id + ".checked.inc");
+    }
+    if (!test.stop_target.empty()) {
+      CheckRegion(test, row, rows, directory);
+      paths.insert(id + ".entry.inc");
+    }
+  }
+  Files files;
+  for (const auto& file : fs::directory_iterator(directory)) {
+    const auto path = file.path().filename().string();
+    Require(file.is_regular_file() && paths.erase(path) == 1, "unexpected export: " + path);
+    files.emplace(path, Read(file.path()));
+  }
+  Require(paths.empty(), "missing exported files");
+  return files;
+}
+
+void Check(const string& cli, const string& image, const Examples& examples) {
+  Assemble(image, examples);
+  const auto first = Export(cli, image, examples, false);
+  Require(Export(cli, image, examples, true) == first,
+          image + ": completeness policy changed the exported files");
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Require(argc == 2, "usage: checked_return_export_test abc_structure");
+  for (const auto* tool : {"ccache", "clang", "aarch64-linux-gnu-ld"}) {
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  }
+  const auto cli = fs::absolute(argv[1]).string();
+  cli_fixture::Workspace workspace;
+  Check(cli, "mixed", Mixed());
+  // Conditional bodies alone do not satisfy even the non-strict export.
+  Check(cli, "conditional", {{"guarded", external, link_modified, {30}}});
+  Check(cli, "ordinary", {{"identity", "ret"}, {"unsaved", "mov x19,x0\nret", saved_modified}});
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

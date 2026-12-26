@@ -11,7 +11,7 @@
 
 namespace abcd::artifact {
 namespace {
-template <class Policy, auto DefineFunction>
+template <class Policy, auto DefineFunction, auto DefineChecked>
 class NativeBackend final : public Backend {
  public:
   NativeBackend(const Image& image, Description description,
@@ -28,6 +28,11 @@ class NativeBackend final : public Backend {
     auto result = Calls().Recover(index);
     if (auto* source = std::get_if<Source>(&result))
       DefineFunction(*source, index);
+    return result;
+  }
+  std::optional<CheckedSource> RecoverChecked(std::size_t index) const override {
+    auto result = Calls().RecoverChecked(index);
+    if (result) DefineChecked(*result, index);
     return result;
   }
   std::optional<EntryRegion> RecoverEntry(std::size_t index) const override {
@@ -74,7 +79,7 @@ class ElfFactory final : public FrontendFactory {
     if (!object.code_windows.empty())
       object.image.functions = native::DiscoverFunctions(
           object.code_windows, object.entry, target, model);
-    const NativeBackend<abi::Aapcs64, arm64::DefineFunction> backend(
+    const NativeBackend<abi::Aapcs64, arm64::DefineFunction, arm64::DefineChecked> backend(
         object.image,
         {Format(), "arm64",
          object.code_windows.empty() ? "sized_function_symbols"

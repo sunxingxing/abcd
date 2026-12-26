@@ -331,6 +331,14 @@ struct Source {
   std::vector<SubobjectInstance> subobject_instances{};
 };
 using Result = std::variant<Source, Failure>;
+
+// A separate machine-state entry point. Its boolean result says whether
+// the final state satisfies the return contract. On false the caller must
+// consume the actual state, never resume the ordinary continuation.
+struct CheckedSource {
+  Source body;
+  std::uint32_t checked_registers;
+};
 // An encoded operand, never evidence that the target is callable or bound.
 struct RelativeDestination {
   std::int64_t displacement;
@@ -369,6 +377,7 @@ class Backend {
   virtual Description Describe() const = 0;
   virtual std::span<const Function> Functions() const = 0;
   virtual Result Recover(std::size_t index) const = 0;
+  virtual std::optional<CheckedSource> RecoverChecked(std::size_t) const { return {}; }
   virtual std::optional<EntryRegion> RecoverEntry(std::size_t index) const = 0;
 };
 using Visitor = std::function<int(const Backend&)>;

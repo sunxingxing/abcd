@@ -56,6 +56,7 @@ struct Aapcs64 {
       bool require_defined_load = false,
       ir::MemoryRange* frame_access = nullptr,
       std::optional<std::uint64_t> link_site = std::nullopt,
-      std::uint32_t* preserved_writes = nullptr);
+      std::uint32_t* preserved_writes = nullptr,
+      std::uint32_t* return_checks = nullptr, bool external_writer = false);
 };
 }  // namespace abcd::abi

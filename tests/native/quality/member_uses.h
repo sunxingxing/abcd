@@ -20,6 +20,7 @@ using abcd::artifact::MemberUses;
 struct FrameConflict {
   const char* reason;
   std::size_t offset, save, write, reload;
+  std::uint32_t saved_registers;
 };
 
 // Independently locate the live saved pair in the linked straight-line
@@ -36,6 +37,7 @@ inline std::optional<FrameConflict> InspectFrame(std::string_view code, std::siz
   bases[0] = 0;
   std::map<int, std::uint64_t> spills;
   std::optional<std::size_t> store, link_save, first_reload;
+  std::uint32_t saved_registers = 0;
   int sp = 0;
   for (std::size_t pc = 0; pc < code.size(); pc += 4) {
     const auto word = Word(code, pc);
@@ -85,6 +87,10 @@ inline std::optional<FrameConflict> InspectFrame(std::string_view code, std::siz
       const auto registers = word & 0x7c1fu;
       if (kind == 0xa9000000u || kind == 0xa9800000u) {
         if (pc >= call || store || !saves.emplace(slot, registers).second) return {};
+        // All accepted saves precede the writer and survive to the reload.
+        // Padding, zero registers and volatile temporaries are not ABI checks.
+        for (unsigned reg : {dst, (word >> 10) & 31u})
+          if (reg >= 19 && reg <= 30) saved_registers |= std::uint32_t{1} << reg;
         spills.erase(slot);
         spills.erase(slot + 8);
         if ((word & 31) == 30 || ((word >> 10) & 31) == 30) link_save = pc;
@@ -108,7 +114,8 @@ inline std::optional<FrameConflict> InspectFrame(std::string_view code, std::siz
   if (!link_save || !store || !first_reload || !saves.empty() || sp != 0) return {};
   return FrameConflict{writing_callee ? "unproven_callee" :
                        *store < call ? "link_register_modified" : "preserved_register_modified",
-                       *store <= call ? call : *first_reload, *link_save, *store, *first_reload};
+                       *store <= call ? call : *first_reload, *link_save, *store, *first_reload,
+                       saved_registers};
 }
 
 // Expectations for local observations come from the source access list.

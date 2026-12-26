@@ -1,0 +1,326 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <string>
+#include <variant>
+
+#include "abcd/artifact/frontend.h"
+#include "cli_fixture.h"
+
+namespace {
+namespace artifact = abcd::artifact;
+namespace fs = std::filesystem;
+using cli_fixture::Require;
+using std::string;
+
+constexpr char assembly[] = R"asm(
+.text
+.macro begin name
+.global \name
+.type \name,%function
+\name:
+.endm
+.macro finish name
+.size \name,.-\name
+.endm
+
+.macro save
+  sub sp,sp,#16
+  str x19,[sp]
+  str x30,[sp,#8]
+  mov x19,x1
+.endm
+.macro restore
+  ldr x19,[sp]
+  add x0,x0,x19
+  ldr x30,[sp,#8]
+  add sp,sp,#16
+  ret
+.endm
+
+begin conditional_write
+  save
+  cbz x2,1f
+  strb w1,[x0]
+1:
+  restore
+finish conditional_write
+
+begin reload_argument
+  sub sp,sp,#32
+  str x30,[sp,#24]
+  str x3,[sp,#8]
+  strb w1,[x0]
+  ldr x3,[sp,#8]
+  ldrb w0,[x3]
+  ldr x30,[sp,#24]
+  add sp,sp,#32
+  ret
+finish reload_argument
+
+begin call_writer
+  save
+  bl writer
+  restore
+finish call_writer
+
+begin writer
+  ldrb w8,[x0]
+  add w8,w8,w1
+  strb w8,[x0]
+  add x0,x8,x1
+  ret
+finish writer
+
+begin vector_save
+  sub sp,sp,#16
+  str d8,[sp]
+  strb w1,[x0]
+  ldr d8,[sp]
+  add sp,sp,#16
+  ret
+finish vector_save
+
+begin known_overlap
+  save
+  strb w1,[sp,#3]
+  restore
+finish known_overlap
+
+begin ordered_write
+  save
+  stlrb w1,[x0]
+  restore
+finish ordered_write
+
+begin tail_writer
+  b writer
+finish tail_writer
+
+begin recursive_call
+  save
+  cbz x2,2f
+  bl recursive_call
+2:
+  strb w1,[x0]
+  restore
+finish recursive_call
+)asm";
+
+// Use the existing memory oracle for both executions, but model instruction
+// order and register commits independently of the generated source.
+constexpr char driver[] = R"cpp(
+bool reference(RegisterState& s, bool call) {
+  const auto sp = s.sp, saved = s.x19, link = s.x30;
+  s.sp -= 16;
+  s.store_le<64>(s.sp, s.x19, true, false);
+  s.store_le<64>(s.sp + 8, s.x30, true, false);
+  s.x19 = s.x1;
+  if (call) {
+    s.x30 = return_pc;
+    s.x8 = s.load_le<8>(s.x0, false, true);
+    s.x8 = u32(s.x8 + s.x1);
+    s.store_le<8>(s.x0, s.x8, false, true);
+    s.x0 = s.x8 + s.x1;
+  } else if (s.x2) {
+    s.store_le<8>(s.x0, s.x1, false, true);
+  }
+  s.x19 = s.load_le<64>(s.sp, true, false);
+  s.x0 += s.x19;
+  s.x30 = s.load_le<64>(s.sp + 8, true, false);
+  s.sp += 16;
+  return s.sp == sp && s.x19 == saved && s.x30 == link;
+}
+
+template<class Run>
+int outcome(RegisterState& s, Run run) {
+  try {
+    return run(s) ? 1 : 0;
+  } catch (int error) {
+    if (error != 1) throw;
+    return -1;
+  }
+}
+
+bool same(const RegisterState& a, const RegisterState& b) {
+  return a.accesses == b.accesses && a.last_stack == b.last_stack &&
+         a.last_tag_check == b.last_tag_check && a.memory == b.memory &&
+         a.sp == b.sp && a.x30 == b.x30 && a.x19 == b.x19 && a.x8 == b.x8 &&
+         a.x0 == b.x0 && a.x1 == b.x1 && a.x2 == b.x2 && a.x3 == b.x3 &&
+         a.n == b.n && a.z == b.z && a.c == b.c && a.v == b.v;
+}
+
+int main() {
+  // The return checks all pass even though the store changes the pointer
+  // spill. Substituting the old X3 here would read the wrong byte.
+  for (int fault = -1; fault < 6; ++fault) {
+    RegisterState initial;
+    initial.x0 = initial.sp - 24;
+    initial.x1 = 17;
+    initial.x3 = 16;
+    initial.memory[16] = 41;
+    initial.memory[17] = 42;
+    initial.fault = fault;
+    auto expected = initial, actual = initial;
+    const auto want = outcome(expected, [](auto& s) {
+      s.sp -= 32;
+      s.template store_le<64>(s.sp + 24, s.x30, true, false);
+      s.template store_le<64>(s.sp + 8, s.x3, true, false);
+      s.template store_le<8>(s.x0, s.x1, false, true);
+      s.x3 = s.template load_le<64>(s.sp + 8, true, false);
+      s.x0 = s.template load_le<8>(s.x3, false, true);
+      s.x30 = s.template load_le<64>(s.sp + 24, true, false);
+      s.sp += 32;
+      return true;
+    });
+    if (outcome(actual, run_reload) != want || !same(expected, actual) ||
+        (fault < 0 && actual.x0 != 42)) return 2;
+  }
+  for (bool call : {false, true}) {
+    for (bool write : {false, true}) {
+      if (call && !write) continue;
+      const int accesses = call ? 6 : write ? 5 : 4;
+      // A byte inside either save can change or retain the original value.
+      for (u64 address : {16ull, 115ull, 126ull}) {
+        for (bool change : {false, true}) {
+          RegisterState initial;
+          initial.x19 = 0x123456789abcdef0ull;
+          initial.x30 = 0x0043218765432100ull;
+          initial.x8 = ~0ull;
+          initial.x0 = address;
+          initial.x2 = write;
+          initial.memory[16] = 0x7f;
+          const u64 old = address == 115 ? (initial.x19 >> 24) & 255 :
+                          address == 126 ? (initial.x30 >> 48) & 255 : initial.memory[16];
+          initial.x1 = 0x1234567800000000ull | ((call ? 0 : old) + change);
+          for (int fault = -1; fault < accesses; ++fault) {
+            auto expected = initial, actual = initial;
+            expected.fault = actual.fault = fault;
+            const int want = outcome(expected, [=](auto& s) { return reference(s, call); });
+            const int got = outcome(actual, call ? run_writer : run_conditional);
+            const bool corrupt = write && change && address != 16;
+            if (want != (fault >= 0 ? -1 : corrupt ? 0 : 1) || got != want ||
+                !same(expected, actual)) {
+              std::fprintf(stderr, "call=%d write=%d address=%llu change=%d fault=%d want=%d got=%d\n",
+                           call, write, address, change, fault, want, got);
+              return 1;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+)cpp";
+
+using Bodies = std::map<string, string>;
+
+void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict_first) {
+  const artifact::Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
+  const auto* frontend = artifact::SelectFrontend(bytes);
+  Require(frontend && frontend->Format() == "elf", "missing ELF frontend");
+  const auto status = frontend->Visit(bytes, [&](const artifact::Backend& backend) {
+    std::map<string, std::size_t> slots;
+    for (const auto& fn : backend.Functions())
+      slots.emplace(string(fn.name), slots.size());
+    const auto caller = slots.at("call_writer");
+    const auto writer = slots.at("writer");
+    auto check = [&](const string& name, const string& entry) {
+      const auto id = slots.at(name);
+      auto strict = [&] {
+        auto result = backend.Recover(id);
+        const auto* failure = std::get_if<artifact::Failure>(&result);
+        Require(failure != nullptr, name + ": checked proof escaped into strict recovery");
+        if (id == caller) {
+          Require(failure->reason == "unproven_callee" && failure->offset == 16,
+                  name + ": expected strict rejection at BL");
+        } else if (name == "reload_argument") {
+          Require(failure->reason == "link_register_modified" && failure->offset == 24,
+                  name + ": expected strict rejection at link restore");
+        } else {
+          Require(failure->stage == artifact::Stage::kCallingConvention &&
+                      failure->reason == "preserved_register_modified" && failure->offset == 24,
+                  name + ": expected strict rejection at X19 restore");
+        }
+      };
+      if (strict_first) strict();
+      const auto checked = backend.RecoverChecked(id);
+      const auto mask = (name == "reload_argument" ? 0u : (1u << 19)) | (1u << 30);
+      Require(checked && checked->checked_registers == mask, name + ": wrong saved register mask");
+      const auto& text = checked->body.text;
+      const auto suffix = std::to_string(id);
+      const auto symbol = "checked_function_" + suffix;
+      Require(text.find("bool " + symbol + "(RegisterState& s)") != string::npos &&
+                  text.find("void function_" + suffix + "(") == string::npos &&
+                  text.find("effect_" + suffix + "(") == string::npos,
+              name + ": wrong checked entry or leaked unchecked adapter\n" + text);
+      strict();
+      const auto warm = backend.RecoverChecked(id);
+      Require(warm && warm->checked_registers == mask && warm->body.text == text,
+              name + ": checked recovery changed after strict lookup");
+      if (strict_first) {
+        bodies.emplace(name, text);
+      } else {
+        Require(bodies.at(name) == text, name + ": cache order changed the translation");
+        out << text << "\nconstexpr auto " << entry << " = " << symbol << ";\n";
+      }
+    };
+    check("call_writer", "run_writer");
+    check("conditional_write", "run_conditional");
+    check("reload_argument", "run_reload");
+    for (const auto name : {"vector_save", "known_overlap", "ordered_write", "tail_writer",
+                            "recursive_call"})
+      Require(!backend.RecoverChecked(slots.at(name)), string(name) + ": unsafe checked recovery");
+
+    const auto leaf = backend.Recover(writer);
+    const auto* source = std::get_if<artifact::Source>(&leaf);
+    Require(source && source->stateful.result_bits == 64, "missing independently proven writer");
+    if (!strict_first) {
+      const auto start = std::get<artifact::VirtualAddress>(backend.Functions()[caller].start).value;
+      out << source->text << "\nconstexpr u64 return_pc = " << start + 20 << "ull;\n";
+    }
+    return 0;
+  });
+  Require(std::holds_alternative<int>(status) && std::get<int>(status) == 0, "ELF visit failed");
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Require(argc == 4, "usage: checked_return_test host_cxx include_dir memory_state.inc");
+  for (const auto* tool : {"ccache", "clang", "aarch64-linux-gnu-ld"})
+    if (!cli_fixture::Available(tool)) return 77;
+  const fs::path host(argv[1]);
+  const auto compiler = host.has_parent_path() ? fs::absolute(host).string() : host.string();
+  const auto include = fs::absolute(argv[2]).string();
+  const auto state = fs::absolute(argv[3]);
+  cli_fixture::Workspace workspace;
+  std::ofstream("checked.S") << assembly;
+  cli_fixture::RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
+                           "-c", "checked.S", "-o", "checked.o"});
+  cli_fixture::RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000",
+                           "-e", "conditional_write", "-o", "sample", "checked.o"});
+  const auto image = cli_fixture::Read("sample");
+  std::ofstream out;
+  out.exceptions(std::ios::badbit | std::ios::failbit);
+  out.open("driver.cc");
+  out << cli_fixture::Read(state) << '\n';
+  Bodies bodies;
+  Recover(image, out, bodies, true);
+  Recover(image, out, bodies, false);
+  out << driver;
+  out.close();
+  cli_fixture::RunChecked({"ccache", compiler, "-std=c++20", "-I", include,
+                           "-c", "driver.cc", "-o", "driver.o"});
+  cli_fixture::RunChecked({compiler, "driver.o", "-o", "driver"});
+  cli_fixture::RunChecked({"./driver"});
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

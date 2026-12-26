@@ -350,7 +350,7 @@ struct CallFrame {
 // external writer, or a wrapper whose sole call forwards such a writer.
 // An address layout alone says nothing about ordering or extra effects.
 bool PlainTailWriter(const CallFrame& frame) {
-  if (frame.effects.table || frame.flow.derives_stack ||
+  if (frame.effects.table || frame.flow.derives_stack || !frame.effects.local_stack_transfers ||
       (!frame.flow.calls.empty() && (!frame.forwards_writer || frame.flow.calls.size() != 1)))
     return false;
   bool writes = false;
@@ -358,9 +358,11 @@ bool PlainTailWriter(const CallFrame& frame) {
     if (!point.operation) continue;
     const auto& op = *point.operation;
     if (op.AccessesMemory()) {
-      if (!op.PlainFieldTransfer() || op.memory.Writeback()) return false;
-      writes |= op.WritesMemory();
-    } else if (op.AdjustsStack() || op.UnknownStorageEffect() || op.SystemAccess() ||
+      if (!op.PlainScalarTransfer() || op.memory.Writeback()) return false;
+      writes |= op.WritesMemory() && !op.memory.stack;
+    } else if (op.AdjustsStack()) {
+      if (op.op != Op::kAdjustStack || op.StackRegisterOffset()) return false;
+    } else if (op.UnknownStorageEffect() || op.SystemAccess() ||
                op.TransformsLink() || op.register_target ||
                (op.PreservesRegisterFile() && op.op != Op::kNop)) {
       return false;
@@ -599,11 +601,27 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
 }
 
 Result CallIndex::Recover(std::size_t index) const {
+  return RecoverRoot(index, nullptr);
+}
+
+std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(std::size_t index) const {
+  if (index >= functions_.size() || functions_[index].exceptions || target_.roles.link >= 32) return {};
+  std::uint32_t checks = 0;
+  auto result = RecoverRoot(index, &checks);
+  auto* source = std::get_if<Source>(&result);
+  if (!checks || !source || source->scalar.result_bits || source->extra_outputs ||
+      source->store_bits || source->load_result) return {};
+  checks |= std::uint32_t{1} << target_.roles.link;
+  return artifact::CheckedSource{std::move(*source), checks};
+}
+
+Result CallIndex::RecoverRoot(std::size_t index, std::uint32_t* return_checks) const {
   if (index >= functions_.size())
     return Failure{0, "invalid_function", Stage::kRange};
   // Iterative Tarjan traversal. Completed children of an open component
   // retain their graph until its root closes. Ordinary leaves stay local.
   CallFrame root{index};
+  root.effects.return_checks = return_checks;
   std::vector<CallFrame> frames;
   ActiveCalls active;
   auto at = [&](std::size_t slot) -> CallFrame& {
@@ -680,6 +698,20 @@ Result CallIndex::Recover(std::size_t index) const {
       }
     }
     if (auto failure = Resolve(id, frame.flow)) return failure;
+    if (frame.effects.return_checks) {
+      // Only the root may have a checked return. Every call it consumes
+      // must already have an unconditional, closed control contract.
+      for (const auto& point : frame.flow.graph) {
+        if (!point.operation) continue;
+        const auto& op = *point.operation;
+        if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn()) ||
+            op.TransformsLink() || op.register_target ||
+            op.relocated_call || op.UnknownStorageEffect() ||
+            (op.WritesMemory() && !op.memory.stack &&
+             (!op.PlainFieldTransfer() || op.memory.Writeback())))
+          return Failure{0, "unsupported_checked_control", Stage::kControl};
+      }
+    }
     frame.low = frames.size();
     if (!frame.flow.calls.empty()) active.emplace(id, frame.low);
     return {};
@@ -724,7 +756,7 @@ Result CallIndex::Recover(std::size_t index) const {
   };
   auto publish = [&](std::size_t id, Published result, const Source* source = nullptr,
                      std::uint32_t writes = UINT32_MAX) -> Proof {
-    if (!summaries_) return {result};
+    if (!summaries_ || (return_checks && id == index)) return {result};
     const bool stateful = source && result.shape == Published::stateful_shape;
     const auto narrow = stateful ? result.inputs & ~source->stateful.wide_inputs : 0u;
     const auto refs = stateful ? source->stateful_references : 0u;
@@ -758,7 +790,8 @@ Result CallIndex::Recover(std::size_t index) const {
   auto reject = [&]() -> Result {
     // Every frame depends on this failed proof. Report at the root call site
     // regardless of whether the callee was solved here or by another reader.
-    for (auto& frame : frames) publish(frame.id, {Summary::kUnproven});
+    if (!return_checks)
+      for (auto& frame : frames) publish(frame.id, {Summary::kUnproven});
     publish(root.id, {Summary::kUnproven});
     if (route_failure) return *route_failure;
     // A recursive edge may have been deferred before a later call failed.
@@ -788,6 +821,10 @@ Result CallIndex::Recover(std::size_t index) const {
     if (op.op == Op::kTailCall) {
       if (proof.abi.Status() == Summary::kTailWriter) caller.forwards_writer = true;
       caller.effects.private_writes = false;
+    } else if (caller.effects.return_checks && proof.abi.Status() == Summary::kTailWriter) {
+      // The callee itself returns normally, but can modify a caller save.
+      // It has no disjoint footprint or private-frame guarantee.
+      caller.effects.private_writes = false;
     } else if (!proof.abi.HasStoreOffset() || !caller.flow.derives_stack) {
       return false;
     }
@@ -802,6 +839,7 @@ Result CallIndex::Recover(std::size_t index) const {
     while (frame.cursor < frame.flow.calls.size()) {
       const auto site = frame.flow.calls[frame.cursor++];
       const auto id = frame.flow.graph[site].target;
+      if (return_checks && id == index) return {Step::kReject};
       // Never wait for an in-progress dependency in another reader.
       const auto summary = lookup(id);
       const auto status = summary.abi.Status();
@@ -833,6 +871,12 @@ Result CallIndex::Recover(std::size_t index) const {
     frame.effects.table = functions_[frame.id].exceptions.get();
     if (frame.effects.table) PlanCleanups(frame.id, frame.flow, frame.effects);
     auto result = solve_(frame.flow, target_, frame.effects);
+    if (frame.effects.return_checks) {
+      if (!closes || current || frame.self_edge || !frames.empty() || !frame.effects.has_return_path)
+        result = Failure{0, "unsupported_checked_control", Stage::kControl};
+      output.emplace(std::move(result));
+      return true;
+    }
     const bool proven =
         frame.effects.has_return_path && frame.effects.private_writes &&
         std::holds_alternative<Source>(result);

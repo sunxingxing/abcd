@@ -61,6 +61,34 @@ struct Unit {
 
 using Units = std::map<string, Unit>;
 
+struct CheckedProbe {
+  std::optional<artifact::CheckedSource> source;
+  std::optional<artifact::Failure> strict_after;
+};
+
+struct Analysis {
+  Units units;
+  std::map<string, CheckedProbe> checked;
+};
+
+bool CheckedEntry(const string& text, unsigned index) {
+  const auto name = std::to_string(index) + "(";
+  return text.find("bool checked_function_" + name + "RegisterState& s) {") != string::npos &&
+         text.find("void function_" + name) == string::npos &&
+         text.find(" effect_" + name) == string::npos;
+}
+
+// This adapter exists only in the host harness. A failed check must never
+// produce a comparable record, even if X0 and the buffer happen to match.
+string CheckedTranslation(const artifact::CheckedSource& source, unsigned index) {
+  const auto suffix = std::to_string(index);
+  return source.body.text + "\nvoid function_" + suffix + "(RegisterState& s) {\n"
+      "  const auto link = s.x30;\n"
+      "  if (!checked_function_" + suffix + "(s)) { std::fputs(\"checked return false: \", stderr); throw 1; }\n"
+      "  if (s.x30 != link) { std::fputs(\"changed x30: \", stderr); throw 1; }\n"
+      "}\n";
+}
+
 std::vector<IntegerUse> ForwardedUses(const Units& units, const Example& example, Json& evidence);
 
 string Encode(std::initializer_list<std::uint32_t> words) {
@@ -175,13 +203,23 @@ void CheckMutationEvidence() {
 }
 
 void CheckMemberEvidence() {
+  const string entry = "bool checked_function_1(RegisterState& s) { return true; }";
+  Require(CheckedEntry(entry, 1) && !CheckedEntry(entry, 11) &&
+          !CheckedEntry(entry + " void function_1(RegisterState& s) {}", 1) &&
+          !CheckedEntry(entry + " u64 effect_1(RegisterState& s) {}", 1),
+          "checked entry confused with strict definition");
   constexpr auto save = 0xa9be7bfdu, reload = 0xa8c27bfdu;
   constexpr auto bl = 0x94000010u, store = 0x39001001u;
   constexpr auto keep = 0xaa0003f4u, via_saved = 0x39001281u;
   auto frame = member_uses::InspectFrame(Encode({save, keep, bl, via_saved, reload}), 8, false, 4);
-  Require(frame && frame->offset == 16 && frame->write == 12, "missing live frame after call");
+  Require(frame && frame->offset == 16 && frame->write == 12 &&
+          frame->saved_registers == ((1u << 29) | (1u << 30)), "missing live frame after call");
   frame = member_uses::InspectFrame(Encode({save, store, bl, reload}), 8, false, 4);
   Require(frame && frame->offset == 8 && frame->write == 4, "missing live frame before call");
+  // The writer can affect both the link pair and the X20/X19 save at SP+16.
+  frame = member_uses::InspectFrame(Encode({save, 0xa9014ff4u, bl, 0xa9414ff4u, reload}), 8, true, 0);
+  Require(frame && frame->saved_registers == ((1u << 29) | (1u << 30) | (1u << 19) | (1u << 20)),
+          "incomplete register mask at external writer");
   Require(!member_uses::InspectFrame(Encode({store, save, bl, reload}), 8, false, 4) &&
           !member_uses::InspectFrame(Encode({save, store, bl, reload ^ 1}), 8, false, 4) &&
           !member_uses::InspectFrame(Encode({save, store, bl, reload}), 8, false, 5) &&
@@ -477,27 +515,40 @@ bool MatchesCallee(const Unit& caller, const artifact::StatefulCall& call, const
          call.adapter_commits_result == callee->adapter_commits_result;
 }
 
-Units Analyze(const string& image, bool recover) {
+Analysis Analyze(const string& image, std::span<const Example> examples = {}) {
   const artifact::Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
   const auto* frontend = artifact::SelectFrontend(bytes);
   Require(frontend && frontend->Format() == "elf", "expected ELF frontend");
-  Units units;
+  Analysis analysis;
+  auto& [units, checked] = analysis;
   const auto status = frontend->Visit(bytes, [&](const artifact::Backend& backend) {
     Require(backend.Describe().machine == "arm64", "expected ARM64 target");
     unsigned index = 0;
     for (const auto& function : backend.Functions()) {
-      auto result = recover ? backend.Recover(index) : artifact::Result{artifact::Failure{}};
+      auto result = examples.empty() ? artifact::Result{artifact::Failure{}} : backend.Recover(index);
       const auto address = std::get<artifact::VirtualAddress>(function.start).value;
       const auto code = function.code;
       Unit unit{string(code.begin(), code.end()), address, index++, std::move(result)};
       Require(units.emplace(string(function.name), std::move(unit)).second, "duplicate symbol");
+    }
+    // Capture the complete strict baseline before requesting any conditional
+    // body. Repeat the refusals only after all requests on this same backend.
+    for (const auto& example : examples) {
+      if (!example.MemberProbe()) continue;
+      const auto unit = units.find(example.symbol);
+      if (unit == units.end() || !std::holds_alternative<artifact::Failure>(unit->second.result)) continue;
+      checked[example.symbol].source = backend.RecoverChecked(unit->second.index);
+    }
+    for (auto& [symbol, probe] : checked) {
+      const auto again = backend.Recover(units.at(symbol).index);
+      if (const auto* failure = std::get_if<artifact::Failure>(&again)) probe.strict_after = *failure;
     }
     return 0;
   });
   if (auto* failure = std::get_if<artifact::Failure>(&status))
     throw std::runtime_error("image rejected: " + string(failure->reason));
   Require(!units.empty() && std::get<int>(status) == 0, "no function ranges");
-  return units;
+  return analysis;
 }
 
 std::vector<string> Compile(const Catalog& catalog, bool cpp, const string& level) {
@@ -1100,6 +1151,33 @@ bool EqualRecord(std::string_view actual, std::string_view expected, Type result
   return actual.substr(0, width) == expected.substr(0, width) && actual.substr(8) == expected.substr(8);
 }
 
+void ScoreExecution(Json& row, const Example& example, std::span<const Trial> trials,
+                    std::string_view expected, const Execution& run) {
+  auto& metrics = row["metrics"];
+  Count(metrics, "recompiled", run.compiled, 1);
+  Count(metrics, "executed", run.ran, run.compiled);
+  if (!run.ran) {
+    row["status"] = run.compiled ? "execution_failed" : "compilation_failed";
+    row["reason"] = run.error;
+    return;
+  }
+  std::size_t total = 0, correct = 0;
+  for (std::size_t i = 0; i < trials.size(); ++i) {
+    if (trials[i].symbol != example.symbol) continue;
+    const auto reference = expected.substr(i * record_size, record_size);
+    const auto actual = std::string_view(run.records).substr(total * record_size, record_size);
+    if (EqualRecord(actual, reference, example.result)) ++correct;
+    else row["mismatches"].push_back({{"trial", total},
+               {"memory", actual.substr(8) != reference.substr(8)},
+               {"return", !EqualRecord(actual.substr(0, 8), reference.substr(0, 8), example.result)}});
+    ++total;
+  }
+  Require(total && run.records.size() == total * record_size, "incomplete host records for " + example.symbol);
+  Count(metrics, "matching_trials", correct, total);
+  Count(metrics, "behavior", correct == total, 1);
+  row["status"] = correct == total ? "matched" : "mismatch";
+}
+
 constexpr const char* element_forward_requirements[]{
     "verified_element_transfers", "element_layouts", "published_element_layouts",
     "stateful_interfaces", "stateful_calls", "published_stateful_calls", "element_call_rendering",
@@ -1308,8 +1386,9 @@ void ScoreMemberTrials(Json& row, const Catalog& catalog, const Example& example
   Count(row["metrics"], "member_index_combinations", indices.size(), pairs);
 }
 
-void ScoreMemberRow(Json& group, Json& row, const Units& units, const Example& example,
-                    const ReadTargets& targets, argument_layouts::Paths& paths) {
+std::optional<member_uses::FrameConflict> ScoreMemberRow(
+    Json& group, Json& row, const Units& units, const Example& example,
+    const ReadTargets& targets, argument_layouts::Paths& paths) {
   const auto unit = units.find(example.symbol);
   const bool present = unit != units.end();
   const auto* source = present ? std::get_if<artifact::Source>(&unit->second.result) : nullptr;
@@ -1381,7 +1460,98 @@ void ScoreMemberRow(Json& group, Json& row, const Units& units, const Example& e
                      example.mutation == FieldMutation::kNone ? "read_only" : "local_writes";
   Aggregate(group[kind], row);
   Aggregate(group[conflict ? "live_save" : "independent_of_saves"], row);
+  return conflict;
+}
+
+void ScoreCheckedRow(Json& group, const Json& strict, const Example& example, const Unit& unit,
+                     const member_uses::FrameConflict& frame, const CheckedProbe& probe,
+                     std::span<const Trial> trials, std::string_view expected, const Execution* run) {
+  Json row{{"symbol", example.symbol}, {"index", unit.index}, {"language", strict.at("language")},
+           {"optimization", strict.at("optimization")}, {"source_locals", example.source_locals},
+           {"live_save", strict.at("live_save")}, {"expected_registers", frame.saved_registers},
+           {"signature_status", "unknown"}, {"status", "unavailable"}};
+  auto& metrics = row["metrics"];
+  const auto* before = std::get_if<artifact::Failure>(&unit.result);
+  const auto& after = probe.strict_after;
+  auto rejection = [](const artifact::Failure& failure) {
+    return Json{{"stage", static_cast<unsigned>(failure.stage)}, {"offset", failure.offset},
+                {"reason", failure.reason}};
+  };
+  row["strict_before"] = before ? rejection(*before) : Json(nullptr);
+  row["strict_after"] = after ? rejection(*after) : Json(nullptr);
+  const bool stable = before && after && before->offset == frame.offset && before->reason == frame.reason &&
+                      before->stage == after->stage && before->offset == after->offset &&
+                      before->reason == after->reason;
+  const auto* source = probe.source ? &probe.source->body : nullptr;
+  const bool mask = probe.source && probe.source->checked_registers == frame.saved_registers;
+  Count(metrics, "strict_unchanged", stable, 1);
+  Count(metrics, "recovered", source != nullptr, 1);
+  Count(metrics, "register_masks", mask, 1);
+  Count(metrics, "checked_entries", run != nullptr, 1);
+  Count(metrics, "matching_trials", 0, 8);
+  Count(metrics, "abi_signature", 0, 1);
+  if (source) {
+    row["checked_registers"] = probe.source->checked_registers;
+    row["recovered_source"] = source->text;
+    AssessBodySignature(row, example, *source);
+    if (row.at("interface") != "state" && row.at("result").at("bits") != 0)
+      row["signature_status"] = metrics.at("abi_signature").at("matched") == 1 ? "matched" : "mismatch";
+    if (run) ScoreExecution(row, example, trials, expected, *run);
+    else row["status"] = "invalid_entry";
+  }
+  member_uses::Score(row, example, source);
+  row["layout_status"] = metrics.at("published_member_layouts").at("total") == 0 ? "unknown" :
+                         metrics.at("member_layouts").at("matched") == 1 ? "matched" : "mismatch";
+  // A store may change the spilled pointer later reloaded as the BL
+  // argument. Check the local member independently without awarding the
+  // combined projection or granting an identity to the reloaded pointer.
+  const bool reloaded = frame.write < frame.offset && frame.offset >= 4 &&
+      (Word(unit.code, frame.offset - 4) & 0xffc003ffu) == 0xf94003e0u;
+  if (reloaded) {
+    Example local{};
+    local.accesses = example.accesses;
+    local.mutation = example.mutation;
+    Json observation;
+    member_uses::Score(observation, local, source);
+    const auto& observed = observation.at("metrics");
+    const bool valid = observed.at("member_layouts").at("matched") == 1 &&
+                       source && source->argument_layouts.empty() && source->address_arguments.empty();
+    if (valid) row["layout_status"] = "local_only";
+    Count(metrics, "local_only_layouts", valid, 1);
+    metrics["local_only_uses"] = observed.at("member_uses");
+    metrics["published_local_only_uses"] = observed.at("published_member_uses");
+  }
+  const bool success = stable && mask && row.at("status") == "matched";
+  Count(metrics, "end_to_end", success, 1);
+  if (!success)
+    std::cerr << row.at("language") << " " << row.at("optimization") << " " << example.symbol
+              << " checked=" << row.at("status") << " strict unchanged=" << stable
+              << " mask matches=" << mask << " " << row.value("reason", "") << '\n';
+  Aggregate(group, row);
+  Aggregate(group["groups"][row.at("language").get<string>()][row.at("optimization").get<string>()], row);
   group["functions"].push_back(std::move(row));
+}
+
+void RequireCheckedEvidence(const Json& group) {
+  const auto& metrics = group.at("metrics");
+  std::cout << "checked_returns " << group.at("statuses") << " trials " << metrics.at("matching_trials")
+            << " signatures " << group.at("signature_statuses") << " member uses " << metrics.at("member_uses")
+            << '\n';
+  Require(group.at("rows") == 26, "wrong checked return corpus");
+  for (const auto* key : {"strict_unchanged", "recovered", "register_masks", "checked_entries",
+                          "abi_signature", "recompiled", "executed", "end_to_end", "matching_trials"}) {
+    const auto total = std::string_view(key) == "matching_trials" ? 208 : 26;
+    const auto& score = metrics.at(key);
+    Require(score.at("matched") == total && score.at("total") == total,
+            string("incomplete checked return evidence for ") + key + ": " + score.dump());
+  }
+  for (const auto* key : {"local_only_layouts", "local_only_uses", "published_local_only_uses"})
+    Require(metrics.at(key).at("matched") == 4 && metrics.at(key).at("total") == 4,
+            string("invalid local evidence after pointer reload: ") + key);
+  Require(metrics.at("member_layouts").at("matched") == 22 &&
+          metrics.at("member_layouts").at("total") == 26 &&
+          metrics.at("member_uses").at("matched") == 44 &&
+          metrics.at("member_uses").at("total") == 52, "checked member coverage changed");
 }
 
 void RequireMemberEvidence(const Json& group) {
@@ -1438,7 +1608,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
   const string language = cpp ? "c++20" : "c17";
   const auto flags = Compile(catalog, cpp, level);
   report["compile"][language][level] = flags;
-  const auto units = Analyze(Read("sample"), true);
+  const auto [units, checked] = Analyze(Read("sample"), catalog.examples);
   report["inline_helpers"].push_back({{"language", language}, {"optimization", level},
       {"helper", cpp ? "rotate_left<11>" : "rotate_left_11"},
       {"standalone_symbol", std::ranges::any_of(units, [](const auto& unit) {
@@ -1447,7 +1617,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
   const auto trials = Inputs(catalog, units);
   const auto expected = Guest(trials, "unit.o");
   Require(expected.size() == trials.size() * record_size, "incomplete guest output");
-  const auto guest = Analyze(Read("guest"), false);
+  const auto guest = Analyze(Read("guest")).units;
 
   std::vector<Translation> translations;
   std::vector<const Unit*> by_index(units.size());
@@ -1459,12 +1629,31 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     if (const auto* source = std::get_if<artifact::Source>(&unit.result))
       translations.push_back({symbol, unit.index, source->text});
   }
+  for (const auto& [symbol, probe] : checked) {
+    const auto index = units.at(symbol).index;
+    if (!probe.source || !CheckedEntry(probe.source->body.text, index)) continue;
+    // Sharing a batch must not let a harness-only adapter satisfy a missing
+    // ordinary callee or make one checked root callable from another.
+    const auto entry = "function_" + std::to_string(index) + "(";
+    for (const auto& [name, candidate] : units) {
+      if (const auto* source = std::get_if<artifact::Source>(&candidate.result))
+        Require(source->text.find(entry) == string::npos, name + ": strict caller of checked root " + symbol);
+    }
+    for (const auto& [name, other] : checked)
+      if (name != symbol && other.source)
+        Require(other.source->body.text.find(entry) == string::npos, name + ": nested checked root " + symbol);
+    translations.push_back({symbol, index, CheckedTranslation(*probe.source, index)});
+  }
   std::ranges::sort(translations, {}, &Translation::index);
   auto runs = Host(trials, translations, tools.host, tools.include_dir, tools.state);
   Require(runs.size() == translations.size(), "incomplete recompilation result");
-  std::map<string, Execution> executed;
-  for (std::size_t i = 0; i < runs.size(); ++i)
-    executed.emplace(translations[i].symbol, std::move(runs[i]));
+  // Share compilation and the real callees, never strict execution credit.
+  std::map<string, Execution> executed, checked_runs;
+  for (std::size_t i = 0; i < runs.size(); ++i) {
+    const auto& symbol = translations[i].symbol;
+    auto& results = checked.contains(symbol) ? checked_runs : executed;
+    results.emplace(symbol, std::move(runs[i]));
+  }
   argument_layouts::Paths paths;
   std::vector<Json> rows;
   rows.reserve(catalog.examples.size());
@@ -1697,29 +1886,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       row["assessment"] = std::move(assessment);
       row["recovered_source"] = source.text;
       row["instructions"] = source.instructions;
-      const auto& run = executed.at(symbol);
-      Count(metrics, "recompiled", run.compiled, 1);
-      Count(metrics, "executed", run.ran, run.compiled);
-      if (!run.ran) {
-        row["status"] = run.compiled ? "execution_failed" : "compilation_failed";
-        row["reason"] = run.error;
-      } else {
-        std::size_t total = 0, correct = 0;
-        for (std::size_t i = 0; i < trials.size(); ++i) {
-          if (trials[i].symbol != symbol) continue;
-          const auto reference = std::string_view(expected).substr(i * record_size, record_size);
-          const auto actual = std::string_view(run.records).substr(total * record_size, record_size);
-          if (EqualRecord(actual, reference, example.result)) ++correct;
-          else row["mismatches"].push_back({{"trial", total},
-                     {"memory", actual.substr(8) != reference.substr(8)},
-                     {"return", !EqualRecord(actual.substr(0, 8), reference.substr(0, 8), example.result)}});
-          ++total;
-        }
-        Require(total && run.records.size() == total * record_size, "incomplete host records for " + symbol);
-        Count(metrics, "matching_trials", correct, total);
-        Count(metrics, "behavior", correct == total, 1);
-        row["status"] = correct == total ? "matched" : "mismatch";
-      }
+      ScoreExecution(row, example, trials, expected, executed.at(symbol));
     }
     Count(metrics, "end_to_end", row.at("status") == "matched", present);
     const bool machine_match = metrics.at("machine_abi_signature").at("matched") == 1;
@@ -1731,7 +1898,18 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       std::cerr << language << " " << level << " " << symbol << " signature=" << row.at("signature_status")
                 << " evidence=" << row.at("signature_evidence") << '\n';
     if (example.MemberProbe()) {
-      ScoreMemberRow(report["member_uses"], row, units, example, read_targets, paths);
+      const auto frame = ScoreMemberRow(report["member_uses"], row, units, example, read_targets, paths);
+      // The linked live frame, not availability of a checked translation,
+      // establishes this independent denominator.
+      if (frame) {
+        const CheckedProbe unavailable{};
+        const auto probe = checked.find(symbol);
+        const auto run = checked_runs.find(symbol);
+        ScoreCheckedRow(report["checked_returns"], row, example, unit->second, *frame,
+                        probe == checked.end() ? unavailable : probe->second,
+                        trials, expected, run == checked_runs.end() ? nullptr : &run->second);
+      }
+      report["member_uses"]["functions"].push_back(std::move(row));
       continue;
     }
     if (example.mutation != FieldMutation::kNone) {
@@ -1873,7 +2051,15 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 26;
+  report["schema"] = 27;
+  report["checked_returns"]["contract"] = {
+      {"scope", "Separate replay of linked live-save conflicts. No strict recovery or execution credit."},
+      {"strict_unchanged", "Same strict refusal stage, site and reason before and after checked recovery."},
+      {"register_masks", "Integer save pairs live at the write, including X30. SP is checked separately."},
+      {"checked_entries", "Only bool checked_function_N is wrapped for this root by the host harness."},
+      {"matching_trials", "True return, preserved registers, ABI result bits and all 64 guest buffer bytes."},
+      {"observations", "Body signatures, layouts and member uses are diagnostic only. Missing evidence is unknown."},
+      {"limits", "Disjoint trial buffers only. No alias failure or fault injection coverage."}};
   report["member_uses"]["contract"] = {
       {"scope", "Separate from the 380 original and 100 mutation rows. One bit per member and interpretation."},
       {"member_uses", "Source uses matched at their own anchor, index, field offset, width and direction."},
@@ -2125,6 +2311,7 @@ int Main(int argc, char** argv) {
   require_mutation("member_zero_to_64", 0);
   require_mutation("independent_read_write", 18);
   RequireMemberEvidence(report.at("member_uses"));
+  RequireCheckedEvidence(report.at("checked_returns"));
   const auto& original = report.at("schema14");
   std::cout << report.at("overall").dump() << '\n';
   const auto& total = report.at("baseline");

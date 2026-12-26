@@ -636,7 +636,7 @@ if(ABCD_BUILD_TOOLS)
     foreach(suite tail_arguments call_transfer call_frame call_targets call_traps call_relocations
                   call_entries call_windows call_dynamic_entries call_dynamic_images call_relocatable_execution
                   call_unwind_ranges call_cleanup elf_frontend_cli constrained_returns memory_observers frame_paths
-                  frontend_dispatch system_registers
+                  frontend_dispatch system_registers checked_return_export ordered_memory
                   sve_length stateful_integer
                   atomic_pair_execution structure_execution stateful_call_export
                   sve_predicate_memory sve_predicate sve_predicate_reads sve_predicate_logic
@@ -720,13 +720,17 @@ if(ABCD_BUILD_TOOLS)
     add_test(NAME native_memory_observers_test COMMAND native_memory_observers_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_frame_paths_test COMMAND native_frame_paths_test $<TARGET_FILE:abc_structure>)
+    add_test(NAME native_checked_return_export_test COMMAND native_checked_return_export_test
+      $<TARGET_FILE:abc_structure>)
+    add_test(NAME native_ordered_memory_test COMMAND native_ordered_memory_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_call_windows_test COMMAND native_call_windows_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     set_tests_properties(native_call_transfer_test native_call_frame_test native_call_targets_test native_call_traps_test
       native_call_relocations_test native_call_entries_test native_call_windows_test native_call_dynamic_entries_test
       native_call_dynamic_images_test native_call_relocatable_execution_test native_call_unwind_ranges_test
       native_call_cleanup_test native_elf_frontend_cli_test native_constrained_returns_test native_memory_observers_test
-      native_frame_paths_test
+      native_frame_paths_test native_checked_return_export_test native_ordered_memory_test
       PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(native_call_layout_test
       tests/native/call_layout/driver.cc tests/native/call_layout/programs.cc
@@ -784,6 +788,12 @@ if(ABCD_BUILD_TOOLS)
     set_tests_properties(native_parameter_layout_test native_parameter_layout_export_test
       PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(native_stateful_interface_test tests/native/stateful_interface_test.cc)
+    add_executable(native_checked_return_test tests/native/checked_return_test.cc)
+    target_link_libraries(native_checked_return_test PRIVATE abcd_native cli_test_fixture)
+    add_test(NAME native_checked_return_test COMMAND native_checked_return_test
+      "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc")
+    set_tests_properties(native_checked_return_test PROPERTIES SKIP_RETURN_CODE 77)
     target_link_libraries(native_stateful_interface_test PRIVATE native_execution_fixture)
     add_test(NAME native_stateful_interface_test COMMAND native_stateful_interface_test
       "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}/include"
