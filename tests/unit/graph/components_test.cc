@@ -229,7 +229,17 @@ bool CheckDependents() {
   struct Use {
     unsigned source, target;
     bool filter;
+    bool operator==(const Use&) const = default;
   };
+  // Keep both guarded alternatives and every self-edge. The same
+  // consumer after a source-changing edge needs a new evaluation.
+  const Use parallel[]{{2, 3, true}, {2, 3, true}, {2, 3, false},
+                       {2, 2, false}, {2, 2, false}, {2, 3, false}};
+  std::vector<unsigned> visits;
+  VisitIdempotentUsers(2, std::span<const Use>{parallel},
+                       [](Use use) { return use.target; },
+                       [&](Use use) { visits.push_back(2 * use.target + use.filter); });
+  if (visits != std::vector<unsigned>{7, 6, 4, 4, 6}) return false;
   const Use uses[]{{2, 3, true}, {1, 1, false}, {2, 0, false}, {2, 3, false}};
   const auto source = [](const Use& use) { return use.source; };
   auto& memory = *std::pmr::new_delete_resource();

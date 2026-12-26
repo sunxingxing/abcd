@@ -65,6 +65,21 @@ class ValueDependents {
   std::pmr::vector<Target> targets_;
 };
 
+// Opt in only when a transfer reads all its inputs and merges
+// idempotently. Equality includes every guard in the projected use.
+// A self edge may change the source during expansion. Never coalesce it
+// or move a notification across it. The occurrence table stays intact.
+template <std::equality_comparable Target, class Destination, class Visit>
+void VisitIdempotentUsers(std::uint32_t source, std::span<const Target> row,
+                          Destination destination, Visit visit) {
+  const Target* previous = nullptr;
+  for (const auto& edge : row) {
+    if (previous && edge == *previous && destination(edge) != source) continue;
+    previous = &edge;
+    visit(edge);
+  }
+}
+
 // Dense definition facts share scheduling, not transfer semantics. Only
 // changed definitions with users need a visit. A leaf still takes every
 // contribution. Pass complete rows so guards and self edges stay visible.

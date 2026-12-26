@@ -129,13 +129,17 @@ struct ScalarTransfer {
     }
   }
 
+  // Extensions can still distinguish the two reads of the same register.
+  static bool SameRegisterInputs(const Operation& op) {
+    return op.left == op.right && !op.immediate && !op.distance &&
+           !op.left_stack && !op.right_stack;
+  }
+
   // Only the two data operands cancel. Carry and conditional fallback
   // still belong to the flag transfer. Equal unknown facts are not proof
   // of identity: require the same register and the same transformation.
   static bool CancelsInputs(const Operation& op) {
-    if (op.left != op.right || op.immediate || op.distance ||
-        op.left_stack || op.right_stack)
-      return false;
+    if (!SameRegisterInputs(op)) return false;
     switch (op.op) {
       case Op::kSub: {
         const auto a = op.left_extension, b = op.right_extension;

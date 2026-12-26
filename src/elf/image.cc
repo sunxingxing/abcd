@@ -248,6 +248,12 @@ struct Parser {
     return {count, count != first};
   }
 
+  void CheckSymbolStrings(U64 file, U64 size) const {
+    // Index zero denotes no name. The final NUL bounds every valid suffix.
+    Require(size && !r.Get(file, 1) && !r.Get(file + size - 1, 1),
+            "symbol_strings");
+  }
+
   SymbolCount DynamicSymbolCount(const std::map<U64, U64>& tags) const {
     if (!tags.contains(kSymbols)) return {0, true};
     Require(tags.contains(kStrings) && tags.contains(kStringSize) &&
@@ -255,9 +261,7 @@ struct Parser {
             "dynamic_symbol_table");
     const U64 symbols = tags.at(kSymbols), strings = tags.at(kStrings),
               length = tags.at(kStringSize);
-    const U64 names = MappedTable(strings, length);
-    Require(length && !r.Get(names, 1) && !r.Get(names + length - 1, 1),
-            "symbol_strings");
+    CheckSymbolStrings(MappedTable(strings, length), length);
     Require(symbols < strings || symbols - strings >= length,
             "dynamic_symbol_overlap");
     // A missing terminator must not let a hash chain consume the next table.
@@ -617,9 +621,8 @@ struct Parser {
     for (const auto& s : sections) {
       if (s.type != 2 && s.type != 11) continue;
       const auto& str = sections[s.link];
-      Require(
-          str.type == 3 && str.size && r.Get(str.file + str.size - 1, 1) == 0,
-          "symbol_strings");
+      Require(str.type == 3, "symbol_strings");
+      CheckSymbolStrings(str.file, str.size);
       ReadSymbols(s.file, s.size, str.file, str.size);
     }
   }

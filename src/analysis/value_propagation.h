@@ -44,10 +44,14 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
     return;
   }
   const auto count = nodes.size();
-  struct Target { ValueNodeId value; bool exclude_hole; };
+  struct Target {
+    std::uint32_t value;
+    bool exclude_hole;
+    bool operator==(const Target&) const = default;
+  };
   const graph::ValueDependents<Target> users(
       count, edges, [](const auto& edge) { return edge.source.value; },
-      [](const auto& edge) { return Target{edge.target, edge.exclude_hole}; }, memory);
+      [](const auto& edge) { return Target{edge.target.value, edge.exclude_hole}; }, memory);
   std::pmr::vector<std::uint32_t> pending{&memory};
   pending.reserve(std::min(count, edges.size()));
   auto seeded = [&](std::uint32_t id) {
@@ -72,9 +76,10 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
   auto expand = [&](std::uint32_t source, std::span<const Target> row, const auto& offer) {
     ++work.queue_visits;
     const auto incoming = facts[source];
-    for (const auto edge : row) {
+    graph::VisitIdempotentUsers(source, row, [](Target edge) { return edge.value; },
+                                [&](Target edge) {
       ++work.edge_visits;
-      const auto target = edge.value.value;
+      const auto target = edge.value;
       const auto edge_incoming = edge.exclude_hole ? incoming.WithoutHole() : incoming;
       ValueKinds propagated = nodes[target].kind == Kind::kArrayCursor
           ? edge_incoming.Join(ValueKinds::Number()) : edge_incoming;
@@ -173,7 +178,7 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
         if (!input.IsEmpty()) propagated = SourceUnaryValue(input, propagated);
       }
       offer(target, propagated);
-    }
+    });
   };
   graph::PropagateDefinitions<graph::PropagationOrder::kFirstInFirstOut>(
       users, pending, marked, seeded, merge, expand);

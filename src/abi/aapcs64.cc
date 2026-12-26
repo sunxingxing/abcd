@@ -489,9 +489,19 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       (!stack_access || location.end > 0 || op.TagStore() || transfer.guarded_stack))
     *private_writes = false;
   if (transfer.WritesData()) {
-    if (!stack_access)
+    if (!stack_access) {
       state.slots.reset();
-    else {
+    } else if (full && op.op == Op::kStore && access.exclusive && op.GeneralData()) {
+      // An exclusive store may fail without writing. Keep only existing
+      // origins that also survive success, independently for each word.
+      const auto intersect = [&](unsigned id, Offset at) {
+        if (!protected_id(id) || (state.dirty & (std::uint64_t{1} << id)) ||
+            !state.Matches(at, id, id == roles.link ? state.link_origin : 0))
+          state.Invalidate(at, at + 8);
+      };
+      intersect(op.dst, slot);
+      if (access.pair) intersect(access.second, slot + 8);
+    } else {
       state.Invalidate(location.start, location.end);
       const auto save = [&](unsigned id, Offset at) {
         if (full && at < 0 && protected_id(id) &&
