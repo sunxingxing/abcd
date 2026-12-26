@@ -138,6 +138,7 @@ struct Description {
   unsigned bits, type;
   ByteOrder order;
   std::uint64_t entry;
+  const ModuleInfo* module = nullptr;  // Borrowed for the duration of Visit.
 };
 class Backend {
  public:

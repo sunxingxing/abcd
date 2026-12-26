@@ -130,6 +130,20 @@ struct Function {
   // Other function symbols at this exact location, excluding the primary name.
   std::vector<std::string_view> aliases{};
 };
+enum class SymbolKind { kUnknown, kFunction, kData, kThreadLocal };
+struct UndefinedSymbol {
+  std::uint64_t index;
+  std::string_view name;
+  SymbolKind kind;
+  bool weak;
+};
+// Declarations from the image, never proof of the selected runtime provider.
+struct ModuleInfo {
+  std::string_view name;
+  std::vector<std::string_view> needed;
+  std::vector<UndefinedSymbol> undefined_symbols;
+  bool incomplete = false;
+};
 enum class Architecture { kArm64 };
 enum class ByteOrder { kLittle, kBig };
 // All names and code views borrow the caller's immutable, pinned input.

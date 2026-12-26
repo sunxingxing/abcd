@@ -170,6 +170,57 @@ void CheckAliases(SharedObject image) {
     }
   }
 }
+void CheckModule(SharedObject image) {
+  image.Initialize();
+  constexpr auto strings = SharedObject::strings;
+  image.Tag(2, 10, 7);
+  image.bytes[strings + 3] = 'd';
+  image.bytes[strings + 5] = 'u';
+  constexpr unsigned symbols = 400;
+  image.Tag(3, 6, symbols);
+  image.Put(SharedObject::hash + 4, 4, 3);
+  std::copy_n(image.bytes.begin() + SharedObject::symbols, 48,
+              image.bytes.begin() + symbols);
+  image.Put(symbols + 48, 4, 5);
+  image.bytes[symbols + 52] = 0x26;  // STB_WEAK | STT_TLS
+  if (image.sections) {
+    image.Section(2, 3, 2, strings, 7, 0);
+    image.Section(3, 11, 2, symbols, 72, 24, 2, 1);
+  }
+  image.Tag(11, 14, 1);
+  image.Tag(12, 1, 3);
+  auto verify = [&](bool named, bool dependency, bool symbol) {
+    auto result =
+        SelectFrontend(image.bytes)
+            ->Visit(image.bytes, [&](const Backend& backend) {
+              const auto* module = backend.Describe().module;
+              CHECK(module &&
+                    module->incomplete == !(named && dependency && symbol));
+              CHECK(module->name == (named ? "f" : ""));
+              CHECK(module->needed.size() == unsigned(dependency));
+              if (dependency) CHECK(module->needed.front() == "d");
+              CHECK(module->undefined_symbols.size() == unsigned(symbol));
+              if (symbol) {
+                const auto& item = module->undefined_symbols.front();
+                CHECK(item.name == "u" && item.index == 2 && item.weak);
+                CHECK(item.kind == SymbolKind::kThreadLocal);
+              }
+              CHECK(std::holds_alternative<Source>(backend.Recover(0)));
+              return 0;
+            });
+    CHECK(std::get<int>(result) == 0);
+  };
+  verify(true, true, true);
+  image.Tag(12, 1, 7);
+  verify(true, false, true);
+  image.Tag(12, 14, 3);
+  verify(false, false, true);
+  image.Tag(12, 1, 3);
+  image.Put(symbols + 48, 4, 7);
+  verify(true, true, false);
+  image.Put(symbols + 48, 4, 5);
+  verify(true, true, true);
+}
 void Check(SharedObject image) {
   constexpr auto rejected = "dynamic_binding_unverified";
   constexpr auto overlap = "unresolved_relocation";
@@ -207,5 +258,6 @@ int main() {
       for (bool jump : {false, true}) {
         Check({big, sections, jump});
         CheckAliases({big, sections, jump});
+        CheckModule({big, sections, jump});
       }
 }
