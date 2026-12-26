@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/source/string_literal.h"
+#include "cli_fixture.h"
 
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -20,27 +24,56 @@ void Expect(std::u16string_view input, std::string_view expected) {
   Check(std::get<std::size_t>(result) == expected.size());
   Check(output.str() == expected);
 }
+
+void RoundTrip(const std::string& node, std::u16string_view units) {
+  using cli_fixture::Require;
+  std::ofstream fixture("literal.cjs", std::ios::binary);
+  fixture << "process.stdout.write(Buffer.from(";
+  const auto emitted = abcd::source::WriteStringLiteral(units, fixture);
+  Require(std::holds_alternative<std::size_t>(emitted), "String emission failed");
+  fixture << ", 'utf16le'));\n";
+  fixture.close();
+  Require(fixture.good(), "Failed to write literal fixture");
+
+  const auto result = cli_fixture::Run({node, "literal.cjs"});
+  Require(result.status == 0, "Node failed with status " + std::to_string(result.status));
+  Require(result.output.size() == 2 * units.size(),
+          "Expected " + std::to_string(2 * units.size()) + " UTF-16LE bytes, got " +
+              std::to_string(result.output.size()));
+  for (std::size_t i = 0; i < units.size(); ++i) {
+    const auto low = static_cast<unsigned char>(result.output[2 * i]);
+    const auto high = static_cast<unsigned char>(result.output[2 * i + 1]);
+    const auto actual = static_cast<char16_t>(low | (high << 8));
+    if (actual != units[i]) {
+      throw std::runtime_error("UTF-16 unit " + std::to_string(i) + ": expected " +
+                               std::to_string(units[i]) + ", got " + std::to_string(actual));
+    }
+  }
+}
+
+int CheckJavaScript(const std::string& node) try {
+  cli_fixture::Workspace workspace;
+  std::u16string units;
+  for (std::uint32_t unit = 0; unit <= UINT16_MAX; ++unit)
+    units.push_back(static_cast<char16_t>(unit));
+  RoundTrip(node, units);
+  RoundTrip(node, u"\U0001f4cf\u26a0\ufe0f\U00020000");
+  return EXIT_SUCCESS;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return EXIT_FAILURE;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
   using namespace abcd::source;
-  if (argc == 2 && std::string_view(argv[1]) == "--javascript") {
-    std::u16string units;
-    for (std::uint32_t unit = 0; unit <= UINT16_MAX; ++unit)
-      units.push_back(static_cast<char16_t>(unit));
-    std::cout << "const value = ";
-    Check(std::holds_alternative<std::size_t>(
-        WriteStringLiteral(units, std::cout)));
-    std::cout << ";\nif (value.length !== 65536) throw Error('length');\n"
-                 "for (let i = 0; i < value.length; ++i) {\n"
-                 "  if (value.charCodeAt(i) !== i) throw Error('unit ' + i);\n"
-                 "}\n";
-    std::cout << "const symbols = ";
-    Check(std::holds_alternative<std::size_t>(
-        WriteStringLiteral(u"\U0001f4cf\u26a0\ufe0f\U00020000", std::cout)));
-    std::cout << ";\nif (symbols !== String.fromCodePoint(0x1f4cf, 0x26a0, 0xfe0f, 0x20000))"
-                 " throw Error('symbol round trip');\n";
-    return std::cout ? EXIT_SUCCESS : EXIT_FAILURE;
+  if (argc != 1) {
+    if (argc != 3 || std::string_view(argv[1]) != "--javascript") {
+      std::cerr << "usage: string_literal_test [--javascript <nodepath>]\n";
+      return EXIT_FAILURE;
+    }
+    const std::filesystem::path node(argv[2]);
+    return CheckJavaScript(node.has_parent_path() ? std::filesystem::absolute(node).string() : argv[2]);
   }
   Expect(u"", "\"\"");
   Expect(u"hello", "\"hello\"");
