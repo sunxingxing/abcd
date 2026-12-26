@@ -68,7 +68,24 @@ void CheckTail(const Tools& tools, bool big, const string& tag, const string& pr
     Require(left.find("return " + target + "(result);") != string::npos, name + ": left\n" + left);
     // Both the register jump and the caller that saves LR retain the state adapter.
     const auto& adapter = expected.at(indices.at(indices.contains("right") ? "right" : "_start"));
-    Require(adapter.find("s.x0 = " + target + "(s.x0);\n    return;") != string::npos,
+    string argument = "s.x0";
+    std::size_t tail = 0;
+    if (!indices.contains("right")) {
+      // Restoring LR with post-index addressing may fault. The result of
+      // BL left must already be published and still feed the tail on success.
+      const auto publish = adapter.find("s.x0 = ");
+      tail = adapter.find("s.x30 = s.load_", publish);
+      Require(publish < tail && tail != string::npos, name + ": missing publication\n" + adapter);
+      const auto start = publish + sizeof("s.x0 = ") - 1;
+      const auto end = adapter.find(';', start);
+      Require(start < end && end < tail, name + ": invalid publication\n" + adapter);
+      argument = adapter.substr(start, end - start);
+      auto callee = reference.at(indices.at("left")).at("id").get<string>();
+      callee.replace(callee.find("function_"), sizeof("function_") - 1, "scalar_");
+      Require(adapter.find("const u64 " + argument + " = " + callee + "(") < publish,
+              name + ": wrong reaching call result\n" + adapter);
+    }
+    Require(adapter.find("s.x0 = " + target + "(" + argument + ");\n    return;", tail) != string::npos,
             name + ": state adapter\n" + adapter);
   }
 

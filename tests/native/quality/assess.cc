@@ -584,6 +584,84 @@ string_view NextToken(string_view& text) {
   return {};
 }
 
+// Check the two uses independently. A field declaration or an assignment
+// to the architectural register is not proof that the sum uses the load.
+// Only immutable, full-width definitions in the caller's outer scope can
+// carry values to the call and addition in these straight-line functions.
+Json WritebackUses(std::span<const AddressExpression::Tokens> statements,
+                   const AddressExpression& expression, const Access& field, const string& helper) {
+  using Tokens = AddressExpression::Tokens;
+  constexpr auto join = AddressExpression::Join;
+  const auto load = "s.load_le<64>(record" + std::to_string(field.base) + ".field_" +
+                    std::to_string(field.displacement) + ",false,true)";
+  const auto invoke = helper + "(s," + expression.member + ")";
+  enum class Value { kUnknown, kField, kCall, kSum };
+  using enum Value;
+  std::map<string_view, Value> locals;
+  auto lookup = [&](string_view name) {
+    const auto it = locals.find(name);
+    return it == locals.end() ? kUnknown : it->second;
+  };
+  string loaded, returned, mirror, writeback;
+  bool read = false, member = false, called = false, added = false, published = false, reaches_return = false;
+  auto reject = [](const char* why) {
+    return Json{{"argument", false}, {"addition", false}, {"failure", why}};
+  };
+  for (const auto line : statements) {
+    if (line.front() == "if" || line.front() == "goto") return reject("unexpected_control");
+    if (line.front() == "return") {
+      const auto result = line.subspan(1);
+      reaches_return = (published && join(result) == "s.x0") ||
+                       (result.size() == 1 && lookup(result.front()) == kSum);
+      break;
+    }
+    const bool local = line.size() > 4 && line[0] == "const" && line[1] == "u64" && line[3] == "=";
+    const bool state = line.size() > 4 && line[0] == "s" && line[1] == "." && line[3] == "=";
+    if (!local && !state) continue;
+    const auto name = line[2];
+    const Tokens rhs = line.subspan(4);
+    const auto text = join(rhs);
+    auto value = kUnknown;
+    if (text == load) {
+      if (read || called) return reject("unexpected_field_load");
+      read = true;
+      if (local) {
+        loaded = name;
+        value = kField;
+      }
+    } else if (local && name == expression.member) {
+      member = read && !called;
+    } else if (text == invoke) {
+      if (called || !read) return reject("unexpected_helper");
+      called = true;
+      if (local) {
+        returned = name;
+        value = kCall;
+      }
+    } else if (rhs.size() == 1) {
+      value = lookup(rhs.front());
+      if (state && !called && value == kField && !member) mirror = name;
+      if (state && !called && member && rhs.front() == expression.member) writeback = name;
+    } else if (called && rhs.size() == 3 && rhs[1] == "+") {
+      const auto a = lookup(rhs[0]), b = lookup(rhs[2]);
+      if ((a == kField && b == kCall) || (b == kField && a == kCall)) {
+        if (added) return reject("ambiguous_addition");
+        added = true;
+        value = kSum;
+      }
+    }
+    if (local && !locals.emplace(name, value).second) return reject("duplicate_definition");
+    if (state && !called && ((name == mirror && value != kField) ||
+                             (name == writeback && text != expression.member)))
+      return reject("overwritten_before_call");
+    if (state && called && name == "x0") published = value == kSum;
+  }
+  const bool field_read = expression.field_consumed && expression.field_loads == 1;
+  return {{"argument", field_read && called && member && expression.consumed && !writeback.empty()},
+          {"addition", field_read && added && reaches_return && !mirror.empty()},
+          {"loaded", loaded}, {"returned", returned}, {"load_register", mirror}, {"base_register", writeback}};
+}
+
 void AssessCombinedField(Json& report, const Access& local, const Source& source,
                          const AddressExpression& expression) {
   // The callee contributes layout members only. Its fields, indices and
@@ -908,8 +986,14 @@ void AssessAddressSteps(Json& report, const Example& example, const Source& sour
   while (!text.empty()) tokens.push_back(NextToken(text));
   AddressExpression expression;
   const auto* local = example.Combined() ? &example.accesses.at(0) : nullptr;
-  expression.Inspect(tokens, *wanted, helper, local);
+  std::vector<AddressExpression::Tokens> statements;
+  expression.Inspect(tokens, *wanted, helper, local, false, local ? &statements : nullptr);
   if (local) AssessCombinedField(report, *local, source, expression);
+  if (local && local->bits == 64 && wanted->displacement) {
+    auto& use = report["writeback_use"];
+    use = WritebackUses(statements, expression, *local, helper);
+    if (source.indexed_accesses.size() == 1) use["indexed_offset"] = source.indexed_accesses.front().offset;
+  }
   const bool consumed = !helper.empty() && expression.consumed;
   const bool member = wanted->displacement != 0, element = wanted->stride != 0;
   const bool pass = !member && !element;
@@ -1236,6 +1320,28 @@ void CheckCombinedScoring() {
                           "combined_field_views", "combined_field_loads", "combined_array_views",
                           "address_steps", "element_arguments", "member_arguments"})
     check(key, true);
+  const string before = entry + array + view + load + "s.x21=value2;";
+  const string update = "const u64 member_8_address5=element0_address+8ull;s.x0=member_8_address5;";
+  const string call = "const u64 value6=effect_7(s,member_8_address5);";
+  const string sum = "s.x0=value6+value2;return s.x0;}";
+  auto operands = [&](const string& text, bool argument, bool addition) {
+    source.text = text;
+    const auto use = Assess(caller, source, target).at("writeback_use");
+    cli_fixture::Require(use.at("argument") == argument && use.at("addition") == addition, use.dump());
+  };
+  operands(before + update + call + sum, true, true);
+  operands(before + update + call + "const u64 value8=value2;s.x0=value8+value6;return s.x0;}", true, true);
+  operands(before + update + call + "s.x0=value6+s.x21;return s.x0;}", true, false);
+  operands(before + update + call + "s.x0=s.x0+value2;return s.x0;}", true, false);
+  operands(before + update + call + "s.x0=value6+u32(value2);return s.x0;}", true, false);
+  operands(before + update + call + "s.x0=value6+value2;s.x0=value6;return s.x0;}", true, false);
+  operands(before + update + "const u64 value6=effect_7(s,s.x0);" + sum, false, false);
+  operands(before + update + "s.x0=address0;" + call + sum, false, false);
+  operands(entry + array + view + update + load + "s.x21=value2;" + call + sum, false, true);
+  operands(entry + array + view + "s.x21=s.load_le<64>(record0.field_0,false,true);"
+           "const u64 value2=s.x21;" + update + call + sum, true, false);
+  operands(before + update + call + "const u64 value7=value6+value2;return value6;}", true, false);
+  source.text = entry + array + view + load + invoke;
   auto& layout = source.parameter_layouts.front();
   layout.combined = false;
   check("combined_layouts", false);
@@ -1289,6 +1395,31 @@ void CheckCombinedScoring() {
       "const u64 member_8_address6 = element5_address + 8ull;"
       "const u64 value7 = effect_7(s, member_8_address6); return value7 + stack_16_value3;}";
   check("element_arguments", true);
+
+  // The same consumers with an unindexed field and a typed reader.
+  caller.inputs.pop_back();
+  caller.accesses.front().stride = caller.read_argument->stride = 0;
+  caller.read_argument->callee_displacement = 0;
+  caller.combined_members.back().displacement = 8;
+  source.addresses.indexed = 0;
+  source.address_fields.front().index = {};
+  source.indexed_accesses.clear();
+  source.address_arguments.front().index = {};
+  layout.index = {};
+  layout.members = std::make_shared<const AddressMembers>(caller.combined_members);
+  callee.parameter_layouts.front().displacement = 0;
+  callee.parameter_layouts.front().through_call = false;
+  callee.load_result = 0;
+  callee.load_bits = 64;
+  callee.stateful = {};
+  const string direct = "u64 f(RegisterState& s, const u64 address0){"
+      "const struct {u64 field_0;} record0{address0};" + load +
+      "s.x19=value2;const u64 member_8_address5=address0+8ull;s.x0=member_8_address5;"
+      "u64 read_7(RegisterState&,u64);s.x30=64ull;const u64 value6=read_7(s,member_8_address5);";
+  operands(direct + sum, true, true);
+  check("address_steps", true);
+  operands(direct + "s.x0=value2+value6;{const auto pair=s.load_pair_le<64>(s.sp,true,true);"
+           "s.x19=pair[0];s.x30=pair[1];}return s.x0;}", true, true);
 }
 
 void CheckJoinScoring() {

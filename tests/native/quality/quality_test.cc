@@ -5,6 +5,7 @@
 #include "high_product.h"
 #include "join_evidence.h"
 #include "join_signature.h"
+#include "writeback_evidence.h"
 
 #include <algorithm>
 #include <array>
@@ -212,6 +213,37 @@ std::optional<Transfer> DirectTransfer(const Unit& caller, const Unit& target) {
     result = Transfer{i, *tail};
   }
   return result;
+}
+
+void CheckWritebackEvidence() {
+  constexpr auto load = 0xf8408413u;  // LDR X19,[X0],#8
+  constexpr auto call = 0x94000004u, sum = 0x8b130000u, ret = 0xd65f03c0u;
+  Access field{0, 64, 0};
+  ReadArgument argument{0, 0, 8, 0};
+  auto check = [&](std::initializer_list<std::uint32_t> words, std::size_t site,
+                   std::string_view kind = "unverified") {
+    const auto evidence = InspectWriteback(Encode(words), field, argument, site);
+    Require(evidence.at("kind") == kind, evidence.dump());
+    return evidence;
+  };
+  const auto plain = check({0xa9bf7bf3u, load, call, sum, 0xa8c17bf3u, ret}, 8, "verified");
+  Require(plain.at("load_offset") == 4 && plain.at("add_offset") == 12 &&
+          plain.at("field_operand") == 19, plain.dump());
+  check({0xf9400013u, 0x91002000u, call, sum, ret}, 8, "no_writeback");
+  check({load, 0x14000004u, sum, ret}, 4);              // Tail instead of BL.
+  check({load + 0x800u, call, sum, ret}, 4);           // Pre-index reads the wrong field.
+  check({load + 0x8000u, call, sum, ret}, 4);          // Wrong displacement.
+  check({load, 0xaa0103e0u, call, sum, ret}, 8);       // Argument overwritten.
+  check({load, call, 0xf94003f3u, sum, ret}, 4);      // Saved register already restored.
+  check({0xf8408408u, call, 0x8b080000u, ret}, 4);    // Volatile X8.
+  check({load, call, 0x0b130000u, ret}, 4);           // Narrow addition.
+  check({load, call, sum, 0xaa1303e0u, ret}, 4);      // Sum does not reach RET.
+  field.stride = argument.stride = 32;
+  // Zero-extend W1, form the element, load X21, commute the returned sum.
+  check({0x2a0103e8u, 0x8b081400u, 0xf8408415u, call, 0x8b0002a0u, ret}, 12, "verified");
+  check({0xd37b7c28u, 0x8b080000u, load, call, sum, ret}, 12, "verified");  // UBFIZ
+  check({0x8b011400u, load, call, sum, ret}, 8);  // Unconstrained high bits of X1.
+  check({0x2a0103e8u, 0x8b081000u, load, call, sum, ret}, 12);
 }
 
 void CheckJoinSignatures() {
@@ -533,6 +565,65 @@ constexpr const char* combined_requirements[]{
     "combined_local_fields", "combined_field_views", "combined_field_loads", "combined_array_views",
     "combined_call_rendering"};
 
+void ScoreWriteback(Json& row, bool recovered) {
+  auto& metrics = row.at("metrics");
+  const auto& proof = row.at("writeback_evidence");
+  const bool proven = proof.at("kind") == "verified";
+  const bool absent = proof.at("kind") == "no_writeback";
+  const bool eligible = recovered && proven && metrics.at("address_steps").at("matched") == 1 &&
+                        metrics.at("combined_local_fields").at("matched") == 1;
+  const auto* use = eligible ? &row.at("assessment").at("writeback_use") : nullptr;
+  auto matches = [&](const char* key) {
+    return use->at(key) == "x" + std::to_string(proof.at(key).get<unsigned>());
+  };
+  const bool site = use && (proof.at("stride") == 0 ||
+      (use->contains("indexed_offset") && use->at("indexed_offset") == proof.at("load_offset")));
+  const bool argument = site && use->at("argument").get<bool>() && matches("base_register");
+  const bool addition = site && use->at("addition").get<bool>() && matches("load_register");
+  Count(metrics, "writeback_classified", proven || absent, 1);
+  Count(metrics, "writeback_arguments", argument, proven);
+  Count(metrics, "writeback_additions", addition, proven);
+  row["writeback_status"] = absent ? "no_writeback" : !proven ? "unverified"
+                            : argument && addition ? "matched" : "incomplete";
+}
+
+void CheckWritebackScores() {
+  Json row;
+  auto& metrics = row["metrics"];
+  Count(metrics, "address_steps", 1, 1);
+  Count(metrics, "combined_local_fields", 1, 1);
+  auto& proof = row["writeback_evidence"];
+  proof = {{"kind", "verified"}, {"base_register", 0}, {"load_register", 21},
+           {"stride", 32}, {"load_offset", 12}};
+  auto& use = row["assessment"]["writeback_use"];
+  use = {{"argument", true}, {"addition", true}, {"base_register", "x0"},
+         {"load_register", "x21"}, {"indexed_offset", 12}};
+  auto check = [&](bool recovered, unsigned arguments, unsigned additions, unsigned total) {
+    ScoreWriteback(row, recovered);
+    const auto& a = metrics.at("writeback_arguments");
+    const auto& b = metrics.at("writeback_additions");
+    Require(a.at("matched") == arguments && b.at("matched") == additions &&
+            a.at("total") == total && b.at("total") == total, row.dump());
+  };
+  check(true, 1, 1, 1);
+  use["load_register"] = "x20";
+  check(true, 1, 0, 1);
+  use["load_register"] = "x21";
+  use["base_register"] = "x1";
+  check(true, 0, 1, 1);
+  use["base_register"] = "x0";
+  use["indexed_offset"] = 16;
+  check(true, 0, 0, 1);
+  row.erase("assessment");
+  check(false, 0, 0, 1);
+  proof["kind"] = "no_writeback";
+  check(false, 0, 0, 0);
+  Require(metrics.at("writeback_classified").at("matched") == 1, row.dump());
+  proof["kind"] = "unverified";
+  check(false, 0, 0, 0);
+  Require(metrics.at("writeback_classified").at("matched") == 0, row.dump());
+}
+
 void AssessCombination(Json& row, const Example& example, bool recovered) {
   auto& metrics = row.at("metrics");
   Count(metrics, "combined_execution", row.at("status") == "matched", 1);
@@ -777,6 +868,10 @@ void Aggregate(Json& group, const Json& row) {
     auto& shape = group["join_shapes"][row.at("join_evidence").at("kind").get<string>()];
     shape = shape.is_null() ? 1u : shape.get<unsigned>() + 1;
   }
+  if (row.contains("writeback_evidence")) {
+    auto& shape = group["writeback_shapes"][row.at("writeback_evidence").at("kind").get<string>()];
+    shape = shape.is_null() ? 1u : shape.get<unsigned>() + 1;
+  }
   auto add = [](Json& sum, const Json& increment) {
     sum = (sum.is_null() ? 0 : sum.get<std::size_t>()) + increment.get<std::size_t>();
   };
@@ -831,6 +926,11 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
              {"category", example.category}, {"source", example.source}, {"source_locals", example.source_locals}};
     const auto unit = units.find(symbol);
     const bool present = unit != units.end();
+    const bool inspect_writeback = example.Combined() && example.read_argument &&
+        example.read_argument->displacement && example.accesses.size() == 1 &&
+        example.accesses.front().bits == 64;
+    if (inspect_writeback)
+      row["writeback_evidence"] = {{"kind", "unverified"}, {"reason", "missing_symbol"}};
     if (example.Joined()) row["join_evidence"] = {{"kind", "unknown"}, {"reason", "missing_symbol"}};
     if (present) {
       row["address"] = unit->second.address;
@@ -852,6 +952,9 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
             }
           }
         }
+        if (inspect_writeback)
+          row["writeback_evidence"] = InspectWriteback(code, example.accesses.front(),
+                                                       *example.read_argument, offset);
         if (example.Joined()) {
           if (!target.empty() && !offset)
             row["join_evidence"] = {{"kind", "unknown"}, {"reason", "unverified_target"}};
@@ -1046,6 +1149,14 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
                 << " evidence=" << row.at("signature_evidence") << '\n';
     if (example.Combined()) {
       AssessCombination(row, example, recovered);
+      if (inspect_writeback) {
+        ScoreWriteback(row, recovered);
+        if (row.at("writeback_status") == "incomplete" || row.at("writeback_status") == "unverified")
+          std::cerr << language << " " << level << " " << symbol << " writeback=" << row.at("writeback_evidence")
+                    << " operands=" << (recovered ? row.at("assessment").at("writeback_use") : Json(nullptr))
+                    << '\n';
+        Aggregate(report["writebacks"][language][example.accesses.front().stride ? "indexed" : "direct"], row);
+      }
       if (row.at("layout_status") != "matched" || row.at("status") != "matched")
         std::cerr << language << " " << level << " " << symbol << " execution=" << row.at("status")
                   << " layout=" << row.at("layout_status") << " gaps=" << row.at("layout_gaps") << '\n';
@@ -1078,6 +1189,8 @@ int Main(int argc, char** argv) {
   CheckProductEvidence();
   CheckJoinEvidence();
   CheckJoinSignatures();
+  CheckWritebackEvidence();
+  CheckWritebackScores();
   CheckReadTransfers();
   CheckReadArgumentScores();
   if constexpr (std::endian::native != std::endian::little) return 77;
@@ -1103,7 +1216,12 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 16;
+  report["schema"] = 17;
+  report["writeback_contract"] = {
+      {"writeback_shapes", "Linked non-SP writeback loads classified as verified, no_writeback or unverified."},
+      {"writeback_classified", "Combined 64-bit field and member calls with no unknown machine shapes."},
+      {"writeback_arguments", "Loaded base advances after the load and feeds the linked helper by value."},
+      {"writeback_additions", "The immutable loaded value and helper result feed the returned full-width sum."}};
   report["multiple_call_contract"] = {
       {"schema14", "Previous 300 rows with their original signature and execution criteria."},
       {"multiple_calls", "Ten rows each for fields, array and conflict. Eight guest comparisons per row."},
@@ -1257,6 +1375,20 @@ int Main(int argc, char** argv) {
   for (const auto* key : {"published_address_steps", "published_combined_layouts", "combined_complete"})
     require_score(key, 30);
   for (const auto* key : {"member_definitions", "member_arguments"}) require_score(key, 20);
+  require_score("writeback_classified", 20);
+  for (const auto* language : {"c17", "c++20"}) {
+    for (const auto* kind : {"direct", "indexed"}) {
+      const auto& group = report.at("writebacks").at(language).at(kind);
+      const auto proven = group.at("writeback_shapes").value("verified", 0u);
+      Require(group.at("rows") == 5 && proven > 0,
+              string("missing writeback coverage for ") + language + " " + kind);
+      for (const auto* key : {"writeback_arguments", "writeback_additions"}) {
+        const auto& score = group.at("metrics").at(key);
+        Require(score.at("total") == proven && score.at("matched") == proven,
+                string("incomplete ") + key + " for " + language + " " + kind + ": " + score.dump());
+      }
+    }
+  }
   for (const auto* key : {"indexed_accesses", "element_definitions", "element_arguments",
                           "address_passthrough", "stateful_calls"})
     require_score(key, 10);

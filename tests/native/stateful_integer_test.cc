@@ -43,9 +43,10 @@ const std::array<Probe, 4> probes{{
      "sub x0,x0,#5\n3: adds x0,x0,#9",
      {"for (;;)", "break;", "inout0 - 5ull", "continue;"}, {"goto ", "block_"}},
     {"clz w0,w0\nadd x0,x0,x1\ncmp x0,x1\nrev x0,x0\nsub x0,x0,x1",
-     {"const u32 value1", "s.x0 = u64(value1) + input1;", "const u64 value4 = byteswap(s.x0);",
+     {"const u32 value1", "const u64 value2 = u64(value1) + input1;", "s.x0 = value2;",
+      "sub_flags(s, value2, input1);", "const u64 value4 = byteswap(value2);",
       "result = value4 - input1;", "return result;"},
-     {"scalar_", "value2", "value3"}},
+     {"scalar_", "byteswap(s.x0)", "sub_flags(s, s.x0", "value3"}},
 }};
 
 struct Input {

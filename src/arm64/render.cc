@@ -1872,20 +1872,16 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     return ConditionalCompare(
         o, string(compare) + "(s, " + left + ", " + right + ");");
   }
-  if (o.flags && (o.op == Op::kAddCarry || o.op == Op::kSubCarry)) {
-    // A single call consumes the incoming carry before writing flags or Rd.
-    if (o.op == Op::kSubCarry) right = "~" + right;
-    auto value = "add_carry_flags(s, " + left + ", " + right + ", s.c)";
-    if (o.dst == kRegisters.zero) return value + ";";
-    return "s.x" + to_string(o.dst) + " = " +
-           (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
-  }
+  // The carry helper consumes old C and produces NZCV and Rd together.
+  const bool carry = o.flags && (o.op == Op::kAddCarry || o.op == Op::kSubCarry);
+  if (carry && o.op == Op::kSubCarry) right = "~" + right;
   const auto accumulator = o.op == Op::kMultiplyAdd || o.op == Op::kMultiplySub
                                ? operand(o.extra, {}, binding.accumulator, o.bits)
                                : string{};
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
-  auto value = element || local_element ? std::move(right)
+  auto value = carry ? "add_carry_flags(s, " + left + ", " + right + ", s.c)"
+               : element || local_element ? std::move(right)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
                    ? Adjusted("s.sp", o.displacement)
                    : Expression(o, o.flags ? string(left) : std::move(left), right, accumulator);
@@ -1895,12 +1891,29 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     return "s.sp = " + (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if (o.dst == kRegisters.zero && (o.op == Op::kAddCarry || o.op == Op::kSubCarry))
     return value + ";";
-  if (binding.destination && !binding.initialize)
-    return "value" + to_string(binding.destination) + " = " +
-           (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
-  if (binding.local || binding.initialize)
-    return string(o.bits == 32 ? "const u32 " : "const u64 ") +
-           LocalName(function, index + 1) + " = " + value + ";";
+  // Arithmetic flags consume the old inputs, including a loop-carried
+  // destination. Logical flags instead use the newly computed narrow value.
+  string result;
+  const bool arithmetic = o.flags &&
+      (o.op == Op::kSub || o.op == Op::kAdd || o.op == Op::kStackAddress);
+  if (arithmetic) {
+    const bool subtract = o.op == Op::kSub || o.subtract_offset;
+    result = string(subtract ? "sub_flags" : "add_flags") + "(s, " + left +
+             ", " + right + ");";
+  }
+  const bool logical = o.flags && !arithmetic && !carry;
+  if (binding.destination || binding.local || binding.initialize) {
+    if (!result.empty()) result += "\n  ";
+    const auto name = binding.destination ? binding.destination : index + 1;
+    if (binding.local || binding.initialize) {
+      result += o.bits == 32 ? "const u32 " : "const u64 ";
+    } else if (o.bits == 32) {
+      value = "u32(" + value + ")";
+    }
+    result += LocalName(function, name) + " = " + value + ";";
+    if (logical) result += "\n  logical_flags(s, " + LocalRead(function, name, o.bits) + ");";
+    return result;
+  }
   if (pending && (pending & (std::uint32_t{1} << o.dst))) {
     const auto& plan = function.layout.scalars;
     const bool wide = o.dst == scalar.result_register ? plan.result_storage_bits == 64
@@ -1913,16 +1926,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     return ScalarStorage(&function.layout.scalars, o.dst) + " = " +
            (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if (scalar.result_bits) return "return " + value + ";";
-  string result;
-  // Flags use the old operands, even if the destination aliases an input.
-  if (o.flags) {
-    if (o.op == Op::kSub || o.op == Op::kAdd || o.op == Op::kStackAddress) {
-      const bool subtract = o.op == Op::kSub || o.subtract_offset;
-      result = string(subtract ? "sub_flags" : "add_flags") + "(s, " + left +
-               ", " + right + ");";
-    } else
-      result = "logical_flags(s, " + value + ");";
-  }
+  if (logical) result = "logical_flags(s, " + value + ");";
   if (o.dst != kRegisters.zero) {
     if (!result.empty()) result += "\n  ";
     const auto& stateful = function.layout.stateful;

@@ -37,7 +37,8 @@ struct AddressExpression {
   }
 
   void Inspect(Tokens tokens, const ReadArgument& expected, const string& helper,
-               const Access* local = nullptr, bool joined_arm = false) {
+               const Access* local = nullptr, bool joined_arm = false,
+               std::vector<Tokens>* outer_statements = nullptr) {
     const auto offset = std::to_string(expected.displacement);
     const auto slot = std::to_string(expected.base);
     base = "address" + slot;
@@ -84,6 +85,7 @@ struct AddressExpression {
       if (token != ";" || depth != scopes) continue;
       const auto statement = tokens.subspan(begin, i - begin);
       begin = i + 1;
+      if (outer_statements && scopes == 1 && !statement.empty()) outer_statements->push_back(statement);
       const auto text = Join(statement);
       if (text == "const" + type + array + "{" + base + "}") array_base = base;
       if (local) {

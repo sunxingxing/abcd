@@ -149,6 +149,49 @@ constexpr Example examples[] = {
 2:
   ret
 )", false},
+    // The next load must see both the updated base and the zero-extended
+    // W result. CSEL reads the overflow from the old W8 operands.
+    {"flags_pre", R"(
+  add x9,x0,#8
+  ldr x8,[x9,#8]!
+  adds w8,w8,w1
+  ldr x10,[x9,#8]
+  csel x0,x8,x10,vs
+  ret
+)", true},
+    // The first fault sees the ANDS flags, later ones the preceding SUBS.
+    {"flags_post_loop", R"(
+  mov x9,x0
+  ands w8,w1,#3
+  b.eq 2f
+1:
+  ldr w10,[x9],#4
+  add w2,w2,w10
+  subs w8,w8,#1
+  b.ne 1b
+2:
+  mov w0,w2
+  ret
+)", true},
+    // The arithmetic result dies before the store, but NZCV is observable
+    // both on the fault edge and on the normal path through CSEL.
+    {"flags_only", R"(
+  adds x8,x1,#1
+  mov x8,#41
+  str x8,[x0]
+  csel x0,x1,x2,cs
+  ret
+)", true},
+    // The second update consumes both results of the first. The compare
+    // either reads the new X8 or installs its fallback NZCV.
+    {"flags_carry", R"(
+  adds x8,x1,#1
+  adcs x8,x8,x2
+  ccmp x8,#0,#0,cs
+  str x8,[x0]
+  csel x0,x8,x1,eq
+  ret
+)", true},
     {"outer_exit", R"(
   ands x1,x1,#3
 1:
@@ -1141,7 +1184,8 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
     if (fn.symbol == "reloaded_address") continue;
     const bool caller = ReaderFor(fn.symbol) || AddressCaller(fn.symbol) ||
                         fn.symbol == "call_low_word" || fn.symbol == "call_loop";
-    if (!caller && !DynamicTail(fn.symbol) && fn.symbol != "packet_reader" &&
+    if (!caller && !DynamicTail(fn.symbol) && !fn.symbol.starts_with("flags_") &&
+        fn.symbol != "packet_reader" &&
         fn.symbol != "packet_writer" && !fn.symbol.starts_with("load_") &&
         fn.symbol != "stack_w" && fn.symbol != "loop_value" &&
         fn.symbol != "word_leaf" && fn.symbol != "indexed_leaf" &&
@@ -1153,6 +1197,105 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
       out << "constexpr u64 " << fn.symbol << "_pc = " << sample.at(fn.symbol).first << "ull;\n";
   }
   out << R"cpp(
+// Keep the expected NZCV independent of the translated arithmetic helpers.
+bool matches_flags(const RegisterState& s, const RegisterState& expected, unsigned nzcv) {
+  const unsigned actual = (s.n << 3) | (s.z << 2) | (s.c << 1) | s.v;
+  return actual == nzcv && s.memory == expected.memory && s.sp == expected.sp &&
+         s.x0 == expected.x0 && s.x1 == expected.x1 && s.x2 == expected.x2 &&
+         s.x8 == expected.x8 && s.x9 == expected.x9 && s.x10 == expected.x10;
+}
+
+bool flags_fault(Procedure run, RegisterState s, int site,
+                 const RegisterState& expected, unsigned nzcv) {
+  s.fault = site;
+  try {
+    run(s);
+    return false;
+  } catch (int error) {
+    return error == 1 && s.accesses == unsigned(site + 1) && !s.last_stack &&
+           s.last_tag_check && matches_flags(s, expected, nzcv);
+  }
+}
+
+bool check_pre(u32 left, u32 right, u32 sum, unsigned nzcv) {
+  RegisterState s;
+  s.x0 = 16;
+  s.x1 = 0x100000000ull | right;
+  s.x8 = 81;
+  s.x10 = 101;
+  s.n = s.c = true;
+  constexpr u64 other = 0x1122334455667788ull;
+  s.write<64, false>(32, 0xabc0000000000000ull | left, false, true);
+  s.write<64, false>(40, other, false, true);
+  s.accesses = 0;
+  auto expected = s;
+  expected.x9 = 24;
+  if (!flags_fault(flags_pre, s, 0, expected, 10)) return false;
+  expected.x9 = 32;
+  expected.x8 = sum;
+  if (!flags_fault(flags_pre, s, 1, expected, nzcv)) return false;
+  expected.x10 = other;
+  expected.x0 = (nzcv & 1) ? sum : other;
+  flags_pre(s);
+  return s.accesses == 2 && matches_flags(s, expected, nzcv);
+}
+
+bool check_post_loop(unsigned count) {
+  RegisterState s;
+  s.x0 = 16;
+  s.x1 = 0x100000000ull | count;
+  s.x2 = 0x100000003ull;
+  s.x10 = ~0ull;
+  s.n = s.z = s.c = s.v = true;
+  constexpr u32 words[]{0xffffffffu, 0x80000000u, 7};
+  for (unsigned i = 0; i < count; ++i)
+    s.write<32, false>(16 + 4 * i, words[i], false, true);
+  s.accesses = 0;
+  auto expected = s;
+  expected.x9 = s.x0;
+  expected.x8 = count;
+  for (unsigned i = 0; i < count; ++i) {
+    if (!flags_fault(flags_post_loop, s, i, expected, i ? 2 : 0)) return false;
+    expected.x10 = words[i];
+    expected.x9 += 4;
+    expected.x2 = u32(expected.x2 + words[i]);
+    --expected.x8;
+  }
+  expected.x0 = u32(expected.x2);
+  flags_post_loop(s);
+  return s.accesses == count && matches_flags(s, expected, count ? 6 : 4);
+}
+
+bool check_carry(u64 input, u64 addend, u64 sum, unsigned nzcv) {
+  RegisterState s;
+  s.x0 = 16;
+  s.x1 = input;
+  s.x2 = addend;
+  s.n = s.z = s.c = s.v = true;
+  auto expected = s;
+  expected.x8 = sum;
+  if (!flags_fault(flags_carry, s, 0, expected, nzcv)) return false;
+  expected.write<64, false>(16, sum, false, true);
+  expected.x0 = (nzcv & 4) ? sum : input;
+  flags_carry(s);
+  return s.accesses == 1 && matches_flags(s, expected, nzcv);
+}
+
+bool check_flags_only(u64 input, unsigned nzcv) {
+  RegisterState s;
+  s.x0 = 16;
+  s.x1 = input;
+  s.x2 = 23;
+  s.n = s.z = s.c = s.v = true;
+  auto expected = s;
+  expected.x8 = 41;
+  if (!flags_fault(flags_only, s, 0, expected, nzcv)) return false;
+  expected.write<64, false>(16, 41, false, true);
+  expected.x0 = (nzcv & 2) ? input : s.x2;
+  flags_only(s);
+  return s.accesses == 1 && matches_flags(s, expected, nzcv);
+}
+
 bool check_load(Procedure run, u64 guard, u64 at_store, u64 result) {
   RegisterState initial;
   initial.x0 = 16;
@@ -1416,6 +1559,15 @@ int main() {
     for (u64 index : {0ull, 1ull})
       if (!pair_probe::check(base, index)) return 24;
   if (!saved_probe::check(8) || !saved_probe::check(32)) return 25;
+  if (!check_pre(0x7fffffffu, 1, 0x80000000u, 9) ||
+      !check_pre(0xffffffffu, 1, 0, 6) ||
+      !check_pre(0x80000000u, 0x80000000u, 0, 7)) return 26;
+  for (unsigned count = 0; count <= 3; ++count)
+    if (!check_post_loop(count)) return 27;
+  if (!check_flags_only(~0ull, 6) || !check_flags_only(0x7fffffffffffffffull, 9) ||
+      !check_flags_only(0, 0)) return 28;
+  if (!check_carry(~0ull, ~0ull, 0, 6) || !check_carry(1, ~0ull, 1, 2) ||
+      !check_carry(0, 0, 1, 0)) return 29;
   for (u64 selector : {0ull, 1ull}) {
     if (!check_memory_tail(dynamic_read_tail, true, selector)) return 22;
     if (!check_memory_tail(dynamic_write_tail, false, selector)) return 23;
@@ -1461,6 +1613,14 @@ std::vector<quality::Trial> Inputs() {
                             trial.symbol == "address_target";
         for (std::size_t i = 0; i < trial.memory.size(); ++i)
           trial.memory[i] = static_cast<std::uint8_t>(37 * i + 11 + (reader ? 29 * row : 0));
+        if (trial.symbol == "flags_pre") {
+          // Force both CSEL arms with identical low operands apart from W1.
+          for (unsigned i = 16; i < 19; ++i) trial.memory[i] = 0xff;
+          trial.memory[19] = 0x7f;
+          trial.arguments[1] = guard | (row / 2);
+        }
+        if (trial.symbol == "flags_post_loop") trial.arguments[1] = guard | (row % 4);
+        if (trial.symbol == "flags_carry" && guard) trial.arguments[2] = ~0ull;
         if (DynamicTail(trial.symbol)) trial.memory[36] = guard ? 0xff : 0xfe;
         trials.push_back(trial);
       }

@@ -1281,7 +1281,16 @@ void TestScalarBindings() {
     CHECK(local.bindings[1].left == 1 && local.bindings[1].right == 1);
     CHECK(local.bindings[2].right == 2);
     graph[1].operation->flags = true;
-    CHECK(analyze().bindings.empty());
+    const auto flagged = analyze();
+    CHECK(!flagged.interface_facts.result_bits && !flagged.computation.result_bits);
+    if (kind == Op::kAddCarry || kind == Op::kSubCarry) {
+      const auto& state = flagged.bindings;
+      CHECK(state.size() == graph.size());
+      CHECK(state[0].write_state && state[1].left == 1 && state[1].right == 1);
+      CHECK(state[1].local && !state[1].dead && !state[1].inline_next && state[2].right == 2);
+    } else {
+      CHECK(flagged.bindings.empty());  // Select cannot also produce flags.
+    }
   }
   graph[1].operation.emplace(Op::kInsert, 64, 0);
   plan = analyze().bindings;
@@ -2865,7 +2874,15 @@ void TestJoinedScalarComputation() {
       CHECK(!b[1].destination && !b[taken].destination && !b[taken + 1].left);
     };
     g[3].operation.emplace(Op::kSub, 32, 2, 8, 1).flags = true;
-    no_shared_read();
+    // The taken SUBS owns NZCV. Its narrow result still reaches the
+    // same full-width X2 join as the other arm, without becoming pure.
+    {
+      const auto flagged = state_plan();
+      const auto& b = flagged.bindings;
+      CHECK(b.size() == g.size());
+      CHECK(b[1].destination == 2 && b[3].destination == 2 && b[4].left == 2);
+      CHECK(b[1].write_state && b[3].write_state && !b[3].dead && !b[3].inline_next);
+    }
     g[3].operation->flags = false;
     // Keep both definitions intact, inserting an unknown-width store.
     g.insert(g.begin() + 2, native::Point{});
@@ -3394,7 +3411,15 @@ void TestScalarLoadBindings() {
   load.memory.pair = false;
   load.memory.mode = native::AddressMode::kPostIndex;
   load.displacement = 8;
+  {
+    const auto indexed = analyze();
+    const auto& b = indexed.bindings;
+    CHECK(b.size() == p.size() && b[0].write_state && b[0].local && !b[0].dead);
+    CHECK(b[2].right == 1 && !indexed.read_transform_bits);
+  }
+  load.left = load.dst;  // Overlapping writeback is never a scalar definition.
   unbound();
+  load.left = 3;
   load.memory.mode = native::AddressMode::kOffset;
   load.displacement = 0;
   load.dst = use.right = arm64::kRegisters.zero;
@@ -3495,7 +3520,15 @@ void TestScalarStoreBindings() {
   store.memory.pair = false;
   store.memory.mode = native::AddressMode::kPostIndex;
   store.displacement = 8;
+  {
+    const auto indexed = analyze();
+    const auto& b = indexed.bindings;
+    CHECK(b.size() == p.size() && b[0].write_state && b[1].write_state);
+    CHECK(!indexed.computed_store && b[2].left == 1 && b[2].right == 2 && !b[2].dead);
+  }
+  store.left = store.dst;
   unbound();
+  store.left = 3;
   store.memory.mode = native::AddressMode::kOffset;
   store.displacement = 0;
   store.dst = arm64::kRegisters.zero;
@@ -3555,7 +3588,13 @@ void TestScalarMemoryAddresses() {
       CHECK(b.size() == p.size() && !b[3].dead);
       CHECK(!b[3].right && !b[3].accumulator);
     };
-    unbound(0xf8008461u);  // STR X1,[X3],#8
+    {
+      const auto post = analyze(0xf8008461u);  // STR X1,[X3],#8
+      const auto& b = post.bindings;
+      CHECK(b.size() == p.size() && b[0].write_state && b[1].write_state);
+      CHECK(!b[3].dead && b[3].right == 1 && !b[3].accumulator);
+      CHECK(!b[4].left && b[4].right == 2);  // Only X3 was replaced.
+    }
     unbound(0xa9400861u);  // LDP X1,X2,[X3]
     unbound(0xf94007e1u);  // LDR X1,[SP,#8]
     p[2].operation.emplace(Op::kStore, 64, 1, 5).memory.bits = 64;
@@ -3618,6 +3657,8 @@ void TestJoinedScalarLoads() {
   p[5].operation.emplace(Op::kStore, 64, 2, 5).memory.bits = 64;
   p[5].operation->memory.mode = native::AddressMode::kPreIndex;
   p[5].operation->displacement = 8;
+  check_phi();
+  p[5].operation->memory.register_post_index = true;
   CHECK(!analyze().bindings[5].left);
   p[5].operation.emplace(Op::kStore, 64, arm64::kRegisters.zero, 5).memory.bits = 64;
   CHECK(!analyze().bindings[5].left);
@@ -3714,8 +3755,10 @@ void TestScalarMemoryContinuity() {
   p[3].operation->memory.discard_result = true;
   check(1);
 
-  // A hard barrier after the store must clear the surviving X2 identity.
-  for (auto word : {0xd5033bbfu, 0xf8008461u, 0xa9401061u}) {  // DMB, STR post-index, LDP X1,X4
+  p[3].operation = std::get<native::Operation>(arm64::Baseline(0xf8008461u, 12));  // STR X1,[X3],#8
+  check(1);  // The writeback only replaces X3.
+  // A barrier or a write to X2 must clear the surviving identity.
+  for (auto word : {0xd5033bbfu, 0xf8008441u, 0xa9401061u}) {  // DMB, STR X1,[X2],#8, LDP X1,X4
     p[3].operation = std::get<native::Operation>(arm64::Baseline(word, 12));
     check(0);
   }
@@ -5601,7 +5644,17 @@ void TestJoinedBindings() {
     CHECK(bindings[4].left == 4 && bindings[4].right == 4);
     CHECK(bindings[4].destination == 5 && bindings[5].left == 5);
     p[4].operation->flags = true;
-    CHECK(project().bindings.empty());
+    const auto flagged = project();
+    CHECK(!flagged.interface_facts.result_bits && !flagged.computation.result_bits);
+    if (kind == Op::kAddCarry || kind == Op::kSubCarry) {
+      const auto& state = flagged.bindings;
+      CHECK(state.size() == p.size());
+      CHECK(state[1].write_state && state[3].write_state);
+      CHECK(state[4].left == 4 && state[4].right == 4 && state[4].destination == 5);
+      CHECK(!state[4].dead && !state[4].inline_next && state[5].left == 5);
+    } else {
+      CHECK(flagged.bindings.empty());
+    }
     p[4].operation->flags = false;
   }
   // The branch is now the sole user of the mixed-width join. Its
@@ -7674,6 +7727,116 @@ std::vector<std::uint8_t> MemoryCode(std::initializer_list<std::uint32_t> words)
 std::string CompactMemoryText(std::string text) {
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
   return text;
+}
+
+void TestObservedScalarUpdates() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  auto recover = [&](std::initializer_list<std::uint32_t> words) {
+    const auto bytes = MemoryCode(words);
+    const auto source = std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+    CHECK(!source.scalar.result_bits && !source.load_result && !source.store_bits);
+    return CompactMemoryText(source.text);
+  };
+  // Derive identity from the actual architectural publication. A register
+  // expression or a second evaluation cannot stand in for the same local.
+  auto published = [](const std::string& body, unsigned reg, const std::string& type,
+                      std::size_t start = 0) {
+    const auto prefix = "s.x" + std::to_string(reg) + "=";
+    const auto at = body.find(prefix, start);
+    CHECK(at != std::string::npos);
+    const auto begin = at + prefix.size();
+    const auto end = body.find(';', begin);
+    CHECK(end != std::string::npos && end > begin);
+    const auto name = body.substr(begin, end - begin);
+    CHECK(body.find("const" + type + name + "=") < at);
+    return name;
+  };
+  constexpr auto add = 0x8b010008u;    // ADD X8,X0,X1
+  constexpr auto sub = 0xcb010009u;    // SUB X9,X0,X1
+  constexpr auto skip = 0xb4000042u;   // CBZ X2,.+8
+  constexpr auto save = 0xf9000068u;   // STR X8,[X3]
+  constexpr auto adds = 0x2b090108u;   // ADDS W8,W8,W9
+  constexpr auto cmp = 0xeb09011fu;    // CMP X8,X9
+  constexpr auto sum = 0x8b090100u;    // ADD X0,X8,X9
+  constexpr auto clear = 0xd2800008u;  // MOV X8,#0
+  constexpr auto select = 0x9a880120u;  // CSEL X0,X9,X8,EQ
+  auto add_flags = [](const std::string& text, const std::string& left, const std::string& right) {
+    const auto operands = "(s,u32(" + left + "),u32(" + right + ")";
+    const auto flags = std::min(text.find("add_flags" + operands),
+                                text.find("add_carry_flags" + operands));
+    CHECK(flags != std::string::npos);
+    CHECK(text.find("_flags" + operands) == text.rfind("_flags" + operands));
+    return flags;
+  };
+  constexpr auto ret = 0xd65f03c0u;
+  for (bool branch : {false, true}) {
+    // A fault on the store observes both full-width definitions. ADDS
+    // reads their low words before replacing X8, while X9 survives CMP.
+    const auto body = branch ? recover({add, sub, skip, save, adds, cmp, sum, ret})
+                             : recover({add, sub, save, adds, cmp, sum, ret});
+    const auto store = body.find("s.store_le<64>(");
+    CHECK(store != std::string::npos);
+    const auto old = published(body, 8, "u64");
+    const auto kept = published(body, 9, "u64");
+    CHECK(body.find("s.x8=") < store && body.find("s.x9=") < store);
+    const auto updated = published(body, 8, "u32", store);
+    CHECK(old != updated && kept != updated);
+    const auto flags = add_flags(body, old, kept);
+    const auto publish = body.find("s.x8=" + updated + ";", store);
+    const auto operands = "u64(" + updated + ")";
+    const auto compare = body.find("sub_flags(s," + operands + "," + kept + ");", publish);
+    const auto use = body.find(operands + "+" + kept, compare);
+    CHECK(store < flags && flags < publish && publish < compare && compare < use &&
+          use != std::string::npos);
+
+    // Only ADDS consumes the old X8 as data. The new W8 dies before its
+    // first read, but the same instruction's NZCV still drives CSEL.
+    constexpr auto other_store = 0xf9000062u;  // STR X2,[X3]
+    const auto dead = branch ? recover({add, sub, skip, other_store, adds, clear, select, ret})
+                             : recover({add, sub, other_store, adds, clear, select, ret});
+    const auto left = published(dead, 8, "u64");
+    const auto right = published(dead, 9, "u64");
+    const auto update = add_flags(dead, left, right);
+    const auto choice = dead.find("(s.z)?" + right + ":");
+    CHECK(dead.find("s.store_le<64>(") < update && update < choice && choice != std::string::npos);
+    CHECK(dead.find("_flags(s,") == dead.rfind("_flags(s,"));
+    CHECK(dead.find("s.x8=", update) < choice);
+    CHECK(dead.find(":" + left + ";", choice) == std::string::npos);
+  }
+
+  constexpr auto base = 0xca010103u;   // EOR X3,X8,X1
+  constexpr auto spill = 0xf90000a3u;  // STR X3,[X5]
+  constexpr auto pre = 0xf8408c68u;    // LDR X8,[X3,#8]!
+  constexpr auto post = 0xf8408468u;   // LDR X8,[X3],#8
+  constexpr auto mix = 0xca000060u;    // EOR X0,X3,X0
+  for (auto load : {pre, post}) {
+    for (bool branch : {false, true}) {
+      const auto body = branch ? recover({add, sub, base, skip, spill, load, sum, mix, ret})
+                               : recover({add, sub, base, spill, load, sum, mix, ret});
+      const auto access = body.find("s.load_le<64>(");
+      CHECK(access != std::string::npos && body.rfind("s.load_le<64>(") == access);
+      const auto old_base = published(body, 3, "u64");
+      const auto old_data = published(body, 8, "u64");
+      const auto kept = published(body, 9, "u64");
+      CHECK(body.find("s.x3=") < access && body.find("s.x8=") < access &&
+            body.find("s.x9=") < access);
+      const auto loaded = published(body, 8, "u64", access);
+      CHECK(loaded != old_data && loaded != old_base && loaded != kept);
+      CHECK(body.find("constu64" + loaded + "=s.load_le<64>(") < access);
+      const auto address = body.substr(access, body.find(',', access) - access);
+      CHECK(address.ends_with("(" + old_base + (load == pre ? "+8ull" : "")) ||
+            address.ends_with(load == pre ? "(s.x3+8ull" : "(s.x3"));
+      const auto publish = body.find("s.x8=" + loaded + ";", access);
+      const auto writeback = body.find("s.x3=", access);
+      CHECK(publish < writeback && writeback != std::string::npos);
+      CHECK(body.find("s.x3=" + old_base + "+8ull;", writeback) == writeback ||
+            body.find("s.x3=s.x3+8ull;", writeback) == writeback);
+      const auto use = body.find(loaded + "+" + kept, writeback);
+      CHECK(use != std::string::npos && body.find("s.x3^", writeback) != std::string::npos);
+      CHECK(body.find(old_base + "^", writeback) == std::string::npos);
+    }
+  }
 }
 
 void TestPairStoreIdentity() {
@@ -9983,6 +10146,7 @@ int main(int argc, char** argv) {
   TestFlagEncodings();
   TestRanges();
   TestScalarReaderChains();
+  TestObservedScalarUpdates();
   TestPairStoreIdentity();
   TestStatefulCopyNames();
   TestScalarWriterChains();
