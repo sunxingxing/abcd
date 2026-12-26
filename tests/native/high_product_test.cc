@@ -52,8 +52,8 @@ std::vector<Example> Examples() {
   const string loop = high + "1: cbz x7,2f\nsub x7,x7,#1\n";
   const string back = "b 1b\n2: ret";
   return {
-      // A forwarded signature alone supplies no local multiplication proof.
-      {"tail", "b direct_signed", 0, 0, std::nullopt},
+      // The closed result propagates, without inventing a local operation.
+      {"tail", "b direct_signed", 0, 0, signed_pair},
       {"direct_signed", "smulh x0,x1,x2\nret", pair, 0, signed_pair},
       {"direct_unsigned", high + "ret", 0, pair, unsigned_pair},
       {"in_place", "smulh x0,x7,x0\nret", 0x81, 0, Product{0, 7, true}},

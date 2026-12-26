@@ -855,8 +855,8 @@ class CallIndex {
     // Private summaries only. Store encodings have a separate status tag.
     static constexpr unsigned stateful_shape = 6;
     static constexpr std::uint32_t deferred_result = 1u << 7;
-    // The underlying ABI proof and layout live together in the directory.
-    static constexpr unsigned layout_shape = 7;
+    // The ABI proof and any additional evidence live in a single record.
+    static constexpr unsigned extended_shape = 7;
     // Computed stores dedicate the high five bits of shape to the committed
     // register and those of state to the base slot and transfer width.
     static constexpr unsigned store_shape_mask = 7, computed_offset = 4, computed_index = 5;
@@ -1114,8 +1114,8 @@ class CallIndex {
     }
   };
   static_assert(sizeof(Published) == 8);
-  struct LayoutDirectory;
-  std::unique_ptr<LayoutDirectory> layouts_;
+  struct ProofDirectory;
+  std::unique_ptr<ProofDirectory> proofs_;
   std::unique_ptr<std::atomic<Published>[]> summaries_;
   const AddressEntry* FindAddress(Location key) const;
   void PlanCleanups(std::size_t index, const Flow& flow,

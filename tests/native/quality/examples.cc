@@ -183,6 +183,26 @@ Catalog Examples(bool cpp) {
       {kI64, kI64}, kU64, 0);
   catalog.examples.back().integer_uses = {{0, 64, false}, {1, 64, false}};
   catalog.examples.back().high_product_result = ExpectedHighProductResult{0, 1, false};
+
+  // Keep both call kinds observable in every build, including unoptimized
+  // code where argument copies can pass through the stack.
+  add("q20", "product_call", "__attribute__((disable_tail_calls)) u64 q20(i64 left, i64 right)",
+      "  return q18(left, right);", {kI64, kI64}, kU64, 0);
+  catalog.examples.back().product_call = ExpectedProductCall{"q18", false, {0, 1}, true};
+  catalog.examples.back().high_product_result = ExpectedHighProductResult{0, 1, true};
+  add("q21", "product_call", "u64 q21(i64 left, i64 right)",
+      "  __attribute__((musttail)) return q19(left, right);", {kI64, kI64}, kU64, 0);
+  catalog.examples.back().product_call = ExpectedProductCall{"q19", true, {0, 1}, false};
+  catalog.examples.back().high_product_result = ExpectedHighProductResult{0, 1, false};
+  // The addition preserves the forwarded uses but changes the returned bits.
+  add("q22", "product_call", "u64 q22(i64 left, i64 right)",
+      "  return q19(right, left) + 1;", {kI64, kI64}, kU64, 0);
+  catalog.examples.back().product_call = ExpectedProductCall{"q19", false, {1, 0}, false};
+  // Only the second input is a factor. Copying the callee's slot numbers
+  // would attach a spurious interpretation to the first input.
+  add("q23", "product_call", "u64 q23(i64 left, i64 right)",
+      "  return q19(right, right) + (u64)left;", {kI64, kI64}, kU64, 0);
+  catalog.examples.back().product_call = ExpectedProductCall{"q19", false, {1, 1}, false};
   return catalog;
 }
 }  // namespace quality

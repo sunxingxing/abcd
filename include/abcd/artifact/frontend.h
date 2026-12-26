@@ -216,6 +216,9 @@ struct Source {
   // Local operand interpretations, never a declaration or a caller contract.
   std::vector<IntegerParameterUse> integer_parameter_uses{};
   std::optional<HighProductResult> high_product_result{};
+  // Callee uses projected back to this function's entry slots. Do not
+  // conflate these observations with instructions in this function.
+  std::vector<IntegerParameterUse> forwarded_integer_uses{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.

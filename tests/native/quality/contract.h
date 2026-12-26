@@ -70,6 +70,18 @@ struct ExpectedHighProductResult {
   unsigned first, second;
   bool is_signed;
 };
+struct ExpectedProductCall {
+  string symbol;
+  bool tail;
+  std::array<unsigned, 2> arguments;  // Caller slots passed to X0 and X1.
+  bool is_signed;  // Source multiplication, independent of the linked instruction.
+
+  std::vector<IntegerUse> Uses() const {
+    std::vector<IntegerUse> uses{{arguments[0], 64, is_signed}};
+    if (arguments[1] != arguments[0]) uses.push_back({arguments[1], 64, is_signed});
+    return uses;
+  }
+};
 struct Example {
   string symbol, category, source;
   std::vector<Type> inputs;
@@ -81,6 +93,7 @@ struct Example {
   std::optional<ExpectedStatefulCall> stateful_call{};
   std::vector<IntegerUse> integer_uses{};
   std::optional<ExpectedHighProductResult> high_product_result{};
+  std::optional<ExpectedProductCall> product_call{};
 };
 struct Catalog {
   string preamble;
@@ -117,6 +130,7 @@ std::vector<Execution> Host(std::span<const Trial> trials, std::span<const Trans
 // Pure assessment of a single function. Missing proof must remain visible.
 Json Assess(const Example& example, const abcd::artifact::Source& recovered,
             std::optional<CallTarget> target = std::nullopt,
-            std::span<const IntegerUse> machine_uses = {});
+            std::span<const IntegerUse> machine_uses = {},
+            std::span<const IntegerUse> forwarded_machine_uses = {});
 void CheckScoring();
 }  // namespace quality

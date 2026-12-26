@@ -20,6 +20,7 @@
 #include "abcd/native/recover.h"
 #include "condition_values.h"
 #include "frame_origins.h"
+#include "integer_call.h"
 #include "product_origin.h"
 #include "register_locations.h"
 #include "scalar_transfer.h"
@@ -1905,15 +1906,14 @@ static std::uint32_t ReplacedRegisters(const ScalarCall& call) {
   return call.extra_outputs | (std::uint32_t{1} << call.scalar.result_register);
 }
 
+// Only the ABI encoder may round a demand to fit its packed payload.
+// A proof derived from this interface still needs the exact bit count.
 static void RecordPrecision(artifact::ScalarInterface& scalar,
-                            std::span<const std::uint64_t> needs, bool multiple) {
+                            std::span<const std::uint64_t> needs) {
   constexpr auto slots = (1u << artifact::ScalarInterface::detailed_slots) - 1;
-  const bool compact = (scalar.inputs & ~slots) ||
-                       (multiple && !detail::PackedInputs::Sparse(scalar.inputs));
   for (auto regs = scalar.inputs & slots; regs; regs &= regs - 1) {
     const auto reg = std::countr_zero(regs);
     scalar.input_widths[reg] = static_cast<std::uint8_t>(std::bit_width(needs[reg]));
-    if (compact) scalar.input_widths[reg] = static_cast<std::uint8_t>(scalar.RequiredWidth(reg));
   }
 }
 
@@ -2403,7 +2403,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       computation->local_outputs = outputs & ~result;
       computation->entry_constants = entry_constants;
       computation->computation = {inputs, wide, convention.result, wide_return ? 64u : 32u};
-      RecordPrecision(computation->computation, precision.needs, true);
+      RecordPrecision(computation->computation, precision.needs);
       computation->wide_local_outputs = computation->local_outputs & wide_storage;
       if (outputs & result)
         computation->result_storage_bits = (wide_storage & result) ? 64 : 32;
@@ -2841,6 +2841,56 @@ struct IntegerOrigins {
     if (reg < registers.size()) registers[reg] = {};
   }
 
+  // Bind every argument before any return, reference or link write. A
+  // tail edge consumes the same normal result without installing a local.
+  Origin Call(std::size_t site, const Operation& op, const RegisterRoles& roles,
+              const ControlLayout& layout, IntegerParameterUses* forwarded) {
+    const auto scalar = std::ranges::lower_bound(layout.scalar_calls, site, {}, &ScalarCall::site);
+    const bool explicit_scalar = scalar != layout.scalar_calls.end() && scalar->site == site;
+    Origin returned;
+    unsigned destination = roles.zero;
+    auto project = [&](const artifact::ScalarInterface& signature, const detail::IntegerCallFacts& facts) {
+      const auto mapped = detail::MapIntegerCall(signature, facts, [&](unsigned reg) {
+        return Parameter(reg, roles);
+      });
+      for (unsigned slot = 0; slot < mapped.uses.size(); ++slot)
+        (*forwarded)[slot].Include(mapped.uses[slot]);
+      if constexpr (Products) {
+        if (const auto& product = mapped.product) {
+          using Expression = ir::HighProductExpression;
+          returned.expression = Expression::Input(product->first).High(
+              Expression::Input(product->second), product->is_signed);
+          destination = signature.result_register;
+        }
+      }
+    };
+    if (forwarded && op.PlainDirectCall()) {
+      if (explicit_scalar) {
+        if (scalar->integers) project(scalar->scalar, *scalar->integers);
+      } else {
+        const auto effect = std::ranges::lower_bound(layout.state_calls, site, {}, &StateCall::site);
+        if (effect != layout.state_calls.end() && effect->site == site &&
+            effect->normal.bits && effect->integers)
+          project(effect->normal.Signature(), *effect->integers);
+      }
+    }
+    if (op.op == Op::kTailCall) return returned;
+    if (explicit_scalar) {
+      frame.Forget();
+      for (auto mask = ReplacedRegisters(*scalar); mask; mask &= mask - 1)
+        Kill(std::countr_zero(mask));
+      Kill(roles.link);
+    } else {
+      // Effects may change referenced inputs or unrelated storage.
+      *this = {};
+    }
+    if constexpr (Products) {
+      if (destination < roles.size && destination != roles.zero)
+        registers[destination] = returned;
+    }
+    return returned;
+  }
+
   void Define(const Operation& op, const RegisterRoles& roles) {
     if (op.dst >= roles.size || op.dst == roles.zero || !op.GeneralData()) return;
     if (op.RegisterMove(roles.zero)) {
@@ -2905,18 +2955,18 @@ struct ProductUseRow : IntegerUseRow {
   detail::ProductExit exit{};
 };
 
+struct IntegerProjection {
+  IntegerParameterUses local{}, forwarded{};
+  std::optional<artifact::HighProductResult> product;
+};
+
 template <bool Products>
-IntegerParameterUses ProjectIntegerUses(const Flow& flow, const ControlLayout& layout,
-                                        const RegisterRoles& roles,
-                                        const artifact::ScalarInterface& signature,
-                                        artifact::Source& source) {
+IntegerProjection ProjectIntegerUses(const Flow& flow, const ControlLayout& layout,
+                                     const RegisterRoles& roles, std::uint32_t inputs,
+                                     unsigned result_register, bool has_forwarding) {
   using State = IntegerOrigins<Products>;
   using Row = std::conditional_t<Products, ProductUseRow, IntegerUseRow>;
   const auto& plan = layout.scalars;
-  if (plan.constant_result) return {};
-  const auto inputs = signature.result_bits ? signature.inputs :
-                      source.load_result || source.store_bits ? source.memory_parameters.scalar_inputs : 0u;
-  if (!inputs) return {};
   // Reuse the sealed execution projection, including entry backedges. A
   // mutable local can represent different definitions on different paths.
   // Replacing the whole row on replay retracts provisional observations.
@@ -2926,15 +2976,35 @@ IntegerParameterUses ProjectIntegerUses(const Flow& flow, const ControlLayout& l
     if (inputs & (1u << i)) entry.registers[i] = State::Origin::Entry(i);
   const bool linear = flow.leaders == 1 && layout.points.empty();
   std::vector<Row> rows(linear ? 0 : flow.leaders);
+  IntegerProjection projection;
+  std::vector<IntegerParameterUses> forwarding(has_forwarding ? rows.size() : 0);
+  auto* forwarded = has_forwarding ? &projection.forwarded : nullptr;
   auto* row = &result;
   auto transfer = [&](std::size_t site, const Operation& op, State& state) -> std::string_view {
     if (!linear && (!site || flow.graph[site].leader)) {
       row = &rows[flow.graph[site].leader];
       *row = {};
+      if (has_forwarding) {
+        forwarded = &forwarding[flow.graph[site].leader];
+        *forwarded = {};
+      }
+    }
+    if (op.op == Op::kCall || op.op == Op::kTailCall) {
+      if (plan.Elided(site, op)) {
+        if constexpr (Products) {
+          if (op.op == Op::kTailCall) row->exit.Record({});
+        }
+        return {};
+      }
+      const auto returned = state.Call(site, op, roles, layout, forwarded);
+      if constexpr (Products) {
+        if (op.op == Op::kTailCall) row->exit.Record(returned);
+      }
+      return {};
     }
     if constexpr (Products) {
       if (LocalPath(op.op) == ir::NormalPath::kTerminal) {
-        row->exit.Record(op.PlainReturn() ? state.Read(signature.result_register, roles)
+        row->exit.Record(op.PlainReturn() ? state.Read(result_register, roles)
                                          : detail::ProductOrigin{});
         return {};
       }
@@ -2944,26 +3014,14 @@ IntegerParameterUses ProjectIntegerUses(const Flow& flow, const ControlLayout& l
       state = {};
       return {};
     }
-    if (op.op == Op::kCall) {
-      state.frame.Forget();
-      const auto call = std::ranges::lower_bound(layout.scalar_calls, site, {}, &ScalarCall::site);
-      if (call == layout.scalar_calls.end() || call->site != site) {
-        // Effectful helpers can also write through references.
-        state = {};
-      } else {
-        for (auto mask = ReplacedRegisters(*call); mask; mask &= mask - 1)
-          state.Kill(std::countr_zero(mask));
-        state.Kill(roles.link);
-      }
-      return {};
-    }
     if (op.op == Op::kLoad || op.op == Op::kStore) {
       state.Memory(site, op, roles, layout.frame);
       return {};
     }
     if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) state.frame.Forget();
-    if (op.AdjustsStack() || op.PlainReturn() || op.op == Op::kTailCall) return {};
-    state.Observe(op, roles, plan.integer_operands[site], row->uses);
+    if (op.AdjustsStack() || op.PlainReturn()) return {};
+    if (!plan.integer_operands.empty())
+      state.Observe(op, roles, plan.integer_operands[site], row->uses);
     if (!Branch(op.op)) state.Define(op, roles);
     return {};
   };
@@ -2978,20 +3036,16 @@ IntegerParameterUses ProjectIntegerUses(const Flow& flow, const ControlLayout& l
         result.uses[slot].Include(block.uses[slot]);
       if constexpr (Products) result.exit.Include(block.exit);
     }
+    for (const auto& block : forwarding)
+      for (unsigned slot = 0; slot < block.size(); ++slot)
+        projection.forwarded[slot].Include(block[slot]);
   }
-  if constexpr (Products) source.high_product_result = result.exit.result;
-  return result.uses;
+  if constexpr (Products) projection.product = result.exit.result;
+  projection.local = result.uses;
+  return projection;
 }
-}  // namespace
 
-void PublishIntegerUses(const Flow& flow, const ControlLayout& layout,
-                        const RegisterRoles& roles, artifact::Source& source) {
-  if (layout.scalars.integer_operands.empty()) return;
-  const auto& signature = source.scalar.result_bits ? source.scalar :
-                          source.computation.result_bits ? source.computation : source.stateful;
-  const bool products = layout.scalars.has_high_product && signature.result_bits == 64;
-  const auto entries = products ? ProjectIntegerUses<true>(flow, layout, roles, signature, source)
-                                : ProjectIntegerUses<false>(flow, layout, roles, signature, source);
+void ExportIntegerUses(const IntegerParameterUses& entries, std::vector<artifact::IntegerParameterUse>& rows) {
   using Interpretation = ir::IntegerInterpretation;
   for (std::uint8_t slot = 0; slot < entries.size(); ++slot) {
     const auto& uses = entries[slot];
@@ -3000,10 +3054,36 @@ void PublishIntegerUses(const Flow& flow, const ControlLayout& layout,
       const bool signed_use = uses.Has(bits, Interpretation::kSigned);
       const bool unsigned_use = uses.Has(bits, Interpretation::kUnsigned);
       if (signed_use || unsigned_use)
-        source.integer_parameter_uses.push_back({slot, static_cast<std::uint8_t>(bits),
-                                                 signed_use, unsigned_use});
+        rows.push_back({slot, static_cast<std::uint8_t>(bits), signed_use, unsigned_use});
     }
   }
+}
+}  // namespace
+
+void PublishIntegerUses(const Flow& flow, const ControlLayout& layout,
+                        const RegisterRoles& roles, artifact::Source& source) {
+  const auto& plan = layout.scalars;
+  if (plan.constant_result) return;
+  const auto& signature = detail::IntegerInterface(source);
+  const auto inputs = signature.result_bits ? signature.inputs :
+                      source.load_result || source.store_bits ? source.memory_parameters.scalar_inputs : 0u;
+  if (!inputs) return;
+  bool forwarding = false, product = plan.has_high_product;
+  auto observe = [&](const detail::IntegerCallFacts* facts) {
+    if (!facts) return;
+    forwarding = true;
+    product |= facts->product.has_value();
+  };
+  for (const auto& call : layout.scalar_calls) observe(call.integers);
+  for (const auto& call : layout.state_calls)
+    if (call.normal.bits) observe(call.integers);
+  if (!forwarding && plan.integer_operands.empty()) return;
+  const auto projection = product && signature.result_bits == 64
+      ? ProjectIntegerUses<true>(flow, layout, roles, inputs, signature.result_register, forwarding)
+      : ProjectIntegerUses<false>(flow, layout, roles, inputs, signature.result_register, forwarding);
+  source.high_product_result = projection.product;
+  ExportIntegerUses(projection.local, source.integer_parameter_uses);
+  ExportIntegerUses(projection.forwarded, source.forwarded_integer_uses);
 }
 
 static bool ValidCallShape(const ScalarCall& call, const RegisterRoles& roles,
@@ -3240,7 +3320,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       if (widths.storage || !tail_outputs)
         plan.result_storage_bits = std::max(widths.storage, widths.input);
       facts.result_bits = widths.output;
-      RecordPrecision(facts, widths.needs, tail_outputs != 0);
+      RecordPrecision(facts, widths.needs);
       if (tail_outputs) {
         plan.computation = facts;
         plan.extra_outputs = tail_outputs;
@@ -3717,7 +3797,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       result.extra_outputs = overwritten & ~(std::uint32_t{1} << convention.result);
       result.ignored_inputs = read & ~inputs;
       result.computation = {inputs, wide, convention.result, return_width};
-      RecordPrecision(result.computation, needs, true);
+      RecordPrecision(result.computation, needs);
     }
   }
   if (connected_leaf) {
@@ -3737,7 +3817,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   if (pure && result_bits && !(demanded & ~convention.inputs)) {
     result.ignored_inputs = read & ~demanded;
     result.interface_facts = {demanded, wide, convention.result, result_bits};
-    RecordPrecision(result.interface_facts, needs, false);
+    RecordPrecision(result.interface_facts, needs);
   }
   return result;
 }

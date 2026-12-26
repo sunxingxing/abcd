@@ -17,6 +17,9 @@
 #include "abcd/native/operation.h"
 
 namespace abcd::native {
+namespace detail {
+struct IntegerCallFacts;
+}
 // Indexed by the original instruction, never by a copied or reordered graph.
 enum class Transfer {
   kOriginal,
@@ -237,6 +240,7 @@ struct StateCall {
   StateReturn normal{};
   // Immutable after the callee's proof closes. Owned by the call index.
   std::span<const artifact::ParameterLayout> parameter_layouts{};
+  const detail::IntegerCallFacts* integers = nullptr;
 
   // The callee uses the architectural state even when it has an explicit
   // signature. Neither address demands alone nor a reader prove this shape.
@@ -297,6 +301,8 @@ struct ScalarCall {
   std::size_t site;
   artifact::ScalarInterface scalar;
   std::uint32_t extra_outputs = 0;
+  // Borrowed from the same immutable record as the ABI signature.
+  const detail::IntegerCallFacts* integers = nullptr;
 };
 struct FrameAccess {
   std::size_t site;

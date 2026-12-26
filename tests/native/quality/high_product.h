@@ -33,6 +33,81 @@ struct UnverifiedProduct {
   const char* reason;
 };
 
+// Prove the two arguments at a direct transfer using only its straight-line
+// prefix. Stack coordinates are relative to entry SP. Only full, aligned
+// words in the current allocation can carry an identity.
+using ProductArguments = std::array<unsigned, 2>;
+inline std::variant<ProductArguments, UnverifiedProduct> InspectProductArguments(
+    std::string_view prefix, bool tail) {
+  using Slot = std::optional<unsigned>;
+  std::array<Slot, 32> inputs{};
+  inputs[0] = 0;
+  inputs[1] = 1;
+  std::map<std::int64_t, Slot> stack;
+  std::int64_t sp = 0;
+  std::optional<std::int64_t> frame;
+  auto adjust = [&](std::int64_t delta) {
+    sp += delta;
+    if (sp > 0 || sp % 16) return false;
+    if (delta > 0) stack.erase(stack.begin(), stack.lower_bound(sp));
+    return true;
+  };
+  if (prefix.size() % 4) return UnverifiedProduct{prefix.size(), 0, "partial_instruction"};
+  for (std::size_t i = 0; i < prefix.size(); i += 4) {
+    const auto word = Word(prefix, i);
+    auto reject = [&](const char* reason) { return UnverifiedProduct{i, word, reason}; };
+    const unsigned dst = word & 31u, base = (word >> 5) & 31u;
+    auto assign = [&](unsigned reg, Slot input) {
+      if (reg == 29) frame.reset();
+      if (reg != 31) inputs[reg] = input;
+    };
+    if ((word & 0xffe0ffe0u) == 0xaa0003e0u) {  // MOV Xd,Xm
+      assign(dst, inputs[(word >> 16) & 31u]);
+      continue;
+    }
+    const auto immediate = (word >> 10) & 4095u;
+    if ((word & 0xbfc003ffu) == 0x910003ffu) {  // ADD/SUB SP,SP,#imm
+      if (!adjust((word & (1u << 30) ? -1ll : 1ll) * immediate)) return reject("bad_stack_adjustment");
+      continue;
+    }
+    if ((word & 0xffc003ffu) == 0x910003fdu) {  // ADD X29,SP,#imm
+      inputs[29].reset();
+      frame = sp + immediate;
+      continue;
+    }
+    if (base != 31 && !(base == 29 && frame)) return reject("unsupported_argument_instruction");
+    std::int64_t address = base == 31 ? sp : *frame;
+    const bool pair = (word & 0xfe000000u) == 0xa8000000u;
+    std::int64_t post = 0;
+    if (pair) {  // STP/LDP Xt,Xt2 with optional SP writeback
+      const auto mode = (word >> 23) & 3u;
+      const int delta = (int(((word >> 15) & 127u) ^ 64u) - 64) * 8;
+      if (!mode || (mode != 2 && base != 31)) return reject("unsupported_pair_address");
+      if (mode == 1) post = delta;
+      else address += delta;
+      if (mode == 3 && !adjust(delta)) return reject("bad_pair_adjustment");
+    } else if ((word & 0xff800000u) == 0xf9000000u) {  // STR/LDR Xt
+      address += 8 * immediate;
+    } else if ((word & 0xffa00c00u) == 0xf8000000u) {  // STUR/LDUR Xt
+      address += int(((word >> 12) & 511u) ^ 256u) - 256;
+    } else {
+      return reject("unsupported_argument_instruction");
+    }
+    if (address % 8 || address < sp || address + (pair ? 16 : 8) > 0)
+      return reject("invalid_argument_slot");
+    for (unsigned part = 0; part < (pair ? 2u : 1u); ++part) {
+      const auto reg = part ? (word >> 10) & 31u : dst;
+      auto& saved = stack[address + 8 * part];
+      if (word & (1u << 22)) assign(reg, saved);
+      else saved = inputs[reg];
+    }
+    if (post && !adjust(post)) return reject("bad_pair_adjustment");
+  }
+  if (tail && sp) return UnverifiedProduct{prefix.size(), 0, "unbalanced_tail"};
+  if (!inputs[0] || !inputs[1]) return UnverifiedProduct{prefix.size(), 0, "unknown_argument"};
+  return ProductArguments{*inputs[0], *inputs[1]};
+}
+
 // Independent check for the two-input, straight-line high-product corpus.
 // Only linked bytes enter this function. Track full X-register identities
 // separately from the high half that contributes to the returned value.

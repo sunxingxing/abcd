@@ -25,7 +25,7 @@ struct Example {
 };
 
 constexpr Example examples[] = {
-    // Export a caller on each side of the callee. Neither inherits its uses.
+    // Both call orders must report the same forwarded uses and no local ones.
     {"tail_before", "b signed_divide"},
     {"signed_divide", "sdiv x0,x7,x1\nret"},
     {"tail_after", "b signed_divide"},
@@ -38,6 +38,8 @@ constexpr Example examples[] = {
     {"high_product", "umulh x0,x4,x1\nret"},
     {"corrected_high", "umulh x0,x4,x1\nlsr x5,x4,#63\nmsub x0,x5,x1,x0\n"
                        "lsr x5,x1,#63\nmsub x0,x5,x4,x0\nret"},
+    {"tail_corrected", "b corrected_high"},
+    {"tail_again", "b tail_corrected"},
     {"incomplete_high", "umulh x0,x4,x1\nlsr x5,x4,#63\nmsub x0,x5,x1,x0\nret"},
     {"supervisor", "umulh x0,x4,x1\nsvc #0\nret"},
     {"copy_word", "mov w0,w2\nsdiv w0,w0,w1\nret"},
@@ -102,8 +104,19 @@ void CheckExport(const string& cli) {
   for (const auto* name : {"high_product", "corrected_high", "incomplete_high"})
     check(name, Json::array({Use(1, 64, false, true), Use(4, 64, false, true)}));
   for (const auto& [name, row] : rows) {
-    if (name == "high_product" || name == "corrected_high") {
-      const Json product{{"first", 1}, {"second", 4}, {"bits", 64}, {"signed", name == "corrected_high"}};
+    const bool corrected = name == "tail_corrected" || name == "tail_again";
+    if (name == "tail_before" || name == "tail_after" || name == "ordinary") {
+      Require(row.at("forwarded_integer_uses") == rows.at("signed_divide").at("integer_parameter_uses"),
+              row.dump());
+    } else if (corrected) {
+      Require(!row.contains("integer_parameter_uses") &&
+                  row.at("forwarded_integer_uses") == rows.at("corrected_high").at("integer_parameter_uses"),
+              row.dump());
+    } else {
+      Require(!row.contains("forwarded_integer_uses"), row.dump());
+    }
+    if (name == "high_product" || name == "corrected_high" || corrected) {
+      const Json product{{"first", 1}, {"second", 4}, {"bits", 64}, {"signed", name != "high_product"}};
       Require(row.at("high_product_result") == product, row.dump());
     } else {
       Require(!row.contains("high_product_result"), row.dump());
@@ -122,7 +135,7 @@ void CheckExport(const string& cli) {
     Require(!row.contains("integer_parameter_uses"), row.dump());
   }
 
-  // Interpretation is local to the callee. Its ABI storage contract still propagates.
+  // Evidence never changes the ABI storage contract.
   const Json projection{{"inputs", Json::array({{{"register", 1}, {"bits", 64}},
                                                 {{"register", 7}, {"bits", 64}}})},
                         {"result_register", 0}, {"result_bits", 64}};

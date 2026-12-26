@@ -612,16 +612,30 @@ void ScoreIntegerUses(Json& report, const string& key, const string& precision_k
   report["metrics"][precision_key] = published.Report();
 }
 
-void AssessIntegerUses(Json& report, const Example& example, const Source& source,
-                       std::span<const IntegerUse> machine_uses) {
+std::vector<IntegerUse> Interpretations(std::span<const abcd::artifact::IntegerParameterUse> rows) {
   std::vector<IntegerUse> observed;
-  for (const auto& row : source.integer_parameter_uses) {
+  for (const auto& row : rows) {
     cli_fixture::Require(row.signed_use || row.unsigned_use, "empty integer use");
     if (row.signed_use) observed.push_back({row.slot, row.bits, true});
     if (row.unsigned_use) observed.push_back({row.slot, row.bits, false});
   }
+  return observed;
+}
+
+void AssessIntegerUses(Json& report, const Example& example, const Source& source,
+                       std::span<const IntegerUse> machine_uses,
+                       std::span<const IntegerUse> forwarded_machine_uses = {}) {
+  const auto observed = Interpretations(source.integer_parameter_uses);
   ScoreIntegerUses(report, "integer_uses", "published_integer_uses", example.integer_uses, observed);
   ScoreIntegerUses(report, "machine_integer_uses", "machine_published_integer_uses", machine_uses, observed);
+  cli_fixture::Require(std::ranges::is_sorted(source.forwarded_integer_uses, {}, [](const auto& row) {
+    return std::pair{row.slot, row.bits};
+  }), "unsorted forwarded integer uses");
+  const auto forwarded = Interpretations(source.forwarded_integer_uses);
+  const auto expected = example.product_call ? example.product_call->Uses() : std::vector<IntegerUse>{};
+  ScoreIntegerUses(report, "forwarded_integer_uses", "published_forwarded_integer_uses", expected, forwarded);
+  ScoreIntegerUses(report, "machine_forwarded_integer_uses", "machine_published_forwarded_integer_uses",
+                   forwarded_machine_uses, forwarded);
 }
 
 void AssessHighProductResult(Json& report, const Example& example, const Source& source) {
@@ -634,8 +648,9 @@ void AssessHighProductResult(Json& report, const Example& example, const Source&
   Score coverage, published;
   if (expected) coverage.Observe(match);
   if (observed) published.Observe(match);
-  report["metrics"]["high_product_results"] = coverage.Report();
-  report["metrics"]["published_high_product_results"] = published.Report();
+  const string key = example.product_call ? "forwarded_high_product_results" : "high_product_results";
+  report["metrics"][key] = coverage.Report();
+  report["metrics"]["published_" + key] = published.Report();
   if (!expected && !observed) return;
   auto describe = [](const auto& product) -> Json {
     if (!product) return nullptr;
@@ -747,14 +762,42 @@ void CheckHighProductScoring() {
   example.high_product_result = ExpectedHighProductResult{1, 1, false};
   check(HighProductResult{1, 1, false}, {1, 1}, {1, 1});
 }
+
+void CheckForwardedScoring() {
+  using cli_fixture::Require;
+  Example caller{"caller", "product_call", "", {Type::kI64, Type::kI64}, Type::kU64};
+  caller.product_call = ExpectedProductCall{"callee", false, {0, 1}, true};
+  caller.high_product_result = ExpectedHighProductResult{0, 1, true};
+  constexpr IntegerUse machine[] = {{0, 64, false}, {1, 64, false}};
+  Source source{};
+  source.high_product_result = abcd::artifact::HighProductResult{0, 1, true};
+  source.forwarded_integer_uses = {{0, 64, false, true}, {1, 64, false, true}};
+  auto scores = [&] { return Assess(caller, source, std::nullopt, {}, machine).at("metrics"); };
+  auto metrics = scores();
+  Require(metrics.at("machine_forwarded_integer_uses") == Score{2, 2}.Report() &&
+          metrics.at("machine_published_forwarded_integer_uses") == Score{2, 2}.Report() &&
+          metrics.at("forwarded_integer_uses") == Score{0, 2}.Report() &&
+          metrics.at("forwarded_high_product_results") == Score{1, 1}.Report() &&
+          metrics.at("machine_published_integer_uses") == Score{0, 0}.Report(), metrics.dump());
+  // A changed return vetoes the result even if all forwarded uses match.
+  caller.high_product_result.reset();
+  metrics = scores();
+  Require(metrics.at("published_forwarded_high_product_results") == Score{0, 1}.Report() &&
+          metrics.at("machine_forwarded_integer_uses") == Score{2, 2}.Report(), metrics.dump());
+  source.integer_parameter_uses.swap(source.forwarded_integer_uses);
+  metrics = scores();
+  Require(metrics.at("machine_forwarded_integer_uses") == Score{0, 2}.Report() &&
+          metrics.at("machine_published_integer_uses") == Score{0, 2}.Report(), metrics.dump());
+}
 }  // namespace
 
 Json Assess(const Example& example, const abcd::artifact::Source& recovered,
-            std::optional<CallTarget> target, std::span<const IntegerUse> machine_uses) {
+            std::optional<CallTarget> target, std::span<const IntegerUse> machine_uses,
+            std::span<const IntegerUse> forwarded_machine_uses) {
   Json report;
   const auto signature = Interface(recovered);
   AssessSignature(report, example, recovered, signature);
-  AssessIntegerUses(report, example, recovered, machine_uses);
+  AssessIntegerUses(report, example, recovered, machine_uses, forwarded_machine_uses);
   AssessHighProductResult(report, example, recovered);
   AssessAccesses(report, example, recovered, signature.addresses);
   AssessLayouts(report, example, recovered);
@@ -774,6 +817,7 @@ void CheckScoring() {
   CheckStatefulCallScoring();
   CheckIntegerScoring();
   CheckHighProductScoring();
+  CheckForwardedScoring();
   const Example input{"probe", "struct_array", "", {Type::kPointer, Type::kU32},
                       Type::kU64, 0, {{0, 64, 8, 16}}};
   Source result{};

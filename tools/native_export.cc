@@ -229,10 +229,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               evidence["adapter_commits_result"] = call.adapter_commits_result;
               row["stateful_calls"].push_back(std::move(evidence));
             }
-            for (const auto& use : source->integer_parameter_uses)
-              row["integer_parameter_uses"].push_back(
-                  {{"register", use.slot}, {"bits", use.bits},
-                   {"signed", use.signed_use}, {"unsigned", use.unsigned_use}});
+            auto integer_uses = [&](const char* key, const auto& uses) {
+              for (const auto& use : uses)
+                row[key].push_back({{"register", use.slot}, {"bits", use.bits},
+                                    {"signed", use.signed_use}, {"unsigned", use.unsigned_use}});
+            };
+            integer_uses("integer_parameter_uses", source->integer_parameter_uses);
+            integer_uses("forwarded_integer_uses", source->forwarded_integer_uses);
             if (const auto& product = source->high_product_result)
               row["high_product_result"] = {{"first", product->first}, {"second", product->second},
                                             {"bits", 64}, {"signed", product->is_signed}};

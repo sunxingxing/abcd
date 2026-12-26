@@ -11,21 +11,23 @@
 #include "abcd/native/recover.h"
 #include "cleanup_regions.h"
 #include "discovery.h"
+#include "integer_call.h"
 #include "scalar_transfer.h"
 
 namespace abcd::native {
 using artifact::Stage;
 
 // Preserve the compact atomic for ordinary calls. A tagged slot refers to
-// one immutable, closed ABI proof and its layouts, never to a mutable frame.
+// one immutable, closed ABI proof and its facts, never to a mutable frame.
 // Pages and records are installed once and reclaimed with this call index.
-struct CallIndex::LayoutDirectory {
+struct CallIndex::ProofDirectory {
   struct Record {
     Published abi;
     // All-wide value arguments need no extra storage. Other signatures
     // publish both masks with the same revision as the address layout.
     std::uint16_t narrow, references;
     std::vector<artifact::ParameterLayout> parameters;
+    std::optional<detail::IntegerCallFacts> integers;
   };
   static constexpr std::size_t page_size = 64;
   struct Page {
@@ -37,14 +39,15 @@ struct CallIndex::LayoutDirectory {
   std::size_t count;
   std::unique_ptr<std::atomic<Page*>[]> pages;
 
-  explicit LayoutDirectory(std::size_t size)
+  explicit ProofDirectory(std::size_t size)
       : count(size / page_size + (size % page_size != 0)),
         pages(std::make_unique<std::atomic<Page*>[]>(count)) {}
-  ~LayoutDirectory() {
+  ~ProofDirectory() {
     for (std::size_t i = 0; i < count; ++i) delete pages[i].load(std::memory_order_relaxed);
   }
   const Record& Install(std::size_t id, Published proof, std::uint16_t narrow, std::uint16_t references,
-                        const std::vector<artifact::ParameterLayout>& parameters) {
+                        const std::vector<artifact::ParameterLayout>& parameters,
+                        const std::optional<detail::IntegerCallFacts>& integers) {
     auto& slot = pages[id / page_size];
     auto* page = slot.load(std::memory_order_acquire);
     if (!page) {
@@ -55,14 +58,14 @@ struct CallIndex::LayoutDirectory {
     auto& entry = page->entries[id % page_size];
     auto* record = entry.load(std::memory_order_acquire);
     if (!record) {
-      auto fresh = std::make_unique<const Record>(Record{proof, narrow, references, parameters});
+      auto fresh = std::make_unique<const Record>(Record{proof, narrow, references, parameters, integers});
       if (entry.compare_exchange_strong(record, fresh.get(), std::memory_order_acq_rel))
         record = fresh.release();
     }
     return *record;
   }
   const Record& Get(std::size_t id) const {
-    // An acquire load of the layout tag precedes both of these loads.
+    // An acquire load of the extended tag precedes both of these loads.
     const auto* page = pages[id / page_size].load(std::memory_order_relaxed);
     return *page->entries[id % page_size].load(std::memory_order_relaxed);
   }
@@ -108,7 +111,7 @@ CallIndex::CallIndex(std::span<const artifact::Function> functions,
       end = std::max(end, start + size);
   }
   summaries_ = std::make_unique<std::atomic<Published>[]>(functions.size());
-  layouts_ = std::make_unique<LayoutDirectory>(functions.size());
+  proofs_ = std::make_unique<ProofDirectory>(functions.size());
 }
 
 namespace {
@@ -654,12 +657,18 @@ Result CallIndex::Recover(std::size_t index) const {
   };
   struct Proof {
     Published abi;
-    const LayoutDirectory::Record* record = nullptr;
+    const ProofDirectory::Record* record = nullptr;
     void Attach(detail::CallEffects& effects, std::size_t site) const {
       const auto before = effects.state_calls.size();
+      const auto scalars = effects.scalar_calls.size();
       abi.Attach(effects, site);
-      if (record && effects.state_calls.size() != before) {
+      if (!record) return;
+      const auto* integers = record->integers ? &*record->integers : nullptr;
+      if (effects.scalar_calls.size() != scalars)
+        effects.scalar_calls.back().integers = integers;
+      if (effects.state_calls.size() != before) {
         auto& call = effects.state_calls.back();
+        call.integers = integers;
         call.parameter_layouts = record->parameters;
         call.normal.narrow = record->narrow;
         call.normal.references = record->references;
@@ -671,11 +680,15 @@ Result CallIndex::Recover(std::size_t index) const {
     const bool stateful = source && result.shape == Published::stateful_shape;
     const auto narrow = stateful ? result.inputs & ~source->stateful.wide_inputs : 0u;
     const auto refs = stateful ? source->stateful_references : 0u;
-    if (source && (narrow || refs || !source->parameter_layouts.empty())) {
-      const auto& record = layouts_->Install(id, result, static_cast<std::uint16_t>(narrow),
-                                             static_cast<std::uint16_t>(refs), source->parameter_layouts);
+    std::optional<detail::IntegerCallFacts> integers;
+    if (source && (stateful || (result.Status() == Summary::kPrivateNoAbrupt &&
+                                (result.shape & Published::present))))
+      integers = detail::CollectIntegerCallFacts(*source);
+    if (source && (narrow || refs || integers || !source->parameter_layouts.empty())) {
+      const auto& record = proofs_->Install(id, result, static_cast<std::uint16_t>(narrow),
+                                           static_cast<std::uint16_t>(refs), source->parameter_layouts, integers);
       Published tag(record.abi.Status());
-      tag.shape = Published::layout_shape;
+      tag.shape = Published::extended_shape;
       summaries_[id].store(tag, std::memory_order_release);
       return {record.abi, &record};
     }
@@ -684,8 +697,8 @@ Result CallIndex::Recover(std::size_t index) const {
   };
   auto lookup = [&](std::size_t id) -> Proof {
     const auto result = summaries_[id].load(std::memory_order_acquire);
-    if (result.shape != Published::layout_shape) return {result};
-    const auto& record = layouts_->Get(id);
+    if (result.shape != Published::extended_shape) return {result};
+    const auto& record = proofs_->Get(id);
     return {record.abi, &record};
   };
   std::optional<Failure> route_failure;

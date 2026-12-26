@@ -54,13 +54,18 @@ struct Unit {
 
 using Units = std::map<string, Unit>;
 
+std::vector<IntegerUse> ForwardedUses(const Units& units, const Example& example, Json& evidence);
+
 void CheckProductEvidence() {
-  auto inspect = [](std::initializer_list<std::uint32_t> words) {
+  auto encode = [](std::initializer_list<std::uint32_t> words) {
     string bytes;
     for (const auto word : words)
       for (unsigned shift = 0; shift < 32; shift += 8)
         bytes.push_back(static_cast<char>((word >> shift) & 255u));
-    return InspectHighProduct(bytes);
+    return bytes;
+  };
+  auto inspect = [&](std::initializer_list<std::uint32_t> words) {
+    return InspectHighProduct(encode(words));
   };
   constexpr auto ret = 0xd65f03c0u;
   const auto direct = std::get<HighProduct>(inspect({0x9b407c20u, ret}));  // SMULH X0,X1,X0
@@ -96,6 +101,37 @@ void CheckProductEvidence() {
   reject({0x9bc17c02u, 0x937ffc43u, 0xcb030040u, ret}, "shifted_product");
   reject({0x9bc17c02u, 0x9b018840u, ret}, "multiplied_product");
   reject({0x94000001u, 0x9bc17c00u, ret}, "unsupported_instruction");
+
+  auto arguments = [&](std::initializer_list<std::uint32_t> words, bool tail) {
+    return InspectProductArguments(encode(words), tail);
+  };
+  Require(std::get<ProductArguments>(arguments({}, true)) == ProductArguments{0, 1},
+          "bare tail lost entry arguments");
+  // Save FP/LR, spill X0/X1, reload in reverse order before the call.
+  Require(std::get<ProductArguments>(arguments({0xd10083ffu, 0xa9017bfdu, 0x910043fdu,
+      save, 0xf90003e1u, 0xf94003e0u, 0xf94007e1u}, false)) == ProductArguments{1, 0},
+      "wrong forwarded stack arguments");
+  Require(std::get<ProductArguments>(arguments({0xa9bf7bfdu, 0x910003fdu, 0xaa0003e8u,
+      0xaa0103e0u, 0xaa0803e1u}, false)) == ProductArguments{1, 0}, "wrong forwarded copies");
+  Require(std::holds_alternative<UnverifiedProduct>(arguments({allocate}, true)) &&
+          std::holds_alternative<UnverifiedProduct>(arguments({0x2a0003e0u}, false)) &&
+          std::holds_alternative<UnverifiedProduct>(arguments({allocate, save, release, allocate,
+                                                               0xf94007e0u}, false)),
+          "unbalanced tail, truncated or stale argument credited");
+
+  // Neither recovery succeeded. The linked expectation must still exist.
+  Units units{{"caller", {encode({0x97fffffcu, ret}), 16, 1, artifact::Failure{}}},
+              {"callee", {encode({0x9bc17c00u, ret}), 0, 0, artifact::Failure{}}}};
+  Example caller{"caller", "product_call", "", {Type::kI64, Type::kI64}, Type::kU64};
+  caller.product_call = ExpectedProductCall{"callee", false, {0, 1}, false};
+  Json proof;
+  Require(ForwardedUses(units, caller, proof) == caller.product_call->Uses(), "unverified backward BL");
+  caller.product_call->tail = true;
+  Require(ForwardedUses(units, caller, proof).empty(), "ordinary call credited as a tail");
+  units.at("caller").code = encode({0x17fffffcu});
+  Require(ForwardedUses(units, caller, proof) == caller.product_call->Uses(), "unverified backward B");
+  units.at("caller").code = encode({0x17fffffdu});
+  Require(ForwardedUses(units, caller, proof).empty(), "branch into the callee body credited");
 }
 
 std::vector<IntegerUse> ProductUses(std::string_view code, Json& evidence) {
@@ -124,18 +160,64 @@ std::optional<bool> DirectTailAt(const Unit& caller, std::size_t i, const Unit& 
   return !(word >> 31);
 }
 
+struct Transfer {
+  std::size_t offset;
+  bool tail;
+};
+
 // Each annotated example has exactly one transfer to the expected symbol.
-std::optional<CallTarget> DirectTarget(const Unit& caller, const Unit& target) {
-  const auto* callee = std::get_if<artifact::Source>(&target.result);
-  if (!callee) return {};
-  std::optional<CallTarget> result;
+std::optional<Transfer> DirectTransfer(const Unit& caller, const Unit& target) {
+  std::optional<Transfer> result;
   for (std::size_t i = 0; i + 4 <= caller.code.size(); i += 4) {
     const auto tail = DirectTailAt(caller, i, target);
     if (!tail) continue;
     if (result) return {};
-    result = CallTarget{target.index, callee->adapter_commits_result, i, *tail};
+    result = Transfer{i, *tail};
   }
   return result;
+}
+
+std::optional<CallTarget> DirectTarget(const Unit& caller, const Unit& target) {
+  const auto* callee = std::get_if<artifact::Source>(&target.result);
+  const auto transfer = DirectTransfer(caller, target);
+  if (!callee || !transfer) return {};
+  return CallTarget{target.index, callee->adapter_commits_result, transfer->offset, transfer->tail};
+}
+
+// The caller and callee proofs use linked bytes alone. A missing recovery
+// cannot remove either operand from the requested coverage.
+std::vector<IntegerUse> ForwardedUses(const Units& units, const Example& example, Json& evidence) {
+  const auto& expected = *example.product_call;
+  evidence = {{"target", expected.symbol}, {"expected_tail", expected.tail},
+              {"expected_arguments", expected.arguments}};
+  auto reject = [&](const char* reason) {
+    evidence["reason"] = reason;
+    return std::vector<IntegerUse>{};
+  };
+  const auto caller = units.find(example.symbol), target = units.find(expected.symbol);
+  if (caller == units.end() || target == units.end()) return reject("missing_symbol");
+  const auto transfer = DirectTransfer(caller->second, target->second);
+  if (!transfer) return reject("missing_or_ambiguous_transfer");
+  const auto& code = caller->second.code;
+  evidence["offset"] = transfer->offset;
+  evidence["word"] = Word(code, transfer->offset);
+  evidence["tail"] = transfer->tail;
+  if (transfer->tail != expected.tail) return reject("wrong_transfer_kind");
+  const auto arguments = InspectProductArguments(std::string_view(code).substr(0, transfer->offset),
+                                                 transfer->tail);
+  if (const auto* failure = std::get_if<UnverifiedProduct>(&arguments)) {
+    evidence["argument_offset"] = failure->offset;
+    evidence["argument_word"] = failure->word;
+    return reject(failure->reason);
+  }
+  const auto& slots = std::get<ProductArguments>(arguments);
+  evidence["arguments"] = slots;
+  if (slots != expected.arguments) return reject("wrong_entry_arguments");
+  auto uses = ProductUses(target->second.code, evidence["machine_product"]);
+  if (uses.empty()) return reject("unverified_callee_product");
+  for (auto& use : uses) use.slot = slots.at(use.slot);
+  if (uses.front() == uses.back()) uses.pop_back();
+  return uses;
 }
 
 // Complement the source-based recall metric with a check of *every*
@@ -311,10 +393,27 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     Count(metrics, "recovered", recovered, present);
     // Establish the denominator before inspecting recovery success or output.
     if (!recovered) {
-      Count(metrics, "high_product_results", 0, example.high_product_result.has_value());
-      Count(metrics, "published_high_product_results", 0, 0);
+      const string key = example.product_call ? "forwarded_high_product_results" : "high_product_results";
+      Count(metrics, key, 0, example.high_product_result.has_value());
+      Count(metrics, "published_" + key, 0, 0);
     }
-    std::vector<IntegerUse> machine_uses;
+    std::vector<IntegerUse> machine_uses, forwarded;
+    if (example.product_call) {
+      const auto& call = *example.product_call;
+      auto& proof = row["product_call"];
+      forwarded = ForwardedUses(units, example, proof);
+      Count(metrics, call.tail ? "verified_tail_product_calls" : "verified_ordinary_product_calls",
+            !forwarded.empty(), 1);
+      const auto requested = call.Uses().size();
+      Count(metrics, "forwarded_verified_operands", forwarded.size(), requested);
+      if (forwarded.empty())
+        std::cerr << language << " " << level << " " << symbol << " " << proof.dump() << '\n';
+      if (!recovered) {
+        Count(metrics, "forwarded_integer_uses", 0, requested);
+        Count(metrics, "machine_forwarded_integer_uses", 0, requested);
+        Count(metrics, "forwarded_source_agreement", 0, 1);
+      }
+    }
     Json evidence;
     if (example.category == "integer_use") {
       if (present)
@@ -356,10 +455,27 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
         const auto found = units.find(example.stateful_call->symbol);
         if (found != units.end()) target = DirectTarget(unit->second, found->second);
       }
-      auto assessment = Assess(example, source, target, machine_uses);
+      auto assessment = Assess(example, source, target, machine_uses, forwarded);
       Require(assessment.at("lexical").at("body").at("effect_calls") == source.stateful_calls.size(),
               symbol + ": direct call count does not match emitted source");
       metrics.update(assessment.at("metrics"));
+      if (example.product_call) {
+        const auto expected_uses = example.product_call->Uses();
+        // A corrected UMULH must still have unsigned machine uses in the
+        // caller. Keep the source agreement check independent of the result.
+        const auto agreed = std::ranges::count_if(expected_uses, [&](const auto& use) {
+          return std::ranges::find(forwarded, use) != forwarded.end();
+        });
+        const auto& observed = metrics.at("machine_forwarded_integer_uses");
+        const auto& published = metrics.at("machine_published_forwarded_integer_uses");
+        Count(metrics, "forwarded_source_agreement",
+              !forwarded.empty() && observed.at("matched") == forwarded.size() &&
+              published.at("matched") == forwarded.size() && published.at("total") == forwarded.size() &&
+              metrics.at("forwarded_integer_uses").at("matched") == agreed &&
+              metrics.at("published_forwarded_integer_uses").at("matched") == agreed, 1);
+        if (forwarded.empty())
+          Count(metrics, "machine_forwarded_integer_uses", 0, expected_uses.size());
+      }
       if (!evidence.is_null()) {
         // A compiler may use SMULH directly or correct an unsigned high
         // half. Check each row against the independent intersection, never
@@ -405,6 +521,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     }
     Count(metrics, "end_to_end", row.at("status") == "matched", present);
     Aggregate(report["overall"], row);
+    if (!example.product_call) Aggregate(report["baseline"], row);
     Aggregate(report["groups"][language][level], row);
     Aggregate(report["categories"][example.category], row);
     report["functions"].push_back(std::move(row));
@@ -440,11 +557,14 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 8;
+  report["schema"] = 9;
   report["high_product_result_contract"] = {
-      {"high_product_results", "Recall per source function returning the upper 64 bits of a 64-by-64 product."},
+      {"high_product_results", "Local recall per source function returning the high half of a 64-by-64 product."},
       {"published_high_product_results", "Exact source slot pair in nondecreasing order and product signedness "
-                                         "out of all published results, including unexpected functions."}};
+                                         "out of all local publications."},
+      {"forwarded_high_product_results", "Recall for callers returning the complete product unchanged."},
+      {"published_forwarded_high_product_results", "Exact pair and sign out of all caller publications, "
+                                                   "including callers that change the return value."}};
   report["integer_use_contract"] = {
       {"integer_uses", "Recall against source arithmetic interpretations, independent of declarations."},
       {"published_integer_uses", "Unique publications matching source arithmetic interpretations."},
@@ -452,6 +572,15 @@ int Main(int argc, char** argv) {
       {"machine_verified_operands", "Independently traced high-product inputs out of all requested inputs."},
       {"machine_integer_uses", "Recall against verified linked instruction operands."},
       {"machine_published_integer_uses", "Unique, machine-confirmed uses out of all publications."}};
+  report["forwarding_contract"] = {
+      {"verified_ordinary_product_calls", "Verified BL, target, argument mapping and high multiply."},
+      {"verified_tail_product_calls", "Verified B, target, argument mapping and high multiply."},
+      {"forwarded_verified_operands", "Caller inputs independently traced through the linked transfer."},
+      {"forwarded_integer_uses", "Recall against source interpretations in the called function."},
+      {"published_forwarded_integer_uses", "Unique forwarded uses matching the source interpretation."},
+      {"machine_forwarded_integer_uses", "Recall against linked operand uses mapped to caller slots."},
+      {"machine_published_forwarded_integer_uses", "Unique verified uses out of all forwarded publications."},
+      {"forwarded_source_agreement", "Calls matching the independent source and machine intersection."}};
   report["abi"] = "AAPCS64";
   report["unassessable"] = {
     {"source_local_identity", "No value-to-declaration mapping after optimization. Counts only."},
@@ -466,8 +595,9 @@ int Main(int argc, char** argv) {
       RunLevel(tools, catalog, cpp, opt, report);
   }
   Write(output, report.dump(2) + "\n");
-  const auto& total = report.at("overall");
-  std::cout << total.dump() << '\n';
+  const auto& overall = report.at("overall");
+  std::cout << overall.dump() << '\n';
+  const auto& total = report.at("baseline");
   Require(total.at("rows") == 200 && total.at("statuses").value("matched", 0) == 200 &&
           total.at("metrics").at("matching_trials").at("matched") == 1600 &&
           total.at("metrics").at("high_product_results").at("total") == 20 &&
@@ -482,7 +612,24 @@ int Main(int argc, char** argv) {
           total.at("metrics").at("parameter_layouts").at("total") == 60 &&
           total.at("metrics").at("stateful_calls").at("total") == 30,
           "incomplete corpus or behavior differs, inspect the quality report");
+  const auto& calls = report.at("categories").at("product_call");
+  const auto& metrics = calls.at("metrics");
+  Require(overall.at("rows") == 240 && calls.at("rows") == 40 &&
+          calls.at("statuses").value("matched", 0) == 40 &&
+          metrics.at("matching_trials").at("matched") == 320 &&
+          metrics.at("verified_ordinary_product_calls").at("matched") == 30 &&
+          metrics.at("verified_tail_product_calls").at("matched") == 10 &&
+          metrics.at("forwarded_verified_operands").at("matched") == 70 &&
+          metrics.at("forwarded_source_agreement").at("matched") == 40 &&
+          metrics.at("forwarded_integer_uses").at("total") == 70 &&
+          metrics.at("published_forwarded_integer_uses").at("total") == 70 &&
+          metrics.at("machine_forwarded_integer_uses").at("total") == 70 &&
+          metrics.at("machine_published_forwarded_integer_uses").at("total") == 70 &&
+          metrics.at("forwarded_high_product_results").at("total") == 20 &&
+          metrics.at("published_forwarded_high_product_results").at("total") == 20,
+          "incomplete product forwarding or behavior differs, inspect the quality report");
   for (const auto& row : report.at("functions")) {
+    const bool forwarded = row.contains("product_call");
     if (row.at("metrics").contains("direct_integer_uses")) {
       const auto& uses = row.at("metrics").at("direct_integer_uses");
       Require(uses.at("matched") == uses.at("total"),
@@ -491,7 +638,9 @@ int Main(int argc, char** argv) {
     for (const auto* key : {"abi_signature", "field_accesses", "indexed_accesses", "address_directions",
                             "address_arguments", "parameter_layouts", "stateful_calls",
                             "published_stateful_calls",
-                            "high_product_results", "published_high_product_results",
+                            forwarded ? "forwarded_high_product_results" : "high_product_results",
+                            forwarded ? "published_forwarded_high_product_results" : "published_high_product_results",
+                            "machine_forwarded_integer_uses", "machine_published_forwarded_integer_uses",
                             "machine_integer_uses", "machine_published_integer_uses"}) {
       const auto& score = row.at("metrics").at(key);
       Require(score.at("matched") == score.at("total"),
