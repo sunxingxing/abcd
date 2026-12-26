@@ -5385,10 +5385,11 @@ if(BUILD_TESTING)
       add_test(NAME ${stage}_cli_test COMMAND analysis_cli_test ${stage}
         $<TARGET_FILE:index_fixture> $<TARGET_FILE:abc_scan> $<TARGET_FILE:abc_${stage}>)
     endforeach()
-    add_test(NAME scan_cli_test COMMAND ${CMAKE_COMMAND}
-      -DABCD_RESOURCE_DIAGNOSTICS=${ABCD_RESOURCE_DIAGNOSTICS}
-      -DABCD_SCAN=$<TARGET_FILE:abc_scan>
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/scan_cli.cmake)
+    add_executable(scan_cli_test tests/integration/scan_cli_test.cc)
+    target_link_libraries(scan_cli_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(scan_cli_test abc_scan)
+    add_test(NAME scan_cli_test COMMAND scan_cli_test $<TARGET_FILE:abc_scan>
+      $<BOOL:${ABCD_RESOURCE_DIAGNOSTICS}>)
     add_executable(record_failure_json_test tests/unit/tools/record_failure_json_test.cc
       tools/record_failure_json.cc)
     target_include_directories(record_failure_json_test PRIVATE tools)
