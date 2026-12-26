@@ -107,7 +107,7 @@ struct LocalArgument {
   std::uint32_t site, reg, definition;
 };
 struct ScalarPlan {
-  // Only arguments whose old register value need not be published.
+  // Local operands may also require publication before a faulting call.
   // Ordered by physical call site, then by argument register.
   std::vector<LocalArgument> call_arguments;
   std::span<const LocalArgument> ArgumentsAt(std::size_t site) const;
@@ -176,6 +176,11 @@ struct AddressCall {
   std::uint8_t index_input = 0, index_width = 0;
   std::uint8_t load_bits = 64;
   bool signed_index = false;
+
+  // The indexed mask identifies base registers, not the offset operand.
+  constexpr std::uint32_t OperandMask() const {
+    return inputs.reads | (index_width && index_input < 32 ? std::uint32_t{1} << index_input : 0u);
+  }
 };
 struct ScalarCall {
   std::size_t site;

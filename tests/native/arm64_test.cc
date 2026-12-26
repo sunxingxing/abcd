@@ -3422,6 +3422,87 @@ void TestScalarRunsAcrossEffects() {
   }
 }
 
+void TestAddressCallArguments() {
+  constexpr unsigned base = 1u << 5;
+  for (bool tail : {false, true}) {
+    native::Flow flow;
+    flow.leaders = 1;
+    flow.calls = {3};
+    flow.graph.resize(tail ? 4 : 6);
+    auto& p = flow.graph;
+    // Define the base before the lower-numbered index. Neither is an
+    // unchanged entry argument, and the reader can observe both on fault.
+    p[0].operation.emplace(Op::kAdd, 64, 5, 0, 1);
+    p[1].operation.emplace(Op::kSub, 32, 2, 6, 4);
+    p[2].operation.emplace(Op::kNop, 64);
+    auto& call = p[3].operation.emplace(tail ? Op::kTailCall : Op::kCall, 64);
+    call.value = 64;
+    if (!tail) {
+      p[4].operation.emplace(Op::kAdd, 64, 7, 5, 2);
+      p[5].operation.emplace(Op::kReturn, 64);
+    }
+    std::vector<native::AddressCall> readers{{3, {base, 0, base}, 0}};
+    auto& reader = readers.front();
+    reader.observed = true;
+    reader.index_input = 2;
+    auto analyze = [&](std::span<const native::ScalarCall> scalars = {}) {
+      return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar,
+                                     scalars, readers);
+    };
+    for (unsigned bits : {32u, 64u}) {
+      p[1].operation->bits = bits;
+      reader.index_width = static_cast<std::uint8_t>(bits);
+      reader.signed_index = bits == 32;
+      const auto plan = analyze();
+      const auto args = plan.ArgumentsAt(3);
+      CHECK(args.size() == 2);
+      CHECK(args[0].site == 3 && args[0].reg == 2 && args[0].definition == 2);
+      CHECK(args[1].site == 3 && args[1].reg == 5 && args[1].definition == 1);
+      const auto& b = plan.bindings;
+      CHECK(b.size() == p.size());
+      for (unsigned site : {0u, 1u})
+        CHECK(b[site].destination == site + 1 && b[site].write_state && !b[site].dead);
+      CHECK(!b[3].dead && plan.OutputsAt(3).empty());
+      if (tail)
+        CHECK(!b[3].destination);
+      else
+        CHECK(!b[4].left && !b[4].right);
+    }
+
+    reader.index_width = 16;
+    CHECK(analyze().ArgumentsAt(3).empty());
+    reader.index_width = 64;
+    reader.index_input = 32;
+    CHECK(analyze().ArgumentsAt(3).empty());
+    reader.index_input = 5;  // Both operand positions share one reaching value.
+    const auto shared = analyze();
+    CHECK(shared.ArgumentsAt(3).size() == 1 && shared.ArgumentsAt(3)[0].reg == 5);
+    reader.inputs.indexed = 0;
+    reader.index_input = reader.index_width = 0;
+    const auto plain = analyze();
+    const auto args = plain.ArgumentsAt(3);
+    CHECK(args.size() == 1 && args[0].reg == 5 && args[0].definition == 1);
+    CHECK(plain.bindings.size() == p.size() && plain.bindings[0].write_state);
+
+    call.relocated_call = true;
+    CHECK(analyze().ArgumentsAt(3).empty());
+    call.relocated_call = false;
+    reader.inputs.reads |= 1u << 2;
+    CHECK(analyze().ArgumentsAt(3).empty());
+    reader.inputs.reads = base;
+    reader.inputs.writes = base;
+    CHECK(analyze().ArgumentsAt(3).empty());
+    reader.inputs.writes = 0;
+    const native::ScalarCall conflict[] = {{3, {base, base, 0, 64}}};
+    CHECK(analyze(conflict).ArgumentsAt(3).empty());
+
+    // A valid reader summary cannot revive definitions across an opaque BL.
+    p[2].operation.emplace(Op::kCall, 64).value = 128;
+    flow.calls = {2, 3};
+    CHECK(analyze().ArgumentsAt(3).empty());
+  }
+}
+
 void TestAddressCallResult() {
   native::Flow flow;
   flow.leaders = 1;
@@ -7799,6 +7880,7 @@ int main(int argc, char** argv) {
   TestScalarStoreBindings();
   TestJoinedScalarLoads();
   TestScalarRunsAcrossEffects();
+  TestAddressCallArguments();
   TestAddressCallResult();
   TestObservableScalarCallResult();
   TestScalarCallArguments();

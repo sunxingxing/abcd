@@ -1728,6 +1728,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   // Read its arguments before installing any outputs. A read-only argument
   // retains its original width and identity beyond the call, even when the
   // helper only consumes its low bits. Later observations can still pin it.
+  auto capture = [&](Id block, Id site, std::uint32_t inputs) {
+    for (; inputs; inputs &= inputs - 1) {
+      const unsigned reg = std::countr_zero(inputs);
+      arguments.push_back({site, reg, read(block, reg)});
+    }
+  };
   auto bind_call = [&](Id block, Id site, const ScalarCall& call, bool terminal) {
     // Only a returning call updates the link before the helper runs.
     if (!terminal && pending.Has(roles_.link)) {
@@ -1740,11 +1746,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // result identities and the call itself publishes the new values.
     const auto available = static_cast<std::uint32_t>(pending.core) &
                            (terminal ? ReplacedRegisters(call) : UINT32_MAX);
-    auto inputs = call.scalar.inputs & available;
-    for (; inputs; inputs &= inputs - 1) {
-      const unsigned reg = std::countr_zero(inputs);
-      arguments.push_back({site, reg, read(block, reg)});
-    }
+    capture(block, site, call.scalar.inputs & available);
     if (terminal) {
       pending.core &= ~available;
       return;
@@ -1795,6 +1797,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const bool scalar_data = mode == JoinMode::kStateRegions &&
                                ScalarMemoryData(op, roles_) && tracked_.Has(op.dst);
       if (scalar_data && op.op == Op::kStore) plan[i].left = read(block, op.dst);
+      const AddressCall* load = nullptr;
+      if (reader != readers.end() && op.PlainDirectCall()) {
+        while (reader != readers.end() && reader->site < i) ++reader;
+        if (reader != readers.end() && reader->site == i && reader->load_result) {
+          load = &*reader;
+          // Capture operands before the result can replace its own base.
+          // Unlike a pure call, no argument can bypass publication.
+          capture(block, static_cast<Id>(i), load->OperandMask() & pending.core);
+        }
+      }
       // An effect may observe the whole architectural file, including on
       // failure. Pin reaching definitions before forgetting outgoing values.
       // Adjacent effects only need to expose intervening scalar writes.
@@ -1820,13 +1832,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (scalar_data && op.op == Op::kLoad) publish_load(op.dst);
       // A reader may fault and clobber registers. Preserve the complete
       // barrier above and seed only its proven normal result.
-      if (reader != readers.end() && op.op == Op::kCall && op.PlainDirectCall()) {
-        while (reader != readers.end() && reader->site < i) ++reader;
-        if (reader != readers.end() && reader->site == i && reader->load_result &&
-            tracked_.Has(*reader->load_result)) {
-          plan[i].call_result_bits = reader->load_bits;
-          publish_load(*reader->load_result);
-        }
+      if (load && op.op == Op::kCall && tracked_.Has(*load->load_result)) {
+        plan[i].call_result_bits = load->load_bits;
+        publish_load(*load->load_result);
       }
       return;
     }
@@ -2654,10 +2662,17 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if ((scalar_site != tails.end() && scalar_site->site == reader.site) ||
         *reader.load_result != convention.result || *reader.load_result >= roles.size ||
         !std::has_single_bit(reader.inputs.reads) || reader.inputs.writes ||
-        (reader.load_bits != 32 && reader.load_bits != 64)) return {};
+        (reader.load_bits != 32 && reader.load_bits != 64) ||
+        (reader.index_width && reader.index_width != 32 && reader.index_width != 64) ||
+        reader.inputs.indexed != (reader.index_width ? reader.inputs.reads : 0u) ||
+        (reader.signed_index && reader.index_width != 32) ||
+        (!reader.index_width && reader.index_input) ||
+        reader.index_input >= 32 || reader.index_input >= roles.size ||
+        (reader.OperandMask() & ~convention.inputs)) return {};
     const auto& op = flow.graph[reader.site].operation;
-    if (op && op->op == Op::kCall && op->PlainDirectCall())
-      loaded |= std::uint32_t{1} << *reader.load_result;
+    if (!op || !op->PlainDirectCall()) continue;
+    consumed |= reader.OperandMask();
+    if (op->op == Op::kCall) loaded |= std::uint32_t{1} << *reader.load_result;
   }
   // Consecutive calls can replace the same result without a scalar write.
   // Two terminal sites alone cannot feed one another.
@@ -2684,7 +2699,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                                    roles, std::nullopt)
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
-                                   loaded ? readers : readers.first(0));
+                                   readers);
   // With only the primary result mutable, untouched outputs on bypass
   // paths must retain every entry bit, independent of callee input width.
   const auto preserved = tail_outputs & ~common_outputs;

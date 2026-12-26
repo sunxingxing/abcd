@@ -172,6 +172,7 @@ struct Case {
   bool leaf_reads_x1 = false;
   string expected_phi = {};
   unsigned load_bits = 64;
+  bool computed_index = false;
 };
 
 void Compare(const Case& test, bool reverse, const char* cli, const char* compiler,
@@ -179,6 +180,7 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   const bool word_index = test.kind == Kind::UnsignedIndex || test.kind == Kind::SignedIndex;
   const bool indexed = test.kind == Kind::IndexedAddress || word_index;
   const bool copied = test.kind == Kind::CopiedAddress;
+  const bool ordinary = test.caller.find("bl worker") != string::npos;
   const bool signed_byte = test.kind == Kind::SignedAddress;
   const bool observable_read = test.kind == Kind::ObservableRead;
   const bool address = test.kind == Kind::Address || observable_read || indexed || copied || signed_byte;
@@ -253,7 +255,22 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     Require(body.find(signature) != string::npos && body.find(call) != string::npos, body);
     if (indexed) Require(body.find("address3") != body.rfind("address3"), body);
     Require(source.find(adapter) == string::npos, source);
-    if (observable_read) {
+    if (copied || test.computed_index) {
+      const string local = ordinary ? "value2" : "value1";
+      const string reg = copied ? "s.x3" : "s.x1";
+      const string rhs = copied ? "s.x2" : test.kind == Kind::SignedIndex ? "s.x1 + 2ull" :
+                                                                        "s.x1 - 1ull";
+      const string definition = "const u64 " + local + " = " + rhs + ";";
+      const string publish = reg + " = " + local + ";";
+      const string args = copied ? local : "s.x3, " + index_type + "(" + local + ")";
+      const string invoke = "s.x0 = " + helper + "(s, " + args + ");";
+      once(definition);
+      once(publish);
+      once(invoke);
+      Require(source.find_first_not_of(" \t\n", source.find(definition) + definition.size()) ==
+                  source.find(publish), source);
+      before(publish, invoke);
+    } else if (observable_read) {
       const string result = "const " + type + "value2 = " + helper + "(s, s.x3);";
       once(helper + "(s, s.x3);");
       once("s.x0 = ");
@@ -426,10 +443,9 @@ template <class T> T ror_masked(T value, T count) {
 )";
   if (address) {
     // A failed load leaves X0 intact. A BL has already saved and replaced the link.
-    const bool ordinary = test.caller.find("bl worker") != string::npos;
-    const auto link = outer.at("va").get<std::uint64_t>() + (copied ? 12 : 8);
+    const auto link = outer.at("va").get<std::uint64_t>() + (copied || test.computed_index ? 12 : 8);
     host << R"(
-  auto probe = [&](auto invoke, bool saved, u64 link) {
+  auto probe = [&](auto invoke, bool saved, u64 link, u64 expected_x1) {
     auto failed = s;
     failed.fault = failed.accesses + saved;
     auto memory = s.memory;
@@ -442,15 +458,15 @@ template <class T> T ror_masked(T value, T count) {
     } catch (int error) {
       return error == 1 && failed.accesses == s.accesses + saved + 1 &&
              !failed.last_stack && failed.last_tag_check && failed.memory == memory &&
-             failed.x0 == s.x0 && failed.x1 == s.x1 && failed.x2 == s.x2 &&
+             failed.x0 == s.x0 && failed.x1 == expected_x1 && failed.x2 == s.x2 &&
              failed.x3 == 112 && failed.sp == (saved ? 80 : 96) && failed.x30 == link;
     }
   };
 )";
     host << "  if (!probe(" << outer.at("id").get<string>() << ", " << ordinary << ", "
-         << (ordinary ? link : 0x400004) << "ull)) return 2;\n";
+         << (ordinary ? link : 0x400004) << "ull, " << test.x1 << "ull)) return 2;\n";
     if (!copied)
-      host << "  if (!probe(" << target.at("id").get<string>() << ", false, s.x30)) return 3;\n";
+      host << "  if (!probe(" << target.at("id").get<string>() << ", false, s.x30, s.x1)) return 3;\n";
   }
   host << outer.at("id").get<string>() << "(s);\n";
   if (address) host << "  if (s.x3 != 112) return 1;\n";
@@ -957,6 +973,12 @@ int main(int argc, char** argv) try {
       {Kind::UnsignedIndex, "b worker", "ldr x0,[x3,w1,uxtw #3]", ~2ull, 0x100000001ull},
       {Kind::SignedIndex, direct_call, "ldr x0,[x3,w1,sxtw #3]", ~3ull, 0xffffffffu},
       {Kind::SignedIndex, "b worker", "ldr x0,[x3,w1,sxtw #3]", ~3ull, 0xffffffffu},
+      // Prepare X1 before the call. The worker consumes W1 but the fault exposes all of X1.
+      {.kind = Kind::SignedIndex,
+       .caller = "str x30,[sp,#-16]!\nadd x1,x1,#2\nbl worker\nldr x30,[sp],#16\nret",
+       .worker = "ldr x0,[x3,w1,sxtw #3]", .x0 = ~2ull, .x1 = 0x100000001ull, .computed_index = true},
+      {.kind = Kind::UnsignedIndex, .caller = "sub x1,x1,#1\nb worker",
+       .worker = "ldr x0,[x3,w1,uxtw #3]", .x0 = ~1ull, .x1 = 0x100000000ull, .computed_index = true},
       // Incoming X3 points at the other word, so omitting the copy changes the load.
       {Kind::CopiedAddress, "str x30,[sp,#-16]!\nmov x3,x2\nbl worker\nldr x30,[sp],#16\nret",
        "ldr x0,[x3]", ~1ull, 1, 112},
