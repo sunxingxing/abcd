@@ -453,6 +453,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           *error == ArrayInitializationError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
       literal_projection.resize(graph.ops.size());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        if (const auto cell = ArrayCellPostfix(graph, plan, {static_cast<std::uint32_t>(i)})) {
+          for (const auto part : {cell->load, cell->update, cell->store})
+            Require(plan.operations[part.value].kind == EvaluationKind::kCellUpdate, Error::kOwnership);
+        }
         literal_projection[i] = arrays->owners[i] ? arrays->owners[i] :
             (TemplateOwned(plan,{static_cast<std::uint32_t>(i)}) ? plan.templates->owners[i] : (EvaluationMemberOwners(plan).empty() ? std::nullopt : EvaluationMemberOwners(plan)[i]));
       }
@@ -768,7 +772,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           const auto cell = CellPostfixOwning(graph, plan, id);
           Require(!placement.consumer && cell && plan.operations[cell->load.value].kind == EvaluationKind::kCellUpdate &&
               plan.operations[cell->store.value].kind == EvaluationKind::kCellUpdate &&
-              plan.operations[cell->conversion.value].kind == EvaluationKind::kInline, Error::kOwnership);
+              (plan.operations[cell->conversion.value].kind == EvaluationKind::kInline ||
+               ArrayCellPostfix(graph, plan, cell->conversion)), Error::kOwnership);
         }
         visits[i] = EvaluationVisit::kDone;
         continue;

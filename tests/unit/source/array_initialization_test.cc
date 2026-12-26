@@ -939,7 +939,76 @@ void ArrayUpdateOwnership() {
     }
   }
 }
+// A source equivalent is [counter++, ...items] with a captured counter.
+// Load/convert/write is a single expression, while every other observation
+// of either old or new numeric value must remain visible.
+void CapturedArrayUpdates(std::uint32_t count) {
+  enum class Variant { kValid, kWrongCell, kExtraNew, kExtraOld, kInterveningCall };
+  for (const auto direction : {UnaryOperator::kIncrement, UnaryOperator::kDecrement})
+    for (const auto variant : {Variant::kValid, Variant::kWrongCell, Variant::kExtraNew,
+                               Variant::kExtraOld, Variant::kInterveningCall}) {
+      if (count > 1 && variant != Variant::kValid) continue;
+      Fixture f;
+      f.graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language()});
+      f.Add(ValueArrayAllocation{}, true, {});
+      f.graph.ops.back().normal = LanguageEffect::kAllocation;
+      const auto array = *f.graph.ops.back().result;
+      auto returned = array;
+      std::vector<OpId> conversions;
+      for (std::uint32_t index = 0; index < count; ++index) {
+        f.Add(ValueLexicalLoad{{{0}, {0}}}, true, {});
+        f.graph.ops.back().normal = LanguageEffect::kLexicalRead | LanguageEffect::kEnvironmentRead;
+        const auto read = *f.graph.ops.back().result;
+        f.Add(ValueGuard{abcd::abc::PoolIndex{0}}, false, {{OperandRole::kGuardValue, read}});
+        f.graph.ops.back().normal = LanguageEffect::kGuard;
+        conversions.push_back(OpId{static_cast<std::uint32_t>(f.graph.ops.size())});
+        f.Add(ValueUnary{UnaryOperator::kToNumeric}, true, {{OperandRole::kInput, read}});
+        f.graph.ops.back().normal = f.graph.ops.back().before_throw = LanguageEffect::kUserCode;
+        f.graph.ops.back().exceptional = ExceptionalCompletion::kMayThrow;
+        const auto old = *f.graph.ops.back().result;
+        f.Add(ValueUnary{direction}, true, {{OperandRole::kInput, old}});
+        const auto changed = *f.graph.ops.back().result;
+        if (variant == Variant::kInterveningCall) {
+          f.Add(ValueInvoke{InvokeReceiver::kUndefined, 0}, true, {{OperandRole::kCallee, ValueId{0}}});
+          f.graph.ops.back().normal = LanguageEffect::kUserCode;
+        }
+        f.Add(ValueLexicalStore{{{0}, {static_cast<std::uint16_t>(variant == Variant::kWrongCell)}}},
+            false, {{OperandRole::kStoredValue, changed}});
+        f.graph.ops.back().normal = LanguageEffect::kLexicalWrite | LanguageEffect::kEnvironmentRead;
+        f.Add(ValueIndexedWrite{index}, false, {{OperandRole::kBase, array}, {OperandRole::kStoredValue, old}});
+        f.graph.ops.back().normal = LanguageEffect::kHeapWrite;
+        if (variant == Variant::kExtraOld) returned = old;
+        if (variant == Variant::kExtraNew) returned = changed;
+      }
+      f.Add(ValueArraySpread{}, true, {{OperandRole::kDestination, array},
+          {OperandRole::kIndex, abcd::analysis::IntegerLiteral{static_cast<std::int32_t>(count)}},
+          {OperandRole::kSource, ValueId{0}}});
+      f.graph.ops.back().normal = LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
+      f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, returned}});
+      f.graph.blocks = {{{0}, static_cast<std::uint32_t>(f.graph.ops.size()), {0}, 0}};
+      Sample sample{std::move(f.graph)};
+      sample.constants.resize(sample.graph.ops.size());
+      const auto built = BuildEvaluationPlan(sample.graph, IncomingCells::kConditional, {}, {}, {}, {},
+          ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {kSourceContract, sample.Constants(), sample.names});
+      if (variant != Variant::kValid) {
+        Check(std::holds_alternative<EvaluationFailure>(built));
+        continue;
+      }
+      Check(std::holds_alternative<EvaluationPlan>(built));
+      auto plan = std::get<EvaluationPlan>(built);
+      for (const auto conversion : conversions) {
+        Check(AbsorbedCellPostfix(sample.graph, plan, conversion) &&
+            plan.operations[conversion.value].kind == EvaluationKind::kNestedLiteral);
+      }
+      const auto cell = AbsorbedCellPostfix(sample.graph, plan, conversions.back());
+      Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(sample.graph, plan)));
+      plan.operations[cell->store.value].kind = EvaluationKind::kRoot;
+      Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(sample.graph, plan)));
+    }
+}
+
 int main() {
+  for (const auto count : {1U, 200U, 201U, 400U, 800U}) CapturedArrayUpdates(count);
   ArrayUpdateOwnership();
   for(bool loop:{false,true})for(bool copy:{false,true})AllocationJoin(loop,copy);
   std::uint64_t previous_prefix_work = 0;

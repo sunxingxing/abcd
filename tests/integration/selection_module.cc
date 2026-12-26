@@ -406,6 +406,16 @@ std::uint64_t RunPhased(unsigned count, bool direct, bool print, Selection selec
   }
   ExpressionConstants resolved{constants, syntax.names.size(), syntax.texts.size()};
   resolved.number_type_text = TextId{1};
+  if (call_selection && count == 1 && prefix == CallPrefix::kNone) {
+    // Remove the control binding while retaining a verified graph plan.
+    // The test alone cannot supply the selected argument, whether its
+    // alternative is a constant or a property read.
+    const auto unbound = BuildPhasedExpressionForest(graph, evaluation, frame.parameters,
+        syntax.owner, resolved, {}, RecoveryMode::kCompleteOnly, syntax.names);
+    const auto* refusal = std::get_if<ExpressionFailure>(&unbound);
+    test::Check(refusal && refusal->kind == ExpressionError::kUnavailableValue);
+    test::Check(FunctionTreeFailure{FunctionTreeError::kExpression, *refusal}.RetrySelectionStatements());
+  }
   const auto built = BuildExceptionFunctionDraft(graph, context, evaluation, syntax, resolved);
   test::Check(std::holds_alternative<ExceptionFunctionDraft>(built));
   const auto& tree = std::get<ExceptionFunctionDraft>(built).tree;

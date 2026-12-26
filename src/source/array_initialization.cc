@@ -264,6 +264,12 @@ class Construction {
     }
     Require(selections == result.selection_order.size(), Error::kCorrespondence);
     Census(result);
+    // The conversion now owns the syntax. The read has already replayed
+    // its original event and guard and is absorbed by the native update.
+    for (const auto& cell : postfix_) if (cell) {
+      result.nested[cell->load.value].reset();
+      result.guards[cell->load.value].reset();
+    }
     if (supplied) {
       Require(supplied->revision == g_.revision && supplied->cfg_revision == g_.cfg_revision &&
           supplied->contract == contract_ && supplied->arrays == result.arrays &&
@@ -721,6 +727,32 @@ class Construction {
         throw Error::kOperand;
       }
     }
+    // A captured postfix conversion has two readers, but only the old
+    // number is a source operand. Its increment/decrement feeds the write
+    // to the same cell. Require an exact private wire for the new number.
+    std::vector<std::optional<UseId>> cell_writes;
+    if (evaluation_ && evaluation_->cells && evaluation_->flow == EvaluationFlow::kNormal) {
+      for (const auto id : std::span(pending).first(count)) {
+        const auto cell = CellPostfixAt(g_, *evaluation_, id);
+        if (!cell || plan.nested[cell->load.value] != g_.ops[id.value].first_use) continue;
+        if (cell_writes.empty()) {
+          cell_writes.resize(g_.ops.size());
+          postfix_.resize(g_.ops.size());
+        }
+        Require(!plan.nested[cell->update.value] && !plan.Mutation(cell->update) &&
+            !plan.owners[cell->update.value] && !cell_writes[cell->update.value], Error::kSharedOperand);
+        postfix_[id.value] = *cell;
+        cell_writes[cell->update.value] = g_.ops[cell->store.value].first_use;
+        // CellPostfixAt has proved a single block with only aliases,
+        // discharged guards or elided reads between the four events.
+        for (auto i = id.value + 1; i <= cell->store.value; ++i) {
+          if (g_.ops[i].life != ValueLife::kLive) continue;
+          if (evaluation_->operations[i].kind == EvaluationKind::kAlias) continue;
+          Require(!operand_arrays_[i], Error::kSharedOperand);
+          operand_arrays_[i] = operand_arrays_[id.value];
+        }
+      }
+    }
     // Original canonical use chains include catch/phi observations. Never
     // duplicate a getter/call or silently absorb storage seen by a handler.
     for (std::size_t u = 0; u < g_.uses.size(); ++u) {
@@ -728,11 +760,19 @@ class Construction {
       const auto* value = std::get_if<ValueId>(&use.operand); if (!value) continue;
       const auto canonical = Canonical(*value);
       const auto* origin = std::get_if<OpResult>(&g_.values[canonical.value].origin);
-      if (!origin || (!plan.nested[origin->op.value] && !plan.Mutation(origin->op))) continue;
+      if (!origin) continue;
+      const auto write = cell_writes.empty() ? std::nullopt : cell_writes[origin->op.value];
+      if (!write && !plan.nested[origin->op.value] && !plan.Mutation(origin->op)) continue;
       const auto* user = std::get_if<OpId>(&use.owner);
       if (user) {
         const auto& op = g_.ops[user->value]; if (op.life != ValueLife::kLive || Elided(*user)) continue;
         if (op.result && std::holds_alternative<ValueCopy>(op.operation) && Canonical(*op.result) == canonical) continue;
+        if (write) {
+          if (write->value == u) continue;
+          SharedOperand(EvaluationInputCheck::kArrayOperandUse, UseId{static_cast<std::uint32_t>(u)}, canonical);
+        }
+        if (!postfix_.empty() && postfix_[origin->op.value] &&
+            *user == postfix_[origin->op.value]->update && u == op.first_use.value) continue;
         if (plan.guards[origin->op.value] == *user) continue;
         if (const auto* mutation = plan.Mutation(*user)) {
           // Only the proven reference wires can be shared. All unrelated
@@ -845,6 +885,12 @@ class Construction {
       }
       if (const auto* commit = std::get_if<Commit>(&item)) {
         replay(commit->operation);
+        if (!postfix_.empty() && postfix_[commit->operation.value]) {
+          const auto& cell = *postfix_[commit->operation.value];
+          for (auto i = cell.conversion.value + 1; i <= cell.store.value; ++i) {
+            if (operand_arrays_[i]) replay(OpId{i});
+          }
+        }
         if (const auto* mutation = plan.Mutation(commit->operation);
             mutation && g_.ops[commit->operation.value].result == mutation->value) {
           // Postfix publishes the converted number, after the Set succeeds.
@@ -927,6 +973,7 @@ class Construction {
   using Visit = std::variant<Enter, Commit, UseId>;
   std::vector<Visit> stack_;
   std::vector<std::optional<OpId>> guard_reads_, operand_arrays_;
+  std::vector<std::optional<CellPostfix>> postfix_;
   std::vector<std::uint8_t> arrays_;
   std::vector<std::size_t> array_indices_;
   std::vector<std::optional<OpId>> cursor_owners_, finals_;
