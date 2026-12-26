@@ -1442,17 +1442,15 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (op.bits == 32 && (!access.sign || access.bits == 32))
       value = "u32(" + value + ")";
     if (!op.GeneralData()) return WriteVector(op.data_view, id, value);
-    if (plan.load_result) {
-      if (!plan.scalars.read_transform_bits) return "return " + value + ";";
-      return string(op.bits == 32 ? "const u32 " : "const u64 ") +
-             LocalName(function, site + 1) + " = " + value + ";";
-    }
-    if (!plan.scalars.bindings.empty() && plan.scalars.bindings[site].write_state) {
-      const auto& binding = plan.scalars.bindings[site];
-      const auto name = LocalName(function, binding.destination ? binding.destination : site + 1, slot);
-      const auto declaration = binding.local || binding.initialize
+    if (plan.load_result && !plan.scalars.read_transform_bits) return "return " + value + ";";
+    if (binding && (plan.load_result || binding->write_state)) {
+      const auto name = LocalName(function, binding->destination ? binding->destination : site + 1, slot);
+      const auto declaration = binding->local || binding->initialize
                                    ? (op.bits == 32 ? "const u32 " : "const u64 ") : "";
-      return declaration + name + " = " + value + ";\n  " + Reg(id, 64) + " = " + name + ";";
+      auto statement = declaration + name + " = " + value + ";";
+      if (binding->write_state && plan.load_result != id)
+        statement += "\n  " + Reg(id, 64) + " = " + name + ";";
+      return statement;
     }
     return Reg(id, 64) + " = " + value + ";";
   };
@@ -1899,10 +1897,17 @@ native::Result Render(const native::StructuredFunction& function) {
       auto value = Assignment(*graph[i].operation, function, i, inputs, &prefix, true);
       if (value.empty() || !prefix.text.empty()) return string{};
       const auto* binding = plan.scalars.bindings.empty() ? nullptr : &plan.scalars.bindings[i];
-      if (binding && !binding->inline_next &&
+      const bool mirror = transformed_read && binding && binding->write_state &&
+                          graph[i].operation->dst != plan.load_result;
+      if (binding && (!binding->inline_next || mirror) &&
           (binding->initialize || (transformed_read && binding->local))) {
-        declare_value(binding->destination ? binding->destination : i + 1, indent);
+        const auto name = binding->destination ? binding->destination : i + 1;
+        declare_value(name, indent);
         body += value + ";\n";
+        if (mirror) {
+          body.append(indent, ' ');
+          body += Reg(graph[i].operation->dst, 64) + " = " + LocalName(function, name) + ";\n";
+        }
       } else {
         prefix.text = std::move(value);
         prefix.definition = i + 1;
@@ -1911,8 +1916,8 @@ native::Result Render(const native::StructuredFunction& function) {
     return std::move(prefix.text);
   };
   if (transformed_read) {
-    // Materialize the load exactly once, including when later operations
-    // read it twice. Only the adapter commits the final register value.
+    // Publish visible scratch values only after the load succeeds. The
+    // adapter alone commits the returned register.
     const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
     body = "  " + MemoryStatement(*graph.front().operation, order, 0, nullptr, function, use, 0) + "\n";
     auto result = expression(1, graph.size() - 1, 2);
