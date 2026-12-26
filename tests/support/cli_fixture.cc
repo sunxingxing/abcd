@@ -1,0 +1,141 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "cli_fixture.h"
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+#include <random>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <sstream>
+#include <stdexcept>
+
+namespace cli_fixture {
+namespace fs = std::filesystem;
+
+Workspace::Workspace() : base_(fs::current_path()) {
+  root_ = base_ / ("cli-test-" + std::to_string(std::random_device{}()));
+  Require(fs::create_directory(root_), "temporary directory");
+  fs::current_path(root_);
+}
+
+Workspace::~Workspace() {
+  std::error_code error;
+  fs::current_path(base_, error);
+  if (!error) fs::remove_all(root_, error);
+  if (error) std::fprintf(stderr, "Cleanup failed for %s\n", root_.string().c_str());
+}
+
+#ifndef _WIN32
+bool Available(const char* tool) {
+  std::istringstream paths(std::getenv("PATH") ? std::getenv("PATH") : "");
+  for (string dir; std::getline(paths, dir, ':');) {
+    const auto file = fs::path(dir) / tool;
+    std::error_code error;
+    if (fs::is_regular_file(file, error) && access(file.c_str(), X_OK) == 0) return true;
+  }
+  return false;
+}
+
+#endif
+
+void Require(bool ok, const string& message) {
+  if (!ok) throw std::runtime_error(message);
+}
+
+string Read(const fs::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  Require(input.good(), path.string());
+  return {std::istreambuf_iterator<char>(input), {}};
+}
+
+namespace {
+int Execute(const std::vector<string>& args, const char* output) {
+  Require(!args.empty(), "empty command");
+#ifdef _WIN32
+  // Pass paths and options directly, without an intervening shell.
+  std::wstring command;
+  for (const auto& arg : args) {
+    if (!command.empty()) command += L' ';
+    command += L'"';
+    size_t slashes = 0;
+    for (auto c : fs::path(arg).wstring()) {
+      if (c == L'\\') {
+        ++slashes;
+        continue;
+      }
+      command.append(c == L'"' ? 2 * slashes + 1 : slashes, L'\\');
+      slashes = 0;
+      command += c;
+    }
+    command.append(2 * slashes, L'\\');
+    command += L'"';
+  }
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  if (output) {
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    startup.hStdOutput = CreateFileW(fs::path(output).c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                                     &security, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Require(startup.hStdOutput != INVALID_HANDLE_VALUE, "open stdout");
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+  }
+  PROCESS_INFORMATION process{};
+  const auto started = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE,
+                                       CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
+  if (output) CloseHandle(startup.hStdOutput);
+  Require(started, "cannot start " + args.front());
+  CloseHandle(process.hThread);
+  DWORD status = 0;
+  const bool done = WaitForSingleObject(process.hProcess, INFINITE) == WAIT_OBJECT_0 &&
+                    GetExitCodeProcess(process.hProcess, &status);
+  CloseHandle(process.hProcess);
+  Require(done, "cannot wait for " + args.front());
+  return static_cast<int>(status);
+#else
+  std::vector<char*> command;
+  for (const auto& arg : args) command.push_back(const_cast<char*>(arg.c_str()));
+  command.push_back(nullptr);
+  const auto child = fork();
+  Require(child >= 0, "fork failed");
+  if (!child) {
+    if (output && !std::freopen(output, "wb", stdout)) _exit(126);
+    execvp(command.front(), command.data());
+    _exit(errno == ENOENT ? 127 : 126);
+  }
+  int status;
+  while (waitpid(child, &status, 0) < 0)
+    if (errno != EINTR) throw std::runtime_error("waitpid failed");
+  Require(WIFEXITED(status), args.front() + " terminated by signal");
+  return WEXITSTATUS(status);
+#endif
+}
+}  // namespace
+
+Result Run(const std::vector<string>& args) {
+  return {Execute(args, "command.stdout"), Read("command.stdout")};
+}
+
+void RunTo(const std::vector<string>& args, const char* output, int expected) {
+  const int status = Execute(args, output);
+  Require(status == expected,
+          args.front() + " unexpected process status " + std::to_string(status));
+}
+
+string RunChecked(const std::vector<string>& args, int expected) {
+  RunTo(args, "command.stdout", expected);
+  return Read("command.stdout");
+}
+}  // namespace cli_fixture

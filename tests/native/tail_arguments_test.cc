@@ -1,7 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "fixture.h"
+#include "cli_fixture.h"
 
 #include <array>
 #include <cerrno>
@@ -23,9 +23,9 @@ namespace {
 namespace fs = std::filesystem;
 using std::string;
 
-using native_fixture::Read;
-using native_fixture::Require;
-using native_fixture::RunTo;
+using cli_fixture::Read;
+using cli_fixture::Require;
+using cli_fixture::RunTo;
 
 constexpr auto start = R"(
 .text
@@ -234,7 +234,7 @@ int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, C++ compiler and state header");
   for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
                            "qemu-aarch64"}) {
-    if (!native_fixture::Available(tool)) {
+    if (!cli_fixture::Available(tool)) {
       std::cerr << "Missing " << tool << '\n';
       return 77;
     }
@@ -316,7 +316,7 @@ int main(int argc, char** argv) try {
   const auto cli = fs::absolute(argv[1]);
   for (const auto& test : cases) {
     for (bool reverse : {false, true}) {
-      native_fixture::Workspace workspace;
+      cli_fixture::Workspace workspace;
       Compare(test, reverse, cli.c_str(), argv[2], state);
     }
   }
