@@ -867,14 +867,6 @@ def compare_integer_execution():
         # execute the final test, including the path that skips the add.
         ("mov x1,#4\n1: sub x1,x1,#1\ntbnz x1,#1,1b\ncbz x0,2f\nadd x0,x0,#1\n2: cbnz x1,1b",
          ("for (;;)", "continue;", "break;", "local1 != 0", "output1 = local1;"), ("goto ", "block_", "do {")),
-        # Physical order puts the body before the header. Both exits
-        # preserve the effects between the ordinary exit and the join.
-        ("mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\n2: cbnz x1,1b\nadds x0,x0,#9",
-         ("while ((s.x1 != 0))",), ("goto ", "block_", "break;")),
-        ("mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\ncbz x0,3f\n2: cbnz x1,1b\n3: adds x0,x0,#9",
-         ("while ((s.x1 != 0))", "break;", "s.x0 == 0"), ("goto ", "block_")),
-        ("mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\ncbz x0,3f\n2: cbnz x1,1b\nsub x0,x0,#5\n3: adds x0,x0,#9",
-         ("for (;;)", "break;", "s.x0 - 5ull", "continue;"), ("goto ", "block_")),
         ("mov x1,#3\n1: sub x1,x1,#1\ncbz x0,2f\nadd x0,x0,#1\n2: cbnz x1,1b",
          ("do {", "if ("), ("goto ",)),
         ("mov x1,#2\n1: cbz x1,4f\nmov x0,#2\n2: cbz x0,3f\nsub x0,x0,#1\nb 2b\n3: sub x1,x1,#1\nb 1b\n4: nop",
@@ -1078,10 +1070,6 @@ def compare_integer_execution():
         ("clz x0,x0\nsdiv x0,x0,x1\nsmulh x0,x1,x0",
          ("const u64 value1 = clz(input0);", "sdiv_wrap_zero(value1, input1)",
           "return signed_multiply_high(input1, value2);"), ()),
-        ("clz w0,w0\nadd x0,x0,x1\ncmp x0,x1\nrev x0,x0\nsub x0,x0,x1",
-         ("const u32 value1", "s.x0 = u64(value1) + s.x1;",
-          "const u64 value4 = byteswap(s.x0);", "s.x0 = value4 - s.x1;"),
-         ("scalar_", "value2", "value3")),
         ("cbz x1,1f\nclz w0,w1\nb 2f\n1: rev x0,x1\n2: umulh x0,x0,x1",
          ("unsigned_multiply_high(", "(u64 input1)"), ("input0",)),
     ])

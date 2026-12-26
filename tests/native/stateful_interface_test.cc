@@ -121,6 +121,32 @@ constexpr Example examples[] = {
 2:
   ret
 )", false},
+    {"outer_exit", R"(
+  ands x1,x1,#3
+1:
+  cbz x1,4f
+  adds x0,x1,#1
+2:
+  cbz x0,3f
+  cbnz x2,4f
+  subs x0,x0,#1
+  b 2b
+3:
+  subs x1,x1,#1
+  adds x0,x0,#5
+  b 1b
+4:
+  adds x0,x1,x2
+  ret
+)", false},
+    {"two_returns", R"(
+  cbz x2,1f
+  ldr w0,[x0]
+  ret
+1:
+  ldr x0,[x0,#8]
+  ret
+)", true},
     {"before_store", R"(
   mov x8,x0
   ldr x9,[x8]
@@ -163,6 +189,19 @@ void CheckInterface(const string& symbol, const artifact::Source& source) {
   if (symbol == "loop_value") {
     Require(entry.result_bits == 64 && entry.wide_inputs == 7 && source.stateful_references == 5 &&
                 !source.adapter_commits_result, symbol + ": loop feedback not preserved\n" + source.text);
+    return;
+  }
+  if (symbol == "outer_exit") {
+    Require(entry.result_bits == 64 && entry.wide_inputs == 6 &&
+                source.text.find("[&] {") < source.text.find("if ((input2") &&
+                source.text.find("if ((input2") != string::npos,
+            symbol + ": missing parameter for nested control flow\n" + source.text);
+    return;
+  }
+  if (symbol == "two_returns") {
+    Require(!source.adapter_commits_result && entry.result_bits == 64 &&
+                source.text.find("return result;") == string::npos,
+            symbol + ": cannot defer one arm of a two-return function\n" + source.text);
     return;
   }
   if (symbol == "before_store") {

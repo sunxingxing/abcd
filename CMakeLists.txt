@@ -622,7 +622,7 @@ if(ABCD_BUILD_TOOLS)
     add_dependencies(abc_structure wsl_es2abc)
   endif()
   if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
-    foreach(suite tail_arguments frontend_dispatch system_registers sve_length)
+    foreach(suite tail_arguments frontend_dispatch system_registers sve_length stateful_integer)
       add_executable(native_${suite}_test tests/native/${suite}_test.cc)
       target_link_libraries(native_${suite}_test PRIVATE cli_test_fixture abcd_json)
       add_dependencies(native_${suite}_test abc_structure)
@@ -632,12 +632,22 @@ if(ABCD_BUILD_TOOLS)
     add_test(NAME native_tail_arguments_test COMMAND native_tail_arguments_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)
+    add_executable(native_call_layout_test
+      tests/native/call_layout/driver.cc tests/native/call_layout/programs.cc
+      tests/native/call_layout/checks.cc tests/native/call_layout/trace.cc)
+    target_link_libraries(native_call_layout_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(native_call_layout_test abc_structure)
+    add_test(NAME native_call_layout_test COMMAND native_call_layout_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)
     add_test(NAME native_system_registers_test COMMAND native_system_registers_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_sve_length_test COMMAND native_sve_length_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    add_test(NAME native_stateful_integer_test COMMAND native_stateful_integer_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     set_tests_properties(native_tail_arguments_test native_frontend_dispatch_test native_system_registers_test
-      native_sve_length_test
+      native_sve_length_test native_call_layout_test native_stateful_integer_test
       PROPERTIES SKIP_RETURN_CODE 77)
     add_library(native_execution_fixture STATIC
       tests/native/quality/guest.cc tests/native/quality/host.cc)

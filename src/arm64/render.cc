@@ -2239,8 +2239,8 @@ native::Result Render(const native::StructuredFunction& function) {
         i = part.first;
         end = part.end;
       } else if (part.kind == native::LayoutRange::Kind::kBeginScope) {
-        emit(plan.addresses.Registers() || scalar.result_bits ||
-                     !plan.scalars.bindings.empty()
+        emit(plan.addresses.Registers() || plan.index_inputs || scalar.result_bits ||
+                     stateful.result_bits || !plan.frame.slots.empty() || !plan.scalars.bindings.empty()
                  ? "  [&] {\n"
                  : "  [&s] {\n");
         enter_scope();

@@ -1,0 +1,239 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "cli_fixture.h"
+
+namespace {
+namespace fs = std::filesystem;
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
+using Json = nlohmann::json;
+using std::string;
+using std::to_string;
+
+struct Probe {
+  string body;
+  std::vector<string> required, excluded;
+};
+
+// The body precedes the loop header in physical order. In the third
+// layout, only the ordinary exit executes the subtraction before the join.
+const std::array<Probe, 4> probes{{
+    {"mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\n2: cbnz x1,1b\nadds x0,x0,#9",
+     {"while ((value1 != 0))", "value1 = value1 - 1ull;", "s.x1 = value1;", "u64& inout0"},
+     {"goto ", "block_", "break;"}},
+    {"mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\ncbz x0,3f\n2: cbnz x1,1b\n3: adds x0,x0,#9",
+     {"while ((value1 != 0))", "s.x1 = value1;", "break;", "inout0 == 0"}, {"goto ", "block_"}},
+    {"mov x1,#4\nb 2f\n1: add x0,x0,#1\nsub x1,x1,#1\ncbz x0,3f\n2: cbnz x1,1b\n"
+     "sub x0,x0,#5\n3: adds x0,x0,#9",
+     {"for (;;)", "break;", "inout0 - 5ull", "continue;"}, {"goto ", "block_"}},
+    {"clz w0,w0\nadd x0,x0,x1\ncmp x0,x1\nrev x0,x0\nsub x0,x0,x1",
+     {"const u32 value1", "s.x0 = u64(value1) + input1;", "const u64 value4 = byteswap(s.x0);",
+      "result = value4 - input1;", "return result;"},
+     {"scalar_", "value2", "value3"}},
+}};
+
+struct Input {
+  std::uint64_t x0, x1;
+};
+constexpr Input inputs[]{
+    {0x8000000000000000ull, 0xffffffffffffffffull}, {0x80000000, 0xffffffff},
+    {0x7fffffff, 1}, {0x7fffffffffffffff, 1}, {0xffffffffffffffffull, 0},
+    {0x8000000000000000ull, 1}, {0x80000000, 1}, {0, 0}, {1, 0xffffffffffffffffull},
+    {0x7fffffff, 0x80000000}, {0x8000000000000000ull, 0x7fffffffffffffff},
+    {0, 0x7fffffff}, {1, 0x8000000000000000ull}, {0x0123456789abcdef, 0xfedcba9876543210ull},
+    // Hold each low word fixed while varying the upper halves independently.
+    {0xffffffff, 33}, {0xffffffff, 0xfedcba9800000021ull},
+    {0x81234567ffffffffull, 33}, {0x81234567ffffffffull, 0xfedcba9800000021ull},
+};
+constexpr auto trials = std::size(inputs) * 16;
+constexpr auto record_bytes = 3 * sizeof(std::uint64_t);
+constexpr auto snapshot_bytes = 16 + record_bytes * trials * probes.size();
+
+void Assemble(const string& name, bool big) {
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-Wa,-march=armv8.8-a+cssc+memtag", "-c", name + ".S", "-o", name + ".o"});
+}
+
+void BuildGuest(bool big) {
+  std::ofstream functions("integer.S"), driver("driver.S");
+  driver << ".text\n.global _start\n_start:\nadr x20,results\nmov x23,sp\nstp x23,xzr,[x20],#16\n";
+  for (std::size_t i = 0; i < probes.size(); ++i) {
+    const auto name = "probe" + to_string(i);
+    functions << ".text\n.global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
+              << probes[i].body << "\nret\n.size " << name << ",.-" << name << '\n';
+    driver << "adr x21,inputs\nmov x22,#" << trials << "\n1:\n"
+           << "ldp x0,x1,[x21],#16\nldr x2,[x21],#8\nmsr nzcv,x2\nbl " << name << '\n'
+           << "mrs x2,nzcv\ncmp sp,x23\nb.ne bad_stack\nstp x0,x1,[x20],#16\n"
+              "str x2,[x20],#8\nsubs x22,x22,#1\nb.ne 1b\n";
+  }
+  driver << "mov x0,#1\nadr x1,results\nldr x2,=" << snapshot_bytes << '\n'
+         << "mov x8,#64\nsvc #0\nmov x0,#0\nmov x8,#93\nsvc #0\n"
+            "bad_stack:\nmov x0,#1\nmov x8,#93\nsvc #0\n.ltorg\n.balign 8\ninputs:\n";
+  for (auto [a, b] : inputs)
+    for (unsigned flags = 0; flags < 16; ++flags)
+      driver << ".quad " << a << ',' << b << ',' << (flags << 28) << '\n';
+  driver << ".bss\n.balign 8\nresults:\n.skip " << snapshot_bytes << '\n';
+  functions.close();
+  driver.close();
+  Require(functions.good() && driver.good(), "writing integer assembly");
+  Assemble("integer", big);
+  Assemble("driver", big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-o", "guest",
+              "driver.o", "integer.o"});
+}
+
+struct Exported {
+  string program;
+  Json interfaces = Json::array();
+  bool operator==(const Exported&) const = default;
+};
+
+Exported Export(const string& cli, const string& directory, bool profile) {
+  std::vector<string> command{cli, "d", "--json", "integer.o", "-o", directory, "--require-complete"};
+  if (profile)
+    command.insert(command.end(), {"--target-profile", "arm64+flagm2+cssc+crc+hbc+mte"});
+  const auto report = Json::parse(RunChecked(command));
+  const auto rows = Json::parse(cli_fixture::Read(fs::path(directory) / "manifest.json")).at("entries");
+  Require(report.at("written") == probes.size() && rows.size() == probes.size(), report.dump());
+  Exported result;
+  for (std::size_t i = 0; i < probes.size(); ++i) {
+    const auto& row = rows.at(i);
+    const auto symbol = "probe" + to_string(i);
+    Require(row.at("symbol") == symbol && row.at("id") == "function_" + to_string(i) &&
+                row.contains("source") && !row.contains("refused") && !row.contains("scalar_projection"),
+            row.dump());
+    const auto source = cli_fixture::Read(fs::path(directory) / row.at("source").get<string>());
+    for (const auto& token : probes[i].required)
+      Require(source.find(token) != string::npos, symbol + " missing " + token + "\n" + source);
+    for (const auto& token : probes[i].excluded)
+      Require(source.find(token) == string::npos, symbol + " unexpected " + token + "\n" + source);
+    result.interfaces.push_back(row.at("stateful_interface"));
+    result.program += source + '\n';
+  }
+  return result;
+}
+
+void BuildHost(const string& compiler, const string& program) {
+  std::ofstream host("integer.cc");
+  host << R"cpp(
+#include <bit>
+#include <cstdio>
+#include <cstdlib>
+using u32 = unsigned;
+using u64 = unsigned long long;
+struct RegisterState { u64 x0, x1; bool n, z, c, v; u64 sp; };
+u32 clz(u32 x) { return std::countl_zero(x); }
+u64 byteswap(u64 x) {
+  u64 result = 0;
+  for (unsigned i = 0; i < 8; ++i, x >>= 8) result = (result << 8) | (x & 255);
+  return result;
+}
+void add_flags(RegisterState& s, u64 a, u64 b) {
+  const auto sum = a + b;
+  s.n = sum >> 63;
+  s.z = sum == 0;
+  s.c = sum < a;
+  s.v = (~(a ^ b) & (a ^ sum)) >> 63;
+}
+void sub_flags(RegisterState& s, u64 a, u64 b) {
+  const auto difference = a - b;
+  s.n = difference >> 63;
+  s.z = difference == 0;
+  s.c = a >= b;
+  s.v = ((a ^ b) & (a ^ difference)) >> 63;
+}
+)cpp" << program << "void (*cases[])(RegisterState&) = {";
+  for (std::size_t i = 0; i < probes.size(); ++i) host << "function_" << i << ',';
+  host << "};\nconstexpr u64 data[][2] = {";
+  for (auto [a, b] : inputs) host << '{' << a << "ull," << b << "ull},";
+  host << R"cpp(};
+int main(int argc, char** argv) {
+  if (argc != 2) return 1;
+  const auto sp = std::strtoull(argv[1], nullptr, 10);
+  for (auto run : cases) for (auto [a, b] : data) for (unsigned f = 0; f < 16; ++f) {
+    RegisterState s{a, b, bool(f & 8), bool(f & 4), bool(f & 2), bool(f & 1), sp};
+    run(s);
+    if (s.sp != sp) return 2;
+    const u64 flags = (u64(s.n) << 31) | (u64(s.z) << 30) | (u64(s.c) << 29) | (u64(s.v) << 28);
+    const u64 row[]{s.x0, s.x1, flags};
+    if (std::fwrite(row, sizeof(u64), 3, stdout) != 3) return 3;
+  }
+}
+)cpp";
+  host.close();
+  Require(host.good(), "writing integer host");
+  RunChecked({"ccache", compiler, "-std=c++20", "-O2", "-c", "integer.cc", "-o", "integer-host.o"});
+  RunChecked({compiler, "integer-host.o", "-o", "integer-host"});
+}
+
+void Compare(bool big, const string& cpu) {
+  const string emulator = big ? "qemu-aarch64_be" : "qemu-aarch64";
+  const auto context = emulator + " " + cpu;
+  auto guest = RunChecked({emulator, "-cpu", cpu, "guest"});
+  Require(guest.size() == snapshot_bytes, context + " snapshot size");
+  if (big != (std::endian::native == std::endian::big))
+    for (std::size_t pos = 0; pos < guest.size(); pos += 8)
+      std::reverse(guest.begin() + pos, guest.begin() + pos + 8);
+  std::uint64_t header[2];
+  std::memcpy(header, guest.data(), sizeof(header));
+  Require(header[0] && header[0] % 16 == 0 && !header[1], context + " entry SP");
+  const auto host = RunChecked({"./integer-host", to_string(header[0])});
+  Require(host.size() + sizeof(header) == guest.size(), context + " host size");
+  const auto diff = std::mismatch(host.begin(), host.end(), guest.begin() + sizeof(header));
+  if (diff.first != host.end()) {
+    const auto row = (diff.first - host.begin()) / record_bytes;
+    throw std::runtime_error(context + " probe" + to_string(row / trials) + " input " +
+                             to_string(row % trials / 16) + " NZCV " + to_string(row % 16));
+  }
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Require(argc == 3, "usage: stateful_integer_test cli host_cxx");
+  for (auto tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
+                    "qemu-aarch64", "qemu-aarch64_be"})
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  const auto cli = fs::absolute(argv[1]).string();
+  const fs::path host(argv[2]);
+  const auto compiler = host.has_parent_path() ? fs::absolute(host).string() : host.string();
+  cli_fixture::Workspace workspace;
+  Exported reference;
+  for (bool big : {false, true}) {
+    BuildGuest(big);
+    const string order = big ? "be" : "le";
+    const auto baseline = Export(cli, order + "-base", false);
+    const auto enabled = Export(cli, order + "-profile", true);
+    Require(baseline == enabled, order + " profile changed integer interface or source");
+    if (big)
+      Require(enabled == reference, "data order changed integer interface or source");
+    else {
+      reference = enabled;
+      BuildHost(compiler, reference.program);
+    }
+    for (auto cpu : {"cortex-a53", "max"}) Compare(big, cpu);
+  }
+  std::cout << "Stateful integer differential: " << probes.size() * trials * 4 << " comparisons\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

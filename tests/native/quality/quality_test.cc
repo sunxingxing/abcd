@@ -301,7 +301,7 @@ int Main(int argc, char** argv) {
           total.at("metrics").at("matching_trials").at("matched") == 960,
           "incomplete corpus or behavior differs, inspect the quality report");
   for (const auto& row : report.at("functions")) {
-    for (const auto* key : {"field_accesses", "indexed_accesses", "address_directions"}) {
+    for (const auto* key : {"abi_signature", "field_accesses", "indexed_accesses", "address_directions"}) {
       const auto& score = row.at("metrics").at(key);
       Require(score.at("matched") == score.at("total"),
               row.at("symbol").get<string>() + " lost " + key + " at " +
