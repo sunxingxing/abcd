@@ -566,9 +566,11 @@ availability gate; no getInstance admission was added.
 
 ### Recompilation evidence
 
-`class_self_ports_roundtrip.py` reuses grouping_bytecode.py's compiler identity,
-invocation and exact disassembly reader (no register/branch/handler normalization).
-Four published fixture exports are recompiled at default and O0. SDK identifier
+`class_self_ports_roundtrip_test.cc` records the compiler identity and compares
+exact disassembly without normalizing registers, branches or handlers. It checks
+11 fixtures at both input levels in default, O0 and O1 modes.
+
+The original four published fixture exports were recompiled at default and O0. SDK identifier
 export aliases are unquoted on both sides; source binding/export identities are
 unchanged. Compiler SHA-256 is
 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`;

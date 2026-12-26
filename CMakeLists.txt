@@ -2021,13 +2021,17 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization"
         "${CMAKE_CURRENT_BINARY_DIR}/class-self-consumption"
         "${ABCD_SDK_COMPILER}")
-
-      add_test(NAME class_self_ports_roundtrip_source_test COMMAND ${Python3_EXECUTABLE}
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_self_ports_roundtrip.py"
-        $<TARGET_FILE:abc_structure> $<TARGET_FILE:class_self_initialization_test>
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization"
-        "${CMAKE_CURRENT_BINARY_DIR}/class-self-ports-roundtrip")
     endif()
+  endif()
+  if(ABCD_BUILD_TOOLS)
+    add_executable(class_self_ports_roundtrip_test tests/integration/class_self_ports_roundtrip_test.cc)
+    target_link_libraries(class_self_ports_roundtrip_test PRIVATE isa_event_correspondence)
+    add_dependencies(class_self_ports_roundtrip_test abc_structure class_self_initialization_test)
+    add_test(NAME class_self_ports_roundtrip_source_test COMMAND class_self_ports_roundtrip_test
+      $<TARGET_FILE:abc_structure> $<TARGET_FILE:class_self_initialization_test>
+      "${class_self_inputs}" "${CMAKE_CURRENT_BINARY_DIR}/class-self-ports-roundtrip"
+      "${script_compiler}" "${script_disassembler}")
+    set_tests_properties(class_self_ports_roundtrip_source_test PROPERTIES SKIP_RETURN_CODE 77)
   endif()
   if(EXISTS "${ABCD_ES2ABC}" OR TARGET wsl_es2abc)
     add_executable(class_self_initialization_scale_test tests/integration/class_self_initialization_scale_test.cc)

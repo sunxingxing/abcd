@@ -33,6 +33,7 @@ struct Result {
 Result Run(const std::vector<string>& args);
 // Capture both streams from the child without redirecting the test process.
 Result RunCombined(const std::vector<string>& args);
+Result RunCombined(const std::vector<string>& args, std::chrono::milliseconds timeout);
 string Read(const std::filesystem::path& path);
 void RunTo(const std::vector<string>& args, const char* output = nullptr, int expected = 0);
 string RunChecked(const std::vector<string>& args, int expected = 0);
