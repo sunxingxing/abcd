@@ -2317,10 +2317,15 @@ if(BUILD_TESTING)
   target_include_directories(comparison_call_test PRIVATE tests/support)
   target_link_libraries(comparison_call_test PRIVATE abcd_source)
   add_test(NAME comparison_call_test COMMAND comparison_call_test)
-  add_test(NAME source_contract_cli_test COMMAND ${CMAKE_COMMAND}
-    -DABCD_SEMANTIC=$<TARGET_FILE:abc_semantic> -DABCD_STRUCTURE=$<TARGET_FILE:abc_structure>
-    -DABCD_PYTHON=${Python3_EXECUTABLE}
-    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/source_contract_cli.cmake)
+  if(ABCD_BUILD_TOOLS)
+    add_executable(source_contract_cli_test tests/integration/source_contract_cli_test.cc)
+    target_link_libraries(source_contract_cli_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(source_contract_cli_test abc_structure abc_semantic abc_scan abc_capability abc_index abc_modules)
+    add_test(NAME source_contract_cli_test COMMAND source_contract_cli_test
+      $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/object_methods/methods-O0.abc"
+      $<TARGET_FILE:abc_scan> $<TARGET_FILE:abc_capability> $<TARGET_FILE:abc_index> $<TARGET_FILE:abc_modules>)
+  endif()
   add_executable(numeric_conversion_test tests/integration/numeric_conversion.cc)
   target_include_directories(numeric_conversion_test PRIVATE tests/support)
   target_link_libraries(numeric_conversion_test PRIVATE abcd_source)

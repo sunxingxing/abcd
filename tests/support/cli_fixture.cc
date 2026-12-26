@@ -63,7 +63,7 @@ string Read(const fs::path& path) {
 
 namespace {
 int Execute(const std::vector<string>& args, const char* output, bool combine = false,
-            std::chrono::milliseconds timeout = {}) {
+            std::chrono::milliseconds timeout = {}, const char* error_output = nullptr) {
   Require(!args.empty(), "empty command");
 #ifdef _WIN32
   // Pass paths and options directly, without an intervening shell.
@@ -92,12 +92,21 @@ int Execute(const std::vector<string>& args, const char* output, bool combine = 
                                      &security, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     Require(startup.hStdOutput != INVALID_HANDLE_VALUE, "open stdout");
     startup.hStdError = combine ? startup.hStdOutput : GetStdHandle(STD_ERROR_HANDLE);
+    if (error_output) {
+      startup.hStdError = CreateFileW(fs::path(error_output).c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                                     &security, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (startup.hStdError == INVALID_HANDLE_VALUE) {
+        CloseHandle(startup.hStdOutput);
+        throw std::runtime_error("open stderr");
+      }
+    }
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     startup.dwFlags = STARTF_USESTDHANDLES;
   }
   PROCESS_INFORMATION process{};
   const auto started = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE,
                                        CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
+  if (error_output) CloseHandle(startup.hStdError);
   if (output) CloseHandle(startup.hStdOutput);
   Require(started, "cannot start " + args.front());
   CloseHandle(process.hThread);
@@ -122,6 +131,7 @@ int Execute(const std::vector<string>& args, const char* output, bool combine = 
   Require(child >= 0, "fork failed");
   if (!child) {
     if (output && !std::freopen(output, "wb", stdout)) _exit(126);
+    if (error_output && !std::freopen(error_output, "wb", stderr)) _exit(126);
     if (combine && dup2(STDOUT_FILENO, STDERR_FILENO) < 0) _exit(126);
     execvp(command.front(), command.data());
     _exit(errno == ENOENT ? 127 : 126);
@@ -149,6 +159,11 @@ int Execute(const std::vector<string>& args, const char* output, bool combine = 
 #endif
 }
 }  // namespace
+
+SeparateResult RunSeparate(const std::vector<string>& args) {
+  const auto status = Execute(args, "command.stdout", false, {}, "command.stderr");
+  return {status, Read("command.stdout"), Read("command.stderr")};
+}
 
 Result RunCombined(const std::vector<string>& args) {
   return {Execute(args, "command.stdout", true), Read("command.stdout")};
