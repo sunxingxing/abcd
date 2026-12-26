@@ -395,13 +395,15 @@ std::span<const LocalArgument> ScalarPlan::OutputsAt(std::size_t site) const {
 // Follow the selected structured order, including reordered blocks. A
 // private SSA name can be initialized at its definition only if no other
 // definition shares the name and all uses occur while it is in scope.
-void PlanLocalDeclarations(ControlLayout& layout) {
+void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph,
+                           const RegisterRoles& roles) {
   auto& bindings = layout.scalars.bindings;
   if (bindings.empty()) return;
   layout.local_declarations.clear();
   bool candidates = layout.scalars.output_names != 0;
   for (auto& binding : bindings) {
     binding.initialize = false;
+    if (binding.destination) binding.inline_next = false;
     candidates |= binding.destination != 0;
   }
   if (!candidates || (!layout.points.empty() && bindings.size() != layout.points.size())) return;
@@ -416,6 +418,7 @@ void PlanLocalDeclarations(ControlLayout& layout) {
   struct Placement {
     std::uint32_t scope = UINT32_MAX;
     bool initialize = false;
+    bool used = false, adjacent = false;
   };
   std::byte buffer[1024];
   std::pmr::monotonic_buffer_resource memory(buffer, sizeof(buffer));
@@ -438,12 +441,20 @@ void PlanLocalDeclarations(ControlLayout& layout) {
     current = scopes[current].parent;
     return true;
   };
-  auto reference = [&](std::uint32_t name, bool definition = false) {
+  const bool chain = layout.scalars.BodyInterface().result_bits &&
+                     graph.size() == bindings.size() && roles.Valid();
+  auto reference = [&](std::uint32_t name, bool definition = false, bool adjacent = false) {
     if (!name) return;
     auto& placement = names[name - 1];
     if (placement.scope == UINT32_MAX) {
-      placement = {current, definition};
+      placement = {current, definition, !definition, false};
       return;
+    }
+    // Every reference counts, including calls, predicates and old
+    // destinations. A second read permanently rules out substitution.
+    if (!definition) {
+      placement.adjacent = !placement.used && adjacent;
+      placement.used = true;
     }
     // At each successive use the closest still-open ancestor of the old
     // placement is the common scope. Compress only closed parent links.
@@ -455,9 +466,9 @@ void PlanLocalDeclarations(ControlLayout& layout) {
       scope = parent;
     }
   };
-  auto operands = [&](const ScalarBinding& binding) {
-    reference(binding.left);
-    reference(binding.right);
+  auto operands = [&](const ScalarBinding& binding, std::size_t previous = 0) {
+    reference(binding.left, false, binding.left == previous);
+    reference(binding.right, false, binding.right == previous);
     reference(binding.accumulator);
   };
   auto visit = [&](std::size_t first, std::size_t end) {
@@ -476,7 +487,11 @@ void PlanLocalDeclarations(ControlLayout& layout) {
         enter(true);
       // The trailing predicate of do/while is outside its body.
       if (point.transfer == Transfer::kRepeat && !leave()) return false;
-      operands(bindings[i]);
+      const bool contiguous = chain && i > first && !graph[i].leader && !point.closes &&
+                              point.loop == LoopKind::kNone && point.transfer == Transfer::kOriginal &&
+                              (layout.points.empty() ||
+                               layout.points[i - 1].transfer == Transfer::kOriginal);
+      operands(bindings[i], contiguous ? i : 0);
       while (argument != arguments.end() && argument->site == i)
         reference((argument++)->definition);
       reference(bindings[i].destination, true);
@@ -538,6 +553,9 @@ void PlanLocalDeclarations(ControlLayout& layout) {
     if (i < bindings.size() && bindings[i].destination != i + 1) continue;
     if (i < bindings.size() && placement.initialize) {
       bindings[i].initialize = true;
+      if (placement.adjacent && graph[i].operation && graph[i + 1].operation)
+        bindings[i].inline_next = ScalarBinding::CanChain(
+            *graph[i].operation, *graph[i + 1].operation, roles, bindings[i + 1].inline_next);
       continue;
     }
     const auto owner = scopes[placement.scope].lifetime;

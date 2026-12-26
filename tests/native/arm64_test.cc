@@ -3082,6 +3082,70 @@ void TestScalarCallArguments() {
   CHECK(analyze().call_arguments.empty());  // Duplicate summaries cannot justify replacement.
 }
 
+void TestJoinedScalarInlining() {
+  native::Flow flow;
+  flow.leaders = 4;
+  flow.graph.resize(7);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kZero, 32, 0, 1);
+  p[0].target = 4;
+  p[1].leader = 1;
+  auto& add = p[1].operation.emplace(Op::kAdd, 64, 0, 2, 3);
+  auto& sub = p[2].operation.emplace(Op::kSub, 64, 0, 0, 4);
+  p[3].operation.emplace(Op::kBranch, 64);
+  p[3].target = 5;
+  p[4].leader = 2;
+  p[4].operation.emplace(Op::kAdd, 64, 0, 5, 6);
+  p[5].leader = 3;
+  p[5].operation.emplace(Op::kSub, 64, 0, 0, 7);
+  p[6].operation.emplace(Op::kReturn, 64);
+
+  auto check = [&](bool adjacent) {
+    native::ControlLayout layout;
+    layout.points.resize(p.size());
+    layout.points[0].transfer = native::Transfer::kGuard;
+    layout.points[3].transfer = native::Transfer::kElse;
+    layout.points[5].closes = 1;
+    layout.scalars = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+    CHECK(layout.scalars.BodyInterface().result_bits == 64);
+    native::PlanLocalDeclarations(layout, flow.graph, arm64::kRegisters);
+    const auto& b = layout.scalars.bindings;
+    CHECK(b.size() == p.size() && b[1].destination == 2 && b[2].left == 2);
+    CHECK(b[2].right == (sub.right == 0 ? 2u : 0u));
+    CHECK(b[1].inline_next == adjacent);
+    // The other ADD is adjacent to the joined SUB but shares a Phi name.
+    CHECK(b[4].destination && b[2].destination == b[4].destination);
+    CHECK(b[5].left == b[4].destination && !b[4].inline_next && !b[2].inline_next);
+    if (!adjacent) return;
+
+    // A second consumer, even outside the binary operands, invalidates
+    // substitution. Removing it and replanning must restore the decision.
+    layout.scalars.call_arguments.push_back({3, 0, 2});
+    native::PlanLocalDeclarations(layout, flow.graph, arm64::kRegisters);
+    CHECK(!b[1].inline_next);
+    layout.scalars.call_arguments.clear();
+    native::PlanLocalDeclarations(layout, flow.graph, arm64::kRegisters);
+    CHECK(b[1].inline_next);
+    layout.points[5].label = true;
+    native::PlanLocalDeclarations(layout, flow.graph, arm64::kRegisters);
+    CHECK(!b[1].inline_next && !b[1].initialize);
+  };
+  check(true);
+  sub.right = 0;
+  check(false);
+  sub.right = 4;
+  add.bits = 32;
+  check(false);
+  add.bits = 64;
+
+  // Split the fallthrough arm without changing its operands or lexical scope.
+  flow.leaders = 5;
+  p[2].leader = 2;
+  p[4].leader = 3;
+  p[5].leader = 4;
+  check(false);
+}
+
 void TestLocalDeclarations() {
   using native::Transfer;
   using Kind = native::LayoutRange::Kind;
@@ -5897,6 +5961,7 @@ int main(int argc, char** argv) {
   TestScalarTailContract();
   TestScalarCallArguments();
   TestJoinedBindings();
+  TestJoinedScalarInlining();
   TestLocalDeclarations();
   TestPermutationShape();
   TestDataRanges();

@@ -75,6 +75,8 @@ struct ScalarBinding {
   bool initialize : 1 = false;
   // A private definition consumed once by the following binary expression.
   bool inline_next : 1 = false;
+  static bool CanChain(const Operation& producer, const Operation& consumer,
+                       const RegisterRoles& roles, bool continues);
   // A call's instruction width does not describe its ABI result.
   std::uint8_t call_result_bits = 0;
   // For eligible binary links only. Keep mixed bitwise expressions explicit
@@ -185,7 +187,8 @@ struct ControlLayout {
   // Borrowed from the sealed register facts until rendering completes.
   std::span<const AddressUse> address_uses{};
 };
-void PlanLocalDeclarations(ControlLayout& layout);
+void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph = {},
+                           const RegisterRoles& roles = {});
 void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
                        bool derived);
 // A protected call owns an exceptional edge, not another normal successor.

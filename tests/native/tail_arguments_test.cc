@@ -302,6 +302,15 @@ int main(int argc, char** argv) try {
        "return input0 * input1 * input1 * input1 + input1;"},
       {Kind::Expression, prepare, "eor x0,x0,x1\neor x0,x0,#1\neor x0,x0,#2", 43, 4, 0,
        "return input0 ^ input1 ^ 1ull ^ 2ull;"},
+      // With X1 set to four, CBZ executes the update and CBNZ preserves the incoming X0.
+      {Kind::Expression, prepare, "cbz x1,1f\nadd x0,x0,x1\nsub x0,x0,#3\n1:", 45, 4, 0,
+       "result = result + input1 - 3ull;"},
+      {Kind::Expression, prepare, "cbnz x1,1f\nadd x0,x0,x1\nsub x0,x0,#3\n1:", 44, 4, 0,
+       "result = result + input1 - 3ull;"},
+      {Kind::Expression, prepare, "cbz x1,1f\nadd x0,x0,x1\nmul x0,x0,x1\n1:", 192, 4, 0,
+       "result = (result + input1) * input1;"},
+      {Kind::Expression, prepare, "cbnz x1,1f\nadd x0,x0,x1\nmul x0,x0,x1\n1:", 44, 4, 0,
+       "result = (result + input1) * input1;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);

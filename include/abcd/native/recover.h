@@ -375,7 +375,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       // publish a scalar interface. Always seal on the execution graph.
       layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar,
                                        layout.scalar_calls);
-      PlanLocalDeclarations(layout);
+      PlanLocalDeclarations(layout, flow.graph, target.roles);
     }
   }
   std::size_t instructions = flow.instructions;
