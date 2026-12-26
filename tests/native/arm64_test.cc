@@ -1229,6 +1229,12 @@ void TestScalarBindings() {
   }
 }
 
+unsigned ExpectedInputBucket(unsigned bits) {
+  for (unsigned width : {1u, 8u, 16u, 32u})
+    if (bits <= width) return width;
+  return 64;
+}
+
 void TestPackedInputs() {
   using Exact = native::detail::PreciseInputs;
   for (unsigned slot = 0; slot < Exact::slots; ++slot) {
@@ -1256,6 +1262,55 @@ void TestPackedInputs() {
     for (unsigned slot = 0; slot < 8; ++slot, digits /= 6) {
       const auto width = scalar.inputs & (1u << slot) ? scalar.RequiredWidth(slot) : 0;
       CHECK(width == widths[digits % 6]);
+    }
+  }
+
+  auto set_width = [](artifact::ScalarInterface& facts, unsigned slot, unsigned bits) {
+    facts.inputs |= 1u << slot;
+    if (bits > 32) facts.wide_inputs |= 1u << slot;
+    facts.input_widths[slot] = static_cast<std::uint8_t>(bits);
+  };
+  auto round_trip = [](const artifact::ScalarInterface& facts, bool sparse) {
+    const auto code = Codec::Encode(facts);
+    const auto decoded = Codec::Decode(code);
+    CHECK(decoded.inputs == facts.inputs && decoded.wide_inputs == facts.wide_inputs);
+    CHECK(Codec::Encode(decoded) == code);
+    for (unsigned slot = 0; slot < Codec::slots; ++slot) {
+      if (!(facts.inputs & (1u << slot))) continue;
+      const auto bits = facts.input_widths[slot];
+      const auto bucket = ExpectedInputBucket(bits);
+      CHECK(decoded.RequiredWidth(slot) == bucket);
+      CHECK(decoded.DemandWidth(slot) == (sparse ? bits : bucket));
+    }
+  };
+  // Reserved, reversed, conflicting and noncanonical sparse codes.
+  CHECK(!Codec::Decode(Codec::limit).inputs);
+  CHECK(!Codec::Decode(Codec::combinations + ((64u + 4) << 9) + 4).inputs);
+  CHECK(!Codec::Decode(Codec::combinations + (4u << 9) + 5).inputs);
+  CHECK(!Codec::Decode(Codec::combinations).inputs);
+  // Every singleton and unordered slot pair, with independent widths.
+  for (unsigned first = 0; first < Codec::slots; ++first) {
+    for (unsigned a = 1; a <= 64; ++a) {
+      artifact::ScalarInterface one{};
+      set_width(one, first, a);
+      round_trip(one, true);
+      for (unsigned second = first + 1; second < Codec::slots; ++second) {
+        for (unsigned b = 1; b <= 64; ++b) {
+          auto two = one;
+          set_width(two, second, b);
+          round_trip(two, true);
+        }
+      }
+    }
+  }
+  // The third active slot switches the whole signature to base-six buckets.
+  for (unsigned bits = 1; bits <= 64; ++bits) {
+    artifact::ScalarInterface dense{};
+    set_width(dense, 7, bits);
+    set_width(dense, 0, 5);
+    for (unsigned slot = 1; slot < 7; ++slot) {
+      set_width(dense, slot, 1 + (bits + 7 * slot) % 64);
+      round_trip(dense, false);
     }
   }
 }
@@ -5908,8 +5963,9 @@ void TestCallIndex() {
       const auto& facts = source.computation;
       CHECK(!source.scalar.result_bits && source.extra_outputs == (1u << output));
       CHECK(facts.result_register == 0 && facts.result_bits == 64);
-      CHECK(facts.inputs == (1u << slot) && facts.RequiredWidth(slot) == required);
-      CHECK(facts.wide_inputs == (required == 64 ? 1u << slot : 0u));
+      CHECK(facts.inputs == (1u << slot) && facts.DemandWidth(slot) == required);
+      CHECK(facts.RequiredWidth(slot) == ExpectedInputBucket(required));
+      CHECK(facts.wide_inputs == (required > 32 ? 1u << slot : 0u));
     };
     for (bool warm : {false, true}) {
       Function chain[] = {
@@ -5928,13 +5984,20 @@ void TestCallIndex() {
       signature(recover(1), input, width);
     }
   };
-  // AND X0,X0,#1; ADD X1,X0,#1; RET. LSR uses UBFM with N=1 and imms=63.
-  constexpr std::uint8_t low_bit[] = {
-      0, 0, 0x40, 0x92, 1, 4, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
-  constexpr std::uint8_t bit31[] = {0x40, 0xfc, 0x5f, 0xd3, 3, 0, 0, 0x14};
-  constexpr std::uint8_t bit32[] = {0x40, 0xfc, 0x60, 0xd3, 3, 0, 0, 0x14};
-  masked_chain(bit31, low_bit, 1, 0, 1, 2, 32, "s.x0 = compute_1(u32(s.x2), s.x1);");
-  masked_chain(bit32, low_bit, 1, 0, 1, 2, 64, "s.x0 = compute_1(s.x2, s.x1);");
+  // AND X0,X0,#mask; ADD X1,X0,#1; RET. Both outputs depend on exactly
+  // the masked bits. LSR moves the highest required X2 bit across bit 31.
+  for (unsigned bits : {1u, 2u, 5u, 6u, 8u, 9u, 13u, 16u, 17u, 23u, 31u}) {
+    const std::uint8_t leaf[] = {
+        0, static_cast<std::uint8_t>((bits - 1) << 2), 0x40, 0x92,
+        1, 4, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
+    for (unsigned width : {32u, 33u}) {
+      const auto distance = static_cast<std::uint8_t>(0x40 | (width - bits));
+      const std::uint8_t shifted[] = {0x40, 0xfc, distance, 0xd3, 3, 0, 0, 0x14};
+      masked_chain(shifted, leaf, 1, 0, bits, 2, width,
+                   width == 32 ? "s.x0 = compute_1(u32(s.x2), s.x1);"
+                               : "s.x0 = compute_1(s.x2, s.x1);");
+    }
+  }
 
   // AND X0,X7,#255; ADD X17,X0,#1; RET. Forward the highest packed slot.
   constexpr std::uint8_t low_byte[] = {

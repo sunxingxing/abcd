@@ -4,6 +4,7 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <map>
 #include <memory>
 #include <utility>
@@ -412,7 +413,15 @@ struct PackedInputs {
     for (unsigned i = 0; i < slots; ++i) n *= radix;
     return n;
   }();
-  static_assert(slots == 8 && combinations <= (1u << 21));
+  // Unused codes above the dense range fit two (slot, width - 1)
+  // pairs. A single argument repeats its pair. The output mask is untouched.
+  static constexpr unsigned pair_bits = 9;
+  static constexpr unsigned limit = combinations + (1u << (2 * pair_bits));
+  static_assert(slots == 8 && limit <= (1u << 21));
+
+  static bool Sparse(std::uint32_t mask) {
+    return mask && mask <= UINT8_MAX && std::popcount(mask) <= 2;
+  }
   static constexpr std::uint8_t widths[] = {32, 16, 8, 1};
   static unsigned NarrowCode(const artifact::ScalarInterface& scalar, unsigned slot) {
     const auto width = scalar.RequiredWidth(slot);
@@ -420,6 +429,17 @@ struct PackedInputs {
   }
 
   static unsigned Encode(const artifact::ScalarInterface& scalar) {
+    if (Sparse(scalar.inputs)) {
+      const unsigned first = std::countr_zero(scalar.inputs);
+      const unsigned last = std::bit_width(scalar.inputs) - 1;
+      const auto pair = [&](unsigned slot) {
+        return (slot << 6) | (scalar.DemandWidth(slot) - 1);
+      };
+      // Keep the dense representation canonical for bucket-aligned widths.
+      if (scalar.DemandWidth(first) != scalar.RequiredWidth(first) ||
+          scalar.DemandWidth(last) != scalar.RequiredWidth(last))
+        return combinations + ((pair(first) << pair_bits) | pair(last));
+    }
     unsigned code = 0;
     for (unsigned i = slots; i-- > 0;) {
       const auto bit = 1u << i;
@@ -432,6 +452,24 @@ struct PackedInputs {
 
   static artifact::ScalarInterface Decode(unsigned code) {
     artifact::ScalarInterface scalar{};
+    if (code >= combinations) {
+      if (code >= limit) return {};
+      const auto packed = code - combinations;
+      const auto first = packed >> pair_bits;
+      const auto last = packed & ((1u << pair_bits) - 1);
+      if (first != last && (first >> 6) >= (last >> 6)) return {};
+      bool refined = false;
+      for (const auto pair : {first, last}) {
+        const auto slot = pair >> 6;
+        const auto width = (pair & 63u) + 1;
+        scalar.inputs |= 1u << slot;
+        if (width > 32) scalar.wide_inputs |= 1u << slot;
+        scalar.input_widths[slot] = static_cast<std::uint8_t>(width);
+        refined |= width != scalar.RequiredWidth(slot);
+      }
+      if (!refined) return {};
+      return scalar;
+    }
     for (unsigned i = 0; code && i < slots; ++i, code /= radix) {
       const auto digit = code % radix;
       if (!digit) continue;
@@ -581,8 +619,8 @@ class CallIndex {
       artifact::ScalarInterface scalar{};
       if (outputs) {
         const auto code = inputs | (static_cast<unsigned>(state >> status_bits) << 16);
-        if (code >= detail::PackedInputs::combinations) return;
         scalar = detail::PackedInputs::Decode(code);
+        if (code && !scalar.inputs) return;
       } else if (state & precise) {
         const auto code = inputs | (std::uint64_t{payload} << 16) |
                           (std::uint64_t{(state >> status_bits) & 1u} << 48);
