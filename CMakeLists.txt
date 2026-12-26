@@ -952,25 +952,29 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/global_evidence_test.py)
     add_test(NAME isa_object_spread_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_spread_test.py)
-    add_executable(isa_native_frame_test tests/isa/native_frame_test.cc tests/isa/node_evidence.cc)
-    target_link_libraries(isa_native_frame_test PRIVATE isa_coverage_support)
-    add_dependencies(isa_native_frame_test abc_structure isa_coverage_probe abc_scan abc_decode)
-    if(ABCD_NODE_EXECUTABLE)
-      set(frame_test_args $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
-          $<TARGET_FILE:abc_scan> $<TARGET_FILE:abc_decode>
-          "${CMAKE_CURRENT_BINARY_DIR}/generated/abcd/abc/generated_isa.h"
-          "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/native_frame" "${ABCD_NODE_EXECUTABLE}")
-      add_test(NAME isa_native_frame_test COMMAND isa_native_frame_test ${frame_test_args})
-      add_test(NAME isa_native_frame_sdk_test COMMAND isa_native_frame_test ${frame_test_args} --sdk-only)
-      set_tests_properties(isa_native_frame_sdk_test PROPERTIES SKIP_RETURN_CODE 77)
-    endif()
+    target_sources(isa_coverage_support PRIVATE tests/isa/node_evidence.cc)
+    function(add_isa_recovery_test suite fixtures)
+      set(target "isa_${suite}_test")
+      add_executable(${target} tests/isa/${suite}_test.cc)
+      target_link_libraries(${target} PRIVATE isa_coverage_support)
+      add_dependencies(${target} abc_structure isa_coverage_probe abc_scan abc_decode)
+      if(ABCD_NODE_EXECUTABLE)
+        set(args $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
+            $<TARGET_FILE:abc_scan> $<TARGET_FILE:abc_decode>
+            "${CMAKE_CURRENT_BINARY_DIR}/generated/abcd/abc/generated_isa.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/${fixtures}" "${ABCD_NODE_EXECUTABLE}")
+        add_test(NAME ${target} COMMAND ${target} ${args})
+        add_test(NAME isa_${suite}_sdk_test COMMAND ${target} ${args} --sdk-only)
+        set_tests_properties(isa_${suite}_sdk_test PROPERTIES SKIP_RETURN_CODE 77)
+      endif()
+    endfunction()
+    add_isa_recovery_test(native_frame native_frame)
+    add_isa_recovery_test(recovery_variants recovery)
     if(ABCD_NODE_EXECUTABLE)
       add_test(NAME isa_module_entry_input_test COMMAND ${CMAKE_COMMAND} -E env
         "ABCD_TEST_NODE=${ABCD_NODE_EXECUTABLE}" ${Python3_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/module_entry_input_test.py")
     endif()
-    add_test(NAME isa_recovery_variants_test COMMAND ${Python3_EXECUTABLE}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/recovery_variants_test.py")
     add_test(NAME isa_verified_variants_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/verified_variants_test.py")
     add_executable(isa_coverage_matrix_test tests/isa/coverage_matrix_test.cc)
