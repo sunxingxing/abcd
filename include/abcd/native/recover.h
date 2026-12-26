@@ -446,8 +446,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                                        layout.scalar_calls, layout.address_calls, &layout);
       PlanLocalDeclarations(layout, flow.graph, target.roles);
     }
-    // A single plain transfer can name its arguments without becoming a
-    // pure scalar call. Bind computations on the proper side of the effect.
+    // An ordered read prefix or a final store can name arguments without
+    // becoming a pure scalar call. Keep each original effect in place.
     const auto transform = layout.scalars.read_transform_bits;
     const auto computed = layout.scalars.computed_store;
     layout.scalars.computed_store = false;
@@ -480,8 +480,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           layout.scalars.computed_store = computed;
           if (load) {
             layout.load_result = Policy::scalar.result;
-            if (transform && !layout.scalars.bindings.empty())
-              layout.scalars.bindings.front().write_state = layout.scalars.publish_load;
+            if (transform && !layout.scalars.bindings.empty()) {
+              // A later fault observes every successfully loaded register,
+              // including the result slot. Only the final read can defer it.
+              const auto last = layout.scalars.read_count - 1u;
+              layout.scalars.bindings[last].write_state = layout.scalars.publish_last_read;
+            }
           } else {
             layout.store_operand = op.dst;
           }

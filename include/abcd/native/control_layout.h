@@ -133,12 +133,10 @@ struct ScalarPlan {
   bool Elided(std::size_t site, const Operation& op) const {
     return op.op == Op::kNop || (!bindings.empty() && bindings[site].dead);
   }
-  // A linear or selected result following the first load. The masks describe
-  // additional entry operands and the subset read at full width.
-  // The address proof is separate and the load remains observable.
-  std::uint8_t read_transform_bits = 0;
-  // Keep the load's own register only if no later definition replaces it.
-  bool publish_load = false;
+  // Each leading read supplies a distinct register. All but the last must
+  // be visible to the next fault site, even for the eventual result slot.
+  std::uint8_t read_transform_bits = 0, read_count = 0;
+  bool publish_last_read = false;
   // The dual case computes a value before the final store.
   bool computed_store = false;
   std::uint8_t memory_inputs = 0, wide_memory_inputs = 0;
@@ -209,6 +207,8 @@ struct AddressCall {
   bool frame_store = false;  // Established by the caller's ABI transfer.
   std::uint8_t scalar_inputs = 0, wide_inputs = 0;
   std::optional<unsigned> store_output{};
+  // Initial destination only. This calling interface never certifies how
+  // many accesses occur or preserves any other register across the call.
   std::optional<unsigned> load_destination{};
 
   artifact::MemoryParameters Parameters() const {

@@ -1028,6 +1028,8 @@ void CheckStoreWrapper(const string& source, unsigned index, const string& param
           source.find("return") == string::npos && source.find("s.x30 = ") == string::npos, source);
 }
 
+enum class LoadOrder { Single, X0ThenX2, X2ThenX0 };
+
 struct MemoryChain {
   string body, parameters, forwarded, arguments;
   std::uint64_t x0, x1, x2;
@@ -1037,6 +1039,7 @@ struct MemoryChain {
   bool multi_return = false;
   bool compound_guard = false;
   bool reordered = false;
+  LoadOrder loads = LoadOrder::Single;
 };
 
 void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const char* cli,
@@ -1064,7 +1067,18 @@ void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const c
   const auto access = leaf.find(writer ? "s.store_le<64>(" : "s.load_le<64>(");
   const auto publish = leaf.find("s.x2 = ");
   Require(definition < access && access < invoke && invoke != string::npos, leaf);
-  if (test.reordered) {
+  const bool two_loads = test.loads != LoadOrder::Single;
+  const bool x2_first = test.loads == LoadOrder::X2ThenX0;
+  if (two_loads) {
+    const auto base = leaf.find("s.load_le<64>(address3,");
+    const auto offset = leaf.find("s.load_le<64>(address3 + 8ull,");
+    const auto second = x2_first ? base : offset;
+    const auto first_write = x2_first ? publish : leaf.find("s.x0 = ");
+    Require(access == (x2_first ? offset : base) && access < first_write && first_write < second &&
+            second < invoke && leaf.find("s.load_le<") == access &&
+            leaf.find("s.load_le<", access + 1) == second &&
+            leaf.rfind("s.load_le<") == second && publish < invoke, leaf);
+  } else if (test.reordered) {
     const auto guard = leaf.find("if (", definition);
     const auto alternate = leaf.find("else", guard);
     const auto join = leaf.find("+ 1ull", alternate);
@@ -1168,27 +1182,35 @@ int main() {
   const auto initial = s;
   const bool writer = )" << writer << R"(;
   const u64 x0 = )" << test.x0 << "ull, x1 = " << test.x1 << "ull, x2 = " << test.x2 << R"(ull;
-  auto check = [&](const RegisterState& actual, bool committed) {
-    return actual.accesses == initial.accesses + 1 && !actual.last_stack && actual.last_tag_check &&
-           actual.x0 == (committed ? x0 : initial.x0) && actual.x1 == (committed ? x1 : initial.x1) &&
-           actual.x2 == (committed ? x2 : initial.x2) && actual.x3 == initial.x3 &&
+  const unsigned sites = )" << (two_loads ? 2 : 1) << R"(;
+  const bool x2_first = )" << x2_first << R"(;
+  auto check = [&](const RegisterState& actual, unsigned attempts, u64 want0, u64 want1, u64 want2) {
+    return actual.accesses == initial.accesses + attempts && !actual.last_stack && actual.last_tag_check &&
+           actual.x0 == want0 && actual.x1 == want1 && actual.x2 == want2 && actual.x3 == initial.x3 &&
            actual.x8 == initial.x8 && actual.x19 == initial.x19 && actual.x29 == initial.x29 &&
            actual.x30 == initial.x30 && actual.sp == initial.sp;
   };
-  auto failed = initial;
-  failed.fault = initial.accesses;
-  try {
-    function_0(failed);
-    return 1;
-  } catch (int error) {
-    if (error != 1 || failed.memory != initial.memory || !check(failed, writer)) return 2;
+  for (unsigned site = 0; site < sites; ++site) {
+    auto failed = initial;
+    failed.fault = initial.accesses + site;
+    try {
+      function_0(failed);
+      return 1;
+    } catch (int error) {
+      // A fault at the second LDR exposes only the first destination.
+      const u64 before0 = site && !x2_first ? )" << test.first_word << R"( : initial.x0;
+      const u64 before2 = site && x2_first ? ~2ull : initial.x2;
+      if (error != 1 || failed.memory != initial.memory ||
+          !check(failed, site + 1, writer ? x0 : before0, writer ? x1 : initial.x1,
+                 writer ? x2 : before2)) return 2;
+    }
   }
   auto expected = initial.memory;
   if (writer)
     for (unsigned i = 0; i < 8; ++i) expected[112 + i] = )"
          << (test.bypass || loop ? "x2" : "x1") << R"( >> (8 * i);
   function_0(s);
-  if (s.memory != expected || !check(s, true)) return 3;
+  if (s.memory != expected || !check(s, sites, x0, x1, x2)) return 3;
 )";
   CompareHost(host, compiler, wrapper + leaf);
 }
@@ -1260,6 +1282,23 @@ std::size_t CompareMemoryChains(bool writer, const char* cli, const char* compil
     }
   }
   if (!writer) {
+    // The two addresses contain -2 and -3. Reverse the fault-visible destination
+    // without changing the final mapping from addresses to registers.
+    for (auto order : {LoadOrder::X0ThenX2, LoadOrder::X2ThenX0}) {
+      const string loads = order == LoadOrder::X0ThenX2
+                               ? "ldr x0,[x3]\nldr x2,[x3,#8]\n"
+                               : "ldr x2,[x3,#8]\nldr x0,[x3]\n";
+      compare({.body = loads + "add x0,x0,x2",
+               .parameters = "", .forwarded = "", .arguments = "",
+               .x0 = ~4ull, .x1 = 0x100000001ull, .x2 = ~2ull, .loads = order});
+      for (bool taken : {false, true}) {
+        compare({.body = loads + (taken ? "cbnz" : "cbz") +
+                         " x1,1f\nadd w0,w0,w2\nb 2f\n1: sub x0,x0,x2\n2: add x0,x0,#1",
+                 .parameters = ", const u64 input1", .forwarded = ", input1", .arguments = ", s.x1",
+                 .x0 = taken ? 2ull : 0xfffffffcull, .x1 = 0x100000001ull, .x2 = ~2ull,
+                 .loads = order});
+      }
+    }
     // X1 is nonzero. Invert the guard to exercise both returns with identical inputs.
     for (bool taken : {false, true}) {
       const string prefix = string("ldr x0,[x3]\n") + (taken ? "cbnz" : "cbz") +

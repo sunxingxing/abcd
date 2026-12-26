@@ -1461,7 +1461,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       const auto declaration = binding->local || binding->initialize
                                    ? (op.bits == 32 ? "const u32 " : "const u64 ") : "";
       auto statement = declaration + name + " = " + value + ";";
-      if (binding->write_state && plan.load_result != id)
+      if (binding->write_state)
         statement += "\n  " + Reg(id, 64) + " = " + name + ";";
       return statement;
     }
@@ -1927,17 +1927,6 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     return std::move(prefix.text);
   };
-  if (linear_read) {
-    // Publish visible scratch values only after the load succeeds. The
-    // adapter alone commits the returned register.
-    const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
-    body = "  " + MemoryStatement(*graph.front().operation, order, 0, nullptr, function, use, 0) + "\n";
-    auto result = expression(1, graph.size() - 1, 2);
-    if (result.empty())
-      return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
-    body += "  return " + result + ";\n";
-    return Source{std::move(body), count};
-  }
   if (const auto predicates = selection.predicate_count) {
     const auto join = selection.join;
     const auto terminal = graph.size() - 1;
@@ -2051,7 +2040,7 @@ native::Result Render(const native::StructuredFunction& function) {
     }
   };
   // Typed memory helpers already receive these snapshots as parameters.
-  const bool memory_helper = computed_store || structured_read;
+  const bool memory_helper = computed_store || transformed_read;
   if (!memory_helper) {
     for (auto mask = plan.addresses.Registers(); mask; mask &= mask - 1) {
       const unsigned reg = std::countr_zero(mask);
@@ -2075,6 +2064,21 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  const u64 " + FieldAddress(field) + " = " +
            Adjusted(origin, field.displacement) + ";\n");
     }
+  }
+  if (linear_read) {
+    // Emit after shared field addresses are declared. Even coincident
+    // offsets are separate reads and have separate fault points.
+    const auto reads = plan.scalars.read_count;
+    for (unsigned i = 0; i < reads; ++i) {
+      const auto* use = i < plan.address_uses.size() ? &plan.address_uses[i] : nullptr;
+      emit("  " + MemoryStatement(*graph[i].operation, order, graph[i].Word(i) * 4, nullptr,
+                                   function, use, i) + "\n");
+    }
+    auto result = expression(reads, graph.size() - 1, 2);
+    if (result.empty())
+      return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
+    body += "  return " + result + ";\n";
+    return Source{std::move(body), count};
   }
   for (const auto& slot : plan.frame.slots)
     emit("  const auto " + SlotAddress(slot.offset) + " = " +

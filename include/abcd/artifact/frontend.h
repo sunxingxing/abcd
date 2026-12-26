@@ -122,7 +122,8 @@ struct Source {
   std::uint32_t extra_outputs = 0;
   // Evidence from callees does not authorize rewriting local memory operands.
   AddressInputs forwarded_addresses{};
-  // Single faulting read. The adapter commits this register on success only.
+  // A reader returns one value. Its body owns the ordered fault sites and
+  // earlier state publications. The adapter commits the final value only.
   std::optional<unsigned> load_result{};
   // A single transfer or a proven forwarding tail. The caller must still
   // establish the write footprint in its own frame.

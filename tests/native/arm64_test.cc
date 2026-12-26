@@ -7775,8 +7775,98 @@ void TestMultiRegisterMemoryChains() {
   reject(MemoryCode({load2, side, 0x8b000040u, ret}));
   reject(MemoryCode({add2, side, sub4, store4, ret}));
   reject(MemoryCode({add2, 0x91002063u, sub4, store4, ret}));  // ADD X3,X3,#8
-  reject(MemoryCode({load2, 0xf9400061u, 0x8b010040u, ret}));  // Two loads feed ADD.
   reject(MemoryCode({add2, sub4, store4, store4, ret}));
+}
+
+void TestConsecutiveMemoryReads() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  constexpr auto ret = 0xd65f03c0u;
+  constexpr auto load0 = 0xf9400060u;  // LDR X0,[X3]
+  constexpr auto load2 = 0xf9400062u;  // LDR X2,[X3]
+  constexpr auto word1 = 0xb9400861u;  // LDR W1,[X3,#8]
+  constexpr auto add = 0x8b010040u;    // ADD X0,X2,X1
+  auto recover = [&](Bytes bytes) {
+    return std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+  };
+  struct Read {
+    unsigned reg, bits;
+  };
+  auto reader = [&](Bytes bytes, std::initializer_list<Read> reads, unsigned result,
+                    unsigned inputs = 0, unsigned wide = 0) {
+    auto source = recover(bytes);
+    CHECK(source.load_result == 0 && source.load_bits == result);
+    CHECK(source.load_destination == reads.begin()->reg && !source.store_bits);
+    CHECK(source.addresses.reads == 8 && !source.addresses.writes && !source.addresses.indexed);
+    CHECK(!source.scalar.result_bits && !source.computation.result_bits && !source.extra_outputs);
+    const auto& params = source.memory_parameters;
+    CHECK(params.base == 3 && !params.index_width);
+    CHECK(params.scalar_inputs == inputs && params.wide_inputs == wide);
+    const auto body = CompactMemoryText(source.text);
+    CHECK(body.find("address3") != std::string::npos && body.find("s.x3") == std::string::npos);
+    std::size_t cursor = 0;
+    for (auto [reg, bits] : reads) {
+      const auto read = body.find("s.load_le<", cursor);
+      CHECK(read != std::string::npos);
+      CHECK(body.find("s.load_le<" + std::to_string(bits) + ">(", cursor) == read);
+      const auto next = body.find("s.load_le<", read + 1);
+      // A later fault must observe every successful read, even an X0
+      // subsequently replaced by the value returned through the adapter.
+      const auto publish = body.find("s.x" + std::to_string(reg) + "=", cursor);
+      const auto committed = body.find(';', publish);
+      CHECK(read < committed && committed < next);
+      cursor = read + 1;
+    }
+    CHECK(body.find("s.load_le<", cursor) == std::string::npos);
+    CHECK(body.find("return", cursor) != std::string::npos);
+    arm64::DefineFunction(source, 1);
+    std::string signature = result == 64 ? "u64" : "u32";
+    signature += "read_1(RegisterState&s,constu64address3";
+    std::string arguments = "s.x0=read_1(s,s.x3";
+    for (unsigned reg = 0; reg < 8; ++reg) {
+      if (!(inputs & (1u << reg))) continue;
+      const auto slot = std::to_string(reg);
+      const bool full = wide & (1u << reg);
+      signature += (full ? ",constu64input" : ",constu32input") + slot;
+      arguments += full ? ",s.x" + slot : ",u32(s.x" + slot + ")";
+    }
+    const auto definition = CompactMemoryText(source.text);
+    CHECK(definition.find(signature + ")") != std::string::npos);
+    CHECK(definition.find(arguments + ");") != std::string::npos);
+    return body;
+  };
+
+  // Two loads feed ADD. Even identical addresses require two actual reads.
+  const auto same = reader(MemoryCode({load2, 0xf9400061u, add, ret}), {{2, 64}, {1, 64}}, 64);
+  CHECK(same.find('+', same.rfind("s.load_le<")) != std::string::npos);
+  // LDR X0; LDR W1; LDR X2,[X3,#16]; ADD X0,X0,X1; ADD X0,X0,X2.
+  const auto triple = reader(MemoryCode({load0, word1, 0xf9400862u, 0x8b010000u, 0x8b020000u, ret}),
+                             {{0, 64}, {1, 32}, {2, 64}}, 64);
+  CHECK(triple.find("s.x0=") == triple.rfind("s.x0="));
+  // CBZ X4 selects ADD or SUB on the loaded pair. Both arms feed ADD W0,W0,W5.
+  const auto joined = reader(MemoryCode({load2, word1, 0xb4000064u, 0x0b010040u,
+                                         0x14000002u, 0x4b010040u, 0x0b050000u, ret}),
+                             {{2, 64}, {1, 32}}, 32, 0x30, 0x10);
+  CHECK(joined.rfind("s.load_le<") < joined.find("input4"));
+  CHECK(joined.find("input4") < joined.rfind("input5"));
+  CHECK(joined.rfind("input5") != std::string::npos);
+  CHECK(joined.find('-') != std::string::npos && joined.find('+') != std::string::npos);
+
+  auto reject = [&](Bytes bytes) {
+    const auto source = recover(bytes);
+    CHECK(!source.load_result && !source.store_bits);
+    return CompactMemoryText(source.text);
+  };
+  reject(MemoryCode({load2, 0xf9400081u, add, ret}));  // Second base is X4.
+  reject(MemoryCode({0xf9400063u, word1, 0x8b010060u, ret}));  // LDR X3,[X3] changes the base.
+  reject(MemoryCode({load2, word1, add, 0xb5ffffc4u, ret}));  // CBNZ X4 back to LDR W1.
+  reject(MemoryCode({load2, 0xf8408461u, add, ret}));  // LDR X1,[X3],#8
+  const auto extra = reject(MemoryCode({load2, word1, 0xf9400865u, add, ret}));  // Unused X5.
+  CHECK(extra.find("s.load_le<64>") < extra.find("s.load_le<32>"));
+  CHECK(extra.find("s.load_le<32>") < extra.rfind("s.load_le<64>"));
+  const auto copy = reject(MemoryCode({load2, word1, add, 0xf9000860u, ret}));
+  CHECK(copy.rfind("s.load_le<") < copy.find("s.store_le<64>("));
+  CHECK(copy.find("s.store_le<64>(") != std::string::npos);
 }
 
 void TestOneSidedMemoryUpdates() {
@@ -9582,6 +9672,7 @@ int main(int argc, char** argv) {
   TestScalarReaderChains();
   TestScalarWriterChains();
   TestMultiRegisterMemoryChains();
+  TestConsecutiveMemoryReads();
   TestOneSidedMemoryUpdates();
   TestMemoryLoops();
   TestMemoryReturns();
