@@ -62,7 +62,8 @@ struct Flow : FlowStorage<std::vector<Point>> {
 // Requires sealed leader identities and a validated control projection.
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            ScalarConvention convention,
-                           std::span<const ScalarCall> tails = {});
+                           std::span<const ScalarCall> tails = {},
+                           std::span<const AddressCall> readers = {});
 struct CallDomain {
   std::uint64_t start;
   bool fixed;
@@ -423,7 +424,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       // Local bindings can survive even when the whole function cannot
       // publish a scalar interface. Always seal on the execution graph.
       layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar,
-                                       layout.scalar_calls);
+                                       layout.scalar_calls, layout.address_calls);
       PlanLocalDeclarations(layout, flow.graph, target.roles);
     }
   }
@@ -640,6 +641,8 @@ class CallIndex {
     // use all five high bits of state for their compact input code.
     // With no scalar projection, shape 1 carries three eight-slot masks.
     static constexpr unsigned address_shape = 1;
+    // Only the address shape has unused payload bits above its three masks.
+    static constexpr std::uint32_t word_load = 1u << 24, signed_index = 1u << 25;
     static constexpr unsigned precise = 0x80;
     static constexpr unsigned present = 0x80, wide_result = 0x40, multiple = 0x20;
     std::uint8_t shape = 0;
@@ -661,7 +664,7 @@ class CallIndex {
         if (source.load_result && *source.load_result < 32 && std::has_single_bit(addresses.reads) &&
             !addresses.writes) {
           // Low byte is result + 1. High byte stores index + 1 and its
-          // width. Extension and stride stay in the callee's expression.
+          // width. The stride stays in the callee's expression.
           if (!addresses.indexed) {
             result.inputs = static_cast<std::uint16_t>(*source.load_result + 1);
           } else if (source.indexed_accesses.size() == 1) {
@@ -674,6 +677,10 @@ class CallIndex {
         result.payload = (addresses.reads & UINT8_MAX) |
                          ((addresses.writes & UINT8_MAX) << 8) |
                          ((addresses.indexed & addresses.Registers() & UINT8_MAX) << 16);
+        if (result.inputs && source.load_bits == 32) result.payload |= word_load;
+        if ((result.inputs >> 8) && source.indexed_accesses.front().index.sign &&
+            source.indexed_accesses.front().index.width == 32)
+          result.payload |= signed_index;
         return result;
       }
       const auto outputs = source.extra_outputs;
@@ -710,7 +717,11 @@ class CallIndex {
         effects.address_calls.push_back({site, {payload & UINT8_MAX, (payload >> 8) & UINT8_MAX,
                                                (payload >> 16) & UINT8_MAX}});
         auto& call = effects.address_calls.back();
-        if (inputs) call.load_result = (inputs & UINT8_MAX) - 1;
+        if (inputs) {
+          call.load_result = (inputs & UINT8_MAX) - 1;
+          call.load_bits = payload & word_load ? 32 : 64;
+          call.signed_index = (payload & signed_index) != 0;
+        }
         if (const auto index = (inputs >> 8) & 0x7f) {
           call.index_input = static_cast<std::uint8_t>(index - 1);
           call.index_width = inputs & 0x8000 ? 64 : 32;

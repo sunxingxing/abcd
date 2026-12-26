@@ -159,7 +159,7 @@ enum class Kind {
   Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join, NarrowPhi, WidePhi, EntryZero,
   MutableZero, NarrowWrapper, WideWrapper, NarrowMultiWrapper, WideMultiWrapper, Expression,
   NarrowExpression, Private, ByteProduct, HalfProduct, SignedByte, WordCount, Address, IndexedAddress,
-  CopiedAddress, SignedAddress, UnsignedIndex, SignedIndex
+  CopiedAddress, SignedAddress, UnsignedIndex, SignedIndex, ObservableRead
 };
 struct Case {
   Kind kind;
@@ -171,6 +171,7 @@ struct Case {
   std::uint64_t leaf_mask = 1;
   bool leaf_reads_x1 = false;
   string expected_phi = {};
+  unsigned load_bits = 64;
 };
 
 void Compare(const Case& test, bool reverse, const char* cli, const char* compiler,
@@ -179,7 +180,8 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   const bool indexed = test.kind == Kind::IndexedAddress || word_index;
   const bool copied = test.kind == Kind::CopiedAddress;
   const bool signed_byte = test.kind == Kind::SignedAddress;
-  const bool address = test.kind == Kind::Address || indexed || copied || signed_byte;
+  const bool observable_read = test.kind == Kind::ObservableRead;
+  const bool address = test.kind == Kind::Address || observable_read || indexed || copied || signed_byte;
   const auto caller = Function("outer", address ? test.caller :
       "str x30,[sp,#-16]!\nldr x30,[sp],#16\n" + test.caller + "\nb worker");
   const bool multi = test.kind == Kind::NarrowMultiWrapper || test.kind == Kind::WideMultiWrapper;
@@ -239,15 +241,30 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     if (copied) Require(source.find("address2") == string::npos, source);
     const string adapter = target.at("id").get<string>() + "(s);";
     const string helper = "read_" + id;
-    const string parameter = word_index ? ", const u32 index1" : indexed ? ", const u64 index1" : "";
-    const string argument = word_index ? ", u32(s.x1)" : indexed ? ", s.x1" : "";
-    const string signature = "u64 " + helper + "(RegisterState& s, const u64 address3" +
+    const string type = test.load_bits == 32 ? "u32 " : "u64 ";
+    const string index_type = test.kind == Kind::SignedIndex ? "std::int32_t" :
+                              word_index ? "u32" : "u64";
+    const string parameter = indexed ? ", const " + index_type + " index1" : "";
+    const string argument = word_index ? ", " + index_type + "(s.x1)" : indexed ? ", s.x1" : "";
+    const string signature = type + helper + "(RegisterState& s, const u64 address3" +
                              parameter + ") {";
+    once(type + helper + "(RegisterState&, u64" + (indexed ? ", " + index_type : "") + ");");
     const string call = "s.x0 = " + helper + "(s, s.x3" + argument + ");";
     Require(body.find(signature) != string::npos && body.find(call) != string::npos, body);
     if (indexed) Require(body.find("address3") != body.rfind("address3"), body);
     Require(source.find(adapter) == string::npos, source);
-    once(call);
+    if (observable_read) {
+      const string result = "const " + type + "value2 = " + helper + "(s, s.x3);";
+      once(helper + "(s, s.x3);");
+      once("s.x0 = ");
+      check(result);
+      const auto publish = source.find_first_not_of(" \t\n", source.find(result) + result.size());
+      Require(publish == source.find("s.x0 = value2;"), source);
+      before("s.x0 = value2;", test.load_bits == 32 ? "s.x2 = u64(value2) + s.x1;" :
+                                                      "s.x2 = value2 + s.x1;");
+    } else {
+      once(call);
+    }
   } else if (wrapper) {
     const auto leaf_index = reverse ? 0 : 2;
     const auto& last = entries.at(leaf_index);
@@ -897,7 +914,9 @@ int main() {
 
 int main(int argc, char** argv) try {
   const bool leaves_only = argc == 5 && string(argv[4]) == "--leaves-only";
-  Require(argc == 4 || leaves_only, "expected abcd, C++ compiler, state header and optional --leaves-only");
+  const bool reads_only = argc == 5 && string(argv[4]) == "--reads-only";
+  Require(argc == 4 || leaves_only || reads_only,
+          "expected abcd, C++ compiler, state header and optional --leaves-only or --reads-only");
   for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
                            "qemu-aarch64"}) {
     if (!cli_fixture::Available(tool)) {
@@ -925,7 +944,7 @@ int main(int argc, char** argv) try {
   const string published_square = "add x2,x0,x1\nb 2f\n1: sub x2,x0,x1\n2: mul x0,x2,x2";
   const string mixed_square = "sub w2,w0,#4\nb 2f\n1: sub x2,x0,x1\n2: mul x0,x2,x2";
   const string direct_call = "str x30,[sp,#-16]!\nbl worker\nldr x30,[sp],#16\nret";
-  const Case cases[] = {
+  const Case reads[] = {
       // X3 points into the harness frame, above the caller's saved link.
       {Kind::Address, direct_call, "ldr x0,[x3]", ~1ull, 1},
       {Kind::Address, "b worker", "ldr x0,[x3]", ~1ull, 1},
@@ -942,6 +961,12 @@ int main(int argc, char** argv) try {
       {Kind::CopiedAddress, "str x30,[sp,#-16]!\nmov x3,x2\nbl worker\nldr x30,[sp],#16\nret",
        "ldr x0,[x3]", ~1ull, 1, 112},
       {Kind::CopiedAddress, "mov x3,x2\nb worker", "ldr x0,[x3]", ~1ull, 1, 112},
+      {.kind = Kind::Address, .caller = direct_call, .worker = "ldr w0,[x3]",
+       .x0 = 0xfffffffeu, .x1 = 1, .load_bits = 32},
+      {.kind = Kind::SignedAddress, .caller = "b worker", .worker = "ldrsb w0,[x3]",
+       .x0 = 0xfffffffeu, .x1 = 1, .load_bits = 32},
+  };
+  const Case cases[] = {
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
       // Both low halves are 65535. Their product must be evaluated in unsigned arithmetic.
@@ -1320,13 +1345,28 @@ int main(int argc, char** argv) try {
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);
-  if (!leaves_only) {
-    for (const auto& test : cases) {
-      for (bool reverse : {false, true}) {
-        cli_fixture::Workspace workspace;
-        Compare(test, reverse, cli.c_str(), argv[2], state);
-      }
+  auto compare_both_orders = [&](const Case& test) {
+    for (bool reverse : {false, true}) {
+      cli_fixture::Workspace workspace;
+      Compare(test, reverse, cli.c_str(), argv[2], state);
     }
+  };
+  if (!leaves_only) {
+    for (const auto& test : reads) compare_both_orders(test);
+    if (!reads_only)
+      for (const auto& test : cases) compare_both_orders(test);
+  }
+  const string consume = "str x30,[sp,#-16]!\nbl worker\nadd x2,x0,x1\nldr x30,[sp],#16\nret";
+  const Case observable_reads[] = {
+      {Kind::ObservableRead, consume, "ldr x0,[x3]", ~1ull, 1, ~0ull},
+      {.kind = Kind::ObservableRead, .caller = consume, .worker = "ldr w0,[x3]",
+       .x0 = 0xfffffffeu, .x1 = 1, .x2 = 0xffffffffu, .load_bits = 32},
+  };
+  for (const auto& test : observable_reads) compare_both_orders(test);
+  const auto read_count = 2 * (std::size(observable_reads) + (leaves_only ? 0 : std::size(reads)));
+  if (reads_only) {
+    std::cout << read_count << " read calls matched 176 bytes of registers and stack each\n";
+    return 0;
   }
   for (bool word : {false, true}) {
     for (bool prepare_argument : {false, true}) {
@@ -1391,7 +1431,8 @@ int main(int argc, char** argv) try {
     CompareStore(test, cli.c_str(), argv[2], state);
   }
   if (!leaves_only) std::cout << 2 * std::size(cases) << " tail layouts and ";
-  std::cout << std::size(leaves) + std::size(preserved) + 6 << " state leaves, 4 scalar calls and "
+  std::cout << std::size(leaves) + std::size(preserved) + 6 << " state leaves, "
+            << read_count << " read calls, 4 scalar calls and "
             << std::size(stores) + std::size(computed_stores)
             << " store leaves matched 176 bytes of registers and stack each\n";
   return 0;
