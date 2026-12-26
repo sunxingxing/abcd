@@ -37,8 +37,19 @@ def documents():
 
 
 class Coverage(unittest.TestCase):
+    def test_version_conjunction_requires_each_feature(self):
+        rows = {"pair": dict(group="general", features="FEAT_D128 && FEAT_THE")}
+        def validate(feature):
+            def generate():
+                yield feature, "pair", 1
+            return matrix.version_inventory(rows, lambda word: ["pair"], [(generate, 1)])
+        self.assertEqual(validate("the+d128")["words"], 1)
+        for feature in ("the", "d128", "the+the+d128", "the+lse"):
+            with self.assertRaisesRegex(ValueError, "wrong version feature"):
+                validate(feature)
+
     def test_generated_version_inventory(self):
-        rows = {"add": {"group": "general"}}
+        rows = {"add": {"group": "general", "features": "unspecified"}}
         def fixtures():
             yield "base", "add w0,w0,#1", 0x11000400
             yield "base", "add w1,w0,#1", 0x11000401
@@ -47,7 +58,13 @@ class Coverage(unittest.TestCase):
         before = inventory(["add"])
         self.assertEqual(before["groups"], {"general": 1})
         self.assertEqual(before["words"], 2)
-        self.assertEqual(rows, {"add": {"group": "general"}})
+        self.assertEqual(rows, {"add": {"group": "general", "features": "unspecified"}})
+        with patch.dict(rows, {"other": dict(rows["add"])}), self.assertRaisesRegex(
+                ValueError, "missing general version fixtures"):
+            inventory(["add"])
+        with patch.dict(rows["add"], features="FEAT_CRC32"), self.assertRaisesRegex(
+                ValueError, "wrong version feature"):
+            inventory(["add"])
         for names in ([], ["add", "other"]):
             with self.assertRaises(ValueError):
                 inventory(names)

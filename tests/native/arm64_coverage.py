@@ -2630,6 +2630,17 @@ def require_general_execution(data, features):
         require(inventory.get("observed",{}).get(feature), ("unknown general feature",feature))
 
 
+def general_version_feature(expression):
+    # XML lists conjunctions in canonical order. Decoder profiles can name
+    # their prerequisites in a different order and use shorter spellings.
+    if expression == "unspecified":
+        return {"base"}
+    names = {"FEAT_CRC32": "crc", "FEAT_LRCPC": "rcpc",
+             "FEAT_LRCPC2": "rcpc2", "FEAT_LRCPC3": "rcpc3"}
+    return {names.get(term, term.removeprefix("FEAT_").lower())
+            for term in expression.split(" && ")}
+
+
 def version_inventory(rows, lookup, generators):
     # Inventory only. An expected encoding alone never establishes a passed
     # version probe, a runtime observation or any semantic coverage stage.
@@ -2638,13 +2649,21 @@ def version_inventory(rows, lookup, generators):
     for generate, count in generators:
         before = len(seen)
         for feature, asm, word in generate():
+            require(0 <= word < 2**32, ("invalid version word", asm, word))
             require(word not in seen, ("duplicate version word", asm, word))
             seen.add(word)
             matches = lookup(word)
             require(len(matches) == 1, ("ambiguous or missing version form", asm, matches))
             name, = matches
+            if rows[name]["group"] == "general":
+                expected = general_version_feature(rows[name]["features"])
+                parts = feature.split("+")
+                require(len(parts) == len(expected) and set(parts) == expected,
+                        ("wrong version feature", name, asm, feature, expected))
             forms[name].append(f"{feature}:{word:08x}")
         require(len(seen) - before == count, ("version fixture count", generate.__name__))
+    missing = sorted(k for k, row in rows.items() if row["group"] == "general" and k not in forms)
+    require(not missing, ("missing general version fixtures", missing))
     return dict(words=len(seen), groups=Counter(rows[k]["group"] for k in forms),
                 forms={k: sorted(v) for k, v in forms.items()})
 

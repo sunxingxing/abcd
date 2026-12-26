@@ -11,6 +11,10 @@ import sys
 import tempfile
 import unittest
 
+from version_checked import fixtures as checked_fixtures
+from version_control import fixtures as control_fixtures
+from version_mops import fixtures as mops_fixtures
+from version_tagged import fixtures as tagged_fixtures
 from version_extensions import fixtures as extension_fixtures
 from version_memory import fixtures as memory_fixtures
 from version_exclusive import fixtures as exclusive_fixtures
@@ -26,7 +30,19 @@ from sve_predicate_reads import fixtures as predicate_read_fixtures
 VERSIONS = {8: 10, 9: 8}
 GENERATORS = ((scalar_fixtures, 411), (extension_fixtures, 135),
               (memory_fixtures, 201), (exclusive_fixtures, 96),
-              (pair_fixtures, 93), (transfer_fixtures, 234))
+              (pair_fixtures, 93), (transfer_fixtures, 234),
+              (checked_fixtures, 132), (control_fixtures, 68),
+              (mops_fixtures, 120), (tagged_fixtures, 53))
+
+# Optional features can be absent on every bare revision. Check them with
+# their explicit assembler spelling, independent of the decoder profile.
+OPTIONAL = {'gcs': 'gcs', 'mops+mte': 'mops+memtag', 'mte': 'memtag',
+            'mte2': 'memtag', 'the': 'the', 'the+d128': 'the+d128',
+            'lse128': 'lse128', 'rcpc3': 'rcpc3', 'lscp': 'lscp'}
+BARE = {'base': (0, 0), 'rprfm': (0, 0), 'lse': (1, 0), 'crc': (1, 0),
+        'lor': (1, 0), 'pauth': (3, 0), 'mops': (8, 3), 'lsui': (None, 6),
+        'cpa': (None, 5), 'ls64': (7, 2), 'ls64_v': (7, 2), 'ls64_accdata': (7, 2)}
+
 # First bare GNU as acceptance on each architecture line; None means no
 # revision in this matrix. These are not inferred from the ABCD decoder.
 # Keep a fixed instruction for each row so opposite revisions must encode
@@ -87,7 +103,8 @@ class Versions(unittest.TestCase):
             source = root / 'test.S'
             # Keep the original per-revision probes; allow a generated
             # fixture to supply an independent word for the same spelling.
-            boundaries = {'base': (0, 0), 'lse': (1, 0)}
+            boundaries = dict.fromkeys(OPTIONAL, (None, None))
+            boundaries.update(BARE)
             cases = {}
             for feature, asm, first in CASES:
                 self.assertEqual(boundaries.setdefault(feature, first), first)
@@ -96,19 +113,33 @@ class Versions(unittest.TestCase):
             for fixtures, count in GENERATORS:
                 before = len(generated)
                 for feature, asm, word in fixtures():
-                    self.assertIn(feature, boundaries)
+                    if feature != 'pauth_lr':
+                        self.assertIn(feature, boundaries)
                     self.assertNotIn(word, generated, (feature, asm, hex(word)))
                     self.assertIsNone(cases.get((feature, asm)), (feature, asm))
                     generated.add(word)
                     cases[feature, asm] = word
                 self.assertEqual(len(generated) - before, count, fixtures.__module__)
 
-            observed = {}
+            # GNU as 2.46 has no PAuth_LR mnemonics. Still require the
+            # decoder checks, with independent assembler tests below.
+            observed = {key: word for key, word in cases.items() if key[0] == 'pauth_lr'}
+            gnu = [key for key in cases if key not in observed]
+            for extension in sorted(set(OPTIONAL.values())):
+                keys = [key for key in gnu if OPTIONAL.get(key[0]) == extension]
+                self.assertTrue(keys, extension)
+                source.write_text('.text\n' + ''.join(asm + '\n' for _, asm in keys))
+                result = assemble('armv8-a+' + extension, source, output)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                words = struct.unpack(f'<{len(keys)}I', encoded_text(output, image))
+                for key, word in zip(keys, words):
+                    self.assertEqual(word, cases[key], key)
+                    observed[key] = word
             for major, versions in VERSIONS.items():
                 for minor in range(versions):
                     arch = version(major, minor)
                     enabled, disabled = [], []
-                    for key in cases:
+                    for key in gnu:
                         first = boundaries[key[0]][major - 8]
                         active = first is not None and minor >= first
                         (enabled if active else disabled).append(key)
@@ -152,9 +183,23 @@ class Versions(unittest.TestCase):
                     kind = 'prefetch' if asm.startswith(('prfm ', 'prfum ')) else 'accepted'
                     probes.append(('arm64', word, kind))
                     continue
-                lower = {'rcpc2': 'arm64+rcpc', 'i8mm': 'arm64+dotprod',
+                if feature == 'rprfm':
+                    probes += [('arm64', word, 'nop'), ('arm64+rprfm', word, 'range_prefetch')]
+                    continue
+                if '+' in feature:
+                    first, second = feature.split('+')
+                    probes += [(f'arm64+{feature}', word, 'accepted'),
+                               (f'arm64+{first}', word, 'requires_' + second),
+                               (f'arm64+{second}', word, 'requires_' + first),
+                               ('arm64', word, 'requires_' + first)]
+                    continue
+                lower = {'rcpc3': 'arm64+rcpc2', 'mte2': 'arm64+mte', 'lse128': 'arm64+lse',
+                         'pauth_lr': 'arm64+pauth', 'ls64_v': 'arm64+ls64',
+                         'ls64_accdata': 'arm64+ls64-v',
+                         'rcpc2': 'arm64+rcpc', 'i8mm': 'arm64+dotprod',
                          'cmpbr': 'arm64+hbc', 'flagm2': 'arm64+flagm'}.get(feature, 'arm64')
-                probes += [(f'arm64+{feature}', word, 'accepted'),
+                profile = 'arm64+' + feature.replace('_', '-')
+                probes += [(profile, word, 'accepted'),
                            (lower, word, f'requires_{feature}')]
                 for higher in {'rcpc': ('rcpc2', 'rcpc3'), 'rcpc2': ('rcpc3',),
                                'lse': ('lse128',), 'flagm': ('flagm2',)}.get(feature, ()):
@@ -172,8 +217,28 @@ class Versions(unittest.TestCase):
             for (profile, word, expected), actual in zip(probes, responses):
                 with self.subTest(profile=profile, word=hex(word)):
                     self.assertEqual(actual, expected)
-            print(f'{sum(VERSIONS.values())} bare versions x {len(cases)} fixtures, {len(set(observed.values()))} distinct words; '
+            print(f'{sum(VERSIONS.values())} bare GNU versions x {len(gnu)} fixtures, {len(set(observed.values()))} distinct words; '
                   f'{len(probes)} explicit profile probes (not execution coverage)')
+
+    @unittest.skipUnless(shutil.which('clang'), 'Clang required for PAuth_LR assembly')
+    def test_link_register_authentication(self):
+        keys = [(asm, word) for feature, asm, word in control_fixtures() if feature == 'pauth_lr']
+        self.assertEqual(len(keys), 16)
+        with tempfile.TemporaryDirectory() as folder:
+            source, output, image = (Path(folder)/name for name in ('lr.s', 'lr.o', 'lr.bin'))
+            source.write_text(''.join(asm + '\n' for asm, _ in keys))
+            def clang(arch):
+                return subprocess.run(['ccache', 'clang', '--target=aarch64-linux-gnu',
+                                       '-march=' + arch, '-c', source, '-o', output],
+                                      capture_output=True, text=True, env=dict(os.environ, LC_ALL='C'))
+            enabled = clang('armv9.5-a+pauth-lr')
+            self.assertEqual(enabled.returncode, 0, enabled.stderr)
+            self.assertEqual(encoded_text(output, image),
+                             b''.join(struct.pack('<I', word) for _, word in keys))
+            disabled = clang('armv9.5-a')
+            self.assertNotEqual(disabled.returncode, 0)
+            lines = re.findall(r':(\d+):\d+: error: instruction requires: pauth-lr', disabled.stderr)
+            self.assertEqual(list(map(int, lines)), list(range(1, len(keys)+1)), disabled.stderr)
 
     def test_predicate_words_with_explicit_sve(self):
         cases = [*predicate_fixtures(), *predicate_read_fixtures(range(32)),
