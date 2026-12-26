@@ -1620,7 +1620,7 @@ Fact ScalarResultAfter(const Operation& op, const ScalarTransfer& inputs,
   std::array<std::uint64_t, ScalarTransfer::max_inputs> values{};
   unsigned missing = ScalarTransfer::max_inputs;
   if (inputs.count == 2 && ScalarTransfer::CancelsInputs(op))
-    return {0, Kind::kExact};
+    return {ScalarTransfer::Evaluate(op, 0, 0), Kind::kExact};
   for (unsigned j = 0; j < inputs.count; ++j) {
     const auto reg = inputs.inputs[j];
     if (reg == roles.zero) continue;

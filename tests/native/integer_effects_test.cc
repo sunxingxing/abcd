@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -124,6 +125,52 @@ void Control(unsigned sf) {
     }
   }
 }
+void CheckRegisterLogic(unsigned word) {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {1};
+  auto& points = flow.graph;
+  points.resize(3);
+  points[0].operation = std::get<native::Operation>(arm64::Baseline(word, 0));
+  auto& op = *points[0].operation;
+  points[1].operation.emplace(Op::kCall, 64, 0, 0).register_target = true;
+  points[2].operation.emplace(Op::kReturn, 64);
+  auto target = [&] {
+    return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, true})
+        .At(1, native::RegisterFacts::Purpose::kCallTarget);
+  };
+  const auto expected = op.op == Op::kXor ? 0 : op.bits == 32 ? UINT32_MAX : UINT64_MAX;
+  CHECK(target() == expected);
+  // A following 64-bit add distinguishes a zero-extended W result
+  // from an all-ones X result, including wraparound.
+  auto chain = points;
+  auto& add = chain[1].operation.emplace(Op::kAdd, 64, 0, 0);
+  add.immediate = true;
+  add.value = 1;
+  CHECK(native::PlanScalarLocals(chain, arm64::kRegisters, {6, 0}).constant_result ==
+        expected + 1);
+  auto linear = points;
+  linear.erase(linear.begin() + 1);
+  auto plan = [&] {
+    linear.front().operation = op;
+    return native::PlanScalarLocals(linear, arm64::kRegisters, {6, 0});
+  };
+  const auto direct = plan();
+  CHECK(direct.constant_result == expected && !direct.interface_facts.inputs);
+  op.right = 2;
+  CHECK(!target() && !plan().constant_result);
+  op.right = op.left;
+  op.distance = 1;
+  CHECK(!target() && !plan().constant_result);
+  op.distance = 0;
+  op.right_extension.width = 8;
+  CHECK(!target() && !plan().constant_result);
+  op.right_extension.width = 0;
+  op.immediate = true;
+  op.value = 3;
+  CHECK(!target() && !plan().constant_result);
+}
+
 // Reach the indirect call only through the indicated flag condition.
 // A negative low field is never zero and a zero field is never negative.
 // Carry survives SETF, while overflow can vary on either path.
@@ -196,6 +243,9 @@ int main() {
   CheckFieldConditions(0x3a00482du);
   using enum Effect;
   for (auto sf : {0u, 0x80000000u}) {
+    // EOR, ORN and EON with both inputs reading register 1.
+    for (auto code : {0x4a010020u, 0x2a210020u, 0x4a210020u})
+      CheckRegisterLogic(sf | code);
     Arithmetic(sf);
     Control(sf);
   }

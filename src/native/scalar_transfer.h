@@ -143,6 +143,13 @@ struct ScalarTransfer {
           return true;
         return a.width == b.width && a.sign == b.sign;
       }
+      // Cancelling the dependencies does not imply a zero result.
+      // ORN and EON produce all ones in the operation's width.
+      case Op::kXor:
+      case Op::kOrNot:
+      case Op::kXorNot:
+        if (op.bits != 32 && op.bits != 64) return false;
+        [[fallthrough]];
       case Op::kCompareSub:
       case Op::kSubCarry:
       case Op::kAndNot:

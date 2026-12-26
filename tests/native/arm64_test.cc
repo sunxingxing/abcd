@@ -1282,6 +1282,10 @@ void TestScalarInterface() {
   first.dst = 0;
   last.left = 1;  // Previous result is overwritten without a use.
   first.right = 9;
+  const auto cancelled = native::PlanScalarLocals(graph, roles, abi::Aapcs64::scalar);
+  CHECK(cancelled.interface_facts.result_bits == 64 && !cancelled.interface_facts.inputs);
+  CHECK(cancelled.constant_result == 0);
+  last.distance = 1;  // X1 ^ (X1 << 1) still reads X1.
   const auto dead = native::PlanScalarLocals(graph, roles, abi::Aapcs64::scalar);
   CHECK(dead.interface_facts.result_bits == 64 && dead.interface_facts.inputs == 2);
   CHECK(dead.bindings.size() == graph.size() && dead.bindings[0].dead);
@@ -1290,6 +1294,7 @@ void TestScalarInterface() {
   first.flags = false;
   first.right = roles.zero;
   last.left = 0;
+  last.distance = 0;
   last.flags = true;
   CHECK(!project().result_bits);
 }
@@ -1732,6 +1737,10 @@ void TestJoinedBindings() {
   auto project = [&] {
     return native::PlanScalarJoins(flow, roles, abi::Aapcs64::scalar);
   };
+  // XOR cancels the incoming web. Only the branch and final add read X1.
+  const auto cancelled = project();
+  CHECK(cancelled.interface_facts.inputs == 2);
+  p[4].operation->op = Op::kAdd;  // Both uses of the Phi now contribute.
   auto joined = project();
   CHECK(joined.interface_facts.inputs == 3);
   CHECK(joined.interface_facts.wide_inputs == 3);
@@ -1806,7 +1815,7 @@ void TestJoinedBindings() {
   CHECK(unused.bindings.size() == p.size());
   CHECK(unused.bindings[1].dead && unused.bindings[3].dead && unused.bindings[5].dead);
   CHECK(!unused.bindings[4].dead && !unused.bindings[6].dead);
-  p[4].operation.emplace(Op::kXor, 64, 0, 0, 0);
+  p[4].operation.emplace(Op::kAdd, 64, 0, 0, 0);
   p[4].target = 0;
   p[5].operation.emplace(Op::kAdd, 64, 0, 0, 1);
   p.resize(7);
