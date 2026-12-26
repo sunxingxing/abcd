@@ -5745,18 +5745,14 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING AND ABCD_BUILD_TOOLS)
-  add_executable(record_pipeline_export_test tests/integration/record_pipeline_export_test.cc)
-  target_link_libraries(record_pipeline_export_test PRIVATE cli_test_fixture abcd_json)
-  add_dependencies(record_pipeline_export_test abc_structure)
-  add_test(NAME record_pipeline_export_test COMMAND record_pipeline_export_test
-    $<TARGET_FILE:abc_structure> "${script_compiler}")
-  set_tests_properties(record_pipeline_export_test PROPERTIES SKIP_RETURN_CODE 77)
-endif()
-if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND Python3_Interpreter_FOUND AND
-    EXISTS "${ABCD_SDK_COMPILER}")
-  add_test(NAME source_export_modes_test COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/source_export.py $<TARGET_FILE:abc_structure>
-    "${ABCD_SDK_COMPILER}")
+  foreach(export_test IN ITEMS record_pipeline_export_test source_export_modes_test)
+    add_executable(${export_test} tests/integration/${export_test}.cc)
+    target_link_libraries(${export_test} PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(${export_test} abc_structure)
+    add_test(NAME ${export_test} COMMAND ${export_test}
+      $<TARGET_FILE:abc_structure> "${script_compiler}")
+    set_tests_properties(${export_test} PROPERTIES SKIP_RETURN_CODE 77)
+  endforeach()
 endif()
 
 # Evidence-oriented regression harnesses consume manifest and source maps.
