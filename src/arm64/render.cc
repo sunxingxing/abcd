@@ -733,8 +733,7 @@ string SignedView(unsigned width, const string& value) {
 unsigned LocalWidth(const native::StructuredFunction& function, std::uint32_t name) {
   if (name > function.graph.size()) return 64;  // Helper output reference.
   const auto& selection = function.layout.scalars.selection;
-  if (selection.entry_phi && name == selection.entry_phi)
-    return std::max<unsigned>(selection.entry_bits, function.graph[name - 1].operation->bits);
+  if (selection.phi && name == selection.phi) return selection.phi_bits;
   return function.layout.scalars.bindings[name - 1].DefinitionBits(
       function.graph[name - 1].operation->bits);
 }
@@ -1483,9 +1482,9 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   const auto& scalar = function.layout.scalars.BodyInterface();
   auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
   const auto& selection = function.layout.scalars.selection;
-  if (selection.entry_phi && index == selection.join) {
-    if (selection.left) binding.left = selection.entry_phi;
-    if (selection.right) binding.right = selection.entry_phi;
+  if (selection.phi && index == selection.join) {
+    if (selection.left) binding.left = selection.phi;
+    if (selection.right) binding.right = selection.phi;
   }
   if (o.op == Op::kReadFlags)
     return Reg(o.dst, 64) +
@@ -1721,7 +1720,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (join == terminal)
       body += "  return ";
     else
-      declare(selection.entry_phi ? selection.entry_phi : plan.scalars.bindings[join - 1].destination);
+      declare(selection.phi);
     if (predicates != 1) body += '(';
     std::size_t leaf = 0;
     AppendPredicate(body, function, leaf, true);
