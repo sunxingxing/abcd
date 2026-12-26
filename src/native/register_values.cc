@@ -1620,8 +1620,13 @@ class RegisterValues {
 };
 
 static bool DirectScalarCall(const Operation& op) {
-  return op.op == Op::kCall && !op.register_target && !op.relocated_call &&
-         !op.TransformsLink();
+  return (op.op == Op::kCall || op.op == Op::kTailCall) &&
+         !op.register_target && !op.relocated_call && !op.TransformsLink();
+}
+
+// Only use after validating the summary against the target convention.
+static std::uint32_t ReplacedRegisters(const ScalarCall& call) {
+  return call.extra_outputs | (std::uint32_t{1} << call.scalar.result_register);
 }
 
 // This projection keeps the identity of each write, even a move or a
@@ -1666,17 +1671,26 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   // Read its arguments before installing any outputs. A read-only argument
   // retains its original width and identity beyond the call, even when the
   // helper only consumes its low bits. Later observations can still pin it.
-  auto bind_call = [&](Id block, Id site, const ScalarCall& call) {
-    // The transfer itself updates the link before the helper runs.
-    if (pending.Has(roles_.link)) {
+  auto bind_call = [&](Id block, Id site, const ScalarCall& call, bool terminal) {
+    // Only a returning call updates the link before the helper runs.
+    if (!terminal && pending.Has(roles_.link)) {
       exposed.push_back({read(block, roles_.link), Demand::kFull});
       Slot(block, roles_.link) = unknown;
       pending.core &= ~(std::uint64_t{1} << roles_.link);
     }
-    auto inputs = call.scalar.inputs & static_cast<std::uint32_t>(pending.core);
+    // At a terminal transfer, untouched registers are final state. Only
+    // replaced registers can supply private arguments. No successor needs
+    // result identities and the call itself publishes the new values.
+    const auto available = static_cast<std::uint32_t>(pending.core) &
+                           (terminal ? ReplacedRegisters(call) : UINT32_MAX);
+    auto inputs = call.scalar.inputs & available;
     for (; inputs; inputs &= inputs - 1) {
       const unsigned reg = std::countr_zero(inputs);
       arguments.push_back({site, reg, read(block, reg)});
+    }
+    if (terminal) {
+      pending.core &= ~available;
+      return;
     }
     if (tracked_.Has(convention.result)) {
       plan[site].call_result_bits = static_cast<std::uint8_t>(call.scalar.result_bits);
@@ -1706,18 +1720,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (direct != ordinary.end() && DirectScalarCall(op)) {
         while (direct != ordinary.end() && direct->site < i) ++direct;
         if (direct != ordinary.end() && direct->site == i) {
-          bind_call(block, static_cast<Id>(i), *direct++);
-          return;
+          const bool terminal = op.op == Op::kTailCall;
+          bind_call(block, static_cast<Id>(i), *direct++, terminal);
+          if (!terminal) return;
         }
       }
-      // A proven terminal transfer replaces its result. Pin the old
-      // definition only if the callee consumes it. Lift visits sites in
-      // physical order, matching the validated summary span.
+      // In a projected function, tail arguments also determine the
+      // caller's signature. Retain their individual width demands.
       std::uint32_t narrow = 0;
       if (tail != tails.end() && tail->site == i) {
         const auto& call = *tail++;
-        const auto replaced = call.extra_outputs |
-                              (std::uint32_t{1} << call.scalar.result_register);
+        const auto replaced = ReplacedRegisters(call);
         pending.core &= ~(replaced & ~call.scalar.inputs);
         // A read-only argument also passes through to the caller unchanged.
         narrow = replaced & call.scalar.inputs & ~call.scalar.wide_inputs;
@@ -2365,7 +2378,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
     if (op.op == Op::kTailCall) {
       if ((!pure && !register_only) || tail == tails.end() || tail->site != i ||
-          op.relocated_call || op.register_target) {
+          !DirectScalarCall(op)) {
         register_only = pure = false;
         continue;
       }
@@ -2433,7 +2446,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                      (!tails.empty() || (written & (std::uint32_t{1} << convention.result)));
   // A stateful caller can still consume proven scalar summaries. The
   // list can be partial. Missing sites retain the full effect barrier.
-  std::uint32_t replaced = 0, repeated_outputs = 0;
+  std::uint32_t replaced = 0, repeated_outputs = 0, produced = 0;
   if (!pure && !multi && (written || tails.size() > 1)) {
     std::size_t next = 0;
     for (const auto& call : tails) {
@@ -2445,14 +2458,16 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       next = call.site + 1;
       const auto& op = flow.graph[call.site].operation;
       if (op && DirectScalarCall(*op)) {
-        const auto mask = call.extra_outputs | (std::uint32_t{1} << convention.result);
+        const auto mask = ReplacedRegisters(call);
+        if (op->op == Op::kCall) produced |= mask;
         repeated_outputs |= replaced & mask;
         replaced |= mask;
       }
     }
   }
   // Consecutive calls can replace the same result without a scalar write.
-  if (replaced) repeated |= repeated_outputs;
+  // Two terminal sites alone cannot feed one another.
+  if (replaced) repeated |= repeated_outputs & produced;
   const auto candidates = multi ? written | tail_outputs |
                                       (std::uint32_t{1} << convention.result)
                                 : trace_tails ? written : repeated | (written & replaced);

@@ -1,0 +1,222 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <array>
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <nlohmann/json.hpp>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+namespace fs = std::filesystem;
+using std::string;
+
+void Require(bool ok, const string& message) {
+  if (!ok) throw std::runtime_error(message);
+}
+
+string Read(const fs::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  Require(input.good(), path.string());
+  return {std::istreambuf_iterator<char>(input), {}};
+}
+
+void Run(std::vector<string> args, const char* output = nullptr) {
+  std::vector<char*> command;
+  for (auto& arg : args) command.push_back(arg.data());
+  command.push_back(nullptr);
+  const auto child = fork();
+  Require(child >= 0, "fork failed");
+  if (!child) {
+    if (output && !std::freopen(output, "wb", stdout)) _exit(126);
+    execvp(command.front(), command.data());
+    _exit(errno == ENOENT ? 127 : 126);
+  }
+  int status;
+  while (waitpid(child, &status, 0) < 0)
+    if (errno != EINTR) throw std::runtime_error("waitpid failed");
+  Require(WIFEXITED(status) && WEXITSTATUS(status) == 0, args.front() + " failed");
+}
+
+constexpr auto start = R"(
+.text
+.global _start
+_start:
+  b setup
+finished:
+  mov x9,sp
+  cmp x9,x21
+  b.ne fail
+  adr x9,finished
+  cmp x30,x9
+  b.ne fail
+  adr x9,results
+  stp x0,x1,[x9]
+  stp x2,x19,[x9,#16]
+  stp x29,x30,[x9,#32]
+  mov x0,#1
+  mov x1,x9
+  mov x2,#176
+  mov x8,#64
+  svc #0
+  mov x0,#0
+  b exit
+fail:
+  mov x0,#1
+exit:
+  mov x8,#93
+  svc #0
+setup:
+  adr x21,stack_top
+  mov sp,x21
+  mov x0,#41
+  mov x1,#1
+  mov x2,#0
+  mov x19,#19
+  mov x29,#29
+  adr x30,finished
+  b outer
+.bss
+.balign 16
+results:
+  .skip 176
+stack_top:
+)";
+
+string Function(const string& name, const string& body) {
+  return ".text\n.global " + name + "\n.type " + name + ", %function\n" + name +
+         ":\n" + body + "\n.size " + name + ", .-" + name + "\n";
+}
+
+enum class Kind { Narrow, Multiple, Join };
+struct Case {
+  Kind kind;
+  string caller, worker;
+  std::uint64_t x0, x1;
+};
+
+void Compare(const Case& test, bool reverse, const char* cli, const char* compiler,
+             const string& state) {
+  const auto caller = Function("outer", "str x30,[sp,#-16]!\nldr x30,[sp],#16\n" +
+                                           test.caller + "\nb worker");
+  const auto worker = Function("worker", test.worker + "\nret");
+  std::ofstream("guest.S") << start << (reverse ? worker + caller : caller + worker);
+  Run({"ccache", "aarch64-linux-gnu-gcc", "-c", "guest.S", "-o", "guest.o"});
+  Run({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", "guest", "guest.o"});
+  Run({"qemu-aarch64", "guest"}, "expected");
+  Run({cli, "d", "--json", "guest", "-o", "out", "--require-complete"}, "report");
+  const auto entries = nlohmann::json::parse(Read("out/manifest.json")).at("entries");
+  Require(entries.size() == 2 && nlohmann::json::parse(Read("report")).at("written") == 2,
+          "incomplete export");
+  const auto& outer = entries.at(reverse ? 1 : 0);
+  Require(outer.at("symbol") == "outer" && entries.at(reverse ? 0 : 1).at("symbol") == "worker",
+          "unexpected symbol order");
+  const string source = Read(fs::path("out") / outer.at("source").get<string>());
+  const string id = reverse ? "0" : "1";
+  auto check = [&](const string& text) {
+    Require(source.find(text) != string::npos, text + "\n" + source);
+  };
+  auto once = [&](const string& text) {
+    check(text);
+    Require(source.find(text) == source.rfind(text), source);
+  };
+  auto before = [&](const string& first, const string& second) {
+    check(first);
+    check(second);
+    Require(source.find(first) < source.find(second), source);
+  };
+  once("s.x0 = ");
+  const string link = "s.x30 = ";
+  const auto write = source.find(link);
+  Require(write == source.rfind(link), source);
+  if (write != string::npos)
+    Require(source.find_first_of("0123456789", write + link.size()) != write + link.size(), source);
+  if (test.kind == Kind::Narrow) {
+    before("const u64 value3 = s.x0 - 43ull;", "s.x0 = scalar_");
+    check("s.x0 = scalar_" + id + "(u32(value3));");
+  } else if (test.kind == Kind::Multiple) {
+    before("const u64 value3 = s.x0 + 3ull;", "const u64 value4 = ");
+    before("const u64 value4 = s.x1 + 4ull;", "s.x0 = compute_");
+    check("s.x0 = compute_" + id + "(value3, value4, s.x1);");
+  } else {
+    once("u64 value7;");
+    before("s.x1 = s.x1 + 2ull;", "s.x0 = scalar_");
+    check("s.x0 = scalar_" + id + "(value7, s.x1);");
+    Require(source.find("value7 = ") != source.rfind("value7 = "), source);
+  }
+  if (test.kind != Kind::Join) Require(source.find("s.x1 = ") == string::npos, source);
+  std::ofstream host("host.cc");
+  host << state << '\n';
+  for (const auto& entry : entries)
+    host << Read(fs::path("out") / entry.at("source").get<string>()) << '\n';
+  host << "int main() { RegisterState s; s.x0=41; s.x1=1; s.x30=0x400004;\n"
+       << outer.at("id").get<string>() << R"((s);
+  if (s.sp != 128) return 1;
+  u64 regs[]{s.x0,s.x1,s.x2,s.x19,s.x29,s.x30};
+  std::fwrite(regs, sizeof(regs), 1, stdout);
+  std::fwrite(s.memory.data(), 1, s.memory.size(), stdout);
+}
+)";
+  host.close();
+  Run({"ccache", compiler, "-std=c++20", "-O2", "-c", "host.cc", "-o", "host.o"});
+  Run({compiler, "host.o", "-o", "host"});
+  Run({"./host"}, "actual");
+  const auto bytes = Read("actual");
+  Require(bytes.size() == 176 && bytes == Read("expected"), "state mismatch\n" + source);
+  const std::array<std::uint64_t, 6> regs{test.x0, test.x1, 0, 19, 29, 0x400004};
+  Require(std::memcmp(bytes.data(), regs.data(), sizeof(regs)) == 0, source);
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Require(argc == 4, "expected abcd, C++ compiler and state header");
+  for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
+                           "qemu-aarch64"}) {
+    bool found = false;
+    std::istringstream paths(std::getenv("PATH") ? std::getenv("PATH") : "");
+    for (string dir; std::getline(paths, dir, ':');)
+      if (access((fs::path(dir) / tool).c_str(), X_OK) == 0) found = true;
+    if (!found) {
+      std::cerr << "Missing " << tool << '\n';
+      return 77;
+    }
+  }
+  const Case cases[] = {
+      {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
+      {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
+      {Kind::Join, "add x1,x1,#2\ncbz x1,1f\nsub w0,w0,#43\nb 2f\n1: sub x0,x0,#43\n2:",
+       "eor x0,x0,x1", 0xfffffffd, 3},
+      {Kind::Join, "add x1,x1,#2\ncbnz x1,1f\nsub w0,w0,#43\nb 2f\n1: sub x0,x0,#43\n2:",
+       "eor x0,x0,x1", 0xfffffffffffffffd, 3},
+  };
+  const auto state = Read(argv[3]);
+  const auto base = fs::current_path();
+  for (const auto& test : cases) {
+    for (bool reverse : {false, true}) {
+      char dir[] = "tail-arguments-XXXXXX";
+      Require(mkdtemp(dir) != nullptr, "temporary directory");
+      fs::current_path(dir);
+      Compare(test, reverse, argv[1], argv[2], state);
+      fs::current_path(base);
+      fs::remove_all(dir);
+    }
+  }
+  std::cout << "8 tail layouts matched 176 bytes of registers and stack each\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << fs::current_path() << ": " << error.what() << '\n';
+  return 1;
+}

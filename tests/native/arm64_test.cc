@@ -2754,6 +2754,67 @@ void TestScalarCallArguments() {
   CHECK(!exposed.bindings[0].dead && !exposed.bindings[0].destination);
   CHECK(!exposed.bindings[4].left && exposed.bindings[4].right == 2);
 
+  // An unsummarized BL keeps the caller stateful. The tail helper reads
+  // X0-X2 and replaces X0, X1 and X3. Only X2 must retain its old value.
+  p.clear();
+  p.resize(6);
+  flow.leaders = 1;
+  flow.calls = {0, 5};
+  p[0].operation.emplace(Op::kCall, 64).value = 64;
+  for (unsigned reg = 0; reg < 4; ++reg)
+    p[reg + 1].operation.emplace(Op::kConstant, 64, reg).value = reg + 1;
+  auto& tail = p[5].operation.emplace(Op::kTailCall, 64);
+  tail.value = 128;
+  calls = {{5, {7, 7, 0, 64}, (1u << 1) | (1u << 3)}};
+  const auto stateful = analyze();
+  const auto tail_args = stateful.ArgumentsAt(5);
+  CHECK(tail_args.size() == 2 && stateful.bindings.size() == p.size());
+  for (unsigned reg : {0u, 1u}) {
+    CHECK(tail_args[reg].reg == reg && tail_args[reg].definition == reg + 2);
+    CHECK(stateful.bindings[reg + 1].destination == tail_args[reg].definition);
+  }
+  CHECK(!stateful.bindings[3].destination && !stateful.bindings[3].dead);
+  CHECK(stateful.bindings[4].dead);
+  CHECK(!stateful.bindings[5].destination && !stateful.bindings[5].dead);
+  CHECK(stateful.OutputsAt(5).empty());
+
+  auto tail_barrier = [&] {
+    const auto plan = analyze();
+    CHECK(plan.ArgumentsAt(5).empty() && plan.OutputsAt(5).empty());
+    if (plan.bindings.empty()) return;
+    CHECK(plan.bindings.size() == p.size());
+    for (unsigned i = 1; i <= 5; ++i)
+      CHECK(!plan.bindings[i].destination && !plan.bindings[i].dead);
+  };
+  tail.relocated_call = true;
+  tail_barrier();
+  tail.relocated_call = false;
+  tail.register_target = true;
+  tail.left = 6;
+  tail_barrier();
+  tail.register_target = false;
+  tail.link_modifier = native::LinkModifier::kProgramCounter;
+  tail_barrier();
+  tail.link_modifier = native::LinkModifier::kNone;
+  calls.clear();
+  tail_barrier();
+
+  // A tail can consume the preceding BL result without an explicit X0 write.
+  p.clear();
+  p.resize(2);
+  flow.calls = {0, 1};
+  p[0].operation.emplace(Op::kCall, 64).value = 64;
+  p[1].operation.emplace(Op::kTailCall, 64).value = 128;
+  calls = {{0, {0, 0, 0, 32}}, {1, {1, 1, 0, 64}}};
+  const auto chain = analyze();
+  const auto forwarded_result = chain.ArgumentsAt(1);
+  CHECK(chain.bindings.size() == p.size() && chain.bindings[0].destination == 1);
+  CHECK(!chain.bindings[0].dead && chain.bindings[0].call_result_bits == 32);
+  CHECK(forwarded_result.size() == 1 && forwarded_result[0].reg == 0);
+  CHECK(forwarded_result[0].definition == chain.bindings[0].destination);
+  CHECK(!chain.bindings[1].destination && !chain.bindings[1].dead);
+  CHECK(chain.OutputsAt(1).empty());
+
   // Call uses are not limited to the three operands of an instruction.
   // Prepare the full integer argument bank in reverse order.
   p.clear();
