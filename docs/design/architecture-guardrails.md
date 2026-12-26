@@ -44,12 +44,11 @@
 * CMake 配置时检查六个核心库直接声明的项目链接依赖。主链为
   `structure → source → analysis → abc → file`，语料扫描库依赖 ABC 读取层。
 * `include/abcd/ir` 只依赖标准库，`include/abcd/graph` 仅依赖通用 IR 和标准库。允许 `analysis`、`source` 和 `native` 通过只读适配器使用它。禁止公共层反向包含任一前端，禁止 ARM64 打印器启动控制流规划，禁止 `native` 直接依赖 ABC 分析。头文件模板随使用者编译，未新增链接依赖。
-* 发布构建前运行 `python3 -B tests/tools/architecture_test.py` 和
-  `python3 -B tools/check_architecture.py`。检查生产代码的字面量 include、
+* 发布构建前必须通过架构防护检查。检查生产代码的字面量 include、
   公共头引用私有实现、测试依赖、引擎预算标识符和打印器直接启动分析的已知入口。
   文件层读取 ABC 头及拥有两个缓存的既有例外逐条列出。
 * 公共 IR 和图层检查直接使用 `std::endian::native` 和常见宿主字节序宏的情况。允许显式的目标字节序参数，读取层可以按宿主选择安全的等价加载方式。
-* 本地可运行 `ctest --test-dir build -R '^architecture_' --output-on-failure`。
-  变更规则时同时提交允许与拒绝样例。检查失败会阻止本次 CI 打包。
+* 架构测试遵守[项目测试语言规则](../../AGENTS.md#测试实现语言)。变更检查规则时，用 C++20 同时提交允许与拒绝样例。
+  历史 Python 用例须先等覆盖迁移到 C++20，再修改用例。迁移时保留 CI 打包门禁。
 * 静态检查不解析宏展开和间接调用，也不能证明缓存等价或性能。上表中的行为差分按
   改动范围执行。不要把架构目标当成所有路径已经完成迁移的证明。
