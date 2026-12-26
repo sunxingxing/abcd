@@ -74,6 +74,42 @@ void RegisterPreservation() {
   }
 }
 
+void VectorSaveJoin() {
+  using abi::Aapcs64;
+  using artifact::ByteOrder;
+  // One predecessor saves D8 at SP+16. The other stores V7 and V8.
+  // The shared epilogue must be able to use either equivalent spelling.
+  for (unsigned word : {0x4c00a3e7u, 0x4c00a7e7u, 0x4c00abe7u, 0x4c008be7u}) {
+    for (auto order : {ByteOrder::kLittle, ByteOrder::kBig}) {
+      auto step = [&](Aapcs64::State& state, unsigned instruction) {
+        auto decoded = arm64::Baseline(instruction, 0);
+        const auto* op = std::get_if<native::Operation>(&decoded);
+        CHECK(op);
+        return Aapcs64::Transfer(*op, arm64::kRegisters, state, nullptr, order);
+      };
+      auto scalar = Aapcs64::Entry();
+      CHECK(step(scalar, 0xd10083ff).empty());  // SUB SP,SP,#32
+      auto vector = scalar;
+      CHECK(step(scalar, 0xfd000be8).empty());  // STR D8,[SP,#16]
+      CHECK(step(vector, word).empty());        // ST1 .16B/.8H/.4S or ST2 .4S
+      const bool equivalent = order == ByteOrder::kLittle && word != 0x4c008be7u;
+      for (bool reverse : {false, true}) {
+        auto joined = reverse ? vector : scalar;
+        CHECK(Aapcs64::Join(joined, reverse ? scalar : vector).failure.empty());
+        const auto clobber = step(joined, 0xfd400008);  // LDR D8,[X0]
+        if (!equivalent) {
+          CHECK(clobber == "preserved_register_modified");
+          continue;
+        }
+        CHECK(clobber.empty());
+        CHECK(step(joined, reverse ? word | 0x00400000u : 0xfd400be8u).empty());
+        CHECK(step(joined, 0x910083ff).empty());  // ADD SP,SP,#32
+        CHECK(step(joined, kRet).empty());
+      }
+    }
+  }
+}
+
 void RelativeOperands() {
   for (unsigned word : {0x10000020u, 0xb0000000u, 0x18000040u, 0x58000040u, 0x98000040u}) {
     const auto code = Code({kNop, word, kRet});
@@ -158,6 +194,7 @@ void DirectCalls() {
 
 int main() {
   RegisterPreservation();
+  VectorSaveJoin();
   RelativeOperands();
   LocalBranches();
   DirectCalls();

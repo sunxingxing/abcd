@@ -431,14 +431,21 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   const auto slot =
       location.start +
       (quad && stack_access && data_order == artifact::ByteOrder::kBig ? 8 : 0);
-  const bool full =
-      stack_access && location.start % 8 == 0 &&
-      (quad || (access.bits == 64 &&
-                (structure ? (op.GeneralData() || vector_access.Touches(0))
-                           : op.bits == 64)));
-  const unsigned stride = access.layout == native::StructureLayout::kContiguous
-                              ? op.bits / 8
-                              : access.bits / 8;
+  // Contiguous LD1/ST1 transfer lanes in increasing order. On little-endian
+  // targets the first eight bytes match a scalar D slot even for narrow
+  // elements. Big-endian reverses bytes within each element separately.
+  const bool contiguous = access.layout == native::StructureLayout::kContiguous;
+  const bool scalar_layout =
+      contiguous && data_order == artifact::ByteOrder::kLittle &&
+      op.data_view == native::RegisterView::kVectorFull &&
+      (op.bits == 64 || op.bits == 128) &&
+      (access.bits == 8 || access.bits == 16 || access.bits == 32);
+  const bool doubleword =
+      access.bits == 64 && (structure ? (op.GeneralData() || vector_access.Touches(0))
+                                      : op.bits == 64);
+  const bool full = stack_access && location.start % 8 == 0 &&
+                    (quad || scalar_layout || doubleword);
+  const unsigned stride = contiguous ? op.bits / 8 : access.bits / 8;
   const auto data_register = [&](unsigned i) {
     return data_id(i ? (op.dst + i) % 32 : op.dst);
   };

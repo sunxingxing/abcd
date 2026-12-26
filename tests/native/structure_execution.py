@@ -273,6 +273,17 @@ int main() {
         "unknown_index": ("ld1 {v0.16b},[sp],x4","unproven_stack_index"),
         "reserved": (".inst 0x0c408c60","unknown_encoding"),
     }
+    # Check the ABI decision on actual assembled paths. The low D8
+    # doubleword and a sequence of narrow lanes agree only in little endian.
+    for shape in ("8b", "4h", "2s", "16b", "8h", "4s"):
+        store = f"st1 {{v8.{shape}}},[sp]"
+        load = f"ld1 {{v8.{shape}}},[sp]"
+        cases["save_" + shape] = (
+            f"sub sp,sp,#16\n{store}\nfmov d8,x0\nldr d8,[sp]\nadd sp,sp,#16",
+            "preserved_register_modified" if big else None)
+        cases["restore_" + shape] = (
+            f"stp d8,d9,[sp,#-16]!\nfmov d8,x0\n{load}\nadd sp,sp,#16",
+            "unrestored_register" if big else None)
     source="".join(cli.function(name,body+"\nret") for name,(body,_) in cases.items())
     # No subsequent code marker. Clip the final data run to the symbol.
     cases["trailing_pool"]=("ldr q0,1f\nret\n"+pool,None)
