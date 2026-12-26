@@ -788,12 +788,6 @@ if(BUILD_TESTING)
     add_test(NAME isa_oracle_import_test COMMAND isa_oracle_import_test)
     add_test(NAME isa_throw_evidence_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/throw_evidence_test.py)
-    add_test(NAME isa_dynamic_import_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/dynamic_import_test.py Imports.test_sources)
-    add_test(NAME isa_dynamic_import_scale_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/dynamic_import_test.py Imports.test_scale)
-    set_tests_properties(isa_dynamic_import_source_test isa_dynamic_import_scale_test
-      PROPERTIES ENVIRONMENT "ABCD_STRUCTURE=$<TARGET_FILE:abc_structure>")
     add_test(NAME isa_normalized_protocols_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/normalized_protocols_test.py)
     add_test(NAME isa_environment_renewal_source_test COMMAND ${CMAKE_COMMAND} -E env
@@ -814,7 +808,8 @@ if(BUILD_TESTING)
                              control_shapes for_of_user_try inherited_modules const_assignment
                              phased_classes instance_fields object_methods for_of_scopes
                              loop_corridors phased_member_calls guarded_catch_payload iterator_continuation
-                             phased_defaults array_patterns computed_literals construct_spread generators)
+                             phased_defaults array_patterns computed_literals construct_spread generators
+                             computed_names dynamic_import module_namespace)
         set(target "isa_${suite}_source_test")
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)
@@ -822,9 +817,9 @@ if(BUILD_TESTING)
         set(module_args $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
           "${CMAKE_CURRENT_SOURCE_DIR}" "${ABCD_NODE_EXECUTABLE}")
         add_test(NAME ${target} COMMAND ${target} ${module_args})
-        if(suite STREQUAL "construct_spread")
-          add_test(NAME isa_construct_spread_scale_test COMMAND ${target} ${module_args} --scale-only)
-          set_tests_properties(isa_construct_spread_scale_test PROPERTIES SKIP_RETURN_CODE 77)
+        if(suite MATCHES "^(construct_spread|computed_names|dynamic_import|module_namespace)$")
+          add_test(NAME isa_${suite}_scale_test COMMAND ${target} ${module_args} --scale-only)
+          set_tests_properties(isa_${suite}_scale_test PROPERTIES SKIP_RETURN_CODE 77)
         endif()
         if(suite STREQUAL "array_patterns" OR suite STREQUAL "construct_spread")
           add_test(NAME isa_${suite}_compiler_test COMMAND ${target} ${module_args} --compiler-only)
@@ -854,14 +849,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_scale.py --opt-level 1)
     add_test(NAME isa_derived_phases_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/derived_phases.mjs $<TARGET_FILE:abc_structure>)
-    add_test(NAME isa_module_namespace_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/module_namespace_test.py Namespaces.test_sources)
-    add_test(NAME isa_module_namespace_scale_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/module_namespace_test.py Namespaces.test_scale)
-    add_test(NAME isa_computed_names_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/computed_names_test.py Names.test_sources)
-    add_test(NAME isa_computed_names_scale_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/computed_names_test.py Names.test_scale)
     add_test(NAME isa_misc_evidence_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/misc_evidence_test.py)
     add_test(NAME isa_global_scripts_scale_test COMMAND ${Python3_EXECUTABLE}

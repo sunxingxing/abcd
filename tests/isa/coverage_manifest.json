@@ -14027,15 +14027,15 @@
     },
     {
       "test": "isa_computed_names_source_test",
-      "producer": "tests/isa/computed_names_test.py"
+      "producer": "tests/isa/computed_names_test.cc"
     },
     {
       "test": "isa_dynamic_import_source_test",
-      "producer": "tests/isa/dynamic_import_test.py"
+      "producer": "tests/isa/dynamic_import_test.cc"
     },
     {
       "test": "isa_module_namespace_source_test",
-      "producer": "tests/isa/module_namespace_test.py"
+      "producer": "tests/isa/module_namespace_test.cc"
     },
     {
       "test": "isa_operators_source_test",
