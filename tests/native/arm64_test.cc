@@ -2192,7 +2192,10 @@ void TestJoinedScalarComputation() {
     CHECK(plan.computation.result_register == 0 && plan.computation.result_bits == bits);
     CHECK(plan.computation.inputs == inputs && plan.computation.wide_inputs == wide);
     CHECK(plan.extra_outputs == outputs);
-    if (wide & 1u) CHECK(plan.result_storage_bits == 64);
+    CHECK(plan.result_storage_bits == ((wide & 1u) ? 64u : bits));
+    CHECK(plan.local_outputs == outputs);
+    CHECK(!(plan.wide_local_outputs & ~plan.local_outputs));
+    return plan.wide_local_outputs;
   };
 
   native::Flow diamond;
@@ -2223,8 +2226,14 @@ void TestJoinedScalarComputation() {
       minus.immediate = true;
       minus.value = 1;
       p[4].operation.emplace(Op::kAdd, width, 0, reg, 4);
-      check(diamond, width, 0x1c, width == 64 ? 0x18 : 0, 1u << reg);
+      const auto wide = check(diamond, width, 0x1c, width == 64 ? 0x18 : 0, 1u << reg);
+      CHECK(wide == (width == 64 ? 1u << reg : 0u));
     }
+
+    // A single X write must keep the merged local wide even if W0 only
+    // consumes its low half. The full extra output is still observable.
+    p[3].operation->bits = 64;
+    CHECK(check(diamond, 32, 0x1c, 0x08, 1u << reg) == (1u << reg));
 
     // The taken arm preserves the entire entry register, even though
     // the joined arithmetic only reads its low word.
@@ -2422,10 +2431,39 @@ void TestScalarTailContract() {
   // value. Only their return contracts determine the wrapper's result.
   tails[1].scalar.result_bits = 32;
   const auto forwarded = project();
-  CHECK(forwarded.computation.result_bits == 32 && forwarded.result_storage_bits == 64);
+  CHECK(forwarded.computation.result_bits == 32 && !forwarded.result_storage_bits);
+  CHECK(forwarded.local_outputs == 4 && forwarded.wide_local_outputs == 4);
   CHECK(forwarded.computation.wide_inputs == 9 && forwarded.extra_outputs == 4);
   tails[0].scalar.result_bits = 64;
   mixed(11, 9, 4);
+
+  // One path returns X0 unchanged after updating W1. The other forwards
+  // X0 to a worker that replaces X1. Neither path needs mutable X0 storage.
+  flow.calls = {1};
+  tails.resize(1);
+  tails[0].scalar = {1, 1, 0, 64};
+  tails[0].extra_outputs = 2;
+  p[0].operation.emplace(Op::kZero, 32, 0, 2);
+  auto& write = p[2].operation.emplace(Op::kAdd, 32, 1, 3);
+  write.immediate = true;
+  write.value = 1;
+  p[3].operation.emplace(Op::kReturn, 64);
+  auto passthrough = [&](unsigned inputs, unsigned wide, unsigned local_widths) {
+    const auto plan = project();
+    CHECK(!plan.interface_facts.result_bits && !plan.result_storage_bits);
+    CHECK(plan.computation.result_register == 0 && plan.computation.result_bits == 64);
+    CHECK(plan.computation.inputs == inputs && plan.computation.wide_inputs == wide);
+    CHECK(plan.extra_outputs == 2 && plan.local_outputs == 2);
+    CHECK(plan.wide_local_outputs == local_widths);
+  };
+  passthrough(0x0d, 0x01, 0);
+  write.bits = 64;
+  passthrough(0x0d, 0x09, 2);
+  // A worker that leaves X1 untouched exposes its full entry value,
+  // even though the ordinary return only publishes a W1 write.
+  write.bits = 32;
+  tails[0].extra_outputs = 0;
+  passthrough(0x0f, 0x03, 2);
 }
 
 void TestJoinedBindings() {
@@ -4496,7 +4534,8 @@ void TestCallIndex() {
     CHECK(wrapper.computation.inputs == 1 && wrapper.computation.wide_inputs == 1);
     CHECK(wrapper.extra_outputs == 2 && !wrapper.scalar.result_bits);
     CHECK(wrapper.text.find("input2") == std::string::npos);
-    CHECK(wrapper.text.find("return compute_1(result, output1);") != std::string::npos);
+    CHECK(wrapper.text.find("u64 result") == std::string::npos);
+    CHECK(wrapper.text.find("return compute_1(input0, output1);") != std::string::npos);
   }
   // Same caller and private-write result, different completion proofs.
   // A cleanup target after RET is not reachable through ordinary flow.

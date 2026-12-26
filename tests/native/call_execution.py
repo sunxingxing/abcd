@@ -428,13 +428,19 @@ def compare_layout(i, name, order, program, big):
             assert signature in text, text
             assert f"s.x0 = {helper}(s.x0, {arg}, s.x1);" in text, text
         wrapper = sources["middle"]
-        arg0 = "result" if 38 <= i < 40 else "(?:input0|result)"
-        arg1 = "local1" if 40 <= i < 44 or narrow_arg else "(?:input1|local1)"
-        forwarding = rf"return {worker}\({arg0}, {arg1}, output1\);"
-        assert re.search(forwarding, wrapper), wrapper
+        if 40 <= i < 44 or narrow_arg:
+            # Preparing X1 leaves X0 untouched, including on the bypass.
+            local_type = "u32" if narrow_arg else "u64"
+            arg1 = "u64(local1)" if narrow_arg else "local1"
+            assert re.search(rf"\b{local_type} local1\b", wrapper), wrapper
+            assert not re.search(r"\bu(?:32|64) result\b", wrapper), wrapper
+            assert f"return {worker}(input0, {arg1}, output1);" in wrapper, wrapper
+        else:
+            arg0 = "result" if 38 <= i < 40 else "input0"
+            assert f"return {worker}({arg0}, input1, output1);" in wrapper, wrapper
         if 42 <= i < 46:
             source = "local1" if i < 44 else "input1"
-            assert f"output1 = {source};" in wrapper, wrapper
+            assert re.search(rf"output1 = {source};\s*return input0;", wrapper), wrapper
         caller = sources["outer"]
         assert f"s.x0 = {middle}(s.x0, {middle_arg}, s.x1);" in caller, caller
     elif i >= 32:

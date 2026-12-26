@@ -81,6 +81,8 @@ struct ScalarPlan {
   // Only outputs assigned by this body need local storage. Other outputs
   // can be passed through to the terminal callee by reference.
   std::uint32_t local_outputs = 0;
+  // Mutable storage may be narrower than the architectural output slot.
+  std::uint32_t wide_local_outputs = 0;
 
   const artifact::ScalarInterface& BodyInterface() const {
     return extra_outputs ? computation : interface_facts;

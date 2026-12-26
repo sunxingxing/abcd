@@ -28,10 +28,8 @@ string Reg(unsigned reg, unsigned bits) {
 string ScalarStorage(const native::ScalarPlan* plan, unsigned id) {
   if (id == kRegisters.zero) return "0";
   if (!plan || !plan->BodyInterface().result_bits) return Reg(id, 64);
-  if (plan->result_storage_bits) {
-    if (id == plan->BodyInterface().result_register) return "result";
-    if (plan->local_outputs & (std::uint32_t{1} << id)) return "local" + to_string(id);
-  }
+  if (plan->result_storage_bits && id == plan->BodyInterface().result_register) return "result";
+  if (plan->local_outputs & (std::uint32_t{1} << id)) return "local" + to_string(id);
   if (plan->ignored_inputs & (std::uint32_t{1} << id)) return "0u";
   return "input" + to_string(id);
 }
@@ -40,7 +38,7 @@ string ScalarRead(const native::ScalarPlan& plan, unsigned id, unsigned bits) {
   const auto& scalar = plan.BodyInterface();
   if (!scalar.result_bits || id == kRegisters.zero) return Reg(id, bits);
   const bool result = plan.result_storage_bits && id == scalar.result_register;
-  const auto storage = scalar.wide_inputs | plan.local_outputs;
+  const auto storage = scalar.wide_inputs | plan.wide_local_outputs;
   const bool wide = result ? plan.result_storage_bits == 64
                            : (storage & (std::uint32_t{1} << id)) != 0;
   auto value = ScalarStorage(&plan, id);
@@ -1536,7 +1534,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   if (binding.local)
     return string(o.bits == 32 ? "const u32 " : "const u64 ") + "value" +
            to_string(index + 1) + " = " + value + ";";
-  if (function.layout.scalars.result_storage_bits)
+  if (function.layout.scalars.result_storage_bits || function.layout.scalars.local_outputs)
     return ScalarStorage(&function.layout.scalars, o.dst) + " = " +
            (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if (scalar.result_bits) return "return " + value + ";";
@@ -1650,13 +1648,16 @@ native::Result Render(const native::StructuredFunction& function) {
              (std::uint32_t{1} << scalar.result_register))
       declaration += " = 0u";
     emit(declaration + ";\n");
-    for (auto regs = plan.scalars.local_outputs; regs; regs &= regs - 1) {
-      const auto id = std::countr_zero(regs);
-      const auto name = "local" + to_string(id);
-      const auto init = (scalar.inputs & (std::uint32_t{1} << id))
-                            ? " = input" + to_string(id) : string{};
-      emit("  u64 " + name + init + ";\n");
-    }
+  } else if (plan.scalars.extra_outputs &&
+             (scalar.inputs & (std::uint32_t{1} << scalar.result_register))) {
+    return_statement = "return input" + to_string(scalar.result_register) + ";\n";
+  }
+  for (auto regs = plan.scalars.local_outputs; regs; regs &= regs - 1) {
+    const auto id = std::countr_zero(regs);
+    const auto bit = std::uint32_t{1} << id;
+    const auto type = (plan.scalars.wide_local_outputs & bit) ? "  u64 " : "  u32 ";
+    const auto init = (scalar.inputs & bit) ? " = input" + to_string(id) : string{};
+    emit(type + ScalarStorage(&plan.scalars, id) + init + ";\n");
   }
   // Commit only outputs that this exit does not forward by reference.
   auto publish = [&](std::uint32_t forwarded) {
@@ -2074,9 +2075,9 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kReturn) {
-      if (plan.scalars.result_storage_bits)
+      if (publications.empty())
         publish(0);
-      else if (plan.scalars.extra_outputs)
+      else
         emit(publications);
       if (!plan.scalars.interface_facts.result_bits || plan.scalars.result_storage_bits)
         emit("  " + return_statement);
