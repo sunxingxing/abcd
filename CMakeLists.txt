@@ -809,8 +809,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/dynamic_import_test.py Imports.test_scale)
     set_tests_properties(isa_dynamic_import_source_test isa_dynamic_import_scale_test
       PROPERTIES ENVIRONMENT "ABCD_STRUCTURE=$<TARGET_FILE:abc_structure>")
-    add_test(NAME isa_async_generators_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/async_generators_test.py)
     add_test(NAME isa_generators_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/generators_test.py)
     add_test(NAME isa_for_of_scopes_source_test COMMAND ${Python3_EXECUTABLE}
@@ -819,8 +817,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/inherited_modules_test.py)
     add_test(NAME isa_control_shapes_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/control_shapes_test.py)
-    add_test(NAME isa_local_classes_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/local_classes_test.py)
     add_test(NAME isa_for_of_user_try_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/for_of_user_try_test.py)
     add_test(NAME isa_async_arguments_source_test COMMAND ${Python3_EXECUTABLE}
@@ -858,7 +854,8 @@ if(BUILD_TESTING)
                              module_creation_states phased_accessors entry_cell_defaults
                              selection_arguments await_continuation optimized_for_of
                              phased_selections promise_copy async_promise_copies
-                             statement_decision_copies captured_static_classes concurrent_result)
+                             statement_decision_copies captured_static_classes concurrent_result
+                             derived operators async_generators wide_ops derived_control local_classes)
         set(target "isa_${suite}_source_test")
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)
@@ -890,8 +887,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_scale.py)
     add_test(NAME isa_environment_renewal_scale_o1_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_scale.py --opt-level 1)
-    add_test(NAME isa_derived_control_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/derived_control_test.py)
     add_test(NAME isa_derived_phases_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/derived_phases.mjs $<TARGET_FILE:abc_structure>)
     add_test(NAME isa_phased_classes_source_test COMMAND ${Python3_EXECUTABLE}
@@ -900,12 +895,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phased_member_calls_test.py)
     add_test(NAME isa_loop_corridors_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/loop_corridors_test.py)
-    add_test(NAME isa_derived_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/derived_test.py)
-    add_test(NAME isa_wide_ops_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/wide_ops_test.py)
-    add_test(NAME isa_operators_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/operators_test.py)
     add_test(NAME isa_module_namespace_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/module_namespace_test.py Namespaces.test_sources)
     add_test(NAME isa_module_namespace_scale_test COMMAND ${Python3_EXECUTABLE}

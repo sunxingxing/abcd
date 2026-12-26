@@ -14039,15 +14039,15 @@
     },
     {
       "test": "isa_operators_source_test",
-      "producer": "tests/isa/operators_test.py"
+      "producer": "tests/isa/operators_test.cc"
     },
     {
       "test": "isa_wide_ops_source_test",
-      "producer": "tests/isa/wide_ops_test.py"
+      "producer": "tests/isa/wide_ops_test.cc"
     },
     {
       "test": "isa_derived_source_test",
-      "producer": "tests/isa/derived_test.py"
+      "producer": "tests/isa/derived_test.cc"
     },
     {
       "test": "isa_generators_source_test",
@@ -14055,7 +14055,7 @@
     },
     {
       "test": "isa_async_generators_source_test",
-      "producer": "tests/isa/async_generators_test.py"
+      "producer": "tests/isa/async_generators_test.cc"
     },
     {
       "test": "isa_for_of_scopes_source_test",
@@ -14071,7 +14071,7 @@
     },
     {
       "test": "isa_local_classes_source_test",
-      "producer": "tests/isa/local_classes_test.py"
+      "producer": "tests/isa/local_classes_test.cc"
     },
     {
       "test": "isa_for_of_user_try_source_test",
@@ -14115,7 +14115,7 @@
     },
     {
       "test": "isa_derived_control_source_test",
-      "producer": "tests/isa/derived_control_test.py"
+      "producer": "tests/isa/derived_control_test.cc"
     },
     {
       "test": "isa_phased_classes_source_test",
