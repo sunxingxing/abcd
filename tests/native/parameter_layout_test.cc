@@ -7,6 +7,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -15,6 +16,7 @@
 #include <variant>
 #include <vector>
 
+#include "abcd/artifact/argument_types.h"
 #include "abcd/artifact/frontend.h"
 #include "cli_fixture.h"
 
@@ -63,6 +65,14 @@ std::vector<Example> Examples() {
       Members{{0, 32, true, false}, {4, 32, true, false}, {8, 64, true, false}});
   const auto normalized = std::make_shared<const Members>(
       Members{{8, 32, true, false}, {24, 64, true, false}});
+  const auto word_gap = std::make_shared<const Members>(
+      Members{{16, 32, true, false}, {20, 32, true, false}, {24, 64, true, false}});
+  const auto half_gap = std::make_shared<const Members>(
+      Members{{16, 32, true, false}, {22, 16, true, false}, {24, 64, true, false}});
+  const auto windows = std::make_shared<const Members>(
+      Members{{16, 32, true, false}, {20, 32, true, false}, {24, 64, true, false},
+              {48, 32, true, false}, {56, 64, true, false}});
+  const auto word = std::make_shared<const Members>(Members{{0, 32, true, false}});
   const artifact::AddressIndex scaled{2, 32, false, 16};
   const artifact::AddressIndex forward{2, 64, false, 16};
   const artifact::AddressIndex other{4, 64, false, 16};
@@ -166,6 +176,26 @@ std::vector<Example> Examples() {
       {"outer", "mov x5,x7\nb ordinary", {{7, -16, {}, record, true}}},
       {"ordinary", Ordinary("sub x2,x5,#32", "shifted"), {{5, -16, {}, record, true}}},
       {"shifted", "add x3,x2,#16\nb read_record", {{2, 16, {}, record, true}}},
+
+      // common_reads observes [8,12) and [16,24) relative to X1. Only
+      // these callers know a field in the gap. Neither can alter its ABI.
+      {"window_outer", "add x5,x7,#4\nb window_word", {{7, 4, {}, word_gap, true}}},
+      {"window_chain", "ldr w8,[x5,#20]\nadd x4,x5,#4\nb window_middle",
+       {{5, 0, {}, word_gap, true, true}}, {}, {}, 16, 0, {}, false, {5, 32, 20, 1, 0}},
+      {"window_middle", "add x1,x4,#4\nb common_reads", {{4, 12, {}, relative, true}}},
+      {"window_word", "ldr w8,[x5,#20]\nadd x1,x5,#8\nb common_reads",
+       {{5, 0, {}, word_gap, true, true}}, {}, {}, 16, 0, {}, false, {5, 32, 20, 1, 0}},
+      {"window_half", "ldrh w8,[x5,#22]\nadd x1,x5,#8\nb common_reads",
+       {{5, 0, {}, half_gap, true, true}}, {}, {}, 16, 0, {}, false, {5, 16, 22, 1, 0}},
+      {"window_twice", "ldr w8,[x1,#20]\n" +
+                       sequence("add x1,x19,#8\nbl common_reads\nadd x1,x19,#40\nbl common_reads"),
+       {{1, 0, {}, windows, true, true}}, {}, {}, 16, 0, {}, false, {1, 32, 20, 1, 0}},
+      // Slot 1 supplies a by-value address to read_word, but is itself
+      // an in/out parameter because a conditional write reaches the add.
+      {"window_reference", "b reference_slot", {{1, 0, {}, word, true}, {5, 0, {}, byte, true}}},
+      {"reference_slot", "cbz x0,2f\nmov x3,x1\ncbz x2,1f\nmov x1,x4\n"
+                         "1: add x8,x1,#1\nb read_word\n2: mov x3,x5\nb read_byte",
+       {{1, 0, {}, word, true}, {5, 0, {}, byte, true}}},
 
       // The dynamic term belongs to the caller, not to either member.
       {"rename_base", "mov x1,x6\nb scaled", {{6, 0, scaled, record, true}}},
@@ -484,7 +514,7 @@ void Check(const Example& example, const artifact::Source& source) {
     Require(source.addresses.reads == (1u << expected.base) && !source.addresses.writes &&
                 source.indexed_accesses.empty() && source.address_fields.size() <= 1,
             name + ": imported a downstream access into the local record");
-    if (example.prefix || !source.address_fields.empty()) {
+    if (example.prefix || !layouts.empty() || !source.address_fields.empty()) {
       Require(source.address_fields.size() == 1, name + ": missing local prefix field");
       const auto& field = source.address_fields.front();
       Require(field.base == expected.base && field.displacement == expected.displacement &&
@@ -502,7 +532,125 @@ void Check(const Example& example, const artifact::Source& source) {
             name + ": callee layout incorrectly attributed to local memory accesses");
 }
 
-void Inspect(const string& image, const std::vector<Example>& examples, bool concurrent) {
+void CheckProjections(const string& name, const artifact::Source& source,
+                      const std::map<string, std::size_t>& slots) {
+  const auto& arguments = source.address_arguments;
+  const auto& projections = source.argument_layouts;
+  if (source.element_layouts.empty() && source.parameter_layouts.empty()) {
+    Require(projections.empty(), name + ": projection survived a rejected layout");
+    return;
+  }
+  if (name == "window_reference") {
+    // Both slots belong to the same call. Skipping the first projection
+    // must not renumber the second one's index into address_arguments.
+    const auto target = slots.at("reference_slot");
+    Require(source.stateful_calls.size() == 1 && source.stateful_calls[0].references == 2 &&
+                source.stateful_calls[0].target == target && arguments.size() == 2 &&
+                arguments[0].argument == 1 && arguments[1].argument == 5 &&
+                source.address_steps == std::vector<artifact::AddressStep>{{0, target}, {1, target}} &&
+                projections.size() == 1,
+            name + ": reference filtering changed steps or removed a value argument");
+    const auto& value = projections.front();
+    Require(value.argument_index == 1 && value.target == target && !value.displacement &&
+                !value.first_member && value.member_count == 1 && value.observed_members == 1 &&
+                !value.elements,
+            name + ": projected the reference instead of the by-value slot");
+    return;
+  }
+  if (name == "reference_slot")
+    Require(source.stateful_references == 2, name + ": expected a real reference to X1");
+  Require(projections.size() == arguments.size(), name + ": missing or extra argument projection");
+  for (std::size_t i = 0; i < projections.size(); ++i) {
+    const auto& projection = projections[i];
+    const auto& argument = arguments[i];
+    const auto& layouts = source.parameter_layouts;
+    const auto& elements = source.element_layouts;
+    const auto layout = std::ranges::find(layouts, argument.base, &artifact::ParameterLayout::base);
+    const auto element = std::ranges::find(elements, argument.base, &artifact::ElementLayout::base);
+    Require((layout != layouts.end()) != (element != elements.end()),
+            name + ": ambiguous parent for argument");
+    const auto& members = layout != layouts.end() ? layout->members : element->members;
+    Require(projection.argument_index == i && members && projection.observed_members &&
+                projection.observed_members <= projection.member_count &&
+                projection.first_member < members->size() &&
+                projection.member_count <= members->size() - projection.first_member,
+            name + ": invalid parent member slice");
+    if (layout != layouts.end()) {
+      const auto step = std::ranges::find(source.address_steps, i, &artifact::AddressStep::argument_index);
+      Require(step != source.address_steps.end() && step->target == projection.target,
+              name + ": projection and address step disagree");
+    }
+  }
+  // Expectations are per physical edge, independent of the layout cached
+  // for the target. In particular the target's anchor is not the argument delta.
+  auto edge = [&](std::size_t index, const string& target, std::int64_t anchor,
+                  std::size_t first, std::size_t count, std::size_t observed, bool elements = false) {
+    const auto& actual = projections.at(index);
+    Require(actual.target == slots.at(target) && actual.displacement == anchor &&
+                actual.first_member == first && actual.member_count == count &&
+                actual.observed_members == observed && actual.elements == elements,
+            name + ": wrong argument layout for " + target + " at " + std::to_string(index));
+  };
+  if (name == "window_word" || name == "window_half") {
+    edge(0, "common_reads", 8, 0, 3, 2);
+  } else if (name == "window_twice") {
+    Require(arguments.size() == 2 && arguments[0].offset == 24 && arguments[1].offset == 32 &&
+                arguments[0].displacement == 8 && arguments[1].displacement == 40,
+            name + ": lost distinct actual arguments");
+    edge(0, "common_reads", 8, 0, 3, 2);
+    edge(1, "common_reads", 8, 3, 2, 2);
+  } else if (name == "window_outer") {
+    edge(0, "window_word", 0, 0, 3, 3);
+  } else if (name == "reference_slot") {
+    edge(0, "read_word", 0, 0, 1, 1);
+    edge(1, "read_byte", 0, 0, 1, 1);
+  } else if (name == "common_reads" || name == "element_reads") {
+    edge(0, "read_word", 0, 0, 1, 1);
+    edge(1, "read_wide", 0, 1, 1, 1);
+  } else if (name == "outer") {
+    edge(0, "ordinary", -16, 0, 2, 2);
+  } else if (name == "ordinary") {
+    edge(0, "shifted", 16, 0, 2, 2);
+  } else if (name == "shifted") {
+    edge(0, "read_record", 0, 0, 2, 2);
+  } else if (name == "elements_union") {
+    edge(0, "element_reads", 0, 0, 3, 2, true);
+    edge(1, "element_offsets", 0, 1, 2, 2, true);
+  } else if (name == "elements_union_tail") {
+    edge(0, "elements_union", 0, 0, 3, 3, true);
+  } else if (name == "prefix_translated") {
+    edge(0, "prefix_extended", 24, 0, 2, 2, true);
+  } else if (name == "prefix_extended") {
+    edge(0, "prefix_header", 16, 0, 2, 2, true);
+  } else if (name == "prefix_header") {
+    edge(0, "element_words", 0, 0, 2, 2, true);
+  } else if (name == "access_half") {
+    edge(0, "read_half", 0, 0, 1, 1);
+    edge(1, "write_half", 0, 0, 1, 1);
+  }
+}
+
+void CheckProjectionBounds() {
+  using Types = artifact::ArgumentTypes;
+  using Limit = std::numeric_limits<std::int64_t>;
+  artifact::Source source{};
+  source.address_arguments.push_back({0, 1, 0, 0, {}, true, false, false});
+  source.parameter_layouts.push_back({0, 0, {}, std::make_shared<const Members>(
+      Members{{Limit::min(), 8, true, false}, {Limit::max() - 1, 8, true, false}}), true});
+  source.argument_layouts.push_back({0, 2, 0, 0, 2, 2, false, Limit::min()});
+  auto view = Types::Project(source, 0);
+  Require(view && view->At(1) == Types::Field{Limit::max() - 1, 8} &&
+              !view->Follow(2, source, 0), "lost wide distance or accepted the wrong base");
+  auto& edge = source.argument_layouts.front();
+  edge.first_displacement = 0;
+  Require(!Types::Project(source, 0), "translated offset overflowed");
+  edge.first_displacement = Limit::min();
+  edge.member_count = std::numeric_limits<std::size_t>::max();
+  Require(!Types::Project(source, 0), "accepted an oversized member interval");
+}
+
+void Inspect(const string& image, const std::vector<Example>& examples, bool concurrent,
+             bool reverse_first = false) {
   const artifact::Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
   const auto* frontend = artifact::SelectFrontend(bytes);
   Require(frontend && frontend->Format() == "elf", "expected ELF frontend");
@@ -510,6 +658,8 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
   std::shared_ptr<const Members> retained_elements;
   std::shared_ptr<const Members> retained_union;
   std::shared_ptr<const Members> retained_prefix;
+  using Types = artifact::ArgumentTypes;
+  std::optional<Types> context;
   const auto status = frontend->Visit(bytes, [&](const artifact::Backend& backend) {
     Require(backend.Describe().machine == "arm64", "expected ARM64 target");
     std::map<string, std::size_t> slots;
@@ -530,6 +680,7 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       Check(example, source);
       CheckElements(example, source, slots);
       const auto& name = example.symbol;
+      CheckProjections(name, source, slots);
       using Steps = std::vector<artifact::AddressStep>;
       if (name == "relay_reads") {
         Require(source.address_steps == Steps{{0, slots.at("separate_reads")}},
@@ -553,9 +704,12 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       }
       return std::move(source.text);
     };
-    auto sweep = [&] {
-      std::vector<string> texts;
-      for (const auto& example : examples) texts.push_back(recover(example));
+    auto sweep = [&](bool reverse) {
+      std::vector<string> texts(examples.size());
+      for (std::size_t i = 0; i < examples.size(); ++i) {
+        const auto index = reverse ? examples.size() - 1 - i : i;
+        texts[index] = recover(examples[index]);
+      }
       return texts;
     };
     if (concurrent) {
@@ -564,14 +718,14 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       std::barrier start(2);
       auto reader = [&] {
         start.arrive_and_wait();
-        return sweep();
+        return sweep(false);
       };
       auto other = std::async(std::launch::async, reader);
       const auto texts = reader();
       Require(other.get() == texts, "concurrent recovery changed source");
     } else {
-      const auto cold = sweep();
-      Require(sweep() == cold, "cached recovery changed source");
+      const auto cold = sweep(reverse_first);
+      Require(sweep(!reverse_first) == cold, "cached recovery changed source");
     }
     const auto first = std::get<artifact::Source>(backend.Recover(slots.at("level0")));
     const auto last = std::get<artifact::Source>(backend.Recover(slots.at("level256")));
@@ -587,11 +741,38 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
     retained_union = relay.element_layouts.at(0).members;
     const auto container = std::get<artifact::Source>(backend.Recover(slots.at("prefix_translated")));
     retained_prefix = container.element_layouts.at(0).prefix;
+    auto source = [&](const char* name) {
+      return std::get<artifact::Source>(backend.Recover(slots.at(name)));
+    };
+    auto chain = Types::Project(source("window_chain"), 0);
+    const auto middle = source("window_middle");
+    const auto shared = source("common_reads");
+    Require(chain && !chain->Follow(slots.at("common_reads"), shared, 0) &&
+              !chain->Follow(slots.at("window_middle"), middle, 1),
+            "accepted a different target or nonexistent argument");
+    context = chain->Follow(slots.at("window_middle"), middle, 0);
+    Require(context && context->Size() == 3 && middle.argument_layouts.at(0).member_count == 2 &&
+                shared.parameter_layouts.at(0).members->size() == 2,
+            "lost a grandparent field or mutated a shared callee");
+    const auto wide = context->Follow(slots.at("common_reads"), shared, 1);
+    Require(wide && wide->Size() == 1 && wide->At(0) == Types::Field{8, 64},
+            "narrowing a sparse context did not select the actual field");
+    auto half = Types::Project(source("window_half"), 0);
+    auto other = Types::Project(source("window_twice"), 1);
+    Require(half && half->At(1) == Types::Field{6, 16} && other && other->Size() == 2 &&
+                other->At(1) == Types::Field{8, 64}, "call contexts crossed sites");
+    const auto elements = Types::Project(source("elements_union"), 0);
+    const auto read = elements ? elements->Follow(slots.at("element_reads"), indexed, 1) : std::nullopt;
+    Require(read && read->Size() == 1 && read->At(0) == Types::Field{8, 64},
+            "element type did not narrow to the concrete read");
     return 0;
   });
   if (const auto* failure = std::get_if<artifact::Failure>(&status))
     throw std::runtime_error("ELF rejected: " + string(failure->reason));
   Require(std::get<int>(status) == 0, "ELF visit failed");
+  Require(context && context->At(0) == Types::Field{0, 32} && context->At(1) == Types::Field{4, 32} &&
+              context->At(2) == Types::Field{8, 64} && !context->At(3),
+          "argument types did not survive destruction of the backend");
   Require(retained && *retained == Members{{5, 8, true, false}},
           "members must outlive the backend and the call index");
   Require(retained_elements &&
@@ -608,6 +789,7 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
 }  // namespace
 
 int main() try {
+  CheckProjectionBounds();
   for (const auto* tool : {"ccache", "clang", "aarch64-linux-gnu-ld"}) {
     if (!cli_fixture::Available(tool)) {
       std::cerr << "missing " << tool << '\n';
@@ -619,6 +801,7 @@ int main() try {
   Assemble(examples);
   const auto image = cli_fixture::Read("sample");
   Inspect(image, examples, false);
+  Inspect(image, examples, false, true);
   Inspect(image, examples, true);
   return 0;
 } catch (const std::exception& error) {

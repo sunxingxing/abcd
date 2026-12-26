@@ -158,6 +158,54 @@ void Single(std::vector<ParameterLayout>& result, const Flow& flow, const Contro
   result.push_back({base, 0, term, std::move(members), false});
 }
 
+// The bottom-up union already verified the intervals and index terms.
+// Project only the callee's observed extent back into its argument slot.
+// A sibling in a hole contributes a possible field type, not an access.
+struct MemberWindow {
+  std::int64_t origin = 0;
+  const AddressMembers* fields = nullptr;
+
+  std::optional<std::size_t> Match(std::int64_t anchor, const artifact::AddressMember& child) const {
+    const auto offset = MemoryRange::Shift(anchor, child.displacement);
+    if (!offset) return {};
+    const auto coordinate = [this](const auto& member) {
+      return MemoryRange::Shift(origin, member.displacement);
+    };
+    const auto position = std::ranges::lower_bound(*fields, offset, {}, coordinate);
+    if (position == fields->end() || position->bits != child.bits || coordinate(*position) != offset)
+      return {};
+    return static_cast<std::size_t>(position - fields->begin());
+  }
+
+  bool Project(const StateCall& call, const artifact::AddressArgument& argument,
+               std::size_t index, std::size_t target,
+               std::vector<artifact::ArgumentLayout>& output) const {
+    if (!fields || (call.normal.references & (1u << argument.argument))) return false;
+    auto record = [&](const auto& shape, bool elements) {
+      if (!shape.members || shape.members->empty()) return false;
+      const auto anchor = MemoryRange::Shift(argument.displacement, shape.displacement);
+      if (!anchor) return false;
+      const auto& child = *shape.members;
+      std::size_t first = 0, count = child.size();
+      if (fields != &child || origin != *anchor) {
+        const auto start = Match(*anchor, child.front());
+        const auto last = child.size() == 1 ? start : Match(*anchor, child.back());
+        if (!start || !last || *last < *start || *last - *start + 1 < child.size()) return false;
+        first = *start;
+        count = *last - first + 1;
+      }
+      output.push_back({index, target, shape.displacement, first, count, child.size(), elements,
+                        child.front().displacement});
+      return true;
+    };
+    for (const auto& shape : call.parameter_layouts)
+      if (shape.base == argument.argument) return record(shape, false);
+    for (const auto& shape : call.element_layouts)
+      if (shape.base == argument.argument) return record(shape, true);
+    return false;
+  }
+};
+
 // Local names are one-based and can represent a mutable Phi, an extra
 // output or a selection. Only an immutable instruction definition may
 // describe an address calculation at its original evaluation point.
@@ -310,9 +358,19 @@ struct AddressDefinitions {
     return forward_word;
   }
 
-  bool Mark(const artifact::AddressArgument& argument, std::uint32_t name) {
+  bool Mark(const artifact::AddressArgument& argument, std::uint32_t name, bool projected) {
     if (argument.displacement < 0) return false;
     const bool forward_word = Operand(argument, name, argument.argument);
+    // Only the instruction consuming the entry itself can share its
+    // prologue address. A reload must still use the value it returned.
+    if (projected && argument.displacement && !argument.index.width &&
+        !layout.address_fields.empty() && name && name <= layout.scalars.bindings.size()) {
+      auto& binding = layout.scalars.bindings[name - 1];
+      if (binding.member_address && !binding.left &&
+          flow.graph[name - 1].operation->left == argument.base &&
+          layout.Field(argument.base, argument.displacement, {}))
+        binding.reuse_field_address = true;
+    }
     // Each row belongs to one settled address expression. Traverse the
     // shared slice once across all uses, never by enumerating CFG paths
     // or by matching other stores with the same slot or numeric offset.
@@ -518,11 +576,19 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
   // Only after all layout conflicts have been retracted is it safe to
   // expose a path. Every surviving base passed the per-site slot, index
   // and range checks above. Reuse those proofs without copying any suffix.
+  std::array<MemberWindow, 8> parents{};
   std::uint32_t accepted = 0;
-  for (const auto& shape : layout.parameter_layouts)
-    if (shape.through_call) accepted |= 1u << shape.base;
+  for (const auto& shape : layout.parameter_layouts) {
+    if (!shape.through_call || shape.base >= parents.size()) continue;
+    parents[shape.base] = {shape.displacement, shape.members.get()};
+    accepted |= 1u << shape.base;
+  }
   std::uint32_t elements = 0;
-  for (const auto& shape : layout.element_layouts) elements |= 1u << shape.base;
+  for (const auto& shape : layout.element_layouts) {
+    if (shape.base >= parents.size()) continue;
+    parents[shape.base] = {shape.displacement, shape.members.get()};
+    elements |= 1u << shape.base;
+  }
   if (!(accepted | elements)) return {};
   std::vector<artifact::AddressStep> steps;
   std::uint32_t proven_words = 0, unknown_range = 0;
@@ -542,6 +608,8 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
     // Element layout evidence can name each real computation, but it
     // never certifies one shared object at a concrete argument path.
     if (accepted & base) steps.push_back({i, point.target});
+    const bool projected = parents[argument.base].Project(call, argument, i, point.target,
+                                                          layout.argument_layouts);
     if (!argument.displacement && !argument.index.width) continue;
     const auto selecting = argument.index.width ? elements & base : 0u;
     if (call.normal.references & (1u << argument.argument)) {
@@ -552,7 +620,7 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
            (locals.front().site == call.site && locals.front().reg < argument.argument)))
       locals = locals.subspan(1);
     if (!locals.empty() && locals.front().site == call.site && locals.front().reg == argument.argument) {
-      if (definitions.Mark(argument, locals.front().definition)) proven_words |= selecting;
+      if (definitions.Mark(argument, locals.front().definition, projected)) proven_words |= selecting;
       else unknown_range |= selecting;
       continue;
     }

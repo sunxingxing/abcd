@@ -1199,8 +1199,8 @@ string ElementAddress(unsigned reg) {
   return "element" + to_string(reg) + "_address";
 }
 
-string FieldAddress(const artifact::AddressField& field) {
-  return "record" + to_string(field.base) + ".field_" + to_string(field.displacement);
+string FieldAddress(unsigned base, std::int64_t displacement) {
+  return "record" + to_string(base) + ".field_" + to_string(displacement);
 }
 
 string InputIndex(unsigned reg) { return "index" + to_string(reg); }
@@ -1500,22 +1500,12 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   }
   call += "<" + to_string(access.bits) + ">(";
   const bool post = access.mode == native::AddressMode::kPostIndex;
-  const auto* field = [&]() -> const artifact::AddressField* {
-    if (!named || slot || plan.address_fields.empty()) return nullptr;
-    const auto key = std::pair{input, op.AccessDisplacement(displacement)};
-    const auto& fields = plan.address_fields;
-    const auto it = std::ranges::lower_bound(fields, key, {}, [](const auto& f) {
-      return std::pair{f.base, f.displacement};
-    });
-    if (it == fields.end() || it->base != input || it->displacement != key.second ||
-        it->index != term || it->bits != access.bits)
-      return nullptr;
-    return &*it;
-  }();
+  const auto* field = named && !slot && !plan.address_fields.empty()
+                          ? plan.Field(input, op.AccessDisplacement(displacement), term) : nullptr;
   if (slot)
     call += SlotAddress(slot->range.begin);
-  else if (field)
-    call += FieldAddress(*field);
+  else if (field && field->bits == access.bits)
+    call += FieldAddress(field->base, field->displacement);
   else
     call += post ? base : adjusted;
   if (atomic && !op.GeneralData()) {
@@ -1885,7 +1875,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                                : string{};
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
-  auto value = carry ? "add_carry_flags(s, " + left + ", " + right + ", s.c)"
+  auto value = binding.reuse_field_address ? FieldAddress(o.left, static_cast<std::int64_t>(o.value))
+               : carry ? "add_carry_flags(s, " + left + ", " + right + ", s.c)"
                : element || local_element ? std::move(right)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
                    ? Adjusted("s.sp", o.displacement)

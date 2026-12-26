@@ -97,6 +97,7 @@ struct ScalarBinding {
   // Names describe a proved argument producer at its original definition.
   // They never substitute an entry snapshot for a local operand.
   bool member_address : 1 = false;
+  bool reuse_field_address : 1 = false;
   bool element_address : 1 = false;
   bool carried_address : 1 = false;
   // The immutable copy shares its source name. Destination points directly
@@ -424,6 +425,7 @@ struct ControlLayout {
   std::uint32_t complete_fields = 0;
   std::vector<artifact::ParameterLayout> parameter_layouts;
   std::vector<artifact::ElementLayout> element_layouts;
+  std::vector<artifact::ArgumentLayout> argument_layouts;
   std::vector<AddressUpdate> address_updates;
   std::vector<CarriedAddress> carried_addresses;
   // All scalar accesses per entry base agree on a natural element width. Indexed
@@ -433,6 +435,9 @@ struct ControlLayout {
   std::vector<artifact::IndexedAccess> indexed_accesses;
   // Borrowed from the sealed register facts until rendering completes.
   std::span<const AddressUse> address_uses{};
+
+  const artifact::AddressField* Field(unsigned base, std::int64_t displacement,
+                                      artifact::AddressIndex index) const;
 
   // A named base can still consume a physical register index. Keep the
   // two choices consistent between local demand and source generation.

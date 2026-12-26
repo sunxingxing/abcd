@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "argument_layouts.h"
 #include "contract.h"
 #include "high_product.h"
 #include "join_evidence.h"
@@ -1051,6 +1052,92 @@ void CheckProjectionTrials() {
   check(false);
 }
 
+void ScoreArgumentLayouts(Json& row, const Example& example, const artifact::Source* caller,
+                          const ReadTargets& targets, argument_layouts::Paths& paths) {
+  const auto expected = argument_layouts::Expectations(example);
+  auto& hops = paths[example.symbol];
+  const auto published = caller ? caller->argument_layouts.size() : 0;
+  if (published) {
+    for (const auto& record : caller->argument_layouts)
+      row["actual_argument_layouts"].push_back({
+          {"argument_index", record.argument_index}, {"target", record.target},
+          {"displacement", record.displacement}, {"elements", record.elements},
+          {"first_displacement", record.first_displacement},
+          {"first_member", record.first_member}, {"member_count", record.member_count},
+          {"observed_members", record.observed_members}});
+  }
+  std::size_t complete = 0, sites = 0, anchors = 0, projected = 0, observed = 0, context = 0;
+  std::size_t projected_hits = 0, observed_hits = 0, context_hits = 0;
+  std::array<unsigned, 2> parents{}, children{}, parent_hits{}, child_hits{};
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    const auto& edge = expected[i];
+    const auto& target = targets.at(i);
+    const auto window = argument_layouts::ExpectedWindow(edge);
+    const auto match = argument_layouts::Inspect(edge, window, caller, target);
+    const auto& arg = edge.argument;
+    const bool parent = edge.parent.Elements(), child = edge.child.Elements();
+    hops.push_back({edge.target, arg.base, arg.argument, parent, match.Complete()});
+    row["expected_argument_layouts"].push_back({
+        {"symbol", edge.target}, {"site", target ? Json(target->offset) : Json(nullptr)},
+        {"target", target ? Json(target->index) : Json(nullptr)}, {"base", arg.base}, {"slot", arg.argument},
+        {"argument_displacement", arg.displacement}, {"parent_displacement", edge.parent.anchor},
+        {"parent_elements", parent}, {"displacement", edge.child.anchor}, {"elements", child},
+        {"first_displacement", edge.child.members.front().displacement},
+        {"first_member", window.first}, {"member_count", window.count}, {"observed_members", window.observed},
+        {"fields", window.fields}, {"site_match", match.site}, {"parent_match", match.parent},
+        {"child_match", match.child}, {"anchor_match", match.anchor}, {"slice_match", match.slice},
+        {"observations_match", match.observations},
+        {"matched", match.Complete()}});
+    sites += match.site;
+    anchors += match.site && match.anchor;
+    ++parents[parent];
+    ++children[child];
+    parent_hits[parent] += match.site && match.parent;
+    child_hits[child] += match.site && match.child;
+    projected += window.count;
+    observed += window.observed;
+    context += window.count - window.observed;
+    const bool endpoints = match.site && match.parent && match.child && match.anchor;
+    if (endpoints && match.slice) projected_hits += window.count;
+    if (endpoints && match.observations) observed_hits += window.observed;
+    if (match.Complete()) context_hits += window.count - window.observed;
+    complete += match.Complete();
+  }
+  auto& metrics = row.at("metrics");
+  Count(metrics, "argument_layouts", complete, expected.size());
+  Count(metrics, "published_argument_layouts", complete, published);
+  Count(metrics, "argument_layout_sites", sites, expected.size());
+  Count(metrics, "argument_layout_anchors", anchors, expected.size());
+  Count(metrics, "parameter_parents", parent_hits[0], parents[0]);
+  Count(metrics, "element_parents", parent_hits[1], parents[1]);
+  Count(metrics, "parameter_children", child_hits[0], children[0]);
+  Count(metrics, "element_children", child_hits[1], children[1]);
+  Count(metrics, "projected_members", projected_hits, projected);
+  Count(metrics, "observed_members", observed_hits, observed);
+  Count(metrics, "context_members", context_hits, context);
+  if (complete != expected.size() || complete != published)
+    std::cerr << row.at("language") << " " << row.at("optimization") << " " << example.symbol
+              << " argument layouts=" << complete << "/" << expected.size() << " published=" << published << '\n';
+}
+
+void ScoreArgumentPaths(Json& row, const argument_layouts::Paths& paths) {
+  std::vector<string> path{row.at("symbol").get<string>()};
+  std::array<std::size_t, 2> matched{}, total{};
+  const auto& roots = paths.at(path.front());
+  for (const auto& root : roots) {
+    auto results = Json::array();
+    argument_layouts::Trace(paths, root, path, true, results);
+    for (auto& result : results) {
+      ++total[root.elements];
+      matched[root.elements] += result.at("matched").get<bool>();
+      row["argument_paths"].push_back(std::move(result));
+    }
+  }
+  auto& metrics = row.at("metrics");
+  Count(metrics, "parameter_paths", matched[0], total[0]);
+  Count(metrics, "element_paths", matched[1], total[1]);
+}
+
 void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const string& level, Json& report) {
   cli_fixture::Workspace local;
   const string language = cpp ? "c++20" : "c17";
@@ -1083,6 +1170,9 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
   std::map<string, Execution> executed;
   for (std::size_t i = 0; i < runs.size(); ++i)
     executed.emplace(translations[i].symbol, std::move(runs[i]));
+  argument_layouts::Paths paths;
+  std::vector<Json> rows;
+  rows.reserve(catalog.examples.size());
   for (const auto& example : catalog.examples) {
     const auto& symbol = example.symbol;
     Json row{{"language", language}, {"optimization", level}, {"symbol", symbol},
@@ -1139,7 +1229,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       row["element_transfer"] = !linked ? "unknown" : tail ? "tail" : "ordinary";
       Count(metrics, "matching_trials", 0, 8);
     }
-    const auto read_targets = example.read_pair ? InspectReadPair(row, units, example) : ReadTargets{};
+    auto read_targets = example.read_pair ? InspectReadPair(row, units, example) : ReadTargets{};
     const auto basis = SignatureExpectation(row, example, present ? std::string_view(unit->second.code)
                                                                  : std::string_view{});
     Count(metrics, "abi_signature", 0, 1);
@@ -1244,6 +1334,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
                 symbol + ": inconsistent call expectations");
         const auto found = units.find(symbol_name);
         if (found != units.end()) target = DirectTarget(unit->second, found->second);
+        read_targets.front() = target;
       }
       auto assessment = Assess(example, source, target, machine_uses, forwarded, joined_slot, basis, read_targets);
       if (joined_slot && !assessment.at("joined_address").at("consumed").get<bool>())
@@ -1388,9 +1479,17 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       if (!example.element_forward) Aggregate(report["schema18"], row);
       Aggregate(report["schema19"], row);
     }
+    // Resolve complete source paths after all immediate edges have been
+    // checked, independent of physical function order or refusal.
+    ScoreArgumentLayouts(row, example, present ? std::get_if<artifact::Source>(&unit->second.result) : nullptr,
+                         read_targets, paths);
+    rows.push_back(std::move(row));
+  }
+  for (auto& row : rows) {
+    ScoreArgumentPaths(row, paths);
     Aggregate(report["overall"], row);
     Aggregate(report["groups"][language][level], row);
-    Aggregate(report["categories"][example.category], row);
+    Aggregate(report["categories"][row.at("category").get<string>()], row);
     report["functions"].push_back(std::move(row));
   }
   std::cout << language << " " << level << " " << report["groups"][language][level]["statuses"].dump()
@@ -1400,6 +1499,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
 int Main(int argc, char** argv) {
   Require(argc == 5, "usage: native_quality_test host_cxx include_dir memory_state.inc report.json");
   CheckScoring();
+  argument_layouts::CheckScoring();
   CheckProductEvidence();
   CheckJoinEvidence();
   CheckJoinSignatures();
@@ -1431,7 +1531,22 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 20;
+  report["schema"] = 21;
+  report["argument_layout_contract"] = {
+      {"scope", "The same 380 rows. Expected argument windows come from source coordinates."},
+      {"argument_layouts", "Exact call-site projections over all expected arguments, including refusals."},
+      {"published_argument_layouts", "Exact projections out of all records including duplicates and unexpected sites."},
+      {"argument_layout_sites", "One non-reference argument at the linked byte offset, target and ABI slot."},
+      {"argument_layout_anchors", "Callee anchor independent of the local argument displacement."},
+      {"parameter_parents", "Concrete parent anchor, index and members selected by the caller base."},
+      {"element_parents", "Element parent anchor, stride and members, excluding fixed prefix fields."},
+      {"parameter_children", "Concrete child at the callee slot with its own anchor and observed members."},
+      {"element_children", "Element child at the callee slot with its own anchor, stride and observed members."},
+      {"projected_members", "Fields in exact slices between the first and last observed fields inclusive."},
+      {"observed_members", "Fields independently observed in the child layout."},
+      {"context_members", "Intermediate parent fields with no added observation or access direction."},
+      {"parameter_paths", "Complete multi-hop paths from a concrete position to each reachable leaf."},
+      {"element_paths", "Complete multi-hop type paths, without inferring a unique element instance."}};
   report["projection_contract"] = {
       {"schema19", "Original 350 rows including identity forwarding."},
       {"projection_stages", "Ten array rows and twenty wrapper rows. Each passes two independent indices."},
@@ -1769,6 +1884,24 @@ int Main(int argc, char** argv) {
   require_projection(projected, "projected_member_arguments", 20);
   require_projection(projected, "projected_member_reloads", 4);
   require_projection(projected, "element_guest_transfers", 160);
+  const auto& layouts = report.at("overall").at("metrics");
+  auto require_layout = [&](const char* key, unsigned expected) {
+    const auto& score = layouts.at(key);
+    Require(score.at("matched") == expected && score.at("total") == expected,
+            string("incomplete argument layout evidence for ") + key + ": " + score.dump());
+  };
+  for (const auto* key : {"argument_layouts", "published_argument_layouts", "argument_layout_sites",
+                          "argument_layout_anchors"})
+    require_layout(key, 220);
+  require_layout("parameter_parents", 140);
+  require_layout("element_parents", 80);
+  require_layout("parameter_children", 180);
+  require_layout("element_children", 40);
+  require_layout("projected_members", 560);
+  require_layout("observed_members", 490);
+  require_layout("context_members", 70);
+  require_layout("parameter_paths", 50);
+  require_layout("element_paths", 80);
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
     const bool joined = row.contains("join_case");

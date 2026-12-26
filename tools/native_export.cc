@@ -292,6 +292,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
             for (const auto& step : source->address_steps)
               row["address_steps"].push_back({{"argument_index", step.argument_index}, {"target", step.target}});
+            for (const auto& view : source->argument_layouts)
+              row["argument_layouts"].push_back({{"argument_index", view.argument_index},
+                                                 {"target", view.target},
+                                                 {"displacement", view.displacement},
+                                                 {"first_member", view.first_member},
+                                                 {"first_displacement", view.first_displacement},
+                                                 {"member_count", view.member_count},
+                                                 {"observed_members", view.observed_members},
+                                                 {"elements", view.elements}});
             auto member_list = [](const abcd::artifact::AddressMembers& fields) {
               auto members = Json::array();
               for (const auto& member : fields)

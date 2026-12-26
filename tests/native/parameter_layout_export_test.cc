@@ -7,6 +7,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <map>
@@ -30,6 +31,10 @@ constexpr Example examples[] = {
     {"outer", "add x0,x0,#16\nb middle"},
     {"middle", "add x0,x0,#8\nb inner"},
     {"inner", "ldr w1,[x0]\nldr x0,[x0,#8]\nret"},
+    {"type_parent", "ldr x8,[x0]\nldr w9,[x0,#8]\nldr w10,[x0,#12]\nldr x12,[x0,#24]\n"
+                    "add x0,x0,#8\nb type_middle"},
+    {"type_middle", "mov x3,x0\nb type_child"},
+    {"type_child", "ldr w8,[x3]\nldr x0,[x3,#8]\nret"},
     {"offset_argument", "add x3,x0,#8\nb single_read"},
     {"negative_argument", "sub x3,x1,#8\nb single_read"},
     {"single_read", "ldr w0,[x3,#12]\nret"},
@@ -133,6 +138,32 @@ void CheckExport(const string& cli) {
   step("relay_reads", 0, "separate_reads", 4, 1);
   step("scaled", 0, "inner", 4, 0);
   step("selective", 1, "single_read", 16, 3);
+  auto view = [&](unsigned index, const char* callee, std::int64_t displacement, unsigned first,
+                  unsigned count, unsigned observed, bool elements = false,
+                  std::int64_t first_displacement = 0) -> Json {
+    return {{"argument_index", index}, {"target", targets.at(callee)}, {"displacement", displacement},
+            {"first_member", first}, {"member_count", count}, {"observed_members", observed},
+            {"elements", elements}, {"first_displacement", first_displacement}};
+  };
+  auto views = [&](const char* name, std::initializer_list<Json> items) {
+    auto expected = Json::array();
+    for (const auto& item : items) expected.push_back(item);
+    const auto& row = rows.at(name);
+    Require(row.value("argument_layouts", Json::array()) == expected,
+            string(name) + " expected " + expected.dump() + " got " + row.dump());
+  };
+  views("outer", {view(0, "middle", 8, 0, 2, 2)});
+  views("middle", {view(0, "inner", 0, 0, 2, 2)});
+  views("negative_argument", {view(0, "single_read", 0, 0, 1, 1, false, 12)});
+  views("selective", {view(1, "single_read", 0, 0, 1, 1, false, 12)});
+  views("type_parent", {view(0, "type_middle", 0, 1, 3, 2)});
+  views("type_middle", {view(0, "type_child", 0, 0, 2, 2)});
+  views("shifted_elements", {view(0, "relay_elements", 0, 0, 2, 2, true)});
+  views("independent_reads", {view(0, "single_read", 0, 1, 1, 1, false, 12),
+                              view(1, "wide_read", 0, 0, 1, 1)});
+  for (const auto* name : {"type_child", "mixed_overlap", "overlap_reads", "crosses_element",
+                           "two_indices", "unknown_base"})
+    Require(!rows.at(name).contains("argument_layouts"), rows.at(name).dump());
   for (const auto* name : {"inner", "single_read", "single_write", "two_bases", "arithmetic",
                            "unknown_base", "conflict", "two_indices", "crosses_element",
                            "mixed_overlap"}) {

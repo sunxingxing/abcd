@@ -126,6 +126,19 @@ struct AddressStep {
   std::size_t argument_index, target;
   bool operator==(const AddressStep&) const = default;
 };
+// A type constraint scoped to one argument of a closed call. The slice
+// indexes the caller's member list for AddressArgument::base. It can
+// contain fields between the callee's observations, never extra accesses.
+// Both displacements and the layout kind belong to the receiving slot.
+struct ArgumentLayout {
+  std::size_t argument_index, target;
+  std::int64_t displacement;
+  std::size_t first_member, member_count, observed_members;
+  bool elements;
+  // First observed field relative to the receiving layout's anchor.
+  std::int64_t first_displacement = 0;
+  bool operator==(const ArgumentLayout&) const = default;
+};
 // Observations inside a subobject, relative to its anchor. No object size,
 // access count, alias or host pointer semantics can be inferred from these.
 struct AddressMember {
@@ -250,6 +263,7 @@ struct Source {
   bool uses_local_address_array = false;
   // Distinct elements never publish a single concrete parameter layout.
   std::vector<ElementLayout> element_layouts{};
+  std::vector<ArgumentLayout> argument_layouts{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.

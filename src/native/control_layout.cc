@@ -11,6 +11,17 @@
 #include "normal_control.h"
 
 namespace abcd::native {
+const artifact::AddressField* ControlLayout::Field(unsigned base, std::int64_t displacement,
+                                                   artifact::AddressIndex index) const {
+  const auto key = std::pair{base, displacement};
+  const auto it = std::ranges::lower_bound(address_fields, key, {}, [](const auto& field) {
+    return std::pair{field.base, field.displacement};
+  });
+  if (it == address_fields.end() || it->base != base || it->displacement != displacement ||
+      it->index != index) return nullptr;
+  return &*it;
+}
+
 namespace {
 using Incoming = graph::EntryBounds;
 enum class ReturnPath : unsigned char { kUnknown, kVisiting, kReturns, kOther };

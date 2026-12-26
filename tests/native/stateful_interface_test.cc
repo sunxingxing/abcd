@@ -444,6 +444,36 @@ constexpr Example examples[] = {
   add x0,x0,x8,lsl #4
   b packet_reader
 )", true},
+    // packet_reader observes offsets 0 and 8. The intervening word
+    // belongs to the caller, as do the siblings outside the packet.
+    {"field_direct", R"(
+  ldr x8,[x0]
+  ldr w9,[x0,#8]
+  ldr w10,[x0,#12]
+  ldr x12,[x0,#24]
+  add x0,x0,#8
+  b packet_reader
+)", true},
+    {"field_reload", R"(
+  ldr x8,[x0]
+  ldr w9,[x0,#8]
+  ldr w10,[x0,#12]
+  ldr x12,[x0,#24]
+  sub sp,sp,#16
+  str x0,[sp,#8]
+  ldr x11,[sp,#8]
+  add sp,sp,#16
+  add x0,x11,#8
+  b packet_reader
+)", true},
+    {"field_other", R"(
+  ldr x8,[x0]
+  ldr w9,[x0,#8]
+  ldr w10,[x0,#12]
+  ldr x12,[x0,#24]
+  add x0,x1,#8
+  b packet_reader
+)", false},
     {"packet_reader", R"(
   ldr w2,[x0]
   ldr x3,[x0,#8]
@@ -702,6 +732,55 @@ void CheckLoadWrites(const string& symbol, const string& text) {
   }
 }
 
+void CheckFieldArgument(const string& symbol, const artifact::Source& source,
+                        std::span<const artifact::Function> functions) {
+  const auto target = std::ranges::find(functions, std::string_view("packet_reader"), &artifact::Function::name);
+  Require(target != functions.end(), symbol + ": missing packet reader");
+  const auto slot = static_cast<std::size_t>(target - functions.begin());
+  const bool reload = symbol == "field_reload";
+  const bool other = symbol == "field_other";
+  const std::vector<artifact::AddressArgument> arguments{
+      {reload ? 36u : 20u, 0, other ? 1u : 0u, 8, {}, true, false, false}};
+  Require(source.address_arguments == arguments &&
+              source.address_steps == std::vector<artifact::AddressStep>{{0, slot}} &&
+              source.argument_layouts.size() == 1 && source.address_fields.size() == 4,
+          symbol + ": missing argument or invented local field");
+  const auto& view = source.argument_layouts.front();
+  Require(view.argument_index == 0 && view.target == slot && !view.elements &&
+              view.displacement == 0 && view.first_member == (other ? 0u : 1u) &&
+              view.member_count == (other ? 2u : 3u) && view.observed_members == 2,
+          symbol + ": incorrect child interval or observed member count");
+  Require(source.parameter_layouts.size() == (other ? 2u : 1u),
+          symbol + ": wrong number of entry bases");
+  const auto& parent = source.parameter_layouts.back();
+  const artifact::AddressMembers packet{{0, 32, true, false}, {8, 64, true, false}};
+  const artifact::AddressMembers record{{0, 64, true, false}, {8, 32, true, false},
+                                        {12, 32, true, false}, {16, 64, true, false},
+                                        {24, 64, true, false}};
+  Require(parent.base == arguments.front().base && parent.through_call &&
+              parent.combined == !other && parent.displacement == (other ? 8 : 0) &&
+              parent.members && *parent.members == (other ? packet : record),
+          symbol + ": unexpected parent coordinates");
+  for (const auto& field : source.address_fields)
+    Require(!field.base && field.loads == 1 && !field.stores && field.displacement != 16,
+            symbol + ": callee read attributed to caller");
+
+  string text = source.text;
+  std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
+  const string member = reload ? "member_8_address9" : "member_8_address5";
+  const string definition = "constu64" + member + "=";
+  const auto load = text.find("s.load_le<32>(record0.field_8,");
+  const auto sibling = text.find("s.load_le<64>(record0.field_24,");
+  const auto add = text.find(definition);
+  const auto publish = text.find("s.x0=" + member + ";");
+  const auto invoke = text.find("read_" + std::to_string(slot) + "(s," + member + ")");
+  Require(load < sibling && sibling < add && add < publish && publish < invoke &&
+              invoke != string::npos, symbol + ": incorrect address evaluation order\n" + source.text);
+  const auto reuse = text.find(definition + "record0.field_8;");
+  Require((other || reload) ? reuse == string::npos : reuse == add,
+          symbol + ": wrong field address reuse\n" + source.text);
+}
+
 void CheckInterface(const string& symbol, const artifact::Source& source,
                     std::span<const artifact::Function> functions) {
   const auto& entry = source.stateful;
@@ -731,8 +810,19 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     }
     return;
   }
+  if (symbol.starts_with("field_")) {
+    CheckFieldArgument(symbol, source, functions);
+    return;
+  }
   if (symbol == "packet_reader" || symbol == "packet_writer") {
     const bool read = symbol == "packet_reader";
+    if (read) {
+      const artifact::AddressMembers members{{0, 32, true, false}, {8, 64, true, false}};
+      Require(source.argument_layouts.empty() && source.parameter_layouts.size() == 1 &&
+                  source.parameter_layouts.front().members &&
+                  *source.parameter_layouts.front().members == members,
+              symbol + ": imported caller fields into the shared leaf");
+    }
     Require(!entry.result_bits && source.memory_parameters.base == (read ? 0 : 2) &&
                 (read ? source.load_result == 0 && source.load_bits == 64 && !source.store_bits
                       : !source.load_result && source.store_input == 0 && source.store_bits == 64),
@@ -818,6 +908,13 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     const auto& element = source.element_layouts.front();
     const artifact::AddressMembers fields{{0, 32, true, false}, {8, 64, true, false}};
     const int anchor = header ? 24 : reads ? 16 : shifted ? 8 : 0;
+    Require(source.argument_layouts.size() == 1 && source.stateful_calls.size() == 1,
+            symbol + ": missing element context");
+    const auto& view = source.argument_layouts.front();
+    Require(view.argument_index == 0 && view.target == source.stateful_calls.front().target &&
+                view.elements && view.displacement == anchor - arguments.front().displacement &&
+                view.first_member == 0 && view.member_count == 2 && view.observed_members == 2,
+            symbol + ": prefix or caller anchor leaked into child context");
     Require(element.base == base && element.stride == 16 && element.members &&
                 *element.members == fields && element.displacement == anchor &&
                 element.forward_word_indices, symbol + ": changed forwarded element shape");
@@ -838,6 +935,15 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     Require(source.address_arguments == arguments && source.parameter_layouts.empty() &&
                 source.address_steps.empty() && source.element_layouts.size() == 1,
             symbol + ": conflated independent element addresses\n" + source.text);
+    Require(source.argument_layouts.size() == 2, symbol + ": missing leaf contexts");
+    for (std::size_t i = 0; i < 2; ++i) {
+      const auto& view = source.argument_layouts[i];
+      Require(view.argument_index == i && view.target < functions.size() &&
+                  functions[view.target].name == (i ? "member_leaf" : "word_leaf") &&
+                  !view.elements && !view.displacement && view.first_member == i &&
+                  view.member_count == 1 && view.observed_members == 1,
+              symbol + ": expected a single field in each non-element child");
+    }
     const auto& layout = source.element_layouts.front();
     const artifact::AddressMembers fields{{0, 32, true, false}, {8, 64, true, false}};
     Require(layout.base == 0 && layout.stride == 16 && layout.members && *layout.members == fields &&
@@ -981,7 +1087,7 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
         CheckInterface(symbol, source, backend.Functions());
         CheckEffect(symbol, source, backend);
         if (EffectFor(symbol) || ReaderFor(symbol) || DynamicTail(symbol) || symbol == "reload_pair" ||
-            symbol == "independent_pair" || symbol == "saved_pair" ||
+            symbol == "independent_pair" || symbol == "saved_pair" || symbol.starts_with("field_") ||
             symbol == volatile_read.symbol || symbol == "address_target") {
           const auto cached = std::get<artifact::Source>(backend.Recover(index));
           CheckInterface(symbol, cached, backend.Functions());
@@ -1104,6 +1210,110 @@ bool check(u64 guard) {
   return s.accesses == std::size(RegisterState::trace) && matches(s);
 }
 }  // namespace reload_probe
+)cpp";
+}
+
+// Distinguish reusing a field address from reusing a memory value. The
+// callee sees a new word even when its first read revisits the same byte.
+void EmitFieldProbe(std::ostream& out, const std::vector<quality::Translation>& functions) {
+  out << R"cpp(
+namespace field_probe {
+struct RegisterState : ::RegisterState {
+  bool spill = false;
+  u64 packet = 0;
+  void observe(u64 address, unsigned bits, bool store, bool stack, bool tag) const {
+    const u64 addresses[]{8, 16, 20, 32, 120, 120, packet, packet + 8};
+    const unsigned widths[]{64, 32, 32, 64, 64, 64, 32, 64};
+    const auto site = accesses + (!spill && accesses >= 4 ? 2 : 0);
+    if (site >= std::size(addresses) || address != addresses[site] || bits != widths[site] ||
+        store != (site == 4) || stack != (address == 120) || tag == stack) std::abort();
+  }
+  template<unsigned bits>
+  u64 load_le(u64 address, bool stack, bool tag) {
+    observe(address, bits, false, stack, tag);
+    const auto value = read<bits, false>(address, stack, tag);
+    if (address == 120) {
+      if (value != 8) std::abort();
+      return packet - 8;
+    }
+    if (bits == 32 && accesses == (spill ? 7u : 5u)) return value + 1;
+    return value;
+  }
+  template<unsigned bits>
+  void store_le(u64 address, u64 value, bool stack, bool tag) {
+    observe(address, bits, true, stack, tag);
+    write<bits, false>(address, value, stack, tag);
+  }
+};
+)cpp";
+  for (const auto& fn : functions) {
+    if (fn.symbol == "packet_reader" || fn.symbol.starts_with("field_")) {
+      out << fn.text << '\n';
+      if (fn.symbol != "packet_reader")
+        out << "auto " << fn.symbol << " = function_" << fn.index << ";\n";
+    }
+  }
+  out << R"cpp(
+bool check(void (*run)(RegisterState&), u64 packet) {
+  RegisterState initial;
+  initial.spill = run == field_reload;
+  initial.packet = packet;
+  initial.x0 = 8;
+  initial.x1 = 32;
+  initial.x11 = 111;
+  initial.write<64, false>(8, 101, false, true);
+  initial.write<32, false>(16, 0x80000003u, false, true);
+  initial.write<32, false>(20, 103, false, true);
+  initial.write<64, false>(24, 104, false, true);
+  initial.write<64, false>(32, 105, false, true);
+  initial.write<32, false>(40, 106, false, true);
+  initial.write<64, false>(48, 207, false, true);
+  initial.accesses = 0;
+  auto expected = initial;
+  auto matches = [&](const RegisterState& s) {
+    return s.memory == expected.memory && s.sp == expected.sp && s.x30 == initial.x30 &&
+           s.x0 == expected.x0 && s.x1 == initial.x1 && s.x2 == expected.x2 &&
+           s.x3 == expected.x3 && s.x8 == expected.x8 && s.x9 == expected.x9 &&
+           s.x10 == expected.x10 && s.x11 == expected.x11 && s.x12 == expected.x12;
+  };
+  unsigned site = 0;
+  auto fault = [&] {
+    auto s = initial;
+    s.fault = site++;
+    try {
+      run(s);
+      return false;
+    } catch (int error) {
+      return error == 1 && s.accesses == site && matches(s);
+    }
+  };
+  if (!fault()) return false;
+  expected.x8 = 101;
+  if (!fault()) return false;
+  expected.x9 = 0x80000003u;
+  if (!fault()) return false;
+  expected.x10 = 103;
+  if (!fault()) return false;
+  expected.x12 = 105;
+  if (initial.spill) {
+    expected.sp = 112;
+    if (!fault()) return false;
+    expected.write<64, false>(120, 8, true, false);
+    if (!fault()) return false;
+    expected.x11 = packet - 8;
+    expected.sp = 128;
+  }
+  expected.x0 = packet;
+  if (!fault()) return false;
+  expected.x2 = packet == 16 ? 0x80000004u : 107;
+  if (!fault()) return false;
+  expected.x3 = packet == 16 ? 104 : 207;
+  expected.x0 = expected.x2 + expected.x3;
+  auto s = initial;
+  run(s);
+  return s.accesses == site && matches(s);
+}
+}  // namespace field_probe
 )cpp";
 }
 
@@ -1401,6 +1611,7 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
   out.open("faults.cc");
   out << quality::HostRuntime(state) << '\n';
   EmitReloadProbe(out, functions, sample);
+  EmitFieldProbe(out, functions);
   EmitPairProbe(out, functions, sample);
   EmitSavedProbe(out, functions, sample);
   for (const auto& fn : functions) {
@@ -1785,6 +1996,10 @@ int main() {
       if (!pair_probe::check(base, index, pair_probe::Path::Outer)) return 31;
       if (!pair_probe::check(base, index, pair_probe::Path::Header)) return 32;
     }
+  if (!field_probe::check(field_probe::field_direct, 16) ||
+      !field_probe::check(field_probe::field_other, 40) ||
+      !field_probe::check(field_probe::field_reload, 16) ||
+      !field_probe::check(field_probe::field_reload, 40)) return 33;
   if (!saved_probe::check(8) || !saved_probe::check(32)) return 25;
   if (!check_pre(0x7fffffffu, 1, 0x80000000u, 9) ||
       !check_pre(0xffffffffu, 1, 0, 6) ||
@@ -1817,10 +2032,11 @@ std::vector<quality::Trial> Inputs() {
   for (auto value : values) {
     for (auto guard : {0ull, 0x100000000ull}) {
       for (const auto& item : examples) {
-        // Only X0 can be relocated by the guest driver. Exercise both
-        // functions taking an X2 pointer through their callers.
+        // Only X0 can be relocated by the guest driver. Exercise X2
+        // pointers through callers and the two-base case in the host probe.
         if (std::string_view(item.symbol) == "packet_writer" ||
-            std::string_view(item.symbol) == "pair_relay") continue;
+            std::string_view(item.symbol) == "pair_relay" ||
+            std::string_view(item.symbol) == "field_other") continue;
         quality::Trial trial;
         trial.symbol = item.symbol;
         trial.pointer = item.pointer;
