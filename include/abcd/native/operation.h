@@ -84,6 +84,8 @@ enum class Op {
   kLoadScalablePredicate,
   kStoreScalablePredicate,
   kSetPointerModifierMode,
+  kSystemRead,
+  kSystemWrite,
   kSystemReadPair,
   kSystemWritePair,
   kSystemInstruction,
@@ -443,7 +445,8 @@ struct Operation {
            op == Op::kMonitorCall || op == Op::kDebugHalt;
   }
   bool SystemAccess() const {
-    return op == Op::kSystemReadPair || op == Op::kSystemWritePair ||
+    return op == Op::kSystemRead || op == Op::kSystemWrite ||
+           op == Op::kSystemReadPair || op == Op::kSystemWritePair ||
            op == Op::kSystemInstruction || op == Op::kSystemInstructionPair ||
            op == Op::kSystemInstructionResult || op == Op::kWriteProcessorState;
   }
@@ -572,7 +575,7 @@ struct Operation {
   }
   bool NoDataResult() const {
     return op == Op::kScalablePredicateTest || op == Op::kStoreScalablePredicate ||
-           op == Op::kSystemWritePair || op == Op::kSystemInstruction ||
+           op == Op::kSystemWrite || op == Op::kSystemWritePair || op == Op::kSystemInstruction ||
            op == Op::kSystemInstructionPair || op == Op::kWriteProcessorState ||
            op == Op::kStore || op == Op::kGuardedStore || TagStore() || BlockStore() ||
            (op == Op::kAtomic && memory.discard_result);
@@ -900,7 +903,7 @@ struct NativePhase {
   }
   ir::EffectPhase Describe() const {
     ir::EffectPhase phase{};
-    phase.reads_execution_state = op.ReadsScalableLength();
+    phase.reads_execution_state = op.ReadsScalableLength() || op.op == Op::kSystemRead;
     if (op.UnknownStorageEffect()) {
       // External writes can be visible even if the operation faults.
       phase.other = true;

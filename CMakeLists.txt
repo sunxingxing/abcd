@@ -621,7 +621,7 @@ if(ABCD_BUILD_TOOLS)
     add_dependencies(abc_structure wsl_es2abc)
   endif()
   if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
-    foreach(suite tail_arguments frontend_dispatch)
+    foreach(suite tail_arguments frontend_dispatch system_registers)
       add_executable(native_${suite}_test tests/native/${suite}_test.cc)
       target_link_libraries(native_${suite}_test PRIVATE cli_test_fixture abcd_json)
       add_dependencies(native_${suite}_test abc_structure)
@@ -631,7 +631,9 @@ if(ABCD_BUILD_TOOLS)
     add_test(NAME native_tail_arguments_test COMMAND native_tail_arguments_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)
-    set_tests_properties(native_tail_arguments_test native_frontend_dispatch_test
+    add_test(NAME native_system_registers_test COMMAND native_system_registers_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+    set_tests_properties(native_tail_arguments_test native_frontend_dispatch_test native_system_registers_test
       PROPERTIES SKIP_RETURN_CODE 77)
   endif()
   include(cmake/ReleasePgo.cmake)

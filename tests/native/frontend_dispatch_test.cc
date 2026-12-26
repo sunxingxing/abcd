@@ -236,6 +236,12 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
              Function("tail", "sub x1,x1,#2\nbr x5") +
              Function("normal", "add x0,x0,#2\nret") +
              Function("unsafe_prefix", "mov x18,x1\nblr x2\nret") +
+             Function("later_decode", "add x3,x1,#5\nbl imported\n.inst 0xffffffff") +
+             Function("early_decode", "add x3,x1,#5\n.inst 0xffffffff\nbl imported") +
+             Function("bad_return", "mov x19,x2\ncbz x1,1f\nbl imported\n1: ret") +
+             Function("later_abi", "str x30,[sp,#-16]!\nbl helper\nldr x30,[sp],#16\n"
+                                   "mov x19,x0\nret") +
+             ".hidden helper\n" + Function("helper", "add x0,x0,#1\nret") +
              Function("end_call", "str x30,[sp,#-16]!\nbl imported"),
              big);
     RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
@@ -243,8 +249,8 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     const auto output = stem + "-out";
     auto entries = PartialExport(cli, stem + ".so", output);
     const auto manifest = Json::parse(Read(fs::path(output) / "manifest.json"));
-    Require(manifest.at("entry_regions") == 3 && manifest.at("written") == 1,
-            "partial entry counted as complete");
+    Require(manifest.at("entry_regions") == 5 && manifest.at("written") == 2,
+            "partial entry counted as complete " + manifest.dump());
     auto region = [&](const string& name, Json exits, unsigned count) {
       const auto& row = entries.at(name);
       const auto& part = row.at("entry_region");
@@ -264,7 +270,13 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
     if (!big) ExecuteRegion(compiler, split);
     region("tail", {4}, 1);
     region("end_call", {4}, 1);
-    for (const auto* name : {"head", "padding", "normal", "unsafe_prefix"})
+    region("later_decode", {4}, 1);
+    region("later_abi", {4}, 1);
+    Require(entries.at("later_decode").at("byte_offset") == 8 &&
+                entries.at("later_abi").at("refused") == "preserved_register_modified",
+            "lost full refusal " + manifest.dump());
+    for (const auto* name : {"head", "padding", "normal", "unsafe_prefix", "early_decode",
+                             "bad_return", "helper"})
       Require(!entries.at(name).contains("entry_region"), string(name) + " spurious fragment");
     Assemble(stem, Function("unresolved", "add x0,x0,#2\nblr x3\nret"), big);
     RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",

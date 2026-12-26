@@ -6289,6 +6289,33 @@ void TestDiscardedResults() {
 }
 
 void TestSystemAccess() {
+  // Baseline scalar system data. Independent encodings exercise the whole
+  // Rt domain, including the zero register and the preserved ABI registers.
+  for (unsigned base : {0xd5380000u, 0xd53800a0u, 0xd53800c0u, 0xd53b0020u,
+                        0xd53b00e0u, 0xd53b4400u, 0xd53b4420u, 0xd53bd040u,
+                        0xd53bd060u, 0xd53be000u, 0xd53be020u, 0xd53be040u}) {
+    const bool writable = base == 0xd53b4400 || base == 0xd53b4420 || base == 0xd53bd040 ||
+                          base == 0xd53bd060 || base == 0xd53be000;
+    for (unsigned rt = 0; rt < 32; ++rt) {
+      const auto read = std::get<native::Operation>(arm64::Baseline(base | rt, 0));
+      CHECK(read.op == Op::kSystemRead && read.dst == rt && read.bits == 64);
+      CHECK(!read.NoDataResult() && !read.HasPairedResult() && !read.flags);
+      CHECK(read.value == ((base >> 5) & 0xffff) && !read.AccessesMemory());
+      const auto effect = native::ProjectEffects(read);
+      CHECK(effect.Observable() && effect.normal.Describe().reads_execution_state);
+      CHECK(effect.abrupt == ir::Completion::kMayFault);
+      const auto result = arm64::Baseline((base ^ (1u << 21)) | rt, 0);
+      if (!writable) {
+        CHECK(std::get<native::Failure>(result).reason == "readonly_system_register");
+        continue;
+      }
+      const auto& write = std::get<native::Operation>(result);
+      CHECK(write.op == Op::kSystemWrite && write.left == rt && write.NoDataResult());
+      CHECK(write.value == read.value && !write.AccessesMemory() && !write.flags);
+      CHECK(native::ProjectEffects(write).Observable());
+      CHECK(native::ProjectEffects(write).abrupt == ir::Completion::kMayFault);
+    }
+  }
   const auto decode = *arm64::SelectDecoder(
       "arm64+sysreg128+sysinstr128+uao+pan+nmi+ebep+dit+ssbs+mte");
   constexpr std::pair<unsigned, Op> forms[]{
