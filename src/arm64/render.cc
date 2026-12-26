@@ -1811,7 +1811,10 @@ native::Result Render(const native::StructuredFunction& function) {
              (scalar.inputs & (std::uint32_t{1} << scalar.result_register))) {
     return_statement = "return input" + to_string(scalar.result_register) + ";\n";
   }
-  for (auto regs = plan.scalars.local_outputs & ~pending; regs; regs &= regs - 1) {
+  const auto selected_output = !plan.local_selections.empty() && !plan.local_selections.front().name
+                                   ? std::uint32_t{1} << plan.local_selections.front().output
+                                   : 0u;
+  for (auto regs = plan.scalars.local_outputs & ~(pending | selected_output); regs; regs &= regs - 1) {
     const auto id = std::countr_zero(regs);
     const auto bit = std::uint32_t{1} << id;
     const auto type = (plan.scalars.wide_local_outputs & bit) ? "  u64 " : "  u32 ";
@@ -1963,7 +1966,13 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto fallthrough = expression(region.last + 1, region.target - 1, 2, inputs);
       if (taken.empty() || fallthrough.empty())
         return Failure{point.Word(i) * 4, "missing_scalar_expression", artifact::Stage::kRender};
-      declare_value(region.name, indent + 2);
+      if (region.name) {
+        declare_value(region.name, indent + 2);
+      } else {
+        const bool wide = (plan.scalars.wide_local_outputs & selected_output) != 0;
+        emit(string(wide ? "  const u64 " : "  const u32 ") +
+             ScalarStorage(&plan.scalars, region.output) + " = ");
+      }
       const bool compound = region.last != region.guard;
       if (compound) body += '(';
       AppendPredicate(body, function, i, true, inputs);

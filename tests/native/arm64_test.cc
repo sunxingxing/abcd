@@ -3757,6 +3757,53 @@ void TestLocalPhiSelection() {
   native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
   CHECK(layout.local_selections.empty());
 
+  // Without the final overwrite, the same two arm writes must publish
+  // X2 as well as supply both operands of MUL. No private Phi owns X2.
+  {
+    auto pinned = flow;
+    auto& points = pinned.graph;
+    points.erase(points.begin() + 5);
+    auto published = native::PlanControl(points);
+    published.scalars = native::PlanScalarJoins(pinned, arm64::kRegisters, abi::Aapcs64::scalar);
+    constexpr unsigned x2 = 1u << 2;
+    CHECK(published.scalars.computation.result_bits == 64);
+    CHECK(published.scalars.extra_outputs == x2 && published.scalars.local_outputs == x2);
+    CHECK(published.scalars.wide_local_outputs == x2 && !published.scalars.entry_constants);
+    native::PlanLocalDeclarations(published, points, arm64::kRegisters);
+    CHECK(published.local_selections.size() == 1);
+    const auto& output = published.local_selections.front();
+    CHECK(output.guard == 0 && output.last == 0 && output.join == 4);
+    CHECK(output.name == 0 && output.output == 2);
+
+    auto reject = [&](native::ControlLayout stale) {
+      native::PlanLocalDeclarations(stale, points, arm64::kRegisters);
+      CHECK(stale.local_selections.empty());
+    };
+    auto stale = published;
+    stale.points[3].label = true;  // An extra entry can bypass the guard.
+    reject(stale);
+    stale = published;
+    stale.scalars.entry_constants |= x2;
+    reject(stale);
+    stale = published;
+    stale.scalars.extra_outputs = 0;
+    reject(stale);
+    stale = published;
+    stale.scalars.local_outputs = 0;
+    reject(stale);
+    stale = published;
+    stale.scalars.computation.inputs |= x2;
+    reject(stale);
+    points[4].operation->dst = 2;
+    reject(published);
+    points[4].operation->dst = 0;
+    points[3].operation->dst = 3;
+    reject(published);
+    points[3].operation->dst = 2;
+    points[2].target = 5;  // The fallthrough arm now skips MUL.
+    reject(published);
+  }
+
   // A new block inside the fallthrough arm breaks the single-block proof.
   p.insert(p.begin() + 1, native::Point{});
   p[0].target = 4;

@@ -181,6 +181,8 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     Require(use != string::npos, test.expected_return + "\n" + body);
     if (!test.expected_phi.empty())
       Require(body.find(test.expected_phi) < use, test.expected_phi + "\n" + body);
+    if (test.expected_phi.starts_with("const u64 local2 = "))
+      Require(body.find("output2 = local2;") != string::npos, body);
     const auto sum = body.find("const u64 value1 = input0 + input1;");
     Require(test.expected_return.starts_with("value1") ? sum < use : sum == string::npos, body);
   } else if (test.kind == Kind::Narrow) {
@@ -288,6 +290,8 @@ int main(int argc, char** argv) try {
   const string guarded_square = "3: add x2,x0,x1\nb 2f\n1: sub x2,x0,x1\n" + square_x2;
   const string nested_square = "cbz x0,1f\nadd x2,x0,x1\nb 2f\n1: sub x2,x0,x1\n"
                                "2: mul x0,x2,x2\n3: add x2,x1,#1";
+  const string published_square = "add x2,x0,x1\nb 2f\n1: sub x2,x0,x1\n2: mul x0,x2,x2";
+  const string mixed_square = "sub w2,w0,#4\nb 2f\n1: sub x2,x0,x1\n2: mul x0,x2,x2";
   const Case cases[] = {
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
@@ -640,6 +644,20 @@ int main(int argc, char** argv) try {
            square_x2,
        0xfffffff400000024ull, 4, 5, "value3 * value3;", -5, 1, false,
        "const u64 value3 = (input1 != 0) ? u32(input0) - 4u : input0 + input1;"},
+      // The same joined value feeds the square and the observable X2 output.
+      {Kind::Private, prepare, "cbz x1,1f\n" + published_square,
+       2304, 4, 48, "local2 * local2;", 41, 1, false,
+       "const u64 local2 = (input1 == 0) ? input0 - input1 : input0 + input1;"},
+      {Kind::Private, prepare, "cbnz x1,1f\n" + published_square,
+       1600, 4, 40, "local2 * local2;", 41, 1, false,
+       "const u64 local2 = (input1 != 0) ? input0 - input1 : input0 + input1;"},
+      // Both arms produce the same low word, but only W2 clears the upper half.
+      {Kind::Private, prepare, "cbz x1,1f\n" + mixed_square,
+       0xfffffff400000024ull, 4, 0xfffffffa, "local2 * local2;", -5, 1, false,
+       "const u64 local2 = (input1 == 0) ? input0 - input1 : u32(input0) - 4u;"},
+      {Kind::Private, prepare, "cbnz x1,1f\n" + mixed_square,
+       36, 4, 0xfffffffffffffffaull, "local2 * local2;", -5, 1, false,
+       "const u64 local2 = (input1 != 0) ? input0 - input1 : u32(input0) - 4u;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);

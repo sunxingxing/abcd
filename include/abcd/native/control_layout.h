@@ -203,9 +203,11 @@ struct LocalDeclaration {
 };
 struct LocalSelection {
   std::uint32_t guard, last, target, join, name;
+  // A zero name selects the observable output slot instead of a private Phi.
+  std::uint32_t output = 0;
 };
 struct ControlLayout {
-  // Disjoint, in lexical order. Each replaces two private writes to one Phi.
+  // Disjoint, in lexical order. Each replaces two writes to one Phi.
   std::vector<LocalSelection> local_selections;
   // Empty when all mutable names can use the existing prologue.
   std::vector<LocalDeclaration> local_declarations;
