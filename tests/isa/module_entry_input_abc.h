@@ -20,9 +20,12 @@ using native_frame::Handler;
 
 // All instructions share the record's regional pool. The entry method is slot
 // zero, followed by the nested functions and finally the string references.
+enum class FunctionKind : unsigned { kMethod = 0, kBaseConstructor = 1, kArrow = 2 };
+
 struct Body : Code {
   explicit Body(const Encoder& instructions, unsigned locals = 1) : encoder(&instructions) { registers = locals; }
   const Encoder* encoder;
+  FunctionKind kind = FunctionKind::kBaseConstructor;
 
   void Op(const string& name, std::initializer_list<unsigned> operands = {}) {
     encoder->Add(*this, name, operands);
@@ -194,7 +197,8 @@ class Layout {
     std::vector<size_t> bodies;
     for (size_t i = 0; i < methods; ++i) {
       Patch(method_refs[i], bytes_.size());
-      UInt(0, 2); UInt(65535, 2); UInt(names[i]); Leb(i ? (9 | (1 << 8)) : 9);
+      const auto kind = i == 0 ? FunctionKind::kMethod : module.functions[i - 1].second.kind;
+      UInt(0, 2); UInt(65535, 2); UInt(names[i]); Leb(9 | (static_cast<unsigned>(kind) << 8));
       UInt(1, 1);
       bodies.push_back(Reserve());
       UInt(0, 1);

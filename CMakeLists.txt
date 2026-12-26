@@ -845,8 +845,14 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/compiled_sources_test.py CompiledSources.test_cyclic_derived_receivers)
     add_test(NAME isa_explicit_super_branches_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/compiled_sources_test.py CompiledSources.test_explicit_super_branches)
-    add_test(NAME isa_deprecated_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/deprecated_source_test.py)
+    if(ABCD_NODE_EXECUTABLE)
+      add_executable(isa_deprecated_source_test tests/isa/deprecated_source_test.cc)
+      target_link_libraries(isa_deprecated_source_test PRIVATE isa_coverage_support)
+      add_dependencies(isa_deprecated_source_test abc_structure isa_coverage_probe isa_global_scripts_source_test)
+      add_test(NAME isa_deprecated_source_test COMMAND isa_deprecated_source_test ${module_args}
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/abcd/abc/generated_isa.h"
+        $<TARGET_FILE:isa_global_scripts_source_test>)
+    endif()
     add_test(NAME isa_completion_ports_source_test COMMAND ${CMAKE_COMMAND} -E env
       ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/completion_ports_test.py)

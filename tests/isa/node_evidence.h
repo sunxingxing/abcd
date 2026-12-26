@@ -15,7 +15,8 @@ struct NodeEvidence {
   std::filesystem::path destination, writer, producer, engine, probe, node, compiler, disassembler;
   void Record(const std::filesystem::path& abc, const std::filesystem::path& exported,
               const std::filesystem::path& original, std::size_t cases,
-              const std::vector<std::string>& exclusions = {}) const;
+              const std::vector<std::string>& exclusions = {},
+              std::initializer_list<std::filesystem::path> dependencies = {}) const;
 };
 // Frozen, single-record modules with a root-relative manifest. The caller
 // owns scenario selection and assertions. A failed comparison emits no receipt.
