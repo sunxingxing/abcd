@@ -382,6 +382,7 @@ ControlLayout BuildLayout(std::span<const Point> graph,
 void PlanLocalDeclarations(ControlLayout& layout) {
   auto& bindings = layout.scalars.bindings;
   if (bindings.empty()) return;
+  layout.local_declarations.clear();
   bool candidates = false;
   for (auto& binding : bindings) {
     binding.initialize = false;
@@ -389,26 +390,55 @@ void PlanLocalDeclarations(ControlLayout& layout) {
   }
   if (!candidates || bindings.size() != layout.points.size()) return;
 
-  enum class State : unsigned char { kUnseen, kVisible, kClosed, kShared };
+  struct Scope {
+    std::uint32_t parent, lifetime, first = 0;
+    bool closed = false;
+  };
+  struct Placement {
+    std::uint32_t scope = UINT32_MAX;
+    bool initialize = false;
+  };
   std::byte buffer[1024];
   std::pmr::monotonic_buffer_resource memory(buffer, sizeof(buffer));
-  std::pmr::vector<State> states(bindings.size(), State::kUnseen, &memory);
-  // A zero separates scopes. Each name is pushed at most once.
-  std::pmr::vector<std::uint32_t> active(&memory);
-  auto enter = [&] { active.push_back(0); };
-  auto leave = [&] {
-    while (!active.empty()) {
-      const auto name = active.back();
-      active.pop_back();
-      if (!name) return true;
-      auto& state = states[name - 1];
-      if (state == State::kVisible) state = State::kClosed;
-    }
-    return false;
+  std::pmr::vector<Placement> names(bindings.size(), Placement{}, &memory);
+  std::pmr::vector<Scope> scopes(&memory);
+  scopes.push_back({0, 0});
+  std::uint32_t current = 0;
+  auto enter = [&](bool loop) {
+    const auto id = static_cast<std::uint32_t>(scopes.size());
+    // A mutable Phi can carry a value between iterations. Do not restart
+    // its lifetime on each iteration, even in a nested branch.
+    const auto outer = scopes[current].lifetime;
+    scopes.push_back({current, loop || outer != current ? outer : id});
+    current = id;
   };
-  auto use = [&](std::uint32_t name) {
-    if (name && states[name - 1] != State::kVisible)
-      states[name - 1] = State::kShared;
+  auto leave = [&] {
+    if (!current) return false;
+    scopes[current].closed = true;
+    current = scopes[current].parent;
+    return true;
+  };
+  auto reference = [&](std::uint32_t name, bool definition = false) {
+    if (!name) return;
+    auto& placement = names[name - 1];
+    if (placement.scope == UINT32_MAX) {
+      placement = {current, definition};
+      return;
+    }
+    // At each successive use the closest still-open ancestor of the old
+    // placement is the common scope. Compress only closed parent links.
+    auto& scope = placement.scope;
+    if (definition || scopes[scope].closed) placement.initialize = false;
+    while (scopes[scope].closed) {
+      auto& parent = scopes[scope].parent;
+      if (scopes[parent].closed) parent = scopes[parent].parent;
+      scope = parent;
+    }
+  };
+  auto operands = [&](const ScalarBinding& binding) {
+    reference(binding.left);
+    reference(binding.right);
+    reference(binding.accumulator);
   };
   auto visit = [&](std::size_t first, std::size_t end) {
     for (auto i = first; i < end; ++i) {
@@ -419,25 +449,11 @@ void PlanLocalDeclarations(ControlLayout& layout) {
       for (auto n = point.closes; n; --n)
         if (!leave()) return false;
       if (point.loop == LoopKind::kPostTest || point.loop == LoopKind::kUnconditional)
-        enter();
+        enter(true);
       // The trailing predicate of do/while is outside its body.
       if (point.transfer == Transfer::kRepeat && !leave()) return false;
-      const auto operands = [&](const ScalarBinding& binding) {
-        use(binding.left);
-        use(binding.right);
-        use(binding.accumulator);
-      };
       operands(bindings[i]);
-      const auto name = bindings[i].destination;
-      if (name) {
-        auto& state = states[name - 1];
-        if (state == State::kUnseen && name == i + 1) {
-          state = State::kVisible;
-          active.push_back(name);
-        } else {
-          state = State::kShared;
-        }
-      }
+      reference(bindings[i].destination, true);
       // All short-circuit leaves are evaluated in the enclosing scope.
       while (layout.points[i].after != PredicateJoin::kLeaf) {
         if (++i == end || layout.points[i].label) return false;
@@ -449,7 +465,7 @@ void PlanLocalDeclarations(ControlLayout& layout) {
           [[fallthrough]];
         case Transfer::kGuard:
         case Transfer::kWhile:
-          enter();
+          enter(point.transfer == Transfer::kWhile);
           break;
         case Transfer::kLoopEnd:
         case Transfer::kExitTest:
@@ -474,7 +490,7 @@ void PlanLocalDeclarations(ControlLayout& layout) {
           [[fallthrough]];
         case Kind::kBeginScope:
         case Kind::kLoop:
-          enter();
+          enter(range.kind == Kind::kLoop);
           break;
         case Kind::kEndScope:
         case Kind::kEnd:
@@ -484,8 +500,29 @@ void PlanLocalDeclarations(ControlLayout& layout) {
       }
     }
   }
-  for (std::size_t i = 0; i < bindings.size(); ++i)
-    bindings[i].initialize = states[i] == State::kVisible || states[i] == State::kClosed;
+  // Bucket by lexical scope without sorting. Reuse the completed placement
+  // slot as the next link. Reverse insertion preserves physical name order.
+  std::size_t count = 0;
+  bool nested = false;
+  for (auto i = bindings.size(); i-- > 0;) {
+    auto& placement = names[i];
+    if (bindings[i].destination != i + 1 || placement.scope == UINT32_MAX) continue;
+    if (placement.initialize) {
+      bindings[i].initialize = true;
+      continue;
+    }
+    const auto owner = scopes[placement.scope].lifetime;
+    nested |= owner != 0;
+    auto& head = scopes[owner].first;
+    placement.scope = head;
+    head = static_cast<std::uint32_t>(i + 1);
+    ++count;
+  }
+  if (!nested) return;
+  layout.local_declarations.reserve(count);
+  for (std::uint32_t id = 0; id < scopes.size(); ++id)
+    for (auto name = scopes[id].first; name; name = names[name - 1].scope)
+      layout.local_declarations.push_back({id, name});
 }
 
 ControlLayout PlanControl(std::span<const Point> graph) {

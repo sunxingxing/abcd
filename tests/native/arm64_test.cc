@@ -2603,6 +2603,58 @@ void TestLocalDeclarations() {
   order[1].destination = 2;
   order[2].left = 2;
   CHECK(!initializes(reordered, 1));
+
+  // The two inner arms share a name used after their join, still inside
+  // the outer guard. Replanning must clear stale declarations on fallback.
+  auto nested = layout(7);
+  nested.points[0].transfer = Transfer::kGuard;
+  nested.points[1].transfer = Transfer::kGuard;
+  nested.points[3].transfer = Transfer::kElse;
+  nested.points[5].closes = 1;
+  nested.points[6].closes = 1;
+  auto& shared = nested.scalars.bindings;
+  shared[2].destination = shared[4].destination = 3;
+  shared[5].left = 3;
+  auto check_nested = [&] {
+    native::PlanLocalDeclarations(nested);
+    const auto& declarations = nested.local_declarations;
+    CHECK(declarations.size() == 1);
+    CHECK(declarations[0].scope == 1 && declarations[0].name == 3);
+    CHECK(!shared[2].initialize && !shared[4].initialize);
+  };
+  check_nested();
+  shared[6].right = 3;
+  native::PlanLocalDeclarations(nested);
+  CHECK(nested.local_declarations.empty());  // Only a prologue declaration remains.
+  shared[6].right = 0;
+  check_nested();
+  nested.points[6].label = true;
+  native::PlanLocalDeclarations(nested);
+  CHECK(nested.local_declarations.empty());
+
+  // Opening ordinals follow emission order: guard 1, loop 2, else 3,
+  // lambda 4. Within the lambda, name 5 is emitted before name 2.
+  auto ranges = layout(16);
+  ranges.points[0].transfer = Transfer::kGuard;
+  ranges.ranges = {{Kind::kBlock, 0, 1}, {Kind::kLoop}, {Kind::kBlock, 10, 13},
+                   {Kind::kEnd}, {Kind::kElse}, {Kind::kBlock, 7, 10},
+                   {Kind::kBeginScope}, {Kind::kBlock, 4, 7}, {Kind::kBlock, 1, 4},
+                   {Kind::kEndScope}, {Kind::kEnd}, {Kind::kBlock, 13, 16}};
+  auto& names = ranges.scalars.bindings;
+  for (unsigned i : {1u, 4u, 7u, 10u, 13u}) {
+    names[i].destination = names[i + 1].destination = i + 1;
+    names[i + 1].right = i + 1;
+    names[i + 2].left = i + 1;
+  }
+  native::PlanLocalDeclarations(ranges);
+  const auto& declarations = ranges.local_declarations;
+  CHECK(declarations.size() == 5);
+  CHECK(declarations[0].scope == 0 && declarations[0].name == 14);
+  // The mutable loop name lives in its enclosing guard, across iterations.
+  CHECK(declarations[1].scope == 1 && declarations[1].name == 11);
+  CHECK(declarations[2].scope == 3 && declarations[2].name == 8);
+  CHECK(declarations[3].scope == 4 && declarations[3].name == 2);
+  CHECK(declarations[4].scope == 4 && declarations[4].name == 5);
 }
 
 void TestJoinedBindings() {
