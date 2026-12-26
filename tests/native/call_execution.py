@@ -289,7 +289,7 @@ ldr x30,[sp],#16
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
     extensions = ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx")
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 23):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 24):
         name = f"calls{i}"
         selected = bodies.copy()
         if i >= 36:
@@ -297,7 +297,14 @@ ldr x30,[sp],#16
             # through the tail wrapper to a caller with a saved link.
             selected["worker"] = "add x1,x0,x1\neor x0,x1,x0\nret"
             selected["middle"] = "b worker"
-            if i >= 42:
+            setup = ""
+            if i >= 46:
+                # Seed bit 32 in the caller. In the second order the low
+                # word also wraps, so a widened increment would be visible.
+                mask = "0x100000000" if i == 46 else "0x1ffffffff"
+                setup = f"orr x1,x1,#{mask}\n"
+                selected["middle"] = "add w1,w1,#1\nb worker"
+            elif i >= 42:
                 # One exit forwards X1, the other publishes the current value.
                 prepare = "add x1,x1,#1\n" if i < 44 else ""
                 branch = "cbnz" if i % 2 else "cbz"
@@ -306,7 +313,7 @@ ldr x30,[sp],#16
                 # Prepare one argument at a time, in both declaration orders.
                 reg = "x0" if i < 40 else "x1"
                 selected["middle"] = f"add {reg},{reg},#1\nb worker"
-            selected["outer"] = "str x30,[sp,#-16]!\nbl middle\nldr x30,[sp],#16\nret"
+            selected["outer"] = f"str x30,[sp,#-16]!\n{setup}bl middle\nldr x30,[sp],#16\nret"
         elif i >= 32:
             # A private join feeds the architectural argument. The call may
             # overwrite X0. Later private values must read the new X0.
@@ -403,21 +410,24 @@ def compare_layout(i, name, order, program, big):
         sources = {r["symbol"]: (cli.root/output/r["source"]).read_text() for r in rows}
         worker = "compute_" + str(order.index("worker"))
         middle = "compute_" + str(order.index("middle"))
+        middle_arg = "u32(s.x1)" if i >= 46 else "s.x1"
         for key, helper in (("worker", worker), ("middle", middle)):
             text = sources[key]
-            signature = f"u64 {helper}(u64 input0, u64 input1, u64& output1) {{"
+            width = "u32" if key == "middle" and i >= 46 else "u64"
+            arg = middle_arg if key == "middle" else "s.x1"
+            signature = f"u64 {helper}(u64 input0, {width} input1, u64& output1) {{"
             assert signature in text, text
-            assert f"s.x0 = {helper}(s.x0, s.x1, s.x1);" in text, text
+            assert f"s.x0 = {helper}(s.x0, {arg}, s.x1);" in text, text
         wrapper = sources["middle"]
         arg0 = "result" if 38 <= i < 40 else "(?:input0|result)"
-        arg1 = "local1" if 40 <= i < 44 else "(?:input1|local1)"
+        arg1 = "local1" if 40 <= i < 44 or i >= 46 else "(?:input1|local1)"
         forwarding = rf"return {worker}\({arg0}, {arg1}, output1\);"
         assert re.search(forwarding, wrapper), wrapper
-        if i >= 42:
+        if 42 <= i < 46:
             source = "local1" if i < 44 else "input1"
             assert f"output1 = {source};" in wrapper, wrapper
         caller = sources["outer"]
-        assert f"s.x0 = {middle}(s.x0, s.x1, s.x1);" in caller, caller
+        assert f"s.x0 = {middle}(s.x0, {middle_arg}, s.x1);" in caller, caller
     elif i >= 32:
         row = rows[order.index("outer")]
         assert "scalar_projection" not in row
@@ -486,7 +496,11 @@ int main() {
                       skipped=(4, 7, 16, 17))
     else:
         assert len(actual)==176 and actual==run_guest(name), (name,order)
-        if i >= 42:
+        if i >= 46:
+            # The full-width worker receives zero-extended 2 or 0.
+            expected = (2, 43) if i == 46 else (0, 41)
+            assert struct.unpack_from("<QQ", actual) == expected, (name,order)
+        elif i >= 42:
             expected = ((2, 43), (41, 2), (3, 42), (41, 1))[i - 42]
             assert struct.unpack_from("<QQ", actual) == expected, (name,order)
         elif i >= 36:
