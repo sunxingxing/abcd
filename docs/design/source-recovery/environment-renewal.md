@@ -157,16 +157,17 @@ transfer/phi/capture incidences, the additional proof targets
 `O((N+E+U+K) log(N+K+1))`. Cell-state SSA uses complete phi placement: pruned
 per-binding liveness walks were measured to become quadratic and are not used
 here. Shared dominators, sparse adjacency and monotone worklists avoid per-cell
-CFG walks and dynamic-iteration enumeration. Vectors, retained retry inputs,
-SSA/index grants and simultaneous scratch are charged before allocation;
-pathological work/storage receives typed limit failures.
+CFG walks and dynamic-iteration enumeration.
 
-`tests/isa/environment_renewal_scale.py` compiles real O0 methods with
-100/200/201/400/800 captured cells and bounds charged work per N log N. These
-include wide lexical/environment formats. Mutation tests alter owned semantic
+`tests/isa/environment_renewal_scale_test.cc` compiles O0 and O1 methods with
+100, 200, 201, 400 and 800 captured cells, including wide lexical formats.
+Each case must have one renewal event, one transfer and reset per cell, and
+matching nonempty frame and flow phases. The token input count must stay
+constant across sizes for each optimization level. Timing is informational.
+Mutation tests alter owned semantic
 bodies/certificates, never input ABCs. They cover slot/source corruption,
 interference, phi/parent/generation/Commit/coverage corruption, repeated
-initialization, limits, renumbering, extra copies and block splitting.
+initialization, renumbering, extra copies and block splitting.
 
 ## Deferred
 
