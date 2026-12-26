@@ -302,6 +302,29 @@ constexpr Example examples[] = {
   ldr x30,[sp],#32
   ret
 )", true},
+    // The second STP must observe both writes without killing the X20
+    // definition. The callee writes W19 and then restores X19 from memory.
+    {"saved_pair", R"(
+  stp x19,x20,[sp,#-48]!
+  str x30,[sp,#16]
+  mov x19,x0
+  and x20,x1,#3
+  stp x19,x20,[sp,#24]
+  bl touch_saved
+  mov x0,x19
+  mov x1,x20
+  bl indexed_leaf
+  ldr x30,[sp,#16]
+  ldp x19,x20,[sp],#48
+  ret
+)", true},
+    {"touch_saved", R"(
+  str x19,[sp,#-16]!
+  add w19,w1,#7
+  add x0,x19,#1
+  ldr x19,[sp],#16
+  ret
+)", false},
     {"upper_leaf", R"(
   ldr x0,[x0,#8]
   ret
@@ -450,6 +473,8 @@ const EffectCall* EffectFor(std::string_view symbol) {
 
 void CheckEffect(const string& symbol, const artifact::Source& source,
                  const artifact::Backend& backend) {
+  // The mixed stateful/reader pair is checked together in CheckInterface.
+  if (symbol == "saved_pair") return;
   const auto* expected = EffectFor(symbol);
   if (!expected) {
     Require(source.stateful_calls.empty(), symbol + ": spurious stateful call");
@@ -618,6 +643,26 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
             symbol + ": lost stateful return or inputs\n" + source.text);
     return;
   }
+  if (symbol == "saved_pair") {
+    const auto target = [&](std::string_view name) {
+      const auto it = std::ranges::find(functions, name, &artifact::Function::name);
+      Require(it != functions.end(), symbol + ": missing " + string(name));
+      return static_cast<std::size_t>(it - functions.begin());
+    };
+    const auto first = target("touch_saved");
+    const auto second = target("indexed_leaf");
+    Require(source.stateful_calls.size() == 1 && source.stateful_calls.front().target == first &&
+                source.stateful_calls.front().offset == 20 && !source.stateful_calls.front().tail,
+            symbol + ": missing ordinary stateful call");
+    const auto& text = source.text;
+    const auto invoke = text.find("effect_" + std::to_string(first) + "(s, ");
+    const auto read = text.find("read_" + std::to_string(second) + "(s, ");
+    const auto end = text.find(';', read);
+    Require(invoke < read && end != string::npos && text.find("s.x19", invoke) < end &&
+                text.find("s.x20", invoke) > end,
+            symbol + ": expected fresh X19 and surviving X20 definition\n" + text);
+    return;
+  }
   if (symbol == "reload_pair") {
     const artifact::AddressIndex index{1, 32, false, 16};
     const std::vector<artifact::AddressArgument> arguments{
@@ -740,7 +785,7 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
         CheckInterface(symbol, source, backend.Functions());
         CheckEffect(symbol, source, backend);
         if (EffectFor(symbol) || ReaderFor(symbol) || DynamicTail(symbol) || symbol == "reload_pair" ||
-            symbol == volatile_read.symbol || symbol == "address_target") {
+            symbol == "saved_pair" || symbol == volatile_read.symbol || symbol == "address_target") {
           const auto cached = std::get<artifact::Source>(backend.Recover(index));
           CheckInterface(symbol, cached, backend.Functions());
           CheckEffect(symbol, cached, backend);
@@ -962,6 +1007,124 @@ bool check(u64 base, u64 index) {
 )cpp";
 }
 
+// Only the callee's successful X19 reload can redirect the second call.
+void EmitSavedProbe(std::ostream& out, const std::vector<quality::Translation>& functions,
+                    const std::map<string, Code>& sample) {
+  out << R"cpp(
+namespace saved_probe {
+struct RegisterState : ::RegisterState {
+  u64 restored = 0;
+  void observe(u64 address, bool store, bool stack, bool tag) const {
+    const u64 trace[]{80, 88, 96, 104, 112, 64, 64, restored + 16, 96, 80, 88};
+    if (accesses >= std::size(trace) || address != trace[accesses] ||
+        store != (accesses < 6) || stack != (accesses != 7) ||
+        tag != (accesses < 2 || (accesses >= 5 && accesses != 8))) std::abort();
+  }
+  template<unsigned bits>
+  u64 load_le(u64 address, bool stack, bool tag) {
+    static_assert(bits == 64);
+    observe(address, false, stack, tag);
+    const auto value = read<bits, false>(address, stack, tag);
+    if (address != 64) return value;
+    if (value != 8) std::abort();
+    return restored == 8 ? value : restored;
+  }
+  template<unsigned bits>
+  void store_le(u64 address, u64 value, bool stack, bool tag) {
+    static_assert(bits == 64);
+    observe(address, true, stack, tag);
+    write<bits, false>(address, value, stack, tag);
+  }
+  // Route both lanes through the instrumented methods, as the base
+  // runtime's nonvirtual pair helpers would otherwise bypass them.
+  template<unsigned bits>
+  void store_pair_le(u64 address, u64 a, u64 b, bool stack, bool tag) {
+    store_le<bits>(address, a, stack, tag);
+    store_le<bits>(address + 8, b, stack, tag);
+  }
+  template<unsigned bits>
+  std::array<u64, 2> load_pair_le(u64 address, bool stack, bool tag) {
+    return {load_le<bits>(address, stack, tag), load_le<bits>(address + 8, stack, tag)};
+  }
+};
+)cpp";
+  for (const auto& fn : functions) {
+    if (fn.symbol == "saved_pair" || fn.symbol == "touch_saved" || fn.symbol == "indexed_leaf") {
+      out << fn.text << '\n';
+      if (fn.symbol == "saved_pair") out << "auto run = function_" << fn.index << ";\n";
+    }
+  }
+  out << "constexpr u64 pc = " << sample.at("saved_pair").first << "ull;\n";
+  out << R"cpp(
+bool check(u64 restored) {
+  RegisterState initial;
+  initial.restored = restored;
+  initial.x0 = 8;
+  initial.x1 = 0x100000002ull;
+  initial.x19 = 0x1900000019ull;
+  initial.x20 = 0x2000000020ull;
+  initial.x30 = 0x3000000030ull;
+  initial.write<64, false>(24, 0x1111222233334444ull, false, true);
+  initial.write<64, false>(48, 0x5555666677778888ull, false, true);
+  const auto result = initial.read<64, false>(restored + 16, false, true);
+  initial.accesses = 0;
+  auto expected = initial;
+  auto matches = [&](const RegisterState& s) {
+    return s.memory == expected.memory && s.sp == expected.sp && s.x30 == expected.x30 &&
+           s.x19 == expected.x19 && s.x20 == expected.x20 &&
+           s.x0 == expected.x0 && s.x1 == expected.x1;
+  };
+  auto fault = [&](int site) {
+    auto s = initial;
+    s.fault = site;
+    try {
+      run(s);
+      return false;
+    } catch (int error) {
+      return error == 1 && s.accesses == unsigned(site + 1) && matches(s);
+    }
+  };
+  if (!fault(0)) return false;
+  expected.write<64, false>(80, initial.x19, true, true);
+  if (!fault(1)) return false;
+  expected.write<64, false>(88, initial.x20, true, true);
+  expected.sp = 80;
+  if (!fault(2)) return false;
+  expected.write<64, false>(96, initial.x30, true, false);
+  expected.x19 = initial.x0;
+  expected.x20 = 2;
+  if (!fault(3)) return false;
+  expected.write<64, false>(104, expected.x19, true, false);
+  if (!fault(4)) return false;
+  expected.write<64, false>(112, expected.x20, true, false);
+  expected.x30 = pc + 24;
+  if (!fault(5)) return false;
+  expected.write<64, false>(64, expected.x19, true, true);
+  expected.sp = 64;
+  expected.x19 = 9;
+  expected.x0 = 10;
+  if (!fault(6)) return false;
+  expected.sp = 80;
+  expected.x0 = expected.x19 = restored;
+  expected.x1 = expected.x20;
+  expected.x30 = pc + 36;
+  if (!fault(7)) return false;
+  expected.x0 = result;
+  if (!fault(8)) return false;
+  expected.x30 = initial.x30;
+  // Neither LDP destination nor its writeback commits on a failed lane.
+  if (!fault(9) || !fault(10)) return false;
+  expected.x19 = initial.x19;
+  expected.x20 = initial.x20;
+  expected.sp = initial.sp;
+  auto s = initial;
+  run(s);
+  return s.accesses == 11 && matches(s);
+}
+}  // namespace saved_probe
+)cpp";
+}
+
 // A failure on the second access must distinguish a result already
 // published before a store from a result computed only after the store.
 void CheckFaults(const std::vector<quality::Translation>& functions,
@@ -973,6 +1136,7 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
   out << quality::HostRuntime(state) << '\n';
   EmitReloadProbe(out, functions, sample);
   EmitPairProbe(out, functions, sample);
+  EmitSavedProbe(out, functions, sample);
   for (const auto& fn : functions) {
     if (fn.symbol == "reloaded_address") continue;
     const bool caller = ReaderFor(fn.symbol) || AddressCaller(fn.symbol) ||
@@ -1251,6 +1415,7 @@ int main() {
   for (u64 base : {8ull, 32ull})
     for (u64 index : {0ull, 1ull})
       if (!pair_probe::check(base, index)) return 24;
+  if (!saved_probe::check(8) || !saved_probe::check(32)) return 25;
   for (u64 selector : {0ull, 1ull}) {
     if (!check_memory_tail(dynamic_read_tail, true, selector)) return 22;
     if (!check_memory_tail(dynamic_write_tail, false, selector)) return 23;
@@ -1289,7 +1454,8 @@ std::vector<quality::Trial> Inputs() {
           trial.arguments[1] = 0;  // The caller must replace this before the load.
         if (trial.symbol == "prepared_index")
           trial.arguments[2] = guard | (row % 7);  // W2 + 1 selects slots 1 through 7.
-        const bool reader = trial.symbol == "reload_pair" || trial.symbol == "upper_leaf" ||
+        const bool reader = trial.symbol == "saved_pair" || trial.symbol == "reload_pair" ||
+                            trial.symbol == "upper_leaf" ||
                             ReaderFor(trial.symbol) || trial.symbol == "word_leaf" ||
                             trial.symbol == "indexed_leaf" || AddressCaller(trial.symbol) ||
                             trial.symbol == "address_target";

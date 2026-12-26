@@ -7676,6 +7676,122 @@ std::string CompactMemoryText(std::string text) {
   return text;
 }
 
+void TestPairStoreIdentity() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  auto recover = [&](std::initializer_list<std::uint32_t> words) {
+    const auto bytes = MemoryCode(words);
+    const auto source = std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+    CHECK(!source.store_bits && !source.load_result && !source.scalar.result_bits);
+    return CompactMemoryText(source.text);
+  };
+  constexpr auto add = 0x8b010008u;    // ADD X8,X0,X1
+  constexpr auto sub = 0xcb010009u;    // SUB X9,X0,X1
+  constexpr auto pair = 0xa9002468u;   // STP X8,X9,[X3]
+  constexpr auto sum = 0x8b090100u;    // ADD X0,X8,X9
+  constexpr auto clear = 0xd2800008u;  // MOV X8,#0
+  constexpr auto ret = 0xd65f03c0u;
+  // The overwrite after the sum cannot make the earlier X8 private.
+  // The other path around STP must agree on both reaching definitions.
+  for (bool branch : {false, true}) {
+    constexpr auto skip = 0xb4000042u;  // CBZ X2,.+8
+    const auto body = branch ? recover({add, sub, skip, pair, sum, clear, ret})
+                             : recover({add, sub, pair, sum, clear, ret});
+    const auto first = body.find("s.x8=value1;");
+    const auto second = body.find("s.x9=value2;");
+    const auto store = body.find("s.store_pair_le<64>(");
+    const auto data = body.find(",s.x8,s.x9,false,true);", store);
+    const auto use = body.find("value1+value2", data);
+    CHECK(body.find("constu64value1=") < first && first < store);
+    CHECK(body.find("constu64value2=") < second && second < store);
+    CHECK(store < data && data < use && use != std::string::npos);
+    CHECK(body.rfind("s.store_pair_le<64>(") == store);
+    CHECK(body.rfind("s.x8=") > use);
+  }
+
+  // ADD X3,X0,X1; STP X8,X9,[X3],#16; ADD X0,X3,X2; RET.
+  // The old base is visible on fault, the updated base feeds the sum.
+  const auto update = recover({0x8b010003u, 0xa8812468u, 0x8b020060u, ret});
+  const auto store = update.find("s.store_pair_le<64>(");
+  const auto writeback = update.find("s.x3=", store);
+  const auto use = update.find("s.x3+s.x2", writeback);
+  CHECK(update.find("s.x3=") < store && store < writeback);
+  CHECK(writeback < use && use != std::string::npos);
+
+  // A pair load replaces both inputs on success, unlike the store.
+  const auto load = recover({add, sub, 0xa9402468u, sum, ret});
+  const auto access = load.find("s.load_pair_le<64>(");
+  CHECK(load.find("s.x8=") < access && load.find("s.x9=") < access);
+  CHECK(access != std::string::npos && load.find("s.x8+s.x9", access) != std::string::npos);
+}
+
+void TestStatefulCopyNames() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  constexpr auto save = 0xf81f0ffeu;     // STR X30,[SP,#-16]!
+  constexpr auto restore = 0xf84107feu;  // LDR X30,[SP],#16
+  constexpr auto ret = 0xd65f03c0u;
+  const auto callee = MemoryCode({save, 0x91000400u, restore, ret});  // ADD X0,X0,#1
+  // Start with an entry snapshot or an immutable sum. A W copy of the
+  // sum must truncate, and the next X copy must zero-extend that result.
+  enum class Start { kEntry, kSum, kTruncate };
+  for (const auto start : {Start::kEntry, Start::kSum, Start::kTruncate}) {
+    const bool entry = start == Start::kEntry;
+    const bool truncate = start == Start::kTruncate;
+    const auto caller = MemoryCode({
+        save,
+        entry ? 0xaa0003e8u : 0x8b010008u,     // MOV X8,X0 or ADD X8,X0,X1
+        truncate ? 0x2a0803e9u : 0xaa0803e9u,  // MOV W9,W8 or MOV X9,X8
+        0xaa0903eau,                           // MOV X10,X9
+        0xaa0a03e0u,                           // MOV X0,X10
+        0x9400000bu,                           // BL 64 (from byte 20)
+        restore, ret});
+    const Function functions[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, caller, {}},
+        {VirtualAddress{64}, Evidence::kDefinedFunction, {}, callee, {}}};
+    const native::CallIndex calls(functions, native::AddressModel::kFixed, target,
+                                  native::detail::Solve<abi::Aapcs64>);
+    std::string cold;
+    for (unsigned run = 0; run < 2; ++run) {
+      const auto source = std::get<Source>(calls.Recover(0));
+      CHECK(source.stateful.result_bits == 64 && !source.stateful_references);
+      CHECK(source.stateful.inputs == (entry ? 1u : 3u));
+      CHECK(source.stateful.wide_inputs == source.stateful.inputs);
+      if (run) CHECK(source.text == cold);
+      else cold = source.text;
+      const auto body = CompactMemoryText(source.text);
+      std::size_t cursor = 0;
+      auto once = [&](const std::string& statement) {
+        const auto at = body.find(statement);
+        CHECK(at != std::string::npos && at >= cursor && at == body.rfind(statement));
+        cursor = at + statement.size();
+      };
+      const std::string root = entry ? "input0" : "value2";
+      if (entry) CHECK(body.find("value2") == std::string::npos);
+      else once("constu64value2=input0+input1;");
+      once("s.x8=" + root + ";");
+      if (truncate) once("constu32value3=u32(value2);");
+      else CHECK(body.find("value3") == std::string::npos);
+      once("s.x9=" + (truncate ? std::string("value3") : root) + ";");
+      if (truncate) once("constu64value4=u64(value3);");
+      else CHECK(body.find("value4") == std::string::npos);
+      const std::string argument = truncate ? "value4" : root;
+      once("s.x10=" + argument + ";");
+      CHECK(body.find("value5") == std::string::npos);
+      once("s.x0=" + argument + ";");
+      const auto link = body.find("s.x30=");
+      CHECK(link != std::string::npos && link >= cursor);
+      for (const std::string reg : {"s.x8=", "s.x9=", "s.x10=", "s.x0="}) {
+        const auto write = body.find(reg);
+        CHECK(write < link && body.find(reg, write + 1) > link);
+      }
+      cursor = link + 1;
+      once("effect_1(s," + argument + ");");
+      CHECK(body.rfind("s.x30=") >= cursor);  // Restore only after the call.
+    }
+  }
+}
+
 void TestScalarWriterChains() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
@@ -9867,6 +9983,8 @@ int main(int argc, char** argv) {
   TestFlagEncodings();
   TestRanges();
   TestScalarReaderChains();
+  TestPairStoreIdentity();
+  TestStatefulCopyNames();
   TestScalarWriterChains();
   TestMultiRegisterMemoryChains();
   TestConsecutiveMemoryReads();

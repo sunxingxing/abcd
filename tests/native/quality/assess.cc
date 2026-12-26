@@ -4,6 +4,7 @@
 #include "address_expression.h"
 #include "contract.h"
 #include "joined_address.h"
+#include "read_pair_expression.h"
 #include "cli_fixture.h"
 
 #include <algorithm>
@@ -686,6 +687,139 @@ void AssessReadPair(Json& report, const ReadPair& pair, const Source& source, co
   metrics["no_local_accesses"] = Score{no_local, 1}.Report();
   metrics["multiple_call_layouts"] = Score{complete && layout, !conflict}.Report();
   metrics["multiple_call_conflicts"] = Score{complete && conflict && layouts.empty(), conflict}.Report();
+
+  // Keep provenance, physical reloads and readable syntax as separate
+  // evidence. Resolve each actual against its linked target, not lexically
+  // against the first call or the last declaration in the function.
+  std::vector<string_view> tokens;
+  string_view text = source.text;
+  while (!text.empty()) tokens.push_back(NextToken(text));
+  auto& expressions = report["read_arguments"];
+  expressions = Json::array();
+  for (std::size_t i = 0; i < pair.calls.size(); ++i) {
+    const auto& wanted = pair.calls[i];
+    const auto& target = targets[i];
+    ReadPairExpression use(wanted);
+    const auto* callee = target ? target->callee : nullptr;
+    if (callee && (callee->load_result || (callee->stateful.result_bits &&
+                                           !(callee->stateful_references & (1u << wanted.slot))))) {
+      const string helper = (callee->load_result ? "read_" : "effect_") + std::to_string(target->index);
+      use.Inspect(tokens, helper, conflict, source.frame_slots);
+    } else {
+      use.failure = "no_value_parameter";
+    }
+    const auto& evidence = report.at("expected_calls").at(i);
+    const bool verified = use.Matched() && evidence.at("argument_match").get<bool>() &&
+                          (conflict || evidence.at("step_match").get<bool>());
+    expressions.push_back({{"target", wanted.target}, {"argument", use.argument}, {"member", use.member},
+                           {"element", use.element}, {"verified", verified}, {"failure", use.failure},
+                           {"base_reload", use.loaded_base}, {"index_reload", use.loaded_index},
+                           {"consumes_reload", use.consumes_reload}});
+  }
+}
+
+void CheckReadExpressions() {
+  const string entry = "u64 f(RegisterState& s, const u64 address0, const u32 index1, const u32 index2){";
+  const string base = "const u64 value1=address0; s.x19=value1;";
+  const string array = "const abcd::native::AddressArray<16> array0{address0};";
+  const string element = "const u32 value2=index1; const u64 element4_address=array0[u64(value2)];";
+  const string first = "const u64 member_4_address5=element4_address+4ull;"
+                       "s.x0=member_4_address5; const u64 value6=read_9(s,member_4_address5);";
+  const string invoke = "s.x0=member_8_address8; const u64 value9=effect_3(s,member_8_address8);";
+  const string member = "const u64 member_8_address8=element4_address+8ull;";
+  const string restore = "{const auto pair=s.load_pair_le<64>(s.sp,true,false);}";
+  const string prefix = entry + array + element + first;
+  ReadArgument wanted{0, 0, 8, 16};
+  auto check = [&](const string& body, bool valid, bool arithmetic = false) {
+    std::vector<string_view> tokens;
+    string_view text = body;
+    while (!text.empty()) tokens.push_back(NextToken(text));
+    ReadPairExpression use(wanted);
+    use.Inspect(tokens, "effect_3", arithmetic);
+    cli_fixture::Require(use.Matched() == valid, "incorrect read operand credit: " + body);
+  };
+  check(prefix + member + invoke + restore + restore + "}", true);
+  check(entry + array + "const u64 element4_address=array0[u64(index1)];" +
+        first + member + invoke + "}", true);
+  check(entry + array + "const u64 element4_address=array0[index1];" +
+        first + member + invoke + "}", true);
+  check(prefix + "const u64 value7=element4_address;const u64 member_8_address8=value7+8ull;" + invoke + "}", true);
+  check(prefix + member + "/* effect_3(s,member_8_address8); */ return effect_3(s,s.x0);}", false);
+  check(prefix + member + "const u64 value9=s.x0; return effect_3(s,value9);}", false);
+  check(prefix + "const u64 member_8_address8=s.x20+8ull;" + invoke + "}", false);
+  check(prefix + "const u64 member_8_address8=element4_address+4ull;" + invoke + "}", false);
+  check(prefix + "{" + member + "}" + invoke + "}", false);
+  check(prefix + member + "}void adapter(RegisterState& s){" + invoke + "}", false);
+  check(prefix + member + invoke + invoke + "}", false);
+  check(entry + "const abcd::native::AddressArray<32> array0{address0};" + element + member + invoke + "}", false);
+  check(entry + array + "const u64 element4_address=array0[index2];" + member + invoke + "}", false);
+  check(entry + array + "const u64 element4_address=array0[u32(s.x1)];" + member + invoke + "}", false);
+  wanted.stride = 0;
+  const string direct = entry + "const u64 value6=read_9(s,address0);";
+  check(direct + "const u64 member_8_address8=address0+8ull;" + invoke + "}", true);
+  check(direct + "const u64 value7=u64(address0);const u64 member_8_address8=value7+8ull;" +
+        invoke + "}", true);
+  check(direct + "const u64 value7=u32(address0);const u64 member_8_address8=value7+8ull;" +
+        invoke + "}", false);
+  check(entry + base + "const u64 value6=read_9(s,address0);const u64 member_8_address8=value1+8ull;" +
+        invoke + "}", true);
+  check(entry + base + "const u64 member_8_address8=s.x19+8ull;" + invoke + "}", false);
+  wanted.stride = 16;
+  wanted.index_slot = 2;
+  const string second = "const u64 value7=value1+lsl(u64(index2),4); const u64 value8=value7+8ull;"
+                        "return effect_3(s,value8);}";
+  check(prefix + base + second, true, true);
+  check(prefix + "const u64 value7=address0+lsl(u64(index2),4);const u64 value8=value7+8ull;"
+        "return effect_3(s,value8);}", true, true);
+  check(prefix + "const u64 value7=address0+lsl(u64(index1),4);const u64 value8=value7+8ull;"
+        "return effect_3(s,value8);}", false, true);
+  check(prefix + "const u64 value7=address0+index2*16ull;const u64 value8=value7+8ull;"
+        "return effect_3(s,value8);}", true, true);
+  check(prefix + "const u64 value7=address0+index2*8ull;const u64 value8=value7+8ull;"
+        "return effect_3(s,value8);}", false, true);
+  check(prefix + base + second, false);  // Scalar arithmetic is not a named element.
+  check(prefix + member + invoke + "}", false, true);  // First index reused for the second call.
+
+  const abcd::artifact::FrameSlot slots[]{{-16, 64, 2, 1}, {-20, 32, 1, 1}};
+  const string save = entry + "const auto stack_16_address=s.sp-16ull;"
+      "const auto stack_20_address=s.sp-20ull;"
+      "s.store_le<64>(stack_16_address,address0,true,false);"
+      "s.store_le<32>(stack_20_address,u32(index2),false,true);";
+  const string load_base = "const u64 stack_16_value9=s.load_le<64>(stack_16_address,true,false);";
+  const string load_index = "const u32 stack_20_value10=u32(s.load_le<32>(stack_20_address,false,true));";
+  const string previous = "s.x0=s.load_le<64>(stack_16_address,true,false);s.x0=read_9(s,s.x0);";
+  auto reload = [&](const string& body, bool pointer, bool index, bool consumed = false) {
+    std::vector<string_view> tokens;
+    string_view text = body;
+    while (!text.empty()) tokens.push_back(NextToken(text));
+    ReadPairExpression use(wanted);
+    use.Inspect(tokens, "effect_3", true, slots);
+    cli_fixture::Require(use.loaded_base == pointer && use.loaded_index == index, "wrong reload credit: " + body);
+    cli_fixture::Require(use.consumes_reload == consumed, "wrong reload consumer: " + body);
+  };
+  const string end = "return effect_3(s,s.x0);}";
+  reload(save + previous + load_base + load_index + end, true, true);
+  auto forward = [&](string pointer, string index) {
+    return "const u64 value7=" + pointer + "+lsl(u64(" + index + "),4);"
+           "const u64 value8=value7+8ull;return effect_3(s,value8);}";
+  };
+  const auto loads = save + previous + load_base + load_index;
+  reload(loads + forward("stack_16_value9", "stack_20_value10"), true, true, true);
+  reload(loads + forward("address0", "stack_20_value10"), true, true);
+  reload(loads + forward("stack_16_value9", "index2"), true, true);
+  const string pass = forward("stack_16_value9", "stack_20_value10");
+  reload(loads + "const u64 value11=s.load_le<64>(stack_16_address,true,false);" + pass, false, true);
+  reload(save + previous + "s.store_le<32>(stack_16_address,index2,true,false);" +
+         load_base + load_index + pass, false, true);
+  reload(save + previous + "s.store_le<64>(stack_20_address,address0,true,false);" +
+         load_base + load_index + pass, false, false);
+  reload(save + load_base + load_index + previous + forward("stack_16_value9", "stack_20_value10"),
+         false, false);
+  reload(save + previous + load_index + end, false, true);
+  reload(save + load_index + previous + load_base + end, true, false);
+  reload(save + previous + "s.store_le<64>(stack_16_address,s.x0,true,false);" +
+         load_base + load_index + end, false, true);
+  reload(save + previous + load_base + "s.x2=s.load_le<64>(stack_20_address,false,true);" + end, true, false);
 }
 
 void CheckReadPairScoring() {
@@ -1528,6 +1662,7 @@ void CheckScoring() {
   CheckRegisterCounts();
   CheckLayoutScoring();
   CheckReadPairScoring();
+  CheckReadExpressions();
   CheckAddressStepScoring();
   CheckCombinedScoring();
   CheckJoinScoring();

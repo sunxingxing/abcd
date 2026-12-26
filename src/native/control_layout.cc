@@ -989,6 +989,41 @@ void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph,
   layout.scalars.selection = PlanSelection(layout, graph, roles);
 }
 
+// Run after placement and address proofs. The original operand IDs still
+// identify physical reads. Only the name of a redundant copy is shared.
+void PlanCopyNames(ControlLayout& layout, std::span<const Point> graph, const RegisterRoles& roles) {
+  auto& bindings = layout.scalars.bindings;
+  const auto& entry = layout.stateful;
+  auto immutable = [](const ScalarBinding& binding) {
+    return binding.initialize && !binding.selected && !binding.inline_next &&
+           !binding.entry_value && !binding.publish && !binding.dead;
+  };
+  for (std::size_t i = 0; i < bindings.size(); ++i) {
+    auto& copy = bindings[i];
+    if (!copy.write_state || copy.destination != i + 1 || !immutable(copy) ||
+        copy.carried_address || copy.member_address || copy.element_address ||
+        entry.deferred_result == i) continue;
+    const auto& op = *graph[i].operation;
+    if (!op.RegisterMove(roles.zero) || op.flags || !op.GeneralData() ||
+        op.left_stack || op.right_stack || op.left_extension.width ||
+        op.LogicalStackWrite() || entry.Aliases(op.dst)) continue;
+    if (copy.right) {
+      // Literal width equality matters even for a W write to an X alias.
+      // Mutable Phi names and helper reference outputs are never snapshots.
+      if (copy.right > i) continue;
+      const auto& source = bindings[copy.right - 1];
+      if (!immutable(source) || (!source.reuse_name && source.destination != copy.right) ||
+          source.DefinitionBits(graph[copy.right - 1].operation->bits) != op.bits) continue;
+      copy.destination = source.destination;
+    } else if (!entry.Reads(i, op.right) || entry.Aliases(op.right) ||
+               !(entry.signature.inputs & (1u << op.right)) ||
+               entry.signature.ParameterBits(op.right) != op.bits) {
+      continue;
+    }
+    copy.reuse_name = true;
+  }
+}
+
 ControlLayout PlanControl(std::span<const Point> graph) {
   detail::NormalControl control(graph);
   return BuildLayout(graph, control);

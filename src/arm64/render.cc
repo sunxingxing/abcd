@@ -768,6 +768,13 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
                  const native::FrameAccess* access = nullptr) {
   const auto& plan = function.layout;
   if (name && name <= plan.scalars.bindings.size()) {
+    if (const auto& copy = plan.scalars.bindings[name - 1]; copy.reuse_name) {
+      name = copy.destination;
+      if (plan.scalars.bindings[name - 1].reuse_name) {
+        const auto& move = *function.graph[name - 1].operation;
+        return EntryValue(plan, move.right, move.bits);
+      }
+    }
     const auto& binding = plan.scalars.bindings[name - 1];
     if (binding.carried_address) {
       const auto& names = plan.carried_addresses;
@@ -3120,6 +3127,12 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.dst == kRegisters.zero && !o.flags) continue;
+    if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].reuse_name) {
+      if (!folded.text.empty())
+        return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};
+      emit("  " + Reg(o.dst, 64) + " = " + LocalName(function, i + 1) + ";\n");
+      continue;
+    }
     auto statement = Assignment(o, function, i, pending, &folded, false, &argument_arrays);
     if (!folded.text.empty())
       return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};

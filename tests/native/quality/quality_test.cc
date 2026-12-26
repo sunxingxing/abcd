@@ -612,8 +612,98 @@ void AssessJoinRow(Json& row, const Example& example, bool recovered,
               << " shape=" << row.at("join_evidence") << " pairs=" << pairs << '\n';
 }
 
+void ScoreReadArguments(Json& row, const ReadPair& pair, bool recovered) {
+  auto& metrics = row.at("metrics");
+  const bool optimized = row.at("optimization") != "-O0";
+  const bool indexed = pair.calls.front().stride != 0;
+  const auto* uses = recovered ? &row.at("assessment").at("read_arguments") : nullptr;
+  unsigned matched = 0, members = 0, requested = 0, reloads = 0;
+  for (std::size_t i = 0; i < pair.calls.size(); ++i) {
+    const auto& expected = pair.calls[i];
+    const bool member = optimized && !pair.Conflict() && expected.displacement != 0;
+    requested += member;
+    if (!uses) continue;
+    const auto& use = uses->at(i);
+    const bool correct = use.at("verified").get<bool>();
+    matched += correct;
+    members += member && correct;
+    if (!optimized && correct && use.at("consumes_reload").get<bool>() &&
+        use.at("base_reload").get<bool>() &&
+        (!expected.stride || use.at("index_reload").get<bool>())) ++reloads;
+  }
+  const bool both = matched == pair.calls.size() && uses->at(0).at("element") != "" &&
+                    uses->at(1).at("element") != "";
+  const bool distinct = both && uses->at(0).at("element") != uses->at(1).at("element");
+  const bool shared = optimized && indexed && !pair.Conflict();
+  const bool separate = optimized && pair.Conflict();
+  Count(metrics, "read_member_arguments", members, requested);
+  Count(metrics, "shared_element_arguments", shared && both && !distinct ? matched : 0,
+        shared ? pair.calls.size() : 0);
+  Count(metrics, "independent_element_pairs", separate && distinct, separate);
+  Count(metrics, "read_argument_reloads", reloads, optimized ? 0 : pair.calls.size());
+}
+
+void CheckReadArgumentScores() {
+  ReadPair pair{{ReadArgument{0, 0, 4, 16}, ReadArgument{0, 0, 8, 16}}, {{4, 32, true, false}}};
+  Json row{{"optimization", "-O2"}, {"metrics", Json::object()}};
+  auto& uses = row["assessment"]["read_arguments"];
+  uses = Json::array({{{"verified", true}, {"element", "a"}}, {{"verified", true}, {"element", "a"}}});
+  auto check = [&](int members, int shared, int separate) {
+    ScoreReadArguments(row, pair, true);
+    const auto& metrics = row.at("metrics");
+    Require(metrics.at("read_member_arguments").at("matched") == members &&
+            metrics.at("shared_element_arguments").at("matched") == shared &&
+            metrics.at("independent_element_pairs").at("matched") == separate, row.dump());
+  };
+  check(2, 2, 0);
+  uses[1]["verified"] = false;
+  check(1, 0, 0);
+  uses[1]["verified"] = true;
+  uses[1]["element"] = "b";
+  check(2, 0, 0);
+  pair.members.clear();
+  pair.calls.back().index_slot = 2;
+  check(0, 0, 1);
+  uses[1]["verified"] = false;
+  check(0, 0, 0);
+  uses[1]["verified"] = true;
+  uses[1]["element"] = "";
+  check(0, 0, 0);
+  uses[1]["element"] = "a";
+  check(0, 0, 0);
+
+  row["optimization"] = "-O0";
+  for (auto& use : uses) {
+    use["consumes_reload"] = true;
+    use["base_reload"] = true;
+    use["index_reload"] = true;
+  }
+  check(0, 0, 0);
+  const auto& metrics = row.at("metrics");
+  Require(metrics.at("read_argument_reloads").at("matched") == 2, row.dump());
+  uses[1]["consumes_reload"] = false;
+  check(0, 0, 0);
+  Require(metrics.at("read_argument_reloads").at("matched") == 1, row.dump());
+  uses[1]["consumes_reload"] = true;
+  uses[1]["index_reload"] = false;
+  check(0, 0, 0);
+  Require(metrics.at("read_argument_reloads").at("matched") == 1, row.dump());
+  uses[0]["base_reload"] = false;
+  check(0, 0, 0);
+  Require(metrics.at("read_argument_reloads").at("matched") == 0 &&
+          metrics.at("read_argument_reloads").at("total") == 2, row.dump());
+
+  row.erase("assessment");
+  row["optimization"] = "-O2";
+  ScoreReadArguments(row, pair, false);
+  Require(metrics.at("independent_element_pairs").at("matched") == 0 &&
+          metrics.at("independent_element_pairs").at("total") == 1,
+          "refusal removed a conflict case");
+}
+
 void AssessReadPairRow(Json& row, const ReadPair& pair, bool recovered) {
   auto& metrics = row.at("metrics");
+  ScoreReadArguments(row, pair, recovered);
   row["multiple_call_case"] = pair.Conflict() ? "conflict" : pair.calls.front().stride ? "array" : "fields";
   Count(metrics, "multiple_call_execution", row.at("status") == "matched", 1);
   if (!metrics.contains("matching_trials")) Count(metrics, "matching_trials", 0, 8);
@@ -640,7 +730,8 @@ void AssessReadPairRow(Json& row, const ReadPair& pair, bool recovered) {
   }
   row["layout_status"] = recovered ? (gaps.empty() ? "matched" : "incomplete") : row.at("status").get<string>();
   row["layout_gaps"] = gaps;
-  for (const auto* key : {"multiple_call_rendering", "rendered_read_calls",
+  for (const auto* key : {"multiple_call_rendering", "rendered_read_calls", "read_member_arguments",
+                          "shared_element_arguments", "independent_element_pairs", "read_argument_reloads",
                           "published_stateful_calls", "abi_signature"}) {
     const auto& score = metrics.at(key);
     if (score.at("matched") != score.at("total")) gaps.push_back(key);
@@ -653,6 +744,7 @@ void AssessReadPairRow(Json& row, const ReadPair& pair, bool recovered) {
     if (recovered) {
       const auto& assessment = row.at("assessment");
       std::cerr << " rendered=" << assessment.at("rendered_read_calls")
+                << " operands=" << assessment.at("read_arguments")
                 << " expected=" << assessment.at("expected_calls") << " actual=" << assessment.at("actual_arguments")
                 << " steps=" << assessment.at("address_steps") << " layouts=" << assessment.at("actual_parameter_layouts");
     }
@@ -987,6 +1079,7 @@ int Main(int argc, char** argv) {
   CheckJoinEvidence();
   CheckJoinSignatures();
   CheckReadTransfers();
+  CheckReadArgumentScores();
   if constexpr (std::endian::native != std::endian::little) return 77;
   Json report;
   for (const auto* tool : {"ccache", "clang", "clang++", "aarch64-linux-gnu-ld",
@@ -1010,12 +1103,16 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 15;
+  report["schema"] = 16;
   report["multiple_call_contract"] = {
       {"schema14", "Previous 300 rows with their original signature and execution criteria."},
       {"multiple_calls", "Ten rows each for fields, array and conflict. Eight guest comparisons per row."},
       {"verified_read_calls", "Unique linked BL to each expected target, independent of recovery."},
       {"rendered_read_calls", "One invocation per linked target in the caller body, excluding declarations."},
+      {"read_member_arguments", "Optimized calls consuming the correct named member of a proven base or element."},
+      {"shared_element_arguments", "Both optimized member arguments use the same immutable element definition."},
+      {"independent_element_pairs", "Conflicting indices feed distinct elements, including ordinary arithmetic."},
+      {"read_argument_reloads", "Unoptimized calls whose actual argument consumes fresh stack reads of the saved base and any index."},
       {"single_call_block", "Both calls in a straight-line body ending in RET."},
       {"address_arguments", "Read-only arguments matched by byte site, slot, origin, offset and full index."},
       {"multiple_call_layouts", "Exact entry-relative union and both steps, without local memory accesses."},
@@ -1238,6 +1335,10 @@ int Main(int argc, char** argv) {
   require_multiple("multiple_call_conflicts", 10);
   require_multiple("address_steps", 40);
   require_multiple("published_address_steps", 40);
+  require_multiple("read_member_arguments", 24);
+  require_multiple("shared_element_arguments", 16);
+  require_multiple("independent_element_pairs", 8);
+  require_multiple("read_argument_reloads", 12);
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
     const bool joined = row.contains("join_case");

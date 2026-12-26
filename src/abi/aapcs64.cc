@@ -329,7 +329,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    std::optional<std::uint64_t> frame_base,
                                    bool require_defined_load,
                                    ir::MemoryRange* frame_access,
-                                   std::optional<std::uint64_t> link_site) {
+                                   std::optional<std::uint64_t> link_site,
+                                   std::uint32_t* preserved_writes) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.TransformsLink()) {
     using enum native::PointerAction;
@@ -471,6 +472,10 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (id == roles.platform) return "platform_register_modified";
     if (!protected_id(id)) return {};
     const auto bit = std::uint64_t{1} << id;
+    // A successful restore proves the ABI invariant, not that the caller
+    // may substitute its old local for the value actually reloaded.
+    if (preserved_writes && id < 32 && id != roles.link)
+      *preserved_writes |= static_cast<std::uint32_t>(bit);
     if (reload && full && state.slots) {
       const auto it = state.slots->origins.find(from);
       if (it != state.slots->origins.end() && it->second.id == id) {

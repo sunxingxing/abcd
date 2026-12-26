@@ -99,6 +99,9 @@ struct ScalarBinding {
   bool member_address : 1 = false;
   bool element_address : 1 = false;
   bool carried_address : 1 = false;
+  // The immutable copy shares its source name. Destination points directly
+  // to the defining local or the first copy of a by-value parameter.
+  bool reuse_name : 1 = false;
   // The caller proves single use and adjacency. Substitution must not
   // suppress a state write, an output or a shared Phi initializer.
   bool CanSubstitute(std::uint32_t definition, const ScalarBinding& consumer) const {
@@ -150,6 +153,7 @@ struct ScalarPlan {
   // be visible to the next fault site, even for the eventual result slot.
   std::uint8_t read_transform_bits = 0, read_count = 0;
   bool publish_last_read = false;
+  bool mirrored_moves = false;
   // The dual case computes a value before the final store.
   bool computed_store = false;
   std::uint8_t memory_inputs = 0, wide_memory_inputs = 0;
@@ -202,6 +206,7 @@ struct ScalarPlan {
   std::optional<std::uint64_t> constant_result;
 };
 struct ControlLayout;
+void PlanCopyNames(ControlLayout& layout, std::span<const Point> graph, const RegisterRoles& roles);
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             const RegisterRoles& roles,
                             ScalarConvention convention,
@@ -233,6 +238,9 @@ struct StateCall {
   // Sealed write footprint, independent of the callable interface. Applies
   // only to the normal continuation and never preserves volatile registers.
   bool preserves_caller_frame = false;
+  // Includes transitive writes and restores. Unknown by default. A frame
+  // footprint or an explicit signature alone cannot prove this mask.
+  std::uint32_t preserved_writes = UINT32_MAX;
 
   // A nonzero width with no data register represents a zero store.
   std::optional<unsigned> store_input{};

@@ -26,6 +26,7 @@ struct CallIndex::ProofDirectory {
     // All-wide value arguments need no extra storage. Other signatures
     // publish both masks with the same revision as the address layout.
     std::uint16_t narrow, references;
+    std::uint32_t preserved_writes;
     std::vector<artifact::ParameterLayout> parameters;
     std::optional<detail::IntegerCallFacts> integers;
   };
@@ -46,6 +47,7 @@ struct CallIndex::ProofDirectory {
     for (std::size_t i = 0; i < count; ++i) delete pages[i].load(std::memory_order_relaxed);
   }
   const Record& Install(std::size_t id, Published proof, std::uint16_t narrow, std::uint16_t references,
+                        std::uint32_t preserved_writes,
                         const std::vector<artifact::ParameterLayout>& parameters,
                         const std::optional<detail::IntegerCallFacts>& integers) {
     auto& slot = pages[id / page_size];
@@ -58,7 +60,8 @@ struct CallIndex::ProofDirectory {
     auto& entry = page->entries[id % page_size];
     auto* record = entry.load(std::memory_order_acquire);
     if (!record) {
-      auto fresh = std::make_unique<const Record>(Record{proof, narrow, references, parameters, integers});
+      auto fresh = std::make_unique<const Record>(
+          Record{proof, narrow, references, preserved_writes, parameters, integers});
       if (entry.compare_exchange_strong(record, fresh.get(), std::memory_order_acq_rel))
         record = fresh.release();
     }
@@ -659,6 +662,14 @@ Result CallIndex::Recover(std::size_t index) const {
     Published abi;
     const ProofDirectory::Record* record = nullptr;
     void Attach(detail::CallEffects& effects, std::size_t site) const {
+      // Include tail edges and opaque targets even if they add no callable
+      // signature. A missing component proof must also block our callers.
+      std::uint32_t writes = UINT32_MAX;
+      if (abi.TracksPreservedWrites()) {
+        if (record) writes = record->preserved_writes;
+        else if (abi.state & Published::untouched_saved) writes = 0;
+      }
+      effects.callee_preserved_writes |= writes;
       const auto before = effects.state_calls.size();
       const auto scalars = effects.scalar_calls.size();
       abi.Attach(effects, site);
@@ -675,6 +686,7 @@ Result CallIndex::Recover(std::size_t index) const {
       if (effects.state_calls.size() != before) {
         auto& call = effects.state_calls.back();
         call.preserves_caller_frame = preserves;
+        call.preserved_writes = writes;
         if (!record) return;
         call.integers = integers;
         call.parameter_layouts = record->parameters;
@@ -683,7 +695,8 @@ Result CallIndex::Recover(std::size_t index) const {
       }
     }
   };
-  auto publish = [&](std::size_t id, Published result, const Source* source = nullptr) -> Proof {
+  auto publish = [&](std::size_t id, Published result, const Source* source = nullptr,
+                     std::uint32_t writes = UINT32_MAX) -> Proof {
     if (!summaries_) return {result};
     const bool stateful = source && result.shape == Published::stateful_shape;
     const auto narrow = stateful ? result.inputs & ~source->stateful.wide_inputs : 0u;
@@ -692,14 +705,18 @@ Result CallIndex::Recover(std::size_t index) const {
     if (source && (stateful || (result.Status() == Summary::kPrivateNoAbrupt &&
                                 (result.shape & Published::present))))
       integers = detail::CollectIntegerCallFacts(*source);
-    if (source && (narrow || refs || integers || !source->parameter_layouts.empty())) {
+    if (!result.TracksPreservedWrites()) writes = UINT32_MAX;
+    const bool partial = writes && writes != UINT32_MAX;
+    if (source && (partial || narrow || refs || integers || !source->parameter_layouts.empty())) {
       const auto& record = proofs_->Install(id, result, static_cast<std::uint16_t>(narrow),
-                                           static_cast<std::uint16_t>(refs), source->parameter_layouts, integers);
+                                           static_cast<std::uint16_t>(refs), writes,
+                                           source->parameter_layouts, integers);
       Published tag(record.abi.Status());
       tag.shape = Published::extended_shape;
       summaries_[id].store(tag, std::memory_order_release);
       return {record.abi, &record};
     }
+    if (!writes) result.state |= Published::untouched_saved;
     summaries_[id].store(result, std::memory_order_relaxed);
     return {result};
   };
@@ -862,7 +879,7 @@ Result CallIndex::Recover(std::size_t index) const {
                                      : Summary::kPrivate;
     const auto* source = proven && !recursive ? &std::get<Source>(result) : nullptr;
     const auto proof = publish(frame.id, source ? Published::From(summary, *source)
-                                               : Published{summary}, source);
+                                               : Published{summary}, source, frame.effects.preserved_writes);
     if (current) {
       auto& caller = at(parent);
       proof.Attach(caller.effects, caller.flow.calls[caller.cursor - 1]);

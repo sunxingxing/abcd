@@ -410,6 +410,9 @@ struct LocalTransfer : ScalarTransfer {
 struct MemoryOperands {
   unsigned data = 32, base = 32, index = 32;
   bool plain = false, load = false;
+  bool pair_store = false;
+
+  bool KeepsDefinitions() const { return plain || pair_store; }
 
   std::uint32_t Mask() const {
     std::uint32_t mask = 0;
@@ -443,10 +446,18 @@ class MemoryOperandCursor {
     if ((op.op != Op::kLoad && op.op != Op::kStore) || !op.GeneralData() ||
         (op.bits != 32 && op.bits != 64) || access.bits > op.bits ||
         (access.bits != 8 && access.bits != 16 && access.bits != 32 && access.bits != 64) ||
-        access.pair || access.Writeback() || access.Authenticated() ||
+        access.Writeback() || access.Authenticated() ||
         access.exclusive || access.order != MemoryOrder::kPlain)
       return {};
     MemoryOperands result;
+    if (access.pair) {
+      // Both store operands still read published state. A plain pair
+      // observes definitions but cannot replace one or be a scalar helper.
+      result.pair_store = op.op == Op::kStore && access.mode == AddressMode::kOffset &&
+                          !access.Indexed() && access.bits == op.bits &&
+                          op.dst < roles.size && access.second < roles.size;
+      return result;
+    }
     result.plain = !access.register_post_index && op.dst < roles.size;
     auto physical = [&](unsigned reg) { return reg < roles.size && reg != roles.zero; };
     if (physical(op.dst) && !access.discard_result) {
@@ -2422,8 +2433,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
                                ? terminal->scalar.DemandWidth(reg) : 64u;
         exposed.push_back({read(block, reg), demand, static_cast<std::uint8_t>(width)});
       }
-      if (!memory.plain) {
-        while (!available.Empty()) Slot(block, available.Pop()) = unknown;
+      if (!memory.KeepsDefinitions()) {
+        // Normal return preserves an immutable local only with proof the
+        // complete call tree never wrote that saved register. Volatile
+        // registers and even saved registers restored from memory expire.
+        const auto keep = returning && op.op == Op::kCall
+                              ? roles_.PreservedMask() & ~returning->preserved_writes : 0u;
+        auto killed = available;
+        available.core &= keep;
+        killed.core &= ~available.core;
+        while (!killed.Empty()) Slot(block, killed.Pop()) = unknown;
       }
       // A fault observes the old version above. On success the new value
       // follows the same Phi and observer rules as a scalar definition.
@@ -2432,8 +2451,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         define(reg);
       };
       if (memory.load && tracked_.Has(op.dst)) bind_success(op.dst);
-      // An effectful call may fault and clobber registers. Preserve the complete
-      // barrier above and seed only its proven normal result.
+      // Result identities are born only on the normal edge.
       if (returning && op.op == Op::kCall && tracked_.Has(convention.result)) {
         plan[i].call_result_bits = returning->load_result ? returning->load_bits : returning->normal.bits;
         bind_success(convention.result);
@@ -2661,6 +2679,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
     binding.write_state = group.storage == Storage::kMirrored &&
                           (mode != JoinMode::kStateRegions || info[binding.destination].observed);
+    if (binding.write_state && flow_.graph[i].operation->RegisterMove(roles_.zero))
+      projection.mirrored_moves = true;
     if (!group.name || definition_bits(group.name - 1) < definition_bits(i))
       group.name = static_cast<Id>(i + 1);
   }
@@ -3929,7 +3949,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (!transfer) {
         const auto memory = forward.At(i, op, roles);
         memory.Bind(plan[i], consume);
-        if (!memory.plain) current.fill(0);
+        if (!memory.KeepsDefinitions()) current.fill(0);
         if (memory.load) current[op.dst] = static_cast<std::uint32_t>(i + 1);
         previous = end;
         continue;
@@ -4023,7 +4043,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         read &= ~dst;
       }
       register_only = false;
-      if (!memory.plain) read = 0;
+      if (!memory.KeepsDefinitions()) read = 0;
       read |= memory.Mask();
       next_live = end;
       overwritten = repeated = demanded = wide = cross_reads = 0;

@@ -211,6 +211,10 @@ struct CallEffects {
   bool private_writes = true;
   bool has_return_path = false;
   bool no_abrupt = true;
+  // Attach intersects callee guarantees before the local ABI walk. Only
+  // a solver that also collects local writes may publish the result.
+  std::uint32_t callee_preserved_writes = 0;
+  std::uint32_t preserved_writes = UINT32_MAX;
   const artifact::ExceptionTable* table = nullptr;
   std::unique_ptr<CleanupPlan> cleanup;
   // Only protected calls need an entry. Revisited blocks can revoke it.
@@ -253,6 +257,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return Failure{0, "invalid_register_roles",
                    artifact::Stage::kCallingConvention};
   auto& calls = effects.state_calls;
+  if (!effects.cleanup && !effects.entry_region)
+    effects.preserved_writes = effects.callee_preserved_writes;
   if (calls.size() > 1) std::ranges::sort(calls, {}, &StateCall::site);
   if (effects.scalar_calls.size() > 1)
     std::ranges::sort(effects.scalar_calls, {}, &ScalarCall::site);
@@ -393,6 +399,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         }
       }
     }
+    auto apply = [&](ir::MemoryRange* range = nullptr,
+                     std::optional<std::uint64_t> link_site = {}) {
+      return Policy::Transfer(op, target.roles, state, &effects.private_writes,
+                              target.data_order, index, base, false, range, link_site,
+                              &effects.preserved_writes);
+    };
     if (writer) {
       // Query the pre-clobber value, not the entry ABI input. A joined
       // offset is usable only when all incoming definitions agree.
@@ -404,8 +416,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                                                 *writer->store_displacement);
       const auto end = begin ? ir::MemoryRange::Shift(*begin, writer->store_bits / 8) : std::nullopt;
       if (!end) return std::string_view{"unproven_callee"};
-      const auto failure = Policy::Transfer(op, target.roles, state, &effects.private_writes,
-                                            target.data_order, index, base);
+      const auto failure = apply();
       if (!failure.empty()) return failure;
       const ir::MemoryRange written{*begin, *end};
       if (!Policy::ApplyFrameStore(state, written)) return std::string_view{"unproven_callee"};
@@ -415,16 +426,11 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       writer->frame_store = true;
       return std::string_view{};
     }
-    if (op.ReadsLinkSite())
-      return Policy::Transfer(op, target.roles, state, &effects.private_writes,
-                              target.data_order, index, base, false, nullptr,
-                              reads.At(i, Purpose::kLinkSite));
+    if (op.ReadsLinkSite()) return apply(nullptr, reads.At(i, Purpose::kLinkSite));
     if (effects.cleanup || !op.AccessesMemory() || (!op.memory.stack && !base))
-      return Policy::Transfer(op, target.roles, state, &effects.private_writes,
-                              target.data_order, index, base);
+      return apply();
     ir::MemoryRange range{};
-    auto failure = Policy::Transfer(op, target.roles, state, &effects.private_writes,
-                                    target.data_order, index, base, false, &range);
+    auto failure = apply(&range);
     if (range.begin < 0) {
       // Sealed address facts and equal SP at joins make the footprint stable.
       // Recheck the ABI on replay, but record each memory site only once.
@@ -638,6 +644,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::vector<artifact::AddressStep> steps;
   if (!arguments.empty() && !layout.parameter_layouts.empty())
     steps = PlanAddressSteps(flow, reads, target.roles, layout, arguments);
+  if (layout.scalars.mirrored_moves && layout.stateful.signature.result_bits)
+    PlanCopyNames(layout, flow.graph, target.roles);
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {
@@ -874,6 +882,13 @@ class CallIndex {
     static constexpr unsigned address_shape = 1, offset_store_shape = 2, reader_shape = 3;
     // Private summaries only. Store encodings have a separate status tag.
     static constexpr unsigned stateful_shape = 6;
+    // This state bit is free only on closed readers and stateful bodies.
+    // Scalar summaries use the same bit as part of their input encoding.
+    static constexpr std::uint8_t untouched_saved = 1u << status_bits;
+    bool TracksPreservedWrites() const {
+      return (shape == reader_shape || shape == stateful_shape) &&
+             (Status() == Summary::kPrivate || Status() == Summary::kPrivateNoAbrupt);
+    }
     static constexpr std::uint32_t deferred_result = 1u << 7;
     // The ABI proof and any additional evidence live in a single record.
     static constexpr unsigned extended_shape = 7;

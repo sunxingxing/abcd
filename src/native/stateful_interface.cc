@@ -82,8 +82,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   signature.result_register = convention.result;
   const auto result = Bit(convention.result);
   const auto arguments = convention.inputs & ~Bit(roles.zero);
-  const auto saved = (UINT32_MAX >> (31 - roles.last_preserved)) &
-                     (UINT32_MAX << roles.first_preserved);
+  const auto saved = roles.PreservedMask();
   bool effect = false, earlier_return = false, forwards_entry = false;
   std::uint32_t entry_initializers = 0;
   auto transfer = [&](std::size_t site, const Operation& op, Versions& state) -> std::string_view {

@@ -958,6 +958,11 @@ struct ScalarConvention {
 struct RegisterRoles {
   unsigned link, platform, first_preserved, last_preserved, zero, size, frame;
   unsigned entry_stack_alignment = 1;  // No alignment assumed without an ABI.
+  constexpr std::uint32_t PreservedMask() const {
+    return first_preserved <= last_preserved && last_preserved < 32
+               ? (UINT32_MAX >> (31 - last_preserved)) & (UINT32_MAX << first_preserved)
+               : 0;
+  }
   constexpr bool Valid() const {
     auto special = [&](unsigned id) {
       return id < size && (id < first_preserved || id > last_preserved);

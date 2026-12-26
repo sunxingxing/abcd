@@ -297,21 +297,24 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     Require(source.find(adapter) == string::npos, source);
     if (copied || test.computed_index) {
       const string local = !test.expected_phi.empty() ? "value4" : ordinary ? "value2" : "value1";
-      const string reg = copied ? "s.x3" : "s.x1";
-      const string rhs = !test.expected_phi.empty() ? test.expected_phi :
-                         copied ? (stateful ? "address2" : "s.x2") :
-                         test.kind == Kind::SignedIndex ? "input1 + 2ull" : "input1 - 1ull";
-      const string definition = "const u64 " + local + " = " + rhs + ";";
-      const string publish = reg + " = " + local + ";";
-      const string args = copied ? local : (stateful ? "address3, " : "s.x3, ") +
-                                           index_type + "(" + local + ")";
+      const string publish = copied ? "s.x3 = address2;" : "s.x1 = " + local + ";";
+      const string args = copied ? "address2" : (stateful ? "address3, " : "s.x3, ") +
+                                                index_type + "(" + local + ")";
       const string invoke = "s.x0 = " + helper + "(s, " + args + ");";
-      once(definition);
+      if (copied) {
+        Require(stateful && source.find(local) == string::npos, source);
+        once("s.x3 = ");
+      } else {
+        const string rhs = !test.expected_phi.empty() ? test.expected_phi :
+                           test.kind == Kind::SignedIndex ? "input1 + 2ull" : "input1 - 1ull";
+        const string definition = "const u64 " + local + " = " + rhs + ";";
+        once(definition);
+        Require(source.find_first_not_of(" \t\n", source.find(definition) + definition.size()) ==
+                    source.find(publish), source);
+      }
       once(publish);
       if (!test.expected_phi.empty()) once("s.x1 = ");
       once(invoke);
-      Require(source.find_first_not_of(" \t\n", source.find(definition) + definition.size()) ==
-                  source.find(publish), source);
       before(publish, invoke);
       if (!ordinary) {
         Require(source.find("s.x30 = ") == string::npos, source);

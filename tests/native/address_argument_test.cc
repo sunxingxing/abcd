@@ -120,10 +120,14 @@ void Check(const Example& example, const artifact::Source& source) {
                 source.text.find("member_8_address3 = element2_address + 8ull") != string::npos &&
                 source.stateful.ParameterBits(2) == 32, "missing word subscript\n" + source.text);
   } else if (example.symbol == "word_field") {
+    const auto publish = source.text.find("s.x8 = index2;");
+    const auto element = source.text.find("element3_address = array1[u64(index2)];");
+    const auto member = source.text.find("member_8_address4 = element3_address + 8ull;");
     Require(source.text.find("AddressArray<32> array1{address1}") != string::npos &&
-                source.text.find("array1[u64(value2)]") != string::npos &&
-                source.text.find("const u32 value2 = index2;") != string::npos,
-            "lost the zero-extended local index\n" + source.text);
+                source.stateful.ParameterBits(2) == 32 && source.text.find("value2") == string::npos &&
+                publish == source.text.rfind("s.x8 = index2;") && publish < element && element < member &&
+                member != string::npos && source.text.find("(s, member_8_address4);", member) != string::npos,
+            "lost the zero-extended input or its publication\n" + source.text);
   } else if (example.symbol == "negative_stride") {
     Require(source.text.find("AddressArray<8> array1{address1}") != string::npos &&
                 source.text.find("array1[0ull - index2]") != string::npos &&

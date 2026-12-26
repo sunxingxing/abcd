@@ -26,6 +26,13 @@ using std::string;
 using Members = artifact::AddressMembers;
 using Slots = std::map<string, std::size_t>;
 
+struct RegisterUse {
+  string target;
+  bool touches_x19;
+  bool reader;
+  bool conditional;
+};
+
 struct Example {
   string symbol, body;
   Members members;
@@ -40,7 +47,22 @@ struct Example {
   std::optional<std::size_t> inconsistent_stack_at{};
   bool calls_only = false;
   std::vector<artifact::AddressArgument> expected_arguments{};
+  std::optional<RegisterUse> register_use{};
 };
+
+Example AcrossCall(const string& symbol, const string& target, bool touches_x19,
+                   bool conditional = false, bool reader = false) {
+  // Both registers are consumed before the call too. Losing a definition
+  // afterwards must not suppress its original publication.
+  const string guard = conditional ? "cbz x2,1f\n" : "";
+  Example test{symbol, "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\n"
+                       "add x19,x0,#8\nadd x20,x1,#16\neor x3,x19,x20\n" +
+                       guard + "bl " + target + "\n1: add x0,x19,x20\n"
+                       "ldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret",
+               {}, {}, {}, 0};
+  test.register_use = RegisterUse{target, touches_x19, reader, conditional};
+  return test;
+}
 
 struct CallSite {
   std::size_t offset;
@@ -124,6 +146,37 @@ std::vector<Example> Examples() {
       "1: ldr x3,[sp,#8]\nadd sp,sp,#16\nb wide", {}, {}, {}, 0};
   unbalanced.inconsistent_stack_at = 16;
   return {
+      // The caller is recovered before its dependencies, then checked again
+      // with published summaries. A restored register was still written.
+      AcrossCall("keep_reader", "wide", false, false, true),
+      AcrossCall("keep_effect", "framed_increment", false),
+      AcrossCall("keep_conditional", "framed_increment", false, true),
+      AcrossCall("drop_restored", "touch_saved", true),
+      AcrossCall("drop_restore_only", "restore_saved", true),
+      AcrossCall("drop_conditional", "maybe_touch_saved", true),
+      AcrossCall("drop_nested", "nested_touch", true),
+      AcrossCall("drop_tail", "relay_touch", true),
+      AcrossCall("drop_one_arm", "touch_saved", true, true),
+      // Independent snapshots of the same entry in sibling scopes must
+      // resolve to the parameter, never to a declaration in the other arm.
+      {"sibling_copies", "str x30,[sp,#-16]!\ncbz x2,1f\n"
+                         "mov x8,x0\nmov x9,x8\nadd x0,x9,#1\nb 2f\n"
+                         "1: mov x10,x0\nmov x11,x10\nadd x0,x11,#2\n"
+                         "2: bl framed_increment\nldr x30,[sp],#16\nret", {}, {}, {}, 0},
+      // One arm mutates X8. Its joined storage cannot be used as an
+      // immutable name for the snapshot that reaches the call.
+      {"mutable_copy", "str x30,[sp,#-16]!\nmov x8,x0\ncbz x2,1f\nadd x8,x8,#1\n"
+                       "1: mov x9,x8\nmov x0,x9\nbl framed_increment\n"
+                       "ldr x30,[sp],#16\nret", {}, {}, {}, 0},
+      {"relay_touch", "b touch_saved", {}, {}, {}, 0},
+      {"nested_touch", "str x30,[sp,#-16]!\nbl touch_saved\nldr x30,[sp],#16\nret",
+       {}, {}, {}, 0},
+      {"touch_saved", "str x19,[sp,#-16]!\nmov x19,x0\nadd x0,x19,#1\n"
+                      "ldr x19,[sp],#16\nret", {}, {}, {}, 0},
+      {"restore_saved", "str x19,[sp,#-16]!\nadd x0,x0,#1\n"
+                        "ldr x19,[sp],#16\nret", {}, {}, {}, 0},
+      {"maybe_touch_saved", "cbz x1,1f\nstr x19,[sp,#-16]!\nmov x19,x0\n"
+                            "ldr x19,[sp],#16\n1: add x0,x0,#1\nret", {}, {}, {}, 0},
       // Pure callers retain a relative member list, not the child's combined flag.
       {"outer", "add x0,x0,#16\nb relay", pair, {}, {"relay"}, 1, 0, 16},
       {"relay", "b ordinary", pair, {}, {"ordinary"}},
@@ -381,6 +434,28 @@ void CheckMemberJoin(const Example& test, const artifact::Source& source, const 
 
 void Check(const Example& test, const artifact::Source& source, const Slots& slots, bool big) {
   const auto& name = test.symbol;
+  if (test.register_use) {
+    const auto& use = *test.register_use;
+    string text = source.text;
+    std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
+    const string helper = (use.reader ? "read_" : "effect_") + std::to_string(slots.at(use.target));
+    const auto invoke = text.find(helper + "(s,");
+    const auto link = text.find("s.x30=");
+    // A touched arm may pin the entire X19 Phi web to architectural
+    // storage. The bypass still has to publish its value before the split.
+    const bool pinned = use.conditional && use.touches_x19;
+    const auto first = text.find("s.x19=");
+    const auto second = text.find("s.x20=value4;");
+    const bool named = text.find("constu64value3=") < first && text.find("s.x19=value3;") == first;
+    Require((pinned || named) && first < link &&
+                text.find("constu64value4=") < second && second < link &&
+                link < invoke && invoke != string::npos,
+            name + ": missing pre-call register publication\n" + source.text);
+    const auto sum = text.find(use.touches_x19 ? "s.x19+value4" : "value3+value4", invoke);
+    const auto restore = text.find(big ? "s.load_be<64>(" : "s.load_le<64>(", invoke);
+    Require(sum < restore && restore != string::npos,
+            name + ": wrong reaching definitions after call\n" + source.text);
+  }
   const bool forwarded = name == "outer" || name == "relay" || test.calls_only;
   const bool combined = !test.targets.empty() && !forwarded;
   Require(source.address_arguments.size() == test.arguments, name + ": missing argument proof");
@@ -392,6 +467,56 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
     Require(source.address_arguments.at(0) == *test.argument, name + ": wrong argument expression");
   if (name.starts_with("post_")) CheckPostIndex(test, source, slots, big);
   if (name.starts_with("member_")) CheckMemberJoin(test, source, slots, big);
+  if (name == "sibling_copies" || name == "mutable_copy") {
+    Require(source.stateful.result_bits == 64 && source.stateful.inputs == 5 &&
+                source.stateful.wide_inputs == 5 && !source.stateful_references,
+            name + ": expected read-only X0 and X2 inputs");
+    const auto& text = source.text;
+    const auto link = text.find("s.x30 = ");
+    const string helper = "effect_" + std::to_string(slots.at("framed_increment")) + "(s, ";
+    const auto call = text.find(helper);
+    Require(link < call && call != string::npos, name + ": missing effect call\n" + text);
+    auto before_call = [&](const string& statement) {
+      const auto pos = text.find(statement);
+      Require(pos < link && pos == text.rfind(statement), name + ": expected once before call: " +
+              statement + "\n" + text);
+      return pos;
+    };
+    if (name == "sibling_copies") {
+      const auto first = before_call("s.x8 = input0;");
+      const auto second = before_call("s.x10 = input0;");
+      Require(first < before_call("s.x9 = input0;") && second < before_call("s.x11 = input0;") &&
+                  text.find("input0 + 1ull") < link && text.find("input0 + 2ull") < link,
+              name + ": crossed sibling scope or lost a copy\n" + text);
+      for (auto id : {3, 4, 7, 8})
+        Require(text.find("value" + std::to_string(id)) == string::npos,
+                name + ": redundant branch-local snapshot\n" + text);
+    } else {
+      const auto snapshot = before_call("const u64 value5 = value2;");
+      const auto publish = before_call("s.x9 = value5;");
+      Require(text.find("u64 value2;") < snapshot && snapshot < publish &&
+                  publish < before_call("s.x0 = value5;") &&
+                  text.find(helper + "value5);") == call && text.find("value6") == string::npos,
+              name + ": mutable Phi escaped as the call snapshot\n" + text);
+    }
+  }
+  if (name == "split_anchors") {
+    Require(source.stateful.result_bits == 64 && source.stateful.inputs == 1 &&
+                source.stateful.wide_inputs == 1 && !source.stateful_references &&
+                source.stateful_roles.addresses == 1,
+            name + ": expected a read-only address parameter");
+    const auto publish = source.text.find("s.x19 = address0;");
+    const auto argument = source.text.find("s.x3 = address0;");
+    const auto first = source.text.find("read_" + std::to_string(slots.at("narrow")) + "(s, address0)");
+    const auto address = source.text.find("address0 + 8ull", first);
+    const auto second = source.text.find("read_" + std::to_string(slots.at("wide")) + "(s,");
+    Require(publish == source.text.rfind("s.x19 = address0;") &&
+                argument == source.text.rfind("s.x3 = address0;") &&
+                source.text.find("value2") == string::npos && source.text.find("value3") == string::npos &&
+                publish < argument && argument < first && first < address &&
+                address < second && second != string::npos,
+            name + ": second address lost its preserved base\n" + source.text);
+  }
   if (name == "spill_between_readers") {
     const auto first = source.text.find("read_" + std::to_string(slots.at("narrow")) + "(s,");
     const auto reload = source.text.find(big ? "s.load_be<64>(" : "s.load_le<64>(");
