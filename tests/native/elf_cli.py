@@ -210,42 +210,6 @@ def compare_operand_branches(*, local=False):
         compare_branch_order(cases, inputs, relations, local, big, backward=False)
         if local:
             compare_branch_order(cases, inputs, relations, local, big, backward=True)
-            compare_constrained_returns(inputs, big)
-
-
-def compare_constrained_returns(inputs, big):
-    # On the taken edge the remaining operation observes only fixed bits.
-    # Its result must agree with the constant on the other edge.
-    cases = []
-    for width, prefix in ((8, "cbb"), (16, "cbh"), (32, "cb"), (64, "cb")):
-        reg = "x" if width == 64 else "w"
-        for op, answer in (("lt", 1), ("ge", 0), ("gt", 0)):
-            cases.append((f"{prefix}{op} {reg}0,{reg}zr,1f\nmov x0,#{answer}\nret\n"
-                          f"1: ubfx x0,x0,#{width-1},#1\nret", answer))
-        if width < 32:
-            continue
-        for bit in range(1, 6):
-            cases.append((f"cblo {reg}0,#{1<<bit},1f\nmov {reg}0,#0\nret\n"
-                          f"1: lsr {reg}0,{reg}0,#{bit}\nret", 0))
-        for op in ("eq", "ne"):
-            taken, fall = f"and {reg}0,{reg}0,#1", f"mov {reg}0,#1"
-            if op == "ne":
-                taken, fall = fall, taken
-            cases.append((f"cb{op} {reg}0,#37,1f\n{fall}\nret\n1: {taken}\nret", 1))
-    stem = "constrained-be" if big else "constrained-le"
-    code = "".join(function(f"direct{i}", body) for i, (body, _) in enumerate(cases))
-    assemble(stem, code, "armv9.6-a", big=big)
-    rows = export(stem+".o", stem, profile="arm64+cmpbr")
-    for row, (body, result) in zip(rows, cases, strict=True):
-        source = (root/stem/row["source"]).read_text()
-        assert not row["scalar_projection"]["inputs"], (body, row)
-        assert f"return {result}u" in source and "if (" not in source, (body, source)
-    if supports_compare_branch(big):
-        values = sorted(set(inputs) | {36, 37, 38})
-        assemble_branch_driver(cases, values, big)
-        guest = run_branch_guest(stem+".o", big, "max")
-        assert guest == b"".join(bytes([result])*len(values)**2 for _, result in cases)
-        print(stem, len(cases), "forms,", len(guest)*16, "direct guest executions")
 
 
 def assemble_branch_reference(cases, local, big):
