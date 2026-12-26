@@ -196,7 +196,8 @@ void CheckFixtures(const NodeEvidence& tools, const fs::path& root, const fs::pa
     Require(FileDigest(source) == fixture.at("source_sha256").get<string>(),
             "source digest mismatch: " + source.string());
     const auto out = fs::absolute(path.stem());
-    RunChecked({tools.engine.string(), abc.string(), out.string(), "--value-source", "--debug-artifacts"});
+    RunChecked({tools.engine.string(), abc.string(), out.string(), "--workers", "8",
+                "--value-source", "--debug-artifacts"});
     const auto report = Json::parse(Read(out / "manifest.json"));
     const auto& records = report.at("records");
     Require(records.is_array() && !records.empty(), "no exported record: " + abc.string());

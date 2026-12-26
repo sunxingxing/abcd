@@ -851,10 +851,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_test.py)
     add_test(NAME isa_phase_nested_callees_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phase_nested_callees_test.py $<TARGET_FILE:abc_structure>)
-    add_test(NAME isa_protected_conditions_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/protected_conditions_test.py)
     if(ABCD_NODE_EXECUTABLE)
-      foreach(suite IN ITEMS module_entry_try guarded_imports)
+      foreach(suite IN ITEMS module_entry_try guarded_imports protected_conditions)
         set(target "isa_${suite}_source_test")
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)

@@ -14143,7 +14143,7 @@
     },
     {
       "test": "isa_protected_conditions_source_test",
-      "producer": "tests/isa/protected_conditions_test.py"
+      "producer": "tests/isa/protected_conditions_test.cc"
     },
     {
       "test": "isa_module_entry_try_source_test",
