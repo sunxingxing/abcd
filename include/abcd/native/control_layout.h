@@ -305,6 +305,8 @@ struct FrameAccess {
 struct FramePlan {
   std::vector<artifact::FrameSlot> slots;
   std::vector<FrameAccess> accesses;
+  // Only for invalidation. A disjoint write without a load is not a local.
+  std::vector<std::size_t> isolated_stores;
   // The entry-relative offset identifies storage, never a cached value.
   const FrameAccess* At(std::size_t site) const;
 };

@@ -62,10 +62,15 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
     if (valid && loads && stores) {
       plan.slots.push_back({range.begin, static_cast<unsigned>(bytes) * 8, loads, stores});
       for (auto i = first; i < next; ++i) accesses[kept++] = accesses[i];
+    } else if (valid && stores) {
+      // OverlapEnd grouped all intersecting intervals, including rejected
+      // accesses. These plain stores cannot change another group's value.
+      for (auto i = first; i < next; ++i) plan.isolated_stores.push_back(accesses[i].site);
     }
     first = next;
   }
   if (kept) {
+    std::ranges::sort(plan.isolated_stores);
     accesses.resize(kept);
     std::ranges::sort(accesses, {}, &FrameAccess::site);
     plan.accesses = std::move(accesses);

@@ -17,14 +17,16 @@ struct IntegerUses {
     return (uses_ & Mask(bits, interpretation)) != 0;
   }
   constexpr bool Empty() const { return uses_ == 0; }
-  // A word copy preserves every narrower interpretation, even when a
-  // different predecessor also provides a complete doubleword.
-  constexpr IntegerUses LowWord() const {
-    auto word = *this;
-    word.uses_ &= ~(Mask(64, IntegerInterpretation::kSigned) |
-                    Mask(64, IntegerInterpretation::kUnsigned));
-    return word;
+  // Keep complete interpretations only. Narrowing a value cannot turn
+  // a wider use into evidence for a narrower operation.
+  constexpr IntegerUses LowBits(unsigned bits) const {
+    const auto highest = Mask(bits, IntegerInterpretation::kUnsigned);
+    if (!highest) return {};
+    auto result = *this;
+    result.uses_ &= static_cast<std::uint8_t>(2u * highest - 1u);
+    return result;
   }
+  constexpr IntegerUses LowWord() const { return LowBits(32); }
   constexpr bool Include(IntegerUses other) {
     const auto before = uses_;
     uses_ |= other.uses_;

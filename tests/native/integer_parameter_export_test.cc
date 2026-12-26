@@ -42,6 +42,13 @@ constexpr Example examples[] = {
     {"signed_byte", ".inst 0x74028061\nmov x0,#3\nret\nmov x0,#7\nret"},    // CBBGT
     {"unsigned_half", ".inst 0x7442c061\nmov x0,#3\nret\nmov x0,#7\nret"},  // CBHHI
     {"equal_byte", ".inst 0x74c28061\nmov x0,#3\nret\nmov x0,#7\nret"},    // CBBEQ
+    // Scope ends after the reload, while the copied register remains live.
+    {"byte_reload", "sub sp,sp,#16\nstrb w3,[sp]\nldrsb w1,[sp]\nadd sp,sp,#16\n"
+                    ".inst 0x74028061\nmov x0,#3\nret\nmov x0,#7\nret"},
+    {"half_reload", "sub sp,sp,#16\nstrh w3,[sp]\nldrh w1,[sp]\nadd sp,sp,#16\n"
+                    ".inst 0x7442c061\nmov x0,#3\nret\nmov x0,#7\nret"},
+    {"extended_byte", "sub sp,sp,#16\nstrb w3,[sp]\nldrsb w1,[sp]\nadd sp,sp,#16\n"
+                      ".inst 0x7442c061\nmov x0,#3\nret\nmov x0,#7\nret"},
     {"neutral", "add x0,x1,x2\nret"},
     {"address_index", "ldrsb x0,[x3,w2,sxtw]\nret"},
 };
@@ -93,6 +100,9 @@ void CheckExport(const string& cli) {
   check("copy_truncated", Json::array({Use(1, 64, true, false)}));
   check("signed_byte", Json::array({Use(1, 8, true, false), Use(2, 8, true, false)}));
   check("unsigned_half", Json::array({Use(1, 16, false, true), Use(2, 16, false, true)}));
+  check("byte_reload", Json::array({Use(2, 8, true, false), Use(3, 8, true, false)}));
+  check("half_reload", Json::array({Use(2, 16, false, true), Use(3, 16, false, true)}));
+  check("extended_byte", Json::array({Use(2, 16, false, true)}));
   for (const auto* name : {"tail_before", "tail_after", "ordinary", "equal_byte", "neutral",
                            "address_index"}) {
     const auto& row = rows.at(name);

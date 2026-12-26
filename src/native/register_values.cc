@@ -19,6 +19,7 @@
 #include "abcd/native/address_projection.h"
 #include "abcd/native/recover.h"
 #include "condition_values.h"
+#include "frame_origins.h"
 #include "register_locations.h"
 #include "scalar_transfer.h"
 
@@ -2808,42 +2809,61 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
 
 namespace {
 using IntegerParameterUses = std::array<ir::IntegerUses, artifact::ScalarInterface::detailed_slots>;
-static_assert(artifact::ScalarInterface::detailed_slots <= 8);
-// At each block entry a register carries at most one original argument.
-// A one-hot identity makes intersection the exact must-origin Phi meet.
-// Low-word identity is independent of availability of the upper half.
+// Keep the identity of the low bits, not the width of the storage location.
+// Joins can narrow a surviving input, but never restore lost upper bits.
 struct IntegerOrigins {
-  std::array<std::uint8_t, 32> slots{};
-  std::uint32_t wide = 0, zeros = 0;
+  using Origin = detail::ParameterOrigin;
+  std::array<Origin, 32> registers{};
+  detail::FrameOrigins frame;
+
   static JoinResult Join(IntegerOrigins& prior, const IntegerOrigins& next) {
-    const auto old = prior;
-    for (unsigned i = 0; i < prior.slots.size(); ++i) prior.slots[i] &= next.slots[i];
-    prior.wide &= next.wide;
-    prior.zeros &= next.zeros;
-    return {prior.wide != old.wide || prior.zeros != old.zeros || prior.slots != old.slots};
+    bool changed = prior.frame.Merge(next.frame);
+    for (unsigned i = 0; i < prior.registers.size(); ++i)
+      changed |= prior.registers[i].Merge(next.registers[i]);
+    return {changed};
+  }
+
+  Origin Read(unsigned reg, const RegisterRoles& roles) const {
+    if (reg == roles.zero) return Origin::Zero();
+    return reg < roles.size ? registers[reg] : Origin{};
   }
 
   void Kill(unsigned reg) {
-    if (reg >= slots.size()) return;
-    slots[reg] = 0;
-    wide &= ~(1u << reg);
-    zeros &= ~(1u << reg);
+    if (reg < registers.size()) registers[reg] = {};
   }
+
   void Define(const Operation& op, const RegisterRoles& roles) {
     if (op.dst >= roles.size || op.dst == roles.zero || !op.GeneralData()) return;
-    if (op.RegisterMove(roles.zero) && op.right < roles.size) {
-      const bool full = op.bits == 64 && (wide & (1u << op.right));
-      const bool zero = op.right == roles.zero || (zeros & (1u << op.right));
-      slots[op.dst] = slots[op.right];
-      wide = (wide & ~(1u << op.dst)) | (unsigned(full) << op.dst);
-      zeros = (zeros & ~(1u << op.dst)) | (unsigned(zero) << op.dst);
+    if (op.RegisterMove(roles.zero)) {
+      registers[op.dst] = Read(op.right, roles).LowBits(op.bits);
       return;
     }
-    Kill(op.dst);
-    if (!op.symbolic_pc && ((op.op == Op::kConstant && !op.value) ||
+    const bool zero = !op.symbolic_pc && ((op.op == Op::kConstant && !op.value) ||
         (ScalarTransfer::CancelsInputs(op) && ScalarTransfer::Describe(op, roles) &&
-         !ScalarTransfer::Evaluate(op, 0, 0))))
-      zeros |= 1u << op.dst;
+         !ScalarTransfer::Evaluate(op, 0, 0)));
+    registers[op.dst] = zero ? Origin::Zero() : Origin{};
+  }
+
+  void Memory(std::size_t site, const Operation& op, const RegisterRoles& roles,
+              const FramePlan& plan) {
+    // Only a successful exact transfer contributes to the normal edge.
+    // A change to SP can retire a slot even if a later address is identical.
+    const auto* access = op.memory.Writeback() ? nullptr : plan.At(site);
+    if (op.op == Op::kStore) {
+      if (access) {
+        frame.Store(*access, Read(op.dst, roles).LowBits(op.memory.bits));
+      } else if (!std::ranges::binary_search(plan.isolated_stores, site)) {
+        frame.Forget();  // An unclassified write may alias any live slot.
+      }
+    } else if (op.GeneralData()) {
+      if (op.dst < roles.size && op.dst != roles.zero)
+        registers[op.dst] = access ? frame.Load(*access).LowBits(op.memory.bits) : Origin{};
+      if (op.memory.pair) Kill(op.memory.second);
+    }
+    if (op.memory.Writeback()) {
+      frame.Forget();
+      if (!op.memory.stack) Kill(op.left);
+    }
   }
 
   void Observe(const Operation& op, const RegisterRoles& roles,
@@ -2851,14 +2871,12 @@ struct IntegerOrigins {
                IntegerParameterUses& uses) const {
     for (unsigned j = 0; j < operands.size(); ++j) {
       if (operands[j].Empty()) continue;
-      const auto reg = j ? op.right : op.left;
-      if (reg >= roles.size || reg == roles.zero || !slots[reg]) continue;
-      const auto other = j ? op.left : op.right;
-      if (op.op != Op::kCompareBranch && (op.immediate || other == roles.zero ||
-          (other < roles.size && (zeros & (1u << other)))) &&
+      const auto input = Read(j ? op.right : op.left, roles);
+      if (!input.Known() || input.IsZero()) continue;
+      if (op.op != Op::kCompareBranch &&
+          (op.immediate || Read(j ? op.left : op.right, roles).IsZero()) &&
           IndependentOfOperand(op, j, {})) continue;
-      const auto use = (wide & (1u << reg)) ? operands[j] : operands[j].LowWord();
-      uses[std::countr_zero(slots[reg])].Include(use);
+      uses[input.Slot()].Include(operands[j].LowBits(input.Bits()));
     }
   }
 };
@@ -2879,8 +2897,7 @@ IntegerParameterUses ProjectIntegerUses(const Flow& flow, const ControlLayout& l
   IntegerParameterUses result{};
   IntegerOrigins entry;
   for (unsigned i = 0; i < result.size(); ++i)
-    if (inputs & (1u << i)) entry.slots[i] = 1u << i;
-  entry.wide = inputs;
+    if (inputs & (1u << i)) entry.registers[i] = detail::ParameterOrigin::Entry(i);
   const bool linear = flow.leaders == 1 && layout.points.empty();
   std::vector<IntegerParameterUses> rows(linear ? 0 : flow.leaders);
   auto* row = &result;
@@ -2891,6 +2908,7 @@ IntegerParameterUses ProjectIntegerUses(const Flow& flow, const ControlLayout& l
     }
     if (plan.Elided(site, op)) return {};
     if (op.op == Op::kCall) {
+      state.frame.Forget();
       const auto call = std::ranges::lower_bound(layout.scalar_calls, site, {}, &ScalarCall::site);
       if (call == layout.scalar_calls.end() || call->site != site) {
         // Effectful helpers can also write through references.
@@ -2903,14 +2921,11 @@ IntegerParameterUses ProjectIntegerUses(const Flow& flow, const ControlLayout& l
       return {};
     }
     if (op.op == Op::kLoad || op.op == Op::kStore) {
-      if (op.op == Op::kLoad && op.GeneralData()) {
-        state.Kill(op.dst);
-        if (op.memory.pair) state.Kill(op.memory.second);
-      }
-      if (op.memory.Writeback() && !op.memory.stack) state.Kill(op.left);
+      state.Memory(site, op, roles, layout.frame);
       return {};
     }
-    if (op.op == Op::kAdjustStack || op.PlainReturn() || op.op == Op::kTailCall) return {};
+    if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) state.frame.Forget();
+    if (op.AdjustsStack() || op.PlainReturn() || op.op == Op::kTailCall) return {};
     state.Observe(op, roles, plan.integer_operands[site], *row);
     if (!Branch(op.op)) state.Define(op, roles);
     return {};

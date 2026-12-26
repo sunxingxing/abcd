@@ -32,11 +32,105 @@ struct Use {
   IntegerInterpretation interpretation;
 };
 
+// Every spill probe uses the interval starting eight bytes below entry SP.
+// Zero bits denotes an overlap that must fail static slot selection.
+struct Spill {
+  unsigned inputs = 0, bits = 64, stores = 1, loads = 1;
+};
+
 struct Example {
   string symbol, body;
   std::vector<Use> expected;
   bool has_interface = true;
+  Spill spill{};
 };
+
+void AddSpills(std::vector<Example>& examples) {
+  const Use dividend{1, 64, signed_use}, divisor{2, 64, signed_use};
+  const Use low_dividend{1, 32, signed_use}, low_divisor{2, 32, signed_use};
+  const string save = "str x1,[sp,#8]\n";
+  const string reload = "ldr x0,[sp,#8]\nsdiv x0,x0,x2";
+  const string word = "sdiv w0,w0,w2";
+  const string wide = "sdiv x0,x0,x2";
+  auto add = [&](string name, const string& body, std::vector<Use> uses, Spill spill) {
+    examples.push_back({std::move(name), "sub sp,sp,#16\n" + body + "\nadd sp,sp,#16\nret",
+                        std::move(uses), true, spill});
+  };
+  add("loaded", save + reload, {dividend, divisor}, {6});
+  add("reload_twice", save + reload + "\nldr x5,[sp,#8]\nudiv x0,x0,x5",
+      {dividend, divisor, {1, 64, unsigned_use}}, {6, 64, 1, 2});
+  add("word_slot", "str w1,[sp,#8]\nldr w0,[sp,#8]\n" + word,
+      {low_dividend, low_divisor}, {6, 32});
+  for (const bool sign : {false, true}) {
+    const string prefix = sign ? "sign_extend" : "zero_extend";
+    const string read = sign ? "ldrsw x0,[sp,#8]\n" : "ldr w0,[sp,#8]\n";
+    const string transfer = "str w1,[sp,#8]\n" + read;
+    add(prefix + "_wide", transfer + wide, {divisor}, {6, 32});
+    if (sign) add(prefix + "_low", transfer + word, {low_dividend, low_divisor}, {6, 32});
+  }
+  // Identical memory widths do not recover high bits lost before the store.
+  const string narrowed = "mov w5,w1\nstr x5,[sp,#8]\nldr x0,[sp,#8]\n";
+  add("narrow_store_low", narrowed + word, {low_dividend, low_divisor}, {6});
+  add("narrow_store_wide", narrowed + wide, {divisor}, {6});
+  add("byte_slot", "strb w1,[sp,#8]\nldrsb w0,[sp,#8]\n" + word, {low_divisor}, {6, 8});
+  add("half_slot", "strh w1,[sp,#8]\nldrh w0,[sp,#8]\n" + word, {low_divisor}, {6, 16});
+
+  add("replace_slot", save + "str x4,[sp,#8]\n" + reload,
+      {{4, 64, signed_use}, divisor}, {22, 64, 2});
+  add("replace_unknown", save + "add x4,x1,#1\nstr x4,[sp,#8]\n" + reload,
+      {divisor}, {6, 64, 2});
+  add("zero_slot", "mov x4,#0\nstr x4,[sp,#8]\nldr x0,[sp,#8]\nsdiv x0,x2,x0\nadd x0,x0,x2",
+      {}, {4});
+  add("nonzero_slot", "mov x4,#3\nstr x4,[sp,#8]\nldr x0,[sp,#8]\nsdiv x0,x2,x0\nadd x0,x0,x2",
+      {divisor}, {4});
+  for (const bool same : {true, false}) {
+    const string suffix = same ? "_same" : "_changed";
+    const string store = same ? save : "str x4,[sp,#8]\n";
+    const std::vector<Use> expected = same ? std::vector<Use>{dividend, divisor}
+                                           : std::vector<Use>{divisor};
+    const Spill slot{same ? 14u : 30u, 64, 2};
+    add("slot_phi" + suffix, "cbz x3,1f\n" + save + "b 2f\n1: " + store + "2: " + reload,
+        expected, slot);
+    // A provisional first iteration observes X1. Replaying the header must
+    // retract that observation if later iterations read a different entry.
+    add("slot_loop" + suffix, save + "1: " + reload + "\n" + store +
+        "sub x3,x3,#1\ncbnz x3,1b", expected, slot);
+    // Every register agrees with the preheader at the backedge. Only the
+    // frame fact can trigger a second visit and withdraw the first use.
+    add("slot_only_loop" + suffix, save + "mov x0,#0\n1: " + reload + "\n" + store +
+        "mov x0,#0\ncbnz x3,1b", expected, slot);
+  }
+  const string merged = "cbz x3,1f\n" + save +
+                        "b 2f\n1: mov w5,w1\nstr x5,[sp,#8]\n2: ldr x0,[sp,#8]\n";
+  add("common_low", merged + word, {low_dividend, low_divisor}, {14, 64, 2});
+  add("common_wide", merged + wide, {divisor}, {14, 64, 2});
+
+  // These barriers leave the static slot intact. A disjoint ordinary
+  // stack write, unlike an unknown pointer store, preserves the origin.
+  add("disjoint", save + "str x4,[sp]\nldr x5,[sp]\n" + reload + "\nudiv x0,x0,x5",
+      {dividend, divisor, {4, 64, unsigned_use}}, {22});
+  add("disjoint_write", save + "str x4,[sp]\n" + reload, {dividend, divisor}, {22});
+  add("may_alias", save + "str x4,[x3]\n" + reload, {divisor}, {30});
+  add("reallocated", save + "add sp,sp,#16\nsub sp,sp,#16\n" + reload, {divisor}, {6});
+  add("adjusted", save + "sub sp,sp,#16\nadd sp,sp,#16\n" + reload, {divisor}, {6});
+  add("writeback", save + "str x4,[sp,#-16]!\nldr x4,[sp],#16\n" + reload, {divisor}, {22});
+  examples.push_back({"post_index_load", "sub sp,sp,#32\nstr x4,[sp]\nstr x1,[sp,#24]\n"
+                      "ldr x4,[sp],#16\n" + reload + "\nadd sp,sp,#16\nret",
+                      {divisor}, true, {22}});
+  add("after_call", "str x30,[sp]\nbl divide\n" + save + reload + "\nldr x30,[sp]",
+      {dividend, divisor}, {7});
+  add("across_call", "str x30,[sp]\n" + save + "bl divide\n" + reload + "\nldr x30,[sp]",
+      {divisor}, {7});
+
+  // Neither half of an X store qualifies as an equal-width W slot, even
+  // when that half happens to hold the low word in the current byte order.
+  for (const auto offset : {"8", "12"}) {
+    add(string("partial_") + offset, save + "str w4,[sp,#" + offset + "]\n" + reload,
+        {divisor}, {22, 0});
+    add(string("mixed_") + offset, save + "ldr w0,[sp,#" + offset + "]\n" + word,
+        {low_divisor}, {6, 0});
+  }
+}
 
 std::vector<Example> Examples() {
   std::vector<Example> examples{
@@ -72,8 +166,6 @@ std::vector<Example> Examples() {
                     "add x0,x0,x1\nret", {}},
       {"maybe_zero", "cbz x3,1f\nmov x2,xzr\nb 2f\n1: mov x2,x4\n2: udiv x0,x1,x2\n"
                      "add x0,x0,x1\nret", {{1, 64, unsigned_use}}},
-      {"loaded", "sub sp,sp,#16\nstr x1,[sp,#8]\nldr x0,[sp,#8]\nsdiv x0,x0,x2\n"
-                 "add sp,sp,#16\nret", {{2, 64, signed_use}}},
       {"neutral", "asr x0,x0,#3\nadd x0,x0,w1,sxtw\nret", {}},
       {"flags", "adds x0,x0,x1\nb.lt 1f\nadd x0,x0,#1\n1: ret", {}},
       {"no_interface", "sdiv x0,x8,x1\nret", {}, false},
@@ -105,10 +197,11 @@ std::vector<Example> Examples() {
     examples.push_back({"narrow" + suffix, loop + "mov w2,w2" + end, narrowed});
     examples.push_back({"changed" + suffix, loop + "mov x2,x4" + end, divisor});
   }
+  AddSpills(examples);
   return examples;
 }
 
-void Assemble(const std::vector<Example>& examples) {
+void Assemble(const std::vector<Example>& examples, bool big) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("parameters.S");
@@ -120,9 +213,38 @@ void Assemble(const std::vector<Example>& examples) {
   }
   out.close();
   cli_fixture::RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
+                           big ? "-mbig-endian" : "-mlittle-endian",
                            "-c", "parameters.S", "-o", "parameters.o"});
-  cli_fixture::RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", "tail",
-                           "-o", "sample", "parameters.o"});
+  cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static",
+                           "-Ttext=0x400000", "-e", "tail", "-o", "sample", "parameters.o"});
+}
+
+void CheckSpill(const Example& example, const artifact::Source& source, bool big) {
+  const auto& spill = example.spill;
+  const auto& name = example.symbol;
+  Require(source.stateful.result_bits && source.stateful.inputs == spill.inputs,
+          name + ": wrong spill inputs\n" + source.text);
+  const string order = big ? "_be<" : "_le<";
+  const auto store = source.text.find("s.store" + order);
+  const auto load = source.text.find("s.load" + order, store);
+  const auto divide = source.text.find("sdiv_wrap_zero", load);
+  Require(store < load && load < divide && divide != string::npos,
+          name + ": missing ordered stack accesses or division\n" + source.text);
+  if (!spill.bits) {
+    Require(source.frame_slots.empty(), name + ": overlapping accesses promoted");
+    return;
+  }
+  const auto& slots = source.frame_slots;
+  if (name == "disjoint_write") Require(slots.size() == 1, "write-only spill promoted");
+  if (name == "disjoint") {
+    const auto other = std::ranges::find(slots, -16, &artifact::FrameSlot::offset);
+    Require(other != slots.end() && other->bits == 64 && other->loads == 1 && other->stores == 1,
+            name + ": missing adjacent slot");
+  }
+  const auto slot = std::ranges::find(slots, -8, &artifact::FrameSlot::offset);
+  Require(slot != slots.end() && slot->bits == spill.bits && slot->loads == spill.loads &&
+              slot->stores == spill.stores,
+          name + ": missing or incorrect static spill candidate");
 }
 
 void Check(const Example& example, const artifact::Source& source) {
@@ -160,13 +282,15 @@ void Check(const Example& example, const artifact::Source& source) {
 using Sources = std::map<string, string>;
 enum class Order { kCallerFirst, kCalleeFirst, kConcurrent };
 
-Sources Inspect(const string& image, const std::vector<Example>& examples, Order order) {
+Sources Inspect(const string& image, const std::vector<Example>& examples, Order order, bool big) {
   const artifact::Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
   const auto* frontend = artifact::SelectFrontend(bytes);
   Require(frontend && frontend->Format() == "elf", "expected ELF frontend");
   Sources sources;
   const auto status = frontend->Visit(bytes, [&](const artifact::Backend& backend) {
     Require(backend.Describe().machine == "arm64", "expected ARM64 target");
+    Require(backend.Describe().order == (big ? artifact::ByteOrder::kBig : artifact::ByteOrder::kLittle),
+            "incorrect ELF byte order");
     std::map<string, std::size_t> slots;
     for (const auto& function : backend.Functions())
       Require(slots.emplace(string(function.name), slots.size()).second, "duplicate function");
@@ -178,6 +302,7 @@ Sources Inspect(const string& image, const std::vector<Example>& examples, Order
         if (const auto* failure = std::get_if<artifact::Failure>(&result))
           throw std::runtime_error(example.symbol + ": " + string(failure->reason));
         auto& source = std::get<artifact::Source>(result);
+        if (example.spill.inputs) CheckSpill(example, source, big);
         Check(example, source);
         texts.emplace(example.symbol, std::move(source.text));
       }
@@ -214,11 +339,13 @@ int main() try {
   }
   cli_fixture::Workspace workspace;
   const auto examples = Examples();
-  Assemble(examples);
-  const auto image = cli_fixture::Read("sample");
-  const auto first = Inspect(image, examples, Order::kCallerFirst);
-  Require(Inspect(image, examples, Order::kCalleeFirst) == first, "order-dependent source");
-  Require(Inspect(image, examples, Order::kConcurrent) == first, "thread-dependent source");
+  for (const bool big : {false, true}) {
+    Assemble(examples, big);
+    const auto image = cli_fixture::Read("sample");
+    const auto first = Inspect(image, examples, Order::kCallerFirst, big);
+    Require(Inspect(image, examples, Order::kCalleeFirst, big) == first, "order-dependent source");
+    Require(Inspect(image, examples, Order::kConcurrent, big) == first, "thread-dependent source");
+  }
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

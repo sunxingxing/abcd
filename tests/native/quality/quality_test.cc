@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "contract.h"
+#include "high_product.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <map>
 #include <set>
@@ -52,32 +54,70 @@ struct Unit {
 
 using Units = std::map<string, Unit>;
 
-std::uint32_t Word(const Unit& unit, std::size_t i) {
-  std::uint32_t word = 0;
-  for (unsigned j = 0; j < 4; ++j)
-    word |= std::uint32_t(static_cast<unsigned char>(unit.code.at(i + j))) << (8 * j);
-  return word;
+void CheckProductEvidence() {
+  auto inspect = [](std::initializer_list<std::uint32_t> words) {
+    string bytes;
+    for (const auto word : words)
+      for (unsigned shift = 0; shift < 32; shift += 8)
+        bytes.push_back(static_cast<char>((word >> shift) & 255u));
+    return InspectHighProduct(bytes);
+  };
+  constexpr auto ret = 0xd65f03c0u;
+  const auto direct = std::get<HighProduct>(inspect({0x9b407c20u, ret}));  // SMULH X0,X1,X0
+  Require(direct.Direct() && direct.is_signed && direct.left_slot == 1 && direct.right_slot == 0,
+          "wrong direct high product");
+  // Spill X0/X1, then reload into X8/X9 before UMULH X0,X8,X9.
+  constexpr auto allocate = 0xd10043ffu, release = 0x910043ffu;
+  constexpr auto save = 0xf90007e0u, restore = 0xf94007e8u, multiply = 0x9bc97d00u;
+  const auto reloaded = std::get<HighProduct>(inspect({
+      allocate, save, 0xf90003e1u, restore, 0xf94003e9u, multiply, release, ret}));
+  Require(!reloaded.Direct() && !reloaded.is_signed && reloaded.offset == 20 &&
+          reloaded.left_slot == 0 && reloaded.right_slot == 1, "lost spilled multiplicands");
+  // Adding (X8 ASR 63)*X9 + (X9 ASR 63)*X8 yields the signed high half,
+  // but the two operands of UMULH still have unsigned machine uses.
+  const auto corrected = std::get<HighProduct>(inspect({
+      allocate, save, 0xf90003e1u, restore, 0xf94003e9u, 0x937ffd0au, 0x937ffd2bu,
+      0x9b097d4au, 0x9b08296au, multiply, 0x8b0a0000u, release, ret}));
+  Require(!corrected.Direct() && !corrected.is_signed && corrected.offset == 36 &&
+          corrected.left_slot == 0 && corrected.right_slot == 1, "correction changed machine uses");
+  auto reject = [&](std::initializer_list<std::uint32_t> words, std::string_view reason) {
+    const auto proof = inspect(words);
+    const auto* failure = std::get_if<UnverifiedProduct>(&proof);
+    Require(failure && failure->reason == reason, "expected " + string(reason));
+  };
+  reject({allocate, restore, release, ret}, "uninitialized_reload");
+  reject({allocate, save, 0xf90007e1u, restore, 0x9bc17d00u, release, ret},
+         "unproven_multiplicands");  // X1 overwrote the saved X0.
+  reject({allocate, save, 0xb9000be1u, restore, release, ret}, "unsupported_instruction");
+  reject({0x9bc17c00u, 0x9b417c00u, ret}, "multiple_high_products");
+  reject({0x9bc17c00u, 0xaa0103e0u, ret}, "lost_product_result");
+  // UMULH X2,X0,X1 followed by SUB X0,X2,(X2 ASR 0) returns zero.
+  reject({0x9bc17c02u, 0x9340fc43u, 0xcb030040u, ret}, "combined_products");
+  reject({0x9bc17c02u, 0x937ffc43u, 0xcb030040u, ret}, "shifted_product");
+  reject({0x9bc17c02u, 0x9b018840u, ret}, "multiplied_product");
+  reject({0x94000001u, 0x9bc17c00u, ret}, "unsupported_instruction");
 }
 
-// Distinguish a source use from a directly observable high product of
-// live-in registers. The first instruction cannot consume a prior write.
-string ProductEvidence(const Unit& unit, bool sign) {
-  const auto encoding = sign ? 0x9b407c00u : 0x9bc07c00u;
-  for (std::size_t i = 0; i + 4 <= unit.code.size(); i += 4) {
-    const auto word = Word(unit, i);
-    if ((word & 0xffe0fc00u) != encoding) continue;
-    const auto left = (word >> 5) & 31u, right = (word >> 16) & 31u;
-    if (!i && (word & 31u) == 0 && ((left == 0 && right == 1) || (left == 1 && right == 0)))
-      return "direct_entry_product";
-    return "operand_provenance_required";
+std::vector<IntegerUse> ProductUses(std::string_view code, Json& evidence) {
+  const auto proof = InspectHighProduct(code);
+  if (const auto* product = std::get_if<HighProduct>(&proof)) {
+    evidence = {{"kind", product->Direct() ? "direct_entry_product" : "verified_product"},
+                {"offset", product->offset}, {"word", product->word},
+                {"left_slot", product->left_slot}, {"right_slot", product->right_slot},
+                {"signed", product->is_signed}};
+    return {{product->left_slot, 64, product->is_signed},
+            {product->right_slot, 64, product->is_signed}};
   }
-  return "no_matching_high_product";
+  const auto& failure = std::get<UnverifiedProduct>(proof);
+  evidence = {{"kind", "unverified_product"}, {"offset", failure.offset},
+              {"word", failure.word}, {"reason", failure.reason}};
+  return {};
 }
 
 // Check the linked B or BL independently of the engine's call graph.
 std::optional<bool> DirectTailAt(const Unit& caller, std::size_t i, const Unit& target) {
   if (i % 4 || i > caller.code.size() || caller.code.size() - i < 4) return {};
-  const auto word = Word(caller, i);
+  const auto word = Word(caller.code, i);
   if ((word & 0x7c000000u) != 0x14000000u) return {};
   const auto displacement = (std::int64_t(word & 0x03ffffffu) ^ 0x02000000) - 0x02000000;
   if (caller.address + i + 4 * displacement != target.address) return {};
@@ -269,6 +309,25 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     auto& metrics = row["metrics"];
     Count(metrics, "symbol_present", present, 1);
     Count(metrics, "recovered", recovered, present);
+    // Establish the denominator before inspecting recovery success or output.
+    std::vector<IntegerUse> machine_uses;
+    Json evidence;
+    if (example.category == "integer_use") {
+      if (present)
+        machine_uses = ProductUses(unit->second.code, evidence);
+      else
+        evidence = {{"kind", "unverified_product"}, {"reason", "missing_symbol"}};
+      Count(metrics, "machine_verified_operands", machine_uses.size(), 2);
+      if (machine_uses.empty())
+        std::cerr << language << " " << level << " " << symbol << " " << evidence.dump() << '\n';
+      if (!recovered) {
+        row["machine_product"] = evidence;
+        Count(metrics, "integer_uses", 0, example.integer_uses.size());
+        Count(metrics, "machine_integer_uses", 0, machine_uses.size());
+        if (evidence.at("kind") == "direct_entry_product")
+          Count(metrics, "direct_integer_uses", 0, example.integer_uses.size());
+      }
+    }
     if (!present) {
       row["status"] = "no_distinct_symbol";
       row["reason"] = "No standalone body. Cannot distinguish merge, inlining or elimination.";
@@ -293,15 +352,24 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
         const auto found = units.find(example.stateful_call->symbol);
         if (found != units.end()) target = DirectTarget(unit->second, found->second);
       }
-      auto assessment = Assess(example, source, target);
+      auto assessment = Assess(example, source, target, machine_uses);
       Require(assessment.at("lexical").at("body").at("effect_calls") == source.stateful_calls.size(),
               symbol + ": direct call count does not match emitted source");
       metrics.update(assessment.at("metrics"));
-      if (example.category == "integer_use") {
-        const auto evidence = ProductEvidence(unit->second, example.integer_uses.at(0).is_signed);
-        assessment["high_product_evidence"] = evidence;
-        if (evidence == "direct_entry_product")
+      if (!evidence.is_null()) {
+        // A compiler may use SMULH directly or correct an unsigned high
+        // half. Check each row against the independent intersection, never
+        // require a fixed number of source/machine disagreements.
+        const auto agreed = std::ranges::count_if(example.integer_uses, [&](const auto& use) {
+          return std::ranges::find(machine_uses, use) != machine_uses.end();
+        });
+        Require(metrics.at("integer_uses").at("matched") == agreed &&
+                metrics.at("published_integer_uses").at("matched") == agreed,
+                symbol + ": incorrect source and instruction agreement at " + level);
+        if (evidence.at("kind") == "direct_entry_product")
           metrics["direct_integer_uses"] = metrics.at("integer_uses");
+        assessment["high_product_evidence"] = evidence.at("kind");
+        assessment["machine_product"] = std::move(evidence);
       }
       assessment.erase("metrics");
       row["assessment"] = std::move(assessment);
@@ -344,6 +412,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
 int Main(int argc, char** argv) {
   Require(argc == 5, "usage: native_quality_test host_cxx include_dir memory_state.inc report.json");
   CheckScoring();
+  CheckProductEvidence();
   if constexpr (std::endian::native != std::endian::little) return 77;
   Json report;
   for (const auto* tool : {"ccache", "clang", "clang++", "aarch64-linux-gnu-ld",
@@ -367,7 +436,14 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 6;
+  report["schema"] = 7;
+  report["integer_use_contract"] = {
+      {"integer_uses", "Recall against source arithmetic interpretations, independent of declarations."},
+      {"published_integer_uses", "Unique publications matching source arithmetic interpretations."},
+      {"direct_integer_uses", "Source recall when the first instruction multiplies X0 and X1 into X0."},
+      {"machine_verified_operands", "Independently traced high-product inputs out of all requested inputs."},
+      {"machine_integer_uses", "Recall against verified linked instruction operands."},
+      {"machine_published_integer_uses", "Unique, machine-confirmed uses out of all publications."}};
   report["abi"] = "AAPCS64";
   report["unassessable"] = {
     {"source_local_identity", "No value-to-declaration mapping after optimization. Counts only."},
@@ -387,7 +463,11 @@ int Main(int argc, char** argv) {
   Require(total.at("rows") == 200 && total.at("statuses").value("matched", 0) == 200 &&
           total.at("metrics").at("matching_trials").at("matched") == 1600 &&
           total.at("metrics").at("integer_uses").at("total") == 40 &&
-          total.at("metrics").at("direct_integer_uses").at("total") == 32 &&
+          total.at("metrics").at("published_integer_uses").at("total") == 40 &&
+          total.at("metrics").at("machine_verified_operands").at("matched") == 40 &&
+          total.at("metrics").at("machine_verified_operands").at("total") == 40 &&
+          total.at("metrics").at("machine_integer_uses").at("total") == 40 &&
+          total.at("metrics").at("machine_published_integer_uses").at("total") == 40 &&
           total.at("metrics").at("address_arguments").at("total") == 60 &&
           total.at("metrics").at("parameter_layouts").at("total") == 60 &&
           total.at("metrics").at("stateful_calls").at("total") == 30,
@@ -400,7 +480,8 @@ int Main(int argc, char** argv) {
     }
     for (const auto* key : {"abi_signature", "field_accesses", "indexed_accesses", "address_directions",
                             "address_arguments", "parameter_layouts", "stateful_calls",
-                            "published_stateful_calls", "published_integer_uses"}) {
+                            "published_stateful_calls",
+                            "machine_integer_uses", "machine_published_integer_uses"}) {
       const auto& score = row.at("metrics").at(key);
       Require(score.at("matched") == score.at("total"),
               row.at("symbol").get<string>() + " lost " + key + " at " +

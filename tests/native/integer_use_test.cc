@@ -1,12 +1,15 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <array>
 #include <cstdlib>
 #include <initializer_list>
 #include <iostream>
 #include <source_location>
 
 #include "abcd/ir/integer_use.h"
+#include "frame_origins.h"
+#include "parameter_origin.h"
 #include "scalar_transfer.h"
 
 namespace {
@@ -15,6 +18,7 @@ using abcd::ir::IntegerRelation;
 using abcd::ir::IntegerUses;
 using abcd::native::Op;
 using abcd::native::Operation;
+using abcd::native::detail::ParameterOrigin;
 using abcd::native::detail::ScalarTransfer;
 using enum IntegerInterpretation;
 
@@ -35,6 +39,117 @@ static_assert(sizeof(IntegerUses) == 1);
 static_assert(IntegerUses{}.Empty());
 static_assert(Single(32, kNeutral).Empty());
 static_assert(Single(24, kSigned).Empty());
+static_assert(Single(64, kSigned).LowWord().Empty());
+static_assert(Single(16, kUnsigned).LowBits(32) == Single(16, kUnsigned));
+static_assert(sizeof(ParameterOrigin) <= 2);
+static_assert(!ParameterOrigin{}.Known());
+static_assert(ParameterOrigin::Zero().LowBits(8) == ParameterOrigin::Zero());
+static_assert(!ParameterOrigin::Entry(0).LowBits(24).Known());
+
+static_assert([] {
+  auto uses = Single(8, kSigned);
+  const auto other = Single(8, kUnsigned);
+  if (!uses.Include(other) || uses.Include(other)) return false;
+  const auto both = uses;
+  uses.Observe(16, kSigned);
+  return uses.LowBits(8) == both && uses.LowBits(16) == uses;
+}());
+
+constexpr bool Converges() {
+  const auto entry = ParameterOrigin::Entry(0);
+  auto header = entry;
+  for (unsigned bits : {32, 16, 8}) {
+    const auto backedge = header.LowBits(bits);
+    if (!header.Merge(backedge) || header.Bits() != bits ||
+        header.Merge(entry) || header.Merge(backedge)) return false;
+  }
+  return header.Merge(ParameterOrigin::Entry(1)) && !header.Known() &&
+         !header.Merge(entry) && !header.Merge(ParameterOrigin::Zero());
+}
+static_assert(Converges());
+
+constexpr std::array<unsigned, 4> widths{8, 16, 32, 64};
+
+void CheckLowBits() {
+  // Enumerate all subsets without assuming the production bit layout.
+  for (unsigned subset = 0; subset < 256; ++subset) {
+    IntegerUses uses;
+    unsigned flag = 1;
+    for (auto interpretation : {kSigned, kUnsigned}) {
+      for (auto bits : widths) {
+        if (subset & flag) uses.Observe(bits, interpretation);
+        flag <<= 1;
+      }
+    }
+    Check(uses.LowWord() == uses.LowBits(32));
+    for (auto limit : widths) {
+      const auto low = uses.LowBits(limit);
+      Check(low.LowBits(limit) == low);
+      for (auto bits : widths)
+        for (auto interpretation : {kSigned, kUnsigned})
+          Check(low.Has(bits, interpretation) ==
+                (bits <= limit && uses.Has(bits, interpretation)));
+    }
+    for (unsigned invalid : {0, 1, 24, 63, 128, 264})
+      Check(uses.LowBits(invalid).Empty());
+  }
+}
+
+void CheckOrigins() {
+  constexpr auto zero = ParameterOrigin::Zero();
+  constexpr auto slots = abcd::artifact::ScalarInterface::detailed_slots;
+  Check(zero.Known() && zero.IsZero() && zero.Bits() == 64);
+  Check(!ParameterOrigin{}.IsZero() && ParameterOrigin{}.Bits() == 0);
+  Check(!ParameterOrigin::Entry(slots).Known());
+  Check(!ParameterOrigin::Entry(256).Known());
+  for (unsigned invalid : {0, 1, 24, 63, 128, 264}) {
+    Check(!zero.LowBits(invalid).Known());
+    Check(!ParameterOrigin::Entry(0).LowBits(invalid).Known());
+  }
+
+  std::array<ParameterOrigin, 2 + slots * widths.size()> states{};
+  states[1] = zero;
+  unsigned next = 2;
+  for (unsigned slot = 0; slot < slots; ++slot) {
+    const auto entry = ParameterOrigin::Entry(slot);
+    Check(entry.Known() && !entry.IsZero() && entry.Slot() == slot && entry.Bits() == 64);
+    for (auto bits : widths) {
+      const auto low = entry.LowBits(bits);
+      Check(low.Known() && !low.IsZero() && low.Slot() == slot && low.Bits() == bits);
+      Check(low.LowBits(64) == low && zero.LowBits(bits) == zero);
+      states[next++] = low;
+    }
+  }
+  for (auto a : states) {
+    for (auto b : states) {
+      auto common = a;
+      const bool changed = common.Merge(b);
+      Check(changed == (common != a));
+      Check(!common.Merge(b) && !common.Merge(a));
+      auto reverse = b;
+      reverse.Merge(a);
+      Check(common == reverse);
+      if (a == b) Check(common == a);
+      if (a.Known() && b.Known() && !a.IsZero() && !b.IsZero() && a.Slot() == b.Slot())
+        Check(common == (a.Bits() < b.Bits() ? a : b));
+      else if (a != b)
+        Check(!common.Known());
+      for (auto bits : widths) {
+        auto narrowed = a.LowBits(bits);
+        narrowed.Merge(b.LowBits(bits));
+        Check(narrowed == common.LowBits(bits));
+      }
+      for (auto c : states) {
+        auto left = common, right = a, tail = b;
+        left.Merge(c);
+        tail.Merge(c);
+        right.Merge(tail);
+        Check(left == right);
+      }
+    }
+  }
+  Check(Converges());
+}
 
 void CheckSets() {
   IntegerUses all;
@@ -70,6 +185,45 @@ void CheckInputs(const Operation& op, IntegerUses expected) {
   Check(ScalarTransfer::IntegerUsesFor(op, 1) ==
         (op.immediate ? IntegerUses{} : expected));
   Check(ScalarTransfer::IntegerUsesFor(op, 2).Empty());
+}
+
+void CheckFrameOrigins() {
+  using abcd::native::FrameAccess;
+  using abcd::native::detail::FrameOrigins;
+  const FrameAccess first{0, {-32, -24}}, second{1, {-16, -8}}, third{2, {-8, 0}};
+  const auto parameter = ParameterOrigin::Entry(0);
+  const auto word = parameter.LowBits(32);
+  const auto zero = ParameterOrigin::Zero();
+  FrameOrigins entry;
+  entry.Store(first, {});
+  entry.Store(first, parameter);
+  entry.Store(second, parameter);
+  entry.Store(third, zero);
+  Check(entry.Load({3, {-32, -28}}) == ParameterOrigin{});
+  Check(entry.Load({4, {-32, -24}}) == parameter);
+
+  auto header = entry;
+  auto backedge = entry;
+  backedge.Store(second, word);
+  backedge.Store(third, ParameterOrigin::Entry(1));
+  Check(header.Merge(backedge));
+  Check(header.Load(first) == parameter && header.Load(second) == word);
+  Check(!header.Load(third).Known() && entry.Load(third).IsZero());
+  Check(entry.Load(second) == parameter && backedge.Load(third).Slot() == 1);
+  Check(!header.Merge(entry) && !header.Merge(backedge));
+
+  FrameOrigins same;
+  same.Store(second, word);
+  same.Store(first, parameter);
+  Check(!header.Merge(same));  // Independently allocated, same facts.
+  auto bypass = same;
+  bypass.Store(first, {});
+  Check(header.Merge(bypass));
+  Check(!header.Load(first).Known() && header.Load(second) == word);
+  Check(!header.Merge(same) && same.Load(first) == parameter);
+  bypass.Forget();
+  Check(header.Merge(bypass) && !header.Merge(entry));
+  Check(!header.Load(second).Known() && same.Load(second) == word);
 }
 
 void CheckArithmetic() {
@@ -150,6 +304,9 @@ void CheckPredicates() {
 
 int main() {
   CheckSets();
+  CheckLowBits();
+  CheckOrigins();
+  CheckFrameOrigins();
   CheckArithmetic();
   CheckPredicates();
 }

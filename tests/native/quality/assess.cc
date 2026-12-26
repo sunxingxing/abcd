@@ -589,20 +589,14 @@ Json Lexical(string_view text, bool helper) {
   return {{"body", body.Report()}, {"wrapper", wrapper.Report()}};
 }
 
-void AssessIntegerUses(Json& report, const Example& example, const Source& source) {
-  const auto& expected = example.integer_uses;
+void ScoreIntegerUses(Json& report, const string& key, const string& precision_key,
+                      std::span<const IntegerUse> expected, std::span<const IntegerUse> observed) {
   Score coverage, published;
   auto entries = Json::array();
-  std::vector<IntegerUse> observed;
   auto record = [&](const IntegerUse& use, bool wanted, bool actual) {
     entries.push_back({{"slot", use.slot}, {"bits", use.bits}, {"signed", use.is_signed},
                        {"expected", wanted}, {"observed", actual}});
   };
-  for (const auto& row : source.integer_parameter_uses) {
-    cli_fixture::Require(row.signed_use || row.unsigned_use, "empty integer use");
-    if (row.signed_use) observed.push_back({row.slot, row.bits, true});
-    if (row.unsigned_use) observed.push_back({row.slot, row.bits, false});
-  }
   for (const auto& use : observed) {
     const bool wanted = std::ranges::find(expected, use) != expected.end();
     published.Observe(wanted && std::ranges::count(observed, use) == 1);
@@ -613,9 +607,21 @@ void AssessIntegerUses(Json& report, const Example& example, const Source& sourc
     coverage.Observe(actual);
     if (!actual) record(use, true, false);
   }
-  report["integer_uses"] = std::move(entries);
-  report["metrics"]["integer_uses"] = coverage.Report();
-  report["metrics"]["published_integer_uses"] = published.Report();
+  report[key] = std::move(entries);
+  report["metrics"][key] = coverage.Report();
+  report["metrics"][precision_key] = published.Report();
+}
+
+void AssessIntegerUses(Json& report, const Example& example, const Source& source,
+                       std::span<const IntegerUse> machine_uses) {
+  std::vector<IntegerUse> observed;
+  for (const auto& row : source.integer_parameter_uses) {
+    cli_fixture::Require(row.signed_use || row.unsigned_use, "empty integer use");
+    if (row.signed_use) observed.push_back({row.slot, row.bits, true});
+    if (row.unsigned_use) observed.push_back({row.slot, row.bits, false});
+  }
+  ScoreIntegerUses(report, "integer_uses", "published_integer_uses", example.integer_uses, observed);
+  ScoreIntegerUses(report, "machine_integer_uses", "machine_published_integer_uses", machine_uses, observed);
 }
 
 void CheckRegisterCounts() {
@@ -646,14 +652,49 @@ void CheckRegisterCounts() {
   check(state.at("body"), 2, 2);
   check(state.at("wrapper"), 0, 0);
 }
+
+void CheckIntegerScoring() {
+  using cli_fixture::Require;
+  Example mixed{"probe", "integer_use", "", {Type::kI64}, Type::kU64};
+  mixed.integer_uses = {{0, 32, true}, {0, 32, false}};
+  Source observed{};
+  observed.integer_parameter_uses = {{0, 32, false, true}, {0, 64, true, false}};
+  Json evidence;
+  AssessIntegerUses(evidence, mixed, observed, mixed.integer_uses);
+  Require(evidence.at("metrics").at("integer_uses") == Score{1, 2}.Report() &&
+          evidence.at("metrics").at("published_integer_uses") == Score{1, 2}.Report() &&
+          evidence.at("integer_uses").size() == 3, "misses and spurious uses must not cancel");
+  Example widened{"probe", "integer_use", "", {Type::kI64, Type::kI64}, Type::kU64};
+  widened.integer_uses = {{0, 64, true}, {1, 64, true}};
+  constexpr IntegerUse unsigned_product[] = {{0, 64, false}, {1, 64, false}};
+  auto score = [&](Score recall, Score precision, Score source_recall, Score source_precision) {
+    Json row;
+    AssessIntegerUses(row, widened, observed, unsigned_product);
+    const auto& metrics = row.at("metrics");
+    Require(metrics.at("machine_integer_uses") == recall.Report() &&
+            metrics.at("machine_published_integer_uses") == precision.Report() &&
+            metrics.at("integer_uses") == source_recall.Report() &&
+            metrics.at("published_integer_uses") == source_precision.Report(), row.dump());
+  };
+  observed.integer_parameter_uses = {{0, 64, false, true}, {1, 64, false, true}};
+  score({2, 2}, {2, 2}, {0, 2}, {0, 2});
+  observed.integer_parameter_uses = {{0, 64, true, false}, {1, 64, true, false}};
+  score({0, 2}, {0, 2}, {2, 2}, {2, 2});
+  observed.integer_parameter_uses = {{0, 64, true, true}, {1, 64, false, true}};
+  score({2, 2}, {2, 3}, {1, 2}, {1, 3});
+  observed.integer_parameter_uses = {{0, 64, false, true}, {0, 64, false, true}};
+  score({1, 2}, {0, 2}, {0, 2}, {0, 2});
+  observed.integer_parameter_uses.clear();
+  score({0, 2}, {0, 0}, {0, 2}, {0, 0});
+}
 }  // namespace
 
 Json Assess(const Example& example, const abcd::artifact::Source& recovered,
-            std::optional<CallTarget> target) {
+            std::optional<CallTarget> target, std::span<const IntegerUse> machine_uses) {
   Json report;
   const auto signature = Interface(recovered);
   AssessSignature(report, example, recovered, signature);
-  AssessIntegerUses(report, example, recovered);
+  AssessIntegerUses(report, example, recovered, machine_uses);
   AssessAccesses(report, example, recovered, signature.addresses);
   AssessLayouts(report, example, recovered);
   AssessStatefulCalls(report, example, recovered, target);
@@ -670,15 +711,7 @@ void CheckScoring() {
   CheckRegisterCounts();
   CheckLayoutScoring();
   CheckStatefulCallScoring();
-  Example mixed{"probe", "integer_use", "", {Type::kI64}, Type::kU64};
-  mixed.integer_uses = {{0, 32, true}, {0, 32, false}};
-  Source observed{};
-  observed.integer_parameter_uses = {{0, 32, false, true}, {0, 64, true, false}};
-  Json evidence;
-  AssessIntegerUses(evidence, mixed, observed);
-  Require(evidence.at("metrics").at("integer_uses") == Score{1, 2}.Report() &&
-          evidence.at("metrics").at("published_integer_uses") == Score{1, 2}.Report() &&
-          evidence.at("integer_uses").size() == 3, "misses and spurious uses must not cancel");
+  CheckIntegerScoring();
   const Example input{"probe", "struct_array", "", {Type::kPointer, Type::kU32},
                       Type::kU64, 0, {{0, 64, 8, 16}}};
   Source result{};

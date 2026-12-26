@@ -57,7 +57,8 @@ struct CallTarget {
   std::size_t offset;
   bool tail;
 };
-// Expected arithmetic use at a source operand. Independent of its declared type.
+// One arithmetic interpretation, independent of the parameter declaration.
+// Source and linked-instruction expectations are collected separately.
 struct IntegerUse {
   unsigned slot, bits;
   bool is_signed;
@@ -108,6 +109,7 @@ std::vector<Execution> Host(std::span<const Trial> trials, std::span<const Trans
 
 // Pure assessment of a single function. Missing proof must remain visible.
 Json Assess(const Example& example, const abcd::artifact::Source& recovered,
-            std::optional<CallTarget> target = std::nullopt);
+            std::optional<CallTarget> target = std::nullopt,
+            std::span<const IntegerUse> machine_uses = {});
 void CheckScoring();
 }  // namespace quality
