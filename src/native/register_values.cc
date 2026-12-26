@@ -1798,10 +1798,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   Seal<true>(read);
   // Trace only value dependencies of observable roots. An unobserved cycle
   // cannot constrain local names.
+  enum class Storage : std::uint8_t { kLocal, kState, kMirrored };
   struct Value {
     Id first = absent, count = 0, name = 0;
     Demand demand = Demand::kDead;
-    bool pinned = false, queued = false, connected = false;
+    Storage storage = Storage::kLocal;
+    bool queued = false, connected = false;
   };
   std::pmr::vector<Value> info(count, &memory_);
   // Syntactic uses still need bindings when their bit demand cancels.
@@ -1895,8 +1897,37 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     return plan[site].DefinitionBits(flow_.graph[site].operation->bits);
   };
   auto web = [&](Id id) -> Value& { return info[webs.Root(id)]; };
-  web(unknown).pinned = web(zero).pinned = true;
-  for (const auto& observation : exposed) web(observation.value).pinned = true;
+  for (const auto& observation : exposed) web(observation.value).storage = Storage::kState;
+  if (computation) {
+    for (auto regs = candidates; regs; regs &= regs - 1) {
+      const auto reg = std::countr_zero(regs);
+      if (!entry[reg] || info[entry[reg]].demand == Demand::kDead) continue;
+      const auto bit = std::uint32_t{1} << reg;
+      referenced |= bit;
+      precision.Observe(reg, needed[entry[reg]]);
+      if (needed[entry[reg]]) inputs |= bit;
+      if (needed[entry[reg]] > UINT32_MAX) wide |= bit;
+    }
+    // A non-ABI input prevents a helper, not local naming. For a register-only
+    // leaf mirror consumed output webs at the original writes. Phi edges alone
+    // do not justify a second name, and dead operations have no consumers.
+    if (tails.empty() && (inputs & ~convention.inputs)) {
+      auto consume = [&](Id id) {
+        if (id <= zero) return;
+        auto& group = web(id);
+        if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
+      };
+      for (const auto& binding : plan) {
+        if (binding.destination && info[binding.destination].demand == Demand::kDead) continue;
+        consume(binding.left);
+        consume(binding.right);
+        consume(binding.accumulator);
+      }
+    }
+  }
+  // An entry or bypass edge has no local initializer. Keep its whole web
+  // architectural even if a loop or another predecessor writes the register.
+  web(unknown).storage = web(zero).storage = Storage::kState;
   bool changed = false;
   std::uint32_t outputs = 0, wide_outputs = 0, entry_constants = 0;
   bool in_entry = computation && first_[0] == absent;
@@ -1914,7 +1945,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       continue;
     }
     auto& group = web(binding.destination);
-    if (group.pinned) {
+    if (group.storage == Storage::kState) {
       if (computation) {
         const auto& op = *flow_.graph[i].operation;
         const auto bit = std::uint32_t{1} << op.dst;
@@ -1929,19 +1960,20 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       continue;
     }
+    binding.write_state = group.storage == Storage::kMirrored;
     if (!group.name || definition_bits(group.name - 1) < definition_bits(i))
       group.name = static_cast<Id>(i + 1);
   }
   auto resolve = [&](Id id) -> Id {
     const auto& group = web(id);
-    return group.pinned ? 0 : group.name;
+    return group.storage == Storage::kState ? 0 : group.name;
   };
   // Output references require full-width lvalues, even when every scalar
   // definition reaching the same Phi is narrow. Name each live web once.
   for (auto result : results) {
     if (info[result.definition].demand == Demand::kDead) continue;
     auto& group = web(result.definition);
-    if (group.pinned) continue;
+    if (group.storage == Storage::kState) continue;
     if (group.name <= plan.size()) {
       if (plan.size() >= absent - projection.output_names - 1)
         throw std::length_error("register name overflow");
@@ -1963,17 +1995,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     changed |= binding.destination != 0;
   }
   if (computation) {
-    // Unpinned definitions already have SSA names. Pinned definitions
-    // share mutable storage with their entry value and final observation.
-    for (auto regs = candidates; regs; regs &= regs - 1) {
-      const auto reg = std::countr_zero(regs);
-      if (!entry[reg] || info[entry[reg]].demand == Demand::kDead) continue;
-      const auto bit = std::uint32_t{1} << reg;
-      referenced |= bit;
-      precision.Observe(reg, needed[entry[reg]]);
-      if (needed[entry[reg]]) inputs |= bit;
-      if (needed[entry[reg]] > UINT32_MAX) wide |= bit;
-    }
     const auto result = std::uint32_t{1} << convention.result;
     std::uint32_t tail_outputs = 0;
     for (const auto& call : tails) {
