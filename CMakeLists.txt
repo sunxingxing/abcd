@@ -815,18 +815,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/for_of_scopes_test.py)
     add_test(NAME isa_inherited_modules_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/inherited_modules_test.py)
-    add_test(NAME isa_control_shapes_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/control_shapes_test.py)
-    add_test(NAME isa_for_of_user_try_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/for_of_user_try_test.py)
-    add_test(NAME isa_async_arguments_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/async_arguments_test.py)
-    add_test(NAME isa_for_in_rhs_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/for_in_rhs_test.py)
-    add_test(NAME isa_captured_loop_bindings_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/captured_loop_bindings_test.py)
-    add_test(NAME isa_deferred_stores_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/deferred_stores_test.py)
     add_test(NAME isa_object_methods_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_methods_test.py)
     add_test(NAME isa_instance_fields_source_test COMMAND ${Python3_EXECUTABLE}
@@ -855,7 +843,9 @@ if(BUILD_TESTING)
                              selection_arguments await_continuation optimized_for_of
                              phased_selections promise_copy async_promise_copies
                              statement_decision_copies captured_static_classes concurrent_result
-                             derived operators async_generators wide_ops derived_control local_classes)
+                             derived operators async_generators wide_ops derived_control local_classes
+                             async_arguments for_in_rhs deferred_stores captured_loop_bindings
+                             control_shapes for_of_user_try)
         set(target "isa_${suite}_source_test")
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)
