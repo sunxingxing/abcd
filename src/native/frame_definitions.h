@@ -19,6 +19,8 @@ class FrameDefinitions {
   struct Write {
     Offset end;
     std::uint32_t definition;
+    // Two stores of the same register value are different effects.
+    std::uint32_t site = UINT32_MAX;
   };
 
  public:
@@ -33,7 +35,7 @@ class FrameDefinitions {
     blocked_ = true;
   }
 
-  void Store(ir::MemoryRange range, std::uint32_t definition) {
+  void Store(ir::MemoryRange range, std::uint32_t definition, std::uint32_t site = UINT32_MAX) {
     if (range.begin >= range.end) {
       Barrier();
       return;
@@ -50,7 +52,7 @@ class FrameDefinitions {
         else prior->second = {range.begin, 0};
       }
     }
-    const Write current{range.end, definition};
+    const Write current{range.end, definition, definition ? site : UINT32_MAX};
     if (next != writes_.end() && next->first == range.begin) {
       covered_end = next->second.end;
       next->second = current;
@@ -68,12 +70,16 @@ class FrameDefinitions {
 
   // nullopt is transparent, zero blocks the search, and only an exact
   // nonzero definition can supply the reload's normal-edge dependency.
-  std::optional<std::uint32_t> Lookup(ir::MemoryRange range) const {
+  std::optional<std::uint32_t> Lookup(ir::MemoryRange range, std::uint32_t* site = nullptr) const {
+    if (site) *site = UINT32_MAX;
     if (range.begin >= range.end) return 0;
     const auto limit = writes_.lower_bound(range.end);
     if (limit != writes_.begin()) {
       const auto& [begin, write] = *std::prev(limit);
-      if (begin == range.begin && write.end == range.end) return write.definition;
+      if (begin == range.begin && write.end == range.end) {
+        if (site) *site = write.site;
+        return write.definition;
+      }
       if (write.end > range.begin) return 0;
     }
     if (blocked_) return 0;

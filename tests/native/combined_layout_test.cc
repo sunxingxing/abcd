@@ -59,6 +59,23 @@ std::vector<Example> Examples() {
     }
     return test;
   };
+  // Unlike the raw pointer spills above, both arms store an already
+  // derived address. The join has one physical load, not a register Phi.
+  auto member_join = [&](const string& name, const string& other, bool proven) {
+    Example test{name, "stp x29,x30,[sp,#-48]!\nldr w8,[x0]\ncbz x2,1f\n"
+                       "add x9,x0,#8\nstr x9,[sp,#32]\nb 2f\n1: " + other +
+                       "\n2: ldr x3,[sp,#32]\nbl wide\nldp x29,x30,[sp],#48\nret",
+                 {{0, 32, true, false}}, {}, {}, 0};
+    test.check_reload = true;
+    if (proven) {
+      test.members = pair;
+      test.local = {word};
+      test.targets = {"wide"};
+      test.arguments = 1;
+      test.argument = artifact::AddressArgument{36, 3, 0, 8, {}, true, false, false};
+    }
+    return test;
+  };
   // A possibly external store invalidates saved-register proofs. Use a
   // balanced tail transfer so no saved link needs to survive the store.
   Example unknown_store{"unknown_store",
@@ -166,6 +183,11 @@ std::vector<Example> Examples() {
                                    "add x10,sp,#24\nb 2f\n1: add x10,sp,#16\n"
                                    "2: ldr x3,[x10,#8]", 0),
 
+      member_join("member_same", "add x10,x0,#8\nstr x10,[sp,#32]", true),
+      member_join("member_origin", "add x10,x4,#8\nstr x10,[sp,#32]", false),
+      member_join("member_narrow", "add x10,x0,#8\nstr w10,[sp,#32]", false),
+      member_join("member_slot", "add x10,x0,#8\nstr x10,[sp,#24]", false),
+
       // An unwritten backedge and a reload stored back to its own slot
       // both require closing a cycle, not accepting the first predecessor.
       frame("slot_loop", "add x10,sp,#24\nstr x0,[x10,#8]\n1: sub x2,x2,#1\n"
@@ -236,6 +258,41 @@ void CheckPostIndex(const Example& test, const artifact::Source& source, const S
           test.symbol + ": writeback must follow the load and feed the call\n" + source.text);
 }
 
+void CheckMemberJoin(const Example& test, const artifact::Source& source, const Slots& slots,
+                     bool big) {
+  string text = source.text;
+  std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
+  if (!test.argument) {
+    Require(text.find("member_8_address") == string::npos,
+            test.symbol + ": named an unproved branch or reload\n" + source.text);
+    return;
+  }
+  const string load = big ? "s.load_be<64>" : "s.load_le<64>";
+  const string store = big ? "s.store_be<64>" : "s.store_le<64>";
+  const auto& frame = source.frame_slots;
+  Require(frame.size() == 1 && frame.front().offset == -16 && frame.front().bits == 64 &&
+              frame.front().loads == 1 && frame.front().stores == 2,
+          "joined pointer lost its physical slot");
+  const auto reload = text.find("constu64member_8_address9=" + load + "(stack_16_address,");
+  Require(reload != string::npos && text.find(load) == text.rfind(load),
+          "expected a single physical member reload\n" + source.text);
+  // Either arm may come first in the structured layout.
+  auto arm = [&](const string& name, const string& reg) {
+    const auto definition = text.find("constu64" + name + "=address0+8ull;");
+    const auto publish = text.find(reg + "=" + name + ";");
+    const auto save = text.find(store + "(stack_16_address," + name + ",");
+    Require(definition < publish && publish < save && save < reload,
+            "missing reaching store of " + name + "\n" + source.text);
+  };
+  arm("member_8_address4", "s.x9");
+  arm("member_8_address7", "s.x10");
+  const auto publish = text.find("s.x3=member_8_address9;");
+  const auto link = text.find("s.x30=", reload);
+  const auto call = text.find("read_" + std::to_string(slots.at("wide")) + "(s,member_8_address9)");
+  Require(reload < publish && publish < link && link < call && call != string::npos,
+          "call bypassed the joined reload or link publication\n" + source.text);
+}
+
 void Check(const Example& test, const artifact::Source& source, const Slots& slots, bool big) {
   const auto& name = test.symbol;
   const bool forwarded = name == "outer" || name == "relay";
@@ -244,6 +301,7 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
   if (test.argument)
     Require(source.address_arguments.at(0) == *test.argument, name + ": wrong argument expression");
   if (name.starts_with("post_")) CheckPostIndex(test, source, slots, big);
+  if (name.starts_with("member_")) CheckMemberJoin(test, source, slots, big);
   if (test.check_reload) {
     const auto load = source.text.find(big ? "s.load_be<64>" : "s.load_le<64>");
     const auto call = source.text.find("read_" + std::to_string(slots.at("wide")) + "(s,");

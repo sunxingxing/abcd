@@ -769,6 +769,13 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
   const auto& plan = function.layout;
   if (name && name <= plan.scalars.bindings.size()) {
     const auto& binding = plan.scalars.bindings[name - 1];
+    if (binding.carried_address) {
+      const auto& names = plan.carried_addresses;
+      const auto it = std::ranges::lower_bound(names, name, {}, &native::CarriedAddress::definition);
+      if (it != names.end() && it->definition == name)
+        return it->displacement ? MemberName(it->displacement, name)
+                                : "element" + to_string(name) + "_address";
+    }
     if (binding.member_address)
       return MemberName(function.graph[name - 1].operation->value, name);
     if (binding.element_address) return "element" + to_string(name) + "_address";

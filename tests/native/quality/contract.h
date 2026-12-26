@@ -141,9 +141,14 @@ std::vector<Execution> Host(std::span<const Trial> trials, std::span<const Trans
                             const std::filesystem::path& state);
 
 // Pure assessment of a single function. Missing proof must remain visible.
+struct JoinedSlot {
+  std::int64_t offset;  // Relative to the entry SP, from linked instructions.
+  bool stack_base;
+};
 Json Assess(const Example& example, const abcd::artifact::Source& recovered,
             std::optional<CallTarget> target = std::nullopt,
             std::span<const IntegerUse> machine_uses = {},
-            std::span<const IntegerUse> forwarded_machine_uses = {});
+            std::span<const IntegerUse> forwarded_machine_uses = {},
+            std::optional<JoinedSlot> joined_slot = std::nullopt);
 void CheckScoring();
 }  // namespace quality

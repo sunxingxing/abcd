@@ -84,9 +84,19 @@ void CheckJoinEvidence() {
   // STUR/LDUR X0,[X29,#-8] followed by a direct call.
   const auto to_call = Encode({0xd10083ffu, 0x910043fdu, 0x34000061u, 0xf81f83a0u, 0x14000002u, 0xf81f83a0u,
                                0xf85f83a0u, 0x94000008u});
-  Require(InspectAddressJoin(to_call, 28).at("kind") == "cross_block" &&
+  const auto frame = InspectAddressJoin(to_call, 28);
+  Require(frame.at("kind") == "cross_block" && frame.at("entry_offset") == -24 &&
           InspectAddressJoin(std::string_view(to_call).substr(8), 20).at("kind") == "unknown",
           "frame-relative join requires a real frame base");
+  auto copied = [&](std::uint32_t move) {
+    return InspectAddressJoin(Encode({0xd10043ffu, 0x34000061u, save, 0x14000002u,
+                                      save, reload, move, 0x94000008u}), 28);
+  };
+  const auto full = copied(0xaa0803e0u);  // MOV X0,X8
+  Require(full.at("kind") == "cross_block" && full.at("entry_offset") == -8 &&
+          copied(0x2a0803e0u).at("kind") == "unknown" &&  // MOV W0,W8
+          copied(0xaa0903e0u).at("kind") == "unknown",    // MOV X0,X9
+          "a joined address copy must retain all bits of the reload");
 }
 
 void CheckProductEvidence() {
@@ -422,6 +432,14 @@ void AssessJoinRow(Json& row, const Example& example, bool recovered,
   row["layout_status"] = recovered ? (proven ? "matched" : "incomplete") : row.at("status").get<string>();
   const auto& kind = row.at("join_evidence").at("kind");
   Count(metrics, "cross_block_proofs", proven && kind == "cross_block", kind == "cross_block");
+  if (example.join == AddressJoin::kForwarded) {
+    // Disjoint denominators. A straight-line expression is never evidence
+    // that the argument consumed the actual load at a physical join.
+    const auto check = kind == "cross_block" ? "join_address_arguments" : "join_named_arguments";
+    const bool known = kind == "cross_block" || kind == "branchless";
+    Count(metrics, "join_argument_bindings",
+          known && proven && metrics.contains(check) && metrics.at(check).at("matched") == 1, 1);
+  }
   if (!proven || kind == "unknown" || pairs != 4 || row.at("status") != "matched")
     std::cerr << row.at("language") << " " << row.at("optimization") << " " << example.symbol
               << " execution=" << row.at("status") << " layout=" << row.at("layout_status")
@@ -538,6 +556,16 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     auto& metrics = row["metrics"];
     Count(metrics, "symbol_present", present, 1);
     Count(metrics, "recovered", recovered, present);
+    std::optional<JoinedSlot> joined_slot;
+    if (example.join == AddressJoin::kForwarded && row.at("join_evidence").at("kind") == "cross_block") {
+      const auto& evidence = row.at("join_evidence");
+      joined_slot = JoinedSlot{evidence.at("entry_offset").get<std::int64_t>(), evidence.at("base") == 31};
+      // The linked call determines the denominator, even on refusal or a
+      // missing publication. Reference arguments cannot earn value credit.
+      Count(metrics, "join_address_stores", 0, 2);
+      Count(metrics, "join_address_reloads", 0, 1);
+      Count(metrics, "join_address_arguments", 0, 1);
+    }
     // Establish the denominator before inspecting recovery success or output.
     if (!recovered) {
       const string key = example.product_call ? "forwarded_high_product_results" : "high_product_results";
@@ -618,7 +646,10 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
         const auto found = units.find(symbol_name);
         if (found != units.end()) target = DirectTarget(unit->second, found->second);
       }
-      auto assessment = Assess(example, source, target, machine_uses, forwarded);
+      auto assessment = Assess(example, source, target, machine_uses, forwarded, joined_slot);
+      if (joined_slot && !assessment.at("joined_address").at("consumed").get<bool>())
+        std::cerr << language << " " << level << " " << symbol << " "
+                  << assessment.at("joined_address").dump() << '\n';
       const bool calls_match = assessment.at("lexical").at("body").at("effect_calls") ==
                                source.stateful_calls.size();
       if (example.Joined())
@@ -739,13 +770,17 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 12;
+  report["schema"] = 13;
   report["address_join_contract"] = {
       {"schema11", "Previous 270 rows with their original acceptance criteria."},
       {"join_execution", "All eight executions match for each of the 30 additional callers."},
       {"join_trial_pairs", "Only the selector changes. Guest returns agree for equal origins and differ otherwise."},
       {"join_layouts", "Exact local fields or a linked address step with the correct indexed subobject."},
-      {"join_named_arguments", "Diagnostic only. Joined addresses need not have one immutable definition."},
+      {"join_named_arguments", "Legacy straight-line expression check, retained across all forwarding cases."},
+      {"join_argument_bindings", "Each call uses a verified local address or a verified joined reload, per linked shape."},
+      {"join_address_stores", "Each verified forwarding diamond computes and stores two named addresses."},
+      {"join_address_reloads", "One immutable named full-width reload of the same physical slot after both arms."},
+      {"join_address_arguments", "The linked value parameter consumes that reload or a full-width named copy."},
       {"join_call_rendering", "Rendered effect calls agree with the published call count."},
       {"join_conflict_rejected", "No unique argument, forwarded layout or step for a memory-selected pointer."},
       {"cross_block_proofs", "Correct decisions on verified two-store joins only."},
@@ -886,6 +921,7 @@ int Main(int argc, char** argv) {
   require_joins("join_conflict_rejected", 10);
   require_joins("address_steps", 10);
   require_joins("published_address_steps", 10);
+  require_joins("join_argument_bindings", 10);
   // No assumption about which optimization preserved the branch. Every
   // source and language must still exercise the physical reload at least once.
   for (const auto* language : {"c17", "c++20"}) {
@@ -897,6 +933,14 @@ int Main(int argc, char** argv) {
       Require(group.at("rows") == 5 && blocks > 0 && blocks + shapes.value("branchless", 0) == 5 &&
               proofs.at("total") == blocks && proofs.at("matched") == blocks,
               string(language) + " " + kind + " missing verified cross-block evidence: " + shapes.dump());
+      if (std::string_view(kind) == "forwarded") {
+        for (const auto* key : {"join_address_stores", "join_address_reloads", "join_address_arguments"}) {
+          const auto& score = group.at("metrics").at(key);
+          const auto expected = std::string_view(key) == "join_address_stores" ? 2 * blocks : blocks;
+          Require(score.at("matched") == expected && score.at("total") == expected,
+                  string(language) + " missing " + key + ", inspect joined_address");
+        }
+      }
     }
   }
   for (const auto& row : report.at("functions")) {

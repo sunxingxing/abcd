@@ -70,6 +70,10 @@ struct RegisterFacts {
     artifact::AddressIndex index;
   };
   std::vector<ArgumentExpression> derived_arguments;
+  // Immutable projection of the reaching writes for derived pointers.
+  // Never borrow the solver arena across recovery or a call-index entry.
+  struct FrameSources;
+  std::shared_ptr<const FrameSources> frame_sources;
   std::optional<std::uint64_t> At(std::size_t instruction,
                                   Purpose purpose, unsigned argument = 0) const;
 };

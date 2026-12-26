@@ -3,6 +3,7 @@
 
 #include "address_expression.h"
 #include "contract.h"
+#include "joined_address.h"
 #include "cli_fixture.h"
 
 #include <algorithm>
@@ -589,7 +590,7 @@ void AssessCombinedField(Json& report, const Access& local, const Source& source
 }
 
 void AssessAddressSteps(Json& report, const Example& example, const Source& source,
-                        std::optional<CallTarget> target) {
+                        std::optional<CallTarget> target, std::optional<JoinedSlot> joined_slot) {
   const auto& steps = source.address_steps;
   const auto* wanted = example.read_argument ? &*example.read_argument : nullptr;
   const auto* callee = target ? target->callee : nullptr;
@@ -650,6 +651,27 @@ void AssessAddressSteps(Json& report, const Example& example, const Source& sour
     // A real reload need not have a single immutable member definition.
     // Keep spelling diagnostic only, independent of the linked step.
     metrics["join_named_arguments"] = Score{consumed, 1}.Report();
+    if (joined_slot) {
+      JoinedAddress joined;
+      if (!match || helper.empty()) {
+        joined.failure = "unverified_address_step";
+      } else if (!callee->load_result &&
+                 (source.stateful_calls.size() != 1 ||
+                  source.stateful_calls.front().target != target->index ||
+                  source.stateful_calls.front().offset != target->offset ||
+                  wanted->slot >= 32 ||
+                  (source.stateful_calls.front().references & (1u << wanted->slot)) ||
+                  !(source.stateful_calls.front().signature.inputs & (1u << wanted->slot)) ||
+                  source.stateful_calls.front().signature.ParameterBits(wanted->slot) != 64)) {
+        joined.failure = "unverified_value_parameter";
+      } else {
+        joined.Inspect(tokens, *wanted, helper, *joined_slot, source.frame_slots);
+      }
+      report["joined_address"] = joined.Report();
+      metrics["join_address_stores"] = Score{joined.stores, 2}.Report();
+      metrics["join_address_reloads"] = Score{joined.loaded, 1}.Report();
+      metrics["join_address_arguments"] = Score{joined.consumed, 1}.Report();
+    }
   }
   report["address_expression"] = {
       {"helper", helper}, {"calls", expression.calls}, {"base", expression.base}, {"index", expression.index},
@@ -1045,6 +1067,96 @@ void CheckJoinScoring() {
   source.address_arguments.front().index.sign = true;
   cli_fixture::Require(Assess(caller, source, target).at("metrics").at("join_layouts") ==
                        Score{0, 1}.Report(), "wrong extension credited at a stack join");
+
+  source.address_arguments.front().index = index;
+  source.frame_slots = {{-24, 64, 2, 1}, {-28, 32, 2, 1}, {-40, 64, 1, 2}};
+  source.stateful_calls.push_back({16, 2, {1, 1, 0, 64}, 0, false, false});
+  const string prefix =
+      "u64 f(RegisterState& s, const u64 address0, const u32 index1, const u32 input2) {"
+      "const auto stack_24_address = s.sp - 24ull;"
+      "const auto stack_28_address = s.sp - 28ull;"
+      "const auto stack_40_address = s.sp - 40ull;"
+      "s.store_le<64>(stack_24_address,address0,false,true);"
+      "s.store_le<32>(stack_28_address,u32(index1),true,false);"
+      "if (input2) {";
+  auto arm = [](const string& id) {
+    return "const u64 stack_24_value" + id + " = s.load_le<64>(stack_24_address,false,true);"
+           "const u32 stack_28_value" + id + " = u32(s.load_le<32>(stack_28_address,true,false));"
+           "const u64 element" + id + "_address = abcd::native::AddressArray<32>{stack_24_value" +
+           id + "}[u64(stack_28_value" + id + ")];"
+           "const u64 member_8_address" + id + " = element" + id + "_address + 8ull;"
+           "s.store_le<64>(stack_40_address,member_8_address" + id + ",true,false);";
+  };
+  const string arms = prefix + arm("7") + "} else {" + arm("15") + "}";
+  const string reload = "const u64 member_8_address21 = s.load_le<64>(stack_40_address,true,false);";
+  const string invoke = "{u64 effect_2(RegisterState&,u64);s.x30 = 64ull;"
+                        "s.x0 = effect_2(s, member_8_address21);} return s.x0;}";
+  const string valid = arms + reload + invoke;
+  auto inspect = [&](const string& body, bool accepted) {
+    source.text = body;
+    const auto report = Assess(caller, source, target, {}, {}, JoinedSlot{-40, true});
+    const auto& scores = report.at("metrics");
+    cli_fixture::Require(scores.at("join_address_arguments") == Score{accepted, 1}.Report() &&
+        (!accepted || (scores.at("join_address_stores") == Score{2, 2}.Report() &&
+                       scores.at("join_address_reloads") == Score{1, 1}.Report())), report.dump());
+  };
+  inspect(valid, true);
+  inspect(arms + reload + "const u64 member_8_address22 = member_8_address21;"
+          "return effect_2(s,member_8_address22);}", true);
+  inspect(arms + "{" + reload + "}" + invoke, false);
+  inspect(arms + reload + "{const u64 member_8_address21 = address0;" + invoke + "}", false);
+  inspect(arms + reload + "return effect_2(s,member_8_address7);}", false);
+  inspect(arms + "const u64 member_8_address21 = address0 + 8ull;" + invoke, false);
+  inspect(arms + reload + "return effect_2(s,address0 + 8ull);}", false);
+  inspect(arms + reload + "s.store_le<32>(stack_40_address,0u,true,false);" + invoke, false);
+  inspect(arms + "s.store_le<64>(stack_40_address,address0,true,false);" + reload + invoke, false);
+  inspect(arms + reload + "const u64 member_8_address22 = s.load_le<64>(stack_40_address,true,false);" +
+          invoke, false);
+  inspect(arms + reload + "const u64 member_8_address22 = u32(member_8_address21);"
+          "return effect_2(s,member_8_address22);}", false);
+  auto change = [&](string_view from, string_view to) {
+    string body = valid;
+    body.replace(body.find(from), from.size(), to);
+    inspect(body, false);
+  };
+  change("stack_40_address,member_8_address15", "stack_40_address,member_8_address7");
+  change("stack_40_address,member_8_address7", "stack_24_address,member_8_address7");
+  change("element15_address + 8ull", "element15_address + 16ull");
+  change("AddressArray<32>", "AddressArray<16>");
+  change("{stack_24_value7}", "{address0}");
+  change("s.sp - 40ull", "s.sp - 32ull");
+  change("load_le<64>(stack_40_address", "load_le<32>(stack_40_address");
+  change("load_le<64>(stack_40_address", "load_le<64>(stack_24_address");
+  change("s.x0 = effect_2", "s.x0 = effect_3");
+  auto copied = valid;
+  const auto point = copied.find("s.store_le<64>(stack_40_address,member_8_address7");
+  copied.replace(point, string_view("s.store_le<64>(stack_40_address,member_8_address7").size(),
+                 "const u64 member_8_address8 = member_8_address7;"
+                 "s.store_le<64>(stack_40_address,member_8_address8");
+  inspect(copied, true);
+  source.frame_slots.push_back({-36, 32, 1, 1});
+  inspect(valid, false);
+  source.frame_slots.pop_back();
+  source.stateful_calls.front().references = 1;
+  inspect(valid, false);
+  source.stateful_calls.front().references = 0;
+
+  // Forwarding an entire element has no local member displacement.
+  caller.read_argument->displacement = 0;
+  source.address_arguments.front().displacement = 0;
+  source.parameter_layouts.front().displacement = 8;
+  auto element_arm = [](const string& id) {
+    return "const u64 element" + id + "_address = array0[index1];"
+           "s.store_le<64>(stack_40_address,element" + id + "_address,true,false);";
+  };
+  const string elements =
+      "u64 f(RegisterState& s, const u64 address0, const u32 index1, const u32 input2) {"
+      "const auto stack_40_address = s.sp - 40ull;"
+      "const abcd::native::AddressArray<32> array0{address0};"
+      "if (input2) {" + element_arm("5") + "} else {" + element_arm("8") + "}"
+      "const u64 element10_address = s.load_le<64>(stack_40_address,true,false);";
+  inspect(elements + "return effect_2(s,element10_address);}", true);
+  inspect(elements + "return effect_2(s,element5_address);}", false);
 }
 
 void CheckRegisterCounts() {
@@ -1181,7 +1293,7 @@ void CheckForwardedScoring() {
 
 Json Assess(const Example& example, const abcd::artifact::Source& recovered,
             std::optional<CallTarget> target, std::span<const IntegerUse> machine_uses,
-            std::span<const IntegerUse> forwarded_machine_uses) {
+            std::span<const IntegerUse> forwarded_machine_uses, std::optional<JoinedSlot> joined_slot) {
   Json report;
   const auto signature = Interface(recovered);
   AssessSignature(report, example, recovered, signature);
@@ -1190,7 +1302,7 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
   AssessAccesses(report, example, recovered, example.Combined() || example.Joined()
       ? recovered.addresses : signature.addresses);
   AssessLayouts(report, example, recovered);
-  AssessAddressSteps(report, example, recovered, target);
+  AssessAddressSteps(report, example, recovered, target, joined_slot);
   if (example.Joined()) AssessJoin(report, example, recovered);
   AssessStatefulCalls(report, example, recovered, target);
   report["source_locals"] = example.source_locals;

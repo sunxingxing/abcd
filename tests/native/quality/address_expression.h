@@ -37,7 +37,7 @@ struct AddressExpression {
   }
 
   void Inspect(Tokens tokens, const ReadArgument& expected, const string& helper,
-               const Access* local = nullptr) {
+               const Access* local = nullptr, bool joined_arm = false) {
     const auto offset = std::to_string(expected.displacement);
     const auto slot = std::to_string(expected.base);
     base = "address" + slot;
@@ -109,7 +109,7 @@ struct AddressExpression {
         saved.erase(address);
         // Mixed callers can spill the locally read data as well. It is
         // never an address operand, even if it occupies a full word.
-        if (local) saved[address].clear();
+        if (local || joined_arm) saved[address].clear();
         for (const auto* value : {&base, &index}) {
           const string width = value == &base ? "64" : "32";
           const auto prefix = "s.store_le<" + width + ">(" + address + ",";
@@ -133,7 +133,7 @@ struct AddressExpression {
           auto loads = [&](const string& value) {
             return value == load + ",true,false)" || value == load + ",false,true)";
           };
-          if (local && prior != saved.end() && prior->second.empty()) continue;
+          if ((local || joined_arm) && prior != saved.end() && prior->second.empty()) continue;
           if (prior != saved.end() && wide && prior->second == (local ? entry_base : base) && loads(rhs))
             base = name;
           else if (prior != saved.end() && statement[1] == "u32" &&
@@ -148,6 +148,10 @@ struct AddressExpression {
                    (rhs == index || rhs == "u32(" + index + ")")) {
           index = name;
         } else if (Numbered(name, "element", "_address") || (local && name == entry_element)) {
+          if (joined_arm && wide && !element.empty() && rhs == element) {
+            element = name;
+            continue;
+          }
           const auto subscript = [&](const string& operand) {
             const auto brackets = "[" + operand + "]";
             return (array_base == base && rhs == array + brackets) ||
@@ -165,6 +169,11 @@ struct AddressExpression {
               element = name;
           }
         } else if (name.starts_with("member_")) {
+          if (joined_arm && wide && !member.empty() && rhs == member &&
+              Numbered(name, "member_" + offset + "_address")) {
+            member = name;
+            continue;
+          }
           ++members;
           // An immutable copy of the entry word preserves its identity.
           // A reload must remain a real operand even when it has equal bits.

@@ -30,7 +30,11 @@ void Check(bool value, std::source_location where = std::source_location::curren
 void CheckOverwrite(std::pmr::memory_resource& resource) {
   FrameDefinitions block(resource);
   Check(!block.Lookup({-16, -8}));
-  block.Store({-16, -8}, 1);
+  std::uint32_t writer = 0;
+  block.Store({-16, -8}, 1, 0);
+  Check(block.Lookup({-16, -8}, &writer) == 1 && writer == 0);
+  block.Store({-16, -8}, 1, 12);
+  Check(block.Lookup({-16, -8}, &writer) == 1 && writer == 12);
   block.Store({-8, 0}, 1);
   Check(block.Lookup({-16, -8}) == 1);
   Check(block.Lookup({-16, 0}) == 0);  // Equal IDs cannot join adjacent stores.
@@ -38,7 +42,8 @@ void CheckOverwrite(std::pmr::memory_resource& resource) {
   Check(!block.Lookup({0, 4}));
   block.Store({-16, -12}, 2);
   Check(block.Lookup({-16, -12}) == 2);
-  Check(block.Lookup({-12, -8}) == 0);
+  Check(block.Lookup({-12, -8}, &writer) == 0 && writer == UINT32_MAX);
+  Check(!block.Lookup({-24, -16}, &writer) && writer == UINT32_MAX);
   Check(block.Lookup({-8, 0}) == 1);
   block.Store({-14, -2}, 0);
   Check(block.Lookup({-16, -14}) == 0);

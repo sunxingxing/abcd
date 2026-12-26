@@ -77,18 +77,33 @@ inline Json InspectAddressJoin(std::string_view code, std::optional<std::size_t>
   const auto load = Word(code, reload);
   const auto location = slot(load, true);
   if (!location || (load & 31u) == 31) return unknown("unsupported_reload");
-  if (location->base == 29) {
-    // Do not assume an incoming X29 denotes a local frame. Require an
-    // explicit ADD X29,SP,#imm dominating this branch in the prefix.
-    bool frame = false;
-    for (auto pc : left) {
-      if (pc >= *guard) break;
-      const auto word = Word(code, pc);
-      if ((word & 0xffc003ffu) == 0x910003fdu) frame = true;
-      else if ((word & 31u) == 29) frame = false;
+  // Normalize the caller's frame independently of the backend slot names.
+  // Only a fixed allocation and an explicit frame pointer are supported.
+  std::int64_t sp = 0;
+  std::optional<std::int64_t> frame;
+  for (auto pc : left) {
+    if (pc >= *guard) break;
+    const auto word = Word(code, pc);
+    const auto immediate = (word >> 10) & 4095u;
+    if ((word & 0xffc003ffu) == 0xd10003ffu) {  // SUB SP,SP,#imm
+      sp -= immediate;
+    } else if ((word & 0xffc003e0u) == 0xa98003e0u) {  // STP pre-index
+      sp += 8 * (int(((word >> 15) & 127u) ^ 64u) - 64);
+    } else if ((word & 0xffc003ffu) == 0x910003fdu) {
+      frame = sp + immediate;
+    } else if ((word & 0xffc003e0u) == 0xa90003e0u ||
+               (word & 0xbfc00000u) == 0xb9000000u ||
+               (word & 0xbfe00c00u) == 0xb8000000u) {
+      continue;  // Plain stores do not change either base.
+    } else if ((word & 31u) == 29) {
+      frame.reset();
+    } else if ((word & 0x1f00001fu) == 0x1100001fu && !(word & (1u << 29))) {
+      return unknown("unsupported_stack_adjustment");
     }
-    if (!frame) return unknown("unverified_frame");
   }
+  if (location->base == 29 && !frame) return unknown("unverified_frame");
+  const auto entry_offset = (location->base == 29 ? *frame : sp) + location->offset;
+  if (entry_offset < sp || entry_offset > -8) return unknown("outside_frame");
   auto definition = [&](const Path& path) -> std::optional<std::size_t> {
     std::optional<std::size_t> stored;
     for (auto pc : path) {
@@ -114,14 +129,26 @@ inline Json InspectAddressJoin(std::string_view code, std::optional<std::size_t>
   };
   const auto a = definition(left), b = definition(right);
   if (!a || !b || a == b) return unknown("unverified_arm_stores");
-  const auto use = left[left.size() - common + 1];
+  auto next = left.size() - common + 1;
+  auto reg = load & 31u;
+  // A full-width register move can retain a distinct declaration in the
+  // translation. Never follow a W copy or an arithmetic reconstruction.
+  while (call && left[next] != *call) {
+    const auto copy = Word(code, left[next]);
+    if ((copy & 0xffe0ffe0u) != 0xaa0003e0u || ((copy >> 16) & 31u) != reg ||
+        (copy & 31u) == 31) return unknown("unsupported_reload_copy");
+    ++next;
+    if (next == left.size()) return unknown("missing_reload_use");
+    reg = copy & 31u;
+  }
+  const auto use = left[next];
   const auto consumer = Word(code, use);
-  if (call ? (use != *call || (load & 31u) != 0)
+  if (call ? (use != *call || reg != 0)
            : ((consumer & 0xbfc00000u) != 0xb9400000u ||
               ((consumer >> 5) & 31u) != (load & 31u)))
     return unknown("unverified_reload_use");
   return {{"kind", "cross_block"}, {"guard", *guard}, {"stores", {*a, *b}},
           {"base", location->base}, {"slot_offset", location->offset},
-          {"reload", reload}, {"use", use}};
+          {"entry_offset", entry_offset}, {"reload", reload}, {"use", use}};
 }
 }  // namespace quality

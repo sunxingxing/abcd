@@ -22,6 +22,7 @@
 #include "condition_values.h"
 #include "frame_definitions.h"
 #include "frame_origins.h"
+#include "frame_sources.h"
 #include "integer_call.h"
 #include "product_origin.h"
 #include "register_locations.h"
@@ -825,6 +826,7 @@ class RegisterValues {
       if (fact.kind == expected)
         result.reads.push_back({read.instruction, fact.bits, read.purpose});
     }
+    if (!result.derived_arguments.empty()) PublishFrameSources(result);
     return result;
   }
 
@@ -1164,6 +1166,56 @@ class RegisterValues {
     Id base = zero, stack = zero, alias = absent;
     std::size_t read = SIZE_MAX;
   };
+  using FrameSources = RegisterFacts::FrameSources;
+  using Origin = FrameSources::Origin;
+  struct ReloadSite {
+    Id site, value;
+    Origin origin;
+  };
+
+  static Id SiteId(std::size_t site) {
+    return site < absent ? static_cast<Id>(site) : absent;
+  }
+
+  void ObserveReload(std::size_t site, Id value, Origin origin) {
+    if (flow_.address_arguments && site < absent &&
+        values_[value].transform->memory.bits == 64 &&
+        (origin.store != absent || origin.join != absent))
+      frame_reloads_.push_back({static_cast<Id>(site), value, origin});
+  }
+
+  // Freeze just the reachable origin rows after the joint worklist has
+  // settled. In particular, a provisional value at a loop head is not a
+  // proof. Sharing rows avoids enumerating paths through nested diamonds.
+  void PublishFrameSources(RegisterFacts& result) {
+    std::shared_ptr<FrameSources> paths;
+    std::pmr::vector<Id> remap(&memory_), pending(&memory_);
+    const auto project = [&](Origin origin) {
+      if (origin.join == absent) return origin;
+      if (remap.empty()) remap.resize(frame_joins_.size(), absent);
+      auto& index = remap[origin.join];
+      if (index == absent) {
+        index = static_cast<Id>(pending.size());
+        pending.push_back(origin.join);
+      }
+      return Origin{absent, index};
+    };
+    for (const auto& reload : frame_reloads_) {
+      const auto& fact = values_[reload.value].fact;
+      if (fact.kind != Kind::kInput || (!fact.bits && !fact.index)) continue;
+      if (!paths) paths = std::make_shared<FrameSources>();
+      paths->reloads.push_back({reload.site, project(reload.origin),
+          {fact.origin, std::bit_cast<std::int64_t>(fact.bits), Term(fact.index)}});
+    }
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      const auto first = paths->inputs.size();
+      const auto row = frame_joins_[pending[i]];
+      for (auto origin : row.Inputs<Origin>(frame_inputs_))
+        paths->inputs.push_back(project(origin));
+      paths->joins.push_back({static_cast<Id>(first), row.count});
+    }
+    result.frame_sources = std::move(paths);
+  }
 
   static std::optional<ir::MemoryRange> SpillRange(
       const Operation& op, std::optional<std::int64_t> delta) {
@@ -1217,14 +1269,15 @@ class RegisterValues {
       return false;
     }
     if (store) {
-      if (flow_.leaders == 1) local_spills_.Store(*range, input);
+      if (flow_.leaders == 1) local_spills_.Store(*range, input, SiteId(site));
       if (flow_.track_inputs && input != unknown)
         reads_.push_back({site, input, Purpose::kStoredInput});
       return false;
     }
-    const auto source = local_spills_.Lookup(*range).value_or(unknown);
+    Origin origin;
+    const auto source = local_spills_.Lookup(*range, &origin.store).value_or(unknown);
     if (source == unknown) return false;
-    Reload(block, op, source);
+    ObserveReload(site, Reload(block, op, source), origin);
     return true;
   }
 
@@ -1319,9 +1372,12 @@ class RegisterValues {
       Id consumer;
     };
     std::pmr::vector<Demand> demands(&memory_);
-    const auto lookup = [&](Id block, ir::MemoryRange range) -> Id {
+    // Only slot Phi definitions are allocated until sealing completes.
+    // Their dense suffix gives each requested row a stable local index.
+    const auto first_phi = static_cast<Id>(values_.size());
+    const auto lookup = [&](Id block, ir::MemoryRange range, Origin& origin) -> Id {
       if (const auto it = exits.find(block); it != exits.end()) {
-        if (auto value = it->second.Lookup(range)) return *value;
+        if (auto value = it->second.Lookup(range, &origin.store)) return *value;
       }
       if (!block || first_[block] == absent) return unknown;
       auto [it, fresh] = entries.try_emplace(Key{block, range.begin, range.end});
@@ -1329,6 +1385,7 @@ class RegisterValues {
         it->second = Define();
         demands.push_back({block, range, it->second});
       }
+      origin.join = it->second - first_phi;
       return it->second;
     };
     for (const auto& event : spill_events_) {
@@ -1351,11 +1408,13 @@ class RegisterValues {
           writes().Barrier();
           continue;
         }
-        writes().Store(*range, event.value);
+        writes().Store(*range, event.value, SiteId(event.site));
         if (event.read != SIZE_MAX) reads_[event.read].value = event.value;
       } else if (range) {
         const auto operand = values_[event.value].first_use;
-        uses_[operand].definition = lookup(event.block, *range);
+        Origin origin;
+        uses_[operand].definition = lookup(event.block, *range, origin);
+        ObserveReload(event.site, event.value, origin);
       }
     }
     // Entry identities are published before following backedges. Join
@@ -1363,12 +1422,17 @@ class RegisterValues {
     // later loss of precision when a loop contributes a conflicting value.
     for (std::size_t i = 0; i < demands.size(); ++i) {
       const auto [block, range, consumer] = demands[i];
+      const auto first = frame_inputs_.size();
       for (auto e = first_[block]; e != absent; e = incoming_[e].next) {
         if (uses_.size() >= absent)
           throw std::length_error("register use overflow");
-        const auto source = lookup(incoming_[e].edge.source.value, range);
+        Origin origin;
+        const auto source = lookup(incoming_[e].edge.source.value, range, origin);
         uses_.push_back({source, consumer});
+        if (!frame_reloads_.empty()) frame_inputs_.push_back(origin);
       }
+      if (!frame_reloads_.empty())
+        frame_joins_.push_back({static_cast<Id>(first), static_cast<Id>(frame_inputs_.size() - first)});
     }
   }
 
@@ -2134,6 +2198,9 @@ class RegisterValues {
   bool cross_spills_ = false;
   detail::FrameDefinitions local_spills_{memory_};
   std::pmr::vector<SpillEvent> spill_events_{&memory_};
+  std::pmr::vector<ReloadSite> frame_reloads_{&memory_};
+  std::pmr::vector<ir::PhiRow> frame_joins_{&memory_};
+  std::pmr::vector<Origin> frame_inputs_{&memory_};
 };
 
 // Only use after validating the summary against the target convention.

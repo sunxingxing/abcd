@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "abcd/ir/memory_range.h"
+#include "frame_sources.h"
 #include "member_composition.h"
 
 namespace abcd::native::detail {
@@ -86,8 +87,7 @@ struct AddressDefinitions {
            !layout.stateful.Aliases(entry) && layout.stateful.Reads(name - 1, entry);
   }
 
-  void Mark(const artifact::AddressArgument& argument, std::uint32_t name) const {
-    unsigned reg = argument.argument;
+  void Arithmetic(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg) const {
     const auto* op = Producer(name, reg);
     if (!op || op->bits != 64 || op->left_extension.width) return;
     auto& bindings = layout.scalars.bindings;
@@ -127,6 +127,90 @@ struct AddressDefinitions {
     }
     element.element_address = true;
     if (member) member->member_address = true;
+  }
+
+  using FrameSources = RegisterFacts::FrameSources;
+  const FrameSources* paths;
+  std::vector<FrameSources::Origin> pending{};
+  std::vector<std::uint8_t> expanded{};
+  std::vector<std::uint32_t> copies{};
+  std::vector<std::uint8_t> traced_copies{};
+
+  void Carry(std::uint32_t name, std::int64_t displacement) {
+    auto& binding = layout.scalars.bindings[name - 1];
+    if (binding.carried_address) return;
+    binding.carried_address = true;
+    layout.carried_addresses.push_back({name, static_cast<std::uint64_t>(displacement)});
+  }
+
+  bool Reload(const artifact::AddressArgument& argument, std::uint32_t name) {
+    if (!paths || !layout.frame.At(name - 1)) return false;
+    const auto& reloads = paths->reloads;
+    auto it = std::ranges::lower_bound(reloads, name - 1, {}, &FrameSources::Reload::site);
+    if (it == reloads.end() || it->site != name - 1) return false;
+    const auto& expression = it->expression;
+    if (expression.base != argument.base || expression.displacement != argument.displacement ||
+        expression.index != argument.index) return false;
+    Carry(name, argument.displacement);
+    pending.push_back(it->origin);
+    return true;
+  }
+
+  // A call or a reached store supplies the actual data operand. Walk
+  // immutable full-width copies only. A mutable name is never a proof
+  // even when its current inputs all have the same address expression.
+  void Operand(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg) {
+    copies.clear();
+    const auto& bindings = layout.scalars.bindings;
+    for (;;) {
+      const auto* op = Producer(name, reg);
+      if (!op || op->bits != 64) return;
+      const auto& binding = bindings[name - 1];
+      if (binding.carried_address) break;
+      if (op->RegisterMove(roles.zero)) {
+        if (!binding.right) return;
+        // An immutable copy has exactly one producer. Do not chase a
+        // failed chain again or accept a cyclic synthetic projection.
+        if (traced_copies.empty()) traced_copies.resize(bindings.size());
+        if (traced_copies[name - 1]) return;
+        traced_copies[name - 1] = true;
+        copies.push_back(name);
+        reg = op->right;
+        name = binding.right;
+        continue;
+      }
+      if (op->op == Op::kLoad) {
+        if (!Reload(argument, name)) return;
+      } else {
+        Arithmetic(argument, name, reg);
+        if (!binding.member_address && !binding.element_address) return;
+      }
+      break;
+    }
+    for (auto copy : copies) Carry(copy, argument.displacement);
+  }
+
+  void Mark(const artifact::AddressArgument& argument, std::uint32_t name) {
+    if (argument.displacement < 0) return;
+    Operand(argument, name, argument.argument);
+    // Each row belongs to one settled address expression. Traverse the
+    // shared slice once across all uses, never by enumerating CFG paths
+    // or by matching other stores with the same slot or numeric offset.
+    while (!pending.empty()) {
+      const auto origin = pending.back();
+      pending.pop_back();
+      if (origin.join != UINT32_MAX) {
+        if (expanded.empty()) expanded.resize(paths->joins.size());
+        if (expanded[origin.join]) continue;
+        expanded[origin.join] = true;
+        const auto& row = paths->joins[origin.join];
+        for (auto input : row.Inputs<FrameSources::Origin>(paths->inputs))
+          pending.push_back(input);
+      } else if (origin.store < layout.scalars.bindings.size() && layout.frame.At(origin.store)) {
+        const auto& store = *flow.graph[origin.store].operation;
+        Operand(argument, layout.scalars.bindings[origin.store].left, store.dst);
+      }
+    }
   }
 };
 }  // namespace
@@ -268,7 +352,7 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
     if (shape.through_call) accepted |= 1u << shape.base;
   if (!accepted) return {};
   std::vector<artifact::AddressStep> steps;
-  const AddressDefinitions definitions{flow, roles, layout};
+  AddressDefinitions definitions{flow, roles, layout, facts.frame_sources.get()};
   auto calls = layout.state_calls;
   std::span<const LocalArgument> locals = layout.scalars.call_arguments;
   for (std::size_t i = 0; i < arguments.size(); ++i) {
@@ -313,6 +397,8 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
   // may be updated in a different order from its argument slots.
   if (layout.address_updates.size() > 1)
     std::ranges::sort(layout.address_updates, {}, &AddressUpdate::definition);
+  if (layout.carried_addresses.size() > 1)
+    std::ranges::sort(layout.carried_addresses, {}, &CarriedAddress::definition);
   return steps;
 }
 }  // namespace abcd::native::detail

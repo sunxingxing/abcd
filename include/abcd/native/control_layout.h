@@ -98,6 +98,7 @@ struct ScalarBinding {
   // They never substitute an entry snapshot for a local operand.
   bool member_address : 1 = false;
   bool element_address : 1 = false;
+  bool carried_address : 1 = false;
   // The caller proves single use and adjacency. Substitution must not
   // suppress a state write, an output or a shared Phi initializer.
   bool CanSubstitute(std::uint32_t definition, const ScalarBinding& consumer) const {
@@ -379,6 +380,12 @@ struct AddressUpdate {
   std::size_t definition, call;
   unsigned reg;
 };
+// A reload or identity copy carries an address. It does not recompute
+// the displacement. The name follows this immutable local definition.
+struct CarriedAddress {
+  std::uint32_t definition;
+  std::uint64_t displacement;
+};
 struct ControlLayout {
   // Disjoint, in lexical order. Each consumes its predicate exactly once.
   std::vector<LocalSelection> local_selections;
@@ -404,6 +411,7 @@ struct ControlLayout {
   std::uint32_t complete_fields = 0;
   std::vector<artifact::ParameterLayout> parameter_layouts;
   std::vector<AddressUpdate> address_updates;
+  std::vector<CarriedAddress> carried_addresses;
   // All scalar accesses per entry base agree on a natural element width. Indexed
   // groups of disjoint fields have their own stride proof in address_fields.
   std::uint32_t element_arrays = 0;

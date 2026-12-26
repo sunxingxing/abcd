@@ -311,6 +311,24 @@ constexpr Example examples[] = {
   ldr x30,[sp],#16
   ret
 )", true},
+    // Distinct producers reach the same slot. The call must consume the
+    // actual load through the full-width copy, even with a proven origin.
+    {"reloaded_address", R"(
+  str x30,[sp,#-32]!
+  cbz x1,1f
+  add x8,x0,#8
+  str x8,[sp,#8]
+  b 2f
+1:
+  add x9,x0,#8
+  str x9,[sp,#8]
+2:
+  ldr x10,[sp,#8]
+  mov x0,x10
+  bl address_target
+  ldr x30,[sp],#32
+  ret
+)", true},
     // The nested frame makes this a state adapter with observable effects.
     {"address_target", R"(
   str x30,[sp,#-16]!
@@ -322,7 +340,8 @@ constexpr Example examples[] = {
 };
 
 bool AddressCaller(std::string_view symbol) {
-  return symbol == "prepared_address" || symbol == "unprepared_address";
+  return symbol == "prepared_address" || symbol == "unprepared_address" ||
+         symbol == "reloaded_address";
 }
 
 // X8 has no defined value at the call boundary. Check recovery only.
@@ -372,6 +391,7 @@ constexpr EffectCall effect_calls[] = {
     {"branch_tail", "stack_w", 4, true},
     {"prepared_address", "address_target", 12},
     {"unprepared_address", "address_target", 8},
+    {"reloaded_address", "address_target", 36},
 };
 
 const EffectCall* EffectFor(std::string_view symbol) {
@@ -425,6 +445,32 @@ void CheckEffect(const string& symbol, const artifact::Source& source,
                 source.text.find("(s, s.x0, s.x1, s.x2);") != string::npos,
             symbol + ": lost register aliases\n" + source.text);
   }
+  if (symbol == "reloaded_address") {
+    Require(!call.references && source.address_steps.size() == 1 &&
+                source.address_steps.front().argument_index == 0 &&
+                source.address_steps.front().target == index,
+            symbol + ": missing by-value address step");
+    string text = source.text;
+    std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
+    for (auto id : {3, 6}) {
+      const string name = "member_8_address" + std::to_string(id);
+      const auto definition = text.find("constu64" + name + "=address0+8ull;");
+      const auto store = text.find("s.store_le<64>(stack_24_address," + name + ",true,false);");
+      Require(definition < store && store != string::npos,
+              symbol + ": lost branch-local member store\n" + source.text);
+    }
+    const auto load = text.find(
+        "constu64member_8_address8=s.load_le<64>(stack_24_address,true,false);");
+    const auto copy = text.find("constu64member_8_address9=member_8_address8;");
+    const bool retained = copy != string::npos;
+    const string argument = retained ? "member_8_address9" : "member_8_address8";
+    const auto publish = text.find("s.x0=" + argument + ";");
+    const auto invoke_copy = text.find("effect_" + suffix + "(s," + argument + ",");
+    Require(load < publish && publish < invoke_copy && invoke_copy != string::npos &&
+                (retained ? load < copy && copy < publish : text.find("value9=") == string::npos) &&
+                text.find("stack_24_value") == string::npos,
+            symbol + ": lost reloaded member argument\n" + source.text);
+  }
 }
 
 void Assemble() {
@@ -476,10 +522,10 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     Require(!source.load_result && source.text.find("read_") == string::npos,
             symbol + ": stateful call replaced by a reader\n" + source.text);
     if (AddressCaller(symbol)) {
-      const bool prepared = symbol == "prepared_address";
+      const auto* effect = EffectFor(symbol);
       Require(source.address_arguments.size() == 1, symbol + ": missing or duplicate address argument");
       const auto& argument = source.address_arguments.front();
-      Require(argument.offset == (prepared ? 12u : 8u) && argument.argument == 0 &&
+      Require(effect && argument.offset == effect->offset && argument.argument == 0 &&
                   argument.base == 0 && argument.displacement == 8 && !argument.index.width &&
                   argument.read && !argument.write && !argument.indexed &&
                   !(source.forwarded_addresses.Registers() & 1u),
@@ -620,6 +666,112 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
   return code;
 }
 
+// Instantiate the same caller and callee with an instrumented state. The
+// ordinary guest/host comparison below still uses the original runtime.
+void EmitReloadProbe(std::ostream& out, const std::vector<quality::Translation>& functions,
+                     const std::map<string, Code>& sample) {
+  out << R"cpp(
+#include <iterator>
+namespace reload_probe {
+constexpr u64 redirected = 48;
+struct RegisterState : ::RegisterState {
+  // Ordered access trace, including the attempt that raises a fault.
+  struct Access { u64 address; bool store, stack, tag; };
+  static constexpr Access trace[]{
+      {96, true, true, true}, {104, true, true, false}, {104, false, true, false},
+      {80, true, true, true}, {redirected, false, false, true},
+      {80, false, true, true}, {96, false, true, true}};
+  void observe(u64 address, bool store, bool stack, bool tag) const {
+    if (accesses >= std::size(trace)) std::abort();
+    const auto& expected = trace[accesses];
+    if (address != expected.address || store != expected.store ||
+        stack != expected.stack || tag != expected.tag) std::abort();
+  }
+  template<unsigned bits>
+  u64 load_le(u64 address, bool stack, bool tag) {
+    static_assert(bits == 64);
+    observe(address, false, stack, tag);
+    const auto value = read<bits, false>(address, stack, tag);
+    // Inject only after the checked slot read succeeds. The stack bytes
+    // remain the original pointer, different from the value delivered.
+    if (address != 104) return value;
+    if (value != 24) std::abort();
+    return redirected;
+  }
+  template<unsigned bits>
+  void store_le(u64 address, u64 value, bool stack, bool tag) {
+    static_assert(bits == 64);
+    observe(address, true, stack, tag);
+    write<bits, false>(address, value, stack, tag);
+  }
+};
+)cpp";
+  for (const auto& fn : functions) {
+    if (fn.symbol == "address_target" || fn.symbol == "reloaded_address") {
+      out << fn.text << '\n';
+      if (fn.symbol == "reloaded_address")
+        out << "auto run = function_" << fn.index << ";\n";
+    }
+  }
+  out << "constexpr u64 link = " << sample.at("reloaded_address").first + 40 << "ull;\n";
+  out << R"cpp(
+bool check(u64 guard) {
+  RegisterState initial;
+  initial.sp = 128;
+  initial.x0 = 16;
+  initial.x1 = guard;
+  initial.x8 = 81;
+  initial.x9 = 91;
+  initial.x10 = 101;
+  initial.x30 = 0x12345678abcdef00ull;
+  constexpr u64 payload = 0xfeed000000000017ull;
+  initial.write<64, false>(24, 7, false, true);
+  initial.write<64, false>(redirected, payload, false, true);
+  initial.accesses = 0;
+  auto expected = initial;
+  auto matches = [&](const RegisterState& s) {
+    return s.memory == expected.memory && s.sp == expected.sp && s.x30 == expected.x30 &&
+           s.x0 == expected.x0 && s.x1 == expected.x1 && s.x8 == expected.x8 &&
+           s.x9 == expected.x9 && s.x10 == expected.x10;
+  };
+  auto fault = [&](int site) {
+    auto s = initial;
+    s.fault = site;
+    try {
+      run(s);
+      return false;
+    } catch (int error) {
+      return error == 1 && s.accesses == unsigned(site + 1) && matches(s);
+    }
+  };
+  if (!fault(0)) return false;
+  expected.sp = 96;
+  expected.write<64, false>(96, initial.x30, true, true);
+  (guard ? expected.x8 : expected.x9) = 24;
+  if (!fault(1)) return false;
+  expected.write<64, false>(104, 24, true, false);
+  if (!fault(2)) return false;
+  expected.x10 = expected.x0 = redirected;
+  expected.x30 = link;
+  if (!fault(3)) return false;
+  expected.sp = 80;
+  expected.write<64, false>(80, link, true, true);
+  if (!fault(4)) return false;
+  expected.x8 = payload;
+  expected.x0 = payload + guard;
+  if (!fault(5)) return false;
+  expected.sp = 96;
+  if (!fault(6)) return false;
+  expected.sp = initial.sp;
+  expected.x30 = initial.x30;
+  auto s = initial;
+  run(s);
+  return s.accesses == std::size(RegisterState::trace) && matches(s);
+}
+}  // namespace reload_probe
+)cpp";
+}
+
 // A failure on the second access must distinguish a result already
 // published before a store from a result computed only after the store.
 void CheckFaults(const std::vector<quality::Translation>& functions,
@@ -629,7 +781,9 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("faults.cc");
   out << quality::HostRuntime(state) << '\n';
+  EmitReloadProbe(out, functions, sample);
   for (const auto& fn : functions) {
+    if (fn.symbol == "reloaded_address") continue;
     const bool caller = ReaderFor(fn.symbol) || AddressCaller(fn.symbol) ||
                         fn.symbol == "call_low_word" || fn.symbol == "call_loop";
     if (!caller && !fn.symbol.starts_with("load_") &&
@@ -844,6 +998,7 @@ int main() {
   if (!check_load(load_discard, 0, 41, 41)) return 18;
   if (!check_load(load_loop, 0, 27, 27)) return 19;
   if (!check_reader(discard_word, discard_word_pc + 8, 16, 5, 41)) return 20;
+  if (!reload_probe::check(0) || !reload_probe::check(0x100000000ull)) return 21;
 }
 )cpp";
   out.close();

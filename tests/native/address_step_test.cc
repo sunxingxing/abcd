@@ -60,6 +60,29 @@ std::vector<Example> Examples() {
                   "ldr x8,[sp,#8]\nldr w9,[sp,#4]\nadd x8,x8,x9,lsl #4\nadd x3,x8,#8\n"
                   "bl leaf\nldr x30,[sp,#16]\nadd sp,sp,#32\nret",
        {{32, 3, 0, 8, scaled, true, false, false}}, {{0, "leaf", 8}}},
+      // Only the middle store reaches the reload. All three compute the
+      // same expression and touch the same bytes in the same SP epoch.
+      {"replaced_member", Call("add x8,x0,#8\nstr x8,[sp,#8]\n"
+                               "add x9,x0,#8\nstr x9,[sp,#8]\nldr x3,[sp,#8]\n"
+                               "add x10,x0,#8\nstr x10,[sp,#8]", "leaf"),
+       {{32, 3, 0, 8, {}, true, false, false}}, {{0, "leaf", 8}}},
+      {"copied_member", Call("add x8,x0,#8\nstr x8,[sp,#8]\nldr x9,[sp,#8]\nmov x3,x9", "leaf"),
+       {{20, 3, 0, 8, {}, true, false, false}}, {{0, "leaf", 8}}},
+      {"member_loop", Call("add x8,x0,#8\nstr x8,[sp,#8]\n1: sub x2,x2,#1\n"
+                           "cbnz x2,1b\nldr x3,[sp,#8]", "leaf"),
+       {{24, 3, 0, 8, {}, true, false, false}}, {{0, "leaf", 8}}},
+      {"member_chain", Call("add x8,x0,#8\nstr x8,[sp,#8]\nldr x9,[sp,#8]\n"
+                            "str x9,[sp,#8]\nldr x3,[sp,#8]", "leaf"),
+       {{24, 3, 0, 8, {}, true, false, false}}, {{0, "leaf", 8}}},
+      {"member_loop_loss", Call("add x8,x0,#8\nstr x8,[sp,#8]\n1: ldr x3,[sp,#8]\n"
+                                "str x4,[sp,#8]\nsub x2,x2,#1\ncbnz x2,1b", "leaf"), {}, {}},
+      {"narrow_copy", Call("add x8,x0,#8\nstr x8,[sp,#8]\nldr x9,[sp,#8]\nmov w3,w9", "leaf"),
+       {}, {}},
+      {"narrow_slot", Call("add x8,x0,#8\nstr w8,[sp,#8]\nldr w3,[sp,#8]", "leaf"), {}, {}},
+      {"spilled_element", Call("add x8,x0,w1,uxtw #4\nstr x8,[sp,#8]\nldr x3,[sp,#8]", "leaf"),
+       {{16, 3, 0, 0, scaled, true, false, false}}, {{0, "leaf", 0}}},
+      {"spilled_short", Call("add x8,x0,w1,uxtw #2\nstr x8,[sp,#8]\nldr x3,[sp,#8]", "leaf"),
+       {{16, 3, 0, 0, {1, 32, false, 4}, true, false, false}}, {}},
       // Equal addresses at a join do not make the shared definition immutable.
       {"same_phi", "cbz x2,1f\nadd x3,x0,#8\nb 2f\n1: add x3,x0,#8\n2: b leaf",
        {{16, 3, 0, 8, {}, true, false, false}}, {{0, "leaf", 8}}},
@@ -141,6 +164,49 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
                 definition.find("stack_28_value6") != string::npos &&
                 text.find("array0[index1]") == string::npos,
             "entry operands bypassed stack reloads\n" + source.text);
+  } else if (name == "member_loop" || name == "member_chain") {
+    const string store = big ? "s.store_be<64>(stack_8_address," : "s.store_le<64>(stack_8_address,";
+    const string load = big ? "s.load_be<64>(stack_8_address," : "s.load_le<64>(stack_8_address,";
+    const auto count = name == "member_loop" ? 1u : 2u;
+    Require(source.frame_slots.size() == 1 && source.frame_slots.front().loads == count &&
+                source.frame_slots.front().stores == count, name + ": incorrect load or store count");
+    ordered({"constu64member_8_address2=", "+8ull;", store + "member_8_address2,",
+             "constu64member_8_address6=" + load, "s.x3=member_8_address6;",
+             "s.x30=", read + "member_8_address6)"});
+    if (count == 2)
+      ordered({store + "member_8_address2,", "constu64member_8_address4=" + load,
+               store + "member_8_address4,", "constu64member_8_address6=" + load});
+  } else if (name == "replaced_member" || name == "copied_member" || name == "spilled_element") {
+    const string store = big ? "s.store_be<64>(stack_8_address," : "s.store_le<64>(stack_8_address,";
+    const string load = big ? "s.load_be<64>(stack_8_address," : "s.load_le<64>(stack_8_address,";
+    const auto& frame = source.frame_slots;
+    Require(frame.size() == 1 && frame.front().offset == -8 && frame.front().bits == 64 &&
+                frame.front().loads == 1 && frame.front().stores == (name == "replaced_member" ? 3u : 1u),
+            name + ": incorrect physical slot counts");
+    Require(text.find(load) != string::npos && text.find(load) == text.rfind(load),
+            name + ": expected one physical reload\n" + source.text);
+    if (name == "replaced_member") {
+      ordered({store, "constu64member_8_address4=", "+8ull;", "s.x9=member_8_address4;",
+               store + "member_8_address4,", "constu64member_8_address6=" + load,
+               "s.x3=member_8_address6;", store, "s.x30=", read + "member_8_address6)"});
+      Require(text.find("member_8_address2") == string::npos &&
+                  text.find("member_8_address7") == string::npos,
+              "marked a killed or later store\n" + source.text);
+    } else if (name == "copied_member") {
+      ordered({"constu64member_8_address2=", "+8ull;", store + "member_8_address2,",
+               "constu64member_8_address4=" + load, "s.x9=member_8_address4;"});
+      const bool separate = text.find("constu64member_8_address5=") != string::npos;
+      const string argument = separate ? "member_8_address5" : "member_8_address4";
+      const string copy = separate ? "constu64member_8_address5=member_8_address4;" : "";
+      ordered({"s.x9=member_8_address4;", copy, "s.x3=" + argument + ";", "s.x30=",
+               read + argument + ")"});
+    } else {
+      ordered({"constu64element2_address=", "array0[index1]", "s.x8=element2_address;",
+               store + "element2_address,", "constu64element4_address=" + load,
+               "s.x3=element4_address;", "s.x30=", read + "element4_address)"});
+      Require(text.find("array0[index1]") == text.rfind("array0[index1]"),
+              "recomputed the element instead of using its reload\n" + source.text);
+    }
   } else if (name != "two_sites") {
     Require(text.find("member_") == string::npos && text.find("constu64element") == string::npos,
             name + ": named an unproved definition\n" + source.text);
@@ -162,7 +228,7 @@ void Check(const Example& example, const artifact::Source& source, const Slots& 
     Require(shape != layouts.end() && shape->through_call && shape->displacement == expected.anchor,
             name + ": incorrect composed layout");
   }
-  if (name == "forward_index") {
+  if (name == "forward_index" || name == "spilled_element") {
     const artifact::AddressIndex inherited{1, 32, false, 16};
     Require(source.parameter_layouts.front().index == inherited, "lost downstream stride");
   }

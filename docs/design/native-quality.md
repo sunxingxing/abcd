@@ -167,6 +167,34 @@ const u64 value7 = effect_12(s, member_8_address6);
 
 例如，q27 的 64 位读取由重载值加偏移改为 `s.load_le<64>(record0.field_16, false, true)`，原栈读取和寄存器提交仍按原顺序执行。q28 的两份未优化输出已证明地址来源和步长，但调用仍使用合流后的实际重载值 `stack_40_value22`。不能用某一分支的局部名替代该值。q29 保留条件选择，独立的局部字段证据可继续使用。整套机器接口匹配从 272/300 升至 276/300，优化中移除的冗余形参未按源声明补入。
 
+### 第十三版的地址定义与实际重载
+
+输入与第十二版相同。按语言、优化等级和函数配对，对照 `99c1ceda`，仅 q28 的两份 `-O0` 源码变化。其余 298 份逐字节相同。300 份均可回编译，2,400 次返回值和外部内存差分一致。机器接口匹配保持 276/300，主体寄存器读取和写入位置保持 580 和 1,414。数组下标表达式从 70 处增到 74 处，原有评分逐项未变。
+
+十份转发任务中，八份没有条件分支。保留第十二版的直线表达式指标 `join_named_arguments`，其结果仍是 8/10。第十三版的 `join_argument_bindings` 按链接后控制流选择检查方式，直线检查通过 8/8，真实跨块调用通过 2/2，合计 10/10。跨块任务的分母由独立指令检查确定，拒绝、证据缺失或未恢复不能减少分母。
+
+| 跨块检查 | 通过 | 证据 |
+|---|---:|---|
+| `join_address_stores` | 4/4 | 每条分支的数组下标及成员运算使用实际操作数，完整存入同一物理槽 |
+| `join_address_reloads` | 2/2 | 合流后从该槽实际读取一次，定义新的不可变局部 |
+| `join_address_arguments` | 2/2 | 调用使用该局部或完整恒等复制，按值传递 |
+
+例如 q28 的一条分支原来通过移位和加法构造指针，调用使用 `stack_40_value22`。现在该分支及合流点的相关语句如下，省略另一分支及无关操作。
+
+```cpp
+const u64 element12_address = abcd::native::AddressArray<32>{stack_24_value10}[u64(stack_28_value11)];
+const u64 member_8_address13 = element12_address + 8ull;
+s.x8 = member_8_address13;
+s.store_le<64>(stack_40_address, member_8_address13, true, false);
+
+// 汇合后仍读取栈槽
+const u64 member_8_address22 = s.load_le<64>(stack_40_address, true, false);
+s.x0 = member_8_address22;
+effect_12(s, member_8_address22);
+```
+
+[作用域检查](../../tests/native/quality/joined_address.h)限定在独立识别的单菱形转发任务，核对声明、存储、重载、调用和引用方式。[独立执行检查](../../tests/native/stateful_interface_test.cc)在两臂分别将重载返回值从地址 24 改到地址 48，两处预置不同数据。逐一在七个访存点注入故障，核对故障前已提交的寄存器、内存、栈指针、链接寄存器及访问次序。这些检查与真实客体执行对照分列，不增加上述 2,400 次的分母。
+
 ## 寄存器写回与局部值
 
 第五版报告在主体和适配器中分别保留 `state_registers`，并拆分为 `state_register_reads` 与 `state_register_writes`。两者之和等于原计数。直接赋值左侧的 `s.xN` 计为一次写入，其余出现计为读取，排除注释和字符串。比较不会被当作赋值。引用实参的实际读写需另查调用接口。这些指标统计源码中的位置，不估算动态执行次数。
