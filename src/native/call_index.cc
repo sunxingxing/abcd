@@ -573,8 +573,14 @@ Result CallIndex::Recover(std::size_t index) const {
     // AAPCS validates a restored frame at the terminal transfer. No live
     // save belongs to this caller afterwards. An enclosing BL still cannot
     // assume the destination is disjoint from its own stack.
-    if (op.op != Op::kTailCall || !op.PlainDirectCall()) return false;
-    caller.effects.private_writes = false;
+    if (!op.PlainDirectCall()) return false;
+    if (op.op == Op::kTailCall) {
+      caller.effects.private_writes = false;
+    } else if (proof.shape != Published::offset_store_shape || !caller.flow.derives_stack) {
+      return false;
+    }
+    // Ordinary calls still need a footprint proof in the caller's ABI
+    // state at every reachable visit, before attaching any local syntax.
     caller.effects.no_abrupt = false;
     proof.Attach(caller.effects, site);
     return true;

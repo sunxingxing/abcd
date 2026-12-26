@@ -1810,6 +1810,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (plan.load_result) source.load_bits = op.bits;
     if (plan.store_operand) {
       source.store_bits = op.memory.bits;
+      source.store_displacement = op.AccessDisplacement();
       if (op.dst != kRegisters.zero) source.store_input = op.dst;
     }
     return source;
@@ -2218,7 +2219,7 @@ native::Result Render(const native::StructuredFunction& function) {
       if (!plan.address_calls.empty() && o.PlainDirectCall()) {
         const auto access = std::ranges::lower_bound(plan.address_calls, i, {}, &native::AddressCall::site);
         if (access != plan.address_calls.end() && access->site == i &&
-            (access->load_result || (o.op == Op::kTailCall && access->store_bits))) {
+            (access->load_result || access->frame_store || (o.op == Op::kTailCall && access->store_bits))) {
           const auto syntax = MemoryFunction(point.target, std::countr_zero(access->inputs.Registers()),
               access->index_input, access->index_width, false,
               {access->store_input, access->store_bits, access->load_bits, access->signed_index},

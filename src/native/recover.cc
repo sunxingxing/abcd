@@ -267,7 +267,10 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       if (o.op == Op::kRelativeLoad) o.op = Op::kLoad;
     }
     ++flow.instructions;
-    if (o.DerivesFrameAddress()) flow.derives_stack = true;
+    if (o.DerivesFrameAddress()) {
+      flow.derives_stack = true;
+      if (o.dst < 32) flow.address_definitions |= std::uint32_t{1} << o.dst;
+    }
     ObserveAddress(flow, o);
     // Cheap demand filter only. The sealed SSA transfer validates the
     // zero register, extensions, actual dependencies and all predecessors.

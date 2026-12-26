@@ -31,10 +31,13 @@ struct Aapcs64 {
     // and is meaningful only while the link register is clean.
     std::uint64_t link_origin = 0;
     Saves& Edit();
+    std::optional<std::int64_t> FirstOverlappingSave(ir::MemoryRange range) const;
     void Invalidate(std::int64_t start, std::int64_t end);
     bool Matches(std::int64_t start, unsigned id, std::uint64_t link = 0) const;
   };
   static State Entry(bool track_stack_reads = false);
+  // Apply a proven helper write on normal return, relative to the caller's entry SP.
+  static bool ApplyFrameStore(State& state, ir::MemoryRange range);
   static bool VerifyCleanup(State state, const native::RegisterRoles& roles,
                             const native::CleanupPath& path,
                             artifact::ByteOrder order,

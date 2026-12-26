@@ -6678,6 +6678,28 @@ void TestCleanupOwnership() {
           CHECK(source->instructions == (entries == Entries::kSame ? 7u : 8u));
         }
       }
+      if (valid && entries == Entries::kSame) {
+        // Only the earlier BLs need cleanup. After restoring LR and SP,
+        // a terminal store has no normal continuation in this frame.
+        auto tail = code;
+        tail[20] = 11;  // B from byte 20 to byte 64.
+        tail[21] = tail[22] = 0;
+        tail[23] = 0x14;
+        constexpr std::uint8_t store[] = {0x61, 0, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
+        Function chain[] = {
+            {VirtualAddress{0}, Evidence::kDefinedFunction, {}, tail, {}},
+            functions[1], functions[2],
+            {VirtualAddress{64}, Evidence::kDefinedFunction, {}, store, {}}};
+        chain[0].exceptions = functions[0].exceptions;
+        const native::CallIndex mixed(chain, native::AddressModel::kFixed, target,
+                                      native::detail::Solve<abi::Aapcs64>);
+        for (unsigned pass = 0; pass < 2; ++pass) {
+          const auto result = mixed.Recover(0);
+          const auto* source = std::get_if<Source>(&result);
+          CHECK(source && source->cleanup_calls == 2);
+          CHECK(source->text.find("function_3(s);") != std::string::npos);
+        }
+      }
     }
   }
 }
@@ -7031,7 +7053,62 @@ void TestCallIndex() {
     const auto ordered = recover_leaf(ordered_store);
     CHECK(!ordered.store_input && ordered.store_bits == 0);
 
-    // Only a direct tail can delegate the external write. The two BL
+    // Reserve 32 bytes and save LR in [SP+8, SP+16). The callee writes
+    // eight bytes at X3 plus its own displacement, then returns normally.
+    constexpr std::uint8_t stack_writer[] = {
+        0xff, 0x83, 0, 0xd1, 0xfe, 7, 0, 0xf9,  // SUB SP,SP,#32; STR X30,[SP,#8]
+        0x1f, 0x20, 3, 0xd5, 0xe3, 3, 0, 0x91,  // NOP; ADD X3,SP,#offset
+        4, 0, 0, 0x94, 0xfe, 7, 0x40, 0xf9,     // BL 32; LDR X30,[SP,#8]
+        0xff, 0x83, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t plain[] = {0x61, 0, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t plus8[] = {0x61, 4, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t minus8[] = {0x61, 0x80, 0x1f, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    auto stack_call = [&](unsigned offset, Bytes leaf, bool accepted, bool bypass = false) {
+      auto code = std::to_array(stack_writer);
+      code[13] |= static_cast<std::uint8_t>(offset << 2);
+      if (bypass) {
+        // CBZ X2 skips the ADD, so one edge carries an unknown entry X3.
+        code[8] = 0x42;
+        code[9] = code[10] = 0;
+        code[11] = 0xb4;
+      }
+      const Function functions[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, code, {}},
+          {VirtualAddress{32}, Evidence::kDefinedFunction, {}, leaf, {}}};
+      for (bool warm : {false, true}) {
+        const native::CallIndex index(functions, native::AddressModel::kFixed, target, solve);
+        if (warm) CHECK(std::get<Source>(index.Recover(1)).store_bits == 64);
+        for (unsigned run = 0; run < 2; ++run) {
+          const auto result = index.Recover(0);
+          if (!accepted) {
+            CHECK(std::holds_alternative<Failure>(result));
+            continue;
+          }
+          const auto& body = std::get<Source>(result).text;
+          const auto prototype = body.find("void write_1(RegisterState&, u64");
+          const auto link = body.find("s.x30 = ", prototype);
+          const auto invoke = body.find("write_1(s, ", link);
+          const auto restore = body.find("s.x30 = s.load_le<64>(", invoke);
+          const auto returned = body.find("return;", invoke);
+          CHECK(body.find(", s.x30,") < link);
+          CHECK(prototype < link && link < invoke && invoke < restore);
+          CHECK(body.find(", s.x1);", invoke) < restore);
+          CHECK(restore < returned && returned != std::string::npos);
+        }
+      }
+    };
+    stack_call(0, plain, true);    // Ends exactly at the saved LR.
+    stack_call(16, plain, true);   // Begins immediately after it.
+    stack_call(16, plus8, true);   // Ends exactly at entry SP.
+    stack_call(8, minus8, true);   // Begins exactly at active SP.
+    stack_call(1, plain, false);   // Overlaps the first byte of LR.
+    stack_call(15, plain, false);  // Overlaps its last byte.
+    stack_call(0, plus8, false);   // Displacement targets LR itself.
+    stack_call(7, minus8, false);  // One byte below active SP.
+    stack_call(17, plus8, false);  // One byte beyond entry SP.
+    stack_call(16, plain, false, true);
+
+    // Only a direct tail can delegate an unconfined external write. The two BL
     // callers target the leaf and its tail wrapper respectively.
     constexpr std::uint8_t store[] = {0x60, 0, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
     constexpr std::uint8_t shared_base[] = {0x63, 0, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
