@@ -135,6 +135,8 @@ struct ScalarPlan {
     std::uint32_t phi = 0;
     std::uint8_t phi_bits = 0, entry_bits = 0;
     bool left = false, right = false;
+    // A branch-private definition must remain under its original guard.
+    bool scoped = false;
   } selection;
   // Referenced entry registers whose bits cannot affect any observation.
   // Only these inputs may be replaced by a typed zero in scalar syntax.

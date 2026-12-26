@@ -251,6 +251,9 @@ int main(int argc, char** argv) try {
   const string prepare = "add x0,x0,#3\nadd x1,x1,#3";
   const string arms = "3: add x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2:";
   const string mixed_arms = "add w0,w0,#5\nb 2f\n1: sub x0,x0,x1\n2:";
+  const string square_arms = "add x0,x0,x1\nmul x0,x0,x0\nb 2f\n1: sub x0,x0,x1\n2:";
+  const string square_return = "  const u64 value2 = input0 + input1;\n  return value2 * value2;";
+  const string square_join = "    const u64 value2 = input0 + input1;\n    value3 = value2 * value2;";
   const Case cases[] = {
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
@@ -412,6 +415,20 @@ int main(int argc, char** argv) try {
        "cbnz x1,1f\nadd x0,x0,x1\nb 2f\n1: sub w0,w0,#4\n2: mul x0,x0,x1", 0x3ffffffe8, 4, 0,
        "const u64 value2 = (input1 != 0) ? u32(input0) - 4u : input0 + input1;\n"
        "  return value2 * input1;", -5},
+      // Keep the local on the taken path even when both of its uses feed a chain.
+      {Kind::Expression, prepare,
+       "cbnz x1,1f\nsub x0,x0,x1\nb 2f\n1: add x0,x0,x1\nmul x0,x0,x0\nadd x0,x0,x1\n2:",
+       2308, 4, 0, "  if (input1 != 0) {\n    const u64 value4 = input0 + input1;\n"
+                   "    return value4 * value4 + input1;\n  }\n  return input0 - input1;"},
+      {Kind::Expression, prepare, "cbz x1,1f\nadd x0,x0,x1\nmul x0,x0,x0\n1:", 2304, 4, 0,
+       "  if (input1 == 0) {\n    return input0;\n  }\n" + square_return},
+      // The sum is read twice only on the fallthrough arm.
+      {Kind::Expression, prepare, "cbz x1,1f\n" + square_arms, 2304, 4, 0, square_return},
+      {Kind::Expression, prepare, "cbnz x1,1f\n" + square_arms, 40, 4, 0, square_return},
+      {Kind::Expression, prepare, "cbz x1,1f\n" + square_arms + "\nadd x0,x0,x1",
+       2308, 4, 0, square_join},
+      {Kind::Expression, prepare, "cbnz x1,1f\n" + square_arms + "\nadd x0,x0,x1",
+       44, 4, 0, square_join},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);
