@@ -1629,6 +1629,31 @@ static std::uint32_t ReplacedRegisters(const ScalarCall& call) {
   return call.extra_outputs | (std::uint32_t{1} << call.scalar.result_register);
 }
 
+static void RecordPrecision(artifact::ScalarInterface& scalar,
+                            std::span<const std::uint64_t> needs) {
+  constexpr auto slots = (1u << artifact::ScalarInterface::detailed_slots) - 1;
+  for (auto regs = scalar.inputs & ~scalar.wide_inputs & slots; regs; regs &= regs - 1) {
+    const auto reg = std::countr_zero(regs);
+    const auto bits = needs[reg];
+    if (!bits) continue;  // No evidence for a narrower contract.
+    const unsigned code = bits == 1 ? 3 : bits <= UINT8_MAX ? 2 : bits <= UINT16_MAX ? 1 : 0;
+    scalar.input_precision |= static_cast<std::uint16_t>(code << (2 * reg));
+  }
+}
+
+struct InputDemands {
+  std::array<std::uint64_t, artifact::ScalarInterface::detailed_slots> needs{};
+  void Observe(unsigned reg, std::uint64_t bits) {
+    if (reg < needs.size()) needs[reg] |= bits;
+  }
+  void ObserveTail(const artifact::ScalarInterface& scalar, std::uint32_t defined) {
+    for (auto regs = scalar.inputs & ~defined; regs; regs &= regs - 1) {
+      const auto reg = std::countr_zero(regs);
+      Observe(reg, UINT64_MAX >> (64 - scalar.RequiredWidth(reg)));
+    }
+  }
+};
+
 // This projection keeps the identity of each write, even a move or a
 // constant. Only Phi inputs may join definitions of the same location.
 std::vector<ScalarBinding> RegisterValues::BindJoins(
@@ -1775,6 +1800,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   std::pmr::vector<Id> work(&memory_);
   // Demand grows monotonically even on backedges. Coalesce upgrades
   // while a definition is waiting for its operands to be processed.
+  InputDemands precision;
   std::uint32_t inputs = 0, wide = 0, referenced = 0;
   bool wide_return = false;
   auto mark = [&](Id id, Demand demand, std::uint64_t bits = UINT64_MAX) {
@@ -1814,6 +1840,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       } else {
         const auto bit = std::uint32_t{1} << reg;
         referenced |= bit;
+        precision.Observe(reg, bits);
         if (bits) inputs |= bit;
         if (bits > UINT32_MAX) wide |= bit;
       }
@@ -1933,6 +1960,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (!entry[reg] || info[entry[reg]].demand == Demand::kDead) continue;
       const auto bit = std::uint32_t{1} << reg;
       referenced |= bit;
+      precision.Observe(reg, needed[entry[reg]]);
       if (needed[entry[reg]]) inputs |= bit;
       if (needed[entry[reg]] > UINT32_MAX) wide |= bit;
     }
@@ -1940,6 +1968,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     std::uint32_t tail_outputs = 0;
     for (const auto& call : tails) {
       tail_outputs |= call.extra_outputs | result;
+      precision.ObserveTail(call.scalar, candidates);
       inputs |= call.scalar.inputs & ~candidates;
       wide |= call.scalar.wide_inputs & ~candidates;
       wide_return |= call.scalar.result_bits == 64;
@@ -1953,6 +1982,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       computation->local_outputs = outputs & ~result;
       computation->entry_constants = entry_constants;
       computation->computation = {inputs, wide, convention.result, wide_return ? 64u : 32u};
+      RecordPrecision(computation->computation, precision.needs);
       computation->wide_local_outputs = computation->local_outputs & wide_storage;
       if (outputs & result)
         computation->result_storage_bits = (wide_storage & result) ? 64 : 32;
@@ -1965,23 +1995,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
 // Only the result register is mutable in a proven scalar interface.
 // Union the bits demanded by all continuations. A syntactic read still
 // needs a binding even when the consumer masks away every bit.
-static void RecordPrecision(artifact::ScalarInterface& scalar,
-                            std::span<const std::uint64_t> needs) {
-  constexpr auto slots = (1u << artifact::ScalarInterface::detailed_slots) - 1;
-  for (auto regs = scalar.inputs & ~scalar.wide_inputs & slots; regs; regs &= regs - 1) {
-    const auto reg = std::countr_zero(regs);
-    const auto bits = needs[reg];
-    if (!bits) continue;  // No evidence for a narrower contract.
-    const unsigned code = bits == 1 ? 3 : bits <= UINT8_MAX ? 2 : bits <= UINT16_MAX ? 1 : 0;
-    scalar.input_precision |= static_cast<std::uint16_t>(code << (2 * reg));
-  }
-}
-
-struct ResultWidths {
-  std::array<std::uint64_t, artifact::ScalarInterface::detailed_slots> needs{};
-  void Observe(unsigned reg, std::uint64_t bits) {
-    if (reg < needs.size()) needs[reg] |= bits;
-  }
+struct ResultWidths : InputDemands {
   unsigned input = 0, output = 0, storage = 0;
   std::uint32_t inputs = 0, wide_inputs = 0, demanded = 0;
   std::optional<std::uint64_t> constant;
@@ -2173,12 +2187,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
   const auto initial = std::uint32_t{1} << result;
   // Non-result inputs flow unchanged into each tail. Merge all such uses
   // with local reads, including when different exits require different bits.
-  for (const auto& call : tails) {
-    for (auto regs = call.scalar.inputs & ~initial; regs; regs &= regs - 1) {
-      const auto reg = std::countr_zero(regs);
-      widths.Observe(reg, UINT64_MAX >> (64 - call.scalar.RequiredWidth(reg)));
-    }
-  }
+  for (const auto& call : tails) widths.ObserveTail(call.scalar, initial);
   auto merge = [&](Id i, Demand incoming) {
     auto& state = states[i];
     // A backedge may add a new count without changing the observed bits.
@@ -2541,11 +2550,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       if (widths.storage || !tail_outputs)
         plan.result_storage_bits = std::max(widths.storage, widths.input);
       facts.result_bits = widths.output;
+      RecordPrecision(facts, widths.needs);
       if (tail_outputs) {
         plan.computation = facts;
         plan.extra_outputs = tail_outputs;
       } else {
-        RecordPrecision(facts, widths.needs);
         plan.interface_facts = facts;
       }
     }
@@ -2696,6 +2705,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       result.extra_outputs = overwritten & ~(std::uint32_t{1} << convention.result);
       result.ignored_inputs = read & ~inputs;
       result.computation = {inputs, wide, convention.result, return_width};
+      RecordPrecision(result.computation, needs);
       if (plan.empty()) plan.resize(graph.size());
       first_local = 0;
     }

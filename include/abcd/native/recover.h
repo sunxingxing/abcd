@@ -401,6 +401,44 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   }
   return result;
 }
+// A multi-output signature needs the full output bitmap. Store each input
+// as a base-six digit: absent, wide, or one of four narrow precision codes.
+// Eight digits need 21 bits, leaving three bits in the same field for status.
+struct PackedInputs {
+  static constexpr unsigned slots = artifact::ScalarInterface::detailed_slots;
+  static constexpr unsigned radix = 6;
+  static constexpr unsigned combinations = [] {
+    unsigned n = 1;
+    for (unsigned i = 0; i < slots; ++i) n *= radix;
+    return n;
+  }();
+  static_assert(slots == 8 && combinations <= (1u << 21));
+
+  static unsigned Encode(const artifact::ScalarInterface& scalar) {
+    unsigned code = 0;
+    for (unsigned i = slots; i-- > 0;) {
+      const auto bit = 1u << i;
+      code *= radix;
+      if (scalar.inputs & bit)
+        code += (scalar.wide_inputs & bit) ? 1u : 2u + ((scalar.input_precision >> (2 * i)) & 3);
+    }
+    return code;
+  }
+
+  static artifact::ScalarInterface Decode(unsigned code) {
+    artifact::ScalarInterface scalar{};
+    for (unsigned i = 0; code && i < slots; ++i, code /= radix) {
+      const auto digit = code % radix;
+      if (!digit) continue;
+      scalar.inputs |= 1u << i;
+      if (digit == 1)
+        scalar.wide_inputs |= 1u << i;
+      else
+        scalar.input_precision |= static_cast<std::uint16_t>((digit - 2) << (2 * i));
+    }
+    return scalar;
+  }
+};
 }  // namespace detail
 
 template <class Policy>
@@ -453,14 +491,20 @@ class CallIndex {
   // must never be observed from different traversals. Large register banks
   // can still use the original state call when a mask does not fit.
   struct Published {
-    Summary status = Summary::kUnknown;
-    // Keep both forms in one eight-byte snapshot. A single result has
-    // two 16-bit input masks and 16 bits of optional precision. Multiple
-    // results use two 8-bit input masks and all 32 payload bits for writes.
+    static constexpr unsigned status_bits = 3;
+    static_assert(static_cast<unsigned>(Summary::kUnproven) < (1u << status_bits));
+    std::uint8_t state;
+    // Single results keep two 16-bit masks and 16 bits of precision.
+    // Multi-output signatures use the high five bits of state as well.
     static constexpr unsigned present = 0x80, wide_result = 0x40, multiple = 0x20;
     std::uint8_t shape = 0;
     std::uint16_t inputs = 0;
     std::uint32_t payload = 0;
+
+    Published(Summary status = Summary::kUnknown) : state(static_cast<std::uint8_t>(status)) {}
+    Summary Status() const {
+      return static_cast<Summary>(state & ((1u << status_bits) - 1));
+    }
 
     static Published From(Summary status, const Source& source) {
       const auto outputs = source.extra_outputs;
@@ -473,19 +517,32 @@ class CallIndex {
         return {status};
       const auto shape = present | (scalar.result_bits == 64 ? wide_result : 0) |
                          (outputs ? multiple : 0) | scalar.result_register;
-      const auto inputs = scalar.inputs | (outputs ? scalar.wide_inputs << 8 : 0);
-      return {status, static_cast<std::uint8_t>(shape), static_cast<std::uint16_t>(inputs),
-              outputs ? outputs : scalar.wide_inputs | (std::uint32_t{scalar.input_precision} << 16)};
+      Published result(status);
+      result.shape = static_cast<std::uint8_t>(shape);
+      const auto code = outputs ? detail::PackedInputs::Encode(scalar) : scalar.inputs;
+      result.inputs = static_cast<std::uint16_t>(code);
+      result.state |= static_cast<std::uint8_t>((code >> 16) << status_bits);
+      result.payload = outputs ? outputs : scalar.wide_inputs |
+                                              (std::uint32_t{scalar.input_precision} << 16);
+      return result;
     }
 
     void Attach(detail::CallEffects& effects, std::size_t site) const {
       if (!(shape & present)) return;
       const auto outputs = (shape & multiple) ? payload : 0u;
-      const auto arguments = outputs ? inputs & 0xffu : inputs;
-      const auto wide = outputs ? static_cast<unsigned>(inputs >> 8) : payload & 0xffffu;
-      const auto precision = static_cast<std::uint16_t>(outputs ? 0 : payload >> 16);
-      effects.scalar_calls.push_back(
-          {site, {arguments, wide, shape & 31u, (shape & wide_result) ? 64u : 32u, precision}, outputs});
+      artifact::ScalarInterface scalar{};
+      if (outputs) {
+        const auto code = inputs | (static_cast<unsigned>(state >> status_bits) << 16);
+        if (code >= detail::PackedInputs::combinations) return;
+        scalar = detail::PackedInputs::Decode(code);
+      } else {
+        scalar.inputs = inputs;
+        scalar.wide_inputs = payload & 0xffffu;
+        scalar.input_precision = static_cast<std::uint16_t>(payload >> 16);
+      }
+      scalar.result_register = shape & 31u;
+      scalar.result_bits = (shape & wide_result) ? 64u : 32u;
+      effects.scalar_calls.push_back({site, scalar, outputs});
     }
   };
   static_assert(sizeof(Published) == 8);
