@@ -1334,6 +1334,67 @@ void TestScalarComputation() {
   check(4, 0, x9, 1u << 8);  // X8 cancels before the private value is consumed.
 }
 
+void TestScalarInlining() {
+  constexpr auto roles = arm64::kRegisters;
+  auto analyze = [&](const auto& graph) {
+    return native::PlanScalarLocals(graph, roles, abi::Aapcs64::scalar);
+  };
+  std::array<native::Point, 3> pair{};
+  pair[2].operation.emplace(Op::kReturn, 64);
+  auto separate = [&] {
+    const auto b = analyze(pair).bindings;
+    CHECK(b.size() == pair.size() && b[1].left == 1 && !b[0].inline_next);
+  };
+  for (unsigned bits : {32u, 64u}) {
+    for (auto kind : {Op::kAdd, Op::kSub, Op::kAnd, Op::kOr, Op::kXor, Op::kMultiplyAdd}) {
+      // MUL is MADD with the zero register as accumulator.
+      pair[0].operation.emplace(kind, bits, 0, 1, 2, roles.zero);
+      pair[1].operation.emplace(Op::kSub, bits, 0, 0, 3);
+      const auto left = analyze(pair).bindings;
+      CHECK(left.size() == pair.size() && left[0].local && left[0].inline_next);
+      CHECK(left[1].left == 1 && !left[1].inline_next);
+
+      pair[0].operation.emplace(Op::kAdd, bits, 0, 1, 2);
+      pair[1].operation.emplace(kind, bits, 0, 3, 0, roles.zero);
+      const auto right = analyze(pair).bindings;
+      CHECK(right.size() == pair.size() && right[0].inline_next && right[1].right == 1);
+    }
+    pair[1].operation.emplace(Op::kAdd, bits, 0, 0, 0);
+    const auto repeated = analyze(pair).bindings;
+    CHECK(repeated.size() == pair.size() && !repeated[0].inline_next);
+    CHECK(repeated[1].left == 1 && repeated[1].right == 1);
+    pair[1].operation.emplace(Op::kSub, bits == 32 ? 64 : 32, 0, 0, 3);
+    separate();
+  }
+  pair[1].operation.emplace(Op::kUDiv, 64, 0, 0, 3);
+  separate();
+  pair[0].operation->op = Op::kUDiv;
+  pair[1].operation->op = Op::kAdd;
+  separate();
+
+  // Only the first X9 is private. X0 also has one adjacent use but must
+  // remain available as a published result alongside the final X9.
+  std::array<native::Point, 4> graph{};
+  graph[0].operation.emplace(Op::kAdd, 64, 9, 1, 2);
+  graph[1].operation.emplace(Op::kSub, 64, 0, 3, 9);
+  graph[2].operation.emplace(Op::kOr, 64, 9, 0, 4);
+  graph[3].operation.emplace(Op::kReturn, 64);
+  const auto plan = analyze(graph);
+  CHECK(plan.computation.result_bits == 64 && plan.extra_outputs == (1u << 9));
+  const auto& b = plan.bindings;
+  CHECK(b.size() == graph.size() && b[0].inline_next && !b[0].publish);
+  CHECK(b[1].right == 1 && b[1].publish && !b[1].inline_next);
+  CHECK(b[2].left == 2 && b[2].publish && !b[2].inline_next);
+
+  graph[2].operation->right = 9;  // A later read before the overwrite.
+  const auto shared = analyze(graph).bindings;
+  CHECK(shared.size() == graph.size() && !shared[0].inline_next);
+  CHECK(shared[1].right == 1 && shared[2].right == 1);
+  graph[1].operation.emplace(Op::kCall, 64).value = 64;
+  const auto barrier = analyze(graph).bindings;
+  for (const auto& binding : barrier) CHECK(!binding.inline_next);
+}
+
 void TestScalarRuns() {
   constexpr auto roles = arm64::kRegisters;
   std::array<native::Point, 6> graph{};
@@ -5786,6 +5847,7 @@ int main(int argc, char** argv) {
   TestScalarBindings();
   TestPackedInputs();
   TestScalarComputation();
+  TestScalarInlining();
   TestScalarRuns();
   TestScalarInterface();
   TestScalarBitDemand();

@@ -404,6 +404,24 @@ std::optional<LocalTransfer> LocalInputs(const Operation& op,
   return LocalTransfer{*inputs, reads_flags};
 }
 
+// Only ordinary binary operands can replace a named value without a
+// conversion, implicit input, helper call or duplicated evaluation.
+bool PlainBinary(const Operation& op, const RegisterRoles& roles) {
+  if (op.distance || op.left_extension.width || op.right_extension.width ||
+      op.left_stack || op.right_stack || op.left == roles.zero ||
+      (!op.immediate && op.right == roles.zero))
+    return false;
+  switch (op.op) {
+    case Op::kAdd:
+    case Op::kSub:
+    case Op::kAnd:
+    case Op::kOr:
+    case Op::kXor: return true;
+    case Op::kMultiplyAdd: return op.extra == roles.zero;
+    default: return false;
+  }
+}
+
 // Both binding paths have already validated LocalInputs. Use the transfer's
 // logical sources, including implicit old destinations and zero-shift extracts.
 template <class Read>
@@ -2574,7 +2592,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     return {};
   ScalarPlan result;
   auto& plan = result.bindings;
-  std::uint32_t overwritten = 0, read = 0, demanded = 0, wide = 0;
+  std::uint32_t overwritten = 0, read = 0, repeated = 0, demanded = 0, wide = 0;
   // Every effect boundary observes the complete register file. Bind only
   // inside the proven scalar run, starting at its first private definition.
   std::size_t end = graph.size() - 1, first_local = end;
@@ -2604,6 +2622,12 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         plan[i].local = true;
       }
       BindInputs(plan[i], inputs, [&](unsigned reg) { return current[reg]; });
+      if (i > first_local && plan[i - 1].inline_next) {
+        // Seal the candidate against the actual logical definition IDs.
+        const bool helper = result.extra_outputs ||
+                            (pure_result && !(demanded & ~convention.inputs));
+        plan[i - 1].inline_next = helper && ((plan[i].left == i) != (plan[i].right == i));
+      }
       current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
       if (fold_result) {
         // The backward proof excludes all external inputs. Evaluate one
@@ -2641,7 +2665,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       register_only = false;
       bind_run(false);
       first_local = end = i;
-      overwritten = read = demanded = wide = 0;
+      overwritten = read = repeated = demanded = wide = 0;
       pure = false;
       continue;
     }
@@ -2656,6 +2680,14 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       }
       first_local = i;
       plan[i].local = true;
+      // Pair from the consumer backwards. Keep named intermediates between
+      // pairs so printing a long chain never repeatedly copies its prefix.
+      if (!(repeated & bit) && i + 1 < end && !plan[i + 1].dead &&
+          !plan[i + 1].inline_next && PlainBinary(op, roles)) {
+        const auto& next = *graph[i + 1].operation;
+        plan[i].inline_next = op.bits == next.bits && PlainBinary(next, roles) &&
+            (next.left == op.dst || (!next.immediate && next.right == op.dst));
+      }
     }
     if (!(overwritten & bit)) {
       consumed_output |= (read & bit) != 0;
@@ -2669,6 +2701,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     bool external = false;
     overwritten |= bit;
     read &= ~bit;
+    repeated &= ~bit;
     demanded &= ~bit;
     wide &= ~bit;
     for (unsigned j = 0; j < inputs->count; ++j) {
@@ -2676,6 +2709,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (reg == roles.zero) continue;
       const auto source = std::uint32_t{1} << reg;
       if (!(read & source)) needs[reg] = 0;
+      repeated |= read & source;
       read |= source;
       if (!register_only) continue;
       const auto required = ScalarTransfer::RequiredBits(op, j, output);

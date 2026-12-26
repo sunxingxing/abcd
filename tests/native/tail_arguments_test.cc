@@ -103,13 +103,14 @@ string Function(const string& name, const string& body) {
 
 enum class Kind {
   Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join, NarrowPhi, WidePhi, EntryZero,
-  MutableZero, NarrowWrapper, WideWrapper, NarrowMultiWrapper, WideMultiWrapper
+  MutableZero, NarrowWrapper, WideWrapper, NarrowMultiWrapper, WideMultiWrapper, Expression, NarrowExpression
 };
 struct Case {
   Kind kind;
   string caller, worker;
   std::uint64_t x0, x1;
   std::uint64_t x2 = 0;
+  string expected_return = {};
 };
 
 void Compare(const Case& test, bool reverse, const char* cli, const char* compiler,
@@ -177,6 +178,12 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     }
     const auto mask = Read(fs::path("out") / last.at("source").get<string>());
     Require(mask.find("u64 " + helper + "(u32 input0" + output + ") {") != string::npos, mask);
+  } else if (test.kind == Kind::Expression || test.kind == Kind::NarrowExpression) {
+    const auto arguments = test.kind == Kind::Expression ? "(value3, s.x1);"
+                                                         : "(u32(value3), u32(s.x1));";
+    before("const u64 value3 = s.x0 + 3ull;", "s.x0 = scalar_" + id + arguments);
+    const auto body = Read(fs::path("out") / target.at("source").get<string>());
+    Require(body.find(test.expected_return) != string::npos, test.expected_return + "\n" + body);
   } else if (test.kind == Kind::Narrow) {
     before("const u64 value3 = s.x0 - 43ull;", "s.x0 = scalar_");
     check("s.x0 = scalar_" + id + "(u32(value3));");
@@ -266,6 +273,8 @@ int main(int argc, char** argv) try {
                             "2: and x0,x2,#1\nadd x2,x0,#1";
   const string wide_phi = "cbz x1,1f\nlsr x2,x0,#32\nb 2f\n1: lsr x2,x0,#30\n"
                           "2: and x0,x2,#1\nadd x2,x0,#1";
+  // X1 must differ from one to expose a missing pair of parentheses in the product.
+  const string prepare = "add x0,x0,#3\nadd x1,x1,#3";
   const Case cases[] = {
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
@@ -303,6 +312,16 @@ int main(int argc, char** argv) try {
       {Kind::NarrowMultiWrapper, "orr x0,x0,#0x180000000", "lsr x0,x0,#31", 1, 2},
       {Kind::WideMultiWrapper, "orr x0,x0,#0x100000000", "lsr x0,x0,#32", 1, 2},
       {Kind::WideMultiWrapper, "orr x0,x0,#0x200000000", "lsr x0,x0,#32", 0, 1},
+      {Kind::Expression, prepare, "add x0,x0,x1\nsub x0,x0,#3", 45, 4, 0,
+       "return input0 + input1 - 3ull;"},
+      {Kind::Expression, prepare, "add x0,x0,x1\nmul x0,x0,x1", 192, 4, 0,
+       "return (input0 + input1) * input1;"},
+      {Kind::Expression, prepare, "add x0,x0,x1\nsub x0,x1,x0", 0xffffffffffffffd4, 4, 0,
+       "return input1 - (input0 + input1);"},
+      {Kind::NarrowExpression, prepare, "sub w0,w1,w0\nmul w0,w0,w1", 0xffffff60, 4, 0,
+       "return (input1 - input0) * input1;"},
+      {Kind::Expression, prepare, "eor x0,x0,x1\nand x0,x0,x1", 0, 4, 0,
+       "return (input0 ^ input1) & input1;"},
   };
   const auto state = Read(argv[3]);
   const auto base = fs::current_path();
