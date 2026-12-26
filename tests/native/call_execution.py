@@ -289,7 +289,7 @@ ldr x30,[sp],#16
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
     extensions = ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx")
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 24):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 25):
         name = f"calls{i}"
         selected = bodies.copy()
         if i >= 36:
@@ -298,7 +298,14 @@ ldr x30,[sp],#16
             selected["worker"] = "add x1,x0,x1\neor x0,x1,x0\nret"
             selected["middle"] = "b worker"
             setup = ""
-            if i >= 46:
+            if i >= 48:
+                # Keep W0 identical and the upper half nonzero on both paths.
+                # Only the predicate needs X0; both exits define W0.
+                bit = 41 if i == 48 else 40
+                setup = f"orr x0,x0,#{1 << bit}\n"
+                selected["worker"] = ("tbnz x0,#40,1f\nadd x1,x1,#5\nadd w0,w0,w1\nret\n"
+                                      "1: sub x1,x1,#3\nsub w0,w1,w0\nret")
+            elif i >= 46:
                 # Seed bit 32 in the caller. In the second order the low
                 # word also wraps, so a widened increment would be visible.
                 mask = "0x100000000" if i == 46 else "0x1ffffffff"
@@ -410,17 +417,19 @@ def compare_layout(i, name, order, program, big):
         sources = {r["symbol"]: (cli.root/output/r["source"]).read_text() for r in rows}
         worker = "compute_" + str(order.index("worker"))
         middle = "compute_" + str(order.index("middle"))
-        middle_arg = "u32(s.x1)" if i >= 46 else "s.x1"
+        narrow_arg = 46 <= i < 48
+        middle_arg = "u32(s.x1)" if narrow_arg else "s.x1"
+        result = "u32" if i >= 48 else "u64"
         for key, helper in (("worker", worker), ("middle", middle)):
             text = sources[key]
-            width = "u32" if key == "middle" and i >= 46 else "u64"
+            width = "u32" if key == "middle" and narrow_arg else "u64"
             arg = middle_arg if key == "middle" else "s.x1"
-            signature = f"u64 {helper}(u64 input0, {width} input1, u64& output1) {{"
+            signature = f"{result} {helper}(u64 input0, {width} input1, u64& output1) {{"
             assert signature in text, text
             assert f"s.x0 = {helper}(s.x0, {arg}, s.x1);" in text, text
         wrapper = sources["middle"]
         arg0 = "result" if 38 <= i < 40 else "(?:input0|result)"
-        arg1 = "local1" if 40 <= i < 44 or i >= 46 else "(?:input1|local1)"
+        arg1 = "local1" if 40 <= i < 44 or narrow_arg else "(?:input1|local1)"
         forwarding = rf"return {worker}\({arg0}, {arg1}, output1\);"
         assert re.search(forwarding, wrapper), wrapper
         if 42 <= i < 46:
@@ -496,7 +505,11 @@ int main() {
                       skipped=(4, 7, 16, 17))
     else:
         assert len(actual)==176 and actual==run_guest(name), (name,order)
-        if i >= 46:
+        if i >= 48:
+            # On the taken path X1 wraps to -2 and W0 zero-extends -43.
+            expected = (47, 6) if i == 48 else (0xffffffd5, 0xfffffffffffffffe)
+            assert struct.unpack_from("<QQ", actual) == expected, (name,order)
+        elif i >= 46:
             # The full-width worker receives zero-extended 2 or 0.
             expected = (2, 43) if i == 46 else (0, 41)
             assert struct.unpack_from("<QQ", actual) == expected, (name,order)
