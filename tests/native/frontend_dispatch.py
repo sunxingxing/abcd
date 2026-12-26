@@ -30,6 +30,39 @@ class Dispatch(unittest.TestCase):
                 self.assertEqual((report['format'], report['error']), ('elf', 'truncated_elf'))
                 self.assertFalse((cli.root / 'unused').exists())
 
+    def test_indirect_call_boundaries(self):
+        # On the equal arm of CMP the carry is set. CMN can produce a
+        # zero sum both with and without carry. A resolved target still
+        # requires a valid save/restore on each return path.
+        cases = (
+            ('resolved', 'cmp', 'x19', None),
+            ('ambiguous', 'cmn', 'x19', 'unproven_register_target'),
+            ('clobbered', 'cmp', 'x9', 'unrestored_register'),
+        )
+        program = cli.function('leaf', '.Lcallee: ret')
+        for name, compare, restored, _ in cases:
+            program += cli.function(name, f'''{compare} x0,x1
+b.ne 1f
+stp x19,x30,[sp,#-16]!
+adr x19,.Lcallee
+csel x8,x19,x1,cs
+blr x8
+ldp {restored},x30,[sp],#16
+1: ret''')
+        for big in (False, True):
+            cli.assemble('paths', program, big=big)
+            cli.call('aarch64-linux-gnu-ld', '-EB' if big else '-EL', '-e', 'resolved',
+                     'paths.o', '-o', 'paths')
+            for image in ('paths.o', 'paths'):
+                with self.subTest(big=big, image=image):
+                    rows = cli.export(image, f'paths-{big}-{image}', 3)
+                    entries = {row['symbol']: row for row in rows}
+                    self.assertEqual(set(entries), {'leaf', *(case[0] for case in cases)})
+                    self.assertIn('source', entries['leaf'])
+                    for name, _, _, reason in cases:
+                        self.assertEqual(entries[name].get('refused'), reason, name)
+                        self.assertEqual('source' in entries[name], reason is None, name)
+
     def test_record_options(self):
         cli.assemble('leaf', cli.function('leaf', 'ret'))
         (cli.root / 'ids').write_text('1\n')
