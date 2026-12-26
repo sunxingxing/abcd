@@ -73,7 +73,7 @@ struct ScalarBinding {
   bool publish : 1 = false;
   // The sole definition dominates every use in the final lexical layout.
   bool initialize : 1 = false;
-  // A private definition consumed once by the following binary expression.
+  // A private definition consumed once by the next live binary expression.
   bool inline_next : 1 = false;
   static bool PlainBinary(const Operation& op, const RegisterRoles& roles);
   static bool CanChain(const Operation& producer, const Operation& consumer,
