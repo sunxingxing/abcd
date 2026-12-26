@@ -1657,10 +1657,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   std::vector<ScalarBinding> plan(flow_.graph.size());
   // A returned value needs all bits and determines the signature. This
   // distinction survives Phi joins, but stops at the defining operation.
-  enum class Demand : std::uint8_t { kDead, kLow, kFull, kReturned };
+  enum class Demand : std::uint8_t { kDead, kLive, kReturned };
   struct Observation {
     Id value;
     Demand demand;
+    bool narrow = false;
   };
   std::pmr::vector<Observation> exposed(&memory_);
   std::pmr::vector<LocalArgument> arguments(&memory_);
@@ -1674,7 +1675,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   auto bind_call = [&](Id block, Id site, const ScalarCall& call, bool terminal) {
     // Only a returning call updates the link before the helper runs.
     if (!terminal && pending.Has(roles_.link)) {
-      exposed.push_back({read(block, roles_.link), Demand::kFull});
+      exposed.push_back({read(block, roles_.link), Demand::kLive});
       Slot(block, roles_.link) = unknown;
       pending.core &= ~(std::uint64_t{1} << roles_.link);
     }
@@ -1740,10 +1741,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Adjacent effects only need to expose intervening scalar writes.
       while (!pending.Empty()) {
         const auto reg = pending.Pop();
-        auto demand = (narrow & (std::uint32_t{1} << reg)) ? Demand::kLow : Demand::kFull;
+        auto demand = Demand::kLive;
         if (computation && op.op == Op::kReturn && reg == convention.result)
           demand = Demand::kReturned;
-        exposed.push_back({read(block, reg), demand});
+        exposed.push_back({read(block, reg), demand, bool(narrow & (std::uint32_t{1} << reg))});
         Slot(block, reg) = unknown;
       }
       return;
@@ -1763,34 +1764,38 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   struct Value {
     Id first = absent, count = 0, name = 0;
     Demand demand = Demand::kDead;
-    bool pinned = false, queued = false;
+    bool pinned = false, queued = false, connected = false;
   };
   std::pmr::vector<Value> info(count, &memory_);
+  // Syntactic uses still need bindings when their bit demand cancels.
+  // Stateful callers only need liveness, so allocate masks for signatures only.
+  std::pmr::vector<std::uint64_t> needed(computation ? count : 0, &memory_);
   std::pmr::vector<Id> work(&memory_);
   // Demand grows monotonically even on backedges. Coalesce upgrades
   // while a definition is waiting for its operands to be processed.
-  std::uint32_t inputs = 0, wide = 0;
+  std::uint32_t inputs = 0, wide = 0, referenced = 0;
   bool wide_return = false;
-  auto mark = [&](Id id, Demand demand) {
+  auto mark = [&](Id id, Demand demand, std::uint64_t bits = UINT64_MAX) {
     if (id <= zero) {
       // An untouched entry reaching RET can still carry all high bits.
       if (id == unknown && demand == Demand::kReturned) wide_return = true;
       return;
     }
     auto& value = info[id];
-    if (value.demand >= demand) return;
-    value.demand = demand;
+    if (value.demand >= demand && (!computation || !(bits & ~needed[id]))) return;
+    value.demand = std::max(value.demand, demand);
+    if (computation) needed[id] |= bits;
     if (!value.queued) {
       value.queued = true;
       work.push_back(id);
     }
   };
-  auto operands = [&](Id i, bool full) {
+  auto operands = [&](Id i, std::uint64_t output) {
     const auto& binding = plan[i];
     if (!computation) {
-      mark(binding.left, Demand::kFull);
-      mark(binding.right, Demand::kFull);
-      mark(binding.accumulator, Demand::kFull);
+      mark(binding.left, Demand::kLive);
+      mark(binding.right, Demand::kLive);
+      mark(binding.accumulator, Demand::kLive);
       return;
     }
     const auto& op = *flow_.graph[i].operation;
@@ -1801,25 +1806,26 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     for (unsigned j = 0; j < sources.count; ++j) {
       const auto reg = sources.inputs[j];
       if (reg == roles_.zero) continue;
-      const auto bits = branch ? predicate :
-          ScalarTransfer::RequiredBits(op, j, full ? UINT64_MAX : UINT32_MAX);
+      const auto bits = branch ? predicate : ScalarTransfer::RequiredBits(op, j, output);
       if (tracked_.Has(reg)) {
-        mark(ids[j], bits > UINT32_MAX ? Demand::kFull : Demand::kLow);
+        mark(ids[j], Demand::kLive, bits);
       } else {
         const auto bit = std::uint32_t{1} << reg;
-        inputs |= bit;
+        referenced |= bit;
+        if (bits) inputs |= bit;
         if (bits > UINT32_MAX) wide |= bit;
       }
     }
   };
-  for (const auto& observation : exposed) mark(observation.value, observation.demand);
-  for (const auto& argument : arguments) mark(argument.definition, Demand::kFull);
+  for (const auto& observation : exposed)
+    mark(observation.value, observation.demand, observation.narrow ? UINT32_MAX : UINT64_MAX);
+  for (const auto& argument : arguments) mark(argument.definition, Demand::kLive);
   for (const auto& result : results) info[result.definition].first = result.site;
   for (Id i = 0; i < plan.size(); ++i) {
     if (plan[i].destination)
       info[plan[i].destination].first = i;
     else if (!computation || (flow_.graph[i].operation && Branch(flow_.graph[i].operation->op)))
-      operands(i, true);  // All assignments in a computation are tracked.
+      operands(i, UINT64_MAX);  // All assignments in a computation are tracked.
   }
   for (const auto& phi : phis_) {
     if (!phi.row.count) continue;
@@ -1836,13 +1842,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (!value.count) {
       if (value.demand == Demand::kReturned && flow_.graph[value.first].operation->bits != 32)
         wide_return = true;
-      operands(value.first, value.demand >= Demand::kFull);
+      operands(value.first, computation ? needed[id] : UINT64_MAX);
       continue;
     }
     for (const auto& use : ir::PhiRow{value.first, value.count}.Inputs(std::span<const Use>(uses_))) {
-      webs.Connect(use.definition, id);
-      mark(use.definition, value.demand);
+      if (!value.connected) webs.Connect(use.definition, id);
+      mark(use.definition, value.demand, computation ? needed[id] : UINT64_MAX);
     }
+    value.connected = true;
   }
   // Only live Phi edges can constrain variable names or pin a group.
   auto definition_bits = [&](std::size_t site) {
@@ -1922,8 +1929,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     for (auto regs = candidates; regs; regs &= regs - 1) {
       const auto reg = std::countr_zero(regs);
       if (!entry[reg] || info[entry[reg]].demand == Demand::kDead) continue;
-      inputs |= std::uint32_t{1} << reg;
-      if (info[entry[reg]].demand >= Demand::kFull) wide |= std::uint32_t{1} << reg;
+      const auto bit = std::uint32_t{1} << reg;
+      referenced |= bit;
+      if (needed[entry[reg]]) inputs |= bit;
+      if (needed[entry[reg]] > UINT32_MAX) wide |= bit;
     }
     const auto result = std::uint32_t{1} << convention.result;
     std::uint32_t tail_outputs = 0;
@@ -1937,6 +1946,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Only pinned writes need mutable storage. An unchanged primary
       // register remains an input even if other outputs require locals.
       const auto wide_storage = wide_outputs | wide;
+      computation->ignored_inputs = referenced & ~inputs;
       computation->extra_outputs = candidates & ~result;
       computation->local_outputs = outputs & ~result;
       computation->entry_constants = entry_constants;

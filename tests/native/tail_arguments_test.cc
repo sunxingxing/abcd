@@ -101,7 +101,7 @@ string Function(const string& name, const string& body) {
          ":\n" + body + "\n.size " + name + ", .-" + name + "\n";
 }
 
-enum class Kind { Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join };
+enum class Kind { Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join, NarrowPhi, WidePhi, EntryZero, MutableZero };
 struct Case {
   Kind kind;
   string caller, worker;
@@ -160,6 +160,22 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
                 body.find("input8") == string::npos, body);
   } else if (test.kind == Kind::Shifted) {
     check("s.x0 = compute_" + id + "(value3, u32(s.x1), s.x2);");
+  } else if (test.kind == Kind::NarrowPhi || test.kind == Kind::WidePhi) {
+    const bool narrow = test.kind == Kind::NarrowPhi;
+    const string width = narrow ? "u32" : "u64";
+    const string argument = narrow ? "u32(value3)" : "value3";
+    const auto body = Read(fs::path("out") / target.at("source").get<string>());
+    const string signature = "u64 compute_" + id + "(" + width +
+                             " input0, u64 input1, u64& output2) {";
+    Require(body.find(signature) != string::npos, body);
+    const string call = "s.x0 = compute_" + id + "(" + argument + ", s.x1, s.x2);";
+    before("const u64 value3 = s.x0 | ", call);
+  } else if (test.kind == Kind::EntryZero || test.kind == Kind::MutableZero) {
+    const auto body = Read(fs::path("out") / target.at("source").get<string>());
+    check("s.x0 = compute_" + id + "(s.x1, s.x2);");
+    Require(body.find("input2") == string::npos, body);
+    const string storage = test.kind == Kind::EntryZero ? "const u64 local2 =" : "u64 local2 = 0u;";
+    Require(body.find(storage) != string::npos, body);
   } else if (test.kind == Kind::NarrowSum) {
     const auto body = Read(fs::path("out") / target.at("source").get<string>());
     Require(body.find("u32 compute_" + id + "(u32 input0, u32 input1, u64& output2) {") !=
@@ -213,6 +229,12 @@ int main(int argc, char** argv) try {
       return 77;
     }
   }
+  // Only bit zero survives the X2 join. Moving one shift from 31 to 32
+  // makes the high half of X0 observable on the nonzero path.
+  const string narrow_phi = "cbz x1,1f\nlsr x2,x0,#31\nb 2f\n1: lsr x2,x0,#30\n"
+                            "2: and x0,x2,#1\nadd x2,x0,#1";
+  const string wide_phi = "cbz x1,1f\nlsr x2,x0,#32\nb 2f\n1: lsr x2,x0,#30\n"
+                          "2: and x0,x2,#1\nadd x2,x0,#1";
   const Case cases[] = {
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
@@ -222,6 +244,17 @@ int main(int argc, char** argv) try {
       // The external X8 read cancels. EON produces all ones, not zero.
       {Kind::Cancelled, "add x0,x0,#3",
        "eon x2,x8,x8\nadd x0,x2,x0\nadd x2,x0,#1", 43, 1, 44},
+      // A cancelled self-read still needs a defined value in generated code.
+      {Kind::EntryZero, "movz x2,#73",
+       "lsl x2,x2,#32\nand x2,x2,#1\ncbz x1,1f\nadd x0,x2,#3\nret\n1: add x0,x2,#4", 3, 1, 0},
+      {Kind::MutableZero, "movz x2,#73",
+       "cbz x1,1f\nlsl x2,x2,#32\nand x2,x2,#1\nb 2f\n1: movz x2,#42\n2: add x0,x2,#3",
+       3, 1, 0},
+      // The two branch inputs differ only above W1.
+      {Kind::NarrowPhi, "orr x0,x0,#0x180000000\nlsl x1,x1,#32", narrow_phi, 1, 0x100000000, 2},
+      {Kind::NarrowPhi, "orr x0,x0,#0x180000000\nsub x1,x1,#1", narrow_phi, 0, 0, 1},
+      {Kind::WidePhi, "orr x0,x0,#0x100000000\nlsl x1,x1,#32", wide_phi, 1, 0x100000000, 2},
+      {Kind::WidePhi, "orr x0,x0,#0x100000000\nsub x1,x1,#1", wide_phi, 0, 0, 1},
       // Only the low half of the wide sum reaches either output. X1 stays observable.
       {Kind::NarrowSum, "orr x0,x0,#0x100000000\norr x1,x1,#0x100000000",
        "add x2,x0,x1\nadd w0,w2,#1\nadd w2,w0,#1", 43, 0x100000001, 44},

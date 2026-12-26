@@ -2318,6 +2318,58 @@ void TestJoinedScalarComputation() {
       reject();
   }
 
+  // Overwrite X9 after the join so only the masked use of its Phi can
+  // demand bits of the shifted input. The other arm supplies both low bits.
+  auto masked = diamond;
+  auto& m = masked.graph;
+  m.resize(7);
+  constexpr auto zero = arm64::kRegisters.zero;
+  auto& shift = m[1].operation.emplace(Op::kOr, 64, 9, zero, 0);
+  shift.shift = native::Shift::kLeft;
+  shift.distance = 32;
+  m[3].operation.emplace(Op::kConstant, 64, 9).value = 3;
+  auto& mask = m[4].operation.emplace(Op::kAnd, 64, 0, 9);
+  mask.immediate = true;
+  mask.value = 1;
+  auto& publish = m[5].operation.emplace(Op::kAdd, 32, 9, 0);
+  publish.immediate = true;
+  publish.value = 1;
+  m[6].operation.emplace(Op::kReturn, 64);
+  auto demand = [&](unsigned inputs, unsigned wide, unsigned ignored, unsigned outputs) {
+    const auto plan = analyze(masked);
+    CHECK(!plan.interface_facts.result_bits && plan.extra_outputs == outputs);
+    CHECK(plan.computation.result_register == 0 && plan.computation.result_bits == 64);
+    CHECK(plan.computation.inputs == inputs && plan.computation.wide_inputs == wide);
+    CHECK(plan.ignored_inputs == ignored);
+  };
+  constexpr unsigned x9 = 1u << 9;
+  demand(4, 0, 1, x9);  // Bit zero of X0 << 32 is independent of X0.
+  shift.shift = native::Shift::kRight;
+  shift.distance = 31;
+  demand(5, 0, 0, x9);  // Bit 31 still fits in W0.
+  mask.value = 2;
+  demand(5, 1, 0, x9);  // The adjacent bit requires X0[32].
+
+  // Feed X9 back through the shift. A single pass needs only X0[1],
+  // but after 32 iterations the same low-bit observation needs X0[32].
+  masked.leaders = 3;
+  m[0].operation.emplace(Op::kOr, 64, 9, zero, 0);
+  m[0].target = 0;
+  shift.right = 9;
+  shift.distance = 1;
+  auto& count = m[2].operation.emplace(Op::kSub, 32, 2, 2);
+  count.immediate = true;
+  count.value = 1;
+  m[2].target = 0;
+  m[3].leader = 0;
+  m[3].operation.emplace(Op::kNonzero, 32, 0, 2);
+  m[3].target = 1;
+  m[4].leader = 2;
+  mask.value = 1;
+  demand(5, 1, 0, x9 | 4);
+  shift.bits = 32;  // No iteration can observe the original high half.
+  demand(5, 0, 0, x9 | 4);
+
   // The join selects W3 + 1 or the incoming X1. Updating W1 after the
   // join cuts off the entry high bits before the full-width add and export.
   auto joined = diamond;
