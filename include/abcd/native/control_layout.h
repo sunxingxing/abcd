@@ -138,7 +138,14 @@ struct AddressUse {
            (!folded_offset && op.memory.mode == AddressMode::kRegisterOffset);
   }
 };
+// Scope zero denotes the prologue. Other IDs follow lexical openings
+// in final layout order, independent of physical instruction indices.
+struct LocalDeclaration {
+  std::uint32_t scope, name;
+};
 struct ControlLayout {
+  // Empty when all mutable names can use the existing prologue.
+  std::vector<LocalDeclaration> local_declarations;
   std::vector<LayoutPoint> points;
   std::vector<LayoutRange> ranges;
   ScalarPlan scalars;

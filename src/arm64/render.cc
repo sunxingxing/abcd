@@ -1708,12 +1708,29 @@ native::Result Render(const native::StructuredFunction& function) {
   for (const auto& slot : plan.frame.slots)
     emit("  const auto " + SlotAddress(slot.offset) + " = " +
          Adjusted("s.sp", slot.offset) + ";\n");
-  for (std::size_t i = 0; i < plan.scalars.bindings.size(); ++i) {
-    const auto name = plan.scalars.bindings[i].destination;
-    if (name != i + 1 || plan.scalars.bindings[i].initialize) continue;
-    emit(string(graph[i].operation->bits == 32 ? "  u32 " : "  u64 ") +
+  auto declare = [&](std::uint32_t name) {
+    emit(string(graph[name - 1].operation->bits == 32 ? "  u32 " : "  u64 ") +
          "value" + to_string(name) + ";\n");
+  };
+  auto declaration = plan.local_declarations.begin();
+  std::uint32_t scope = 0;
+  auto declare_scope = [&] {
+    while (declaration != plan.local_declarations.end() && declaration->scope == scope)
+      declare((declaration++)->name);
+    ++scope;
+  };
+  if (!plan.local_declarations.empty()) {
+    declare_scope();
+  } else {
+    for (std::size_t i = 0; i < plan.scalars.bindings.size(); ++i) {
+      const auto& binding = plan.scalars.bindings[i];
+      if (binding.destination == i + 1 && !binding.initialize) declare(binding.destination);
+    }
   }
+  auto enter_scope = [&] {
+    indent += 2;
+    if (declaration != plan.local_declarations.end()) declare_scope();
+  };
   if (cleanups) {
     // One lexical scope per connected cleanup region keeps labels local.
     for (const auto& [offset, path] : cleanups->paths) {
@@ -1761,7 +1778,7 @@ native::Result Render(const native::StructuredFunction& function) {
                      !plan.scalars.bindings.empty()
                  ? "  [&] {\n"
                  : "  [&s] {\n");
-        indent += 2;
+        enter_scope();
       } else if (part.kind == native::LayoutRange::Kind::kEndScope) {
         indent -= 2;
         emit("  }();\n");
@@ -1769,7 +1786,7 @@ native::Result Render(const native::StructuredFunction& function) {
         emit("  return;\n");
       } else if (part.kind == native::LayoutRange::Kind::kLoop) {
         emit("  for (;;) {\n");
-        indent += 2;
+        enter_scope();
       } else if (part.kind == native::LayoutRange::Kind::kBreak ||
                  part.kind == native::LayoutRange::Kind::kContinue) {
         emit(part.kind == native::LayoutRange::Kind::kBreak ? "  break;\n"
@@ -1778,7 +1795,7 @@ native::Result Render(const native::StructuredFunction& function) {
         indent -= 2;
         if (part.kind == native::LayoutRange::Kind::kElse) {
           emit("  } else {\n");
-          indent += 2;
+          enter_scope();
         } else
           emit("  }\n");
       }
@@ -1795,7 +1812,7 @@ native::Result Render(const native::StructuredFunction& function) {
         step.loop == native::LoopKind::kUnconditional) {
       emit(step.loop == native::LoopKind::kPostTest ? "  do {\n"
                                                     : "  for (;;) {\n");
-      indent += 2;
+      enter_scope();
     }
     const auto& o = *point.operation;
     // Authentication belongs to the original transfer, even if its edge
@@ -1850,7 +1867,7 @@ native::Result Render(const native::StructuredFunction& function) {
       }
       if (guard) {
         emit(line + "{\n");
-        indent += 2;
+        enter_scope();
       } else if (step.transfer == Transfer::kReturn) {
         if (!plan.scalars.extra_outputs) {
           emit(line + return_statement);
@@ -1871,7 +1888,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (step.transfer == Transfer::kElse) {
       indent -= 2;
       emit("  } else {\n");
-      indent += 2;
+      enter_scope();
       continue;
     }
     if (step.transfer == Transfer::kRepeat) {

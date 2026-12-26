@@ -1689,6 +1689,20 @@ def compare_integer_execution():
         ("mov x1,#3\n1: add x0,x1,#7\nsub x1,x1,#1\ncbnz x1,1b\nadd x0,x0,#9",
          ("u64 value2;", "do {", "value2 = ", "} while (", "value2 + 9ull;"),
          "const u64 value2"),
+        # Both definitions and their merged use are inside the outer guard.
+        # The shared suffix keeps the bypass from becoming an early return.
+        ("cbz x1,2f\ntbz x0,#0,1f\nadd x0,x0,#5\nb 3f\n1: sub x0,x0,#3\n"
+         "3: eor x0,x0,x1\n2: add x0,x0,#9",
+         ("\n  if (", "\n    u64 value3;", "\n    if (", "value3 = ", "} else {",
+          "value3 = ", "\n    }", "value3 ^ input1;", "\n  }", " + 9ull;"),
+         "\n  u64 value3;"),
+        # The bypass now supplies the entry definition to the same Phi.
+        # The XOR consumes it after the outer guard, requiring outer storage.
+        ("add x0,x0,#11\ncbz x1,2f\ntbz x0,#0,1f\nadd x0,x0,#5\nb 2f\n"
+         "1: sub x0,x0,#3\n2: eor x0,x0,x1",
+         ("\n  u64 value1;", "value1 = ", "\n  if (", "\n    if (", "value1 = ",
+          "} else {", "value1 = ", "\n  }", "value1 ^ input1;"),
+         "\n    u64 value1;"),
     )
     first_private = len(forms)
     forms.extend(body for body,_,_ in private_cases)
