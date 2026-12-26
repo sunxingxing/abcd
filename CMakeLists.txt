@@ -3094,7 +3094,7 @@ if(BUILD_TESTING)
   target_link_libraries(frame_layout_test PRIVATE abcd_abc)
   add_test(NAME frame_layout_test COMMAND frame_layout_test)
   add_executable(string_literal_test tests/unit/source/string_literal_test.cc)
-  target_link_libraries(string_literal_test PRIVATE abcd_source)
+  target_link_libraries(string_literal_test PRIVATE abcd_source cli_test_fixture)
   add_test(NAME string_literal_test COMMAND string_literal_test)
   add_executable(scalar_expression_test tests/unit/source/scalar_expression_test.cc)
   target_link_libraries(scalar_expression_test PRIVATE abcd_source)
@@ -4660,10 +4660,8 @@ if(BUILD_TESTING)
     endif()
     if(TARGET historical_async_member_sample_test)
     endif()
-    add_test(NAME string_literal_js_test COMMAND ${CMAKE_COMMAND}
-      -DABCD_STRING_TEST=$<TARGET_FILE:string_literal_test>
-      -DABCD_NODE=${ABCD_NODE_EXECUTABLE}
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/string_literal.cmake)
+    add_test(NAME string_literal_js_test COMMAND string_literal_test
+      --javascript "${ABCD_NODE_EXECUTABLE}")
   else()
     message(WARNING "Node unavailable: JS source oracle tests not registered")
   endif()
