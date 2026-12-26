@@ -494,6 +494,17 @@ int main(int argc, char** argv) try {
        "cbnz x1,1f\nnop\nb 2f\n1: add x0,x0,x1\n2: mul x0,x0,x1", 192, 4, 0,
        "const u64 value4 = (input1 != 0) ? input0 + input1 : input0;\n"
        "  return value4 * input1;"},
+      // The middle commutative operation reads the preceding result on its right.
+      {Kind::Expression, prepare, "add x0,x0,x1\nadd x0,x1,x0\nsub x0,x0,x1", 48, 4, 0,
+       "return input0 + input1 + input1 - input1;"},
+      {Kind::NarrowExpression, prepare, "sub w0,w0,#50\nadd w0,w1,w0\nsub w0,w0,#1",
+       0xfffffffd, 4, 0, "return input0 - 50u + input1 - 1u;"},
+      {Kind::Expression, prepare, "eor x0,x0,#1\neor x0,x1,x0\neor x0,x0,#2", 43, 4, 0,
+       "return input0 ^ 1ull ^ input1 ^ 2ull;"},
+      {Kind::NarrowExpression, prepare, "mul w0,w0,w1\nmul w0,w1,w0\nadd w0,w0,w1", 708, 4, 0,
+       "return input0 * input1 * input1 + input1;"},
+      {Kind::Private, prepare, "add x2,x0,x1\nadd x0,x1,x2\nsub x0,x0,#3\nadd x2,x1,#1",
+       49, 4, 5, "input0 + input1 + input1 - 3ull;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);

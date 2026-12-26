@@ -1510,6 +1510,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   if (o.op == Op::kEvaluateFlags)
     return "evaluate_flags<" + to_string(o.field.width) + ">(s, " +
            Reg(o.left, 32) + ");";
+  const bool commute = folded && !folded->text.empty() && binding.inline_next &&
+                       binding.right == folded->definition && binding.CanCommuteBinary(o.op);
   auto operand = [&](unsigned id, native::Extension extension,
                      std::uint32_t definition, unsigned bits, bool stack = false) {
     string value;
@@ -1522,7 +1524,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
       if (folded && !folded->text.empty() && definition == folded->definition) {
         value.swap(folded->text);
         if (binding.NeedsGrouping(function.graph[definition - 1].operation->op, o.op,
-                                  binding.right == definition))
+                                  !commute && binding.right == definition))
           value = "(" + value + ")";
       } else {
         value = LocalRead(function, definition, bits);
@@ -1546,6 +1548,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                : o.immediate ? Constant(o.value, o.bits)
                : operand(o.right, o.right_extension, binding.right,
                          o.RightRegisterBits(), o.right_stack);
+  if (commute) left.swap(right);
   if (o.right_extension.width && o.distance) {
     right = "(" + right + " << " + to_string(o.distance) + ")";
   } else if (!o.immediate && o.distance && o.op != Op::kInsert &&
