@@ -73,6 +73,8 @@ struct ScalarBinding {
   bool publish : 1 = false;
   // A reused final definition without a helper still commits at its site.
   bool write_state : 1 = false;
+  // The canonical name also receives the full incoming register at entry.
+  bool entry_value : 1 = false;
   // The sole definition dominates every use in the final lexical layout.
   bool initialize : 1 = false;
   // The shared declaration is emitted at its guard, not at either write.

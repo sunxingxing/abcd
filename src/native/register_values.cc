@@ -1803,7 +1803,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     Id first = absent, count = 0, name = 0;
     Demand demand = Demand::kDead;
     Storage storage = Storage::kLocal;
-    bool queued = false, connected = false;
+    bool queued : 1 = false;
+    bool connected : 1 = false;
+    bool entry_phi : 1 = false;
   };
   std::pmr::vector<Value> info(count, &memory_);
   // Syntactic uses still need bindings when their bit demand cancels.
@@ -1873,6 +1875,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     info[phi.value].first = phi.row.first;
     info[phi.value].count = phi.row.count;
   }
+  const bool state_leaf = computation && tails.empty() && ordinary.empty();
+  if (state_leaf) {
+    for (auto regs = candidates; regs; regs &= regs - 1) {
+      const auto id = entry[std::countr_zero(regs)];
+      if (id) info[id].entry_phi = true;
+    }
+  }
   graph::DisjointSets webs(count, &memory_);
   while (!work.empty()) {
     const auto id = work.back();
@@ -1886,8 +1895,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       operands(value.first, computation ? needed[id] : UINT64_MAX);
       continue;
     }
-    for (const auto& use : ir::PhiRow{value.first, value.count}.Inputs(std::span<const Use>(uses_))) {
-      if (!value.connected) webs.Connect(use.definition, id);
+    const auto row = ir::PhiRow{value.first, value.count}.Inputs(std::span<const Use>(uses_));
+    for (const auto& use : row) {
+      // Seal places the external edge first. Its unknown value determines
+      // demand but must not merge distinct incoming registers into one web.
+      // Actual predecessors, including backedges into block zero, still join.
+      const bool external = value.entry_phi && &use == row.data() && use.definition == unknown;
+      if (!value.connected && !external) webs.Connect(use.definition, id);
       mark(use.definition, value.demand, computation ? needed[id] : UINT64_MAX);
     }
     value.connected = true;
@@ -1903,6 +1917,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto reg = std::countr_zero(regs);
       if (!entry[reg] || info[entry[reg]].demand == Demand::kDead) continue;
       const auto bit = std::uint32_t{1} << reg;
+      web(entry[reg]).storage = Storage::kState;
       referenced |= bit;
       precision.Observe(reg, needed[entry[reg]]);
       if (needed[entry[reg]]) inputs |= bit;
@@ -1911,7 +1926,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // A non-ABI input prevents a helper, not local naming. For a register-only
     // leaf mirror consumed output webs at the original writes. Phi edges alone
     // do not justify a second name, and dead operations have no consumers.
-    if (tails.empty() && (inputs & ~convention.inputs)) {
+    if (state_leaf && (inputs & ~convention.inputs)) {
       auto consume = [&](Id id) {
         if (id <= zero) return;
         auto& group = web(id);
@@ -1925,8 +1940,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
     }
   }
-  // An entry or bypass edge has no local initializer. Keep its whole web
-  // architectural even if a loop or another predecessor writes the register.
+  // Unknown internal values and zero have no register-specific initializer.
   web(unknown).storage = web(zero).storage = Storage::kState;
   bool changed = false;
   std::uint32_t outputs = 0, wide_outputs = 0, entry_constants = 0;
@@ -1963,6 +1977,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     binding.write_state = group.storage == Storage::kMirrored;
     if (!group.name || definition_bits(group.name - 1) < definition_bits(i))
       group.name = static_cast<Id>(i + 1);
+  }
+  if (state_leaf && (inputs & ~convention.inputs)) {
+    for (auto regs = candidates; regs; regs &= regs - 1) {
+      const auto id = entry[std::countr_zero(regs)];
+      if (!id) continue;
+      const auto& group = web(id);
+      if (group.storage == Storage::kMirrored && group.name)
+        plan[group.name - 1].entry_value = true;
+    }
   }
   auto resolve = [&](Id id) -> Id {
     const auto& group = web(id);

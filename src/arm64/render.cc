@@ -734,8 +734,9 @@ unsigned LocalWidth(const native::StructuredFunction& function, std::uint32_t na
   if (name > function.graph.size()) return 64;  // Helper output reference.
   const auto& selection = function.layout.scalars.selection;
   if (selection.phi && name == selection.phi) return selection.phi_bits;
-  return function.layout.scalars.bindings[name - 1].DefinitionBits(
-      function.graph[name - 1].operation->bits);
+  const auto& binding = function.layout.scalars.bindings[name - 1];
+  if (binding.entry_value) return 64;
+  return binding.DefinitionBits(function.graph[name - 1].operation->bits);
 }
 
 // A joined value uses the widest contributing definition as its storage.
@@ -1930,8 +1931,10 @@ native::Result Render(const native::StructuredFunction& function) {
   auto declare = [&](std::uint32_t name) {
     if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].selected) return;
     const auto bits = LocalWidth(function, name);
-    emit(string(bits == 32 ? "  u32 " : "  u64 ") +
-         "value" + to_string(name) + ";\n");
+    string declaration = string(bits == 32 ? "  u32 " : "  u64 ") + "value" + to_string(name);
+    if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].entry_value)
+      declaration += " = " + Reg(graph[name - 1].operation->dst, 64);
+    emit(declaration + ";\n");
   };
   auto declaration = plan.local_declarations.begin();
   std::uint32_t scope = 0;
