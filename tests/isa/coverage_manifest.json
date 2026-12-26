@@ -13991,7 +13991,7 @@
     },
     {
       "test": "isa_object_rest_source_test",
-      "producer": "tests/isa/object_rest_test.py"
+      "producer": "tests/isa/object_rest_test.cc"
     },
     {
       "test": "isa_regexp_source_test",
@@ -14023,7 +14023,7 @@
     },
     {
       "test": "isa_construct_spread_source_test",
-      "producer": "tests/isa/construct_spread_test.py"
+      "producer": "tests/isa/construct_spread_test.cc"
     },
     {
       "test": "isa_computed_names_source_test",
@@ -14051,7 +14051,7 @@
     },
     {
       "test": "isa_generators_source_test",
-      "producer": "tests/isa/generators_test.py"
+      "producer": "tests/isa/generators_test.cc"
     },
     {
       "test": "isa_async_generators_source_test",

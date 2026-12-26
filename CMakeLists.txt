@@ -471,10 +471,8 @@ if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND
   add_test(NAME object_rest_defaults_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/object_rest_defaults.mjs $<TARGET_FILE:abc_structure>
     "${ABCD_SDK_COMPILER}")
-  add_test(NAME object_rest_private_cell_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/isa_object_rest.mjs --private-cell $<TARGET_FILE:abc_structure>
-    "${ABCD_SDK_COMPILER}"
-    ${CMAKE_CURRENT_BINARY_DIR})
+  add_test(NAME object_rest_private_cell_source_test COMMAND isa_object_rest_source_test
+    --private-cell $<TARGET_FILE:abc_structure> "${ABCD_SDK_COMPILER}" "${ABCD_NODE_EXECUTABLE}")
   add_test(NAME retained_array_inputs_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/retained_array_inputs.mjs $<TARGET_FILE:abc_structure>
     "${ABCD_SDK_COMPILER}")
@@ -788,22 +786,14 @@ if(BUILD_TESTING)
     add_executable(isa_oracle_import_test tests/isa/oracle_import_test.cc)
     target_link_libraries(isa_oracle_import_test PRIVATE isa_coverage_support)
     add_test(NAME isa_oracle_import_test COMMAND isa_oracle_import_test)
-    add_test(NAME isa_object_rest_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_rest_test.py)
     add_test(NAME isa_throw_evidence_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/throw_evidence_test.py)
-    add_test(NAME isa_construct_spread_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/construct_spread_test.py)
-    add_test(NAME isa_construct_spread_scale_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/construct_spread_test.py Constructs.test_scale)
     add_test(NAME isa_dynamic_import_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/dynamic_import_test.py Imports.test_sources)
     add_test(NAME isa_dynamic_import_scale_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/dynamic_import_test.py Imports.test_scale)
     set_tests_properties(isa_dynamic_import_source_test isa_dynamic_import_scale_test
       PROPERTIES ENVIRONMENT "ABCD_STRUCTURE=$<TARGET_FILE:abc_structure>")
-    add_test(NAME isa_generators_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/generators_test.py)
     add_test(NAME isa_normalized_protocols_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/normalized_protocols_test.py)
     add_test(NAME isa_environment_renewal_source_test COMMAND ${CMAKE_COMMAND} -E env
@@ -824,7 +814,7 @@ if(BUILD_TESTING)
                              control_shapes for_of_user_try inherited_modules const_assignment
                              phased_classes instance_fields object_methods for_of_scopes
                              loop_corridors phased_member_calls guarded_catch_payload iterator_continuation
-                             phased_defaults array_patterns computed_literals)
+                             phased_defaults array_patterns computed_literals construct_spread generators)
         set(target "isa_${suite}_source_test")
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)
@@ -832,9 +822,13 @@ if(BUILD_TESTING)
         set(module_args $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
           "${CMAKE_CURRENT_SOURCE_DIR}" "${ABCD_NODE_EXECUTABLE}")
         add_test(NAME ${target} COMMAND ${target} ${module_args})
-        if(suite STREQUAL "array_patterns")
-          add_test(NAME isa_array_patterns_compiler_test COMMAND ${target} ${module_args} --compiler-only)
-          set_tests_properties(isa_array_patterns_compiler_test PROPERTIES SKIP_RETURN_CODE 77)
+        if(suite STREQUAL "construct_spread")
+          add_test(NAME isa_construct_spread_scale_test COMMAND ${target} ${module_args} --scale-only)
+          set_tests_properties(isa_construct_spread_scale_test PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
+        if(suite STREQUAL "array_patterns" OR suite STREQUAL "construct_spread")
+          add_test(NAME isa_${suite}_compiler_test COMMAND ${target} ${module_args} --compiler-only)
+          set_tests_properties(isa_${suite}_compiler_test PROPERTIES SKIP_RETURN_CODE 77)
         elseif(suite STREQUAL "computed_literals")
           add_test(NAME isa_computed_literals_sdk_test COMMAND ${target} ${module_args} --sdk-only)
           set_tests_properties(isa_computed_literals_sdk_test PROPERTIES SKIP_RETURN_CODE 77)
@@ -893,9 +887,9 @@ if(BUILD_TESTING)
         if(suite STREQUAL "object_proto")
           add_test(NAME isa_object_proto_scale_test COMMAND ${target} ${args} --scale-only)
           set_tests_properties(isa_object_proto_scale_test PROPERTIES SKIP_RETURN_CODE 77)
-        elseif(suite STREQUAL "templates")
-          add_test(NAME isa_templates_compiler_test COMMAND ${target} ${args} --compiler-only)
-          set_tests_properties(isa_templates_compiler_test PROPERTIES SKIP_RETURN_CODE 77)
+        elseif(suite STREQUAL "templates" OR suite STREQUAL "object_rest")
+          add_test(NAME isa_${suite}_compiler_test COMMAND ${target} ${args} --compiler-only)
+          set_tests_properties(isa_${suite}_compiler_test PROPERTIES SKIP_RETURN_CODE 77)
         endif()
       endif()
     endfunction()
@@ -908,6 +902,7 @@ if(BUILD_TESTING)
     add_isa_recovery_test(templates templates _source)
     add_isa_recovery_test(object_spread object_spread _source)
     add_isa_recovery_test(regexp regexp _source)
+    add_isa_recovery_test(object_rest object_rest _source)
     if(ABCD_NODE_EXECUTABLE)
       add_executable(isa_module_entry_input_test tests/isa/module_entry_input_test.cc)
       target_link_libraries(isa_module_entry_input_test PRIVATE isa_coverage_support)
@@ -4404,14 +4399,9 @@ if(BUILD_TESTING)
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/break_close_frame.mjs
           $<TARGET_FILE:abc_structure> "${suspension_compiler}"
           $<TARGET_FILE:ark_previewer_oracle> ${CMAKE_CURRENT_BINARY_DIR})
-        if(Python3_Interpreter_FOUND)
-          add_test(NAME isa_object_rest_ark_roundtrip_test COMMAND
-            ${CMAKE_COMMAND} -E env "ABCD_ISA_BUILD=${CMAKE_CURRENT_BINARY_DIR}"
-            "ABCD_ISA_BIN=$<TARGET_FILE_DIR:abc_structure>" ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_rest_test.py
-            --ark-oracle $<TARGET_FILE:ark_previewer_oracle>)
-          set_tests_properties(isa_object_rest_ark_roundtrip_test PROPERTIES TIMEOUT 60)
-        endif()
+        add_test(NAME isa_object_rest_ark_roundtrip_test COMMAND isa_object_rest_source_test
+          --ark-oracle $<TARGET_FILE:ark_previewer_oracle> $<TARGET_FILE:abc_structure> "${suspension_compiler}")
+        set_tests_properties(isa_object_rest_ark_roundtrip_test PROPERTIES TIMEOUT 60)
         if(EXISTS "${ABCD_SDK_DISASM}")
           add_test(NAME generator_destination_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_destination.mjs
