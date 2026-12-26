@@ -128,6 +128,10 @@ void CheckSmallSets() {
       KnownBits initial{};
       Require(initial.Assume({true, mask, value, 15}), __LINE__, left);
       CheckMembers(initial, left, left, 0);
+      unsigned inverted = 0;
+      for (unsigned x = 0; x < 16; ++x)
+        if (left & (1u << x)) inverted |= 1u << (~x & 15u);
+      CheckMembers(initial.Invert(), inverted, left, 0);
       for (unsigned other = 0; other < 16; ++other) {
         // A covered projection has only one possible value.
         unsigned projections = 0;
@@ -149,6 +153,22 @@ void CheckSmallSets() {
           auto joined = initial;
           joined.Join(alternate);
           CheckMembers(joined, left | right, left, right);
+
+          // Equal constraints do not imply equal operands. Even when the
+          // sets coincide, XOR must allow distinct choices of x and y.
+          unsigned and_results = 0, or_results = 0, xor_results = 0;
+          for (unsigned x = 0; x < 16; ++x) {
+            if (!(left & (1u << x))) continue;
+            for (unsigned y = 0; y < 16; ++y) {
+              if (!(right & (1u << y))) continue;
+              and_results |= 1u << (x & y);
+              or_results |= 1u << (x | y);
+              xor_results |= 1u << (x ^ y);
+            }
+          }
+          CheckMembers(initial.And(alternate), and_results, left, right);
+          CheckMembers(initial.Or(alternate), or_results, left, right);
+          CheckMembers(initial.Xor(alternate), xor_results, left, right);
         }
       }
     }

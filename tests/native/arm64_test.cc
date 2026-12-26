@@ -1341,16 +1341,18 @@ void TestScalarBitDemand() {
         const auto live = (any & mask.value) ? 2u : 0u;
         const auto direct = native::PlanScalarLocals(linear, roles, abi::Aapcs64::scalar);
         const auto joined = native::PlanScalarJoins(flow, roles, abi::Aapcs64::scalar);
-        // The 64-bit test operand is a local, both returned constants are narrow.
-        CHECK(joined.result_storage_bits == 32);
-        // A branch with no observable input still owns its control flow.
-        CHECK(!joined.constant_result);
+        // Shifted-in zeros select the narrow fallthrough constant. A live
+        // bit still selects two different returns and requires storage.
+        CHECK(joined.interface_facts.result_bits == 32);
+        CHECK(joined.constant_result.has_value() == !live);
+        if (live) CHECK(joined.result_storage_bits == 32);
+        else CHECK(*joined.constant_result == 0);
         CHECK(direct.constant_result.has_value() == !live);
         if (!live) CHECK(*direct.constant_result == 0);
         for (const auto* plan : {&direct, &joined}) {
           CHECK(plan->interface_facts.result_bits != 0);
           CHECK(plan->interface_facts.inputs == live);
-          CHECK(plan->ignored_inputs == (2u ^ live));
+          CHECK(plan->ignored_inputs == (plan == &joined && !live ? 0 : (2u ^ live)));
           CHECK(plan->interface_facts.wide_inputs == expected);
         }
       }
@@ -1968,6 +1970,66 @@ void TestChainedScalarFacts() {
   CHECK(!constant(join));
   other.value = 3;
   CHECK(constant(join) == 11);
+}
+
+void TestPartialScalarTransfers() {
+  native::Flow flow;
+  flow.leaders = 3;
+  flow.graph.resize(7);
+  auto& p = flow.graph;
+  auto& seed = p[0].operation.emplace(Op::kAnd, 64, 0, 1);
+  seed.immediate = true;
+  seed.value = 0xff;
+  p[1].operation.emplace(Op::kNop, 64);
+  auto& branch = p[2].operation.emplace(Op::kBitSet, 64, 0, 0);
+  p[2].target = 5;
+  p[3].leader = 1;
+  p[3].operation.emplace(Op::kConstant, 64, 0).value = 7;
+  p[4].operation.emplace(Op::kReturn, 64);
+  p[5].leader = 2;
+  p[5].operation.emplace(Op::kConstant, 64, 0).value = 8;
+  p[6].operation.emplace(Op::kReturn, 64);
+  auto result = [&](unsigned bit) {
+    branch.value = bit;
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar)
+        .constant_result;
+  };
+
+  // AND X0,X1,#0xff clears bit 9 without determining the low byte.
+  CHECK(result(9) == 7);
+  CHECK(!result(7));
+  auto& force = p[1].operation.emplace(Op::kOr, 64, 0, 0);
+  force.immediate = true;
+  force.value = 1u << 5;
+  CHECK(result(5) == 8);
+  CHECK(result(9) == 7);
+  CHECK(!result(4));
+
+  // EOR flips a known zero, but two unrelated unknown bits need not agree.
+  force.op = Op::kXor;
+  force.value = 1u << 9;
+  CHECK(result(9) == 8);
+  CHECK(!result(7));
+  p[1].operation.emplace(Op::kXor, 64, 0, 0, 2);
+  CHECK(!result(7));
+  CHECK(!result(9));  // Even the cleared bit now depends on X2.
+
+  // ORR X0,X1,#0x200 fixes only bit 9. Track its new position and
+  // verify that the neighboring bit remains unknown after each transfer.
+  seed.op = Op::kOr;
+  seed.value = 1u << 9;
+  p[1].operation.emplace(Op::kRbit, 64, 0, 0);
+  CHECK(result(54) == 8);
+  CHECK(!result(55));
+  p[1].operation.emplace(Op::kRev, 64, 0, 0);
+  CHECK(result(49) == 8);  // Byte 1 moves to byte 6, bit 1 within the byte.
+  CHECK(!result(48));
+  auto& shift = p[1].operation.emplace(Op::kUnsignedField, 64, 0, 0);
+  shift.field = {4, 0, 60};  // LSR X0,X0,#4
+  CHECK(result(5) == 8);
+  CHECK(!result(6));
+  CHECK(result(60) == 7);  // Zero fill begins at bit 60.
+  CHECK(!result(59));
 }
 
 void TestScalarJoinMasks() {
@@ -4442,6 +4504,7 @@ int main(int argc, char** argv) {
   TestFeasibleScalarReturns();
   TestScalarEdgeFacts();
   TestChainedScalarFacts();
+  TestPartialScalarTransfers();
   TestScalarJoinMasks();
   TestScalarTailContract();
   TestJoinedBindings();
