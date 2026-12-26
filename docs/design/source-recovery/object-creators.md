@@ -208,7 +208,7 @@ getter/setter，核对身份、返回对象、getter 顺序和任意异常值。
 情形仍按原有分派和所有权条件处理。新增判断是一次索引查询，打印时只检查
 该调用实际拥有的参数列表。
 
-[脚本回归](../../../tests/integration/script_construct_spread.py)用相同 SDK 对 O0/O2
+[脚本回归](../../../tests/integration/script_runtime_test.cc)用相同 SDK 对 O0/O2
 编译输入与恢复文本进行重编，检查正常、相位、成员和入口保留 `newobjapply`。
 在 DevEco Previewer 上，两侧的 Proxy 构造陷阱与 `new.target` 一致。Node
 普通构造对同一个不可构造的 Proxy 抛出 `TypeError`，不会读取该陷阱。

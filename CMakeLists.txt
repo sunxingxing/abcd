@@ -2090,18 +2090,27 @@ if(BUILD_TESTING)
   add_executable(parameter_expression_test tests/unit/source/parameter_expression_test.cc)
   target_link_libraries(parameter_expression_test PRIVATE abcd_source)
   add_test(NAME parameter_expression_test COMMAND parameter_expression_test)
+  if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE)
+    # The C++ driver passes workspace-relative paths, including under WSL.
+    set(script_compiler "${ABCD_ES2ABC}")
+    if(ABCD_ES2ABC STREQUAL "${CMAKE_CURRENT_BINARY_DIR}/test-tools/es2abc" AND
+        EXISTS "${_win_compiler}")
+      set(script_compiler "${_win_compiler}")
+    endif()
+    if(EXISTS "${script_compiler}")
+      add_executable(script_runtime_test tests/integration/script_runtime_test.cc)
+      target_link_libraries(script_runtime_test PRIVATE cli_test_fixture abcd_json)
+      add_dependencies(script_runtime_test abc_structure)
+      add_test(NAME script_construct_spread_source_test COMMAND script_runtime_test spread
+        $<TARGET_FILE:abc_structure> "${ABCD_NODE_EXECUTABLE}"
+        "${CMAKE_CURRENT_BINARY_DIR}/script-construct-spread" "${script_compiler}")
+      add_test(NAME script_entry_receiver_source_test COMMAND script_runtime_test receiver
+        $<TARGET_FILE:abc_structure> "${ABCD_NODE_EXECUTABLE}"
+        "${CMAKE_CURRENT_BINARY_DIR}/script-entry-receiver" "${script_compiler}")
+    endif()
+  endif()
   if(ABCD_BUILD_TOOLS AND Python3_Interpreter_FOUND AND
       EXISTS "${ABCD_SDK_COMPILER}")
-    if(ABCD_NODE_EXECUTABLE)
-      add_test(NAME script_construct_spread_source_test COMMAND ${Python3_EXECUTABLE}
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/script_construct_spread.py"
-        $<TARGET_FILE:abc_structure> "${ABCD_NODE_EXECUTABLE}"
-        "${CMAKE_CURRENT_BINARY_DIR}/script-construct-spread")
-      add_test(NAME script_entry_receiver_source_test COMMAND ${Python3_EXECUTABLE}
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/script_entry_receiver.py"
-        $<TARGET_FILE:abc_structure> "${ABCD_NODE_EXECUTABLE}"
-        "${CMAKE_CURRENT_BINARY_DIR}/script-entry-receiver")
-    endif()
     add_test(NAME staged_field_roundtrip_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/staged_field_roundtrip.py"
       $<TARGET_FILE:abc_structure>

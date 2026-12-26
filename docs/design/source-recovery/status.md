@@ -5036,10 +5036,10 @@ macOS Release 构建通过，9 项定向 CTest 全部通过，包含[自建编�
 ## 展开构造与命名暂时性死区的方言交接
 
 - **共享根因。** 构造计划已证明某些展开调用必须交给 Ark 编译器，但旧发射直到打印构造表达式时才发现这个要求。同一文件中的命名暂时性死区检查已经按 JavaScript 方言选择写法，两种要求汇合时整份源码被拒绝。基线 `9158b2bc1` 在自建模块、脚本和字段初始化变体上复现同一种拒绝。 [构造语义](../../../src/source/call_plan.cc) [源码发射](../../../src/source/tree_printer.cc)
-- **触发范围。** SDK 独立编译的变体覆盖形参构造器、成员 getter、捕获构造器、同一函数内的分支、类成员及静态和实例字段。普通寄存器构造以及已知直接函数创建的展开构造作为对照。 [模块行为对照](../../../tests/integration/iterator_tdz_destination.mjs) [脚本行为对照](../../../tests/integration/script_construct_spread.py)
+- **触发范围。** SDK 独立编译的变体覆盖形参构造器、成员 getter、捕获构造器、同一函数内的分支、类成员及静态和实例字段。普通寄存器构造以及已知直接函数创建的展开构造作为对照。 [模块行为对照](../../../tests/integration/iterator_tdz_destination.mjs) [脚本行为对照](../../../tests/integration/script_runtime_test.cc)
 - **适用条件。** 已验证的构造参数携带 `kArkConstructSpread` 时，相关发射体沿用可在 Ark 上触发原生命名暂时性死区异常的闭包写法。构造器身份、参数顺序、异常传播以及导入导出语法继续由原有证明独立检查。 [恢复条件](shape-restrictions-audit.md#展开构造与命名暂时性死区的方言交接)
 - **证明归属。** 构造分析提供已验证的参数形态。发射命名计划借用现有的函数和类成员清单，在输出前记录方言要求。同一计划传给独立打印的类成员，脚本和模块使用相同的命名检查。没有新增构图、数据流求解或重复发射。其他 Ark 专属语法保留各自的既有约束。 [命名计划](../../../src/source/class_names.cc) [发射消费](../../../src/source/tree_printer.cc)
-- **验证。** 本地 Release 构建和 13 项定向 CTest 通过。30 份自建 ABC 用相同输入做八线程对照，20 份从拒绝转为完整，10 份原有输出逐字节一致。模块增加 72 项行为对照，脚本在 Node 和 Ark Previewer 中比对构造、展开顺序、代理构造差异和暂时性死区异常。目标记录通过 SDK O0/O2 回编译，随后 7 条记录完整导出并通过 Node 语法检查。下一处停在类自引用初始化的写入证明。全量语料与设备验证仍待完成。 [模块回归](../../../tests/integration/iterator_tdz_destination.mjs) [脚本回归](../../../tests/integration/script_construct_spread.py)
+- **验证。** 本地 Release 构建和 13 项定向 CTest 通过。30 份自建 ABC 用相同输入做八线程对照，20 份从拒绝转为完整，10 份原有输出逐字节一致。模块增加 72 项行为对照，脚本在 Node 和 Ark Previewer 中比对构造、展开顺序、代理构造差异和暂时性死区异常。目标记录通过 SDK O0/O2 回编译，随后 7 条记录完整导出并通过 Node 语法检查。下一处停在类自引用初始化的写入证明。全量语料与设备验证仍待完成。 [模块回归](../../../tests/integration/iterator_tdz_destination.mjs) [脚本回归](../../../tests/integration/script_runtime_test.cc)
 
 ## 数组解构向外层处理器保留已写入值
 
