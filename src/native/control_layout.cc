@@ -4,6 +4,7 @@
 #include "abcd/native/control_layout.h"
 
 #include <algorithm>
+#include <memory_resource>
 
 #include "abcd/graph/predicate_graph.h"
 #include "normal_control.h"
@@ -374,6 +375,118 @@ ControlLayout BuildLayout(std::span<const Point> graph,
   return result;
 }
 }  // namespace
+
+// Follow the selected structured order, including reordered blocks. A
+// private SSA name can be initialized at its definition only if no other
+// definition shares the name and all uses occur while it is in scope.
+void PlanLocalDeclarations(ControlLayout& layout) {
+  auto& bindings = layout.scalars.bindings;
+  if (bindings.empty()) return;
+  bool candidates = false;
+  for (auto& binding : bindings) {
+    binding.initialize = false;
+    candidates |= binding.destination != 0;
+  }
+  if (!candidates || bindings.size() != layout.points.size()) return;
+
+  enum class State : unsigned char { kUnseen, kVisible, kClosed, kShared };
+  std::byte buffer[1024];
+  std::pmr::monotonic_buffer_resource memory(buffer, sizeof(buffer));
+  std::pmr::vector<State> states(bindings.size(), State::kUnseen, &memory);
+  // A zero separates scopes. Each name is pushed at most once.
+  std::pmr::vector<std::uint32_t> active(&memory);
+  auto enter = [&] { active.push_back(0); };
+  auto leave = [&] {
+    while (!active.empty()) {
+      const auto name = active.back();
+      active.pop_back();
+      if (!name) return true;
+      auto& state = states[name - 1];
+      if (state == State::kVisible) state = State::kClosed;
+    }
+    return false;
+  };
+  auto use = [&](std::uint32_t name) {
+    if (name && states[name - 1] != State::kVisible)
+      states[name - 1] = State::kShared;
+  };
+  auto visit = [&](std::size_t first, std::size_t end) {
+    for (auto i = first; i < end; ++i) {
+      const auto& point = layout.points[i];
+      // A goto can bypass an initializer even when the value is dead on
+      // that edge. Keep the prologue for unstructured layouts.
+      if (point.label) return false;
+      for (auto n = point.closes; n; --n)
+        if (!leave()) return false;
+      if (point.loop == LoopKind::kPostTest || point.loop == LoopKind::kUnconditional)
+        enter();
+      // The trailing predicate of do/while is outside its body.
+      if (point.transfer == Transfer::kRepeat && !leave()) return false;
+      const auto operands = [&](const ScalarBinding& binding) {
+        use(binding.left);
+        use(binding.right);
+        use(binding.accumulator);
+      };
+      operands(bindings[i]);
+      const auto name = bindings[i].destination;
+      if (name) {
+        auto& state = states[name - 1];
+        if (state == State::kUnseen && name == i + 1) {
+          state = State::kVisible;
+          active.push_back(name);
+        } else {
+          state = State::kShared;
+        }
+      }
+      // All short-circuit leaves are evaluated in the enclosing scope.
+      while (layout.points[i].after != PredicateJoin::kLeaf) {
+        if (++i == end || layout.points[i].label) return false;
+        operands(bindings[i]);
+      }
+      switch (point.transfer) {
+        case Transfer::kElse:
+          if (!leave()) return false;
+          [[fallthrough]];
+        case Transfer::kGuard:
+        case Transfer::kWhile:
+          enter();
+          break;
+        case Transfer::kLoopEnd:
+        case Transfer::kExitTest:
+          if (!leave()) return false;
+          break;
+        default: break;
+      }
+    }
+    return true;
+  };
+  if (layout.ranges.empty()) {
+    if (!visit(0, bindings.size())) return;
+  } else {
+    using Kind = LayoutRange::Kind;
+    for (const auto& range : layout.ranges) {
+      switch (range.kind) {
+        case Kind::kBlock:
+          if (!visit(range.first, range.end)) return;
+          break;
+        case Kind::kElse:
+          if (!leave()) return;
+          [[fallthrough]];
+        case Kind::kBeginScope:
+        case Kind::kLoop:
+          enter();
+          break;
+        case Kind::kEndScope:
+        case Kind::kEnd:
+          if (!leave()) return;
+          break;
+        default: break;
+      }
+    }
+  }
+  for (std::size_t i = 0; i < bindings.size(); ++i)
+    bindings[i].initialize = states[i] == State::kVisible || states[i] == State::kClosed;
+}
 
 ControlLayout PlanControl(std::span<const Point> graph) {
   detail::NormalControl control(graph);
