@@ -34,6 +34,10 @@ struct ReadArgument {
   unsigned slot, base;
   std::int64_t displacement;
   unsigned stride;
+  // Member coordinates belong to the innermost object. Callers may pass
+  // an enclosing object whose callee advances further before the read.
+  abcd::artifact::AddressMembers members{};
+  std::int64_t callee_displacement = 0;
 };
 struct Example {
   string symbol, category, source;

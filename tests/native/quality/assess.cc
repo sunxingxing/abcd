@@ -9,6 +9,7 @@
 #include <bit>
 #include <cctype>
 #include <map>
+#include <memory>
 #include <set>
 #include <string_view>
 #include <tuple>
@@ -17,6 +18,7 @@
 namespace quality {
 namespace {
 using abcd::artifact::AddressIndex;
+using abcd::artifact::AddressMembers;
 using abcd::artifact::Source;
 using std::string_view;
 
@@ -241,7 +243,7 @@ void AssessAccesses(Json& report, const Example& example, const Source& source,
   metrics["indexed_accesses"] = array_accesses.Report();
   Score arguments;
   if (example.read_argument) {
-    const auto wanted = *example.read_argument;
+    const auto& wanted = *example.read_argument;
     const auto& actual = source.address_arguments;
     bool match = false;
     if (actual.size() == 1) {
@@ -261,6 +263,120 @@ void AssessAccesses(Json& report, const Example& example, const Source& source,
   }
   metrics["address_arguments"] = arguments.Report();
   report["accesses"] = std::move(details);
+}
+
+Json DescribeLayout(unsigned base, std::int64_t displacement, const AddressIndex& index,
+                    const AddressMembers* members, bool through_call) {
+  Json summary;
+  if (members) {
+    summary = Json::array();
+    for (const auto& member : *members)
+      summary.push_back({{"offset", member.displacement}, {"bits", member.bits},
+                         {"read", member.read}, {"write", member.write}});
+  }
+  return {{"base", base}, {"offset", displacement}, {"index_slot", index.input},
+          {"index_width", index.width}, {"sign_extend", index.sign}, {"subtract", index.Subtract()},
+          {"stride", index.Stride()}, {"through_call", through_call}, {"members", std::move(summary)}};
+}
+
+void AssessLayouts(Json& report, const Example& example, const Source& source) {
+  const auto& layouts = source.parameter_layouts;
+  auto actual = Json::array();
+  for (const auto& layout : layouts)
+    actual.push_back(DescribeLayout(layout.base, layout.displacement, layout.index,
+                                    layout.members.get(), layout.through_call));
+  report["actual_parameter_layouts"] = std::move(actual);
+  Score score;
+  if (example.read_argument) {
+    const auto& wanted = *example.read_argument;
+    const auto index = wanted.stride ? AddressIndex{1, 32, false, wanted.stride} : AddressIndex{};
+    const auto anchor = wanted.displacement + wanted.callee_displacement;
+    report["expected_parameter_layout"] =
+        DescribeLayout(wanted.base, anchor, index, &wanted.members, true);
+    // Keep the argument origin separate from its members. Equal absolute
+    // addresses alone cannot prove which subobject crossed the call.
+    bool match = false;
+    if (layouts.size() == 1) {
+      const auto& layout = layouts.front();
+      match = layout.through_call && layout.base == wanted.base &&
+              layout.displacement == anchor && layout.index == index &&
+              layout.members && !wanted.members.empty() && *layout.members == wanted.members;
+    }
+    score.Observe(match);
+  }
+  report["metrics"]["parameter_layouts"] = score.Report();
+}
+
+void CheckLayoutScoring() {
+  using cli_fixture::Require;
+  Example example{"", "", "", {Type::kPointer, Type::kU32}, Type::kU64};
+  Source source{};
+  const AddressIndex index{1, 32, false, 16};
+  const auto member = std::make_shared<const AddressMembers>(AddressMembers{{0, 64, true, false}});
+  source.parameter_layouts.push_back({0, 8, index, member, true});
+  auto check = [&](Score expected, const string& reason) {
+    const auto report = Assess(example, source);
+    Require(report.at("metrics").at("parameter_layouts") == expected.Report(), reason);
+    if (expected.matched)
+      Require(report.at("expected_parameter_layout") == report.at("actual_parameter_layouts").at(0),
+              "inconsistent parameter layout summaries");
+  };
+  check({0, 0}, "unrequested layout changed the denominator");
+  example.read_argument = ReadArgument{0, 0, 8, 16, {{0, 64, true, false}}};
+  check({1, 1}, "missed indexed subobject");
+  auto& layout = source.parameter_layouts.front();
+  layout.through_call = false;
+  check({0, 1}, "local access credited as forwarding");
+  layout.through_call = true;
+  layout.base = 1;
+  check({0, 1}, "wrong entry base credited");
+  layout.base = 0;
+  layout.index.sign = true;
+  check({0, 1}, "signed subscript credited");
+  layout.index = {1, 64, false, 16};
+  check({0, 1}, "wide subscript credited");
+  layout.index = {2, 32, false, 16};
+  check({0, 1}, "wrong index register credited");
+  layout.index = {1, 32, false, 32};
+  check({0, 1}, "wrong layout stride credited");
+  layout.index = {1, 32, false, 0ull - 16};
+  check({0, 1}, "negative layout stride credited");
+  layout.index = index;
+  layout.displacement = 0;
+  check({0, 1}, "wrong anchor credited");
+  auto replace = [&](AddressMembers members) {
+    layout.members = std::make_shared<const AddressMembers>(std::move(members));
+  };
+  replace({{8, 64, true, false}});
+  check({0, 1}, "member offset substituted for anchor");
+  layout.displacement = 8;
+  replace({{0, 32, true, false}});
+  check({0, 1}, "wrong member width credited");
+  replace({{0, 64, true, true}});
+  check({0, 1}, "unexpected member write credited");
+  replace({{0, 64, true, false}, {8, 32, true, false}});
+  check({0, 1}, "extra member credited");
+  layout.members.reset();
+  check({0, 1}, "absent members credited");
+
+  example.read_argument = ReadArgument{0, 0, 0, 16, {{0, 32, true, false}, {8, 64, true, false}}};
+  layout.displacement = 0;
+  replace({{0, 32, true, false}});
+  check({0, 1}, "incomplete member list credited");
+  replace({{4, 32, true, false}, {8, 64, true, false}});
+  check({0, 1}, "wrong member displacement credited");
+  replace({{0, 32, true, false}, {8, 64, true, false}});
+  check({1, 1}, "missed forwarded element");
+  example.read_argument->stride = 0;
+  example.read_argument->displacement = 8;
+  layout.displacement = 8;
+  layout.index = {};
+  check({1, 1}, "missed static subobject");
+  source.parameter_layouts.push_back({1, 0, {}, member, false});
+  check({0, 1}, "extra parameter layout credited");
+  source.parameter_layouts.clear();
+  source.address_arguments.push_back({12, 0, 0, 8, {}, true, false, false});
+  check({0, 1}, "argument origin alone credited as a layout");
 }
 
 // The backend emits one function body, followed by an adapter only for
@@ -353,6 +469,7 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered) {
   const auto signature = Interface(recovered);
   AssessSignature(report, example, recovered, signature);
   AssessAccesses(report, example, recovered, signature.addresses);
+  AssessLayouts(report, example, recovered);
   report["source_locals"] = example.source_locals;
   report["nested_expected"] = example.nested;
   report["nested_type"] = nullptr;
@@ -363,6 +480,7 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered) {
 
 void CheckScoring() {
   using cli_fixture::Require;
+  CheckLayoutScoring();
   const Example input{"probe", "struct_array", "", {Type::kPointer, Type::kU32},
                       Type::kU64, 0, {{0, 64, 8, 16}}};
   Source result{};
@@ -400,7 +518,7 @@ void CheckScoring() {
   term.coefficient = 0ull - 16;
   Require(!matched("indexed_accesses"), "negative stride credited");
   Example caller{"caller", "member_call", "", {Type::kPointer, Type::kU32}, Type::kU64};
-  caller.read_argument = ReadArgument{0, 0, 8, 16};
+  caller.read_argument = ReadArgument{0, 0, 8, 16, {{0, 64, true, false}}};
   Source call{};
   call.address_arguments.push_back({12, 0, 0, 8, index, true, false, false});
   auto argument = [&] { return Assess(caller, call).at("metrics").at("address_arguments").at("matched") == 1; };

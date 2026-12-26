@@ -141,6 +141,7 @@ void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
     rest = rest.subspan(count);
     if (count < 2 || !(eligible & (std::uint32_t{1} << base))) continue;
     const auto before = fields.size();
+    bool complete = true;
     while (!group.empty()) {
       const auto next = OverlapEnd(group, 0);
       const auto range = group.front().range;
@@ -151,12 +152,14 @@ void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
                  use.range.end == range.end;
         loads += use.load;
       }
+      complete &= valid;
       if (valid)
         fields.push_back({base, unsigned(range.end - range.begin) * 8,
                           range.begin, loads, next - loads, terms[base]});
       group = group.subspan(next);
     }
     if (fields.size() == before + 1) fields.pop_back();
+    if (complete && fields.size() != before) layout.complete_fields |= 1u << base;
   }
 }
 }  // namespace abcd::native

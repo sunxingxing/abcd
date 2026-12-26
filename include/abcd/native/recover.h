@@ -206,6 +206,26 @@ struct CallEffects {
 std::vector<artifact::AddressArgument> ProjectAddressArguments(
     const Flow& flow, const RegisterFacts& facts, std::uint32_t inputs,
     const ControlLayout& layout, artifact::ParameterRoles& roles);
+// The first observation only reads a site after its mask bit is set.
+// Replaying the same site during a join is not a second memory operation.
+struct ParameterSites {
+  std::array<std::size_t, 8> first;
+  std::uint32_t seen = 0, multiple = 0;
+  void Observe(unsigned base, std::size_t site) {
+    if (base >= first.size()) return;
+    const auto bit = 1u << base;
+    if (!(seen & bit)) {
+      first[base] = site;
+      seen |= bit;
+    } else if (first[base] != site) {
+      multiple |= bit;
+    }
+  }
+};
+std::vector<artifact::ParameterLayout> ProjectParameterLayouts(
+    const Flow& flow, const RegisterFacts& facts, std::uint32_t inputs,
+    const ControlLayout& layout, const ParameterSites& sites, bool derived,
+    std::span<const artifact::AddressArgument> arguments);
 template <class Policy>
 Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!target.roles.Valid())
@@ -213,12 +233,17 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                    artifact::Stage::kCallingConvention};
   auto& calls = effects.state_calls;
   if (calls.size() > 1) std::ranges::sort(calls, {}, &StateCall::site);
-  std::uint32_t forwarded = 0;
-  if (!effects.cleanup)
-    for (const auto& call : calls) forwarded |= call.inputs.Registers() & Policy::scalar.inputs;
+  std::uint32_t forwarded = 0, index_arguments = 0;
+  if (!effects.cleanup) {
+    for (const auto& call : calls) {
+      forwarded |= call.inputs.Registers() & Policy::scalar.inputs;
+      for (const auto& shape : call.parameter_layouts)
+        if (shape.index.width) index_arguments |= (1u << shape.index.input) & Policy::scalar.inputs;
+    }
+  }
   // Unmodified arguments need only the ABI transfer. Ask the existing
   // register solver for origins if an address argument can be redefined.
-  const auto copies = forwarded & flow.ArgumentDefinitions();
+  const auto copies = (forwarded | index_arguments) & flow.ArgumentDefinitions();
   const auto local = (flow.NeedsRegisterFacts() || copies) && !flow.sealed_reads
                          ? ProveRegisterReads(flow, target.roles, {}, copies)
                          : RegisterFacts{};
@@ -240,6 +265,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                         ? 0u
                         : flow.address_bases & Policy::scalar.inputs;
   artifact::AddressInputs addresses;
+  ParameterSites parameter_sites;
   // One offset across all sites cannot form distinct fields for any base.
   std::optional<std::int64_t> first_offset;
   bool distinct_offsets = false;
@@ -264,7 +290,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     if (!calls.empty() && op.PlainDirectCall()) {
       auto call = std::ranges::lower_bound(calls, i, {}, &StateCall::site);
       if (call != calls.end() && call->site == i) {
-        call->retained = (call->observed ? call->retained : forwarded) & state.entry_inputs;
+        call->retained = (call->observed ? call->retained : forwarded | index_arguments) &
+                         state.entry_inputs;
         call->observed = true;
         if (call->store_bits && op.op == Op::kCall) writer = &*call;
       }
@@ -274,6 +301,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (!(state.entry_inputs & bit) || op.memory.mode == AddressMode::kRuntimeScaled) {
         candidates &= ~bit;
       } else {
+        parameter_sites.Observe(op.left, i);
         if (!distinct_offsets) observe_offset(op.AccessDisplacement());
         if (op.ReadsMemory()) addresses.reads |= bit;
         if (op.WritesMemory()) addresses.writes |= bit;
@@ -390,7 +418,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return failure;
   };
   auto entry = Policy::Entry(effects.cleanup && effects.cleanup->reads_stack);
-  entry.entry_inputs = candidates | forwarded;
+  entry.entry_inputs = candidates | forwarded | index_arguments;
   if (auto failure = Propagate(flow, std::move(entry), Policy::Join, transfer,
                                artifact::Stage::kCallingConvention))
     return *failure;
@@ -404,11 +432,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     // extensions) at the sites, sharing only the natural element stride.
     std::array<std::uint8_t, 32> element_bits{};
     std::uint32_t eligible_arrays = Policy::scalar.inputs;
-    for (const auto& use : reads.address_uses) {
+    for (std::size_t slot = 0; slot < reads.address_uses.size(); ++slot) {
+      const auto& use = reads.address_uses[slot];
       const auto bit = Policy::scalar.inputs & (std::uint32_t{1} << use.input);
       const auto& point = flow.graph[use.site];
       const auto& op = *point.operation;
       if (!bit) continue;
+      parameter_sites.Observe(use.input, slot);
       if (!use.CanNameBase(op, Policy::scalar.inputs)) {
         eligible_arrays &= ~bit;
         continue;
@@ -468,7 +498,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     if (bare_tail && layout.scalar_calls.empty() && calls.size() == 1 &&
         calls.front().site == 0 && calls.front().observed && !calls.front().frame_store &&
         calls.front().ValidSignature(target.roles, Policy::scalar) &&
-        calls.front().retained == calls.front().inputs.Registers() &&
+        (calls.front().retained & calls.front().inputs.Registers()) == calls.front().inputs.Registers() &&
         (calls.front().load_result || calls.front().index_width || calls.front().store_displacement)) {
       // A bare tail preserves all operands. An unencoded store offset cannot
       // become a zero-offset proof when this wrapper is published again.
@@ -566,9 +596,14 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::vector<artifact::AddressArgument> arguments;
   if (forwarded && !effects.entry_region)
     arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles);
+  if (!effects.entry_region && !effects.cleanup &&
+      (layout.addresses.Registers() || !arguments.empty()))
+    layout.parameter_layouts = ProjectParameterLayouts(flow, reads, Policy::scalar.inputs, layout,
+                                                       parameter_sites, derived, arguments);
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {
+    source->parameter_layouts = std::move(layout.parameter_layouts);
     source->frame_slots = std::move(layout.frame.slots);
     source->stateful = layout.stateful.signature;
     source->stateful_roles = roles;
@@ -602,7 +637,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (argument.write) source->forwarded_addresses.writes |= bit;
       if (argument.indexed) source->forwarded_addresses.indexed |= bit;
     }
-    source->address_arrays = layout.element_arrays;
+    source->address_arrays |= layout.element_arrays;
     for (const auto& field : layout.address_fields)
       if (field.index.width) source->address_arrays |= std::uint32_t{1} << field.base;
     source->address_fields = std::move(layout.address_fields);
@@ -750,6 +785,9 @@ class CallIndex {
   using Solver = Result (*)(const Flow&, const Target&, detail::CallEffects&);
   CallIndex(std::span<const artifact::Function> functions, AddressModel model,
             Target target, Solver solve);
+  ~CallIndex();
+  CallIndex(CallIndex&&) noexcept;
+  CallIndex& operator=(CallIndex&&) noexcept;
   Result Recover(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
 
@@ -788,6 +826,8 @@ class CallIndex {
     static constexpr unsigned address_shape = 1, offset_store_shape = 2, reader_shape = 3;
     // Private summaries only. Store encodings have a separate status tag.
     static constexpr unsigned stateful_shape = 6;
+    // The underlying ABI proof and layout live together in the directory.
+    static constexpr unsigned layout_shape = 7;
     // Computed stores dedicate the high five bits of shape to the committed
     // register and those of state to the base slot and transfer width.
     static constexpr unsigned store_shape_mask = 7, computed_offset = 4, computed_index = 5;
@@ -811,6 +851,17 @@ class CallIndex {
     static Published From(Summary status, const Source& source) {
       auto addresses = source.addresses;
       addresses.Include(source.forwarded_addresses, UINT8_MAX);
+      // A translated parameter is a pointer role, never a local access,
+      // identity forwarding, or a proof of an ABI-safe store.
+      if (status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt) {
+        for (const auto& arg : source.address_arguments) {
+          if (arg.base >= 8) continue;
+          const auto bit = 1u << arg.base;
+          if (arg.read) addresses.reads |= bit;
+          if (arg.write) addresses.writes |= bit;
+          if (arg.index.width || arg.indexed) addresses.indexed |= bit;
+        }
+      }
       if (status == Summary::kSingleStore) {
         // Only the named, plain single transfer proven by the layout is
         // eligible. External effects never become private scalar facts.
@@ -1031,6 +1082,8 @@ class CallIndex {
     }
   };
   static_assert(sizeof(Published) == 8);
+  struct LayoutDirectory;
+  std::unique_ptr<LayoutDirectory> layouts_;
   std::unique_ptr<std::atomic<Published>[]> summaries_;
   const AddressEntry* FindAddress(Location key) const;
   void PlanCleanups(std::size_t index, const Flow& flow,

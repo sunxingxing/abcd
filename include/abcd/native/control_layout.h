@@ -218,6 +218,8 @@ struct StateCall {
   // many accesses occur or preserves any other register across the call.
   std::optional<unsigned> load_destination{};
   StateReturn normal{};
+  // Immutable after the callee's proof closes. Owned by the call index.
+  std::span<const artifact::ParameterLayout> parameter_layouts{};
 
   artifact::MemoryParameters Parameters() const {
     return {static_cast<std::uint8_t>(std::countr_zero(inputs.Registers())),
@@ -349,6 +351,10 @@ struct ControlLayout {
   std::optional<unsigned> store_operand{};
   artifact::AddressInputs addresses{};
   std::vector<artifact::AddressField> address_fields;
+  // A local partial layout is printable but cannot describe the whole
+  // observed parameter across a call.
+  std::uint32_t complete_fields = 0;
+  std::vector<artifact::ParameterLayout> parameter_layouts;
   // All scalar accesses per entry base agree on a natural element width. Indexed
   // groups of disjoint fields have their own stride proof in address_fields.
   std::uint32_t element_arrays = 0;

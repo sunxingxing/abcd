@@ -1209,6 +1209,10 @@ string AddressExpression(unsigned input, const artifact::AddressIndex& term) {
   return address + (term.Subtract() ? " - " : " + ") + index;
 }
 
+string Subscript(unsigned input, const artifact::AddressIndex& term, string index) {
+  return "array" + to_string(input) + "[" + (term.Subtract() ? "0ull - " : "") + index + "]";
+}
+
 string Subscript(const native::ControlLayout& plan, unsigned input, const artifact::AddressIndex& term) {
   // operator[] widens an unsigned word itself. Keep explicit truncation for
   // a wide entry snapshot, including an index shared with an address.
@@ -1218,21 +1222,21 @@ string Subscript(const native::ControlLayout& plan, unsigned input, const artifa
        (plan.stateful.signature.result_bits && (plan.stateful.roles.indices & bit) &&
         !(plan.stateful.roles.addresses & bit) &&
         plan.stateful.signature.ParameterBits(term.input) == 32));
-  return "array" + to_string(input) + "[" + (term.Subtract() ? "0ull - " : "") +
-         (word ? InputIndex(term.input) : IndexExpression(term)) + "]";
+  return Subscript(input, term, word ? InputIndex(term.input) : IndexExpression(term));
+}
+
+string DeclareArray(unsigned base, std::uint64_t stride) {
+  return "  const abcd::native::AddressArray<" + to_string(stride) + "> array" +
+         to_string(base) + "{" + InputAddress(base) + "};\n";
 }
 
 // Only pure guest address arithmetic can move into the prologue. Keep all
 // loads, stores, privilege checks and writebacks at their original sites.
 void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
-  auto array = [&](unsigned base, std::uint64_t stride) {
-    body += "  const abcd::native::AddressArray<" + to_string(stride) + "> array" +
-            to_string(base) + "{" + InputAddress(base) + "};\n";
-  };
   if (auto remaining = plan.element_arrays) {
     for (const auto& access : plan.indexed_accesses) {
       if (remaining & (1u << access.base)) {
-        array(access.base, access.index.Stride());
+        body += DeclareArray(access.base, access.index.Stride());
         remaining &= ~(1u << access.base);
         if (!remaining) break;
       }
@@ -1244,7 +1248,7 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
     const auto base = first.base;
     const auto origin = first.index.width ? ElementAddress(base) : InputAddress(base);
     if (first.index.width) {
-      array(base, first.index.Stride());
+      body += DeclareArray(base, first.index.Stride());
       body += "  const u64 " + origin + " = " + Subscript(plan, base, first.index) + ";\n";
     }
     body += "  const struct { u64 ";
@@ -1653,9 +1657,47 @@ struct FoldedExpression {
   std::size_t definition = 0;
 };
 
+// Match the machine operation to a proven term, never to its printed spelling.
+// A projection names the element base only. Any subsequent field displacement
+// and the architectural publication of this arithmetic stay in place.
+const artifact::ParameterLayout* ElementProjection(const native::StructuredFunction& function,
+                                                   const Operation& op, std::size_t site,
+                                                   std::uint32_t definition) {
+  const auto& plan = function.layout;
+  const auto& entry = plan.stateful;
+  if (op.flags || op.left_stack || op.right_stack || op.left_extension.width ||
+      op.left >= 32 || entry.Aliases(op.left) || entry.Aliases(op.right) ||
+      !(entry.roles.addresses & (1u << op.left)) || !entry.Reads(site, op.left)) return nullptr;
+  const auto& shapes = plan.parameter_layouts;
+  const auto shape = std::ranges::find(shapes, op.left, &artifact::ParameterLayout::base);
+  if (shape == shapes.end() || !shape->index.width ||
+      (!shape->through_call && !(plan.complete_fields & (1u << op.left)))) return nullptr;
+  const auto term = shape->index;
+  const auto extension = op.right_extension;
+  if (term.Subtract() != (op.op == Op::kSub) ||
+      term.Stride() != (std::uint64_t{1} << op.distance)) return nullptr;
+  if (definition) {
+    // A word snapshot already performed the extension. Use the actual
+    // local, never the canonical name of a merged or mutable definition.
+    if (!shape->through_call || extension.width || term.width != 32 || term.sign ||
+        definition > plan.scalars.bindings.size()) return nullptr;
+    const auto& producer = plan.scalars.bindings[definition - 1];
+    if ((!producer.local && !producer.initialize) || producer.entry_value || producer.selected)
+      return nullptr;
+    const auto& move = *function.graph[definition - 1].operation;
+    if (move.bits != 32 || !move.RegisterMove(kRegisters.zero) || move.dst != op.right ||
+        move.right != term.input || entry.Aliases(move.right) ||
+        !entry.Reads(definition - 1, move.right)) return nullptr;
+  } else if (term.input != op.right || term.width != (extension.width ? extension.width : 64) ||
+             term.sign != extension.sign) {
+    return nullptr;
+  }
+  return &*shape;
+}
+
 string Assignment(const Operation& o, const native::StructuredFunction& function,
                   std::size_t index, std::uint32_t pending = 0, FoldedExpression* folded = nullptr,
-                  bool expression_only = false) {
+                  bool expression_only = false, std::uint32_t* argument_arrays = nullptr) {
   const auto& bindings = function.layout.scalars.bindings;
   const auto& scalar = function.layout.scalars.BodyInterface();
   auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
@@ -1731,12 +1773,26 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                          o.RightRegisterBits(), o.right_stack);
   if (commute) left.swap(right);
   const auto& entry = function.layout.stateful;
+  const artifact::ParameterLayout* element = nullptr;
   // Express a proven subscript in bytes. Keep unsigned 64-bit arithmetic,
   // including the encoded extension, before applying the scale.
-  if ((o.op == Op::kAdd || o.op == Op::kSub) && o.bits == 64 && !commute &&
-      !o.immediate && o.distance && o.distance < 64 && !binding.right &&
-      (o.right_extension.width || o.shift == native::Shift::kLeft) &&
-      o.right < 32 && (entry.roles.indices & (1u << o.right)) && entry.Reads(index, o.right)) {
+  const bool scaled = (o.op == Op::kAdd || o.op == Op::kSub) && o.bits == 64 && !commute &&
+                      !o.immediate && o.distance && o.distance < 64 && o.right < 32 &&
+                      (o.right_extension.width || o.shift == native::Shift::kLeft);
+  const bool entry_index = scaled && !binding.right && (entry.roles.indices & (1u << o.right)) &&
+                           entry.Reads(index, o.right);
+  if (scaled && (entry_index || binding.right) && argument_arrays && !binding.left &&
+      !function.layout.parameter_layouts.empty())
+    element = ElementProjection(function, o, index, binding.right);
+  if (element) {
+    if (element->through_call) {
+      *argument_arrays |= 1u << element->base;
+      right = binding.right ? Subscript(element->base, element->index, std::move(right))
+                            : Subscript(function.layout, element->base, element->index);
+    } else {
+      right = ElementAddress(element->base);
+    }
+  } else if (entry_index) {
     right += " * " + Constant(std::uint64_t{1} << o.distance, 64);
   } else if (o.right_extension.width && o.distance) {
     right = "(" + right + " << " + to_string(o.distance) + ")";
@@ -1764,7 +1820,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                                : string{};
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
-  auto value = o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
+  auto value = element ? std::move(right)
+               : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
                    ? Adjusted("s.sp", o.displacement)
                    : Expression(o, o.flags ? string(left) : std::move(left), right, accumulator);
   if (value.empty()) return {};
@@ -2189,7 +2246,8 @@ native::Result Render(const native::StructuredFunction& function) {
   // Typed memory helpers already receive these snapshots as parameters.
   const bool memory_helper = computed_store || transformed_read;
   if (stateful.result_bits) {
-    for (auto mask = plan.stateful.roles.addresses & plan.index_inputs; mask; mask &= mask - 1) {
+    for (auto mask = plan.stateful.roles.addresses & plan.stateful.roles.indices &
+                     ~plan.stateful.references; mask; mask &= mask - 1) {
       const unsigned reg = std::countr_zero(mask);
       emit("  const u64 " + InputIndex(reg) + " = " + InputAddress(reg) + ";\n");
     }
@@ -2204,6 +2262,8 @@ native::Result Render(const native::StructuredFunction& function) {
     }
   }
   DeclareAddressViews(body, plan);
+  const auto prologue = body.size();
+  std::uint32_t argument_arrays = 0;
   if (linear_read) {
     // Emit after shared field addresses are declared. Even coincident
     // offsets are separate reads and have separate fault points.
@@ -2284,8 +2344,16 @@ native::Result Render(const native::StructuredFunction& function) {
   for (std::size_t i = 0;; ++i) {
     while (i == end) {
       if (range == plan.ranges.size()) {
+        if (argument_arrays) {
+          string declarations;
+          for (const auto& shape : plan.parameter_layouts)
+            if (argument_arrays & (1u << shape.base))
+              declarations += DeclareArray(shape.base, shape.index.Stride());
+          body.insert(prologue, declarations);
+        }
         Source source{std::move(body), count, cleanups ? cleanups->edges.size() : 0,
                       plan.scalars.interface_facts};
+        source.address_arrays = argument_arrays;
         source.computation = plan.scalars.computation;
         source.extra_outputs = plan.scalars.extra_outputs;
         return source;
@@ -2939,7 +3007,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.dst == kRegisters.zero && !o.flags) continue;
-    auto statement = Assignment(o, function, i, pending, &folded);
+    auto statement = Assignment(o, function, i, pending, &folded, false, &argument_arrays);
     if (!folded.text.empty())
       return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};
     if (pending && (plan.scalars.bindings.empty() || !plan.scalars.bindings[i].destination))

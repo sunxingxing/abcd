@@ -1479,6 +1479,13 @@ class RegisterValues {
           return ProductAddress(op, a, b, sum);
       }
     }
+    // A word move zero-extends its input just like a word reload. Retain
+    // only a subscript term, never a base pointer or a full-width copy.
+    if (flow_.TrackExpressions() && op.bits == 32 && !node.flag_set &&
+        !node.vector && node.input_count == 2 && op.RegisterMove(roles_.zero)) {
+      const auto source = values_[uses_[node.first_use + 1].definition].fact;
+      if (source.InputExpression()) return ScaleIndex(source, 32, false, 1);
+    }
     // A low field reaching bit 63 is a full-width left shift, including
     // the signed alias. Other low fields extend before the shift.
     if (flow_.TrackExpressions() && op.bits == 64 && !node.flag_set &&

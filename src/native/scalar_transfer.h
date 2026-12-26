@@ -305,8 +305,7 @@ struct ScalarTransfer {
   }
 
   static bool Copy(const Operation& op, const RegisterRoles& roles) {
-    return op.op == Op::kOr && !op.immediate && op.bits == 64 &&
-           op.left == roles.zero && !op.distance && !op.right_extension.width;
+    return op.bits == 64 && op.RegisterMove(roles.zero);
   }
 
   // A section-relative address retains its base only through a full-width

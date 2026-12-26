@@ -271,6 +271,19 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
               row["address_arguments"] = std::move(arguments);
             }
+            for (const auto& layout : source->parameter_layouts) {
+              if (!layout.members || layout.members->empty()) continue;
+              auto item = address(layout);
+              item["through_call"] = layout.through_call;
+              auto members = Json::array();
+              for (const auto& member : *layout.members)
+                members.push_back({{"displacement", member.displacement},
+                                   {"bits", member.bits},
+                                   {"read", member.read},
+                                   {"write", member.write}});
+              item["members"] = std::move(members);
+              row["parameter_layouts"].push_back(std::move(item));
+            }
             if (!source->address_fields.empty()) {
               auto fields = Json::array();
               for (const auto& field : source->address_fields) {

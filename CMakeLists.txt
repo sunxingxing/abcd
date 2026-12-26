@@ -46,7 +46,8 @@ add_library(abcd_native
   src/artifact/factory.cc src/elf/image.cc src/abi/aapcs64.cc
   src/arm64/decode.cc src/arm64/memory_decode.cc src/arm64/floating_decode.cc
   src/arm64/vector_decode.cc src/arm64/render.cc src/native/recover.cc src/native/register_values.cc
-  src/native/control_layout.cc src/native/frame_slots.cc src/native/call_index.cc src/native/stateful_interface.cc)
+  src/native/control_layout.cc src/native/frame_slots.cc src/native/call_index.cc
+  src/native/parameter_layout.cc src/native/stateful_interface.cc)
 target_compile_features(abcd_native PUBLIC cxx_std_20)
 target_include_directories(abcd_native PUBLIC include)
 
@@ -669,6 +670,16 @@ if(ABCD_BUILD_TOOLS)
     target_link_libraries(native_address_argument_test PRIVATE abcd_native cli_test_fixture)
     add_test(NAME native_address_argument_test COMMAND native_address_argument_test)
     set_tests_properties(native_address_argument_test PROPERTIES SKIP_RETURN_CODE 77)
+    add_executable(native_parameter_layout_test tests/native/parameter_layout_test.cc)
+    target_link_libraries(native_parameter_layout_test PRIVATE abcd_native cli_test_fixture Threads::Threads)
+    add_test(NAME native_parameter_layout_test COMMAND native_parameter_layout_test)
+    add_executable(native_parameter_layout_export_test tests/native/parameter_layout_export_test.cc)
+    target_link_libraries(native_parameter_layout_export_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(native_parameter_layout_export_test abc_structure)
+    add_test(NAME native_parameter_layout_export_test COMMAND native_parameter_layout_export_test
+      $<TARGET_FILE:abc_structure>)
+    set_tests_properties(native_parameter_layout_test native_parameter_layout_export_test
+      PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(native_stateful_interface_test tests/native/stateful_interface_test.cc)
     target_link_libraries(native_stateful_interface_test PRIVATE native_execution_fixture)
     add_test(NAME native_stateful_interface_test COMMAND native_stateful_interface_test

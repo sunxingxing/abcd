@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -118,6 +119,22 @@ struct AddressArgument {
   bool read, write, indexed;
   bool operator==(const AddressArgument&) const = default;
 };
+// Observations inside a subobject, relative to its anchor. No object size,
+// access count, alias or host pointer semantics can be inferred from these.
+struct AddressMember {
+  std::int64_t displacement;
+  unsigned bits;
+  bool read, write;
+  bool operator==(const AddressMember&) const = default;
+};
+using AddressMembers = std::vector<AddressMember>;
+struct ParameterLayout {
+  unsigned base;
+  std::int64_t displacement;
+  AddressIndex index;
+  std::shared_ptr<const AddressMembers> members;
+  bool through_call;
+};
 // Names of entry operands in the emitted interface, independent of the
 // proof that allows a particular memory operation to use one of them.
 struct ParameterRoles {
@@ -171,6 +188,7 @@ struct Source {
   ParameterRoles stateful_roles{};
   // Entry bases with an emitted guest address array, including arrays of records.
   std::uint32_t address_arrays = 0;
+  std::vector<ParameterLayout> parameter_layouts{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.

@@ -15,6 +15,60 @@
 
 namespace abcd::native {
 using artifact::Stage;
+
+// Preserve the compact atomic for ordinary calls. A tagged slot refers to
+// one immutable, closed ABI proof and its layouts, never to a mutable frame.
+// Pages and records are installed once and reclaimed with this call index.
+struct CallIndex::LayoutDirectory {
+  struct Record {
+    Published abi;
+    std::vector<artifact::ParameterLayout> parameters;
+  };
+  static constexpr std::size_t page_size = 64;
+  struct Page {
+    std::array<std::atomic<const Record*>, page_size> entries{};
+    ~Page() {
+      for (const auto& entry : entries) delete entry.load(std::memory_order_relaxed);
+    }
+  };
+  std::size_t count;
+  std::unique_ptr<std::atomic<Page*>[]> pages;
+
+  explicit LayoutDirectory(std::size_t size)
+      : count(size / page_size + (size % page_size != 0)),
+        pages(std::make_unique<std::atomic<Page*>[]>(count)) {}
+  ~LayoutDirectory() {
+    for (std::size_t i = 0; i < count; ++i) delete pages[i].load(std::memory_order_relaxed);
+  }
+  const Record& Install(std::size_t id, Published proof,
+                        const std::vector<artifact::ParameterLayout>& parameters) {
+    auto& slot = pages[id / page_size];
+    auto* page = slot.load(std::memory_order_acquire);
+    if (!page) {
+      auto fresh = std::make_unique<Page>();
+      if (slot.compare_exchange_strong(page, fresh.get(), std::memory_order_acq_rel))
+        page = fresh.release();
+    }
+    auto& entry = page->entries[id % page_size];
+    auto* record = entry.load(std::memory_order_acquire);
+    if (!record) {
+      auto fresh = std::make_unique<const Record>(Record{proof, parameters});
+      if (entry.compare_exchange_strong(record, fresh.get(), std::memory_order_acq_rel))
+        record = fresh.release();
+    }
+    return *record;
+  }
+  const Record& Get(std::size_t id) const {
+    // An acquire load of the layout tag precedes both of these loads.
+    const auto* page = pages[id / page_size].load(std::memory_order_relaxed);
+    return *page->entries[id % page_size].load(std::memory_order_relaxed);
+  }
+};
+
+CallIndex::~CallIndex() = default;
+CallIndex::CallIndex(CallIndex&&) noexcept = default;
+CallIndex& CallIndex::operator=(CallIndex&&) noexcept = default;
+
 CallIndex::CallIndex(std::span<const artifact::Function> functions,
                      AddressModel model, Target target, Solver solve)
     : functions_(functions), model_(model), target_(target), solve_(solve) {
@@ -51,6 +105,7 @@ CallIndex::CallIndex(std::span<const artifact::Function> functions,
       end = std::max(end, start + size);
   }
   summaries_ = std::make_unique<std::atomic<Published>[]>(functions.size());
+  layouts_ = std::make_unique<LayoutDirectory>(functions.size());
 }
 
 namespace {
@@ -593,8 +648,33 @@ Result CallIndex::Recover(std::size_t index) const {
     if (!frame.flow.calls.empty()) active.emplace(id, frame.low);
     return {};
   };
-  auto publish = [&](std::size_t id, Published result) {
-    if (summaries_) summaries_[id].store(result, std::memory_order_relaxed);
+  struct Proof {
+    Published abi;
+    std::span<const artifact::ParameterLayout> parameters{};
+    void Attach(detail::CallEffects& effects, std::size_t site) const {
+      const auto before = effects.state_calls.size();
+      abi.Attach(effects, site);
+      if (effects.state_calls.size() != before)
+        effects.state_calls.back().parameter_layouts = parameters;
+    }
+  };
+  auto publish = [&](std::size_t id, Published result, const Source* source = nullptr) -> Proof {
+    if (!summaries_) return {result};
+    if (source && !source->parameter_layouts.empty()) {
+      const auto& record = layouts_->Install(id, result, source->parameter_layouts);
+      Published tag(record.abi.Status());
+      tag.shape = Published::layout_shape;
+      summaries_[id].store(tag, std::memory_order_release);
+      return {record.abi, record.parameters};
+    }
+    summaries_[id].store(result, std::memory_order_relaxed);
+    return {result};
+  };
+  auto lookup = [&](std::size_t id) -> Proof {
+    const auto result = summaries_[id].load(std::memory_order_acquire);
+    if (result.shape != Published::layout_shape) return {result};
+    const auto& record = layouts_->Get(id);
+    return {record.abi, record.parameters};
   };
   std::optional<Failure> route_failure;
   auto reject = [&]() -> Result {
@@ -621,7 +701,7 @@ Result CallIndex::Recover(std::size_t index) const {
     return *failure;
   }
   using Step = graph::ComponentStep<std::size_t>;
-  auto attach_store = [&](CallFrame& caller, std::size_t site, const Published& proof) {
+  auto attach_store = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
     const auto& op = *caller.flow.graph[site].operation;
     // AAPCS validates a restored frame at the terminal transfer. No live
     // save belongs to this caller afterwards. An enclosing BL still cannot
@@ -629,7 +709,7 @@ Result CallIndex::Recover(std::size_t index) const {
     if (!op.PlainDirectCall()) return false;
     if (op.op == Op::kTailCall) {
       caller.effects.private_writes = false;
-    } else if (!proof.HasStoreOffset() || !caller.flow.derives_stack) {
+    } else if (!proof.abi.HasStoreOffset() || !caller.flow.derives_stack) {
       return false;
     }
     // Ordinary calls still need a footprint proof in the caller's ABI
@@ -644,17 +724,18 @@ Result CallIndex::Recover(std::size_t index) const {
       const auto site = frame.flow.calls[frame.cursor++];
       const auto id = frame.flow.graph[site].target;
       // Never wait for an in-progress dependency in another reader.
-      const auto summary = summaries_[id].load(std::memory_order_relaxed);
-      if (summary.Status() == Summary::kPrivateNoAbrupt || summary.Status() == Summary::kPrivate) {
-        frame.effects.no_abrupt &= summary.Status() == Summary::kPrivateNoAbrupt;
+      const auto summary = lookup(id);
+      const auto status = summary.abi.Status();
+      if (status == Summary::kPrivateNoAbrupt || status == Summary::kPrivate) {
+        frame.effects.no_abrupt &= status == Summary::kPrivateNoAbrupt;
         summary.Attach(frame.effects, site);
         continue;
       }
-      if (summary.Status() == Summary::kSingleStore) {
+      if (status == Summary::kSingleStore) {
         if (!attach_store(frame, site, summary)) return {Step::kReject};
         continue;
       }
-      if (summary.Status() == Summary::kUnproven) return {Step::kReject};
+      if (status == Summary::kUnproven) return {Step::kReject};
       if (const auto it = active.find(id); it != active.end()) {
         frame.self_edge |= current == it->second;
         return {Step::kActive, it->second};
@@ -688,7 +769,7 @@ Result CallIndex::Recover(std::size_t index) const {
       if (writer && writer->store_bits) {
         const auto proof = Published::From(Summary::kSingleStore, *writer);
         if (proof.Status() == Summary::kSingleStore) {
-          publish(frame.id, proof);
+          const auto attached = publish(frame.id, proof, writer);
           if (!current) {
             output.emplace(std::move(result));
             return true;
@@ -698,7 +779,7 @@ Result CallIndex::Recover(std::size_t index) const {
           if (!frame.flow.calls.empty()) active.erase(frame.id);
           frames.resize(current - 1);
           auto& caller = at(parent);
-          return attach_store(caller, caller.flow.calls[caller.cursor - 1], proof);
+          return attach_store(caller, caller.flow.calls[caller.cursor - 1], attached);
         }
       }
     }
@@ -746,16 +827,16 @@ Result CallIndex::Recover(std::size_t index) const {
     const auto summary = !proven     ? Summary::kUnproven
                          : no_abrupt ? Summary::kPrivateNoAbrupt
                                      : Summary::kPrivate;
-    const auto proof = proven && !recursive
-                           ? Published::From(summary, std::get<Source>(result))
-                           : Published{summary};
+    const auto* source = proven && !recursive ? &std::get<Source>(result) : nullptr;
+    const auto proof = publish(frame.id, source ? Published::From(summary, *source)
+                                               : Published{summary}, source);
     if (current) {
       auto& caller = at(parent);
       proof.Attach(caller.effects, caller.flow.calls[caller.cursor - 1]);
     }
     for (auto slot = current; slot <= frames.size(); ++slot) {
       const auto id = at(slot).id;
-      publish(id, proof);
+      if (slot != current) publish(id, proof.abi);
       if (current) active.erase(id);
     }
     if (!current)

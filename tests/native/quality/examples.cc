@@ -40,6 +40,11 @@ struct Window {
   struct Packet current;
 };
 
+struct Envelope {
+  u64 epoch;
+  struct Window window;
+};
+
 )";
   // Check the target compiler against the hand-computed ARM64 layout below.
   const string check = cpp ? "static_assert(" : "_Static_assert(";
@@ -50,6 +55,9 @@ struct Window {
 )";
   source += check + R"(sizeof(struct Window) == 24 && __builtin_offsetof(struct Window, sequence) == 0 &&
     __builtin_offsetof(struct Window, current) == 8, "window layout");
+)";
+  source += check + R"(sizeof(struct Envelope) == 32 && __builtin_offsetof(struct Envelope, window) == 8,
+    "envelope layout");
 )";
   return source;
 }
@@ -138,13 +146,22 @@ Catalog Examples(bool cpp) {
   // over a subobject does not prove that the caller read its fields.
   add("q12", "nested_call", "u64 q12(const struct Window* window)",
       "  return q06(&window->current) + 1;", {kPointer}, kU64, 0, {}, true);
-  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0};
+  const abcd::artifact::AddressMembers packet_reads{{0, 32, true, false}, {8, 64, true, false}};
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0, packet_reads};
   add("q13", "element_call", "u64 q13(const struct Packet* packets, u32 index)",
       "  return q06(&packets[index]) ^ 3;", {kPointer, kU32}, kU64, 0);
-  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 16};
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 16, packet_reads};
   add("q14", "member_call", "u64 q14(const struct Packet* packets, u32 index)",
       "  return q05(&packets[index].total) + 7;", {kPointer, kU32}, kU64, 0);
-  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 16};
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 16, {{0, 64, true, false}}};
+  // A second call transfers Window.current. The first edge carries +8,
+  // while the inner Packet is reached at +16 from the selected Envelope.
+  add("q15", "nested_chain", "u64 q15(const struct Envelope* entry)",
+      "  return q12(&entry->window) + 13;", {kPointer}, kU64, 0, {}, true);
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0, packet_reads, 8};
+  add("q16", "indexed_chain", "u64 q16(const struct Envelope* entries, u32 index)",
+      "  return q12(&entries[index].window) ^ 11;", {kPointer, kU32}, kU64, 0, {}, true);
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 32, packet_reads, 8};
   return catalog;
 }
 }  // namespace quality

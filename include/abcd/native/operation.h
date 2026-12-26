@@ -705,6 +705,12 @@ struct Operation {
                : bits;
   }
   bool GeneralData() const { return data_view == RegisterView::kGeneral; }
+  // A zero-register OR moves one register at the encoded operand width.
+  // Only the full-width form is also a pointer identity.
+  bool RegisterMove(unsigned zero) const {
+    return op == Op::kOr && !immediate && left == zero && !distance &&
+           !right_extension.width;
+  }
   // A complete machine word is copied without conversion. Vector lane
   // selection is resolved separately by the register location index.
   bool CopiesAddressWord() const {

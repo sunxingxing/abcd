@@ -56,6 +56,8 @@ const std::vector<Example> examples{
      {{8, 3, 1, 0, {2, 32, true, 4}, true, false, false}}},
     {"scaled_field", "add x3,x1,w2,uxtw #4\nadd x3,x3,#8", "ldr x0,[x3]", true,
      {{12, 3, 1, 8, {2, 32, false, 16}, true, false, false}}},
+    {"word_field", "mov w8,w2\nadd x3,x1,x8,lsl #5\nadd x3,x3,#8", "ldr x0,[x3]", true,
+     {{16, 3, 1, 8, {2, 32, false, 32}, true, false, false}}},
     {"negative_stride", "sub x3,x1,x2,lsl #3", "ldr w0,[x3]", true,
      {{8, 3, 1, 0, {2, 64, false, 0ull - 8}, true, false, false}}},
     {"distinct_terms", "cbz x0,1f\nadd x3,x1,w2,sxtw #3\nb 2f\n1: add x3,x1,w2,uxtw #3\n2:",
@@ -112,10 +114,18 @@ artifact::Source Recover(const artifact::Backend& backend, std::size_t index) {
 void Check(const Example& example, const artifact::Source& source) {
   Require(source.address_arguments == example.arguments, example.symbol + ": wrong address arguments");
   if (example.symbol == "scaled_field") {
-    Require(source.text.find("address1 + u64(index2) * 16ull") != string::npos &&
+    Require(source.text.find("AddressArray<16> array1{address1}") != string::npos &&
+                source.text.find("array1[index2]") < source.text.find("value2 + 8ull") &&
+                source.text.find("value2 + 8ull") != string::npos &&
                 source.stateful.ParameterBits(2) == 32, "missing word subscript\n" + source.text);
+  } else if (example.symbol == "word_field") {
+    Require(source.text.find("AddressArray<32> array1{address1}") != string::npos &&
+                source.text.find("array1[u64(value2)]") != string::npos &&
+                source.text.find("const u32 value2 = index2;") != string::npos,
+            "lost the zero-extended local index\n" + source.text);
   } else if (example.symbol == "negative_stride") {
-    Require(source.text.find("address1 - index2 * 8ull") != string::npos &&
+    Require(source.text.find("AddressArray<8> array1{address1}") != string::npos &&
+                source.text.find("array1[0ull - index2]") != string::npos &&
                 source.stateful.ParameterBits(2) == 64, "missing reverse subscript\n" + source.text);
   }
   const auto& actual = source.forwarded_addresses;
