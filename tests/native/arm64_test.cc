@@ -1075,6 +1075,72 @@ void TestSharedReturnPath() {
   CHECK(!layout[2].label);
 }
 
+void TestProjectedGuardOwnership() {
+  using native::Transfer;
+  // The inner CBZ leaves the loop through the first RET. Once emitted as a
+  // return, that edge no longer enters the continuation's fallthrough arm.
+  std::vector<native::Point> graph(8);
+  graph[0].operation.emplace(Op::kZero, 64, 0, 1);
+  graph[0].target = 4;
+  graph[1].operation.emplace(Op::kZero, 64, 0, 2);
+  graph[1].target = 5;
+  graph[2].operation.emplace(Op::kSub, 64, 1, 1, 3);
+  graph[3].operation.emplace(Op::kBranch, 64);
+  graph[3].target = 0;
+  graph[4].operation.emplace(Op::kNonzero, 64, 0, 2);
+  graph[4].target = 6;
+  graph[5].operation.emplace(Op::kReturn, 64);
+  graph[6].operation.emplace(Op::kAdd, 32, 0, 0, 2);
+  graph[7].operation.emplace(Op::kReturn, 64);
+  auto projected = [](const auto& points) {
+    const auto layout = native::PlanControl(points);
+    const auto& steps = layout.points;
+    CHECK(steps[1].transfer == Transfer::kReturn);
+    CHECK(steps[4].transfer == Transfer::kGuard);
+    const auto continuation = points[4].target;
+    CHECK(!steps[continuation].label && steps[continuation].closes == 1);
+  };
+  projected(graph);
+
+  // NOP; B to a separate plain epilogue is equally transparent.
+  auto chain = graph;
+  chain.resize(10);
+  chain[4].target = 7;
+  chain[5].operation.emplace(Op::kNop, 64);
+  chain[6].operation.emplace(Op::kBranch, 64);
+  chain[6].target = 9;
+  chain[7] = graph[6];
+  chain[8] = graph[7];
+  chain[9].operation.emplace(Op::kReturn, 64);
+  projected(chain);
+
+  // An external edge that still executes the arm must retain its target.
+  // A separately validated traversal can reorder blocks instead.
+  auto live_entry = [](const auto& points, unsigned from) {
+    const auto layout = native::PlanControl(points);
+    const auto& steps = layout.points;
+    CHECK(steps[from].transfer != Transfer::kReturn);
+    if (!layout.ranges.empty()) return;
+    CHECK(steps[4].transfer != Transfer::kGuard);
+    if (steps[from].transfer == Transfer::kOriginal) CHECK(steps[points[from].target].label);
+  };
+  graph[5].operation->link_modifier = native::LinkModifier::kStack;
+  live_entry(graph, 1);
+  auto cycle = chain;
+  cycle.pop_back();  // The cycle replaces the separate epilogue.
+  cycle[6].target = 5;
+  live_entry(cycle, 1);
+  chain[5].operation.emplace(Op::kStore, 64, 0, 3).memory.bits = 64;
+  live_entry(chain, 1);
+
+  // One edge reaches the plain epilogue through the jump, but the other
+  // enters before the store. Projecting the former must not erase the latter.
+  chain[1].target = 6;
+  chain[2].operation.emplace(Op::kZero, 64, 0, 4);
+  chain[2].target = 5;
+  live_entry(chain, 2);
+}
+
 void TestJoinOwnership() {
   // The outer test owns a jump shared by both paths of a nested guard.
   // Compacted instruction indices need not match physical word offsets.
@@ -7887,6 +7953,41 @@ void TestMemoryLoops() {
   CHECK(!recover(MemoryCode({done, 0x0b080042u, dec, back, store, ret})).store_bits);
 }
 
+void TestScheduledMemoryJoins() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  // Each branch runs one calculation and jumps backwards to the join.
+  // Every instruction is reachable but the CFG has no cycle.
+  auto check = [&](Bytes code, bool writer) {
+    native::Flow flow;
+    CHECK(!native::DecodeFlow(code, target.decode, flow));
+    const auto layout = native::PlanControl(flow.graph);
+    CHECK(!layout.ranges.empty());
+    const auto source = std::get<Source>(native::Recover<abi::Aapcs64>(code, target));
+    CHECK(source.memory_parameters.base == 3);
+    CHECK(source.memory_parameters.scalar_inputs == (writer ? 3 : 6));
+    CHECK(source.memory_parameters.wide_inputs == source.memory_parameters.scalar_inputs);
+    const auto body = CompactMemoryText(source.text);
+    CHECK(body.find("goto") == std::string::npos && body.find("while") == std::string::npos);
+    const auto guard = body.find("if(");
+    const auto second = body.find("else", guard);
+    const auto join = body.find("+1ull", second);
+    CHECK(guard < second && second < join && join != std::string::npos);
+    if (writer) {
+      CHECK(source.store_bits == 64 && !source.load_result);
+      CHECK(join < body.find("s.x1=") && body.find("s.x1=") < body.find("s.store_le<64>("));
+      CHECK(body.find("s.store_le<64>(") != std::string::npos);
+    } else {
+      CHECK(source.load_result == 0 && source.load_bits == 64);
+      CHECK(body.find("s.load_le<64>(") < guard && body.find("s.x") == std::string::npos);
+    }
+  };
+  check(MemoryCode({0xf9400060, 0xb4000081, 0x14000005, 0x91000400, 0x14000005,
+                    0x0b020000, 0x17fffffd, 0xcb020000, 0x17fffffb, 0xd65f03c0}), false);
+  check(MemoryCode({0xb4000080, 0x14000005, 0x91000441, 0x14000005, 0x0b000022,
+                    0x17fffffd, 0xcb000022, 0x17fffffb, 0xf9000061, 0xd65f03c0}), true);
+}
+
 void TestMemoryReturns() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
@@ -7920,10 +8021,10 @@ void TestMemoryReturns() {
       CHECK(operation != std::string::npos);
       const auto assignment = body.rfind('=', operation);
       const auto type = width == 32 ? "u32" : "u64";
-      const auto declaration = body.rfind(type, assignment);
-      CHECK(declaration < assignment && assignment < operation);
-      const auto local = body.substr(declaration + 3, assignment - declaration - 3);
-      CHECK(!local.empty());
+      const auto start = body.rfind("value", assignment);
+      CHECK(start < assignment && assignment < operation);
+      const auto local = body.substr(start, assignment - start);
+      CHECK(body.find(type + local) < assignment);
       const auto operand = width == bits ? local : "u64(" + local + ")";
       CHECK(body.find("return" + operand + ";", operation) != std::string::npos);
       return local;
@@ -7953,15 +8054,29 @@ void TestMemoryReturns() {
       0xb5000042u, ret, add, ret}));
   CHECK(folded.load_result == 0 && folded.load_bits == 64);
   const auto loop_body = CompactMemoryText(folded.text);
-  const auto access = loop_body.find("=s.load_le<64>(");
-  const auto start = loop_body.rfind("value", access);
+  CHECK(loop_body.find("goto") == std::string::npos && loop_body.find("block_") == std::string::npos);
   const auto loop = loop_body.find("while(");
-  CHECK(start < access && access < loop && loop != std::string::npos);
-  const auto value = loop_body.substr(start, access - start);
-  CHECK(loop_body.find("u64" + value) < access);
+  const auto access = loop_body.find("=s.load_le<64>(");
+  CHECK(access < loop && loop != std::string::npos);
+  // Local declarations may be hoisted or combined with the assignment.
+  auto assigned = [&](std::size_t assignment, std::string_view type) {
+    const auto start = loop_body.rfind("value", assignment);
+    CHECK(start < assignment && assignment != std::string::npos);
+    const auto local = loop_body.substr(start, assignment - start);
+    CHECK(loop_body.find(std::string(type) + local) < assignment);
+    return local;
+  };
+  const auto value = assigned(access, "u64");
   const auto early = loop_body.find("return" + value + ";", loop);
-  CHECK(early < loop_body.find('}', loop));
-  CHECK(loop_body.rfind("returnu64(") > early && loop_body.rfind("returnu64(") != std::string::npos);
+  const auto close = loop_body.find('}', loop);
+  CHECK(early < close && close != std::string::npos);
+  const auto sum = loop_body.find('+', close);
+  CHECK(sum != std::string::npos);
+  const auto assignment = loop_body.rfind('=', sum);
+  const auto narrow = assigned(assignment, "u32");
+  CHECK(narrow != value && loop_body.find(value, assignment) < sum);
+  CHECK(loop_body.find("return" + value + ";", close) < assignment);
+  CHECK(loop_body.find("returnu64(" + narrow + ");", sum) != std::string::npos);
 
   auto fallback = [&](Bytes bytes) {
     const auto source = recover(bytes);
@@ -9384,6 +9499,7 @@ int main(int argc, char** argv) {
   TestScalarLane();
   TestScalarSaturation();
   TestSharedReturnPath();
+  TestProjectedGuardOwnership();
   TestJoinOwnership();
   TestRegisterExitEdges();
   TestSelectInputs();
@@ -9469,6 +9585,7 @@ int main(int argc, char** argv) {
   TestOneSidedMemoryUpdates();
   TestMemoryLoops();
   TestMemoryReturns();
+  TestScheduledMemoryJoins();
   TestCallIndex();
   TestCleanupOwnership();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};

@@ -4,8 +4,11 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <utility>
+#include <vector>
 
 #include "abcd/graph/dominance_index.h"
+#include "abcd/graph/ordered_region.h"
 #include "abcd/graph/region_tree.h"
 #include "abcd/graph/structural_recovery.h"
 
@@ -590,6 +593,58 @@ bool CheckProjection() {
   return rejects(ir::BlockId{}, graph::DominatorError::kInvalidEdge);
 }
 
+bool CheckOrderedGuards() {
+  // Disjoint children, a child at the alternative header, a shared end
+  // and a second enclosing region. Compare the compressed traversal to
+  // walking every surviving arc separately for every arm.
+  constexpr std::array<graph::OrderedGuard, 6> forest{{
+      {2, 4, 4}, {4, 6, 6}, {8, 10, 10}, {7, 11, 14}, {1, 7, 14}, {0, 14, 14}}};
+  for (std::size_t source = 0; source < 16; ++source) {
+    for (std::size_t target = 0; target < 15; ++target) {
+      for (unsigned mask = 0; mask < 8; ++mask) {
+        const std::array<std::pair<std::size_t, std::size_t>, 3> arcs{{
+            {source, target}, {1, 3}, {15, target}}};
+        std::array<graph::EntryBounds, 15> incoming{};
+        for (unsigned i = 0; i < arcs.size(); ++i)
+          if (mask & (1u << i))
+            incoming[arcs[i].second].Include({arcs[i].first, arcs[i].first});
+        auto guards = forest;
+        std::size_t seen = 0;
+        bool valid = true;
+        graph::RecheckOrderedGuards(guards, [&](auto id) { return incoming[id]; },
+            [&](const graph::OrderedGuard& guard, bool left, bool right) {
+              const auto& expected = forest[seen++];
+              valid &= expected.first == guard.first && expected.split == guard.split &&
+                       expected.end == guard.end;
+              bool a = true, b = true;
+              for (unsigned i = 0; i < arcs.size(); ++i) {
+                if (!(mask & (1u << i))) continue;
+                const auto [from, to] = arcs[i];
+                if (guard.first < to && to < guard.split)
+                  a &= from >= guard.first && from < guard.split &&
+                       (guard.split == guard.end || from != guard.split - 1);
+                if (guard.split < to && to < guard.end)
+                  b &= from >= guard.split && from < guard.end;
+              }
+              valid &= left == a && right == b;
+            });
+        if (!valid || seen != forest.size()) return false;
+      }
+    }
+  }
+  // Nested guards must not repeatedly visit their child interiors.
+  constexpr std::size_t depth = 16384;
+  std::vector<graph::OrderedGuard> guards;
+  for (std::size_t i = depth; i-- > 0;)
+    guards.push_back({i, depth + 1, depth + 1});
+  std::size_t reads = 0, blocked = 0;
+  graph::RecheckOrderedGuards(guards, [&](std::size_t i) {
+    ++reads;
+    return i == depth ? graph::EntryBounds{depth + 1, depth + 1} : graph::EntryBounds{};
+  }, [&](const auto&, bool left, bool) { blocked += !left; });
+  return reads == depth && blocked == depth;
+}
+
 bool CheckBoundaries() {
   struct Parents {
     std::array<unsigned, 5> values;
@@ -619,7 +674,7 @@ bool CheckBoundaries() {
 int main() {
   if (!CheckReverseChain()) return 6;
   if (!CheckLoops()) return 5;
-  if (!CheckBoundaries() || !CheckProjection()) return 2;
+  if (!CheckBoundaries() || !CheckProjection() || !CheckOrderedGuards()) return 2;
   if (!CheckReplay() || !CheckPredicateOwnership()) return 4;
   for (unsigned code = 0; code < 21 * 13 * 7 * 3; ++code)
     if (!CheckRegions(code)) {

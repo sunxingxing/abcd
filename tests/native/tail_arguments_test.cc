@@ -1035,6 +1035,8 @@ struct MemoryChain {
   bool bypass = false;
   std::optional<unsigned> iterations = {};
   bool multi_return = false;
+  bool compound_guard = false;
+  bool reordered = false;
 };
 
 void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const char* cli,
@@ -1062,7 +1064,20 @@ void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const c
   const auto access = leaf.find(writer ? "s.store_le<64>(" : "s.load_le<64>(");
   const auto publish = leaf.find("s.x2 = ");
   Require(definition < access && access < invoke && invoke != string::npos, leaf);
-  if (test.multi_return) {
+  if (test.reordered) {
+    const auto guard = leaf.find("if (", definition);
+    const auto alternate = leaf.find("else", guard);
+    const auto join = leaf.find("+ 1ull", alternate);
+    Require(definition < guard && guard < alternate && alternate < join && join < invoke &&
+            leaf.find("goto ") == string::npos && leaf.find("block_") == string::npos, leaf);
+    if (writer) {
+      Require(guard < publish && publish < alternate && alternate < leaf.rfind("s.x2 = ") &&
+              leaf.rfind("s.x2 = ") < join && join < leaf.find("s.x1 = ") &&
+              leaf.find("s.x1 = ") < access, leaf);
+    } else {
+      Require(access < guard && leaf.find("s.x", definition) == invoke, leaf);
+    }
+  } else if (test.multi_return && !loop) {
     const auto guard = leaf.find("if (", access);
     const auto first = leaf.find("return ", definition);
     Require(guard < first && first < invoke && leaf.find("input1", guard) < first, leaf);
@@ -1077,6 +1092,26 @@ void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const c
     } else {
       Require(access < counter && counter < invoke && publish == string::npos &&
               leaf.find("s.x0 = ") == invoke, leaf);
+      if (test.multi_return) {
+        const auto header = leaf.find("while (", access);
+        const auto early = leaf.find("return ", header);
+        const auto guard = leaf.find("if (", counter);
+        const auto shared = leaf.find("return ", guard);
+        const auto narrowed = leaf.find("return u64(", shared);
+        Require(leaf.find("goto ") == string::npos && leaf.find("block_") == string::npos &&
+                leaf.find("s.load_le<") == access && leaf.rfind("s.load_le<") == access &&
+                header < early && early < counter && counter < guard && guard < shared &&
+                shared < narrowed && narrowed < invoke, leaf);
+        // The folded loop exit and the post-loop fallthrough return the same full load.
+        const auto statement = leaf.substr(early, leaf.find(';', early) - early + 1);
+        Require(leaf.find(statement, shared) == shared, leaf);
+        if (test.compound_guard) {
+          const auto condition = leaf.substr(guard, leaf.find('\n', guard) - guard);
+          Require(condition.find("input2") != string::npos &&
+                  (condition.find(" && ") != string::npos || condition.find(" || ") != string::npos),
+                  leaf);
+        }
+      }
     }
   } else if (test.bypass) {
     const auto guard = leaf.find("if (", definition);
@@ -1204,6 +1239,26 @@ std::size_t CompareMemoryChains(bool writer, const char* cli, const char* compil
     }
   };
   for (const auto& test : cases) compare(test);
+  // Both paths go backwards to a shared computation placed before the
+  // arms. The CFG is acyclic and the lexical scheduler moves the join.
+  for (bool taken : {false, true}) {
+    const string branch = taken ? "cbnz" : "cbz";
+    if (writer) {
+      compare({.body = branch + " x0,2f\nb 3f\n1: add x1,x2,#1\nb 4f\n"
+                       "2: add w2,w1,w0\nb 1b\n3: sub x2,x1,x0\nb 1b\n4: str x1,[x3]",
+               .parameters = ", const u64 input0, const u64 input1",
+               .forwarded = ", input0, input1", .arguments = ", s.x0, s.x1",
+               .x0 = 41, .x1 = taken ? 43ull : 0xffffffd9ull, .x2 = taken ? 42ull : 0xffffffd8ull,
+               .reordered = true});
+    } else {
+      compare({.body = "ldr x0,[x3]\n" + branch + " x1,2f\nb 3f\n1: add x0,x0,#1\nb 4f\n"
+                       "2: add w0,w0,w2\nb 1b\n3: sub x0,x0,x2\nb 1b\n4:",
+               .parameters = ", const u64 input1, const u64 input2",
+               .forwarded = ", input1, input2", .arguments = ", s.x1, s.x2",
+               .x0 = taken ? 72ull : ~73ull, .x1 = 0x100000001ull, .x2 = 73,
+               .reordered = true});
+    }
+  }
   if (!writer) {
     // X1 is nonzero. Invert the guard to exercise both returns with identical inputs.
     for (bool taken : {false, true}) {
@@ -1219,14 +1274,22 @@ std::size_t CompareMemoryChains(bool writer, const char* cli, const char* compil
                .forwarded = ", input1, input2", .arguments = ", s.x1, s.x2",
                .x0 = taken ? ~74ull : 71ull, .x1 = 0x100000001ull, .x2 = 73,
                .multi_return = true});
-      // The loop can return the initial load through a shared RET. Its
-      // ordinary exit takes a different RET after the counter reaches 0.
-      compare({.body = string("ldr x0,[x3]\n1: cbz x1,2f\n") + (taken ? "cbnz" : "cbz") +
-                       " x2,3f\nsub x1,x1,#1\nb 1b\n2: cbnz x2,4f\n3: ret\n4: add w0,w0,w2",
-               .parameters = ", const u64 input1, const u64 input2",
-               .forwarded = ", input1, input2", .arguments = ", s.x1, s.x2",
-               .x0 = taken ? ~1ull : 71ull, .x1 = taken ? 3ull : 0ull, .x2 = 73,
-               .iterations = 3});
+      // The inner exit and the post-loop fallthrough share the full-width RET.
+      const string loop = string("ldr x0,[x3]\n1: cbz x1,2f\n") + (taken ? "cbnz" : "cbz") +
+                          " x2,3f\nsub x1,x1,#1\nb 1b\n2: ";
+      const auto shared_return = [&](const string& suffix, std::uint64_t result, bool compound) {
+        compare({.body = loop + suffix,
+                 .parameters = ", const u64 input1, const u64 input2",
+                 .forwarded = ", input1, input2", .arguments = ", s.x1, s.x2",
+                 .x0 = taken ? ~1ull : result, .x1 = taken ? 3ull : 0ull, .x2 = 73,
+                 .iterations = 3, .multi_return = true, .compound_guard = compound});
+      };
+      shared_return("cbnz x2,4f\n3: ret\n4: add w0,w0,w2", 71, false);
+      // Both operands are nonzero. Reach the shared RET, or take the ADD on the second test.
+      shared_return("cbz x0,4f\ncbz x2,4f\n3: nop\nnop\nret\n4: add w0,w0,w2", ~1ull, true);
+      shared_return("cbz x0,4f\ncbnz x2,4f\n3: b 5f\n5: ret\n4: add w0,w0,w2", 71, true);
+      if (!taken)
+        shared_return("cbnz x0,4f\ncbz x2,4f\n3: nop\nret\n4: add w0,w0,w2", 71, true);
     }
   }
   // Only the zero-trip path preserves the high word of the loaded X0 or incoming X2.

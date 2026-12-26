@@ -2906,7 +2906,9 @@ void RegisterValues::PlanMemoryTransfer(ScalarPlan& plan, std::span<const Scalar
                                          MemoryLeaf transfer, std::pmr::vector<Id>& pending) {
   const auto graph = flow_.graph;
   const auto& roles = roles_;
-  if (layout.points.size() != graph.size() || !layout.ranges.empty() || graph.size() < 3 ||
+  // Scheduled ranges only change lexical visitation. Bindings, transfer
+  // sites and sealed predecessors still use physical instruction IDs.
+  if (layout.points.size() != graph.size() || graph.size() < 3 ||
       graph.size() != bindings.size() || !graph.back().operation || !graph.back().operation->PlainReturn())
     return;
   const bool reader = transfer == MemoryLeaf::kReader;

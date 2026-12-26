@@ -6,21 +6,13 @@
 #include <algorithm>
 #include <memory_resource>
 
+#include "abcd/graph/ordered_region.h"
 #include "abcd/graph/predicate_graph.h"
 #include "normal_control.h"
 
 namespace abcd::native {
 namespace {
-struct Incoming {
-  std::size_t first = SIZE_MAX, last = 0;
-  void Include(Incoming other) {
-    first = std::min(first, other.first);
-    last = std::max(last, other.last);
-  }
-  bool Inside(std::size_t begin, std::size_t end) const {
-    return first == SIZE_MAX || (first >= begin && last < end);
-  }
-};
+using Incoming = graph::EntryBounds;
 enum class ReturnPath : unsigned char { kUnknown, kVisiting, kReturns, kOther };
 struct Boundary {
   Incoming sources;
@@ -38,6 +30,17 @@ struct Region {
   Incoming entries{}, arm{};
   bool valid = true;
 };
+
+// Relative predicate polarity has already been consumed by OrientPredicate.
+// Complement the normalized expression without changing any evaluation point.
+void Complement(std::span<LayoutPoint> terms) {
+  for (auto& leaf : terms) {
+    leaf.negated = !leaf.negated;
+    if (leaf.after != PredicateJoin::kLeaf)
+      leaf.after = leaf.after == PredicateJoin::kAnd ? PredicateJoin::kOr : PredicateJoin::kAnd;
+  }
+}
+
 ControlLayout BuildLayout(std::span<const Point> graph,
                           detail::NormalControl& control) {
   std::vector<Boundary> edges;
@@ -77,6 +80,7 @@ ControlLayout BuildLayout(std::span<const Point> graph,
   };
   auto destination = [&](std::size_t i) { return graph[last_test(i)].target; };
   std::vector<Region> stack;
+  std::vector<graph::OrderedGuard> rejected;
   // Each explicit incoming edge contributes to its innermost interval.
   // Propagate extremes to the parent even when the child was rejected.
   for (std::size_t i = 0; i <= graph.size(); ++i) {
@@ -119,6 +123,8 @@ ControlLayout BuildLayout(std::span<const Point> graph,
           layout[region.start].transfer = Transfer::kGuard;
           if (split != i) layout[split - 1].transfer = Transfer::kElse;
           ++layout[i].closes;
+        } else {
+          rejected.push_back({region.start, split, i});
         }
       }
       if (!stack.empty()) {
@@ -223,7 +229,7 @@ ControlLayout BuildLayout(std::span<const Point> graph,
       edges[j].path = done ? ReturnPath::kReturns : ReturnPath::kOther;
     return done;
   };
-  bool labelled = false;
+  bool folded = false;
   auto deferred = graph.size();
   for (std::size_t i = 0; i < graph.size(); i = last_test(i) + 1) {
     auto& step = layout[i];
@@ -239,16 +245,13 @@ ControlLayout BuildLayout(std::span<const Point> graph,
         step.transfer = Transfer::kFallthrough;
       } else if (returns(destination(i))) {
         step.transfer = Transfer::kReturn;
+        folded = true;
       } else {
-        labelled = true;
-        // An address interval can fail even when the predicate itself is
-        // valid. Keep its proof for scheduling, and all fallback targets.
-        if (last_test(i) != i) {
-          deferred = std::min(deferred, i);
+        // Keep the predicate proof for scheduling. Label ownership is
+        // settled only after the remaining layout candidates are known.
+        deferred = std::min(deferred, i);
+        if (last_test(i) != i)
           graph::OrientPredicate(i, last_test(i), false, term);
-        }
-        for (auto j = i; j <= last_test(i); ++j)
-          layout[graph[j].target].label = true;
       }
       if (step.transfer != Transfer::kReturn) continue;
     }
@@ -269,7 +272,7 @@ ControlLayout BuildLayout(std::span<const Point> graph,
   }
   // The incumbent owns its original instructions until a complete
   // alternative has passed edge replay. Never split an accepted predicate.
-  if (labelled) {
+  if (deferred < graph.size()) {
     const auto plan = control.RecoverOrder(layout);
     if (!plan.empty()) {
       result.ranges.reserve(plan.size());
@@ -342,30 +345,58 @@ ControlLayout BuildLayout(std::span<const Point> graph,
           // Reverse the whole expression by De Morgan without changing
           // grouping, evaluation order or the set of leaves evaluated.
           const bool negate = (event.kind == Action::kIfFallthrough) != pretest;
-          const bool flip = layout[last].negated != negate;
+          if (layout[last].negated != negate)
+            Complement(std::span{layout}.subspan(test, last - test + 1));
           for (auto j = test; j <= last; ++j) {
             auto& leaf = layout[j];
             leaf.label = false;
             leaf.closes = 0;
             leaf.loop = LoopKind::kNone;
-            if (!flip) continue;
-            leaf.negated = !leaf.negated;
-            if (j != last)
-              leaf.after = leaf.after == PredicateJoin::kAnd
-                               ? PredicateJoin::kOr
-                               : PredicateJoin::kAnd;
           }
           layout[test].transfer = pretest ? Transfer::kWhile : Transfer::kGuard;
         }
       }
     }
   }
+  if (result.ranges.empty() && deferred < graph.size() && folded && !rejected.empty()) {
+    // Keep the physical CFG for SSA, dominance and return proofs. The
+    // fallback layout alone no longer enters a folded return's epilogue.
+    // Recompute extrema: removing one edge can expose another outer entry.
+    for (auto& edge : edges) edge.sources = {};
+    for (std::size_t first = 0; first < graph.size(); first = last_test(first) + 1) {
+      const auto last = last_test(first);
+      for (auto i = first; i <= last; ++i) {
+        const auto& point = graph[i];
+        if (!point.operation || !Branch(point.operation->op) || point.target == i + 1)
+          continue;
+        if (layout[first].transfer == Transfer::kReturn && point.target == graph[last].target)
+          continue;
+        edges[point.target].sources.Include({i, i});
+      }
+    }
+    graph::RecheckOrderedGuards(rejected, [&](auto i) { return edges[i].sources; },
+        [&](const graph::OrderedGuard& guard, bool left, bool right) {
+          const auto first = guard.first, split = guard.split;
+          if (!left || layout[first].transfer != Transfer::kOriginal) return;
+          // Keep a terminal delimiter as a real return. The alternative
+          // can then follow the guard instead of being captured by else.
+          const bool paired = split < guard.end && right &&
+                              layout[split - 1].transfer == Transfer::kOriginal;
+          if (paired) layout[split - 1].transfer = Transfer::kElse;
+          ++layout[paired ? guard.end : split].closes;
+          layout[first].transfer = Transfer::kGuard;
+          Complement(std::span{layout}.subspan(first, last_test(first) - first + 1));
+        });
+  }
   if (result.ranges.empty()) {
     // Unstructured branches must retain each original condition and target.
     for (auto i = deferred; i < graph.size(); i = last_test(i) + 1) {
-      if (layout[i].transfer != Transfer::kOriginal || last_test(i) == i)
+      const auto& p = graph[i];
+      if (layout[i].transfer != Transfer::kOriginal || !p.operation ||
+          !Branch(p.operation->op) || p.target == i + 1)
         continue;
       for (auto j = i; j <= last_test(i); ++j) {
+        layout[graph[j].target].label = true;
         layout[j].negated = false;
         layout[j].grouping = 0;
         layout[j].after = PredicateJoin::kLeaf;
