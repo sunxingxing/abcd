@@ -1482,7 +1482,8 @@ struct FoldedExpression {
 };
 
 string Assignment(const Operation& o, const native::StructuredFunction& function,
-                  std::size_t index, std::uint32_t pending = 0, FoldedExpression* folded = nullptr) {
+                  std::size_t index, std::uint32_t pending = 0, FoldedExpression* folded = nullptr,
+                  bool expression_only = false) {
   const auto& bindings = function.layout.scalars.bindings;
   const auto& scalar = function.layout.scalars.BodyInterface();
   auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
@@ -1577,7 +1578,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   // writers still need the original operand below, even when Rd aliases it.
   auto value = Expression(o, o.flags ? string(left) : std::move(left), right, accumulator);
   if (value.empty()) return {};
-  if (binding.inline_next || function.layout.scalars.selection.predicate_count) return value;
+  if (binding.inline_next || expression_only) return value;
   if (o.LogicalStackWrite())
     return "s.sp = " + (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if (o.dst == kRegisters.zero && (o.op == Op::kAddCarry || o.op == Op::kSubCarry))
@@ -1695,31 +1696,32 @@ native::Result Render(const native::StructuredFunction& function) {
     return Source{"  return " + Constant(*value, scalar.result_bits) + ";\n",
                   count, 0, scalar};
   }
+  string body;
   const auto& selection = plan.scalars.selection;
-  if (const auto predicates = selection.predicate_count) {
-    string body;
-    auto declare = [&](std::uint32_t name, unsigned indent) {
-      body.append(indent, ' ');
-      body += LocalWidth(function, name) == 32 ? "const u32 value" : "const u64 value";
-      body += to_string(name) + " = ";
-    };
-    auto expression = [&](std::size_t first, std::size_t end, unsigned indent) {
-      FoldedExpression prefix;
-      for (auto i = first; i < end; ++i) {
-        if (plan.scalars.Elided(i, *graph[i].operation)) continue;
-        auto value = Assignment(*graph[i].operation, function, i, 0, &prefix);
-        if (value.empty() || !prefix.text.empty()) return string{};
-        if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].initialize &&
-            !plan.scalars.bindings[i].inline_next) {
-          declare(plan.scalars.bindings[i].destination, indent);
-          body += value + ";\n";
-        } else {
-          prefix.text = std::move(value);
-          prefix.definition = i + 1;
-        }
+  auto declare_value = [&](std::uint32_t name, unsigned indent) {
+    body.append(indent, ' ');
+    body += LocalWidth(function, name) == 32 ? "const u32 value" : "const u64 value";
+    body += to_string(name) + " = ";
+  };
+  auto expression = [&](std::size_t first, std::size_t end, unsigned indent,
+                        std::uint32_t inputs = 0) {
+    FoldedExpression prefix;
+    for (auto i = first; i < end; ++i) {
+      if (plan.scalars.Elided(i, *graph[i].operation)) continue;
+      auto value = Assignment(*graph[i].operation, function, i, inputs, &prefix, true);
+      if (value.empty() || !prefix.text.empty()) return string{};
+      if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].initialize &&
+          !plan.scalars.bindings[i].inline_next) {
+        declare_value(plan.scalars.bindings[i].destination, indent);
+        body += value + ";\n";
+      } else {
+        prefix.text = std::move(value);
+        prefix.definition = i + 1;
       }
-      return std::move(prefix.text);
-    };
+    }
+    return std::move(prefix.text);
+  };
+  if (const auto predicates = selection.predicate_count) {
     const auto join = selection.join;
     const auto terminal = graph.size() - 1;
     const auto& scalar = plan.scalars.interface_facts;
@@ -1730,7 +1732,7 @@ native::Result Render(const native::StructuredFunction& function) {
       }
       body += predicates == 1 ? "  if " : "  if (";
     } else if (selection.phi) {
-      declare(selection.phi, 2);
+      declare_value(selection.phi, 2);
     } else {
       body += "  return ";
     }
@@ -1768,7 +1770,6 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     return Source{std::move(body), count, 0, plan.scalars.interface_facts};
   }
-  string body;
   std::size_t indent = 0;
   auto emit = [&](std::string_view lines) {
     if (!indent) {
@@ -1851,6 +1852,7 @@ native::Result Render(const native::StructuredFunction& function) {
     emit("  const auto " + SlotAddress(slot.offset) + " = " +
          Adjusted("s.sp", slot.offset) + ";\n");
   auto declare = [&](std::uint32_t name) {
+    if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].selected) return;
     const auto bits = LocalWidth(function, name);
     emit(string(bits == 32 ? "  u32 " : "  u64 ") +
          "value" + to_string(name) + ";\n");
@@ -1897,6 +1899,8 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  };\n");
     }
   }
+  auto local = plan.local_selections.begin();
+  bool consumed_close = false;
   auto uses = plan.address_uses;
   std::size_t range = 0, end = plan.ranges.empty() ? graph.size() : 0;
   for (std::size_t i = 0;; ++i) {
@@ -1947,9 +1951,25 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     const auto& point = graph[i];
     const auto step = layout.empty() ? native::LayoutPoint{} : layout[i];
-    for (auto n = step.closes; n; --n) {
+    for (auto n = step.closes; n > consumed_close; --n) {
       indent -= 2;
       emit("  }\n");
+    }
+    consumed_close = false;
+    if (local != plan.local_selections.end() && local->guard == i) {
+      const auto& region = *local++;
+      const auto inputs = i ? pending : pending | scalar.inputs;
+      const auto taken = expression(region.target, region.join, 2, inputs);
+      const auto fallthrough = expression(i + 1, region.target - 1, 2, inputs);
+      if (taken.empty() || fallthrough.empty())
+        return Failure{point.Word(i) * 4, "missing_scalar_expression", artifact::Stage::kRender};
+      declare_value(region.name, 2);
+      AppendPredicate(body, function, i, true);
+      body += " ? " + taken + " : " + fallthrough + ";\n";
+      scope += 2;  // Preserve the numbering of later lexical declarations.
+      i = region.join - 1;
+      consumed_close = true;
+      continue;
     }
     if (!point.operation) continue;
     if (step.label) emit("block_" + to_string(point.Word(i)) + ": ;\n");

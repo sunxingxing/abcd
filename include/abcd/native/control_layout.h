@@ -73,6 +73,8 @@ struct ScalarBinding {
   bool publish : 1 = false;
   // The sole definition dominates every use in the final lexical layout.
   bool initialize : 1 = false;
+  // The shared declaration is emitted at its guard, not at either write.
+  bool selected : 1 = false;
   // A private definition consumed once by the next live binary expression.
   bool inline_next : 1 = false;
   static bool PlainBinary(const Operation& op, const RegisterRoles& roles);
@@ -199,7 +201,12 @@ struct AddressUse {
 struct LocalDeclaration {
   std::uint32_t scope, name;
 };
+struct LocalSelection {
+  std::uint32_t guard, target, join, name;
+};
 struct ControlLayout {
+  // Disjoint, in lexical order. Each replaces two private writes to one Phi.
+  std::vector<LocalSelection> local_selections;
   // Empty when all mutable names can use the existing prologue.
   std::vector<LocalDeclaration> local_declarations;
   std::vector<LayoutPoint> points;
