@@ -13975,7 +13975,7 @@
     },
     {
       "test": "isa_verified_variants_test",
-      "producer": "tests/isa/verified_variants_test.py"
+      "producer": "tests/isa/verified_variants_test.cc"
     },
     {
       "test": "isa_recovery_variants_test",

@@ -970,13 +970,15 @@ if(BUILD_TESTING)
     endfunction()
     add_isa_recovery_test(native_frame native_frame)
     add_isa_recovery_test(recovery_variants recovery)
+    add_isa_recovery_test(verified_variants verified)
     if(ABCD_NODE_EXECUTABLE)
-      add_test(NAME isa_module_entry_input_test COMMAND ${CMAKE_COMMAND} -E env
-        "ABCD_TEST_NODE=${ABCD_NODE_EXECUTABLE}" ${Python3_EXECUTABLE}
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/module_entry_input_test.py")
+      add_executable(isa_module_entry_input_test tests/isa/module_entry_input_test.cc)
+      target_link_libraries(isa_module_entry_input_test PRIVATE isa_coverage_support)
+      add_dependencies(isa_module_entry_input_test abc_structure isa_coverage_probe)
+      add_test(NAME isa_module_entry_input_test COMMAND isa_module_entry_input_test
+        $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/abcd/abc/generated_isa.h" "${ABCD_NODE_EXECUTABLE}")
     endif()
-    add_test(NAME isa_verified_variants_test COMMAND ${Python3_EXECUTABLE}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/verified_variants_test.py")
     add_executable(isa_coverage_matrix_test tests/isa/coverage_matrix_test.cc)
     target_link_libraries(isa_coverage_matrix_test PRIVATE isa_coverage_support)
     add_dependencies(isa_coverage_matrix_test isa_coverage_probe)
