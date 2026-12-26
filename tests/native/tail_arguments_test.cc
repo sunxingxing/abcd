@@ -958,6 +958,52 @@ int main() {
   CompareHost(host, compiler, outer + source);
 }
 
+void CompareStackReadCall(const char* cli, const char* compiler, const string& state) {
+  // After the second allocation SP + 16 points to the saved link, not the stored input.
+  std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ store_case, 1\n.equ stack_store, 1\n"
+                           << start
+                           << Function("outer", "str x30,[sp,#-32]!\nstr x1,[sp,#16]\n"
+                                                "add x3,sp,#16\nsub sp,sp,#16\nbl worker\n"
+                                                "add sp,sp,#16\nadd x2,x0,#1\nldr x30,[sp],#32\nret")
+                           << Function("worker", "ldr x0,[x3]\nret");
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 2 && entries.at(0).at("symbol") == "outer" &&
+          entries.at(1).at("symbol") == "worker", entries.dump());
+  const auto outer = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+  const auto worker = Read(fs::path("out") / entries.at(1).at("source").get<string>());
+  const auto base = outer.find("const u64 value3 = s.sp + 16ull;\n  s.x3 = value3;");
+  const auto move = outer.find("s.sp = ", base);
+  const auto call = outer.find("read_1(s, value3);");
+  Require(base < move && move < call && call != string::npos, outer);
+
+  std::ofstream host("host.cc");
+  host << state << '\n' << outer << '\n' << worker << R"(
+int main() {
+  RegisterState s;
+  s.x0 = 41; s.x1 = 0x8877665544332211ull; s.x2 = 1; s.x30 = 0x400004;
+  auto expected = s.memory;
+  for (unsigned i = 0; i < 8; ++i) {
+    expected[96 + i] = s.x30 >> (8 * i);
+    expected[112 + i] = s.x1 >> (8 * i);
+  }
+  auto failed = s;
+  failed.fault = 2;
+  try {
+    function_0(failed);
+    return 1;
+  } catch (int error) {
+    if (error != 1 || failed.accesses != 3 || failed.last_stack || !failed.last_tag_check ||
+        failed.memory != expected || failed.sp != 80 || failed.x3 != 112 ||
+        failed.x0 != s.x0 || failed.x1 != s.x1 || failed.x2 != s.x2 ||
+        failed.x30 != )" << entries.at(0).at("va").get<std::uint64_t>() + 20 << R"(ull) return 2;
+  }
+  function_0(s);
+  if (s.accesses != 4 || s.memory != expected || s.sp != 128 || s.x3 != 112 ||
+      s.x30 != 0x400004 || s.x0 != s.x1 || s.x2 != s.x1 + 1) return 3;
+)";
+  CompareHost(host, compiler, outer + worker);
+}
+
 void CompareStackStoreCall(bool byte, const char* cli, const char* compiler, const string& state) {
   // The saved link and the worker's destination occupy disjoint halves of the frame.
   std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ store_case, 1\n.equ stack_store, 1\n"
@@ -974,7 +1020,9 @@ void CompareStackStoreCall(bool byte, const char* cli, const char* compiler, con
   const string data = byte ? "std::uint8_t(s.x1)" : "s.x1";
   const auto declaration = outer.find("void write_1(RegisterState&, u64, const " + type + " input1);");
   const auto link = outer.find("s.x30 = ");
-  const string invoke = "write_1(s, s.x3, " + data + ");";
+  const auto base = outer.find("const u64 value2 = s.sp + 16ull;\n  s.x3 = value2;");
+  Require(base < link, outer);
+  const string invoke = "write_1(s, value2, " + data + ");";
   const auto call = outer.find(invoke);
   Require(declaration < call && link < call && call != string::npos &&
           call == outer.rfind(invoke) && outer.find("function_1(s);") == string::npos, outer);
@@ -1511,7 +1559,12 @@ int main(int argc, char** argv) try {
        .x0 = 0xfffffffeu, .x1 = 1, .x2 = 0xffffffffu, .load_bits = 32},
   };
   for (const auto& test : observable_reads) compare_both_orders(test);
-  const auto read_count = 2 * (std::size(observable_reads) + (leaves_only ? 0 : std::size(reads)));
+  auto read_count = 2 * std::size(observable_reads);
+  if (!leaves_only) {
+    cli_fixture::Workspace workspace;
+    CompareStackReadCall(cli.c_str(), argv[2], state);
+    read_count += 2 * std::size(reads) + 1;
+  }
   if (reads_only) {
     std::cout << read_count << " read calls matched 176 bytes of registers and stack each\n";
     return 0;

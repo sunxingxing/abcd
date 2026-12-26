@@ -2068,6 +2068,12 @@ void TestLiveScalarRequirements() {
     p[3].operation.emplace(Op::kAdd, 32, 0, 0, 1);
     CHECK(!project().interface_facts.result_bits);
   }
+  p[1].operation = std::get<native::Operation>(arm64::Baseline(0x910023e0, 0));  // ADD X0,SP,#8
+  CHECK(!project().interface_facts.result_bits);
+  p[3].operation.emplace(Op::kConstant, 32, 0);
+  const auto dead_address = project();
+  CHECK(dead_address.bindings.size() == p.size() && dead_address.bindings[1].dead);
+  CHECK(dead_address.interface_facts.result_bits == 32 && dead_address.constant_result == 0);
 }
 
 void TestCommonScalarReturn() {
@@ -3420,6 +3426,94 @@ void TestScalarRunsAcrossEffects() {
       CHECK(b[3].left == args[0].definition);
     }
   }
+}
+
+void TestStackAddressBindings() {
+  auto decode = [](std::uint32_t word) {
+    return std::get<native::Operation>(arm64::Baseline(word, 0));
+  };
+  const auto address = decode(0x910023e3);  // ADD X3,SP,#8
+  CHECK(address.op == Op::kStackAddress && address.bits == 64);
+  auto no_helper = [](const native::ScalarPlan& plan) {
+    CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits && !plan.extra_outputs);
+  };
+
+  // SP is an implicit state input even in an otherwise scalar leaf.
+  std::array<native::Point, 3> leaf{};
+  leaf[0].operation = address;
+  leaf[1].operation.emplace(Op::kAdd, 64, 0, 3, 1);
+  leaf[2].operation.emplace(Op::kReturn, 64);
+  const auto straight = native::PlanScalarLocals(leaf, arm64::kRegisters, abi::Aapcs64::scalar);
+  no_helper(straight);
+  CHECK(straight.bindings.size() == leaf.size() && straight.bindings[1].left == 1);
+  CHECK(straight.bindings[0].local && straight.bindings[0].write_state);
+
+  // The same expression samples two different stack pointers. Neither
+  // address may be deferred to its consumer or reused across the adjustment.
+  std::array<native::Point, 7> code{};
+  code[0].operation = address;
+  code[1].operation.emplace(Op::kAdd, 64, 1, 3, 4);
+  code[2].operation = decode(0xd10043ff);  // SUB SP,SP,#16
+  code[3].operation = address;
+  code[4].operation.emplace(Op::kSub, 64, 0, 5, 3);
+  code[5].operation = decode(0x910043ff);  // ADD SP,SP,#16
+  code[6].operation.emplace(Op::kReturn, 64);
+  auto locals = [&] {
+    return native::PlanScalarLocals(code, arm64::kRegisters, abi::Aapcs64::scalar);
+  };
+  {
+    const auto plan = locals();
+    no_helper(plan);
+    const auto& b = plan.bindings;
+    CHECK(b.size() == code.size() && b[1].left == 1 && b[4].right == 4);
+    for (unsigned site : {0u, 3u})
+      CHECK(b[site].local && b[site].write_state && !b[site].inline_next);
+    for (unsigned site : {2u, 5u})
+      CHECK(!b[site].local && !b[site].write_state && !b[site].dead);
+  }
+  code[0].operation = decode(0xb10023e3);  // ADDS X3,SP,#8
+  const auto flags = locals();
+  no_helper(flags);
+  CHECK(flags.bindings.empty() || (!flags.bindings[0].local && !flags.bindings[1].left));
+
+  native::Flow flow;
+  flow.leaders = 4;
+  flow.calls = {4};
+  flow.graph.resize(6);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kZero, 64, 0, 2);
+  p[0].target = 3;
+  p[1].leader = 1;
+  p[1].operation = address;
+  p[2].operation.emplace(Op::kBranch, 64);
+  p[2].target = 4;
+  p[3].leader = 2;
+  p[3].operation = address;
+  p[4].leader = 3;
+  p[4].operation.emplace(Op::kCall, 64).value = 64;
+  p[5].operation.emplace(Op::kReturn, 64);
+  constexpr unsigned x3 = 1u << 3;
+  native::AddressCall calls[] = {{4, {x3, 0, 0}, 0}};
+  auto joins = [&] {
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar, {}, calls);
+  };
+  auto check_argument = [&] {
+    const auto plan = joins();
+    no_helper(plan);
+    const auto args = plan.ArgumentsAt(4);
+    CHECK(args.size() == 1 && args[0].reg == 3 && args[0].definition == 2);
+    const auto& b = plan.bindings;
+    CHECK(b.size() == p.size());
+    for (unsigned site : {1u, 3u})
+      CHECK(b[site].destination == args[0].definition && b[site].write_state && !b[site].dead);
+  };
+  check_argument();
+  calls[0].inputs = {0, x3, 0};
+  calls[0].load_result.reset();
+  calls[0].store_input = 1;
+  calls[0].store_bits = 64;
+  calls[0].frame_store = true;
+  check_argument();
 }
 
 void TestAddressCallArguments() {
@@ -7087,12 +7181,14 @@ void TestCallIndex() {
           const auto& body = std::get<Source>(result).text;
           const auto prototype = body.find("void write_1(RegisterState&, u64");
           const auto link = body.find("s.x30 = ", prototype);
-          const auto invoke = body.find("write_1(s, ", link);
+          const auto invoke = body.find("write_1(s, value4, s.x1);", link);
           const auto restore = body.find("s.x30 = s.load_le<64>(", invoke);
           const auto returned = body.find("return;", invoke);
           CHECK(body.find(", s.x30,") < link);
           CHECK(prototype < link && link < invoke && invoke < restore);
-          CHECK(body.find(", s.x1);", invoke) < restore);
+          const auto address = body.find("const u64 value4 = ");
+          const auto commit = body.find("s.x3 = value4;", address);
+          CHECK(address < commit && commit < link);
           CHECK(restore < returned && returned != std::string::npos);
         }
       }
@@ -8004,6 +8100,7 @@ int main(int argc, char** argv) {
   TestScalarStoreBindings();
   TestJoinedScalarLoads();
   TestScalarRunsAcrossEffects();
+  TestStackAddressBindings();
   TestAddressCallArguments();
   TestAddressCallResult();
   TestObservableScalarCallResult();
