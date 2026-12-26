@@ -1561,11 +1561,16 @@ void TestScalarPredicateDemand() {
   check(2, 0);
   branch.unsigned_integer = true;
   check(0, 0);
-  // An invariant predicate must not erase the value returned on one edge.
+  // Unsigned zero cannot exceed W0. The direct return becomes feasible
+  // again when equality is allowed, and must then preserve the high half.
   p[1].target = 5;
   p[4].leader = 0;
   p[4].operation.reset();
   p[5].leader = 2;
+  check(0, 0);
+  CHECK(native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar)
+            .constant_result == 2);
+  branch.relation = Relation::kGreaterEqual;
   check(2, 2);
 }
 
@@ -1644,6 +1649,146 @@ void TestCommonScalarReturn() {
   p[4].operation.reset();
   const auto passthrough = project();
   CHECK(!passthrough.constant_result && passthrough.interface_facts.inputs == 3);
+}
+
+void TestFeasibleScalarReturns() {
+  auto constant = [](const native::Flow& flow) {
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar)
+        .constant_result;
+  };
+  native::Flow flow;
+  flow.leaders = 3;
+  flow.graph.resize(7);
+  auto& p = flow.graph;
+  auto& seed = p[0].operation.emplace(Op::kConstant, 64, 0);
+  p[1].operation.emplace(Op::kNop, 64);
+  auto& guard = p[2].operation.emplace(Op::kZero, 64, 0, 0);
+  p[2].target = 5;
+  p[3].leader = 1;
+  p[3].operation.emplace(Op::kConstant, 32, 0).value = 7;
+  p[4].operation.emplace(Op::kReturn, 64);
+  p[5].leader = 2;
+  constexpr auto high = std::uint64_t{1} << 63;
+  constexpr auto taken = high | 11;
+  p[5].operation.emplace(Op::kConstant, 64, 0).value = taken;
+  p[6].operation.emplace(Op::kReturn, 64);
+
+  // W0 sees zero while X0 sees a set high bit. Check the value, independent
+  // of whether the interface retains the wider of the two return definitions.
+  seed.value = high;
+  for (unsigned width : {32u, 64u}) {
+    guard.bits = width;
+    guard.op = Op::kZero;
+    CHECK(constant(flow) == (width == 32 ? taken : 7));
+    guard.op = Op::kNonzero;
+    CHECK(constant(flow) == (width == 64 ? taken : 7));
+    guard.value = width - 1;
+    guard.op = Op::kBitSet;
+    CHECK(constant(flow) == (width == 64 ? taken : 7));
+    guard.op = Op::kBitClear;
+    CHECK(constant(flow) == (width == 32 ? taken : 7));
+  }
+
+  guard.value = 0;  // X0 is nonzero, but its low bit is clear.
+  CHECK(constant(flow) == taken);
+  guard.op = Op::kBitSet;
+  CHECK(constant(flow) == 7);
+
+  guard.op = Op::kCompareBranch;
+  guard.right = arm64::kRegisters.zero;
+  for (unsigned width : {8u, 16u, 32u, 64u}) {
+    guard.bits = width;
+    seed.value = std::uint64_t{1} << (width - 1);
+    guard.relation = native::IntegerRelation::kGreater;
+    guard.unsigned_integer = false;
+    CHECK(constant(flow) == 7);
+    guard.unsigned_integer = true;
+    CHECK(constant(flow) == taken);
+    guard.right = 1;
+    CHECK(!constant(flow));
+    guard.right = arm64::kRegisters.zero;
+    guard.relation = native::IntegerRelation::kEqual;
+    seed.value = width == 64 ? 0 : high;
+    CHECK(constant(flow) == taken);
+  }
+  seed.value = high;
+  // An exact X0 says nothing about X1 or the incoming flags.
+  guard.op = Op::kNonzero;
+  guard.left = 1;
+  CHECK(!constant(flow));
+  guard.left = 0;
+  guard.op = Op::kConditional;
+  CHECK(!constant(flow));
+  guard.op = Op::kNonzero;
+  p[1].operation.emplace(Op::kDataMemoryBarrier, 64);
+  CHECK(!constant(flow));
+  p[1].operation.emplace(Op::kNop, 64);
+  CHECK(constant(flow) == taken);
+
+  // The original graph must be acyclic, even if pruning would hide the loop.
+  p[4].operation.emplace(Op::kBranch, 64);
+  p[4].target = 3;
+  CHECK(!constant(flow));
+  seed.value = 0;  // The loop is now the only feasible continuation.
+  CHECK(!constant(flow));
+
+  // On a full-width zero edge the incoming return register is proven
+  // zero. A word test leaves the other half unconstrained.
+  native::Flow zero;
+  zero.leaders = 3;
+  zero.graph.resize(4);
+  auto& z = zero.graph;
+  z[0].operation.emplace(Op::kZero, 64, 0, 0);
+  z[0].target = 3;
+  z[1].leader = 1;
+  z[1].operation.emplace(Op::kConstant, 64, 0);
+  z[2].operation.emplace(Op::kReturn, 64);
+  z[3].leader = 2;
+  z[3].operation.emplace(Op::kReturn, 64);
+  CHECK(constant(zero) == 0);
+  z[0].operation->bits = 32;
+  CHECK(!constant(zero));
+  z[0].operation->bits = 64;
+  z[0].operation->left = 1;
+  CHECK(!constant(zero));
+  // Even two edges to one target count separately for structural closure.
+  z[0].target = 1;
+  z[3].operation.reset();
+  zero.leaders = 2;
+  CHECK(constant(zero) == 0);
+
+  p[4].operation.emplace(Op::kReturn, 64);
+  seed.value = 256;
+  p[1].operation.emplace(Op::kLsr, 64, 0, 0, 1);
+  guard.op = Op::kBitClear;
+  guard.value = 8;
+  CHECK(!constant(flow));  // A runtime count can move the tested bit.
+
+  // Both edges of an unreachable split must retire at the common return
+  // without its constant writes manufacturing reachable values.
+  native::Flow nested;
+  nested.leaders = 6;
+  nested.graph.resize(9);
+  auto& q = nested.graph;
+  q[0].operation.emplace(Op::kConstant, 64, 0).value = 1;
+  q[1].operation.emplace(Op::kNonzero, 64, 0, 0);
+  q[1].target = 7;
+  q[2].leader = 1;
+  q[2].operation.emplace(Op::kZero, 64, 0, 1);
+  q[2].target = 5;
+  for (unsigned i : {3u, 5u}) {
+    q[i].leader = (i + 1) / 2;
+    q[i].operation.emplace(Op::kConstant, 64, 0).value = i;
+    q[i + 1].operation.emplace(Op::kBranch, 64);
+    q[i + 1].target = 8;
+  }
+  q[7].leader = 4;
+  q[7].operation.emplace(Op::kConstant, 64, 0).value = 19;
+  q[8].leader = 5;
+  q[8].operation.emplace(Op::kReturn, 64);
+  CHECK(constant(nested) == 19);
+  q[0].operation->value = 0;  // Both distinct inner values now reach the join.
+  CHECK(!constant(nested));
 }
 
 void TestScalarJoinMasks() {
@@ -4115,6 +4260,7 @@ int main(int argc, char** argv) {
   TestScalarPredicateDemand();
   TestLiveScalarRequirements();
   TestCommonScalarReturn();
+  TestFeasibleScalarReturns();
   TestScalarJoinMasks();
   TestScalarTailContract();
   TestJoinedBindings();
