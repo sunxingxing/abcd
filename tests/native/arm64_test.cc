@@ -6078,22 +6078,35 @@ void TestCallIndex() {
     CHECK(wrapper.text.find("return scalar_2(u32(result), input1);") !=
           std::string::npos);
   }
-  // AND X0,X0,#mask; RET. Move the top bit of the observed X2 window
-  // from bit 31 to bit 32, including masks between storage widths.
-  for (unsigned bits : {1u, 2u, 5u, 6u, 8u, 9u, 13u, 16u, 17u, 23u, 31u}) {
-    const unsigned bucket = bits == 1 ? 1 : bits <= 8 ? 8 : bits <= 16 ? 16 : 32;
+  // AND X0,X0,#mask; RET. An all-ones logical immediate is reserved,
+  // so use ADD X0,X0,#1 for the full-width leaf.
+  constexpr std::uint8_t full[] = {0, 4, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
+  for (unsigned bits = 1; bits <= 64; ++bits) {
+    const unsigned bucket = ExpectedInputBucket(bits);
+    const unsigned parameter = bucket == 1 ? 8 : bucket;
+    const std::string type = parameter < 32 ? "std::uint" + std::to_string(parameter) + "_t"
+                                          : parameter == 32 ? "u32" : "u64";
+    const auto header = "u64 scalar_2(" + type + (parameter < 32 ? " low0)" : " input0)");
+    const auto argument = [&](const std::string& value) {
+      return parameter < 32 ? type + "(u32(" + value + "))"
+                            : parameter == 32 ? "u32(" + value + ")" : value;
+    };
     const std::uint8_t masked[] = {
         0, static_cast<std::uint8_t>((bits - 1) << 2), 0x40, 0x92, 0xc0, 3, 0x5f, 0xd6};
-    for (bool wide : {false, true}) {
-      // LSR X0,X2,#distance (UBFM with imms = 63); B masked.
-      const auto distance = static_cast<std::uint8_t>(32 - bits + wide);
+    // Shift the highest demanded bit across the W/X boundary. Wider
+    // masks already reach the high word, so forward via ADD X0,X2,#1.
+    for (unsigned demand = std::max(32u, bits); demand <= std::max(33u, bits); ++demand) {
+      const bool wide = demand > 32;
+      const auto distance = static_cast<std::uint8_t>(demand - bits);
       const std::uint8_t shifted[] = {
           0x40, 0xfc, static_cast<std::uint8_t>(0x40 | distance), 0xd3, 3, 0, 0, 0x14};
       for (bool warm : {false, true}) {
         Function chain[] = {
             {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
-            {VirtualAddress{16}, Evidence::kDefinedFunction, {}, shifted, {}},
-            {VirtualAddress{32}, Evidence::kDefinedFunction, {}, masked, {}}};
+            {VirtualAddress{16}, Evidence::kDefinedFunction, {},
+             distance ? Bytes{shifted} : Bytes{prepared}, {}},
+            {VirtualAddress{32}, Evidence::kDefinedFunction, {},
+             bits == 64 ? Bytes{full} : Bytes{masked}, {}}};
         const native::CallIndex index(chain, native::AddressModel::kFixed, target, solve);
         auto recover = [&](unsigned slot) {
           auto result = index.Recover(slot);
@@ -6105,10 +6118,16 @@ void TestCallIndex() {
           return std::get<Source>(std::move(result));
         };
         auto check_leaf = [&] {
-          const auto leaf = recover(2);
-          CHECK(leaf.scalar.inputs == 1 && !leaf.scalar.wide_inputs);
+          auto leaf = recover(2);
+          CHECK(leaf.scalar.inputs == 1 && leaf.scalar.wide_inputs == (bits > 32 ? 1u : 0u));
           CHECK(leaf.scalar.DemandWidth(0) == bits);
           CHECK(leaf.scalar.RequiredWidth(0) == bucket);
+          CHECK(leaf.scalar.ParameterBits(0) == parameter);
+          const auto body = leaf.text;
+          arm64::DefineFunction(leaf, 2);
+          const auto prologue = parameter < 32 ? "  const u32 input0 = low0;\n" : "";
+          CHECK(leaf.text.find(header + " {\n" + prologue + body) != std::string::npos);
+          CHECK(leaf.text.find("s.x0 = scalar_2(" + argument("s.x0") + ");") != std::string::npos);
         };
         if (warm) check_leaf();
         auto caller = [&] {
@@ -6116,8 +6135,12 @@ void TestCallIndex() {
           const auto wrapper = recover(1);
           CHECK(wrapper.scalar.inputs == 4 && wrapper.scalar.wide_inputs == (wide ? 4u : 0u));
           CHECK(wrapper.scalar.result_bits == 64 && wrapper.scalar.result_register == 0);
-          CHECK(wrapper.scalar.DemandWidth(2) == (wide ? 33u : 32u));
+          CHECK(wrapper.scalar.DemandWidth(2) == demand);
           CHECK(wrapper.scalar.RequiredWidth(2) == (wide ? 64u : 32u));
+          CHECK(wrapper.scalar.ParameterBits(2) == (wide ? 64u : 32u));
+          CHECK(wrapper.text.find(header + ";") != std::string::npos);
+          CHECK(wrapper.text.find("return scalar_2(" + argument("result") + ");") !=
+                std::string::npos);
           return outer;
         };
         auto reader = std::async(std::launch::async, caller);
@@ -6140,6 +6163,7 @@ void TestCallIndex() {
       CHECK(facts.result_register == 0 && facts.result_bits == 64);
       CHECK(facts.inputs == (1u << slot) && facts.DemandWidth(slot) == required);
       CHECK(facts.RequiredWidth(slot) == ExpectedInputBucket(required));
+      CHECK(facts.ParameterBits(slot) == (required <= 8 ? 8u : ExpectedInputBucket(required)));
       CHECK(facts.wide_inputs == (required > 32 ? 1u << slot : 0u));
     };
     for (bool warm : {false, true}) {
@@ -6177,7 +6201,7 @@ void TestCallIndex() {
   // AND X0,X7,#255; ADD X17,X0,#1; RET. Forward the highest packed slot.
   constexpr std::uint8_t low_byte[] = {
       0xe0, 0x1c, 0x40, 0x92, 0x11, 4, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
-  masked_chain(tail, low_byte, 17, 7, 8, 7, 8, "s.x0 = compute_1(u32(s.x7), s.x17);");
+  masked_chain(tail, low_byte, 17, 7, 8, 7, 8, "s.x0 = compute_1(std::uint8_t(u32(s.x7)), s.x17);");
 
   // Sparse input, high output bits and reverse definition order.
   // ADD X17,X7,#1; ADD W9,W17,#2; ADD X0,X17,X9; RET.

@@ -80,7 +80,7 @@ string Function(const string& name, const string& body) {
 enum class Kind {
   Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join, NarrowPhi, WidePhi, EntryZero,
   MutableZero, NarrowWrapper, WideWrapper, NarrowMultiWrapper, WideMultiWrapper, Expression,
-  NarrowExpression, Private
+  NarrowExpression, Private, ByteProduct, HalfProduct, SignedByte, WordCount
 };
 struct Case {
   Kind kind;
@@ -157,7 +157,8 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     const string parameters = " input0" + input + output + ") {";
     const string signature = "u64 " + prefix + id + "(" + width + parameters;
     const string helper = prefix + std::to_string(leaf_index);
-    const auto forward = body.find("return " + helper + "(");
+    const string low = test.leaf_mask <= 0xff ? "std::uint8_t" : "std::uint16_t";
+    const auto forward = body.find("return " + helper + "(" + low + "(");
     Require(body.find(signature) != string::npos && forward != string::npos, body);
     if (multi) {
       Require(source.find("s.x1 = ") == string::npos, source);
@@ -165,7 +166,38 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
       Require(body.find(forwarded, forward) < body.find(';', forward), body);
     }
     const auto mask = Read(fs::path("out") / last.at("source").get<string>());
-    Require(mask.find("u64 " + helper + "(u32" + parameters) != string::npos, mask);
+    const string leaf_signature = "u64 " + helper + "(" + low + " low0" + input + output +
+                                  ") {\n  const u32 input0 = low0;";
+    Require(mask.find(leaf_signature) != string::npos, mask);
+    const unsigned bits = test.leaf_mask <= 0xff ? 8 : 16;
+    Require(last.at("narrow_parameters") ==
+                nlohmann::json::array({{{"register", 0}, {"bits", bits}}}), last.dump());
+    Require(!target.contains("narrow_parameters"), target.dump());
+  } else if (test.kind == Kind::ByteProduct || test.kind == Kind::HalfProduct) {
+    const string low = test.kind == Kind::ByteProduct ? "std::uint8_t" : "std::uint16_t";
+    const unsigned bits = test.kind == Kind::ByteProduct ? 8 : 16;
+    Require(target.at("narrow_parameters") == nlohmann::json::array({
+                {{"register", 0}, {"bits", bits}}, {{"register", 1}, {"bits", bits}}}), target.dump());
+    const string call = "s.x0 = scalar_" + id + "(" + low + "(u32(value3)), " +
+                        low + "(u32(s.x1)));";
+    check(call);
+    const auto body = Read(fs::path("out") / target.at("source").get<string>());
+    const string signature = "u32 scalar_" + id + "(" + low + " low0, " + low + " low1) {\n"
+                             "  const u32 input0 = low0;\n  const u32 input1 = low1;";
+    Require(body.find(signature) != string::npos &&
+                body.find("input0 * input1") != string::npos, body);
+  } else if (test.kind == Kind::SignedByte) {
+    check("s.x0 = scalar_" + id + "(value3, std::uint8_t(u32(s.x1)));");
+    const auto body = Read(fs::path("out") / target.at("source").get<string>());
+    Require(body.find("u64 scalar_" + id + "(u64 input0, std::uint8_t low1) {\n"
+                      "  const u32 input1 = low1;") != string::npos, body);
+  } else if (test.kind == Kind::WordCount) {
+    before("const u64 value3 = s.x0 + 3ull;",
+           "s.x0 = scalar_" + id + "(std::uint8_t(u32(value3)), u32(s.x1));");
+    const auto body = Read(fs::path("out") / target.at("source").get<string>());
+    Require(body.find("u32 scalar_" + id + "(std::uint8_t low0, u32 input1) {\n"
+                      "  const u32 input0 = low0;") != string::npos, body);
+    Require(body.find(test.expected_return) != string::npos, test.expected_return + "\n" + body);
   } else if (test.kind == Kind::Expression || test.kind == Kind::NarrowExpression) {
     const auto arguments = test.kind == Kind::Expression ? "(value3, s.x1);"
                                                          : "(u32(value3), u32(s.x1));";
@@ -198,7 +230,10 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     Require(body.find("u64 compute_" + id + "(u64 input0, u64& output2) {") != string::npos &&
                 body.find("input8") == string::npos, body);
   } else if (test.kind == Kind::Shifted) {
-    check("s.x0 = compute_" + id + "(value3, u32(s.x1), s.x2);");
+    check("s.x0 = compute_" + id + "(value3, std::uint8_t(u32(s.x1)), s.x2);");
+    const auto body = Read(fs::path("out") / target.at("source").get<string>());
+    Require(body.find("u32 compute_" + id + "(u64 input0, std::uint8_t low1, u64& output2) {\n"
+                      "  const u32 input1 = low1;") != string::npos, body);
   } else if (test.kind == Kind::NarrowPhi || test.kind == Kind::WidePhi) {
     const bool narrow = test.kind == Kind::NarrowPhi;
     const string width = narrow ? "u32" : "u64";
@@ -295,6 +330,16 @@ int main(int argc, char** argv) try {
   const Case cases[] = {
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
+      // Both low halves are 65535. Their product must be evaluated in unsigned arithmetic.
+      {Kind::HalfProduct, "sub x0,x0,#42\nsub x1,x1,#2",
+       "mul w0,w0,w1\nand w0,w0,#65535", 1, 0xffffffffffffffffull},
+      // The same high garbage crosses the byte boundary when the mask gains bit eight.
+      {Kind::ByteProduct, "sub x0,x0,#169\nsub x1,x1,#4",
+       "mul w0,w0,w1\nand w0,w0,#255", 128, 0xfffffffffffffffdull},
+      {Kind::HalfProduct, "sub x0,x0,#169\nsub x1,x1,#4",
+       "mul w0,w0,w1\nand w0,w0,#511", 384, 0xfffffffffffffffdull},
+      // The low byte of 510 is -2 under SXTB.
+      {Kind::SignedByte, "add x0,x0,#3\nadd x1,x1,#509", "add x0,x0,w1,sxtb", 42, 510},
       // The count is narrow but the high half of the shifted data reaches W0.
       {Kind::Shifted, "orr x0,x0,#0x100000000",
        "lsr x2,x0,x1\nadd w0,w2,#1\nadd w2,w0,#1", 0x80000015, 1, 0x80000016},
@@ -576,7 +621,7 @@ int main(int argc, char** argv) try {
        "return (input0 >> (input1 & 63)) + input1;"},
       {Kind::NarrowExpression, prepare, "add w0,w0,w1\nlsl w0,w0,w1", 768, 4, 0,
        "return (input0 + input1) << (input1 & 31);"},
-      {Kind::NarrowExpression, prepare, "add w0,w0,w1\nlsl w0,w1,w0", 262144, 4, 0,
+      {Kind::WordCount, prepare, "add w0,w0,w1\nlsl w0,w1,w0", 262144, 4, 0,
        "return input1 << ((input0 + input1) & 31);"},
       // The first full-width definition names the private X2 join. Only the later X2 escapes.
       {Kind::Private, prepare, "cbz x1,1f\nadd x2,x0,x1\nb 2f\n1: sub x2,x0,x1\n" + square_x2,

@@ -173,6 +173,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"result_register", scalar.result_register},
                   {"result_bits", scalar.result_bits}};
             }
+            // Keep scalar_projection's ABI storage contract separate from
+            // the by-value parameters of the generated computation helper.
+            const auto& helper = source->extra_outputs ? source->computation : scalar;
+            if (helper.result_bits) {
+              for (unsigned id = 0; id < artifact::ScalarInterface::detailed_slots; ++id) {
+                if (!(helper.inputs & (1u << id))) continue;
+                const auto bits = helper.ParameterBits(id);
+                if (bits < 32)
+                  row["narrow_parameters"].push_back({{"register", id}, {"bits", bits}});
+              }
+            }
             const auto& addresses = source->addresses;
             if (addresses.Registers()) {
               auto inputs = Json::array();
