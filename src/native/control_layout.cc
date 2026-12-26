@@ -393,8 +393,8 @@ std::span<const LocalArgument> ScalarPlan::OutputsAt(std::size_t site) const {
 }
 
 namespace {
-// A terminal selection requires no mutable result storage. Verify each arm
-// against the sealed bindings so a second use or a join cannot disappear.
+// A selection produces either the return value or a single local Phi.
+// Keep the shared continuation after the selection, including repeated uses.
 std::uint32_t ReturnPredicateCount(const ControlLayout& layout, std::span<const Point> graph,
                                    const RegisterRoles& roles) {
   const auto& plan = layout.scalars;
@@ -415,11 +415,14 @@ std::uint32_t ReturnPredicateCount(const ControlLayout& layout, std::span<const 
     if (layout.points[last].after == PredicateJoin::kLeaf) break;
   }
   const auto split = graph[last].target;
-  const auto join = graph.size() - 1;
-  if (split < last + 3 || split >= join || !graph[split - 1].operation ||
+  const auto terminal = graph.size() - 1;
+  if (split < last + 3 || split >= terminal || !graph[split - 1].operation ||
       !graph[split - 1].operation->PlainJump() || graph[split - 1].operation->register_target ||
-      graph[split - 1].target != join || layout.points[split - 1].transfer != Transfer::kElse ||
-      layout.points.back().closes != 1 || !layout.points[last].negated)
+      layout.points[split - 1].transfer != Transfer::kElse || !layout.points[last].negated)
+    return 0;
+  const auto join = graph[split - 1].target;
+  if (join <= split || join > terminal || layout.points[join].closes != 1 ||
+      !graph[join - 1].operation)
     return 0;
   for (const auto& point : layout.points)
     if (point.label || point.loop != LoopKind::kNone) return 0;
@@ -431,11 +434,13 @@ std::uint32_t ReturnPredicateCount(const ControlLayout& layout, std::span<const 
           [&](auto i) { return graph::PredicateGraph<std::size_t>::Outcomes{graph[i].target, i + 1}; },
           stack))
     return 0;
+  const unsigned width = graph[join - 1].operation->bits;
+  if (join == terminal && width != scalar.result_bits) return 0;
   auto expression = [&](std::size_t first, std::size_t end) {
     for (auto i = first; i < end; ++i) {
       if (!graph[i].operation || (i != first && graph[i].leader)) return false;
       const auto& op = *graph[i].operation;
-      if (op.dst != scalar.result_register || op.bits != scalar.result_bits ||
+      if (op.dst != scalar.result_register || op.bits != width ||
           (!ScalarBinding::PlainBinary(op, roles) && op.op != Op::kConstant))
         return false;
       const auto binding = plan.bindings.empty() ? ScalarBinding{} : plan.bindings[i];
@@ -445,6 +450,32 @@ std::uint32_t ReturnPredicateCount(const ControlLayout& layout, std::span<const 
     return true;
   };
   if (!expression(last + 1, split - 1) || !expression(split, join)) return 0;
+  if (join < terminal) {
+    if (plan.bindings.empty()) return 0;
+    auto name = plan.bindings[join - 1].destination;
+    // The selected name must be owned by one of the two final definitions.
+    if ((name != split - 1 && name != join) || name != plan.bindings[split - 2].destination)
+      return 0;
+    for (auto i = join; i < terminal; ++i) {
+      if (!graph[i].operation || (i != join && graph[i].leader)) return 0;
+      const auto& op = *graph[i].operation;
+      const auto& binding = plan.bindings[i];
+      if (op.dst != scalar.result_register || !ScalarBinding::PlainBinary(op, roles) ||
+          binding.dead || binding.accumulator || binding.publish)
+        return 0;
+      const bool left = op.left == scalar.result_register;
+      const bool right = !op.immediate && op.right == scalar.result_register;
+      if ((!left && !right) || binding.left != (left ? name : 0) ||
+          binding.right != (right ? name : 0))
+        return 0;
+      name = binding.destination;
+      if (i + 1 < terminal) {
+        if (name != i + 1 || !binding.initialize) return 0;
+      } else if (name || binding.inline_next || op.bits != scalar.result_bits) {
+        return 0;
+      }
+    }
+  }
   return static_cast<std::uint32_t>(last + 1);
 }
 
