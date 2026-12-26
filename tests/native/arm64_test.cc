@@ -1887,6 +1887,89 @@ void TestScalarEdgeFacts() {
   CHECK(!project(kTaken, sign, 3));  // Both 10 and 11 are negative prefixes.
 }
 
+void TestChainedScalarFacts() {
+  auto constant = [](const native::Flow& flow) {
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar)
+        .constant_result;
+  };
+
+  // Fall through TBZ and TBNZ only when the two low bits are 01.
+  native::Flow chain;
+  chain.leaders = 4;
+  chain.graph.resize(7);
+  auto& p = chain.graph;
+  p[0].operation.emplace(Op::kBitClear, 32, 0, 0).value = 0;
+  p[0].target = 5;
+  p[1].leader = 1;
+  p[1].operation.emplace(Op::kNop, 64);
+  auto& second = p[2].operation.emplace(Op::kBitSet, 32, 0, 0);
+  second.value = 1;
+  p[2].target = 5;
+  p[3].leader = 2;
+  auto& mask = p[3].operation.emplace(Op::kAnd, 64, 0, 0);
+  mask.immediate = true;
+  mask.value = 3;
+  p[4].operation.emplace(Op::kReturn, 64);
+  p[5].leader = 3;
+  p[5].operation.emplace(Op::kConstant, 64, 0).value = 1;
+  p[6].operation.emplace(Op::kReturn, 64);
+  CHECK(constant(chain) == 1);
+  second.value = 2;
+  CHECK(!constant(chain));  // X0 = 3 still falls through.
+  second.value = 1;
+  second.left = 1;
+  CHECK(!constant(chain));  // W1 cannot constrain bit 1 of X0.
+  second.left = 0;
+  auto& overwrite = p[1].operation.emplace(Op::kAdd, 64, 0, 1);
+  overwrite.immediate = true;
+  overwrite.value = 1;
+  CHECK(!constant(chain));  // The first guard tested the previous X0.
+
+  // An unknown W0 definition clears X0[63:32]. The same X0 arithmetic
+  // leaves those bits unknown, including on a path through a W0 guard.
+  second.value = 63;
+  second.bits = 64;
+  second.op = Op::kBitClear;
+  overwrite.bits = 32;
+  CHECK(constant(chain) == 1);
+  overwrite.bits = 64;
+  CHECK(!constant(chain));
+
+  // Join two possible X0 values before TBZ. Both 1 and 3 are odd.
+  native::Flow join;
+  join.leaders = 6;
+  join.graph.resize(9);
+  auto& q = join.graph;
+  q[0].operation.emplace(Op::kZero, 64, 0, 1);
+  q[0].target = 3;
+  q[1].leader = 1;
+  q[1].operation.emplace(Op::kConstant, 64, 0).value = 1;
+  q[2].operation.emplace(Op::kBranch, 64);
+  q[2].target = 4;
+  q[3].leader = 2;
+  auto& other = q[3].operation.emplace(Op::kConstant, 64, 0);
+  other.value = 3;
+  q[4].leader = 3;
+  q[4].operation.emplace(Op::kBitClear, 32, 0, 0).value = 0;
+  q[4].target = 7;
+  q[5].leader = 4;
+  q[5].operation.emplace(Op::kConstant, 64, 0).value = 11;
+  q[6].operation.emplace(Op::kReturn, 64);
+  q[7].leader = 5;
+  q[7].operation.emplace(Op::kConstant, 64, 0).value = 23;
+  q[8].operation.emplace(Op::kReturn, 64);
+  CHECK(constant(join) == 11);
+  other.value = 2;
+  CHECK(!constant(join));
+
+  // Expose all bits on the taken edge so backward demand alone cannot
+  // discard the differing bit before the join.
+  q[7].operation.emplace(Op::kNop, 64);
+  CHECK(!constant(join));
+  other.value = 3;
+  CHECK(constant(join) == 11);
+}
+
 void TestScalarJoinMasks() {
   native::Flow flow;
   flow.leaders = 4;
@@ -4358,6 +4441,7 @@ int main(int argc, char** argv) {
   TestCommonScalarReturn();
   TestFeasibleScalarReturns();
   TestScalarEdgeFacts();
+  TestChainedScalarFacts();
   TestScalarJoinMasks();
   TestScalarTailContract();
   TestJoinedBindings();

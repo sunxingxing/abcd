@@ -55,4 +55,26 @@ struct IntegerConstraint {
     return {true, known, (lo ^ sign) & known, demand};
   }
 };
+
+// A path adds constraints by conjunction. A merge retains only the bits
+// that agree on every feasible path. Reachability belongs to the caller.
+struct KnownBits {
+  std::uint64_t known = 0, value = 0;
+
+  static constexpr KnownBits Exact(std::uint64_t bits) { return {UINT64_MAX, bits}; }
+
+  constexpr bool Covers(std::uint64_t mask) const { return !(mask & ~known); }
+
+  [[nodiscard]] constexpr bool Assume(const IntegerConstraint& edge) {
+    if (!edge.feasible || ((value ^ edge.value) & known & edge.known)) return false;
+    value = (value & known) | (edge.value & edge.known);
+    known |= edge.known;
+    return true;
+  }
+
+  constexpr void Join(KnownBits other) {
+    known &= other.known & ~(value ^ other.value);
+    value &= known;
+  }
+};
 }  // namespace abcd::ir

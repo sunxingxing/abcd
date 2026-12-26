@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdlib>
 #include <initializer_list>
@@ -12,6 +13,7 @@
 namespace {
 using abcd::ir::IntegerConstraint;
 using abcd::ir::IntegerRelation;
+using abcd::ir::KnownBits;
 using Word = std::uint64_t;
 
 struct Expected {
@@ -89,6 +91,96 @@ void CheckByteEdges(bool is_unsigned, IntegerRelation relation, unsigned bound,
   }
 }
 
+void Require(bool ok, int line, Word left = 0, Word right = 0) {
+  if (ok) return;
+  std::cerr << "KnownBits failure at line " << line << " left=0x" << std::hex
+            << left << " right=0x" << right << '\n';
+  std::exit(EXIT_FAILURE);
+}
+
+// Represent a set of four-bit integers by one membership bit per integer.
+// The other 60 bits remain unconstrained throughout this enumeration.
+unsigned Members(unsigned mask, unsigned value) {
+  unsigned members = 0;
+  for (unsigned x = 0; x < 16; ++x)
+    if ((x & mask) == value) members |= 1u << x;
+  return members;
+}
+
+void CheckMembers(KnownBits actual, unsigned members, unsigned left, unsigned right) {
+  unsigned ones = 15, zeros = 15;
+  for (unsigned x = 0; x < 16; ++x) {
+    if (!(members & (1u << x))) continue;
+    ones &= x;
+    zeros &= ~x;
+  }
+  Require(actual.known == (ones | zeros) && actual.value == ones, __LINE__, left, right);
+}
+
+void CheckSmallSets() {
+  // Enumerate all 3^4 states (unknown, zero or one at each position).
+  // An assumption intersects sets. A join abstracts their union, which
+  // need not itself be exactly representable by independent bits.
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    for (unsigned value = 0; value < 16; ++value) {
+      const auto left = Members(mask, value);
+      if (!left) continue;
+      KnownBits initial{};
+      Require(initial.Assume({true, mask, value, 15}), __LINE__, left);
+      CheckMembers(initial, left, left, 0);
+      for (unsigned other = 0; other < 16; ++other) {
+        // A covered projection has only one possible value.
+        unsigned projections = 0;
+        for (unsigned x = 0; x < 16; ++x)
+          if (left & (1u << x)) projections |= 1u << (x & other);
+        Require(initial.Covers(other) == std::has_single_bit(projections),
+                __LINE__, left, other);
+        for (unsigned bits = 0; bits < 16; ++bits) {
+          const auto right = Members(other, bits);
+          if (!right) continue;
+          const IntegerConstraint edge{true, other, bits, 15};
+          const auto intersection = left & right;
+          auto assumed = initial;
+          Require(assumed.Assume(edge) == (intersection != 0), __LINE__, left, right);
+          CheckMembers(assumed, intersection ? intersection : left, left, right);
+
+          KnownBits alternate{};
+          Require(alternate.Assume(edge), __LINE__, left, right);
+          auto joined = initial;
+          joined.Join(alternate);
+          CheckMembers(joined, left | right, left, right);
+        }
+      }
+    }
+  }
+}
+
+void CheckSuccessiveEdges() {
+  using enum IntegerRelation;
+  constexpr Word sign = Word{1} << 63;
+  KnownBits state{};
+  Require(!state.known && !state.value && state.Covers(0) && !state.Covers(sign), __LINE__);
+  Require(state.Assume(IntegerConstraint::Compare(64, false, kLess, 0, true, true)), __LINE__);
+  Require(state.Assume(IntegerConstraint::Compare(8, true, kEqual, 5, true, true)), __LINE__);
+  constexpr Word mask = sign | 255;
+  constexpr Word value = sign | 5;
+  Require(state.known == mask && state.value == value, __LINE__);
+  Require(state.Covers(mask) && !state.Covers(mask | 256), __LINE__);
+
+  // A conflicting edge also offers new information. None may survive.
+  Require(!state.Assume({true, sign | 256, 256, sign | 256}), __LINE__);
+  Require(state.known == mask && state.value == value, __LINE__);
+  Require(!state.Assume(IntegerConstraint::Compare(64, true, kLess, 0, true, true)), __LINE__);
+  Require(state.known == mask && state.value == value, __LINE__);
+
+  auto joined = KnownBits::Exact(value);
+  Require(joined.Covers(UINT64_MAX) && joined.value == value, __LINE__);
+  joined.Join(KnownBits::Exact(5));
+  Require(joined.known == sign - 1 && joined.value == 5, __LINE__);
+  Require(joined.Assume(IntegerConstraint::Compare(64, false, kLess, 0, true, true)), __LINE__);
+  Require(joined.Covers(UINT64_MAX) && joined.value == value, __LINE__);
+}
+
 void CheckWordEdges() {
   using enum IntegerRelation;
   constexpr Word all = UINT64_MAX;
@@ -136,4 +228,6 @@ int main() {
         for (unsigned bound = 0; bound < 256; ++bound)
           CheckByteEdges(is_unsigned, relation, bound, variable_left);
   CheckWordEdges();
+  CheckSmallSets();
+  CheckSuccessiveEdges();
 }
