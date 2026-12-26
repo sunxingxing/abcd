@@ -171,6 +171,82 @@ void CheckRegisterLogic(unsigned word) {
   CHECK(!target() && !plan().constant_result);
 }
 
+// Two paths independently compute the second address. The branch does
+// not set flags, so both alternatives of the later select remain feasible.
+void CheckFrameSelect(unsigned word) {
+  using Purpose = native::RegisterFacts::Purpose;
+  native::Flow flow;
+  flow.leaders = 4;
+  flow.derives_stack = true;
+  flow.address_bases = flow.address_definitions = 1u << 3;
+  flow.calls = {8};
+  auto& p = flow.graph;
+  p.resize(10);
+  auto address = [](unsigned code) {
+    return std::get<native::Operation>(arm64::Baseline(code, 0));
+  };
+  p[0].operation = address(0x910083e1u);  // ADD X1, SP, #32
+  p[1].operation.emplace(Op::kZero, 64, 0, 0);
+  p[1].target = 4;
+  p[2].leader = 1;
+  p[2].operation = address(word);
+  p[3].operation.emplace(Op::kBranch, 64);
+  p[3].target = 5;
+  p[4].leader = 2;
+  p[4].operation = address(word);
+  p[5].leader = 3;
+  auto& select = p[5].operation.emplace(Op::kSelectIncrement, 64, 3, 1, 2);
+  select.condition = 0;
+  p[6].operation.emplace(Op::kNop, 64);
+  p[7].operation = address(0xf9400064u);  // LDR X4, [X3]
+  p[8].operation.emplace(Op::kCall, 64, 0, 3).register_target = true;
+  p[9].operation.emplace(Op::kReturn, 64);
+  auto reads = [&] {
+    return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, true});
+  };
+  auto base = [&] { return reads().At(7, Purpose::kFrameBase); };
+  auto target = [&] { return reads().At(8, Purpose::kCallTarget); };
+  CHECK(base() == 32);
+  CHECK(!target());
+  p[4].operation = address(0x910083e2u);  // Only one path now adds 32.
+  CHECK(!base());
+  p[2].operation = p[4].operation;
+  CHECK(!base());  // The false arm would select SP + 33.
+  select.op = Op::kSelect;
+  CHECK(base() == 32);
+  select.bits = 32;
+  CHECK(!base());
+  select.bits = 64;
+  select.op = Op::kSelectNegate;
+  CHECK(!base());
+  select.op = Op::kSelect;
+  p[2].operation.emplace(Op::kConstant, 64, 2).value = 32;
+  p[4].operation = p[2].operation;
+  CHECK(!base() && !target());
+
+  // SBCS of equal addresses gives either zero or -1. V is clear for
+  // both carry inputs, but neither Z nor the numeric result is fixed.
+  p[2].operation = p[4].operation = address(0x910083e2u);
+  auto& subtract = p[5].operation.emplace(Op::kSubCarry, 64, 3, 1, 2);
+  subtract.flags = true;
+  CHECK(!target());
+  p[6].operation.emplace(Op::kSelectIncrement, 64, 3, 31, 31).condition = 6;
+  CHECK(target() == 1);
+  p[6].operation->condition = 0;
+  CHECK(!target());
+  p[6].operation->condition = 6;
+  subtract.bits = 32;
+  CHECK(target() == 1);
+  subtract.bits = 64;
+  p[4].operation = address(word);
+  CHECK(!target());
+  // Equal offsets on distinct entry inputs do not establish equality.
+  p[0].operation.emplace(Op::kNop, 64);
+  p[2].operation.emplace(Op::kNop, 64);
+  p[4].operation.emplace(Op::kNop, 64);
+  CHECK(!target());
+}
+
 // Reach the indirect call only through the indicated flag condition.
 // A negative low field is never zero and a zero field is never negative.
 // Carry survives SETF, while overflow can vary on either path.
@@ -265,6 +341,7 @@ void CheckFieldConditions(unsigned word) {
 }  // namespace
 
 int main() {
+  CheckFrameSelect(0x91007fe2u);  // ADD X2, SP, #31
   CheckFieldConditions(0x3a00082du);
   CheckFieldConditions(0x3a00482du);
   using enum Effect;

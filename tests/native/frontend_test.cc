@@ -19,7 +19,7 @@ void Check(bool value, int line) {
 #define CHECK(test) Check((test), __LINE__)
 
 // Hand-built relocatable image: null, code, string table, symbol table.
-std::vector<std::uint8_t> Object(bool big) {
+std::vector<std::uint8_t> Object(bool big, bool with_call = false) {
   std::vector<std::uint8_t> bytes(384);
   auto store = [&](unsigned offset, unsigned width, std::uint64_t value) {
     for (unsigned i = 0; i < width; ++i)
@@ -64,6 +64,25 @@ std::vector<std::uint8_t> Object(bool big) {
   bytes[364] = 0x12;
   store(366, 2, 1);
   store(376, 8, 8);
+  if (with_call) {
+    // Insert a SHT_RELA header, then append a CALL26 targeting symbol 1.
+    bytes.insert(bytes.begin() + 320, 64, 0);
+    bytes.resize(472);
+    store(60, 2, 5);
+    store(152, 8, 384);
+    store(216, 8, 392);
+    store(280, 8, 400);
+    store(324, 4, 4);
+    store(344, 8, 448);
+    store(352, 8, 24);
+    store(360, 4, 3);
+    store(364, 4, 1);
+    store(368, 8, 8);
+    store(376, 8, 24);
+    store(384, 4, 0);
+    bytes[387] = 0x94;  // BL, little-endian instruction in both images.
+    store(456, 8, (std::uint64_t{1} << 32) | 283);
+  }
   return bytes;
 }
 void CheckLocalSymbolBoundary(bool big, std::uint8_t table_type) {
@@ -84,6 +103,53 @@ void CheckLocalSymbolBoundary(bool big, std::uint8_t table_type) {
   bytes[local_count_byte] = 3;
   const auto failure = std::get<Failure>(visit());
   CHECK(failure.stage == Stage::kFormat && failure.reason == "symbol_table");
+
+  // Even an undefined symbol skipped by code discovery must belong to
+  // the correct partition. Keep its global binding and vary only sh_info.
+  bytes[364] = 0x12;
+  bytes[big ? 367 : 366] = 0;
+  bytes[big ? 383 : 376] = 0;
+  bytes[local_count_byte] = 1;
+  auto undefined = [&] {
+    return factory->Visit(bytes, [](const Backend& backend) {
+      CHECK(backend.Functions().empty());
+      return 0;
+    });
+  };
+  CHECK(std::get<int>(undefined()) == 0);
+  bytes[local_count_byte] = 2;
+  const auto misplaced = std::get<Failure>(undefined());
+  CHECK(misplaced.stage == Stage::kFormat &&
+        misplaced.reason == "symbol_binding");
+}
+void CheckCallBinding(bool big) {
+  auto bytes = Object(big, true);
+  const auto* factory = SelectFrontend(bytes);
+  CHECK(factory);
+  auto visit = [&](std::uint8_t info, std::uint8_t local_count) {
+    bytes[428] = info;  // Symbol 1, st_info
+    bytes[big ? 303 : 300] = local_count;
+    return factory->Visit(bytes, [](const Backend& backend) {
+      CHECK(backend.Functions().size() == 1);
+      const auto& function = backend.Functions().front();
+      if (function.refusal == "unresolved_relocation") {
+        CHECK(function.calls.empty());
+        return 0;
+      }
+      CHECK(function.refusal.empty() && function.calls.size() == 1);
+      const auto& call = function.calls.front();
+      CHECK(call.offset == 0 && !call.tail);
+      CHECK(call.target.section == 1 && call.target.offset == 0);
+      return 1;
+    });
+  };
+  CHECK(std::get<int>(visit(0x02, 2)) == 1);  // Local function
+  CHECK(std::get<int>(visit(0x12, 1)) == 0);  // Global function
+  CHECK(std::get<int>(visit(0x22, 1)) == 0);  // Weak function
+  for (auto failure : {std::get<Failure>(visit(0x12, 2)),
+                       std::get<Failure>(visit(0x02, 1))}) {
+    CHECK(failure.stage == Stage::kFormat && failure.reason == "symbol_binding");
+  }
 }
 void CheckSymbolStrings(bool big, std::uint8_t table_type) {
   auto bytes = Object(big);
@@ -185,6 +251,7 @@ int main() {
       CheckLocalSymbolBoundary(big, type);
       CheckSymbolStrings(big, type);
     }
+    CheckCallBinding(big);
     auto memory = Object(big);
     // LDR X0,[X1]. Decode the same instruction but request different data
     // order.
