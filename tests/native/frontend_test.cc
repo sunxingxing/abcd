@@ -3,6 +3,7 @@
 
 #include "abcd/artifact/frontend.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <future>
@@ -84,6 +85,53 @@ std::vector<std::uint8_t> Object(bool big, bool with_call = false) {
     store(456, 8, (std::uint64_t{1} << 32) | 283);
   }
   return bytes;
+}
+void CheckFunctionAliases(bool big, unsigned count) {
+  auto bytes = Object(big);
+  const auto put = [&](unsigned at, unsigned width, std::uint64_t value) {
+    for (unsigned i = 0; i < width; ++i)
+      bytes.at(at + (big ? width - i - 1 : i)) = value >> (8 * i);
+  };
+  // Keep the primary symbol last, with two copies of every other name
+  // sharing the same address. A separate zero-sized definition is not a range.
+  std::string names(1, '\0');
+  std::vector<std::string> expected;
+  const unsigned entries = 2 * count + 3;
+  const unsigned table = 336, strings = table + 24 * entries;
+  bytes.resize(strings);
+  auto symbol = [&](unsigned i, const std::string& name, unsigned value,
+                    unsigned size) {
+    const auto p = table + i * 24;
+    put(p, 4, names.size());
+    names += name;
+    names.push_back('\0');
+    bytes[p + 4] = 0x12;
+    put(p + 6, 2, 1);
+    put(p + 8, 8, value);
+    put(p + 16, 8, size);
+  };
+  for (unsigned i = 0; i < count; ++i) {
+    expected.push_back("alias_" + std::to_string(count - i));
+    symbol(1 + i, expected.back(), 0, 0);
+    symbol(1 + i + count, expected.back(), 0, 0);
+  }
+  symbol(entries - 2, "other", 4, 0);
+  symbol(entries - 1, "primary", 0, 8);
+  put(216, 8, strings);
+  put(224, 8, names.size());
+  put(288, 8, 24 * entries);
+  bytes.insert(bytes.end(), names.begin(), names.end());
+  std::ranges::sort(expected);
+  const auto result =
+      SelectFrontend(bytes)->Visit(bytes, [&](const Backend& backend) {
+        CHECK(backend.Functions().size() == 1);
+        const auto& fn = backend.Functions().front();
+        CHECK(fn.name == "primary");
+        CHECK(std::ranges::equal(fn.aliases, expected));
+        CHECK(std::holds_alternative<Source>(backend.Recover(0)));
+        return 0;
+      });
+  CHECK(std::get<int>(result) == 0);
 }
 void CheckLocalSymbolBoundary(bool big, std::uint8_t table_type) {
   auto bytes = Object(big);
@@ -252,6 +300,7 @@ int main() {
       CheckSymbolStrings(big, type);
     }
     CheckCallBinding(big);
+    for (unsigned n : {200, 201, 402, 804}) CheckFunctionAliases(big, n);
     auto memory = Object(big);
     // LDR X0,[X1]. Decode the same instruction but request different data
     // order.

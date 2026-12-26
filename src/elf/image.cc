@@ -118,6 +118,7 @@ struct Symbol {
   bool preemptible;
   artifact::Evidence evidence = artifact::Evidence::kDefinedFunction;
   bool conflict = false;
+  std::vector<std::string_view> aliases{};
 };
 struct Parser {
   Reader r;
@@ -697,7 +698,7 @@ struct Parser {
       Require(pos < strings_size, "symbol_name");
       const auto* name_ptr =
           reinterpret_cast<const char*>(r.bytes.data() + strings + pos);
-      const std::string_view name(name_ptr);
+      std::string_view name(name_ptr);
       const U64 base =
           Relative() || sections.empty() ? 0 : sections[index].addr;
       // Linker boundary symbols such as end-of-data are STT_NOTYPE and
@@ -723,20 +724,23 @@ struct Parser {
         Require(mappings.emplace(key, code).first->second == code,
                 "mapping_conflict");
       }
-      if (type != 2 || (!length && !HasFrameMetadata())) continue;
+      if (type != 2) continue;
       const bool preemptible = out.kind == Kind::kShared && !local &&
                                (r.Get(p + 5, 1) & 3) == 0;
       auto [it, inserted] = definitions.emplace(
           key, Symbol{index, value - base, length, name, preemptible});
-      it->second.preemptible |= preemptible;
-      if (!inserted && length) {
-        auto& symbol = it->second;
-        if (!symbol.size) {
-          symbol.size = length;
-          symbol.name = name;
-        } else if (symbol.size != length)
-          symbol.conflict = true;
+      if (inserted) continue;
+      auto& symbol = it->second;
+      // A size-less alias supplies binding evidence, never a range. Keep
+      // the first sized definition as primary regardless of alias order.
+      symbol.preemptible |= preemptible;
+      if (length && !symbol.size) {
+        symbol.size = length;
+        std::swap(symbol.name, name);
+      } else if (length && symbol.size != length) {
+        symbol.conflict = true;
       }
+      if (!name.empty() && name != symbol.name) symbol.aliases.push_back(name);
     }
   }
 
@@ -1110,7 +1114,7 @@ struct Parser {
     U32 previous_section = 0;
     U64 previous_end = 0;
     for (auto it = definitions.begin(); it != definitions.end(); ++it) {
-      const auto& [key, sym] = *it;
+      auto& [key, sym] = *it;
       const Section* sec = sections.empty() ? nullptr : &sections[sym.section];
       const U64 start =
           Relative() || !sec ? sym.offset : sec->addr + sym.offset;
@@ -1118,6 +1122,13 @@ struct Parser {
       if (Relative()) address = artifact::SectionOffset{sym.section, start};
       artifact::Function f{address, sym.evidence, sym.name, {}, {}};
       f.preemptible = sym.preemptible;
+      if (!sym.aliases.empty()) {
+        f.aliases = std::move(sym.aliases);
+        std::erase(f.aliases, f.name);
+        std::ranges::sort(f.aliases);
+        const auto duplicates = std::ranges::unique(f.aliases);
+        f.aliases.erase(duplicates.begin(), duplicates.end());
+      }
       auto refuse = [&](std::string_view why) {
         f.refusal = why;
         out.image.functions.push_back(std::move(f));
@@ -1260,9 +1271,8 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     parser.Relocations();
     const bool stable = parser.IndexDynamicImage();
     if (stable) parser.FrameRanges();
-    if (parser.HasFrameMetadata())
-      std::erase_if(parser.definitions,
-                    [](const auto& item) { return !item.second.size; });
+    std::erase_if(parser.definitions,
+                  [](const auto& item) { return !item.second.size; });
     Require(stable || !parser.sections.empty() || !parser.definitions.empty(),
             "dynamic_binding_unverified");
     parser.Functions(stable);
