@@ -578,20 +578,26 @@ int main() {
   Require(std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0, source);
 }
 
-void CompareLoadBoundary(const char* cli, const char* compiler, const string& state) {
+void CompareLoadBoundary(const char* cli, const char* compiler, const string& state, bool byte) {
+  const string instruction = byte ? "ldrb w2,[x3]" : "ldr x2,[x3]";
   std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ first_word, -2\n.equ address_case, 1\n"
-                           << start << Function("outer", "add x2,x0,x1\neor x0,x2,x1\nldr x2,[x3]\n"
-                                                        "add x1,x2,x0\neor x0,x1,x2\nret");
+                           << start << Function("outer", "add x2,x0,x1\neor x0,x2,x1\n" + instruction +
+                                                        "\nadd x1,x2,x0\neor x0,x1,x2\nret");
   const auto entries = ExportGuest(cli);
   Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
   const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
   const auto before = source.find("const u64 value1 = s.x0 + s.x1;\n  s.x2 = value1;");
-  const auto first_use = source.find("value1 ^ s.x1;");
-  const auto load = source.find("s.load_le<64>(");
-  const auto after = source.find("const u64 value4 = s.x2 + s.x0;\n  s.x1 = value4;");
-  const auto last_use = source.find("value4 ^ s.x2;");
-  Require(before < first_use && first_use < load && load < after && after < last_use &&
-          last_use != string::npos, source);
+  const auto first_use = source.find("s.x0 = value1 ^ s.x1;");
+  const auto definition = source.find(byte ? "const u32 value3 = " : "const u64 value3 = s.load_le<64>(");
+  const auto load = source.find(byte ? "s.load_le<8>(" : "s.load_le<64>(");
+  Require(before < first_use && first_use < definition && definition < load &&
+          load != string::npos, source);
+  const auto publish = source.find(";\n  s.x2 = value3;", load);
+  Require(publish != string::npos && publish == source.find(';', definition), source);
+  const string operand = byte ? "u64(value3)" : "value3";
+  const auto after = source.find("const u64 value4 = " + operand + " + s.x0;\n  s.x1 = value4;");
+  const auto last_use = source.find("s.x0 = value4 ^ " + operand + ";");
+  Require(publish < after && after < last_use && last_use != string::npos, source);
   Require(source.rfind("value1") < load && source.find("value4") > load, source);
 
   std::ofstream host("host.cc");
@@ -619,7 +625,8 @@ int main() {
       s.memory != initial.memory || s.sp != initial.sp || s.x3 != initial.x3) return 3;
 )";
   const auto bytes = CompareHost(host, compiler, source);
-  const std::array<std::uint64_t, 3> expected{~40ull, 41, ~1ull};
+  const std::uint64_t loaded = byte ? 254 : ~1ull;
+  const std::array<std::uint64_t, 3> expected{(loaded + 43) ^ loaded, loaded + 43, loaded};
   Require(std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0, source);
 }
 
@@ -1144,9 +1151,9 @@ int main(int argc, char** argv) try {
     cli_fixture::Workspace workspace;
     ComparePreservedX0(test, cli.c_str(), argv[2], state);
   }
-  {
+  for (bool byte : {false, true}) {
     cli_fixture::Workspace workspace;
-    CompareLoadBoundary(cli.c_str(), argv[2], state);
+    CompareLoadBoundary(cli.c_str(), argv[2], state, byte);
   }
   const StoreCase stores[] = {
       {"str x1,[x3]", "u64", 8, 0, 112},
@@ -1165,7 +1172,7 @@ int main(int argc, char** argv) try {
     CompareStore(test, cli.c_str(), argv[2], state);
   }
   if (!leaves_only) std::cout << 2 * std::size(cases) << " tail layouts and ";
-  std::cout << std::size(leaves) + std::size(preserved) + 1 << " state leaves and " << std::size(stores)
+  std::cout << std::size(leaves) + std::size(preserved) + 2 << " state leaves and " << std::size(stores)
             << " store leaves matched 176 bytes of registers and stack each\n";
   return 0;
 } catch (const std::exception& error) {

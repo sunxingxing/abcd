@@ -2708,7 +2708,12 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   std::uint32_t cross_reads = 0;
   bool register_only = true, connected_outputs = false;
   unsigned return_width = 0;
-  auto bind_run = [&](bool pure_result, bool state_locals = false) {
+  auto bind_run = [&](bool pure_result, bool state_locals = false,
+                      std::uint32_t loaded = 0) {
+    if (loaded) {
+      if (plan.empty()) plan.resize(graph.size());
+      first_local = loaded;  // One past the load, at the start of the normal path.
+    }
     if (state_locals && first_visible_use < end) {
       if (plan.empty()) plan.resize(graph.size());
       first_local = std::min(first_local, first_visible_use);
@@ -2723,6 +2728,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     }
     std::uint64_t value = 0;
     std::array<std::uint32_t, 32> current{};
+    if (loaded) current[graph[loaded - 1].operation->dst] = loaded;
     auto previous = end;
     for (auto i = first_local; i < end; ++i) {
       const auto& op = *graph[i].operation;
@@ -2792,9 +2798,17 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     if (!inputs) {
       if (Branch(op.op) || op.op == Op::kReturn) return {};
       register_only = false;
-      // A later run has its own definition table. No local can cross this
-      // observation point, including the exceptional path of a faulting load.
-      bind_run(false, true);
+      // Only the normal successor sees a completed transfer. Seed its
+      // fresh table with the loaded version, never with pre-access values.
+      const auto& access = op.memory;
+      const bool consumed_load =
+          op.op == Op::kLoad && op.GeneralData() && op.dst < roles.size &&
+          (op.bits == 32 || op.bits == 64) && access.bits <= op.bits &&
+          (access.bits == 8 || access.bits == 16 || access.bits == 32 || access.bits == 64) &&
+          op.dst != roles.zero && (read & (std::uint32_t{1} << op.dst)) &&
+          !access.pair && !access.Writeback() && !access.Authenticated() &&
+          !access.discard_result && !access.exclusive && access.order == MemoryOrder::kPlain;
+      bind_run(false, true, consumed_load ? static_cast<std::uint32_t>(i + 1) : 0);
       first_visible_use = first_local = next_live = end = i;
       connected_outputs = false;
       overwritten = read = repeated = demanded = wide = cross_reads = 0;

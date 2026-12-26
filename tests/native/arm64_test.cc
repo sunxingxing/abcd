@@ -3120,6 +3120,59 @@ void TestScalarTailContract() {
   mixed(4, 4, 2);
 }
 
+void TestScalarLoadBindings() {
+  std::array<native::Point, 4> p{};
+  auto& load = p[0].operation.emplace(Op::kLoad, 64, 2, 3);
+  load.memory.bits = 64;
+  p[1].operation.emplace(Op::kAdd, 64, 1, 2, 4);
+  auto& use = p[2].operation.emplace(Op::kSub, 64, 0, 5, 2);
+  p[3].operation.emplace(Op::kReturn, 64);
+  auto analyze = [&] {
+    auto plan = native::PlanScalarLocals(p, arm64::kRegisters, abi::Aapcs64::scalar);
+    CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits);
+    CHECK(!plan.extra_outputs);
+    return plan;
+  };
+  {
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    CHECK(b.size() == p.size());
+    CHECK(b[0].local && b[0].write_state && !b[0].dead && !b[0].inline_next);
+    CHECK(b[1].left == 1 && b[2].right == 1);
+  }
+
+  // An overwrite kills the loaded value, but not the faulting access.
+  p[1].operation.emplace(Op::kAdd, 64, 2, 1, 4);
+  {
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    CHECK(b.size() == p.size() && !b[0].dead && !b[0].local);
+    CHECK(b[1].local && b[1].write_state && b[2].right == 2);
+  }
+
+  auto unbound = [&] {
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    if (b.empty()) return;
+    CHECK(b.size() == p.size() && !b[0].dead && !b[0].local && !b[0].write_state);
+    CHECK(!b[2].right);
+  };
+  p[1].operation.emplace(Op::kStore, 64, 1, 4).memory.bits = 64;
+  unbound();
+  p[1].operation.emplace(Op::kNop, 64);
+  load.memory.pair = true;
+  load.memory.second = 6;
+  unbound();
+  load.memory.pair = false;
+  load.memory.mode = native::AddressMode::kPostIndex;
+  load.displacement = 8;
+  unbound();
+  load.memory.mode = native::AddressMode::kOffset;
+  load.displacement = 0;
+  load.dst = use.right = arm64::kRegisters.zero;
+  unbound();
+}
+
 void TestScalarRunsAcrossEffects() {
   for (auto barrier : {Op::kCall, Op::kLoad, Op::kStore}) {
     native::Flow flow;
@@ -6264,6 +6317,17 @@ void TestCallIndex() {
     CHECK(state.text.find("const u64 value2 = ") != std::string::npos);
     CHECK(state.text.find("s.x10 = value2;") != std::string::npos);
     CHECK(state.text.find("s.x0 = u64(value1) * value2;") != std::string::npos);
+    // LDR X2,[X3]; MUL X0,X2,X2; RET. Commit the successful load
+    // immediately, then use the local for both multiplication operands.
+    constexpr std::uint8_t loaded_product[] = {
+        0x62, 0, 0x40, 0xf9, 0x40, 0x7c, 2, 0x9b, 0xc0, 3, 0x5f, 0xd6};
+    const auto product = recover_leaf(loaded_product);
+    CHECK(!product.load_result && !product.scalar.result_bits && !product.extra_outputs);
+    const auto declaration = product.text.find("const u64 value1 = s.load_le<64>(");
+    CHECK(declaration != std::string::npos);
+    const auto end = product.text.find(';', declaration);
+    CHECK(end != std::string::npos);
+    CHECK(product.text.find(";\n  s.x2 = value1;\n  s.x0 = value1 * value1;", end) == end);
     const auto direct = recover_leaf(load);
     CHECK(direct.load_result == 0 && direct.addresses.reads == x3);
     CHECK(direct.text.find("return s.load_le<64>(address3,") != std::string::npos);
@@ -7313,6 +7377,7 @@ int main(int argc, char** argv) {
   TestScalarJoinMasks();
   TestJoinedScalarComputation();
   TestScalarTailContract();
+  TestScalarLoadBindings();
   TestScalarRunsAcrossEffects();
   TestScalarCallArguments();
   TestJoinedBindings();
