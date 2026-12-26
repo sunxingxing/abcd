@@ -533,14 +533,79 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
 // Follow the selected structured order, including reordered blocks. A
 // private SSA name can be initialized at its definition only if no other
 // definition shares the name and all uses occur while it is in scope.
+// A local diamond leaves the shared continuation and all output publication
+// in the normal layout. Only consume arms that each form one pure expression.
+std::optional<LocalSelection> LocalDiamond(const ControlLayout& layout,
+                                           std::span<const Point> graph,
+                                           const RegisterRoles& roles, std::uint32_t guard) {
+  const auto& steps = layout.points;
+  const auto& plan = layout.scalars;
+  const auto& bindings = plan.bindings;
+  const auto target = graph[guard].target;
+  if (!graph[guard].operation || !steps[guard].negated || target >= graph.size() ||
+      target <= guard + 2 || steps[target - 1].transfer != Transfer::kElse)
+    return {};
+  const auto test = graph[guard].operation->op;
+  if (test != Op::kZero && test != Op::kNonzero && test != Op::kBitClear &&
+      test != Op::kBitSet && test != Op::kCompareBranch)
+    return {};
+  const auto& jump = graph[target - 1];
+  const auto join = jump.target;
+  if (!jump.operation || !jump.operation->PlainJump() || jump.operation->register_target ||
+      jump.leader || steps[target - 1].closes || join <= target || join >= graph.size() ||
+      !graph[join].operation || steps[join].closes != 1)
+    return {};
+  auto arm = [&](std::size_t begin, std::size_t end) -> std::size_t {
+    std::size_t prior = 0;
+    for (auto i = begin; i < end; ++i) {
+      const auto& step = steps[i];
+      if (!graph[i].operation || (i != begin && graph[i].leader) ||
+          step.transfer != Transfer::kOriginal || step.closes || step.loop != LoopKind::kNone)
+        return 0;
+      const auto& op = *graph[i].operation;
+      const auto& binding = bindings[i];
+      if (binding.publish || binding.local || binding.call_result_bits || binding.accumulator)
+        return 0;
+      if (op.op == Op::kNop) {
+        if (binding.destination || binding.left || binding.right || binding.inline_next) return 0;
+        continue;
+      }
+      if (binding.dead || !binding.destination || (op.bits != 32 && op.bits != 64) ||
+          (!ScalarBinding::PlainBinary(op, roles) && !(op.op == Op::kConstant && !prior)))
+        return 0;
+      if (prior && (!bindings[prior - 1].inline_next || !bindings[prior - 1].initialize ||
+                    ((binding.left == prior) == (binding.right == prior))))
+        return 0;
+      prior = i + 1;
+    }
+    return prior;
+  };
+  const auto first = arm(guard + 1, target - 1);
+  const auto second = arm(target, join);
+  if (!first || !second) return {};
+  const auto& a = bindings[first - 1];
+  const auto& b = bindings[second - 1];
+  const auto name = a.destination;
+  if (name != b.destination || (name != first && name != second) ||
+      a.inline_next || b.inline_next || a.initialize || b.initialize)
+    return {};
+  const auto& lhs = *graph[first - 1].operation;
+  const auto& rhs = *graph[second - 1].operation;
+  if (lhs.dst != rhs.dst || graph[name - 1].operation->bits != std::max(lhs.bits, rhs.bits))
+    return {};
+  return LocalSelection{guard, static_cast<std::uint32_t>(target),
+                        static_cast<std::uint32_t>(join), name};
+}
+
 void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
                  const RegisterRoles& roles) {
   auto& bindings = layout.scalars.bindings;
+  layout.local_selections.clear();
   if (bindings.empty()) return;
   layout.local_declarations.clear();
   bool candidates = layout.scalars.output_names != 0;
   for (auto& binding : bindings) {
-    binding.initialize = false;
+    binding.initialize = binding.selected = false;
     if (binding.destination) binding.inline_next = false;
     candidates |= binding.destination != 0;
   }
@@ -557,12 +622,14 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     std::uint32_t scope = UINT32_MAX;
     bool initialize = false;
     bool used = false, adjacent = false;
+    std::uint8_t definitions = 0;
   };
   std::byte buffer[1024];
   std::pmr::monotonic_buffer_resource memory(buffer, sizeof(buffer));
   std::pmr::vector<Placement> names(bindings.size() + layout.scalars.output_names,
                                     Placement{}, &memory);
   std::pmr::vector<Scope> scopes(&memory);
+  std::pmr::vector<std::uint32_t> guards(&memory);
   scopes.push_back({0, 0});
   std::uint32_t current = 0;
   auto enter = [&](bool loop) {
@@ -585,9 +652,13 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     if (!name) return;
     auto& placement = names[name - 1];
     if (placement.scope == UINT32_MAX) {
-      placement = {current, definition, !definition, false};
+      placement = {current, definition, !definition, false, static_cast<std::uint8_t>(definition)};
       return;
     }
+    // Saturate after two definitions. A read before both writes rules out
+    // a declaration at the guard, including a loop-carried dependency.
+    if (definition)
+      placement.definitions = placement.used || placement.definitions >= 2 ? 3 : 2;
     // Every reference counts, including calls, predicates and old
     // destinations. A second read permanently rules out substitution.
     if (!definition) {
@@ -639,6 +710,10 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
       reference(bindings[i].destination, true);
       while (output != outputs.end() && output->site == i)
         reference((output++)->definition, true);
+      if (chain && !current && layout.ranges.empty() && layout.scalars.extra_outputs &&
+          point.transfer == Transfer::kGuard && point.after == PredicateJoin::kLeaf &&
+          point.loop == LoopKind::kNone && graph.size() <= UINT32_MAX)
+        guards.push_back(static_cast<std::uint32_t>(i));
       // All short-circuit leaves are evaluated in the enclosing scope.
       while (!layout.points.empty() && layout.points[i].after != PredicateJoin::kLeaf) {
         if (++i == end || layout.points[i].label) return false;
@@ -715,6 +790,14 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     placement.scope = head;
     head = static_cast<std::uint32_t>(i + 1);
     ++count;
+  }
+  for (const auto guard : guards) {
+    const auto select = LocalDiamond(layout, graph, roles, guard);
+    if (!select) continue;
+    const auto& placement = names[select->name - 1];
+    if (placement.definitions != 2 || !placement.used) continue;
+    bindings[select->name - 1].selected = true;
+    layout.local_selections.push_back(*select);
   }
   if (!nested) return;
   layout.local_declarations.reserve(count);

@@ -91,6 +91,7 @@ struct Case {
   int entry_x0 = 41;
   std::uint64_t leaf_mask = 1;
   bool leaf_reads_x1 = false;
+  string expected_phi = {};
 };
 
 void Compare(const Case& test, bool reverse, const char* cli, const char* compiler,
@@ -178,6 +179,8 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     Require(body.find(signature) != string::npos, body);
     const auto use = body.find(test.expected_return);
     Require(use != string::npos, test.expected_return + "\n" + body);
+    if (!test.expected_phi.empty())
+      Require(body.find(test.expected_phi) < use, test.expected_phi + "\n" + body);
     const auto sum = body.find("const u64 value1 = input0 + input1;");
     Require(test.expected_return.starts_with("value1") ? sum < use : sum == string::npos, body);
   } else if (test.kind == Kind::Narrow) {
@@ -281,6 +284,7 @@ int main(int argc, char** argv) try {
   const string square_arms = "add x0,x0,x1\nmul x0,x0,x0\nb 2f\n1: sub x0,x0,x1\n2:";
   const string square_return = "  const u64 value2 = input0 + input1;\n  return value2 * value2;";
   const string square_join = "    const u64 value2 = input0 + input1;\n    value3 = value2 * value2;";
+  const string square_x2 = "2: mul x0,x2,x2\nadd x2,x1,#1";
   const Case cases[] = {
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
@@ -567,6 +571,21 @@ int main(int argc, char** argv) try {
        "return (input0 + input1) << (input1 & 31);"},
       {Kind::NarrowExpression, prepare, "add w0,w0,w1\nlsl w0,w1,w0", 262144, 4, 0,
        "return input1 << ((input0 + input1) & 31);"},
+      // The first full-width definition names the private X2 join. Only the later X2 escapes.
+      {Kind::Private, prepare, "cbz x1,1f\nadd x2,x0,x1\nb 2f\n1: sub x2,x0,x1\n" + square_x2,
+       2304, 4, 5, "value2 * value2;", 41, 1, false,
+       "const u64 value2 = (input1 == 0) ? input0 - input1 : input0 + input1;"},
+      {Kind::Private, prepare, "cbnz x1,1f\nadd x2,x0,x1\nb 2f\n1: sub x2,x0,x1\n" + square_x2,
+       1600, 4, 5, "value2 * value2;", 41, 1, false,
+       "const u64 value2 = (input1 != 0) ? input0 - input1 : input0 + input1;"},
+      {Kind::Private, prepare,
+       "cbnz x1,1f\nnop\nadd x2,x0,x1\nb 2f\n1: sub x2,x0,x1\nnop\n" + square_x2,
+       1600, 4, 5, "value3 * value3;", 41, 1, false,
+       "const u64 value3 = (input1 != 0) ? input0 - input1 : input0 + input1;"},
+      {Kind::Private, prepare,
+       "cbz x1,1f\nadd x2,x0,x1\nsub x2,x2,#3\nb 2f\n1: sub x2,x0,x1\n" + square_x2,
+       2025, 4, 5, "value3 * value3;", 41, 1, false,
+       "const u64 value3 = (input1 == 0) ? input0 - input1 : input0 + input1 - 3ull;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);

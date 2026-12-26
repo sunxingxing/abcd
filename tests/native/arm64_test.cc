@@ -3716,6 +3716,68 @@ void TestScalarShiftSelection() {
   }
 }
 
+void TestLocalPhiSelection() {
+  native::Flow flow;
+  flow.leaders = 4;
+  flow.graph.resize(7);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kZero, 64, 0, 1);
+  p[0].target = 3;
+  p[1].leader = 1;
+  p[1].operation.emplace(Op::kAdd, 64, 2, 0, 1);
+  p[2].operation.emplace(Op::kBranch, 64);
+  p[2].target = 4;
+  p[3].leader = 2;
+  p[3].operation.emplace(Op::kSub, 64, 2, 0, 1);
+  p[4].leader = 3;
+  p[4].operation.emplace(Op::kMultiplyAdd, 64, 0, 2, 2, arm64::kRegisters.zero);
+  auto& update = p[5].operation.emplace(Op::kAdd, 64, 2, 1);
+  update.immediate = true;
+  update.value = 1;
+  p[6].operation.emplace(Op::kReturn, 64);
+
+  auto plan = [&] {
+    auto layout = native::PlanControl(p);
+    layout.scalars = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+    native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+    return layout;
+  };
+  // MUL uses the selected X2 twice. Only the later ADD publishes X2.
+  auto layout = plan();
+  CHECK(layout.scalars.computation.result_bits == 64 && layout.scalars.extra_outputs == 4);
+  auto& b = layout.scalars.bindings;
+  CHECK(b.size() == p.size() && b[1].destination && b[1].destination == b[3].destination);
+  const auto name = b[1].destination;
+  CHECK(b[4].left == name && b[4].right == name && !b[5].destination);
+  CHECK(layout.local_selections.size() == 1);
+  const auto& selection = layout.local_selections.front();
+  CHECK(selection.guard == 0 && selection.join == 4 && selection.name == name);
+
+  b[3].destination = name == 2 ? 4 : 2;
+  native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+  CHECK(layout.local_selections.empty());
+
+  // A new block inside the fallthrough arm breaks the single-block proof.
+  p.insert(p.begin() + 1, native::Point{});
+  p[0].target = 4;
+  p[1].leader = 1;
+  p[1].operation.emplace(Op::kNop, 64);
+  p[2].leader = 2;
+  p[3].target = 5;
+  p[4].leader = 3;
+  p[5].leader = 4;
+  flow.leaders = 5;
+  CHECK(plan().local_selections.empty());
+
+  // Remove the split and leave an observable store before the ADD.
+  p[2].leader = 0;
+  p[4].leader = 2;
+  p[5].leader = 3;
+  flow.leaders = 4;
+  p[1].operation.emplace(Op::kStore, 64, 0, 1);
+  CHECK(plan().local_selections.empty());
+}
+
 void TestScalarSelectionGap() {
   native::Flow flow;
   flow.leaders = 4;
@@ -6617,6 +6679,7 @@ int main(int argc, char** argv) {
   TestJoinedScalarInlining();
   TestConditionalScalarResult();
   TestScalarShiftSelection();
+  TestLocalPhiSelection();
   TestScalarSelectionGap();
   TestLocalDeclarations();
   TestPermutationShape();
