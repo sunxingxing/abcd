@@ -1018,10 +1018,11 @@ string Adjusted(const string& base, std::int64_t delta) {
                   64);
 }
 
-string IndexedAddress(const Operation& op, string base) {
+string IndexedAddress(const Operation& op, string base, string raw_index = {}) {
   if (op.right == kRegisters.zero) return base;
   auto index = Transfer(64, {0, 0, op.right_extension.width},
-                        op.right_extension.sign, Reg(op.right, 64));
+                        op.right_extension.sign,
+                        raw_index.empty() ? Reg(op.right, 64) : std::move(raw_index));
   if (op.distance)
     index = "(" + index + " << " + to_string(op.distance) + ")";
   return base + (op.subtract_offset ? " - " : " + ") + index;
@@ -1231,18 +1232,15 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto& access = op.memory;
   if (access.Authenticated()) return AuthenticatedLoad(op, order);
   const auto input = use ? use->input : op.left;
-  const auto inputs = plan.addresses.Registers();
-  const bool named = inputs && op.AccessesMemory() && op.ReadsAddressBase() &&
-                     input < 32 && (inputs & (std::uint32_t{1} << input)) &&
-                     (use ? use->CanNameBase(op, plan.index_inputs)
-                          : plan.address_uses.empty());
+  const auto* binding = plan.scalars.bindings.empty() ? nullptr : &plan.scalars.bindings[site];
+  const bool named = plan.NamedBase(op, use);
   const auto displacement = named && use ? use->displacement : std::uint64_t{0};
-  const bool indexed = named && use && use->index.width &&
-                       (plan.index_inputs & (std::uint32_t{1} << use->index.input));
+  const bool indexed = named && plan.NamedIndex(use);
   const auto term = indexed ? use->index : artifact::AddressIndex{};
   auto origin = named ? AddressExpression(input, term)
                 : access.stack ? string("s.sp")
-                               : Reg(op.left, 64);
+                : binding && binding->right ? LocalRead(function, binding->right, 64)
+                                            : Reg(op.left, 64);
   const auto base = displacement
                         ? Adjusted(origin, std::bit_cast<std::int64_t>(displacement))
                         : std::move(origin);
@@ -1265,7 +1263,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                      std::bit_cast<std::int64_t>(displacement + op.displacement))
           : Adjusted(base, op.displacement);
   if (access.Indexed() && !term.width && !(named && use && use->folded_offset))
-    adjusted = IndexedAddress(op, std::move(adjusted));
+    adjusted = IndexedAddress(op, std::move(adjusted),
+                              binding && binding->accumulator
+                                  ? LocalRead(function, binding->accumulator, 64) : string{});
   if (op.Prefetch()) {
     const auto code = to_string(access.prefetch_code);
     if (op.op == Op::kRangePrefetch)

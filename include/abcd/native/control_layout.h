@@ -63,6 +63,8 @@ struct LayoutRange {
 struct ScalarBinding {
   // In transfer order. A read-modify-write consumes the prior destination
   // as its first (insert) or second (merge) source, before defining a value.
+  // For plain memory operations these hold store data, physical base
+  // and physical index respectively, all before any result definition.
   std::uint32_t left = 0, right = 0, accumulator = 0;
   // A shared destination names the widest contributing definition.
   std::uint32_t destination = 0;
@@ -163,9 +165,11 @@ struct ScalarPlan {
   // This fact belongs to the return interface, not to intermediate registers.
   std::optional<std::uint64_t> constant_result;
 };
+struct ControlLayout;
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             const RegisterRoles& roles,
-                            ScalarConvention convention);
+                            ScalarConvention convention,
+                            const ControlLayout* layout = nullptr);
 
 struct AddressCall {
   std::size_t site;
@@ -256,6 +260,18 @@ struct ControlLayout {
   std::vector<artifact::IndexedAccess> indexed_accesses;
   // Borrowed from the sealed register facts until rendering completes.
   std::span<const AddressUse> address_uses{};
+
+  // A named base can still consume a physical register index. Keep the
+  // two choices consistent between local demand and source generation.
+  bool NamedBase(const Operation& op, const AddressUse* use) const {
+    const auto input = use ? use->input : op.left;
+    return op.AccessesMemory() && op.ReadsAddressBase() && input < 32 &&
+           (addresses.Registers() & (std::uint32_t{1} << input)) &&
+           (use ? use->CanNameBase(op, index_inputs) : address_uses.empty());
+  }
+  bool NamedIndex(const AddressUse* use) const {
+    return use && use->index.width && (index_inputs & (std::uint32_t{1} << use->index.input));
+  }
 };
 void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph = {},
                            const RegisterRoles& roles = {});

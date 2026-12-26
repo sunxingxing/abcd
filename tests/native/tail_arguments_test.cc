@@ -958,6 +958,72 @@ int main() {
   CompareHost(host, compiler, outer + source);
 }
 
+struct DirectAddressCase {
+  string setup, address;
+  unsigned offset;
+  std::uint64_t index;
+};
+
+void CompareDirectAddress(const DirectAddressCase& test, const char* cli, const char* compiler,
+                          const string& state) {
+  // In the indexed forms LDR must consume the old W2 before replacing X2.
+  const string body = "sub sp,sp,#32\nadd x3,sp,#16\n" + test.setup +
+                      "str x1," + test.address + "\nldr x2," + test.address + "\nadd sp,sp,#32\nret";
+  std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ store_case, 1\n.equ stack_store, 1\n"
+                           << start << Function("outer", body);
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
+  const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+  const auto base = source.find("const u64 value2 = s.sp + 16ull;\n  s.x3 = value2;");
+  const auto store = source.find("s.store_le<64>(");
+  const auto load = source.find("s.load_le<64>(");
+  Require(store < load && load != string::npos, source);
+  if (!test.setup.empty()) {
+    const auto index = source.find("const u64 value3 = ");
+    const auto publish = source.find("s.x2 = value3;");
+    Require(base < index && index < publish && publish < store, source);
+  }
+  for (auto site : {store, load}) {
+    const auto begin = source.find('(', site) + 1;
+    const auto address = source.substr(begin, source.find(',', begin) - begin);
+    if (test.setup.empty()) {
+      Require(address == "stack_16_address", source);
+    } else if (site == load) {
+      // The intervening store ends the local run. Re-read both registers.
+      Require(address.find("s.x3") != string::npos && address.find("s.x2") != string::npos, source);
+    } else {
+      Require(address.find("value2") != string::npos && address.find("value3") != string::npos &&
+              address.find("s.x") == string::npos, source);
+    }
+  }
+
+  std::ofstream host("host.cc");
+  host << state << '\n' << source << R"(
+int main() {
+  RegisterState s;
+  s.x0 = 41; s.x1 = 0x8877665544332211ull; s.x2 = 1; s.x30 = 0x400004;
+  auto stored = s.memory;
+  for (unsigned i = 0; i < 8; ++i) stored[)" << test.offset << R"( + i] = s.x1 >> (8 * i);
+  for (int site : {0, 1}) {
+    auto failed = s;
+    failed.fault = site;
+    try {
+      function_0(failed);
+      return 1;
+    } catch (int error) {
+      if (error != 1 || failed.accesses != unsigned(site + 1) || failed.last_stack ||
+          !failed.last_tag_check || failed.memory != (site ? stored : s.memory) ||
+          failed.sp != 96 || failed.x3 != 112 || failed.x0 != s.x0 || failed.x1 != s.x1 ||
+          failed.x2 != )" << test.index << R"(ull || failed.x30 != s.x30) return 2;
+    }
+  }
+  function_0(s);
+  if (s.accesses != 2 || s.last_stack || !s.last_tag_check || s.memory != stored ||
+      s.sp != 128 || s.x3 != 112 || s.x2 != s.x1 || s.x30 != 0x400004) return 3;
+)";
+  CompareHost(host, compiler, source);
+}
+
 void CompareStackReadCall(const char* cli, const char* compiler, const string& state) {
   // After the second allocation SP + 16 points to the saved link, not the stored input.
   std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ store_case, 1\n.equ stack_store, 1\n"
@@ -1100,8 +1166,10 @@ int main(int argc, char** argv) try {
   const bool leaves_only = argc == 5 && string(argv[4]) == "--leaves-only";
   const bool reads_only = argc == 5 && string(argv[4]) == "--reads-only";
   const bool stores_only = argc == 5 && string(argv[4]) == "--stores-only";
-  Require(argc == 4 || leaves_only || reads_only || stores_only,
-          "expected abcd, C++ compiler, state header and optional --leaves-only, --reads-only or --stores-only");
+  const bool addresses_only = argc == 5 && string(argv[4]) == "--addresses-only";
+  Require(argc == 4 || leaves_only || reads_only || stores_only || addresses_only,
+          "expected abcd, C++ compiler, state header and optional --leaves-only, --reads-only, "
+          "--stores-only or --addresses-only");
   for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
                            "qemu-aarch64"}) {
     if (!cli_fixture::Available(tool)) {
@@ -1536,6 +1604,19 @@ int main(int argc, char** argv) try {
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);
+  const DirectAddressCase addresses[] = {
+      {"", "[x3]", 112, 1},
+      {"orr x2,x2,#0x100000000\n", "[x3,w2,uxtw #3]", 120, 0x100000001ull},
+      {"eor x2,x2,#0xfffffffe\n", "[x3,w2,sxtw #3]", 104, 0xffffffffull},
+  };
+  if (argc == 4 || addresses_only) {
+    for (const auto& test : addresses) {
+      cli_fixture::Workspace workspace;
+      CompareDirectAddress(test, cli.c_str(), argv[2], state);
+    }
+    std::cout << std::size(addresses) << " direct addresses matched 176 bytes of registers and stack each\n";
+    if (addresses_only) return 0;
+  }
   if (stores_only) {
     const auto count = CompareStores(cli.c_str(), argv[2], state, false);
     std::cout << count << " store layouts matched 176 bytes of registers and stack each\n";

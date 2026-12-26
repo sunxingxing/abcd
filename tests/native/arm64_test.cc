@@ -3250,6 +3250,7 @@ void TestScalarStoreBindings() {
     CHECK(b.size() == p.size());
     CHECK(b[0].local && b[0].write_state && !b[0].dead && !b[0].inline_next);
     CHECK(b[2].left == 1 && !b[2].dead);
+    CHECK(b[1].local && b[1].write_state && b[2].right == 2);
   }
   auto unbound = [&] {
     const auto plan = analyze();
@@ -3271,6 +3272,62 @@ void TestScalarStoreBindings() {
   store.dst = 2;
   p[1].operation.emplace(Op::kStore, 64, 1, 4).memory.bits = 64;
   unbound();
+}
+
+void TestScalarMemoryAddresses() {
+  for (bool joined : {false, true}) {
+    native::Flow flow;
+    flow.leaders = joined ? 3 : 1;
+    flow.graph.resize(joined ? 8 : 6);
+    auto& p = flow.graph;
+    p[0].operation.emplace(Op::kAdd, 64, 3, 0, 1);
+    p[1].operation.emplace(Op::kSub, 32, 4, 5, 6);
+    p[2].operation.emplace(Op::kNop, 64);
+    p[4].operation.emplace(Op::kAdd, 64, 7, 3, 4);
+    p[5].operation.emplace(Op::kReturn, 64);
+    if (joined) {
+      p[5].operation.emplace(Op::kZero, 64, 0, 7);
+      p[5].target = 7;
+      p[6].leader = 1;
+      p[6].operation.emplace(Op::kReturn, 64);
+      p[7].leader = 2;
+      p[7].operation.emplace(Op::kReturn, 64);
+    }
+    auto analyze = [&](std::uint32_t word) {
+      p[3].operation = std::get<native::Operation>(arm64::Baseline(word, 12));
+      return joined ? native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar)
+                    : native::PlanScalarLocals(p, arm64::kRegisters, abi::Aapcs64::scalar);
+    };
+    auto indexed = [&](std::uint32_t word, unsigned payload) {
+      const auto plan = analyze(word);
+      const auto& b = plan.bindings;
+      CHECK(b.size() == p.size());
+      for (unsigned site : {0u, 1u}) {
+        CHECK(b[site].write_state && !b[site].dead && !b[site].inline_next);
+        CHECK(joined ? b[site].destination == site + 1 : b[site].local);
+      }
+      CHECK(b[3].left == payload && b[3].right == 1 && b[3].accumulator == 2);
+      // LDR X3 consumes the old base and only then defines a new X3.
+      CHECK(b[4].left == (payload ? 0u : 4u) && !b[4].right);
+      if (!payload) CHECK(b[3].write_state);
+    };
+    indexed(0xf864d863u, 0);  // LDR X3,[X3,W4,SXTW #3]
+    indexed(0xf824d863u, 1);  // STR X3,[X3,W4,SXTW #3]
+    indexed(0xf824d864u, 2);  // STR X4,[X3,W4,SXTW #3]
+
+    auto unbound = [&](std::uint32_t word) {
+      const auto plan = analyze(word);
+      const auto& b = plan.bindings;
+      if (b.empty()) return;
+      CHECK(b.size() == p.size() && !b[3].dead);
+      CHECK(!b[3].right && !b[3].accumulator);
+    };
+    unbound(0xf8008461u);  // STR X1,[X3],#8
+    unbound(0xa9400861u);  // LDP X1,X2,[X3]
+    unbound(0xf94007e1u);  // LDR X1,[SP,#8]
+    p[2].operation.emplace(Op::kStore, 64, 1, 5).memory.bits = 64;
+    unbound(0xf864d863u);  // The previous store cut both address bindings.
+  }
 }
 
 void TestJoinedScalarLoads() {
@@ -3332,7 +3389,15 @@ void TestJoinedScalarLoads() {
   p[5].operation.emplace(Op::kStore, 64, arm64::kRegisters.zero, 5).memory.bits = 64;
   CHECK(!analyze().bindings[5].left);
   p[5].operation.emplace(Op::kStore, 64, 5, 2).memory.bits = 64;
-  CHECK(!analyze().bindings[5].left);
+  const auto base = analyze();
+  CHECK(!base.bindings[5].left && base.bindings[5].right == 5);
+  CHECK(base.bindings[2].write_state && base.bindings[4].write_state);
+  // STR X5,[X3,W2,SXTW #3] reads the low word of the same Phi as an index.
+  p[5].operation = std::get<native::Operation>(arm64::Baseline(0xf822d865u, 20));
+  const auto offset = analyze();
+  CHECK(!offset.bindings[5].left && !offset.bindings[5].right);
+  CHECK(offset.bindings[5].accumulator == 5);
+  CHECK(offset.bindings[2].destination == 5 && offset.bindings[4].destination == 5);
   p[5].operation.emplace(Op::kAdd, 64, 0, 2, 5);
 
   // The bypass carries unknown X2 through the first memory access.
@@ -7058,7 +7123,8 @@ void TestCallIndex() {
     const native::CallIndex aliases(pair, native::AddressModel::kFixed, target, solve);
     const auto caller = std::get<Source>(aliases.Recover(0));
     forwarded(caller, x3, 0);
-    CHECK(caller.text.find("load_le<64>(s.x3,") != std::string::npos);
+    CHECK(caller.text.find("const u64 value3 = 1ull;\n  s.x3 = value3;\n  "
+                           "s.x0 = s.load_le<64>(value3,") != std::string::npos);
     CHECK(caller.text.find("address3") == std::string::npos);
 
     auto store_leaf = [&](std::uint32_t word) {
@@ -8098,6 +8164,7 @@ int main(int argc, char** argv) {
   TestFrameSlots();
   TestScalarLoadBindings();
   TestScalarStoreBindings();
+  TestScalarMemoryAddresses();
   TestJoinedScalarLoads();
   TestScalarRunsAcrossEffects();
   TestStackAddressBindings();
