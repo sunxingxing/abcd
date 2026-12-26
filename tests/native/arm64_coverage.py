@@ -442,22 +442,38 @@ def runtime_kind(probe):
     return "observed"
 
 
-def general_runtime_class(probes):
+def runtime_pair_key(p):
+    runtime = p["runtime"]
+    # The same function can move when other probes are inserted.
+    # Never match a body digest to a legacy positional identity.
+    site = ("case", p["case_id"]) if "case_id" in p else ("probe", p["probe"])
+    contract = {k:v for k,v in runtime.items() if k != "cpus"}
+    if "version" in contract:
+        emulator = "qemu-aarch64_be" if p["byte_order"] == "be" else "qemu-aarch64"
+        require(contract["version"].startswith(emulator + " version "), p)
+        contract["version"] = contract["version"][len(emulator):]
+    return (runtime_kind(p), p["test"], site, p["word"], p["oracle"],
+           p.get("scope"), p.get("disabled"), p["executions"],
+           json.dumps(contract, sort_keys=True))
+
+
+def paired_general_runtimes(probes):
     # Never pair a smaller sample or a different observation contract with
     # the same machine word. Emulator names differ between data orders.
     orders = defaultdict(set)
     for p in probes:
         runtime = p.get("runtime",{})
         if runtime.get("environment")=="linux-user" and "max" in runtime.get("cpus",[]):
-            key = (runtime_kind(p), p["test"], p["probe"], p["word"], p["oracle"],
-                   p.get("scope"), p.get("disabled"), p["executions"],
-                   tuple(runtime["observed"]), runtime.get("nzcv_inputs"))
-            orders[key].add(p["byte_order"])
-    paired = {key[0] for key,modes in orders.items() if modes=={"le","be"}}
+            orders[runtime_pair_key(p)].add(p["byte_order"])
+    return {key[0] for key,modes in orders.items() if modes=={"le","be"}}, bool(orders)
+
+
+def general_runtime_class(probes):
+    paired, has_runtime = paired_general_runtimes(probes)
     for kind in ("observed","expected_trap","hint_state","fault_only","snapshot"):
         if kind in paired:
             return kind
-    if orders:
+    if has_runtime:
         return "unpaired"
     # A single unavailable form cannot stand in for other operand variants.
     availability = {p["native_available"] for p in probes if "native_available" in p}
@@ -2381,7 +2397,7 @@ def check_runtime_profiles(rows, expected, test, fields, gates=None):
                         and runtime.get("nzcv_inputs")==16, (name,p))
             else:
                 require(p["executions"]==2 and p["disabled"]==gates[row["features"]], (name,p))
-            modes[order][p["probe"],p["word"],p["executions"],p["disabled"]] += 1
+            modes[order][runtime_pair_key(p)] += 1
             observed.add(name)
         if name in observed:
             require(modes["le"]==modes["be"], ("unpaired runtime",test,name))
@@ -2658,6 +2674,10 @@ def check_regression(previous, current):
         removed.update(checks(old)-checks(new))
         removed.update(profiles(old)-profiles(new))
         removed.update(runtimes(old)-runtimes(new, current=True))
+        if old.get("group") == "general":
+            before, _ = paired_general_runtimes(old.get("probes", []))
+            after, _ = paired_general_runtimes(new.get("probes", []))
+            removed.update(("paired_linux_user_max", kind) for kind in before - after)
         if missing or removed:
             lost[name] = (sorted(missing), sorted(removed))
     require(not lost, f"lost stage evidence: {lost}")
