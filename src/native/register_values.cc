@@ -364,13 +364,13 @@ PredicateConstraint ScalarPredicate(const Operation& op, const RegisterRoles& ro
 // A proof about the current scalar projection, never a CFG rewrite. A
 // register not represented by the return fact is an unconstrained input.
 std::optional<bool> ScalarDecision(const Operation& op, const RegisterRoles& roles,
-                                   unsigned result, Fact value) {
+                                   unsigned result, ir::KnownBits value) {
   const auto inputs = PredicateInputs(op);
   if (!inputs.count) return {};
   const auto mask = UINT64_MAX >> (64 - op.bits);
   const auto read = [&](unsigned reg) -> std::optional<std::uint64_t> {
     if (reg == roles.zero) return 0;
-    if (reg == result && value.kind == Kind::kExact) return value.bits & mask;
+    if (reg == result && value.Covers(mask)) return value.value & mask;
     return {};
   };
   auto left = read(op.left);
@@ -1825,9 +1825,13 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
   struct State {
     std::uint64_t bits = 0;
     Id first = absent, next = absent, fallthrough = absent, last = absent;
-    ShiftPaths::Entry* paths = nullptr;
+    // Backward shift paths expire before the forward constant proof.
+    union {
+      ShiftPaths::Entry* paths = nullptr;
+      std::uint64_t known;
+    };
     Id begin = absent;
-    Kind incoming = Kind::kPending;
+    bool reachable = false;
     bool read = false, returned = false, queued = false;
   };
   std::array<std::byte, 1024> storage;
@@ -1966,7 +1970,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     auto& state = states[id];
     if (state.last == absent) continue;
     ++blocks;
-    state.bits = 0;
+    state.bits = state.known = 0;
     Id degree = state.fallthrough != absent;
     for (auto pred = state.first; pred != absent; pred = states[pred].next) ++degree;
     // The list head is no longer needed. Its links belong to other lists.
@@ -1974,14 +1978,18 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     if (!degree) pending.push_back(id);
   }
   if (pending.size() != 1 || pending.front() != 0) return widths;
-  states[0].incoming = Kind::kUnknown;
+  states[0].reachable = true;
   Fact returned;
   for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
     const auto& state = states[pending[cursor]];
-    Fact value{state.bits, state.incoming};
+    ir::KnownBits value{state.known, state.bits};
+    // Choose a representative only once every observable bit is fixed.
+    // Until then keep partial facts across branches and joins.
+    const auto demand = entry_masks[pending[cursor]];
+    if (value.Covers(demand)) value = ir::KnownBits::Exact(value.value & demand);
     // An infeasible predecessor still discharges its structural edge.
     // Never let a constant assignment resurrect an unreachable block.
-    const bool reachable = state.incoming != Kind::kPending;
+    const bool reachable = state.reachable;
     for (Id i = state.begin; reachable && i <= state.last; ++i) {
       const auto& op = *graph[i].operation;
       if (Branch(op.op) || op.op == Op::kReturn || op.op == Op::kNop ||
@@ -1989,7 +1997,12 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
         continue;
       const auto inputs = ScalarTransfer::Describe(op, roles);
       if (!inputs) return widths;
-      value = ScalarResultAfter(op, *inputs, roles, result, value);
+      const Fact prior{value.value, value.Covers(UINT64_MAX) ? Kind::kExact : Kind::kUnknown};
+      const auto written = ScalarResultAfter(op, *inputs, roles, result, prior);
+      // A narrow write clears the high half even when its payload is unknown.
+      value = written.kind == Kind::kExact
+                  ? ir::KnownBits::Exact(written.bits)
+                  : ir::KnownBits{op.bits == 32 ? UINT64_MAX ^ UINT32_MAX : 0, 0};
     }
     const auto& end = graph[state.last];
     const auto& terminator = *end.operation;
@@ -1999,22 +2012,17 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
                               : std::nullopt;
     auto contribute = [&](Id id, bool taken) {
       auto& successor = states[id];
-      if (reachable && (!decision || *decision == taken)) {
-        const auto mask = entry_masks[id];
-        Fact projected{value.bits & mask, mask ? value.kind : Kind::kExact};
-        // Only the successor's demanded bits constrain its representative.
-        // A narrow comparison supplies no evidence about the upper bits.
-        if (projected.kind != Kind::kExact && ir::HasTaken(path) && ir::HasNext(path)) {
-          const auto [variable, edge] = ScalarPredicate(terminator, roles, taken);
-          if (variable == result && edge.feasible && !(mask & ~edge.known))
-            projected = {edge.value & mask, Kind::kExact};
-        }
-        Fact incoming{successor.bits, successor.incoming};
-        incoming.Merge(projected, false, false, {});
-        successor.bits = incoming.bits;
-        successor.incoming = incoming.kind;
-      }
       if (!--successor.first) pending.push_back(id);
+      if (!reachable || (decision && *decision != taken)) return;
+      auto projected = value;
+      if (!decision && ir::HasTaken(path) && ir::HasNext(path)) {
+        const auto [variable, edge] = ScalarPredicate(terminator, roles, taken);
+        if (variable == result && !projected.Assume(edge)) return;
+      }
+      if (successor.reachable) projected.Join({successor.known, successor.bits});
+      successor.known = projected.known;
+      successor.bits = projected.value;
+      successor.reachable = true;
     };
     if (ir::HasTaken(path)) contribute(graph[end.target].leader, true);
     if (ir::HasNext(path)) {
@@ -2023,7 +2031,8 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
       contribute(graph[state.last + 1].leader, false);
     }
     if (reachable && terminator.op == Op::kReturn) {
-      returned.Merge(value, false, false, {});
+      if (!value.Covers(UINT64_MAX)) return widths;
+      returned.Merge({value.value, Kind::kExact}, false, false, {});
       if (returned.kind != Kind::kExact) return widths;
     }
   }

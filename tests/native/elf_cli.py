@@ -1556,6 +1556,39 @@ def compare_integer_execution():
     }
     forms.extend(unconstrained_bits)
     widths.update(unconstrained_bits)
+
+    # Each AND needs facts from both tests of the original argument.
+    # Use explicit MOVZ so every graph has a constant definition.
+    partial_bits = {
+        "tbz w0,#0,1f\ntbnz w0,#1,1f\nand w0,w0,#3\nret\n1: movz w0,#1": "1u",
+        "tbnz x0,#32,1f\ntbz w0,#31,1f\nand x0,x0,#0x180000000\nret\n"
+        "1: movz x0,#0x8000,lsl #16": "2147483648ull",
+        "tbz x0,#63,1f\ntbz x0,#62,2f\n1: movz x0,#0x8000,lsl #48\nret\n"
+        "2: and x0,x0,#0xc000000000000000": "9223372036854775808ull",
+        # At a join only the common bits survive. The two exits deliberately
+        # disagree so the result depends on proving the second branch.
+        "cbz w1,1f\nmovz w0,#1\nb 2f\n1: movz w0,#3\n"
+        "2: tbnz w0,#0,3f\nmovz w0,#13\nret\n3: movz w0,#29": "29u",
+        "tbz x0,#63,1f\nmovz x0,#1,lsl #32\nb 2f\n1: movz x0,#3,lsl #32\n"
+        "2: tbz x0,#32,3f\nmovz x0,#13\nret\n3: movz x0,#29": "13ull",
+    }
+    forms.extend(partial_bits)
+    folded_edges.update(partial_bits)
+    constants.update(partial_bits)
+    for body,value in partial_bits.items():
+        widths[body] = ([],64 if value.endswith("ull") else 32)
+
+    # Bit 31 was never tested, W1 cannot constrain W0, and the constants
+    # at the last join disagree on bit 1 despite agreeing on bit 0.
+    dynamic_bits = {
+        "tbz w0,#0,1f\ntbz w0,#1,1f\nand w0,w0,#0x80000003\nret\n"
+        "1: movz w0,#3": ([(0,32)],32),
+        "tbz w0,#0,1f\ntbnz w1,#1,1f\nand w0,w0,#3\nret\n1: movz w0,#1": ([(0,32),(1,32)],32),
+        "cbz w1,1f\nmovz w0,#1\nb 2f\n1: movz w0,#3\n"
+        "2: tbnz w0,#1,3f\nmovz w0,#13\nret\n3: movz w0,#29": ([(1,32)],32),
+    }
+    forms.extend(dynamic_bits)
+    widths.update(dynamic_bits)
     # Hold both low halves fixed while independently changing each high
     # half, including a carry across bit 31 and a masked shift distance.
     data.extend((a | 0xffffffff, b | 33)
