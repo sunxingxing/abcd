@@ -1282,6 +1282,40 @@ void TestScalarComputation() {
   // A private definition feeding its replacement is still insufficient.
   graph[1].operation.emplace(Op::kAdd, 64, 9, 9, 3);
   no_helper();
+
+  // Only the low word of the private X9 sum reaches the two W outputs.
+  std::array<native::Point, 4> chain{};
+  auto& source = chain[0].operation.emplace(Op::kAdd, 64, 9, 0, 1);
+  auto& sum = chain[1].operation.emplace(Op::kAdd, 32, 0, 9, 2);
+  auto& last = chain[2].operation.emplace(Op::kAdd, 32, 9, 0);
+  last.immediate = true;
+  last.value = 1;
+  chain[3].operation.emplace(Op::kReturn, 64);
+  constexpr unsigned x9 = 1u << 9;
+  auto check = [&](unsigned inputs, unsigned wide, unsigned outputs, unsigned ignored = 0) {
+    const auto plan = native::PlanScalarLocals(chain, arm64::kRegisters, abi::Aapcs64::scalar);
+    CHECK(!plan.interface_facts.result_bits && plan.extra_outputs == outputs);
+    CHECK(plan.computation.result_register == 0 && plan.computation.result_bits == sum.bits);
+    CHECK(plan.computation.inputs == inputs && plan.computation.wide_inputs == wide);
+    CHECK(plan.ignored_inputs == ignored);
+    const auto& b = plan.bindings;
+    CHECK(b.size() == chain.size());
+    for (unsigned i = 0; i < 3; ++i) CHECK(b[i].local && !b[i].dead);
+    CHECK(b[0].publish == (last.dst != source.dst));
+    CHECK(b[1].publish && b[1].left == 1 && b[2].publish && b[2].left == 2);
+  };
+  check(7, 0, x9);
+  sum.bits = 64;
+  check(7, 7, x9);  // The full sum reaches X0 before X9 is overwritten.
+  sum.bits = 32;
+  last.dst = 10;
+  check(7, 3, x9 | (1u << 10));  // X9 itself is now published in full.
+  last.dst = 9;
+  source.op = Op::kLsr;
+  check(7, 1, x9);  // High bits of X0 can shift into W9. The count stays narrow.
+  source.op = Op::kXor;
+  source.left = source.right = 8;
+  check(4, 0, x9, 1u << 8);  // X8 cancels before the private value is consumed.
 }
 
 void TestScalarRuns() {

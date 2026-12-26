@@ -101,11 +101,12 @@ string Function(const string& name, const string& body) {
          ":\n" + body + "\n.size " + name + ", .-" + name + "\n";
 }
 
-enum class Kind { Narrow, Multiple, Join };
+enum class Kind { Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join };
 struct Case {
   Kind kind;
   string caller, worker;
   std::uint64_t x0, x1;
+  std::uint64_t x2 = 0;
 };
 
 void Compare(const Case& test, bool reverse, const char* cli, const char* compiler,
@@ -122,7 +123,8 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   Require(entries.size() == 2 && nlohmann::json::parse(Read("report")).at("written") == 2,
           "incomplete export");
   const auto& outer = entries.at(reverse ? 1 : 0);
-  Require(outer.at("symbol") == "outer" && entries.at(reverse ? 0 : 1).at("symbol") == "worker",
+  const auto& target = entries.at(reverse ? 0 : 1);
+  Require(outer.at("symbol") == "outer" && target.at("symbol") == "worker",
           "unexpected symbol order");
   const string source = Read(fs::path("out") / outer.at("source").get<string>());
   const string id = reverse ? "0" : "1";
@@ -151,13 +153,30 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     before("const u64 value3 = s.x0 + 3ull;", "const u64 value4 = ");
     before("const u64 value4 = s.x1 + 4ull;", "s.x0 = compute_");
     check("s.x0 = compute_" + id + "(value3, value4, s.x1);");
+  } else if (test.kind == Kind::Cancelled) {
+    check("s.x0 = compute_" + id + "(value3, s.x2);");
+    const auto body = Read(fs::path("out") / target.at("source").get<string>());
+    Require(body.find("u64 compute_" + id + "(u64 input0, u64& output2) {") != string::npos &&
+                body.find("input8") == string::npos, body);
+  } else if (test.kind == Kind::Shifted) {
+    check("s.x0 = compute_" + id + "(value3, u32(s.x1), s.x2);");
+  } else if (test.kind == Kind::NarrowSum) {
+    const auto body = Read(fs::path("out") / target.at("source").get<string>());
+    Require(body.find("u32 compute_" + id + "(u32 input0, u32 input1, u64& output2) {") !=
+                string::npos,
+            body);
+    before("const u64 value3 = s.x0 | ", "s.x1 = s.x1 | ");
+    once("s.x1 = ");
+    before("s.x1 = s.x1 | ", "s.x0 = compute_");
+    check("s.x0 = compute_" + id + "(u32(value3), u32(s.x1), s.x2);");
   } else {
     once("u64 value7;");
     before("s.x1 = s.x1 + 2ull;", "s.x0 = scalar_");
     check("s.x0 = scalar_" + id + "(value7, s.x1);");
     Require(source.find("value7 = ") != source.rfind("value7 = "), source);
   }
-  if (test.kind != Kind::Join) Require(source.find("s.x1 = ") == string::npos, source);
+  if (test.kind == Kind::Narrow || test.kind == Kind::Multiple)
+    Require(source.find("s.x1 = ") == string::npos, source);
   std::ofstream host("host.cc");
   host << state << '\n';
   for (const auto& entry : entries)
@@ -176,7 +195,7 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   Run({"./host"}, "actual");
   const auto bytes = Read("actual");
   Require(bytes.size() == 176 && bytes == Read("expected"), "state mismatch\n" + source);
-  const std::array<std::uint64_t, 6> regs{test.x0, test.x1, 0, 19, 29, 0x400004};
+  const std::array<std::uint64_t, 6> regs{test.x0, test.x1, test.x2, 19, 29, 0x400004};
   Require(std::memcmp(bytes.data(), regs.data(), sizeof(regs)) == 0, source);
 }
 }  // namespace
@@ -197,6 +216,15 @@ int main(int argc, char** argv) try {
   const Case cases[] = {
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
+      // The count is narrow but the high half of the shifted data reaches W0.
+      {Kind::Shifted, "orr x0,x0,#0x100000000",
+       "lsr x2,x0,x1\nadd w0,w2,#1\nadd w2,w0,#1", 0x80000015, 1, 0x80000016},
+      // The external X8 read cancels. EON produces all ones, not zero.
+      {Kind::Cancelled, "add x0,x0,#3",
+       "eon x2,x8,x8\nadd x0,x2,x0\nadd x2,x0,#1", 43, 1, 44},
+      // Only the low half of the wide sum reaches either output. X1 stays observable.
+      {Kind::NarrowSum, "orr x0,x0,#0x100000000\norr x1,x1,#0x100000000",
+       "add x2,x0,x1\nadd w0,w2,#1\nadd w2,w0,#1", 43, 0x100000001, 44},
       {Kind::Join, "add x1,x1,#2\ncbz x1,1f\nsub w0,w0,#43\nb 2f\n1: sub x0,x0,#43\n2:",
        "eor x0,x0,x1", 0xfffffffd, 3},
       {Kind::Join, "add x1,x1,#2\ncbnz x1,1f\nsub w0,w0,#43\nb 2f\n1: sub x0,x0,#43\n2:",
@@ -214,7 +242,7 @@ int main(int argc, char** argv) try {
       fs::remove_all(dir);
     }
   }
-  std::cout << "8 tail layouts matched 176 bytes of registers and stack each\n";
+  std::cout << 2 * std::size(cases) << " tail layouts matched 176 bytes of registers and stack each\n";
   return 0;
 } catch (const std::exception& error) {
   std::cerr << fs::current_path() << ": " << error.what() << '\n';
