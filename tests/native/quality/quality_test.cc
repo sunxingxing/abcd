@@ -1485,9 +1485,12 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     ScoreArgumentLayouts(row, example, source, read_targets, paths);
     AssessGuestFields(row, example, source);
     if (row.contains("guest_field_view") || row.contains("expected_subobjects") ||
-        row.contains("actual_subobjects")) {
+        row.contains("actual_subobjects") || row.contains("actual_instances") ||
+        metrics.at("published_instance_headers").at("total") != 0 ||
+        metrics.at("published_instance_declarations").at("total") != 0) {
       for (const auto& [key, score] : metrics.items()) {
-        if ((key.find("guest_field") == string::npos && key.find("subobject") == string::npos) ||
+        if ((key.find("guest_field") == string::npos && key.find("subobject") == string::npos &&
+             key.find("instance") == string::npos) ||
             score.at("matched") == score.at("total")) continue;
         std::cerr << language << " " << level << " " << symbol << " " << key << "=" << score << '\n';
       }
@@ -1540,14 +1543,28 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 23;
+  report["schema"] = 24;
+  report["instance_contract"] = {
+      {"scope", "All 380 rows. Address instances replace scalar ADD definitions outside record views."},
+      {"instance_sites", "Full-width immediate ADD definitions reaching the linked argument slot."},
+      {"instance_headers", "Each translation includes guest_subobject.h once after array and field headers."},
+      {"published_instance_headers", "Correctly placed required includes among all instance includes."},
+      {"subobject_instances", "Sorted physical byte offsets, global forest indices and reload flags."},
+      {"published_subobject_instances", "Exact definitions among all published instances."},
+      {"instance_declarations", "One immutable child with the producer ID and relative path of its source window."},
+      {"published_instance_declarations", "Exact declarations among all emitted GuestSubobject types."},
+      {"instance_origins", "The initializer consumes the correct base or element, including real stack operands."},
+      {"instance_mirrors", "The address reaches the argument register before the helper call."},
+      {"instance_calls", "The linked helper consumes that same live address."},
+      {"instance_reloads", "Unoptimized uses trace back to the actual pointer and index loads."},
+      {"instance_memory_order", "Relative order of definitions, calls and memory callbacks in all forest rows."}};
   report["subobject_contract"] = {
       {"scope", "All 380 rows. Source windows and independently linked calls establish the forest."},
       {"subobject_layouts", "Root coordinates, exact member slices and parent indices in source order."},
       {"published_subobjects", "Verified windows among all published nodes, including unexpected rows."},
       {"subobject_parents", "Non-root windows linked to their closest enclosing source window."},
       {"subobject_render_flags", "Expected visibility independent of the emitted declaration."},
-      {"subobject_metadata_only", "Call-only nodes without invented local fields or declarations."},
+      {"subobject_metadata_only", "Call-only nodes without invented local fields or record declarations."},
       {"subobject_declarations", "Nested guest views with relative names and absolute address initializers."},
       {"published_subobject_declarations", "Required views among all emitted child declarations."},
       {"subobject_arguments", "Verified child addresses reaching the linked helper in optimized builds."},
@@ -1948,6 +1965,14 @@ int Main(int argc, char** argv) {
   for (const auto* key : {"subobject_declarations", "published_subobject_declarations", "subobject_arguments"})
     require_layout(key, 16);
   require_layout("subobject_reloads", 4);
+  for (const auto* key : {"instance_sites", "subobject_instances", "published_subobject_instances",
+                          "instance_declarations", "published_instance_declarations", "instance_origins",
+                          "instance_mirrors", "instance_calls"})
+    require_layout(key, 34);
+  for (const auto* key : {"instance_headers", "published_instance_headers"})
+    require_layout(key, 24);
+  require_layout("instance_memory_order", 40);
+  require_layout("instance_reloads", 10);
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
     const bool joined = row.contains("join_case");

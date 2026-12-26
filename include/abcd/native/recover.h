@@ -653,6 +653,11 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     source->element_layouts = std::move(layout.element_layouts);
     source->argument_layouts = std::move(layout.argument_layouts);
     source->subobjects = std::move(layout.subobjects);
+    for (const auto& use : layout.subobject_uses) {
+      if (use.kind == SubobjectUse::Kind::kRecord) continue;
+      const auto offset = flow.graph[use.site].Word(use.site) * 4;
+      source->subobject_instances.push_back({offset, use.view, use.kind == SubobjectUse::Kind::kReload});
+    }
     source->frame_slots = std::move(layout.frame.slots);
     source->stateful = layout.stateful.signature;
     source->stateful_roles = roles;

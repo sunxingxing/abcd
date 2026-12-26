@@ -308,6 +308,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (view.parent) item["parent"] = *view.parent;
               row["subobjects"].push_back(std::move(item));
             }
+            for (const auto& value : source->subobject_instances)
+              row["subobject_instances"].push_back({{"offset", value.offset}, {"view", value.view},
+                                                    {"reloaded", value.reloaded}});
             auto member_list = [](const abcd::artifact::AddressMembers& fields) {
               auto members = Json::array();
               for (const auto& member : fields)

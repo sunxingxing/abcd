@@ -255,8 +255,9 @@ struct AddressDefinitions {
   // Return the stronger range proof only for an actual positive scaled
   // addition of a zero-extended word. A symbolic modular coefficient or
   // the reload of an already computed address cannot prove this alone.
+  using Origin = ArgumentDefinition::Origin;
   bool Arithmetic(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg,
-                  bool& entry_member) const {
+                  std::optional<Origin>& origin) const {
     bool entry_only = true;
     const auto* op = Producer(name, reg);
     if (!op || op->bits != 64 || op->left_extension.width) return false;
@@ -271,7 +272,7 @@ struct AddressDefinitions {
       if (!argument.index.width) {
         if (Input(name - 1, member->left, op->left, argument.base, 64, entry_only)) {
           member->member_address = true;
-          entry_member = entry_only;
+          origin = entry_only ? Origin::kEntry : Origin::kReload;
         }
         return false;
       }
@@ -300,7 +301,7 @@ struct AddressDefinitions {
     element.element_address = true;
     if (member) {
       member->member_address = true;
-      entry_member = entry_only;
+      origin = entry_only ? Origin::kEntry : Origin::kReload;
     }
     return term.width == 32 && !term.sign && op->op == Op::kAdd;
   }
@@ -311,7 +312,7 @@ struct AddressDefinitions {
   std::vector<std::uint8_t> expanded{};
   std::vector<std::uint32_t> copies{};
   std::vector<std::uint8_t> traced_copies{};
-  std::vector<ArgumentDefinition> entry_members{};
+  std::vector<ArgumentDefinition> members{};
 
   void Carry(std::uint32_t name, std::int64_t displacement) {
     auto& binding = layout.scalars.bindings[name - 1];
@@ -361,10 +362,10 @@ struct AddressDefinitions {
       if (op->op == Op::kLoad) {
         if (!Reload(argument, name)) return false;
       } else {
-        bool entry_member = false;
-        forward_word = Arithmetic(argument, name, reg, entry_member);
-        if (projected && entry_member && !layout.address_fields.empty())
-          entry_members.push_back({layout.argument_layouts.size() - 1, name - 1});
+        std::optional<Origin> origin;
+        forward_word = Arithmetic(argument, name, reg, origin);
+        if (projected && origin && layout.argument_layouts.back().observed_members >= 2)
+          members.push_back({layout.argument_layouts.size() - 1, name - 1, *origin});
         if (!binding.member_address && !binding.element_address) return false;
       }
       break;
@@ -663,12 +664,12 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
       // Its named input has just passed the same base and index checks
       // as the field access. Never move the writeback itself.
       if (projected)
-        definitions.entry_members.push_back({layout.argument_layouts.size() - 1,
-                                             static_cast<std::size_t>(*update)});
+        definitions.members.push_back({layout.argument_layouts.size() - 1,
+                                       static_cast<std::size_t>(*update), ArgumentDefinition::Origin::kWriteback});
     }
   }
   if (!layout.argument_layouts.empty())
-    PlanSubobjects(layout, arguments, definitions.entry_members);
+    PlanSubobjects(layout, arguments, definitions.members);
   // Check every use, including duplicates suppressed by member merging.
   // A forwarding hop has no selecting operand and keeps the callee proof.
   if (const auto proved = proven_words & ~unknown_range)

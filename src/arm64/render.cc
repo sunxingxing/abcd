@@ -753,6 +753,8 @@ string MemberName(std::uint64_t displacement, std::size_t name) {
   return "member_" + to_string(displacement) + "_address" + to_string(name);
 }
 
+string ChildValue(std::size_t definition) { return "child" + to_string(definition); }
+
 string UpdatedArgument(const native::StructuredFunction& function, std::size_t site, unsigned reg) {
   const auto& updates = function.layout.address_updates;
   const auto group = std::ranges::equal_range(updates, site, {}, &native::AddressUpdate::call);
@@ -783,8 +785,12 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
         return it->displacement ? MemberName(it->displacement, name)
                                 : "element" + to_string(name) + "_address";
     }
-    if (binding.member_address)
+    if (binding.member_address) {
+      if (const auto* use = plan.SubobjectAt(name - 1);
+          use && use->kind != native::SubobjectUse::Kind::kRecord)
+        return ChildValue(name) + ".address";
       return MemberName(function.graph[name - 1].operation->value, name);
+    }
     if (binding.element_address) return "element" + to_string(name) + "_address";
     if (!plan.frame.accesses.empty() && (binding.local || binding.initialize) &&
         function.graph[name - 1].operation->op == Op::kLoad) {
@@ -1223,12 +1229,30 @@ string RecordName(const native::ControlLayout& plan, unsigned base,
   return name;
 }
 
-string SubobjectAddress(const native::ControlLayout& plan, std::size_t site) {
-  const auto& uses = plan.subobject_uses;
-  if (uses.empty()) return {};
-  const auto use = std::ranges::lower_bound(uses, site, {}, &native::SubobjectUse::site);
-  if (use == uses.end() || use->site != site) return {};
-  return RecordName(plan, plan.subobjects[use->view].base, use->view) + ".address";
+string SubobjectAddress(const native::ControlLayout& plan, std::size_t view) {
+  return RecordName(plan, plan.subobjects[view].base, view) + ".address";
+}
+
+// The path is type information. Only one original SSA operand is read,
+// even when several enclosing views contribute to the displacement.
+string DeclareSubobject(const native::ControlLayout& plan, const native::SubobjectUse& use,
+                        const string& operand) {
+  string text = "const abcd::native::GuestSubobject<";
+  const auto* node = &plan.subobjects[use.view];
+  if (!node->parent) {
+    text += to_string(node->displacement);
+  } else {
+    std::vector<std::int64_t> offsets;
+    while (node->parent) {
+      const auto* parent = &plan.subobjects[*node->parent];
+      offsets.push_back(node->displacement - parent->displacement);
+      node = parent;
+    }
+    text += to_string(node->displacement);
+    for (auto it = offsets.rbegin(); it != offsets.rend(); ++it)
+      text += ", " + to_string(*it);
+  }
+  return text + "> " + ChildValue(use.site + 1) + "{" + operand + "};";
 }
 
 string FieldName(const native::ControlLayout& plan, const artifact::AddressField& field) {
@@ -1714,9 +1738,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (!plan.address_updates.empty() &&
         std::ranges::binary_search(plan.address_updates, site, {}, &native::AddressUpdate::definition)) {
       const auto name = MemberName(op.displacement, site + 1);
-      auto address = SubobjectAddress(plan, site);
-      if (address.empty())
-        address = Adjusted(indexed ? ElementAddress(input) : InputAddress(input), op.displacement);
+      const auto* child = plan.SubobjectAt(site);
+      const auto address = child ? SubobjectAddress(plan, child->view)
+          : Adjusted(indexed ? ElementAddress(input) : InputAddress(input), op.displacement);
       statement += "\n  const u64 " + name + " = " + address + ";";
       adjusted = name;
     }
@@ -1924,6 +1948,10 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                         ? (o.bits == 32 ? "u32(s.sp)" : "s.sp")
                         : operand(o.op == Op::kInsert ? o.dst : o.left,
                                   o.left_extension, binding.left, o.bits, o.left_stack);
+  const auto& plan = function.layout;
+  const auto* child = binding.member_address ? plan.SubobjectAt(index) : nullptr;
+  if (child && child->kind != native::SubobjectUse::Kind::kRecord)
+    return DeclareSubobject(plan, *child, left);
   auto right = o.op == Op::kMergeField ? operand(o.dst, {}, binding.right, o.bits)
                : o.op == Op::kExtractPair && !o.value
                    ? operand(o.right, {}, binding.left, o.bits)
@@ -1988,9 +2016,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                                : string{};
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
-  const auto& plan = function.layout;
-  auto member = binding.member_address ? SubobjectAddress(plan, index) : string{};
-  auto value = !member.empty() ? std::move(member)
+  auto value = child ? SubobjectAddress(plan, child->view)
                : binding.reuse_field_address
                    ? FieldName(plan, *plan.Field(o.left, static_cast<std::int64_t>(o.value), {})) + ".address"
                : carry ? "add_carry_flags(s, " + left + ", " + right + ", s.c)"
@@ -2243,6 +2269,8 @@ void DefineFunction(Source& source, std::size_t index) {
     prelude += "#include \"abcd/native/address_array.h\"\n";
   if (!source.address_fields.empty())
     prelude += "#include \"abcd/native/guest_field.h\"\n";
+  if (!source.subobject_instances.empty())
+    prelude += "#include \"abcd/native/guest_subobject.h\"\n";
   const auto& scalar = source.extra_outputs ? source.computation : source.scalar;
   const auto suffix = to_string(index);
   const auto adapter = "void function_" + suffix + "(RegisterState& s) {\n";

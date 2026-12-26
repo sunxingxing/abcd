@@ -11,6 +11,13 @@
 #include "normal_control.h"
 
 namespace abcd::native {
+const SubobjectUse* ControlLayout::SubobjectAt(std::size_t site) const {
+  const auto& uses = subobject_uses;
+  if (uses.empty()) return nullptr;
+  const auto use = std::ranges::lower_bound(uses, site, {}, &SubobjectUse::site);
+  return use != uses.end() && use->site == site ? &*use : nullptr;
+}
+
 const artifact::AddressField* ControlLayout::Field(unsigned base, std::int64_t displacement,
                                                    artifact::AddressIndex index) const {
   const auto key = std::pair{base, displacement};

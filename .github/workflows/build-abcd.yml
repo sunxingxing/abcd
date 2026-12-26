@@ -145,7 +145,7 @@ jobs:
               test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.34"
               work_dir=$(mktemp -d)
               tar -xzf "/workspace/stage/$ARTIFACT"-*.tar.gz -C "$work_dir"
-              for entry in LICENSE NOTICE licenses/llvm-19.1.7.txt licenses/nlohmann-json-MIT.txt include/abcd/native/address_array.h include/abcd/native/guest_field.h; do
+              for entry in LICENSE NOTICE licenses/llvm-19.1.7.txt licenses/nlohmann-json-MIT.txt include/abcd/native/address_array.h include/abcd/native/guest_field.h include/abcd/native/guest_subobject.h; do
                 test -s "$work_dir/$entry"
               done
               "$work_dir/abcd" decompile \
@@ -271,7 +271,7 @@ jobs:
           $package = "stage/abcd-windows-x64-$version.zip"
           Compress-Archive -LiteralPath stage/bin/abcd.exe,stage/LICENSE,stage/NOTICE,stage/licenses,stage/include -DestinationPath $package
           Expand-Archive -LiteralPath $package -DestinationPath unpacked
-          foreach ($entry in 'LICENSE','NOTICE','licenses/llvm-19.1.7.txt','licenses/nlohmann-json-MIT.txt','licenses/mimalloc-MIT.txt','include/abcd/native/address_array.h','include/abcd/native/guest_field.h') {
+          foreach ($entry in 'LICENSE','NOTICE','licenses/llvm-19.1.7.txt','licenses/nlohmann-json-MIT.txt','licenses/mimalloc-MIT.txt','include/abcd/native/address_array.h','include/abcd/native/guest_field.h','include/abcd/native/guest_subobject.h') {
             if (!(Test-Path -LiteralPath "unpacked/$entry" -PathType Leaf)) { throw "Missing $entry in release" }
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -366,6 +366,7 @@ jobs:
           unzip -q stage/*.zip -d unpacked
           test -s unpacked/include/abcd/native/address_array.h
           test -s unpacked/include/abcd/native/guest_field.h
+          test -s unpacked/include/abcd/native/guest_subobject.h
           test "$(unpacked/abcd --version)" = "abcd $version ($(git rev-parse --short=12 HEAD))"
           python3 tests/tools/release_pgo.py verify unpacked/abcd build/pgo.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

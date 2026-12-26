@@ -97,6 +97,24 @@ inline Forest Expected(const Example& example) {
   return Nest(std::move(candidates));
 }
 
+// Derive the path from source windows, not the published parent chain.
+// A flattened displacement with the same sum is a different view.
+inline string InstanceType(const Forest& forest, const ReadArgument& argument) {
+  auto it = std::ranges::find_if(forest, [&](const Node& node) {
+    return node.base == argument.base && node.begin == argument.displacement;
+  });
+  if (it == forest.end()) return {};
+  string path;
+  const Node* node = &*it;
+  while (node) {
+    const auto* parent = node->parent ? &forest[*node->parent] : nullptr;
+    const auto offset = node->begin - (parent ? parent->begin : 0);
+    path = std::to_string(offset) + (path.empty() ? "" : "," + path);
+    node = parent;
+  }
+  return "abcd::native::GuestSubobject<" + path + ">";
+}
+
 // Build a token-exact witness for the declaration. Coordinates stay
 // absolute for initialization, names are relative to the owning node.
 inline ChildView ExpectedView(const Example& example, const Forest& forest, unsigned base) {

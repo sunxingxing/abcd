@@ -150,6 +150,13 @@ struct SubobjectLayout {
   bool rendered = false;
   bool operator==(const SubobjectLayout&) const = default;
 };
+// A local address value materialized from the operands at this byte
+// offset. Several SSA definitions may refer to the same layout index.
+struct SubobjectInstance {
+  std::size_t offset, view;
+  bool reloaded;
+  bool operator==(const SubobjectInstance&) const = default;
+};
 // Observations inside a subobject, relative to its anchor. No object size,
 // access count, alias or host pointer semantics can be inferred from these.
 struct AddressMember {
@@ -276,6 +283,7 @@ struct Source {
   std::vector<ElementLayout> element_layouts{};
   std::vector<ArgumentLayout> argument_layouts{};
   std::vector<SubobjectLayout> subobjects{};
+  std::vector<SubobjectInstance> subobject_instances{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.

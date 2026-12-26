@@ -18,7 +18,7 @@ struct Window {
   SubobjectLayout view;
   std::int64_t first_field, end;
   bool dense;
-  std::optional<std::size_t> site;
+  const ArgumentDefinition* definition;
 
   auto Key() const { return std::tuple(view.base, view.displacement, end); }
 };
@@ -82,9 +82,20 @@ void BuildForest(ControlLayout& layout, std::span<const Window> windows,
       auto representative = first;
       for (auto j = first; j < i; ++j) {
         if (windows[j].dense) representative = j;
-        if (windows[j].site && (!view.parent || views[*view.parent].rendered)) {
-          uses.push_back({*windows[j].site, views.size()});
+        const auto* definition = windows[j].definition;
+        if (!definition) continue;
+        using Origin = ArgumentDefinition::Origin;
+        using Kind = SubobjectUse::Kind;
+        const bool reloaded = definition->origin == Origin::kReload;
+        if (!reloaded && (layout.complete_fields & (1u << base)) &&
+            (!view.parent || views[*view.parent].rendered)) {
+          uses.push_back({definition->site, views.size(), Kind::kRecord});
           view.rendered = true;
+        } else if (definition->origin != Origin::kWriteback) {
+          // This exact addition has an immutable, in-scope definition.
+          // Name it at its original site, even if a sibling projection
+          // shares the same layout. Never borrow the sibling's operand.
+          uses.push_back({definition->site, views.size(), reloaded ? Kind::kReload : Kind::kLocal});
         }
       }
       open.push_back(views.size());
@@ -156,9 +167,8 @@ void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgu
     if (!window) continue;
     while (!definitions.empty() && definitions.front().projection < i)
       definitions = definitions.subspan(1);
-    if (!definitions.empty() && definitions.front().projection == i &&
-        (layout.complete_fields & (1u << argument.base)))
-      window->site = definitions.front().site;
+    if (!definitions.empty() && definitions.front().projection == i)
+      window->definition = &definitions.front();
     windows.push_back(*window);
   }
   if (windows.empty()) return;
@@ -169,6 +179,7 @@ void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgu
   if (uses.empty()) return;
   std::ranges::sort(uses, {}, &SubobjectUse::site);
   uses.erase(std::unique(uses.begin(), uses.end()), uses.end());
-  AssignFields(layout, windows, accepted);
+  if (std::ranges::any_of(layout.subobjects, &SubobjectLayout::rendered))
+    AssignFields(layout, windows, accepted);
 }
 }  // namespace abcd::native::detail

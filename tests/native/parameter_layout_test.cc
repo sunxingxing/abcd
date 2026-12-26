@@ -235,6 +235,18 @@ std::vector<Example> Examples() {
       {"forest_reload", "sub sp,sp,#16\nstr x1,[sp,#8]\nldr w8,[x1,#8]\nldr x9,[sp,#8]\n"
                         "add x3,x9,#8\nadd sp,sp,#16\nb span8",
        {{1, 0, {}, Words({8, 16}), true, true}}, {}, {}, 16, 0, {}, false, {1, 32, 8, 1, 0}},
+      // The two arms share a layout and a spill slot, but a different
+      // successful load supplies each ADD. Neither definition dominates both.
+      {"forest_arms", "sub sp,sp,#16\nstr x1,[sp,#8]\nldr w8,[x1,#8]\ncbz x0,1f\n"
+                      "ldr x9,[sp,#8]\nadd x3,x9,#8\nadd sp,sp,#16\nb span8\n"
+                      "1: ldr x10,[sp,#8]\nadd x3,x10,#8\nadd sp,sp,#16\nb span8",
+       {{1, 0, {}, Words({8, 16}), true, true}}, {}, {}, 16, 0, {}, false, {1, 32, 8, 1, 0}},
+      // A reload of the complete address cannot apply the displacement again.
+      {"forest_prepared", "sub sp,sp,#16\nldr w8,[x1,#8]\nadd x9,x1,#8\nstr x9,[sp,#8]\n"
+                          "ldr x3,[sp,#8]\nadd sp,sp,#16\nb span8",
+       {{1, 0, {}, Words({8, 16}), true, true}}, {}, {}, 16, 0, {}, false, {1, 32, 8, 1, 0}},
+      {"forest_split", "ldr w8,[x1,#8]\nadd x9,x1,#4\nadd x3,x9,#4\nb span8",
+       {{1, 0, {}, Words({8, 16}), true, true}}, {}, {}, 16, 0, {}, false, {1, 32, 8, 1, 0}},
       {"span4", "ldr w8,[x3]\nldr w0,[x3,#4]\nret", {{3, 0, {}, Words({0, 4}), false}}},
       {"span8", "ldr w8,[x3]\nldr w0,[x3,#8]\nret", {{3, 0, {}, Words({0, 8}), false}}},
       {"span12", "ldr w8,[x3]\nldr w0,[x3,#12]\nret", {{3, 0, {}, Words({0, 12}), false}}},
@@ -689,6 +701,26 @@ void CheckProjections(const string& name, const artifact::Source& source,
 
 void CheckForest(const string& name, const artifact::Source& source) {
   using Forest = std::vector<artifact::SubobjectLayout>;
+  using Instances = std::vector<artifact::SubobjectInstance>;
+  const auto& instances = source.subobject_instances;
+  const auto header = source.text.find("#include \"abcd/native/guest_subobject.h\"");
+  std::size_t declarations = 0;
+  for (auto at = source.text.find("GuestSubobject<"); at != string::npos;
+       at = source.text.find("GuestSubobject<", at + 1))
+    ++declarations;
+  Require(declarations == instances.size(), name + ": declaration count differs from metadata");
+  if (instances.empty()) {
+    Require(header == string::npos && source.text.find("GuestSubobject<") == string::npos,
+            name + ": unexpected instance dependency");
+  } else {
+    Require(!source.subobjects.empty() && header < source.text.find("GuestSubobject<") &&
+                header == source.text.rfind("#include \"abcd/native/guest_subobject.h\""),
+            name + ": missing layout or guest subobject header");
+    for (const auto* earlier : {"abcd/native/address_array.h", "abcd/native/guest_field.h"}) {
+      const auto position = source.text.find(earlier);
+      Require(position == string::npos || position < header, name + ": wrong view header order");
+    }
+  }
   if (source.parameter_layouts.empty()) {
     Require(source.subobjects.empty(), name + ": element or rejected layout acquired a position");
     return;
@@ -709,12 +741,19 @@ void CheckForest(const string& name, const artifact::Source& source) {
               name + ": expected a two-member receiving layout");
   };
   Forest expected;
+  Instances definitions;
   if (name == "forest_nested") {
     sites(4);
     expected = {{1, 4, 0, 2}, {1, 16, 2, 4}, {1, 20, 3, 3, 1}, {1, 24, 4, 2, 2}};
+    definitions = {{8, 3, false}, {16, 1, false}, {24, 0, false}, {32, 2, false}};
   } else if (name == "forest_repeat") {
     sites(3);
     expected = {{1, 8, 0, 2}, {1, 20, 2, 2}};
+    definitions = {{8, 0, false}, {16, 1, false}, {24, 0, false}};
+  } else if (name == "forest_arms") {
+    sites(2);
+    expected = {{1, 8, 0, 2}};
+    definitions = {{20, 0, true}, {36, 0, true}};
   } else if (name == "forest_cross") {
     sites(2);
   } else if (name == "forest_same_start") {
@@ -723,11 +762,43 @@ void CheckForest(const string& name, const artifact::Source& source) {
     sites(1);
     if (name == "forest_sparse") expected = {{1, 8, 0, 3, {}, true}};
     if (name == "forest_address") expected = {{1, 8, 1, 2, {}, true}};
-    if (name == "forest_reload") expected = {{1, 8, 0, 2}};
+    if (name == "forest_reload" || name == "forest_prepared" || name == "forest_split")
+      expected = {{1, 8, 0, 2}};
+    if (name == "forest_reload") definitions = {{16, 0, true}};
   }
   Require(source.subobjects == expected, name + ": wrong subobject forest\n" + source.text);
+  Require(instances == definitions, name + ": wrong definition offsets or views\n" + source.text);
   string text = source.text;
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
+  // View indices are global, but each template argument is relative to
+  // its parent. Declaration order follows the actual code, not tree order.
+  for (const auto& instance : definitions) {
+    const auto id = instance.offset / 4 + 1;
+    const string child = "child" + std::to_string(id);
+    string path;
+    for (auto index = instance.view;;) {
+      const auto& node = expected.at(index);
+      const auto parent = node.parent ? expected.at(*node.parent).displacement : 0;
+      path = std::to_string(node.displacement - parent) + (path.empty() ? "" : "," + path);
+      if (!node.parent) break;
+      index = *node.parent;
+    }
+    const string base = instance.reloaded ? "stack_8_value" + std::to_string(id - 1) : "address1";
+    const string declaration = "constabcd::native::GuestSubobject<" + path + ">" + child +
+                               "{" + base + "};";
+    const auto at = text.find(declaration);
+    const auto publish = text.find("s.x3=" + child + ".address;");
+    const auto consume = text.find(child + ".address)");
+    Require(at < publish && publish < consume && consume != string::npos &&
+                text.find(declaration, at + 1) == string::npos,
+            name + ": lost a definition, state write or call operand\n" + source.text);
+    if (instance.reloaded) {
+      const auto load = text.find(base + "=s.load_le<64>(");
+      Require(load < at && text.find('}', load) >= at &&
+                  text.find('}', at + declaration.size()) > consume,
+              name + ": escaped the reload's scope\n" + source.text);
+    }
+  }
   if (name == "forest_sparse") {
     const auto declaration = text.find("struct{u64address;abcd::native::GuestField<32>field_0;}"
                                        "child_8;abcd::native::GuestField<32>field_12;");
@@ -748,12 +819,12 @@ void CheckForest(const string& name, const artifact::Source& source) {
             name + ": address-only view invented local loads\n" + source.text);
   } else {
     Require(text.find("child_") == string::npos, name + ": rendered an unproven child");
-    if (name == "forest_reload") {
-      const auto reload = text.find("stack_8_value4=s.load_le<64>(");
-      const auto add = text.find("member_8_address5=stack_8_value4+8ull;");
+    if (name == "forest_prepared") {
+      const auto reload = text.find("member_8_address5=s.load_le<64>(");
       const auto publish = text.find("s.x3=member_8_address5;");
-      Require(reload < add && add < publish && publish != string::npos,
-              name + ": replaced a real reload with the entry pointer\n" + source.text);
+      Require(reload < publish && publish != string::npos &&
+                  text.find("member_8_address5)", publish) != string::npos,
+              name + ": reapplied the offset to a complete address\n" + source.text);
     }
   }
 }

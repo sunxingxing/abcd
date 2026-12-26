@@ -402,7 +402,9 @@ struct CarriedAddress {
 };
 // Only the immutable definition at this site can consume the view.
 struct SubobjectUse {
+  enum class Kind { kRecord, kLocal, kReload };
   std::size_t site, view;
+  Kind kind;
   bool operator==(const SubobjectUse&) const = default;
 };
 struct ControlLayout {
@@ -447,6 +449,7 @@ struct ControlLayout {
 
   const artifact::AddressField* Field(unsigned base, std::int64_t displacement,
                                       artifact::AddressIndex index) const;
+  const SubobjectUse* SubobjectAt(std::size_t site) const;
 
   // A named base can still consume a physical register index. Keep the
   // two choices consistent between local demand and source generation.

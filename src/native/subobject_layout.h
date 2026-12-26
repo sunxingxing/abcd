@@ -6,10 +6,12 @@
 #include "abcd/native/control_layout.h"
 
 namespace abcd::native::detail {
-// An entry-based addition or a named post-index writeback. The
-// projection indexes argument_layouts. Only the value can be reused.
+// The projection indexes argument_layouts. A reload can establish the
+// path while still requiring the actual value read from the frame.
 struct ArgumentDefinition {
+  enum class Origin { kEntry, kReload, kWriteback };
   std::size_t projection, site;
+  Origin origin;
 };
 
 void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgument> arguments,

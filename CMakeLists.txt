@@ -812,6 +812,7 @@ if(ABCD_BUILD_TOOLS)
   endforeach()
   install(TARGETS abc_structure RUNTIME DESTINATION bin)
   install(FILES include/abcd/native/address_array.h include/abcd/native/guest_field.h
+          include/abcd/native/guest_subobject.h
           DESTINATION include/abcd/native)
   install(FILES LICENSE NOTICE DESTINATION .)
   install(FILES docs/licenses/llvm-19.1.7.txt docs/licenses/nlohmann-json-MIT.txt

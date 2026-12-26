@@ -3,6 +3,7 @@
 
 #include "cli_fixture.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -37,6 +38,21 @@ constexpr Example examples[] = {
     {"type_child", "ldr w8,[x3]\nldr x0,[x3,#8]\nret"},
     // Both views end at byte 32. The inner argument is passed first.
     {"type_nested", "ldr x8,[x0]\nadd x1,x0,#8\nadd x0,x0,#16\nb pair_reader"},
+    // Reverse the argument order relative to the view order. Neither
+    // forwarding function performs a local access through the guest base.
+    {"forward_nested", "add x0,x3,#16\nadd x1,x3,#8\nb pair_reader"},
+    // A 32-byte stride needs a separate zero extension and shifted add.
+    {"indexed_nested", "mov w8,w2\nadd x8,x3,x8,lsl #5\nadd x1,x8,#8\nadd x0,x8,#16\nb pair_reader"},
+    {"reloaded_nested", "sub sp,sp,#16\nstr x3,[sp,#8]\nldr x8,[sp,#8]\n"
+                        "add x0,x8,#16\nadd x1,x8,#8\nadd sp,sp,#16\nb pair_reader"},
+    {"repeated_view", "ldr x9,[x3]\nsub sp,sp,#16\nstr x3,[sp,#8]\nldr x8,[sp,#8]\n"
+                      "add x0,x8,#8\nadd x1,x8,#8\nadd sp,sp,#16\nb twin_reader"},
+    // The record can supply the first argument. The second has the
+    // identical window but must consume a separately loaded value.
+    {"mixed_origin", "ldr x9,[x3]\nsub sp,sp,#16\nstr x3,[sp,#8]\nadd x0,x3,#8\n"
+                     "ldr x8,[sp,#8]\nadd x1,x8,#8\nadd sp,sp,#16\nb twin_reader"},
+    {"twin_reader", "ldr x2,[x1]\nldr x3,[x1,#8]\nldr x4,[x0]\nldr x5,[x0,#8]\n"
+                    "add x0,x4,x5\nret"},
     {"pair_reader", "ldr x2,[x1]\nldr x3,[x1,#16]\nldr x4,[x0]\nldr x5,[x0,#8]\n"
                     "add x0,x4,x5\nret"},
     {"offset_argument", "add x3,x0,#8\nb single_read"},
@@ -169,6 +185,81 @@ void CheckExport(const string& cli) {
       {{"base", 0}, {"displacement", 16}, {"first_member", 2}, {"member_count", 2}, {"parent", 0},
        {"rendered", true}}});
   Require(rows.at("type_nested").at("subobjects") == pair, rows.at("type_nested").dump());
+  const auto forwarded = Json::array({
+      {{"base", 3}, {"displacement", 8}, {"first_member", 0}, {"member_count", 3}, {"rendered", false}},
+      {{"base", 3}, {"displacement", 16}, {"first_member", 1}, {"member_count", 2}, {"parent", 0},
+       {"rendered", false}}});
+  auto instance = [](unsigned offset, unsigned index, bool reloaded) -> Json {
+    return {{"offset", offset}, {"view", index}, {"reloaded", reloaded}};
+  };
+  const std::map<string, Json> instances{
+      {"forward_nested", Json::array({instance(0, 1, false), instance(4, 0, false)})},
+      {"indexed_nested", Json::array({instance(8, 0, false), instance(12, 1, false)})},
+      {"reloaded_nested", Json::array({instance(12, 1, true), instance(16, 0, true)})},
+      {"repeated_view", Json::array({instance(16, 0, true), instance(20, 0, true)})},
+      {"mixed_origin", Json::array({instance(20, 0, true)})},
+  };
+  for (const auto& [name, row] : rows) {
+    const auto expected = instances.find(name);
+    if (expected == instances.end()) {
+      Require(!row.contains("subobject_instances"), row.dump());
+      continue;
+    }
+    Require(row.at("subobject_instances") == expected->second &&
+                row.at("address_steps").size() == 2, row.dump());
+    auto text = cli_fixture::Read(std::filesystem::path("out") / row.at("source").get<string>());
+    std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
+    const auto header = text.find("#include\"abcd/native/guest_subobject.h\"");
+    Require(header != string::npos, text);
+    if (name == "repeated_view" || name == "mixed_origin") {
+      const auto twin = Json::array({{{"base", 3}, {"displacement", 8}, {"first_member", 1},
+                                      {"member_count", 2}, {"rendered", name == "mixed_origin"}}});
+      Require(row.at("subobjects") == twin && row.at("address_fields").size() == 1 &&
+                  text.find("#include\"abcd/native/guest_field.h\"") < header, row.dump());
+      views(name.c_str(), {view(0, "twin_reader", 0, 1, 2, 2), view(1, "twin_reader", 0, 1, 2, 2)});
+      if (name == "mixed_origin") {
+        const auto direct = text.find("member_8_address4=record3.child_8.address;");
+        const auto load = text.find("stack_8_value5=s.load_le<64>(");
+        const auto child = text.find("constabcd::native::GuestSubobject<8>child6{stack_8_value5};");
+        const auto call = text.find("(s,member_8_address4,child6.address)");
+        Require(header < direct && direct < load && load < child && child < call &&
+                    call != string::npos, text);
+        continue;
+      }
+    } else {
+      Require(row.at("subobjects") == forwarded && !row.contains("address_fields"), row.dump());
+      views(name.c_str(), {view(0, "pair_reader", 0, 1, 2, 2), view(1, "pair_reader", 0, 0, 3, 2)});
+    }
+    const bool indexed = name == "indexed_nested";
+    if (indexed)
+      Require(text.find("#include\"abcd/native/address_array.h\"") < header &&
+                  text.find("element2_address=array3[") != string::npos, text);
+    const string base = indexed ? "element2_address" : name == "reloaded_nested" ? "stack_8_value3" :
+                        name == "repeated_view" ? "stack_8_value4" : "address3";
+    auto previous = header;
+    if (indexed || name == "reloaded_nested" || name == "repeated_view") {
+      previous = text.find(base + (indexed ? "=array3[" : "=s.load_le<64>("));
+      Require(header < previous && previous != string::npos, text);
+    }
+    unsigned reg = indexed ? 1 : 0;
+    string operands[2];
+    for (const auto& item : expected->second) {
+      const auto id = item.at("offset").get<unsigned>() / 4 + 1;
+      const string child = "child" + std::to_string(id);
+      const string path = item.at("view") == 1 ? "8,8" : "8";
+      const string declaration = "constabcd::native::GuestSubobject<" + path + ">" +
+                                 child + "{" + base + "};";
+      const auto site = text.find(declaration);
+      operands[reg] = child + ".address";
+      const auto write = text.find("s.x" + std::to_string(reg) + "=" + operands[reg] + ";");
+      Require(previous < site && site < write && write != string::npos, text);
+      previous = write;
+      reg = 1 - reg;
+    }
+    const auto target = targets.at(name == "repeated_view" ? "twin_reader" : "pair_reader");
+    const auto call = "effect_" + std::to_string(target) + "(s," + operands[0] + "," + operands[1] + ")";
+    Require(text.find(call, previous) != string::npos, text);
+  }
   for (const auto* name : {"outer", "middle", "type_middle", "shifted_elements",
                            "independent_reads", "negative_argument", "mixed_overlap"})
     Require(!rows.at(name).contains("subobjects"), rows.at(name).dump());

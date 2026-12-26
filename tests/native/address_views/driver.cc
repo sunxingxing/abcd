@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/native/guest_field.h"
+#include "abcd/native/guest_subobject.h"
 
 #include "contract.h"
 
@@ -25,6 +26,12 @@ static_assert(abcd::native::AddressArray<8>{UINT64_MAX - 3}[1] == 4);
 static_assert(std::is_aggregate_v<abcd::native::GuestField<32>>);
 static_assert(!std::is_convertible_v<abcd::native::GuestField<32>, std::uint64_t>);
 static_assert(abcd::native::GuestField<8>{UINT64_MAX}.address == UINT64_MAX);
+using Inner = abcd::native::GuestSubobject<8, 16, 4>;
+static_assert(Inner::displacement == 28 && Inner{UINT64_MAX - 7}.address == 20);
+static_assert(sizeof(Inner) == sizeof(std::uint64_t));
+static_assert(!std::is_convertible_v<Inner, std::uint64_t>);
+static_assert(!std::is_convertible_v<std::uint64_t, Inner>);
+static_assert(!std::is_assignable_v<Inner&, Inner>);
 
 void Assemble(std::span<const Probe> cases, bool big) {
   std::ofstream out;

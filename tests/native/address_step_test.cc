@@ -43,6 +43,7 @@ string Call(const string& prepare, const string& target) {
 std::vector<Example> Examples() {
   const artifact::AddressIndex scaled{1, 32, false, 16};
   const artifact::AddressIndex signed_word{1, 32, true, 16};
+  const artifact::AddressIndex record_index{2, 64, false, 64};
   return {
       // The first two wrappers inherit a layout at +24. Only the second
       // computes an address, and its own instruction adds just 16 bytes.
@@ -82,6 +83,20 @@ std::vector<Example> Examples() {
                   "ldr x8,[sp,#8]\nldr w9,[sp,#4]\nadd x8,x8,x9,lsl #4\nadd x3,x8,#8\n"
                   "bl leaf\nldr x30,[sp,#16]\nadd sp,sp,#32\nret",
        {{32, 3, 0, 8, scaled, true, false, false}}, {{0, "leaf", 8}}},
+      // Both child addresses consume one actual element. The second variant
+      // must use the loaded base even when its static origin is still X0.
+      {"indexed_children", "add x8,x0,x2,lsl #6\nadd x1,x8,#8\nadd x0,x8,#24\nb children",
+       {{12, 0, 0, 24, record_index, true, false, false},
+        {12, 1, 0, 8, record_index, true, false, false}},
+       {{0, "children", 0}, {1, "children", 0}}},
+      {"reloaded_children", "sub sp,sp,#16\nstr x0,[sp,#8]\nldr x9,[sp,#8]\n"
+                            "add x8,x9,x2,lsl #6\nadd x1,x8,#8\nadd x0,x8,#24\n"
+                            "add sp,sp,#16\nb children",
+       {{28, 0, 0, 24, record_index, true, false, false},
+        {28, 1, 0, 8, record_index, true, false, false}},
+       {{0, "children", 0}, {1, "children", 0}}},
+      {"children", "ldr x2,[x1]\nldr x3,[x1,#32]\nldr w4,[x0]\nldr x5,[x0,#8]\n"
+                   "add x0,x4,x5\nret", {}, {}},
       // Only the middle store reaches the reload. All three compute the
       // same expression and touch the same bytes in the same SP epoch.
       {"replaced_member", Call("add x8,x0,#8\nstr x8,[sp,#8]\n"
@@ -159,6 +174,37 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
   };
   const auto read = "read_" + std::to_string(slots.at("leaf")) + "(s,";
   const auto effect = "effect_" + std::to_string(slots.at("middle")) + "(s,";
+  if (name == "indexed_children" || name == "reloaded_children") {
+    const bool reload = name == "reloaded_children";
+    const string element = reload ? "element4_address" : "element1_address";
+    const string outer = reload ? "child5" : "child2";
+    const string inner = reload ? "child6" : "child3";
+    Require(source.subobjects == std::vector<artifact::SubobjectLayout>{
+                {0, 8, 0, 4, {}, false}, {0, 24, 1, 2, 0, false}} &&
+                source.subobject_instances == std::vector<artifact::SubobjectInstance>{
+                    {reload ? 16u : 4u, 0, reload}, {reload ? 20u : 8u, 1, reload}} &&
+                source.address_fields.empty() && source.uses_local_address_array == reload,
+            name + ": incorrect indexed address instances");
+    ordered({"#include\"abcd/native/address_array.h\"", "#include\"abcd/native/guest_subobject.h\"",
+             "constu64" + element + "=",
+             reload ? "abcd::native::AddressArray<64>{stack_8_value3}[index2];" : "array0[index2];",
+             "s.x8=" + element + ";",
+             "constabcd::native::GuestSubobject<8>" + outer + "{" + element + "};",
+             "s.x1=" + outer + ".address;",
+             "constabcd::native::GuestSubobject<8,16>" + inner + "{" + element + "};",
+             "s.x0=" + inner + ".address;",
+             "effect_" + std::to_string(slots.at("children")) + "(s," + inner + ".address," +
+                 outer + ".address)"});
+    if (reload) {
+      ordered({big ? "stack_8_value3=s.load_be<64>(" : "stack_8_value3=s.load_le<64>(",
+               "constu64" + element + "="});
+      Require(text.find("array0[index2]") == string::npos, name + ": skipped the reload");
+    }
+    return;
+  }
+  Require(source.subobject_instances.empty() && text.find("guest_subobject.h") == string::npos &&
+              text.find("GuestSubobject<") == string::npos,
+          name + ": invented a child for an unproved or single-field address");
   if (name == "call_scaled" || name == "call_signed" ||
       name == "tail_scaled" || name == "tail_signed") {
     const bool outer = name.starts_with("call_");

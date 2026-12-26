@@ -501,6 +501,23 @@ constexpr Example examples[] = {
   add x0,x0,#24
   b nested_reader
 )", true},
+    // Same child windows, but no caller field reads to justify a record.
+    {"forward_nested", R"(
+  add x1,x0,#8
+  add x0,x0,#24
+  b nested_reader
+)", true},
+    // Equal static origins do not make the two actual reloads interchangeable.
+    {"reload_nested", R"(
+  sub sp,sp,#16
+  str x0,[sp,#8]
+  ldr x8,[sp,#8]
+  add x1,x8,#8
+  ldr x9,[sp,#8]
+  add x0,x9,#24
+  add sp,sp,#16
+  b nested_reader
+)", true},
     {"nested_reader", R"(
   ldr x2,[x1]
   ldr x3,[x1,#32]
@@ -634,6 +651,8 @@ constexpr EffectCall effect_calls[] = {
     {"pair_prefix", "pair_shifted", 8, true},
     {"pair_shifted", "independent_pair", 4, true},
     {"field_nested", "nested_reader", 24, true},
+    {"forward_nested", "nested_reader", 8, true},
+    {"reload_nested", "nested_reader", 28, true},
 };
 
 const EffectCall* EffectFor(std::string_view symbol) {
@@ -774,6 +793,46 @@ void CheckLoadWrites(const string& symbol, const string& text) {
   }
 }
 
+void CheckForwardedInstances(const artifact::Source& source, bool reload) {
+  const std::size_t site = reload ? 28 : 8;
+  const std::vector<artifact::AddressArgument> arguments{
+      {site, 0, 0, 24, {}, true, false, false}, {site, 1, 0, 8, {}, true, false, false}};
+  const std::vector<artifact::SubobjectLayout> windows{
+      {0, 8, 0, 4, {}, false}, {0, 24, 1, 2, 0, false}};
+  const std::vector<artifact::SubobjectInstance> instances{
+      {reload ? 12u : 0u, 0, reload}, {reload ? 20u : 4u, 1, reload}};
+  Require(source.address_arguments == arguments && source.subobjects == windows &&
+              source.subobject_instances == instances && source.address_fields.empty() &&
+              !source.addresses.Registers() && source.stateful_calls.size() == 1,
+          "wrong forwarding instances\n" + source.text);
+  const auto target = source.stateful_calls.front().target;
+  Require(source.address_steps == std::vector<artifact::AddressStep>{{0, target}, {1, target}} &&
+              source.argument_layouts == std::vector<artifact::ArgumentLayout>{
+              {0, target, 0, 1, 2, 2, false}, {1, target, 0, 0, 4, 2, false}},
+          "wrong forwarded child slices");
+  string text = source.text;
+  std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
+  const string outer = reload ? "child4" : "child1";
+  const string inner = reload ? "child6" : "child2";
+  const auto first = text.find("constabcd::native::GuestSubobject<8>" + outer +
+                               (reload ? "{stack_8_value3};" : "{address0};"));
+  const auto publish_outer = text.find("s.x1=" + outer + ".address;");
+  const auto second = text.find("constabcd::native::GuestSubobject<8,16>" + inner +
+                                (reload ? "{stack_8_value5};" : "{address0};"));
+  const auto publish_inner = text.find("s.x0=" + inner + ".address;");
+  const auto call = text.find("effect_" + std::to_string(target) + "(s," + inner +
+                              ".address," + outer + ".address)");
+  Require(first < publish_outer && publish_outer < second && second < publish_inner &&
+              publish_inner < call && call != string::npos && text.find("record0") == string::npos &&
+              text.find("member_") == string::npos, "wrong child instance use\n" + source.text);
+  if (reload) {
+    const auto load = text.find("stack_8_value3=s.load_le<64>(");
+    const auto next = text.find("stack_8_value5=s.load_le<64>(");
+    Require(load < first && publish_outer < next && next < second,
+            "child address moved across a stack read\n" + source.text);
+  }
+}
+
 void CheckNestedFields(const artifact::Source& source) {
   const std::vector<artifact::AddressArgument> arguments{
       {24, 0, 0, 24, {}, true, false, false}, {24, 1, 0, 8, {}, true, false, false}};
@@ -845,12 +904,17 @@ void CheckFieldArgument(const string& symbol, const artifact::Source& source,
 
   string text = source.text;
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
-  const string member = reload ? "member_8_address9" : "member_8_address5";
-  const string definition = "constu64" + member + "=";
+  const string member = reload ? "child9.address" : "member_8_address5";
+  const string definition = reload ? "constabcd::native::GuestSubobject<8>child9{stack_8_value7};"
+                                   : "constu64" + member + "=";
   const bool rendered = !other && !reload;
   std::vector<artifact::SubobjectLayout> windows;
   if (!other) windows.push_back({0, 8, 1, 3, {}, rendered});
   Require(source.subobjects == windows, symbol + ": incorrect subobject proof");
+  if (reload)
+    Require(source.subobject_instances == std::vector<artifact::SubobjectInstance>{{32, 0, true}} &&
+                text.find("member_8_address9") == string::npos,
+            symbol + ": missing reloaded instance or redundant copy\n" + source.text);
   if (rendered) {
     Require(text.find("conststruct{abcd::native::GuestField<64>field_0;"
                       "struct{u64address;abcd::native::GuestField<32>field_0;}child_8;"
@@ -884,6 +948,21 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
   const auto& entry = source.stateful;
   Require(!source.scalar.result_bits && !source.computation.result_bits,
           symbol + ": effects exposed as pure computation");
+  constexpr std::string_view instance_header = "#include \"abcd/native/guest_subobject.h\"";
+  const auto instance = source.text.find(instance_header);
+  const bool forwarding = symbol == "forward_nested" || symbol == "reload_nested";
+  if (forwarding || symbol == "field_reload") {
+    const auto fields = source.text.find("#include \"abcd/native/guest_field.h\"");
+    Require(instance != string::npos && instance == source.text.rfind(instance_header) &&
+                (forwarding ? fields == string::npos : fields < instance) &&
+                instance < source.text.find("abcd::native::GuestSubobject<"),
+            symbol + ": wrong guest subobject header order");
+    if (forwarding) return CheckForwardedInstances(source, symbol == "reload_nested");
+  } else {
+    Require(source.subobject_instances.empty() && instance == string::npos &&
+                source.text.find("GuestSubobject<") == string::npos,
+            symbol + ": unexpected independent address instance");
+  }
   if (symbol.starts_with("field_"))
     Require(!source.address_fields.empty(), symbol + ": missing local field view");
   if (!source.address_fields.empty()) {
@@ -1350,8 +1429,18 @@ struct RegisterState : ::RegisterState {
   bool spill = false;
   bool nested = false;
   bool post = false;
+  bool forwarding = false;
+  u64 window = 0;
   u64 packet = 0;
   void observe(u64 address, unsigned bits, bool store, bool stack, bool tag) const {
+    if (forwarding) {
+      const u64 addresses[]{120, 120, 120, window, window + 32, packet, packet + 8};
+      const unsigned widths[]{64, 64, 64, 64, 64, 32, 64};
+      const auto site = accesses + (spill ? 0 : 3);
+      if (site >= std::size(addresses) || address != addresses[site] || bits != widths[site] ||
+          store != (site == 0) || stack != (site < 3) || tag == stack) std::abort();
+      return;
+    }
     if (nested) {
       const u64 addresses[]{8, 16, 32, 40, 16, 48, 32, 40};
       const unsigned widths[]{64, 64, 32, 64, 64, 64, 32, 64};
@@ -1371,10 +1460,11 @@ struct RegisterState : ::RegisterState {
     const auto value = read<bits, false>(address, stack, tag);
     if (address == 120) {
       if (value != 8) std::abort();
+      if (forwarding) return accesses == 2 ? window - 8 : packet - 24;
       return packet - 8;
     }
     // The callee must issue a fresh read even for a field read by the caller.
-    if (bits == 32 && accesses == (spill || nested ? 7u : 5u)) return value + 1;
+    if (!forwarding && bits == 32 && accesses == (spill || nested ? 7u : 5u)) return value + 1;
     return value;
   }
   template<unsigned bits>
@@ -1385,17 +1475,20 @@ struct RegisterState : ::RegisterState {
 };
 )cpp";
   for (const auto& fn : functions) {
-    if (fn.symbol == "packet_reader" || fn.symbol == "nested_reader" ||
-        fn.symbol.starts_with("field_")) {
+    const bool caller = fn.symbol.starts_with("field_") || fn.symbol == "forward_nested" ||
+                        fn.symbol == "reload_nested";
+    if (fn.symbol == "packet_reader" || fn.symbol == "nested_reader" || caller) {
       out << fn.text << '\n';
-      if (fn.symbol.starts_with("field_"))
+      if (caller)
         out << "auto " << fn.symbol << " = function_" << fn.index << ";\n";
     }
   }
   out << R"cpp(
-bool check(void (*run)(RegisterState&), u64 packet) {
+bool check(void (*run)(RegisterState&), u64 packet, u64 window = 16) {
   RegisterState initial;
-  initial.spill = run == field_reload;
+  initial.spill = run == field_reload || run == reload_nested;
+  initial.forwarding = run == forward_nested || run == reload_nested;
+  initial.window = window;
   initial.nested = run == field_nested;
   initial.post = run == field_post;
   initial.packet = packet;
@@ -1409,6 +1502,7 @@ bool check(void (*run)(RegisterState&), u64 packet) {
   initial.write<64, false>(32, 105, false, true);
   initial.write<64, false>(40, initial.nested ? 0x10000006aull : 106, false, true);
   initial.write<64, false>(48, 207, false, true);
+  initial.write<64, false>(56, 308, false, true);
   initial.accesses = 0;
   auto expected = initial;
   auto matches = [&](const RegisterState& s) {
@@ -1429,6 +1523,33 @@ bool check(void (*run)(RegisterState&), u64 packet) {
       return error == 1 && s.accesses == site && matches(s);
     }
   };
+  if (initial.forwarding) {
+    if (initial.spill) {
+      expected.sp = 112;
+      if (!fault()) return false;
+      expected.write<64, false>(120, 8, true, false);
+      if (!fault()) return false;
+      expected.x8 = window - 8;
+      expected.x1 = window;
+      if (!fault()) return false;
+      expected.x9 = packet - 24;
+      expected.sp = 128;
+    }
+    expected.x1 = window;
+    expected.x0 = packet;
+    if (!fault()) return false;
+    expected.x2 = expected.read<64, false>(window, false, true);
+    if (!fault()) return false;
+    expected.x3 = expected.read<64, false>(window + 32, false, true);
+    if (!fault()) return false;
+    expected.x4 = expected.read<32, false>(packet, false, true);
+    if (!fault()) return false;
+    expected.x5 = expected.read<64, false>(packet + 8, false, true);
+    expected.x0 = expected.x4 + expected.x5;
+    auto s = initial;
+    run(s);
+    return s.accesses == site && matches(s);
+  }
   if (!fault()) return false;
   expected.x8 = 101;
   if (!fault()) return false;
@@ -1765,7 +1886,8 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("faults.cc");
   // Instantiate generated functions inside probe namespaces, but define the view globally.
-  out << quality::HostRuntime(state) << "\n#include \"abcd/native/guest_field.h\"\n";
+  out << quality::HostRuntime(state) << "\n#include \"abcd/native/guest_field.h\"\n"
+                                       "#include \"abcd/native/guest_subobject.h\"\n";
   EmitReloadProbe(out, functions, sample);
   EmitFieldProbe(out, functions);
   EmitPairProbe(out, functions, sample);
@@ -2161,6 +2283,12 @@ int main() {
       !field_probe::check(field_probe::field_other, 40) ||
       !field_probe::check(field_probe::field_reload, 16) ||
       !field_probe::check(field_probe::field_reload, 40)) return 33;
+  // The stored base is always 8. Return (8,8), (16,24), and (8,16)
+  // from the same two stack reads without mutating the saved bytes.
+  if (!field_probe::check(field_probe::forward_nested, 32) ||
+      !field_probe::check(field_probe::reload_nested, 32, 16) ||
+      !field_probe::check(field_probe::reload_nested, 48, 24) ||
+      !field_probe::check(field_probe::reload_nested, 40, 16)) return 35;
   if (!saved_probe::check(8) || !saved_probe::check(32)) return 25;
   if (!check_pre(0x7fffffffu, 1, 0x80000000u, 9) ||
       !check_pre(0xffffffffu, 1, 0, 6) ||

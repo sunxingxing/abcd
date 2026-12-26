@@ -52,7 +52,8 @@ class ReadPairExpression {
   bool Declare(Token name, Value value) {
     // Distinct scopes may each declare a pair-load scratch. Address
     // definitions, however, must remain unambiguous across both calls.
-    if ((name.starts_with("element") || name.starts_with("member_") || name.starts_with("value")) &&
+    if ((name.starts_with("element") || name.starts_with("member_") || name.starts_with("value") ||
+         name.starts_with("child")) &&
         !identities_.insert(name).second) return false;
     value.depth = scope_;
     return values_.emplace(name, value).second;
@@ -185,6 +186,7 @@ class ReadPairExpression {
         type_("abcd::native::AddressArray<" + std::to_string(call.stride) + ">") {}
 
   string argument, element, member, failure;
+  AddressExpression::Instance instance;
   bool loaded_base = false, loaded_index = false, consumes_reload = false;
   bool local_array = false, named_member = false;
   bool Matched() const { return failure.empty() && !argument.empty(); }
@@ -235,7 +237,15 @@ class ReadPairExpression {
       const auto loaded = slots.empty() ? Kind::kUnknown : StackAccess(statement, slots);
       base_load += loaded == Kind::kBase;
       index_load += loaded == Kind::kIndex;
-      if (statement.size() > 4 && statement[0] == "const" && statement[3] == "=") {
+      const auto child = instance.Observe(statement, scope_, expected_, helper);
+      if (!child.empty()) {
+        const auto input = Lookup(instance.input);
+        if (input.kind != (expected_.stride ? Kind::kElement : Kind::kBase))
+          return reject("wrong_instance_source");
+        instance.origin = true;
+        if (!Declare(child, {Kind::kMember, input.element, child, 0, input.reload, input.local_array}))
+          return reject("shadowed_instance");
+      } else if (statement.size() > 4 && statement[0] == "const" && statement[3] == "=") {
         const auto name = statement[2];
         auto value = statement[1] == "u64" || statement[1] == "u32"
             ? Definition(name, statement.subspan(4), statement[1] == "u64", arithmetic) : Value{};
@@ -272,9 +282,10 @@ class ReadPairExpression {
             j + 5 >= statement.size() || statement[j + 3] != "," || statement.back() != ")")
           return reject("unexpected_call");
         const auto args = statement.subspan(j + 4, statement.size() - j - 5);
-        // The first actual after state must be exactly one live name.
-        // A forwarding wrapper can also supply scalar inputs after it.
-        if (args.size() != 1 && (!trailing_inputs || args[1] != ","))
+        // An instance supplies its address, never the aggregate itself.
+        const bool instance_argument = !instance.name.empty() && args.size() == 3 &&
+            args.front() == instance.name && args[1] == "." && args[2] == "address";
+        if (!instance_argument && args.size() != 1 && (!trailing_inputs || args.size() < 2 || args[1] != ","))
           return reject("unproven_argument");
         unsigned depth = 0, commas = 0;
         for (const auto part : args) {
@@ -286,7 +297,7 @@ class ReadPairExpression {
           if (part == "," && !depth) ++commas;
         }
         if (depth || commas != trailing_inputs || args.back() == ",") return reject("unexpected_call");
-        argument = args.front();
+        argument = instance_argument ? Join(args) : string(args.front());
         const auto value = Lookup(args.front());
         const auto kind = expected_.displacement ? Kind::kMember :
                           expected_.stride ? Kind::kElement : Kind::kBase;
@@ -294,11 +305,13 @@ class ReadPairExpression {
         member = value.member;
         element = value.element;
         local_array = value.local_array;
-        named_member = Numbered(value.member, "member_" + offset_ + "_address", {});
+        named_member = instance_argument || Numbered(value.member, "member_" + offset_ + "_address", {});
         consumes_reload = value.reload == interval && loaded_base && (!expected_.stride || loaded_index);
       }
     }
     if (!calls) reject("missing_call");
+    if (!instance.name.empty() && (!instance.Complete() || member != instance.name))
+      reject("unverified_instance_use");
   }
 };
 }  // namespace quality

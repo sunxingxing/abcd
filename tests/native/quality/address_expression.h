@@ -44,6 +44,60 @@ struct AddressExpression {
     return result;
   }
 
+  // One expected immediate ADD on the way to one linked helper. The
+  // caller-specific value tracker must separately prove the initializer.
+  struct Instance {
+    string type, name, input;
+    bool valid = true, origin = false, mirrored = false, reached = false;
+
+    Token Observe(Tokens line, unsigned scope, const ReadArgument& expected, Token helper) {
+      if (type.empty() || line.empty()) return {};
+      if (line.size() > 5 && line.front() == "const" && line.back() == "}" &&
+          line[line.size() - 3] == "{" && Join(line.subspan(1, line.size() - 5)) == type) {
+        const auto id = line[line.size() - 4];
+        if (!name.empty() || scope != 1 || !Numbered(id, "child")) {
+          valid = false;
+          return {};
+        }
+        name = id;
+        input = line[line.size() - 2];
+        return id;
+      }
+      if (name.empty()) return {};
+      const auto use = name + ".address";
+      const bool state = line.size() > 4 && line[0] == "s" && line[1] == "." &&
+                         line[2] == "x" + std::to_string(expected.slot) && line[3] == "=";
+      if (state && !reached && line[4] != helper) {
+        if (mirrored) valid = false;
+        mirrored = Join(line.subspan(4)) == use;
+        valid &= mirrored;
+      }
+      for (std::size_t i = 0; i < line.size(); ++i) {
+        // A faulting callback must already see the computed register.
+        if (!mirrored && i && line[i - 1] == "." &&
+            (line[i].starts_with("load_") || line[i].starts_with("store_"))) valid = false;
+        if (line[i] == name && (i + 2 >= line.size() || line[i + 1] != "." || line[i + 2] != "address"))
+          valid = false;
+        if (i + 2 >= line.size() || line[i + 1] != "(" || line[i + 2] != "s") continue;
+        if (line[i] == helper) {
+          if (reached || !mirrored || Join(line.subspan(i)) != string(helper) + "(s," + use + ")")
+            valid = false;
+          reached = true;
+        } else if (!reached && (line[i].starts_with("read_") || line[i].starts_with("effect_") ||
+                                line[i].starts_with("function_"))) {
+          valid = false;
+        }
+      }
+      return {};
+    }
+
+    bool Complete() const { return valid && origin && mirrored && reached && !name.empty(); }
+    Json Report() const {
+      return {{"type", type}, {"name", name}, {"input", input}, {"origin", origin}, {"mirrored", mirrored},
+              {"reached", reached}, {"verified", Complete()}};
+    }
+  } instance;
+
   void Inspect(Tokens tokens, const ReadArgument& expected, const string& helper,
                const Access* local = nullptr, bool joined_arm = false,
                std::vector<Tokens>* outer_statements = nullptr, const ChildView* child = nullptr) {
@@ -99,6 +153,15 @@ struct AddressExpression {
       if (token != ";" || depth != scopes) continue;
       const auto statement = tokens.subspan(begin, i - begin);
       begin = i + 1;
+      if (const auto id = instance.Observe(statement, scopes, expected, helper); !id.empty()) {
+        ++members;
+        const auto& origin = expected.stride ? element : base;
+        if (!origin.empty() && instance.input == origin) {
+          instance.origin = true;
+          member = instance.name + ".address";
+          member_from_reload = expected.stride ? element_from_reload : base.starts_with("stack_");
+        }
+      }
       if (outer_statements && scopes == 1 && !statement.empty()) outer_statements->push_back(statement);
       const auto text = Join(statement);
       if (text == "const" + type + array + "{" + base + "}") array_base = base;
@@ -245,6 +308,7 @@ struct AddressExpression {
     }
     if (!child_address.empty())
       consumed &= entry_child(child_address) && record_declarations == 1 && field_consumed;
+    if (!instance.name.empty()) consumed &= instance.Complete();
     consumed &= reloads_valid && calls == 1 && members == unsigned(expected.displacement != 0) &&
                 elements == unsigned(expected.stride != 0);
   }

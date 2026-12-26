@@ -3,6 +3,7 @@
 
 #include "address_expression.h"
 #include "contract.h"
+#include "instance_evidence.h"
 #include "joined_address.h"
 #include "read_pair_expression.h"
 #include "subobjects.h"
@@ -796,6 +797,7 @@ bool GuestStore(AddressExpression::Tokens tokens) {
 struct ChildDeclarations {
   std::size_t published = 0;
   std::set<string> verified;
+  instances::Syntax syntax;
 };
 
 ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_view source,
@@ -817,9 +819,12 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
     if (token.empty()) break;
     if (token == "#" && text.starts_with(header.substr(1))) ++includes;
     if (token == "#" && text.starts_with(array_header.substr(1))) ++array_includes;
+    if (token == "#" && text.starts_with(instances::Syntax::header.substr(1))) ++declarations_seen.syntax.headers;
+    if (token == "GuestSubobject") ++declarations_seen.syntax.declarations;
     types += token == "GuestField";
     words.push_back(token);
   }
+  declarations_seen.syntax.CheckPrefix(source, array_includes, includes);
   const AddressExpression::Tokens tokens = words;
   auto prefix = source;
   const bool array_first = prefix.starts_with(array_header);
@@ -836,6 +841,17 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
   for (std::size_t i = 0; i < tokens.size(); ++i) {
     if (tokens[i] == "{") ++depth;
     if (tokens[i] == "}" && depth && --depth == 0) adapter = true;
+    if (!adapter && depth && !forest.empty()) {
+      const auto token = tokens[i];
+      auto& order = declarations_seen.syntax.operations;
+      if (i && tokens[i - 1] == "." && (token.starts_with("load_") || token.starts_with("store_")))
+        order.emplace_back(token);
+      if (i + 1 < tokens.size() && tokens[i + 1] == "{" && AddressExpression::Numbered(token, "child"))
+        order.emplace_back(token);
+      if (i + 2 < tokens.size() && tokens[i + 1] == "(" && tokens[i + 2] == "s" &&
+          (token.starts_with("read_") || token.starts_with("effect_") || token.starts_with("function_")))
+        order.emplace_back("call");
+    }
     if (i && i + 1 < tokens.size() && tokens[i - 1] == "}" && tokens[i].starts_with("child_") &&
         tokens[i + 1] == ";") ++declarations_seen.published;
     if (i + 1 >= tokens.size() || !tokens[i].starts_with("record")) continue;
@@ -992,6 +1008,89 @@ void ScoreSubobjects(Json& row, const Example& example, const Source* source,
   metrics["subobject_reloads"] = reloads.Report();
 }
 
+// Each non-record window in this catalog has a distinct ADD feeding a
+// direct call. Keep refusals and missing declarations in the denominator.
+void ScoreInstances(Json& row, const Example& example, const Source* source,
+                    const subobjects::Forest& forest, const instances::Syntax& syntax) {
+  const auto count = source ? source->subobject_instances.size() : 0;
+  bool ordered = true;
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto& item = source->subobject_instances[i];
+    if (i && source->subobject_instances[i - 1].offset >= item.offset) ordered = false;
+    row["actual_instances"].push_back({{"offset", item.offset}, {"view", item.view}, {"reloaded", item.reloaded}});
+  }
+  Score sites, metadata, declarations, inputs, mirrors, calls, reloads;
+  std::vector<std::size_t> offsets;
+  const auto words = row.find("linked_words");
+  for (std::size_t i = 0; i < forest.size(); ++i) {
+    const auto& node = forest[i];
+    const auto& layout = row.at("expected_subobjects").at(i);
+    if (layout.at("rendered") == true) continue;
+    const auto args = example.read_pair ? std::span<const ReadArgument>(example.read_pair->calls)
+                                        : std::span<const ReadArgument>(&example.read_argument.value(), 1);
+    const auto arg = std::ranges::find_if(args, [&](const ReadArgument& candidate) {
+      return candidate.base == node.base && candidate.displacement == node.begin;
+    });
+    cli_fixture::Require(arg != args.end(), "source window has no call");
+    const auto position = static_cast<std::size_t>(arg - args.begin());
+    const auto& edge = row.at("expected_argument_layouts").at(position);
+    const auto& site = edge.at("site");
+    const auto offset = words != row.end() && !site.is_null()
+        ? instances::Definition(*words, site.get<std::size_t>(), *arg) : std::nullopt;
+    const bool reloaded = row.at("optimization") == "-O0";
+    const auto type = subobjects::InstanceType(forest, *arg);
+    const auto name = offset ? "child" + std::to_string(*offset / 4 + 1) : "";
+    sites.Observe(offset.has_value());
+    if (offset) offsets.push_back(*offset);
+    const bool published = offset && ordered && layout.at("flag_match") == true &&
+        edge.at("matched") == true && source && std::ranges::count(source->subobject_instances,
+            abcd::artifact::SubobjectInstance{*offset, i, reloaded}) == 1;
+    metadata.Observe(published);
+    bool declared = false, input = false, state = false, consumed = false;
+    if (row.contains("assessment")) {
+      const auto& assessment = row.at("assessment");
+      const auto& use = example.read_pair ? assessment.at("read_arguments").at(position)
+                                          : assessment.at("address_expression");
+      const auto& instance = use.at("instance");
+      const bool from_stack = use.at(example.read_pair ? "consumes_reload" : "member_from_reload") == true;
+      declared = offset && instance.at("name") == name && instance.at("type") == type;
+      input = declared && instance.at("origin") == true && from_stack == reloaded;
+      state = input && instance.at("mirrored") == true;
+      consumed = state && published && instance.at("verified") == true &&
+                 use.at(example.read_pair ? "verified" : "consumed") == true;
+    }
+    declarations.Observe(declared);
+    inputs.Observe(input);
+    mirrors.Observe(state);
+    calls.Observe(consumed);
+    if (reloaded) reloads.Observe(consumed);
+    row["expected_instances"].push_back({{"view", i}, {"site", site}, {"type", type}, {"name", name},
+        {"offset", offset ? Json(*offset) : Json(nullptr)}, {"reloaded", reloaded}, {"metadata", published},
+        {"declared", declared}, {"origin", input}, {"mirrored", state}, {"consumed", consumed}});
+  }
+  const bool required = sites.total != 0;
+  const bool header = required && syntax.ordered;
+  bool memory = false;
+  if (!forest.empty()) {
+    const auto expected = words == row.end() ? std::vector<string>{} : instances::EvaluationOrder(*words, offsets);
+    memory = source && words != row.end() && expected == syntax.operations;
+    if (!memory) row["instance_memory"] = {{"expected", expected}, {"actual", syntax.operations}};
+  }
+  auto& metrics = row.at("metrics");
+  metrics["instance_sites"] = sites.Report();
+  metrics["instance_headers"] = Score{header, required}.Report();
+  metrics["published_instance_headers"] = Score{header, syntax.headers}.Report();
+  metrics["subobject_instances"] = metadata.Report();
+  metrics["published_subobject_instances"] = Score{metadata.matched, count}.Report();
+  metrics["instance_declarations"] = declarations.Report();
+  metrics["published_instance_declarations"] = Score{declarations.matched, syntax.declarations}.Report();
+  metrics["instance_origins"] = inputs.Report();
+  metrics["instance_mirrors"] = mirrors.Report();
+  metrics["instance_calls"] = calls.Report();
+  metrics["instance_reloads"] = reloads.Report();
+  metrics["instance_memory_order"] = Score{memory, !forest.empty()}.Report();
+}
+
 // Check the two uses independently. A field declaration or an assignment
 // to the architectural register is not proof that the sum uses the load.
 // Only immutable, full-width definitions in the caller's outer scope can
@@ -1110,7 +1209,8 @@ bool MatchesReadLayout(const ReadArgument& wanted, const Source* callee) {
          layout.through_call == bool(wanted.callee_displacement || wanted.callee_stride);
 }
 
-void AssessReadPair(Json& report, const ReadPair& pair, const Source& source, const ReadTargets& targets) {
+void AssessReadPair(Json& report, const ReadPair& pair, const Source& source, const ReadTargets& targets,
+                    const subobjects::Forest& forest = {}) {
   const auto& arguments = source.address_arguments;
   const auto& steps = source.address_steps;
   const auto& layouts = source.parameter_layouts;
@@ -1189,6 +1289,7 @@ void AssessReadPair(Json& report, const ReadPair& pair, const Source& source, co
     const auto& wanted = pair.calls[i];
     const auto& target = targets[i];
     ReadPairExpression use(wanted);
+    use.instance.type = subobjects::InstanceType(forest, wanted);
     const auto* callee = target ? target->callee : nullptr;
     if (callee && (callee->load_result || (callee->stateful.result_bits &&
                                            !(callee->stateful_references & (1u << wanted.slot))))) {
@@ -1203,6 +1304,7 @@ void AssessReadPair(Json& report, const ReadPair& pair, const Source& source, co
     expressions.push_back({{"target", wanted.target}, {"argument", use.argument}, {"member", use.member},
                            {"element", use.element}, {"verified", verified}, {"failure", use.failure},
                            {"local_array", use.local_array}, {"named_member", use.named_member},
+                           {"instance", use.instance.Report()},
                            {"callee_layout_match", evidence.at("callee_layout_match")},
                            {"base_reload", use.loaded_base}, {"index_reload", use.loaded_index},
                            {"consumes_reload", use.consumes_reload}});
@@ -1335,6 +1437,23 @@ void CheckReadExpressions() {
   reload(save + previous + "s.store_le<64>(stack_16_address,s.x0,true,false);" +
          load_base + load_index + end, false, true);
   reload(save + previous + load_base + "s.x2=s.load_le<64>(stack_20_address,false,true);" + end, true, false);
+  const string instance = "const abcd::native::GuestSubobject<8> child12{element11_address};"
+      "s.x0=child12.address;return effect_3(s,child12.address);}";
+  auto reloaded = [&](const string& setup, const string& pointer, const string& index, bool expected) {
+    const string body = setup + "const u64 element11_address=abcd::native::AddressArray<16>{" +
+                        pointer + "}[u64(" + index + ")];" + instance;
+    string_view text = body;
+    std::vector<string_view> tokens;
+    while (!text.empty()) tokens.push_back(NextToken(text));
+    ReadPairExpression use(wanted);
+    use.instance.type = "abcd::native::GuestSubobject<8>";
+    use.Inspect(tokens, "effect_3", false, slots);
+    cli_fixture::Require((use.Matched() && use.consumes_reload) == expected, "wrong instance reload: " + body);
+  };
+  reloaded(loads, "stack_16_value9", "stack_20_value10", true);
+  reloaded(loads, "address0", "stack_20_value10", false);
+  reloaded(loads, "stack_16_value9", "index2", false);
+  reloaded(save + load_base + load_index + previous, "stack_16_value9", "stack_20_value10", false);
 }
 
 void CheckReadPairScoring() {
@@ -1510,8 +1629,9 @@ void AssessAddressSteps(Json& report, const Example& example, const Source& sour
   AddressExpression expression;
   const auto* local = example.Combined() ? &example.accesses.at(0) : nullptr;
   std::vector<AddressExpression::Tokens> statements;
-  const auto view = local ? subobjects::ExpectedView(example, subobjects::Expected(example), local->base)
-                          : ChildView{};
+  const auto forest = local ? subobjects::Expected(example) : subobjects::Forest{};
+  const auto view = local ? subobjects::ExpectedView(example, forest, local->base) : ChildView{};
+  expression.instance.type = subobjects::InstanceType(forest, *wanted);
   expression.Inspect(tokens, *wanted, helper, local, false, local ? &statements : nullptr, &view);
   if (local) AssessCombinedField(report, *local, source, expression);
   if (local && local->bits == 64 && wanted->displacement) {
@@ -1560,6 +1680,7 @@ void AssessAddressSteps(Json& report, const Example& example, const Source& sour
       {"element", expression.element}, {"member", expression.member}, {"arguments", expression.argument},
       {"members", expression.members}, {"elements", expression.elements},
       {"child_address", expression.child_address}, {"member_from_reload", expression.member_from_reload},
+      {"instance", expression.instance.Report()},
       {"reloads_valid", expression.reloads_valid}, {"consumed", consumed}};
 }
 
@@ -1608,6 +1729,10 @@ Json Lexical(string_view text, bool helper, std::vector<string_view>* read_calls
     if (token == "{") {
       if (depth && (numbered(previous, "array") || numbered(previous, "record")))
         ++(adapter ? wrapper : body).views;
+      // A child declaration replaces an existing scalar local, even
+      // though the guest address is initialized with braces.
+      if (depth && older == ">" && numbered(previous, "child"))
+        ++(adapter ? wrapper : body).declarations;
       if (!record_depth && previous == "struct") record_depth = depth + 1;
       ++depth;
     } else if (token == "}") {
@@ -1983,6 +2108,94 @@ void CheckSubobjectScoring() {
   Require(subobjects::Expected(example).empty(), "overflowing field end credited");
 }
 
+void CheckInstanceScoring() {
+  using cli_fixture::Require;
+  Example example{"pair", "multiple_calls", "", {Type::kPointer, Type::kU32}, Type::kU64};
+  const AddressMembers outer{{0, 64, true, false}, {16, 64, true, false}};
+  const AddressMembers inner{{0, 32, true, false}, {8, 64, true, false}};
+  example.read_pair = ReadPair{{
+      ReadArgument{0, 0, 8, 32, outer, 0, 0, "outer"},
+      ReadArgument{0, 0, 16, 32, inner, 0, 0, "inner"}},
+      {{8, 64, true, false}, {16, 32, true, false}, {24, 64, true, false}}};
+  const auto forest = subobjects::Expected(example);
+  const string array = "#include \"abcd/native/address_array.h\"\n";
+  const string header = "#include \"abcd/native/guest_subobject.h\"\n";
+  const string entry = "u64 f(RegisterState& s,const u64 address0,const u32 index1){"
+      "const abcd::native::AddressArray<32> array0{address0};"
+      "const u64 element2_address=array0[index1];";
+  const string first = "const abcd::native::GuestSubobject<8> child3{element2_address};"
+      "s.x0=child3.address;const u64 value4=read_7(s,child3.address);";
+  const string second = "const abcd::native::GuestSubobject<8,8> child5{element2_address};";
+  const string mirror = "s.x0=child5.address;";
+  const string call = "return effect_6(s,child5.address);}";
+  const string before = array + header + entry + first;
+  const string valid = before + second + mirror + call;
+  const auto lexical = Lexical(valid, false).at("body");
+  Require(lexical.at("address_views") == 1 && lexical.at("local_declarations") == 4 &&
+          lexical.at("field_references") == 0, "address instances changed scalar local counts");
+
+  Source source{};
+  source.subobject_instances = {{8, 0, false}, {16, 1, false}};
+  // MOV W8,W1; ADD X20,X0,X8,LSL #5; ADD X0,X20,#8; BL; ADD X0,X20,#16; BL.
+  Json words = {0x2a0103e8u, 0x8b081414u, 0x91002280u, 0x94000010u, 0x91004280u, 0x94000020u};
+  auto check = [&](const string& body, const char* key, Score score) {
+    Json row{{"optimization", "-O2"}, {"linked_words", words}};
+    string_view text = body;
+    std::vector<string_view> tokens;
+    while (!text.empty()) tokens.push_back(NextToken(text));
+    for (std::size_t i = 0; i < 2; ++i) {
+      row["expected_subobjects"].push_back({{"flag_match", true}, {"rendered", false}});
+      row["expected_argument_layouts"].push_back({{"matched", true}, {"site", i ? 20 : 12}});
+      const auto& arg = example.read_pair->calls[i];
+      ReadPairExpression use(arg);
+      use.instance.type = subobjects::InstanceType(forest, arg);
+      use.Inspect(tokens, i ? "effect_6" : "read_7", false);
+      row["assessment"]["read_arguments"].push_back({{"verified", use.Matched()},
+          {"consumes_reload", use.consumes_reload}, {"instance", use.instance.Report()}});
+    }
+    const auto declarations = InspectGuestFields(row, example, body, forest);
+    ScoreInstances(row, example, &source, forest, declarations.syntax);
+    Require(row.at("metrics").at(key) == score.Report(), string(key) + ": " + row.dump());
+  };
+  for (const auto* key : {"instance_sites", "subobject_instances", "published_subobject_instances",
+                          "instance_declarations", "published_instance_declarations", "instance_origins",
+                          "instance_mirrors", "instance_calls"})
+    check(valid, key, {2, 2});
+  check(valid, "instance_headers", {1, 1});
+  check(valid, "instance_memory_order", {1, 1});
+  check(array + entry + first + second + mirror + call, "instance_headers", {0, 1});
+  check(header + array + entry + first + second + mirror + call, "instance_headers", {0, 1});
+  check(header + valid, "published_instance_headers", {0, 2});
+  check(before + "s.x8=s.load_le<64>(s.sp,true,false);" + second + mirror + call,
+        "instance_memory_order", {0, 1});
+  check(array + header + entry + second + first + mirror + call, "instance_memory_order", {0, 1});
+  check(before + "const abcd::native::GuestSubobject<16> child5{element2_address};" + mirror + call,
+        "instance_calls", {1, 2});
+  check(before + "const abcd::native::GuestSubobject<8,8> child5{address0};" + mirror + call,
+        "instance_origins", {1, 2});
+  check(before + "{" + second + "}" + mirror + call, "instance_calls", {1, 2});
+  check(before + second + second + mirror + call, "instance_calls", {0, 2});
+  check(before + second + call, "instance_calls", {1, 2});
+  check(before + second + "s.x8=s.load_le<64>(s.sp,true,false);" + mirror + call, "instance_calls", {1, 2});
+  check(before + second + mirror + "s.x0=address0;" + call, "instance_calls", {1, 2});
+  check(before + second + mirror + "return effect_6(s,s.x0);}", "instance_calls", {1, 2});
+  check(before + second + mirror + "return effect_6(s,child3.address);}", "instance_calls", {1, 2});
+  check(before + second + mirror + "return effect_6(s,child5);}", "instance_calls", {1, 2});
+  source.subobject_instances.back().view = 0;
+  check(valid, "subobject_instances", {1, 2});
+  source.subobject_instances.back() = {16, 1, true};
+  check(valid, "subobject_instances", {1, 2});
+  source.subobject_instances.back() = {12, 1, false};
+  check(valid, "subobject_instances", {1, 2});
+  source.subobject_instances.back() = {16, 1, false};
+  std::ranges::reverse(source.subobject_instances);
+  check(valid, "published_subobject_instances", {0, 2});
+  words[4] = 0x11004280u;  // ADD W0,W20,#16 truncates the address.
+  check(valid, "instance_sites", {1, 2});
+  words[4] = 0x91002280u;
+  check(valid, "instance_sites", {1, 2});
+}
+
 void CheckCombinedScoring() {
   Example caller{"caller", "combined_layout", "", {Type::kPointer, Type::kU32}, Type::kU64,
                  1, {{0, 64, 0, 32}}, true};
@@ -2177,6 +2390,21 @@ void CheckCombinedScoring() {
   origin(source.text, false, true);
   origin(child + "const u64 member_8_address5=address0+8ull;" + reload + use, false, false);
 
+  const string flat = "u64 f(RegisterState& s, const u64 address0){"
+      "const struct {abcd::native::GuestField<64> field_0;} record0{{address0}};" + load;
+  const string instance = "const abcd::native::GuestSubobject<8> child6{stack_8_value4};";
+  const string consume = "s.x0=child6.address;return read_7(s,child6.address);}";
+  origin(flat + reload + instance + consume, false, true);
+  check("member_arguments", true);
+  source.text = flat + reload + "const abcd::native::GuestSubobject<8> child6{address0};" + consume;
+  check("member_arguments", false);
+  source.text = flat + instance + reload + consume;
+  check("member_arguments", false);
+  source.text = flat + reload + instance + "s.x0=child6.address;return read_7(s,s.x0);}";
+  check("member_arguments", false);
+  source.text = flat + reload + instance + "return read_7(s,child6.address);}";
+  check("member_arguments", false);
+
   caller.inputs.push_back(Type::kU32);
   caller.accesses.front().stride = caller.read_argument->stride = 32;
   caller.read_argument->callee_displacement = 8;
@@ -2197,6 +2425,12 @@ void CheckCombinedScoring() {
       "const u64 member_8_address5=element5_address+8ull;" + use;
   origin(from_stack, false, true);
   check("element_arguments", true);
+  const string computed = index_reload + reload + load +
+      "const u64 element5_address=abcd::native::AddressArray<32>{stack_8_value4}[u64(stack_28_value3)];";
+  origin(computed + "const abcd::native::GuestSubobject<8> child6{element5_address};" + consume, false, true);
+  check("element_arguments", true);
+  source.text = computed + "const abcd::native::GuestSubobject<8> child6{element0_address};" + consume;
+  check("element_arguments", false);
 }
 
 void CheckJoinScoring() {
@@ -2625,6 +2859,7 @@ void AssessGuestFields(Json& row, const Example& example, const Source* source) 
   const auto text = source ? string_view(source->text) : string_view{};
   const auto declarations = InspectGuestFields(row, example, text, forest);
   ScoreSubobjects(row, example, source, forest, declarations);
+  ScoreInstances(row, example, source, forest, declarations.syntax);
 }
 
 Json Assess(const Example& example, const abcd::artifact::Source& recovered,
@@ -2642,7 +2877,7 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
   const auto projection = example.projection.value_or(ElementProjection{});
   AssessElementLayouts(report, example.read_pair ? &*example.read_pair : nullptr, recovered,
                        example.element_forward ? &*example.element_forward : nullptr, projection.anchor);
-  if (example.read_pair) AssessReadPair(report, *example.read_pair, recovered, targets);
+  if (example.read_pair) AssessReadPair(report, *example.read_pair, recovered, targets, subobjects::Expected(example));
   else AssessAddressSteps(report, example, recovered, target, joined_slot);
   if (example.Joined()) AssessJoin(report, example, recovered);
   AssessStatefulCalls(report, example, recovered, target);
@@ -2681,6 +2916,7 @@ void CheckScoring() {
   CheckAddressStepScoring();
   CheckGuestFieldScoring();
   CheckSubobjectScoring();
+  CheckInstanceScoring();
   CheckCombinedScoring();
   CheckJoinScoring();
   CheckStatefulCallScoring();
