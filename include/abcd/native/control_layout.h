@@ -105,6 +105,9 @@ struct ScalarPlan {
   std::uint32_t output_names = 0;
   std::span<const LocalArgument> OutputsAt(std::size_t site) const;
   std::vector<ScalarBinding> bindings;
+  bool Elided(std::size_t site, const Operation& op) const {
+    return op.op == Op::kNop || (!bindings.empty() && bindings[site].dead);
+  }
   artifact::ScalarInterface interface_facts{};
   // A helper with extra writes cannot replace a call via interface_facts.
   artifact::ScalarInterface computation{};
@@ -133,6 +136,8 @@ struct ScalarPlan {
     // The join owns a local only when a continuation consumes it. Both
     // explicit definitions and entry-connected values use this same view.
     std::uint32_t phi = 0;
+    // The physical join can precede the first live use.
+    std::uint32_t phi_use = 0;
     std::uint8_t phi_bits = 0, entry_bits = 0;
     bool left = false, right = false;
     // A branch-private definition must remain under its original guard.

@@ -454,6 +454,27 @@ int main(int argc, char** argv) try {
       // The intervening X0 write dies before the private X2 sum is consumed.
       {Kind::Private, prepare, "add x2,x0,x1\nadd x0,x1,x1\nsub x0,x2,x1\nadd x2,x1,#1",
        44, 4, 5, "input0 + input1 - input1;"},
+      // A physical join may begin with an elided site. Both uses still read the Phi.
+      {Kind::Expression, prepare, "cbz x1,1f\nadd x0,x0,x1\nnop\n1: nop\nmul x0,x0,x0\nnop",
+       2304, 4, 0, "const u64 value2 = (input1 == 0) ? input0 : input0 + input1;\n"
+                   "  return value2 * value2;"},
+      {Kind::Expression, prepare,
+       "cbnz x1,1f\nadd w0,w0,#5\nnop\nb 2f\n1: nop\nsub x0,x0,x1\nnop\n2: nop\nmul x0,x0,x1",
+       0xffffffffffffffe8ull, 4, 0,
+       "const u64 value6 = (input1 != 0) ? input0 - input1 : u32(input0) + 5u;\n"
+       "  return value6 * input1;", -5},
+      // A NOP can separate the sum from its use inside an arm or after the join.
+      {Kind::Expression, prepare,
+       "cbz x1,1f\nadd x0,x0,x1\nnop\nmul x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2:", 192, 4, 0,
+       "return (input1 == 0) ? input0 - input1 : (input0 + input1) * input1;"},
+      {Kind::Expression, prepare,
+       "cbz x1,1f\n" + arms + "\nadd x0,x0,x1\nnop\nmul x0,x0,x1", 208, 4, 0,
+       "const u64 value2 = (input1 == 0) ? input0 - input1 : input0 + input1;\n"
+       "  return (value2 + input1) * input1;"},
+      {Kind::Expression, prepare,
+       "cbnz x1,1f\n" + arms + "\nadd x0,x0,x1\nnop\nsub x0,x1,x0", 0xffffffffffffffd8, 4, 0,
+       "const u64 value2 = (input1 != 0) ? input0 - input1 : input0 + input1;\n"
+       "  return input1 - (value2 + input1);"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);
