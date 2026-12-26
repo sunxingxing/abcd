@@ -81,7 +81,8 @@ void Arithmetic(unsigned sf) {
       // Rd=31 names the stack only on non-flag-setting forms. A WSP
       // write cannot preserve the full frame address.
       for (auto code : {0x1100041fu, 0x110007ffu, 0x0b21601fu, 0x0b2163ffu})
-        if (sf) Verify(prefix | code, kStack, {}, (prefix | code) ^ sf);
+        Verify(prefix | code, kStack, {},
+               (code & 0x10000000u) ? 0 : (prefix | code | (5u << 10)));
     }
     for (auto code : {0x0a010400u, 0x0a210400u})
       Verify(prefix | code, logical, {}, (prefix & 0x7fffffffu) | code | 0x8000);

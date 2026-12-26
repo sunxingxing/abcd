@@ -995,17 +995,20 @@ class Coverage(unittest.TestCase):
             matrix.check_regression(report(checks),report(checks[:1]))
 
     def test_integer_effects_preserve_control_and_stack_variants(self):
-        branch, add = "BC_only_condbranch", "ADD_64_addsub_imm"
+        branch, add, narrow = "BC_only_condbranch", "ADD_64_addsub_imm", "ADD_32_addsub_imm"
         def fixture(feature,disabled):
             return dict(group="general",features=feature,
                         probes=[dict(oracle="qemu",executions=1,disabled=disabled)])
         rows = {branch:fixture("FEAT_HBC","requires_hbc"),add:fixture("unspecified",None)}
+        rows[narrow] = fixture("unspecified", None)
         lookup = matrix.encoding_index({branch:(0xff000010,0x54000010,()),
+                                        narrow:(0xff800000,0x11000000,()),
                                         add:(0xff800000,0x91000000,())})
         lines = [f"{0x54000010 | cond} requires_hbc 0" for cond in (0,14,15)]
-        lines += [f"{0x91000000 | regs} - 0" for regs in (0,31,1023)]
+        for base in (0x11000000, 0x91000000):
+            lines += [f"{base | regs} - 0" for regs in (0,31,1023)]
         def validate(cases):
-            evidence = {branch:{},add:{}}
+            evidence = {key: {} for key in rows}
             matrix.check_integer_effects(rows,evidence,lookup,cases)
             return evidence
         evidence = validate(lines)

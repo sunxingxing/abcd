@@ -21,7 +21,7 @@ struct AddressProjection {
       const Operation& op, const RegisterRoles& roles,
       const ir::MemoryEffect& effect, Offset base,
       std::optional<std::uint64_t> index) {
-    if (op.memory.mode == AddressMode::kLiteral ||
+    if (op.TruncatesStack() || op.memory.mode == AddressMode::kLiteral ||
         op.memory.mode == AddressMode::kRuntimeScaled || op.memory.Authenticated())
       return {};
     AddressProjection result;

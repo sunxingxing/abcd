@@ -1014,7 +1014,7 @@ class RegisterValues {
             AddressValue(op, ReadValue(block, stack_pointer), block);
         return;
       }
-      if (op.destination_stack) {
+      if (op.destination_stack || op.TruncatesStack()) {
         Slot(block, stack_pointer) = unknown;
         return;
       }

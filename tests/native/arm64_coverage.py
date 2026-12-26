@@ -633,7 +633,8 @@ def check_integer_effects(rows, evidence, lookup, lines):
         variant = "ordinary"
         if name.endswith("_condbranch") and (word & 15) >= 14:
             variant = "al" if word & 1 == 0 else "nv"
-        if name.startswith(("ADD_64_addsub_", "SUB_64_addsub_")) and word & 31 == 31:
+        if (name.startswith(("ADD_", "SUB_")) and name.endswith(("addsub_imm", "addsub_ext"))
+                and word & 31 == 31):
             variant = "adjust_sp" if (word >> 5) & 31 == 31 else "set_sp"
         require(variant not in variants[name], ("duplicate integer variant",name,variant))
         variants[name].add(variant)
@@ -645,7 +646,7 @@ def check_integer_effects(rows, evidence, lookup, lines):
         required = {"ordinary"}
         if name.endswith("_condbranch"):
             required.update(("al","nv"))
-        if name.startswith(("ADD_64_", "SUB_64_")) and name.endswith(("addsub_imm","addsub_ext")):
+        if name.startswith(("ADD_", "SUB_")) and name.endswith(("addsub_imm", "addsub_ext")):
             required.update(("adjust_sp","set_sp"))
         require(seen==required, ("integer variants",name,seen))
 

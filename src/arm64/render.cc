@@ -2215,7 +2215,8 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto address = o.StackRegisterOffset()
                                ? IndexedAddress(o, base)
                                : Adjusted(base, o.displacement);
-      emit("  " + dest + " = " + address + ";\n");
+      emit("  " + dest + " = " +
+           (o.TruncatesStack() ? "u32(" + address + ")" : address) + ";\n");
       continue;
     }
     if (o.op == Op::kNop ||
