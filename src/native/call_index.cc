@@ -434,7 +434,7 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
   for (const auto site : flow.calls) {
     const auto& point = flow.graph[site];
     if (point.operation->op != Op::kCall ||
-        summaries_[point.target].load(std::memory_order_relaxed).status !=
+        summaries_[point.target].load(std::memory_order_relaxed).Status() !=
             Summary::kPrivate)
       continue;
     const auto* route = routes.Find(site * 4);
@@ -572,15 +572,15 @@ Result CallIndex::Recover(std::size_t index) const {
       const auto id = frame.flow.graph[site].target;
       // Never wait for an in-progress dependency in another reader.
       const auto summary = summaries_[id].load(std::memory_order_relaxed);
-      if (summary.status == Summary::kPrivateNoAbrupt) {
+      if (summary.Status() == Summary::kPrivateNoAbrupt) {
         summary.Attach(frame.effects, site);
         continue;
       }
-      if (summary.status == Summary::kPrivate) {
+      if (summary.Status() == Summary::kPrivate) {
         frame.effects.no_abrupt = false;
         continue;
       }
-      if (summary.status == Summary::kUnproven) return {Step::kReject};
+      if (summary.Status() == Summary::kUnproven) return {Step::kReject};
       if (const auto it = active.find(id); it != active.end()) {
         frame.self_edge |= current == it->second;
         return {Step::kActive, it->second};
@@ -628,7 +628,7 @@ Result CallIndex::Recover(std::size_t index) const {
         if (route && (!route->target || no_abrupt)) continue;
         // A may-fault caller can still have a non-throwing callee.
         if (route && !active.contains(point.target) &&
-            summaries_[point.target].load(std::memory_order_relaxed).status ==
+            summaries_[point.target].load(std::memory_order_relaxed).Status() ==
                 Summary::kPrivateNoAbrupt)
           continue;
         if (route && member.effects.FrameVerified(site) &&

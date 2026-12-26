@@ -1229,6 +1229,22 @@ void TestScalarBindings() {
   }
 }
 
+void TestPackedInputs() {
+  using Codec = native::detail::PackedInputs;
+  static_assert(Codec::combinations == 1679616);
+  constexpr unsigned widths[] = {0, 64, 32, 16, 8, 1};
+  for (unsigned code = 0; code < Codec::combinations; ++code) {
+    const auto scalar = Codec::Decode(code);
+    CHECK(Codec::Encode(scalar) == code);
+    CHECK(!(scalar.wide_inputs & ~scalar.inputs));
+    unsigned digits = code;
+    for (unsigned slot = 0; slot < 8; ++slot, digits /= 6) {
+      const auto width = scalar.inputs & (1u << slot) ? scalar.RequiredWidth(slot) : 0;
+      CHECK(width == widths[digits % 6]);
+    }
+  }
+}
+
 void TestScalarComputation() {
   std::array<native::Point, 5> graph{};
   auto& first = graph[0].operation.emplace(Op::kAdd, 32, 9, 0, 7);
@@ -2345,6 +2361,13 @@ void TestJoinedScalarComputation() {
   constexpr unsigned x9 = 1u << 9;
   demand(4, 0, 1, x9);  // Bit zero of X0 << 32 is independent of X0.
   shift.shift = native::Shift::kRight;
+  for (unsigned bits : {1u, 8u, 16u, 32u}) {
+    shift.distance = bits - 1;
+    const auto projection = analyze(masked);
+    CHECK(projection.computation.inputs == 5);
+    CHECK(projection.computation.RequiredWidth(0) == bits);
+    CHECK(projection.computation.RequiredWidth(2) == 32);
+  }
   shift.distance = 31;
   demand(5, 0, 0, x9);  // Bit 31 still fits in W0.
   mask.value = 2;
@@ -2627,6 +2650,8 @@ void TestScalarTailContract() {
   select.value = 1;
   tails = {{2, contract()}};
   mixed(4, 0, 2);
+  shift.distance = 7;
+  CHECK(project().computation.RequiredWidth(2) == 8);
   shift.distance = 32;
   mixed(4, 4, 2);
 }
@@ -5127,6 +5152,48 @@ void TestCallIndex() {
       }
     }
   }
+  // A second published result must preserve the leaf's precise input demand
+  // through both the cached summary and a concurrent cold recovery.
+  auto masked_chain = [&](Bytes wrapper_code, Bytes leaf_code, unsigned output,
+                          unsigned leaf_input, unsigned leaf_width, unsigned input,
+                          unsigned width, const char* invocation) {
+    auto signature = [&](const Source& source, unsigned slot, unsigned required) {
+      const auto& facts = source.computation;
+      CHECK(!source.scalar.result_bits && source.extra_outputs == (1u << output));
+      CHECK(facts.result_register == 0 && facts.result_bits == 64);
+      CHECK(facts.inputs == (1u << slot) && facts.RequiredWidth(slot) == required);
+      CHECK(facts.wide_inputs == (required == 64 ? 1u << slot : 0u));
+    };
+    for (bool warm : {false, true}) {
+      Function chain[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
+          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, wrapper_code, {}},
+          {VirtualAddress{32}, Evidence::kDefinedFunction, {}, leaf_code, {}}};
+      const native::CallIndex index(chain, native::AddressModel::kFixed, target, solve);
+      auto recover = [&](unsigned slot) { return std::get<Source>(index.Recover(slot)); };
+      if (warm) signature(recover(2), leaf_input, leaf_width);
+      auto caller = [&] { return recover(0).text; };
+      auto reader = std::async(std::launch::async, caller);
+      const auto first = caller();
+      CHECK(first == reader.get() && first == caller());
+      CHECK(first.find(invocation) != std::string::npos);
+      signature(recover(2), leaf_input, leaf_width);
+      signature(recover(1), input, width);
+    }
+  };
+  // AND X0,X0,#1; ADD X1,X0,#1; RET. LSR uses UBFM with N=1 and imms=63.
+  constexpr std::uint8_t low_bit[] = {
+      0, 0, 0x40, 0x92, 1, 4, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
+  constexpr std::uint8_t bit31[] = {0x40, 0xfc, 0x5f, 0xd3, 3, 0, 0, 0x14};
+  constexpr std::uint8_t bit32[] = {0x40, 0xfc, 0x60, 0xd3, 3, 0, 0, 0x14};
+  masked_chain(bit31, low_bit, 1, 0, 1, 2, 32, "s.x0 = compute_1(u32(s.x2), s.x1);");
+  masked_chain(bit32, low_bit, 1, 0, 1, 2, 64, "s.x0 = compute_1(s.x2, s.x1);");
+
+  // AND X0,X7,#255; ADD X17,X0,#1; RET. Forward the highest packed slot.
+  constexpr std::uint8_t low_byte[] = {
+      0xe0, 0x1c, 0x40, 0x92, 0x11, 4, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
+  masked_chain(tail, low_byte, 17, 7, 8, 7, 8, "s.x0 = compute_1(u32(s.x7), s.x17);");
+
   // Sparse input, high output bits and reverse definition order.
   // ADD X17,X7,#1; ADD W9,W17,#2; ADD X0,X17,X9; RET.
   constexpr std::uint8_t sparse_outputs[] = {
@@ -5717,6 +5784,7 @@ int main(int argc, char** argv) {
   TestRegisterExitEdges();
   TestSelectInputs();
   TestScalarBindings();
+  TestPackedInputs();
   TestScalarComputation();
   TestScalarRuns();
   TestScalarInterface();

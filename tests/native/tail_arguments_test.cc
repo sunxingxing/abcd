@@ -103,7 +103,7 @@ string Function(const string& name, const string& body) {
 
 enum class Kind {
   Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join, NarrowPhi, WidePhi, EntryZero,
-  MutableZero, NarrowWrapper, WideWrapper
+  MutableZero, NarrowWrapper, WideWrapper, NarrowMultiWrapper, WideMultiWrapper
 };
 struct Case {
   Kind kind;
@@ -116,9 +116,11 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
              const string& state) {
   const auto caller = Function("outer", "str x30,[sp,#-16]!\nldr x30,[sp],#16\n" +
                                            test.caller + "\nb worker");
-  const bool wrapper = test.kind == Kind::NarrowWrapper || test.kind == Kind::WideWrapper;
+  const bool multi = test.kind == Kind::NarrowMultiWrapper || test.kind == Kind::WideMultiWrapper;
+  const bool wrapper = multi || test.kind == Kind::NarrowWrapper || test.kind == Kind::WideWrapper;
   const auto worker = Function("worker", test.worker + (wrapper ? "\nb leaf" : "\nret"));
-  const auto leaf = wrapper ? Function("leaf", "and x0,x0,#1\nret") : string{};
+  const auto leaf_body = multi ? "and x0,x0,#1\nadd x1,x0,#1\nret" : "and x0,x0,#1\nret";
+  const auto leaf = wrapper ? Function("leaf", leaf_body) : string{};
   std::ofstream("guest.S") << start << (reverse ? leaf + worker + caller : caller + worker + leaf);
   Run({"ccache", "aarch64-linux-gnu-gcc", "-c", "guest.S", "-o", "guest.o"});
   Run({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", "guest", "guest.o"});
@@ -157,17 +159,24 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     const auto leaf_index = reverse ? 0 : 2;
     const auto& last = entries.at(leaf_index);
     Require(last.at("symbol") == "leaf", "unexpected leaf order");
-    const bool narrow = test.kind == Kind::NarrowWrapper;
+    const bool narrow = test.kind == Kind::NarrowWrapper || test.kind == Kind::NarrowMultiWrapper;
+    const string prefix = multi ? "compute_" : "scalar_";
+    const string output = multi ? ", u64& output1" : "";
     const string width = narrow ? "u32" : "u64";
     const string argument = narrow ? "u32(value3)" : "value3";
-    before("const u64 value3 = s.x0 | ", "s.x0 = scalar_" + id + "(" + argument + ");");
+    const string args = argument + (multi ? ", s.x1" : "");
+    before("const u64 value3 = s.x0 | ", "s.x0 = " + prefix + id + "(" + args + ");");
     const auto body = Read(fs::path("out") / target.at("source").get<string>());
-    const string signature = "u64 scalar_" + id + "(" + width + " input0) {";
-    const string helper = "scalar_" + std::to_string(leaf_index);
-    Require(body.find(signature) != string::npos &&
-                body.find("return " + helper + "(") != string::npos, body);
+    const string signature = "u64 " + prefix + id + "(" + width + " input0" + output + ") {";
+    const string helper = prefix + std::to_string(leaf_index);
+    const auto forward = body.find("return " + helper + "(");
+    Require(body.find(signature) != string::npos && forward != string::npos, body);
+    if (multi) {
+      Require(source.find("s.x1 = ") == string::npos, source);
+      Require(body.find(", output1);", forward) < body.find(';', forward), body);
+    }
     const auto mask = Read(fs::path("out") / last.at("source").get<string>());
-    Require(mask.find("u64 " + helper + "(u32 input0) {") != string::npos, mask);
+    Require(mask.find("u64 " + helper + "(u32 input0" + output + ") {") != string::npos, mask);
   } else if (test.kind == Kind::Narrow) {
     before("const u64 value3 = s.x0 - 43ull;", "s.x0 = scalar_");
     check("s.x0 = scalar_" + id + "(u32(value3));");
@@ -289,6 +298,11 @@ int main(int argc, char** argv) try {
       {Kind::NarrowWrapper, "orr x0,x0,#0x180000000", "lsr x0,x0,#31", 1, 1},
       {Kind::WideWrapper, "orr x0,x0,#0x100000000", "lsr x0,x0,#32", 1, 1},
       {Kind::WideWrapper, "orr x0,x0,#0x200000000", "lsr x0,x0,#32", 0, 1},
+      // The second output depends only on the masked result, so the same widths apply.
+      {Kind::NarrowMultiWrapper, "orr x0,x0,#0x100000000", "lsr x0,x0,#31", 0, 1},
+      {Kind::NarrowMultiWrapper, "orr x0,x0,#0x180000000", "lsr x0,x0,#31", 1, 2},
+      {Kind::WideMultiWrapper, "orr x0,x0,#0x100000000", "lsr x0,x0,#32", 1, 2},
+      {Kind::WideMultiWrapper, "orr x0,x0,#0x200000000", "lsr x0,x0,#32", 0, 1},
   };
   const auto state = Read(argv[3]);
   const auto base = fs::current_path();
