@@ -2554,12 +2554,6 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         // definitions must be committed even if the ABI permits clobbering.
         plan[i].publish = !plan[i].local;
         plan[i].local = true;
-        for (unsigned j = 0; j < inputs.count; ++j) {
-          const auto reg = inputs.inputs[j];
-          if (reg == roles.zero || current[reg]) continue;
-          if (ScalarTransfer::RequiredBits(op, j, UINT64_MAX) > UINT32_MAX)
-            result.computation.wide_inputs |= std::uint32_t{1} << reg;
-        }
       }
       BindInputs(plan[i], inputs, [&](unsigned reg) { return current[reg]; });
       current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
@@ -2581,7 +2575,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     }
   };
   bool pure = true, identity_result = false;
-  std::uint64_t demand = UINT64_MAX;
+  // A set read bit owns the demand for the current register version.
+  // Final definitions are observable in full, private ones only through
+  // their consumers. Reuse the same backward walk for both projections.
+  std::array<std::uint64_t, 32> needs;
   ShiftCounts counts;
   for (auto i = graph.size() - 1; i-- > 0;) {
     if (!graph[i].operation || graph[i].leader) return {};
@@ -2620,9 +2617,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     if (inputs->reads_flags || op.dst != convention.result) pure = false;
     has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
     if (!result_op) result_op = &op;
-    const auto output = demand;
+    const auto output = register_only && (overwritten & bit) ? needs[op.dst] : UINT64_MAX;
     bool external = false;
-    demand = 0;
     overwritten |= bit;
     read &= ~bit;
     demanded &= ~bit;
@@ -2631,28 +2627,39 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       const auto reg = inputs->inputs[j];
       if (reg == roles.zero) continue;
       const auto source = std::uint32_t{1} << reg;
+      if (!(read & source)) needs[reg] = 0;
       read |= source;
-      if (!pure) continue;
+      if (!register_only) continue;
       const auto required = ScalarTransfer::RequiredBits(op, j, output);
+      needs[reg] |= required;
+      if (required > UINT32_MAX) wide |= source;
+      if (!pure) continue;
       if (reg == convention.result) {
-        demand |= required;
         if (required) demanded |= source;
       } else if (required && !counts.Defer(op, j, convention.result, source)) {
         demanded |= source;
         external = true;
       }
-      if (required > UINT32_MAX) wide |= source;
     }
-    if (pure) counts.Resolve(op, output, demand, external, demanded);
+    if (pure) counts.Resolve(op, output, (read & bit) ? needs[op.dst] : 0, external, demanded);
   }
   demanded |= counts.pending;
   const unsigned result_bits = result_op ? result_op->bits : 0;
-  if (register_only && consumed_output && return_width && !pure &&
-      !(read & ~convention.inputs)) {
-    result.extra_outputs = overwritten & ~(std::uint32_t{1} << convention.result);
-    result.computation = {read, 0, convention.result, return_width};
-    if (plan.empty()) plan.resize(graph.size());
-    first_local = 0;
+  if (register_only && consumed_output && return_width && !pure) {
+    // ShiftCounts is specific to the single-result chain. In a computation
+    // every output can independently observe a shift count.
+    std::uint32_t inputs = read;
+    for (auto regs = read; regs; regs &= regs - 1) {
+      const auto reg = std::countr_zero(regs);
+      if (!needs[reg]) inputs &= ~(std::uint32_t{1} << reg);
+    }
+    if (!(inputs & ~convention.inputs)) {
+      result.extra_outputs = overwritten & ~(std::uint32_t{1} << convention.result);
+      result.ignored_inputs = read & ~inputs;
+      result.computation = {inputs, wide, convention.result, return_width};
+      if (plan.empty()) plan.resize(graph.size());
+      first_local = 0;
+    }
   }
   bind_run(pure && result_bits);
   // Preserve explicit pass-through evidence without inferring a return
