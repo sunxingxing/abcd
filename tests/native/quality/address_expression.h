@@ -9,6 +9,13 @@
 #include <string_view>
 
 namespace quality {
+// Expected declaration and qualified paths, derived from the source
+// projection, never from published names or the recovered forest.
+struct ChildView {
+  string declaration;
+  std::map<std::int64_t, string> fields, addresses;
+};
+
 // These callers are straight-line functions with one address argument.
 // Follow immutable copies and real stack reloads in statement order. A
 // helper declaration, a state mirror or a mention in the adapter is not a use.
@@ -17,8 +24,9 @@ struct AddressExpression {
   using Tokens = std::span<const Token>;
 
   string base, index, element, member, argument;
+  string field_path, child_address;
   unsigned elements = 0, members = 0, calls = 0;
-  bool reloads_valid = true, consumed = false;
+  bool reloads_valid = true, member_from_reload = false, consumed = false;
   unsigned array_declarations = 0, record_declarations = 0, field_loads = 0;
   bool local_field = false, field_consumed = false;
 
@@ -38,7 +46,7 @@ struct AddressExpression {
 
   void Inspect(Tokens tokens, const ReadArgument& expected, const string& helper,
                const Access* local = nullptr, bool joined_arm = false,
-               std::vector<Tokens>* outer_statements = nullptr) {
+               std::vector<Tokens>* outer_statements = nullptr, const ChildView* child = nullptr) {
     const auto offset = std::to_string(expected.displacement);
     const auto slot = std::to_string(expected.base);
     base = "address" + slot;
@@ -48,8 +56,14 @@ struct AddressExpression {
     const auto entry_element = "element" + slot + "_address";
     const auto record = "record" + slot;
     const auto field = local ? "field_" + std::to_string(local->displacement) : string{};
+    field_path = record + "." + field;
+    string child_path;
     string array_base, entry_base, entry_index;
-    bool entry_element_valid = false, reloaded_index = false;
+    bool entry_element_valid = false, reloaded_index = false, element_from_reload = false;
+    auto entry_child = [&](const string& rhs) {
+      return !child_path.empty() && rhs == child_path && base == entry_base && !reloaded_index &&
+             (!expected.stride || entry_element_valid);
+    };
     std::map<string, string> saved;
     unsigned depth = 0, scopes = 0;
     std::size_t begin = 0;
@@ -97,8 +111,15 @@ struct AddressExpression {
           local_field = (!local->stride || entry_element_valid) &&
               text == "conststruct{abcd::native::GuestField<" + std::to_string(local->bits) + ">" +
                       field + ";}" + record + "{{" + origin + "}}";
+          if (child && scopes == 1 && text == child->declaration &&
+              child->fields.contains(local->displacement) && child->addresses.contains(expected.displacement) &&
+              (!local->stride || entry_element_valid)) {
+            local_field = true;
+            field_path = child->fields.at(local->displacement);
+            child_path = child->addresses.at(expected.displacement);
+          }
         }
-        const auto load = record + "." + field + ".load_le(s)";
+        const auto load = field_path + ".load_le(s)";
         for (auto pos = text.find(load); pos != string::npos; pos = text.find(load, pos + load.size())) {
           ++field_loads;
           field_consumed = local_field && !calls;
@@ -168,8 +189,10 @@ struct AddressExpression {
           } else {
             ++elements;
             if (indexed || (wide && entry_element_valid && rhs == entry_element &&
-                            base == entry_base && !reloaded_index))
+                            base == entry_base && !reloaded_index)) {
               element = name;
+              element_from_reload = indexed && base.starts_with("stack_") && reloaded_index;
+            }
           }
         } else if (name.starts_with("member_")) {
           if (joined_arm && wide && !member.empty() && rhs == member &&
@@ -187,11 +210,15 @@ struct AddressExpression {
           const auto& origin = expected.stride ? element : base;
           const bool same_field = local && local_field && !local->stride && !expected.stride &&
               local->base == expected.base && local->displacement == expected.displacement &&
-              base == entry_base && rhs == record + "." + field + ".address";
+              base == entry_base && rhs == field_path + ".address";
           if (wide && expected.displacement > 0 && !origin.empty() &&
               Numbered(name, "member_" + offset + "_address") &&
-              (same_field || rhs == origin + "+" + offset + "ull"))
+              (same_field || rhs == origin + "+" + offset + "ull" || entry_child(rhs))) {
             member = name;
+            if (entry_child(rhs)) child_address = rhs;
+            // A later reload must not qualify an earlier calculation.
+            else member_from_reload = expected.stride ? element_from_reload : base.starts_with("stack_");
+          }
         }
       }
       for (std::size_t j = 0; j + 4 < statement.size(); ++j) {
@@ -199,14 +226,25 @@ struct AddressExpression {
             statement[j + 3] != "," || statement.back() != ")") continue;
         if (j && statement[j - 1] != "=" && !(j == 1 && statement.front() == "return")) continue;
         ++calls;
-        const auto& wanted = expected.displacement ? member : expected.stride ? element : base;
         argument = Join(statement.subspan(j + 4, statement.size() - j - 5));
+        if (!members && entry_child(argument)) {
+          // The immutable child itself can be the operand without a copy.
+          member = child_address = argument;
+          ++members;
+          if (expected.stride && !elements) {
+            element = entry_element;
+            ++elements;
+          }
+        }
+        const auto& wanted = expected.displacement ? member : expected.stride ? element : base;
         if (!wanted.empty())
           consumed = expected.callee_stride ? argument == wanted + "," + index ||
                                              argument == wanted + ",u32(" + index + ")"
                                            : argument == wanted;
       }
     }
+    if (!child_address.empty())
+      consumed &= entry_child(child_address) && record_declarations == 1 && field_consumed;
     consumed &= reloads_valid && calls == 1 && members == unsigned(expected.displacement != 0) &&
                 elements == unsigned(expected.stride != 0);
   }

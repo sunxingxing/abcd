@@ -400,6 +400,11 @@ struct CarriedAddress {
   std::uint32_t definition;
   std::uint64_t displacement;
 };
+// Only the immutable definition at this site can consume the view.
+struct SubobjectUse {
+  std::size_t site, view;
+  bool operator==(const SubobjectUse&) const = default;
+};
 struct ControlLayout {
   // Disjoint, in lexical order. Each consumes its predicate exactly once.
   std::vector<LocalSelection> local_selections;
@@ -426,6 +431,10 @@ struct ControlLayout {
   std::vector<artifact::ParameterLayout> parameter_layouts;
   std::vector<artifact::ElementLayout> element_layouts;
   std::vector<artifact::ArgumentLayout> argument_layouts;
+  std::vector<artifact::SubobjectLayout> subobjects;
+  std::vector<SubobjectUse> subobject_uses;
+  // Allocated only for nested declarations. Indices parallel address_fields.
+  std::vector<std::optional<std::size_t>> field_parents;
   std::vector<AddressUpdate> address_updates;
   std::vector<CarriedAddress> carried_addresses;
   // All scalar accesses per entry base agree on a natural element width. Indexed

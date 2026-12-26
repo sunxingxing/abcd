@@ -139,6 +139,17 @@ struct ArgumentLayout {
   std::int64_t first_displacement = 0;
   bool operator==(const ArgumentLayout&) const = default;
 };
+// A named view of a closed call's observed span, not an object bound.
+// Coordinates stay relative to the root parameter even below another
+// view. The parent, when present, precedes this entry in Source.
+struct SubobjectLayout {
+  unsigned base;
+  std::int64_t displacement;
+  std::size_t first_member, member_count;
+  std::optional<std::size_t> parent{};
+  bool rendered = false;
+  bool operator==(const SubobjectLayout&) const = default;
+};
 // Observations inside a subobject, relative to its anchor. No object size,
 // access count, alias or host pointer semantics can be inferred from these.
 struct AddressMember {
@@ -264,6 +275,7 @@ struct Source {
   // Distinct elements never publish a single concrete parameter layout.
   std::vector<ElementLayout> element_layouts{};
   std::vector<ArgumentLayout> argument_layouts{};
+  std::vector<SubobjectLayout> subobjects{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.

@@ -1,0 +1,174 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "subobject_layout.h"
+
+#include <algorithm>
+#include <array>
+#include <tuple>
+
+#include "abcd/ir/memory_range.h"
+
+namespace abcd::native::detail {
+namespace {
+using artifact::SubobjectLayout;
+using ir::MemoryRange;
+
+struct Window {
+  SubobjectLayout view;
+  std::int64_t first_field, end;
+  bool dense;
+  std::optional<std::size_t> site;
+
+  auto Key() const { return std::tuple(view.base, view.displacement, end); }
+};
+
+// All projections have already passed the member, stride and call checks.
+// A second boundary is the actual argument, which can precede the first
+// access. Never absorb another field between that boundary and the access.
+std::optional<Window> Project(const artifact::ParameterLayout& root,
+                              const artifact::AddressArgument& argument,
+                              const artifact::ArgumentLayout& edge) {
+  const auto start = argument.displacement;
+  if (root.displacement || root.index != argument.index || !root.members ||
+      edge.elements || edge.observed_members < 2 || start <= 0) return {};
+  const auto& fields = *root.members;
+  const auto first = edge.first_member;
+  if (first >= fields.size() || edge.member_count > fields.size() - first ||
+      edge.member_count < edge.observed_members || fields[first].displacement < start) return {};
+  if (first) {
+    const auto& previous = fields[first - 1];
+    const auto limit = MemoryRange::Shift(previous.displacement, previous.bits / 8);
+    if (!limit || *limit > start) return {};
+  }
+  const auto& last = fields[first + edge.member_count - 1];
+  const auto end = MemoryRange::Shift(last.displacement, last.bits / 8);
+  if (!end || *end <= start) return {};
+  return Window{{root.base, start, first, edge.member_count}, fields[first].displacement, *end,
+                edge.member_count == edge.observed_members, {}};
+}
+
+// In start order every valid overlap must be contained in the most
+// recent open window. A crossing invalidates its entire connected group,
+// including previously seen siblings, but leaves disjoint groups intact.
+void BuildForest(ControlLayout& layout, std::span<const Window> windows,
+                 std::vector<std::size_t>& accepted) {
+  std::vector<std::size_t> open;
+  auto& views = layout.subobjects;
+  auto& uses = layout.subobject_uses;
+  for (std::size_t i = 0; i < windows.size();) {
+    const auto begin = views.size(), first_use = uses.size();
+    auto end = windows[i].end;
+    const auto base = windows[i].view.base;
+    bool conflict = false;
+    open.clear();
+    do {
+      const auto first = i++;
+      const auto& current = windows[first];
+      end = std::max(end, current.end);
+      while (i < windows.size() && windows[i].Key() == current.Key()) ++i;
+      if (conflict) continue;
+      auto view = current.view;
+      while (!open.empty() && windows[accepted[open.back()]].end <= view.displacement)
+        open.pop_back();
+      if (!open.empty()) {
+        const auto& parent = windows[accepted[open.back()]];
+        if (parent.end < current.end || parent.view.displacement == view.displacement) {
+          conflict = true;
+          continue;
+        }
+        view.parent = open.back();
+      }
+      auto representative = first;
+      for (auto j = first; j < i; ++j) {
+        if (windows[j].dense) representative = j;
+        if (windows[j].site && (!view.parent || views[*view.parent].rendered)) {
+          uses.push_back({*windows[j].site, views.size()});
+          view.rendered = true;
+        }
+      }
+      open.push_back(views.size());
+      accepted.push_back(representative);
+      views.push_back(view);
+    } while (i < windows.size() && windows[i].view.base == base &&
+             windows[i].view.displacement < end);
+    if (conflict) {
+      views.resize(begin);
+      accepted.resize(begin);
+      uses.resize(first_use);
+    }
+  }
+}
+
+// Sweep local fields once. Sparse observations certify just the two
+// endpoints unless a dense projection covers the same span. The nearest
+// dense ancestor still owns a field in a hole of a sparse child.
+void AssignFields(ControlLayout& layout, std::span<const Window> windows,
+                  std::span<const std::size_t> accepted) {
+  struct Active {
+    std::size_t view;
+    std::optional<std::size_t> dense;
+  };
+  std::vector<Active> active;
+  layout.field_parents.resize(layout.address_fields.size());
+  std::size_t next = 0;
+  for (std::size_t f = 0; f < layout.address_fields.size(); ++f) {
+    const auto& field = layout.address_fields[f];
+    while (!active.empty()) {
+      const auto& top = windows[accepted[active.back().view]];
+      if (top.view.base == field.base && field.displacement < top.end) break;
+      active.pop_back();
+    }
+    while (next < accepted.size()) {
+      const auto& view = layout.subobjects[next];
+      if (view.base > field.base ||
+          (view.base == field.base && view.displacement > field.displacement)) break;
+      const auto id = next++;
+      const auto& window = windows[accepted[id]];
+      if (!view.rendered || view.base != field.base || window.end <= field.displacement) continue;
+      std::optional<std::size_t> dense;
+      if (window.dense) dense = id;
+      else if (!active.empty()) dense = active.back().dense;
+      active.push_back({id, dense});
+    }
+    if (active.empty()) continue;
+    const auto& top = active.back();
+    const auto& window = windows[accepted[top.view]];
+    if (window.first_field == field.displacement ||
+        window.end == MemoryRange::Shift(field.displacement, field.bits / 8))
+      layout.field_parents[f] = top.view;
+    else layout.field_parents[f] = top.dense;
+  }
+}
+}  // namespace
+
+void PlanSubobjects(ControlLayout& layout, std::span<const artifact::AddressArgument> arguments,
+                    std::span<const ArgumentDefinition> definitions) {
+  std::array<const artifact::ParameterLayout*, 8> roots{};
+  for (const auto& root : layout.parameter_layouts)
+    if (root.through_call && root.base < roots.size()) roots[root.base] = &root;
+  std::vector<Window> windows;
+  for (std::size_t i = 0; i < layout.argument_layouts.size(); ++i) {
+    const auto& edge = layout.argument_layouts[i];
+    const auto& argument = arguments[edge.argument_index];
+    if (argument.base >= roots.size() || !roots[argument.base]) continue;
+    auto window = Project(*roots[argument.base], argument, edge);
+    if (!window) continue;
+    while (!definitions.empty() && definitions.front().projection < i)
+      definitions = definitions.subspan(1);
+    if (!definitions.empty() && definitions.front().projection == i &&
+        (layout.complete_fields & (1u << argument.base)))
+      window->site = definitions.front().site;
+    windows.push_back(*window);
+  }
+  if (windows.empty()) return;
+  std::ranges::sort(windows, {}, &Window::Key);
+  std::vector<std::size_t> accepted;
+  BuildForest(layout, windows, accepted);
+  auto& uses = layout.subobject_uses;
+  if (uses.empty()) return;
+  std::ranges::sort(uses, {}, &SubobjectUse::site);
+  uses.erase(std::unique(uses.begin(), uses.end()), uses.end());
+  AssignFields(layout, windows, accepted);
+}
+}  // namespace abcd::native::detail

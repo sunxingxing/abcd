@@ -652,6 +652,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     source->parameter_layouts = std::move(layout.parameter_layouts);
     source->element_layouts = std::move(layout.element_layouts);
     source->argument_layouts = std::move(layout.argument_layouts);
+    source->subobjects = std::move(layout.subobjects);
     source->frame_slots = std::move(layout.frame.slots);
     source->stateful = layout.stateful.signature;
     source->stateful_roles = roles;

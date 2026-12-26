@@ -35,6 +35,10 @@ constexpr Example examples[] = {
                     "add x0,x0,#8\nb type_middle"},
     {"type_middle", "mov x3,x0\nb type_child"},
     {"type_child", "ldr w8,[x3]\nldr x0,[x3,#8]\nret"},
+    // Both views end at byte 32. The inner argument is passed first.
+    {"type_nested", "ldr x8,[x0]\nadd x1,x0,#8\nadd x0,x0,#16\nb pair_reader"},
+    {"pair_reader", "ldr x2,[x1]\nldr x3,[x1,#16]\nldr x4,[x0]\nldr x5,[x0,#8]\n"
+                    "add x0,x4,x5\nret"},
     {"offset_argument", "add x3,x0,#8\nb single_read"},
     {"negative_argument", "sub x3,x1,#8\nb single_read"},
     {"single_read", "ldr w0,[x3,#12]\nret"},
@@ -157,6 +161,17 @@ void CheckExport(const string& cli) {
   views("negative_argument", {view(0, "single_read", 0, 0, 1, 1, false, 12)});
   views("selective", {view(1, "single_read", 0, 0, 1, 1, false, 12)});
   views("type_parent", {view(0, "type_middle", 0, 1, 3, 2)});
+  const auto nested = Json::array({{{"base", 0}, {"displacement", 8}, {"first_member", 1},
+                                    {"member_count", 3}, {"rendered", true}}});
+  Require(rows.at("type_parent").at("subobjects") == nested, rows.at("type_parent").dump());
+  const auto pair = Json::array({
+      {{"base", 0}, {"displacement", 8}, {"first_member", 1}, {"member_count", 3}, {"rendered", true}},
+      {{"base", 0}, {"displacement", 16}, {"first_member", 2}, {"member_count", 2}, {"parent", 0},
+       {"rendered", true}}});
+  Require(rows.at("type_nested").at("subobjects") == pair, rows.at("type_nested").dump());
+  for (const auto* name : {"outer", "middle", "type_middle", "shifted_elements",
+                           "independent_reads", "negative_argument", "mixed_overlap"})
+    Require(!rows.at(name).contains("subobjects"), rows.at(name).dump());
   views("type_middle", {view(0, "type_child", 0, 0, 2, 2)});
   views("shifted_elements", {view(0, "relay_elements", 0, 0, 2, 2, true)});
   views("independent_reads", {view(0, "single_read", 0, 1, 1, 1, false, 12),

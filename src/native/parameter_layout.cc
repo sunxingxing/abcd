@@ -11,6 +11,7 @@
 #include "abcd/ir/memory_range.h"
 #include "frame_sources.h"
 #include "member_composition.h"
+#include "subobject_layout.h"
 
 namespace abcd::native::detail {
 namespace {
@@ -230,7 +231,7 @@ struct AddressDefinitions {
   // The closed argument fact proves the entry identity. Here we also
   // require that each operand can be rendered from its actual definition.
   bool Input(std::size_t site, std::uint32_t name, unsigned reg, unsigned entry,
-             unsigned bits) const {
+             unsigned bits, bool& entry_only) const {
     // A preserved register can supply a second copy after a call. Follow
     // the actual immutable input chain without substituting its root for
     // a reload. Each copy must preserve every bit the address consumes.
@@ -238,8 +239,10 @@ struct AddressDefinitions {
       const auto* op = Producer(name, reg);
       if (!op || op->bits < bits) return false;
       site = name - 1;
-      if (op->op == Op::kLoad)
+      if (op->op == Op::kLoad) {
+        entry_only = false;
         return layout.frame.At(site) && op->memory.bits >= bits && !op->memory.pair;
+      }
       if (!op->RegisterMove(roles.zero)) return false;
       reg = op->right;
       const auto next = layout.scalars.bindings[site].right;
@@ -252,7 +255,9 @@ struct AddressDefinitions {
   // Return the stronger range proof only for an actual positive scaled
   // addition of a zero-extended word. A symbolic modular coefficient or
   // the reload of an already computed address cannot prove this alone.
-  bool Arithmetic(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg) const {
+  bool Arithmetic(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg,
+                  bool& entry_member) const {
+    bool entry_only = true;
     const auto* op = Producer(name, reg);
     if (!op || op->bits != 64 || op->left_extension.width) return false;
     auto& bindings = layout.scalars.bindings;
@@ -264,8 +269,10 @@ struct AddressDefinitions {
           op->value != static_cast<std::uint64_t>(argument.displacement)) return false;
       member = &bindings[name - 1];
       if (!argument.index.width) {
-        if (Input(name - 1, member->left, op->left, argument.base, 64))
+        if (Input(name - 1, member->left, op->left, argument.base, 64, entry_only)) {
           member->member_address = true;
+          entry_member = entry_only;
+        }
         return false;
       }
       reg = op->left;
@@ -278,8 +285,8 @@ struct AddressDefinitions {
         op->distance >= 64 || term.Stride() != (std::uint64_t{1} << op->distance))
       return false;
     auto& element = bindings[name - 1];
-    if (!Input(name - 1, element.left, op->left, argument.base, 64) ||
-        !Input(name - 1, element.right, op->right, term.input, term.width)) return false;
+    if (!Input(name - 1, element.left, op->left, argument.base, 64, entry_only) ||
+        !Input(name - 1, element.right, op->right, term.input, term.width, entry_only)) return false;
     const auto extension = op->right_extension;
     if (extension.width) {
       if (term.width != extension.width || (term.width < 64 && term.sign != extension.sign)) return false;
@@ -291,7 +298,10 @@ struct AddressDefinitions {
       }
     }
     element.element_address = true;
-    if (member) member->member_address = true;
+    if (member) {
+      member->member_address = true;
+      entry_member = entry_only;
+    }
     return term.width == 32 && !term.sign && op->op == Op::kAdd;
   }
 
@@ -301,6 +311,7 @@ struct AddressDefinitions {
   std::vector<std::uint8_t> expanded{};
   std::vector<std::uint32_t> copies{};
   std::vector<std::uint8_t> traced_copies{};
+  std::vector<ArgumentDefinition> entry_members{};
 
   void Carry(std::uint32_t name, std::int64_t displacement) {
     auto& binding = layout.scalars.bindings[name - 1];
@@ -325,7 +336,8 @@ struct AddressDefinitions {
   // A call or a reached store supplies the actual data operand. Walk
   // immutable full-width copies only. A mutable name is never a proof
   // even when its current inputs all have the same address expression.
-  bool Operand(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg) {
+  bool Operand(const artifact::AddressArgument& argument, std::uint32_t name, unsigned reg,
+               bool projected = false) {
     bool forward_word = false;
     copies.clear();
     const auto& bindings = layout.scalars.bindings;
@@ -349,7 +361,10 @@ struct AddressDefinitions {
       if (op->op == Op::kLoad) {
         if (!Reload(argument, name)) return false;
       } else {
-        forward_word = Arithmetic(argument, name, reg);
+        bool entry_member = false;
+        forward_word = Arithmetic(argument, name, reg, entry_member);
+        if (projected && entry_member && !layout.address_fields.empty())
+          entry_members.push_back({layout.argument_layouts.size() - 1, name - 1});
         if (!binding.member_address && !binding.element_address) return false;
       }
       break;
@@ -360,7 +375,7 @@ struct AddressDefinitions {
 
   bool Mark(const artifact::AddressArgument& argument, std::uint32_t name, bool projected) {
     if (argument.displacement < 0) return false;
-    const bool forward_word = Operand(argument, name, argument.argument);
+    const bool forward_word = Operand(argument, name, argument.argument, projected);
     // Only the instruction consuming the entry itself can share its
     // prologue address. A reload must still use the value it returned.
     if (projected && argument.displacement && !argument.index.width &&
@@ -644,8 +659,16 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
                  use->input != argument.base || use->displacement || use->index != argument.index ||
                  !layout.NamedBase(op, &*use)) continue;
       layout.address_updates.push_back({static_cast<std::size_t>(*update), call.site, argument.argument});
+      // A post-index transfer defines the member on its normal edge.
+      // Its named input has just passed the same base and index checks
+      // as the field access. Never move the writeback itself.
+      if (projected)
+        definitions.entry_members.push_back({layout.argument_layouts.size() - 1,
+                                             static_cast<std::size_t>(*update)});
     }
   }
+  if (!layout.argument_layouts.empty())
+    PlanSubobjects(layout, arguments, definitions.entry_members);
   // Check every use, including duplicates suppressed by member merging.
   // A forwarding hop has no selecting operand and keeps the callee proof.
   if (const auto proved = proven_words & ~unknown_range)

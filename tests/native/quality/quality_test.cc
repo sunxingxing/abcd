@@ -1484,9 +1484,11 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     const auto* source = present ? std::get_if<artifact::Source>(&unit->second.result) : nullptr;
     ScoreArgumentLayouts(row, example, source, read_targets, paths);
     AssessGuestFields(row, example, source);
-    if (row.contains("guest_field_view")) {
+    if (row.contains("guest_field_view") || row.contains("expected_subobjects") ||
+        row.contains("actual_subobjects")) {
       for (const auto& [key, score] : metrics.items()) {
-        if (key.find("guest_field") == string::npos || score.at("matched") == score.at("total")) continue;
+        if ((key.find("guest_field") == string::npos && key.find("subobject") == string::npos) ||
+            score.at("matched") == score.at("total")) continue;
         std::cerr << language << " " << level << " " << symbol << " " << key << "=" << score << '\n';
       }
     }
@@ -1538,7 +1540,18 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 22;
+  report["schema"] = 23;
+  report["subobject_contract"] = {
+      {"scope", "All 380 rows. Source windows and independently linked calls establish the forest."},
+      {"subobject_layouts", "Root coordinates, exact member slices and parent indices in source order."},
+      {"published_subobjects", "Verified windows among all published nodes, including unexpected rows."},
+      {"subobject_parents", "Non-root windows linked to their closest enclosing source window."},
+      {"subobject_render_flags", "Expected visibility independent of the emitted declaration."},
+      {"subobject_metadata_only", "Call-only nodes without invented local fields or declarations."},
+      {"subobject_declarations", "Nested guest views with relative names and absolute address initializers."},
+      {"published_subobject_declarations", "Required views among all emitted child declarations."},
+      {"subobject_arguments", "Verified child addresses reaching the linked helper in optimized builds."},
+      {"subobject_reloads", "Unoptimized calls retain the reloaded base and any reloaded index."}};
   report["guest_field_contract"] = {
       {"scope", "All 380 rows. Source accesses establish the denominators even for missing translations."},
       {"guest_field_headers", "Each field-bearing translation includes guest_field.h after any array header."},
@@ -1928,6 +1941,13 @@ int Main(int argc, char** argv) {
                           "guest_field_loads", "published_guest_field_methods"})
     require_layout(key, 120);
   require_layout("guest_field_stores", 0);
+  for (const auto* key : {"subobject_layouts", "published_subobjects", "subobject_render_flags"})
+    require_layout(key, 50);
+  require_layout("subobject_parents", 10);
+  require_layout("subobject_metadata_only", 30);
+  for (const auto* key : {"subobject_declarations", "published_subobject_declarations", "subobject_arguments"})
+    require_layout(key, 16);
+  require_layout("subobject_reloads", 4);
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
     const bool joined = row.contains("join_case");

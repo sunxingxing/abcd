@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <fstream>
 #include <future>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -48,6 +49,21 @@ string Ordinary(const string& prepare, const string& callee) {
 string TwoReads(const string& first, const string& second) {
   return "stp x19,x30,[sp,#-16]!\nmov x19,x1\n" + first + "\nbl read_word\n" +
          second + "\nbl read_wide\nldp x19,x30,[sp],#16\nret";
+}
+
+// Keep every call on one straight path. The pointee fields are disjoint
+// or identical even when the enclosing windows cross.
+string ForestCalls(std::initializer_list<std::pair<unsigned, string>> calls) {
+  string body = "stp x19,x30,[sp,#-16]!\nmov x19,x1\n";
+  for (const auto& [offset, target] : calls)
+    body += "add x3,x19,#" + std::to_string(offset) + "\nbl " + target + "\n";
+  return body + "ldp x19,x30,[sp],#16\nret";
+}
+
+std::shared_ptr<const Members> Words(std::initializer_list<unsigned> offsets) {
+  Members members;
+  for (auto offset : offsets) members.push_back({offset, 32, true, false});
+  return std::make_shared<const Members>(std::move(members));
 }
 
 std::vector<Example> Examples() {
@@ -190,6 +206,38 @@ std::vector<Example> Examples() {
       {"window_twice", "ldr w8,[x1,#20]\n" +
                        sequence("add x1,x19,#8\nbl common_reads\nadd x1,x19,#40\nbl common_reads"),
        {{1, 0, {}, windows, true, true}}, {}, {}, 16, 0, {}, false, {1, 32, 20, 1, 0}},
+      // [4,12) is a separate root. The three other windows all end at
+      // 32, and their parents must be numbered after sorting, not by site.
+      {"forest_nested", ForestCalls({{24, "span4"}, {16, "span12"}, {4, "span4"}, {20, "span8"}}),
+       {{1, 0, {}, Words({4, 8, 16, 20, 24, 28}), true}}},
+      {"forest_repeat", ForestCalls({{8, "span8"}, {20, "span4"}, {8, "span8"}}),
+       {{1, 0, {}, Words({8, 16, 20, 24}), true}}},
+      {"forest_cross", ForestCalls({{8, "span8"}, {12, "span8"}}),
+       {{1, 0, {}, Words({8, 12, 16, 20}), true}}},
+      {"forest_same_start", ForestCalls({{8, "span4"}, {12, "span4"}, {8, "span8"}}),
+       {{1, 0, {}, Words({8, 12, 16}), true}}},
+      {"forest_shift", "add x3,x1,#8\nb span8", {{1, 8, {}, Words({0, 8}), true}}},
+      {"forest_zero", "mov x3,x1\nb span8", {{1, 0, {}, Words({0, 8}), true}}},
+      // The first observed field belongs to common_reads at delta + 8.
+      // The proposed start either bisects a field or captures a preceding one.
+      {"forest_cut", "ldr x8,[x5,#8]\nadd x1,x5,#12\nb common_reads",
+       {{5, 0, {}, std::make_shared<const Members>(
+           Members{{8, 64, true, false}, {20, 32, true, false}, {28, 64, true, false}}), true, true}},
+       {}, {}, 16, 0, {}, false, {5, 64, 8, 1, 0}},
+      {"forest_gap", "ldr w8,[x5,#12]\nadd x1,x5,#8\nb common_reads",
+       {{5, 0, {}, std::make_shared<const Members>(
+           Members{{12, 32, true, false}, {16, 32, true, false}, {24, 64, true, false}}), true, true}},
+       {}, {}, 16, 0, {}, false, {5, 32, 12, 1, 0}},
+      {"forest_sparse", "ldr w8,[x1,#8]\nldr w9,[x1,#12]\nadd x3,x1,#8\nb span8",
+       {{1, 0, {}, Words({8, 12, 16}), true, true}}},
+      {"forest_address", "ldr w8,[x1]\nadd x3,x1,#8\nb span8",
+       {{1, 0, {}, Words({0, 8, 16}), true, true}}, {}, {}, 16, 0, {}, false, {1, 32, 0, 1, 0}},
+      {"forest_reload", "sub sp,sp,#16\nstr x1,[sp,#8]\nldr w8,[x1,#8]\nldr x9,[sp,#8]\n"
+                        "add x3,x9,#8\nadd sp,sp,#16\nb span8",
+       {{1, 0, {}, Words({8, 16}), true, true}}, {}, {}, 16, 0, {}, false, {1, 32, 8, 1, 0}},
+      {"span4", "ldr w8,[x3]\nldr w0,[x3,#4]\nret", {{3, 0, {}, Words({0, 4}), false}}},
+      {"span8", "ldr w8,[x3]\nldr w0,[x3,#8]\nret", {{3, 0, {}, Words({0, 8}), false}}},
+      {"span12", "ldr w8,[x3]\nldr w0,[x3,#12]\nret", {{3, 0, {}, Words({0, 12}), false}}},
       // Slot 1 supplies a by-value address to read_word, but is itself
       // an in/out parameter because a conditional write reaches the add.
       {"window_reference", "b reference_slot", {{1, 0, {}, word, true}, {5, 0, {}, byte, true}}},
@@ -509,7 +557,16 @@ void Check(const Example& example, const artifact::Source& source) {
     Require(source.address_arguments.size() == 2, name + ": lost one of the two call sites");
   if (name == "read_record" || name == "update_fields" || name == "indexed_leaf")
     Require(source.address_fields.size() == 2, name + ": missing local fields");
-  if (example.local.loads) {
+  if (name == "forest_sparse") {
+    Require(source.addresses.reads == 2 && !source.addresses.writes &&
+                source.indexed_accesses.empty() && source.address_fields.size() == 2,
+            name + ": expected exactly two local fields");
+    for (const auto& field : source.address_fields)
+      Require(field.base == 1 && field.bits == 32 && field.loads == 1 && !field.stores &&
+                  !field.index.width, name + ": changed local field evidence");
+    Require(source.address_fields[0].displacement == 8 && source.address_fields[1].displacement == 12,
+            name + ": replaced a local field with a callee observation");
+  } else if (example.local.loads) {
     const auto& expected = example.local;
     Require(source.addresses.reads == (1u << expected.base) && !source.addresses.writes &&
                 source.indexed_accesses.empty() && source.address_fields.size() <= 1,
@@ -630,6 +687,77 @@ void CheckProjections(const string& name, const artifact::Source& source,
   }
 }
 
+void CheckForest(const string& name, const artifact::Source& source) {
+  using Forest = std::vector<artifact::SubobjectLayout>;
+  if (source.parameter_layouts.empty()) {
+    Require(source.subobjects.empty(), name + ": element or rejected layout acquired a position");
+    return;
+  }
+  if (!name.starts_with("forest_")) {
+    if (std::ranges::none_of(source.argument_layouts, [](const auto& projection) {
+          return projection.observed_members >= 2;
+        }))
+      Require(source.subobjects.empty(), name + ": single-field argument acquired a child");
+    return;
+  }
+  const auto& projections = source.argument_layouts;
+  const auto sites = [&](std::size_t count) {
+    Require(projections.size() == count && source.address_steps.size() == count,
+            name + ": lost a call when deciding subobject ownership");
+    for (const auto& projection : projections)
+      Require(projection.observed_members == 2 && !projection.elements,
+              name + ": expected a two-member receiving layout");
+  };
+  Forest expected;
+  if (name == "forest_nested") {
+    sites(4);
+    expected = {{1, 4, 0, 2}, {1, 16, 2, 4}, {1, 20, 3, 3, 1}, {1, 24, 4, 2, 2}};
+  } else if (name == "forest_repeat") {
+    sites(3);
+    expected = {{1, 8, 0, 2}, {1, 20, 2, 2}};
+  } else if (name == "forest_cross") {
+    sites(2);
+  } else if (name == "forest_same_start") {
+    sites(3);
+  } else {
+    sites(1);
+    if (name == "forest_sparse") expected = {{1, 8, 0, 3, {}, true}};
+    if (name == "forest_address") expected = {{1, 8, 1, 2, {}, true}};
+    if (name == "forest_reload") expected = {{1, 8, 0, 2}};
+  }
+  Require(source.subobjects == expected, name + ": wrong subobject forest\n" + source.text);
+  string text = source.text;
+  std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
+  if (name == "forest_sparse") {
+    const auto declaration = text.find("struct{u64address;abcd::native::GuestField<32>field_0;}"
+                                       "child_8;abcd::native::GuestField<32>field_12;");
+    const auto child = text.find("record1.child_8.field_0.load_le(s)");
+    const auto gap = text.find("record1.field_12.load_le(s)");
+    const auto address = text.find("member_8_address3=record1.child_8.address;");
+    const string write = "s.x3=member_8_address3;";
+    const auto publish = text.find(write);
+    Require(declaration < child && child < gap && gap < address && address < publish &&
+                publish != string::npos && text.find("member_8_address3)", publish + write.size()) != string::npos &&
+                text.find("child_8.field_4") == string::npos &&
+                text.find("child_8.field_8") == string::npos,
+            name + ": moved a gap access into the child or lost address publication\n" + source.text);
+  } else if (name == "forest_address") {
+    Require(text.find("struct{u64address;}child_8;") != string::npos &&
+                text.find("record1.field_0.load_le(s)") < text.find("record1.child_8.address") &&
+                text.find("record1.child_8.address") != string::npos,
+            name + ": address-only view invented local loads\n" + source.text);
+  } else {
+    Require(text.find("child_") == string::npos, name + ": rendered an unproven child");
+    if (name == "forest_reload") {
+      const auto reload = text.find("stack_8_value4=s.load_le<64>(");
+      const auto add = text.find("member_8_address5=stack_8_value4+8ull;");
+      const auto publish = text.find("s.x3=member_8_address5;");
+      Require(reload < add && add < publish && publish != string::npos,
+              name + ": replaced a real reload with the entry pointer\n" + source.text);
+    }
+  }
+}
+
 void CheckProjectionBounds() {
   using Types = artifact::ArgumentTypes;
   using Limit = std::numeric_limits<std::int64_t>;
@@ -681,6 +809,7 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       CheckElements(example, source, slots);
       const auto& name = example.symbol;
       CheckProjections(name, source, slots);
+      CheckForest(name, source);
       using Steps = std::vector<artifact::AddressStep>;
       if (name == "relay_reads") {
         Require(source.address_steps == Steps{{0, slots.at("separate_reads")}},

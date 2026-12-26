@@ -1199,8 +1199,44 @@ string ElementAddress(unsigned reg) {
   return "element" + to_string(reg) + "_address";
 }
 
-string FieldName(unsigned base, std::int64_t displacement) {
-  return "record" + to_string(base) + ".field_" + to_string(displacement);
+std::int64_t SubobjectOrigin(const native::ControlLayout& plan, std::optional<std::size_t> parent) {
+  return parent ? plan.subobjects[*parent].displacement : 0;
+}
+
+string ChildName(const native::ControlLayout& plan, const artifact::SubobjectLayout& view) {
+  return "child_" + to_string(view.displacement - SubobjectOrigin(plan, view.parent));
+}
+
+string RecordName(const native::ControlLayout& plan, unsigned base,
+                  std::optional<std::size_t> parent) {
+  string name = "record" + to_string(base);
+  if (!parent) return name;
+  if (!plan.subobjects[*parent].parent)
+    return name + "." + ChildName(plan, plan.subobjects[*parent]);
+  std::vector<std::size_t> path;
+  while (parent) {
+    path.push_back(*parent);
+    parent = plan.subobjects[*parent].parent;
+  }
+  for (auto it = path.rbegin(); it != path.rend(); ++it)
+    name += "." + ChildName(plan, plan.subobjects[*it]);
+  return name;
+}
+
+string SubobjectAddress(const native::ControlLayout& plan, std::size_t site) {
+  const auto& uses = plan.subobject_uses;
+  if (uses.empty()) return {};
+  const auto use = std::ranges::lower_bound(uses, site, {}, &native::SubobjectUse::site);
+  if (use == uses.end() || use->site != site) return {};
+  return RecordName(plan, plan.subobjects[use->view].base, use->view) + ".address";
+}
+
+string FieldName(const native::ControlLayout& plan, const artifact::AddressField& field) {
+  std::optional<std::size_t> parent;
+  if (!plan.field_parents.empty())
+    parent = plan.field_parents[&field - plan.address_fields.data()];
+  return RecordName(plan, field.base, parent) + ".field_" +
+         to_string(field.displacement - SubobjectOrigin(plan, parent));
 }
 
 string InputIndex(unsigned reg) { return "index" + to_string(reg); }
@@ -1266,6 +1302,68 @@ string DeclareArray(unsigned base, std::uint64_t stride) {
          to_string(base) + "{" + InputAddress(base) + "};\n";
 }
 
+void DeclareField(string& body, string& values, const string& origin,
+                  const artifact::AddressField& field, std::int64_t parent, std::size_t indent) {
+  if (!values.empty()) values += ", ";
+  body.append(indent, ' ');
+  body += "abcd::native::GuestField<" + to_string(field.bits) + "> field_" +
+          to_string(field.displacement - parent) + ";\n";
+  values += "{" + Adjusted(origin, field.displacement) + "}";
+}
+
+// Sparse views can have siblings inside their observed span. Merge the
+// two sorted streams into each owner's declaration order, then emit both
+// the type and its aggregate initializer in the same iterative traversal.
+void DeclareNested(string& body, string& values, const native::ControlLayout& plan,
+                   const string& origin, std::span<const artifact::AddressField> fields,
+                   std::span<const artifact::SubobjectLayout> views) {
+  struct Member {
+    const artifact::AddressField* field;
+    std::size_t child;
+  };
+  const auto start = static_cast<std::size_t>(views.data() - plan.subobjects.data());
+  const auto slot = [start](std::optional<std::size_t> id) { return id ? *id - start + 1 : 0; };
+  std::vector<std::vector<Member>> members(views.size() + 1);
+  auto field = fields.begin();
+  for (std::size_t i = 0; i <= views.size(); ++i) {
+    while (field != fields.end() && (i == views.size() || field->displacement < views[i].displacement)) {
+      const auto parent = plan.field_parents[&*field - plan.address_fields.data()];
+      members[slot(parent)].push_back({&*field, 0});
+      ++field;
+    }
+    if (i < views.size() && views[i].rendered)
+      members[slot(views[i].parent)].push_back({nullptr, i + 1});
+  }
+  struct Level { std::size_t owner, next; };
+  std::vector<Level> stack{{0, 0}};
+  while (!stack.empty()) {
+    auto& [owner, next] = stack.back();
+    const auto indent = stack.size() * 2 + 2;
+    if (next == members[owner].size()) {
+      if (owner) {
+        body.append(indent - 2, ' ');
+        body += "} " + ChildName(plan, views[owner - 1]) + ";\n";
+        values += "}";
+      }
+      stack.pop_back();
+      continue;
+    }
+    const auto& member = members[owner][next++];
+    if (member.field) {
+      const auto parent = owner ? views[owner - 1].displacement : 0;
+      DeclareField(body, values, origin, *member.field, parent, indent);
+    } else {
+      body.append(indent, ' ');
+      body += "struct {\n";
+      body.append(indent + 2, ' ');
+      body += "u64 address;\n";
+      if (!values.empty()) values += ", ";
+      values += "{" + Adjusted(origin, views[member.child - 1].displacement);
+      stack.push_back({member.child, 0});
+    }
+  }
+}
+
 // Only pure guest address arithmetic can move into the prologue. Keep all
 // loads, stores, privilege checks and writebacks at their original sites.
 void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
@@ -1279,6 +1377,7 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
     }
   }
   std::span<const artifact::AddressField> rest = plan.address_fields;
+  std::span<const artifact::SubobjectLayout> children = plan.subobjects;
   while (!rest.empty()) {
     const auto& first = rest.front();
     const auto base = first.base;
@@ -1289,14 +1388,23 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
     }
     body += "  const struct {\n";
     string values;
-    do {
-      const auto& field = rest.front();
-      if (!values.empty()) values += ", ";
-      body += "    abcd::native::GuestField<" + to_string(field.bits) + "> field_" +
-              to_string(field.displacement) + ";\n";
-      values += "{" + Adjusted(origin, field.displacement) + "}";
-      rest = rest.subspan(1);
-    } while (!rest.empty() && rest.front().base == base);
+    while (!children.empty() && children.front().base < base) children = children.subspan(1);
+    std::size_t count = 0;
+    while (count < children.size() && children[count].base == base) ++count;
+    const auto views = children.first(count);
+    children = children.subspan(count);
+    if (std::ranges::any_of(views, &artifact::SubobjectLayout::rendered)) {
+      const auto group = rest;
+      do {
+        rest = rest.subspan(1);
+      } while (!rest.empty() && rest.front().base == base);
+      DeclareNested(body, values, plan, origin, group.first(group.size() - rest.size()), views);
+    } else {
+      do {
+        DeclareField(body, values, origin, rest.front(), 0, 4);
+        rest = rest.subspan(1);
+      } while (!rest.empty() && rest.front().base == base);
+    }
     body += "  } record" + to_string(base) + "{" + values + "};\n";
   }
 }
@@ -1440,7 +1548,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto* field = named && !slot && !plan.address_fields.empty() && op.PlainFieldTransfer()
                           ? plan.Field(input, op.AccessDisplacement(displacement), term) : nullptr;
   const bool typed = field && field->bits == access.bits;
-  string call = typed ? FieldName(field->base, field->displacement) + (load ? ".load" : ".store")
+  string call = typed ? FieldName(plan, *field) + (load ? ".load" : ".store")
                       : atomic ? "s.atomic" : load ? "s.load" : "s.store";
   // This callback owns the runtime descriptor-width check and commits
   // NZCV on normal completion only, even when the data result goes to XZR.
@@ -1606,8 +1714,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (!plan.address_updates.empty() &&
         std::ranges::binary_search(plan.address_updates, site, {}, &native::AddressUpdate::definition)) {
       const auto name = MemberName(op.displacement, site + 1);
-      const auto address = indexed ? ElementAddress(input) : InputAddress(input);
-      statement += "\n  const u64 " + name + " = " + Adjusted(address, op.displacement) + ";";
+      auto address = SubobjectAddress(plan, site);
+      if (address.empty())
+        address = Adjusted(indexed ? ElementAddress(input) : InputAddress(input), op.displacement);
+      statement += "\n  const u64 " + name + " = " + address + ";";
       adjusted = name;
     }
     statement += "\n  " + writeback() + " = " + adjusted + ";";
@@ -1878,7 +1988,11 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                                : string{};
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
-  auto value = binding.reuse_field_address ? FieldName(o.left, static_cast<std::int64_t>(o.value)) + ".address"
+  const auto& plan = function.layout;
+  auto member = binding.member_address ? SubobjectAddress(plan, index) : string{};
+  auto value = !member.empty() ? std::move(member)
+               : binding.reuse_field_address
+                   ? FieldName(plan, *plan.Field(o.left, static_cast<std::int64_t>(o.value), {})) + ".address"
                : carry ? "add_carry_flags(s, " + left + ", " + right + ", s.c)"
                : element || local_element ? std::move(right)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
