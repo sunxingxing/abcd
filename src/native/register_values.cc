@@ -1787,8 +1787,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   web(unknown).pinned = web(zero).pinned = true;
   for (const auto& observation : exposed) web(observation.value).pinned = true;
   bool changed = false;
-  std::uint32_t outputs = 0, wide_outputs = 0;
+  std::uint32_t outputs = 0, wide_outputs = 0, entry_constants = 0;
+  bool in_entry = computation && first_[0] == absent;
   for (std::size_t i = 0; i < plan.size(); ++i) {
+    if (flow_.graph[i].leader) in_entry = false;
     auto& binding = plan[i];
     if (!binding.destination) continue;
     if (info[binding.destination].demand == Demand::kDead) {
@@ -1802,6 +1804,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (computation) {
         const auto& op = *flow_.graph[i].operation;
         const auto bit = std::uint32_t{1} << op.dst;
+        // Private SSA definitions have independent names. Only another
+        // write to this same visible storage invalidates its initializer.
+        if (in_entry && !(outputs & bit))
+          entry_constants |= bit;
+        else
+          entry_constants &= ~bit;
         outputs |= bit;
         if (op.bits == 64) wide_outputs |= bit;
       }
@@ -1845,6 +1853,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto wide_storage = wide_outputs | wide;
       computation->extra_outputs = candidates & ~result;
       computation->local_outputs = outputs & ~result;
+      computation->entry_constants = entry_constants;
       computation->computation = {inputs, wide, convention.result, wide_return ? 64u : 32u};
       computation->wide_local_outputs = computation->local_outputs & wide_storage;
       if (outputs & result)

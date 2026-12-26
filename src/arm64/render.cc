@@ -25,23 +25,26 @@ string Reg(unsigned reg, unsigned bits) {
 }
 
 // The consumer may apply its own narrowing cast directly to the storage.
-string ScalarStorage(const native::ScalarPlan* plan, unsigned id) {
+string ScalarStorage(const native::ScalarPlan* plan, unsigned id,
+                     std::uint32_t pending = 0) {
   if (id == kRegisters.zero) return "0";
   if (!plan || !plan->BodyInterface().result_bits) return Reg(id, 64);
+  if (pending & (std::uint32_t{1} << id)) return "input" + to_string(id);
   if (plan->result_storage_bits && id == plan->BodyInterface().result_register) return "result";
   if (plan->local_outputs & (std::uint32_t{1} << id)) return "local" + to_string(id);
   if (plan->ignored_inputs & (std::uint32_t{1} << id)) return "0u";
   return "input" + to_string(id);
 }
 
-string ScalarRead(const native::ScalarPlan& plan, unsigned id, unsigned bits) {
+string ScalarRead(const native::ScalarPlan& plan, unsigned id, unsigned bits,
+                  std::uint32_t pending = 0) {
   const auto& scalar = plan.BodyInterface();
   if (!scalar.result_bits || id == kRegisters.zero) return Reg(id, bits);
-  const bool result = plan.result_storage_bits && id == scalar.result_register;
-  const auto storage = scalar.wide_inputs | plan.wide_local_outputs;
-  const bool wide = result ? plan.result_storage_bits == 64
-                           : (storage & (std::uint32_t{1} << id)) != 0;
-  auto value = ScalarStorage(&plan, id);
+  const auto bit = std::uint32_t{1} << id;
+  const bool result = plan.result_storage_bits && id == scalar.result_register && !(pending & bit);
+  const auto storage = scalar.wide_inputs | (plan.wide_local_outputs & ~pending);
+  const bool wide = result ? plan.result_storage_bits == 64 : (storage & bit) != 0;
+  auto value = ScalarStorage(&plan, id, pending);
   if (wide != (bits == 64)) value = (wide ? "u32(" : "u64(") + value + ")";
   return value;
 }
@@ -1446,7 +1449,7 @@ string ConditionalCompare(const Operation& o, const string& compare) {
          "u);\n  }";
 }
 string Assignment(const Operation& o, const native::StructuredFunction& function,
-                  std::size_t index) {
+                  std::size_t index, std::uint32_t pending = 0) {
   const auto& bindings = function.layout.scalars.bindings;
   const auto& scalar = function.layout.scalars.BodyInterface();
   const auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
@@ -1476,11 +1479,11 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
       value = "s.sp";
     } else if (extension.sign && extension.width && extension.width < bits) {
       value = definition ? "value" + to_string(definition)
-                         : ScalarStorage(&function.layout.scalars, id);
+                         : ScalarStorage(&function.layout.scalars, id, pending);
     } else if (definition) {
       value = LocalRead(function, definition, bits);
     } else if (scalar.result_bits && o.op != Op::kConstant) {
-      value = ScalarRead(function.layout.scalars, id, bits);
+      value = ScalarRead(function.layout.scalars, id, bits, pending);
     } else {
       value = Reg(id, bits);
     }
@@ -1534,6 +1537,14 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   if (binding.local)
     return string(o.bits == 32 ? "const u32 " : "const u64 ") + "value" +
            to_string(index + 1) + " = " + value + ";";
+  if (pending && (pending & (std::uint32_t{1} << o.dst))) {
+    const auto& plan = function.layout.scalars;
+    const bool wide = o.dst == scalar.result_register ? plan.result_storage_bits == 64
+        : (plan.wide_local_outputs & (std::uint32_t{1} << o.dst)) != 0;
+    if (wide && o.bits == 32) value = "u32(" + value + ")";
+    return (wide ? "const u64 " : "const u32 ") + ScalarStorage(&plan, o.dst) + " = " +
+           value + ";";
+  }
   if (function.layout.scalars.result_storage_bits || function.layout.scalars.local_outputs)
     return ScalarStorage(&function.layout.scalars, o.dst) + " = " +
            (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
@@ -1636,10 +1647,16 @@ native::Result Render(const native::StructuredFunction& function) {
     }
   };
   const auto& scalar = plan.scalars.BodyInterface();
+  // A layout that wraps the entry in a nested scope cannot expose a
+  // declaration there to the entire function. Keep prologue storage.
+  auto pending = plan.scalars.entry_constants;
+  if (!plan.ranges.empty() && (plan.ranges.front().kind != native::LayoutRange::Kind::kBlock ||
+                               plan.ranges.front().first != 0))
+    pending = 0;
   string publications;
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
-  if (plan.scalars.result_storage_bits) {
+  if (plan.scalars.result_storage_bits && !(pending & (std::uint32_t{1} << scalar.result_register))) {
     string declaration =
         plan.scalars.result_storage_bits == 64 ? "  u64 result" : "  u32 result";
     if (scalar.inputs & (std::uint32_t{1} << scalar.result_register))
@@ -1648,11 +1665,11 @@ native::Result Render(const native::StructuredFunction& function) {
              (std::uint32_t{1} << scalar.result_register))
       declaration += " = 0u";
     emit(declaration + ";\n");
-  } else if (plan.scalars.extra_outputs &&
+  } else if (!plan.scalars.result_storage_bits && plan.scalars.extra_outputs &&
              (scalar.inputs & (std::uint32_t{1} << scalar.result_register))) {
     return_statement = "return input" + to_string(scalar.result_register) + ";\n";
   }
-  for (auto regs = plan.scalars.local_outputs; regs; regs &= regs - 1) {
+  for (auto regs = plan.scalars.local_outputs & ~pending; regs; regs &= regs - 1) {
     const auto id = std::countr_zero(regs);
     const auto bit = std::uint32_t{1} << id;
     const auto type = (plan.scalars.wide_local_outputs & bit) ? "  u64 " : "  u32 ";
@@ -2287,7 +2304,9 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.dst == kRegisters.zero && !o.flags) continue;
-    auto statement = Assignment(o, function, i);
+    auto statement = Assignment(o, function, i, pending);
+    if (pending && (plan.scalars.bindings.empty() || !plan.scalars.bindings[i].destination))
+      pending &= ~(std::uint32_t{1} << o.dst);
     if (statement.empty())
       return Failure{point.Word(i) * 4, "missing_effect",
                      artifact::Stage::kRender};

@@ -83,6 +83,9 @@ struct ScalarPlan {
   std::uint32_t local_outputs = 0;
   // Mutable storage may be narrower than the architectural output slot.
   std::uint32_t wide_local_outputs = 0;
+  // A single storage definition in the non-reentrant entry block. Its
+  // initializer can still read the original input of the same register.
+  std::uint32_t entry_constants = 0;
 
   const artifact::ScalarInterface& BodyInterface() const {
     return extra_outputs ? computation : interface_facts;
