@@ -6,8 +6,10 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#include <mutex>
 #else
 #include <csignal>
+#include <fcntl.h>
 #include <thread>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -57,22 +59,29 @@ void Require(bool ok, const string& message) {
 
 string Read(const fs::path& path) {
   std::ifstream input(path, std::ios::binary);
-  Require(input.good(), path.string());
+  if (!input) {
+    const auto utf8 = path.u8string();
+    throw std::runtime_error(string(utf8.begin(), utf8.end()));
+  }
   return {std::istreambuf_iterator<char>(input), {}};
 }
 
 namespace {
 int Execute(const std::vector<string>& args, const char* output, bool combine = false,
-            std::chrono::milliseconds timeout = {}, const char* error_output = nullptr) {
+            std::chrono::milliseconds timeout = {}, const char* error_output = nullptr,
+            [[maybe_unused]] bool utf8 = false) {
   Require(!args.empty(), "empty command");
 #ifdef _WIN32
   // Pass paths and options directly, without an intervening shell.
+  const auto path = [utf8](const string& arg) {
+    return utf8 ? fs::path(std::u8string(arg.begin(), arg.end())) : fs::path(arg);
+  };
   std::wstring command;
   for (const auto& arg : args) {
     if (!command.empty()) command += L' ';
     command += L'"';
     size_t slashes = 0;
-    for (auto c : fs::path(arg).wstring()) {
+    for (auto c : path(arg).wstring()) {
       if (c == L'\\') {
         ++slashes;
         continue;
@@ -84,16 +93,21 @@ int Execute(const std::vector<string>& args, const char* output, bool combine = 
     command.append(2 * slashes, L'\\');
     command += L'"';
   }
+  // Do not inherit a sibling launch's capture handles. Release before waiting.
+  static std::mutex launch;
+  std::unique_lock lock(launch);
+  const auto out_path = output ? path(output) : fs::path{};
+  const auto err_path = error_output ? path(error_output) : fs::path{};
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
   if (output) {
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-    startup.hStdOutput = CreateFileW(fs::path(output).c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+    startup.hStdOutput = CreateFileW(out_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
                                      &security, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     Require(startup.hStdOutput != INVALID_HANDLE_VALUE, "open stdout");
     startup.hStdError = combine ? startup.hStdOutput : GetStdHandle(STD_ERROR_HANDLE);
     if (error_output) {
-      startup.hStdError = CreateFileW(fs::path(error_output).c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+      startup.hStdError = CreateFileW(err_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
                                      &security, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
       if (startup.hStdError == INVALID_HANDLE_VALUE) {
         CloseHandle(startup.hStdOutput);
@@ -108,6 +122,7 @@ int Execute(const std::vector<string>& args, const char* output, bool combine = 
                                        CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
   if (error_output) CloseHandle(startup.hStdError);
   if (output) CloseHandle(startup.hStdOutput);
+  lock.unlock();
   Require(started, "cannot start " + args.front());
   CloseHandle(process.hThread);
   DWORD status = 0;
@@ -130,10 +145,19 @@ int Execute(const std::vector<string>& args, const char* output, bool combine = 
   const auto child = fork();
   Require(child >= 0, "fork failed");
   if (!child) {
-    if (output && !std::freopen(output, "wb", stdout)) _exit(126);
-    if (error_output && !std::freopen(error_output, "wb", stderr)) _exit(126);
+    // Use only descriptor operations between fork and exec in concurrent captures.
+    if (error_output) {
+      const auto redirect = [](const char* file, int target) {
+        const int fd = open(file, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd < 0 || dup2(fd, target) < 0) _exit(126);
+        if (fd != target) close(fd);
+      };
+      redirect(output, STDOUT_FILENO);
+      redirect(error_output, STDERR_FILENO);
+    } else if (output && !std::freopen(output, "wb", stdout)) _exit(126);
     if (combine && dup2(STDOUT_FILENO, STDERR_FILENO) < 0) _exit(126);
-    execvp(command.front(), command.data());
+    if (command.front()[0] == '/') execv(command.front(), command.data());
+    else execvp(command.front(), command.data());
     _exit(errno == ENOENT ? 127 : 126);
   }
   int status;
@@ -163,6 +187,15 @@ int Execute(const std::vector<string>& args, const char* output, bool combine = 
 SeparateResult RunSeparate(const std::vector<string>& args) {
   const auto status = Execute(args, "command.stdout", false, {}, "command.stderr");
   return {status, Read("command.stdout"), Read("command.stderr")};
+}
+
+SeparateResult RunSeparate(const std::vector<string>& args, const fs::path& capture_prefix) {
+  const auto prefix = capture_prefix.u8string();
+  const string base(prefix.begin(), prefix.end());
+  const auto out = base + ".stdout";
+  const auto err = base + ".stderr";
+  const auto status = Execute(args, out.c_str(), false, {}, err.c_str(), true);
+  return {status, Read(prefix + u8".stdout"), Read(prefix + u8".stderr")};
 }
 
 Result RunCombined(const std::vector<string>& args) {

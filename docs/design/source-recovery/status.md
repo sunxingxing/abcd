@@ -1444,7 +1444,7 @@ V10 计算属性的匿名类命名复用原有嵌套、唯一性和匿名性证�
 
 [导出逻辑](../../../tools/abc_structure.cc)共用缓存探测中的模块归属检查。当方法索引失败时，独立证明没有方法、模块归属或 CommonJS 标记的非捆绑记录仍只输出结构。路径失败、模块上下文未知和实际方法拥有者的拒绝不变。额外读取仅发生于文件索引失败时的无方法记录。
 
-[CLI 回归](../../../tests/integration/abcd_cli.py)分别损坏自建输入的两个指令位置，确认只有方法拥有者报告 BodyError，另外三个保留结构状态。CLI 测试通过。对先前三项恢复修复及本次分类的联合定向复验覆盖原 131 条拒绝，7 条完整、6 条近似、18 条仅结构、100 条仍拒绝。仅结构不计入源码恢复。
+[CLI 回归](../../../tests/integration/abcd_cli_test.cc)分别损坏自建输入的两个指令位置，确认只有方法拥有者报告 BodyError，另外三个保留结构状态。CLI 测试通过。对先前三项恢复修复及本次分类的联合定向复验覆盖原 131 条拒绝，7 条完整、6 条近似、18 条仅结构、100 条仍拒绝。仅结构不计入源码恢复。
 
 ### 剩余参数与可观察长度
 
@@ -4425,7 +4425,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 
 - [线程策略](../../../tools/cpu_policy.cc)按系统提供的性能等级、允许的 CPU 和物理核数选择计算线程。Windows 使用 CPU Sets，Linux 预构建亲和性掩码，macOS 使用 QoS。无法识别时沿用系统调度。初始化按逻辑处理器数 n 至多 O(n log n)，存储 O(n)。
 - [记录队列](../../../tools/record_pipeline.h)仍按输入序号领取，每次 O(1)。共享队列避免慢线程持有未开始的任务。尾部让已就绪的性能线程优先，计算中或等待输出空间的线程不保留名额。主线程协调发布，单独的[源码写线程](../../../tools/source_writer.h)在位置映射完成后接收文本所有权。两者都请求能效核。显式线程数只计算反编译线程。
-- 本机 arm64 构建通过。[线程池](../../../tests/unit/tools/record_pipeline_test.cc)、[命令行](../../../tests/integration/abcd_cli.py)、[批量导出](../../../tests/integration/record_pipeline_export_test.cc)和源码导出模式 4 项 CTest 通过，线程池另连续通过 10 次。覆盖两种发布顺序、两类线程分别阻塞、尾部优先、失败退出与写入错误。自建输入的四种策略统一指定 `-j8` 比较源码字节，实际线程数受选中记录数限制。4 性能核、6 能效核环境下自动配置为 8 个计算线程，两个服务线程的 QoS 请求均成功。
+- 本机 arm64 构建通过。[线程池](../../../tests/unit/tools/record_pipeline_test.cc)、[命令行](../../../tests/integration/abcd_cli_test.cc)、[批量导出](../../../tests/integration/record_pipeline_export_test.cc)和源码导出模式 4 项 CTest 通过，线程池另连续通过 10 次。覆盖两种发布顺序、两类线程分别阻塞、尾部优先、失败退出与写入错误。自建输入的四种策略统一指定 `-j8` 比较源码字节，实际线程数受选中记录数限制。4 性能核、6 能效核环境下自动配置为 8 个计算线程，两个服务线程的 QoS 请求均成功。
 - 尚未验证其他平台的实际核分配或端到端提速。没有运行暂停中的语料回归和大输入基准。源码恢复范围保持不变。
 
 ## 1.0.7 构建
@@ -4513,7 +4513,7 @@ macOS Release 构建通过，9 项定向 CTest 全部通过，包含[自建编�
 
 ## 导出文件说明
 
-[README](../../../README.md#输出文件与后缀) 和 [命令行帮助](../../../tools/abc_structure.cc) 区分源码格式、调试辅助文件、路径编码和恢复状态。macOS Release 构建及 [abcd_cli_test](../../../tests/integration/abcd_cli.py) 通过，覆盖主帮助、子命令别名、各后缀说明及 ASCII 输出。未改变文件命名和恢复行为。
+[README](../../../README.md#输出文件与后缀) 和 [命令行帮助](../../../tools/abc_structure.cc) 区分源码格式、调试辅助文件、路径编码和恢复状态。macOS Release 构建及 [abcd_cli_test](../../../tests/integration/abcd_cli_test.cc) 通过，覆盖主帮助、子命令别名、各后缀说明及 ASCII 输出。未改变文件命名和恢复行为。
 
 ## 1.0.3 发布与后续缓存配置
 
@@ -4527,7 +4527,7 @@ macOS Release 构建通过，9 项定向 CTest 全部通过，包含[自建编�
 ## 默认导出并发
 
 [记录管线](../../../tools/record_pipeline.h)和 [CLI](../../../tools/abc_structure.cc)共享硬件线程数检测结果，检测失败回退到 1，显式指定仍兼容八线程命令。实际计算线程数受选中记录数限制。帮助信息显示本机默认值和有效范围。
-[管线测试](../../../tests/unit/tools/record_pipeline_test.cc)覆盖检测值 0、1、4、8、32，[CLI 测试](../../../tests/integration/abcd_cli.py)检查默认值、显式覆盖、选中数和越界拒绝。macOS Release 四项定向测试通过。十逻辑处理器环境默认使用十个线程，自建输入写出 160 份源码，另有三条结构记录。未跑全量回归。
+[管线测试](../../../tests/unit/tools/record_pipeline_test.cc)覆盖检测值 0、1、4、8、32，[CLI 测试](../../../tests/integration/abcd_cli_test.cc)检查默认值、显式覆盖、选中数和越界拒绝。macOS Release 四项定向测试通过。十逻辑处理器环境默认使用十个线程，自建输入写出 160 份源码，另有三条结构记录。未跑全量回归。
 
 ## Windows PGO 归档
 
@@ -7211,7 +7211,7 @@ ABC，覆盖等价变体和语义反例。已有外部依赖的用例在使用�
 ## 文件信息命令简写（2026-12-11）
 
 [`i` 和 `inspect`](../../../tools/abc_structure.cc) 共用命令解析、帮助和文件检查。
-macOS Release 构建及 [abcd_cli_test](../../../tests/integration/abcd_cli.py) 通过。
+macOS Release 构建及 [abcd_cli_test](../../../tests/integration/abcd_cli_test.cc) 通过。
 新增断言在旧版主帮助上失败。新版本的两种命令返回相同的文件信息，均不创建
 输出目录。验证覆盖中文路径、以短横线开头的文件名、无效输入和不适用的参数。
 

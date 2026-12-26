@@ -5678,8 +5678,13 @@ if(BUILD_TESTING)
         native_structure_big_endian_test native_atomic_pair_execution_test
         PROPERTIES SKIP_RETURN_CODE 77)
     endif()
-    add_test(NAME abcd_cli_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/abcd_cli.py
+    add_executable(abcd_cli_test tests/integration/abcd_cli_test.cc)
+    target_link_libraries(abcd_cli_test PRIVATE cli_test_fixture abcd_json ZLIB::ZLIB Threads::Threads)
+    if(MINGW)
+      target_link_options(abcd_cli_test PRIVATE -municode)
+    endif()
+    add_dependencies(abcd_cli_test abc_structure)
+    add_test(NAME abcd_cli_test COMMAND abcd_cli_test
       $<TARGET_FILE:abc_structure>
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/ports-O0.abc
       ${ABCD_RESOURCE_DIAGNOSTICS})

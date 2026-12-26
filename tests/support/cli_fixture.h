@@ -38,6 +38,8 @@ struct SeparateResult {
 };
 // Capture stdout and stderr independently in the test workspace.
 SeparateResult RunSeparate(const std::vector<string>& args);
+// UTF-8 arguments. Concurrent callers must supply distinct workspace prefixes.
+SeparateResult RunSeparate(const std::vector<string>& args, const std::filesystem::path& capture_prefix);
 // Capture both streams from the child without redirecting the test process.
 Result RunCombined(const std::vector<string>& args);
 Result RunCombined(const std::vector<string>& args, std::chrono::milliseconds timeout);
