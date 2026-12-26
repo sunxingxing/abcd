@@ -313,8 +313,9 @@ void AssessStatefulCalls(Json& report, const Example& example, const Source& sou
     // passed subobject. Address provenance has its own independent score.
     const auto& arguments = source.address_arguments;
     std::optional<std::size_t> offset;
-    if (example.read_argument && arguments.size() == 1 &&
-        arguments.front().argument == example.read_argument->slot)
+    if (arguments.size() == 1 &&
+        ((example.read_argument && arguments.front().argument == example.read_argument->slot) ||
+         (example.element_forward && arguments.front().argument == example.element_forward->slot)))
       offset = arguments.front().offset;
     report["expected_stateful_call"] = {
         {"symbol", wanted.symbol}, {"offset", target ? Json(target->offset) : Json(nullptr)},
@@ -417,22 +418,33 @@ Json DescribeLayout(unsigned base, std::int64_t displacement, const AddressIndex
           {"members", DescribeMembers(members)}};
 }
 
-void AssessElementLayouts(Json& report, const ReadPair* pair, const Source& source) {
-  const bool expected = pair && pair->IndependentElements();
+bool MatchesElementLayout(const Source& source, unsigned base, std::uint64_t stride,
+                          const AddressMembers& members) {
+  const auto& layouts = source.element_layouts;
+  return layouts.size() == 1 && layouts.front().base == base && layouts.front().stride == stride &&
+         layouts.front().members && *layouts.front().members == members;
+}
+
+void AssessElementLayouts(Json& report, const ReadPair* pair, const Source& source,
+                          const ElementForward* forward = nullptr) {
+  const bool local = pair && pair->IndependentElements();
+  const bool expected = local || forward;
   const auto& layouts = source.element_layouts;
   bool match = false;
-  if (expected) {
+  if (local) {
     const auto& [left, right] = pair->calls;
     cli_fixture::Require(pair->Conflict() && left.base == right.base && left.stride &&
                          left.stride == right.stride && left.index_slot != right.index_slot &&
                          !left.callee_stride && !right.callee_stride, "invalid independent element expectation");
     report["expected_element_layout"] = {{"base", left.base}, {"stride", left.stride},
                                          {"members", DescribeMembers(&pair->element_members)}};
-    match = layouts.size() == 1 && layouts.front().base == left.base &&
-            layouts.front().stride == left.stride && layouts.front().members &&
-            *layouts.front().members == pair->element_members;
+    match = MatchesElementLayout(source, left.base, left.stride, pair->element_members);
     report["local_element_view"] = {{"uses_local_address_array", source.uses_local_address_array},
                                     {"address_arrays", source.address_arrays}};
+  } else if (forward) {
+    report["expected_element_layout"] = {{"base", forward->base}, {"stride", forward->stride},
+                                         {"members", DescribeMembers(&forward->members)}};
+    match = MatchesElementLayout(source, forward->base, forward->stride, forward->members);
   }
   if (expected || !layouts.empty()) {
     auto& actual = report["actual_element_layouts"];
@@ -445,7 +457,47 @@ void AssessElementLayouts(Json& report, const ReadPair* pair, const Source& sour
   metrics["element_layouts"] = Score{match, expected}.Report();
   metrics["published_element_layouts"] = Score{match, layouts.size()}.Report();
   metrics["local_element_views"] = Score{
-      expected && source.uses_local_address_array && !source.address_arrays, expected}.Report();
+      local && source.uses_local_address_array && !source.address_arrays, local}.Report();
+}
+
+void AssessElementForward(Json& report, const ElementForward& forward, const Source& source,
+                          std::optional<CallTarget> target, const std::vector<string_view>& calls) {
+  // An indexed role on the callee is independent of the affine term on
+  // this hop. Passing the complete array contributes no such term.
+  const auto& arguments = source.address_arguments;
+  const bool identity = target && arguments.size() == 1 && arguments.front() ==
+      abcd::artifact::AddressArgument{target->offset, forward.slot, forward.base, 0, {}, true, false, true};
+  const auto bit = std::uint32_t{1} << forward.base;
+  const auto roles = source.forwarded_addresses;
+  const bool indexed = roles.reads == bit && !roles.writes && roles.indexed == bit &&
+                       source.stateful_roles.addresses == bit;
+  const auto& body = report.at("lexical").at("body");
+  const bool no_position = source.parameter_layouts.empty() && source.address_steps.empty() &&
+      !source.addresses.Registers() && !source.addresses.indexed && source.address_fields.empty() &&
+      source.indexed_accesses.empty() && !source.stateful_roles.indices &&
+      !source.address_arrays && !source.uses_local_address_array &&
+      body.at("address_views") == 0 && body.at("field_references") == 0 && body.at("array_subscripts") == 0;
+  auto& evidence = report["element_forward"];
+  evidence = {{"slot", forward.slot}, {"base", forward.base}, {"calls", calls},
+              {"reads", roles.reads}, {"writes", roles.writes}, {"indexed", roles.indexed},
+              {"address_slots", source.stateful_roles.addresses}, {"index_slots", source.stateful_roles.indices},
+              {"parameter_layouts", source.parameter_layouts.size()}, {"steps", source.address_steps.size()},
+              {"local_addresses", source.addresses.Registers()}, {"arrays", source.address_arrays},
+              {"local_array", source.uses_local_address_array}, {"arguments", Json::array()}};
+  for (const auto& arg : arguments)
+    evidence["arguments"].push_back({{"offset", arg.offset}, {"slot", arg.argument}, {"base", arg.base},
+        {"displacement", arg.displacement}, {"index_width", arg.index.width}, {"index_slot", arg.index.input},
+        {"coefficient", arg.index.coefficient}, {"sign", arg.index.sign}, {"indexed", arg.indexed},
+        {"read", arg.read}, {"write", arg.write}});
+  auto& metrics = report["metrics"];
+  metrics["address_arguments"] = Score{identity, 1}.Report();
+  metrics["published_address_arguments"] = Score{identity, arguments.size()}.Report();
+  metrics["forwarded_indexed_roles"] = Score{indexed, 1}.Report();
+  metrics["no_invented_positions"] = Score{no_position, 1}.Report();
+  metrics["callee_element_layouts"] = Score{target && target->callee &&
+      MatchesElementLayout(*target->callee, forward.slot, forward.stride, forward.members), 1}.Report();
+  metrics["element_call_rendering"] = Score{target && calls.size() == 1 &&
+      calls.front() == "effect_" + std::to_string(target->index), 1}.Report();
 }
 
 void AssessLayouts(Json& report, const Example& example, const Source& source) {
@@ -1865,6 +1917,59 @@ void CheckHighProductScoring() {
   check(HighProductResult{1, 1, false}, {1, 1}, {1, 1});
 }
 
+void CheckElementForwardScoring() {
+  Example example{"wrapper", "element_forward", "", {Type::kPointer, Type::kU32, Type::kU32}, Type::kU64};
+  example.stateful_call = ExpectedStatefulCall{"target", 7, 1, 0, 64, 0};
+  example.element_forward = ElementForward{0, 0, 16, {{4, 32, true, false}}, false, 0};
+  Source source{}, callee{};
+  source.stateful = callee.stateful = {7, 1, 0, 64};
+  source.stateful_roles = {1, 0};
+  source.element_layouts.push_back({0, 16, std::make_shared<const AddressMembers>(
+      example.element_forward->members)});
+  callee.element_layouts = source.element_layouts;
+  source.forwarded_addresses = {1, 0, 1};
+  source.address_arguments.push_back({12, 0, 0, 0, {}, true, false, true});
+  source.stateful_calls.push_back({12, 7, callee.stateful, 0, false, true});
+  source.text = "u64 effect_9(RegisterState& s, u64 a, u32 i, u32 j) { return effect_7(s, a, i, j); }";
+  const CallTarget target{7, false, 12, true, &callee};
+  auto check = [&](const char* key, bool expected) {
+    const auto report = Assess(example, source, target);
+    cli_fixture::Require(report.at("metrics").at(key) == Score{expected, 1}.Report(), report.dump());
+  };
+  for (const auto* key : {"stateful_calls", "address_arguments", "element_layouts", "callee_element_layouts",
+                          "forwarded_indexed_roles", "element_call_rendering", "no_invented_positions"})
+    check(key, true);
+  auto& argument = source.address_arguments.front();
+  argument.index = {1, 32, false, 16};
+  check("address_arguments", false);
+  argument.index = {};
+  argument.displacement = 4;
+  check("address_arguments", false);
+  argument.displacement = 0;
+  argument.indexed = false;
+  check("address_arguments", false);
+  argument.indexed = true;
+  source.parameter_layouts.push_back({0, 0, {1, 32, false, 16}, source.element_layouts.front().members, true});
+  check("no_invented_positions", false);
+  source.parameter_layouts.clear();
+  source.stateful_roles.indices = 2;
+  check("no_invented_positions", false);
+  source.stateful_roles.indices = 0;
+  source.address_steps.push_back({0, 7});
+  check("no_invented_positions", false);
+  source.address_steps.clear();
+  source.address_arrays = 1;
+  check("no_invented_positions", false);
+  source.address_arrays = 0;
+  source.forwarded_addresses.indexed = 0;
+  check("forwarded_indexed_roles", false);
+  callee.element_layouts.front().stride = 32;
+  check("callee_element_layouts", false);
+  check("element_layouts", true);
+  source.text = "u64 effect_9(RegisterState& s, u64 a, u32 i, u32 j) { return effect_6(s, a, i, j); }";
+  check("element_call_rendering", false);
+}
+
 void CheckForwardedScoring() {
   using cli_fixture::Require;
   Example caller{"caller", "product_call", "", {Type::kI64, Type::kI64}, Type::kU64};
@@ -1905,7 +2010,8 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
   AssessAccesses(report, example, recovered, example.Combined() || example.Joined() || example.read_pair
       ? recovered.addresses : signature.addresses);
   AssessLayouts(report, example, recovered);
-  AssessElementLayouts(report, example.read_pair ? &*example.read_pair : nullptr, recovered);
+  AssessElementLayouts(report, example.read_pair ? &*example.read_pair : nullptr, recovered,
+                       example.element_forward ? &*example.element_forward : nullptr);
   if (example.read_pair) AssessReadPair(report, *example.read_pair, recovered, targets);
   else AssessAddressSteps(report, example, recovered, target, joined_slot);
   if (example.Joined()) AssessJoin(report, example, recovered);
@@ -1915,7 +2021,10 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
   report["nested_type"] = nullptr;
   report["source_local_identity"] = nullptr;
   std::vector<string_view> calls;
-  report["lexical"] = Lexical(recovered.text, signature.kind != "state", example.read_pair ? &calls : nullptr);
+  report["lexical"] = Lexical(recovered.text, signature.kind != "state",
+                              example.read_pair || example.element_forward ? &calls : nullptr);
+  if (example.element_forward)
+    AssessElementForward(report, *example.element_forward, recovered, target, calls);
   if (example.read_pair) {
     Score rendered;
     for (const auto& linked : targets) {
@@ -1937,6 +2046,7 @@ void CheckScoring() {
   CheckLayoutScoring();
   CheckReadPairScoring();
   CheckElementLayouts();
+  CheckElementForwardScoring();
   CheckReadExpressions();
   CheckAddressStepScoring();
   CheckCombinedScoring();

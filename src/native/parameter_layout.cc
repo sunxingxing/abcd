@@ -16,6 +16,7 @@ namespace abcd::native::detail {
 namespace {
 using artifact::AddressIndex;
 using artifact::AddressMembers;
+using artifact::ElementLayout;
 using artifact::ParameterLayout;
 using ir::MemoryRange;
 
@@ -36,8 +37,31 @@ bool Fits(const AddressMembers& members, std::int64_t displacement, AddressIndex
 struct CallLayouts {
   std::size_t position = 0, first = 0, last = 0;
   std::vector<ParameterLayout> sources;
+  const ElementLayout* inherited = nullptr;
   bool direct_indices = true;
   bool different_terms = false;
+
+  // The callee already proved every interval fits inside one element.
+  // Reuse those immutable coordinates only for an unchanged base. The
+  // caller need not recover the indices that selected individual elements.
+  bool Inherit(unsigned base, const ElementLayout& shape) {
+    if (position || !shape.stride || !shape.members || shape.members->empty()) return false;
+    if (!inherited) {
+      inherited = &shape;
+      return true;
+    }
+    if (inherited->stride != shape.stride) return false;
+    if (inherited->members == shape.members ||
+        (!sources.empty() && sources.back().members == shape.members)) return true;
+    // Only a heterogeneous union needs scratch runs. They all start at
+    // byte zero within an element and never enter the position results.
+    if (sources.empty()) {
+      sources.reserve(2);
+      sources.push_back({base, 0, {}, inherited->members, true});
+    }
+    sources.push_back({base, 0, {}, shape.members, true});
+    return true;
+  }
 
   void Add(const ParameterLayout& initial, std::int64_t anchor, const ParameterLayout& shape,
            AddressIndex index, std::size_t site) {
@@ -323,6 +347,7 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
   std::array<CallLayouts, 8> groups{};
   const auto locals = result.size();
   std::uint32_t conflicts = shared & ~layout.complete_fields;
+  std::uint32_t inherited = 0;
   auto calls = layout.state_calls;
   for (const auto& argument : arguments) {
     if (argument.base >= groups.size()) continue;
@@ -336,9 +361,20 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       continue;
     }
     const auto& call = calls.front();
+    auto& group = groups[argument.base];
     const auto shapes = call.parameter_layouts;
     const auto shape = std::ranges::find(shapes, argument.argument, &ParameterLayout::base);
-    if (shape == shapes.end() || (shape->index.width && argument.index.width)) {
+    if (shape == shapes.end()) {
+      const auto elements = call.element_layouts;
+      const auto type = std::ranges::find(elements, argument.argument, &ElementLayout::base);
+      if (type == elements.end() || (shared & bit) || argument.displacement ||
+          argument.index.width || !argument.indexed || !group.Inherit(argument.base, *type))
+        conflicts |= bit;
+      else
+        inherited |= bit;
+      continue;
+    }
+    if (group.inherited || (shape->index.width && argument.index.width)) {
       conflicts |= bit;
       continue;
     }
@@ -360,7 +396,6 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       conflicts |= bit;
       continue;
     }
-    auto& group = groups[argument.base];
     group.direct_indices &= argument.index.width != 0;
     if (!group.position) {
       result.push_back({argument.base, *anchor, index, shape->members, true});
@@ -387,6 +422,15 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     const auto& group = groups[item.base];
     if (!group.Resolve(flow, item, layout.element_layouts)) conflicts |= bit;
     else if (group.different_terms) independent |= bit;
+  }
+  // Delay publication until the final call has had a chance to revoke
+  // the entire base. An overlap cancels only this type, never a real use.
+  for (auto bits = inherited & ~conflicts; bits; bits &= bits - 1) {
+    const unsigned base = std::countr_zero(bits);
+    const auto& group = groups[base];
+    auto members = group.sources.empty() ? group.inherited->members : MergeCallMembers(group.sources, 0);
+    if (members)
+      layout.element_layouts.push_back({base, group.inherited->stride, std::move(members)});
   }
   if (layout.element_layouts.size() > 1)
     std::ranges::sort(layout.element_layouts, {}, &artifact::ElementLayout::base);

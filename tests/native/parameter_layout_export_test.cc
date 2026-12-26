@@ -58,6 +58,11 @@ constexpr Example examples[] = {
                        "add x3,x19,#8\nbl wide_read\nldp x19,x30,[sp],#16\nret"},
     {"overlap_reads", "stp x19,x30,[sp,#-16]!\nmov x19,x1\nadd x3,x19,#8\nbl single_read\n"
                       "add x3,x19,#16\nbl wide_read\nldp x19,x30,[sp],#16\nret"},
+    // No new local subscript is introduced by either relay. A changed
+    // base coordinate must suppress the type while keeping the argument.
+    {"outer_elements", "mov x6,x5\nb relay_elements"},
+    {"relay_elements", "mov x1,x6\nb independent_reads"},
+    {"shifted_elements", "add x6,x5,#8\nb relay_elements"},
     {"independent_reads", "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x1\nmov w20,w4\n"
                           "add x3,x19,w2,uxtw #4\nbl single_read\nsub x3,x19,w20,sxtw #4\n"
                           "bl wide_read\nldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret"},
@@ -185,8 +190,25 @@ void CheckExport(const string& cli) {
   Require(!independent.contains("parameter_layouts") && !independent.contains("address_steps") &&
               independent.value("element_layouts", Json::array()) == elements &&
               independent.at("address_arguments") == Json::array({first, second}), independent.dump());
+  auto relay = [&](const char* name, unsigned slot, unsigned base, unsigned displacement) {
+    const auto& row = rows.at(name);
+    auto actual = argument(4, displacement);
+    actual.update({{"argument_register", slot}, {"base_register", base}, {"callee_indexed", true}});
+    Require(row.at("address_arguments") == Json::array({actual}) &&
+                !row.contains("parameter_layouts") && !row.contains("address_steps") &&
+                !row.contains("address_fields") && !row.contains("indexed_accesses"), row.dump());
+    if (!displacement) {
+      auto expected = elements;
+      expected[0]["base_register"] = base;
+      Require(row.value("element_layouts", Json::array()) == expected, row.dump());
+    }
+  };
+  relay("outer_elements", 6, 5, 0);
+  relay("relay_elements", 1, 6, 0);
+  relay("shifted_elements", 6, 5, 8);
   for (const auto& [name, row] : rows)
-    if (name != "independent_reads") Require(!row.contains("element_layouts"), row.dump());
+    if (name != "independent_reads" && name != "outer_elements" && name != "relay_elements")
+      Require(!row.contains("element_layouts"), row.dump());
 
   // Only the layer that combines its own observations with a call emits
   // combined. Its caller shares the shape but has no local field counts.

@@ -345,6 +345,30 @@ constexpr Example examples[] = {
   ldr x30,[sp],#32
   ret
 )", true},
+    // Discover the element shape from the outer BL first. The relay
+    // reuses the base register for a copy of the single incoming index.
+    {"pair_outer", R"(
+  str x30,[sp,#-16]!
+  mov x2,x0
+  bl pair_relay
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"pair_relay", R"(
+  mov x0,x2
+  mov w2,w1
+  b independent_pair
+)", false},
+    // An arithmetic index loses its entry identity, not the base type.
+    {"pair_computed", R"(
+  eor w2,w1,w2
+  and w2,w2,#3
+  b independent_pair
+)", true},
+    {"pair_shifted", R"(
+  add x0,x0,#8
+  b independent_pair
+)", true},
     // Reuse W1 for the second subscript, but reload it from the W2 spill.
     // Equal runtime subscripts still describe two independent entry slots.
     {"independent_pair", R"(
@@ -526,6 +550,10 @@ constexpr EffectCall effect_calls[] = {
     {"prepared_address", "address_target", 12},
     {"unprepared_address", "address_target", 8},
     {"reloaded_address", "address_target", 36},
+    {"pair_outer", "pair_relay", 8},
+    {"pair_relay", "independent_pair", 8, true},
+    {"pair_computed", "independent_pair", 8, true},
+    {"pair_shifted", "independent_pair", 4, true},
 };
 
 const EffectCall* EffectFor(std::string_view symbol) {
@@ -724,6 +752,38 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     Require(invoke < read && end != string::npos && text.find("s.x19", invoke) < end &&
                 text.find("s.x20", invoke) > end,
             symbol + ": expected fresh X19 and surviving X20 definition\n" + text);
+    return;
+  }
+  if (symbol == "pair_outer" || symbol == "pair_relay" ||
+      symbol == "pair_computed" || symbol == "pair_shifted") {
+    const bool shifted = symbol == "pair_shifted";
+    const unsigned base = symbol == "pair_relay" ? 2 : 0;
+    const unsigned slot = symbol == "pair_outer" ? 2 : 0;
+    const unsigned inputs = symbol == "pair_outer" ? 3 : symbol == "pair_relay" ? 6 : 7;
+    const std::vector<artifact::AddressArgument> arguments{
+        {shifted ? 4u : 8u, slot, base, shifted ? 8 : 0, {}, true, false, true}};
+    Require(source.address_arguments == arguments && source.parameter_layouts.empty() &&
+                source.address_steps.empty() && !source.address_arrays &&
+                !source.uses_local_address_array && !source.stateful_roles.indices &&
+                !source.addresses.Registers() && source.address_fields.empty() &&
+                source.indexed_accesses.empty(),
+            symbol + ": invented a local access, element location or index\n" + source.text);
+    const auto forwarded = shifted ? 0u : (1u << base);
+    Require(source.forwarded_addresses.reads == forwarded &&
+                source.forwarded_addresses.indexed == forwarded && !source.forwarded_addresses.writes,
+            symbol + ": incorrect forwarded address role");
+    Require(entry.inputs == inputs && entry.wide_inputs == (1u << base) &&
+                entry.result_register == 0 && entry.result_bits == 64,
+            symbol + ": unexpected forwarding signature\n" + source.text);
+    if (shifted) {
+      Require(source.element_layouts.empty(), symbol + ": forwarded a displaced element shape");
+    } else {
+      Require(source.element_layouts.size() == 1, symbol + ": missing forwarded element type");
+      const auto& element = source.element_layouts.front();
+      const artifact::AddressMembers fields{{0, 32, true, false}, {8, 64, true, false}};
+      Require(element.base == base && element.stride == 16 && element.members &&
+                  *element.members == fields, symbol + ": changed forwarded element shape");
+    }
     return;
   }
   if (symbol == "independent_pair") {
@@ -1009,22 +1069,31 @@ void EmitPairProbe(std::ostream& out, const std::vector<quality::Translation>& f
 #include "abcd/native/address_array.h"
 namespace pair_probe {
 struct RegisterState : ::RegisterState {
+  bool outer = false;
+  u64 frame() const { return outer ? 80 : 96; }
   u64 base = 0, index = 0;
   u64 second() const { return base + 16 * index + 8; }
 
   void observe(u64 address, unsigned bits, bool store, bool stack, bool tag) const {
-    const u64 addresses[]{96, 104, 112, 24, 112, 104, second(), 96};
+    if (outer && (accesses == 0 || accesses == 9)) {
+      if (address != 112 || bits != 64 || store != (accesses == 0) || !stack || !tag)
+        std::abort();
+      return;
+    }
+    const unsigned site = accesses - unsigned(outer);
+    const auto start = frame();
+    const u64 addresses[]{start, start + 8, start + 16, 24, start + 16, start + 8, second(), start};
     const unsigned widths[]{64, 64, 32, 32, 32, 64, 64, 64};
-    if (accesses >= std::size(addresses) || address != addresses[accesses] ||
-        bits != widths[accesses] || store != (accesses < 3) ||
-        stack != (address >= 96) || tag != (address <= 96)) std::abort();
+    if (site >= std::size(addresses) || address != addresses[site] ||
+        bits != widths[site] || store != (site < 3) ||
+        stack != (address >= start) || tag != (address <= start)) std::abort();
   }
   template<unsigned bits>
   u64 load_le(u64 address, bool stack, bool tag) {
     observe(address, bits, false, stack, tag);
     const auto value = read<bits, false>(address, stack, tag);
-    if (address == 104) return base;
-    if (address == 112) return index;
+    if (address == frame() + 8) return base;
+    if (address == frame() + 16) return index;
     return value;
   }
   template<unsigned bits>
@@ -1035,18 +1104,23 @@ struct RegisterState : ::RegisterState {
 };
 )cpp";
   for (const auto& fn : functions) {
-    if (fn.symbol == "reload_pair" || fn.symbol == "independent_pair") {
+    if (fn.symbol == "reload_pair" || fn.symbol == "independent_pair" || fn.symbol == "pair_outer") {
       out << fn.text << "\nauto " << fn.symbol << " = function_" << fn.index << ";\n"
           << "constexpr u64 " << fn.symbol << "_pc = " << sample.at(fn.symbol).first << "ull;\n";
-    } else if (fn.symbol == "word_leaf" || fn.symbol == "upper_leaf" || fn.symbol == "member_leaf") {
+    } else if (fn.symbol == "word_leaf" || fn.symbol == "upper_leaf" ||
+               fn.symbol == "member_leaf" || fn.symbol == "pair_relay") {
       out << fn.text << '\n';
     }
   }
   out << R"cpp(
-bool check(u64 base, u64 index, bool independent = false) {
-  const auto run = independent ? independent_pair : reload_pair;
+enum class Path { Shared, Independent, Outer };
+bool check(u64 base, u64 index, Path path = Path::Shared) {
+  const bool outer = path == Path::Outer;
+  const bool independent = path != Path::Shared;
+  const auto run = outer ? pair_outer : independent ? independent_pair : reload_pair;
   const u64 pc = independent ? independent_pair_pc : reload_pair_pc;
   RegisterState initial;
+  initial.outer = outer;
   initial.base = base;
   initial.index = index;
   initial.x0 = 8;
@@ -1075,32 +1149,49 @@ bool check(u64 base, u64 index, bool independent = false) {
       return error == 1 && s.accesses == unsigned(site + 1) && matches(s);
     }
   };
-  if (!fault(0)) return false;
-  expected.sp = 96;
-  expected.write<64, false>(96, initial.x30, true, true);
-  if (!fault(1)) return false;
-  expected.write<64, false>(104, initial.x0, true, false);
-  if (!fault(2)) return false;
-  expected.write<32, false>(112, independent ? initial.x2 : initial.x1, true, false);
+  int site = 0;
+  if (outer) {
+    if (!fault(site++)) return false;
+    expected.write<64, false>(112, initial.x30, true, true);
+    expected.sp = 112;
+    expected.x30 = pair_outer_pc + 12;
+    // The relay consumes X2 as the pointer, then replaces it with W1.
+    // Its tail branch must preserve the link written by the outer BL.
+    expected.x2 = u32(initial.x1);
+  }
+  const auto link = expected.x30;
+  const auto caller_sp = expected.sp;
+  if (!fault(site++)) return false;
+  expected.sp = initial.frame();
+  expected.write<64, false>(expected.sp, link, true, true);
+  if (!fault(site++)) return false;
+  expected.write<64, false>(expected.sp + 8, initial.x0, true, false);
+  if (!fault(site++)) return false;
+  expected.write<32, false>(expected.sp + 16, independent ? expected.x2 : initial.x1, true, false);
   expected.x0 = 24;
   expected.x30 = pc + 20;
-  if (!fault(3)) return false;
+  if (!fault(site++)) return false;
   expected.x0 = first;
-  if (!fault(4)) return false;
+  if (!fault(site++)) return false;
   expected.x1 = index;
-  if (!fault(5)) return false;
+  if (!fault(site++)) return false;
   // The independent caller computes the member offset itself. The
   // original caller leaves that displacement to upper_leaf.
   expected.x0 = base + 16 * index + (independent ? 8 : 0);
   expected.x30 = pc + (independent ? 40 : 36);
-  if (!fault(6)) return false;
+  if (!fault(site++)) return false;
   expected.x0 = last;
-  if (!fault(7)) return false;
-  expected.x30 = initial.x30;
-  expected.sp = initial.sp;
+  if (!fault(site++)) return false;
+  expected.x30 = link;
+  expected.sp = caller_sp;
+  if (outer) {
+    if (!fault(site++)) return false;
+    expected.x30 = initial.x30;
+    expected.sp = initial.sp;
+  }
   auto s = initial;
   run(s);
-  return s.accesses == 8 && matches(s);
+  return s.accesses == (outer ? 10u : 8u) && matches(s);
 }
 }  // namespace pair_probe
 )cpp";
@@ -1614,7 +1705,8 @@ int main() {
   for (u64 base : {8ull, 32ull})
     for (u64 index : {0ull, 1ull}) {
       if (!pair_probe::check(base, index)) return 24;
-      if (!pair_probe::check(base, index, true)) return 30;
+      if (!pair_probe::check(base, index, pair_probe::Path::Independent)) return 30;
+      if (!pair_probe::check(base, index, pair_probe::Path::Outer)) return 31;
     }
   if (!saved_probe::check(8) || !saved_probe::check(32)) return 25;
   if (!check_pre(0x7fffffffu, 1, 0x80000000u, 9) ||
@@ -1648,9 +1740,10 @@ std::vector<quality::Trial> Inputs() {
   for (auto value : values) {
     for (auto guard : {0ull, 0x100000000ull}) {
       for (const auto& item : examples) {
-        // Only X0 can be relocated by the guest driver. Exercise the X2
-        // writer through its caller, which also leaves integer data in X0.
-        if (std::string_view(item.symbol) == "packet_writer") continue;
+        // Only X0 can be relocated by the guest driver. Exercise both
+        // functions taking an X2 pointer through their callers.
+        if (std::string_view(item.symbol) == "packet_writer" ||
+            std::string_view(item.symbol) == "pair_relay") continue;
         quality::Trial trial;
         trial.symbol = item.symbol;
         trial.pointer = item.pointer;
@@ -1658,6 +1751,15 @@ std::vector<quality::Trial> Inputs() {
         // Each indexed load must fit wholly inside the 64-byte buffer.
         if (trial.symbol == "reload_pair")
           trial.arguments[1] = guard | ((row / 2) % 4);  // Four 16-byte elements, upper word ignored.
+        if (trial.symbol == "pair_outer" || trial.symbol == "pair_computed") {
+          trial.arguments[1] = guard | (row % 4);
+          trial.arguments[2] = value;
+        }
+        if (trial.symbol == "pair_shifted") {
+          // Leave eight bytes of headroom for the displaced base.
+          trial.arguments[1] = row % 3;
+          trial.arguments[2] = (row + 1) % 3;
+        }
         if (trial.symbol == "independent_pair") {
           const auto left = (row / 2) % 4;
           trial.arguments[1] = 0x100000000ull | left;
@@ -1671,7 +1773,7 @@ std::vector<quality::Trial> Inputs() {
           trial.arguments[2] = guard | (row % 7);  // W2 + 1 selects slots 1 through 7.
         const bool reader = trial.symbol == "saved_pair" || trial.symbol == "reload_pair" ||
                             trial.symbol == "upper_leaf" || trial.symbol == "independent_pair" ||
-                            trial.symbol == "member_leaf" ||
+                            trial.symbol == "member_leaf" || trial.symbol.starts_with("pair_") ||
                             ReaderFor(trial.symbol) || trial.symbol == "word_leaf" ||
                             trial.symbol == "indexed_leaf" || AddressCaller(trial.symbol) ||
                             trial.symbol == "address_target";

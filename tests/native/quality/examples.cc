@@ -292,6 +292,18 @@ Catalog Examples(bool cpp) {
       ReadArgument{0, 0, 8, 32, window_reads, 0, 0, "q07"},
       ReadArgument{0, 0, 16, 32, packet_reads, 0, 0, "q06", 2}},
       {}, {{8, 64, true, false}, {16, 32, true, false}, {20, 32, true, false}, {24, 64, true, false}}};
+  // Both wrappers pass the base unchanged. The second reverses the two
+  // scalar arguments and keeps the call result live in a continuation.
+  const abcd::artifact::AddressMembers envelope_reads{
+      {8, 64, true, false}, {16, 32, true, false}, {20, 32, true, false}, {24, 64, true, false}};
+  add("q33", "element_forward", "u64 q33(const struct Envelope* entries, u32 left, u32 right)",
+      "  return q32(entries, left, right);\n", {kPointer, kU32, kU32}, kU64, 0);
+  catalog.examples.back().stateful_call = ExpectedStatefulCall{"q32", 7, 1, 0, 64, 0};
+  catalog.examples.back().element_forward = ElementForward{0, 0, 32, envelope_reads, false, 0};
+  add("q34", "element_forward", "u64 q34(const struct Envelope* entries, u32 left, u32 right)",
+      "  return q33(entries, right, left) + 1;\n", {kPointer, kU32, kU32}, kU64, 0);
+  catalog.examples.back().stateful_call = ExpectedStatefulCall{"q33", 7, 1, 0, 64, 0};
+  catalog.examples.back().element_forward = ElementForward{0, 0, 32, envelope_reads, true, 1};
   return catalog;
 }
 }  // namespace quality

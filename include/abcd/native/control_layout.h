@@ -256,6 +256,7 @@ struct StateCall {
   StateReturn normal{};
   // Immutable after the callee's proof closes. Owned by the call index.
   std::span<const artifact::ParameterLayout> parameter_layouts{};
+  std::span<const artifact::ElementLayout> element_layouts{};
   const detail::IntegerCallFacts* integers = nullptr;
 
   // The callee uses the architectural state even when it has an explicit

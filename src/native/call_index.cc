@@ -28,6 +28,7 @@ struct CallIndex::ProofDirectory {
     std::uint16_t narrow, references;
     std::uint32_t preserved_writes;
     std::vector<artifact::ParameterLayout> parameters;
+    std::vector<artifact::ElementLayout> elements;
     std::optional<detail::IntegerCallFacts> integers;
   };
   static constexpr std::size_t page_size = 64;
@@ -48,7 +49,7 @@ struct CallIndex::ProofDirectory {
   }
   const Record& Install(std::size_t id, Published proof, std::uint16_t narrow, std::uint16_t references,
                         std::uint32_t preserved_writes,
-                        const std::vector<artifact::ParameterLayout>& parameters,
+                        const Source& source,
                         const std::optional<detail::IntegerCallFacts>& integers) {
     auto& slot = pages[id / page_size];
     auto* page = slot.load(std::memory_order_acquire);
@@ -61,7 +62,8 @@ struct CallIndex::ProofDirectory {
     auto* record = entry.load(std::memory_order_acquire);
     if (!record) {
       auto fresh = std::make_unique<const Record>(
-          Record{proof, narrow, references, preserved_writes, parameters, integers});
+          Record{proof, narrow, references, preserved_writes, source.parameter_layouts,
+                 source.element_layouts, integers});
       if (entry.compare_exchange_strong(record, fresh.get(), std::memory_order_acq_rel))
         record = fresh.release();
     }
@@ -690,6 +692,7 @@ Result CallIndex::Recover(std::size_t index) const {
         if (!record) return;
         call.integers = integers;
         call.parameter_layouts = record->parameters;
+        call.element_layouts = record->elements;
         call.normal.narrow = record->narrow;
         call.normal.references = record->references;
       }
@@ -707,10 +710,11 @@ Result CallIndex::Recover(std::size_t index) const {
       integers = detail::CollectIntegerCallFacts(*source);
     if (!result.TracksPreservedWrites()) writes = UINT32_MAX;
     const bool partial = writes && writes != UINT32_MAX;
-    if (source && (partial || narrow || refs || integers || !source->parameter_layouts.empty())) {
+    if (source && (partial || narrow || refs || integers || !source->parameter_layouts.empty() ||
+                   !source->element_layouts.empty())) {
       const auto& record = proofs_->Install(id, result, static_cast<std::uint16_t>(narrow),
                                            static_cast<std::uint16_t>(refs), writes,
-                                           source->parameter_layouts, integers);
+                                           *source, integers);
       Published tag(record.abi.Status());
       tag.shape = Published::extended_shape;
       summaries_[id].store(tag, std::memory_order_release);

@@ -31,6 +31,7 @@ struct Example {
   Layouts expected;
   std::vector<artifact::AddressArgument> arguments{};
   std::shared_ptr<const Members> elements{};
+  std::uint64_t stride = 16;
 };
 
 string Ordinary(const string& prepare, const string& callee) {
@@ -54,6 +55,8 @@ std::vector<Example> Examples() {
       Members{{2, 16, true, true}, {8, 32, true, false}});
   const auto relative = std::make_shared<const Members>(
       Members{{0, 32, true, false}, {8, 64, true, false}});
+  const auto merged = std::make_shared<const Members>(
+      Members{{0, 32, true, false}, {4, 32, true, false}, {8, 64, true, false}});
   const auto normalized = std::make_shared<const Members>(
       Members{{8, 32, true, false}, {24, 64, true, false}});
   const artifact::AddressIndex scaled{2, 32, false, 16};
@@ -70,7 +73,48 @@ std::vector<Example> Examples() {
     return "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x1\nmov x20,x4\n" +
            body + "\nldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret";
   };
+  // The indexed bit describes the callee. The actual pointer passed here
+  // is an unchanged entry value, with no concrete subscript of its own.
+  auto inherited = [](std::size_t site, unsigned base = 1, unsigned slot = 1) {
+    return artifact::AddressArgument{site, slot, base, 0, {}, true, false, true};
+  };
   std::vector<Example> examples{
+      // Recover the outermost caller first, before any leaf is cached.
+      {"elements_outer", "mov x5,x7\nb elements_middle", {}, {inherited(4, 7, 5)}, relative},
+      {"elements_middle", Ordinary("mov x1,x5", "elements_tail"), {},
+       {inherited(8, 5)}, relative},
+      {"elements_tail", "b element_reads", {}, {inherited(0)}, relative},
+      // The element type is valid inside element_update, but its mixed
+      // external effects prove neither private writes nor a single store.
+      {"elements_read_write", "b element_update", {}},
+      {"elements_same_index", "mov x4,x2\nb element_reads", {}, {inherited(4)}, relative},
+      {"elements_unknown_index", "add x2,x2,#1\nb element_reads", {}, {inherited(4)}, relative},
+      {"elements_truncated", "mov w1,w5\nb element_reads", {}},
+      {"elements_shifted", "add x1,x5,#16\nb element_reads", {},
+       {{4, 1, 5, 16, {}, true, false, true}}},
+      {"elements_dynamic", "add x1,x5,x6,lsl #4\nb element_reads", {},
+       {{4, 1, 5, 0, {6, 64, false, 16}, true, false, true}}},
+      {"elements_local", "ldr w8,[x1]\nb element_reads", {}, {inherited(4)}},
+      {"elements_mixed", "cbz x0,1f\nb element_reads\n1: mov x3,x1\nb read_word", {},
+       {inherited(4), argument(12, {})}},
+      {"elements_mixed_reverse", "cbz x0,1f\nmov x3,x1\nb read_word\n1: b element_reads", {},
+       {argument(8, {}), inherited(12)}},
+      {"elements_union", "cbz x0,1f\nb element_reads\n1: b element_offsets", {},
+       {inherited(4), inherited(8)}, merged},
+      {"elements_union_tail", "b elements_union", {}, {inherited(0)}, merged},
+      // The first two sites have a valid union. A third incompatible
+      // observation must retract it without removing any actual argument.
+      {"elements_overlap", "cbz x0,1f\nb element_reads\n1: cbz x5,2f\nb element_offsets\n"
+                           "2: b element_records", {},
+       {inherited(4), inherited(12), inherited(16)}},
+      {"elements_stride", "cbz x0,1f\nb element_reads\n1: cbz x5,2f\nb element_offsets\n"
+                          "2: b element_stride32", {},
+       {inherited(4), inherited(12), inherited(16)}},
+      {"elements_late_shift", "cbz x0,1f\nb element_reads\n1: cbz x5,2f\nb element_offsets\n"
+                              "2: add x1,x1,#16\nb element_reads", {},
+       {inherited(4), inherited(12), {20, 1, 1, 16, {}, true, false, true}}},
+      {"elements_revoked", "b elements_overlap", {}, {inherited(0)}},
+
       // Callers precede callees. The first solve must compose a negative
       // displacement through a rename, a BL and another tail transfer.
       {"outer", "mov x5,x7\nb ordinary", {{7, -16, {}, record, true}}},
@@ -137,6 +181,13 @@ std::vector<Example> Examples() {
       {"element_reads", sequence("add x3,x19,x2,lsl #4\nbl read_word\n"
                                  "sub x3,x19,x20,lsl #4\nbl read_wide"),
        {}, {argument(20, forward), argument(28, backward)}, relative},
+      {"element_stride32", sequence("add x3,x19,x2,lsl #5\nbl read_word\n"
+                                    "sub x3,x19,x20,lsl #5\nbl read_wide"),
+       {}, {argument(20, {2, 64, false, 32}),
+            argument(28, {4, 64, false, std::uint64_t{0} - 32})}, relative, 32},
+      {"element_records", "cbz x0,1f\nadd x3,x1,x2,lsl #4\nb read_record\n"
+                          "1: add x3,x1,x4,lsl #4\nb read_record",
+       {}, {argument(8, forward), argument(16, other)}, record},
       {"element_reload", "str x30,[sp,#-32]!\nstr x1,[sp,#8]\nstr x4,[sp,#16]\n"
                          "add x3,x1,x2,lsl #4\nbl read_word\nldr x8,[sp,#8]\n"
                          "ldr x9,[sp,#16]\nadd x3,x8,x9,lsl #4\nbl read_wide\n"
@@ -230,24 +281,37 @@ void CheckElements(const Example& example, const artifact::Source& source,
   const auto& name = example.symbol;
   Require(source.element_layouts.size() == (example.elements ? 1u : 0u),
           name + ": unexpected element layout count");
-  if (example.arguments.empty()) return;
+  if (example.arguments.empty() && name != "elements_truncated") return;
   Require(source.address_arguments == example.arguments,
           name + ": changed the original call expressions or access directions");
   Require(source.parameter_layouts.empty() && source.address_steps.empty() && !source.address_arrays,
           name + ": inferred a single element position or entry array");
+  if (name == "elements_truncated")
+    Require(!source.forwarded_addresses.Registers(), name + ": truncated pointer survived");
   if (!example.elements) {
     Require(!source.uses_local_address_array, name + ": local array without a proven stride");
     return;
   }
   const auto& shape = source.element_layouts.front();
-  Require(shape.base == 1 && shape.stride == 16 && shape.members && *shape.members == *example.elements,
+  const auto& first_argument = example.arguments.front();
+  Require(shape.base == first_argument.base && shape.stride == example.stride &&
+              shape.members && *shape.members == *example.elements,
           name + ": wrong element coordinates or member directions");
-  // The write tail has no explicit stateful argument interface. Its
-  // evidence still describes the possible accesses on both exits.
-  if (name == "element_update") return;
+  if (first_argument.indexed) {
+    const auto bit = 1u << shape.base;
+    const auto& forwarded = source.forwarded_addresses;
+    Require(forwarded.reads == bit && forwarded.indexed == bit && !forwarded.writes,
+            name + ": lost the inherited indexed role or invented a write");
+    Require(!source.uses_local_address_array && source.text.find("AddressArray<") == string::npos,
+            name + ": materialized a subscript belonging to another function");
+    return;
+  }
+  // The store and multi-load targets do not require the single-load
+  // helper syntax below. Check their complete access metadata above.
+  if (name == "element_update" || name == "element_records") return;
   string text = source.text;
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
-  const string array = "abcd::native::AddressArray<16>";
+  const string array = "abcd::native::AddressArray<" + std::to_string(example.stride) + ">";
   const auto first = text.find(array);
   const auto second = text.rfind(array);
   Require(source.uses_local_address_array && first < second && text.find(array, first + 1) == second &&
@@ -317,7 +381,7 @@ void Check(const Example& example, const artifact::Source& source) {
     Require(source.address_arguments.size() == 2, name + ": lost one of the two call sites");
   if (name == "read_record" || name == "update_fields" || name == "indexed_leaf")
     Require(source.address_fields.size() == 2, name + ": missing local fields");
-  if (name == "element_local") {
+  if (name == "element_local" || name == "elements_local") {
     Require(source.addresses.reads == 2 && !source.addresses.writes &&
                 source.address_fields.empty() && source.indexed_accesses.empty(),
             name + ": lost local access or imported remote fields");
@@ -333,6 +397,7 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
   Require(frontend && frontend->Format() == "elf", "expected ELF frontend");
   std::shared_ptr<const Members> retained;
   std::shared_ptr<const Members> retained_elements;
+  std::shared_ptr<const Members> retained_union;
   const auto status = frontend->Visit(bytes, [&](const artifact::Backend& backend) {
     Require(backend.Describe().machine == "arm64", "expected ARM64 target");
     std::map<string, std::size_t> slots;
@@ -340,6 +405,13 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       Require(slots.emplace(string(function.name), slots.size()).second, "duplicate function");
     auto recover = [&](const Example& example) {
       auto result = backend.Recover(slots.at(example.symbol));
+      if (example.symbol == "elements_read_write") {
+        const auto* refusal = std::get_if<artifact::Failure>(&result);
+        Require(refusal && refusal->reason == "unproven_callee" && !refusal->offset &&
+                    refusal->stage == artifact::Stage::kControl,
+                "an element layout cannot certify external writes");
+        return string(refusal->reason);
+      }
       if (const auto* failure = std::get_if<artifact::Failure>(&result))
         throw std::runtime_error(example.symbol + ": " + string(failure->reason));
       auto& source = std::get<artifact::Source>(result);
@@ -395,6 +467,12 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
     Require(retained == last.parameter_layouts.at(0).members, "copied members along the call chain");
     const auto indexed = std::get<artifact::Source>(backend.Recover(slots.at("element_reads")));
     retained_elements = indexed.element_layouts.at(0).members;
+    const auto outer = std::get<artifact::Source>(backend.Recover(slots.at("elements_outer")));
+    const auto tail = std::get<artifact::Source>(backend.Recover(slots.at("elements_tail")));
+    Require(outer.element_layouts.at(0).members == tail.element_layouts.at(0).members,
+            "copied element members along the call chain");
+    const auto relay = std::get<artifact::Source>(backend.Recover(slots.at("elements_union_tail")));
+    retained_union = relay.element_layouts.at(0).members;
     return 0;
   });
   if (const auto* failure = std::get_if<artifact::Failure>(&status))
@@ -405,6 +483,10 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
   Require(retained_elements &&
               *retained_elements == Members{{0, 32, true, false}, {8, 64, true, false}},
           "element members must outlive the backend and the call index");
+  Require(retained_union && *retained_union == Members{{0, 32, true, false},
+                                                       {4, 32, true, false},
+                                                       {8, 64, true, false}},
+          "forwarded union must outlive its cached callees");
 }
 }  // namespace
 

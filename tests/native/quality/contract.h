@@ -60,6 +60,15 @@ struct ReadPair {
   bool Conflict() const { return members.empty(); }
   bool IndependentElements() const { return !element_members.empty(); }
 };
+// Type evidence on a pass-through pointer is independent of the scalar
+// argument order and result adjustment exercised by the execution oracle.
+struct ElementForward {
+  unsigned base, slot;
+  std::uint64_t stride;
+  abcd::artifact::AddressMembers members;
+  bool swap_indices;
+  std::uint64_t increment;
+};
 struct ExpectedStatefulCall {
   string symbol;
   std::uint32_t inputs, wide_inputs;
@@ -126,6 +135,7 @@ struct Example {
   unsigned choice_stride = 0;  // Bytes between alternatives selected by a loaded low bit.
   bool Joined() const { return join != AddressJoin::kNone; }
   std::optional<ReadPair> read_pair{};
+  std::optional<ElementForward> element_forward{};
 };
 struct Catalog {
   string preamble;
