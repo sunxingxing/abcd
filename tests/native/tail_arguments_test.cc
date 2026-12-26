@@ -568,7 +568,7 @@ struct PreservedX0Case {
   unsigned writes;
 };
 
-string CheckPublishedX2(const string& source, unsigned writes) {
+string CheckPublishedX2(const string& source, unsigned writes, bool wide = false) {
   // Each definition must publish the same local on the immediately following line.
   const string prefix = "s.x2 = ";
   const auto first = source.find(prefix);
@@ -578,7 +578,8 @@ string CheckPublishedX2(const string& source, unsigned writes) {
   Require(name.starts_with("value") && name.size() > 5 &&
           name.find_first_not_of("0123456789", 5) == string::npos, source);
   const bool linear = writes == 1;
-  const string declaration = linear ? "const u32 " + name + " = " : "u64 " + name + ";";
+  const string declaration = linear ? (wide ? "const u64 " : "const u32 ") + name + " = "
+                                    : "u64 " + name + ";";
   Require(source.find(declaration) < first, source);
   std::size_t cursor = 0;
   for (unsigned i = 0; i < writes; ++i) {
@@ -590,7 +591,7 @@ string CheckPublishedX2(const string& source, unsigned writes) {
     cursor = mirror + prefix.size();
   }
   Require(source.find(prefix, cursor) == string::npos, source);
-  return linear ? "u64(" + name + ")" : name;
+  return linear && !wide ? "u64(" + name + ")" : name;
 }
 
 void ComparePreservedX0(const PreservedX0Case& test, const char* cli, const char* compiler,
@@ -821,14 +822,18 @@ int main() {
 }
 
 void CompareComputedStore(const PreservedX0Case& test, const char* cli, const char* compiler,
-                          const string& state) {
+                          const string& state, const string& folded = {}) {
   std::ofstream("guest.S") << ".equ entry_x0, " << test.entry << "\n.equ first_word, -2\n"
                               ".equ address_case, 1\n"
                            << start << Function("outer", test.body + "\nstr x2,[x3]\nret");
   const auto entries = ExportGuest(cli);
   Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
   const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
-  const auto operand = CheckPublishedX2(source, test.writes);
+  const auto operand = CheckPublishedX2(source, test.writes, folded.starts_with("const u64"));
+  if (!folded.empty()) {
+    Require(source.find(folded + ";") != string::npos && source.find("value1 = ") == string::npos,
+            source);
+  }
   const auto store = source.find("s.store_le<64>(");
   Require(store != string::npos && source.rfind("s.x2 = ") < store, source);
   const auto data = source.find(',', store);
@@ -1070,18 +1075,16 @@ void CheckMemoryBindings(const char* cli) {
     return text;
   };
   check(0, {"const u32 value1", "value2 = u64(value1) ^ s.x1;", "s.x0 = value2;",
-            "s.store_le<64>(address3, value2,", "const u64 value4 = value2 - 3ull;",
-            "s.x0 = value4 + s.x1;"});
+            "s.store_le<64>(address3, value2,", "s.x0 = value2 - 3ull + s.x1;"});
   for (unsigned index : {1u, 2u}) {
     const auto text = check(index, {"u64 value4;", "value4 = ", "value4 = ",
                                     "value5 = value4 ^ s.x1;", "s.x0 = value5;",
-                                    "s.store_le<64>(address3, value5,", "value7 = value5 + 3ull;",
-                                    "s.x0 = value7 - s.x1;"});
+                                    "s.store_le<64>(address3, value5,", "s.x0 = value5 + 3ull - s.x1;"});
     const auto first = text.find("value4 = ");
     Require(text.find("value4 = ", first + 1) == text.rfind("value4 = "), text);
   }
-  check(3, {"value1 = s.x0 + 7ull;", "s.x0 = value1;", "s.store_le", "value4 = value1 - 1ull;"});
-  check(4, {"value3 = s.load_le", "s.x0 = value3;", "value6 = value3 - 1ull;"});
+  check(3, {"value1 = s.x0 + 7ull;", "s.x0 = value1;", "s.store_le", "s.x0 = value1 - 1ull + s.x1;"});
+  check(4, {"value3 = s.load_le", "s.x0 = value3;", "s.x0 = value3 - 1ull + s.x1;"});
   check(5, {"value1 = value1 - 1ull;", "while (value1 != 0);", "s.store_le"});
   check(6, {"value1 = value1 - 1ull;", "s.x2 = value1;", "s.store_le<64>(address3, value1,",
             "while (value1 != 0);", "s.x2 = 7ull;"});
@@ -1796,7 +1799,19 @@ int main(int argc, char** argv) try {
       cli_fixture::Workspace workspace;
       CompareReplacedIndex(cli.c_str(), argv[2], state);
     }
-    std::cout << std::size(addresses) + 1 << " direct addresses matched 176 bytes of registers and stack each\n";
+    {
+      cli_fixture::Workspace workspace;
+      CompareComputedStore({"add x2,x0,x1\nsub x2,x2,#3\nmul x2,x2,x0", 5, 15, 1},
+                           cli.c_str(), argv[2], state,
+                           "const u64 value3 = (s.x0 + s.x1 - 3ull) * s.x0");
+    }
+    {
+      cli_fixture::Workspace workspace;
+      CompareComputedStore({"eor w2,w0,w1\nadd w2,w2,w0", -3, 0xfffffff9ull, 1},
+                           cli.c_str(), argv[2], state,
+                           "const u32 value2 = (u32(s.x0) ^ u32(s.x1)) + u32(s.x0)");
+    }
+    std::cout << std::size(addresses) + 3 << " direct addresses matched 176 bytes of registers and stack each\n";
     if (addresses_only) return 0;
   }
   if (stores_only) {
