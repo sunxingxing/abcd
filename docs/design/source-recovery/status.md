@@ -2272,7 +2272,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 - 共因与影响。原[候选发现](../../../src/source/parameter_expression_discovery.cc) 把传入值的分支边直接当作合流输入。边拆分后，成员用例只能找到 1/6，前参依赖用例也留在函数体中。现在发现及[证明](../../../src/source/parameter_expression.cc) 共用传入边追踪，并核对最终 phi 操作数。
 - 适用边界。[变体](../../../tests/unit/source/parameter_expression_test.cc) 覆盖 1、2、200、201、400 个转移块，拒绝陈旧的合流边和有副作用的路径。只穿过独占、无副作用的转移，实质计算、分流和额外入口仍须另证。块按独占归属访问，总成本随块、边、操作和参数线性增长。
 - 下游。[函数体投影](../../../src/source/default_body.cc) 串联已清空的两臂以保留块身份和可达性。[写入检查](../../../src/source/family_writes.cc) 按证书事件验证操作和来源，允许纯转移与字面量共用来源，词法写入仍逐点检查唯一性。独立的常量及单元默认值证明未扩展。
-- 复验。[成员参数](../../../tests/integration/member_expression_default_test.cc) 两版都恢复 6 个默认值并对照 getter 顺序。[前后参](../../../tests/integration/parameter_expressions.py) 验证前参进入签名，后参保留在函数体。8 workers 对比历史输出，扣除构建标头后仅 O1 前参用例及其运行副本变化。增量构建后 29/29 通过，含 12 组 Node 对照及 36 次重编译。未运行全量语料。
+- 复验。[成员参数](../../../tests/integration/member_expression_default_test.cc) 两版都恢复 6 个默认值并对照 getter 顺序。[前后参](../../../tests/integration/parameter_expressions_test.cc) 验证前参进入签名，后参保留在函数体。8 workers 对比历史输出，扣除构建标头后仅 O1 前参用例及其运行副本变化。增量构建后 29/29 通过，含 12 组 Node 对照及 36 次重编译。未运行全量语料。
 
 ### Sendable O1 输入与模块守卫
 
@@ -2361,7 +2361,8 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 ### O1 调用引用、循环捕获与参数初始化
 
 - 新增 39 份独立源码的 O1 编译结果。[调用引用](../../../tests/integration/call_references.mjs)按原始源码合并同一接收者用例的两个优化配置，保留 27 份基线并加入 26 份 O1。两组分别检出 14 次接收者解绑和 18 次重复读取。[循环捕获](../../../tests/integration/for_of_cells.mjs)每组对照 304 个场景，独立加载各组导出及变异模块。
-- [参数初始化](../../../tests/integration/parameter_expressions.py)共导出 14 份，12 份进行 Node 对照和 36 组回编译。另两份读取后置参数，默认值保留在函数体内并验证返回值和函数长度，修正原先误报为拒绝的汇总。3 项定向 CTest 通过，汇编比较结果不代表语义等价。
+- [参数初始化](../../../tests/integration/parameter_expressions_test.cc)共导出 14 份，12 份进行 Node 对照和 36 组回编译。另两份读取后置参数，默认值保留在函数体内并验证返回值和函数长度，修正原先误报为拒绝的汇总。3 项定向 CTest 通过，汇编比较结果不代表语义等价。
+- 参数初始化和类自引用的 C++20 驱动共用 [SDK 回编译支持](../../../tests/integration/sdk_roundtrip.cc)，统一生成编译命令、解析汇编和保存差异。参数初始化的 12 组执行对照及两份后置参数检查均通过。36 组完整汇编有 18 组一致，90 项原始方法有 74 项一致。类自引用的 66 份差异文件和逐方法结果与抽取公共实现前一致。
 
 ### O1 类自引用固定输入与回编译
 
