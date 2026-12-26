@@ -1569,11 +1569,12 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool load = memory.Reads();
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
-  const auto* field = named && !slot && !plan.address_fields.empty() && op.PlainFieldTransfer()
-                          ? plan.Field(input, op.AccessDisplacement(displacement), term) : nullptr;
-  const bool typed = field && field->bits == access.bits;
+  const auto* field = named && !slot ? plan.TransferField(op, use) : nullptr;
+  const bool typed = field != nullptr;
+  const bool signed_field = typed && load && access.sign && access.bits < op.bits;
   string call = typed ? FieldName(plan, *field) + (load ? ".load" : ".store")
                       : atomic ? "s.atomic" : load ? "s.load" : "s.store";
+  if (signed_field) call += "_signed";
   // This callback owns the runtime descriptor-width check and commits
   // NZCV on normal completion only, even when the data result goes to XZR.
   if (memory.write_check == ir::WriteCheck::kRestricted) call += "_checked";
@@ -1633,6 +1634,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     return result;
   }
   if (typed) {
+    if (signed_field) call += "<" + to_string(op.bits) + ">";
     call += "(s";
   } else {
     call += "<" + to_string(access.bits) + ">(";
@@ -1702,7 +1704,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (plan.load_result && plan.scalars.read_transform_bits &&
         (!binding || (!binding->local && !binding->initialize && !binding->destination)))
       return value + ";";  // Retain the access when only its effect is live.
-    if (access.sign)
+    if (access.sign && !signed_field)
       value = Transfer(op.bits, {0, 0, access.bits}, true, std::move(value));
     if (op.bits == 32 && (!access.sign || access.bits == 32))
       value = "u32(" + value + ")";

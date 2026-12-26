@@ -7,6 +7,8 @@
 #include <array>
 #include <utility>
 
+#include "scalar_transfer.h"
+
 namespace abcd::native {
 namespace {
 // Input is sorted by start within one origin. Extend the frontier even
@@ -171,5 +173,108 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
     if (complete && fields.size() != before) layout.complete_fields |= bit;
   }
   return provisional;
+}
+
+const artifact::AddressField* ControlLayout::TransferField(const Operation& op, const AddressUse* use) const {
+  if (address_fields.empty() || !op.PlainFieldTransfer()) return nullptr;
+  const auto* field = Field(use ? use->input : op.left,
+                            op.AccessDisplacement(use ? use->displacement : 0),
+                            NamedIndex(use) ? use->index : artifact::AddressIndex{});
+  return field && field->bits == op.memory.bits ? field : nullptr;
+}
+
+namespace {
+// Slice just the stored bits inside one basic block. Each bit in 'live'
+// names the reaching version at this point, before Phi names are coalesced
+// for printing. Addition, subtraction and XOR are bijective in either input
+// modulo 2^width for a fixed other operand. Two paths reaching the same
+// version could cancel, so never merge them. No graph or path expansion.
+std::optional<std::size_t> UpdateLoad(std::span<const Point> graph, const ControlLayout& layout,
+                                      const RegisterRoles& roles, std::size_t store,
+                                      const artifact::AddressField& field) {
+  auto bit = [&](unsigned reg) -> std::uint32_t {
+    return reg < 32 && reg != roles.zero ? std::uint32_t{1} << reg : 0;
+  };
+  auto live = bit(graph[store].operation->dst);
+  bool transformed = false;
+  for (auto site = store; live && site && !graph[site].leader;) {
+    const auto& point = graph[--site];
+    if (!point.operation) break;
+    const auto& op = *point.operation;
+    if (op.op == Op::kNop) continue;
+    const auto dst = bit(op.dst);
+    if (op.op == Op::kLoad && op.PlainFieldTransfer() && !op.memory.Writeback()) {
+      const AddressUse* use = nullptr;
+      if (!layout.address_uses.empty()) {
+        const auto uses = layout.address_uses;
+        const auto at = std::ranges::lower_bound(uses, site, {}, &AddressUse::site);
+        if (at == uses.end() || at->site != site) break;
+        use = &*at;
+      }
+      if (!layout.NamedBase(op, use) || layout.frame.At(site)) break;
+      const auto* input = layout.TransferField(op, use);
+      if (!input || input->base != field.base || input->index != field.index) break;
+      if (input == &field) {
+        if (transformed && (live & dst)) return site;
+        break;
+      }
+      // A sibling field has a disjoint footprint in the same coordinates.
+      live &= ~dst;
+      continue;
+    }
+    // Includes calls, control transfers, any intervening write and all
+    // operations with unmodelled destinations. Never look past a store.
+    const auto inputs = detail::ScalarTransfer::Describe(op, roles);
+    if (!inputs) break;
+    if (!(live & dst)) continue;
+    if (op.bits < field.bits) break;
+    live &= ~dst;
+    if (op.RegisterMove(roles.zero)) {
+      const auto source = bit(op.right);
+      if (live & source) break;
+      live |= source;
+      continue;
+    }
+    // Setting flags also publishes a condition, but leaves this data
+    // result unchanged. We do not substitute or move either operation.
+    if ((op.op != Op::kAdd && op.op != Op::kSub && op.op != Op::kXor) ||
+        op.distance || op.left_extension.width || op.right_extension.width) break;
+    for (unsigned i = 0; i < inputs->count; ++i) {
+      const auto source = bit(inputs->inputs[i]);
+      if (live & source) return {};
+      live |= source;
+    }
+    transformed = true;
+  }
+  return {};
+}
+}  // namespace
+
+void PublishFieldUses(std::span<const Point> graph, const ControlLayout& layout,
+                      const RegisterRoles& roles, artifact::Source& source) {
+  // Wait until call composition has revoked provisional single fields.
+  if (std::ranges::none_of(layout.address_fields, [](const auto& field) {
+        return field.loads && (field.bits < 64 || field.stores);
+      })) return;
+  auto observe = [&](std::size_t site, const AddressUse* use) {
+    const auto& op = *graph[site].operation;
+    if (!layout.NamedBase(op, use) || layout.frame.At(site)) return;
+    const auto* field = layout.TransferField(op, use);
+    if (!field) return;
+    const auto offset = graph[site].Word(site) * 4;
+    if (op.op == Op::kLoad) {
+      if (field->bits < op.bits)
+        source.field_extensions.push_back({offset, field->bits, op.bits, op.memory.sign});
+    } else if (field->loads) {
+      if (auto load = UpdateLoad(graph, layout, roles, site, *field))
+        source.field_updates.push_back({graph[*load].Word(*load) * 4, offset});
+    }
+  };
+  if (!layout.address_uses.empty()) {
+    for (const auto& use : layout.address_uses) observe(use.site, &use);
+  } else {
+    for (std::size_t site = 0; site < graph.size(); ++site)
+      if (graph[site].operation && graph[site].operation->AccessesMemory()) observe(site, nullptr);
+  }
 }
 }  // namespace abcd::native

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <type_traits>
 
 namespace abcd::native {
 // A field in guest memory, independent of the host object's byte layout.
@@ -22,6 +23,14 @@ struct GuestField {
   decltype(auto) load_be(State& state) const {
     return state.template load_be<Bits>(address, false, true);
   }
+  template <unsigned ResultBits, class State>
+  auto load_signed_le(State& state) const {
+    return Extend<ResultBits>(load_le(state));
+  }
+  template <unsigned ResultBits, class State>
+  auto load_signed_be(State& state) const {
+    return Extend<ResultBits>(load_be(state));
+  }
   template <class State, class Value>
   void store_le(State& state, Value value) const {
     state.template store_le<Bits>(address, value, false, true);
@@ -29,6 +38,16 @@ struct GuestField {
   template <class State, class Value>
   void store_be(State& state, Value value) const {
     state.template store_be<Bits>(address, value, false, true);
+  }
+
+ private:
+  template <unsigned ResultBits>
+  static constexpr auto Extend(std::uint64_t raw) {
+    static_assert((ResultBits == 32 || ResultBits == 64) && Bits < ResultBits);
+    using Result = std::conditional_t<ResultBits == 32, std::uint32_t, std::uint64_t>;
+    constexpr auto sign = std::uint64_t{1} << (Bits - 1);
+    constexpr auto mask = (sign << 1) - 1;
+    return static_cast<Result>(((raw & mask) ^ sign) - sign);
   }
 };
 }  // namespace abcd::native

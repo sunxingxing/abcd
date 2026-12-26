@@ -102,6 +102,18 @@ struct AddressField {
   std::size_t loads, stores;
   AddressIndex index{};
 };
+// Per-instruction interpretations of a field. The same bytes can be
+// read both ways. No signedness is implied for the stored representation.
+struct FieldExtension {
+  std::size_t offset;
+  unsigned bits, result_bits;
+  bool sign;
+};
+// Offsets identify two separate, faulting operations in the same block.
+// Only the value dependency is proven. No atomicity is implied.
+struct FieldUpdate {
+  std::size_t load_offset, store_offset;
+};
 struct IndexedAccess {
   std::size_t offset;
   std::int64_t displacement;
@@ -228,6 +240,8 @@ struct Source {
   AddressInputs addresses{};
   std::vector<IndexedAccess> indexed_accesses{};
   std::vector<AddressField> address_fields{};
+  std::vector<FieldExtension> field_extensions{};
+  std::vector<FieldUpdate> field_updates{};
   // Internal computation signature. The adapter also commits these outputs,
   // so this is never a single-result scalar call contract.
   ScalarInterface computation{};

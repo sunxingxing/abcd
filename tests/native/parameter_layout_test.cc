@@ -29,6 +29,17 @@ using std::string;
 using Members = artifact::AddressMembers;
 using Layouts = std::vector<artifact::ParameterLayout>;
 
+struct FieldEvidence {
+  struct Extension {
+    std::size_t offset;
+    unsigned bits, result_bits;
+    bool sign;
+  };
+  std::vector<artifact::AddressField> fields;
+  std::vector<Extension> extensions;
+  std::vector<std::pair<std::size_t, std::size_t>> updates;
+};
+
 struct Example {
   string symbol, body;
   Layouts expected;
@@ -39,6 +50,7 @@ struct Example {
   std::shared_ptr<const Members> prefix{};
   bool forward_word_indices = false;
   artifact::AddressField local{};
+  FieldEvidence evidence{};
 };
 
 string Ordinary(const string& prepare, const string& callee) {
@@ -64,6 +76,70 @@ std::shared_ptr<const Members> Words(std::initializer_list<unsigned> offsets) {
   Members members;
   for (auto offset : offsets) members.push_back({offset, 32, true, false});
   return std::make_shared<const Members>(std::move(members));
+}
+
+void AddFieldCases(std::vector<Example>& examples) {
+  // All coordinates below are independent of instruction order. The two
+  // evidence streams, in contrast, use byte offsets into the function.
+  auto add = [&](string name, string body, FieldEvidence evidence, bool complete = true) {
+    Example example{std::move(name), std::move(body) + "\nret", {}};
+    if (complete) {
+      Members members;
+      for (const auto& field : evidence.fields)
+        members.push_back({field.displacement, field.bits, field.loads != 0, field.stores != 0});
+      example.expected.push_back({3, 0, {}, std::make_shared<const Members>(std::move(members)), false});
+    }
+    example.evidence = std::move(evidence);
+    examples.push_back(std::move(example));
+  };
+  add("field_extensions",
+      "ldrsw x8,[x3,#8]\nldrh w9,[x3,#2]\nldrb w10,[x3]\nldrsb x11,[x3]\n"
+      "ldrsh w12,[x3,#2]\nldrsb w13,[x3]\nldrsh x0,[x3,#2]",
+      {{{3, 8, 0, 3, 0}, {3, 16, 2, 3, 0}, {3, 32, 8, 1, 0}},
+       {{0, 32, 64, true}, {4, 16, 32, false}, {8, 8, 32, false}, {12, 8, 64, true},
+        {16, 16, 32, true}, {20, 8, 32, true}, {24, 16, 64, true}}, {}});
+  add("field_same_width",
+      "ldr x8,[x3,#8]\nadd x9,x8,#7\nstr x9,[x3,#8]\n"
+      "ldr w10,[x3]\nsub w0,w1,w10\nstr w0,[x3]",
+      {{{3, 32, 0, 1, 1}, {3, 64, 8, 1, 1}}, {}, {{0, 8}, {12, 20}}});
+  add("field_narrow_updates",
+      "ldrsh x8,[x3,#2]\neor x9,x8,x1\nstrh w9,[x3,#2]\n"
+      "ldrb w8,[x3]\nsub w8,w8,#1\nstrb w8,[x3]\n"
+      "ldrb w8,[x3]\nadd w0,w8,w2\nstrb w0,[x3]",
+      {{{3, 8, 0, 2, 2}, {3, 16, 2, 1, 1}},
+       {{0, 16, 64, true}, {12, 8, 32, false}, {24, 8, 32, false}},
+       {{0, 8}, {12, 20}, {24, 32}}});
+
+  // Preserve both field observations even when the low stored byte
+  // cannot depend on the load, or a barrier separates the two sites.
+  const FieldEvidence byte{{{3, 8, 0, 1, 1}, {3, 32, 8, 1, 0}}, {{0, 8, 32, false}}, {}};
+  for (const auto& [name, transform] : std::initializer_list<std::pair<string, string>>{
+           {"overwrite", "mov w8,#42"}, {"shift", "lsl w8,w8,#8"},
+           {"cancel", "eor w8,w8,w8"}, {"subtract_self", "sub w8,w8,w8"},
+           {"cancel_copy", "mov w9,w8\nsub w8,w9,w8"},
+           {"other_block", "cbz x2,1f\nnop\n1: add w8,w8,#1"}}) {
+    add("field_" + name, "ldrb w8,[x3]\n" + transform + "\nstrb w8,[x3]\nldr w0,[x3,#8]", byte);
+  }
+  add("field_sibling",
+      "ldrb w8,[x3]\nmov w9,w8\nldr w0,[x3,#8]\nadd w8,w0,w9\neor w8,w8,w1\nstrb w8,[x3]",
+      {byte.fields, byte.extensions, {{0, 20}}});
+  add("field_other_address", "ldr w8,[x3]\nadd w0,w8,#1\nstr w0,[x3,#8]",
+      {{{3, 32, 0, 1, 0}, {3, 32, 8, 0, 1}}, {}, {}});
+  add("field_alias", "ldrb w8,[x3]\nadd w8,w8,#1\nstrb w2,[x4]\nstrb w8,[x3]\nldr w0,[x3,#8]", byte);
+  examples.back().expected.push_back({4, 0, {}, std::make_shared<const Members>(
+      Members{{0, 8, false, true}}), false});
+  // Restore the private frame before writing through an unknown pointer.
+  // The base and data both survive the call, but its effects are a barrier.
+  add("field_call",
+      "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x3\nldrb w20,[x19]\n"
+      "add w20,w20,#1\nbl field_helper\nmov x9,x19\nmov w8,w20\n"
+      "ldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nstrb w8,[x9]\nldr w0,[x9,#8]",
+      {byte.fields, {{12, 8, 32, false}}, {}});
+  examples.push_back({"field_helper", "add x0,x0,#1\nret", {}});
+  add("field_overlap",
+      "ldrsh w8,[x3]\nadd w8,w8,#1\nstrh w8,[x3]\nldrb w9,[x3,#1]\n"
+      "ldrh w10,[x3,#4]\nldr w0,[x3,#8]",
+      {{{3, 16, 4, 1, 0}, {3, 32, 8, 1, 0}}, {{16, 16, 32, false}}, {}}, false);
 }
 
 std::vector<Example> Examples() {
@@ -402,6 +478,7 @@ std::vector<Example> Examples() {
       {"update_fields", "ldrh w8,[x3,#2]\nstrh w1,[x3,#2]\nldr w0,[x3,#8]\nadd w0,w0,w8\nret",
        {{3, 0, {}, updated, false}}},
   };
+  AddFieldCases(examples);
   // Exercise multiple directory pages and a deep chain in reverse
   // dependency order. Every transfer shares the leaf's relative members.
   constexpr unsigned depth = 257;
@@ -550,6 +627,45 @@ void CheckElements(const Example& example, const artifact::Source& source,
   }
 }
 
+void CheckFieldEvidence(const Example& example, const artifact::Source& source) {
+  const auto& expected = example.evidence;
+  const auto& name = example.symbol;
+  Require(source.address_fields.size() == expected.fields.size() &&
+              source.field_extensions.size() == expected.extensions.size() &&
+              source.field_updates.size() == expected.updates.size(),
+          name + ": unexpected field, extension or update count\n" + source.text);
+  for (std::size_t i = 0; i < expected.fields.size(); ++i) {
+    const auto& a = source.address_fields[i];
+    const auto& b = expected.fields[i];
+    Require(a.base == b.base && a.displacement == b.displacement && a.bits == b.bits &&
+                a.loads == b.loads && a.stores == b.stores && a.index == b.index,
+            name + ": changed physical field accesses");
+  }
+  for (std::size_t i = 0; i < expected.extensions.size(); ++i) {
+    const auto& a = source.field_extensions[i];
+    const auto& b = expected.extensions[i];
+    Require(a.offset == b.offset && a.bits == b.bits && a.result_bits == b.result_bits &&
+                a.sign == b.sign, name + ": incorrect per-load extension at " + std::to_string(b.offset));
+  }
+  for (std::size_t i = 0; i < expected.updates.size(); ++i) {
+    const auto& update = source.field_updates[i];
+    const auto [load, store] = expected.updates[i];
+    Require(update.load_offset == load && update.store_offset == store,
+            name + ": wrong read-modify-write sites");
+  }
+  if (name == "field_extensions") {
+    std::size_t start = 0;
+    for (const auto* method : {"field_8.load_signed_le<64>(s)", "field_2.load_le(s)",
+                               "field_0.load_le(s)", "field_0.load_signed_le<64>(s)",
+                               "field_2.load_signed_le<32>(s)", "field_0.load_signed_le<32>(s)",
+                               "field_2.load_signed_le<64>(s)"}) {
+      const auto at = source.text.find(string("record3.") + method, start);
+      Require(at != string::npos, name + ": missing or reordered load\n" + source.text);
+      start = at + 1;
+    }
+  }
+}
+
 void Check(const Example& example, const artifact::Source& source) {
   const auto& name = example.symbol;
   const auto& layouts = source.parameter_layouts;
@@ -569,7 +685,9 @@ void Check(const Example& example, const artifact::Source& source) {
     Require(source.address_arguments.size() == 2, name + ": lost one of the two call sites");
   if (name == "read_record" || name == "update_fields" || name == "indexed_leaf")
     Require(source.address_fields.size() == 2, name + ": missing local fields");
-  if (name == "forest_sparse") {
+  if (!example.evidence.fields.empty()) {
+    CheckFieldEvidence(example, source);
+  } else if (name == "forest_sparse") {
     Require(source.addresses.reads == 2 && !source.addresses.writes &&
                 source.indexed_accesses.empty() && source.address_fields.size() == 2,
             name + ": expected exactly two local fields");

@@ -207,7 +207,7 @@ bool Consume(std::size_t& remaining, Score& score) {
 // Both the machine evidence and its rendered view are measured against
 // the source. Neither can remove a missing access from the other's score.
 bool ExpectedField(const Example& example, const Access& access) {
-  if (example.Combined() || example.join == AddressJoin::kLocal ||
+  if (example.mutation != FieldMutation::kNone || example.Combined() || example.join == AddressJoin::kLocal ||
       example.category == "fields" || example.category == "nested") return true;
   if (!access.stride) return false;
   return example.nested || access.displacement != 0 ||
@@ -544,10 +544,23 @@ void AssessLayouts(Json& report, const Example& example, const Source& source) {
                                     layout.members.get(), layout.through_call, layout.combined));
   report["actual_parameter_layouts"] = std::move(actual);
   Score score;
-  if (example.join == AddressJoin::kLocal) {
+  if (example.join == AddressJoin::kLocal || example.mutation != FieldMutation::kNone) {
     AddressMembers expected;
-    for (const auto& access : example.accesses)
-      expected.push_back({access.displacement, access.bits, !access.write, access.write});
+    if (example.mutation == FieldMutation::kNone) {
+      for (const auto& access : example.accesses)
+        expected.push_back({access.displacement, access.bits, !access.write, access.write});
+    } else {
+      // Layouts coalesce identical intervals. AssessAccesses still checks
+      // each individual read and write, including independent replacements.
+      std::map<std::pair<std::int64_t, unsigned>, Counts> ranges;
+      for (const auto& access : example.accesses) {
+        auto& count = ranges[{access.displacement, access.bits}];
+        if (access.write) ++count.writes;
+        else ++count.reads;
+      }
+      for (const auto& [range, count] : ranges)
+        expected.push_back({range.first, range.second, count.reads != 0, count.writes != 0});
+    }
     const auto base = example.accesses.front().base;
     report["expected_parameter_layout"] = DescribeLayout(base, 0, {}, &expected, false, false);
     score.Observe(layouts.size() == 1 && layouts.front().base == base &&
@@ -835,6 +848,11 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
                          array_includes == std::size_t(array_first) && (!indexed || array_first);
   std::map<string, GuestView> views;
   std::map<string, Counts> methods;
+  std::map<string, string> signed_loads;
+  for (const auto& access : example.accesses)
+    if (access.signed_result)
+      signed_loads.emplace("record" + std::to_string(access.base) + ".field_" +
+          std::to_string(access.displacement), "load_signed_le<" + std::to_string(access.signed_result) + ">");
   std::size_t records = 0, accesses = 0;
   unsigned depth = 0;
   bool adapter = false;
@@ -869,11 +887,21 @@ ChildDeclarations InspectGuestFields(Json& row, const Example& example, string_v
     ++accesses;
     const auto found = views.find(name);
     if (adapter || !depth || found == views.end() || !found->second.end || i < found->second.end) continue;
-    auto& count = methods[AddressExpression::Join(tokens.subspan(i, at + 2 - i))];
+    const auto path = AddressExpression::Join(tokens.subspan(i, at + 2 - i));
+    auto& count = methods[path];
     const auto call = tokens.subspan(at + 3);
-    if (call.size() >= 4 && call[0] == "load_le" && call[1] == "(" && call[2] == "s" && call[3] == ")")
+    const auto width = call[0] == "load_signed_le" ? 4u : 1u;
+    if (call.size() < width) continue;
+    const auto method = AddressExpression::Join(call.first(width));
+    const auto args = call.subspan(width);
+    if (args.size() >= 3 && args[0] == "(" && args[1] == "s" && args[2] == ")" &&
+        (signed_loads.contains(path) ? method == signed_loads.at(path) : method == "load_le"))
       ++count.reads;
-    else if (GuestStore(call)) ++count.writes;
+    else if (GuestStore(call))
+      ++count.writes;
+    else
+      continue;
+    if (example.mutation != FieldMutation::kNone) row["field_operations"].push_back(path + "." + method);
   }
   Score declarations, widths, bases, loads, stores, fields;
   for (const auto& [base, members] : expected) {
@@ -1991,6 +2019,17 @@ void CheckGuestFieldScoring() {
   check(before + "record0.field_8.store_le(s,u64(value1));return value1;}", "guest_field_stores", {1, 1});
   check(before + "record0.field_8.store_le(s,value1,false,true);return value1;}", "guest_field_stores", {0, 1});
   check(before + second, "guest_field_stores", {0, 1});
+
+  example.accesses.front().signed_result = 64;
+  auto signed_read = [&](const string& method, std::size_t matched) {
+    check(header + entry + view + "return record0.field_0." + method + ";}",
+          "guest_field_loads", {matched, 1});
+  };
+  signed_read("load_signed_le<64>(s)", 1);
+  for (const auto* bad : {"load_le(s)", "load_signed_le<32>(s)", "load_signed_be<64>(s)",
+                          "load_signed_le<64>(other)", "load_signed_le<64>(s,true)"})
+    signed_read(bad, 0);
+  example.accesses.front().signed_result = 0;
 
   example.accesses.back().write = false;
   example.inputs.push_back(Type::kU32);

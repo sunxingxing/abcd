@@ -265,6 +265,24 @@ constexpr Example examples[] = {
   mov x0,x8
   ret
 )", true},
+    // Both programs must perform the signed load even though only the
+    // first store depends on its result. The last read observes the store.
+    {"signed_update", R"(
+  ldrsh w8,[x0]
+  add w8,w8,#3
+  strh w8,[x0]
+  ldr x9,[x0,#8]
+  add x0,x9,x8
+  ret
+)", true},
+    {"signed_reset", R"(
+  ldrsh w8,[x0]
+  eor w8,w8,w8
+  strh w8,[x0]
+  ldr x9,[x0,#8]
+  add x0,x9,x8
+  ret
+)", true},
     {"load_diamond", R"(
   ldr x8,[x0]
   cbz x2,1f
@@ -768,15 +786,24 @@ void Assemble() {
 
 // Count architectural writes only between the producer and the next fault.
 // A branch can publish either once at the join or once per arm.
-void CheckLoadWrites(const string& symbol, const string& text) {
+void CheckLoadWrites(const string& symbol, const artifact::Source& source) {
+  const auto& text = source.text;
   const bool narrow = symbol == "load_signed";
-  const auto load = text.find("record0.field_0.load_le(s)");
+  const string method = narrow ? "record0.field_0.load_signed_le<64>(s)" : "record0.field_0.load_le(s)";
+  const auto load = text.find(method);
   const auto store = text.find("record0.field_8.store_le(s,");
+  Require(source.field_updates.empty() && source.field_extensions.size() == (narrow ? 1u : 0u),
+          symbol + ": unrelated store reported as an update or wrong extension count");
+  if (narrow) {
+    const auto& extension = source.field_extensions.front();
+    Require(extension.offset == 0 && extension.bits == 8 && extension.result_bits == 64 &&
+                extension.sign, symbol + ": expected signed byte to X register");
+  }
   Require(text.find(narrow ? "GuestField<8> field_0;" : "GuestField<64> field_0;") < load &&
               text.find(narrow ? "GuestField<16> field_8;" : "GuestField<64> field_8;") < load,
           symbol + ": expected transfer widths, not register widths\n" + text);
   const auto first = text.find("s.x8 = ");
-  Require(load < store && store != string::npos && load == text.rfind("record0.field_0.load_le(s)") &&
+  Require(load < store && store != string::npos && load == text.rfind(method) &&
               text.find("s.load_le<") == string::npos && text.find("s.store_le<") == string::npos &&
               first < store, symbol + ": missing load or visible X8\n" + text);
   if (symbol == "load_replace" || symbol == "load_loop" || symbol == "load_discard") {
@@ -995,7 +1022,25 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
       ++position;
     }
   }
-  if (symbol.starts_with("load_")) CheckLoadWrites(symbol, source.text);
+  if (symbol.starts_with("load_")) CheckLoadWrites(symbol, source);
+  if (symbol == "signed_update" || symbol == "signed_reset") {
+    const bool update = symbol == "signed_update";
+    Require(source.field_extensions.size() == 1 && source.field_updates.size() == (update ? 1u : 0u),
+            symbol + ": wrong field evidence");
+    const auto& extension = source.field_extensions.front();
+    Require(extension.offset == 0 && extension.bits == 16 && extension.result_bits == 32 &&
+                extension.sign, symbol + ": expected signed halfword to W register");
+    if (update) {
+      const auto& evidence = source.field_updates.front();
+      Require(evidence.load_offset == 0 && evidence.store_offset == 8,
+              symbol + ": wrong update sites");
+    }
+    const auto& text = source.text;
+    const auto load = text.find("record0.field_0.load_signed_le<32>(s)");
+    const auto store = text.find("record0.field_0.store_le(s, ");
+    const auto next = text.find("record0.field_8.load_le(s)");
+    Require(load < store && store < next && next != string::npos, symbol + ": wrong order\n" + text);
+  }
   if (DynamicTail(symbol)) {
     const bool read = symbol == "dynamic_read_tail";
     const std::string_view leaf = read ? "packet_reader" : "packet_writer";
@@ -1899,6 +1944,7 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
     if (!caller && !DynamicTail(fn.symbol) && !fn.symbol.starts_with("flags_") &&
         fn.symbol != "packet_reader" &&
         fn.symbol != "packet_writer" && !fn.symbol.starts_with("load_") &&
+        fn.symbol != "signed_update" && fn.symbol != "signed_reset" &&
         fn.symbol != "stack_w" && fn.symbol != "loop_value" &&
         fn.symbol != "word_leaf" && fn.symbol != "indexed_leaf" &&
         fn.symbol != "address_target" && fn.symbol != "update" && fn.symbol != "before_store") continue;
@@ -2037,6 +2083,37 @@ bool check_load(Procedure run, u64 guard, u64 at_store, u64 result) {
   else expected.write<64, false>(24, initial.x1, false, true);
   return s.accesses == initial.accesses + 2 && s.memory == expected.memory &&
          s.x8 == result && s.x0 == result;
+}
+
+bool check_signed_update(Procedure run, u64 updated) {
+  RegisterState initial;
+  initial.x0 = 16;
+  initial.x8 = 0xabcdef0123456789ull;
+  initial.x9 = 91;
+  initial.write<64, false>(16, 0x123456789abc8001ull, false, true);
+  initial.write<64, false>(24, 0x100000005ull, false, true);
+  initial.accesses = 0;
+  for (int site : {0, 1, 2, -1}) {
+    auto s = initial;
+    auto expected = initial;
+    if (site != 0) expected.x8 = updated;
+    if (site == 2 || site == -1) expected.write<16, false>(16, updated, false, true);
+    if (site == -1) {
+      expected.x9 = 0x100000005ull;
+      expected.x0 = expected.x9 + updated;
+    }
+    s.fault = site;
+    try {
+      run(s);
+      if (site != -1) return false;
+    } catch (int error) {
+      if (site == -1 || error != 1) return false;
+    }
+    if (s.accesses != (site == -1 ? 3u : unsigned(site + 1)) || s.last_stack || !s.last_tag_check ||
+        s.memory != expected.memory || s.x0 != expected.x0 || s.x8 != expected.x8 ||
+        s.x9 != expected.x9 || s.sp != initial.sp || s.x30 != initial.x30) return false;
+  }
+  return true;
 }
 
 // No link or frame update is permitted, including on the callee fault paths.
@@ -2268,6 +2345,8 @@ int main() {
   if (!check_load(load_discard, 0, 41, 41)) return 18;
   if (!check_load(load_loop, 0, 27, 27)) return 19;
   if (!check_load(load_signed, 0, 0ull - 128, 0x12345 - 128)) return 34;
+  if (!check_signed_update(signed_update, 0xffff8004ull) ||
+      !check_signed_update(signed_reset, 0)) return 36;
   if (!check_reader(discard_word, discard_word_pc + 8, 16, 5, 41)) return 20;
   if (!reload_probe::check(0) || !reload_probe::check(0x100000000ull)) return 21;
   for (u64 base : {8ull, 32ull})

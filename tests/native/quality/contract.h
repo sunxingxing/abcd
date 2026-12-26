@@ -30,6 +30,7 @@ struct Access {
   std::int64_t displacement;
   unsigned stride = 0;  // Nonzero for a positive dynamic index in slot 1
   bool write = false;
+  unsigned signed_result = 0;  // Required signed load result width, if any.
 };
 // Expected argument of one read-only callee. A stride denotes a
 // zero-extended word index, normally in slot 1.
@@ -119,6 +120,7 @@ struct ExpectedProductCall {
 // different origins by a bit in guest memory. Only the last lacks a
 // representable entry-relative call argument.
 enum class AddressJoin { kNone, kLocal, kForwarded, kDifferent };
+enum class FieldMutation { kNone, kWrite, kReplace, kAdd, kSubtract, kXor };
 struct Example {
   string symbol, category, source;
   std::vector<Type> inputs;
@@ -142,6 +144,7 @@ struct Example {
   std::optional<ReadPair> read_pair{};
   std::optional<ElementForward> element_forward{};
   std::optional<ElementProjection> projection{};
+  FieldMutation mutation = FieldMutation::kNone;
 };
 struct Catalog {
   string preamble;

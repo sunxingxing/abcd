@@ -55,6 +55,15 @@ struct PacketBatch {
   struct PacketPair pair;
 };
 
+struct Counters {
+  u32 stamp;
+  signed char delta;
+  unsigned char flags;
+  short adjustment;
+  u64 total;
+  unsigned short count;
+};
+
 )";
   // Check the target compiler against the hand-computed ARM64 layout below.
   const string check = cpp ? "static_assert(" : "_Static_assert(";
@@ -71,6 +80,12 @@ struct PacketBatch {
 )";
   source += check + R"(sizeof(struct PacketPair) == 40 && __builtin_offsetof(struct PacketPair, entries) == 8 &&
     sizeof(struct PacketBatch) == 48 && __builtin_offsetof(struct PacketBatch, pair) == 8, "array prefixes");
+)";
+  source += check + R"(sizeof(short) == 2 && sizeof(struct Counters) == 24 &&
+    __builtin_offsetof(struct Counters, stamp) == 0 && __builtin_offsetof(struct Counters, delta) == 4 &&
+    __builtin_offsetof(struct Counters, flags) == 5 && __builtin_offsetof(struct Counters, adjustment) == 6 &&
+    __builtin_offsetof(struct Counters, total) == 8 && __builtin_offsetof(struct Counters, count) == 16,
+    "counter layout");
 )";
   return source;
 }
@@ -341,6 +356,79 @@ Catalog Examples(bool cpp) {
   catalog.examples.back().stateful_call = ExpectedStatefulCall{"q36", 7, 1, 0, 64, 0};
   catalog.examples.back().element_forward = ElementForward{0, 0, 16, packet_reads, true, 1};
   catalog.examples.back().projection = ElementProjection{16, 8};
+
+  // All arithmetic is unsigned. The signed reads are separately observable
+  // in the return value, even when only a narrow write modifies the buffer.
+  add("q38", "field_mutations", "i32 q38(struct Counters* counters, u32 stamp)",
+      R"(  counters->stamp = stamp;
+  return counters->delta;
+)", {kPointer, kU32}, kI32, 0, {{0, 32, 0, 0, true}, {0, 8, 4, 0, false, 32}});
+  catalog.examples.back().mutation = FieldMutation::kWrite;
+
+  add("q39", "field_mutations", "i64 q39(struct Counters* counters, u64 step)",
+      R"(  counters->total += step;
+  return counters->adjustment;
+)", {kPointer, kU64}, kI64, 0, {{0, 64, 8}, {0, 64, 8, 0, true}, {0, 16, 6, 0, false, 64}});
+  catalog.examples.back().mutation = FieldMutation::kAdd;
+
+  add("q40", "field_mutations", "u32 q40(struct Counters* counters, u32 mask)",
+      R"(  counters->flags ^= mask;
+  return counters->stamp;
+)", {kPointer, kU32}, kU32, 0, {{0, 8, 5}, {0, 8, 5, 0, true}, {0, 32, 0}});
+  catalog.examples.back().mutation = FieldMutation::kXor;
+
+  // Preserve a real read of the replaced field without feeding it to the store.
+  add("q41", "field_mutations", "u64 q41(struct Counters* counters, u64 replacement)",
+      R"(  const u64 old = counters->total;
+  counters->total = replacement;
+  return old ^ counters->stamp;
+)", {kPointer, kU64}, kU64, 1, {{0, 64, 8}, {0, 64, 8, 0, true}, {0, 32, 0}});
+  catalog.examples.back().mutation = FieldMutation::kReplace;
+
+  // Two narrow loads. Instruction order can differ from field-offset order.
+  add("q42", "field_mutations", "u32 q42(struct Counters* counters, u32 step)",
+      R"(  counters->count -= step;
+  return counters->flags;
+)", {kPointer, kU32}, kU32, 0, {{0, 16, 16}, {0, 16, 16, 0, true}, {0, 8, 5}});
+  catalog.examples.back().mutation = FieldMutation::kSubtract;
+
+  // Observe the other field before the store. In an unoptimized build
+  // this keeps the field observations ahead of any potentially aliasing
+  // external write. The linked order is checked independently.
+  add("q43", "field_mutations", "i32 q43(struct Counters* counters, u32 stamp)",
+      R"(  const i32 delta = counters->delta;
+  counters->stamp = stamp;
+  return delta;
+)", {kPointer, kU32}, kI32, 1, {{0, 8, 4, 0, false, 32}, {0, 32, 0, 0, true}});
+  catalog.examples.back().mutation = FieldMutation::kWrite;
+
+  add("q44", "field_mutations", "i64 q44(struct Counters* counters, u64 step)",
+      R"(  const i64 adjustment = counters->adjustment;
+  counters->total += step;
+  return adjustment;
+)", {kPointer, kU64}, kI64, 1, {{0, 16, 6, 0, false, 64}, {0, 64, 8}, {0, 64, 8, 0, true}});
+  catalog.examples.back().mutation = FieldMutation::kAdd;
+
+  add("q45", "field_mutations", "u32 q45(struct Counters* counters, u32 mask)",
+      R"(  const u32 stamp = counters->stamp;
+  counters->flags ^= mask;
+  return stamp;
+)", {kPointer, kU32}, kU32, 1, {{0, 32, 0}, {0, 8, 5}, {0, 8, 5, 0, true}});
+  catalog.examples.back().mutation = FieldMutation::kXor;
+
+  add("q46", "field_mutations", "u64 q46(struct Counters* counters, u64 replacement)",
+      R"(  const u64 result = counters->total ^ counters->stamp;
+  counters->total = replacement;
+  return result;
+)", {kPointer, kU64}, kU64, 1, {{0, 64, 8}, {0, 32, 0}, {0, 64, 8, 0, true}});
+  catalog.examples.back().mutation = FieldMutation::kReplace;
+
+  add("q47", "field_mutations", "u32 q47(struct Counters* counters, u32 step)",
+      R"(  const u32 flags = counters->flags;
+  counters->count -= step;
+  return flags;
+)", {kPointer, kU32}, kU32, 1, {{0, 8, 5}, {0, 16, 16}, {0, 16, 16, 0, true}});
+  catalog.examples.back().mutation = FieldMutation::kSubtract;
   return catalog;
 }
 }  // namespace quality

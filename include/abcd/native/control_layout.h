@@ -449,6 +449,7 @@ struct ControlLayout {
 
   const artifact::AddressField* Field(unsigned base, std::int64_t displacement,
                                       artifact::AddressIndex index) const;
+  const artifact::AddressField* TransferField(const Operation& op, const AddressUse* use) const;
   const SubobjectUse* SubobjectAt(std::size_t site) const;
 
   // A named base can still consume a physical register index. Keep the
@@ -469,6 +470,8 @@ void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph =
 // view is useful only if a callee proves another disjoint member.
 std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
                                 bool derived, std::uint32_t shared_bases);
+void PublishFieldUses(std::span<const Point> graph, const ControlLayout& layout,
+                      const RegisterRoles& roles, artifact::Source& source);
 // A protected call owns an exceptional edge, not another normal successor.
 // Calls sharing a landing address borrow one decoded cleanup body.
 struct CleanupPath {

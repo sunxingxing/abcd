@@ -66,11 +66,70 @@ std::vector<Recovered> Export(const string& engine, std::size_t count, bool big)
       if (lse) {
         outputs.push_back({std::move(row), std::move(text)});
         CheckView(outputs.back(), big);
-      } else
+      } else {
         Require(text == outputs[i].text, "unrelated LSE profile changed " + row.dump());
+        for (const auto* key : {"field_extensions", "field_updates"}) {
+          const auto& original = outputs[i].row;
+          Require(original.contains(key) == row.contains(key) &&
+                      (!row.contains(key) || original.at(key) == row.at(key)), row.dump());
+        }
+      }
     }
   }
   return outputs;
+}
+
+// Visit the higher field first to distinguish instruction order from layout order.
+const Cases updates{
+    {"ldrb w0,[x3,#8]\nadd w0,w0,#5\nstrb w0,[x3,#8]\n"
+     "ldrsh w1,[x3]\neor w1,w1,w2\nstrh w1,[x3]"},
+    {"ldr x0,[x3]\nsub x0,x0,x2\nstr x0,[x3]\nldr x1,[x3,#8]"},
+    {"ldr x0,[x3]\nmov x0,x2\nstr x0,[x3]\nldr x1,[x3,#8]"},
+    {"ldr x0,[x3]\neor x0,x0,x0\nstr x0,[x3]\nldr x1,[x3,#8]"},
+    {"ldrb w0,[x3]\nlsl x0,x0,#8\nstrb w0,[x3]\nldr x1,[x3,#8]"},
+    {"ldr x0,[x3]\nadd x0,x0,#1\nstr x2,[x3,#8]\nstr x0,[x3]"},
+    {"ldr x0,[x3]\ncbz x2,1f\nadd x0,x0,#1\n1: str x0,[x3]\nldr x1,[x3,#8]"},
+    // One physical field has three independent read interpretations.
+    {"ldrsb w0,[x3]\nldrb w1,[x3]\nldrsb x2,[x3]\nstr x2,[x3,#8]"},
+    // Only the two siblings survive the overlapping access at byte zero.
+    {"ldrsb x0,[x3]\nadd x0,x0,#1\nstrb w0,[x3]\nldrh w1,[x3]\n"
+     "ldr w1,[x3,#4]\nldr x2,[x3,#8]"},
+};
+
+void CheckUpdates(Outputs output) {
+  Require(output.size() == updates.size(), "incomplete field updates");
+  for (const auto& item : output)
+    Require(item.row.at("address_fields").size() == 2, item.row.dump());
+  const auto& [row, text] = output.front();
+  Require(row.at("field_extensions") == Json::array({
+              {{"offset", 0}, {"bits", 8}, {"result_bits", 32}, {"sign", false}},
+              {{"offset", 12}, {"bits", 16}, {"result_bits", 32}, {"sign", true}}}) &&
+              row.at("field_updates") == Json::array({
+                  {{"load_offset", 0}, {"store_offset", 8}},
+                  {{"load_offset", 12}, {"store_offset", 20}}}), row.dump());
+  const auto first = text.find("record3.field_8.load_le(s)");
+  const auto store = text.find("record3.field_8.store_le(s, ");
+  const auto second = text.find("record3.field_0.load_signed_le<32>(s)");
+  const auto last = text.find("record3.field_0.store_le(s, ");
+  Require(first < store && store < second && second < last && last != string::npos, text);
+  Require(output[1].row.at("field_updates") ==
+              Json::array({{{"load_offset", 0}, {"store_offset", 8}}}), output[1].row.dump());
+  for (const auto& item : output.subspan(2))
+    Require(!item.row.contains("field_updates"), item.row.dump());
+  const auto& mixed = output[7];
+  Require(mixed.row.at("field_extensions") == Json::array({
+              {{"offset", 0}, {"bits", 8}, {"result_bits", 32}, {"sign", true}},
+              {{"offset", 4}, {"bits", 8}, {"result_bits", 32}, {"sign", false}},
+              {{"offset", 8}, {"bits", 8}, {"result_bits", 64}, {"sign", true}}}),
+          mixed.row.dump());
+  const auto plain = mixed.text.find("record3.field_0.load_le(s)");
+  const auto wide = mixed.text.find("record3.field_0.load_signed_le<64>(s)");
+  Require(mixed.text.find("record3.field_0.load_signed_le<32>(s)") < plain &&
+              plain < wide && wide != string::npos, mixed.text);
+  const auto& overlap = output.back();
+  Require(!overlap.row.contains("field_extensions") &&
+              overlap.text.find("s.load_le<8>(") != string::npos &&
+              overlap.text.find("load_signed_") == string::npos, overlap.text);
 }
 }  // namespace
 
@@ -101,6 +160,8 @@ int main(int argc, char** argv) try {
   probes.push_back({"ldr w0,[x3,w2,sxtw #2]\nldr w1,[x3,w2,uxtw #2]"});
   probes.push_back({"ldr w0,[x3,w2,sxtw #2]", 0xffffffffull});
   probes.push_back({"ldr x1,[x3,#8]\nldr x0,[x3]", 1, FaultOrder::ReverseLoads});
+  probes.push_back({"sub sp,sp,#16\nstr x3,[sp]\nstr x2,[x3]\nldr x8,[sp]\n"
+                    "ldrsb x0,[x8,#8]\nadd sp,sp,#16", 32, FaultOrder::AliasedReload});
   const Cases transfers{
       {"strb w0,[x3]\nldrsb w1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 8, 32},
       {"strb w0,[x3]\nldrsb x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 8, 64},
@@ -109,9 +170,12 @@ int main(int argc, char** argv) try {
       {"str w0,[x3]\nldrsw x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 32, 64},
       {"str x0,[x3]\nldr x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 64, 64},
   };
+  const auto update_start = probes.size();
+  probes.insert(probes.end(), updates.begin(), updates.end());
   probes.insert(probes.end(), transfers.begin(), transfers.end());
   Assemble(probes, false);
   const auto output = Export(engine, probes.size(), false);
+  CheckUpdates(Outputs(output).subspan(update_start, updates.size()));
   CheckTransfers(transfers, Outputs(output).last(transfers.size()), false);
   CheckFields(Outputs(output).first(fields));
   CheckIndices(Outputs(output).subspan(fields, indices.size()));
@@ -139,6 +203,9 @@ int main(int argc, char** argv) try {
   const auto& reverse = output[extra + 7].text;
   const auto low = reverse.find("record3.field_0.load_le(s)");
   Require(reverse.find("record3.field_8.load_le(s)") < low && low != string::npos, reverse);
+  const auto& uncertain = output[extra + 8];
+  Require(!uncertain.row.contains("address_fields") && !uncertain.row.contains("field_extensions") &&
+              uncertain.text.find("GuestField") == string::npos, uncertain.text);
   Compare(probes, output, host, state, include);
   Assemble(transfers, true);
   const auto big = Export(engine, transfers.size(), true);

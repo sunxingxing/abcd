@@ -152,6 +152,7 @@ void CheckView(const Recovered& output, bool big) {
   constexpr string_view header = "#include \"abcd/native/guest_field.h\"";
   constexpr string_view array = "#include \"abcd/native/address_array.h\"";
   if (!row.contains("address_fields")) {
+    Require(!row.contains("field_extensions") && !row.contains("field_updates"), row.dump());
     Require(!Count(text, header) && !Count(text, "GuestField<") && !Count(text, ".field_"), text);
     return;
   }
@@ -163,6 +164,14 @@ void CheckView(const Recovered& output, bool big) {
   if (text.find("AddressArray<") != string::npos)
     Require(Count(text, array) == 1 && text.find(array) < include, text);
   const string suffix = big ? "be" : "le";
+  std::size_t signed_loads = 0;
+  if (row.contains("field_extensions")) {
+    const auto& extensions = row.at("field_extensions");
+    Require(extensions.is_array() && !extensions.empty(), row.dump());
+    for (const auto& extension : extensions)
+      signed_loads += extension.at("sign").get<bool>();
+  }
+  Require(Count(text, ".load_signed_" + suffix + "<") == signed_loads, text);
   string declaration = "const struct {", values;
   for (const auto& field : fields) {
     Require(field.at("base_register") == 3, row.dump());
@@ -175,7 +184,10 @@ void CheckView(const Recovered& output, bool big) {
     if (offset) values += " + " + to_string(offset) + "ull";
     values += "}";
     const string target = "record3." + member + ".";
-    Require(Count(text, target + "load_" + suffix + "(s)") == field.at("loads").get<unsigned>() &&
+    const auto loads = Count(text, target + "load_" + suffix + "(s)") +
+                       Count(text, target + "load_signed_" + suffix + "<32>(s)") +
+                       Count(text, target + "load_signed_" + suffix + "<64>(s)");
+    Require(loads == field.at("loads").get<unsigned>() &&
                 Count(text, target + "store_" + suffix + "(s, ") == field.at("stores").get<unsigned>(),
             text);
   }
@@ -192,10 +204,18 @@ void CheckTransfers(std::span<const Probe> cases, Outputs output, bool big) {
     auto last = Field(8, 64, 1);
     last["loads"] = 0;
     Require(row.at("address_fields") == Json::array({Field(0, bits, 1), last}), row.dump());
+    Require(!row.contains("field_updates"), row.dump());
     string load = "record3.field_0.load_" + suffix + "(s)";
     if (bits < 64) {
-      const string cast = bits == 8 ? "static_cast<signed char>" : bits == 16 ? "short" : "int";
-      load = "u" + to_string(cases[i].result_bits) + "(" + cast + "(" + load + "))";
+      const auto result = cases[i].result_bits;
+      const Json extension{{"offset", 4}, {"bits", bits}, {"result_bits", result}, {"sign", true}};
+      Require(row.at("field_extensions") == Json::array({extension}), row.dump());
+      load = "record3.field_0.load_signed_" + suffix + "<" + to_string(result) + ">(s)";
+      Require(text.find("static_cast<signed char>") == string::npos &&
+              text.find("short(" + load) == string::npos && text.find("int(" + load) == string::npos,
+              text);
+    } else {
+      Require(!row.contains("field_extensions"), row.dump());
     }
     Require(Count(text, ".load_") == 1 && Count(text, ".store_") == 2, text);
     Ordered(text, {"record3.field_0.store_" + suffix + "(s, ", load,
@@ -268,6 +288,10 @@ void CheckFields(Outputs output) {
     } else {
       // Conflicting accesses at offset zero retain their original base.
       CheckRecord(probe, Json::array({Field(8, 16), Field(10, 8)}));
+      Require(probe.row.at("field_extensions") == Json::array({
+                  {{"offset", 8}, {"bits", 16}, {"result_bits", 32}, {"sign", false}},
+                  {{"offset", 12}, {"bits", 8}, {"result_bits", 32}, {"sign", false}}}),
+              probe.row.dump());
       Require(Count(text, ".load_") == 4 && Count(text, ".store_") == 0, text);
       Ordered(text, {"s.load_le<64>(address3,", "s.load_le<32>(address3,",
                      "record3.field_8.load_le(s)", "record3.field_10.load_le(s)"});

@@ -346,6 +346,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 fields.push_back(std::move(item));
               }
               row["address_fields"] = std::move(fields);
+              for (const auto& use : source->field_extensions)
+                row["field_extensions"].push_back({
+                    {"offset", use.offset}, {"bits", use.bits},
+                    {"result_bits", use.result_bits}, {"sign", use.sign}});
+              for (const auto& update : source->field_updates)
+                row["field_updates"].push_back({
+                    {"load_offset", update.load_offset}, {"store_offset", update.store_offset}});
             }
             if (!source->indexed_accesses.empty()) {
               auto sites = Json::array();

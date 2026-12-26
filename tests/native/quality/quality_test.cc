@@ -3,6 +3,7 @@
 
 #include "argument_layouts.h"
 #include "contract.h"
+#include "field_mutations.h"
 #include "high_product.h"
 #include "join_evidence.h"
 #include "join_signature.h"
@@ -100,6 +101,75 @@ void CheckJoinEvidence() {
           copied(0x2a0803e0u).at("kind") == "unknown" &&  // MOV W0,W8
           copied(0xaa0903e0u).at("kind") == "unknown",    // MOV X0,X9
           "a joined address copy must retain all bits of the reload");
+}
+
+void CheckMutationEvidence() {
+  Example example{"", "field_mutations", "", {Type::kPointer, Type::kU64}, Type::kI64, 0,
+                  {{0, 64, 8}, {0, 64, 8, 0, true}, {0, 16, 6, 0, false, 64}}};
+  example.mutation = FieldMutation::kAdd;
+  // LDR X8,[X0,#8]; ADD X10,X8,X1; STR X10,[X0,#8]; LDRSH X0,[X0,#6]; RET.
+  constexpr auto load = 0xf9400408u, add = 0x8b01010au, store = 0xf900040au;
+  constexpr auto sign = 0x79800c00u, ret = 0xd65f03c0u;
+  const auto code = Encode({load, add, store, sign, ret});
+  artifact::Source source{};
+  source.address_fields = {{0, 16, 6, 1, 0, {}}, {0, 64, 8, 1, 1, {}}};
+  source.field_extensions.push_back({12, 16, 64, true});
+  source.field_updates.push_back({0, 8});
+  Json row;
+  row["metrics"]["field_accesses"] = {{"matched", 3}, {"total", 3}};
+  row["field_operations"] = {"record0.field_8.load_le", "record0.field_8.store_le",
+                             "record0.field_6.load_signed_le<64>"};
+  auto check = [&](const string& bytes, const char* key, unsigned matched, unsigned total) {
+    mutations::Score(row, example, bytes, &source);
+    const auto& score = row.at("metrics").at(key);
+    Require(score.at("matched") == matched && score.at("total") == total, row.dump());
+  };
+  check(code, "mutation_sites", 1, 1);
+  for (const auto& bad : {Encode({load, add, 0xf9000401, sign, ret}),  // STR X1
+                          Encode({load, 0x8b01050a, store, sign, ret}),  // shifted operand
+                          Encode({load, add, store, 0x79c00c00, ret}),  // LDRSH W0
+                          Encode({0xd10043ff, load, 0xf90003e1, add, store, sign, 0x910043ff, ret}),
+                          Encode({load, 0x94000000, add, store, sign, ret})})
+    check(bad, "verified_mutations", 0, 1);
+  source.field_extensions.front().sign = false;
+  check(code, "field_extensions", 0, 1);
+  source.field_extensions.front().sign = true;
+  source.field_extensions.push_back({12, 16, 64, true});
+  check(code, "published_field_extensions", 1, 2);
+  source.field_extensions.pop_back();
+  source.field_updates.front().load_offset = 4;
+  check(code, "field_updates", 0, 1);
+  source.field_updates.clear();
+  check(code, "field_updates", 0, 1);
+  example.mutation = FieldMutation::kReplace;
+  const auto replace = Encode({load, 0xf9000401, sign, ret});
+  source.field_extensions.front().offset = 8;
+  check(replace, "independent_replacements", 1, 1);
+  source.field_updates.push_back({0, 4});
+  check(replace, "published_field_updates", 0, 1);
+  check(replace, "independent_replacements", 0, 1);
+
+  // LDRH and LDRB in decreasing field order still publish increasing PCs.
+  example.inputs.back() = Type::kU32;
+  example.result = Type::kU32;
+  example.mutation = FieldMutation::kSubtract;
+  example.accesses = {{0, 16, 16}, {0, 16, 16, 0, true}, {0, 8, 5}};
+  source.address_fields = {{0, 8, 5, 1, 0, {}}, {0, 16, 16, 1, 1, {}}};
+  source.field_extensions = {{0, 16, 32, false}, {12, 8, 32, false}};
+  source.field_updates = {{0, 8}};
+  row["field_operations"] = {"record0.field_16.load_le", "record0.field_16.store_le",
+                             "record0.field_5.load_le"};
+  const auto narrow = Encode({0x79402008, 0x4b010108, 0x79002008, 0x39401400, ret});
+  check(narrow, "mutation_sites", 1, 1);
+  const auto flags = Encode({0x79402008, 0x6b010108, 0x79002008, 0x39401400, ret});
+  check(flags, "mutation_sites", 1, 1);
+  const auto reload = Encode({0xd10043ff, 0xf90007e0, 0x79402008, 0x6b010108,
+                              0x79002008, 0xf94007e0, 0x39401400, 0x910043ff, ret});
+  check(reload, "uncertain_base_reloads", 1, 1);
+  check(reload, "preserved_uncertain_bases", 0, 1);
+  check(narrow, "uncertain_base_reloads", 0, 1);
+  std::ranges::reverse(source.field_extensions);
+  check(narrow, "field_extensions", 0, 2);
 }
 
 void CheckProductEvidence() {
@@ -460,6 +530,15 @@ std::vector<Trial> Inputs(const Catalog& catalog, const Units& units) {
       }
       for (unsigned j = 0; j < payload.size(); ++j)
         payload[j] = static_cast<std::uint8_t>(29 * j + 37 * sample + (j >> 2));
+      // Exercise both signed extremes and both sides of zero. Keep the
+      // existing pattern in every other byte, including neighboring fields.
+      for (const auto& access : example.accesses) {
+        if (!access.signed_result) continue;
+        const auto high = std::uint64_t{1} << (access.bits - 1);
+        const std::uint64_t values[]{0, 1, high - 1, high, high + 1, 2 * high - 1, 2 * high - 2, 2};
+        for (unsigned j = 0; j < access.bits / 8; ++j)
+          trial.memory.at(access.displacement + j) = static_cast<std::uint8_t>(values[i] >> (8 * j));
+      }
       if (example.join == AddressJoin::kDifferent) {
         auto& flags = trial.memory.at(static_cast<std::size_t>(example.accesses.front().displacement));
         flags = static_cast<std::uint8_t>((flags & 0xfeu) | (i & 1u));
@@ -1221,6 +1300,17 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     auto& metrics = row["metrics"];
     Count(metrics, "symbol_present", present, 1);
     Count(metrics, "recovered", recovered, present);
+    if (example.mutation != FieldMutation::kNone) {
+      Count(metrics, "matching_trials", 0, 8);
+      std::size_t buffers = 0;
+      for (std::size_t i = 0; i < trials.size(); ++i) {
+        if (trials[i].symbol != symbol) continue;
+        const auto record = std::string_view(expected).substr(i * record_size, record_size);
+        if (mutations::ExpectedBuffer(example, trials[i], record)) ++buffers;
+        else row["unexpected_guest_buffers"].push_back(i);
+      }
+      Count(metrics, "guest_mutation_buffers", buffers, 8);
+    }
     if (example.element_forward || example.projection) AssessElementTrials(row, example, trials, expected);
     if (example.element_forward) {
       const bool linked = row.contains("linked_call") && row.at("linked_call").at("verified").get<bool>();
@@ -1421,6 +1511,22 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     if (!machine_match)
       std::cerr << language << " " << level << " " << symbol << " signature=" << row.at("signature_status")
                 << " evidence=" << row.at("signature_evidence") << '\n';
+    if (example.mutation != FieldMutation::kNone) {
+      const auto* source = present ? std::get_if<artifact::Source>(&unit->second.result) : nullptr;
+      AssessGuestFields(row, example, source);
+      mutations::Score(row, example, present ? std::string_view(unit->second.code) : std::string_view{}, source);
+      auto& group = report["field_mutations"];
+      Aggregate(group, row);
+      Aggregate(group["groups"][language][level], row);
+      const bool uncertain = metrics.at("uncertain_base_reloads").at("matched") == 1;
+      Aggregate(group[uncertain ? "reloaded_after_store" : "stable_base"], row);
+      if (row.at("status") != "matched" ||
+          metrics.at(uncertain ? "preserved_uncertain_bases" : "mutation_sites").at("matched") != 1)
+        std::cerr << language << " " << level << " " << symbol << " " << row.at("status")
+                  << " mutation=" << row.at("mutation_evidence") << '\n';
+      group["functions"].push_back(std::move(row));
+      continue;
+    }
     if (example.Combined()) {
       AssessCombination(row, example, recovered);
       if (inspect_writeback) {
@@ -1543,7 +1649,18 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 24;
+  report["schema"] = 25;
+  report["field_mutations"]["contract"] = {
+      {"scope", "Separate from the original 380 rows. Ten field writers per language and optimization."},
+      {"uncertain_base_reloads", "A saved pointer used for a field after a potentially aliasing external store."},
+      {"preserved_uncertain_bases", "No stale record or field evidence when saved pointer identity is unproven."},
+      {"verified_mutations", "Linked scalar accesses, extension widths and data reaching each store."},
+      {"field_extensions", "Exact load byte offset, access width, result width and sign in linked order."},
+      {"field_updates", "Exact same-field load/store byte offsets with a verified arithmetic dependence."},
+      {"non_updates", "Ordinary writes and independent replacements without a published update."},
+      {"field_method_sequences", "GuestField calls in linked order, including signed result widths."},
+      {"guest_mutation_buffers", "All external bytes independently predicted from each source write."},
+      {"matching_trials", "Returned bits and all 64 buffer bytes. No fault injection or atomicity claim."}};
   report["instance_contract"] = {
       {"scope", "All 380 rows. Address instances replace scalar ADD definitions outside record views."},
       {"instance_sites", "Full-width immediate ADD definitions reaching the linked argument slot."},
@@ -1712,13 +1829,54 @@ int Main(int argc, char** argv) {
     {"pointer_type", "Address uses do not prove a source pointer declaration."},
     {"nested_type", "Offset ranges alone cannot distinguish flat and nested layouts."}};
   report["trial_contract"] = "Eight deterministic inputs. Compare returned bits and all 64 external bytes.";
-  for (bool cpp : {false, true}) {
-    const auto catalog = Examples(cpp);
-    report["preamble"][cpp ? "c++20" : "c17"] = catalog.preamble;
-    for (const auto* opt : {"-O0", "-O1", "-O2", "-O3", "-Os"})
-      RunLevel(tools, catalog, cpp, opt, report);
+  try {
+    CheckMutationEvidence();
+    for (bool cpp : {false, true}) {
+      const auto catalog = Examples(cpp);
+      report["preamble"][cpp ? "c++20" : "c17"] = catalog.preamble;
+      for (const auto* opt : {"-O0", "-O1", "-O2", "-O3", "-Os"})
+        RunLevel(tools, catalog, cpp, opt, report);
+    }
+  } catch (const std::exception& error) {
+    report["failure"] = error.what();
+    Write(output, report.dump(2) + "\n");
+    throw;
   }
   Write(output, report.dump(2) + "\n");
+  const auto& mutations_group = report.at("field_mutations");
+  std::cout << "field_mutations " << mutations_group.at("statuses") << '\n';
+  Require(mutations_group.at("rows") == 100 && mutations_group.at("statuses").value("matched", 0) == 100,
+          "incomplete field mutation execution");
+  const auto& all_writers = mutations_group.at("metrics");
+  for (const auto* key : {"guest_mutation_buffers", "matching_trials"})
+    Require(all_writers.at(key).at("matched") == 800 && all_writers.at(key).at("total") == 800,
+            string("incomplete field mutation trials for ") + key);
+  Require(all_writers.at("verified_mutations").at("matched") == 100 &&
+              all_writers.at("preserved_uncertain_bases").at("matched") == 10 &&
+              mutations_group.at("reloaded_after_store").at("rows") == 10 &&
+              mutations_group.at("stable_base").at("rows") == 90,
+          "incomplete field mutation or alias evidence");
+  auto require_mutation = [&](const char* key, unsigned expected) {
+    const auto& score = mutations_group.at("stable_base").at("metrics").at(key);
+    Require(score.at("matched") == expected && score.at("total") == expected,
+            string("incomplete field mutation evidence for ") + key + ": " + score.dump());
+  };
+  for (const auto* key : {"verified_mutations", "mutation_sites", "field_method_sequences",
+                          "guest_field_records", "published_guest_field_records", "guest_field_headers",
+                          "published_guest_field_headers", "guest_field_stores", "parameter_layouts"})
+    require_mutation(key, 90);
+  for (const auto* key : {"guest_field_widths", "guest_field_origins", "published_guest_fields",
+                          "address_directions", "field_offsets"})
+    require_mutation(key, 180);
+  for (const auto* key : {"field_accesses", "published_field_accesses", "published_guest_field_methods"})
+    require_mutation(key, 252);
+  require_mutation("guest_field_loads", 162);
+  for (const auto* key : {"field_extensions", "published_field_extensions"}) require_mutation(key, 90);
+  for (const auto* key : {"signed_extensions", "signed_field_methods", "non_updates"})
+    require_mutation(key, 36);
+  for (const auto* key : {"field_updates", "published_field_updates", "zero_extensions"})
+    require_mutation(key, 54);
+  require_mutation("independent_replacements", 18);
   const auto& original = report.at("schema14");
   std::cout << report.at("overall").dump() << '\n';
   const auto& total = report.at("baseline");

@@ -98,6 +98,9 @@ constexpr Example examples[] = {
                           "bl wide_read\nldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret"},
     {"wide_read", "ldr x0,[x3]\nret"},
     {"arithmetic", "add x0,x0,x1\nret"},
+    {"field_transfers", "ldrsh w8,[x3,#8]\nadd w8,w8,#1\nstrh w8,[x3,#8]\n"
+                        "ldrb w9,[x3]\neor w0,w9,w1\nstrb w0,[x3]\nret"},
+    {"field_cancel", "ldrsw x8,[x3]\neor x8,x8,x8\nstr w8,[x3]\nldr w0,[x3,#8]\nret"},
 };
 
 void Assemble() {
@@ -377,6 +380,28 @@ void CheckExport(const string& cli) {
   const Json field = {{"base_register", 0}, {"displacement", 0}, {"bits", 32},
                       {"loads", 2}, {"stores", 0}};
   Require(local.at("address_fields") == Json::array({field}), local.dump());
+
+  // Physical fields stay in displacement order. Evidence follows instruction sites.
+  const auto& transfers = rows.at("field_transfers");
+  const Json physical = Json::array({
+      {{"base_register", 3}, {"displacement", 0}, {"bits", 8}, {"loads", 1}, {"stores", 1}},
+      {{"base_register", 3}, {"displacement", 8}, {"bits", 16}, {"loads", 1}, {"stores", 1}}});
+  const Json extensions = Json::array({
+      {{"offset", 0}, {"bits", 16}, {"result_bits", 32}, {"sign", true}},
+      {{"offset", 12}, {"bits", 8}, {"result_bits", 32}, {"sign", false}}});
+  const Json updates = Json::array({{{"load_offset", 0}, {"store_offset", 8}},
+                                    {{"load_offset", 12}, {"store_offset", 20}}});
+  Require(transfers.at("address_fields") == physical &&
+              transfers.at("field_extensions") == extensions &&
+              transfers.at("field_updates") == updates, transfers.dump());
+  const auto& cancel = rows.at("field_cancel");
+  Require(cancel.at("field_extensions") == Json::array({
+              {{"offset", 0}, {"bits", 32}, {"result_bits", 64}, {"sign", true}}}) &&
+              !cancel.contains("field_updates"), cancel.dump());
+  for (const auto* name : {"inner", "combined_update", "arithmetic"}) {
+    const auto& row = rows.at(name);
+    Require(!row.contains("field_extensions") && !row.contains("field_updates"), row.dump());
+  }
 
   auto updated = Layout(2, 0, true, Json::array({Member(6, 16, true, true)}));
   updated["combined"] = true;

@@ -649,6 +649,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {
+    if (!layout.address_fields.empty()) PublishFieldUses(flow.graph, layout, target.roles, *source);
     source->parameter_layouts = std::move(layout.parameter_layouts);
     source->element_layouts = std::move(layout.element_layouts);
     source->argument_layouts = std::move(layout.argument_layouts);

@@ -121,12 +121,46 @@ void faults(Procedure run, bool writeback, bool loads) {
     }
   }
 }
+// The base points to the slot holding its own saved copy. The external
+// store changes the pointer, so a stale entry view reads the wrong byte.
+void aliased_reload(Procedure run) {
+  for (int fault : {0, 1, 2, 3, -1}) {
+    RegisterState state;
+    state.x3 = state.sp - 16;
+    state.x2 = 32;
+    state.memory[state.x3 + 8] = 7;
+    state.memory[state.x2 + 8] = 0x81;
+    auto expected = state;
+    const unsigned completed = fault < 0 ? 4 : unsigned(fault);
+    if (completed) expected.memory[state.x3] = completed == 1 ? state.x3 : state.x2;
+    if (completed >= 3) expected.x8 = state.x2;
+    if (completed == 4) expected.x0 = 0xffffffffffffff81ull;
+    else expected.sp -= 16;
+    state.fault = fault;
+    try {
+      run(state);
+      if (fault >= 0) std::abort();
+    } catch (int code) {
+      if (fault < 0 || code != 1) std::abort();
+    }
+    const bool stack = fault == 0 || fault == 2;
+    if (state.accesses != completed + (fault >= 0) || state.last_stack != stack ||
+        state.last_tag_check == stack || state.memory != expected.memory ||
+        state.sp != expected.sp || state.x8 != expected.x8 || state.x0 != expected.x0 ||
+        state.x2 != expected.x2 || state.x3 != expected.x3) std::abort();
+  }
+}
 // Independent byte oracle. Begin at an unaligned address and leave sentinel
 // bytes around each field so that an over-wide store cannot go unnoticed.
-void transfers(Procedure run, unsigned bits, unsigned result_bits, bool big) {
+void transfer(Procedure run, unsigned bits, unsigned result_bits, bool big, u64 input) {
   for (int fault : {-1, 0, 1, 2}) {
     RegisterState state;
-    state.x0 = 0xfedcba988765fa81ull;
+    using Byte = abcd::native::GuestField<8>;
+    static_assert(std::is_unsigned_v<decltype(Byte{}.load_signed_le<32>(state))>);
+    static_assert(std::is_unsigned_v<decltype(Byte{}.load_signed_le<64>(state))>);
+    static_assert(std::is_unsigned_v<decltype(Byte{}.load_signed_be<32>(state))>);
+    static_assert(std::is_unsigned_v<decltype(Byte{}.load_signed_be<64>(state))>);
+    state.x0 = input;
     state.x3 = 17;
     state.memory.fill(0x5a);
     auto expected = state;
@@ -139,10 +173,14 @@ void transfers(Procedure run, unsigned bits, unsigned result_bits, bool big) {
     };
     if (completed >= 1) bytes(0, bits / 8, state.x0);
     if (completed >= 2) {
-      // All four stored widths have their sign bit set. W writes still
-      // clear the upper half of the architectural register.
-      const u64 extended = state.x0 | (~0ull << (bits - 1));
-      expected.x1 = result_bits == 32 ? u32(extended) : extended;
+      // Decode the guest bytes independently of the generated field methods.
+      u64 raw = 0;
+      for (unsigned i = 0; i < bits / 8; ++i) {
+        const unsigned offset = big ? i : bits / 8 - 1 - i;
+        raw = (raw << 8) | expected.memory[expected.x3 + offset];
+      }
+      if (raw & (1ull << (bits - 1))) raw |= ~(~0ull >> (64 - bits));
+      expected.x1 = result_bits == 32 ? u32(raw) : raw;
     }
     if (completed == 3) bytes(8, 8, expected.x1);
     state.fault = fault;
@@ -154,9 +192,15 @@ void transfers(Procedure run, unsigned bits, unsigned result_bits, bool big) {
     }
     if (state.accesses != (fault < 0 ? 3u : completed + 1) ||
         state.last_stack || !state.last_tag_check || state.memory != expected.memory ||
-        state.x0 != expected.x0 || state.x1 != expected.x1 || state.x3 != expected.x3)
+        state.x0 != expected.x0 || state.x1 != expected.x1 || state.x3 != expected.x3 ||
+        state.sp != expected.sp || state.x30 != expected.x30)
       std::abort();
   }
+}
+void transfers(Procedure run, unsigned bits, unsigned result_bits, bool big) {
+  const u64 sign = 1ull << (bits - 1);
+  for (u64 input : {0ull, sign - 1, sign, ~0ull, 0xfedcba988765fa81ull})
+    transfer(run, bits, result_bits, big, input);
 }
 int main() {
 )";
@@ -164,7 +208,9 @@ int main() {
   // then emits all four register values and the entire observable window.
   for (std::size_t i = 0; i < cases.size(); ++i) {
     const auto& id = output[i].row.at("id").get_ref<const string&>();
-    if (const auto order = cases[i].faults; order != FaultOrder::None)
+    if (const auto order = cases[i].faults; order == FaultOrder::AliasedReload)
+      out << "  aliased_reload(" << id << ");\n";
+    else if (order != FaultOrder::None)
       out << "  faults(" << id << ", " << (order == FaultOrder::PostStore) << ", "
           << (order == FaultOrder::ReverseLoads) << ");\n";
     if (cases[i].field_bits)
