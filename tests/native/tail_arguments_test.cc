@@ -108,6 +108,9 @@ setup:
 .endif
 .endif
 .ifdef state_inputs
+.ifdef entry_x2
+  mov x2,#entry_x2
+.endif
   mov x8,#-2
 .endif
   mov x19,#19
@@ -437,18 +440,28 @@ template <class T> T ror_masked(T value, T count) {
 
 // X8 has no ordinary scalar argument slot. The W2 producer must still
 // zero-extend before both X-width consumers, and both writes remain visible.
-enum class StateLeaf { Linear, WordArm, WideArm, Loop };
+enum class StateLeaf { Linear, WordArm, WideArm, Loop, Bypass, WordUpdate, EntryLoop, Guard };
 
 void CompareStateLocals(StateLeaf test, const char* cli, const char* compiler, const string& state) {
   const bool linear = test == StateLeaf::Linear;
   const bool loop = test == StateLeaf::Loop;
-  const int entry = loop ? 3 : test == StateLeaf::WideArm ? 0 : 1;
+  const bool guard = test == StateLeaf::Guard;
+  const bool bypass = test == StateLeaf::Bypass || test == StateLeaf::WordUpdate || guard;
+  const bool entry_loop = test == StateLeaf::EntryLoop;
+  const bool incoming = bypass || entry_loop;
+  const bool zero = test == StateLeaf::WideArm || test == StateLeaf::Bypass;
+  const int entry = loop || entry_loop ? 3 : zero ? 0 : 1;
+  const std::uint64_t entry_x2 = bypass ? 0x1ffffffffull : entry_loop ? 17 : 0;
   // Both arms produce the same low word. Only the W2 write clears the upper half.
   const string body =
       linear ? "add w2,w0,w8\neor x1,x2,x1\nmul x0,x2,x1\nret" :
+      guard ? "cbz x0,1f\ncbnz x2,1f\nadd w2,w8,w1\n1: eor x0,x2,x1\nret" :
+      bypass ? "cbz x0,1f\nadd w2,w8,w1\n1: eor x0,x2,x1\nret" :
+      entry_loop ? "1: add x2,x2,x8\nsub x0,x0,#1\ncbnz x0,1b\neor x0,x2,x1\nret" :
       loop ? "add x2,x8,x1\n1: add x2,x2,x1\nsub x0,x0,#1\ncbnz x0,1b\neor x0,x2,x1\nret" :
              "cbz x0,1f\nadd w2,w8,w1\nb 2f\n1: add x2,x8,x1\n2: eor x0,x2,x1\nret";
   std::ofstream("guest.S") << ".equ entry_x0, " << entry << "\n.equ state_inputs, 1\n"
+                           << (incoming ? ".equ entry_x2, " + std::to_string(entry_x2) + "\n" : "")
                            << start << Function("outer", body);
   const auto entries = ExportGuest(cli);
   Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
@@ -461,29 +474,45 @@ void CompareStateLocals(StateLeaf test, const char* cli, const char* compiler, c
     const string prefix = "s.x2 = ";
     const auto first = source.find(prefix);
     const auto last = source.rfind(prefix);
-    Require(first < last && source.find(prefix, first + 1) == last, source);
+    Require(first != string::npos, source);
+    if (incoming)
+      Require(first == last, source);
+    else
+      Require(first < last && source.find(prefix, first + 1) == last, source);
     const auto begin = first + prefix.size();
     const auto name = source.substr(begin, source.find(';', begin) - begin);
     Require(name.starts_with("value") && name.size() > 5 &&
             name.find_first_not_of("0123456789", 5) == string::npos, source);
-    const string declaration = "u64 " + name + ";";
-    Require(source.find(declaration) < first && source.find(declaration) == source.rfind(declaration) &&
+    const string declaration = "u64 " + name + (incoming ? " = s.x2;" : ";");
+    const auto init = source.find(declaration);
+    Require(init < first && init == source.rfind(declaration) &&
             source.find(prefix + name + ";", last) == last, source);
-    const auto next = source.find(name + " = ", first);
-    Require(source.find(name + " = ") < first && first < next && next < last &&
+    const auto next = source.find(name + " = ", incoming ? init + declaration.size() : first);
+    Require(source.find(name + " = ") < first && next < last &&
             source.find(name + " ^ s.x1", last) != string::npos, source);
+    if (incoming) {
+      auto control = source.find(bypass ? "if (" : "do {");
+      if (entry_loop && control == string::npos) control = source.find("for (;;) {");
+      Require(init < control && control < next, source);
+      if (guard) Require(source.find(name, control) < next, source);
+      if (entry_loop) Require(source.find(name + " = " + name + " + s.x8;") == next, source);
+    } else {
+      Require(first < next, source);
+    }
   }
   std::ofstream host("host.cc");
   host << state << '\n' << source << R"(
 int main() {
   RegisterState s;
-  s.x0 = )" << entry << R"(; s.x1 = 1; s.x2 = 0; s.x8 = ~1ull; s.x30 = 0x400004;
+  s.x0 = )" << entry << R"(; s.x1 = 1; s.x2 = )" << entry_x2 << R"(ull;
+  s.x8 = ~1ull; s.x30 = 0x400004;
   function_0(s);
   if (s.x8 != ~1ull || s.sp != 128) return 1;
 )";
   const auto bytes = CompareHost(host, compiler, source);
   if (!linear) {
-    const std::uint64_t x2 = loop ? 2ull : test == StateLeaf::WideArm ? ~0ull : 0xffffffffull;
+    const std::uint64_t x2 = (test == StateLeaf::Bypass || guard) ? entry_x2 : entry_loop ? 11ull :
+                             loop ? 2ull : test == StateLeaf::WideArm ? ~0ull : 0xffffffffull;
     const std::array<std::uint64_t, 3> expected{x2 ^ 1, 1, x2};
     Require(std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0, source);
   }
@@ -991,7 +1020,9 @@ int main(int argc, char** argv) try {
       }
     }
   }
-  const StateLeaf leaves[] = {StateLeaf::Linear, StateLeaf::WordArm, StateLeaf::WideArm, StateLeaf::Loop};
+  const StateLeaf leaves[] = {StateLeaf::Linear, StateLeaf::WordArm, StateLeaf::WideArm,
+                              StateLeaf::Loop, StateLeaf::Bypass, StateLeaf::WordUpdate,
+                              StateLeaf::EntryLoop, StateLeaf::Guard};
   for (const auto test : leaves) {
     cli_fixture::Workspace workspace;
     CompareStateLocals(test, cli.c_str(), argv[2], state);

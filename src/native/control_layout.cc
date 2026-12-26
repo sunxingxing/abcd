@@ -833,6 +833,10 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     auto& placement = names[i];
     if (placement.scope == UINT32_MAX) continue;
     if (i < bindings.size() && bindings[i].destination != i + 1) continue;
+    if (i < bindings.size() && bindings[i].entry_value) {
+      placement.scope = 0;
+      placement.initialize = false;
+    }
     if (i < bindings.size() && placement.initialize) {
       bindings[i].initialize = true;
       if (placement.adjacent && graph[i].operation) {

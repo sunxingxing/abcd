@@ -2681,7 +2681,40 @@ void TestJoinedScalarComputation() {
       const auto& b = plan.bindings;
       CHECK(b.size() == g.size());
       CHECK(b[1].destination == wide_site + 1 && b[3].destination == b[1].destination);
+      CHECK(!b[1].entry_value && !b[3].entry_value);
       CHECK(b[1].write_state && b[3].write_state && b[4].left == b[1].destination);
+    }
+
+    // Even a W2 definition shares a name with the full entry X2 carried
+    // by the taken edge. Only the fallthrough writes architectural state.
+    g[3].operation.emplace(Op::kNop, 64);
+    for (unsigned bits : {32u, 64u}) {
+      g[1].operation->bits = bits;
+      const auto plan = state_plan();
+      const auto& b = plan.bindings;
+      CHECK(b.size() == g.size());
+      CHECK(b[1].destination == 2 && b[1].entry_value && b[1].write_state);
+      CHECK(!b[3].destination && !b[3].write_state);
+      CHECK(b[4].left == b[1].destination);
+    }
+
+    // Opposite arms bypass X1 and X2. Their unknown entry values must
+    // initialize distinct locals, both consumed by the same 64-bit AND.
+    {
+      auto split = leaf;
+      auto& s = split.graph;
+      s[0].operation.emplace(Op::kZero, 64, 0, 0);
+      s[1].operation.emplace(Op::kAdd, 32, 2, 8, 0);
+      s[3].operation.emplace(Op::kSub, 64, 1, 8, 0);
+      s[4].operation.emplace(Op::kAnd, 64, 0, 2, 1);
+      const auto plan = analyze(split);
+      CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits);
+      CHECK(!plan.extra_outputs);
+      const auto& b = plan.bindings;
+      CHECK(b.size() == s.size());
+      CHECK(b[1].destination == 2 && b[1].entry_value && b[1].write_state);
+      CHECK(b[3].destination == 4 && b[3].entry_value && b[3].write_state);
+      CHECK(b[4].left == b[1].destination && b[4].right == b[3].destination);
     }
 
     auto no_shared_read = [&] {
@@ -2692,8 +2725,6 @@ void TestJoinedScalarComputation() {
       const auto taken = g[0].target;
       CHECK(!b[1].destination && !b[taken].destination && !b[taken + 1].left);
     };
-    g[3].operation.emplace(Op::kNop, 64);  // The taken edge carries entry X2.
-    no_shared_read();
     g[3].operation.emplace(Op::kSub, 32, 2, 8, 1).flags = true;
     no_shared_read();
     g[3].operation->flags = false;
