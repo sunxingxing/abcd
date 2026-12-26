@@ -310,6 +310,10 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     Count(metrics, "symbol_present", present, 1);
     Count(metrics, "recovered", recovered, present);
     // Establish the denominator before inspecting recovery success or output.
+    if (!recovered) {
+      Count(metrics, "high_product_results", 0, example.high_product_result.has_value());
+      Count(metrics, "published_high_product_results", 0, 0);
+    }
     std::vector<IntegerUse> machine_uses;
     Json evidence;
     if (example.category == "integer_use") {
@@ -436,7 +440,11 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 7;
+  report["schema"] = 8;
+  report["high_product_result_contract"] = {
+      {"high_product_results", "Recall per source function returning the upper 64 bits of a 64-by-64 product."},
+      {"published_high_product_results", "Exact source slot pair in nondecreasing order and product signedness "
+                                         "out of all published results, including unexpected functions."}};
   report["integer_use_contract"] = {
       {"integer_uses", "Recall against source arithmetic interpretations, independent of declarations."},
       {"published_integer_uses", "Unique publications matching source arithmetic interpretations."},
@@ -462,6 +470,8 @@ int Main(int argc, char** argv) {
   std::cout << total.dump() << '\n';
   Require(total.at("rows") == 200 && total.at("statuses").value("matched", 0) == 200 &&
           total.at("metrics").at("matching_trials").at("matched") == 1600 &&
+          total.at("metrics").at("high_product_results").at("total") == 20 &&
+          total.at("metrics").at("published_high_product_results").at("total") == 20 &&
           total.at("metrics").at("integer_uses").at("total") == 40 &&
           total.at("metrics").at("published_integer_uses").at("total") == 40 &&
           total.at("metrics").at("machine_verified_operands").at("matched") == 40 &&
@@ -481,6 +491,7 @@ int Main(int argc, char** argv) {
     for (const auto* key : {"abi_signature", "field_accesses", "indexed_accesses", "address_directions",
                             "address_arguments", "parameter_layouts", "stateful_calls",
                             "published_stateful_calls",
+                            "high_product_results", "published_high_product_results",
                             "machine_integer_uses", "machine_published_integer_uses"}) {
       const auto& score = row.at("metrics").at(key);
       Require(score.at("matched") == score.at("total"),

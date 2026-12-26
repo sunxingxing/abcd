@@ -155,6 +155,14 @@ struct IntegerParameterUse {
   bool signed_use, unsigned_use;
 };
 
+// The complete 64-bit normal result is the high half of a 128-bit
+// product of two entry words. This says nothing about parameter types.
+struct HighProductResult {
+  std::uint8_t first, second;
+  bool is_signed;
+  bool operator==(const HighProductResult&) const = default;
+};
+
 struct Source {
   std::string text;
   std::size_t instructions;
@@ -207,6 +215,7 @@ struct Source {
   std::vector<StatefulCall> stateful_calls{};
   // Local operand interpretations, never a declaration or a caller contract.
   std::vector<IntegerParameterUse> integer_parameter_uses{};
+  std::optional<HighProductResult> high_product_result{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.

@@ -64,6 +64,12 @@ struct IntegerUse {
   bool is_signed;
   bool operator==(const IntegerUse&) const = default;
 };
+// The returned high half can have a different interpretation from the
+// multiply instruction. Record its source operands in canonical slot order.
+struct ExpectedHighProductResult {
+  unsigned first, second;
+  bool is_signed;
+};
 struct Example {
   string symbol, category, source;
   std::vector<Type> inputs;
@@ -74,6 +80,7 @@ struct Example {
   std::optional<ReadArgument> read_argument{};
   std::optional<ExpectedStatefulCall> stateful_call{};
   std::vector<IntegerUse> integer_uses{};
+  std::optional<ExpectedHighProductResult> high_product_result{};
 };
 struct Catalog {
   string preamble;

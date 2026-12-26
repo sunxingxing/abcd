@@ -14,21 +14,22 @@ namespace abcd::native::detail {
 // Borrow the disjoint exact footprints proved by PlanFrameSlots. An address
 // identifies storage within one SP lifetime, never the value at another site.
 // Missing rows are unknown, including after joining a path without a store.
-class FrameOrigins {
+template <class Value>
+class FrameValues {
   using Offset = ir::MemoryRange::Offset;
   using Key = std::pair<Offset, Offset>;
-  using Slots = std::map<Key, ParameterOrigin>;
+  using Slots = std::map<Key, Value>;
 
  public:
   void Forget() { slots_.reset(); }
 
-  ParameterOrigin Load(const FrameAccess& access) const {
+  Value Load(const FrameAccess& access) const {
     if (!slots_) return {};
     const auto found = slots_->find({access.range.begin, access.range.end});
-    return found == slots_->end() ? ParameterOrigin{} : found->second;
+    return found == slots_->end() ? Value{} : found->second;
   }
 
-  void Store(const FrameAccess& access, ParameterOrigin value) {
+  void Store(const FrameAccess& access, Value value) {
     if (Load(access) == value) return;
     const Key key{access.range.begin, access.range.end};
     if (value.Known()) {
@@ -42,7 +43,7 @@ class FrameOrigins {
 
   // Merge in key order, detaching only at the first actual withdrawal.
   // Queue scheduling depends on changed facts, never on pointer identity.
-  bool Merge(const FrameOrigins& other) {
+  bool Merge(const FrameValues& other) {
     if (!slots_ || slots_ == other.slots_) return false;
     if (!other.slots_) {
       Forget();
@@ -83,4 +84,5 @@ class FrameOrigins {
   }
   std::shared_ptr<Slots> slots_;
 };
+using FrameOrigins = FrameValues<ParameterOrigin>;
 }  // namespace abcd::native::detail

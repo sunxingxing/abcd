@@ -69,12 +69,13 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
     }
     first = next;
   }
-  if (kept) {
-    std::ranges::sort(plan.isolated_stores);
-    accesses.resize(kept);
-    std::ranges::sort(accesses, {}, &FrameAccess::site);
-    plan.accesses = std::move(accesses);
-  }
+  // Without a tracked slot no store needs an exclusion. In particular,
+  // never expose the temporary range order to site-indexed lookup.
+  if (!kept) return {};
+  std::ranges::sort(plan.isolated_stores);
+  accesses.resize(kept);
+  std::ranges::sort(accesses, {}, &FrameAccess::site);
+  plan.accesses = std::move(accesses);
   return plan;
 }
 

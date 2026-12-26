@@ -176,11 +176,13 @@ Catalog Examples(bool cpp) {
       "  return (u64)((unsigned __int128)((__int128)left * right) >> 64);",
       {kI64, kI64}, kU64, 0);
   catalog.examples.back().integer_uses = {{0, 64, true}, {1, 64, true}};
+  catalog.examples.back().high_product_result = ExpectedHighProductResult{0, 1, true};
   // Same declarations, different interpretations due to explicit casts.
   add("q19", "integer_use", "u64 q19(i64 left, i64 right)",
       "  return (u64)(((unsigned __int128)(u64)left * (u64)right) >> 64);",
       {kI64, kI64}, kU64, 0);
   catalog.examples.back().integer_uses = {{0, 64, false}, {1, 64, false}};
+  catalog.examples.back().high_product_result = ExpectedHighProductResult{0, 1, false};
   return catalog;
 }
 }  // namespace quality

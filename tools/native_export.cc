@@ -233,6 +233,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               row["integer_parameter_uses"].push_back(
                   {{"register", use.slot}, {"bits", use.bits},
                    {"signed", use.signed_use}, {"unsigned", use.unsigned_use}});
+            if (const auto& product = source->high_product_result)
+              row["high_product_result"] = {{"first", product->first}, {"second", product->second},
+                                            {"bits", 64}, {"signed", product->is_signed}};
             // Keep scalar_projection's ABI storage contract separate from
             // the by-value parameters of the generated computation helper.
             const auto& helper = source->extra_outputs ? source->computation : scalar;

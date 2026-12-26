@@ -624,6 +624,26 @@ void AssessIntegerUses(Json& report, const Example& example, const Source& sourc
   ScoreIntegerUses(report, "machine_integer_uses", "machine_published_integer_uses", machine_uses, observed);
 }
 
+void AssessHighProductResult(Json& report, const Example& example, const Source& source) {
+  const auto& expected = example.high_product_result;
+  const auto& observed = source.high_product_result;
+  // Compare the published order as well as the pair. Sorting here would
+  // hide a noncanonical publication when the machine operands are reversed.
+  const bool match = expected && observed && expected->first == observed->first &&
+                     expected->second == observed->second && expected->is_signed == observed->is_signed;
+  Score coverage, published;
+  if (expected) coverage.Observe(match);
+  if (observed) published.Observe(match);
+  report["metrics"]["high_product_results"] = coverage.Report();
+  report["metrics"]["published_high_product_results"] = published.Report();
+  if (!expected && !observed) return;
+  auto describe = [](const auto& product) -> Json {
+    if (!product) return nullptr;
+    return {{"first", product->first}, {"second", product->second}, {"signed", product->is_signed}};
+  };
+  report["high_product_result"] = {{"expected", describe(expected)}, {"observed", describe(observed)}};
+}
+
 void CheckRegisterCounts() {
   const auto counts = Lexical(R"cpp(
     u64 effect_0(RegisterState& s, u64 input0, u64& inout1) {
@@ -687,6 +707,46 @@ void CheckIntegerScoring() {
   observed.integer_parameter_uses.clear();
   score({0, 2}, {0, 0}, {0, 2}, {0, 0});
 }
+
+void CheckHighProductScoring() {
+  using abcd::artifact::HighProductResult;
+  using cli_fixture::Require;
+  Example example{"probe", "integer_use", "", {Type::kI64, Type::kI64}, Type::kU64};
+  Source source{};
+  auto check = [&](std::optional<HighProductResult> result, Score recall, Score precision) {
+    source.high_product_result = result;
+    Json report;
+    AssessHighProductResult(report, example, source);
+    const auto& metrics = report.at("metrics");
+    Require(metrics.at("high_product_results") == recall.Report() &&
+            metrics.at("published_high_product_results") == precision.Report(), report.dump());
+  };
+  check(std::nullopt, {0, 0}, {0, 0});
+  check(HighProductResult{0, 1, true}, {0, 0}, {0, 1});
+  example.high_product_result = ExpectedHighProductResult{0, 1, true};
+  check(std::nullopt, {0, 1}, {0, 0});
+  check(HighProductResult{0, 1, false}, {0, 1}, {0, 1});
+  check(HighProductResult{1, 0, true}, {0, 1}, {0, 1});
+  check(HighProductResult{0, 0, true}, {0, 1}, {0, 1});
+  check(HighProductResult{1, 1, true}, {0, 1}, {0, 1});
+
+  // A corrected unsigned multiply can return a signed high half without
+  // supplying any signed machine uses.
+  example.integer_uses = {{0, 64, true}, {1, 64, true}};
+  source.high_product_result = HighProductResult{0, 1, true};
+  source.integer_parameter_uses = {{0, 64, false, true}, {1, 64, false, true}};
+  constexpr IntegerUse machine[] = {{0, 64, false}, {1, 64, false}};
+  const auto report = Assess(example, source, std::nullopt, machine);
+  const auto& metrics = report.at("metrics");
+  Require(metrics.at("high_product_results") == Score{1, 1}.Report() &&
+          metrics.at("published_high_product_results") == Score{1, 1}.Report() &&
+          metrics.at("integer_uses") == Score{0, 2}.Report() &&
+          metrics.at("published_integer_uses") == Score{0, 2}.Report() &&
+          metrics.at("machine_integer_uses") == Score{2, 2}.Report() &&
+          metrics.at("machine_published_integer_uses") == Score{2, 2}.Report(), report.dump());
+  example.high_product_result = ExpectedHighProductResult{1, 1, false};
+  check(HighProductResult{1, 1, false}, {1, 1}, {1, 1});
+}
 }  // namespace
 
 Json Assess(const Example& example, const abcd::artifact::Source& recovered,
@@ -695,6 +755,7 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
   const auto signature = Interface(recovered);
   AssessSignature(report, example, recovered, signature);
   AssessIntegerUses(report, example, recovered, machine_uses);
+  AssessHighProductResult(report, example, recovered);
   AssessAccesses(report, example, recovered, signature.addresses);
   AssessLayouts(report, example, recovered);
   AssessStatefulCalls(report, example, recovered, target);
@@ -712,6 +773,7 @@ void CheckScoring() {
   CheckLayoutScoring();
   CheckStatefulCallScoring();
   CheckIntegerScoring();
+  CheckHighProductScoring();
   const Example input{"probe", "struct_array", "", {Type::kPointer, Type::kU32},
                       Type::kU64, 0, {{0, 64, 8, 16}}};
   Source result{};

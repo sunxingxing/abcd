@@ -3222,6 +3222,13 @@ void TestFrameSlots() {
     return native::PlanFrameSlots(graph, roles, {{0, first}, {1, first}, {2, other}, {3, other}});
   };
   CHECK(pair(second).slots.size() == 2);
+  // Address order is the reverse of site order. A write-only frame has
+  // no retained origins and therefore no exclusion index to query.
+  const auto stores = native::PlanFrameSlots(graph, roles, {{0, second}, {2, first}});
+  CHECK(stores.slots.empty() && stores.accesses.empty() && stores.isolated_stores.empty());
+  const auto local = native::PlanFrameSlots(graph, roles, {{0, second}, {2, first}, {3, first}});
+  CHECK(local.slots.size() == 1 && local.isolated_stores.size() == 1 &&
+        local.isolated_stores.front() == 0);
   const auto aliased = pair(overlap);
   CHECK(aliased.slots.empty() && aliased.accesses.empty());
 

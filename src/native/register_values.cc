@@ -20,6 +20,7 @@
 #include "abcd/native/recover.h"
 #include "condition_values.h"
 #include "frame_origins.h"
+#include "product_origin.h"
 #include "register_locations.h"
 #include "scalar_transfer.h"
 
@@ -543,6 +544,8 @@ void RecordIntegerOperands(ScalarPlan& plan, std::size_t size, std::size_t site,
                            const Operation& op, const RegisterRoles& roles, std::uint64_t output) {
   const auto use = ScalarTransfer::IntegerUsesFor(op, 0);
   if (use.Empty()) return;
+  if (op.op == Op::kUnsignedMultiplyHigh || op.op == Op::kSignedMultiplyHigh)
+    plan.has_high_product = true;
   if (plan.integer_operands.empty()) plan.integer_operands.resize(size);
   auto& operands = plan.integer_operands[site];
   if (op.op == Op::kCompareBranch) {
@@ -2811,10 +2814,11 @@ namespace {
 using IntegerParameterUses = std::array<ir::IntegerUses, artifact::ScalarInterface::detailed_slots>;
 // Keep the identity of the low bits, not the width of the storage location.
 // Joins can narrow a surviving input, but never restore lost upper bits.
+template <bool Products>
 struct IntegerOrigins {
-  using Origin = detail::ParameterOrigin;
+  using Origin = std::conditional_t<Products, detail::ProductOrigin, detail::ParameterOrigin>;
   std::array<Origin, 32> registers{};
-  detail::FrameOrigins frame;
+  detail::FrameValues<Origin> frame;
 
   static JoinResult Join(IntegerOrigins& prior, const IntegerOrigins& next) {
     bool changed = prior.frame.Merge(next.frame);
@@ -2826,6 +2830,11 @@ struct IntegerOrigins {
   Origin Read(unsigned reg, const RegisterRoles& roles) const {
     if (reg == roles.zero) return Origin::Zero();
     return reg < roles.size ? registers[reg] : Origin{};
+  }
+
+  detail::ParameterOrigin Parameter(unsigned reg, const RegisterRoles& roles) const {
+    if constexpr (Products) return Read(reg, roles).parameter;
+    else return Read(reg, roles);
   }
 
   void Kill(unsigned reg) {
@@ -2841,7 +2850,14 @@ struct IntegerOrigins {
     const bool zero = !op.symbolic_pc && ((op.op == Op::kConstant && !op.value) ||
         (ScalarTransfer::CancelsInputs(op) && ScalarTransfer::Describe(op, roles) &&
          !ScalarTransfer::Evaluate(op, 0, 0)));
-    registers[op.dst] = zero ? Origin::Zero() : Origin{};
+    Origin value = zero ? Origin::Zero() : Origin{};
+    if constexpr (Products) {
+      if (!zero)
+        value.expression = Origin::Evaluate(op, roles, [&](unsigned reg) {
+          return Read(reg, roles).expression;
+        });
+    }
+    registers[op.dst] = value;
   }
 
   void Memory(std::size_t site, const Operation& op, const RegisterRoles& roles,
@@ -2855,6 +2871,7 @@ struct IntegerOrigins {
       } else if (!std::ranges::binary_search(plan.isolated_stores, site)) {
         frame.Forget();  // An unclassified write may alias any live slot.
       }
+      if (op.ConditionalStore()) Kill(op.memory.status);
     } else if (op.GeneralData()) {
       if (op.dst < roles.size && op.dst != roles.zero)
         registers[op.dst] = access ? frame.Load(*access).LowBits(op.memory.bits) : Origin{};
@@ -2871,42 +2888,62 @@ struct IntegerOrigins {
                IntegerParameterUses& uses) const {
     for (unsigned j = 0; j < operands.size(); ++j) {
       if (operands[j].Empty()) continue;
-      const auto input = Read(j ? op.right : op.left, roles);
+      const auto input = Parameter(j ? op.right : op.left, roles);
       if (!input.Known() || input.IsZero()) continue;
       if (op.op != Op::kCompareBranch &&
-          (op.immediate || Read(j ? op.left : op.right, roles).IsZero()) &&
+          (op.immediate || Parameter(j ? op.left : op.right, roles).IsZero()) &&
           IndependentOfOperand(op, j, {})) continue;
       uses[input.Slot()].Include(operands[j].LowBits(input.Bits()));
     }
   }
 };
 
+struct IntegerUseRow {
+  IntegerParameterUses uses{};
+};
+struct ProductUseRow : IntegerUseRow {
+  detail::ProductExit exit{};
+};
+
+template <bool Products>
 IntegerParameterUses ProjectIntegerUses(const Flow& flow, const ControlLayout& layout,
                                         const RegisterRoles& roles,
-                                        const artifact::Source& source) {
+                                        const artifact::ScalarInterface& signature,
+                                        artifact::Source& source) {
+  using State = IntegerOrigins<Products>;
+  using Row = std::conditional_t<Products, ProductUseRow, IntegerUseRow>;
   const auto& plan = layout.scalars;
   if (plan.constant_result) return {};
-  const auto& signature = source.scalar.result_bits ? source.scalar :
-                          source.computation.result_bits ? source.computation : source.stateful;
   const auto inputs = signature.result_bits ? signature.inputs :
                       source.load_result || source.store_bits ? source.memory_parameters.scalar_inputs : 0u;
   if (!inputs) return {};
   // Reuse the sealed execution projection, including entry backedges. A
   // mutable local can represent different definitions on different paths.
   // Replacing the whole row on replay retracts provisional observations.
-  IntegerParameterUses result{};
-  IntegerOrigins entry;
-  for (unsigned i = 0; i < result.size(); ++i)
-    if (inputs & (1u << i)) entry.registers[i] = detail::ParameterOrigin::Entry(i);
+  Row result;
+  State entry;
+  for (unsigned i = 0; i < result.uses.size(); ++i)
+    if (inputs & (1u << i)) entry.registers[i] = State::Origin::Entry(i);
   const bool linear = flow.leaders == 1 && layout.points.empty();
-  std::vector<IntegerParameterUses> rows(linear ? 0 : flow.leaders);
+  std::vector<Row> rows(linear ? 0 : flow.leaders);
   auto* row = &result;
-  auto transfer = [&](std::size_t site, const Operation& op, IntegerOrigins& state) -> std::string_view {
+  auto transfer = [&](std::size_t site, const Operation& op, State& state) -> std::string_view {
     if (!linear && (!site || flow.graph[site].leader)) {
       row = &rows[flow.graph[site].leader];
       *row = {};
     }
+    if constexpr (Products) {
+      if (LocalPath(op.op) == ir::NormalPath::kTerminal) {
+        row->exit.Record(op.PlainReturn() ? state.Read(signature.result_register, roles)
+                                         : detail::ProductOrigin{});
+        return {};
+      }
+    }
     if (plan.Elided(site, op)) return {};
+    if (op.EnvironmentTransfer()) {
+      state = {};
+      return {};
+    }
     if (op.op == Op::kCall) {
       state.frame.Forget();
       const auto call = std::ranges::lower_bound(layout.scalar_calls, site, {}, &ScalarCall::site);
@@ -2926,27 +2963,35 @@ IntegerParameterUses ProjectIntegerUses(const Flow& flow, const ControlLayout& l
     }
     if (op.AdjustsStack() || op.WritesMemory() || op.UnknownStorageEffect()) state.frame.Forget();
     if (op.AdjustsStack() || op.PlainReturn() || op.op == Op::kTailCall) return {};
-    state.Observe(op, roles, plan.integer_operands[site], *row);
+    state.Observe(op, roles, plan.integer_operands[site], row->uses);
     if (!Branch(op.op)) state.Define(op, roles);
     return {};
   };
   if (linear) {
     for (std::size_t i = 0; i < flow.graph.size(); ++i)
       if (flow.graph[i].operation) transfer(i, *flow.graph[i].operation, entry);
-    return result;
+  } else {
+    if (detail::Propagate(flow, entry, State::Join, transfer, artifact::Stage::kCallingConvention))
+      return {};
+    for (const auto& block : rows) {
+      for (unsigned slot = 0; slot < result.uses.size(); ++slot)
+        result.uses[slot].Include(block.uses[slot]);
+      if constexpr (Products) result.exit.Include(block.exit);
+    }
   }
-  if (detail::Propagate(flow, entry, IntegerOrigins::Join, transfer, artifact::Stage::kCallingConvention))
-    return {};
-  for (const auto& uses : rows)
-    for (unsigned slot = 0; slot < result.size(); ++slot) result[slot].Include(uses[slot]);
-  return result;
+  if constexpr (Products) source.high_product_result = result.exit.result;
+  return result.uses;
 }
 }  // namespace
 
 void PublishIntegerUses(const Flow& flow, const ControlLayout& layout,
                         const RegisterRoles& roles, artifact::Source& source) {
   if (layout.scalars.integer_operands.empty()) return;
-  const auto entries = ProjectIntegerUses(flow, layout, roles, source);
+  const auto& signature = source.scalar.result_bits ? source.scalar :
+                          source.computation.result_bits ? source.computation : source.stateful;
+  const bool products = layout.scalars.has_high_product && signature.result_bits == 64;
+  const auto entries = products ? ProjectIntegerUses<true>(flow, layout, roles, signature, source)
+                                : ProjectIntegerUses<false>(flow, layout, roles, signature, source);
   using Interpretation = ir::IntegerInterpretation;
   for (std::uint8_t slot = 0; slot < entries.size(); ++slot) {
     const auto& uses = entries[slot];

@@ -36,6 +36,10 @@ constexpr Example examples[] = {
     {"widths", "udiv x0,x2,x1\nsdiv w0,w0,w1\nret"},
     {"wide_product", "smaddl x0,w2,w1,x3\nret"},
     {"high_product", "umulh x0,x4,x1\nret"},
+    {"corrected_high", "umulh x0,x4,x1\nlsr x5,x4,#63\nmsub x0,x5,x1,x0\n"
+                       "lsr x5,x1,#63\nmsub x0,x5,x4,x0\nret"},
+    {"incomplete_high", "umulh x0,x4,x1\nlsr x5,x4,#63\nmsub x0,x5,x1,x0\nret"},
+    {"supervisor", "umulh x0,x4,x1\nsvc #0\nret"},
     {"copy_word", "mov w0,w2\nsdiv w0,w0,w1\nret"},
     {"copy_truncated", "mov w0,w2\nsdiv x0,x0,x1\nret"},
     // FEAT_CMPBR, W1 against W2, target PC+12. Keep the assembler at Armv8-A.
@@ -95,7 +99,16 @@ void CheckExport(const string& cli) {
                                Use(2, 64, false, true)}));
   const auto signed_words = Json::array({Use(1, 32, true, false), Use(2, 32, true, false)});
   check("wide_product", signed_words);
-  check("high_product", Json::array({Use(1, 64, false, true), Use(4, 64, false, true)}));
+  for (const auto* name : {"high_product", "corrected_high", "incomplete_high"})
+    check(name, Json::array({Use(1, 64, false, true), Use(4, 64, false, true)}));
+  for (const auto& [name, row] : rows) {
+    if (name == "high_product" || name == "corrected_high") {
+      const Json product{{"first", 1}, {"second", 4}, {"bits", 64}, {"signed", name == "corrected_high"}};
+      Require(row.at("high_product_result") == product, row.dump());
+    } else {
+      Require(!row.contains("high_product_result"), row.dump());
+    }
+  }
   check("copy_word", signed_words);
   check("copy_truncated", Json::array({Use(1, 64, true, false)}));
   check("signed_byte", Json::array({Use(1, 8, true, false), Use(2, 8, true, false)}));

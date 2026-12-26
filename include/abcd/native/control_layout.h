@@ -148,6 +148,8 @@ struct ScalarPlan {
   // Optional, indexed by instruction before local storage coalescing.
   // Each logical operand retains its own demand, even for repeated reads.
   std::vector<std::array<ir::IntegerUses, 2>> integer_operands;
+  // Select the richer transfer domain only for a potential high product.
+  bool has_high_product = false;
   artifact::ScalarInterface interface_facts{};
   // A helper with extra writes cannot replace a call via interface_facts.
   artifact::ScalarInterface computation{};

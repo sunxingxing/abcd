@@ -98,7 +98,8 @@ if(BUILD_TESTING)
   target_compile_features(graph_components_test PRIVATE cxx_std_20)
   target_include_directories(graph_components_test PRIVATE include)
   add_test(NAME graph_components_test COMMAND graph_components_test)
-  foreach(suite arm64 dynamic_relocations integer_effects integer_use recovery_boundaries frontend logical_masks branch_offsets immediate_forms single_offsets pair_offsets memory_alias)
+  foreach(suite arm64 dynamic_relocations integer_effects integer_use high_product_algebra
+                recovery_boundaries frontend logical_masks branch_offsets immediate_forms single_offsets pair_offsets memory_alias)
     add_executable(native_${suite}_test tests/native/${suite}_test.cc)
     target_link_libraries(native_${suite}_test PRIVATE abcd_native Threads::Threads)
     add_test(NAME native_${suite}_test COMMAND native_${suite}_test)
@@ -656,11 +657,14 @@ if(ABCD_BUILD_TOOLS)
     add_executable(native_integer_parameter_test tests/native/integer_parameter_test.cc)
     target_link_libraries(native_integer_parameter_test PRIVATE abcd_native cli_test_fixture Threads::Threads)
     add_test(NAME native_integer_parameter_test COMMAND native_integer_parameter_test)
+    add_executable(native_high_product_test tests/native/high_product_test.cc)
+    target_link_libraries(native_high_product_test PRIVATE abcd_native cli_test_fixture Threads::Threads)
+    add_test(NAME native_high_product_test COMMAND native_high_product_test)
     add_test(NAME native_integer_parameter_export_test COMMAND native_integer_parameter_export_test
       $<TARGET_FILE:abc_structure>)
     set_tests_properties(native_atomic_pair_execution_test native_stateful_call_export_test
       native_sve_predicate_memory_test native_integer_parameter_test native_integer_parameter_export_test
-      native_floating_execution_test
+      native_floating_execution_test native_high_product_test
       native_structure_execution_test native_structure_big_endian_test
       PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME native_tail_arguments_test COMMAND native_tail_arguments_test
