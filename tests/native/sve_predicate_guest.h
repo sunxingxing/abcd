@@ -16,6 +16,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -105,6 +106,9 @@ inline string CaseId(const string& instruction, const string& inputs) {
   return Hex({reinterpret_cast<const char*>(digest), size});
 }
 
+// Only a measured control failure can exclude a direct QEMU observation.
+using OracleLimits = std::map<std::pair<string, std::uint32_t>, std::vector<unsigned>>;
+
 struct Target {
   const Tools& tools;
   bool big;
@@ -156,6 +160,13 @@ struct Target {
   // actual length in the first eight bytes, in the guest's byte order.
   template<class Compare>
   void Execute(Compare compare) const {
+    ExecuteModels([&](const Model&, const string& cpu, unsigned bits, string_view guest, string_view host) {
+      compare(cpu, bits, guest, host);
+    });
+  }
+
+  template<class Compare>
+  void ExecuteModels(Compare compare) const {
     std::map<unsigned, string> hosts;
     for (unsigned bits : lengths) hosts.emplace(bits, RunChecked({"./host", to_string(bits)}));
     for (const auto& model : models) {
@@ -163,14 +174,15 @@ struct Target {
         const auto cpu = model.name == "max" ? "max,sve-default-vector-length=" + to_string(bits / 8) : model.name;
         const auto guest = RunChecked({emulator, "-cpu", cpu, "guest"});
         Require(guest.size() >= 8 && Word(guest, 0, 8, big) == bits / 8, order + " " + cpu + ": unexpected VL");
-        compare(cpu, bits, string_view(guest).substr(8), string_view(hosts.at(bits)));
+        compare(model, cpu, bits, string_view(guest).substr(8), string_view(hosts.at(bits)));
       }
     }
   }
 
   template<class Probe>
   void Evidence(const string& stem, const std::vector<Probe>& probes, const string& input_bytes = {},
-                const string& sample_field = {}, std::size_t samples = 1) const {
+                const string& sample_field = {}, std::size_t samples = 1,
+                const OracleLimits& limits = {}) const {
     if (tools.evidence.empty()) return;
     const auto version = RunChecked({emulator, "--version"});
     Require(!version.empty(), emulator + ": missing version");
@@ -195,6 +207,18 @@ struct Target {
                          {"executions", model.bits.size() * samples}, {"byte_order", order}, {"oracle", "qemu"},
                          {"disabled", "requires_sve"}, {"runtime", runtime}});
         if (sampled) cases.back()["case_id"] = ids[i];
+        if (limits.empty()) continue;
+        const auto it = limits.find({model.name, p.word});
+        if (it == limits.end()) continue;
+        const auto& excluded = it->second;
+        std::vector<unsigned> qualified;
+        for (auto bits : model.bits)
+          if (std::find(excluded.begin(), excluded.end(), bits) == excluded.end()) qualified.push_back(bits);
+        Require(qualified.size() + excluded.size() == model.bits.size(), "invalid excluded VLs for " + p.name);
+        auto& item = cases.back();
+        item["executions"] = qualified.size() * samples;
+        item["runtime"]["vector_bits"] = qualified;
+        item["runtime"]["oracle_limited_vector_bits"] = excluded;
       }
     }
     cli_fixture::WriteEvidenceFile(tools.evidence / (stem + "." + order + ".json"), cases.dump());

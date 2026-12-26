@@ -10,7 +10,7 @@
 
 ## C++20 验证入口
 
-[初始化测试](../../tests/native/sve_predicate_test.cc)与[读取测试](../../tests/native/sve_predicate_reads_test.cc)共用自建的 [QEMU 执行驱动](../../tests/native/sve_predicate_guest.h)。初始化测试不依赖 Python。旧模块暂留仍由逻辑及排列测试共用的 CPU 和长度常量。
+[初始化测试](../../tests/native/sve_predicate_test.cc)与[读取测试](../../tests/native/sve_predicate_reads_test.cc)共用自建的 [QEMU 执行驱动](../../tests/native/sve_predicate_guest.h)。初始化测试不依赖 Python。逻辑及排列套件也已使用 C++20 共享驱动，原初始化脚本已删除。
 
 使用 QEMU 11.1.4 对每种端序分别检查 4,112 个初始化编码与 3,328 个读取编码。每项覆盖 19 组 CPU 和向量长度，读取另含七种输入配对。每种端序分别为 78,128 次初始化和 442,624 次读取。证据行按探针和 CPU 聚合，同一 CPU 下的多种长度不重复计为独立指令。测试迁移没有扩展指令覆盖分母。
 
