@@ -39,6 +39,11 @@ finished:
   adr x9,finished
   cmp x30,x9
   b.ne fail
+.ifdef stack_store
+  sub x9,x21,#16
+  cmp x3,x9
+  b.ne fail
+.endif
 .ifdef address_case
   add x9,x21,#16
   cmp x3,x9
@@ -953,6 +958,54 @@ int main() {
   CompareHost(host, compiler, outer + source);
 }
 
+void CompareStackStoreCall(bool byte, const char* cli, const char* compiler, const string& state) {
+  // The saved link and the worker's destination occupy disjoint halves of the frame.
+  std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ store_case, 1\n.equ stack_store, 1\n"
+                           << start
+                           << Function("outer", "str x30,[sp,#-32]!\nadd x3,sp,#16\nbl worker\n"
+                                                "ldr x30,[sp],#32\nret")
+                           << Function("worker", byte ? "strb w1,[x3,#3]\nret" : "str x1,[x3]\nret");
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 2 && entries.at(0).at("symbol") == "outer" &&
+          entries.at(1).at("symbol") == "worker", entries.dump());
+  const auto outer = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+  const auto worker = Read(fs::path("out") / entries.at(1).at("source").get<string>());
+  const string type = byte ? "std::uint8_t" : "u64";
+  const string data = byte ? "std::uint8_t(s.x1)" : "s.x1";
+  const auto declaration = outer.find("void write_1(RegisterState&, u64, const " + type + " input1);");
+  const auto link = outer.find("s.x30 = ");
+  const string invoke = "write_1(s, s.x3, " + data + ");";
+  const auto call = outer.find(invoke);
+  Require(declaration < call && link < call && call != string::npos &&
+          call == outer.rfind(invoke) && outer.find("function_1(s);") == string::npos, outer);
+
+  std::ofstream host("host.cc");
+  host << state << '\n' << outer << '\n' << worker << R"(
+int main() {
+  RegisterState s;
+  s.x0 = 41; s.x1 = 0x8877665544332211ull; s.x2 = 1; s.x30 = 0x400004;
+  auto expected = s.memory;
+  for (unsigned i = 0; i < 8; ++i) expected[96 + i] = s.x30 >> (8 * i);
+  auto failed = s;
+  failed.fault = s.accesses + 1;
+  try {
+    function_0(failed);
+    return 1;
+  } catch (int error) {
+    if (error != 1 || failed.accesses != 2 || failed.last_stack || !failed.last_tag_check ||
+        failed.memory != expected || failed.sp != 96 || failed.x3 != 112 ||
+        failed.x0 != s.x0 || failed.x1 != s.x1 || failed.x2 != s.x2 ||
+        failed.x30 != )" << entries.at(0).at("va").get<std::uint64_t>() + 12 << R"(ull) return 2;
+  }
+  for (unsigned i = 0; i < )" << (byte ? 1 : 8) << R"(; ++i)
+    expected[)" << (byte ? 115 : 112) << R"( + i] = s.x1 >> (8 * i);
+  function_0(s);
+  if (s.accesses != 3 || s.memory != expected || s.sp != 128 ||
+      s.x3 != 112 || s.x30 != 0x400004) return 3;
+)";
+  CompareHost(host, compiler, outer + worker);
+}
+
 std::size_t CompareStores(const char* cli, const char* compiler, const string& state, bool leaves_only) {
   // The low words match, but the full store must preserve the X2 arm's upper bits.
   const string store_diamond = "cbz x0,1f\nadd w2,w0,w1\nb 2f\n1: sub x2,x0,x1\n2:";
@@ -984,7 +1037,13 @@ std::size_t CompareStores(const char* cli, const char* compiler, const string& s
       CompareStore(test, tail, cli, compiler, state);
     }
   }
-  return std::size(computed_stores) + (leaves_only ? 1 : 2) * std::size(stores);
+  const auto leaves = std::size(computed_stores) + std::size(stores);
+  if (leaves_only) return leaves;
+  for (bool byte : {false, true}) {
+    cli_fixture::Workspace workspace;
+    CompareStackStoreCall(byte, cli, compiler, state);
+  }
+  return leaves + std::size(stores) + 2;
 }
 
 }  // namespace

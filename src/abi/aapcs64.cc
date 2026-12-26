@@ -47,14 +47,28 @@ bool Aapcs64::State::Matches(Offset start, unsigned id, std::uint64_t link) cons
   return it != slots->origins.end() && it->second.id == id && it->second.link == link;
 }
 
+std::optional<Offset> Aapcs64::State::FirstOverlappingSave(ir::MemoryRange range) const {
+  if (!slots || range.begin >= range.end || range.begin >= 0) return {};
+  // A partial write can start inside an aligned eight-byte save.
+  const auto it = slots->origins.lower_bound(range.begin & ~Offset{7});
+  if (it == slots->origins.end() || it->first >= range.end) return {};
+  return it->first;
+}
+
+bool Aapcs64::ApplyFrameStore(State& state, ir::MemoryRange range) {
+  if (!ir::MemoryRange{state.offset, 0}.Contains(range) || state.FirstOverlappingSave(range))
+    return false;
+  ir::MemoryEffect store{};
+  store.writes = ir::Storage::kStack;
+  state.initialized.Commit(state.offset, state.offset, true, range.begin, range.end, store);
+  return true;
+}
+
 void Aapcs64::State::Invalidate(Offset start, Offset end) {
-  if (!slots || start >= end || start >= 0) return;
-  // Each tracked interval occupies exactly 8 aligned bytes.
-  const auto first = start & ~Offset{7};
-  const auto it = slots->origins.lower_bound(first);
-  if (it == slots->origins.end() || it->first >= end) return;
+  const auto first = FirstOverlappingSave({start, end});
+  if (!first) return;
   auto& saves = Edit();
-  auto pos = saves.origins.lower_bound(first);
+  auto pos = saves.origins.lower_bound(*first);
   while (pos != saves.origins.end() && pos->first < end) {
     --saves.counts[pos->second.id];
     pos = saves.origins.erase(pos);

@@ -614,6 +614,10 @@ class RegisterValues {
     for (const auto& read : reads_) {
       const auto fact = values_[read.value].fact;
       if (read.purpose == Purpose::kForwardedAddress) {
+        if (fact.kind == Kind::kFrame) {
+          result.reads.push_back({read.instruction, fact.bits, Purpose::kFrameArgument, read.argument});
+          continue;
+        }
         // A displacement or index proves a derived address, not identity.
         if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < 32)
           result.reads.push_back({read.instruction, fact.origin, read.purpose, read.argument});
@@ -1801,7 +1805,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (memory_call != memory_calls.end() && op.PlainDirectCall()) {
         while (memory_call != memory_calls.end() && memory_call->site < i) ++memory_call;
         if (memory_call != memory_calls.end() && memory_call->site == i &&
-            (memory_call->load_result || (memory_call->store_bits && op.op == Op::kTailCall))) {
+            (memory_call->load_result || memory_call->frame_store ||
+             (memory_call->store_bits && op.op == Op::kTailCall))) {
           // Capture base, index and data by value. A fault can observe all
           // pre-call writes, even when the helper consumes only their low bits.
           capture(block, static_cast<Id>(i), memory_call->OperandMask() & pending.core);
@@ -2680,7 +2685,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if ((operands & ~convention.inputs) || (operands & (std::uint32_t{1} << roles.zero)) ||
         (roles.size < 32 && (operands >> roles.size))) return {};
     const auto& op = flow.graph[call.site].operation;
-    if (!op || !op->PlainDirectCall() || (call.store_bits && op->op != Op::kTailCall)) continue;
+    if (!op || !op->PlainDirectCall() || (call.store_bits && !call.frame_store && op->op != Op::kTailCall)) continue;
     consumed |= operands;
     if (call.load_result && op->op == Op::kCall)
       loaded |= std::uint32_t{1} << *call.load_result;
@@ -3021,7 +3026,8 @@ RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
     address_arguments &= (UINT32_MAX >> (32 - roles.size)) & ~(std::uint32_t{1} << roles.zero);
   if (!roles.Valid() || roles.size > 32) return {};
   return RegisterValues({flow.graph, flow.leaders, flow.stack_indices,
-                         flow.calls, flow.unwind_frame, flow.TrackBases(), {},
+                         flow.calls, flow.unwind_frame,
+                         flow.TrackBases() || (address_arguments && flow.derives_stack), {},
                          flow.TrackInputs(), flow.link_modifiers, address_arguments},
                         roles, calls)
       .Run();
@@ -3057,14 +3063,15 @@ std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
 }
 
 std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
-                                               Purpose purpose) const {
+                                               Purpose purpose, unsigned argument) const {
   const auto found = std::lower_bound(reads.begin(), reads.end(), instruction,
                                       [](const Read& read, std::size_t index) {
                                         return read.instruction < index;
                                       });
   for (auto it = found; it != reads.end() && it->instruction == instruction;
        ++it)
-    if (it->purpose == purpose) return it->value;
+    if (it->purpose == purpose && (purpose != Purpose::kFrameArgument || it->argument == argument))
+      return it->value;
   return {};
 }
 }  // namespace abcd::native

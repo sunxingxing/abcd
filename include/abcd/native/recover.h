@@ -41,7 +41,8 @@ struct FlowStorage {
 // Observations are ordered by instruction, before writes or call clobbers.
 struct RegisterFacts {
   enum class Purpose {
-    kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress
+    kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
+    kFrameArgument
   };
   struct Read {
     std::size_t instruction;
@@ -52,7 +53,7 @@ struct RegisterFacts {
   std::vector<Read> reads;
   std::vector<AddressUse> address_uses;
   std::optional<std::uint64_t> At(std::size_t instruction,
-                                  Purpose purpose) const;
+                                  Purpose purpose, unsigned argument = 0) const;
 };
 struct Flow : FlowStorage<std::vector<Point>> {
   // Only for sealed control flow. Resolving symbolic callees preserves
@@ -233,11 +234,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     environment_access |= op.UnknownStorageEffect();
     // Observe before ABI transfer clears caller-saved registers. A replay
     // after a join can revoke provenance at this site, not at other sites.
-    if (forwarded && op.PlainDirectCall()) {
+    AddressCall* writer = nullptr;
+    if (!calls.empty() && op.PlainDirectCall()) {
       auto call = std::ranges::lower_bound(calls, i, {}, &AddressCall::site);
       if (call != calls.end() && call->site == i) {
         call->retained = (call->observed ? call->retained : forwarded) & state.entry_inputs;
         call->observed = true;
+        if (call->store_bits && op.op == Op::kCall) writer = &*call;
       }
     }
     if (candidates && op.AccessesMemory() && op.ReadsAddressBase() && op.left < 32) {
@@ -310,6 +313,28 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           }
         }
       }
+    }
+    if (writer) {
+      // Query the pre-clobber value, not the entry ABI input. A joined
+      // offset is usable only when all incoming definitions agree.
+      const auto origin = reads.At(i, Purpose::kFrameArgument,
+                                   std::countr_zero(writer->inputs.writes));
+      if (!origin || writer->index_width || effects.cleanup)
+        return std::string_view{"unproven_callee"};
+      const auto begin = ir::MemoryRange::Shift(std::bit_cast<std::int64_t>(*origin),
+                                                writer->store_displacement);
+      const auto end = begin ? ir::MemoryRange::Shift(*begin, writer->store_bits / 8) : std::nullopt;
+      if (!end) return std::string_view{"unproven_callee"};
+      const auto failure = Policy::Transfer(op, target.roles, state, &effects.private_writes,
+                                            target.data_order, index, base);
+      if (!failure.empty()) return failure;
+      const ir::MemoryRange written{*begin, *end};
+      if (!Policy::ApplyFrameStore(state, written)) return std::string_view{"unproven_callee"};
+      // A call is not a plain local store. Block only overlapping frame
+      // slot candidates while preserving disjoint scalar promotion.
+      if (!writer->frame_store) frame_accesses.push_back({i, written});
+      writer->frame_store = true;
+      return std::string_view{};
     }
     if (op.ReadsLinkSite())
       return Policy::Transfer(op, target.roles, state, &effects.private_writes,
@@ -641,7 +666,7 @@ class CallIndex {
     // The precise tag applies only to single results. Multi-output signatures
     // use all five high bits of state for their compact input code.
     // With no scalar projection, shape 1 carries three eight-slot masks.
-    static constexpr unsigned address_shape = 1;
+    static constexpr unsigned address_shape = 1, offset_store_shape = 2;
     // Only the address shape has unused payload bits above its three masks.
     static constexpr std::uint32_t word_load = 1u << 24, signed_index = 1u << 25;
     static constexpr unsigned precise = 0x80;
@@ -667,6 +692,16 @@ class CallIndex {
             !std::has_single_bit(source.store_bits) || source.store_bits < 8 ||
             source.store_bits > 64) return {Summary::kUnproven};
         Published result(status);
+        if (!addresses.indexed && std::in_range<std::int32_t>(source.store_displacement)) {
+          // Pack the base mask, data slot + 1 (zero denotes XZR) and width
+          // into 16 bits. Preserve the complete signed offset independently.
+          result.shape = offset_store_shape;
+          const auto data = source.store_input ? *source.store_input + 1 : 0;
+          result.inputs = static_cast<std::uint16_t>(addresses.writes | (data << 8) |
+              ((std::countr_zero(source.store_bits) - 3u) << 14));
+          result.payload = static_cast<std::uint32_t>(source.store_displacement);
+          return result;
+        }
         result.shape = address_shape;
         // Status disambiguates the two width bits from reader flags.
         result.payload = (addresses.writes << 8) | ((std::countr_zero(source.store_bits) - 3u) << 24);
@@ -739,6 +774,14 @@ class CallIndex {
     }
 
     void Attach(detail::CallEffects& effects, std::size_t site) const {
+      if (shape == offset_store_shape && Status() == Summary::kSingleStore) {
+        auto& call = effects.address_calls.emplace_back(
+            AddressCall{site, {0, inputs & 0xffu, 0}});
+        if (const auto data = (inputs >> 8) & 63u) call.store_input = data - 1;
+        call.store_bits = 8u << (inputs >> 14);
+        call.store_displacement = std::bit_cast<std::int32_t>(payload);
+        return;
+      }
       if (shape == address_shape) {
         effects.address_calls.push_back({site, {payload & UINT8_MAX, (payload >> 8) & UINT8_MAX,
                                                (payload >> 16) & UINT8_MAX}});
