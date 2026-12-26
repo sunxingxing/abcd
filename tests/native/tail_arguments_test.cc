@@ -39,6 +39,11 @@ finished:
   adr x9,finished
   cmp x30,x9
   b.ne fail
+.ifdef forwarded_index
+  mov w9,#-2
+  cmp x4,x9
+  b.ne fail
+.endif
 .ifdef stack_store
   sub x9,x21,#16
   cmp x3,x9
@@ -85,6 +90,11 @@ setup:
   mov sp,x21
   mov x0,#entry_x0
   mov x1,#1
+.ifdef forwarded_index
+  mov w4,#-2
+  mov x9,#-4
+  stur x9,[x3,#-8]
+.endif
 .ifdef unsigned_index
   movk x1,#1,lsl #32
 .endif
@@ -244,7 +254,8 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     Require(outer.at("forwarded_address_inputs") == forwarded && !outer.contains("address_inputs"),
             outer.dump());
     const auto body = Read(fs::path("out") / target.at("source").get<string>());
-    Require(source.find("address3") == string::npos, source);
+    const bool bare_tail = test.caller == "b worker";
+    if (!bare_tail) Require(source.find("address3") == string::npos, source);
     if (copied) Require(source.find("address2") == string::npos, source);
     const string adapter = target.at("id").get<string>() + "(s);";
     const string helper = "read_" + id;
@@ -277,6 +288,16 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
       Require(source.find_first_not_of(" \t\n", source.find(definition) + definition.size()) ==
                   source.find(publish), source);
       before(publish, invoke);
+    } else if (bare_tail) {
+      const string reader = "read_" + std::to_string(reverse ? count - 1 : 0);
+      once(type + reader + "(RegisterState& s, const u64 address3" + parameter + ") {");
+      const string forward = "return " + helper + "(s, address3" + (indexed ? ", index1" : "") + ");";
+      const string commit = "s.x0 = " + reader + "(s, s.x3" + argument + ");";
+      once(forward);
+      once(commit);
+      once("s.x0 = ");
+      before(forward, commit);
+      Require(source.find(call) == string::npos, source);
     } else if (observable_read) {
       const string result = "const " + type + "value2 = " + helper + "(s, s.x3);";
       once(helper + "(s, s.x3);");
@@ -1226,6 +1247,70 @@ int main() {
   CompareHost(host, compiler, source);
 }
 
+void CompareForwardedRead(bool indexed, const char* cli, const char* compiler, const string& state) {
+  std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ first_word, -2\n.equ address_case, 1\n"
+                           << (indexed ? ".equ forwarded_index, 1\n" : "") << start
+                           << Function("outer", "str x30,[sp,#-16]!\nbl wrapper\nldr x30,[sp],#16\nret")
+                           << Function("wrapper", "b leaf")
+                           << Function("leaf", indexed ? "ldr w0,[x3,w4,sxtw #2]\nret" : "ldr x0,[x3]\nret");
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 3 && entries[0].at("symbol") == "outer" &&
+          entries[1].at("symbol") == "wrapper" && entries[2].at("symbol") == "leaf", entries.dump());
+  auto source = [&](unsigned i) { return Read(fs::path("out") / entries[i].at("source").get<string>()); };
+  const auto outer = source(0), wrapper = source(1), leaf = source(2);
+  const string type = indexed ? "u32 " : "u64 ";
+  const string parameter = indexed ? ", const std::int32_t index4" : "";
+  const string argument = indexed ? ", std::int32_t(s.x4)" : "";
+  const string signature = "(RegisterState& s, const u64 address3" + parameter + ") {";
+  const string forward = indexed ? "return read_2(s, address3, index4);" : "return read_2(s, address3);";
+  Require(leaf.find(type + "read_2" + signature) != string::npos, leaf);
+  Require(wrapper.find(type + "read_1" + signature) < wrapper.find(forward) &&
+          wrapper.find(forward) != string::npos && wrapper.find("s.x30 = ") == string::npos &&
+          wrapper.find("s.x0 = read_1(s, s.x3" + argument + ");") != string::npos, wrapper);
+  const auto call = outer.find("s.x0 = read_1(s, s.x3" + argument + ");");
+  Require(outer.find("s.x30 = ") < call && call < outer.rfind("s.x30 = ") &&
+          outer.rfind("s.x30 = ") != string::npos, outer);
+
+  std::ofstream host("host.cc");
+  host << state << '\n' << outer << '\n' << wrapper << '\n' << leaf << R"(
+int main() {
+  RegisterState s;
+  s.sp = 96; s.x0 = 41; s.x1 = 1; s.x2 = 0; s.x3 = 112; s.x30 = 0x400004;
+  s.write<64, false>(112, ~1ull, false, true);
+  s.write<64, false>(120, ~2ull, false, true);
+)";
+  if (indexed) host << "  s.x4 = 0xfffffffeu; s.write<64, false>(104, ~3ull, false, true);\n";
+  host << R"(
+  const auto initial = s;
+  auto saved = s.memory;
+  for (unsigned i = 0; i < 8; ++i) saved[80 + i] = s.x30 >> (8 * i);
+  const u64 link = )" << entries[0].at("va").get<std::uint64_t>() + 8 << R"(ull;
+  // Fault separately at the caller's save, the forwarded load and the caller's restore.
+  for (int site : {0, 1, 2}) {
+    auto failed = initial;
+    failed.fault = initial.accesses + site;
+    try {
+      function_0(failed);
+      return 1;
+    } catch (int error) {
+      if (error != 1 || failed.accesses != initial.accesses + site + 1 ||
+          failed.last_stack != (site != 1) || !failed.last_tag_check ||
+          failed.memory != (site ? saved : initial.memory) || failed.sp != (site ? 80 : 96) ||
+          failed.x30 != (site ? link : initial.x30) || failed.x1 != initial.x1 ||
+          failed.x2 != initial.x2 || failed.x3 != initial.x3 || failed.x4 != initial.x4 ||
+          failed.x0 != (site == 2 ? )" << (indexed ? "0xfffffffcu" : "~1ull") << R"( : initial.x0))
+        return 2;
+    }
+  }
+  function_0(s);
+  if (s.accesses != initial.accesses + 3 || s.memory != saved || s.sp != 96 ||
+      s.x3 != initial.x3 || s.x4 != initial.x4 || s.x30 != initial.x30) return 3;
+)";
+  const auto bytes = CompareHost(host, compiler, outer + wrapper + leaf);
+  const std::array<std::uint64_t, 6> regs{indexed ? 0xfffffffcu : ~1ull, 1, 0, 19, 29, 0x400004};
+  Require(std::memcmp(bytes.data(), regs.data(), sizeof(regs)) == 0, outer);
+}
+
 void CompareStackReadCall(const char* cli, const char* compiler, const string& state) {
   // After the second allocation SP + 16 points to the saved link, not the stored input.
   std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ store_case, 1\n.equ stack_store, 1\n"
@@ -1369,9 +1454,10 @@ int main(int argc, char** argv) try {
   const bool reads_only = argc == 5 && string(argv[4]) == "--reads-only";
   const bool stores_only = argc == 5 && string(argv[4]) == "--stores-only";
   const bool addresses_only = argc == 5 && string(argv[4]) == "--addresses-only";
-  Require(argc == 4 || leaves_only || reads_only || stores_only || addresses_only,
+  const bool forwarded_only = argc == 5 && string(argv[4]) == "--forwarded-reads-only";
+  Require(argc == 4 || leaves_only || reads_only || stores_only || addresses_only || forwarded_only,
           "expected abcd, C++ compiler, state header and optional --leaves-only, --reads-only, "
-          "--stores-only or --addresses-only");
+          "--stores-only, --addresses-only or --forwarded-reads-only");
   for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
                            "qemu-aarch64"}) {
     if (!cli_fixture::Available(tool)) {
@@ -1856,6 +1942,18 @@ int main(int argc, char** argv) try {
     std::cout << count << " store layouts matched 176 bytes of registers and stack each\n";
     return 0;
   }
+  std::size_t read_count = 0;
+  if (!leaves_only) {
+    for (bool indexed : {false, true}) {
+      cli_fixture::Workspace workspace;
+      CompareForwardedRead(indexed, cli.c_str(), argv[2], state);
+      ++read_count;
+    }
+    if (forwarded_only) {
+      std::cout << read_count << " forwarded reads matched 176 bytes of registers and stack each\n";
+      return 0;
+    }
+  }
   auto compare_both_orders = [&](const Case& test) {
     for (bool reverse : {false, true}) {
       cli_fixture::Workspace workspace;
@@ -1874,7 +1972,7 @@ int main(int argc, char** argv) try {
        .x0 = 0xfffffffeu, .x1 = 1, .x2 = 0xffffffffu, .load_bits = 32},
   };
   for (const auto& test : observable_reads) compare_both_orders(test);
-  auto read_count = 2 * std::size(observable_reads);
+  read_count += 2 * std::size(observable_reads);
   if (!leaves_only) {
     cli_fixture::Workspace workspace;
     CompareStackReadCall(cli.c_str(), argv[2], state);

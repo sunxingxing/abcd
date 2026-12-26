@@ -7279,11 +7279,31 @@ void TestCallIndex() {
           auto check_wrapper = [&] {
             const auto wrapper = recover(1);
             forwarded(wrapper, x3, mask);
-            if (indexed_load)
-              CHECK(wrapper.text.find("read_2(s, s.x3, s.x4)") != std::string::npos);
+            CHECK(wrapper.indexed_accesses.empty() && !wrapper.scalar.result_bits);
+            if (tail_first) {
+              // BL followed by a restore and RET consumes the helper in state.
+              CHECK(!wrapper.load_result);
+              if (indexed_load)
+                CHECK(wrapper.text.find("read_2(s, s.x3, s.x4)") != std::string::npos);
+            } else {
+              CHECK(wrapper.load_result == 0 && wrapper.load_bits == 64);
+              const auto invocation = indexed_load ? "return read_2(s, address3, index4);"
+                                                   : "return read_2(s, address3);";
+              CHECK(wrapper.text.find(invocation) != std::string::npos);
+              CHECK(wrapper.text.find("s.x0 =") == std::string::npos);
+            }
           };
           if (warm) check_wrapper();
-          auto outer = [&] { forwarded(recover(0), x3, mask); };
+          auto outer = [&] {
+            const auto caller = recover(0);
+            forwarded(caller, x3, mask);
+            CHECK(!caller.load_result);
+            if (!tail_first) {
+              const auto invocation = indexed_load ? "s.x0 = read_1(s, s.x3, s.x4);"
+                                                   : "s.x0 = read_1(s, s.x3);";
+              CHECK(caller.text.find(invocation) != std::string::npos);
+            }
+          };
           auto reader = std::async(std::launch::async, outer);
           outer();
           reader.get();
@@ -7293,6 +7313,50 @@ void TestCallIndex() {
           CHECK(leaf.addresses.reads == x3 && leaf.addresses.indexed == mask);
           CHECK(!leaf.forwarded_addresses.Registers());
           CHECK(leaf.load_result == 0);
+        }
+      }
+    }
+
+    // LDRSB W0,[X3,W4,SXTW]; RET. Preserve the signed index and W result
+    // through one or two bare tails without inventing local memory accesses.
+    constexpr std::uint8_t signed_load[] = {0x60, 0xc8, 0xe4, 0x38, 0xc0, 3, 0x5f, 0xd6};
+    for (bool outer_tail : {false, true}) {
+      for (bool warm : {false, true}) {
+        const Function chain[] = {
+            {VirtualAddress{0}, Evidence::kDefinedFunction, {},
+             outer_tail ? Bytes{jump} : Bytes{call}, {}},
+            {VirtualAddress{16}, Evidence::kDefinedFunction, {}, jump, {}},
+            {VirtualAddress{32}, Evidence::kDefinedFunction, {}, signed_load, {}}};
+        const native::CallIndex index(chain, native::AddressModel::kFixed, target, solve);
+        auto check_tail = [&](unsigned site) {
+          auto source = std::get<Source>(index.Recover(site));
+          forwarded(source, x3, x3);
+          CHECK(source.load_result == 0 && source.load_bits == 32);
+          CHECK(source.indexed_accesses.empty() && !source.scalar.result_bits);
+          CHECK(!source.computation.result_bits && !source.extra_outputs);
+          const auto next = "read_" + std::to_string(site + 1);
+          CHECK(source.text.find("return " + next + "(s, address3, index4);") != std::string::npos);
+          CHECK(source.text.find("s.x0 =") == std::string::npos);
+          arm64::DefineFunction(source, site);
+          const auto name = "read_" + std::to_string(site);
+          CHECK(source.text.find("u32 " + name + "(RegisterState& s, const u64 address3, "
+                                "const std::int32_t index4)") != std::string::npos);
+          CHECK(source.text.find("s.x0 = " + name + "(s, s.x3, std::int32_t(s.x4));") !=
+                std::string::npos);
+        };
+        if (warm) check_tail(1);
+        for (unsigned run = 0; run < 2; ++run) {
+          if (outer_tail) {
+            check_tail(0);
+          } else {
+            const auto caller = std::get<Source>(index.Recover(0));
+            CHECK(!caller.load_result);
+            CHECK(caller.text.find("u32 read_1(RegisterState&, u64, std::int32_t);") !=
+                  std::string::npos);
+            CHECK(caller.text.find("s.x0 = read_1(s, s.x3, std::int32_t(s.x4));") !=
+                  std::string::npos);
+          }
+          check_tail(1);
         }
       }
     }
@@ -7307,6 +7371,7 @@ void TestCallIndex() {
       for (unsigned run = 0; run < 2; ++run) {
         const auto wrapper = std::get<Source>(index.Recover(0));
         forwarded(wrapper, reads, 0);
+        CHECK(!wrapper.load_result);
         CHECK(wrapper.text.find("address1") == std::string::npos);
         CHECK(wrapper.text.find("address3") == std::string::npos);
       }
@@ -7317,6 +7382,8 @@ void TestCallIndex() {
     check_copy(copy, 1u << 1);
     check_copy(word, 0);
     check_copy(offset, 0);
+    constexpr std::uint8_t adjusted[] = {0x63, 0x20, 0, 0x91, 7, 0, 0, 0x14};  // ADD X3,X3,#8
+    check_copy(adjusted, 0);
 
     // The indirect target solve happens before the direct callee's summary
     // is known. Retain the copy only if it precedes the clobbering BLR.

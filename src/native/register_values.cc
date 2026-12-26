@@ -2754,24 +2754,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (!call.load_result && !call.store_bits && !call.store_input) continue;
     while (scalar_site != tails.end() && scalar_site->site < call.site) ++scalar_site;
     if (scalar_site != tails.end() && scalar_site->site == call.site) return {};
-    if (call.load_result) {
-      if (call.store_bits || call.store_input || call.inputs.writes ||
-          *call.load_result != convention.result || *call.load_result >= roles.size ||
-          (call.load_bits != 32 && call.load_bits != 64)) return {};
-    } else {
-      if (call.inputs.reads || (call.store_input && *call.store_input >= roles.size) ||
-          (call.store_bits != 8 && call.store_bits != 16 &&
-           call.store_bits != 32 && call.store_bits != 64)) return {};
-    }
-    const auto base = call.inputs.Registers();
-    if (!std::has_single_bit(base) ||
-        (call.index_width && call.index_width != 32 && call.index_width != 64) ||
-        call.inputs.indexed != (call.index_width ? base : 0u) ||
-        (call.signed_index && call.index_width != 32) ||
-        (!call.index_width && call.index_input) || call.index_input >= roles.size) return {};
+    if (!call.ValidSignature(roles, convention)) return {};
     const auto operands = call.OperandMask();
-    if ((operands & ~convention.inputs) || (operands & (std::uint32_t{1} << roles.zero)) ||
-        (roles.size < 32 && (operands >> roles.size))) return {};
     const auto& op = flow.graph[call.site].operation;
     if (!op || !op->PlainDirectCall() || (call.store_bits && !call.frame_store && op->op != Op::kTailCall)) continue;
     consumed |= operands;

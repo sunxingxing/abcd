@@ -71,6 +71,12 @@ struct AddressInputs {
     indexed |= other.indexed & other.Registers() & mask;
   }
 };
+// Interface of a single memory helper. A tail wrapper can forward these
+// parameters without performing an indexed access of its own.
+struct MemoryParameters {
+  std::uint8_t base = 0, index = 0, index_width = 0;
+  bool signed_index = false;
+};
 // Observed address = base + displacement + extend(index) * coefficient.
 // Width zero denotes no dynamic term. All arithmetic is machine-width.
 struct AddressIndex {
@@ -124,6 +130,7 @@ struct Source {
   std::int64_t store_displacement = 0;
   // Register width after load extension, independent of memory width.
   unsigned load_bits = 0;
+  MemoryParameters memory_parameters{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.
