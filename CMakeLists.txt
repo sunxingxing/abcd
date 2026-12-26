@@ -698,10 +698,16 @@ option(ABCD_BIG_ABC_REGRESSION "Enable optional large-input regressions" OFF)
 set(ABCD_LOCAL_TEST_SUITE "" CACHE FILEPATH "Trusted local CMake file registering additional CTest cases")
 if(BUILD_TESTING)
   include(tests/support/source/generated_fixture.cmake)
-  if(ABCD_NODE_EXECUTABLE)
-    add_test(NAME generated_fixture_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/support/source/generated_fixture_test.mjs)
-  endif()
+  add_library(source_fixture STATIC tests/support/source/generated_fixture.cc)
+  target_link_libraries(source_fixture PUBLIC cli_test_fixture abcd_json PRIVATE OpenSSL::Crypto)
+  add_executable(source_fixture_publisher tests/support/source/publish_fixture.cc)
+  target_link_libraries(source_fixture_publisher PRIVATE source_fixture)
+  add_executable(generated_fixture_test tests/support/source/generated_fixture_test.cc)
+  target_link_libraries(generated_fixture_test PRIVATE source_fixture OpenSSL::Crypto)
+  add_dependencies(generated_fixture_test source_fixture_publisher)
+  add_test(NAME generated_fixture_test COMMAND generated_fixture_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/source/generated_fixture.cmake"
+    $<TARGET_FILE:source_fixture_publisher>)
   add_executable(common_integer_constraints_test tests/unit/graph/integer_constraints_test.cc)
   target_compile_features(common_integer_constraints_test PRIVATE cxx_std_20)
   target_include_directories(common_integer_constraints_test PRIVATE include)
@@ -2453,8 +2459,12 @@ if(BUILD_TESTING)
     add_test(NAME flow_units_source_test COMMAND flow_units_source_test
       $<TARGET_FILE:function_tree_test> "${ABCD_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_reference.mjs")
-    add_test(NAME original_completion_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/original_completion.mjs $<TARGET_FILE:original_completion_test>)
+    add_executable(original_completion_source_test tests/integration/original_completion_source_test.cc)
+    target_link_libraries(original_completion_source_test PRIVATE source_fixture)
+    add_dependencies(original_completion_source_test original_completion_test)
+    add_test(NAME original_completion_source_test COMMAND original_completion_source_test
+      $<TARGET_FILE:original_completion_test> "${ABCD_NODE_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_reference.mjs")
     require_source_fixture(original_completion_source_test original_completion_test)
     add_test(NAME initialized_guard_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/initialized_guard.mjs $<TARGET_FILE:initialized_guard_test>)

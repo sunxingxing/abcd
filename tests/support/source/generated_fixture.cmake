@@ -10,8 +10,8 @@ function(add_source_fixture target max_bytes timeout_ms)
     return()
   endif()
   set(artifact "${CMAKE_CURRENT_BINARY_DIR}/source-fixtures/$<CONFIG>/${target}.json")
-  add_test(NAME ${target} COMMAND ${ABCD_NODE_EXECUTABLE}
-    ${PROJECT_SOURCE_DIR}/tests/support/source/generated_fixture.mjs
+  add_dependencies(${target} source_fixture_publisher)
+  add_test(NAME ${target} COMMAND source_fixture_publisher
     ${artifact} ${max_bytes} ${timeout_ms} $<TARGET_FILE:${target}> ${ARGN})
   set_tests_properties(${target} PROPERTIES FIXTURES_SETUP "source_${target}")
 endfunction()
