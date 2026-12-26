@@ -13983,7 +13983,7 @@
     },
     {
       "test": "isa_native_frame_test",
-      "producer": "tests/isa/native_frame_test.py"
+      "producer": "tests/isa/native_frame_test.cc"
     },
     {
       "test": "isa_object_spread_source_test",

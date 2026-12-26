@@ -700,7 +700,7 @@ CommonJS 的实际家族在类投影前消费私有类名存储的已有证明�
 
 - 固定运行时的 `CALL_PUSH_UNDEFINED` 和汇编解释器 `PushVregs` 初始化新调用的局部窗口。入口事实只覆盖该窗口中由 SSA 标记为 `MethodEntry` 的寄存器，ABI 参数、调用累加器、词法单元及提交的写入保留各自的证明。规范化续点沿原 SSA 关系传输，不产生第二次初始化。 [共用入口事实](../../../src/analysis/frame_entry.h)
 - 普通和异常分析借用各自的 SSA 值集合，使用同一入口规则。正常存储和异常读取经原 Commit、Catch 边判断先后，拷贝或寄存器布局变化无需额外匹配。无绑定的诊断导入仍按其保守入口契约运行。 [阶段对应检查](../../../src/analysis/phased_value_check.cc)
-- 自建字节码覆盖直接读取、经复制读取和异常前已写入。测试以 getter 返回或抛错、接收者为空和裸入口累加器作对照，保留原读取次数及返回值身份。 [阶段反例](../../../tests/unit/analysis/phased_value_import_test.cc) [行为对照](../../../tests/isa/native_frame_test.py)
+- 自建字节码覆盖直接读取、经复制读取和异常前已写入。测试以 getter 返回或抛错、接收者为空和裸入口累加器作对照，保留原读取次数及返回值身份。 [阶段反例](../../../tests/unit/analysis/phased_value_import_test.cc) [行为对照](../../../tests/isa/native_frame_test.cc)
 
 ## 词法绑定与声明时机
 

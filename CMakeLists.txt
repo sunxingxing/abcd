@@ -952,8 +952,18 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/global_evidence_test.py)
     add_test(NAME isa_object_spread_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_spread_test.py)
-    add_test(NAME isa_native_frame_test COMMAND ${Python3_EXECUTABLE}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/native_frame_test.py")
+    add_executable(isa_native_frame_test tests/isa/native_frame_test.cc tests/isa/node_evidence.cc)
+    target_link_libraries(isa_native_frame_test PRIVATE isa_coverage_support)
+    add_dependencies(isa_native_frame_test abc_structure isa_coverage_probe abc_scan abc_decode)
+    if(ABCD_NODE_EXECUTABLE)
+      set(frame_test_args $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
+          $<TARGET_FILE:abc_scan> $<TARGET_FILE:abc_decode>
+          "${CMAKE_CURRENT_BINARY_DIR}/generated/abcd/abc/generated_isa.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/native_frame" "${ABCD_NODE_EXECUTABLE}")
+      add_test(NAME isa_native_frame_test COMMAND isa_native_frame_test ${frame_test_args})
+      add_test(NAME isa_native_frame_sdk_test COMMAND isa_native_frame_test ${frame_test_args} --sdk-only)
+      set_tests_properties(isa_native_frame_sdk_test PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
     if(ABCD_NODE_EXECUTABLE)
       add_test(NAME isa_module_entry_input_test COMMAND ${CMAKE_COMMAND} -E env
         "ABCD_TEST_NODE=${ABCD_NODE_EXECUTABLE}" ${Python3_EXECUTABLE}

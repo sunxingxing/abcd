@@ -208,9 +208,16 @@ Latest measured variant display: **132 SupportedVerified / 62 SupportedUnverifie
 variants moved forward and none backward at the variant or profile level. The
 new rows verify separately in 12.0.6 and 24.0.0; no evidence is transferred.
 
-`isa_native_frame_test` registers 30 constructed exported-function ABCs and two
-SDK default/O0 fixtures. Both the SDK disassembler and engine decoder must accept
-them. Its shared occurrence writer runs after 244 Node differential cases.
+`isa_native_frame_test` checks 30 constructed exported-function ABCs and
+three SDK fixtures (default, O0 and O1). The C++20 driver rebuilds the
+constructed inputs, checks the engine decoder and compares Node observations.
+`isa_native_frame_sdk_test` separately verifies the pinned SDK digests,
+recompiles the three SDK fixtures and disassembles all 33 inputs. Missing
+tools skip only this second test. Node evidence cannot establish an SDK
+round trip when the pinned tools are absent. To reproduce the frozen fixture
+set, append `--generate new_directory` to the test executable's normal
+arguments with the pinned tools available. This reconstructs the ABCs in a
+new directory and verifies their digests against the existing manifest.
 New-target interpreter differences are explicitly excluded under V7; Ark runtime
 is null. Literal descriptors, strict receiver behavior, getter/setter/key effects,
 freshness and rest copying remain compared. Hand-written evaluation oracles are
