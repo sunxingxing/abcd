@@ -9,6 +9,7 @@
 
 #include "decode_internal.h"
 #include "encoding_table.h"
+#include "system_register.h"
 
 namespace abcd::arm64 {
 namespace {
@@ -236,8 +237,8 @@ enum class ControlForm {
   kDataSyncBarrierNonXS,
   kExceptionReturn,
   kDebugRestore,
-  kReadFlags,
-  kWriteFlags,
+  kSystemRead,
+  kSystemWrite,
   kInvertCarry,
   kFromExternalFlags,
   kToExternalFlags
@@ -298,8 +299,8 @@ constexpr Encoding<ControlForm> kControlPatterns[] = {
     {0xffffffff, 0xd6bf03e0, ControlForm::kDebugRestore},
     {0xffffffff, 0xd503229f, ControlForm::kConsumptionOfSpeculativeDataBarrier},
     {0xffffffff, 0xd50320df, ControlForm::kDataGatheringHint},
-    {0xffffffe0, 0xd53b4200, ControlForm::kReadFlags},
-    {0xffffffe0, 0xd51b4200, ControlForm::kWriteFlags},
+    {0xfff00000, 0xd5300000, ControlForm::kSystemRead},
+    {0xfff00000, 0xd5100000, ControlForm::kSystemWrite},
     {0xffffffff, 0xd500401f, ControlForm::kInvertCarry},
     {0xffffffff, 0xd500403f, ControlForm::kFromExternalFlags},
     {0xffffffff, 0xd500405f, ControlForm::kToExternalFlags},
@@ -477,12 +478,24 @@ native::Decoded DecodeControl(unsigned w, std::size_t pc, const Features& featur
       return Operation{Op::kDebugRestore, 64, kRegisters.zero};
     case ControlForm::kDataGatheringHint:
       return Operation{Op::kDataGatheringHint, 64, kRegisters.zero};
-    case ControlForm::kReadFlags:
-      return Operation{Op::kReadFlags, 64, w & 31};
-    case ControlForm::kWriteFlags:
-      op = Operation{Op::kWriteFlags, 64, kRegisters.zero, w & 31};
-      op.flags = true;
+    case ControlForm::kSystemRead:
+    case ControlForm::kSystemWrite: {
+      const auto selector = (w >> 5) & 0xffff;
+      const bool read = form == ControlForm::kSystemRead;
+      if (selector == kNzcvSelector) {
+        if (read) return Operation{Op::kReadFlags, 64, w & 31};
+        op = Operation{Op::kWriteFlags, 64, kRegisters.zero, w & 31};
+        op.flags = true;
+        return op;
+      }
+      const auto* reg = DataRegister(selector);
+      if (!reg) return fail("unknown_encoding");
+      if (!read && !reg->writable) return fail("readonly_system_register");
+      op = read ? Operation{Op::kSystemRead, 64, w & 31}
+                : Operation{Op::kSystemWrite, 64, kRegisters.zero, w & 31};
+      op.value = selector;
       return op;
+    }
     case ControlForm::kInvertCarry:
     case ControlForm::kFromExternalFlags:
     case ControlForm::kToExternalFlags:

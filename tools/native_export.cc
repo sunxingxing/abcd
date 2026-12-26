@@ -275,7 +275,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               DescribeHandler(row, *f.exceptions, failure.offset);
             row["byte_offset"] = failure.offset;
             row["stage"] = static_cast<unsigned>(failure.stage);
-            if (failure.stage == artifact::Stage::kControl) {
+            // A failure beyond a transfer says nothing about its prefix.
+            // Keep format and range refusals outside the projection.
+            if (failure.stage != artifact::Stage::kFormat &&
+                failure.stage != artifact::Stage::kRange) {
               if (auto region = backend.RecoverEntry(entries.size())) {
                 const auto path = id + ".entry.inc";
                 if (!Write(*output / path,

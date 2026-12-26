@@ -7,6 +7,7 @@
 
 #include "abcd/arm64/decode.h"
 #include "abcd/native/control_layout.h"
+#include "system_register.h"
 #include "vector_transform.h"
 namespace abcd::arm64 {
 using native::Failure;
@@ -1046,8 +1047,17 @@ string SystemAccessStatement(const Operation& op) {
 
   // Preserve the register number as well as the operand. Some selectors
   // constrain Rt, and a trap syndrome can identify the encoded register.
-  const bool read = op.op == Op::kSystemReadPair || op.op == Op::kSystemInstructionResult;
+  const bool read = op.op == Op::kSystemRead || op.op == Op::kSystemReadPair ||
+                    op.op == Op::kSystemInstructionResult;
   const auto rt = read ? op.dst : op.left;
+  if (op.op == Op::kSystemRead || op.op == Op::kSystemWrite) {
+    const auto* reg = DataRegister(op.value);
+    if (!reg || (!read && !reg->writable)) return {};
+    const auto args = string(reg->name) + "(" + to_string(rt);
+    if (!read) return "s.write_" + args + ", " + Reg(rt, 64) + ");";
+    const auto call = "s.read_" + args + ");";
+    return rt == kRegisters.zero ? call : Reg(rt, 64) + " = " + call;
+  }
   const auto args = to_string(op.value) + ", " + to_string(rt);
   if (op.op == Op::kSystemReadPair) {
     // Evaluate both halves before committing either register.
@@ -2311,7 +2321,10 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.SystemAccess()) {
-      emit("  " + SystemAccessStatement(o) + "\n");
+      const auto statement = SystemAccessStatement(o);
+      if (statement.empty())
+        return Failure{point.Word(i) * 4, "unsupported_system_register", artifact::Stage::kRender};
+      emit("  " + statement + "\n");
       continue;
     }
     if (o.op == Op::kScalablePredicateInit) {
