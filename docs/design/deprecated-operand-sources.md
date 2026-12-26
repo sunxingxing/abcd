@@ -63,10 +63,10 @@ engine resolves is the one the runtime reads.
 
 ## Evidence
 
-`tests/isa/deprecated_source_test.py` builds one module per form and profile
+`tests/isa/deprecated_source_test.cc` builds one module per form and profile
 (DYNAMIC1206, DYNAMIC2400) with the test-only writer. Each module exports
 `f`, which applies the instruction to parameter registers.
-`tests/integration/deprecated_source.mjs` compares the emitted module with
+The C++ driver compares Node observations of the emitted module with
 equivalent JavaScript over a per-family input set: results, settled
 promises, errors, and observable conversions, getters, proxy traps and call
 receivers. Spot mutations (wrong receiver, extra argument, `Object.assign`
@@ -80,7 +80,7 @@ Since 2026-11-03 the suite also covers:
   frozenness, substituted values and same-site identity.
 - **Global records.** The global-record fixture is a script record: the
   builder's `script` mode emits `isCommonjs = 0` in place of
-  `moduleRecordIdx`. It is checked by `global_scripts.mjs`
-  (`deprecated_records`), including the const-write `TypeError`.
+  `moduleRecordIdx`. It is checked by `tests/isa/global_scripts_test.cc`
+  (`--deprecated-records`), including the const-write `TypeError`.
 
 Objects and symbols returned unchanged are compared by argument position.

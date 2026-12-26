@@ -14247,7 +14247,7 @@
     },
     {
       "test": "isa_deprecated_source_test",
-      "producer": "tests/isa/deprecated_source_test.py"
+      "producer": "tests/isa/deprecated_source_test.cc"
     },
     {
       "test": "isa_compiled_sources_test",

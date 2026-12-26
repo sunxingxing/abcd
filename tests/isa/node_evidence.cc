@@ -113,7 +113,8 @@ Json RoundTrip(const NodeEvidence& tools, const fs::path& directory, const fs::p
 }  // namespace
 
 void NodeEvidence::Record(const fs::path& abc, const fs::path& exported,
-                          const fs::path& original, size_t cases, const Strings& exclusions) const {
+                          const fs::path& original, size_t cases, const Strings& exclusions,
+                          std::initializer_list<fs::path> dependencies) const {
   if (destination.empty()) return;
   const auto manifest = Json::parse(Read(exported / "manifest.json"));
   const auto digest = FileDigest(abc);
@@ -140,6 +141,8 @@ void NodeEvidence::Record(const fs::path& abc, const fs::path& exported,
                 {"manifest", CopyArtifact(directory, "manifest.json", exported / "manifest.json")},
                 {"cases", cases}, {"node_version", version}, {"contract", manifest.at("source_contract")},
                 {"exclusions", exclusions}, {"dependencies", Json::array()}};
+  for (const auto& dependency : dependencies)
+    evidence["dependencies"].push_back(DescribeArtifact(dependency));
   const auto copy = CopyArtifact(directory, key + (script ? ".js" : ".mjs"), emitted);
   const auto subdir = directory / key;
   fs::create_directory(subdir);
