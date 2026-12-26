@@ -1380,6 +1380,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (op.bits == 32 && (!access.sign || access.bits == 32))
       value = "u32(" + value + ")";
     if (!op.GeneralData()) return WriteVector(op.data_view, id, value);
+    if (plan.load_result) return "return " + value + ";";
     return Reg(id, 64) + " = " + value + ";";
   };
   string statement;
@@ -1690,6 +1691,14 @@ void DefineFunction(Source& source, std::size_t index) {
   const auto& scalar = source.extra_outputs ? source.computation : source.scalar;
   const auto suffix = to_string(index);
   const auto adapter = "void function_" + suffix + "(RegisterState& s) {\n";
+  if (source.load_result) {
+    const unsigned base = std::countr_zero(source.addresses.reads);
+    const auto name = "read_" + suffix;
+    source.text = "u64 " + name + "(RegisterState& s, const u64 " + InputAddress(base) +
+                  ") {\n" + source.text + "}\n" + adapter + "  " + Reg(*source.load_result, 64) +
+                  " = " + name + "(s, " + Reg(base, 64) + ");\n}\n";
+    return;
+  }
   if (!scalar.result_bits) {
     source.text = "// Unsigned register-state semantics.\n" + adapter +
                   source.text + "}\n";
@@ -1707,6 +1716,12 @@ native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
   const auto& layout = plan.points;
+  if (plan.load_result) {
+    const auto& load = *graph.front().operation;
+    Source source{"  " + MemoryStatement(load, order, 0, nullptr, plan, nullptr) + "\n", count};
+    source.load_result = plan.load_result;
+    return source;
+  }
   if (const auto value = plan.scalars.constant_result) {
     const auto& scalar = plan.scalars.interface_facts;
     return Source{"  return " + Constant(*value, scalar.result_bits) + ";\n",
@@ -2090,6 +2105,20 @@ native::Result Render(const native::StructuredFunction& function) {
                                           : "  s.require_direct_call(") +
              ProgramAddress(o, point.Word(i) * 4) + ", s.function_address(" +
              to_string(point.target) + "));\n");
+      if (!plan.address_calls.empty() && o.PlainDirectCall()) {
+        const auto read = std::ranges::lower_bound(plan.address_calls, i, {}, &native::AddressCall::site);
+        if (read != plan.address_calls.end() && read->site == i && read->load_result) {
+          const auto helper = "read_" + to_string(point.target);
+          const unsigned base = std::countr_zero(read->inputs.reads);
+          emit("  {\n    u64 " + helper + "(RegisterState&, u64);\n");
+          if (o.op == Op::kCall)
+            emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+          emit("    " + Reg(*read->load_result, 64) + " = " + helper + "(s, " + Reg(base, 64) + ");\n");
+          if (o.op == Op::kTailCall) emit("    return;\n");
+          emit("  }\n");
+          continue;
+        }
+      }
       const auto call = std::ranges::lower_bound(
           plan.scalar_calls, i, {}, &native::ScalarCall::site);
       if (call != plan.scalar_calls.end() && call->site == i) {

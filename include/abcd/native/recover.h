@@ -164,12 +164,6 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
   }
   return {};
 }
-struct AddressCall {
-  std::size_t site;
-  artifact::AddressInputs inputs;
-  std::uint32_t retained = 0;
-  bool observed = false;
-};
 struct CallEffects {
   std::vector<ScalarCall> scalar_calls;
   std::vector<AddressCall> address_calls;
@@ -378,6 +372,21 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     layout.frame =
         PlanFrameSlots(flow.graph, target.roles, std::move(frame_accesses));
   if (!effects.cleanup) {
+    layout.address_calls = calls;
+    // Keep faulting reads out of the pure scalar interface. Only the ABI
+    // result may change, and only after the access succeeds.
+    if (flow.instructions == 2 && flow.graph.size() >= 2 && flow.graph[0].operation &&
+        flow.graph[1].operation && flow.graph[1].operation->PlainReturn() &&
+        flow.graph[1].operation->left == target.roles.link) {
+      const auto& op = *flow.graph[0].operation;
+      const auto& access = op.memory;
+      if (op.op == Op::kLoad && op.GeneralData() && op.dst == Policy::scalar.result &&
+          op.left < 32 && layout.addresses.reads == (std::uint32_t{1} << op.left) &&
+          access.mode == AddressMode::kOffset && !access.stack && !access.pair &&
+          !access.Indexed() && !access.Authenticated() && !access.discard_result &&
+          !access.exclusive && access.order == MemoryOrder::kPlain)
+        layout.load_result = op.dst;
+    }
     layout.scalar_calls = std::move(effects.scalar_calls);
     if (layout.scalar_calls.size() > 1)
       std::ranges::sort(layout.scalar_calls, {}, &ScalarCall::site);
@@ -636,6 +645,9 @@ class CallIndex {
           (addresses.Registers() & UINT8_MAX) && !source.extra_outputs && !source.scalar.result_bits) {
         Published result(status);
         result.shape = address_shape;
+        if (source.load_result && *source.load_result < 32 &&
+            std::has_single_bit(addresses.reads) && !addresses.writes && !addresses.indexed)
+          result.inputs = static_cast<std::uint16_t>(*source.load_result + 1);
         result.payload = (addresses.reads & UINT8_MAX) |
                          ((addresses.writes & UINT8_MAX) << 8) |
                          ((addresses.indexed & addresses.Registers() & UINT8_MAX) << 16);
@@ -674,6 +686,7 @@ class CallIndex {
       if (shape == address_shape) {
         effects.address_calls.push_back({site, {payload & UINT8_MAX, (payload >> 8) & UINT8_MAX,
                                                (payload >> 16) & UINT8_MAX}});
+        if (inputs) effects.address_calls.back().load_result = inputs - 1;
         return;
       }
       if (!(shape & present)) return;
