@@ -163,6 +163,31 @@ void CheckFieldConditions(unsigned word) {
   // RMIF can write N and Z independently, including setting both.
   p[3].operation = std::get<native::Operation>(decoder(0xba00042fu, 0));
   CHECK(!target(4, 0) && !target(0, 5));
+  // Two unconstrained operands retain arithmetic correlations on the
+  // taken edge. Subtraction is addition of the complement with carry in.
+  prior.left = 2;
+  for (unsigned bits : {32u, 64u}) {
+    for (auto kind : {Op::kAdd, Op::kSub, Op::kAddCarry, Op::kSubCarry}) {
+      p[3].operation.emplace(kind, bits, 3, 0, 1).flags = true;
+      CHECK(target(4, 0) == 128);
+      CHECK(target(0, 5) == 64);
+      CHECK(!target(4, 2));
+      if (kind == Op::kSub) {
+        CHECK(target(0, 2) == 64 && target(0, 6) == 128);
+      } else {
+        CHECK(!target(0, 2) && !target(0, 6));
+      }
+    }
+    for (auto kind : {Op::kCompareSub, Op::kCompareAdd}) {
+      auto& compare = p[3].operation.emplace(kind, bits, 31, 0, 1);
+      compare.flags = true;
+      compare.condition = 0;
+      compare.fallback_flags = 12;  // N and Z may both hold on a skipped compare.
+      CHECK(!target(4, 0) && !target(0, 5));
+      compare.fallback_flags = 0;
+      CHECK(target(4, 0) == 128 && target(0, 5) == 64);
+    }
+  }
 }
 }  // namespace
 
