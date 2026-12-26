@@ -90,6 +90,7 @@ struct Case {
   string expected_return = {};
   int entry_x0 = 41;
   std::uint64_t leaf_mask = 1;
+  bool leaf_reads_x1 = false;
 };
 
 void Compare(const Case& test, bool reverse, const char* cli, const char* compiler,
@@ -99,9 +100,9 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   const bool multi = test.kind == Kind::NarrowMultiWrapper || test.kind == Kind::WideMultiWrapper;
   const bool wrapper = multi || test.kind == Kind::NarrowWrapper || test.kind == Kind::WideWrapper;
   const auto worker = Function("worker", test.worker + (wrapper ? "\nb leaf" : "\nret"));
-  const auto leaf_body = "and x0,x0,#" + std::to_string(test.leaf_mask) +
-                         (multi ? "\nadd x1,x0,#1\nret" : "\nret");
-  const auto leaf = wrapper ? Function("leaf", leaf_body) : string{};
+  auto leaf_body = "and x0,x0,#" + std::to_string(test.leaf_mask);
+  if (multi) leaf_body += test.leaf_reads_x1 ? "\nadd x1,x0,x1" : "\nadd x1,x0,#1";
+  const auto leaf = wrapper ? Function("leaf", leaf_body + "\nret") : string{};
   std::ofstream("guest.S") << ".equ entry_x0, " << test.entry_x0 << '\n'
                            << start << (reverse ? leaf + worker + caller : caller + worker + leaf);
   RunTo({"ccache", "aarch64-linux-gnu-gcc", "-c", "guest.S", "-o", "guest.o"});
@@ -143,22 +144,27 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     Require(last.at("symbol") == "leaf", "unexpected leaf order");
     const bool narrow = test.kind == Kind::NarrowWrapper || test.kind == Kind::NarrowMultiWrapper;
     const string prefix = multi ? "compute_" : "scalar_";
+    const string input = test.leaf_reads_x1 ? ", u64 input1" : "";
     const string output = multi ? ", u64& output1" : "";
     const string width = narrow ? "u32" : "u64";
     const string argument = narrow ? "u32(value3)" : "value3";
-    const string args = argument + (multi ? ", s.x1" : "");
-    before("const u64 value3 = s.x0 | ", "s.x0 = " + prefix + id + "(" + args + ");");
+    const string args = argument + (test.leaf_reads_x1 ? ", value4" : "") + (multi ? ", s.x1" : "");
+    const string call = "s.x0 = " + prefix + id + "(" + args + ");";
+    before("const u64 value3 = s.x0 | ", call);
+    if (test.leaf_reads_x1) before("const u64 value4 = s.x1 | ", call);
     const auto body = Read(fs::path("out") / target.at("source").get<string>());
-    const string signature = "u64 " + prefix + id + "(" + width + " input0" + output + ") {";
+    const string parameters = " input0" + input + output + ") {";
+    const string signature = "u64 " + prefix + id + "(" + width + parameters;
     const string helper = prefix + std::to_string(leaf_index);
     const auto forward = body.find("return " + helper + "(");
     Require(body.find(signature) != string::npos && forward != string::npos, body);
     if (multi) {
       Require(source.find("s.x1 = ") == string::npos, source);
-      Require(body.find(", output1);", forward) < body.find(';', forward), body);
+      const string forwarded = test.leaf_reads_x1 ? ", input1, output1);" : ", output1);";
+      Require(body.find(forwarded, forward) < body.find(';', forward), body);
     }
     const auto mask = Read(fs::path("out") / last.at("source").get<string>());
-    Require(mask.find("u64 " + helper + "(u32 input0" + output + ") {") != string::npos, mask);
+    Require(mask.find("u64 " + helper + "(u32" + parameters) != string::npos, mask);
   } else if (test.kind == Kind::Expression || test.kind == Kind::NarrowExpression) {
     const auto arguments = test.kind == Kind::Expression ? "(value3, s.x1);"
                                                          : "(u32(value3), u32(s.x1));";
@@ -317,6 +323,19 @@ int main(int argc, char** argv) try {
       {Kind::NarrowMultiWrapper, "orr x0,x0,#0x180000000", "lsr x0,x0,#31", 1, 2},
       {Kind::WideMultiWrapper, "orr x0,x0,#0x100000000", "lsr x0,x0,#32", 1, 2},
       {Kind::WideMultiWrapper, "orr x0,x0,#0x200000000", "lsr x0,x0,#32", 0, 1},
+      {Kind::NarrowMultiWrapper, "orr x0,x0,#0x1c0000000", "lsr x0,x0,#27",
+       24, 25, 0, {}, 41, 31},
+      {Kind::WideMultiWrapper, "orr x0,x0,#0x1c0000000", "lsr x0,x0,#28",
+       28, 29, 0, {}, 41, 31},
+      {Kind::NarrowMultiWrapper, "orr x0,x0,#0x1c0000000", "lsr x0,x0,#19",
+       6144, 6145, 0, {}, 41, 8191},
+      {Kind::WideMultiWrapper, "orr x0,x0,#0x1c0000000", "lsr x0,x0,#20",
+       7168, 7169, 0, {}, 41, 8191},
+      // The incoming X1 contributes bit 32 to output1 regardless of the width of input0.
+      {Kind::NarrowMultiWrapper, "orr x0,x0,#0x1c0000000\norr x1,x1,#0x100000000",
+       "lsr x0,x0,#27", 24, 0x100000019, 0, {}, 41, 31, true},
+      {Kind::WideMultiWrapper, "orr x0,x0,#0x1c0000000\norr x1,x1,#0x100000000",
+       "lsr x0,x0,#28", 28, 0x10000001d, 0, {}, 41, 31, true},
       {Kind::Expression, prepare, "add x0,x0,x1\nsub x0,x0,#3", 45, 4, 0,
        "return input0 + input1 - 3ull;"},
       {Kind::Expression, prepare, "add x0,x0,x1\nmul x0,x0,x1", 192, 4, 0,

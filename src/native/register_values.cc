@@ -1632,7 +1632,8 @@ static std::uint32_t ReplacedRegisters(const ScalarCall& call) {
 static void RecordPrecision(artifact::ScalarInterface& scalar,
                             std::span<const std::uint64_t> needs, bool multiple) {
   constexpr auto slots = (1u << artifact::ScalarInterface::detailed_slots) - 1;
-  const bool compact = multiple || (scalar.inputs & ~slots);
+  const bool compact = (scalar.inputs & ~slots) ||
+                       (multiple && !detail::PackedInputs::Sparse(scalar.inputs));
   for (auto regs = scalar.inputs & slots; regs; regs &= regs - 1) {
     const auto reg = std::countr_zero(regs);
     scalar.input_widths[reg] = static_cast<std::uint8_t>(std::bit_width(needs[reg]));
