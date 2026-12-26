@@ -1736,6 +1736,27 @@ void TestJoinedBindings() {
   CHECK(joined.interface_facts.inputs == 3);
   CHECK(joined.interface_facts.wide_inputs == 3);
   CHECK(joined.result_storage_bits == 64);
+  // A long transparent path discovers more Phi rows while sealing. The
+  // earlier sealed rows must survive growth of the pending lookup queue.
+  for (unsigned depth : {1u, 129u}) {
+    auto delayed = flow;
+    auto& points = delayed.graph;
+    points.insert(points.begin() + 4, depth, native::Point{});
+    delayed.leaders += depth;
+    points[2].target += depth;
+    for (unsigned i = 0; i < depth; ++i) {
+      points[4 + i].leader = 3 + i;
+      points[4 + i].operation.emplace(Op::kBranch, 64);
+      points[4 + i].target = 5 + i;
+    }
+    points[4 + depth].leader = 3 + depth;
+    const auto result = native::PlanScalarJoins(delayed, roles, abi::Aapcs64::scalar);
+    const auto& bindings = result.bindings;
+    CHECK(bindings.size() == points.size());
+    CHECK(bindings[1].destination == 4 && bindings[3].destination == 4);
+    CHECK(bindings[4 + depth].left == 4 && bindings[4 + depth].right == 4);
+    CHECK(bindings[5 + depth].left == 5 + depth);
+  }
   auto& plan = joined.bindings;
   CHECK(plan.size() == p.size());
   CHECK(plan[1].destination == 4 && plan[3].destination == 4);
