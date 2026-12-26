@@ -80,7 +80,7 @@ class ElfFactory final : public FrontendFactory {
          object.code_windows.empty() ? "sized_function_symbols"
                                      : "entry_control_flow",
          profile, 64, static_cast<unsigned>(object.kind),
-         object.image.data_order, object.entry},
+         object.image.data_order, object.entry, object.module ? &*object.module : nullptr},
         target, model);
     return visitor(backend);
   }

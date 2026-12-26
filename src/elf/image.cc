@@ -236,6 +236,7 @@ struct Parser {
     return true;
   }
   enum Tag : U64 {
+    kNeeded = 1,
     kPltSize = 2,
     kPltGot = 3,
     kHash = 4,
@@ -243,6 +244,7 @@ struct Parser {
     kSymbols = 6,
     kStringSize = 10,
     kSymbolEntry = 11,
+    kSoname = 14,
     kGnuHash = 0x6ffffef5,
     kRela = 7,
     kRelaSize = 8,
@@ -348,19 +350,56 @@ struct Parser {
   }
 
   U64 DynamicSymbols(const std::map<U64, U64>& tags) {
-    const U64 count = DynamicSymbolCount(tags).minimum;
+    const auto bound = DynamicSymbolCount(tags);
+    const U64 count = bound.minimum;
+    module.incomplete |= !bound.exact;
     if (count) {
       const auto length = tags.at(kStringSize);
       ReadSymbols(MappedTable(tags.at(kSymbols), 24 * count), 24 * count,
-                  MappedTable(tags.at(kStrings), length), length, std::nullopt);
+                  MappedTable(tags.at(kStrings), length), length, std::nullopt,
+                  true);
     }
     return count;
+  }
+
+  // Only publish names after checking that the loader selected these bytes.
+  // The symbol records are collected during the existing symbol walk.
+  artifact::ModuleInfo module{};
+  void ModuleNames(const std::map<U64, U64>& tags, std::span<const U64> needed,
+                   std::optional<U64> soname) {
+    if (!soname && needed.empty()) return;
+    const auto address = tags.find(kStrings), size = tags.find(kStringSize);
+    if (address == tags.end() || size == tags.end() || !size->second) {
+      module.incomplete = true;
+      return;
+    }
+    const auto file = FileOffset(address->second, size->second);
+    if (!file || r.Get(*file, 1) || r.Get(*file + size->second - 1, 1)) {
+      module.incomplete = true;
+      return;
+    }
+    auto name = [&](U64 at) -> std::string_view {
+      if (at >= size->second || !r.Get(*file + at, 1)) {
+        module.incomplete = true;
+        return {};
+      }
+      return reinterpret_cast<const char*>(r.bytes.data() + *file + at);
+    };
+    if (soname) module.name = name(*soname);
+    for (auto at : needed) {
+      const auto library = name(at);
+      if (library.empty()) {
+        module.needed.clear();
+        return;
+      }
+      module.needed.push_back(library);
+    }
   }
 
   // Sectionless reads already use the loader's symbol table. With
   // sections, require the loader and section views to identify the same
   // bytes before treating the absence of a symbol as evidence.
-  bool EntrySymbolsMatch(const std::map<U64, U64>& tags) const {
+  bool DynamicSymbolsMatch(const std::map<U64, U64>& tags) const {
     if (sections.empty()) return true;
     const Section* symbols = nullptr;
     for (const auto& section : sections) {
@@ -415,6 +454,9 @@ struct Parser {
          dynamic_section->size != size || dynamic_section->stride != 16))
       return false;
     std::map<U64, U64> tags;
+    std::vector<U64> needed;
+    std::optional<U64> soname;
+    bool duplicate_name = false;
     bool supported = true;
     bool terminated = false;
     for (U64 off = 0; off < size; off += 16) {
@@ -424,6 +466,13 @@ struct Parser {
         break;
       }
       switch (tag) {
+        case kNeeded:
+          needed.push_back(value);
+          break;
+        case kSoname:
+          duplicate_name |= soname.has_value();
+          soname = value;
+          break;
         case kPltSize:
         case kHash:
         case kStrings:
@@ -448,10 +497,8 @@ struct Parser {
           if (value & 4) supported = false;
           break;  // DF_TEXTREL
         // Metadata without additional relocation streams.
-        case 1:
         case 12:
         case 13:
-        case 14:
         case 15:
         case 16:
         case 21:
@@ -475,12 +522,20 @@ struct Parser {
       }
     }
     if (!terminated) return false;
+    const bool symbols_match = DynamicSymbolsMatch(tags);
     constexpr U64 pie = 0x08000000;  // DF_1_PIE
     position_independent_executable =
         out.kind == Kind::kShared && tags.contains(kFlags1) &&
         (tags.at(kFlags1) & pie) && out.entry && !HasFrameMetadata() &&
-        !has_code_symbol && EntrySymbolsMatch(tags);
+        !has_code_symbol && symbols_match;
     const U64 symbol_count = sections.empty() ? DynamicSymbols(tags) : 0;
+    if (!symbols_match) {
+      module.incomplete = true;
+      module.undefined_symbols.clear();
+    }
+    module.incomplete |= duplicate_name;
+    ModuleNames(tags, needed, duplicate_name ? std::nullopt : soname);
+    out.module.emplace(std::move(module));
     if (!supported) return false;
     Section packed{};
     if (sections.empty() && tags.contains(kRelr) && tags.contains(kRelrSize) &&
@@ -670,11 +725,11 @@ struct Parser {
       const auto& str = sections[s.link];
       Require(str.type == 3, "symbol_strings");
       CheckSymbolStrings(str.file, str.size);
-      ReadSymbols(s.file, s.size, str.file, str.size, s.info);
+      ReadSymbols(s.file, s.size, str.file, str.size, s.info, s.type == 11);
     }
   }
   void ReadSymbols(U64 file, U64 size, U64 strings, U64 strings_size,
-                   std::optional<U32> local_count) {
+                   std::optional<U32> local_count, bool dynamic) {
     for (U64 off = 0; off < size; off += 24) {
       const auto p = file + off;
       const auto info = r.Get(p + 4, 1);
@@ -684,6 +739,25 @@ struct Parser {
       if (local_count)
         Require(local == (off / 24 < *local_count), "symbol_binding");
       auto index = static_cast<U32>(r.Get(p + 6, 2));
+      if (!index && off && dynamic && !local && dynamic_header) {
+        const auto pos = r.Word(p);
+        const auto binding = info >> 4;
+        if ((binding != 1 && binding != 2) || pos >= strings_size ||
+            !r.Get(strings + pos, 1)) {
+          module.incomplete = true;
+          continue;
+        }
+        using enum artifact::SymbolKind;
+        const auto type = info & 15;
+        const auto kind = type == 1   ? kData
+                          : type == 2 ? kFunction
+                          : type == 6 ? kThreadLocal
+                                      : kUnknown;
+        module.undefined_symbols.push_back(
+            {off / 24,
+             reinterpret_cast<const char*>(r.bytes.data() + strings + pos),
+             kind, binding == 2});
+      }
       if (index == 0 || (index >= 0xff00 && index != 0xffff)) continue;
       Require(index != 0xffff, "symbol_section");
       if (sections.empty()) {

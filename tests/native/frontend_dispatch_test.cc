@@ -275,6 +275,49 @@ void IncompleteEntryRegions(const string& cli, const string& compiler) {
                 empty.at("entry_regions") == 1, "fragment-only exit status");
   }
 }
+
+void DynamicNames(const string& cli) {
+  for (bool big : {false, true}) {
+    const string order = big ? "-EB" : "-EL";
+    const string stem = big ? "names_be" : "names_le";
+    Assemble("first", Function("export_a", "ret"), big);
+    Assemble("second", Function("export_b", "ret"), big);
+    for (const string name : {"first", "second"})
+      RunChecked({"aarch64-linux-gnu-ld", order, "-shared", "-soname",
+                  name + ".abi", name + ".o", "-o", name + ".so"});
+    Assemble(
+        "client",
+        ".weak maybe\n.type maybe,%function\n" +
+            Function("consumer", "bl export_a\nbl export_b\nbl maybe\nret") +
+            Function("leaf", "add x1,x1,#1\nret"),
+        big);
+    RunChecked({"aarch64-linux-gnu-ld", order, "-shared", "-soname",
+                "client.abi", "client.o", "second.so", "first.so", "-o", stem});
+    const auto report = Json::parse(RunChecked({cli, "i", "--json", stem}));
+    const auto& module = report.at("module");
+    Require(module.at("name") == "client.abi" &&
+                module.at("needed") == Json::array({"second.abi", "first.abi"}),
+            "dependency order " + report.dump());
+    std::map<string, bool> names;
+    for (const auto& symbol : module.at("undefined_symbols")) {
+      Require(symbol.at("kind") == "function" && symbol.at("index") > 0,
+              symbol.dump());
+      names.emplace(symbol.at("name").get<string>(),
+                    symbol.at("weak").get<bool>());
+    }
+    Require(names == std::map<string, bool>{{"export_a", false},
+                                            {"export_b", false},
+                                            {"maybe", true}},
+            "undefined symbol contract " + report.dump());
+    const auto entries = PartialExport(cli, stem, stem + "-out");
+    Require(entries.at("consumer").contains("refused") &&
+                entries.at("leaf").contains("source"),
+            "dependency name supplied a false call proof");
+    Require(Json::parse(Read(fs::path(stem + "-out") / "manifest.json"))
+                    .at("module") == module,
+            "inspection/export module mismatch");
+  }
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -294,6 +337,7 @@ int main(int argc, char** argv) try {
   RecordOptions(cli);
   VariantCallingConvention(cli);
   IncompleteEntryRegions(cli, argv[2]);
+  DynamicNames(cli);
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

@@ -18,6 +18,25 @@ using Json = nlohmann::json;
 std::string Dump(const Json& value) {
   return value.dump(-1, ' ', false, Json::error_handler_t::replace);
 }
+Json DescribeModule(const artifact::ModuleInfo& module) {
+  Json symbols = Json::array();
+  for (const auto& symbol : module.undefined_symbols) {
+    using enum artifact::SymbolKind;
+    const auto kind = symbol.kind == kData          ? "data"
+                      : symbol.kind == kFunction    ? "function"
+                      : symbol.kind == kThreadLocal ? "thread_local"
+                                                    : "unknown";
+    symbols.push_back({{"index", symbol.index},
+                       {"name", symbol.name},
+                       {"kind", kind},
+                       {"weak", symbol.weak}});
+  }
+  Json result = {{"needed", module.needed},
+                 {"undefined_symbols", std::move(symbols)},
+                 {"incomplete", module.incomplete}};
+  if (!module.name.empty()) result["name"] = module.name;
+  return result;
+}
 // Describe the rejected call alone. Never look up RTTI through a target
 // address in the host, or infer a match from an address alone.
 void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
@@ -121,6 +140,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
              description.order == artifact::ByteOrder::kBig ? "big" : "little"},
             {"entry", description.entry},
             {"functions", functions.size()}};
+        if (description.module && (json || output))
+          report["module"] = DescribeModule(*description.module);
         if (file.CheckUnchanged()) return fail("input_changed");
         if (!output) {
           if (json)
