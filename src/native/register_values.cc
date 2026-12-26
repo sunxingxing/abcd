@@ -1661,7 +1661,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   struct Observation {
     Id value;
     Demand demand;
-    bool narrow = false;
+    std::uint8_t width = 64;
   };
   std::pmr::vector<Observation> exposed(&memory_);
   std::pmr::vector<LocalArgument> arguments(&memory_);
@@ -1728,13 +1728,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       // In a projected function, tail arguments also determine the
       // caller's signature. Retain their individual width demands.
-      std::uint32_t narrow = 0;
+      const ScalarCall* terminal = nullptr;
+      std::uint32_t replaced = 0;
       if (tail != tails.end() && tail->site == i) {
-        const auto& call = *tail++;
-        const auto replaced = ReplacedRegisters(call);
-        pending.core &= ~(replaced & ~call.scalar.inputs);
-        // A read-only argument also passes through to the caller unchanged.
-        narrow = replaced & call.scalar.inputs & ~call.scalar.wide_inputs;
+        terminal = &*tail++;
+        replaced = ReplacedRegisters(*terminal);
+        pending.core &= ~(replaced & ~terminal->scalar.inputs);
       }
       // An effect may observe the whole architectural file, including on
       // failure. Pin reaching definitions before forgetting outgoing values.
@@ -1744,7 +1743,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         auto demand = Demand::kLive;
         if (computation && op.op == Op::kReturn && reg == convention.result)
           demand = Demand::kReturned;
-        exposed.push_back({read(block, reg), demand, bool(narrow & (std::uint32_t{1} << reg))});
+        // Untouched outputs remain visible in full even if read narrowly.
+        const auto width = (replaced & (std::uint32_t{1} << reg))
+                               ? terminal->scalar.RequiredWidth(reg) : 64u;
+        exposed.push_back({read(block, reg), demand, static_cast<std::uint8_t>(width)});
         Slot(block, reg) = unknown;
       }
       return;
@@ -1818,7 +1820,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   };
   for (const auto& observation : exposed)
-    mark(observation.value, observation.demand, observation.narrow ? UINT32_MAX : UINT64_MAX);
+    mark(observation.value, observation.demand, UINT64_MAX >> (64 - observation.width));
   for (const auto& argument : arguments) mark(argument.definition, Demand::kLive);
   for (const auto& result : results) info[result.definition].first = result.site;
   for (Id i = 0; i < plan.size(); ++i) {
@@ -1963,7 +1965,23 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
 // Only the result register is mutable in a proven scalar interface.
 // Union the bits demanded by all continuations. A syntactic read still
 // needs a binding even when the consumer masks away every bit.
+static void RecordPrecision(artifact::ScalarInterface& scalar,
+                            std::span<const std::uint64_t> needs) {
+  constexpr auto slots = (1u << artifact::ScalarInterface::detailed_slots) - 1;
+  for (auto regs = scalar.inputs & ~scalar.wide_inputs & slots; regs; regs &= regs - 1) {
+    const auto reg = std::countr_zero(regs);
+    const auto bits = needs[reg];
+    if (!bits) continue;  // No evidence for a narrower contract.
+    const unsigned code = bits == 1 ? 3 : bits <= UINT8_MAX ? 2 : bits <= UINT16_MAX ? 1 : 0;
+    scalar.input_precision |= static_cast<std::uint16_t>(code << (2 * reg));
+  }
+}
+
 struct ResultWidths {
+  std::array<std::uint64_t, artifact::ScalarInterface::detailed_slots> needs{};
+  void Observe(unsigned reg, std::uint64_t bits) {
+    if (reg < needs.size()) needs[reg] |= bits;
+  }
   unsigned input = 0, output = 0, storage = 0;
   std::uint32_t inputs = 0, wide_inputs = 0, demanded = 0;
   std::optional<std::uint64_t> constant;
@@ -2153,6 +2171,14 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
   ResultWidths widths;
   ShiftPaths paths(&memory);
   const auto initial = std::uint32_t{1} << result;
+  // Non-result inputs flow unchanged into each tail. Merge all such uses
+  // with local reads, including when different exits require different bits.
+  for (const auto& call : tails) {
+    for (auto regs = call.scalar.inputs & ~initial; regs; regs &= regs - 1) {
+      const auto reg = std::countr_zero(regs);
+      widths.Observe(reg, UINT64_MAX >> (64 - call.scalar.RequiredWidth(reg)));
+    }
+  }
   auto merge = [&](Id i, Demand incoming) {
     auto& state = states[i];
     // A backedge may add a new count without changing the observed bits.
@@ -2207,7 +2233,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
       widths.output = std::max(widths.output, unsigned(callee.result_bits));
       widths.wide_inputs |= callee.wide_inputs & ~initial;
       if (callee.inputs & initial)
-        before = {callee.wide_inputs & initial ? UINT64_MAX : UINT32_MAX, true};
+        before = {UINT64_MAX >> (64 - callee.RequiredWidth(result)), true};
     } else if (op.op == Op::kReturn) {
       before = {UINT64_MAX, true, true};
     } else if (op.op != Op::kBranch && op.op != Op::kNop) {
@@ -2233,6 +2259,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
         } else {
           const auto source = std::uint32_t{1} << reg;
           widths.inputs |= source;
+          widths.Observe(reg, bits);
           if (bits && !before.counts.Defer(op, j, result, source)) {
             widths.demanded |= source;
             external = true;
@@ -2260,6 +2287,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
       widths.demanded |= before.counts.pending;
       if (before.returned) widths.output = 64;
       if (before.read) widths.input = before.bits > UINT32_MAX ? 64 : 32;
+      widths.Observe(result, before.bits);
       if (before.bits) widths.demanded |= initial;
       if (before.bits > UINT32_MAX) widths.wide_inputs |= initial;
     }
@@ -2517,6 +2545,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         plan.computation = facts;
         plan.extra_outputs = tail_outputs;
       } else {
+        RecordPrecision(facts, widths.needs);
         plan.interface_facts = facts;
       }
     }
@@ -2684,6 +2713,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   if (pure && result_bits && !(demanded & ~convention.inputs)) {
     result.ignored_inputs = read & ~demanded;
     result.interface_facts = {demanded, wide, convention.result, result_bits};
+    RecordPrecision(result.interface_facts, needs);
   }
   return result;
 }

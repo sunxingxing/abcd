@@ -101,7 +101,10 @@ string Function(const string& name, const string& body) {
          ":\n" + body + "\n.size " + name + ", .-" + name + "\n";
 }
 
-enum class Kind { Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join, NarrowPhi, WidePhi, EntryZero, MutableZero };
+enum class Kind {
+  Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join, NarrowPhi, WidePhi, EntryZero,
+  MutableZero, NarrowWrapper, WideWrapper
+};
 struct Case {
   Kind kind;
   string caller, worker;
@@ -113,21 +116,25 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
              const string& state) {
   const auto caller = Function("outer", "str x30,[sp,#-16]!\nldr x30,[sp],#16\n" +
                                            test.caller + "\nb worker");
-  const auto worker = Function("worker", test.worker + "\nret");
-  std::ofstream("guest.S") << start << (reverse ? worker + caller : caller + worker);
+  const bool wrapper = test.kind == Kind::NarrowWrapper || test.kind == Kind::WideWrapper;
+  const auto worker = Function("worker", test.worker + (wrapper ? "\nb leaf" : "\nret"));
+  const auto leaf = wrapper ? Function("leaf", "and x0,x0,#1\nret") : string{};
+  std::ofstream("guest.S") << start << (reverse ? leaf + worker + caller : caller + worker + leaf);
   Run({"ccache", "aarch64-linux-gnu-gcc", "-c", "guest.S", "-o", "guest.o"});
   Run({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", "guest", "guest.o"});
   Run({"qemu-aarch64", "guest"}, "expected");
   Run({cli, "d", "--json", "guest", "-o", "out", "--require-complete"}, "report");
   const auto entries = nlohmann::json::parse(Read("out/manifest.json")).at("entries");
-  Require(entries.size() == 2 && nlohmann::json::parse(Read("report")).at("written") == 2,
+  const auto count = wrapper ? 3u : 2u;
+  Require(entries.size() == count && nlohmann::json::parse(Read("report")).at("written") == count,
           "incomplete export");
-  const auto& outer = entries.at(reverse ? 1 : 0);
-  const auto& target = entries.at(reverse ? 0 : 1);
+  const auto& outer = entries.at(reverse ? count - 1 : 0);
+  const auto worker_index = reverse ? count - 2 : 1;
+  const auto& target = entries.at(worker_index);
   Require(outer.at("symbol") == "outer" && target.at("symbol") == "worker",
           "unexpected symbol order");
   const string source = Read(fs::path("out") / outer.at("source").get<string>());
-  const string id = reverse ? "0" : "1";
+  const string id = std::to_string(worker_index);
   auto check = [&](const string& text) {
     Require(source.find(text) != string::npos, text + "\n" + source);
   };
@@ -146,7 +153,22 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   Require(write == source.rfind(link), source);
   if (write != string::npos)
     Require(source.find_first_of("0123456789", write + link.size()) != write + link.size(), source);
-  if (test.kind == Kind::Narrow) {
+  if (wrapper) {
+    const auto leaf_index = reverse ? 0 : 2;
+    const auto& last = entries.at(leaf_index);
+    Require(last.at("symbol") == "leaf", "unexpected leaf order");
+    const bool narrow = test.kind == Kind::NarrowWrapper;
+    const string width = narrow ? "u32" : "u64";
+    const string argument = narrow ? "u32(value3)" : "value3";
+    before("const u64 value3 = s.x0 | ", "s.x0 = scalar_" + id + "(" + argument + ");");
+    const auto body = Read(fs::path("out") / target.at("source").get<string>());
+    const string signature = "u64 scalar_" + id + "(" + width + " input0) {";
+    const string helper = "scalar_" + std::to_string(leaf_index);
+    Require(body.find(signature) != string::npos &&
+                body.find("return " + helper + "(") != string::npos, body);
+    const auto mask = Read(fs::path("out") / last.at("source").get<string>());
+    Require(mask.find("u64 " + helper + "(u32 input0) {") != string::npos, mask);
+  } else if (test.kind == Kind::Narrow) {
     before("const u64 value3 = s.x0 - 43ull;", "s.x0 = scalar_");
     check("s.x0 = scalar_" + id + "(u32(value3));");
   } else if (test.kind == Kind::Multiple) {
@@ -262,6 +284,11 @@ int main(int argc, char** argv) try {
        "eor x0,x0,x1", 0xfffffffd, 3},
       {Kind::Join, "add x1,x1,#2\ncbnz x1,1f\nsub w0,w0,#43\nb 2f\n1: sub x0,x0,#43\n2:",
        "eor x0,x0,x1", 0xfffffffffffffffd, 3},
+      // The leaf observes only bit zero. Its wrapper selects bit 31 or 32 of the input.
+      {Kind::NarrowWrapper, "orr x0,x0,#0x100000000", "lsr x0,x0,#31", 0, 1},
+      {Kind::NarrowWrapper, "orr x0,x0,#0x180000000", "lsr x0,x0,#31", 1, 1},
+      {Kind::WideWrapper, "orr x0,x0,#0x100000000", "lsr x0,x0,#32", 1, 1},
+      {Kind::WideWrapper, "orr x0,x0,#0x200000000", "lsr x0,x0,#32", 0, 1},
   };
   const auto state = Read(argv[3]);
   const auto base = fs::current_path();

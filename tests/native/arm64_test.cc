@@ -2590,6 +2590,45 @@ void TestScalarTailContract() {
   write.bits = 32;
   tails[0].extra_outputs = 0;
   passthrough(0x0f, 0x03, 2);
+
+  // Both exits read an unchanged argument. A narrow leaf cannot hide
+  // the high bits observed by the other exit.
+  std::array<native::Point, 2> leaf{};
+  auto& select = leaf[0].operation.emplace(Op::kAnd, 64, 0, 7);
+  select.immediate = true;
+  select.value = 1;
+  leaf[1].operation.emplace(Op::kReturn, 64);
+  const auto contract = [&] {
+    return native::PlanScalarLocals(leaf, arm64::kRegisters, abi::Aapcs64::scalar).interface_facts;
+  };
+  flow.calls = {1, 3};
+  p[2].operation.emplace(Op::kNop, 64);
+  p[3].operation.emplace(Op::kTailCall, 64);
+  tails = {{1, contract()}, {3, contract()}};
+  CHECK(project().interface_facts.RequiredWidth(7) == 1);
+  select.value = 0xffff;
+  tails[1].scalar = contract();
+  CHECK(project().interface_facts.RequiredWidth(7) == 16);
+  tails[1].scalar = {128, 128, 0, 64};
+  CHECK(project().interface_facts.RequiredWidth(7) == 64);
+
+  // Keep the final X1 write in a multi-output wrapper. Only the X0
+  // consumed by its terminal helper can use the reduced demand.
+  flow.calls = {2};
+  flow.leaders = 1;
+  p.clear();
+  p.resize(3);
+  p[0].operation.emplace(Op::kConstant, 64, 1).value = 42;
+  auto& shift = p[1].operation.emplace(Op::kOr, 64, 0, arm64::kRegisters.zero, 2);
+  shift.shift = native::Shift::kRight;
+  shift.distance = 31;
+  p[2].operation.emplace(Op::kTailCall, 64);
+  select.left = 0;
+  select.value = 1;
+  tails = {{2, contract()}};
+  mixed(4, 0, 2);
+  shift.distance = 32;
+  mixed(4, 4, 2);
 }
 
 void TestScalarCallArguments() {
@@ -5049,6 +5088,44 @@ void TestCallIndex() {
     CHECK(wrapper.scalar.result_bits == 32);
     CHECK(wrapper.text.find("return scalar_2(u32(result), input1);") !=
           std::string::npos);
+  }
+  // AND X0,X0,#mask; RET. The low 1, 8 or 16 bits come from a shifted
+  // window of X2. Move its top bit from bit 31 to bit 32 in each pair.
+  for (unsigned bits : {1u, 8u, 16u}) {
+    const std::uint8_t masked[] = {
+        0, static_cast<std::uint8_t>((bits - 1) << 2), 0x40, 0x92, 0xc0, 3, 0x5f, 0xd6};
+    for (bool wide : {false, true}) {
+      // LSR X0,X2,#distance (UBFM with imms = 63); B masked.
+      const auto distance = static_cast<std::uint8_t>(32 - bits + wide);
+      const std::uint8_t shifted[] = {
+          0x40, 0xfc, static_cast<std::uint8_t>(0x40 | distance), 0xd3, 3, 0, 0, 0x14};
+      for (bool warm : {false, true}) {
+        Function chain[] = {
+            {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
+            {VirtualAddress{16}, Evidence::kDefinedFunction, {}, shifted, {}},
+            {VirtualAddress{32}, Evidence::kDefinedFunction, {}, masked, {}}};
+        const native::CallIndex index(chain, native::AddressModel::kFixed, target, solve);
+        auto recover = [&](unsigned slot) {
+          auto result = index.Recover(slot);
+          if (const auto* failure = std::get_if<artifact::Failure>(&result)) {
+            std::cerr << "slot " << slot << " offset " << failure->offset << " "
+                      << failure->reason << '\n';
+            CHECK(false);
+          }
+          return std::get<Source>(std::move(result));
+        };
+        if (warm) CHECK(recover(2).scalar.RequiredWidth(0) == bits);
+        auto caller = [&] { return recover(0); };
+        auto reader = std::async(std::launch::async, caller);
+        const auto first = caller();
+        CHECK(first.text == reader.get().text && first.text == caller().text);
+        CHECK(first.text.find(wide ? "scalar_1(s.x2)" : "scalar_1(u32(s.x2))") !=
+              std::string::npos);
+        const auto wrapper = recover(1);
+        CHECK(wrapper.scalar.inputs == 4 && wrapper.scalar.wide_inputs == (wide ? 4u : 0u));
+        CHECK(wrapper.scalar.result_bits == 64 && wrapper.scalar.result_register == 0);
+      }
+    }
   }
   // Sparse input, high output bits and reverse definition order.
   // ADD X17,X7,#1; ADD W9,W17,#2; ADD X0,X17,X9; RET.
