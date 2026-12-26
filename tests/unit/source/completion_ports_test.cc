@@ -9,9 +9,16 @@
 #include "../../../src/source/recovery_flow.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
+#include <nlohmann/json.hpp>
+#include <optional>
 #include <source_location>
+#include <string>
+#include <string_view>
 
 #include "abcd/abc/call_type.h"
 #include "../../support/analysis/ssa_fixture.h"
@@ -147,13 +154,28 @@ void CheckExcludedForwardedClose(std::uint32_t relay_length) {
     Check(error == TreeStructureError::kOwnership);
   }
 }
-}  // namespace
-int main(int argc, char** argv) {
-  if (argc == 1) {
+
+struct PortCounters {
+  std::uint32_t method;
+  std::size_t entries, exits, resumes, nodes, transitions, qualified;
+  double seconds = 0;
+
+  nlohmann::json Json() const {
+    return {{"method", method}, {"entries", entries}, {"exits", exits},
+            {"resumes", resumes}, {"nodes", nodes}, {"transitions", transitions},
+            {"qualified", qualified}, {"seconds", seconds}};
+  }
+};
+
+std::optional<PortCounters> RunCases(const char* path, const char* selector,
+                                     unsigned long padding, std::string_view mode,
+                                     std::ostream* details) {
+  if (!path) {
     for (const auto length : {1U, 200U, 201U}) CheckExcludedForwardedClose(length);
   }
+  std::optional<PortCounters> first_row;
   auto file = Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(
-      argc > 1 ? argv[1] : ABCD_COMPLETION_PORTS_FIXTURE));
+      path ? path : ABCD_COMPLETION_PORTS_FIXTURE));
   const auto hash = Take<corpus::FileFingerprint>(file->Fingerprint());
   const auto header = Take<abc::Header>(abc::ParseHeader(
       std::span(hash.prefix).first(hash.prefix_size), hash.size));
@@ -161,8 +183,8 @@ int main(int argc, char** argv) {
   unsigned count = 0;
   for (const auto& method : index.methods) {
     bool selected_method=method.name.ends_with("#first");
-    if(argc>2) {
-      const std::string selected=argv[2];
+    if (selector) {
+      const std::string selected = selector;
       selected_method=std::all_of(selected.begin(),selected.end(),[](char c){return c>='0'&&c<='9';})
           ?method.offset.value==std::stoul(selected):method.name.ends_with("#"+selected);
     }
@@ -171,7 +193,6 @@ int main(int argc, char** argv) {
     const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers,
         method.code->arguments, abc::DecodeCallFlags(call.value)));
     auto body = Take<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method.code));
-    const auto padding=argc>3?std::stoul(argv[3]):0;
     if(padding) {
       const auto nop=test::Body({0xd5}).instructions.front();
       for(auto& instruction:body.instructions){instruction.offset.value+=padding;if(instruction.branch_target)instruction.branch_target->value+=padding;}
@@ -180,11 +201,10 @@ int main(int argc, char** argv) {
       body.instructions.insert(body.instructions.begin(),padding,nop);
       for(std::uint32_t i=0;i<padding;++i)body.instructions[i].offset={i};
     }
-    if(argc>4 && std::string_view(argv[4])=="registers")for(auto& instruction:body.instructions)
+    if (mode == "registers") for(auto& instruction:body.instructions)
       for(auto& operand:instruction.decoded.operands)if(operand.kind==abc::OperandKind::kRegister) {
         if(operand.raw_bits==0)operand.raw_bits=1;else if(operand.raw_bits==1)operand.raw_bits=0;
       }
-    const auto mode=argc>4?std::string_view(argv[4]):std::string_view{};
     const auto read_in_context = [&](auto read) {
       const auto lookup = Take<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
       const auto roles = Take<MethodRoleIndex>(MethodRoleIndex::Build(*file, header, index, lookup));
@@ -619,7 +639,7 @@ int main(int argc, char** argv) {
       const auto branch = method.name.ends_with("#forwardedBranch");
       Check(rethrows.size() == (branch ? 2 : 1));
     }
-    if (argc <= 2) {
+    if (!selector) {
       // The first fixture's abrupt close can call return normally and
       // immediately rethrow the incoming error without checking the result.
       bool executed = false;
@@ -637,10 +657,16 @@ int main(int argc, char** argv) {
       }
       Check(executed);
     }
-    std::cout << "method=" << method.offset.value << " entries=" << ports.entries.size()
-              << " exits=" << ports.exits.size() << " resumes=" << ports.resumes.size()
-              << " nodes=" << flow.nodes.size() << " transitions=" << ports.transitions.size()
-              << " qualified=" << ports.qualified.size() << '\n';
+    const PortCounters row{method.offset.value, ports.entries.size(), ports.exits.size(),
+                           ports.resumes.size(), flow.nodes.size(), ports.transitions.size(),
+                           ports.qualified.size()};
+    if (!first_row) first_row = row;
+    if (details) {
+      *details << "method=" << row.method << " entries=" << row.entries
+               << " exits=" << row.exits << " resumes=" << row.resumes
+               << " nodes=" << row.nodes << " transitions=" << row.transitions
+               << " qualified=" << row.qualified << '\n';
+    }
     const auto verify = [&](const CompletionPorts& changed) {
       return VerifyCompletionPorts(body, header.profile, graph, input, plan, keys, scan, changed);
     };
@@ -774,4 +800,75 @@ int main(int argc, char** argv) {
     ++count;
   }
   Check(count != 0);
+  return first_row;
+}
+
+PortCounters Measure(const char* path = nullptr, const char* selector = nullptr,
+                     unsigned long padding = 0, std::string_view mode = {}) {
+  const auto start = std::chrono::steady_clock::now();
+  auto row = RunCases(path, selector, padding, mode, nullptr);
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  Check(row.has_value());
+  row->seconds = std::round(std::chrono::duration<double>(elapsed).count() * 10000) / 10000;
+  return *row;
+}
+
+void CheckPadding(const char* path, const PortCounters& target, std::string_view mode,
+                  nlohmann::json& rows) {
+  const auto selector = std::to_string(target.method);
+  std::size_t nodes_per_nop = 0;
+  for (const auto padding : {100UL, 200UL, 201UL, 400UL, 800UL}) {
+    const auto row = Measure(path, selector.c_str(), padding, mode);
+    Check(row.entries == target.entries);
+    Check(row.exits == target.exits);
+    Check(row.resumes == target.resumes);
+    Check(row.qualified == target.qualified);
+    Check(row.transitions == target.transitions);
+    // Each prefix NOP contributes the same phase nodes outside the protected region.
+    Check(row.nodes > target.nodes);
+    const auto delta = row.nodes - target.nodes;
+    if (!nodes_per_nop) {
+      Check(delta % padding == 0);
+      nodes_per_nop = delta / padding;
+      Check(nodes_per_nop > 0);
+    }
+    Check(delta == padding * nodes_per_nop);
+    auto result = row.Json();
+    result["padding"] = padding;
+    rows.push_back(std::move(result));
+  }
+}
+
+void CheckScaling() {
+  const auto fixture = ABCD_COMPLETION_PORTS_FIXTURE;
+  const auto rethrows = (std::filesystem::path(fixture).parent_path() /
+                         "forwarded_close-O0.abc").string();
+  const auto base = Measure();
+  const auto forwarded = Measure(rethrows.c_str(), "forwardedBranch", 0, "forward");
+  auto rows = nlohmann::json::array();
+  CheckPadding(fixture, base, "", rows);
+  CheckPadding(rethrows.c_str(), forwarded, "forward", rows);
+  for (const auto padding : {200UL, 201UL})
+    Measure(fixture, "caught", padding, "control-structure");
+  const auto selector = std::to_string(base.method);
+  for (const auto* variant : {"registers", "copies", "split"}) {
+    const auto row = Measure(fixture, selector.c_str(), 0, variant);
+    Check(row.entries == base.entries);
+    auto result = row.Json();
+    result["variant"] = variant;
+    rows.push_back(std::move(result));
+  }
+  const nlohmann::json report{{"base", base.Json()}, {"forwarded", forwarded.Json()},
+                              {"measurements", std::move(rows)}};
+  std::cout << report.dump() << '\n';
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--scale") {
+    CheckScaling();
+    return 0;
+  }
+  RunCases(argc > 1 ? argv[1] : nullptr, argc > 2 ? argv[2] : nullptr,
+           argc > 3 ? std::stoul(argv[3]) : 0, argc > 4 ? argv[4] : "", &std::cout);
 }

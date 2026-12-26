@@ -92,10 +92,11 @@ selects 42 with an open iterator and must close exactly once.
 `user_try_ports.js` exercises an ordinary enclosure around array-pattern and
 iterator closes and passes 598 Node comparisons.
 
-Run `python3 tests/isa/completion_ports_test.py` and
-`python3 tests/isa/completion_ports_scale_test.py`. The C++ unit test additionally
-mutates certificate edges, payloads, contexts, guards, closed routes, coverage and
-budgets, and rebuilds equivalent register/copy/block variations. An unrelated
+Run the registered `isa_completion_ports_source_test` and `completion_ports_scale_test`
+using CTest. The latter runs `completion_ports_test --scale` and checks the original
+and forwarded paths in process. The C++ unit test additionally mutates certificate
+edges, payloads, contexts, guards, closed routes and coverage, and rebuilds
+equivalent register/copy/block variations. An unrelated
 multi-exit ordinary try remains refused.
 
 `retained_close_return.js` preserves two pending returns. A successful native
