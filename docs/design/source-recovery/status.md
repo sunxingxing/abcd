@@ -2374,7 +2374,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 - 合并 375fe020b 的求值与可读语句优化后重建，21 项定向 CTest 全部通过，包含两项优化的单元测试及上述规模验证。
 - [反例构造](../../../tests/unit/source/class_self_initialization_test.cc)将读取替换成写入时曾依赖已有累加器值。1、2、200 个字段的独立输入均在 O1 将读取移至入口，导致反例在内部值验证提前失败。修复前后三组 O0/O1 原输入均可导出。
 - 仅在入口反例中显式载入接收者并等距平移原指令、跳转目标和异常区域。重新构造后仍要求不可变绑定写入被拒绝，未改变生产恢复。三组探针全部通过。
-- [规模测试](../../../tests/integration/class_self_initialization_scale.py)按五类、四档规模、两个优化级别编译并独立验证 40 个输入，测试结束释放临时目录。规模 CTest 和 15 项既有类自引用检查均通过。此处验证分析与反例，未对全部规模输入做运行时等价测试。
+- [规模测试](../../../tests/integration/class_self_initialization_scale_test.cc)按五类、四档规模、两个优化级别编译并独立验证 40 个输入，测试结束释放临时目录。规模 CTest 和 15 项既有类自引用检查均通过。此处验证分析与反例，未对全部规模输入做运行时等价测试。
 
 ### 按候选语法启动求值与可读性分析
 
@@ -4558,7 +4558,7 @@ macOS Release 构建通过，9 项定向 CTest 全部通过，包含[自建编�
 ## 类构建内存
 
 - [定义布局](../../../src/source/class_tree.h)按需分配成员遗漏详情。[临时创建者](../../../src/source/class_capture_flow.h)在无存储和参数依赖时只向类体构建传递表达式映射与修订，填充完成后重新验证完整树。[适用条件与剩余开销](shape-restrictions-audit.md#类成员诊断与创建者证明的生命周期)。
-- macOS Release 构建成功，44 项定向 CTest 全部通过。覆盖[捕获生命周期](../../../tests/unit/source/class_accessor_tree_test.cc)、[成员遗漏](../../../tests/unit/source/class_member_gap_test.cc)、嵌套类、Sendable 声明、模块和脚本入口，以及[自建规模变体](../../../tests/integration/class_self_initialization_scale.py)。
+- macOS Release 构建成功，44 项定向 CTest 全部通过。覆盖[捕获生命周期](../../../tests/unit/source/class_accessor_tree_test.cc)、[成员遗漏](../../../tests/unit/source/class_member_gap_test.cc)、嵌套类、Sendable 声明、模块和脚本入口，以及[自建规模变体](../../../tests/integration/class_self_initialization_scale_test.cc)。
 - 八线程定点对照中，源码、清单与调试信息逐字节一致。三轮对照的进程峰值中位数略降，仍超过项目目标。未改变任务调度、缓存策略或恢复条件，未运行全量回归。
 
 ## 模块入口、回调存储和异常路径
