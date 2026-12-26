@@ -60,7 +60,7 @@ string Read(const fs::path& path) {
 }
 
 namespace {
-int Execute(const std::vector<string>& args, const char* output) {
+int Execute(const std::vector<string>& args, const char* output, bool combine = false) {
   Require(!args.empty(), "empty command");
 #ifdef _WIN32
   // Pass paths and options directly, without an intervening shell.
@@ -88,7 +88,7 @@ int Execute(const std::vector<string>& args, const char* output) {
     startup.hStdOutput = CreateFileW(fs::path(output).c_str(), GENERIC_WRITE, FILE_SHARE_READ,
                                      &security, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     Require(startup.hStdOutput != INVALID_HANDLE_VALUE, "open stdout");
-    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    startup.hStdError = combine ? startup.hStdOutput : GetStdHandle(STD_ERROR_HANDLE);
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     startup.dwFlags = STARTF_USESTDHANDLES;
   }
@@ -112,6 +112,7 @@ int Execute(const std::vector<string>& args, const char* output) {
   Require(child >= 0, "fork failed");
   if (!child) {
     if (output && !std::freopen(output, "wb", stdout)) _exit(126);
+    if (combine && dup2(STDOUT_FILENO, STDERR_FILENO) < 0) _exit(126);
     execvp(command.front(), command.data());
     _exit(errno == ENOENT ? 127 : 126);
   }
@@ -123,6 +124,10 @@ int Execute(const std::vector<string>& args, const char* output) {
 #endif
 }
 }  // namespace
+
+Result RunCombined(const std::vector<string>& args) {
+  return {Execute(args, "command.stdout", true), Read("command.stdout")};
+}
 
 Result Run(const std::vector<string>& args) {
   return {Execute(args, "command.stdout"), Read("command.stdout")};

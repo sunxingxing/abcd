@@ -602,6 +602,12 @@ add_library(abcd_corpus
 target_link_libraries(abcd_corpus PUBLIC abcd_abc
   PRIVATE OpenSSL::Crypto ZLIB::ZLIB abcd_json)
 
+if(BUILD_TESTING)
+  add_library(cli_test_fixture STATIC tests/support/cli_fixture.cc)
+  target_compile_features(cli_test_fixture PUBLIC cxx_std_20)
+  target_include_directories(cli_test_fixture PUBLIC tests/support)
+endif()
+
 if(ABCD_BUILD_TOOLS)
   add_library(abcd_process tools/process_limit.cc)
   target_include_directories(abcd_process PUBLIC include)
@@ -613,11 +619,6 @@ if(ABCD_BUILD_TOOLS)
   add_executable(abc_structure tools/abc_structure.cc tools/native_export.cc tools/record_failure_json.cc tools/cpu_policy.cc tools/record_pipeline.cc
     tools/record_source_cache.cc)
   set_target_properties(abc_structure PROPERTIES OUTPUT_NAME abcd)
-  if(BUILD_TESTING)
-    add_library(cli_test_fixture STATIC tests/support/cli_fixture.cc)
-    target_compile_features(cli_test_fixture PUBLIC cxx_std_20)
-    target_include_directories(cli_test_fixture PUBLIC tests/support)
-  endif()
   if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     foreach(suite tail_arguments frontend_dispatch)
       add_executable(native_${suite}_test tests/native/${suite}_test.cc)
@@ -4666,12 +4667,10 @@ if(BUILD_TESTING)
   else()
     message(WARNING "Node unavailable: JS source oracle tests not registered")
   endif()
-  add_test(NAME isa_pin_test COMMAND ${CMAKE_COMMAND}
-    "-DABCD_TEST_RUBY=${Ruby_EXECUTABLE}"
-    -DABCD_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
-    -DABCD_TEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}
-    -DABCD_ISA_ROOT=${ABCD_ISA_ROOT}
-    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/isa_pin.cmake)
+  add_executable(isa_pin_test tests/integration/isa_pin_test.cc)
+  target_link_libraries(isa_pin_test PRIVATE cli_test_fixture)
+  add_test(NAME isa_pin_test COMMAND isa_pin_test "${CMAKE_COMMAND}"
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${ABCD_ISA_ROOT}" "${Ruby_EXECUTABLE}")
 
   add_executable(control_transfer_test tests/unit/abc/control_transfer_test.cc)
   target_link_libraries(control_transfer_test PRIVATE abcd_abc)
