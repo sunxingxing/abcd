@@ -726,13 +726,18 @@ string SignedView(unsigned width, const string& value) {
   }
 }
 
+unsigned LocalWidth(const native::StructuredFunction& function, std::uint32_t name) {
+  if (name > function.graph.size()) return 64;  // Helper output reference.
+  return function.layout.scalars.bindings[name - 1].DefinitionBits(
+      function.graph[name - 1].operation->bits);
+}
+
 // A joined value uses the widest contributing definition as its storage.
 // Each consumer still reads its own architectural view.
 string LocalRead(const native::StructuredFunction& function,
                  std::uint32_t definition, unsigned bits) {
   string value = "value" + to_string(definition);
-  const auto width = function.layout.scalars.bindings[definition - 1].DefinitionBits(
-      function.graph[definition - 1].operation->bits);
+  const auto width = LocalWidth(function, definition);
   const auto container = bits < 32 ? 32u : bits;
   if (width != container)
     value = (container == 32 ? "u32(" : "u64(") + value + ")";
@@ -1598,6 +1603,8 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
     }
   }
   const bool multi = outputs != 0;
+  auto references = multi && function ? function->layout.scalars.OutputsAt(site)
+                                      : std::span<const native::LocalArgument>{};
   for (; outputs; outputs &= outputs - 1) {
     const unsigned id = std::countr_zero(outputs);
     if (!parameters.empty()) {
@@ -1605,7 +1612,12 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
       arguments += ", ";
     }
     parameters += "u64& output" + to_string(id);
-    arguments += caller ? "output" + to_string(id) : Reg(id, 64);
+    if (!references.empty() && references.front().reg == id) {
+      arguments += "value" + to_string(references.front().definition);
+      references = references.subspan(1);
+    } else {
+      arguments += caller ? "output" + to_string(id) : Reg(id, 64);
+    }
   }
   const auto name = (multi ? "compute_" : "scalar_") + to_string(index);
   return {(scalar.result_bits == 32 ? "u32 " : "u64 ") + name + "(" +
@@ -1719,7 +1731,7 @@ native::Result Render(const native::StructuredFunction& function) {
     emit("  const auto " + SlotAddress(slot.offset) + " = " +
          Adjusted("s.sp", slot.offset) + ";\n");
   auto declare = [&](std::uint32_t name) {
-    const auto bits = plan.scalars.bindings[name - 1].DefinitionBits(graph[name - 1].operation->bits);
+    const auto bits = LocalWidth(function, name);
     emit(string(bits == 32 ? "  u32 " : "  u64 ") +
          "value" + to_string(name) + ";\n");
   };
@@ -1737,6 +1749,8 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto& binding = plan.scalars.bindings[i];
       if (binding.destination == i + 1 && !binding.initialize) declare(binding.destination);
     }
+    for (std::uint32_t i = 0; i < plan.scalars.output_names; ++i)
+      declare(static_cast<std::uint32_t>(graph.size()) + i + 1);
   }
   auto enter_scope = [&] {
     indent += 2;

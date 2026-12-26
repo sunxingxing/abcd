@@ -87,6 +87,11 @@ struct ScalarPlan {
   // Ordered by physical call site, then by argument register.
   std::vector<LocalArgument> call_arguments;
   std::span<const LocalArgument> ArgumentsAt(std::size_t site) const;
+  // Private reference outputs are mutable 64-bit slots. Distinct live
+  // Phi groups get dense names following the instruction-backed names.
+  std::vector<LocalArgument> call_outputs;
+  std::uint32_t output_names = 0;
+  std::span<const LocalArgument> OutputsAt(std::size_t site) const;
   std::vector<ScalarBinding> bindings;
   artifact::ScalarInterface interface_facts{};
   // A helper with extra writes cannot replace a call via interface_facts.
