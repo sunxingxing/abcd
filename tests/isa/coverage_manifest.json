@@ -14211,11 +14211,15 @@
     },
     {
       "test": "isa_phased_selections_source_test",
-      "producer": "tests/isa/phased_selections_test.py"
+      "producer": "tests/isa/phased_selections_test.cc"
     },
     {
       "test": "isa_promise_copy_source_test",
-      "producer": "tests/isa/promise_copy_test.py"
+      "producer": "tests/isa/promise_copy_test.cc"
+    },
+    {
+      "test": "isa_async_promise_copies_source_test",
+      "producer": "tests/isa/async_promise_copies_test.cc"
     },
     {
       "test": "isa_captured_static_classes_source_test",
