@@ -1448,7 +1448,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   auto assign = [&](unsigned id, string value) {
     if (op.GeneralData() && id == kRegisters.zero) return value + ";";
     if (plan.load_result && plan.scalars.read_transform_bits &&
-        (!binding || (!binding->local && !binding->initialize)))
+        (!binding || (!binding->local && !binding->initialize && !binding->destination)))
       return value + ";";  // Retain the access when only its effect is live.
     if (access.sign)
       value = Transfer(op.bits, {0, 0, access.bits}, true, std::move(value));
@@ -1873,8 +1873,8 @@ native::Result Render(const native::StructuredFunction& function) {
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
   const auto& layout = plan.points;
   const bool transformed_read = plan.load_result && plan.scalars.read_transform_bits;
-  const bool selected_read = transformed_read && !plan.local_selections.empty();
-  const bool linear_read = transformed_read && !selected_read;
+  const bool structured_read = transformed_read && !plan.points.empty();
+  const bool linear_read = transformed_read && !structured_read;
   const bool computed_store = plan.store_operand && plan.scalars.computed_store;
   if ((plan.load_result && !transformed_read) || (plan.store_operand && !computed_store)) {
     const auto& op = *graph.front().operation;
@@ -2015,8 +2015,8 @@ native::Result Render(const native::StructuredFunction& function) {
   FoldedExpression folded;
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
-  if (selected_read) {
-    // The structured body owns the selected Phi and any shared suffix.
+  if (structured_read) {
+    // A one-sided guard can update the loaded value in a mutable Phi.
     // Only the adapter commits the value consumed by the terminal RET.
     if (plan.scalars.bindings.empty() || !plan.scalars.bindings.back().left)
       return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
@@ -2056,7 +2056,8 @@ native::Result Render(const native::StructuredFunction& function) {
     }
   };
   // Typed memory helpers already receive these snapshots as parameters.
-  if (!computed_store && !selected_read) {
+  const bool memory_helper = computed_store || structured_read;
+  if (!memory_helper) {
     for (auto mask = plan.addresses.Registers(); mask; mask &= mask - 1) {
       const unsigned reg = std::countr_zero(mask);
       emit("  const u64 " + InputAddress(reg) + " = " + Reg(reg, 64) + ";\n");
@@ -2087,8 +2088,12 @@ native::Result Render(const native::StructuredFunction& function) {
     if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].selected) return;
     const auto bits = LocalWidth(function, name);
     string declaration = string(bits == 32 ? "  u32 " : "  u64 ") + "value" + to_string(name);
-    if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].entry_value)
-      declaration += " = " + Reg(graph[name - 1].operation->dst, 64);
+    if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].entry_value) {
+      const auto reg = graph[name - 1].operation->dst;
+      const auto entry = memory_helper ? MemoryOperand(plan.memory_parameters, reg, 64)
+                                       : Reg(reg, 64);
+      declaration += " = " + entry;
+    }
     emit(declaration + ";\n");
   };
   auto declaration = plan.local_declarations.begin();
@@ -2231,6 +2236,7 @@ native::Result Render(const native::StructuredFunction& function) {
       for (const auto& value : values) {
         if (!value.name || !plan.scalars.bindings[value.name - 1].write_state) continue;
         const auto reg = graph[value.name - 1].operation->dst;
+        if (structured_read && plan.load_result == reg) continue;
         emit("  " + Reg(reg, 64) + " = " + LocalName(function, value.name) + ";\n");
       }
       scope += 2;  // Preserve the numbering of later lexical declarations.
@@ -2799,7 +2805,8 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     emit("  " + statement + "\n");
-    if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].write_state) {
+    if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].write_state &&
+        !(structured_read && plan.load_result == o.dst)) {
       const auto destination = plan.scalars.bindings[i].destination;
       emit("  " + Reg(o.dst, 64) + " = value" + to_string(destination ? destination : i + 1) + ";\n");
     }

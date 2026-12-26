@@ -641,6 +641,7 @@ Fact ArithmeticFlags(const Operation& op, Fact left, Fact right, bool yes, bool 
 // Only a computation projection can publish a multi-register call interface.
 // State leaves still use sealed Phi identities, without bit-demand storage.
 enum class JoinMode { kBindings, kComputation, kStateLeaf, kStateRegions };
+enum class MemoryLeaf { kNone, kReader, kWriter };
 
 // Slice all requested reads together once local edges are sealed. A call
 // reads its target before killing the outgoing register file.
@@ -655,7 +656,7 @@ class RegisterValues {
                                        ScalarConvention convention, ScalarPlan& projection,
                                        JoinMode mode, std::span<const ScalarCall> ordinary,
                                        std::span<const AddressCall> memory_calls,
-                                       const ControlLayout* layout, bool bind_return);
+                                       const ControlLayout* layout, MemoryLeaf transfer);
 
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
@@ -1762,9 +1763,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     ScalarConvention convention, ScalarPlan& projection,
     JoinMode mode, std::span<const ScalarCall> ordinary,
     std::span<const AddressCall> memory_calls,
-    const ControlLayout* layout, bool bind_return) {
+    const ControlLayout* layout, MemoryLeaf transfer) {
   auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
-  const bool state_leaf = (computation || mode == JoinMode::kStateLeaf) &&
+  // A bypass edge can carry the original register through a conditional
+  // update. Preserve that entry identity separately from unknown state.
+  const bool state_leaf = (computation || mode == JoinMode::kStateLeaf ||
+                           transfer != MemoryLeaf::kNone) &&
                           tails.empty() && ordinary.empty();
   tracked_.core = candidates;
   Initialize();
@@ -1903,7 +1907,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // For a possible reader, the final return consumes a value, not
       // just the architectural file. Keep its Phi connected during sealing.
       // State publication remains mandatory until the address proof succeeds.
-      if (bind_return && i + 1 == plan.size() && op.PlainReturn())
+      if (transfer == MemoryLeaf::kReader && i + 1 == plan.size() && op.PlainReturn())
         plan[i].left = read(block, convention.result);
       // Faults can observe all reaching writes, including overwritten
       // load destinations. Publication does not itself clobber a register.
@@ -2636,9 +2640,14 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t tail_outputs = 0, common_outputs = UINT32_MAX;
   auto tail = tails.begin();
   bool replaces_result = false, identity_result = false;
-  bool reader = layout && flow.calls.empty() && convention.result < roles.size &&
-                flow.graph.front().operation && flow.graph.front().operation->op == Op::kLoad &&
-                flow.graph.back().operation && flow.graph.back().operation->PlainReturn();
+  auto transfer = MemoryLeaf::kNone;
+  if (layout && flow.calls.empty() && convention.result < roles.size &&
+      flow.graph.size() >= 3 && flow.graph.back().operation && flow.graph.back().operation->PlainReturn()) {
+    const auto& first = flow.graph.front().operation;
+    const auto& last = flow.graph[flow.graph.size() - 2].operation;
+    if (first && first->op == Op::kLoad) transfer = MemoryLeaf::kReader;
+    else if (last && last->op == Op::kStore) transfer = MemoryLeaf::kWriter;
+  }
   bool has_constant = false;
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
@@ -2672,7 +2681,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     }
     if (op.op == Op::kReturn) {
       if (!op.PlainReturn()) return {};
-      reader &= i + 1 == flow.graph.size();
+      if (i + 1 != flow.graph.size()) transfer = MemoryLeaf::kNone;
       common_outputs = 0;
       returns = true;
       continue;
@@ -2706,7 +2715,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     register_only &= inputs && !inputs->reads_state;
     if (!inputs) {
       const auto memory = cursor.At(i, op, roles);
-      reader &= i == 0 && memory.load && memory.plain;
+      const bool on_boundary = (i == 0 && memory.load && transfer == MemoryLeaf::kReader) ||
+          (i + 2 == flow.graph.size() && memory.data < roles.size && transfer == MemoryLeaf::kWriter);
+      if (!memory.plain || !on_boundary)
+        transfer = MemoryLeaf::kNone;
       consumed |= memory.Mask();
       if (memory.load) written |= std::uint32_t{1} << op.dst;
       pure = false;
@@ -2788,7 +2800,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   const auto mode = multi ? JoinMode::kComputation :
                     state_leaf ? JoinMode::kStateLeaf :
                     pure ? JoinMode::kBindings : JoinMode::kStateRegions;
-  if (reader) consumed |= std::uint32_t{1} << convention.result;
+  if (transfer == MemoryLeaf::kReader) consumed |= std::uint32_t{1} << convention.result;
   const auto candidates = multi ? written | tail_outputs |
                                       (std::uint32_t{1} << convention.result)
                                 : trace_tails ? written
@@ -2798,7 +2810,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                                    roles, std::nullopt)
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
-                                   memory_calls, layout, reader);
+                                   memory_calls, layout, transfer);
   // With only the primary result mutable, untouched outputs on bypass
   // paths must retain every entry bit, independent of callee input width.
   const auto preserved = tail_outputs & ~common_outputs;
@@ -2875,11 +2887,12 @@ bool ScalarBinding::CanChain(const Operation& op, const Operation& next,
   return (left || CanCommuteBinary(next.op)) && !NeedsGrouping(op.op, next.op, false);
 }
 
-void PlanSelectedTransfer(ControlLayout& layout, std::span<const Point> graph,
+void PlanSelectedTransfer(ControlLayout& layout, const Flow& flow,
                           const RegisterRoles& roles, ScalarConvention convention) {
+  const auto& graph = flow.graph;
   auto& plan = layout.scalars;
-  if (layout.local_selections.empty() || !layout.ranges.empty() || graph.size() < 3 ||
-      graph.size() != plan.bindings.size() || !roles.Valid() || roles.size > 32 ||
+  if (layout.points.size() != graph.size() || !layout.ranges.empty() || graph.size() < 3 ||
+      graph.size() != plan.bindings.size() || !roles.Valid() || roles.size > 32 || !flow.leaders ||
       !graph.back().operation || !graph.back().operation->PlainReturn())
     return;
   const bool reader = graph.front().operation && graph.front().operation->op == Op::kLoad;
@@ -2897,8 +2910,7 @@ void PlanSelectedTransfer(ControlLayout& layout, std::span<const Point> graph,
   if (reader) {
     const auto& load = plan.bindings.front();
     const auto& output = plan.bindings[name - 1];
-    if (!memory.load || !load.initialize || load.destination != 1 ||
-        (!output.selected && !output.initialize) || output.inline_next ||
+    if (!memory.load || !load.destination || output.inline_next ||
         !graph[name - 1].operation || graph[name - 1].operation->dst != result)
       return;
   } else {
@@ -2926,46 +2938,53 @@ void PlanSelectedTransfer(ControlLayout& layout, std::span<const Point> graph,
       }
     }
   };
+  // Forward edges make reverse instruction order a topological schedule.
+  // Store one fact per existing block, independent of whether the renderer
+  // selected a ternary, nested guards or an ordinary two-arm conditional.
+  std::array<std::byte, 512> local;
+  std::pmr::monotonic_buffer_resource memory_storage(local.data(), local.size());
+  std::pmr::vector<Demand> incoming(flow.leaders, &memory_storage);
   Demand demand{std::uint32_t{1} << result, 0, 0};
-  auto sequence = [&](std::size_t first, std::size_t end) {
-    for (auto i = end; i > first;) {
-      if (!graph[--i].operation) return false;
-      const auto& op = *graph[i].operation;
-      if (plan.Elided(i, op)) continue;
-      const auto inputs = LocalInputs(op, roles);
-      const auto& binding = plan.bindings[i];
-      if (!inputs || inputs->reads_state || binding.entry_value) return false;
-      const auto bit = std::uint32_t{1} << op.dst;
-      if (!(demand.live & bit) || ((address | demand.unbound) & bit)) return false;
+  std::uint32_t entry_values = 0;
+  const std::size_t first = reader ? 1 : 0;
+  for (auto i = sink + 1; i > first;) {
+    const auto& point = graph[--i];
+    const auto& step = layout.points[i];
+    if (!point.operation || step.label || step.loop != LoopKind::kNone) return;
+    const auto& instruction = *point.operation;
+    const auto& binding = plan.bindings[i];
+    if (i == sink) {
+      // The effect or return is the only root of this slice.
+    } else if (Branch(instruction.op)) {
+      if (point.target <= i || point.target > sink || instruction.register_target ||
+          instruction.AuthenticatesTarget())
+        return;
+      const auto block = graph[point.target].leader;
+      if (!block || block >= incoming.size()) return;
+      const auto& taken = incoming[block];
+      if (instruction.op == Op::kBranch) {
+        if (!instruction.PlainJump()) return;
+        demand = taken;
+      } else {
+        const auto inputs = PredicateInputs(instruction);
+        if (!inputs.count) return;
+        demand.live |= taken.live;
+        demand.wide |= taken.wide;
+        demand.unbound |= taken.unbound;
+        demand.Read(instruction, inputs, binding, roles.zero);
+      }
+    } else if (!plan.Elided(i, instruction)) {
+      const auto inputs = LocalInputs(instruction, roles);
+      if (!inputs || inputs->reads_state) return;
+      const auto bit = std::uint32_t{1} << instruction.dst;
+      if (!(demand.live & bit) || ((address | demand.unbound) & bit)) return;
+      if (binding.entry_value) entry_values |= bit;
       demand.live &= ~bit;
       demand.wide &= ~bit;
-      demand.Read(op, *inputs, binding, roles.zero);
+      demand.Read(instruction, *inputs, binding, roles.zero);
     }
-    return true;
-  };
-  auto end = sink;
-  for (auto it = layout.local_selections.rbegin(); it != layout.local_selections.rend(); ++it) {
-    const auto& choice = *it;
-    if (choice.join > end || (!choice.name && !choice.value_count) ||
-        !sequence(choice.join, end))
-      return;
-    const auto suffix = demand;
-    if (!sequence(choice.target, choice.join)) return;
-    const auto taken = demand;
-    demand = suffix;
-    if (!sequence(choice.last + 1, choice.target - 1)) return;
-    demand.live |= taken.live;
-    demand.wide |= taken.wide;
-    demand.unbound |= taken.unbound;
-    for (auto i = choice.guard; i <= choice.last; ++i) {
-      const auto& op = *graph[i].operation;
-      const auto inputs = PredicateInputs(op);
-      if (!inputs.count) return;
-      demand.Read(op, inputs, plan.bindings[i], roles.zero);
-    }
-    end = choice.guard;
+    if (point.leader) incoming[point.leader] = demand;
   }
-  if (!sequence(reader ? 1 : 0, end)) return;
   if (reader) {
     // The first transfer supplies this version on success. The address
     // (possibly using that same register) is captured before the transfer.
@@ -2974,16 +2993,20 @@ void PlanSelectedTransfer(ControlLayout& layout, std::span<const Point> graph,
     demand.live &= ~loaded;
     demand.wide &= ~loaded;
   }
-  if (demand.live != demand.unbound || (demand.live & ~convention.inputs) || demand.live > UINT8_MAX)
+  // A Phi with an entry edge needs the entire old register on the bypass
+  // path even if every instruction writing the other edge is narrow.
+  if (demand.live != (demand.unbound | entry_values) ||
+      (demand.live & ~convention.inputs) || demand.live > UINT8_MAX)
     return;
   if (reader) {
-    plan.read_transform_bits = static_cast<std::uint8_t>(graph[name - 1].operation->bits);
+    plan.read_transform_bits = plan.bindings[name - 1].entry_value
+                                   ? 64 : static_cast<std::uint8_t>(graph[name - 1].operation->bits);
     plan.publish_load = op.dst != result && plan.bindings.front().write_state;
   } else {
     plan.computed_store = true;
   }
   plan.memory_inputs = static_cast<std::uint8_t>(demand.live);
-  plan.wide_memory_inputs = static_cast<std::uint8_t>(demand.wide);
+  plan.wide_memory_inputs = static_cast<std::uint8_t>(demand.wide | entry_values);
 }
 
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,

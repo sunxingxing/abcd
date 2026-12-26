@@ -7713,6 +7713,87 @@ void TestMultiRegisterMemoryChains() {
   reject(MemoryCode({add2, sub4, store4, store4, ret}));
 }
 
+void TestOneSidedMemoryUpdates() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  constexpr auto load = 0xf9400060u;   // LDR X0,[X3]
+  constexpr auto store = 0xf9000062u;  // STR X2,[X3]
+  constexpr auto add0 = 0x0b010000u;   // ADD W0,W0,W1
+  constexpr auto add2 = 0x0b010042u;   // ADD W2,W2,W1
+  constexpr auto skip = 0xb4000040u;   // CBZ X0,+8
+  constexpr auto outer = 0xb4000060u;  // CBZ X0,+12
+  constexpr auto inner = 0x34000045u;  // CBZ W5,+8
+  constexpr auto ret = 0xd65f03c0u;
+  auto recover = [&](Bytes bytes) {
+    return std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+  };
+  auto check = [&](Bytes bytes, bool writer, bool nested) {
+    auto source = recover(bytes);
+    const auto& params = source.memory_parameters;
+    CHECK(params.base == 3 && !params.index_width);
+    CHECK(params.scalar_inputs == ((writer ? 7u : 2u) | (nested ? 1u << 5 : 0u)));
+    CHECK(params.wide_inputs == (writer ? 5u : 0u));
+    CHECK(!source.scalar.result_bits && !source.computation.result_bits && !source.extra_outputs);
+    const auto body = CompactMemoryText(source.text);
+    const auto guard = body.find("if(");
+    const auto add = body.find('+', guard);
+    CHECK(guard < add && add != std::string::npos && body.find('?') == std::string::npos);
+    CHECK(body.find("input1", guard) < body.find(';', add));
+    if (nested) CHECK(body.find("input5", guard) < add);
+    CHECK(body.find("s.x0") == std::string::npos);
+
+    // Both paths must reach the same 64-bit local. Only the update truncates.
+    const auto declaration = body.find("u64");
+    CHECK(declaration < guard);
+    const auto begin = declaration + 3;
+    const auto end = body.find_first_of(";=", begin);
+    CHECK(begin < end && end < guard);
+    const auto local = body.substr(begin, end - begin);
+    // Start after the predicate so "value == 0" is never an assignment.
+    const auto update = body.find(local + "=", body.find('{', guard));
+    CHECK(update < add && body.find("u32(" + local + ")", update) < add);
+    const auto close = body.find('}', add);
+    CHECK(close != std::string::npos);
+    if (writer) {
+      CHECK(source.store_bits == 64 && source.store_output == 2 && !source.store_input);
+      CHECK(!source.load_result && source.addresses.writes == 8);
+      CHECK(body.find(local + "=input2;") < guard && body.find("input0", guard) < add);
+      const auto effect = body.find("s.store_le<64>(");
+      CHECK(close < effect && effect != std::string::npos && effect == body.rfind("s.store_le<"));
+      const auto publish = body.find("s.x2=");
+      CHECK(add < publish && body.find(';', publish) < effect && publish == body.rfind("s.x2="));
+      CHECK(body.find("s.x2") == publish && body.find(local, effect) != std::string::npos);
+    } else {
+      CHECK(source.load_result == 0 && source.load_destination == 0 && source.load_bits == 64);
+      CHECK(!source.store_bits && source.addresses.reads == 8);
+      const auto read = body.find("s.load_le<64>(");
+      CHECK(read < guard && read == body.rfind("s.load_le<"));
+      CHECK(body.find(local + "=s.load_le<64>(") < guard && body.find(local, guard) < update);
+      CHECK(body.find("return" + local + ";", close) != std::string::npos);
+    }
+    arm64::DefineFunction(source, 1);
+    std::string signature = writer ? "voidwrite_1(RegisterState&s,constu64address3,constu64input0,"
+                                     "constu32input1,constu64input2"
+                                   : "u64read_1(RegisterState&s,constu64address3,constu32input1";
+    signature += nested ? ",constu32input5)" : ")";
+    CHECK(CompactMemoryText(source.text).find(signature) != std::string::npos);
+  };
+  check(MemoryCode({load, skip, add0, ret}), false, false);
+  check(MemoryCode({skip, add2, store, ret}), true, false);
+  // Both guards bypass the same assignment and share the return or store.
+  check(MemoryCode({load, outer, inner, add0, ret}), false, true);
+  check(MemoryCode({outer, inner, add2, store, ret}), true, true);
+
+  constexpr auto external = 0xb4000048u;  // CBZ X8,+8
+  CHECK(!recover(MemoryCode({load, external, add0, ret})).load_result);
+  CHECK(!recover(MemoryCode({external, add2, store, ret})).store_bits);
+  const auto reader = recover(MemoryCode({load, skip, add0, 0xf9400465u, ret}));  // LDR X5,[X3,#8]
+  const auto writer = recover(MemoryCode({skip, add2, store, 0xf9000462u, ret}));  // STR X2,[X3,#8]
+  CHECK(!reader.load_result && !writer.store_bits);
+  CHECK(reader.text.find("s.load_le<64>") < reader.text.rfind("s.load_le<64>"));
+  CHECK(writer.text.find("s.store_le<64>") < writer.text.rfind("s.store_le<64>"));
+}
+
 void TestCallIndex() {
   using namespace artifact;
   // str x30,[sp,#-16]!; bl next; ldr x30,[sp],#16; ret
@@ -9197,6 +9278,7 @@ int main(int argc, char** argv) {
   TestScalarReaderChains();
   TestScalarWriterChains();
   TestMultiRegisterMemoryChains();
+  TestOneSidedMemoryUpdates();
   TestCallIndex();
   TestCleanupOwnership();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};

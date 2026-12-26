@@ -1027,13 +1027,16 @@ struct MemoryChain {
   string body, parameters, forwarded, arguments;
   std::uint64_t x0, x1, x2;
   std::int64_t first_word = -2;
+  bool bypass = false;
 };
 
 void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const char* cli,
                         const char* compiler, const string& state) {
-  std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ first_word, " << test.first_word
-                           << "\n.equ address_case, 1\n"
-                              ".equ unsigned_index, 1\n.equ state_inputs, 1\n.equ entry_x2, 73\n"
+  const auto entry_x0 = writer && test.bypass ? test.x0 : 41ull;
+  const auto entry_x2 = writer && test.bypass ? 0x1ffffffffull : 73ull;
+  std::ofstream("guest.S") << ".equ entry_x0, " << entry_x0 << "\n.equ first_word, " << test.first_word
+                           << "\n.equ address_case, 1\n.equ unsigned_index, 1\n.equ state_inputs, 1\n"
+                           << ".equ entry_x2, " << entry_x2 << '\n'
                            << start << (tail ? Function("outer", "b worker") : "")
                            << Function(tail ? "worker" : "outer", test.body + "\nret");
   const auto entries = ExportGuest(cli);
@@ -1047,13 +1050,36 @@ void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const c
   const auto invoke = leaf.find((writer ? "" : "s.x0 = ") + helper + adapter);
   const auto access = leaf.find(writer ? "s.store_le<64>(" : "s.load_le<64>(");
   const auto publish = leaf.find("s.x2 = ");
-  Require(definition < access && access < invoke && invoke != string::npos &&
-          definition < publish && publish < invoke && publish == leaf.rfind("s.x2 = "), leaf);
-  if (writer) {
-    Require(publish < access && definition < leaf.find("s.x1 = ") && leaf.find("s.x1 = ") < access,
-            leaf);
+  Require(definition < access && access < invoke && invoke != string::npos, leaf);
+  if (test.bypass) {
+    const auto guard = leaf.find("if (", definition);
+    const auto close = leaf.find('}', guard);
+    Require(guard < close && close < invoke, leaf);
+    const string prefix = writer ? "s.x2 = " : "return ";
+    const auto use = leaf.find(prefix, guard);
+    Require(use < invoke, leaf);
+    const auto begin = use + prefix.size();
+    const auto local = leaf.substr(begin, leaf.find(';', begin) - begin);
+    const auto update = leaf.find(local + " = ", guard);
+    Require(!local.empty() && leaf.find("u64 " + local, definition) < guard &&
+            update < close && update < use && leaf.find("input1", update) < close, leaf);
+    if (writer) {
+      Require(leaf.find(local + " = input2;", definition) < guard &&
+              leaf.find("input0", guard) < update && publish == use && use < close && close < access &&
+              leaf.rfind("s.x2 = ") == publish && leaf.find("s.x1 = ") == string::npos &&
+              leaf.find("s.store_le<64>(address3, " + local + ",") == access, leaf);
+    } else {
+      Require(access < guard && leaf.find(local, guard) < update && close < use &&
+              publish == string::npos && leaf.find("s.x0 = ") == invoke, leaf);
+    }
   } else {
-    Require(access < publish && leaf.find("s.x0 = ") == invoke, leaf);
+    Require(definition < publish && publish < invoke && publish == leaf.rfind("s.x2 = "), leaf);
+    if (writer) {
+      Require(publish < access && definition < leaf.find("s.x1 = ") && leaf.find("s.x1 = ") < access,
+              leaf);
+    } else {
+      Require(access < publish && leaf.find("s.x0 = ") == invoke, leaf);
+    }
   }
   string wrapper;
   if (tail) {
@@ -1072,7 +1098,8 @@ void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const c
   host << state << '\n' << wrapper << '\n' << leaf << R"(
 int main() {
   RegisterState s;
-  s.sp = 96; s.x0 = 41; s.x1 = 0x100000001ull; s.x2 = 73; s.x3 = 112;
+  s.sp = 96; s.x0 = )" << entry_x0 << R"(ull; s.x1 = 0x100000001ull;
+  s.x2 = )" << entry_x2 << R"(ull; s.x3 = 112;
   s.x8 = ~1ull; s.x30 = 0x400004;
   s.write<64, false>(112, )" << test.first_word << R"(, false, true);
   s.write<64, false>(120, ~2ull, false, true);
@@ -1096,7 +1123,7 @@ int main() {
   }
   auto expected = initial.memory;
   if (writer)
-    for (unsigned i = 0; i < 8; ++i) expected[112 + i] = x1 >> (8 * i);
+    for (unsigned i = 0; i < 8; ++i) expected[112 + i] = )" << (test.bypass ? "x2" : "x1") << R"( >> (8 * i);
   function_0(s);
   if (s.memory != expected || !check(s, true)) return 3;
 )";
@@ -1105,7 +1132,12 @@ int main() {
 
 std::size_t CompareMemoryChains(bool writer, const char* cli, const char* compiler, const string& state) {
   const string selected = "ldr x2,[x3]\ncbz x2,1f\nadd w0,w2,w1\nb 2f\n1: sub x0,x2,x1\n2:";
+  const string read_bypass = "ldr x0,[x3]\ncbz x0,1f\nadd w0,w0,w1\n1:";
   const MemoryChain readers[] = {
+      {read_bypass, ", const u32 input1", ", input1", ", u32(s.x1)",
+       0, 0x100000001ull, 73, 0, true},
+      {read_bypass, ", const u32 input1", ", input1", ", u32(s.x1)",
+       1, 0x100000001ull, 73, 0x100000000ll, true},
       // The zero arm consumes all of X1. A nonzero high word must bypass it even when W2 is zero.
       {selected, ", const u64 input1", ", input1", ", s.x1",
        ~0x100000000ull, 0x100000001ull, 0, 0},
@@ -1120,7 +1152,14 @@ std::size_t CompareMemoryChains(bool writer, const char* cli, const char* compil
       {"ldr x0,[x3]\nadd w2,w0,w1\nsub x0,x2,x0", ", const u32 input1", ", input1", ", u32(s.x1)",
        0x100000001ull, 0x100000001ull, 0xffffffffull},
   };
+  const string write_bypass = "cbz x0,1f\nadd w2,w2,w1\n1: str x2,[x3]";
+  const string parameters = ", const u64 input0, const u32 input1, const u64 input2";
   const MemoryChain writers[] = {
+      // With X0 zero the high bits of X2 survive. Otherwise the W2 sum wraps to zero.
+      {write_bypass, parameters, ", input0, input1, input2", ", s.x0, u32(s.x1), s.x2",
+       0, 0x100000001ull, 0x1ffffffffull, -2, true},
+      {write_bypass, parameters, ", input0, input1, input2", ", s.x0, u32(s.x1), s.x2",
+       0x100000000ull, 0x100000001ull, 0, -2, true},
       {"add x2,x0,x1\nsub x1,x2,x0\nstr x1,[x3]", ", const u64 input0, const u64 input1",
        ", input0, input1", ", s.x0, s.x1", 41, 0x100000001ull, 0x10000002aull},
       // Change X1 as well as X2 so both publications are observable on the fault path.
