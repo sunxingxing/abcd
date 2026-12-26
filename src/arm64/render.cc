@@ -1208,7 +1208,7 @@ string AtomicBlockStatement(const Operation& op, artifact::ByteOrder order,
 string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
                        const native::ControlLayout& plan,
-                       const native::AddressUse* use) {
+                       const native::AddressUse* use, std::size_t site) {
   const auto& access = op.memory;
   if (access.Authenticated()) return AuthenticatedLoad(op, order);
   const auto input = use ? use->input : op.left;
@@ -1389,6 +1389,11 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       value = "u32(" + value + ")";
     if (!op.GeneralData()) return WriteVector(op.data_view, id, value);
     if (plan.load_result) return "return " + value + ";";
+    if (!plan.scalars.bindings.empty() && plan.scalars.bindings[site].write_state) {
+      const auto name = "value" + to_string(site + 1);
+      return (op.bits == 32 ? "const u32 " : "const u64 ") + name + " = " + value +
+             ";\n  " + Reg(id, 64) + " = " + name + ";";
+    }
     return Reg(id, 64) + " = " + value + ";";
   };
   string statement;
@@ -1757,7 +1762,7 @@ native::Result Render(const native::StructuredFunction& function) {
   if (plan.load_result || plan.store_operand) {
     const auto& op = *graph.front().operation;
     const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
-    Source source{"  " + MemoryStatement(op, order, 0, nullptr, plan, use) + "\n", count};
+    Source source{"  " + MemoryStatement(op, order, 0, nullptr, plan, use, 0) + "\n", count};
     source.load_result = plan.load_result;
     if (plan.store_operand) {
       source.store_bits = op.memory.bits;
@@ -2550,7 +2555,7 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto* use = !uses.empty() && uses.front().site == i
                             ? &uses.front()
                             : nullptr;
-      emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot, plan, use) +
+      emit("  " + MemoryStatement(o, order, point.Word(i) * 4, slot, plan, use, i) +
            "\n");
       continue;
     }
