@@ -267,10 +267,20 @@ struct Incoming {
   Id next;
 };
 struct Phi {
-  Id block;
-  unsigned reg;
+  struct Pending {
+    Id block;
+    unsigned reg;
+  };
   Id value;
+  // During local binding the seal cursor separates completed rows from
+  // pending lookups. Register propagation keeps pending active throughout.
+  union {
+    Pending pending;
+    ir::PhiRow row;
+  };
+  Phi(Id block, unsigned reg, Id id) : value(id), pending{block, reg} {}
 };
+static_assert(std::is_trivially_copyable_v<Phi>);
 struct Use {
   Id definition;
   Id consumer;
@@ -1350,18 +1360,19 @@ class RegisterValues {
     return {ScalarTransfer::Evaluate(op, left.bits, right.bits), Kind::kExact};
   }
 
-  template <class ReadIncoming, class RecordRow = std::nullptr_t>
-  void Seal(ReadIncoming read, RecordRow record_row = nullptr) {
+  template <bool RecordRows = false, class ReadIncoming>
+  void Seal(ReadIncoming read) {
     // Reading an untouched predecessor can append another phi, including
     // a loop header. Publish its ID before following any predecessor.
     for (std::size_t i = 0; i < phis_.size(); ++i) {
-      const auto phi = phis_[i];
+      const auto phi = phis_[i].pending;
+      const Id consumer = phis_[i].value;
       const auto first = uses_.size();
       const auto bind = [&](std::optional<Id> edge) {
         if (uses_.size() >= absent)
           throw std::length_error("register use overflow");
-        ir::PhiInput<Id, Id, Id> input{phi.value, edge,
-                                             static_cast<Id>(uses_.size())};
+        ir::PhiInput<Id, Id, Id> input{
+            consumer, edge, static_cast<Id>(uses_.size())};
         // Project the edge-specific operand only after predecessor writes
         // have been sealed. Parallel edges retain separate use ordinals.
         Id source = unknown;
@@ -1394,9 +1405,10 @@ class RegisterValues {
       if (phi.block == 0) bind(std::nullopt);
       for (auto e = first_[phi.block]; e != absent; e = incoming_[e].next)
         bind(e);
-      if constexpr (!std::is_same_v<RecordRow, std::nullptr_t>) {
-        if (const auto row = ir::PhiRow::At(first, uses_.size() - first, uses_.size()))
-          record_row(phi.value, *row);
+      if constexpr (RecordRows) {
+        // Reacquire by index after read() may have grown the queue.
+        const auto row = ir::PhiRow::At(first, uses_.size() - first, uses_.size());
+        std::construct_at(&phis_[i].row, row.value_or(ir::PhiRow{}));
       }
     }
   }
@@ -1511,8 +1523,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   });
   // The local-binding projection emits Phi uses only. Record rows while
   // sealing; the register-fact projection can interleave filter operands.
-  std::pmr::vector<std::pair<Id, ir::PhiRow>> rows(&memory_);
-  Seal(read, [&](Id phi, ir::PhiRow row) { rows.emplace_back(phi, row); });
+  Seal<true>(read);
   // Trace only value dependencies of observable roots. An unobserved cycle
   // cannot constrain local names.
   struct Value {
@@ -1539,9 +1550,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     else
       operands(binding);  // Control predicates and untracked destinations.
   }
-  for (const auto& [id, row] : rows) {
-    info[id].first = row.first;
-    info[id].count = row.count;
+  for (const auto& phi : phis_) {
+    if (!phi.row.count) continue;
+    info[phi.value].first = phi.row.first;
+    info[phi.value].count = phi.row.count;
   }
   graph::DisjointSets webs(count, &memory_);
   while (!work.empty()) {
