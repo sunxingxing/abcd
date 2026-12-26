@@ -14059,11 +14059,11 @@
     },
     {
       "test": "isa_for_of_scopes_source_test",
-      "producer": "tests/isa/for_of_scopes_test.py"
+      "producer": "tests/isa/for_of_scopes_test.cc"
     },
     {
       "test": "isa_inherited_modules_source_test",
-      "producer": "tests/isa/inherited_modules_test.py"
+      "producer": "tests/isa/inherited_modules_test.cc"
     },
     {
       "test": "isa_control_shapes_source_test",
@@ -14095,15 +14095,15 @@
     },
     {
       "test": "isa_object_methods_source_test",
-      "producer": "tests/isa/object_methods_test.py"
+      "producer": "tests/isa/object_methods_test.cc"
     },
     {
       "test": "isa_instance_fields_source_test",
-      "producer": "tests/isa/instance_fields_test.py"
+      "producer": "tests/isa/instance_fields_test.cc"
     },
     {
       "test": "isa_const_assignment_source_test",
-      "producer": "tests/isa/const_assignment_test.py"
+      "producer": "tests/isa/const_assignment_test.cc"
     },
     {
       "test": "isa_loop_corridors_source_test",
@@ -14119,7 +14119,7 @@
     },
     {
       "test": "isa_phased_classes_source_test",
-      "producer": "tests/isa/phased_classes_test.py"
+      "producer": "tests/isa/phased_classes_test.cc"
     },
     {
       "test": "isa_phased_member_calls_source_test",
