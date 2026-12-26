@@ -174,6 +174,8 @@ struct AddressCall {
   std::uint32_t retained = 0;
   bool observed = false;
   std::uint8_t index_input = 0, index_width = 0;
+  std::uint8_t load_bits = 64;
+  bool signed_index = false;
 };
 struct ScalarCall {
   std::size_t site;

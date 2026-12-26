@@ -120,6 +120,8 @@ struct Source {
   // base or index slot is one parameter with the widest required input.
   std::optional<unsigned> store_input{};
   unsigned store_bits = 0;
+  // Register width after load extension, independent of memory width.
+  unsigned load_bits = 0;
 };
 using Result = std::variant<Source, Failure>;
 struct Description {

@@ -3422,6 +3422,74 @@ void TestScalarRunsAcrossEffects() {
   }
 }
 
+void TestAddressCallResult() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {2};
+  flow.graph.resize(5);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kAdd, 64, 1, 5, 6);
+  p[1].operation.emplace(Op::kSub, 64, 7, 1, 2);
+  p[2].operation.emplace(Op::kCall, 64).value = 64;
+  p[3].operation.emplace(Op::kAdd, 64, 2, 0, 1);
+  p[4].operation.emplace(Op::kReturn, 64);
+
+  constexpr unsigned x3 = 1u << 3;
+  std::vector<native::AddressCall> reads{{2, {x3, 0, 0}, 0}};
+  reads[0].retained = x3;
+  reads[0].observed = true;
+  auto analyze = [&] {
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar, {}, reads);
+  };
+  auto check = [&](unsigned bits) {
+    const auto plan = analyze();
+    CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits && !plan.extra_outputs);
+    const auto& b = plan.bindings;
+    CHECK(b.size() == p.size());
+    // X1 has a local before the call, but only the returned X0 can cross it.
+    CHECK(b[0].destination == 1 && b[0].write_state && b[1].left == 1);
+    CHECK(b[2].destination == 3 && b[2].write_state && !b[2].dead);
+    CHECK(b[2].call_result_bits == bits && b[3].left == 3 && !b[3].right);
+  };
+  check(64);
+  reads[0].load_bits = 32;
+  check(32);
+  p[3].operation.emplace(Op::kStore, 64, 0, 5).memory.bits = 64;
+  check(32);
+  p.resize(6);
+  flow.leaders = 3;
+  p[3].operation.emplace(Op::kZero, 64, 0, 0);
+  p[3].target = 5;
+  p[4].leader = 1;
+  p[5].leader = 2;
+  p[5].operation.emplace(Op::kReturn, 64);
+  check(32);
+
+  auto unbound = [&] {
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    if (b.empty()) return;
+    CHECK(b.size() == p.size() && !b[2].dead && !b[2].destination);
+    CHECK(!b[2].write_state && !b[3].left);
+  };
+  auto& call = *p[2].operation;
+  call.register_target = true;
+  call.left = 6;
+  unbound();
+  call.register_target = false;
+  call.left = 0;
+  call.relocated_call = true;
+  unbound();
+  call.relocated_call = false;
+  reads.push_back(reads.front());
+  unbound();
+  reads.resize(1);
+  reads[0].load_result.reset();
+  unbound();
+  reads.clear();
+  unbound();
+}
+
 void TestObservableScalarCallResult() {
   native::Flow flow;
   flow.leaders = 1;
@@ -6910,6 +6978,45 @@ void TestCallIndex() {
     CHECK(caller.text.find("value2 = scalar_1(u32(s.x0), u32(s.x1));\n  s.x0 = value2;") !=
           std::string::npos);
     CHECK(caller.text.find("s.x2 = u64(value2) + s.x1;") != std::string::npos);
+
+    // The index extension and the architectural destination independently
+    // determine the reader signature. LDRSB W0 still returns a 32-bit value.
+    constexpr std::uint8_t word[] = {0x60, 0x58, 0x64, 0xb8, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t signed_byte[] = {0x60, 0xc8, 0xe4, 0x38, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t wide[] = {0x60, 0xd8, 0x64, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    auto check_reader = [&](Bytes code, std::string result, std::string index_type) {
+      const Function functions[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, consume, {}},
+          {VirtualAddress{24}, Evidence::kDefinedFunction, {}, code, {}}};
+      const auto signature = result + " read_1(RegisterState&, u64, " + index_type + ");";
+      const auto definition = result + " read_1(RegisterState& s, const u64 address3, const " +
+                              index_type + " index4)";
+      const auto invocation = "read_1(s, s.x3, " + index_type + "(s.x4));";
+      for (bool warm : {false, true}) {
+        const native::CallIndex readers(functions, native::AddressModel::kFixed, target, solve);
+        auto leaf = [&] {
+          auto source = std::get<Source>(readers.Recover(1));
+          CHECK(source.load_result == 0 && source.indexed_accesses.size() == 1);
+          const auto& term = source.indexed_accesses.front().index;
+          CHECK(term.input == 4 && term.width == 32 && term.sign == (index_type == "std::int32_t"));
+          arm64::DefineFunction(source, 1);
+          CHECK(source.text.find(definition) != std::string::npos);
+          CHECK(source.text.find("s.x0 = " + invocation) != std::string::npos);
+        };
+        if (warm) leaf();
+        const auto body = std::get<Source>(readers.Recover(0)).text;
+        CHECK(body.find(signature) != std::string::npos);
+        CHECK(body.find("const " + result + " value2 = " + invocation + "\n  s.x0 = value2;") !=
+              std::string::npos);
+        const auto operand = result == "u32" ? "u64(value2)" : "value2";
+        CHECK(body.find(std::string("s.x2 = ") + operand + " + s.x1;") != std::string::npos);
+        leaf();
+        CHECK(std::get<Source>(readers.Recover(0)).text == body);
+      }
+    };
+    check_reader(word, "u32", "u32");
+    check_reader(signed_byte, "u32", "std::int32_t");
+    check_reader(wide, "u64", "std::int32_t");
   }
   for (bool warm : {false, true}) {
     Function chain[] = {
@@ -7692,6 +7799,7 @@ int main(int argc, char** argv) {
   TestScalarStoreBindings();
   TestJoinedScalarLoads();
   TestScalarRunsAcrossEffects();
+  TestAddressCallResult();
   TestObservableScalarCallResult();
   TestScalarCallArguments();
   TestJoinedBindings();

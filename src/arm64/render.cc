@@ -1660,7 +1660,8 @@ struct ScalarSyntax {
   string declaration, expression;
 };
 ScalarSyntax MemoryFunction(std::size_t id, unsigned base, unsigned index, unsigned width,
-                            bool definition, const Source* writer = nullptr) {
+                            bool definition, const Source* writer = nullptr,
+                            unsigned load_bits = 64, bool signed_index = false) {
   const auto name = (writer ? "write_" : "read_") + to_string(id);
   string parameters = definition ? "RegisterState& s, const u64 " + InputAddress(base)
                                  : "RegisterState&, u64";
@@ -1670,9 +1671,10 @@ ScalarSyntax MemoryFunction(std::size_t id, unsigned base, unsigned index, unsig
     // W-index extension still happens in AddressExpression. A simultaneous
     // X-store needs the original high bits of the very same incoming value.
     if (shared_index && writer->store_bits > width) width = writer->store_bits;
-    const string type = width == 32 ? "u32" : "u64";
+    const bool signed_word = !writer && width == 32 && signed_index;
+    const string type = signed_word ? "std::int32_t" : width == 32 ? "u32" : "u64";
     parameters += definition ? ", const " + type + " " + InputIndex(index) : ", " + type;
-    arguments += ", " + Reg(index, width);
+    arguments += ", " + (signed_word ? type + "(" + Reg(index, 64) + ")" : Reg(index, width));
   }
   if (writer && writer->store_input && writer->store_input != base && !shared_index) {
     const unsigned slot = *writer->store_input;
@@ -1683,7 +1685,8 @@ ScalarSyntax MemoryFunction(std::size_t id, unsigned base, unsigned index, unsig
     const auto value = Reg(slot, 64);
     arguments += ", " + (bits == 64 ? value : type + "(" + value + ")");
   }
-  return {(writer ? "void " : "u64 ") + name + "(" + parameters + ")", name + "(" + arguments + ")"};
+  const auto result_type = writer ? "void " : load_bits == 32 ? "u32 " : "u64 ";
+  return {result_type + name + "(" + parameters + ")", name + "(" + arguments + ")"};
 }
 
 ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
@@ -1759,7 +1762,7 @@ void DefineFunction(Source& source, std::size_t index) {
     const auto term = source.indexed_accesses.empty() ? artifact::AddressIndex{}
                                                       : source.indexed_accesses.front().index;
     const auto syntax = MemoryFunction(index, base, term.input, term.width, true,
-                                       source.store_bits ? &source : nullptr);
+                                       source.store_bits ? &source : nullptr, source.load_bits, term.sign);
     const auto commit = source.load_result ? Reg(*source.load_result, 64) + " = " : "";
     source.text = syntax.declaration + " {\n" + source.text + "}\n" + adapter + "  " +
                   commit + syntax.expression + ";\n}\n";
@@ -1787,6 +1790,7 @@ native::Result Render(const native::StructuredFunction& function) {
     const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
     Source source{"  " + MemoryStatement(op, order, 0, nullptr, function, use, 0) + "\n", count};
     source.load_result = plan.load_result;
+    if (plan.load_result) source.load_bits = op.bits;
     if (plan.store_operand) {
       source.store_bits = op.memory.bits;
       if (op.dst != kRegisters.zero) source.store_input = op.dst;
@@ -2178,11 +2182,29 @@ native::Result Render(const native::StructuredFunction& function) {
                                           : "  s.require_direct_call(") +
              ProgramAddress(o, point.Word(i) * 4) + ", s.function_address(" +
              to_string(point.target) + "));\n");
+      auto emit_local_call = [&](const ScalarSyntax& syntax, unsigned result) {
+        if (o.op != Op::kCall || plan.scalars.bindings.empty()) return false;
+        const auto& binding = plan.scalars.bindings[i];
+        if (!binding.destination || !binding.call_result_bits) return false;
+        // The link changes before a possible fault. Publish the result
+        // only on the normal path, keeping it in scope for later reads.
+        emit("  " + syntax.declaration + ";\n");
+        emit("  s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+        const string type = binding.initialize
+                                ? (binding.call_result_bits == 32 ? "const u32 " : "const u64 ")
+                                : "";
+        const auto value = "value" + to_string(binding.destination);
+        emit("  " + type + value + " = " + syntax.expression + ";\n");
+        if (binding.write_state) emit("  " + Reg(result, 64) + " = " + value + ";\n");
+        return true;
+      };
       if (!plan.address_calls.empty() && o.PlainDirectCall()) {
         const auto read = std::ranges::lower_bound(plan.address_calls, i, {}, &native::AddressCall::site);
         if (read != plan.address_calls.end() && read->site == i && read->load_result) {
           const auto syntax = MemoryFunction(point.target, std::countr_zero(read->inputs.reads),
-                                           read->index_input, read->index_width, false);
+                                           read->index_input, read->index_width, false, nullptr,
+                                           read->load_bits, read->signed_index);
+          if (emit_local_call(syntax, *read->load_result)) continue;
           emit("  {\n    " + syntax.declaration + ";\n");
           if (o.op == Op::kCall)
             emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
@@ -2199,23 +2221,7 @@ native::Result Render(const native::StructuredFunction& function) {
         const auto syntax = ScalarFunction(
             call->scalar, point.target, forwarding ? &plan.scalars : nullptr,
             call->extra_outputs, &function, i);
-        if (!plan.scalars.bindings.empty()) {
-          const auto& binding = plan.scalars.bindings[i];
-          if (binding.destination && binding.call_result_bits) {
-            // Keep the initializer in scope for subsequent reads. Publish
-            // a visible result only after the helper returns successfully.
-            emit("  " + syntax.declaration + ";\n");
-            emit("  s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
-            const string type = binding.initialize
-                                    ? (binding.call_result_bits == 32 ? "const u32 " : "const u64 ")
-                                    : "";
-            const auto value = "value" + to_string(binding.destination);
-            emit("  " + type + value + " = " + syntax.expression + ";\n");
-            if (binding.write_state)
-              emit("  " + Reg(call->scalar.result_register, 64) + " = " + value + ";\n");
-            continue;
-          }
-        }
+        if (emit_local_call(syntax, call->scalar.result_register)) continue;
         emit("  {\n    " + syntax.declaration + ";\n");
         if (o.op == Op::kCall)
           emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
