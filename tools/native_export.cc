@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <fstream>
 #include <iostream>
 #include <nlohmann/json.hpp>
@@ -17,6 +18,19 @@ namespace {
 using Json = nlohmann::json;
 std::string Dump(const Json& value) {
   return value.dump(-1, ' ', false, Json::error_handler_t::replace);
+}
+// Only the register layout is shared. Purity and effects belong to the
+// enclosing contract, not to the integer widths.
+Json DescribeIntegerInterface(const artifact::ScalarInterface& signature) {
+  auto inputs = Json::array();
+  for (auto mask = signature.inputs; mask; mask &= mask - 1) {
+    const unsigned id = std::countr_zero(mask);
+    const auto bit = std::uint32_t{1} << id;
+    inputs.push_back({{"register", id}, {"bits", signature.wide_inputs & bit ? 64 : 32}});
+  }
+  return {{"inputs", std::move(inputs)},
+          {"result_register", signature.result_register},
+          {"result_bits", signature.result_bits}};
 }
 Json DescribeModule(const artifact::ModuleInfo& module) {
   Json symbols = Json::array();
@@ -192,18 +206,19 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["source"] = path;
             row["instructions"] = source->instructions;
             const auto& scalar = source->scalar;
-            if (scalar.result_bits) {
-              auto inputs = Json::array();
-              for (unsigned id = 0; id < 32; ++id) {
-                const auto bit = std::uint32_t{1} << id;
-                if (scalar.inputs & bit)
-                  inputs.push_back({{"register", id},
-                                    {"bits", scalar.wide_inputs & bit ? 64 : 32}});
+            if (scalar.result_bits)
+              row["scalar_projection"] = DescribeIntegerInterface(scalar);
+            if (source->stateful.result_bits) {
+              auto evidence = DescribeIntegerInterface(source->stateful);
+              for (auto& input : evidence["inputs"]) {
+                const unsigned slot = input.at("register").get<unsigned>();
+                input["aliases_state_slot"] = (source->stateful_references & (1u << slot)) != 0;
               }
-              row["scalar_projection"] = {
-                  {"inputs", std::move(inputs)},
-                  {"result_register", scalar.result_register},
-                  {"result_bits", scalar.result_bits}};
+              evidence["requires_register_state"] = true;
+              evidence["preserves_effects"] = true;
+              evidence["result_on_normal_return"] = true;
+              evidence["adapter_commits_result"] = source->adapter_commits_result;
+              row["stateful_interface"] = std::move(evidence);
             }
             // Keep scalar_projection's ABI storage contract separate from
             // the by-value parameters of the generated computation helper.

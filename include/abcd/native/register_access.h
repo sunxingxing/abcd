@@ -11,6 +11,7 @@ namespace abcd::native {
 struct ScalarReads {
   std::uint32_t registers = 0;
   bool flags = false;
+  std::uint32_t wide = 0;
 };
 std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
                                                const RegisterRoles& roles);

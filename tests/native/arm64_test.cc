@@ -8322,7 +8322,9 @@ void TestCallIndex() {
     CHECK(local.text.find("const u64 stack_16_value3 = s.load_le<64>(stack_16_address,") !=
           std::string::npos);
     CHECK(local.text.find("s.x2 = stack_16_value3;") != std::string::npos);
-    CHECK(local.text.find("s.x0 = stack_16_value3 * stack_16_value3;") != std::string::npos);
+    CHECK(local.stateful.inputs == 2 && local.adapter_commits_result);
+    CHECK(local.text.find("result = stack_16_value3 * stack_16_value3;") != std::string::npos);
+    CHECK(local.text.find("s.sp = s.sp + 16ull;\n  return result;") != std::string::npos);
 
     // Save X1 and X4 in adjacent slots. CBZ X3 selects which one feeds X2.
     constexpr std::uint8_t stack_phi[] = {
@@ -8334,7 +8336,8 @@ void TestCallIndex() {
     CHECK(merged.frame_slots.size() == 2);
     CHECK(merged.text.find("value5 = s.load_le<64>(stack_16_address,") != std::string::npos);
     CHECK(merged.text.find("value5 = s.load_le<64>(stack_8_address,") != std::string::npos);
-    CHECK(merged.text.find("s.x0 = value5 * value5;") != std::string::npos);
+    CHECK(merged.stateful.inputs == 0x1a && merged.adapter_commits_result);
+    CHECK(merged.text.find("result = value5 * value5;") != std::string::npos);
     CHECK(merged.text.find("stack_16_value") == std::string::npos);
     CHECK(merged.text.find("stack_8_value") == std::string::npos);
     // LDR X2,[X3]; STR X2,[X4]; RET. Commit X2 before the faulting store.
@@ -8853,9 +8856,11 @@ void TestCallIndex() {
         {VirtualAddress{24}, Evidence::kDefinedFunction, {}, sum, {}}};
     const native::CallIndex index(pair, native::AddressModel::kFixed, target, solve);
     const auto caller = std::get<Source>(index.Recover(0));
-    CHECK(caller.text.find("value2 = scalar_1(u32(s.x0), u32(s.x1));\n  s.x0 = value2;") !=
+    CHECK(caller.stateful.inputs == 3 && caller.stateful.wide_inputs == 2);
+    CHECK(!caller.adapter_commits_result);
+    CHECK(caller.text.find("value2 = scalar_1(input0, u32(input1));\n  s.x0 = value2;") !=
           std::string::npos);
-    CHECK(caller.text.find("s.x2 = u64(value2) + s.x1;") != std::string::npos);
+    CHECK(caller.text.find("s.x2 = u64(value2) + input1;") != std::string::npos);
 
     // The index extension and the architectural destination independently
     // determine the reader signature. LDRSB W0 still returns a 32-bit value.
@@ -8908,7 +8913,8 @@ void TestCallIndex() {
     auto reader = std::async(std::launch::async, caller);
     const auto cold = caller();
     CHECK(!cold.scalar.result_bits);
-    CHECK(cold.text.find("s.x0 = scalar_1(u32(s.x0), u32(s.x1));") !=
+    CHECK(cold.stateful.inputs == 3 && !cold.stateful.wide_inputs);
+    CHECK(cold.text.find("s.x0 = scalar_1(input0, input1);") !=
           std::string::npos);
     CHECK(cold.text == reader.get().text && cold.text == caller().text);
     const auto forward = std::get<Source>(index.Recover(1));
@@ -8932,7 +8938,8 @@ void TestCallIndex() {
     auto reader = std::async(std::launch::async, caller);
     const auto first = caller();
     CHECK(first.text == reader.get().text && first.text == caller().text);
-    CHECK(first.text.find("scalar_1(u32(s.x1), u32(s.x2))") != std::string::npos);
+    CHECK(first.stateful.inputs == 6 && !first.stateful.wide_inputs);
+    CHECK(first.text.find("scalar_1(input1, input2)") != std::string::npos);
     const auto wrapper = std::get<Source>(index.Recover(1));
     CHECK(wrapper.scalar.inputs == 6 && !wrapper.scalar.wide_inputs);
     CHECK(wrapper.scalar.result_bits == 32);
@@ -9007,8 +9014,8 @@ void TestCallIndex() {
         auto reader = std::async(std::launch::async, caller);
         const auto first = caller();
         CHECK(first.text == reader.get().text && first.text == caller().text);
-        CHECK(first.text.find(wide ? "scalar_1(s.x2)" : "scalar_1(u32(s.x2))") !=
-              std::string::npos);
+        CHECK(first.stateful.inputs == 4 && first.stateful.wide_inputs == (wide ? 4u : 0u));
+        CHECK(first.text.find("scalar_1(input2)") != std::string::npos);
         check_leaf();
       }
     }
@@ -9040,6 +9047,9 @@ void TestCallIndex() {
       const auto first = caller();
       CHECK(first == reader.get() && first == caller());
       CHECK(first.find(invocation) != std::string::npos);
+      const auto caller_signature = recover(0).stateful;
+      CHECK(caller_signature.inputs == (1u << input));
+      CHECK(caller_signature.wide_inputs == (width > 32 ? 1u << input : 0u));
       signature(recover(2), leaf_input, leaf_width);
       signature(recover(1), input, width);
     }
@@ -9053,16 +9063,14 @@ void TestCallIndex() {
     for (unsigned width : {32u, 33u}) {
       const auto distance = static_cast<std::uint8_t>(0x40 | (width - bits));
       const std::uint8_t shifted[] = {0x40, 0xfc, distance, 0xd3, 3, 0, 0, 0x14};
-      masked_chain(shifted, leaf, 1, 0, bits, 2, width,
-                   width == 32 ? "s.x0 = compute_1(u32(s.x2), s.x1);"
-                               : "s.x0 = compute_1(s.x2, s.x1);");
+      masked_chain(shifted, leaf, 1, 0, bits, 2, width, "s.x0 = compute_1(input2, s.x1);");
     }
   }
 
   // AND X0,X7,#255; ADD X17,X0,#1; RET. Forward the highest packed slot.
   constexpr std::uint8_t low_byte[] = {
       0xe0, 0x1c, 0x40, 0x92, 0x11, 4, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
-  masked_chain(tail, low_byte, 17, 7, 8, 7, 8, "s.x0 = compute_1(std::uint8_t(u32(s.x7)), s.x17);");
+  masked_chain(tail, low_byte, 17, 7, 8, 7, 8, "s.x0 = compute_1(std::uint8_t(input7), s.x17);");
 
   // Sparse input, high output bits and reverse definition order.
   // ADD X17,X7,#1; ADD W9,W17,#2; ADD X0,X17,X9; RET.
@@ -9081,20 +9089,18 @@ void TestCallIndex() {
     CHECK(wrapper.extra_outputs == leaf.extra_outputs);
     CHECK(wrapper.text.find("return compute_2(input7, output9, output17);") != std::string::npos);
     const auto caller = std::get<Source>(index.Recover(0));
-    CHECK(caller.text.find("s.x0 = compute_1(s.x7, s.x9, s.x17);") != std::string::npos);
+    CHECK(caller.stateful.wide_inputs == 128);
+    CHECK(caller.text.find("s.x0 = compute_1(input7, s.x9, s.x17);") != std::string::npos);
   }
   // Increment W1 or X1, then add the updated register to W0 or X0.
   // X1 is both a by-value input and the storage for a separate output.
   struct ComputationCase {
     std::uint8_t increment, add;
     unsigned bits, wide;
-    const char* arguments;
   };
   constexpr ComputationCase computations[] = {
-      {0x11, 0x0b, 32, 0, "u32(s.x0), u32(s.x1), s.x1"},
-      {0x11, 0x8b, 64, 1, "s.x0, u32(s.x1), s.x1"},
-      {0x91, 0x0b, 32, 2, "u32(s.x0), s.x1, s.x1"},
-      {0x91, 0x8b, 64, 3, "s.x0, s.x1, s.x1"}};
+      {0x11, 0x0b, 32, 0}, {0x11, 0x8b, 64, 1},
+      {0x91, 0x0b, 32, 2}, {0x91, 0x8b, 64, 3}};
   for (const auto& test : computations) {
     const std::uint8_t update[] = {0x21, 4, 0, test.increment, 0, 0, 1, test.add,
                                    0xc0, 3, 0x5f, 0xd6};
@@ -9120,6 +9126,9 @@ void TestCallIndex() {
         auto caller = [&] {
           auto source = std::get<Source>(index.Recover(0));
           state_only(source);
+          CHECK(source.stateful.inputs == (bare ? 3u : 6u));
+          CHECK(source.stateful.wide_inputs ==
+                (bare ? test.wide : (test.wide & 2) | ((test.wide & 1) << 2)));
           return source.text;
         };
         auto reader = std::async(std::launch::async, caller);
@@ -9127,12 +9136,11 @@ void TestCallIndex() {
         CHECK(first == reader.get() && first == caller());
         exported(std::get<Source>(index.Recover(2)));
         const auto wrapper = std::get<Source>(index.Recover(1));
-        const auto args = std::string(test.arguments) + ");";
         if (bare) {
           exported(wrapper);
           CHECK(wrapper.text.find("return compute_2(input0, input1, output1);") !=
                 std::string::npos);
-          CHECK(first.find("s.x0 = compute_1(" + args) != std::string::npos);
+          CHECK(first.find("s.x0 = compute_1(input0, input1, s.x1);") != std::string::npos);
         } else {
           // The prepared X0 replaces input0. Demand on the worker's first
           // argument determines how much of input2 reaches the helper.
@@ -9147,9 +9155,7 @@ void TestCallIndex() {
               wide0 ? "return compute_2(result, input1, output1);"
                     : "return compute_2(u32(result), input1, output1);");
           CHECK(invoke != std::string::npos && wrapper.text.find("input2") < invoke);
-          const auto prepared_args = std::string(wide1 ? "s.x1" : "u32(s.x1)") +
-                                     (wide0 ? ", s.x2" : ", u32(s.x2)") + ", s.x1);";
-          CHECK(first.find("s.x0 = compute_1(" + prepared_args) != std::string::npos);
+          CHECK(first.find("s.x0 = compute_1(input1, input2, s.x1);") != std::string::npos);
           CHECK(first.find("function_1(s);") == std::string::npos);
         }
       }

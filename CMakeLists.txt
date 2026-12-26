@@ -45,7 +45,8 @@ include(cmake/IsaDependency.cmake)
 add_library(abcd_native
   src/artifact/factory.cc src/elf/image.cc src/abi/aapcs64.cc
   src/arm64/decode.cc src/arm64/memory_decode.cc src/arm64/floating_decode.cc
-  src/arm64/vector_decode.cc src/arm64/render.cc src/native/recover.cc src/native/register_values.cc src/native/control_layout.cc src/native/frame_slots.cc src/native/call_index.cc)
+  src/arm64/vector_decode.cc src/arm64/render.cc src/native/recover.cc src/native/register_values.cc
+  src/native/control_layout.cc src/native/frame_slots.cc src/native/call_index.cc src/native/stateful_interface.cc)
 target_compile_features(abcd_native PUBLIC cxx_std_20)
 target_include_directories(abcd_native PUBLIC include)
 
@@ -621,7 +622,7 @@ if(ABCD_BUILD_TOOLS)
     add_dependencies(abc_structure wsl_es2abc)
   endif()
   if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
-    foreach(suite tail_arguments frontend_dispatch system_registers)
+    foreach(suite tail_arguments frontend_dispatch system_registers sve_length)
       add_executable(native_${suite}_test tests/native/${suite}_test.cc)
       target_link_libraries(native_${suite}_test PRIVATE cli_test_fixture abcd_json)
       add_dependencies(native_${suite}_test abc_structure)
@@ -633,17 +634,28 @@ if(ABCD_BUILD_TOOLS)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)
     add_test(NAME native_system_registers_test COMMAND native_system_registers_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+    add_test(NAME native_sve_length_test COMMAND native_sve_length_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} "${CMAKE_CURRENT_SOURCE_DIR}/include")
     set_tests_properties(native_tail_arguments_test native_frontend_dispatch_test native_system_registers_test
+      native_sve_length_test
       PROPERTIES SKIP_RETURN_CODE 77)
+    add_library(native_execution_fixture STATIC
+      tests/native/quality/guest.cc tests/native/quality/host.cc)
+    target_link_libraries(native_execution_fixture PUBLIC abcd_native cli_test_fixture abcd_json)
+    add_executable(native_stateful_interface_test tests/native/stateful_interface_test.cc)
+    target_link_libraries(native_stateful_interface_test PRIVATE native_execution_fixture)
+    add_test(NAME native_stateful_interface_test COMMAND native_stateful_interface_test
+      "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc")
     add_executable(native_quality_test
       tests/native/quality/quality_test.cc tests/native/quality/examples.cc
-      tests/native/quality/assess.cc tests/native/quality/guest.cc tests/native/quality/host.cc)
-    target_link_libraries(native_quality_test PRIVATE abcd_native cli_test_fixture abcd_json)
+      tests/native/quality/assess.cc)
+    target_link_libraries(native_quality_test PRIVATE native_execution_fixture)
     add_test(NAME native_quality_test COMMAND native_quality_test
       "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}/include"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc"
       "${CMAKE_CURRENT_BINARY_DIR}/native-quality-$<CONFIG>.json")
-    set_tests_properties(native_quality_test PROPERTIES SKIP_RETURN_CODE 77)
+    set_tests_properties(native_quality_test native_stateful_interface_test PROPERTIES SKIP_RETURN_CODE 77)
   endif()
   include(cmake/ReleasePgo.cmake)
   # Packaged binaries report the revision of the configured source checkout.
@@ -5653,9 +5665,6 @@ if(BUILD_TESTING)
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/arm64_coverage_test.py)
       add_test(NAME native_arm64_versions_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/version_profiles.py $<TARGET_FILE:native_arm64_test>)
-      add_test(NAME native_sve_length_test COMMAND ${Python3_EXECUTABLE}
-        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_length.py
-        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
       add_test(NAME native_sve_predicate_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
@@ -5672,7 +5681,7 @@ if(BUILD_TESTING)
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate_memory.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
       set_tests_properties(native_arm64_versions_test
-        native_sve_length_test native_sve_predicate_test native_sve_predicate_reads_test
+        native_sve_predicate_test native_sve_predicate_reads_test
         native_sve_predicate_logic_test native_sve_predicate_permute_test
         native_sve_predicate_memory_test PROPERTIES SKIP_RETURN_CODE 77)
       add_test(NAME native_elf_cli_test COMMAND ${Python3_EXECUTABLE}

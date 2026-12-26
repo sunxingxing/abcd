@@ -697,17 +697,24 @@ void CompareObservableCall(bool word, bool prepare, const char* cli, const char*
   string code = source;
   std::erase_if(code, [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; });
   const string name = prepare ? "value3" : "value2";
-  string arguments = word ? "u32(s.x0)" : "s.x0";
+  const auto& signature = entries.at(0).at("stateful_interface");
+  Require(!entries.at(0).contains("scalar_projection") &&
+          signature.at("requires_register_state") && signature.at("preserves_effects") &&
+          signature.at("result_on_normal_return") && !signature.at("adapter_commits_result") &&
+          signature.at("inputs").at(0).at("bits") == (word ? 32 : 64) &&
+          signature.at("inputs").at(1).at("bits") == 64 &&
+          signature.at("result_bits") == (word ? 32 : 64), signature.dump());
+  string arguments = "input0";
   if (prepare) {
     // Even a W1 consumer must leave the full computed X1 visible on return.
-    const auto argument = code.find("constu64value2=s.x1-2ull;s.x1=value2;");
+    const auto argument = code.find("constu64value2=input1-2ull;s.x1=value2;");
     Require(argument < code.find("s.x30=") && code.find("s.x1=") == code.rfind("s.x1="), source);
     arguments += word ? ",u32(value2)" : ",value2";
   }
   const string call = (word ? "constu32" : "constu64") + name + "=scalar_1(" + arguments + ");";
   const auto result = code.find(call + "s.x0=" + name + ";");
   const string operand = word ? "u64(" + name + ")" : name;
-  const auto use = code.find("s.x2=" + operand + (prepare ? "+1ull;" : "+s.x1;"));
+  const auto use = code.find("s.x2=" + operand + (prepare ? "+1ull;" : "+input1;"));
   Require(code.find("s.x30=") < result && result < use && use < code.rfind("s.x30=") &&
           code.rfind("s.x30=") != string::npos && code.find("s.x0=") == code.rfind("s.x0="), source);
 
@@ -727,10 +734,10 @@ int main() {
 }
 
 void CheckLinearLoad(const string& source, bool byte) {
-  const auto before = source.find("const u64 value1 = s.x0 + s.x1;\n  s.x2 = value1;");
+  const auto before = source.find("const u64 value1 = input0 + input1;\n  s.x2 = value1;");
   // The fault must see X0, but a successful load into X2 leaves its
   // pre-load SSA definition available to the following addition.
-  const auto first_use = source.find("const u64 value2 = value1 ^ s.x1;\n  s.x0 = value2;");
+  const auto first_use = source.find("const u64 value2 = value1 ^ input1;\n  s.x0 = value2;");
   const auto definition = source.find(byte ? "const u32 value3 = " : "const u64 value3 = s.load_le<64>(");
   const auto load = source.find(byte ? "s.load_le<8>(" : "s.load_le<64>(");
   Require(before < first_use && first_use < definition && definition < load &&
@@ -739,7 +746,7 @@ void CheckLinearLoad(const string& source, bool byte) {
   Require(publish != string::npos && publish == source.find(';', definition), source);
   const string operand = byte ? "u64(value3)" : "value3";
   const auto after = source.find("const u64 value4 = " + operand + " + value2;\n  s.x1 = value4;");
-  const auto last_use = source.find("s.x0 = value4 ^ " + operand + ";");
+  const auto last_use = source.find("result = value4 ^ " + operand + ";");
   Require(publish < after && after < last_use && last_use != string::npos, source);
   Require(source.rfind("value1") < load && source.find("value4") > load, source);
 }
@@ -767,7 +774,7 @@ void CheckJoinedLoads(const string& source) {
             assignment < load && code.find(';', assignment) == end, source);
     if (publish > join) join = publish;
   }
-  const auto saved = code.find("constu64value2=value1^s.x1;s.x0=value2;");
+  const auto saved = code.find("constu64value2=value1^input1;s.x0=value2;");
   Require(saved < code.find("s.load_le<"), source);
   const auto sum = code.find("=" + shared + "+value2;", join);
   const auto result = code.find("^" + shared + ";", join);
@@ -800,7 +807,10 @@ void CompareStackReload(bool byte, const char* cli, const char* compiler, const 
               string::npos, source);
   const auto publish = code.find(";s.x2=" + name + ";", load);
   const string operand = byte ? "u64(" + name + ")" : name;
-  const auto use = code.find("s.x0=" + operand + "+s.x1;");
+  const auto use = code.find("result=" + operand + "+input1;");
+  Require(entries.at(0).at("stateful_interface").at("adapter_commits_result") &&
+          code.find("returnresult;") < code.find("s.x0=effect_0(") &&
+          code.find("s.x0=effect_0(") != string::npos, source);
   Require(publish == code.find(';', load) && publish < use && use != string::npos, source);
 
   std::ofstream host("host.cc");
@@ -1570,19 +1580,19 @@ void CheckMemoryBindings(const char* cli) {
     }
     return text;
   };
-  check(0, {"const u32 value1", "value2 = u64(value1) ^ s.x1;", "s.x0 = value2;",
-            "s.store_le<64>(address3, value2,", "s.x0 = value2 - 3ull + s.x1;"});
+  check(0, {"const u32 value1", "value2 = u64(value1) ^ input1;", "s.x0 = value2;",
+            "s.store_le<64>(address3, value2,", "result = value2 - 3ull + input1;"});
   for (unsigned index : {1u, 2u}) {
     const auto selection = index == 1
-        ? "const u64 value4 = (s.x2 == 0) ? s.x0 - 1ull : u32(s.x0) + 1u;"
-        : "const u64 value4 = (s.x2 != 0) ? s.x0 - 1ull : u32(s.x0) + 1u;";
-    const auto text = check(index, {selection, "value5 = value4 ^ s.x1;", "s.x0 = value5;",
-                                    "s.store_le<64>(address3, value5,", "s.x0 = value5 + 3ull - s.x1;"});
+        ? "const u64 value4 = (input2 == 0) ? input0 - 1ull : u32(input0) + 1u;"
+        : "const u64 value4 = (input2 != 0) ? input0 - 1ull : u32(input0) + 1u;";
+    const auto text = check(index, {selection, "value5 = value4 ^ input1;", "s.x0 = value5;",
+                                    "s.store_le<64>(address3, value5,", "result = value5 + 3ull - input1;"});
     Require(text.find("value4 = ") == text.rfind("value4 = ") &&
             text.find("s.x0 = value4;") == string::npos, text);
   }
-  check(3, {"value1 = s.x0 + 7ull;", "s.x0 = value1;", "s.store_le", "s.x0 = value1 - 1ull + s.x1;"});
-  check(4, {"value3 = s.load_le", "s.x0 = value3;", "s.x0 = value3 - 1ull + s.x1;"});
+  check(3, {"value1 = input0 + 7ull;", "s.x0 = value1;", "s.store_le", "result = value1 - 1ull + input1;"});
+  check(4, {"value3 = s.load_le", "s.x0 = value3;", "result = value3 - 1ull + input1;"});
   check(5, {"value1 = value1 - 1ull;", "while (value1 != 0);", "s.store_le"});
   check(6, {"value1 = value1 - 1ull;", "s.x2 = value1;", "s.store_le<64>(address3, value1,",
             "while (value1 != 0);", "s.x2 = 7ull;"});

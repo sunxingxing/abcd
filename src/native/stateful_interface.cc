@@ -1,0 +1,214 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "abcd/native/recover.h"
+
+#include "abcd/native/register_access.h"
+#include "condition_values.h"
+
+namespace abcd::native {
+namespace {
+// At a join both observations can hold. A register can then be read from
+// state, but it cannot unconditionally be replaced by an entry parameter.
+struct Versions {
+  std::uint32_t incoming = UINT32_MAX, written = 0;
+  std::uint32_t clobbered = 0;
+  unsigned result_bits = 0;
+  bool local_flags = false;
+  bool operator==(const Versions&) const = default;
+};
+
+JoinResult JoinVersions(Versions& prior, const Versions& next) {
+  const auto old = prior;
+  prior.incoming |= next.incoming;
+  prior.written |= next.written;
+  prior.clobbered |= next.clobbered;
+  prior.result_bits = std::max(prior.result_bits, next.result_bits);
+  prior.local_flags &= next.local_flags;
+  return {prior != old};
+}
+
+constexpr std::uint32_t Bit(unsigned reg) {
+  return reg < 32 ? std::uint32_t{1} << reg : 0;
+}
+
+// The adapter may commit the result only if success leaves no further
+// observer of the pending value. The suffix must have no side entrance.
+std::optional<std::size_t> DeferredResult(const Flow& flow, const ControlLayout& layout,
+                                          unsigned result) {
+  auto end = flow.graph.size();
+  if (!end || !flow.graph.back().operation ||
+      !flow.graph.back().operation->PlainReturn()) return {};
+  for (auto site = end - 1; site;) {
+    if (flow.graph[site].leader) return {};
+    const auto& point = flow.graph[--site];
+    if (!point.operation) return {};
+    const auto& op = *point.operation;
+    if (op.op == Op::kNop || op.op == Op::kAdjustStack) continue;
+    if (op.dst != result || !op.HasFixedDataResult() || op.memory.pair ||
+        op.op == Op::kCall || op.flags || op.AdjustsStack() || op.DerivesFrameAddress())
+      return {};
+    if (!layout.scalars.bindings.empty()) {
+      const auto& binding = layout.scalars.bindings[site];
+      if (binding.local || binding.initialize || binding.destination || binding.dead ||
+          binding.write_state || binding.inline_next || binding.selected) return {};
+    }
+    return site;
+  }
+  return {};
+}
+}  // namespace
+
+StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout,
+                                   const RegisterRoles& roles, ScalarConvention convention,
+                                   std::span<const StatefulCall> stateful_calls) {
+  if (!roles.Valid() || roles.size > 32 || convention.result >= roles.size ||
+      convention.result == roles.zero || flow.graph.empty() || flow.has_register_jumps ||
+      flow.has_authenticated_calls ||
+      flow.calls.size() != layout.scalar_calls.size() + stateful_calls.size())
+    return {};
+  StatefulPlan plan;
+  auto& signature = plan.signature;
+  signature.result_register = convention.result;
+  const auto result = Bit(convention.result);
+  const auto arguments = convention.inputs & ~Bit(roles.zero);
+  const auto saved = (UINT32_MAX >> (31 - roles.last_preserved)) &
+                     (UINT32_MAX << roles.first_preserved);
+  bool effect = false, earlier_return = false, forwards_entry = false;
+  std::uint32_t entry_initializers = 0;
+  auto transfer = [&](std::size_t site, const Operation& op, Versions& state) -> std::string_view {
+    if (!layout.scalars.bindings.empty() && layout.scalars.bindings[site].entry_value)
+      entry_initializers |= Bit(op.dst);
+    if (layout.scalars.Elided(site, op)) return {};
+    if (op.PlainReturn()) {
+      earlier_return |= site + 1 != flow.graph.size();
+      forwards_entry |= (state.incoming & result) != 0;
+      signature.result_bits = std::max(signature.result_bits, state.result_bits);
+      return {};
+    }
+    if (op.TransformsLink() || op.register_target || op.relocated_call) return "indirect_control";
+    std::uint32_t uses = 0, wide = 0, writes = 0, clobbers = 0;
+    unsigned width = op.bits;
+    auto read = [&](unsigned reg, unsigned bits) {
+      if (reg == roles.zero) return;
+      uses |= Bit(reg);
+      if (bits > 32) wide |= Bit(reg);
+    };
+    if (op.op == Op::kCall) {
+      if (!op.PlainDirectCall()) return "indirect_call";
+      const auto call = std::ranges::lower_bound(layout.scalar_calls, site, {}, &ScalarCall::site);
+      if (call != layout.scalar_calls.end() && call->site == site) {
+        if (call->scalar.result_register != convention.result || !call->scalar.result_bits)
+          return "opaque_call";
+        uses = call->scalar.inputs;
+        wide = call->scalar.wide_inputs;
+        width = call->scalar.result_bits;
+        writes = result | call->extra_outputs | Bit(roles.link);
+      } else {
+        const auto body = std::ranges::lower_bound(stateful_calls, site, {}, &StatefulCall::site);
+        // The original call consumes the actual state. Only prepared arguments
+        // have no hidden demand on this function's entry interface.
+        if (body == stateful_calls.end() || body->site != site ||
+            body->result_register != convention.result || (state.incoming & body->inputs))
+          return "unproven_arguments";
+        uses = body->inputs;
+        width = body->result_bits;
+        writes = result | Bit(roles.link);
+        clobbers = ~(saved | writes | Bit(roles.zero));
+      }
+      state.local_flags = false;
+      effect = true;
+    } else if (op.op == Op::kLoad || op.op == Op::kStore) {
+      const auto& memory = op.memory;
+      if (!op.GeneralData() || memory.Authenticated() || memory.exclusive ||
+          memory.order != MemoryOrder::kPlain || memory.unprivileged_request ||
+          memory.register_post_index || memory.discard_result ||
+          (memory.mode != AddressMode::kOffset && memory.mode != AddressMode::kRegisterOffset &&
+           !(memory.stack && memory.Writeback()))) return "opaque_memory";
+      if (!memory.stack) read(op.left, 64);
+      if (memory.Indexed()) read(op.right, op.right_extension.width ? op.right_extension.width : 64);
+      if (op.op == Op::kStore) {
+        read(op.dst, op.bits);
+        if (memory.pair) read(memory.second, op.bits);
+      } else {
+        writes = Bit(op.dst);
+        if (memory.pair) writes |= Bit(memory.second);
+      }
+      effect = true;
+    } else if (op.AdjustsStack() || op.DerivesFrameAddress()) {
+      if (op.StackRegisterOffset() || op.flags || op.bits != 64 ||
+          (op.op != Op::kAdjustStack && !op.DerivesFrameAddress())) return "opaque_stack";
+      if (op.DerivesFrameAddress()) writes = Bit(op.dst);
+    } else if (Branch(op.op)) {
+      if (op.op == Op::kConditional) {
+        if (!state.local_flags) return "incoming_flags";
+      } else if (op.op != Op::kBranch) {
+        if (op.left_view != RegisterView::kGeneral) return "non_integer_predicate";
+        read(op.left, op.bits);
+        if (op.op == Op::kCompareBranch && !op.immediate) read(op.right, op.bits);
+      }
+    } else {
+      // Use the register solver's operand contract, including old
+      // destinations, extensions and implicit condition-code dependencies.
+      if (op.op == Op::kReadFlags || op.op == Op::kWriteFlags ||
+          detail::UpdatesFlags(op.op) ||
+          op.op == Op::kCompareAdd || op.op == Op::kCompareSub ||
+          op.op == Op::kAddCarry || op.op == Op::kSubCarry)
+        return "implicit_status";
+      const auto inputs = DescribeScalarReads(op, roles);
+      if (!inputs || (inputs->flags && !state.local_flags)) return "opaque_operand";
+      uses = inputs->registers;
+      wide = inputs->wide;
+      if (op.flags) state.local_flags = effect = true;
+      writes = Bit(op.dst);
+    }
+
+    if (uses & state.clobbered) return "unproven_call_output";
+    const auto incoming = uses & state.incoming;
+    if (incoming & ~(arguments | saved | Bit(roles.link))) return "unclassified_entry";
+    const auto selected = incoming & arguments;
+    // A loop-carried value or a bypass of a conditional write cannot
+    // be captured by value. Keep an alias of the actual register slot.
+    plan.references |= selected & state.written;
+    if (selected) {
+      if (plan.entry_reads.empty()) plan.entry_reads.resize(flow.graph.size());
+      plan.entry_reads[site] = selected;
+      signature.inputs |= selected;
+      signature.wide_inputs |= selected & wide;
+    }
+    writes &= ~Bit(roles.zero);
+    state.clobbered = (state.clobbered | clobbers) & ~writes;
+    state.incoming &= ~(writes | clobbers);
+    state.written |= writes;
+    if (writes & result) state.result_bits = width;
+    return {};
+  };
+  if (flow.leaders == 1 && !flow.graph.front().leader) {
+    Versions state;
+    for (std::size_t i = 0; i < flow.graph.size(); ++i) {
+      const auto& op = flow.graph[i].operation;
+      if (!op || Branch(op->op) || (op->PlainReturn() && i + 1 != flow.graph.size()) ||
+          !transfer(i, *op, state).empty()) return {};
+    }
+  } else if (detail::Propagate(flow, Versions{}, JoinVersions, transfer,
+                                artifact::Stage::kCallingConvention)) {
+    return {};
+  }
+  if (!effect || !signature.inputs || (signature.result_bits != 32 && signature.result_bits != 64) ||
+      ((layout.addresses.Registers() | layout.index_inputs) & ~signature.inputs))
+    return {};
+  signature.wide_inputs |= layout.addresses.Registers() | (signature.inputs & entry_initializers);
+  // A path that returns the unmodified register does not on its own
+  // establish an argument or a result. Require a full-width read that
+  // also sees a produced value, and a real definition on another path.
+  if (forwards_entry) {
+    if (!(plan.references & result)) return {};
+    signature.result_bits = 64;
+  }
+  if ((plan.references & ~signature.wide_inputs) ||
+      (plan.references & (layout.addresses.Registers() | layout.index_inputs | entry_initializers)))
+    return {};
+  if (!earlier_return) plan.deferred_result = DeferredResult(flow, layout, convention.result);
+  return plan;
+}
+}  // namespace abcd::native

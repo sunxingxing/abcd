@@ -70,6 +70,16 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            std::span<const ScalarCall> tails = {},
                            std::span<const AddressCall> memory_calls = {},
                            const ControlLayout* layout = nullptr);
+// A normal return through the original state adapter. Does not authorize
+// scalar substitution or imply preservation of any caller-saved register.
+struct StatefulCall {
+  std::size_t site;
+  std::uint32_t inputs;
+  unsigned result_register, result_bits;
+};
+StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout,
+                                   const RegisterRoles& roles, ScalarConvention convention,
+                                   std::span<const StatefulCall> stateful_calls);
 struct CallDomain {
   std::uint64_t start;
   bool fixed;
@@ -174,6 +184,7 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
 struct CallEffects {
   bool entry_region = false;
   std::vector<ScalarCall> scalar_calls;
+  std::vector<StatefulCall> stateful_calls;
   std::vector<AddressCall> address_calls;
   bool private_writes = true;
   bool has_return_path = false;
@@ -502,6 +513,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       }
     }
   }
+  if (!effects.entry_region && !effects.cleanup && !layout.load_result && !layout.store_operand &&
+      !layout.scalars.BodyInterface().result_bits) {
+    if (effects.stateful_calls.size() > 1)
+      std::ranges::sort(effects.stateful_calls, {}, &StatefulCall::site);
+    layout.stateful = PlanStatefulInterface(flow, layout, target.roles, Policy::scalar,
+                                           effects.stateful_calls);
+  }
   std::size_t instructions = flow.instructions;
   if (effects.cleanup) {
     for (auto& [offset, path] : effects.cleanup->paths) {
@@ -519,6 +537,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {
     source->frame_slots = std::move(layout.frame.slots);
+    source->stateful = layout.stateful.signature;
+    source->stateful_references = layout.stateful.references;
+    source->adapter_commits_result = layout.stateful.deferred_result.has_value();
     source->addresses = layout.addresses;
     source->memory_parameters = layout.memory_parameters;
     if (layout.load_result || layout.store_operand) {
@@ -738,6 +759,8 @@ class CallIndex {
     // has one base and no writes. Its optional index is already encoded
     // in inputs, freeing two masks for arithmetic operands and widths.
     static constexpr unsigned address_shape = 1, offset_store_shape = 2, reader_shape = 3;
+    // Private summaries only. Store encodings have a separate status tag.
+    static constexpr unsigned stateful_shape = 6;
     // Computed stores dedicate the high five bits of shape to the committed
     // register and those of state to the base slot and transfer width.
     static constexpr unsigned store_shape_mask = 7, computed_offset = 4, computed_index = 5;
@@ -850,6 +873,16 @@ class CallIndex {
         }
         return result;
       }
+      const auto& body = source.stateful;
+      if ((status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt) &&
+          !addresses.Registers() && body.inputs && body.inputs <= UINT16_MAX &&
+          body.result_register < 32 && (body.result_bits == 32 || body.result_bits == 64)) {
+        Published result(status);
+        result.shape = stateful_shape;
+        result.inputs = static_cast<std::uint16_t>(body.inputs);
+        result.payload = body.result_register | (body.result_bits == 64 ? wide_result : 0);
+        return result;
+      }
       const auto outputs = source.extra_outputs;
       const auto& scalar = outputs ? source.computation : source.scalar;
       if (status != Summary::kPrivateNoAbrupt ||
@@ -880,6 +913,12 @@ class CallIndex {
     }
 
     void Attach(detail::CallEffects& effects, std::size_t site) const {
+      if (shape == stateful_shape &&
+          (Status() == Summary::kPrivate || Status() == Summary::kPrivateNoAbrupt)) {
+        effects.stateful_calls.push_back({site, inputs, payload & 31u,
+                                          payload & wide_result ? 64u : 32u});
+        return;
+      }
       const auto store_shape = shape & store_shape_mask;
       if (Status() == Summary::kSingleStore &&
           (store_shape == computed_offset || store_shape == computed_index)) {

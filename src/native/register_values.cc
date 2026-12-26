@@ -3504,6 +3504,11 @@ std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
       return {};
     } else if (reg != roles.zero) {
       reads.registers |= std::uint32_t{1} << reg;
+      const auto bits = i == 1 ? op.RightRegisterBits() : op.bits;
+      const auto extension = i == 0 ? op.left_extension.width
+                           : i == 1 ? op.right_extension.width : 0;
+      if (bits == 64 && (!extension || extension > 32))
+        reads.wide |= std::uint32_t{1} << reg;
     }
   }
   return reads;

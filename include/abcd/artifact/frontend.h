@@ -146,6 +146,11 @@ struct Source {
   // function still needs the original state for observable writes, memory,
   // flags and calls. Never use this as a pure scalar or memory summary.
   ScalarInterface stateful{};
+  // A helper parameter bound by reference to the corresponding physical
+  // slot, not a pointer argument of the original function.
+  std::uint32_t stateful_references = 0;
+  // Only a terminal, unobservable write can move to the state adapter.
+  bool adapter_commits_result = false;
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.

@@ -47,6 +47,16 @@ struct Signature {
   void Input(unsigned slot, unsigned bits) {
     if (slot < parameters.size()) parameters[slot] = std::max(parameters[slot], bits);
   }
+
+  void Registers(string_view interface_kind, const abcd::artifact::ScalarInterface& facts) {
+    kind = interface_kind;
+    result = facts.result_register;
+    result_bits = facts.result_bits;
+    for (auto mask = facts.inputs; mask; mask &= mask - 1) {
+      const unsigned slot = std::countr_zero(mask);
+      Input(slot, facts.ParameterBits(slot));
+    }
+  }
 };
 
 // Mirror the helper boundary, including shared physical operands. Reference
@@ -69,17 +79,13 @@ Signature Interface(const Source& source) {
       signature.result = *source.load_result;
       signature.result_bits = source.load_bits;
     }
+  } else if (source.stateful.inputs || source.stateful.result_bits) {
+    // Entry arguments can be explicit even when no normal return is proven.
+    signature.Registers("stateful", source.stateful);
   } else {
     const auto& scalar = source.extra_outputs ? source.computation : source.scalar;
-    if (scalar.result_bits) {
-      signature.kind = source.extra_outputs ? "computation" : "scalar";
-      signature.result = scalar.result_register;
-      signature.result_bits = scalar.result_bits;
-      for (auto mask = scalar.inputs; mask; mask &= mask - 1) {
-        const unsigned slot = std::countr_zero(mask);
-        signature.Input(slot, scalar.ParameterBits(slot));
-      }
-    }
+    if (scalar.result_bits)
+      signature.Registers(source.extra_outputs ? "computation" : "scalar", scalar);
   }
   return signature;
 }
@@ -110,18 +116,29 @@ void AssessSignature(Json& report, const Example& example, const Source& source,
     inputs.push_back({{"slot", slot}, {"expected_bits", wanted}, {"abi_bits", width},
                       {"expected_type", expected ? ExpectedType(example.inputs[slot]) : "absent"},
                       {"parameter_bits", parameter}, {"expected_address", pointer},
+                      {"aliases_state_slot", bool(source.stateful_references & bit)},
                       {"direct_address", bool(source.addresses.Registers() & bit)},
                       {"forwarded_address", bool(source.forwarded_addresses.Registers() & bit)},
                       {"read", bool(addresses.reads & bit)}, {"write", bool(addresses.writes & bit)},
                       {"indexed", bool(addresses.indexed & bit)}});
   }
-  const bool result = signature.result_bits == Bits(example.result) && signature.result == 0;
+  const bool result_slot = signature.result_bits != 0 && signature.result == 0;
+  const bool result = result_slot && signature.result_bits == Bits(example.result);
   exact &= result && example.inputs.size() <= signature.parameters.size();
   auto& metrics = report["metrics"];
-  metrics["abi_signature"] = Score{exact, 1}.Report();
-  metrics["input_slots"] = slots.Report();
-  metrics["input_widths"] = widths.Report();
-  metrics["result_width"] = Score{result, 1}.Report();
+  // Count interface incidence across all assessments. Only stateful bodies
+  // contribute to the denominators of the corresponding coverage metrics.
+  const bool stateful = signature.kind == "stateful";
+  metrics["stateful_interfaces"] = Score{stateful, 1}.Report();
+  auto record = [&](const string& name, Score score) {
+    metrics[name] = score.Report();
+    metrics["stateful_" + name] = (stateful ? score : Score{}).Report();
+  };
+  record("abi_signature", {exact, 1});
+  record("input_slots", slots);
+  record("input_widths", widths);
+  record("result_slot", {result_slot, 1});
+  record("result_width", {result, 1});
   metrics["address_inputs"] = address_uses.Report();
   report["interface"] = signature.kind;
   report["inputs"] = std::move(inputs);
@@ -223,9 +240,10 @@ void AssessAccesses(Json& report, const Example& example, const Source& source,
 // The backend emits one function body, followed by an adapter only for
 // projected interfaces. Count declarations inside braces, never parameters.
 struct LexicalCounts {
-  std::size_t jumps = 0, registers = 0, declarations = 0;
+  std::size_t jumps = 0, registers = 0, aliases = 0, declarations = 0;
   Json Report() const {
-    return {{"goto", jumps}, {"state_registers", registers}, {"local_declarations", declarations}};
+    return {{"goto", jumps}, {"state_registers", registers}, {"state_aliases", aliases},
+            {"local_declarations", declarations}};
   }
 };
 
@@ -281,6 +299,9 @@ Json Lexical(string_view text, bool helper) {
       if (older == "s" && previous == "." && token.starts_with('x') && token.size() > 1 &&
           token.find_first_not_of("0123456789", 1) == token.npos)
         ++counts.registers;
+      if (token.starts_with("inout") && token.size() > 5 &&
+          token.find_first_not_of("0123456789", 5) == token.npos)
+        ++counts.aliases;
       const bool type = older == "u32" || older == "u64" || older == "auto" || older == "bool" ||
                         older == "int32_t" || older == "int64_t" || older == "uint32_t" ||
                         older == "uint64_t" || older == "uint8_t" || older == "uint16_t";
@@ -313,7 +334,7 @@ void CheckScoring() {
   const Example input{"probe", "struct_array", "", {Type::kPointer, Type::kU32},
                       Type::kU64, 0, {{0, 64, 8, 16}}};
   Source result{};
-  result.text = "u64 body() { /* goto s.x0 */ const auto v = s.x1; return v; }"
+  result.text = "u64 body(u64& inout2) { /* goto s.x0 inout1 */ const auto v = s.x1; return v + inout2; }"
                 "void wrapper() { s.x0 = body(); }";
   result.addresses = {1, 0, 1};
   result.load_result = 0;
@@ -328,6 +349,7 @@ void CheckScoring() {
   const auto counts = Assess(input, result).at("lexical");
   Require(matched("abi_signature") && matched("field_accesses") && matched("indexed_accesses") &&
           counts.at("body").at("goto") == 0 && counts.at("body").at("state_registers") == 1 &&
+          counts.at("body").at("state_aliases") == 1 && counts.at("wrapper").at("state_aliases") == 0 &&
           counts.at("wrapper").at("state_registers") == 1, "incorrect quality scoring");
   result.memory_parameters.index_width = 64;
   result.address_fields.front().bits = 32;
@@ -338,5 +360,89 @@ void CheckScoring() {
   term.sign = false;
   term.coefficient = 0ull - 16;
   Require(!matched("indexed_accesses"), "negative stride credited");
+
+  const Example arguments{"", "", "", {Type::kPointer, Type::kI32, Type::kU64}, Type::kI64};
+  Source body{};
+  body.forwarded_addresses.reads = 1;
+  auto& facts = body.stateful;
+  facts.inputs = 0b111;
+  facts.wide_inputs = 0b101;
+  facts.result_bits = 64;
+  auto assessment = Assess(arguments, body);
+  auto score = [&](string_view name, std::size_t hits, std::size_t total) {
+    Require(assessment.at("metrics").at(name) == Score{hits, total}.Report(),
+            "incorrect ABI coverage for " + string(name));
+  };
+  Require(assessment.at("interface") == "stateful" && assessment.at("signedness").is_null() &&
+          assessment.at("pointer_type").is_null(), "stateful evidence misclassified");
+  score("abi_signature", 1, 1);
+  score("stateful_interfaces", 1, 1);
+  score("stateful_abi_signature", 1, 1);
+  score("stateful_input_slots", 3, 3);
+  score("stateful_input_widths", 3, 3);
+  score("stateful_result_slot", 1, 1);
+  score("stateful_result_width", 1, 1);
+
+  // Equal argument counts do not make different physical slots equivalent.
+  facts.inputs = 0b1101;
+  assessment = Assess(arguments, body);
+  score("stateful_input_slots", 2, 3);
+  score("stateful_input_widths", 2, 3);
+  score("stateful_abi_signature", 0, 1);
+  facts.inputs = 0b1111;
+  assessment = Assess(arguments, body);
+  score("input_slots", 3, 3);
+  score("abi_signature", 0, 1);
+
+  facts.inputs = 0b111;
+  facts.wide_inputs = 0b111;
+  facts.result_bits = 32;
+  assessment = Assess(arguments, body);
+  score("stateful_input_slots", 3, 3);
+  score("stateful_input_widths", 2, 3);
+  score("result_slot", 1, 1);
+  score("stateful_result_width", 0, 1);
+  facts.wide_inputs = 0b101;
+  facts.result_bits = 64;
+  facts.result_register = 1;
+  assessment = Assess(arguments, body);
+  score("stateful_result_slot", 0, 1);
+  score("result_width", 0, 1);
+  score("abi_signature", 0, 1);
+  facts.result_register = 0;
+  facts.result_bits = 0;
+  assessment = Assess(arguments, body);
+  score("stateful_input_slots", 3, 3);
+  score("stateful_result_slot", 0, 1);
+  Require(assessment.at("result").at("slot").is_null(), "unproven X0 return");
+
+  // A reusable scalar contract must not enter the stateful population.
+  body.scalar = facts;
+  body.scalar.result_bits = 64;
+  facts = {};
+  body.forwarded_addresses = {};
+  const Example integers{"", "", "", {Type::kU64, Type::kI32, Type::kU64}, Type::kI64};
+  assessment = Assess(integers, body);
+  Require(assessment.at("interface") == "scalar", "scalar interface misclassified");
+  score("abi_signature", 1, 1);
+  score("stateful_interfaces", 0, 1);
+  score("stateful_input_slots", 0, 0);
+  score("stateful_result_width", 0, 0);
+
+  body.scalar = {};
+  body.addresses.reads = 1;
+  body.text = "u64 body(u64 address0, u32 input1, u64 input2) { return input2; }";
+  assessment = Assess(arguments, body);
+  Require(assessment.at("interface") == "state", "inferred parameters from text or address use");
+  score("address_inputs", 1, 1);
+  score("input_slots", 0, 3);
+  score("result_slot", 0, 1);
+  score("stateful_interfaces", 0, 1);
+
+  facts.result_bits = 64;
+  assessment = Assess(arguments, body);
+  score("stateful_input_slots", 0, 3);
+  score("stateful_result_width", 1, 1);
+  score("stateful_abi_signature", 0, 1);
 }
 }  // namespace quality

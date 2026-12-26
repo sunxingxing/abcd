@@ -26,6 +26,18 @@ string Reg(unsigned reg, unsigned bits) {
   return "u32(" + name + ")";
 }
 
+string StateParameter(unsigned reg, std::uint32_t addresses, std::uint32_t indices) {
+  const auto bit = std::uint32_t{1} << reg;
+  return (addresses & bit ? "address" : indices & bit ? "index" : "input") + to_string(reg);
+}
+
+string EntryValue(const native::ControlLayout& layout, unsigned reg, unsigned bits) {
+  auto value = layout.stateful.Aliases(reg) ? "inout" + to_string(reg)
+                                            : StateParameter(reg, layout.addresses.Registers(), layout.index_inputs);
+  if (bits == layout.stateful.signature.ParameterBits(reg)) return value;
+  return (bits == 64 ? "u64(" : "u32(") + value + ")";
+}
+
 // The consumer may apply its own narrowing cast directly to the storage.
 string ScalarStorage(const native::ScalarPlan* plan, unsigned id,
                      std::uint32_t pending = 0) {
@@ -789,6 +801,12 @@ string Predicate(const Operation& o,
                            ? plan->bindings[index]
                            : native::ScalarBinding{};
   auto read = [&](unsigned reg, std::uint32_t definition, bool sign = false) {
+    if (!definition && function && function->layout.stateful.Reads(index, reg)) {
+      auto value = EntryValue(function->layout, reg, std::max(32u, o.bits));
+      if (sign) return SignedView(o.bits, value);
+      if (o.bits < 32) value = "(" + value + " & " + to_string((1u << o.bits) - 1) + "u)";
+      return value;
+    }
     if (!definition && function && o.left_view == native::RegisterView::kGeneral &&
         HasMemoryInput(function->layout, reg)) {
       auto value = MemoryOperand(function->layout.memory_parameters, reg, std::max(32u, o.bits));
@@ -1282,6 +1300,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   auto origin = named ? AddressExpression(input, term)
                 : access.stack ? string("s.sp")
                 : binding && binding->right ? LocalRead(function, binding->right, 64)
+                : plan.stateful.Reads(site, op.left) ? EntryValue(plan, op.left, 64)
                                             : Reg(op.left, 64);
   const auto base = displacement
                         ? Adjusted(origin, std::bit_cast<std::int64_t>(displacement))
@@ -1306,8 +1325,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
           : Adjusted(base, op.displacement);
   if (access.Indexed() && !term.width && !(named && use && use->folded_offset))
     adjusted = IndexedAddress(op, std::move(adjusted),
-                              binding && binding->accumulator
-                                  ? LocalRead(function, binding->accumulator, 64) : string{});
+                              binding && binding->accumulator ? LocalRead(function, binding->accumulator, 64)
+                              : plan.stateful.Reads(site, op.right) ? EntryValue(plan, op.right, 64)
+                                                                    : string{});
   if (op.Prefetch()) {
     const auto code = to_string(access.prefetch_code);
     if (op.op == Op::kRangePrefetch)
@@ -1437,6 +1457,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       call += ", " + (op.bits == 32 ? "u32(" + value + ")" : value);
     } else if (!parameter && binding && binding->left)
       call += ", " + LocalRead(function, binding->left, op.bits);
+    else if (!parameter && plan.stateful.Reads(site, op.dst))
+      call += ", " + EntryValue(plan, op.dst, op.bits);
     else if (!parameter || op.dst == kRegisters.zero)
       call += ", " + ReadBits(op.data_view, op.dst, op.bits);
     else if (op.dst == input)
@@ -1446,7 +1468,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     else
       call += ", input" + to_string(op.dst);
     if (access.pair)
-      call += ", " + ReadBits(op.data_view, access.second, op.bits);
+      call += ", " + (plan.stateful.Reads(site, access.second)
+                       ? EntryValue(plan, access.second, op.bits)
+                       : ReadBits(op.data_view, access.second, op.bits));
   }
   call += access.stack ? ", true" : ", false";
   call += tagged ? ", true)" : ", false)";
@@ -1460,6 +1484,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (op.bits == 32 && (!access.sign || access.bits == 32))
       value = "u32(" + value + ")";
     if (!op.GeneralData()) return WriteVector(op.data_view, id, value);
+    if (plan.stateful.deferred_result == site) return "result = " + value + ";";
     if (plan.load_result && !plan.scalars.read_transform_bits) return "return " + value + ";";
     if (binding && (plan.load_result || binding->write_state)) {
       const auto name = LocalName(function, binding->destination ? binding->destination : site + 1, slot);
@@ -1608,6 +1633,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     string value;
     if (stack) {
       value = "s.sp";
+    } else if (!definition && function.layout.stateful.Reads(index, id)) {
+      value = EntryValue(function.layout, id, bits);
     } else if (!definition && HasMemoryInput(function.layout, id)) {
       value = MemoryOperand(function.layout.memory_parameters, id, bits);
     } else if (extension.sign && extension.width && extension.width < bits) {
@@ -1707,7 +1734,10 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   }
   if (o.dst != kRegisters.zero) {
     if (!result.empty()) result += "\n  ";
-    result += "s.x" + to_string(o.dst) + " = " +
+    const auto& stateful = function.layout.stateful;
+    const auto output = stateful.deferred_result == index ? "result"
+                      : stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
+    result += output + " = " +
               (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   }
   return result;
@@ -1820,7 +1850,9 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
       arguments += LocalRead(*function, locals.front().definition, bits);
       locals = locals.subspan(1);
     } else {
-      arguments += caller ? ScalarRead(*caller, id, bits) : Reg(id, bits);
+      arguments += caller ? ScalarRead(*caller, id, bits)
+                   : function && function->layout.stateful.Reads(site, id)
+                       ? EntryValue(function->layout, id, bits) : Reg(id, bits);
     }
     if (width < 32) arguments += ')';
   }
@@ -1858,6 +1890,29 @@ void DefineFunction(Source& source, std::size_t index) {
     const auto commit = source.load_result ? Reg(*source.load_result, 64) + " = " : "";
     source.text = syntax.declaration + " {\n" + source.text + "}\n" + adapter + "  " +
                   commit + syntax.expression + ";\n}\n";
+    return;
+  }
+  if (source.stateful.result_bits) {
+    const auto& signature = source.stateful;
+    const auto name = "effect_" + suffix;
+    std::uint32_t indices = 0;
+    for (const auto& access : source.indexed_accesses)
+      indices |= std::uint32_t{1} << access.index.input;
+    string parameters = "RegisterState& s", arguments = "s";
+    for (auto mask = signature.inputs; mask; mask &= mask - 1) {
+      const unsigned reg = std::countr_zero(mask);
+      const auto bits = signature.ParameterBits(reg);
+      if (source.stateful_references & (1u << reg))
+        parameters += ", u64& inout" + to_string(reg);
+      else
+        parameters += (bits == 64 ? ", const u64 " : ", const u32 ") +
+                      StateParameter(reg, source.addresses.Registers(), indices);
+      arguments += ", " + Reg(reg, bits);
+    }
+    const auto commit = source.adapter_commits_result ? Reg(signature.result_register, 64) + " = " : "";
+    source.text = (signature.result_bits == 64 ? "u64 " : "u32 ") + name + "(" + parameters +
+                  ") {\n" + source.text + "}\n" + adapter + "  " + commit + name +
+                  "(" + arguments + ");\n}\n";
     return;
   }
   if (!scalar.result_bits) {
@@ -2009,6 +2064,18 @@ native::Result Render(const native::StructuredFunction& function) {
   FoldedExpression folded;
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
+  const auto& stateful = plan.stateful.signature;
+  if (stateful.result_bits) {
+    if (plan.stateful.deferred_result) {
+      emit(stateful.result_bits == 64 ? "  u64 result;\n" : "  u32 result;\n");
+      return_statement = "return result;\n";
+    } else {
+      const auto reg = stateful.result_register;
+      const auto value = plan.stateful.Aliases(reg) ? EntryValue(plan, reg, stateful.result_bits)
+                                                   : Reg(reg, stateful.result_bits);
+      return_statement = "return " + value + ";\n";
+    }
+  }
   if (structured_read) {
     if (plan.scalars.bindings.size() != graph.size())
       return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
@@ -2046,7 +2113,12 @@ native::Result Render(const native::StructuredFunction& function) {
   };
   // Typed memory helpers already receive these snapshots as parameters.
   const bool memory_helper = computed_store || transformed_read;
-  if (!memory_helper) {
+  if (stateful.result_bits) {
+    for (auto mask = plan.addresses.Registers() & plan.index_inputs; mask; mask &= mask - 1) {
+      const unsigned reg = std::countr_zero(mask);
+      emit("  const u64 " + InputIndex(reg) + " = " + InputAddress(reg) + ";\n");
+    }
+  } else if (!memory_helper) {
     for (auto mask = plan.addresses.Registers(); mask; mask &= mask - 1) {
       const unsigned reg = std::countr_zero(mask);
       emit("  const u64 " + InputAddress(reg) + " = " + Reg(reg, 64) + ";\n");
@@ -2095,6 +2167,7 @@ native::Result Render(const native::StructuredFunction& function) {
     if (name <= plan.scalars.bindings.size() && plan.scalars.bindings[name - 1].entry_value) {
       const auto reg = graph[name - 1].operation->dst;
       const auto entry = memory_helper ? MemoryOperand(plan.memory_parameters, reg, 64)
+                         : stateful.inputs & (1u << reg) ? EntryValue(plan, reg, 64)
                                        : Reg(reg, 64);
       declaration += " = " + entry;
     }
@@ -2821,7 +2894,8 @@ native::Result Render(const native::StructuredFunction& function) {
     if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].write_state &&
         !(structured_read && plan.load_result == o.dst)) {
       const auto destination = plan.scalars.bindings[i].destination;
-      emit("  " + Reg(o.dst, 64) + " = value" + to_string(destination ? destination : i + 1) + ";\n");
+      const auto output = plan.stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
+      emit("  " + output + " = value" + to_string(destination ? destination : i + 1) + ";\n");
     }
     if (plan.scalars.extra_outputs && !plan.scalars.bindings.empty() &&
         plan.scalars.bindings[i].publish) {

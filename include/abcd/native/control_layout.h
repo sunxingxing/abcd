@@ -306,6 +306,20 @@ struct LocalSelection {
   // Single results use the arm boundaries above without a side table.
   std::uint32_t first_value = 0, value_count = 0;
 };
+// A wrapper still owns the original machine state. Only operand occurrences
+// proven to read the entry version may use a parameter in the body.
+struct StatefulPlan {
+  artifact::ScalarInterface signature{};
+  std::vector<std::uint32_t> entry_reads;
+  std::uint32_t references = 0;
+  std::optional<std::size_t> deferred_result;
+  bool Aliases(unsigned reg) const {
+    return reg < 32 && (references & (1u << reg));
+  }
+  bool Reads(std::size_t site, unsigned reg) const {
+    return Aliases(reg) || (site < entry_reads.size() && reg < 32 && (entry_reads[site] & (1u << reg)));
+  }
+};
 struct ControlLayout {
   // Disjoint, in lexical order. Each consumes its predicate exactly once.
   std::vector<LocalSelection> local_selections;
@@ -315,6 +329,7 @@ struct ControlLayout {
   std::vector<LayoutPoint> points;
   std::vector<LayoutRange> ranges;
   ScalarPlan scalars;
+  StatefulPlan stateful;
   FramePlan frame;
   // Only proven calls, ordered by instruction identity, not emission order.
   std::vector<ScalarCall> scalar_calls;
