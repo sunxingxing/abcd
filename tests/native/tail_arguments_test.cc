@@ -58,7 +58,7 @@ exit:
 setup:
   adr x21,stack_top
   mov sp,x21
-  mov x0,#41
+  mov x0,#entry_x0
   mov x1,#1
   mov x2,#0
   mov x19,#19
@@ -87,6 +87,7 @@ struct Case {
   std::uint64_t x0, x1;
   std::uint64_t x2 = 0;
   string expected_return = {};
+  int entry_x0 = 41;
 };
 
 void Compare(const Case& test, bool reverse, const char* cli, const char* compiler,
@@ -98,7 +99,8 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   const auto worker = Function("worker", test.worker + (wrapper ? "\nb leaf" : "\nret"));
   const auto leaf_body = multi ? "and x0,x0,#1\nadd x1,x0,#1\nret" : "and x0,x0,#1\nret";
   const auto leaf = wrapper ? Function("leaf", leaf_body) : string{};
-  std::ofstream("guest.S") << start << (reverse ? leaf + worker + caller : caller + worker + leaf);
+  std::ofstream("guest.S") << ".equ entry_x0, " << test.entry_x0 << '\n'
+                           << start << (reverse ? leaf + worker + caller : caller + worker + leaf);
   RunTo({"ccache", "aarch64-linux-gnu-gcc", "-c", "guest.S", "-o", "guest.o"});
   RunTo({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", "guest", "guest.o"});
   RunTo({"qemu-aarch64", "guest"}, "expected");
@@ -211,7 +213,7 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   host << state << '\n';
   for (const auto& entry : entries)
     host << Read(fs::path("out") / entry.at("source").get<string>()) << '\n';
-  host << "int main() { RegisterState s; s.x0=41; s.x1=1; s.x30=0x400004;\n"
+  host << "int main() { RegisterState s; s.x0=" << test.entry_x0 << "; s.x1=1; s.x30=0x400004;\n"
        << outer.at("id").get<string>() << R"((s);
   if (s.sp != 128) return 1;
   u64 regs[]{s.x0,s.x1,s.x2,s.x19,s.x29,s.x30};
@@ -304,14 +306,24 @@ int main(int argc, char** argv) try {
       {Kind::Expression, prepare, "eor x0,x0,x1\neor x0,x0,#1\neor x0,x0,#2", 43, 4, 0,
        "return input0 ^ input1 ^ 1ull ^ 2ull;"},
       // With X1 set to four, CBZ executes the update and CBNZ preserves the incoming X0.
+      {Kind::Expression, prepare, "cbz x1,1f\nadd x0,x0,#5\n1:", 49, 4, 0,
+       "return (input1 == 0) ? input0 : input0 + 5ull;"},
+      {Kind::Expression, prepare, "cbnz x1,1f\nadd x0,x0,#5\n1:", 44, 4, 0,
+       "return (input1 != 0) ? input0 : input0 + 5ull;"},
       {Kind::Expression, prepare, "cbz x1,1f\nadd x0,x0,x1\nsub x0,x0,#3\n1:", 45, 4, 0,
-       "result = result + input1 - 3ull;"},
+       "return (input1 == 0) ? input0 : input0 + input1 - 3ull;"},
       {Kind::Expression, prepare, "cbnz x1,1f\nadd x0,x0,x1\nsub x0,x0,#3\n1:", 44, 4, 0,
-       "result = result + input1 - 3ull;"},
+       "return (input1 != 0) ? input0 : input0 + input1 - 3ull;"},
       {Kind::Expression, prepare, "cbz x1,1f\nadd x0,x0,x1\nmul x0,x0,x1\n1:", 192, 4, 0,
-       "result = (result + input1) * input1;"},
+       "return (input1 == 0) ? input0 : (input0 + input1) * input1;"},
       {Kind::Expression, prepare, "cbnz x1,1f\nadd x0,x0,x1\nmul x0,x0,x1\n1:", 44, 4, 0,
-       "result = (result + input1) * input1;"},
+       "return (input1 != 0) ? input0 : (input0 + input1) * input1;"},
+      // X0 starts at -5 and reaches the worker as -2. W0 wraps to 3,
+      // but the bypass must also preserve the upper 32 bits.
+      {Kind::Expression, prepare, "cbz x1,1f\nadd w0,w0,#5\n1:", 3, 4, 0,
+       "return (input1 == 0) ? input0 : u32(input0) + 5u;", -5},
+      {Kind::Expression, prepare, "cbnz x1,1f\nadd w0,w0,#5\n1:", 0xfffffffffffffffeull, 4, 0,
+       "return (input1 != 0) ? input0 : u32(input0) + 5u;", -5},
       // Both arms define X0 before the shared return.
       {Kind::Expression, prepare,
        "cbnz x0,1f\nsub x0,x0,x1\nb 2f\n1: add x0,x0,x1\n2:", 48, 4, 0,

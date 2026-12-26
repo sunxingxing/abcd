@@ -3171,30 +3171,30 @@ void TestConditionalScalarResult() {
     };
     auto layout = plan();
     CHECK(layout.scalars.BodyInterface().result_bits == bits);
-    CHECK(layout.scalars.return_predicate_count == 1 && layout.points.size() == p.size());
+    CHECK(layout.scalars.selection.predicate_count == 1 && layout.points.size() == p.size());
 
     // Replanning must revoke and restore the decision on the same layout.
     layout.points[3].label = true;
     native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
-    CHECK(layout.scalars.return_predicate_count == 0);
+    CHECK(layout.scalars.selection.predicate_count == 0);
     layout.points[3].label = false;
     native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
-    CHECK(layout.scalars.return_predicate_count == 1);
+    CHECK(layout.scalars.selection.predicate_count == 1);
 
     p[4].operation->link_modifier = native::LinkModifier::kStack;
     p[4].operation->pointer_action = native::PointerAction::kAuthenticateCodeA;
     native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
-    CHECK(layout.scalars.return_predicate_count == 0);
+    CHECK(layout.scalars.selection.predicate_count == 0);
     p[4].operation.emplace(Op::kReturn, 64);
     p[3].operation->bits = bits == 32 ? 64 : 32;
-    CHECK(plan().scalars.return_predicate_count == 0);
+    CHECK(plan().scalars.selection.predicate_count == 0);
     p[3].operation->bits = bits;
 
     // The taken arm now publishes X2 and leaves the incoming X0 intact.
     p[3].operation->dst = 2;
     const auto multiple = plan();
     CHECK(multiple.scalars.extra_outputs == (1u << 2));
-    CHECK(multiple.scalars.return_predicate_count == 0);
+    CHECK(multiple.scalars.selection.predicate_count == 0);
 
     // Even with a single output, the taken arm needs two source operations.
     p[3].operation->dst = 0;
@@ -3203,10 +3203,10 @@ void TestConditionalScalarResult() {
     p[2].target = 5;
     const auto extended = plan();
     CHECK(extended.scalars.BodyInterface().result_bits == bits);
-    CHECK(extended.scalars.return_predicate_count == 1);
+    CHECK(extended.scalars.selection.predicate_count == 1);
     // Reading the same intermediate twice prevents substitution.
     p[4].operation->right = 0;
-    CHECK(plan().scalars.return_predicate_count == 0);
+    CHECK(plan().scalars.selection.predicate_count == 0);
 
     // Move the join before the last operation. MUL consumes the shared Phi,
     // so both arms must define the same private name at the same width.
@@ -3216,14 +3216,14 @@ void TestConditionalScalarResult() {
     p[4].operation.emplace(Op::kMultiplyAdd, bits, 0, 0, 1, arm64::kRegisters.zero);
     auto suffix = plan();
     CHECK(suffix.scalars.BodyInterface().result_bits == bits);
-    CHECK(suffix.scalars.return_predicate_count == 1);
+    CHECK(suffix.scalars.selection.predicate_count == 1);
     auto& b = suffix.scalars.bindings;
     CHECK(b.size() == p.size());
     const auto phi = b[1].destination;
     CHECK(phi && b[3].destination == phi && b[4].left == phi);
     auto replan = [&] {
       native::PlanLocalDeclarations(suffix, p, arm64::kRegisters);
-      return suffix.scalars.return_predicate_count;
+      return suffix.scalars.selection.predicate_count;
     };
     b[3].destination = phi == 2 ? 4 : 2;
     CHECK(replan() == 0);
@@ -3236,12 +3236,58 @@ void TestConditionalScalarResult() {
     // either arm or evaluating the predicate twice.
     p[4].operation.emplace(Op::kAdd, bits, 0, 0, 0);
     const auto doubled = plan();
-    CHECK(doubled.scalars.return_predicate_count == 1);
+    CHECK(doubled.scalars.selection.predicate_count == 1);
     const auto& uses = doubled.scalars.bindings;
     CHECK(uses.size() == p.size() && uses[4].left && uses[4].left == uses[4].right);
     CHECK(uses[4].left == uses[1].destination && uses[4].right == uses[3].destination);
     p[3].operation->bits = bits == 32 ? 64 : 32;
-    CHECK(plan().scalars.return_predicate_count == 0);
+    CHECK(plan().scalars.selection.predicate_count == 0);
+  }
+
+  // CBZ skips the only update. Even when ADD reads X2 instead of X0,
+  // the bypass still needs the full incoming X0 at RET.
+  for (unsigned left : {0u, 2u}) {
+    native::Flow flow;
+    flow.leaders = 3;
+    flow.graph.resize(3);
+    auto& p = flow.graph;
+    p[0].operation.emplace(Op::kZero, 64, 0, 1);
+    p[0].target = 2;
+    p[1].leader = 1;
+    p[1].operation.emplace(Op::kAdd, 64, 0, left, 1);
+    p[2].leader = 2;
+    p[2].operation.emplace(Op::kReturn, 64);
+
+    auto layout = native::PlanControl(p);
+    layout.scalars = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+    auto replan = [&] {
+      native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+      return layout.scalars.selection.predicate_count;
+    };
+    auto& scalar = layout.scalars.interface_facts;
+    CHECK(scalar.result_bits == 64 && (scalar.inputs & 1) && (scalar.wide_inputs & 1));
+    CHECK(replan() == 1);
+    CHECK(layout.scalars.selection.target == 2 && layout.scalars.selection.join == 2 &&
+          layout.scalars.selection.fallthrough_end == 2);
+    const auto original = scalar;
+    scalar.wide_inputs &= ~1u;
+    CHECK(replan() == 0);
+    scalar = original;
+    scalar.inputs &= ~1u;
+    scalar.wide_inputs &= ~1u;
+    CHECK(replan() == 0);
+    scalar = original;
+    CHECK(replan() == 1);
+
+    CHECK(layout.points.size() == p.size() && layout.points[2].closes == 1);
+    layout.points[2].closes = 0;
+    CHECK(replan() == 0);
+    layout.points[2].closes = 1;
+    CHECK(replan() == 1);
+
+    // A stale scalar signature cannot justify discarding a memory write.
+    p[1].operation.emplace(Op::kStore, 64, 0, 2);
+    CHECK(replan() == 0);
   }
 
   // The first CBZ either shares the SUB target or short-circuits to ADD.
@@ -3269,7 +3315,7 @@ void TestConditionalScalarResult() {
     CHECK(layout.scalars.BodyInterface().result_bits == 64 && layout.points.size() == p.size());
     auto replan = [&] {
       native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
-      return layout.scalars.return_predicate_count;
+      return layout.scalars.selection.predicate_count;
     };
     CHECK(replan() == 2);
     const auto first = layout.points[0];
