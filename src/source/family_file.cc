@@ -226,7 +226,16 @@ class FamilyReader {
         if (creation) {
           RequireCreation(creation->value < graph.ops.size() &&
               std::holds_alternative<analysis::ValueClassCreation>(graph.ops[creation->value].operation), FamilyCreationCheck::kProjectionOwner, parent, cursor.member, site, creation);
-          RequireCreation(std::holds_alternative<analysis::ClassCreation>(operation) ||
+          // A phased private-name installation captures the environment but
+          // belongs to the class, with no independently callable child.
+          bool installation = false;
+          if (const auto* names = std::get_if<analysis::CreatePrivateNames>(&operation)) {
+            const auto* phase = parent.Phase();
+            const auto* proof = phase ? ClassCreator{*phase}.PrivateClassAt(*creation) : nullptr;
+            const auto* value = std::get_if<analysis::CreatePrivateNames>(&op.operation);
+            installation = proof && proof->Installation() == current && value && *value == *names;
+          }
+          RequireCreation(installation || std::holds_alternative<analysis::ClassCreation>(operation) ||
               (std::holds_alternative<analysis::FunctionCreation>(operation) &&
                std::get<analysis::FunctionCreation>(operation).kind == analysis::CreationKind::kMethod), FamilyCreationCheck::kProjectionKind, parent, cursor.member, site, creation);
           AppendRoom(member.classes); member.classes.push_back({site, current, *creation});

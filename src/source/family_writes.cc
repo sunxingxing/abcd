@@ -273,6 +273,7 @@ class WriteCheck {
     owners.resize(graph.ops.size());
     for (const auto& obligation : source.classes) {
       if (obligation.operation != obligation.creation) continue;
+      // Rebuild the private capture from the creator proof, independently of the claim.
       const auto creation = obligation.creation;
       Require(creation.value < graph.ops.size() && creation.value < target.flow.expressions.size() &&
           target.flow.expressions[creation.value], Error::kCoverage);
@@ -295,6 +296,14 @@ class WriteCheck {
           definition.creation.pc == graph.origins[graph.ops[creation.value].origin.value].pc &&
           std::holds_alternative<analysis::ValueClassCreation>(graph.ops[creation.value].operation), Error::kCoverage);
       Require(!owners[creation.value], Error::kCoverage); owners[creation.value] = creation;
+      if (const auto* phase = std::get_if<PhasedFamilyInput>(&source.function); phase && phase->owner) {
+        if (const auto* proof = ClassCreator{*phase->owner}.PrivateClassAt(creation)) {
+          const auto event = proof->Installation().value;
+          Require(proof->Matches(graph) && event < owners.size() && !owners[event] &&
+              std::holds_alternative<analysis::CreatePrivateNames>(graph.ops[event].operation), Error::kCoverage);
+          owners[event] = creation;
+        }
+      }
       if (definition.initializer) {
         const auto& initializer = *definition.initializer;
         const auto& call = initializer.call;
@@ -343,7 +352,9 @@ class WriteCheck {
           Error::kCoverage);
       if (obligation.operation != obligation.creation) {
         const auto* method = std::get_if<analysis::ValueFunctionCreation>(&graph.ops[obligation.operation.value].operation);
-        Require(method && method->kind == analysis::CreationKind::kMethod, Error::kCoverage);
+        Require((method && method->kind == analysis::CreationKind::kMethod) ||
+            std::holds_alternative<analysis::CreatePrivateNames>(graph.ops[obligation.operation.value].operation),
+            Error::kCoverage);
       }
       Mark(owner, obligation.site, Barrier::kClass);
     }
