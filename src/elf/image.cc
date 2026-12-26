@@ -581,6 +581,9 @@ struct Parser {
     const auto count = tags[kRelativeCount];
     if (count && (!tags.contains(kRelaSize) || count > tags.at(kRelaSize) / 24))
       return false;
+    std::vector<artifact::ImportWrite> writes;
+    bool verified_symbols = symbols_match && !out.module->incomplete;
+    const auto& imports = out.module->undefined_symbols;
     // Match each loader-selected table to exactly the bytes checked by
     // Relocations(). A section alone never establishes loader coverage.
     auto table = [&](U64 address, U64 bytes, U64 descriptor, U64 expected) {
@@ -600,6 +603,10 @@ struct Parser {
                    s.file == *offset && s.size == length;
           });
       if (!sections.empty() && match == sections.end()) return false;
+      // Relocations() already checked the link index. A static symbol
+      // table may have the same indices but cannot identify imports.
+      if (match != sections.end() && sections[match->link].type != 11)
+        verified_symbols = false;
       for (U64 pos = 0; pos < length; pos += 24) {
         const auto at = r.Get(*offset + pos, 8),
                    info = r.Get(*offset + pos + 8, 8);
@@ -614,12 +621,22 @@ struct Parser {
         if (!SupportedFixup(fixup, info >> 32) ||
             !writable(at, FixupBytes(type)))
           return false;
+        const auto index = info >> 32;
+        if (!index || !verified_symbols) continue;
+        auto symbol = std::ranges::lower_bound(
+            imports, index, {}, &artifact::UndefinedSymbol::index);
+        if (symbol != imports.end() && symbol->index == index)
+          writes.push_back({index, {at}, type, FixupBytes(type),
+                            std::bit_cast<std::int64_t>(r.Get(*offset + pos + 16, 8))});
       }
       return true;
     };
-    return table(kRela, kRelaSize, kRelaEntry, 24) &&
-           table(kJumpRel, kPltSize, kPltKind, kRela) &&
-           (!relr || CheckRelr(*relr, writable));
+    if (!table(kRela, kRelaSize, kRelaEntry, 24) ||
+        !table(kJumpRel, kPltSize, kPltKind, kRela) ||
+        (relr && !CheckRelr(*relr, writable)))
+      return false;
+    if (verified_symbols) out.module->import_writes.emplace(std::move(writes));
+    return true;
   }
 
   bool Relative() const { return out.kind == Kind::kObject; }

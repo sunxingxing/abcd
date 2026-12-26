@@ -337,7 +337,19 @@ void DynamicNames(const string& cli) {
                 module.at("needed") == Json::array({"second.abi", "first.abi"}),
             "dependency order " + report.dump());
     std::map<string, bool> names;
+    std::map<unsigned, std::uint64_t> slots;
+    for (const auto& write : module.at("import_writes")) {
+      Require(write.at("relocation_type") == 1026 && write.at("bytes") == 8 &&
+                  write.at("addend") == 0 && write.at("va") != 0,
+              "jump slot " + write.dump());
+      Require(slots.emplace(write.at("symbol_index").get<unsigned>(),
+                            write.at("va").get<std::uint64_t>()).second,
+              "duplicate jump slot");
+    }
+    Require(slots.size() == 3, "missing jump slots");
     for (const auto& symbol : module.at("undefined_symbols")) {
+      Require(slots.contains(symbol.at("index").get<unsigned>()),
+              "slot refers to another symbol table");
       Require(symbol.at("kind") == "function" && symbol.at("index") > 0,
               symbol.dump());
       names.emplace(symbol.at("name").get<string>(),
