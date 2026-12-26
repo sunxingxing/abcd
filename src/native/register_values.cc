@@ -1840,11 +1840,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       wide_return |= call.scalar.result_bits == 64;
     }
     if ((outputs | tail_outputs) == candidates && !(inputs & ~convention.inputs)) {
-      const unsigned width = ((wide_outputs | wide) & result) ? 64 : 32;
+      // Only pinned writes need mutable storage. An unchanged primary
+      // register remains an input even if other outputs require locals.
+      const auto wide_storage = wide_outputs | wide;
       computation->extra_outputs = candidates & ~result;
       computation->local_outputs = outputs & ~result;
       computation->computation = {inputs, wide, convention.result, wide_return ? 64u : 32u};
-      computation->result_storage_bits = width;
+      computation->wide_local_outputs = computation->local_outputs & wide_storage;
+      if (outputs & result)
+        computation->result_storage_bits = (wide_storage & result) ? 64 : 32;
     }
   }
   if (!changed) return {};
@@ -2371,7 +2375,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (widths.output && !(facts.inputs & ~convention.inputs)) {
       const auto referenced = widths.inputs | (widths.input ? bit : 0);
       plan.ignored_inputs = referenced & ~facts.inputs;
-      plan.result_storage_bits = std::max(widths.storage, widths.input);
+      if (widths.storage || !tail_outputs)
+        plan.result_storage_bits = std::max(widths.storage, widths.input);
       facts.result_bits = widths.output;
       if (tail_outputs) {
         plan.computation = facts;
