@@ -52,12 +52,32 @@ struct Unit {
 
 using Units = std::map<string, Unit>;
 
+std::uint32_t Word(const Unit& unit, std::size_t i) {
+  std::uint32_t word = 0;
+  for (unsigned j = 0; j < 4; ++j)
+    word |= std::uint32_t(static_cast<unsigned char>(unit.code.at(i + j))) << (8 * j);
+  return word;
+}
+
+// Distinguish a source use from a directly observable high product of
+// live-in registers. The first instruction cannot consume a prior write.
+string ProductEvidence(const Unit& unit, bool sign) {
+  const auto encoding = sign ? 0x9b407c00u : 0x9bc07c00u;
+  for (std::size_t i = 0; i + 4 <= unit.code.size(); i += 4) {
+    const auto word = Word(unit, i);
+    if ((word & 0xffe0fc00u) != encoding) continue;
+    const auto left = (word >> 5) & 31u, right = (word >> 16) & 31u;
+    if (!i && (word & 31u) == 0 && ((left == 0 && right == 1) || (left == 1 && right == 0)))
+      return "direct_entry_product";
+    return "operand_provenance_required";
+  }
+  return "no_matching_high_product";
+}
+
 // Check the linked B or BL independently of the engine's call graph.
 std::optional<bool> DirectTailAt(const Unit& caller, std::size_t i, const Unit& target) {
   if (i % 4 || i > caller.code.size() || caller.code.size() - i < 4) return {};
-  std::uint32_t word = 0;
-  for (unsigned j = 0; j < 4; ++j)
-    word |= std::uint32_t(static_cast<unsigned char>(caller.code[i + j])) << (8 * j);
+  const auto word = Word(caller, i);
   if ((word & 0x7c000000u) != 0x14000000u) return {};
   const auto displacement = (std::int64_t(word & 0x03ffffffu) ^ 0x02000000) - 0x02000000;
   if (caller.address + i + 4 * displacement != target.address) return {};
@@ -277,6 +297,12 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       Require(assessment.at("lexical").at("body").at("effect_calls") == source.stateful_calls.size(),
               symbol + ": direct call count does not match emitted source");
       metrics.update(assessment.at("metrics"));
+      if (example.category == "integer_use") {
+        const auto evidence = ProductEvidence(unit->second, example.integer_uses.at(0).is_signed);
+        assessment["high_product_evidence"] = evidence;
+        if (evidence == "direct_entry_product")
+          metrics["direct_integer_uses"] = metrics.at("integer_uses");
+      }
       assessment.erase("metrics");
       row["assessment"] = std::move(assessment);
       row["recovered_source"] = source.text;
@@ -341,7 +367,7 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 5;
+  report["schema"] = 6;
   report["abi"] = "AAPCS64";
   report["unassessable"] = {
     {"source_local_identity", "No value-to-declaration mapping after optimization. Counts only."},
@@ -358,16 +384,23 @@ int Main(int argc, char** argv) {
   Write(output, report.dump(2) + "\n");
   const auto& total = report.at("overall");
   std::cout << total.dump() << '\n';
-  Require(total.at("rows") == 180 && total.at("statuses").value("matched", 0) == 180 &&
-          total.at("metrics").at("matching_trials").at("matched") == 1440 &&
+  Require(total.at("rows") == 200 && total.at("statuses").value("matched", 0) == 200 &&
+          total.at("metrics").at("matching_trials").at("matched") == 1600 &&
+          total.at("metrics").at("integer_uses").at("total") == 40 &&
+          total.at("metrics").at("direct_integer_uses").at("total") == 32 &&
           total.at("metrics").at("address_arguments").at("total") == 60 &&
           total.at("metrics").at("parameter_layouts").at("total") == 60 &&
           total.at("metrics").at("stateful_calls").at("total") == 30,
           "incomplete corpus or behavior differs, inspect the quality report");
   for (const auto& row : report.at("functions")) {
+    if (row.at("metrics").contains("direct_integer_uses")) {
+      const auto& uses = row.at("metrics").at("direct_integer_uses");
+      Require(uses.at("matched") == uses.at("total"),
+              row.at("symbol").get<string>() + " lost integer use evidence");
+    }
     for (const auto* key : {"abi_signature", "field_accesses", "indexed_accesses", "address_directions",
                             "address_arguments", "parameter_layouts", "stateful_calls",
-                            "published_stateful_calls"}) {
+                            "published_stateful_calls", "published_integer_uses"}) {
       const auto& score = row.at("metrics").at(key);
       Require(score.at("matched") == score.at("total"),
               row.at("symbol").get<string>() + " lost " + key + " at " +

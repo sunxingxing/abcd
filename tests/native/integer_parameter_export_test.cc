@@ -1,0 +1,129 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "cli_fixture.h"
+
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <utility>
+
+namespace {
+using Json = nlohmann::json;
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
+using std::string;
+
+struct Example {
+  const char* name;
+  const char* body;
+};
+
+constexpr Example examples[] = {
+    // Export a caller on each side of the callee. Neither inherits its uses.
+    {"tail_before", "b signed_divide"},
+    {"signed_divide", "sdiv x0,x7,x1\nret"},
+    {"tail_after", "b signed_divide"},
+    {"ordinary", "str x30,[sp,#-16]!\nbl signed_divide\nldr x30,[sp],#16\nret"},
+    {"unsigned_divide", "udiv w0,w2,w0\nret"},
+    {"both", "sdiv x0,x2,x1\nudiv x0,x0,x2\nret"},
+    // Observe X1 before W1, but emit the narrower use first.
+    {"widths", "udiv x0,x2,x1\nsdiv w0,w0,w1\nret"},
+    {"wide_product", "smaddl x0,w2,w1,x3\nret"},
+    {"high_product", "umulh x0,x4,x1\nret"},
+    {"copy_word", "mov w0,w2\nsdiv w0,w0,w1\nret"},
+    {"copy_truncated", "mov w0,w2\nsdiv x0,x0,x1\nret"},
+    // FEAT_CMPBR, W1 against W2, target PC+12. Keep the assembler at Armv8-A.
+    {"signed_byte", ".inst 0x74028061\nmov x0,#3\nret\nmov x0,#7\nret"},    // CBBGT
+    {"unsigned_half", ".inst 0x7442c061\nmov x0,#3\nret\nmov x0,#7\nret"},  // CBHHI
+    {"equal_byte", ".inst 0x74c28061\nmov x0,#3\nret\nmov x0,#7\nret"},    // CBBEQ
+    {"neutral", "add x0,x1,x2\nret"},
+    {"address_index", "ldrsb x0,[x3,w2,sxtw]\nret"},
+};
+
+void Assemble() {
+  std::ofstream out;
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.open("parameters.S");
+  out << ".text\n";
+  for (const auto& [name, body] : examples)
+    out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
+        << body << "\n.size " << name << ",.-" << name << '\n';
+  out.close();
+  RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
+              "-c", "parameters.S", "-o", "parameters.o"});
+  RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", "tail_before",
+              "-o", "sample", "parameters.o"});
+}
+
+Json Use(unsigned slot, unsigned bits, bool signed_use, bool unsigned_use) {
+  return {{"register", slot}, {"bits", bits}, {"signed", signed_use}, {"unsigned", unsigned_use}};
+}
+
+void CheckExport(const string& cli) {
+  const auto report = Json::parse(RunChecked({cli, "d", "--json", "sample", "-o", "out",
+                                              "--require-complete", "--target-profile", "arm64+cmpbr"}));
+  auto entries = Json::parse(cli_fixture::Read("out/manifest.json")).at("entries");
+  Require(report.at("written") == std::size(examples) && entries.size() == std::size(examples),
+          report.dump());
+  std::map<string, Json> rows;
+  for (auto& row : entries) {
+    const auto name = row.at("symbol").get<string>();
+    Require(row.contains("source") && rows.emplace(name, std::move(row)).second, name);
+  }
+  auto check = [&](const char* name, const Json& expected) {
+    const auto& row = rows.at(name);
+    Require(row.contains("integer_parameter_uses") && row.at("integer_parameter_uses") == expected,
+            row.dump());
+  };
+  check("signed_divide", Json::array({Use(1, 64, true, false), Use(7, 64, true, false)}));
+  check("unsigned_divide", Json::array({Use(0, 32, false, true), Use(2, 32, false, true)}));
+  check("both", Json::array({Use(1, 64, true, false), Use(2, 64, true, true)}));
+  check("widths", Json::array({Use(1, 32, true, false), Use(1, 64, false, true),
+                               Use(2, 64, false, true)}));
+  const auto signed_words = Json::array({Use(1, 32, true, false), Use(2, 32, true, false)});
+  check("wide_product", signed_words);
+  check("high_product", Json::array({Use(1, 64, false, true), Use(4, 64, false, true)}));
+  check("copy_word", signed_words);
+  check("copy_truncated", Json::array({Use(1, 64, true, false)}));
+  check("signed_byte", Json::array({Use(1, 8, true, false), Use(2, 8, true, false)}));
+  check("unsigned_half", Json::array({Use(1, 16, false, true), Use(2, 16, false, true)}));
+  for (const auto* name : {"tail_before", "tail_after", "ordinary", "equal_byte", "neutral",
+                           "address_index"}) {
+    const auto& row = rows.at(name);
+    Require(!row.contains("integer_parameter_uses"), row.dump());
+  }
+
+  // Interpretation is local to the callee. Its ABI storage contract still propagates.
+  const Json projection{{"inputs", Json::array({{{"register", 1}, {"bits", 64}},
+                                                {{"register", 7}, {"bits", 64}}})},
+                        {"result_register", 0}, {"result_bits", 64}};
+  for (const auto* name : {"tail_before", "signed_divide", "tail_after"}) {
+    const auto& row = rows.at(name);
+    Require(row.at("scalar_projection") == projection, row.dump());
+  }
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Require(argc == 2, "usage: integer_parameter_export_test abcd");
+  for (const auto* tool : {"ccache", "clang", "aarch64-linux-gnu-ld"}) {
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  }
+  const auto cli = std::filesystem::absolute(argv[1]).string();
+  cli_fixture::Workspace workspace;
+  Assemble();
+  CheckExport(cli);
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

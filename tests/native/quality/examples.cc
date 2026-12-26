@@ -170,6 +170,17 @@ Catalog Examples(bool cpp) {
       "  return q16(entries, index);", {kPointer, kU32}, kU64, 0, {}, true);
   catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 0, packet_reads, 16, 32};
   catalog.examples.back().stateful_call = ExpectedStatefulCall{"q16", 3u, 1u, 0, 64, 0};
+  // Both products fit in their widened type. Shift the unsigned bit
+  // representation so negative products do not rely on signed right shift.
+  add("q18", "integer_use", "u64 q18(i64 left, i64 right)",
+      "  return (u64)((unsigned __int128)((__int128)left * right) >> 64);",
+      {kI64, kI64}, kU64, 0);
+  catalog.examples.back().integer_uses = {{0, 64, true}, {1, 64, true}};
+  // Same declarations, different interpretations due to explicit casts.
+  add("q19", "integer_use", "u64 q19(i64 left, i64 right)",
+      "  return (u64)(((unsigned __int128)(u64)left * (u64)right) >> 64);",
+      {kI64, kI64}, kU64, 0);
+  catalog.examples.back().integer_uses = {{0, 64, false}, {1, 64, false}};
   return catalog;
 }
 }  // namespace quality

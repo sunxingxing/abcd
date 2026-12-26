@@ -24,10 +24,17 @@ constexpr std::size_t stack_bytes = 4096;
 // shifted operands and condition-code producers. Never replace a translation.
 constexpr char arithmetic[] = R"cpp(
 #include <bit>
+#include "abcd/native/product.h"
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
 #endif
+u64 signed_multiply_high(u64 left, u64 right) {
+  return abcd::native::ProductHigh(left, right, true);
+}
+u64 unsigned_multiply_high(u64 left, u64 right) {
+  return abcd::native::ProductHigh(left, right, false);
+}
 template<class T> T lsl(T x, unsigned n) { return x << n; }
 template<class T> T lsr(T x, unsigned n) { return x >> n; }
 template<class T> T asr(T x, unsigned n) {

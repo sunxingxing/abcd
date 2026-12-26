@@ -90,6 +90,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            const ControlLayout* layout = nullptr);
 StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout,
                                    const RegisterRoles& roles, ScalarConvention convention);
+void PublishIntegerUses(const Flow& flow, const ControlLayout& layout,
+                        const RegisterRoles& roles, artifact::Source& source);
 struct CallDomain {
   std::uint64_t start;
   bool fixed;
@@ -666,6 +668,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (field.index.width) source->address_arrays |= std::uint32_t{1} << field.base;
     source->address_fields = std::move(layout.address_fields);
     source->indexed_accesses = std::move(layout.indexed_accesses);
+    if (!effects.entry_region && !effects.cleanup)
+      PublishIntegerUses(flow, layout, target.roles, *source);
   }
   return result;
 }

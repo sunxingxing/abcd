@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <map>
@@ -11,6 +12,7 @@
 
 #include "abcd/graph/predicate_graph.h"
 #include "abcd/ir/exception_routes.h"
+#include "abcd/ir/integer_use.h"
 #include "abcd/ir/memory_range.h"
 #include "abcd/native/operation.h"
 
@@ -143,6 +145,9 @@ struct ScalarPlan {
   // The dual case computes a value before the final store.
   bool computed_store = false;
   std::uint8_t memory_inputs = 0, wide_memory_inputs = 0;
+  // Optional, indexed by instruction before local storage coalescing.
+  // Each logical operand retains its own demand, even for repeated reads.
+  std::vector<std::array<ir::IntegerUses, 2>> integer_operands;
   artifact::ScalarInterface interface_facts{};
   // A helper with extra writes cannot replace a call via interface_facts.
   artifact::ScalarInterface computation{};

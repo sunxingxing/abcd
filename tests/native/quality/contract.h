@@ -57,6 +57,12 @@ struct CallTarget {
   std::size_t offset;
   bool tail;
 };
+// Expected arithmetic use at a source operand. Independent of its declared type.
+struct IntegerUse {
+  unsigned slot, bits;
+  bool is_signed;
+  bool operator==(const IntegerUse&) const = default;
+};
 struct Example {
   string symbol, category, source;
   std::vector<Type> inputs;
@@ -66,6 +72,7 @@ struct Example {
   bool nested = false;
   std::optional<ReadArgument> read_argument{};
   std::optional<ExpectedStatefulCall> stateful_call{};
+  std::vector<IntegerUse> integer_uses{};
 };
 struct Catalog {
   string preamble;

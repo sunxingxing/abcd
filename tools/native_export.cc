@@ -229,6 +229,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               evidence["adapter_commits_result"] = call.adapter_commits_result;
               row["stateful_calls"].push_back(std::move(evidence));
             }
+            for (const auto& use : source->integer_parameter_uses)
+              row["integer_parameter_uses"].push_back(
+                  {{"register", use.slot}, {"bits", use.bits},
+                   {"signed", use.signed_use}, {"unsigned", use.unsigned_use}});
             // Keep scalar_projection's ABI storage contract separate from
             // the by-value parameters of the generated computation helper.
             const auto& helper = source->extra_outputs ? source->computation : scalar;

@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "abcd/ir/integer_use.h"
 #include "abcd/native/operation.h"
 #include "abcd/native/product.h"
 
@@ -21,6 +22,53 @@ struct ScalarTransfer {
   static constexpr unsigned max_inputs = 3;
   std::array<unsigned, max_inputs> inputs{};
   unsigned count = 0;
+
+  // Classify logical reads before mapping them to possibly overlapping slots.
+  static ir::IntegerUses IntegerUsesFor(const Operation& op, unsigned operand) {
+    using Interpretation = ir::IntegerInterpretation;
+    if (operand >= 2 || (operand == 1 && op.immediate) || !op.GeneralData() ||
+        op.left_view != RegisterView::kGeneral || op.distance ||
+        op.left_stack || op.right_stack)
+      return {};
+    ir::IntegerUses uses;
+    if (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub) {
+      const auto a = op.left_extension, b = op.right_extension;
+      if (!op.immediate && op.bits == 64 && a.width == 32 && b.width == 32 &&
+          a.sign == b.sign)
+        uses.Observe(32, a.sign ? Interpretation::kSigned : Interpretation::kUnsigned);
+      return uses;
+    }
+    if (op.left_extension.width || op.right_extension.width) return {};
+    if (op.op == Op::kCompareBranch) {
+      if (op.relation == ir::IntegerRelation::kGreater ||
+          op.relation == ir::IntegerRelation::kGreaterEqual ||
+          op.relation == ir::IntegerRelation::kLess)
+        uses.Observe(op.bits, op.unsigned_integer ? Interpretation::kUnsigned
+                                                 : Interpretation::kSigned);
+      return uses;
+    }
+    if (op.bits != 32 && op.bits != 64) return {};
+    switch (op.op) {
+      case Op::kSignedMultiplyHigh:
+        if (op.bits != 64 || op.immediate) return {};
+        [[fallthrough]];
+      case Op::kSDiv:
+      case Op::kMinSigned:
+      case Op::kMaxSigned:
+        uses.Observe(op.bits, Interpretation::kSigned);
+        break;
+      case Op::kUnsignedMultiplyHigh:
+        if (op.bits != 64 || op.immediate) return {};
+        [[fallthrough]];
+      case Op::kUDiv:
+      case Op::kMinUnsigned:
+      case Op::kMaxUnsigned:
+        uses.Observe(op.bits, Interpretation::kUnsigned);
+        break;
+      default: break;
+    }
+    return uses;
+  }
 
   static bool BitFieldTransfer(Op op) {
     return op == Op::kUnsignedField || op == Op::kSignedField ||

@@ -149,6 +149,12 @@ struct StatefulCall {
   std::uint32_t references;
   bool adapter_commits_result, tail;
 };
+// One row per observed entry slot and operand width, in ascending order.
+struct IntegerParameterUse {
+  std::uint8_t slot, bits;
+  bool signed_use, unsigned_use;
+};
+
 struct Source {
   std::string text;
   std::size_t instructions;
@@ -199,6 +205,8 @@ struct Source {
   std::uint32_t address_arrays = 0;
   std::vector<ParameterLayout> parameter_layouts{};
   std::vector<StatefulCall> stateful_calls{};
+  // Local operand interpretations, never a declaration or a caller contract.
+  std::vector<IntegerParameterUse> integer_parameter_uses{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.

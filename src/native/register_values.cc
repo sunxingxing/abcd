@@ -535,6 +535,27 @@ bool IndependentOfOperand(const Operation& op, unsigned index,
   }
 }
 
+// For the supported operations only the first two logical inputs can
+// carry an interpretation. Replays replace the provisional demand on this
+// exact instruction, never on the local name assigned to its definition.
+void RecordIntegerOperands(ScalarPlan& plan, std::size_t size, std::size_t site,
+                           const Operation& op, const RegisterRoles& roles, std::uint64_t output) {
+  const auto use = ScalarTransfer::IntegerUsesFor(op, 0);
+  if (use.Empty()) return;
+  if (plan.integer_operands.empty()) plan.integer_operands.resize(size);
+  auto& operands = plan.integer_operands[site];
+  if (op.op == Op::kCompareBranch) {
+    if (!ScalarPredicate(op, roles, true).edge.demand) return;
+    operands[0] = use;
+    if (!op.immediate) operands[1] = ScalarTransfer::IntegerUsesFor(op, 1);
+  } else {
+    for (unsigned j = 0; j < (op.immediate ? 1u : 2u); ++j) {
+      const auto interpretation = j ? ScalarTransfer::IntegerUsesFor(op, j) : use;
+      operands[j] = ScalarTransfer::RequiredBits(op, j, output) ? interpretation : ir::IntegerUses{};
+    }
+  }
+}
+
 // Shared by the register SSA solver and the scalar return projection.
 // The caller supplies logical operands before extension and shifting.
 ir::KnownBits PartialResult(const Operation& op, ir::KnownBits left, ir::KnownBits right) {
@@ -2158,6 +2179,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     const auto& op = *flow_.graph[i].operation;
     const bool branch = Branch(op.op);
     const auto sources = branch ? PredicateInputs(op) : *ScalarTransfer::Describe(op, roles_);
+    if (!projection.integer_operands.empty() && !branch)
+      RecordIntegerOperands(projection, plan.size(), i, op, roles_, output);
     const auto predicate = branch ? ScalarPredicate(op, roles_, true).edge.demand : 0;
     const Id ids[] = {binding.left, binding.right, binding.accumulator};
     for (unsigned j = 0; j < sources.count; ++j) {
@@ -2552,8 +2575,8 @@ class ShiftPaths {
 ResultWidths TraceResult(const Flow& flow, unsigned result,
                          const RegisterRoles& roles,
                          std::span<const ScalarCall> tails,
-                         std::span<const ScalarBinding> bindings,
-                         bool check_constant) {
+                         ScalarPlan& plan, bool check_constant) {
+  const std::span<const ScalarBinding> bindings(plan.bindings);
   const auto& graph = flow.graph;
   struct Demand {
     std::uint64_t bits = 0;
@@ -2646,6 +2669,8 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
       const bool branch = Branch(op.op);
       const auto inputs = branch ? PredicateInputs(op) : *ScalarTransfer::Describe(op, roles);
       if (!branch) {
+        if (!plan.integer_operands.empty())
+          RecordIntegerOperands(plan, graph.size(), i, op, roles, after.bits);
         // A private definition has its own storage. Only writes to the
         // shared result determine its width, independently of return width.
         if (bindings.empty() || !bindings[i].destination)
@@ -2781,6 +2806,146 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
 
 }  // namespace
 
+namespace {
+using IntegerParameterUses = std::array<ir::IntegerUses, artifact::ScalarInterface::detailed_slots>;
+static_assert(artifact::ScalarInterface::detailed_slots <= 8);
+// At each block entry a register carries at most one original argument.
+// A one-hot identity makes intersection the exact must-origin Phi meet.
+// Low-word identity is independent of availability of the upper half.
+struct IntegerOrigins {
+  std::array<std::uint8_t, 32> slots{};
+  std::uint32_t wide = 0, zeros = 0;
+  static JoinResult Join(IntegerOrigins& prior, const IntegerOrigins& next) {
+    const auto old = prior;
+    for (unsigned i = 0; i < prior.slots.size(); ++i) prior.slots[i] &= next.slots[i];
+    prior.wide &= next.wide;
+    prior.zeros &= next.zeros;
+    return {prior.wide != old.wide || prior.zeros != old.zeros || prior.slots != old.slots};
+  }
+
+  void Kill(unsigned reg) {
+    if (reg >= slots.size()) return;
+    slots[reg] = 0;
+    wide &= ~(1u << reg);
+    zeros &= ~(1u << reg);
+  }
+  void Define(const Operation& op, const RegisterRoles& roles) {
+    if (op.dst >= roles.size || op.dst == roles.zero || !op.GeneralData()) return;
+    if (op.RegisterMove(roles.zero) && op.right < roles.size) {
+      const bool full = op.bits == 64 && (wide & (1u << op.right));
+      const bool zero = op.right == roles.zero || (zeros & (1u << op.right));
+      slots[op.dst] = slots[op.right];
+      wide = (wide & ~(1u << op.dst)) | (unsigned(full) << op.dst);
+      zeros = (zeros & ~(1u << op.dst)) | (unsigned(zero) << op.dst);
+      return;
+    }
+    Kill(op.dst);
+    if (!op.symbolic_pc && ((op.op == Op::kConstant && !op.value) ||
+        (ScalarTransfer::CancelsInputs(op) && ScalarTransfer::Describe(op, roles) &&
+         !ScalarTransfer::Evaluate(op, 0, 0))))
+      zeros |= 1u << op.dst;
+  }
+
+  void Observe(const Operation& op, const RegisterRoles& roles,
+               const std::array<ir::IntegerUses, 2>& operands,
+               IntegerParameterUses& uses) const {
+    for (unsigned j = 0; j < operands.size(); ++j) {
+      if (operands[j].Empty()) continue;
+      const auto reg = j ? op.right : op.left;
+      if (reg >= roles.size || reg == roles.zero || !slots[reg]) continue;
+      const auto other = j ? op.left : op.right;
+      if (op.op != Op::kCompareBranch && (op.immediate || other == roles.zero ||
+          (other < roles.size && (zeros & (1u << other)))) &&
+          IndependentOfOperand(op, j, {})) continue;
+      const auto use = (wide & (1u << reg)) ? operands[j] : operands[j].LowWord();
+      uses[std::countr_zero(slots[reg])].Include(use);
+    }
+  }
+};
+
+IntegerParameterUses ProjectIntegerUses(const Flow& flow, const ControlLayout& layout,
+                                        const RegisterRoles& roles,
+                                        const artifact::Source& source) {
+  const auto& plan = layout.scalars;
+  if (plan.constant_result) return {};
+  const auto& signature = source.scalar.result_bits ? source.scalar :
+                          source.computation.result_bits ? source.computation : source.stateful;
+  const auto inputs = signature.result_bits ? signature.inputs :
+                      source.load_result || source.store_bits ? source.memory_parameters.scalar_inputs : 0u;
+  if (!inputs) return {};
+  // Reuse the sealed execution projection, including entry backedges. A
+  // mutable local can represent different definitions on different paths.
+  // Replacing the whole row on replay retracts provisional observations.
+  IntegerParameterUses result{};
+  IntegerOrigins entry;
+  for (unsigned i = 0; i < result.size(); ++i)
+    if (inputs & (1u << i)) entry.slots[i] = 1u << i;
+  entry.wide = inputs;
+  const bool linear = flow.leaders == 1 && layout.points.empty();
+  std::vector<IntegerParameterUses> rows(linear ? 0 : flow.leaders);
+  auto* row = &result;
+  auto transfer = [&](std::size_t site, const Operation& op, IntegerOrigins& state) -> std::string_view {
+    if (!linear && (!site || flow.graph[site].leader)) {
+      row = &rows[flow.graph[site].leader];
+      *row = {};
+    }
+    if (plan.Elided(site, op)) return {};
+    if (op.op == Op::kCall) {
+      const auto call = std::ranges::lower_bound(layout.scalar_calls, site, {}, &ScalarCall::site);
+      if (call == layout.scalar_calls.end() || call->site != site) {
+        // Effectful helpers can also write through references.
+        state = {};
+      } else {
+        for (auto mask = ReplacedRegisters(*call); mask; mask &= mask - 1)
+          state.Kill(std::countr_zero(mask));
+        state.Kill(roles.link);
+      }
+      return {};
+    }
+    if (op.op == Op::kLoad || op.op == Op::kStore) {
+      if (op.op == Op::kLoad && op.GeneralData()) {
+        state.Kill(op.dst);
+        if (op.memory.pair) state.Kill(op.memory.second);
+      }
+      if (op.memory.Writeback() && !op.memory.stack) state.Kill(op.left);
+      return {};
+    }
+    if (op.op == Op::kAdjustStack || op.PlainReturn() || op.op == Op::kTailCall) return {};
+    state.Observe(op, roles, plan.integer_operands[site], *row);
+    if (!Branch(op.op)) state.Define(op, roles);
+    return {};
+  };
+  if (linear) {
+    for (std::size_t i = 0; i < flow.graph.size(); ++i)
+      if (flow.graph[i].operation) transfer(i, *flow.graph[i].operation, entry);
+    return result;
+  }
+  if (detail::Propagate(flow, entry, IntegerOrigins::Join, transfer, artifact::Stage::kCallingConvention))
+    return {};
+  for (const auto& uses : rows)
+    for (unsigned slot = 0; slot < result.size(); ++slot) result[slot].Include(uses[slot]);
+  return result;
+}
+}  // namespace
+
+void PublishIntegerUses(const Flow& flow, const ControlLayout& layout,
+                        const RegisterRoles& roles, artifact::Source& source) {
+  if (layout.scalars.integer_operands.empty()) return;
+  const auto entries = ProjectIntegerUses(flow, layout, roles, source);
+  using Interpretation = ir::IntegerInterpretation;
+  for (std::uint8_t slot = 0; slot < entries.size(); ++slot) {
+    const auto& uses = entries[slot];
+    if (uses.Empty()) continue;
+    for (unsigned bits : {8u, 16u, 32u, 64u}) {
+      const bool signed_use = uses.Has(bits, Interpretation::kSigned);
+      const bool unsigned_use = uses.Has(bits, Interpretation::kUnsigned);
+      if (signed_use || unsigned_use)
+        source.integer_parameter_uses.push_back({slot, static_cast<std::uint8_t>(bits),
+                                                 signed_use, unsigned_use});
+    }
+  }
+}
+
 static bool ValidCallShape(const ScalarCall& call, const RegisterRoles& roles,
                            ScalarConvention convention) {
   const auto& callee = call.scalar;
@@ -2820,6 +2985,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (first && first->op == Op::kLoad) transfer = EntryReads(flow.graph, roles, layout);
     else if (last && last->op == Op::kStore) transfer.store = true;
   }
+  ScalarPlan plan;
   bool has_constant = false;
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
@@ -2831,6 +2997,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                           (point.target && !flow.graph[point.target].leader)))
       return {};
     has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
+    RecordIntegerOperands(plan, flow.graph.size(), i, op, roles, UINT64_MAX);
     if (op.op == Op::kTailCall) {
       if ((!pure && !register_only) || tail == tails.end() || tail->site != i ||
           !op.PlainDirectCall()) {
@@ -2906,7 +3073,6 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     repeated |= written & bit;
     written |= bit;
   }
-  ScalarPlan plan;
   // Even a single definition can die at a tail. Only use callee kills
   // after checking every site and excluding state-dependent transfers.
   pure &= tail == tails.end();
@@ -2994,7 +3160,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   if (pure && (written || identity_result || !tails.empty()) && returns &&
       !(facts.inputs & ~convention.inputs)) {
     facts.result_register = convention.result;
-    const auto widths = TraceResult(flow, convention.result, roles, tails, plan.bindings,
+    const auto widths = TraceResult(flow, convention.result, roles, tails, plan,
                                     tails.empty() && has_constant);
     if (widths.output && widths.constant) {
       facts.result_bits = widths.output;
@@ -3438,6 +3604,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
     if (!result_op) result_op = &op;
     const auto output = register_only && (overwritten & bit) ? needs[op.dst] : UINT64_MAX;
+    RecordIntegerOperands(result, graph.size(), i, op, roles, output);
     bool external = false;
     overwritten |= bit;
     read &= ~bit;
