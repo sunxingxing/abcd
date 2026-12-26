@@ -154,6 +154,11 @@ Result RunCombined(const std::vector<string>& args) {
   return {Execute(args, "command.stdout", true), Read("command.stdout")};
 }
 
+Result RunCombined(const std::vector<string>& args, std::chrono::milliseconds timeout) {
+  Require(timeout.count() > 0 && timeout.count() < 0xffffffffLL, "invalid command timeout");
+  return {Execute(args, "command.stdout", true, timeout), Read("command.stdout")};
+}
+
 Result Run(const std::vector<string>& args) {
   return {Execute(args, "command.stdout"), Read("command.stdout")};
 }
