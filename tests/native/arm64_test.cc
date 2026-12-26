@@ -3359,7 +3359,69 @@ void TestScalarRunsAcrossEffects() {
       p[7].operation.emplace(Op::kReturn, 64);
     }
     check(native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar), true);
+    if (barrier == Op::kCall) {
+      // With a proven read-only X1 argument the same definition is also
+      // available to the ADD after BL. X1 still reaches RET in state.
+      p[3].operation->left = 1;
+      const native::ScalarCall calls[] = {{2, {2, 2, 0, 64}}};
+      const auto plan = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar, calls);
+      const auto args = plan.ArgumentsAt(2);
+      CHECK(args.size() == 1 && args[0].reg == 1 && args[0].definition == 2);
+      const auto& b = plan.bindings;
+      CHECK(b.size() == p.size() && b[1].destination == 2 && b[1].write_state);
+      CHECK(b[3].left == args[0].definition);
+    }
   }
+}
+
+void TestObservableScalarCallResult() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {0};
+  flow.graph.resize(3);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kCall, 64).value = 64;
+  p[1].operation.emplace(Op::kAdd, 64, 2, 0, 1);
+  p[2].operation.emplace(Op::kReturn, 64);
+  std::vector<native::ScalarCall> calls{{0, {3, 0, 0, 32}}};
+  auto analyze = [&] {
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar, calls);
+  };
+  auto check = [&] {
+    const auto plan = analyze();
+    CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits && !plan.extra_outputs);
+    const auto& b = plan.bindings;
+    CHECK(b.size() == p.size());
+    CHECK(b[0].destination == 1 && b[0].write_state && !b[0].dead);
+    CHECK(b[0].call_result_bits == calls[0].scalar.result_bits);
+    CHECK(b[1].left == 1 && !b[1].right);
+  };
+  check();
+  calls[0].scalar.result_bits = 64;
+  check();
+  // No scalar assignment precedes the call or follows it in these cases.
+  p[1].operation.emplace(Op::kStore, 64, 0, 3).memory.bits = 64;
+  check();
+  p.resize(4);
+  flow.leaders = 3;
+  p[1].operation.emplace(Op::kZero, 64, 0, 0);
+  p[1].target = 3;
+  p[2].leader = 1;
+  p[3].leader = 2;
+  p[3].operation.emplace(Op::kReturn, 64);
+  check();
+
+  auto unbound = [&] {
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    if (b.empty()) return;
+    CHECK(b.size() == p.size() && !b[0].dead && !b[0].destination);
+    CHECK(!b[0].write_state && !b[1].left);
+  };
+  calls[0].site = 1;  // Stale summary now points at the predicate.
+  unbound();
+  calls.clear();
+  unbound();
 }
 
 void TestScalarCallArguments() {
@@ -3380,7 +3442,8 @@ void TestScalarCallArguments() {
   auto analyze = [&] {
     return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar, calls);
   };
-  auto check = [&](unsigned arguments, unsigned dead, unsigned result_bits = 0) {
+  auto check = [&](unsigned arguments, unsigned dead, unsigned result_bits = 0,
+                   bool read_only_x1 = false) {
     const auto plan = analyze();
     const auto& b = plan.bindings;
     CHECK(b.empty() || b.size() == p.size());
@@ -3400,8 +3463,9 @@ void TestScalarCallArguments() {
       CHECK(write.dead == bool(dead & (1u << reg)));
       CHECK(write.destination == ((arguments & (1u << reg)) ? 2u - reg : 0u));
     }
-    // X1 reaches RET in state even when its pre-call value was a local.
-    CHECK(!b[2].dead && !b[3].dead && !b[3].right);
+    // A reference output replaces X1. A read-only argument keeps its name.
+    CHECK(!b[2].dead && !b[3].dead && b[3].right == (read_only_x1 ? 1u : 0u));
+    CHECK(b[0].write_state == read_only_x1);
     CHECK(b[2].destination == (result_bits ? 3u : 0u));
     CHECK(b[3].left == b[2].destination);
     if (result_bits) CHECK(b[2].call_result_bits == result_bits);
@@ -3418,11 +3482,12 @@ void TestScalarCallArguments() {
   check(0, 3, 32);  // Both writes die even though the add reads both outputs.
   calls[0].scalar.inputs = 3;
   calls[0].extra_outputs = 0;
-  check(1, 0, 32);  // X1 is read but not replaced, so its write remains observable.
+  check(3, 0, 32, true);  // X1 is read but not replaced, so its write remains observable.
 
   // Writing the sum to X2 leaves the call's X0 observable at RET.
   p[3].operation->dst = 2;
-  check(1, 0);
+  check(3, 0, 32, true);
+  CHECK(analyze().bindings[2].write_state);
   // Discarding the primary result cannot discard the call itself.
   p[3].operation.emplace(Op::kConstant, 64, 0).value = 9;
   const auto discarded = analyze();
@@ -3509,14 +3574,22 @@ void TestScalarCallArguments() {
   CHECK(!phi[1].dead && phi[1].call_result_bits == 32);
   CHECK(phi[1].destination == 4 && phi[3].destination == 4 && phi[4].left == 4);
 
-  // When the joined call result survives to RET, the other arm cannot
-  // publish it via a local that the call path never assigns.
+  // Both paths commit the shared result before its use and preserve it at RET.
   p[4].operation->dst = 2;
-  const auto visible = analyze();
-  if (!visible.bindings.empty()) {
-    CHECK(!visible.bindings[1].destination && !visible.bindings[3].destination);
-    CHECK(!visible.bindings[3].write_state && !visible.bindings[4].left);
-  }
+  auto check_visible = [&](unsigned name) {
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    CHECK(b.size() == p.size() && b[4].left == name);
+    CHECK(b[1].call_result_bits == calls[0].scalar.result_bits);
+    for (unsigned site : {1u, 3u})
+      CHECK(b[site].destination == name && b[site].write_state && !b[site].dead);
+  };
+  check_visible(4);
+  p[3].operation.emplace(Op::kSub, 64, 0, 3, 4);
+  check_visible(4);
+  p[3].operation->bits = 32;
+  calls[0].scalar.result_bits = 64;
+  check_visible(2);
 
   // Both arms produce X1. Its joined use precedes an unconditional
   // overwrite, while the primary result remains visible at RET.
@@ -3532,12 +3605,13 @@ void TestScalarCallArguments() {
     CHECK(rows[0].definition == p.size() + 1);
     CHECK(merged.bindings[4].left == rows[0].definition);
   }
-  CHECK(!merged.bindings[4].right);
+  CHECK(merged.bindings[4].right == 2);
+  CHECK(merged.bindings[1].write_state && merged.bindings[3].write_state);
   p[4].operation->dst = 2;
   const auto visible_outputs = analyze();
   CHECK(visible_outputs.call_outputs.empty());
-  if (!visible_outputs.bindings.empty())
-    CHECK(!visible_outputs.bindings[4].left && !visible_outputs.bindings[4].right);
+  CHECK(visible_outputs.bindings.size() == p.size());
+  CHECK(!visible_outputs.bindings[4].left && visible_outputs.bindings[4].right == 2);
 
   // X1 is both an argument and a new output. X5 has no earlier definition.
   p.clear();
@@ -3620,9 +3694,12 @@ void TestScalarCallArguments() {
   p[8].leader = 1;
   p[9].leader = 2;
   const auto exposed = analyze();
-  CHECK(exposed.ArgumentsAt(3).empty() && exposed.bindings.size() == p.size());
-  CHECK(!exposed.bindings[0].dead && !exposed.bindings[0].destination);
-  CHECK(!exposed.bindings[4].left && exposed.bindings[4].right == 2);
+  const auto visible_argument = exposed.ArgumentsAt(3);
+  CHECK(visible_argument.size() == 1 && visible_argument[0].reg == 1);
+  CHECK(visible_argument[0].definition == 1 && exposed.bindings.size() == p.size());
+  CHECK(!exposed.bindings[0].dead && exposed.bindings[0].destination == 1);
+  CHECK(exposed.bindings[0].write_state && exposed.bindings[4].left == 1);
+  CHECK(exposed.bindings[4].right == 2);
 
   // An unsummarized BL keeps the caller stateful. The tail helper reads
   // X0-X2 and replaces X0, X1 and X3. Only X2 must retain its old value.
@@ -6747,6 +6824,20 @@ void TestCallIndex() {
   // and cached paths. A bare tail can forward the contract through a chain.
   constexpr std::uint8_t tail[] = {4, 0, 0, 0x14};  // b .+16
   constexpr std::uint8_t sum[] = {0, 0, 1, 0x0b, 0xc0, 3, 0x5f, 0xd6};
+  {
+    // Save LR; BL sum; ADD X2,X0,X1; restore LR; RET.
+    constexpr std::uint8_t consume[] = {
+        0xfe, 0x0f, 0x1f, 0xf8, 5, 0, 0, 0x94, 2, 0, 1, 0x8b,
+        0xfe, 0x07, 0x41, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    const Function pair[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, consume, {}},
+        {VirtualAddress{24}, Evidence::kDefinedFunction, {}, sum, {}}};
+    const native::CallIndex index(pair, native::AddressModel::kFixed, target, solve);
+    const auto caller = std::get<Source>(index.Recover(0));
+    CHECK(caller.text.find("value2 = scalar_1(u32(s.x0), u32(s.x1));\n  s.x0 = value2;") !=
+          std::string::npos);
+    CHECK(caller.text.find("s.x2 = u64(value2) + s.x1;") != std::string::npos);
+  }
   for (bool warm : {false, true}) {
     Function chain[] = {
         {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
@@ -7527,6 +7618,7 @@ int main(int argc, char** argv) {
   TestScalarStoreBindings();
   TestJoinedScalarLoads();
   TestScalarRunsAcrossEffects();
+  TestObservableScalarCallResult();
   TestScalarCallArguments();
   TestJoinedBindings();
   TestJoinedScalarInlining();

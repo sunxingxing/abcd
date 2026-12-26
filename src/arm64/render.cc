@@ -2184,14 +2184,17 @@ native::Result Render(const native::StructuredFunction& function) {
         if (!plan.scalars.bindings.empty()) {
           const auto& binding = plan.scalars.bindings[i];
           if (binding.destination && binding.call_result_bits) {
-            // A private initializer must remain in scope for subsequent reads.
+            // Keep the initializer in scope for subsequent reads. Publish
+            // a visible result only after the helper returns successfully.
             emit("  " + syntax.declaration + ";\n");
             emit("  s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
             const string type = binding.initialize
                                     ? (binding.call_result_bits == 32 ? "const u32 " : "const u64 ")
                                     : "";
-            emit("  " + type + "value" + to_string(binding.destination) + " = " +
-                 syntax.expression + ";\n");
+            const auto value = "value" + to_string(binding.destination);
+            emit("  " + type + value + " = " + syntax.expression + ";\n");
+            if (binding.write_state)
+              emit("  " + Reg(call->scalar.result_register, 64) + " = " + value + ";\n");
             continue;
           }
         }

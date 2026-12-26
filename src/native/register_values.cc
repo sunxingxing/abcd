@@ -1977,20 +1977,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       consume(binding.right);
       consume(binding.accumulator);
     }
-    // Calls publish through their own result and reference operands. An
-    // ordinary assignment sharing that Phi must use the same storage.
-    auto exclude_call = [&](Id id) {
-      auto& group = web(id);
+    // Pass the reaching value by copy. A read-only parameter can still
+    // require its original full-width architectural write.
+    for (const auto& argument : arguments) consume(argument.definition);
+    // A primary return can be published from its local after the call.
+    // Reference outputs instead require their architectural lvalue.
+    for (const auto& output : results) {
+      auto& group = web(output.definition);
       if (group.storage == Storage::kMirrored) group.storage = Storage::kState;
-    };
-    for (const auto& call : ordinary) {
-      const auto& binding = plan[call.site];
-      if (binding.call_result_bits) exclude_call(binding.destination);
     }
-    for (const auto& output : results) exclude_call(output.definition);
-    // Read-only arguments can reach a later use without being replaced.
-    // Keep observable argument webs in state, leaving private ones intact.
-    for (const auto& argument : arguments) exclude_call(argument.definition);
   }
   // Unknown internal values and zero have no register-specific initializer.
   web(unknown).storage = web(zero).storage = Storage::kState;
@@ -2609,8 +2604,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                      (!tails.empty() || (written & (std::uint32_t{1} << convention.result)));
   // A stateful caller can still consume proven scalar summaries. The
   // list can be partial. Missing sites retain the full effect barrier.
-  std::uint32_t replaced = 0, repeated_outputs = 0, produced = 0;
-  if (!pure && !multi && (written || tails.size() > 1)) {
+  std::uint32_t replaced = 0, repeated_outputs = 0, produced = 0, arguments = 0;
+  if (!pure && !multi && (written || consumed || tails.size() > 1)) {
     std::size_t next = 0;
     for (const auto& call : tails) {
       if (call.site < next || call.site >= flow.graph.size() ||
@@ -2622,7 +2617,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       const auto& op = flow.graph[call.site].operation;
       if (op && op->PlainDirectCall()) {
         const auto mask = ReplacedRegisters(call);
-        if (op->op == Op::kCall) produced |= mask;
+        if (op->op == Op::kCall) {
+          produced |= mask;
+          arguments |= call.scalar.inputs;
+        }
         repeated_outputs |= replaced & mask;
         replaced |= mask;
       }
@@ -2630,7 +2628,13 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   }
   // Consecutive calls can replace the same result without a scalar write.
   // Two terminal sites alone cannot feed one another.
-  if (replaced) repeated |= repeated_outputs & produced;
+  if (replaced) {
+    consumed |= arguments;
+    repeated |= repeated_outputs & produced;
+    // A returning helper may be the only writer before a predicate or
+    // store. A terminal transfer never supplies such a reaching value.
+    written |= produced & consumed & (std::uint32_t{1} << convention.result);
+  }
   // Without a result definition, only read-after-write candidates and
   // potentially dead repeated definitions need SSA. Calls keep their barriers.
   const bool state_leaf = register_only && returns && !multi && !pure && flow.calls.empty();

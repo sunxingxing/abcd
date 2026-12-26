@@ -582,6 +582,55 @@ int main() {
   Require(std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0, source);
 }
 
+void CompareObservableCall(bool word, bool prepare, const char* cli, const char* compiler,
+                           const string& state) {
+  // The two results share their low word. X2 observes whether BL returned W0 or X0.
+  string caller = "str x30,[sp,#-16]!\n";
+  if (prepare) caller += "sub x1,x1,#2\n";
+  caller += "bl worker\n";
+  caller += prepare ? "add x2,x0,#1\n" : "add x2,x0,x1\n";
+  caller += "ldr x30,[sp],#16\nret";
+  string body = word ? "add w0,w0,#1" : "add x0,x0,#1";
+  if (prepare) body = word ? "add w0,w0,w1" : "add x0,x0,x1";
+  std::ofstream("guest.S") << ".equ entry_x0, -3\n" << start << Function("outer", caller)
+                           << Function("worker", body + "\nret");
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 2 && entries.at(0).at("symbol") == "outer" &&
+          entries.at(1).at("symbol") == "worker", entries.dump());
+  const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+  const auto worker = Read(fs::path("out") / entries.at(1).at("source").get<string>());
+  string code = source;
+  std::erase_if(code, [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; });
+  const string name = prepare ? "value3" : "value2";
+  string arguments = word ? "u32(s.x0)" : "s.x0";
+  if (prepare) {
+    // Even a W1 consumer must leave the full computed X1 visible on return.
+    const auto argument = code.find("constu64value2=s.x1-2ull;s.x1=value2;");
+    Require(argument < code.find("s.x30=") && code.find("s.x1=") == code.rfind("s.x1="), source);
+    arguments += word ? ",u32(value2)" : ",value2";
+  }
+  const string call = (word ? "constu32" : "constu64") + name + "=scalar_1(" + arguments + ");";
+  const auto result = code.find(call + "s.x0=" + name + ";");
+  const string operand = word ? "u64(" + name + ")" : name;
+  const auto use = code.find("s.x2=" + operand + (prepare ? "+1ull;" : "+s.x1;"));
+  Require(code.find("s.x30=") < result && result < use && use < code.rfind("s.x30=") &&
+          code.rfind("s.x30=") != string::npos && code.find("s.x0=") == code.rfind("s.x0="), source);
+
+  std::ofstream host("host.cc");
+  host << state << '\n' << worker << '\n' << source << R"(
+int main() {
+  RegisterState s;
+  s.x0 = -3; s.x1 = 1; s.x2 = 0; s.x30 = 0x400004;
+  function_0(s);
+  if (s.sp != 128 || s.x30 != 0x400004) return 1;
+)";
+  const auto bytes = CompareHost(host, compiler, source);
+  const std::uint64_t sum = prepare ? ~3ull : ~1ull;
+  const std::uint64_t result0 = word ? std::uint32_t(sum) : sum;
+  const std::array<std::uint64_t, 6> regs{result0, prepare ? ~0ull : 1ull, result0 + 1, 19, 29, 0x400004};
+  Require(std::memcmp(bytes.data(), regs.data(), sizeof(regs)) == 0, source);
+}
+
 void CheckLinearLoad(const string& source, bool byte) {
   const auto before = source.find("const u64 value1 = s.x0 + s.x1;\n  s.x2 = value1;");
   const auto first_use = source.find("s.x0 = value1 ^ s.x1;");
@@ -1219,6 +1268,12 @@ int main(int argc, char** argv) try {
       }
     }
   }
+  for (bool word : {false, true}) {
+    for (bool prepare_argument : {false, true}) {
+      cli_fixture::Workspace workspace;
+      CompareObservableCall(word, prepare_argument, cli.c_str(), argv[2], state);
+    }
+  }
   const StateLeaf leaves[] = {StateLeaf::Linear, StateLeaf::WordArm, StateLeaf::WideArm,
                               StateLeaf::Loop, StateLeaf::Bypass, StateLeaf::WordUpdate,
                               StateLeaf::EntryLoop, StateLeaf::Guard};
@@ -1272,7 +1327,7 @@ int main(int argc, char** argv) try {
     CompareStore(test, cli.c_str(), argv[2], state);
   }
   if (!leaves_only) std::cout << 2 * std::size(cases) << " tail layouts and ";
-  std::cout << std::size(leaves) + std::size(preserved) + 4 << " state leaves and "
+  std::cout << std::size(leaves) + std::size(preserved) + 4 << " state leaves, 4 scalar calls and "
             << std::size(stores) + std::size(computed_stores)
             << " store leaves matched 176 bytes of registers and stack each\n";
   return 0;
