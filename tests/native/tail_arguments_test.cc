@@ -80,6 +80,14 @@ setup:
   mov sp,x21
   mov x0,#entry_x0
   mov x1,#1
+.ifdef unsigned_index
+  movk x1,#1,lsl #32
+.endif
+.ifdef signed_index
+  mov w1,#-1
+  mov x9,#-4
+  stur x9,[x3,#-8]
+.endif
 .ifdef copied_address
   mov x2,x3
   add x3,x3,#8
@@ -106,7 +114,7 @@ enum class Kind {
   Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join, NarrowPhi, WidePhi, EntryZero,
   MutableZero, NarrowWrapper, WideWrapper, NarrowMultiWrapper, WideMultiWrapper, Expression,
   NarrowExpression, Private, ByteProduct, HalfProduct, SignedByte, WordCount, Address, IndexedAddress,
-  CopiedAddress, SignedAddress
+  CopiedAddress, SignedAddress, UnsignedIndex, SignedIndex
 };
 struct Case {
   Kind kind;
@@ -122,7 +130,8 @@ struct Case {
 
 void Compare(const Case& test, bool reverse, const char* cli, const char* compiler,
              const string& state) {
-  const bool indexed = test.kind == Kind::IndexedAddress;
+  const bool word_index = test.kind == Kind::UnsignedIndex || test.kind == Kind::SignedIndex;
+  const bool indexed = test.kind == Kind::IndexedAddress || word_index;
   const bool copied = test.kind == Kind::CopiedAddress;
   const bool signed_byte = test.kind == Kind::SignedAddress;
   const bool address = test.kind == Kind::Address || indexed || copied || signed_byte;
@@ -137,6 +146,8 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   std::ofstream("guest.S") << ".equ entry_x0, " << test.entry_x0 << '\n'
                            << ".equ first_word, " << (signed_byte ? 254 : -2) << '\n'
                            << (address ? ".equ address_case, 1\n" : "")
+                           << (test.kind == Kind::UnsignedIndex ? ".equ unsigned_index, 1\n" : "")
+                           << (test.kind == Kind::SignedIndex ? ".equ signed_index, 1\n" : "")
                            << (copied ? ".equ copied_address, 1\n" : "") << start
                            << (reverse ? leaf + worker + caller : caller + worker + leaf);
   RunTo({"ccache", "aarch64-linux-gnu-gcc", "-c", "guest.S", "-o", "guest.o"});
@@ -187,18 +198,16 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     Require(source.find("address3") == string::npos, source);
     if (copied) Require(source.find("address2") == string::npos, source);
     const string adapter = target.at("id").get<string>() + "(s);";
-    if (indexed) {
-      Require(body.find("const u64 address3 = s.x3;") != string::npos &&
-                  body.find("address3") != body.rfind("address3"), body);
-      once(adapter);
-    } else {
-      const string helper = "read_" + id;
-      const string signature = "u64 " + helper + "(RegisterState& s, const u64 address3) {";
-      const string call = "s.x0 = " + helper + "(s, s.x3);";
-      Require(body.find(signature) != string::npos && body.find(call) != string::npos, body);
-      Require(source.find(adapter) == string::npos, source);
-      once(call);
-    }
+    const string helper = "read_" + id;
+    const string parameter = word_index ? ", const u32 index1" : indexed ? ", const u64 index1" : "";
+    const string argument = word_index ? ", u32(s.x1)" : indexed ? ", s.x1" : "";
+    const string signature = "u64 " + helper + "(RegisterState& s, const u64 address3" +
+                             parameter + ") {";
+    const string call = "s.x0 = " + helper + "(s, s.x3" + argument + ");";
+    Require(body.find(signature) != string::npos && body.find(call) != string::npos, body);
+    if (indexed) Require(body.find("address3") != body.rfind("address3"), body);
+    Require(source.find(adapter) == string::npos, source);
+    once(call);
   } else if (wrapper) {
     const auto leaf_index = reverse ? 0 : 2;
     const auto& last = entries.at(leaf_index);
@@ -348,7 +357,12 @@ template <class T> T ror_masked(T value, T count) {
   s.write<64, false>(120, ~2ull, false, true);
 )";
   if (copied) host << "  s.x2 = 112; s.x3 = 120;\n";
-  if (address && !indexed) {
+  if (test.kind == Kind::UnsignedIndex) host << "  s.x1 = 0x100000001ull;\n";
+  if (test.kind == Kind::SignedIndex) host << R"(
+  s.x1 = 0xffffffffu;
+  s.write<64, false>(104, ~3ull, false, true);
+)";
+  if (address) {
     // A failed load leaves X0 intact. A BL has already saved and replaced the link.
     const bool ordinary = test.caller.find("bl worker") != string::npos;
     const auto link = outer.at("va").get<std::uint64_t>() + (copied ? 12 : 8);
@@ -432,6 +446,11 @@ int main(int argc, char** argv) try {
       {Kind::SignedAddress, direct_call, "ldrsb x0,[x3]", ~1ull, 1},
       {Kind::IndexedAddress, direct_call, "ldr x0,[x3,x1,lsl #3]", ~2ull, 1},
       {Kind::IndexedAddress, "b worker", "ldr x0,[x3,x1,lsl #3]", ~2ull, 1},
+      // UXTW ignores bit 32. SXTW treats the zero-extended W1 as a negative index.
+      {Kind::UnsignedIndex, direct_call, "ldr x0,[x3,w1,uxtw #3]", ~2ull, 0x100000001ull},
+      {Kind::UnsignedIndex, "b worker", "ldr x0,[x3,w1,uxtw #3]", ~2ull, 0x100000001ull},
+      {Kind::SignedIndex, direct_call, "ldr x0,[x3,w1,sxtw #3]", ~3ull, 0xffffffffu},
+      {Kind::SignedIndex, "b worker", "ldr x0,[x3,w1,sxtw #3]", ~3ull, 0xffffffffu},
       // Incoming X3 points at the other word, so omitting the copy changes the load.
       {Kind::CopiedAddress, "str x30,[sp,#-16]!\nmov x3,x2\nbl worker\nldr x30,[sp],#16\nret",
        "ldr x0,[x3]", ~1ull, 1, 112},
