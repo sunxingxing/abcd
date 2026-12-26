@@ -444,11 +444,15 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
           [&](auto i) { return graph::PredicateGraph<std::size_t>::Outcomes{graph[i].target, i + 1}; },
           stack))
     return {};
-  const unsigned width = graph[join - 1].operation->bits;
-  // The conditional operator promotes an unsigned narrow result only after
-  // the arm has evaluated at its own width. Never narrow the bypass input.
-  if (join == terminal && width != scalar.result_bits && !(bypass && width == 32)) return {};
-  auto expression = [&](std::size_t first, std::size_t end) {
+  // Evaluate each arm at its own width before joining the unsigned values.
+  // In particular, overflow in a narrow arm must precede zero extension.
+  if (!graph[first_end - 1].operation) return {};
+  const unsigned fallthrough_bits = graph[first_end - 1].operation->bits;
+  const unsigned taken_bits = bypass ? selection.entry_bits : graph[join - 1].operation->bits;
+  const auto joined_bits = std::max(fallthrough_bits, taken_bits);
+  if (join == terminal && joined_bits != scalar.result_bits) return {};
+  auto expression = [&](std::size_t first, std::size_t end, unsigned width) {
+    if (width != 32 && width != 64) return false;
     for (auto i = first; i < end; ++i) {
       if (!graph[i].operation || (i != first && graph[i].leader)) return false;
       const auto& op = *graph[i].operation;
@@ -456,12 +460,15 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
           (!ScalarBinding::PlainBinary(op, roles) && op.op != Op::kConstant))
         return false;
       const auto binding = plan.bindings.empty() ? ScalarBinding{} : plan.bindings[i];
-      if (binding.dead || binding.inline_next != (i + 1 < end)) return false;
+      if (binding.dead || binding.publish || binding.call_result_bits ||
+          binding.inline_next != (i + 1 < end))
+        return false;
       if (i == first && (binding.left || binding.right || binding.accumulator)) return false;
     }
     return true;
   };
-  if (!expression(last + 1, first_end) || !expression(split, join)) return {};
+  if (!expression(last + 1, first_end, fallthrough_bits) || !expression(split, join, taken_bits))
+    return {};
   if (join < terminal) {
     auto binding_at = [&](std::size_t i) {
       return plan.bindings.empty() ? ScalarBinding{} : plan.bindings[i];
@@ -470,11 +477,15 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
     if (bypass) {
       // Zero denotes the incoming register on both paths. Project a name
       // only for the first use after the join, leaving SSA facts untouched.
-      if (name || binding_at(join - 1).publish) return {};
-      selection.entry_phi = static_cast<std::uint32_t>(join);
-    } else if ((name != split - 1 && name != join) || name != binding_at(split - 2).destination) {
-      return {};
+      if (name) return {};
+      selection.phi = static_cast<std::uint32_t>(join);
+    } else {
+      if ((name != first_end && name != join) || name != binding_at(first_end - 1).destination ||
+          graph[name - 1].operation->bits != joined_bits)
+        return {};
+      selection.phi = name;
     }
+    selection.phi_bits = static_cast<std::uint8_t>(joined_bits);
     for (auto i = join; i < terminal; ++i) {
       if (!graph[i].operation || (i != join && graph[i].leader)) return {};
       const auto& op = *graph[i].operation;
@@ -487,7 +498,7 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
       if ((!left && !right) || binding.left != (left ? name : 0) ||
           binding.right != (right ? name : 0))
         return {};
-      if (i == join && bypass) {
+      if (i == join) {
         selection.left = left;
         selection.right = right;
       }

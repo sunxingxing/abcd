@@ -250,6 +250,7 @@ int main(int argc, char** argv) try {
   // X1 must differ from one to expose a missing pair of parentheses in the product.
   const string prepare = "add x0,x0,#3\nadd x1,x1,#3";
   const string arms = "3: add x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2:";
+  const string mixed_arms = "add w0,w0,#5\nb 2f\n1: sub x0,x0,x1\n2:";
   const Case cases[] = {
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
@@ -392,6 +393,25 @@ int main(int argc, char** argv) try {
       {Kind::Expression, prepare, "cbnz x1,1f\nadd x0,x0,x1\n1: mul x0,x0,x0", 1936, 4, 0,
        "const u64 value2 = (input1 != 0) ? input0 : input0 + input1;\n"
        "  return value2 * value2;"},
+      // At worker entry X0 is -2. The W arm wraps to 3, while the X arm retains -6.
+      {Kind::Expression, prepare, "cbz x1,1f\n" + mixed_arms, 3, 4, 0,
+       "return (input1 == 0) ? input0 - input1 : u32(input0) + 5u;", -5},
+      {Kind::Expression, prepare, "cbnz x1,1f\n" + mixed_arms, 0xfffffffffffffffaull, 4, 0,
+       "return (input1 != 0) ? input0 - input1 : u32(input0) + 5u;", -5},
+      {Kind::Expression, prepare, "cbz x1,1f\n" + mixed_arms + "\nmul x0,x0,x1", 12, 4, 0,
+       "const u64 value4 = (input1 == 0) ? input0 - input1 : u32(input0) + 5u;\n"
+       "  return value4 * input1;", -5},
+      {Kind::Expression, prepare, "cbnz x1,1f\n" + mixed_arms + "\nmul x0,x0,x1",
+       0xffffffffffffffe8ull, 4, 0,
+       "const u64 value4 = (input1 != 0) ? input0 - input1 : u32(input0) + 5u;\n"
+       "  return value4 * input1;", -5},
+      // Reverse the widths so the branch target must zero-extend a W result with bit 31 set.
+      {Kind::Expression, prepare, "cbnz x1,1f\nadd x0,x0,x1\nb 2f\n1: sub w0,w0,#4\n2:",
+       0xfffffffa, 4, 0, "return (input1 != 0) ? u32(input0) - 4u : input0 + input1;", -5},
+      {Kind::Expression, prepare,
+       "cbnz x1,1f\nadd x0,x0,x1\nb 2f\n1: sub w0,w0,#4\n2: mul x0,x0,x1", 0x3ffffffe8, 4, 0,
+       "const u64 value2 = (input1 != 0) ? u32(input0) - 4u : input0 + input1;\n"
+       "  return value2 * input1;", -5},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);

@@ -3187,7 +3187,12 @@ void TestConditionalScalarResult() {
     CHECK(layout.scalars.selection.predicate_count == 0);
     p[4].operation.emplace(Op::kReturn, 64);
     p[3].operation->bits = bits == 32 ? 64 : 32;
-    CHECK(plan().scalars.selection.predicate_count == 0);
+    auto direct = plan();
+    CHECK(direct.scalars.BodyInterface().result_bits == 64);
+    CHECK(direct.scalars.selection.predicate_count == 1);
+    direct.scalars.interface_facts.result_bits = 32;
+    native::PlanLocalDeclarations(direct, p, arm64::kRegisters);
+    CHECK(direct.scalars.selection.predicate_count == 0);
     p[3].operation->bits = bits;
 
     // The taken arm now publishes X2 and leaves the incoming X0 intact.
@@ -3209,7 +3214,7 @@ void TestConditionalScalarResult() {
     CHECK(plan().scalars.selection.predicate_count == 0);
 
     // Move the join before the last operation. MUL consumes the shared Phi,
-    // so both arms must define the same private name at the same width.
+    // so both arms must define the same private name.
     p[2].target = 4;
     p[4].leader = 3;
     p[5].leader = 0;
@@ -3240,8 +3245,25 @@ void TestConditionalScalarResult() {
     const auto& uses = doubled.scalars.bindings;
     CHECK(uses.size() == p.size() && uses[4].left && uses[4].left == uses[4].right);
     CHECK(uses[4].left == uses[1].destination && uses[4].right == uses[3].destination);
+
+    // The widest arm owns the Phi even when the suffix reads only W0.
     p[3].operation->bits = bits == 32 ? 64 : 32;
-    CHECK(plan().scalars.selection.predicate_count == 0);
+    auto mixed = plan();
+    CHECK(mixed.scalars.BodyInterface().result_bits == bits);
+    CHECK(mixed.scalars.selection.predicate_count == 1);
+    auto& merged = mixed.scalars.bindings;
+    const unsigned wide = bits == 64 ? 2 : 4;
+    CHECK(merged.size() == p.size());
+    CHECK(mixed.scalars.selection.phi == wide && mixed.scalars.selection.phi_bits == 64);
+    CHECK(merged[1].destination == wide && merged[3].destination == wide);
+    CHECK(merged[4].left == wide && merged[4].right == wide);
+
+    // Consistent references cannot make the narrow definition a valid owner.
+    const unsigned narrow = bits == 32 ? 2 : 4;
+    merged[1].destination = merged[3].destination = narrow;
+    merged[4].left = merged[4].right = narrow;
+    native::PlanLocalDeclarations(mixed, p, arm64::kRegisters);
+    CHECK(mixed.scalars.selection.predicate_count == 0);
   }
 
   // CBZ skips the only update. Even when ADD reads X2 instead of X0,
