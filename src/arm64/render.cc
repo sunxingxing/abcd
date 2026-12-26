@@ -1447,7 +1447,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   call += tagged ? ", true)" : ", false)";
   auto assign = [&](unsigned id, string value) {
     if (op.GeneralData() && id == kRegisters.zero) return value + ";";
-    if (plan.load_result && plan.scalars.read_transform_bits && (!binding || !binding->local))
+    if (plan.load_result && plan.scalars.read_transform_bits &&
+        (!binding || (!binding->local && !binding->initialize)))
       return value + ";";  // Retain the access when only its effect is live.
     if (access.sign)
       value = Transfer(op.bits, {0, 0, access.bits}, true, std::move(value));
@@ -1872,6 +1873,8 @@ native::Result Render(const native::StructuredFunction& function) {
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
   const auto& layout = plan.points;
   const bool transformed_read = plan.load_result && plan.scalars.read_transform_bits;
+  const bool selected_read = transformed_read && !plan.local_selections.empty();
+  const bool linear_read = transformed_read && !selected_read;
   const bool computed_store = plan.store_operand && plan.scalars.computed_store;
   if ((plan.load_result && !transformed_read) || (plan.store_operand && !computed_store)) {
     const auto& op = *graph.front().operation;
@@ -1906,10 +1909,10 @@ native::Result Render(const native::StructuredFunction& function) {
       auto value = Assignment(*graph[i].operation, function, i, inputs, &prefix, true);
       if (value.empty() || !prefix.text.empty()) return string{};
       const auto* binding = plan.scalars.bindings.empty() ? nullptr : &plan.scalars.bindings[i];
-      const bool mirror = transformed_read && binding && binding->write_state &&
+      const bool mirror = linear_read && binding && binding->write_state &&
                           graph[i].operation->dst != plan.load_result;
       if (binding && (!binding->inline_next || mirror) &&
-          (binding->initialize || (transformed_read && binding->local))) {
+          (binding->initialize || (linear_read && binding->local))) {
         const auto name = binding->destination ? binding->destination : i + 1;
         declare_value(name, indent);
         body += value + ";\n";
@@ -1924,7 +1927,7 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     return std::move(prefix.text);
   };
-  if (transformed_read) {
+  if (linear_read) {
     // Publish visible scratch values only after the load succeeds. The
     // adapter alone commits the returned register.
     const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
@@ -2012,7 +2015,16 @@ native::Result Render(const native::StructuredFunction& function) {
   FoldedExpression folded;
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
-  if (plan.scalars.result_storage_bits && !(pending & (std::uint32_t{1} << scalar.result_register))) {
+  if (selected_read) {
+    // The structured body owns the selected Phi and any shared suffix.
+    // Only the adapter commits the value consumed by the terminal RET.
+    if (plan.scalars.bindings.empty() || !plan.scalars.bindings.back().left)
+      return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
+    const auto result = plan.scalars.bindings.back().left;
+    return_statement =
+        "return " + LocalRead(function, result, plan.scalars.read_transform_bits) + ";\n";
+  } else if (plan.scalars.result_storage_bits &&
+             !(pending & (std::uint32_t{1} << scalar.result_register))) {
     string declaration =
         plan.scalars.result_storage_bits == 64 ? "  u64 result" : "  u32 result";
     if (scalar.inputs & (std::uint32_t{1} << scalar.result_register))
@@ -2043,8 +2055,8 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  output" + to_string(id) + " = " + ScalarStorage(&plan.scalars, id) + ";\n");
     }
   };
-  // Computed writers already receive these snapshots as parameters.
-  if (!computed_store) {
+  // Typed memory helpers already receive these snapshots as parameters.
+  if (!computed_store && !selected_read) {
     for (auto mask = plan.addresses.Registers(); mask; mask &= mask - 1) {
       const unsigned reg = std::countr_zero(mask);
       emit("  const u64 " + InputAddress(reg) + " = " + Reg(reg, 64) + ";\n");

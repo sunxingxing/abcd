@@ -655,7 +655,7 @@ class RegisterValues {
                                        ScalarConvention convention, ScalarPlan& projection,
                                        JoinMode mode, std::span<const ScalarCall> ordinary,
                                        std::span<const AddressCall> memory_calls,
-                                       const ControlLayout* layout);
+                                       const ControlLayout* layout, bool bind_return);
 
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
@@ -1762,7 +1762,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     ScalarConvention convention, ScalarPlan& projection,
     JoinMode mode, std::span<const ScalarCall> ordinary,
     std::span<const AddressCall> memory_calls,
-    const ControlLayout* layout) {
+    const ControlLayout* layout, bool bind_return) {
   auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
   const bool state_leaf = (computation || mode == JoinMode::kStateLeaf) &&
                           tails.empty() && ordinary.empty();
@@ -1900,6 +1900,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           if (memory_call->load_result) load = &*memory_call;
         }
       }
+      // For a possible reader, the final return consumes a value, not
+      // just the architectural file. Keep its Phi connected during sealing.
+      // State publication remains mandatory until the address proof succeeds.
+      if (bind_return && i + 1 == plan.size() && op.PlainReturn())
+        plan[i].left = read(block, convention.result);
       // Faults can observe all reaching writes, including overwritten
       // load destinations. Publication does not itself clobber a register.
       while (!dirty.Empty()) {
@@ -2631,6 +2636,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t tail_outputs = 0, common_outputs = UINT32_MAX;
   auto tail = tails.begin();
   bool replaces_result = false, identity_result = false;
+  bool reader = layout && flow.calls.empty() && convention.result < roles.size &&
+                flow.graph.front().operation && flow.graph.front().operation->op == Op::kLoad &&
+                flow.graph.back().operation && flow.graph.back().operation->PlainReturn();
   bool has_constant = false;
   for (std::size_t i = 0; i < flow.graph.size(); ++i) {
     const auto& point = flow.graph[i];
@@ -2664,6 +2672,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     }
     if (op.op == Op::kReturn) {
       if (!op.PlainReturn()) return {};
+      reader &= i + 1 == flow.graph.size();
       common_outputs = 0;
       returns = true;
       continue;
@@ -2697,6 +2706,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     register_only &= inputs && !inputs->reads_state;
     if (!inputs) {
       const auto memory = cursor.At(i, op, roles);
+      reader &= i == 0 && memory.load && memory.plain;
       consumed |= memory.Mask();
       if (memory.load) written |= std::uint32_t{1} << op.dst;
       pure = false;
@@ -2778,6 +2788,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   const auto mode = multi ? JoinMode::kComputation :
                     state_leaf ? JoinMode::kStateLeaf :
                     pure ? JoinMode::kBindings : JoinMode::kStateRegions;
+  if (reader) consumed |= std::uint32_t{1} << convention.result;
   const auto candidates = multi ? written | tail_outputs |
                                       (std::uint32_t{1} << convention.result)
                                 : trace_tails ? written
@@ -2787,7 +2798,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                                    roles, std::nullopt)
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
-                                   memory_calls, layout);
+                                   memory_calls, layout, reader);
   // With only the primary result mutable, untouched outputs on bypass
   // paths must retain every entry bit, independent of callee input width.
   const auto preserved = tail_outputs & ~common_outputs;
@@ -2864,22 +2875,37 @@ bool ScalarBinding::CanChain(const Operation& op, const Operation& next,
   return (left || CanCommuteBinary(next.op)) && !NeedsGrouping(op.op, next.op, false);
 }
 
-void PlanSelectedStore(ControlLayout& layout, std::span<const Point> graph,
-                       const RegisterRoles& roles, ScalarConvention convention) {
+void PlanSelectedTransfer(ControlLayout& layout, std::span<const Point> graph,
+                          const RegisterRoles& roles, ScalarConvention convention) {
   auto& plan = layout.scalars;
   if (layout.local_selections.empty() || !layout.ranges.empty() || graph.size() < 3 ||
       graph.size() != plan.bindings.size() || !roles.Valid() || roles.size > 32 ||
       !graph.back().operation || !graph.back().operation->PlainReturn())
     return;
-  const auto site = graph.size() - 2;
-  if (!graph[site].operation || !plan.bindings[site].left) return;
-  const auto& store = *graph[site].operation;
-  const auto memory = MemoryOperandCursor<>(&layout).At(site, store, roles);
-  if (!memory.plain || memory.data >= 32 || store.left >= 32 ||
-      (store.memory.Indexed() && store.right >= 32))
+  const bool reader = graph.front().operation && graph.front().operation->op == Op::kLoad;
+  const auto site = reader ? 0 : graph.size() - 2;
+  const auto sink = reader ? graph.size() - 1 : site;
+  const auto name = plan.bindings[sink].left;
+  if (!graph[site].operation || !name || name > graph.size()) return;
+  const auto& op = *graph[site].operation;
+  const auto memory = MemoryOperandCursor<>(&layout).At(site, op, roles);
+  if (!memory.plain || op.left >= 32 || (op.memory.Indexed() && op.right >= 32))
     return;
-  auto address = std::uint32_t{1} << store.left;
-  if (store.memory.Indexed()) address |= std::uint32_t{1} << store.right;
+  const auto result = reader ? convention.result : memory.data;
+  if (result >= roles.size) return;
+  std::uint32_t address = 0;
+  if (reader) {
+    const auto& load = plan.bindings.front();
+    const auto& output = plan.bindings[name - 1];
+    if (!memory.load || !load.initialize || load.destination != 1 ||
+        (!output.selected && !output.initialize) || output.inline_next ||
+        !graph[name - 1].operation || graph[name - 1].operation->dst != result)
+      return;
+  } else {
+    // Only a writer must preserve the address through the computation.
+    address = std::uint32_t{1} << op.left;
+    if (op.memory.Indexed()) address |= std::uint32_t{1} << op.right;
+  }
 
   // Each arm inherits the same suffix, then kills its own versions before
   // the union. An unbound read may name an ABI input only if no definition
@@ -2900,7 +2926,7 @@ void PlanSelectedStore(ControlLayout& layout, std::span<const Point> graph,
       }
     }
   };
-  Demand demand{std::uint32_t{1} << memory.data, 0, 0};
+  Demand demand{std::uint32_t{1} << result, 0, 0};
   auto sequence = [&](std::size_t first, std::size_t end) {
     for (auto i = end; i > first;) {
       if (!graph[--i].operation) return false;
@@ -2917,7 +2943,7 @@ void PlanSelectedStore(ControlLayout& layout, std::span<const Point> graph,
     }
     return true;
   };
-  auto end = site;
+  auto end = sink;
   for (auto it = layout.local_selections.rbegin(); it != layout.local_selections.rend(); ++it) {
     const auto& choice = *it;
     if (choice.join > end || (!choice.name && !choice.value_count) ||
@@ -2939,10 +2965,23 @@ void PlanSelectedStore(ControlLayout& layout, std::span<const Point> graph,
     }
     end = choice.guard;
   }
-  if (!sequence(0, end) || demand.live != demand.unbound ||
-      (demand.live & ~convention.inputs) || demand.live > UINT8_MAX)
+  if (!sequence(reader ? 1 : 0, end)) return;
+  if (reader) {
+    // The first transfer supplies this version on success. The address
+    // (possibly using that same register) is captured before the transfer.
+    const auto loaded = std::uint32_t{1} << op.dst;
+    if (!(demand.live & loaded) || (demand.unbound & loaded)) return;
+    demand.live &= ~loaded;
+    demand.wide &= ~loaded;
+  }
+  if (demand.live != demand.unbound || (demand.live & ~convention.inputs) || demand.live > UINT8_MAX)
     return;
-  plan.computed_store = true;
+  if (reader) {
+    plan.read_transform_bits = static_cast<std::uint8_t>(graph[name - 1].operation->bits);
+    plan.publish_load = op.dst != result && plan.bindings.front().write_state;
+  } else {
+    plan.computed_store = true;
+  }
   plan.memory_inputs = static_cast<std::uint8_t>(demand.live);
   plan.wide_memory_inputs = static_cast<std::uint8_t>(demand.wide);
 }
