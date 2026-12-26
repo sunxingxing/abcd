@@ -183,9 +183,11 @@ wrong identity/profile, skipped Node evidence, forged round trips and exact
 sources at default/O0, and constructed current/deprecated indexed Get and strict
 Set encodings. The compiler currently emits by-value operations for these
 numeric access sources, so the distinct index encodings use the existing typed
-ABC builder rather than claiming an unobserved compiler emission. SDK decode,
-production `abc_decode`, complete recovery and independent Node traces are
-required. A source index mutation must change the program and be observed.
+ABC builder. The C++20 driver checks the frozen corpus with `abc_decode`,
+compares original and recovered Node observations, rejects an index mutation
+and probes 200, 201, 400 and 800 indexed operations. The separate
+`isa_verified_variants_sdk_test` checks pinned tool digests, compiler replay
+and SDK disassembly. It reports a skip when the pinned tools are unavailable.
 
 ## Round-2 recovery fixtures
 
