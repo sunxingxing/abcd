@@ -2023,6 +2023,14 @@ if(BUILD_TESTING)
     add_test(NAME class_self_outer_tdz${test_suffix}_test COMMAND class_self_initialization_test
       "${class_self_inputs}/outer_tdz${input_suffix}.abc" --tdz-gate)
   endforeach()
+  if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE)
+    add_executable(class_completed_source_test tests/integration/class_completed_test.cc)
+    target_link_libraries(class_completed_source_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(class_completed_source_test abc_structure)
+    add_test(NAME class_completed_source_test COMMAND class_completed_source_test
+      $<TARGET_FILE:abc_structure> "${class_self_inputs}"
+      "${CMAKE_CURRENT_BINARY_DIR}/class-completed" "${ABCD_NODE_EXECUTABLE}")
+  endif()
   if(EXISTS "${ABCD_SDK_COMPILER}")
     if(ABCD_BUILD_TOOLS)
       if(ABCD_NODE_EXECUTABLE)
@@ -2044,11 +2052,7 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization"
         "${CMAKE_CURRENT_BINARY_DIR}/class-self-consumption"
         "${ABCD_SDK_COMPILER}")
-      add_test(NAME class_completed_source_test COMMAND ${Python3_EXECUTABLE}
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_completed.py"
-        $<TARGET_FILE:abc_structure>
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization"
-        "${CMAKE_CURRENT_BINARY_DIR}/class-completed")
+
       add_test(NAME class_self_ports_roundtrip_source_test COMMAND ${Python3_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_self_ports_roundtrip.py"
         $<TARGET_FILE:abc_structure> $<TARGET_FILE:class_self_initialization_test>
