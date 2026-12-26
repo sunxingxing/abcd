@@ -407,7 +407,8 @@ std::optional<LocalTransfer> LocalInputs(const Operation& op,
 // Only ordinary binary operands can replace a named value without a
 // conversion, implicit input, helper call or duplicated evaluation.
 bool PlainBinary(const Operation& op, const RegisterRoles& roles) {
-  if (op.distance || op.left_extension.width || op.right_extension.width ||
+  if (op.flags || op.dst == roles.zero || op.distance || op.left_extension.width ||
+      op.right_extension.width ||
       op.left_stack || op.right_stack || op.left == roles.zero ||
       (!op.immediate && op.right == roles.zero))
     return false;
@@ -2580,6 +2581,16 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   return plan;
 }
 
+bool ScalarBinding::CanChain(const Operation& op, const Operation& next,
+                             const RegisterRoles& roles, bool continues) {
+  if (op.bits != next.bits || !PlainBinary(op, roles) || !PlainBinary(next, roles))
+    return false;
+  // Only the last link may wrap the prefix or consume it on the right.
+  const bool left = next.left == op.dst;
+  const bool right = !next.immediate && next.right == op.dst;
+  return left != right && (!continues || (left && !NeedsGrouping(op.op, next.op, false)));
+}
+
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             const RegisterRoles& roles,
                             ScalarConvention convention) {
@@ -2680,16 +2691,9 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       }
       first_local = i;
       plan[i].local = true;
-      if (!(repeated & bit) && i + 1 < end && !plan[i + 1].dead && PlainBinary(op, roles)) {
-        const auto& next = *graph[i + 1].operation;
-        // An interior link must extend the existing left prefix in place.
-        // Only the final consumer may wrap it or use it on the right.
-        const bool left = next.left == op.dst;
-        const bool right = !next.immediate && next.right == op.dst;
-        plan[i].inline_next = op.bits == next.bits && PlainBinary(next, roles) &&
-            (left || right) && (!plan[i + 1].inline_next ||
-                                (left && !ScalarBinding::NeedsGrouping(op.op, next.op, false)));
-      }
+      if (!(repeated & bit) && i + 1 < end && !plan[i + 1].dead)
+        plan[i].inline_next = ScalarBinding::CanChain(
+            op, *graph[i + 1].operation, roles, plan[i + 1].inline_next);
     }
     if (!(overwritten & bit)) {
       consumed_output |= (read & bit) != 0;
