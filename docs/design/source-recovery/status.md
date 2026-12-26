@@ -2134,7 +2134,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 - 共因与影响。原[候选发现](../../../src/source/parameter_expression_discovery.cc) 把传入值的分支边直接当作合流输入。边拆分后，成员用例只能找到 1/6，前参依赖用例也留在函数体中。现在发现及[证明](../../../src/source/parameter_expression.cc) 共用传入边追踪，并核对最终 phi 操作数。
 - 适用边界。[变体](../../../tests/unit/source/parameter_expression_test.cc) 覆盖 1、2、200、201、400 个转移块，拒绝陈旧的合流边和有副作用的路径。只穿过独占、无副作用的转移，实质计算、分流和额外入口仍须另证。块按独占归属访问，总成本随块、边、操作和参数线性增长。
 - 下游。[函数体投影](../../../src/source/default_body.cc) 串联已清空的两臂以保留块身份和可达性。[写入检查](../../../src/source/family_writes.cc) 按证书事件验证操作和来源，允许纯转移与字面量共用来源，词法写入仍逐点检查唯一性。独立的常量及单元默认值证明未扩展。
-- 复验。[成员参数](../../../tests/integration/member_expression_default.py) 两版都恢复 6 个默认值并对照 getter 顺序。[前后参](../../../tests/integration/parameter_expressions.py) 验证前参进入签名，后参保留在函数体。8 workers 对比历史输出，扣除构建标头后仅 O1 前参用例及其运行副本变化。增量构建后 29/29 通过，含 12 组 Node 对照及 36 次重编译。未运行全量语料。
+- 复验。[成员参数](../../../tests/integration/member_expression_default_test.cc) 两版都恢复 6 个默认值并对照 getter 顺序。[前后参](../../../tests/integration/parameter_expressions.py) 验证前参进入签名，后参保留在函数体。8 workers 对比历史输出，扣除构建标头后仅 O1 前参用例及其运行副本变化。增量构建后 29/29 通过，含 12 组 Node 对照及 36 次重编译。未运行全量语料。
 
 ### Sendable O1 输入与模块守卫
 
