@@ -3695,6 +3695,26 @@ void TestAddressCallArguments() {
         CHECK(!b[4].left && !b[4].right);
     }
 
+    // The computed X1 is only consumed by the post-load expression. Sharing
+    // the base and index with that expression must not duplicate either slot.
+    p[2].operation.emplace(Op::kAdd, 64, 1, 6, 7);
+    reader.scalar_inputs = base | (1u << 2) | (1u << 1);
+    reader.wide_inputs = base | (1u << 1);
+    const auto combined = analyze();
+    const auto operands = combined.ArgumentsAt(3);
+    CHECK(operands.size() == 3);
+    CHECK(operands[0].reg == 1 && operands[0].definition == 3);
+    CHECK(operands[1].reg == 2 && operands[1].definition == 2);
+    CHECK(operands[2].reg == 5 && operands[2].definition == 1);
+    CHECK(combined.bindings[2].write_state && !combined.bindings[2].dead);
+    reader.wide_inputs |= 1u << 6;  // Width without a corresponding input.
+    CHECK(analyze().ArgumentsAt(3).empty());
+    reader.wide_inputs = 0;
+    reader.scalar_inputs = 1;  // X0 is replaced by the load.
+    CHECK(analyze().ArgumentsAt(3).empty());
+    reader.scalar_inputs = 0;
+    p[2].operation.emplace(Op::kNop, 64);
+
     reader.index_width = 16;
     CHECK(analyze().ArgumentsAt(3).empty());
     reader.index_width = 64;
@@ -7315,11 +7335,96 @@ void TestScalarReaderChains() {
   chain(wide, 32, 64, false);
   chain(indexed, 32, 64, true);
 
+  auto scalar_chain = [&](Bytes bytes, unsigned result, unsigned inputs, unsigned wide_mask,
+                          std::string parameters, std::string forwarded, std::string actual) {
+    const Function functions[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, caller, {}},
+        {VirtualAddress{24}, Evidence::kDefinedFunction, {}, tail, {}},
+        {VirtualAddress{40}, Evidence::kDefinedFunction, {}, bytes, {}}};
+    const std::string type = result == 32 ? "u32" : "u64";
+    const bool indexed_input = inputs & (1u << 4);
+    auto signature = [&](Source source, unsigned id) {
+      CHECK(source.load_result == 0 && source.load_bits == result);
+      CHECK(!source.scalar.result_bits && !source.computation.result_bits && !source.extra_outputs);
+      const auto& params = source.memory_parameters;
+      CHECK(params.base == 3 && params.scalar_inputs == inputs && params.wide_inputs == wide_mask);
+      CHECK(params.index_width == (indexed_input ? 32 : 0));
+      if (indexed_input) CHECK(params.index == 4 && params.signed_index);
+      const auto name = "read_" + std::to_string(id);
+      arm64::DefineFunction(source, id);
+      CHECK(source.text.find(type + " " + name + "(RegisterState& s, const u64 address3" +
+                             parameters + ")") != std::string::npos);
+      CHECK(source.text.find("s.x0 = " + name + "(s, s.x3" + actual + ");") != std::string::npos);
+    };
+    for (bool warm : {false, true}) {
+      const native::CallIndex calls(functions, native::AddressModel::kFixed, target,
+                                    native::detail::Solve<abi::Aapcs64>);
+      auto at = [&](unsigned site) { return std::get<Source>(calls.Recover(site)); };
+      if (warm) {
+        signature(at(2), 2);
+        signature(at(1), 1);
+      }
+      const auto body = at(0).text;
+      const auto invoke = body.find(" = read_1(s, s.x3" + actual + ");");
+      CHECK(invoke != std::string::npos && body.find(type + " read_1(") < invoke);
+      CHECK(body.find("s.x2 = ") != std::string::npos &&
+            body.find("s.x0 = ", invoke) < body.find("s.x2 = "));
+      const auto wrapper = at(1);
+      CHECK(wrapper.forwarded_addresses.reads == 8 && !wrapper.addresses.Registers());
+      CHECK(wrapper.text.find("return read_2(s, address3" + forwarded + ");") != std::string::npos);
+      signature(wrapper, 1);
+      const auto leaf = at(2);
+      signature(leaf, 2);
+      CHECK(leaf.addresses.reads == 8 && !leaf.addresses.writes);
+      const auto& text = leaf.text;
+      const auto read = text.find("s.load_le<64>(");
+      CHECK(read != std::string::npos && text.find("s.load_le<") == text.rfind("s.load_le<"));
+      CHECK(text.find("s.x") == std::string::npos && text.find("return ") != std::string::npos);
+      CHECK(text.find("input3") == std::string::npos && text.find("input4") == std::string::npos);
+      if (inputs & 2) CHECK(text.find("input1") != std::string::npos);
+      if (inputs & 4) CHECK(text.find("input2") != std::string::npos);
+      if (inputs & 8) CHECK(text.find("address3") != text.rfind("address3"));
+      if (indexed_input) {
+        CHECK(text.find("index4") != text.rfind("index4"));
+        CHECK(text.find("int(index4)") != std::string::npos ||
+              text.find("std::int32_t(index4)") != std::string::npos);
+        if (result == 32) CHECK(text.find("u32(index4)") != std::string::npos);
+      }
+      CHECK(at(0).text == body);
+    }
+  };
+  // CRC32X produces W0 but consumes all of X1. The helper must not
+  // truncate the second operand to the result width at its call boundary.
+  {
+    auto crc_target = target;
+    crc_target.decode = *arm64::SelectDecoder("arm64+crc");
+    const auto bytes = code({load, 0x9ac14c00u, ret});  // CRC32X W0,W0,X1
+    auto source = std::get<Source>(native::Recover<abi::Aapcs64>(bytes, crc_target));
+    CHECK(source.load_result == 0 && source.load_bits == 32);
+    CHECK(source.memory_parameters.scalar_inputs == 2 && source.memory_parameters.wide_inputs == 2);
+    arm64::DefineFunction(source, 1);
+    CHECK(source.text.find("const u64 input1)") != std::string::npos);
+    CHECK(source.text.find("crc32_update<64>(u32(value1), input1)") != std::string::npos);
+  }
+  constexpr auto add_x1 = 0x8b010000u;  // ADD X0,X0,X1
+  constexpr auto madd_x2 = 0x9b000800u;  // MADD X0,X0,X0,X2
+  scalar_chain(code({load, add_x1, ret}), 64, 2, 2, ", const u64 input1", ", input1", ", s.x1");
+  scalar_chain(code({load, madd_x2, ret}), 64, 4, 4, ", const u64 input2", ", input2", ", s.x2");
+  // X2 is consumed first, but the W1 parameter precedes it in the signature.
+  scalar_chain(code({load, madd_x2, 0x0b010000u, ret}), 32, 6, 4,
+               ", const u32 input1, const u64 input2", ", input1, input2", ", u32(s.x1), s.x2");
+  scalar_chain(code({load, 0x8b030000u, ret}), 64, 8, 8, "", "", "");  // ADD X0,X0,X3
+  constexpr auto signed_load = 0xf864d860u;  // LDR X0,[X3,W4,SXTW #3]
+  scalar_chain(code({signed_load, 0x8b040000u, ret}), 64, 16, 16,
+               ", const u64 index4", ", index4", ", s.x4");
+  scalar_chain(code({signed_load, 0x0b040000u, ret}), 32, 16, 0,
+               ", const std::int32_t index4", ", index4", ", std::int32_t(s.x4)");
+
   for (auto extra : {0x31000400u,  // ADDS W0,W0,#1
                      0x91000401u,  // ADD X1,X0,#1
-                     0x8b010000u,  // ADD X0,X0,X1
+                     0x8b080000u,  // ADD X0,X0,X8
                      0x9a000000u,  // ADC X0,X0,X0 consumes carry.
-                     0x9b000800u,  // MADD X0,X0,X0,X2 consumes an external accumulator.
+                     0x9b002000u,  // MADD X0,X0,X0,X8
                      0x910023e0u,  // ADD X0,SP,#8
                      0xf9400060u,  // LDR X0,[X3]
                      0xf9000060u})  // STR X0,[X3]

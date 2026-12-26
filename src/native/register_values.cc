@@ -2888,6 +2888,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   std::uint32_t cross_reads = 0;
   bool register_only = true, connected_outputs = false;
   unsigned return_width = 0;
+  std::uint32_t wide_reads = 0;
   MemoryOperandCursor<true> cursor(layout);
   auto bind_run = [&](bool pure_result, bool state_locals) {
     if (state_locals && first_visible_use < end) {
@@ -2985,12 +2986,16 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       // A load consumes the old address before defining its result.
       if (memory.load) {
         const auto dst = std::uint32_t{1} << op.dst;
-        // Here pure still describes only the suffix. Its only possible
-        // live input is the loaded result, and every observable register
-        // write must target that register. A normalized constant suffix
-        // needs no input, but cannot remove the faulting read.
-        if (i == 0 && pure && op.dst == convention.result && !(read & ~dst))
+        // Before the load kills the result, read contains the logical
+        // operands of the pure suffix. Preserve even undemanded operands
+        // used by the emitted expression. Only the result is defined here.
+        const auto external = read & ~dst;
+        if (i == 0 && pure && return_width && op.dst == convention.result &&
+            !(external & ~convention.inputs) && external <= UINT8_MAX) {
           result.read_transform_bits = static_cast<std::uint8_t>(return_width);
+          result.read_inputs = static_cast<std::uint8_t>(external);
+          result.wide_read_inputs = static_cast<std::uint8_t>(external & wide_reads);
+        }
         if (read & dst) first_visible_use = i;
         read &= ~dst;
       }
@@ -3043,6 +3048,9 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (!(read & source)) needs[reg] = 0;
       repeated |= read & source;
       read |= source;
+      // Only the return slot may be overwritten in a reader suffix.
+      // Its bit is removed before publishing the remaining entry inputs.
+      if (pure && (j == 1 ? op.RightRegisterBits() : op.bits) == 64) wide_reads |= source;
       if (!register_only) continue;
       const auto required = ScalarTransfer::RequiredBits(op, j, output);
       if (required) cross_reads |= source & ~bit;
