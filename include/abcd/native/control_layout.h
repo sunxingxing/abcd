@@ -71,6 +71,8 @@ struct ScalarBinding {
   bool dead = false;
   // Final visible definition of a register in a multi-output computation.
   bool publish = false;
+  // The sole definition dominates every use in the final lexical layout.
+  bool initialize = false;
 };
 struct ScalarPlan {
   std::vector<ScalarBinding> bindings;
@@ -150,6 +152,7 @@ struct ControlLayout {
   // Borrowed from the sealed register facts until rendering completes.
   std::span<const AddressUse> address_uses{};
 };
+void PlanLocalDeclarations(ControlLayout& layout);
 void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
                        bool derived);
 // A protected call owns an exceptional edge, not another normal successor.

@@ -1531,10 +1531,10 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     return "s.sp = " + (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if (o.dst == kRegisters.zero && (o.op == Op::kAddCarry || o.op == Op::kSubCarry))
     return value + ";";
-  if (binding.destination)
+  if (binding.destination && !binding.initialize)
     return "value" + to_string(binding.destination) + " = " +
            (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
-  if (binding.local)
+  if (binding.local || binding.initialize)
     return string(o.bits == 32 ? "const u32 " : "const u64 ") + "value" +
            to_string(index + 1) + " = " + value + ";";
   if (pending && (pending & (std::uint32_t{1} << o.dst))) {
@@ -1710,7 +1710,7 @@ native::Result Render(const native::StructuredFunction& function) {
          Adjusted("s.sp", slot.offset) + ";\n");
   for (std::size_t i = 0; i < plan.scalars.bindings.size(); ++i) {
     const auto name = plan.scalars.bindings[i].destination;
-    if (name != i + 1) continue;
+    if (name != i + 1 || plan.scalars.bindings[i].initialize) continue;
     emit(string(graph[i].operation->bits == 32 ? "  u32 " : "  u64 ") +
          "value" + to_string(name) + ";\n");
   }

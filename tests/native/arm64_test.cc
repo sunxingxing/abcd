@@ -2506,6 +2506,105 @@ void TestScalarTailContract() {
   passthrough(0x0f, 0x03, 2);
 }
 
+void TestLocalDeclarations() {
+  using native::Transfer;
+  using Kind = native::LayoutRange::Kind;
+  auto layout = [](std::size_t size) {
+    native::ControlLayout plan;
+    plan.points.resize(size);
+    plan.scalars.bindings.resize(size);
+    return plan;
+  };
+  // Plan a fresh copy so each variant starts with unmarked bindings.
+  auto initializes = [](native::ControlLayout plan, std::size_t site) {
+    native::PlanLocalDeclarations(plan);
+    return plan.scalars.bindings[site].initialize;
+  };
+
+  auto linear = layout(4);
+  auto& b = linear.scalars.bindings;
+  b[1].destination = 2;
+  b[2].left = 2;
+  b[3].right = 2;
+  CHECK(initializes(linear, 1));
+  b[0].accumulator = 2;
+  CHECK(!initializes(linear, 1));  // One earlier read defeats both later uses.
+  b[0].accumulator = 0;
+  b[2].destination = 2;
+  CHECK(!initializes(linear, 1));  // Multiple writes even within one scope.
+  b[2].destination = 0;
+  linear.points[2].label = true;
+  CHECK(!initializes(linear, 1));
+
+  auto branch = layout(6);
+  branch.points[0].transfer = Transfer::kGuard;
+  branch.points[3].transfer = Transfer::kElse;
+  branch.points[5].closes = 1;
+  auto& arms = branch.scalars.bindings;
+  arms[1].destination = 2;
+  arms[2].left = 2;
+  CHECK(initializes(branch, 1));
+  arms[4].right = 2;
+  CHECK(!initializes(branch, 1));  // Same depth, sibling scope.
+  arms[4].right = 0;
+  arms[5].accumulator = 2;
+  CHECK(!initializes(branch, 1));  // Outside the guard.
+  arms[4].destination = 2;
+  // Neither write may declare the shared Phi destination.
+  CHECK(!initializes(branch, 1));
+  CHECK(!initializes(branch, 4));
+
+  auto repeat = layout(3);
+  repeat.points[0].loop = native::LoopKind::kPostTest;
+  repeat.points[2].transfer = Transfer::kRepeat;
+  repeat.scalars.bindings[0].destination = 1;
+  repeat.scalars.bindings[1].left = 1;
+  CHECK(initializes(repeat, 0));
+  repeat.scalars.bindings[2].left = 1;
+  CHECK(!initializes(repeat, 0));  // The condition is outside the do block.
+
+  repeat.points[0].loop = native::LoopKind::kUnconditional;
+  repeat.points[2].transfer = Transfer::kExitTest;
+  CHECK(initializes(repeat, 0));  // The break test is inside the loop.
+
+  auto grouped = layout(6);
+  grouped.points[0].transfer = Transfer::kGuard;
+  grouped.scalars.bindings[1].destination = 2;
+  grouped.points[2].closes = 1;
+  grouped.points[2].transfer = Transfer::kGuard;
+  grouped.points[2].after = native::PredicateJoin::kAnd;
+  grouped.points[5].closes = 1;
+  native::PlanLocalDeclarations(grouped);
+  CHECK(grouped.scalars.bindings[1].initialize);
+  // A use on the second short-circuit leaf invalidates the old plan.
+  grouped.scalars.bindings[3].left = 2;
+  native::PlanLocalDeclarations(grouped);
+  CHECK(!grouped.scalars.bindings[1].initialize);
+
+  auto scoped = layout(4);
+  scoped.ranges = {{Kind::kBlock, 0, 1}, {Kind::kBeginScope}, {Kind::kBlock, 1, 3},
+                   {Kind::kEndScope}, {Kind::kBlock, 3, 4}};
+  scoped.scalars.bindings[0].destination = 1;
+  scoped.scalars.bindings[1].destination = 2;
+  scoped.scalars.bindings[2].left = 1;
+  scoped.scalars.bindings[3].left = 2;
+  CHECK(initializes(scoped, 0));
+  CHECK(!initializes(scoped, 1));
+
+  // Emit physical instruction 2 before 1, retaining the original binding IDs.
+  auto reordered = layout(3);
+  reordered.ranges = {{Kind::kBlock, 0, 1}, {Kind::kBlock, 2, 3}, {Kind::kBlock, 1, 2}};
+  auto& order = reordered.scalars.bindings;
+  order[2].destination = 3;
+  order[1].left = 3;
+  CHECK(initializes(reordered, 2));
+  order[1] = {};
+  order[2] = {};
+  order[1].destination = 2;
+  order[2].left = 2;
+  CHECK(!initializes(reordered, 1));
+}
+
 void TestJoinedBindings() {
   constexpr native::RegisterRoles roles{30, 18, 19, 29, 31, 32, 29};
   native::Flow flow;
@@ -5076,6 +5175,7 @@ int main(int argc, char** argv) {
   TestJoinedScalarComputation();
   TestScalarTailContract();
   TestJoinedBindings();
+  TestLocalDeclarations();
   TestPermutationShape();
   TestDataRanges();
   TestChecksums();

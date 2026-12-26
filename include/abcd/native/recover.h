@@ -370,11 +370,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       }
     } else if (layout.points.empty() && flow.calls.empty())
       layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar);
-    else
+    else {
       // Local bindings can survive even when the whole function cannot
       // publish a scalar interface. Always seal on the execution graph.
       layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar,
                                        layout.scalar_calls);
+      PlanLocalDeclarations(layout);
+    }
   }
   std::size_t instructions = flow.instructions;
   if (effects.cleanup) {

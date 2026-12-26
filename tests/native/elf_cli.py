@@ -991,9 +991,9 @@ def compare_integer_execution():
          ("if (!(result == 0))",)),
         # A predicate can be the only use. Both arms overwrite the result.
         ("add w0,w1,#1\ncbz x0,1f\nmov w0,#7\nret\n1: mov w0,#9",
-         ("u32 value1;", "u64(value1) == 0", "return result;"), ("input0",)),
+         ("const u32 value1 = input1 + 1u;", "u64(value1) == 0", "return result;"), ("input0",)),
         ("add x0,x1,#1\ntbz x0,#7,1f\nmov x0,#3\nret\n1: mov x0,#4",
-         ("u64 value1;", "u32(value1) & 128u"), ("input0",)),
+         ("const u64 value1 = ", "u32(value1) & 128u"), ("input0",)),
         # An exit that returns the tested value pins its entire web.
         ("add x0,x1,#1\ncbnz x0,1f\nmov x0,#3\n1: nop",
          ("result = input1 + ", "result != 0", "return result;"), ("u64 value",)),
@@ -1144,7 +1144,8 @@ def compare_integer_execution():
     }
     # A private wide predicate has independent storage from the returned word.
     narrow_result = "add x0,x1,#1\ntbz x0,#63,1f\nmov w0,#7\nret\n1: mov w0,#8"
-    layouts.append((narrow_result, ("u32 result;", "u64 value1;"), ("u64 result",)))
+    layouts.append((narrow_result, ("u32 result;", "const u64 value1 = input1 + 1ull;"),
+                    ("u64 result",)))
     for op in ("csel", "csinc", "csinv", "csneg", "adc", "sbc"):
         suffix = ",ne" if op.startswith("cs") else ""
         body = f"cbz w1,1f\n{op} x0,x9,x1{suffix}\n1: mov w0,#8"
@@ -1670,6 +1671,27 @@ def compare_integer_execution():
     )
     first_control = len(forms)
     forms.extend(body for body,_,_ in control_cases)
+
+    # The first temporary is local to one arm. The second feeds both
+    # arms from their enclosing scope. Both diamonds share a single exit.
+    private_cases = (
+        ("cbz w1,1f\nadd w0,w1,#3\neor w0,w0,w1\nb 2f\n1: mov w0,#9\n2: nop",
+         ("if (", "const u32 value2 = input1 + 3u;", "value2 ^ input1"), "u32 value2;"),
+        ("add x0,x1,#5\ncbz x1,1f\neor x0,x0,x1\nb 2f\n1: sub x0,x0,#3\n2: nop",
+         ("const u64 value1 = input1 + 5ull;", "if (", "value1 ^ input1", "} else {",
+          "value1 - 3ull;"), "u64 value1;"),
+        # A shared Phi needs writable storage before the branch.
+        ("cbz w1,1f\nadd w0,w1,#3\nb 2f\n1: mov w0,#7\n2: eor w0,w0,w1",
+         ("u32 value2;", "if (", "value2 = ", "} else {", "value2 = ", "value2 ^ input1"),
+         "const u32 value2"),
+        # One static definition executes three times. Its final value
+        # escapes the do block and must remain visible after the latch.
+        ("mov x1,#3\n1: add x0,x1,#7\nsub x1,x1,#1\ncbnz x1,1b\nadd x0,x0,#9",
+         ("u64 value2;", "do {", "value2 = ", "} while (", "value2 + 9ull;"),
+         "const u64 value2"),
+    )
+    first_private = len(forms)
+    forms.extend(body for body,_,_ in private_cases)
     # Hold both low halves fixed while independently changing each high
     # half, including a carry across bit 31 and a masked shift distance.
     data.extend((a | 0xffffffff, b | 33)
@@ -1813,6 +1835,14 @@ def compare_integer_execution():
         assert computation.count("return ") == computation.count("output1 =") == exits, (body,source)
         assert len(re.findall(r"output1 = local1;\s*return result;", computation)) == exits, (body,source)
         assert f"s.x0 = {helper}(s.x0, s.x1, s.x1);" in adapter, (body,source)
+    for index,(body,ordered,excluded) in enumerate(private_cases, first_private):
+        source = (root/"integer-output"/rows[index]["source"]).read_text()
+        assert excluded not in source and "goto " not in source, (body,source)
+        start = 0
+        for token in ordered:
+            pos = source.find(token, start)
+            assert pos >= 0, (body,token,source)
+            start = pos + len(token)
     print("Scalar projections:", sum("scalar_projection" in r for r in rows), "of", len(rows))
     for index,(body,required,excluded) in enumerate(layouts, first_layout):
         if index >= first_layout + flag_layout:
