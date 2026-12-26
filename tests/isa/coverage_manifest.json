@@ -14159,7 +14159,7 @@
     },
     {
       "test": "isa_phased_static_fields_source_test",
-      "producer": "tests/isa/phased_static_fields_test.py"
+      "producer": "tests/isa/phased_static_fields_test.cc"
     },
     {
       "test": "isa_computed_literals_source_test",
@@ -14167,31 +14167,31 @@
     },
     {
       "test": "isa_descendant_derived_source_test",
-      "producer": "tests/isa/descendant_derived_test.py"
+      "producer": "tests/isa/descendant_derived_test.cc"
     },
     {
       "test": "isa_guarded_module_writes_source_test",
-      "producer": "tests/isa/guarded_module_writes_test.py"
+      "producer": "tests/isa/guarded_module_writes_test.cc"
     },
     {
       "test": "isa_module_guard_copies_source_test",
-      "producer": "tests/isa/module_guard_copies_test.py"
+      "producer": "tests/isa/module_guard_copies_test.cc"
     },
     {
       "test": "isa_module_this_source_test",
-      "producer": "tests/isa/module_this_test.py"
+      "producer": "tests/isa/module_this_test.cc"
     },
     {
       "test": "isa_self_classes_source_test",
-      "producer": "tests/isa/self_classes_test.py"
+      "producer": "tests/isa/self_classes_test.cc"
     },
     {
       "test": "isa_module_creation_states_source_test",
-      "producer": "tests/isa/module_creation_states_test.py"
+      "producer": "tests/isa/module_creation_states_test.cc"
     },
     {
       "test": "isa_phased_accessors_source_test",
-      "producer": "tests/isa/phased_accessors_test.py"
+      "producer": "tests/isa/phased_accessors_test.cc"
     },
     {
       "test": "isa_entry_cell_defaults_source_test",
