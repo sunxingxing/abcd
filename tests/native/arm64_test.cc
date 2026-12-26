@@ -1370,6 +1370,36 @@ void TestScalarComputation() {
   graph[2].operation.emplace(Op::kCall, 64);
   no_helper();
 
+  // ABI inputs alone do not justify a helper when X0 is only read.
+  {
+    std::array<native::Point, 4> leaf{};
+    leaf[0].operation.emplace(Op::kAdd, 64, 2, 0, 3);
+    leaf[1].operation.emplace(Op::kNop, 64);
+    auto& use = leaf[2].operation.emplace(Op::kSub, 64, 1, 2, 4);
+    leaf[3].operation.emplace(Op::kReturn, 64);
+    auto state_plan = [&] {
+      auto plan = native::PlanScalarLocals(leaf, arm64::kRegisters, abi::Aapcs64::scalar);
+      CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits);
+      CHECK(!plan.extra_outputs);
+      return plan;
+    };
+    const auto plan = state_plan();
+    const auto& b = plan.bindings;
+    CHECK(b.size() == leaf.size());
+    CHECK(b[0].local && b[0].write_state && !b[0].publish && b[2].left == 1);
+    CHECK(!b[2].local && !b[2].write_state);
+
+    auto no_mirror = [&] {
+      const auto plain = state_plan();
+      for (const auto& binding : plain.bindings) CHECK(!binding.write_state);
+    };
+    use.left = 0;  // Independent final writes need no local copies.
+    no_mirror();
+    use.left = 2;
+    leaf[1].operation.emplace(Op::kStore, 64, 0, 3);
+    no_mirror();
+  }
+
   // Two independent outputs do not justify a computation helper.
   graph[2].operation.emplace(Op::kNop, 64);
   graph[1].operation.emplace(Op::kNop, 64);
@@ -2657,6 +2687,38 @@ void TestJoinedScalarComputation() {
       check(diamond, 32, 0x1e, 0x02, 0x02);
     else
       reject();
+  }
+
+  // Both paths preserve X0. X2 is visible at RET and feeds X1 locally.
+  {
+    auto leaf = diamond;
+    auto& g = leaf.graph;
+    g[0].operation.emplace(Op::kZero, 64, 0, 3);
+    g[1].operation.emplace(Op::kAdd, 32, 2, 0, 4);
+    g[3].operation.emplace(Op::kSub, 64, 2, 0, 4);
+    g[4].operation.emplace(Op::kAnd, 64, 1, 2, 5);
+    auto check_state = [&](bool bypass) {
+      const auto plan = analyze(leaf);
+      CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits);
+      CHECK(!plan.extra_outputs);
+      const auto& b = plan.bindings;
+      CHECK(b.size() == g.size());
+      const auto name = bypass ? 2u : 4u;
+      CHECK(b[1].destination == name && b[1].write_state && b[4].left == name);
+      CHECK(b[1].entry_value == bypass && !b[3].entry_value);
+      CHECK(b[3].destination == (bypass ? 0u : name) && b[3].write_state == !bypass);
+      CHECK(!b[4].write_state);
+    };
+    check_state(false);
+    g[3].operation.emplace(Op::kNop, 64);
+    check_state(true);
+
+    // An intervening store prevents mirroring even with the same X2 use.
+    g[3].operation.emplace(Op::kStore, 64, 0, 4);
+    const auto plan = analyze(leaf);
+    CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits);
+    CHECK(!plan.extra_outputs);
+    for (const auto& binding : plan.bindings) CHECK(!binding.write_state);
   }
 
   // X8 prevents an ABI helper. Both arms still commit X2 to state and

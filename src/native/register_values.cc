@@ -557,6 +557,10 @@ Fact ArithmeticFlags(const Operation& op, Fact left, Fact right, bool yes, bool 
   return {result, Kind::kExact};
 }
 
+// Only a computation projection can publish a multi-register call interface.
+// State leaves still use sealed Phi identities, without bit-demand storage.
+enum class JoinMode { kBindings, kComputation, kStateLeaf };
+
 // Slice all requested reads together once local edges are sealed. A call
 // reads its target before killing the outgoing register file.
 class RegisterValues {
@@ -568,7 +572,7 @@ class RegisterValues {
   std::vector<ScalarBinding> BindJoins(std::uint32_t candidates,
                                        std::span<const ScalarCall> tails,
                                        ScalarConvention convention, ScalarPlan& projection,
-                                       bool multi, std::span<const ScalarCall> ordinary);
+                                       JoinMode mode, std::span<const ScalarCall> ordinary);
 
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
@@ -1669,8 +1673,9 @@ struct InputDemands {
 std::vector<ScalarBinding> RegisterValues::BindJoins(
     std::uint32_t candidates, std::span<const ScalarCall> tails,
     ScalarConvention convention, ScalarPlan& projection,
-    bool multi, std::span<const ScalarCall> ordinary) {
-  auto* computation = multi ? &projection : nullptr;
+    JoinMode mode, std::span<const ScalarCall> ordinary) {
+  auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
+  const bool state_leaf = mode != JoinMode::kBindings && tails.empty() && ordinary.empty();
   tracked_.core = candidates;
   Initialize();
   // Reserve only identities for unknown and zero. This projection never
@@ -1686,7 +1691,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   auto read = [&](Id block, unsigned reg) {
     const auto before = count;
     const auto id = ReadValue(block, reg, fresh);
-    if (computation && !block && count != before) entry[reg] = id;
+    if ((computation || state_leaf) && !block && count != before) entry[reg] = id;
     return id;
   };
   std::vector<ScalarBinding> plan(flow_.graph.size());
@@ -1875,7 +1880,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     info[phi.value].first = phi.row.first;
     info[phi.value].count = phi.row.count;
   }
-  const bool state_leaf = computation && tails.empty() && ordinary.empty();
   if (state_leaf) {
     for (auto regs = candidates; regs; regs &= regs - 1) {
       const auto id = entry[std::countr_zero(regs)];
@@ -1912,21 +1916,21 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   };
   auto web = [&](Id id) -> Value& { return info[webs.Root(id)]; };
   for (const auto& observation : exposed) web(observation.value).storage = Storage::kState;
-  if (computation) {
+  if (computation || state_leaf) {
     for (auto regs = candidates; regs; regs &= regs - 1) {
       const auto reg = std::countr_zero(regs);
       if (!entry[reg] || info[entry[reg]].demand == Demand::kDead) continue;
       const auto bit = std::uint32_t{1} << reg;
       web(entry[reg]).storage = Storage::kState;
+      if (!computation) continue;
       referenced |= bit;
       precision.Observe(reg, needed[entry[reg]]);
       if (needed[entry[reg]]) inputs |= bit;
       if (needed[entry[reg]] > UINT32_MAX) wide |= bit;
     }
-    // A non-ABI input prevents a helper, not local naming. For a register-only
-    // leaf mirror consumed output webs at the original writes. Phi edges alone
-    // do not justify a second name, and dead operations have no consumers.
-    if (state_leaf && (inputs & ~convention.inputs)) {
+    // Missing result evidence and non-ABI inputs both require the state
+    // interface. Mirror only live internal uses, never a Phi edge alone.
+    if (state_leaf && (!computation || (inputs & ~convention.inputs))) {
       auto consume = [&](Id id) {
         if (id <= zero) return;
         auto& group = web(id);
@@ -1978,7 +1982,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (!group.name || definition_bits(group.name - 1) < definition_bits(i))
       group.name = static_cast<Id>(i + 1);
   }
-  if (state_leaf && (inputs & ~convention.inputs)) {
+  if (state_leaf && (!computation || (inputs & ~convention.inputs))) {
     for (auto regs = candidates; regs; regs &= regs - 1) {
       const auto id = entry[std::countr_zero(regs)];
       if (!id) continue;
@@ -2458,7 +2462,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       flow.leaders > flow.graph.size() || flow.has_register_jumps ||
       (flow.leaders < 2 && flow.calls.empty()))
     return {};
-  std::uint32_t written = 0, repeated = 0;
+  std::uint32_t written = 0, repeated = 0, consumed = 0;
   artifact::ScalarInterface facts{};
   bool pure = convention.result < roles.size && tails.size() == flow.calls.size();
   bool returns = false;
@@ -2524,6 +2528,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       for (unsigned j = 0; j < inputs.count; ++j) {
         const auto reg = inputs.inputs[j];
         if (reg >= roles.size) return {};
+        consumed |= std::uint32_t{1} << reg;
       }
       continue;
     }
@@ -2532,6 +2537,13 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (!inputs) {
       pure = false;
       continue;
+    }
+    if (register_only && flow.calls.empty()) {
+      for (unsigned j = 0; j < inputs->count; ++j) {
+        const auto reg = inputs->inputs[j];
+        if (reg >= roles.size) return {};
+        consumed |= std::uint32_t{1} << reg;
+      }
     }
     pure &= op.dst == convention.result;
     const auto bit = std::uint32_t{1} << op.dst;
@@ -2569,14 +2581,20 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   // Consecutive calls can replace the same result without a scalar write.
   // Two terminal sites alone cannot feed one another.
   if (replaced) repeated |= repeated_outputs & produced;
+  // Without a result definition, only read-after-write candidates and
+  // potentially dead repeated definitions need SSA. Calls keep their barriers.
+  const bool state_leaf = register_only && returns && !multi && !pure && flow.calls.empty();
+  const auto mode = multi ? JoinMode::kComputation :
+                    state_leaf ? JoinMode::kStateLeaf : JoinMode::kBindings;
   const auto candidates = multi ? written | tail_outputs |
                                       (std::uint32_t{1} << convention.result)
+                                : state_leaf ? repeated | (written & consumed)
                                 : trace_tails ? written : repeated | (written & replaced);
   if (candidates)
     plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
                                    roles, std::nullopt)
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
-                                   convention, plan, multi, replaced ? tails : tails.first(0));
+                                   convention, plan, mode, replaced ? tails : tails.first(0));
   // With only the primary result mutable, untouched outputs on bypass
   // paths must retain every entry bit, independent of callee input width.
   const auto preserved = tail_outputs & ~common_outputs;
@@ -2818,8 +2836,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   }
   demanded |= counts.pending;
   const unsigned result_bits = result_op ? result_op->bits : 0;
-  const bool connected_leaf = register_only && connected_outputs && return_width && !pure;
-  if (connected_leaf) {
+  const bool connected_leaf = register_only && connected_outputs && !pure;
+  if (connected_leaf && return_width) {
     // ShiftCounts is specific to the single-result chain. In a computation
     // every output can independently observe a shift count.
     std::uint32_t inputs = read;
@@ -2833,6 +2851,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       result.computation = {inputs, wide, convention.result, return_width};
       RecordPrecision(result.computation, needs, true);
     }
+  }
+  if (connected_leaf) {
     if (plan.empty()) plan.resize(graph.size());
     first_local = 0;
   }
