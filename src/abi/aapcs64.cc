@@ -68,7 +68,7 @@ bool Aapcs64::VerifyUnwind(const State& state,
                            std::optional<std::uint64_t> frame_origin) {
   // At the call instruction the incoming link is about to be replaced.
   // Even a currently clean LR must be recoverable from its saved slot.
-  if (row.displacement < 0 || state.offset % 16 || roles.link != 30)
+  if (row.displacement < 0 || state.offset % Aapcs64::entry_stack_alignment || roles.link != 30)
     return false;
   // The canonical frame address is the entry SP. A saved incoming X29
   // proves preservation, not the location of the current frame pointer.
@@ -279,12 +279,12 @@ std::string_view Locate(const native::Operation& op, Offset stack,
                         const ir::MemoryEffect& transfer,
                         StackAccess& location) {
   const auto& access = op.memory;
-  if (stack % 16) return "unaligned_stack_access";
+  if (stack % Aapcs64::entry_stack_alignment) return "unaligned_stack_access";
   if (!address.adjusted) return "stack_offset_overflow";
   const auto adjusted = *address.adjusted;
   if (access.Writeback() || op.AdjustsStack()) {
     if (adjusted > 0) return "stack_above_entry";
-    if (adjusted % 16) return "unaligned_stack_adjustment";
+    if (adjusted % Aapcs64::entry_stack_alignment) return "unaligned_stack_adjustment";
     location.next = adjusted;
   }
   if (!access.stack) return {};
@@ -370,26 +370,26 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // Fixed frame proofs cannot certify a footprint with a runtime step count.
   if (transfer.sequence.count_is_runtime && (access.stack || frame_base))
     return "unproven_dynamic_stack_access";
-  // Dynamic SP offsets cannot be projected into the fixed frame domain.
   // The entry stack address has no proven zero high half.
   if (op.TruncatesStack()) return "stack_pointer_operand";
   if (op.destination_stack && op.op == Op::kScalableLengthAdd)
     return "unproven_scalable_stack";
   // A byte offset alone cannot prove restoration of the caller's SP tag.
-  if (op.destination_stack) return "unproven_stack_tag";
+  if (op.destination_stack && !op.LogicalStackWrite()) return "unproven_stack_tag";
   StackAccess location{state.offset};
   if (access.stack && access.Authenticated() && access.Writeback())
     return "unproven_authenticated_stack";
   // Block size and alignment depend on runtime control registers.
   bool stack_access = access.DirectStack() && !op.DynamicTagBlock();
   if (stack_access || op.AdjustsStack()) {
-    if (op.op == Op::kSetStack && !frame_base) return "unproven_stack_base";
-    const auto base = op.op == Op::kSetStack
+    if (op.ReplacesStackBase() && !frame_base) return "unproven_stack_base";
+    const auto base = op.ReplacesStackBase()
                           ? std::bit_cast<Offset>(*frame_base)
                           : state.offset;
     const auto address = native::AddressProjection::Project(op, roles, transfer,
                                                             base, stack_index);
-    if (!address) return "unproven_stack_index";
+    if (!address)
+      return op.LogicalStackWrite() ? "unproven_stack_mask" : "unproven_stack_index";
     if (auto error = Locate(op, state.offset, *address, transfer, location);
         !error.empty())
       return error;
@@ -476,7 +476,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     // The callee summary guarantees balanced stack, private writes and
     // preserved registers. The call itself replaces the link register.
     if (!op.symbolic_pc && !op.value) return "unresolved_call";
-    if (state.offset > 0 || state.offset % 16 ||
+    if (state.offset > 0 || state.offset % Aapcs64::entry_stack_alignment ||
         (state.slots && !state.slots->origins.empty() &&
          (state.slots->origins.begin()->first < state.offset ||
           state.slots->origins.rbegin()->first > -8)))

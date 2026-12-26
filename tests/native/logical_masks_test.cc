@@ -55,6 +55,19 @@ int main() {
           const bool operation =
               std::holds_alternative<abcd::native::Operation>(decoded);
           if (valid != operation) return 1;
+          // The mask validity is independent of Rd and opc. With Rd=31,
+          // only ANDS discards the result rather than replacing SP.
+          for (unsigned opc = 0; opc < 4; ++opc) {
+            const auto stack = abcd::arm64::Baseline(word | (opc << 29) | 31u, 0);
+            const auto* op = std::get_if<abcd::native::Operation>(&stack);
+            if (valid != (op != nullptr)) return 3;
+            if (!op) continue;
+            if (op->LogicalStackWrite() != (opc != 3) ||
+                op->TruncatesStack() != (!sf && opc != 3) ||
+                op->flags != (opc == 3) || op->value != expected ||
+                op->left_stack || op->left != 1 || op->dst != 31)
+              return 4;
+          }
           if (valid) {
             const auto& op = std::get<abcd::native::Operation>(decoded);
             if (op.op != abcd::native::Op::kAnd || !op.immediate ||

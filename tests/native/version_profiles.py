@@ -13,7 +13,10 @@ import unittest
 
 from version_extensions import fixtures as extension_fixtures
 from version_memory import fixtures as memory_fixtures
+from version_exclusive import fixtures as exclusive_fixtures
+from version_pairs import fixtures as pair_fixtures
 from version_scalar import fixtures as scalar_fixtures
+from version_transfer import fixtures as transfer_fixtures
 from sve_predicate import fixtures as predicate_fixtures
 from sve_predicate_logic import fixtures as predicate_logic_fixtures
 from sve_predicate_permute import fixtures as predicate_permute_fixtures
@@ -21,6 +24,9 @@ from sve_predicate_reads import fixtures as predicate_read_fixtures
 
 
 VERSIONS = {8: 10, 9: 8}
+GENERATORS = ((scalar_fixtures, 411), (extension_fixtures, 135),
+              (memory_fixtures, 201), (exclusive_fixtures, 96),
+              (pair_fixtures, 93), (transfer_fixtures, 234))
 # First bare GNU as acceptance on each architecture line; None means no
 # revision in this matrix. These are not inferred from the ABCD decoder.
 # Keep a fixed instruction for each row so opposite revisions must encode
@@ -87,8 +93,7 @@ class Versions(unittest.TestCase):
                 self.assertEqual(boundaries.setdefault(feature, first), first)
                 cases[feature, asm] = None
             generated = set()
-            for fixtures, count in ((scalar_fixtures, 395), (extension_fixtures, 135),
-                                    (memory_fixtures, 201)):
+            for fixtures, count in GENERATORS:
                 before = len(generated)
                 for feature, asm, word in fixtures():
                     self.assertIn(feature, boundaries)
@@ -142,9 +147,10 @@ class Versions(unittest.TestCase):
                                                  if n not in rejected]))
 
             self.assertEqual(observed.keys(), cases.keys())
-            for (feature, _), word in observed.items():
+            for (feature, asm), word in observed.items():
                 if feature == 'base':
-                    probes.append(('arm64', word, 'accepted'))
+                    kind = 'prefetch' if asm.startswith(('prfm ', 'prfum ')) else 'accepted'
+                    probes.append(('arm64', word, kind))
                     continue
                 lower = {'rcpc2': 'arm64+rcpc', 'i8mm': 'arm64+dotprod',
                          'cmpbr': 'arm64+hbc', 'flagm2': 'arm64+flagm'}.get(feature, 'arm64')

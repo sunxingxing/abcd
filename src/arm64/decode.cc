@@ -872,7 +872,7 @@ native::Decoded DecodeInteger(unsigned w, std::size_t pc, const Features& featur
     }
     case IntegerForm::kLogicalImmediate: {
       if (!LogicalMask(op, w)) return fail("reserved_bitmask");
-      if (d == 31 && opc != 3) return fail("stack_pointer_operand");
+      op.destination_stack = d == kRegisters.zero && opc != 3;
       constexpr Op ops[] = {Op::kAnd, Op::kOr, Op::kXor, Op::kAnd};
       op.op = ops[opc];
       op.flags = opc == 3;

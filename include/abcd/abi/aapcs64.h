@@ -13,6 +13,7 @@ struct CleanupPath;
 namespace abcd::abi {
 // Arm 64-bit Procedure Call Standard. Normal returns and proven callees.
 struct Aapcs64 {
+  static constexpr unsigned entry_stack_alignment = 16;
   // Integer arguments occupy X0-X7. Only a single X0 result is projected.
   static constexpr native::ScalarConvention scalar{0xff, 0};
   struct State {

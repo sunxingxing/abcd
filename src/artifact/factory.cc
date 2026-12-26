@@ -57,7 +57,9 @@ class ElfFactory final : public FrontendFactory {
     if (profile.empty()) profile = "arm64";
     const auto decode = arm64::SelectDecoder(profile);
     if (!decode) return Failure{0, "unsupported_profile", Stage::kFormat};
-    const native::Target target{*decode, arm64::kRegisters, arm64::Render,
+    auto roles = arm64::kRegisters;
+    roles.entry_stack_alignment = abi::Aapcs64::entry_stack_alignment;
+    const native::Target target{*decode, roles, arm64::Render,
                                 object.image.data_order};
     const auto model =
         object.kind == elf::Kind::kExecutable ? native::AddressModel::kFixed
