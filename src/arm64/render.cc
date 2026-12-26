@@ -1623,6 +1623,20 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
 struct ScalarSyntax {
   string declaration, expression;
 };
+ScalarSyntax ReadFunction(std::size_t id, unsigned base, unsigned index, unsigned width,
+                          bool definition) {
+  const auto name = "read_" + to_string(id);
+  string parameters = definition ? "RegisterState& s, const u64 " + InputAddress(base)
+                                 : "RegisterState&, u64";
+  string arguments = "s, " + Reg(base, 64);
+  if (width) {
+    const string type = width == 32 ? "u32" : "u64";
+    parameters += definition ? ", const " + type + " " + InputIndex(index) : ", " + type;
+    arguments += ", " + Reg(index, width);
+  }
+  return {"u64 " + name + "(" + parameters + ")", name + "(" + arguments + ")"};
+}
+
 ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
                             std::size_t index,
                             const native::ScalarPlan* caller = nullptr,
@@ -1693,10 +1707,11 @@ void DefineFunction(Source& source, std::size_t index) {
   const auto adapter = "void function_" + suffix + "(RegisterState& s) {\n";
   if (source.load_result) {
     const unsigned base = std::countr_zero(source.addresses.reads);
-    const auto name = "read_" + suffix;
-    source.text = "u64 " + name + "(RegisterState& s, const u64 " + InputAddress(base) +
-                  ") {\n" + source.text + "}\n" + adapter + "  " + Reg(*source.load_result, 64) +
-                  " = " + name + "(s, " + Reg(base, 64) + ");\n}\n";
+    const auto term = source.indexed_accesses.empty() ? artifact::AddressIndex{}
+                                                      : source.indexed_accesses.front().index;
+    const auto syntax = ReadFunction(index, base, term.input, term.width, true);
+    source.text = syntax.declaration + " {\n" + source.text + "}\n" + adapter + "  " +
+                  Reg(*source.load_result, 64) + " = " + syntax.expression + ";\n}\n";
     return;
   }
   if (!scalar.result_bits) {
@@ -1718,7 +1733,8 @@ native::Result Render(const native::StructuredFunction& function) {
   const auto& layout = plan.points;
   if (plan.load_result) {
     const auto& load = *graph.front().operation;
-    Source source{"  " + MemoryStatement(load, order, 0, nullptr, plan, nullptr) + "\n", count};
+    const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
+    Source source{"  " + MemoryStatement(load, order, 0, nullptr, plan, use) + "\n", count};
     source.load_result = plan.load_result;
     return source;
   }
@@ -2108,12 +2124,12 @@ native::Result Render(const native::StructuredFunction& function) {
       if (!plan.address_calls.empty() && o.PlainDirectCall()) {
         const auto read = std::ranges::lower_bound(plan.address_calls, i, {}, &native::AddressCall::site);
         if (read != plan.address_calls.end() && read->site == i && read->load_result) {
-          const auto helper = "read_" + to_string(point.target);
-          const unsigned base = std::countr_zero(read->inputs.reads);
-          emit("  {\n    u64 " + helper + "(RegisterState&, u64);\n");
+          const auto syntax = ReadFunction(point.target, std::countr_zero(read->inputs.reads),
+                                           read->index_input, read->index_width, false);
+          emit("  {\n    " + syntax.declaration + ";\n");
           if (o.op == Op::kCall)
             emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
-          emit("    " + Reg(*read->load_result, 64) + " = " + helper + "(s, " + Reg(base, 64) + ");\n");
+          emit("    " + Reg(*read->load_result, 64) + " = " + syntax.expression + ";\n");
           if (o.op == Op::kTailCall) emit("    return;\n");
           emit("  }\n");
           continue;

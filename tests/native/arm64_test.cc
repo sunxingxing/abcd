@@ -6051,7 +6051,28 @@ void TestCallIndex() {
     CHECK(narrow.text.find("load_le<32>(") != std::string::npos);
     CHECK(narrow.text.find("s.x0 =") == std::string::npos);
 
+    // LDR X0,[X3,W4,UXTW #3] and LDR X0,[X3,W4,SXTW #3].
+    constexpr std::uint8_t uxtw[] = {0x60, 0x58, 0x64, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    constexpr std::uint8_t sxtw[] = {0x60, 0xd8, 0x64, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    auto check_index = [&](Bytes code, unsigned width, bool sign, unsigned stride) {
+      const auto leaf = recover_leaf(code);
+      CHECK(leaf.load_result == 0 && leaf.indexed_accesses.size() == 1);
+      const auto& access = leaf.indexed_accesses.front();
+      CHECK(access.base == 3 && access.element_bits == 64);
+      CHECK(access.index.input == 4 && access.index.width == width);
+      CHECK(access.index.sign == sign && access.index.coefficient == stride);
+      CHECK(leaf.text.find("address3") != std::string::npos);
+      CHECK(leaf.text.find("index4") != std::string::npos);
+      CHECK(leaf.text.find("s.x4") == std::string::npos);
+    };
+    check_index(indexed, 64, false, 1);
+    check_index(uxtw, 32, false, 8);
+    check_index(sxtw, 32, true, 8);
+
     // Each remains a valid stateful function, without a direct load result.
+    constexpr std::uint8_t same[] = {0x60, 0x68, 0x63, 0xf8, 0xc0, 3, 0x5f, 0xd6};  // [X3,X3]
+    constexpr std::uint8_t non_abi[] = {0x60, 0x68, 0x68, 0xf8, 0xc0, 3, 0x5f, 0xd6};  // [X3,X8]
+    constexpr std::uint8_t zero[] = {0x60, 0x68, 0x7f, 0xf8, 0xc0, 3, 0x5f, 0xd6};  // [X3,XZR]
     constexpr std::uint8_t pair_load[] = {0x60, 4, 0x40, 0xa9, 0xc0, 3, 0x5f, 0xd6};  // LDP X0,X1
     constexpr std::uint8_t post[] = {0x60, 0x84, 0x40, 0xf8, 0xc0, 3, 0x5f, 0xd6};  // [X3],#8
     constexpr std::uint8_t other[] = {0x61, 0, 0x40, 0xf9, 0xc0, 3, 0x5f, 0xd6};  // LDR X1
@@ -6059,8 +6080,8 @@ void TestCallIndex() {
         0x60, 0, 0x40, 0xf9, 0xbf, 0x3b, 3, 0xd5, 0xc0, 3, 0x5f, 0xd6};  // DMB ISH
     constexpr std::uint8_t flags[] = {
         0x3f, 0, 0, 0xf1, 0x60, 0, 0x40, 0xf9, 0xc0, 3, 0x5f, 0xd6};  // CMP X1,#0
-    for (auto code : {Bytes{indexed}, Bytes{pair_load}, Bytes{post}, Bytes{other},
-                      Bytes{fence}, Bytes{flags}})
+    for (auto code : {Bytes{same}, Bytes{non_abi}, Bytes{zero}, Bytes{pair_load},
+                      Bytes{post}, Bytes{other}, Bytes{fence}, Bytes{flags}})
       CHECK(!recover_leaf(code).load_result);
 
     auto forwarded = [](const Source& source, unsigned reads, unsigned index_mask) {
@@ -6083,17 +6104,23 @@ void TestCallIndex() {
           const native::CallIndex index(chain, native::AddressModel::kFixed, target, solve);
           const unsigned mask = indexed_load ? x3 : 0;
           auto recover = [&](unsigned slot) { return std::get<Source>(index.Recover(slot)); };
-          if (warm) forwarded(recover(1), x3, mask);
+          auto check_wrapper = [&] {
+            const auto wrapper = recover(1);
+            forwarded(wrapper, x3, mask);
+            if (indexed_load)
+              CHECK(wrapper.text.find("read_2(s, s.x3, s.x4)") != std::string::npos);
+          };
+          if (warm) check_wrapper();
           auto outer = [&] { forwarded(recover(0), x3, mask); };
           auto reader = std::async(std::launch::async, outer);
           outer();
           reader.get();
           outer();
-          forwarded(recover(1), x3, mask);
+          check_wrapper();
           const auto leaf = recover(2);
           CHECK(leaf.addresses.reads == x3 && leaf.addresses.indexed == mask);
           CHECK(!leaf.forwarded_addresses.Registers());
-          CHECK(indexed_load ? !leaf.load_result : leaf.load_result == 0);
+          CHECK(leaf.load_result == 0);
         }
       }
     }
