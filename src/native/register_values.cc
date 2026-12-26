@@ -388,11 +388,10 @@ std::optional<bool> ScalarDecision(const Operation& op, const RegisterRoles& rol
   return ((left.value >> op.value) & 1) == (op.op == Op::kBitSet);
 }
 
-// An expression may read the current flags at its original execution point
-// without exposing its destination. A register-only function signature, on
-// the other hand, cannot supply this implicit input.
+// Flags and SP can be read at the original execution point. Neither
+// implicit input is available to a register-only function signature.
 struct LocalTransfer : ScalarTransfer {
-  bool reads_flags;
+  bool reads_state;
 };
 
 // The data operand can use scalar identities. Address inputs and the
@@ -413,6 +412,9 @@ std::optional<LocalTransfer> LocalInputs(const Operation& op,
   if (op.dst >= roles.size || op.dst == roles.zero ||
       ProjectEffects(op).Observable())
     return {};
+  if (op.DerivesFrameAddress() && !op.flags && !op.AdjustsStack() &&
+      !op.StackRegisterOffset() && op.GeneralData())
+    return LocalTransfer{ScalarTransfer{}, true};
   const bool reads_flags = detail::Selects(op.op) || detail::UsesCarry(op.op);
   const auto inputs = reads_flags ? Describe(op, roles) : ScalarTransfer::Describe(op, roles);
   if (!inputs) return {};
@@ -1779,6 +1781,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       return;
     }
     if (op.op == Op::kNop) return;
+    // An immediate SP adjustment changes the base for future definitions,
+    // but leaves all previously captured general-register values intact.
+    if (op.op == Op::kAdjustStack && op.bits == 64 && op.immediate && !op.flags &&
+        !op.StackRegisterOffset()) return;
     const auto inputs = LocalInputs(op, roles_);
     if (!inputs) {
       if (direct != ordinary.end() && op.PlainDirectCall()) {
@@ -2335,10 +2341,9 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
   for (Id i = 0; i < graph.size(); ++i) {
     const auto& point = graph[i];
     if (!point.operation) continue;
-    // Check the sealed slice, not all decoded writes. A dead select or
-    // carry expression never reads the incoming flags. A live one still
-    // requires the state interface, even when its result is a private local.
-    if (ReadsFlags(point.operation->op) && (bindings.empty() || !bindings[i].dead))
+    // Only live reads of flags or SP require the state interface.
+    if ((ReadsFlags(point.operation->op) || point.operation->DerivesFrameAddress()) &&
+        (bindings.empty() || !bindings[i].dead))
       return {};
     if (point.leader || !i) {
       const auto previous = block;
@@ -2605,7 +2610,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       continue;
     }
     const auto inputs = LocalInputs(op, roles);
-    register_only &= inputs && !inputs->reads_flags;
+    register_only &= inputs && !inputs->reads_state;
     if (!inputs) {
       if (ScalarMemoryData(op, roles)) {
         auto& mask = op.op == Op::kLoad ? written : consumed;
@@ -2852,7 +2857,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     for (auto i = first_local; i < end; ++i) {
       const auto& op = *graph[i].operation;
       if (op.op == Op::kNop || plan[i].dead) continue;
-      const auto inputs = *Describe(op, roles);
+      const auto inputs = *LocalInputs(op, roles);
       if (result.extra_outputs) {
         // The backward walk marked private definitions. The remaining
         // definitions must be committed even if the ABI permits clobbering.
@@ -2946,8 +2951,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     }
     next_live = i;
     cross_reads &= ~bit;
-    register_only &= !inputs->reads_flags;
-    if (inputs->reads_flags || op.dst != convention.result) pure = false;
+    register_only &= !inputs->reads_state;
+    if (inputs->reads_state || op.dst != convention.result) pure = false;
     has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
     if (!result_op) result_op = &op;
     const auto output = register_only && (overwritten & bit) ? needs[op.dst] : UINT64_MAX;

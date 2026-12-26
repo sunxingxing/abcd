@@ -1613,7 +1613,9 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                                : string{};
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
-  auto value = Expression(o, o.flags ? string(left) : std::move(left), right, accumulator);
+  auto value = o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
+                   ? Adjusted("s.sp", o.displacement)
+                   : Expression(o, o.flags ? string(left) : std::move(left), right, accumulator);
   if (value.empty()) return {};
   if (binding.inline_next || expression_only) return value;
   if (o.LogicalStackWrite())
@@ -2627,7 +2629,9 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  " + Assignment(o, function, i) + "\n");
       continue;
     }
-    if ((o.DerivesFrameAddress() && !o.flags) || o.AdjustsStack()) {
+    // Immediate SP reads use normal scalar bindings. Indexed reads and
+    // writes to SP retain their dedicated architectural transfer.
+    if ((o.DerivesFrameAddress() && !o.flags && o.StackRegisterOffset()) || o.AdjustsStack()) {
       const auto base = o.op == Op::kSetStack ? Reg(o.left, 64) : "s.sp";
       const auto dest = o.AdjustsStack() ? "s.sp" : Reg(o.dst, 64);
       const auto address = o.StackRegisterOffset()
