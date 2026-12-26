@@ -1661,11 +1661,20 @@ struct ScalarSyntax {
 };
 ScalarSyntax MemoryFunction(std::size_t id, unsigned base, unsigned index, unsigned width,
                             bool definition, const Source* writer = nullptr,
-                            unsigned load_bits = 64, bool signed_index = false) {
+                            unsigned load_bits = 64, bool signed_index = false,
+                            const native::StructuredFunction* caller = nullptr,
+                            std::size_t site = 0) {
   const auto name = (writer ? "write_" : "read_") + to_string(id);
   string parameters = definition ? "RegisterState& s, const u64 " + InputAddress(base)
                                  : "RegisterState&, u64";
-  string arguments = "s, " + Reg(base, 64);
+  const auto locals = caller ? caller->layout.scalars.ArgumentsAt(site)
+                             : std::span<const native::LocalArgument>{};
+  auto operand = [&](unsigned reg, unsigned bits, bool sign = false) {
+    const auto it = std::ranges::find(locals, reg, &native::LocalArgument::reg);
+    if (it == locals.end()) return Reg(reg, sign ? 64 : bits);
+    return sign ? LocalName(*caller, it->definition) : LocalRead(*caller, it->definition, bits);
+  };
+  string arguments = "s, " + operand(base, 64);
   const bool shared_index = width && writer && writer->store_input == index;
   if (width) {
     // W-index extension still happens in AddressExpression. A simultaneous
@@ -1674,7 +1683,8 @@ ScalarSyntax MemoryFunction(std::size_t id, unsigned base, unsigned index, unsig
     const bool signed_word = !writer && width == 32 && signed_index;
     const string type = signed_word ? "std::int32_t" : width == 32 ? "u32" : "u64";
     parameters += definition ? ", const " + type + " " + InputIndex(index) : ", " + type;
-    arguments += ", " + (signed_word ? type + "(" + Reg(index, 64) + ")" : Reg(index, width));
+    auto offset = operand(index, width, signed_word);
+    arguments += ", " + (signed_word ? type + "(" + offset + ")" : offset);
   }
   if (writer && writer->store_input && writer->store_input != base && !shared_index) {
     const unsigned slot = *writer->store_input;
@@ -2203,7 +2213,7 @@ native::Result Render(const native::StructuredFunction& function) {
         if (read != plan.address_calls.end() && read->site == i && read->load_result) {
           const auto syntax = MemoryFunction(point.target, std::countr_zero(read->inputs.reads),
                                            read->index_input, read->index_width, false, nullptr,
-                                           read->load_bits, read->signed_index);
+                                           read->load_bits, read->signed_index, &function, i);
           if (emit_local_call(syntax, *read->load_result)) continue;
           emit("  {\n    " + syntax.declaration + ";\n");
           if (o.op == Op::kCall)
