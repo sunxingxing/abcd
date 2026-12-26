@@ -419,16 +419,9 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
   if (split <= last + 1 || split > terminal || !layout.points[last].negated) return {};
   const bool bypass = split == terminal || layout.points[split - 1].transfer != Transfer::kElse;
   ScalarPlan::Selection selection;
-  if (bypass) {
-    if (scalar.result_register >= 32 || (split == terminal && scalar.result_bits != 64)) return {};
-    const auto bit = std::uint32_t{1} << scalar.result_register;
-    if (!(scalar.inputs & bit) || ((plan.ignored_inputs | plan.local_outputs) & bit)) return {};
-    selection.entry_bits = scalar.wide_inputs & bit ? 64 : 32;
-    if (split == terminal && selection.entry_bits != scalar.result_bits) return {};
-  } else if (split < last + 3 || !graph[split - 1].operation ||
-             !graph[split - 1].operation->PlainJump() || graph[split - 1].operation->register_target) {
+  if (!bypass && (split < last + 3 || !graph[split - 1].operation ||
+                  !graph[split - 1].operation->PlainJump() || graph[split - 1].operation->register_target))
     return {};
-  }
   const auto first_end = bypass ? split : split - 1;
   const auto join = bypass ? split : graph[split - 1].target;
   if ((!bypass && join <= split) || join > terminal || layout.points[join].closes != 1 ||
@@ -447,39 +440,41 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
   auto binding_at = [&](std::size_t i) {
     return plan.bindings.empty() ? ScalarBinding{} : plan.bindings[i];
   };
-  // Return the physical definition ID of the last live write. Validate
+  // Zero certifies an unchanged path. A failed proof has no value. Validate
   // boundaries before skipping a site, including an otherwise empty leader.
   auto path = [&](std::size_t first, std::size_t end, bool continuation,
-                  std::uint32_t name) -> std::uint32_t {
+                  std::uint32_t name) -> std::optional<std::uint32_t> {
+    bool transparent = true;
     std::uint32_t prior = 0;
     for (auto i = first; i < end; ++i) {
       const auto& point = layout.points[i];
       if (!graph[i].operation || (i != first && graph[i].leader) ||
           point.transfer != Transfer::kOriginal || (point.closes && i != join))
-        return 0;
+        return std::nullopt;
       const auto& op = *graph[i].operation;
       const auto binding = binding_at(i);
-      if (binding.accumulator || binding.publish || binding.call_result_bits) return 0;
+      if (binding.accumulator || binding.publish || binding.call_result_bits) return std::nullopt;
       if (plan.Elided(i, op)) {
-        if (binding.left || binding.right || binding.destination || binding.inline_next ||
+        transparent &= op.op == Op::kNop;
+        if (binding.initialize || binding.local || binding.left || binding.right || binding.destination || binding.inline_next ||
             (op.op != Op::kNop && op.op != Op::kConstant && !ScalarBinding::PlainBinary(op, roles)))
-          return 0;
+          return std::nullopt;
         continue;
       }
       const bool initial = !continuation && !prior;
       if (op.dst != scalar.result_register || (op.bits != 32 && op.bits != 64) ||
           (!ScalarBinding::PlainBinary(op, roles) && !(initial && op.op == Op::kConstant)))
-        return 0;
+        return std::nullopt;
       if (prior) {
         const auto producer = binding_at(prior - 1);
-        if (name != prior || !producer.initialize) return 0;
+        if (name != prior || !producer.initialize) return std::nullopt;
         if (!continuation && !producer.inline_next) selection.scoped = true;
       }
       const bool left = op.left == scalar.result_register;
       const bool right = !op.immediate && op.right == scalar.result_register;
       if ((!initial && !left && !right) || binding.left != (left ? name : 0) ||
           binding.right != (right ? name : 0))
-        return 0;
+        return std::nullopt;
       if (continuation && !prior) {
         selection.phi_use = static_cast<std::uint32_t>(i);
         selection.left = left;
@@ -488,33 +483,45 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
       name = binding.destination;
       prior = static_cast<std::uint32_t>(i + 1);
     }
+    if (!prior && !transparent) return std::nullopt;
     if (!prior) return 0;
     const auto final = binding_at(prior - 1);
     if (final.inline_next || final.initialize || ((join == terminal || continuation) && name))
-      return 0;
+      return std::nullopt;
     return prior;
   };
-  const auto fallthrough = path(last + 1, first_end, false, 0);
-  const auto taken = bypass ? 0 : path(split, join, false, 0);
-  if (!fallthrough || (!bypass && !taken)) return {};
-  const unsigned fallthrough_bits = graph[fallthrough - 1].operation->bits;
-  const unsigned taken_bits = bypass ? selection.entry_bits : graph[taken - 1].operation->bits;
-  const auto joined_bits = std::max(fallthrough_bits, taken_bits);
-  if (join == terminal && joined_bits != scalar.result_bits) return {};
-  if (join < terminal) {
-    const auto name = binding_at(fallthrough - 1).destination;
-    if (bypass) {
-      if (name) return {};
-      selection.phi = fallthrough;
+  const auto first = path(last + 1, first_end, false, 0);
+  const auto second = path(split, join, false, 0);
+  if (!first || !second || (!*first && !*second)) return {};
+  const auto fallthrough = *first;
+  const auto taken = *second;
+  if (!fallthrough || !taken) {
+    if (scalar.result_register >= 32) return {};
+    const auto bit = std::uint32_t{1} << scalar.result_register;
+    if (!(scalar.inputs & bit) || ((plan.ignored_inputs | plan.local_outputs) & bit)) return {};
+    selection.entry_bits = scalar.wide_inputs & bit ? 64 : 32;
+    selection.fallthrough_entry = !fallthrough;
+  }
+  const auto width = [&](std::uint32_t id) -> unsigned {
+    return id ? graph[id - 1].operation->bits : selection.entry_bits;
+  };
+  const auto joined_bits = std::max(width(fallthrough), width(taken));
+  const auto name = fallthrough ? binding_at(fallthrough - 1).destination : 0u;
+  if (name != (taken ? binding_at(taken - 1).destination : 0u)) return {};
+  const auto result = path(join, terminal, true, name);
+  if (!result) return {};
+  if (!*result) {
+    if (name || joined_bits != scalar.result_bits || (selection.entry_bits && selection.entry_bits != 64))
+      return {};
+  } else {
+    if (width(*result) != scalar.result_bits) return {};
+    if (selection.entry_bits) {
+      selection.phi = fallthrough ? fallthrough : taken;
     } else {
-      if ((name != fallthrough && name != taken) || name != binding_at(taken - 1).destination ||
-          graph[name - 1].operation->bits != joined_bits)
-        return {};
+      if ((name != fallthrough && name != taken) || width(name) != joined_bits) return {};
       selection.phi = name;
     }
     selection.phi_bits = static_cast<std::uint8_t>(joined_bits);
-    const auto result = path(join, terminal, true, name);
-    if (!result || graph[result - 1].operation->bits != scalar.result_bits) return {};
   }
   selection.predicate_count = static_cast<std::uint32_t>(last + 1);
   selection.fallthrough_end = static_cast<std::uint32_t>(first_end);

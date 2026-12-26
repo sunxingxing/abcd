@@ -475,6 +475,25 @@ int main(int argc, char** argv) try {
        "cbnz x1,1f\n" + arms + "\nadd x0,x0,x1\nnop\nsub x0,x1,x0", 0xffffffffffffffd8, 4, 0,
        "const u64 value2 = (input1 != 0) ? input0 - input1 : input0 + input1;\n"
        "  return input1 - (value2 + input1);"},
+      // A NOP-only suffix still permits a direct conditional return.
+      {Kind::Expression, prepare, "cbz x1,1f\n" + arms + "\nnop", 48, 4, 0,
+       "return (input1 == 0) ? input0 - input1 : input0 + input1;"},
+      {Kind::Expression, prepare, "cbnz x1,1f\nadd x0,x0,x1\n1: nop", 44, 4, 0,
+       "return (input1 != 0) ? input0 : input0 + input1;"},
+      // An explicit NOP arm carries the entry value on either edge.
+      {Kind::Expression, prepare, "cbnz x1,1f\nadd x0,x0,x1\nb 2f\n1: nop\n2:", 44, 4, 0,
+       "return (input1 != 0) ? input0 : input0 + input1;"},
+      {Kind::Expression, prepare, "cbz x1,1f\nnop\nb 2f\n1: add x0,x0,x1\n2:", 44, 4, 0,
+       "return (input1 == 0) ? input0 + input1 : input0;"},
+      // The joined value takes its name from the physical ADD site.
+      {Kind::Expression, prepare,
+       "cbz x1,1f\nadd x0,x0,x1\nb 2f\n1: nop\n2: mul x0,x0,x1", 192, 4, 0,
+       "const u64 value2 = (input1 == 0) ? input0 : input0 + input1;\n"
+       "  return value2 * input1;"},
+      {Kind::Expression, prepare,
+       "cbnz x1,1f\nnop\nb 2f\n1: add x0,x0,x1\n2: mul x0,x0,x1", 192, 4, 0,
+       "const u64 value4 = (input1 != 0) ? input0 + input1 : input0;\n"
+       "  return value4 * input1;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);
