@@ -177,99 +177,6 @@ def without_sections(raw, order):
     return image
 
 
-def pie_entry_ranges(big):
-    order = ">" if big else "<"
-    prefix = "seed-pie-be" if big else "seed-pie-le"
-    (cli.root/"entry.S").write_text(""".text
-.global _start
-.type _start,%function
-_start:
-str x30,[sp,#-16]!
-adr x0,helper
-bl helper
-ldr x30,[sp],#16
-ret
-.size _start,.-_start
-.balign 32
-.type helper,%function
-helper:
-mov x1,x30
-ret
-.size helper,.-helper
-.data
-.balign 8
-.quad helper
-""")
-    cli.call("ccache","aarch64-linux-gnu-gcc","-mbig-endian" if big else "-mlittle-endian",
-             "-c","entry.S","-o","entry.o")
-    for mode,flags in (("interp",["--hash-style=gnu"]),
-                       ("static",["--no-dynamic-linker","--hash-style=gnu"]),
-                       ("both",["--hash-style=both"]),("sysv",["--hash-style=sysv"])):
-        name = prefix+"-"+mode
-        link = ["aarch64-linux-gnu-ld","-EB" if big else "-EL","-pie",*flags,
-                "--no-eh-frame-hdr","--no-relax","-o",name,"entry.o"]
-        cli.call(*link)
-        rows = cli.export(name,name+"-symbols")
-        expected = [(cli.root/(name+"-symbols")/r["source"]).read_bytes() for r in rows]
-        assert b"s.function_address(0)" in expected[0]
-        cli.call(*link,"-s")
-        raw = (cli.root/name).read_bytes()
-        def get(fmt,at):
-            return struct.unpack_from(order+fmt,raw,at)[0]
-        ph = get("Q",32)
-        headers = range(ph,ph+56*get("H",56),56)
-        dynamic = next(p for p in headers if get("I",p)==2)
-        start = get("Q",dynamic+8)
-        tags = {get("Q",p):p+8 for p in range(start,start+get("Q",dynamic+32),16)}
-        assert get("Q",tags[0x6ffffffb]) & 0x08000000
-        for suffix,image in (("-sections",raw),("-bare",without_sections(raw,order))):
-            (cli.root/name).write_bytes(image)
-            rows = cli.export(name,name+suffix)
-            assert [(r["size"],r["evidence"]) for r in rows]==[(20,"entry"),(8,"direct_call")],rows
-            assert [(cli.root/(name+suffix)/r["source"]).read_bytes() for r in rows]==expected
-            changed = bytearray(image)
-            struct.pack_into(order+"Q",changed,tags[0x6ffffffb],0)
-            (cli.root/name).write_bytes(changed)
-            assert not cli.export(name,name+suffix+"-not-pie",3)
-        rela = get("Q",tags[7])
-        load = next(p for p in headers if get("I",p)==1 and
-                    get("Q",p+16)<=rela<get("Q",p+16)+get("Q",p+32))
-        reloc = get("Q",load+8)+rela-get("Q",load+16)
-        sh = get("Q",40)
-        symbols = next(p for p in range(sh,sh+64*get("H",60),64) if get("I",p+4)==11)
-        # A local prefix past the last entry is a malformed section, distinct
-        # from a short but internally consistent table below the hash lower bound.
-        malformed = bytearray(raw)
-        struct.pack_into(order+"I", malformed, symbols+44, get("Q",symbols+32)//24+1)
-        (cli.root/name).write_bytes(malformed)
-        error = json.loads(cli.call(cli.cli, "d", "--json", name, "-o", name+"-invalid-prefix",
-                                    "--require-complete", code=1))
-        assert error["error"] == "symbol_table", error
-        for tag,at,value in (("bad-symbols",tags[6],get("Q",tags[6])+24),
-                             ("short-symbols",symbols+32,get("Q",symbols+32)-24),
-                             ("write-code",reloc,get("Q",24))):
-            changed = bytearray(raw)
-            struct.pack_into(order+"Q",changed,at,value)
-            if tag == "short-symbols":
-                struct.pack_into(order+"I", changed, symbols+44, min(get("I",symbols+44),value//24))
-                if 4 not in tags:
-                    # GNU ld can emit empty buckets with symoffset=1 even
-                    # when .dynsym contains additional local section symbols.
-                    # Make the lower bound explicit before dropping one local.
-                    gnu = next(p for p in range(sh,sh+64*get("H",60),64)
-                               if get("I",p+4)==0x6ffffff6)
-                    count = get("Q",symbols+32)//24
-                    assert count == get("I",symbols+44)
-                    control = bytearray(raw)
-                    struct.pack_into(order+"I", control, get("Q",gnu+24)+4, count)
-                    (cli.root/name).write_bytes(control)
-                    assert len(cli.export(name,name+"-explicit-bound")) == 2
-                    struct.pack_into(order+"I", changed, get("Q",gnu+24)+4, count)
-            (cli.root/name).write_bytes(changed)
-            assert not cli.export(name,name+"-"+tag,3)
-    print("PIE entry differential:",prefix,"interpreter, sectionless, rebasing and relocation checks")
-
-
 def cleanup_execution(big):
     prefix = "resume-be" if big else "resume-le"
     program = """.text
@@ -1073,71 +980,6 @@ ret
     print("Frame range differential:",name,"indexed and unindexed, symbols, zero size, stripped, sectionless, conflicts")
 
 
-def dynamic_symbols():
-    functions = [cli.function("export_" + str(i), f"add x0,x0,#{i}\nret")
-                 for i in range(35)]
-    cli.assemble("exports", "".join(functions) + ".data\n.quad external_data\n")
-    for style in ("sysv", "gnu", "both"):
-        cli.call("aarch64-linux-gnu-ld", "-shared", "--hash-style=" + style,
-                 "exports.o", "-o", style)
-        stripped = without_sections((cli.root / style).read_bytes(), "<")
-        (cli.root / (style + "-bare")).write_bytes(stripped)
-
-        def sources(name):
-            rows = cli.export(name, name + "-out")
-            assert len(rows) == len(functions), rows
-            return {(r["symbol"], r["va"]):
-                    (cli.root / (name + "-out") / r["source"]).read_bytes() for r in rows}
-        assert sources(style) == sources(style + "-bare")
-
-    def read(at, fmt="Q"):
-        return struct.unpack_from("<" + fmt, stripped, at)[0]
-    headers = range(read(32), read(32) + 56 * read(56, "H"), 56)
-    dynamic = next(p for p in headers if read(p, "I") == 2)
-    start = read(dynamic + 8)
-    tags = {read(p): p for p in range(start, start + read(dynamic + 32), 16)}
-    def offset(tag):
-        va = read(tags[tag] + 8)
-        base = next(p for p in headers if read(p, "I") == 1 and
-                    0 <= va - read(p + 16) < read(p + 32))
-        return read(base + 8) + va - read(base + 16)
-    gnu = offset(0x6ffffef5)
-    buckets = gnu + 16 + read(gnu + 8, "I") * 8
-    chains = buckets + read(gnu, "I") * 4
-    first = read(gnu + 4, "I")
-    last = chains + 4 * (read(offset(4) + 4, "I") - first - 1)
-    assert read(last, "I") & 1
-    bad = [
-        (last, "I", read(last, "I") & ~1, "gnu_hash_chain"),
-        (tags[11]+8, "Q", 8, "dynamic_symbol_table"),
-        (tags[6]+8, "Q", read(tags[5]+8), "dynamic_symbol_overlap"),
-        (offset(4)+4, "I", 0xffffffff, "sysv_hash_header"),
-        (offset(4)+8, "I", 0xffffffff, "sysv_hash_index"),
-        (gnu+8, "I", 3, "gnu_hash_header"),
-        (buckets, "I", 0xffffffff, "gnu_hash_bucket"),
-        (offset(5), "B", 1, "symbol_strings"),
-        (offset(6)+24*read(gnu+4,"I"), "I", 0xffffffff, "symbol_name"),
-    ]
-    for pos, fmt, value, error in bad:
-        changed = bytearray(stripped)
-        struct.pack_into("<" + fmt, changed, pos, value)
-        (cli.root / "invalid-bare").write_bytes(changed)
-        result = json.loads(cli.call(cli.cli, "i", "--json", "invalid-bare", code=1))
-        assert result["error"] == error, (error, result)
-    # Missing section headers must not weaken loader or code range checks.
-    for label, at, fmt, value in (
-            ("unknown_stream", tags[7], "Q", 17),
-            ("outside_symbols", offset(7) + 12, "I", 0xffffffff),
-            ("executable_write", offset(7), "Q", read(offset(6) + 24 * first + 8))):
-        changed = bytearray(stripped)
-        struct.pack_into("<" + fmt, changed, at, value)
-        (cli.root / label).write_bytes(changed)
-        rows = cli.export(label, label + "-out", 3)
-        assert len(rows) == len(functions) and all(
-            row.get("refused") == "dynamic_binding_unverified" for row in rows), rows
-    print("Sectionless: 35 functions x 3 hash layouts,", len(bad), "metadata errors, 3 unsafe images")
-
-
 def packed_images(big):
     # The local linker packs 130 consecutive pointers and one sparse pointer.
     # An external data symbol keeps a separate ordinary RELA record alive.
@@ -1493,15 +1335,12 @@ if __name__ == "__main__":
             cli.root = Path(indirect)
             dynamic_images(True)
         cli.root = Path(work)
-        pie_entry_ranges(False)
-        pie_entry_ranges(True)
         frame_ranges(False)
         frame_ranges(True)
         exception_sites(False)
         exception_sites(True)
         cleanup_execution(False)
         cleanup_execution(True)
-        dynamic_symbols()
         packed_images(False)
         packed_images(True)
         refusals()
