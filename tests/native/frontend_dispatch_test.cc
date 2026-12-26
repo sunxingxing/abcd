@@ -1,7 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "fixture.h"
+#include "cli_fixture.h"
 
 #include <filesystem>
 #include <fstream>
@@ -14,9 +14,9 @@
 
 namespace {
 namespace fs = std::filesystem;
-using native_fixture::Read;
-using native_fixture::Require;
-using native_fixture::Run;
+using cli_fixture::Read;
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
 using std::string;
 using Json = nlohmann::json;
 
@@ -38,14 +38,14 @@ void Assemble(const string& name, const string& program, bool big = false,
   std::vector<string> args{"ccache", "aarch64-linux-gnu-gcc"};
   if (big) args.push_back("-mbig-endian");
   args.insert(args.end(), {"-Wa,-march=" + architecture, "-c", name + ".S", "-o", name + ".o"});
-  Run(args);
+  RunChecked(args);
 }
 
 Json Export(const string& cli, const string& image, const string& output, int expected,
             const string& profile = {}) {
   std::vector<string> args{cli, "d", "--json", image, "-o", output, "--require-complete"};
   if (!profile.empty()) args.insert(args.end(), {"--target-profile", profile});
-  const auto report = Json::parse(Run(args, expected));
+  const auto report = Json::parse(RunChecked(args, expected));
   const auto entries = Json::parse(Read(fs::path(output) / "manifest.json")).at("entries");
   Require(entries.is_array(), output + ": missing entries array");
   std::size_t written = 0;
@@ -70,11 +70,11 @@ void Profile(const string& cli) {
   Assemble("probe", Function("probe", "cnt x0,x1\nret"), false, "armv8-a+cssc");
   fs::rename("probe.o", "probe.abc");
   const string profile = "arm64+cssc";
-  const auto report = Json::parse(Run({cli, "i", "--json", "probe.abc", "--target-profile", profile}));
+  const auto report = Json::parse(RunChecked({cli, "i", "--json", "probe.abc", "--target-profile", profile}));
   Require(report.at("profile") == profile && report.at("functions") == 1, "probe profile");
   const auto rows = Export(cli, "probe.abc", "probe-source", 0, profile);
   Require(rows.size() == 1 && rows.at(0).contains("source"), "expected one probe source");
-  Run({cli, "i", "--target-profile=arm64", "--target-profile", profile, "probe.abc"}, 2);
+  RunChecked({cli, "i", "--target-profile=arm64", "--target-profile", profile, "probe.abc"}, 2);
 }
 
 void TruncatedFormat(const string& cli) {
@@ -83,7 +83,7 @@ void TruncatedFormat(const string& cli) {
     Write("truncated.abc", magic.substr(0, size));
     for (const auto& args : {std::vector<string>{cli, "i", "--json", "truncated.abc"},
                              std::vector<string>{cli, "d", "-o", "unused", "--json", "truncated.abc"}}) {
-      const auto report = Json::parse(Run(args, 1));
+      const auto report = Json::parse(RunChecked(args, 1));
       const auto context = args[1] + " truncated ELF size " + std::to_string(size);
       Require(report.at("format") == "elf" && report.at("error") == "truncated_elf", context);
       Require(!fs::exists("unused"), context + ": unexpected output");
@@ -115,7 +115,7 @@ void IndirectCalls(const string& cli) {
   }
   for (bool big : {false, true}) {
     Assemble("paths", program, big);
-    Run({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-e", "resolved", "paths.o", "-o", "paths"});
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-e", "resolved", "paths.o", "-o", "paths"});
     for (const string image : {"paths.o", "paths"}) {
       const auto output = (big ? "paths-be-" : "paths-le-") + image;
       const auto entries = PartialExport(cli, image, output);
@@ -156,7 +156,7 @@ void RecordOptions(const string& cli) {
   for (const string option : {"--shard=0/2", "--entities=ids", "--performance-method=0", "-j2",
                               "--cpu-policy=auto", "--debug-artifacts", "--performance-summary",
                               "--bundle-anonymous-buffer", "--language-source", "--value-source"}) {
-    const auto report = Json::parse(Run({cli, "d", "--json", "leaf.o", option, "-o", "unused"}, 2));
+    const auto report = Json::parse(RunChecked({cli, "d", "--json", "leaf.o", option, "-o", "unused"}, 2));
     Require(report.at("error") == "option_requires_abc_input", option);
     Require(!fs::exists("unused"), option + ": unexpected output");
   }
@@ -176,7 +176,7 @@ void VariantCallingConvention(const string& cli) {
                "add x0,x0,#1\nret\n.size other,.-other\n";
     for (bool big : {false, true}) {
       Assemble("alias", program, big);
-      Run({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-e", "caller", "alias.o", "-o", "linked"});
+      RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-e", "caller", "alias.o", "-o", "linked"});
       for (const string image : {"alias.o", "linked"}) {
         const string output = string(first ? "variant-first-" : "plain-first-") +
                               (big ? "be-" : "le-") + image;
@@ -193,14 +193,14 @@ void VariantCallingConvention(const string& cli) {
 
 int main(int argc, char** argv) try {
   for (const auto* tool : {"aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld", "ccache"}) {
-    if (!native_fixture::Available(tool)) {
+    if (!cli_fixture::Available(tool)) {
       std::cout << "missing: " << tool << '\n';
       return 77;
     }
   }
   Require(argc == 2, "usage: frontend_dispatch_test <cli>");
   const auto cli = fs::canonical(argv[1]).string();
-  native_fixture::Workspace workspace;
+  cli_fixture::Workspace workspace;
   Profile(cli);
   TruncatedFormat(cli);
   IndirectCalls(cli);

@@ -613,12 +613,15 @@ if(ABCD_BUILD_TOOLS)
   add_executable(abc_structure tools/abc_structure.cc tools/native_export.cc tools/record_failure_json.cc tools/cpu_policy.cc tools/record_pipeline.cc
     tools/record_source_cache.cc)
   set_target_properties(abc_structure PROPERTIES OUTPUT_NAME abcd)
+  if(BUILD_TESTING)
+    add_library(cli_test_fixture STATIC tests/support/cli_fixture.cc)
+    target_compile_features(cli_test_fixture PUBLIC cxx_std_20)
+    target_include_directories(cli_test_fixture PUBLIC tests/support)
+  endif()
   if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
-    add_library(native_test_fixture STATIC tests/native/fixture.cc)
-    target_compile_features(native_test_fixture PUBLIC cxx_std_20)
     foreach(suite tail_arguments frontend_dispatch)
       add_executable(native_${suite}_test tests/native/${suite}_test.cc)
-      target_link_libraries(native_${suite}_test PRIVATE native_test_fixture abcd_json)
+      target_link_libraries(native_${suite}_test PRIVATE cli_test_fixture abcd_json)
       add_dependencies(native_${suite}_test abc_structure)
     endforeach()
     add_test(NAME native_frontend_dispatch_test COMMAND native_frontend_dispatch_test
@@ -5713,21 +5716,13 @@ if(BUILD_TESTING)
       -DABCD_INDEX=$<TARGET_FILE:abc_index>
       -DABCD_FIXTURE=$<TARGET_FILE:index_fixture>
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/index_cli.cmake)
-    add_test(NAME decode_cli_test COMMAND ${CMAKE_COMMAND}
-      -DABCD_SCAN=$<TARGET_FILE:abc_scan>
-      -DABCD_DECODE=$<TARGET_FILE:abc_decode>
-      -DABCD_FIXTURE=$<TARGET_FILE:index_fixture>
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/decode_cli.cmake)
-    add_test(NAME flow_cli_test COMMAND ${CMAKE_COMMAND}
-      -DABCD_SCAN=$<TARGET_FILE:abc_scan>
-      -DABCD_FLOW=$<TARGET_FILE:abc_flow>
-      -DABCD_FIXTURE=$<TARGET_FILE:index_fixture>
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/flow_cli.cmake)
-    add_test(NAME exceptions_cli_test COMMAND ${CMAKE_COMMAND}
-      -DABCD_SCAN=$<TARGET_FILE:abc_scan>
-      -DABCD_EXCEPTIONS=$<TARGET_FILE:abc_exceptions>
-      -DABCD_FIXTURE=$<TARGET_FILE:index_fixture>
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/exceptions_cli.cmake)
+    add_executable(decode_flow_cli_test tests/integration/decode_flow_cli_test.cc)
+    target_link_libraries(decode_flow_cli_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(decode_flow_cli_test index_fixture abc_scan abc_decode abc_flow abc_exceptions)
+    foreach(stage decode flow exceptions)
+      add_test(NAME ${stage}_cli_test COMMAND decode_flow_cli_test ${stage}
+        $<TARGET_FILE:index_fixture> $<TARGET_FILE:abc_scan> $<TARGET_FILE:abc_${stage}>)
+    endforeach()
   endif()
 endif()
 

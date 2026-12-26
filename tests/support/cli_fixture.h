@@ -6,8 +6,8 @@
 #include <string>
 #include <vector>
 
-// Shared by Linux execution tests. Each test process owns its working directory.
-namespace native_fixture {
+// Each test process owns its working directory.
+namespace cli_fixture {
 using std::string;
 
 class Workspace {
@@ -22,8 +22,15 @@ class Workspace {
 };
 
 void Require(bool ok, const string& message);
+#ifndef _WIN32
 bool Available(const char* tool);
+#endif
+struct Result {
+  int status;
+  string output;
+};
+Result Run(const std::vector<string>& args);
 string Read(const std::filesystem::path& path);
 void RunTo(const std::vector<string>& args, const char* output = nullptr, int expected = 0);
-string Run(const std::vector<string>& args, int expected = 0);
-}  // namespace native_fixture
+string RunChecked(const std::vector<string>& args, int expected = 0);
+}  // namespace cli_fixture
