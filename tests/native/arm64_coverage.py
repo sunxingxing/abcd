@@ -162,8 +162,8 @@ PROBES = {
     "sve_predicate_memory.be": "native_sve_predicate_memory_test",
     "tag_block_fault.le": "native_memory_execution_test",
     "tag_block_fault.be": "native_memory_execution_test",
-    "traps.le": "native_call_execution_test",
-    "traps.be": "native_call_execution_test",
+    "traps.le": "native_call_traps_test",
+    "traps.be": "native_call_traps_test",
     "hint_state.le": "native_memory_execution_test",
     "hint_state.be": "native_memory_execution_test",
     "requests.o.le": "native_memory_execution_test",
@@ -1462,7 +1462,7 @@ def check_synchronous_traps(rows):
         for p in rows[name].get("probes",[]):
             check_guest_profile(name,p,["cortex-a53","max"],["fault_pc","signal"])
             observed = modes[p["byte_order"]]
-            require(p["test"]=="native_call_execution_test" and p["executions"]==1
+            require(p["test"]=="native_call_traps_test" and p["executions"]==1
                     and p["disabled"] is None and p.get("scope")=="synchronous_trap"
                     and p.get("signal")==signal and p["probe"] not in observed,(name,p))
             observed[p["probe"]] = p["word"]

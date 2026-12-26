@@ -753,7 +753,7 @@ class Coverage(unittest.TestCase):
                 ("UDF_only_perm_undef","SIGILL",[("stop+0",0),("choose+4",65535)]),
                 ("BRK_EX_exception","SIGTRAP",[("breakpoint_stop+0",0xd4224680),
                                                ("breakpoint_choose+4",0xd43fffe0)])):
-            probes = [dict(test="native_call_execution_test",probe=site,word=word,oracle="qemu",
+            probes = [dict(test="native_call_traps_test",probe=site,word=word,oracle="qemu",
                            signal=signal,scope="synchronous_trap",byte_order=order,disabled=None,
                            runtime=self.base_profile(order,["fault_pc","signal"]),executions=1)
                       for order in ("le","be") for site,word in sites]

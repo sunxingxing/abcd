@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import struct
 import subprocess
 import sys
@@ -1781,104 +1780,6 @@ local_target:
     print("CALL26 boundaries: immediate and register opcode checks, 2 resolved callers")
 
 
-def synchronous_traps():
-    # Select an entry in the same static image. Both fault paths must
-    # terminate before the following instruction. No guest core files.
-    setup = """.text
-.global _start, bad, mixed, debug_entry, debug_mixed
-_start:
-    mov x0,#0
-    bl choose
-    mov x8,#93
-    svc #0
-mixed:
-    mov x0,#1
-    b choose
-bad:
-    b stop
-debug_entry:
-    b breakpoint_stop
-debug_mixed:
-    mov x0,#1
-    b breakpoint_choose
-"""
-    body = cli.function("choose", "cbz x0,1f\nudf #65535\n1: mov x0,#42\nret")
-    body += cli.function("stop", "udf #0\nmov x8,#93\nsvc #0")
-    body += cli.function("breakpoint_choose", "cbz x0,1f\nbrk #65535\n1: mov x0,#43\nret")
-    body += cli.function("breakpoint_stop", "brk #4660\nmov x8,#93\nsvc #0")
-    for big in linked_orders():
-        trap_order(setup+body, big)
-
-
-def trap_order(program, big):
-    order = "be" if big else "le"
-    emulator = "qemu-aarch64_be" if big else "qemu-aarch64"
-    cpus = ["cortex-a53","max"]
-    link("trap", program, big=big)
-    folder = "trap-"+order
-    rows = cli.export("trap", folder)
-    assert [r["symbol"] for r in rows] == [
-        "choose", "stop", "breakpoint_choose", "breakpoint_stop"]
-    assert not any("scalar_projection" in r for r in rows)
-    for cpu in cpus:
-        cli.call(emulator,"-cpu",cpu,"trap",code=42)
-    step = "-one-insn-per-tb" if "-one-insn-per-tb" in cli.call(emulator,"-help") else "-singlestep"
-    version = cli.call(emulator,"--version").splitlines()[0]
-    probes = []
-    for entry, symbol, offset, word, expected in (
-            ("bad","stop",0,0,signal.SIGILL),
-            ("mixed","choose",4,0xffff,signal.SIGILL),
-            ("debug_entry","breakpoint_stop",0,0xd4224680,signal.SIGTRAP),
-            ("debug_mixed","breakpoint_choose",4,0xd43fffe0,signal.SIGTRAP)):
-        cli.call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static", "-Ttext=0x400000",
-                 "-e", entry, "-o", entry, "trap.o")
-        pc = cli.verify_instruction(entry,symbol,offset,word)
-        for cpu in cpus:
-            result = cli.trace_fault(emulator,cpu,step,entry,pc)
-            assert result.returncode == -expected, (entry,cpu,result)
-        runtime = dict(environment="linux-user",version=version,cpus=cpus,
-                       observed=["fault_pc","signal"])
-        probes.append(dict(probe=f"{symbol}+{offset}",word=word,disabled=None,byte_order=order,
-                           executions=1,oracle="qemu",runtime=runtime,signal=expected.name))
-    host = """
-using u32 = unsigned;
-using u64 = unsigned long long;
-struct RegisterState {
-    u64 x0 = 0;
-    [[noreturn]] void undefined_instruction(u32 imm) { throw imm; }
-    struct Breakpoint { u32 comment; };
-    [[noreturn]] void software_breakpoint(u32 imm) { throw Breakpoint{imm}; }
-};
-"""
-    host += "\n".join((cli.root/folder/r["source"]).read_text() for r in rows)
-    host += """
-int main() {
-    RegisterState s;
-    function_0(s);
-    if (s.x0 != 42) return 1;
-    s.x0 = 1;
-    try { function_0(s); return 2; }
-    catch (unsigned imm) { if (imm != 65535 || s.x0 != 1) return 3; }
-    try { function_1(s); return 4; }
-    catch (unsigned imm) { if (imm || s.x0 != 1) return 5; }
-    s.x0 = 0;
-    function_2(s);
-    if (s.x0 != 43) return 6;
-    s.x0 = 1;
-    try { function_2(s); return 7; }
-    catch (RegisterState::Breakpoint b) { if (b.comment != 65535 || s.x0 != 1) return 8; }
-    try { function_3(s); return 9; }
-    catch (RegisterState::Breakpoint b) { if (b.comment != 4660 || s.x0 != 1) return 10; }
-}
-"""
-    (cli.root/"trap.cc").write_text(host)
-    cli.call("ccache",sys.argv[2],"-std=c++20","-c","trap.cc","-o","trap-host.o")
-    cli.call(sys.argv[2],"trap-host.o","-o","trap-host")
-    cli.call(cli.root/"trap-host")
-    if os.environ.get("ABCD_ARM64_EVIDENCE"):
-        cli.write_evidence("traps",order,probes)
-
-
 def refusals():
     safe = "str x30,[sp,#-16]!\nbl leaf\nldr x30,[sp],#16\nret"
     cases = {
@@ -2027,5 +1928,4 @@ if __name__ == "__main__":
         packed_images(False)
         packed_images(True)
         relocation_boundaries()
-        synchronous_traps()
         refusals()
