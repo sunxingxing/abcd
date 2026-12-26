@@ -1096,13 +1096,14 @@ if(BUILD_TESTING)
   target_link_libraries(method_lookup_test PRIVATE abcd_abc)
   add_test(NAME method_lookup_test COMMAND method_lookup_test)
   add_executable(environment_renewal_test tests/unit/analysis/environment_renewal_test.cc)
-  if(Python3_Interpreter_FOUND)
-    add_test(NAME for_of_performance_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_performance.py
+  if(ABCD_BUILD_TOOLS)
+    add_executable(for_of_performance_test tests/integration/for_of_performance_test.cc)
+    target_link_libraries(for_of_performance_test PRIVATE isa_event_correspondence)
+    add_dependencies(for_of_performance_test abc_structure)
+    add_test(NAME for_of_performance_test COMMAND for_of_performance_test
       $<TARGET_FILE:abc_structure>
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/iterator_continuation/choose-O0.abc 404)
-    add_test(NAME completion_ports_performance_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_performance.py
+    add_test(NAME completion_ports_performance_test COMMAND for_of_performance_test
       $<TARGET_FILE:abc_structure>
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/ports-O0.abc 579)
   endif()
