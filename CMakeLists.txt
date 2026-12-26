@@ -894,8 +894,6 @@ if(BUILD_TESTING)
     add_test(NAME isa_completion_ports_source_test COMMAND ${CMAKE_COMMAND} -E env
       ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/completion_ports_test.py)
-    add_test(NAME single_pass_scale_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/single_pass_scale_test.py)
     add_test(NAME isa_single_pass_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/single_pass_test.py)
     add_test(NAME isa_iterator_continuation_source_test COMMAND ${Python3_EXECUTABLE}
@@ -1332,6 +1330,7 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/single_pass/once-O1.abc" onceSync 0 ${variation})
   endforeach()
   add_test(NAME single_pass_test COMMAND single_pass_test)
+  add_test(NAME single_pass_scale_test COMMAND single_pass_test --scale)
   foreach(variation registers copies split)
     add_test(NAME single_pass_${variation}_test COMMAND single_pass_test
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/single_pass/once-O0.abc" onceSync 0 ${variation})
