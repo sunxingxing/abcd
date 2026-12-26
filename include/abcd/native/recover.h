@@ -360,9 +360,15 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     if (flow.instructions == 1 && !layout.scalar_calls.empty() &&
         layout.scalar_calls.front().site == 0 &&
         point.operation->op == Op::kTailCall && !point.operation->relocated_call &&
-        !point.operation->register_target)
-      layout.scalars.interface_facts = layout.scalar_calls.front().scalar;
-    else if (layout.points.empty() && flow.calls.empty())
+        !point.operation->register_target) {
+      const auto& call = layout.scalar_calls.front();
+      if (call.extra_outputs) {
+        layout.scalars.computation = call.scalar;
+        layout.scalars.extra_outputs = call.extra_outputs;
+      } else {
+        layout.scalars.interface_facts = call.scalar;
+      }
+    } else if (layout.points.empty() && flow.calls.empty())
       layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar);
     else
       // Local bindings can survive even when the whole function cannot
@@ -446,21 +452,37 @@ class CallIndex {
   // can still use the original state call when a mask does not fit.
   struct Published {
     Summary status = Summary::kUnknown;
-    std::uint8_t bits = 0;
-    std::uint16_t result = 0, inputs = 0, wide = 0;
-    static Published From(Summary status, artifact::ScalarInterface scalar) {
-      if (status != Summary::kPrivateNoAbrupt || !scalar.result_bits ||
-          (scalar.inputs | scalar.wide_inputs) > UINT16_MAX ||
-          scalar.result_register >= 32)
+    // Keep both forms in one eight-byte snapshot. A single result has
+    // two 16-bit input masks. Multiple results use two 8-bit input masks
+    // and a full 32-bit set of additional register writes.
+    static constexpr unsigned present = 0x80, wide_result = 0x40, multiple = 0x20;
+    std::uint8_t shape = 0;
+    std::uint16_t inputs = 0;
+    std::uint32_t payload = 0;
+
+    static Published From(Summary status, const Source& source) {
+      const auto outputs = source.extra_outputs;
+      const auto& scalar = outputs ? source.computation : source.scalar;
+      if (status != Summary::kPrivateNoAbrupt ||
+          (scalar.result_bits != 32 && scalar.result_bits != 64) ||
+          scalar.result_register >= 32 || (scalar.wide_inputs & ~scalar.inputs) ||
+          (outputs & (std::uint32_t{1} << scalar.result_register)) ||
+          scalar.inputs > (outputs ? UINT8_MAX : UINT16_MAX))
         return {status};
-      return {status, static_cast<std::uint8_t>(scalar.result_bits),
-              static_cast<std::uint16_t>(scalar.result_register),
-              static_cast<std::uint16_t>(scalar.inputs),
-              static_cast<std::uint16_t>(scalar.wide_inputs)};
+      const auto shape = present | (scalar.result_bits == 64 ? wide_result : 0) |
+                         (outputs ? multiple : 0) | scalar.result_register;
+      const auto inputs = scalar.inputs | (outputs ? scalar.wide_inputs << 8 : 0);
+      return {status, static_cast<std::uint8_t>(shape), static_cast<std::uint16_t>(inputs),
+              outputs ? outputs : scalar.wide_inputs};
     }
+
     void Attach(detail::CallEffects& effects, std::size_t site) const {
-      if (bits)
-        effects.scalar_calls.push_back({site, {inputs, wide, result, bits}});
+      if (!(shape & present)) return;
+      const auto outputs = (shape & multiple) ? payload : 0u;
+      const auto arguments = outputs ? inputs & 0xffu : inputs;
+      const auto wide = outputs ? static_cast<unsigned>(inputs >> 8) : payload;
+      effects.scalar_calls.push_back(
+          {site, {arguments, wide, shape & 31u, (shape & wide_result) ? 64u : 32u}, outputs});
     }
   };
   static_assert(sizeof(Published) == 8);

@@ -1586,7 +1586,7 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
       arguments += ", ";
     }
     parameters += "u64& output" + to_string(id);
-    arguments += Reg(id, 64);
+    arguments += caller ? "output" + to_string(id) : Reg(id, 64);
   }
   const auto name = (multi ? "compute_" : "scalar_") + to_string(index);
   return {(scalar.result_bits == 32 ? "u32 " : "u64 ") + name + "(" +
@@ -1870,7 +1870,7 @@ native::Result Render(const native::StructuredFunction& function) {
       if (call != plan.scalar_calls.end() && call->site == i) {
         const bool forwarding = scalar.result_bits != 0;
         const auto syntax = ScalarFunction(
-            call->scalar, point.target, forwarding ? &plan.scalars : nullptr);
+            call->scalar, point.target, forwarding ? &plan.scalars : nullptr, call->extra_outputs);
         emit("  {\n    " + syntax.declaration + ";\n");
         if (o.op == Op::kCall)
           emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");

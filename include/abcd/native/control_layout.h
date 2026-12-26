@@ -98,6 +98,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
 struct ScalarCall {
   std::size_t site;
   artifact::ScalarInterface scalar;
+  std::uint32_t extra_outputs = 0;
 };
 struct FrameAccess {
   std::size_t site;

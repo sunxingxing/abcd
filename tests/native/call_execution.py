@@ -289,10 +289,16 @@ ldr x30,[sp],#16
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
     extensions = ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx")
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 18):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 19):
         name = f"calls{i}"
         selected = bodies.copy()
-        if i >= 32:
+        if i >= 36:
+            # The worker consumes the old X1 and publishes its new value
+            # through the tail wrapper to a caller with a saved link.
+            selected["worker"] = "add x1,x0,x1\neor x0,x1,x0\nret"
+            selected["middle"] = "b worker"
+            selected["outer"] = "str x30,[sp,#-16]!\nbl middle\nldr x30,[sp],#16\nret"
+        elif i >= 32:
             # A private join feeds the architectural argument. The call may
             # overwrite X0. Later private values must read the new X0.
             branch = "cbz" if i % 2 else "cbnz"
@@ -383,7 +389,22 @@ def compare_layout(i, name, order, program, big):
     output = name+("-be-out" if big else "-out")
     rows = cli.export(name, output)
     assert [r["symbol"] for r in rows] == order
-    if i >= 32:
+    if i >= 36:
+        assert all("scalar_projection" not in row for row in rows), rows
+        sources = {r["symbol"]: (cli.root/output/r["source"]).read_text() for r in rows}
+        worker = "compute_" + str(order.index("worker"))
+        middle = "compute_" + str(order.index("middle"))
+        for key, helper in (("worker", worker), ("middle", middle)):
+            text = sources[key]
+            signature = f"u64 {helper}(u64 input0, u64 input1, u64& output1) {{"
+            assert signature in text, text
+            assert f"s.x0 = {helper}(s.x0, s.x1, s.x1);" in text, text
+        wrapper = sources["middle"]
+        forwarding = rf"return {worker}\((?:input0|result), (?:input1|local1), output1\);"
+        assert re.search(forwarding, wrapper), wrapper
+        caller = sources["outer"]
+        assert f"s.x0 = {middle}(s.x0, s.x1, s.x1);" in caller, caller
+    elif i >= 32:
         row = rows[order.index("outer")]
         assert "scalar_projection" not in row
         text = (cli.root/output/row["source"]).read_text()
@@ -451,6 +472,9 @@ int main() {
                       skipped=(4, 7, 16, 17))
     else:
         assert len(actual)==176 and actual==run_guest(name), (name,order)
+        if i >= 36:
+            # X1 = 41 + 1, X0 = X1 XOR 41. Check both architectural outputs.
+            assert struct.unpack_from("<QQ", actual) == (3, 42), (name,order)
 
 
 def relative_order(big):
