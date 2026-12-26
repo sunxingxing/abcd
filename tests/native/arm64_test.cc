@@ -1230,6 +1230,21 @@ void TestScalarBindings() {
 }
 
 void TestPackedInputs() {
+  using Exact = native::detail::PreciseInputs;
+  for (unsigned slot = 0; slot < Exact::slots; ++slot) {
+    for (unsigned bits = 1; bits <= 64; ++bits) {
+      artifact::ScalarInterface facts{};
+      facts.inputs = 1u << slot;
+      facts.wide_inputs = bits > 32 ? facts.inputs : 0;
+      facts.input_widths[slot] = static_cast<std::uint8_t>(bits);
+      const auto decoded = Exact::Decode(Exact::Encode(facts));
+      CHECK(decoded.inputs == facts.inputs && decoded.wide_inputs == facts.wide_inputs);
+      CHECK(decoded.DemandWidth(slot) == bits);
+    }
+  }
+  const auto all = Exact::Decode(Exact::combinations - 1);
+  CHECK(all.inputs == 255 && all.wide_inputs == 255);
+  CHECK(Exact::Encode(all) == Exact::combinations - 1);
   using Codec = native::detail::PackedInputs;
   static_assert(Codec::combinations == 1679616);
   constexpr unsigned widths[] = {0, 64, 32, 16, 8, 1};
@@ -5833,9 +5848,10 @@ void TestCallIndex() {
     CHECK(wrapper.text.find("return scalar_2(u32(result), input1);") !=
           std::string::npos);
   }
-  // AND X0,X0,#mask; RET. The low 1, 8 or 16 bits come from a shifted
-  // window of X2. Move its top bit from bit 31 to bit 32 in each pair.
-  for (unsigned bits : {1u, 8u, 16u}) {
+  // AND X0,X0,#mask; RET. Move the top bit of the observed X2 window
+  // from bit 31 to bit 32, including masks between storage widths.
+  for (unsigned bits : {1u, 2u, 5u, 6u, 8u, 9u, 13u, 16u, 17u, 23u, 31u}) {
+    const unsigned bucket = bits == 1 ? 1 : bits <= 8 ? 8 : bits <= 16 ? 16 : 32;
     const std::uint8_t masked[] = {
         0, static_cast<std::uint8_t>((bits - 1) << 2), 0x40, 0x92, 0xc0, 3, 0x5f, 0xd6};
     for (bool wide : {false, true}) {
@@ -5858,16 +5874,28 @@ void TestCallIndex() {
           }
           return std::get<Source>(std::move(result));
         };
-        if (warm) CHECK(recover(2).scalar.RequiredWidth(0) == bits);
-        auto caller = [&] { return recover(0); };
+        auto check_leaf = [&] {
+          const auto leaf = recover(2);
+          CHECK(leaf.scalar.inputs == 1 && !leaf.scalar.wide_inputs);
+          CHECK(leaf.scalar.DemandWidth(0) == bits);
+          CHECK(leaf.scalar.RequiredWidth(0) == bucket);
+        };
+        if (warm) check_leaf();
+        auto caller = [&] {
+          const auto outer = recover(0);
+          const auto wrapper = recover(1);
+          CHECK(wrapper.scalar.inputs == 4 && wrapper.scalar.wide_inputs == (wide ? 4u : 0u));
+          CHECK(wrapper.scalar.result_bits == 64 && wrapper.scalar.result_register == 0);
+          CHECK(wrapper.scalar.DemandWidth(2) == (wide ? 33u : 32u));
+          CHECK(wrapper.scalar.RequiredWidth(2) == (wide ? 64u : 32u));
+          return outer;
+        };
         auto reader = std::async(std::launch::async, caller);
         const auto first = caller();
         CHECK(first.text == reader.get().text && first.text == caller().text);
         CHECK(first.text.find(wide ? "scalar_1(s.x2)" : "scalar_1(u32(s.x2))") !=
               std::string::npos);
-        const auto wrapper = recover(1);
-        CHECK(wrapper.scalar.inputs == 4 && wrapper.scalar.wide_inputs == (wide ? 4u : 0u));
-        CHECK(wrapper.scalar.result_bits == 64 && wrapper.scalar.result_register == 0);
+        check_leaf();
       }
     }
   }

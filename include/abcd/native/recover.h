@@ -413,6 +413,11 @@ struct PackedInputs {
     return n;
   }();
   static_assert(slots == 8 && combinations <= (1u << 21));
+  static constexpr std::uint8_t widths[] = {32, 16, 8, 1};
+  static unsigned NarrowCode(const artifact::ScalarInterface& scalar, unsigned slot) {
+    const auto width = scalar.RequiredWidth(slot);
+    return width == 1 ? 3 : width == 8 ? 2 : width == 16 ? 1 : 0;
+  }
 
   static unsigned Encode(const artifact::ScalarInterface& scalar) {
     unsigned code = 0;
@@ -420,7 +425,7 @@ struct PackedInputs {
       const auto bit = 1u << i;
       code *= radix;
       if (scalar.inputs & bit)
-        code += (scalar.wide_inputs & bit) ? 1u : 2u + ((scalar.input_precision >> (2 * i)) & 3);
+        code += (scalar.wide_inputs & bit) ? 1u : 2u + NarrowCode(scalar, i);
     }
     return code;
   }
@@ -434,7 +439,40 @@ struct PackedInputs {
       if (digit == 1)
         scalar.wide_inputs |= 1u << i;
       else
-        scalar.input_precision |= static_cast<std::uint16_t>((digit - 2) << (2 * i));
+        scalar.input_widths[i] = widths[digit - 2];
+    }
+    return scalar;
+  }
+};
+
+// Eight ABI inputs, each absent or reading the low 1..64 bits. Base 65
+// takes 49 bits, so the summary still fits in a single atomic word.
+struct PreciseInputs {
+  static constexpr unsigned slots = artifact::ScalarInterface::detailed_slots;
+  static constexpr std::uint64_t radix = 65;
+  static constexpr std::uint64_t combinations = [] {
+    std::uint64_t n = 1;
+    for (unsigned i = 0; i < slots; ++i) n *= radix;
+    return n;
+  }();
+  static_assert(slots == 8 && combinations <= (std::uint64_t{1} << 49));
+
+  static std::uint64_t Encode(const artifact::ScalarInterface& scalar) {
+    std::uint64_t code = 0;
+    for (unsigned i = slots; i-- > 0;) {
+      code *= radix;
+      if (scalar.inputs & (1u << i)) code += scalar.DemandWidth(i);
+    }
+    return code;
+  }
+  static artifact::ScalarInterface Decode(std::uint64_t code) {
+    artifact::ScalarInterface scalar{};
+    for (unsigned i = 0; code && i < slots; ++i, code /= radix) {
+      const auto width = static_cast<std::uint8_t>(code % radix);
+      if (!width) continue;
+      scalar.inputs |= 1u << i;
+      if (width > 32) scalar.wide_inputs |= 1u << i;
+      scalar.input_widths[i] = width;
     }
     return scalar;
   }
@@ -494,8 +532,9 @@ class CallIndex {
     static constexpr unsigned status_bits = 3;
     static_assert(static_cast<unsigned>(Summary::kUnproven) < (1u << status_bits));
     std::uint8_t state;
-    // Single results keep two 16-bit masks and 16 bits of precision.
-    // Multi-output signatures use the high five bits of state as well.
+    // The precise tag applies only to single results. Multi-output signatures
+    // use all five high bits of state for their compact input code.
+    static constexpr unsigned precise = 0x80;
     static constexpr unsigned present = 0x80, wide_result = 0x40, multiple = 0x20;
     std::uint8_t shape = 0;
     std::uint16_t inputs = 0;
@@ -519,11 +558,20 @@ class CallIndex {
                          (outputs ? multiple : 0) | scalar.result_register;
       Published result(status);
       result.shape = static_cast<std::uint8_t>(shape);
+      if (!outputs && scalar.inputs <= UINT8_MAX) {
+        const auto code = detail::PreciseInputs::Encode(scalar);
+        result.inputs = static_cast<std::uint16_t>(code);
+        result.payload = static_cast<std::uint32_t>(code >> 16);
+        result.state |= static_cast<std::uint8_t>(precise | ((code >> 48) << status_bits));
+        return result;
+      }
       const auto code = outputs ? detail::PackedInputs::Encode(scalar) : scalar.inputs;
       result.inputs = static_cast<std::uint16_t>(code);
       result.state |= static_cast<std::uint8_t>((code >> 16) << status_bits);
-      result.payload = outputs ? outputs : scalar.wide_inputs |
-                                              (std::uint32_t{scalar.input_precision} << 16);
+      result.payload = outputs ? outputs : scalar.wide_inputs;
+      if (!outputs)
+        for (unsigned i = 0; i < detail::PackedInputs::slots; ++i)
+          result.payload |= detail::PackedInputs::NarrowCode(scalar, i) << (16 + 2 * i);
       return result;
     }
 
@@ -535,10 +583,16 @@ class CallIndex {
         const auto code = inputs | (static_cast<unsigned>(state >> status_bits) << 16);
         if (code >= detail::PackedInputs::combinations) return;
         scalar = detail::PackedInputs::Decode(code);
+      } else if (state & precise) {
+        const auto code = inputs | (std::uint64_t{payload} << 16) |
+                          (std::uint64_t{(state >> status_bits) & 1u} << 48);
+        if (code >= detail::PreciseInputs::combinations) return;
+        scalar = detail::PreciseInputs::Decode(code);
       } else {
         scalar.inputs = inputs;
         scalar.wide_inputs = payload & 0xffffu;
-        scalar.input_precision = static_cast<std::uint16_t>(payload >> 16);
+        for (unsigned i = 0; i < detail::PackedInputs::slots; ++i)
+          scalar.input_widths[i] = detail::PackedInputs::widths[(payload >> (16 + 2 * i)) & 3];
       }
       scalar.result_register = shape & 31u;
       scalar.result_bits = (shape & wide_result) ? 64u : 32u;

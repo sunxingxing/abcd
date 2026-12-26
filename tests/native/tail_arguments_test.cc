@@ -89,6 +89,7 @@ struct Case {
   std::uint64_t x2 = 0;
   string expected_return = {};
   int entry_x0 = 41;
+  std::uint64_t leaf_mask = 1;
 };
 
 void Compare(const Case& test, bool reverse, const char* cli, const char* compiler,
@@ -98,7 +99,8 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   const bool multi = test.kind == Kind::NarrowMultiWrapper || test.kind == Kind::WideMultiWrapper;
   const bool wrapper = multi || test.kind == Kind::NarrowWrapper || test.kind == Kind::WideWrapper;
   const auto worker = Function("worker", test.worker + (wrapper ? "\nb leaf" : "\nret"));
-  const auto leaf_body = multi ? "and x0,x0,#1\nadd x1,x0,#1\nret" : "and x0,x0,#1\nret";
+  const auto leaf_body = "and x0,x0,#" + std::to_string(test.leaf_mask) +
+                         (multi ? "\nadd x1,x0,#1\nret" : "\nret");
   const auto leaf = wrapper ? Function("leaf", leaf_body) : string{};
   std::ofstream("guest.S") << ".equ entry_x0, " << test.entry_x0 << '\n'
                            << start << (reverse ? leaf + worker + caller : caller + worker + leaf);
@@ -305,6 +307,11 @@ int main(int argc, char** argv) try {
       {Kind::NarrowWrapper, "orr x0,x0,#0x180000000", "lsr x0,x0,#31", 1, 1},
       {Kind::WideWrapper, "orr x0,x0,#0x100000000", "lsr x0,x0,#32", 1, 1},
       {Kind::WideWrapper, "orr x0,x0,#0x200000000", "lsr x0,x0,#32", 0, 1},
+      // Bits 30 through 32 are set. Each mask reaches bit 31, then bit 32.
+      {Kind::NarrowWrapper, "orr x0,x0,#0x1c0000000", "lsr x0,x0,#27", 24, 1, 0, {}, 41, 31},
+      {Kind::WideWrapper, "orr x0,x0,#0x1c0000000", "lsr x0,x0,#28", 28, 1, 0, {}, 41, 31},
+      {Kind::NarrowWrapper, "orr x0,x0,#0x1c0000000", "lsr x0,x0,#19", 6144, 1, 0, {}, 41, 8191},
+      {Kind::WideWrapper, "orr x0,x0,#0x1c0000000", "lsr x0,x0,#20", 7168, 1, 0, {}, 41, 8191},
       // The second output depends only on the masked result, so the same widths apply.
       {Kind::NarrowMultiWrapper, "orr x0,x0,#0x100000000", "lsr x0,x0,#31", 0, 1},
       {Kind::NarrowMultiWrapper, "orr x0,x0,#0x180000000", "lsr x0,x0,#31", 1, 2},
