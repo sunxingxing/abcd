@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "event_correspondence.h"
+#include "occurrence_writer.h"
+
+#include <zlib.h>
 #include "cli_fixture.h"
 
 #include <filesystem>
@@ -58,6 +61,57 @@ void CheckCorrespondence() {
   change("/0/lift/dispatch_failure", true);
 }
 
+void CheckOccurrences() {
+  cli_fixture::Workspace workspace;
+  const std::string digest(64, 'f');
+  const Json row{{"sha256", digest}, {"profile", 1}, {"record", 17}, {"method", 2}, {"pc", 0},
+                 {"encoding", {{"opcode", 12}}},
+                 {"lift", {{"status", "ok"}, {"semantic_family", "Get"}}}};
+  auto rows = Json::array({row, row, row, row});
+  rows[1]["pc"] = 4;
+  rows[2]["record"] = 18;
+  rows[3]["lift"]["status"] = "refused";
+  const Json witness{{"status", "pass"}, {"method", 9}, {"pc", 8}, {"profile", 2},
+                     {"opcode", 14}, {"semantic_family", "Get"}};
+  const Json event{{"method", 2}, {"pc", 0}, {"witness", witness}};
+  Json reports{{"17", {{"events", Json::array({event})}}}};
+  constexpr auto path = "occurrences.jsonl.gz";
+  isa_oracle::WriteOccurrences(path, digest, rows, reports);
+  const auto original = cli_fixture::Read(path);
+  auto file = gzopen(path, "rb");
+  Require(file != nullptr, "missing occurrence stream");
+  std::string lines;
+  char buffer[512];
+  int count;
+  while ((count = gzread(file, buffer, sizeof(buffer))) > 0) lines.append(buffer, count);
+  const auto result = gzclose(file);
+  Require(!count && result == Z_OK, "invalid gzip output");
+  const auto split = lines.find('\n');
+  Require(split != lines.npos && lines.find('\n', split + 1) == lines.size() - 1, lines);
+  auto expected = Json{{"sha256", digest}, {"profile", 1}, {"record", 17}, {"method", 2},
+                       {"pc", 0}, {"opcode", 12}, {"semantic_family", "Get"},
+                       {"node", {{"status", "pass"}}}, {"ark_runtime", nullptr},
+                       {"ark_round_trip", witness}};
+  Require(Json::parse(lines.substr(0, split)) == expected, lines);
+  expected["pc"] = 4;
+  expected["ark_round_trip"] = nullptr;
+  Require(Json::parse(lines.substr(split + 1)) == expected, lines);
+  auto reject = [&] {
+    try {
+      isa_oracle::WriteOccurrences(path, digest, rows, reports);
+    } catch (const std::invalid_argument&) {
+      Require(cli_fixture::Read(path) == original, "failed write replaced existing evidence");
+      return;
+    }
+    throw std::runtime_error("invalid evidence accepted");
+  };
+  rows[1]["sha256"] = "wrong";
+  reject();
+  rows[1]["sha256"] = digest;
+  reports["17"]["events"].push_back(event);
+  reject();
+}
+
 // Exercise real probe rows and metadata. Comparing the same artifact checks
 // the evidence adapter, not independent execution or recompilation.
 void CheckProbe(char** argv) {
@@ -77,6 +131,7 @@ void CheckProbe(char** argv) {
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected probe, engine and fixture");
   CheckCorrespondence();
+  CheckOccurrences();
   CheckProbe(argv);
   return 0;
 } catch (const std::exception& error) {
