@@ -23,6 +23,57 @@ using U64 = std::uint64_t;
 using U32 = std::uint32_t;
 using Key = std::pair<U32, U64>;
 
+// AAELF64 dynamic relocations. Model the loader's storage, never the
+// resulting value (including the result of an indirect resolver).
+enum class DynamicFixup : U32 {
+  kAbsolute = 257,
+  kGlobalData = 1025,
+  kJumpSlot = 1026,
+  kRelative = 1027,
+  kTlsImplementation1 = 1028,
+  kTlsImplementation2 = 1029,
+  kTlsThreadOffset = 1030,
+  kTlsDescriptor = 1031,
+  kIndirectRelative = 1032,
+};
+constexpr unsigned kMaxFixupBytes = 16;
+constexpr U64 FirstPossibleFixup(U64 address) {
+  return address >= kMaxFixupBytes ? address - (kMaxFixupBytes - 1) : 0;
+}
+constexpr unsigned FixupBytes(U32 type) {
+  switch (type) {
+    case 259:  // ABS16
+    case 262:  // PREL16
+      return 2;
+    case 258:  // ABS32
+    case 261:  // PREL32
+    case 282:  // JUMP26
+    case 283:  // CALL26
+      return 4;
+    case static_cast<U32>(DynamicFixup::kTlsDescriptor):
+      return kMaxFixupBytes;  // Resolver and argument, two ELF64 words.
+    default:
+      return 8;
+  }
+}
+bool SupportedFixup(DynamicFixup type, U64 symbol) {
+  using enum DynamicFixup;
+  switch (type) {
+    case kRelative:
+    case kIndirectRelative:
+      return symbol == 0;
+    case kAbsolute:
+    case kGlobalData:
+    case kJumpSlot:
+    case kTlsImplementation1:
+    case kTlsImplementation2:
+    case kTlsThreadOffset:
+    case kTlsDescriptor:
+      return true;
+  }
+  return false;
+}
+
 void Require(bool ok, std::string_view message) {
   if (!ok) throw Error{message};
 }
@@ -112,16 +163,10 @@ struct Parser {
   }
   void AddRelocation(U32 domain, U64 address, U32 type,
                      std::optional<artifact::SectionOffset> call = {}) {
-    // Absolute and PC-relative data fields can be narrower than a word.
-    // Unclassified ordinary fixups retain the conservative doubleword span.
-    const unsigned size =
-        type == 259 || type == 262                                 ? 2
-        : type == 258 || type == 261 || type == 282 || type == 283 ? 4
-                                                                   : 8;
     auto& entry = relocations[{domain, address}];
     entry.call = entry.span ? std::nullopt : call;
     entry.tail = type == 282;
-    entry.span = std::max(entry.span, size);
+    entry.span = std::max(entry.span, FixupBytes(type));
   }
   bool unverified_dynamic = false;
   bool interpreter = false;
@@ -503,14 +548,15 @@ struct Parser {
         const auto at = r.Get(*offset + pos, 8),
                    info = r.Get(*offset + pos + 8, 8);
         const auto type = static_cast<U32>(info);
-        if (address == kRela && pos / 24 < count && type != 1027) return false;
+        const auto fixup = static_cast<DynamicFixup>(type);
+        if (address == kRela && pos / 24 < count &&
+            fixup != DynamicFixup::kRelative)
+          return false;
         if (sections.empty() && (info >> 32) >= symbol_count) return false;
         if (!type || type == 256) continue;
         if (sections.empty() && relr) AddRelocation(0, at, type);
-        if (!writable(at, 8)) return false;
-        // ABS64, GLOB_DAT, JUMP_SLOT, RELATIVE. Do not resolve their values.
-        if ((type != 257 && type != 1025 && type != 1026 && type != 1027) ||
-            (type == 1027 && (info >> 32)))
+        if (!SupportedFixup(fixup, info >> 32) ||
+            !writable(at, FixupBytes(type)))
           return false;
       }
       return true;
@@ -741,7 +787,7 @@ struct Parser {
       const auto offset = FileOffset(address, length);
       if (!offset || (std::prev(loads.upper_bound(address))->second.flags & 2))
         return {};
-      auto it = relocations.lower_bound({0, address > 7 ? address - 7 : 0});
+      auto it = relocations.lower_bound({0, FirstPossibleFixup(address)});
       for (; it != relocations.end() && !it->first.first &&
              it->first.second < address + length;
            ++it)
@@ -1130,7 +1176,7 @@ struct Parser {
       const U32 domain = Relative() ? sym.section : 0;
       // Ordinary fixups may begin before a function and cover its first
       // instruction. Dynamic writes are checked against PT_LOAD separately.
-      auto rel = relocations.lower_bound({domain, start >= 7 ? start - 7 : 0});
+      auto rel = relocations.lower_bound({domain, FirstPossibleFixup(start)});
       while (rel != relocations.end() && rel->first.first == domain &&
              rel->first.second < start &&
              start - rel->first.second >= rel->second.span)

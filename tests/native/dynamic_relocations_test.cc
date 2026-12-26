@@ -1,0 +1,159 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <algorithm>
+#include <cstdlib>
+#include <iostream>
+
+#include "abcd/artifact/frontend.h"
+
+namespace {
+using namespace abcd::artifact;
+using U64 = std::uint64_t;
+
+// One exported add operation in a read/execute load, plus a read/write
+// load containing PT_DYNAMIC and space for runtime slots.
+struct SharedObject {
+  bool big, sections, jump;
+  std::vector<std::uint8_t> bytes = std::vector<std::uint8_t>(1536);
+  static constexpr unsigned code = 256, symbols = 272, strings = 320,
+                            hash = 328, rela = 352, relr = 376, dynamic = 512,
+                            slots = 800, end = 896, sh = 960;
+  void Put(unsigned at, unsigned width, U64 value) {
+    for (unsigned i = 0; i < width; ++i)
+      bytes.at(at + (big ? width - 1 - i : i)) = value >> (8 * i);
+  }
+  void Program(unsigned index, unsigned type, unsigned flags, unsigned at,
+               unsigned size) {
+    const auto p = 64 + 56 * index;
+    Put(p, 4, type);
+    Put(p + 4, 4, flags);
+    Put(p + 8, 8, at);
+    Put(p + 16, 8, at);
+    Put(p + 32, 8, size);
+    Put(p + 40, 8, size);
+    Put(p + 48, 8, 8);
+  }
+  void Section(unsigned index, unsigned type, unsigned flags, unsigned at,
+               unsigned size, unsigned stride, unsigned link = 0,
+               unsigned info = 0) {
+    const auto p = sh + 64 * index;
+    Put(p + 4, 4, type);
+    Put(p + 8, 8, flags);
+    Put(p + 16, 8, at);
+    Put(p + 24, 8, at);
+    Put(p + 32, 8, size);
+    Put(p + 40, 4, link);
+    Put(p + 44, 4, info);
+    Put(p + 56, 8, stride);
+  }
+  void Tag(unsigned index, unsigned tag, unsigned value) {
+    Put(dynamic + index * 16, 8, tag);
+    Put(dynamic + index * 16 + 8, 8, value);
+  }
+  void Initialize() {
+    constexpr std::uint8_t ident[] = {127, 'E', 'L', 'F', 2, 1, 1};
+    std::ranges::copy(ident, bytes.begin());
+    bytes[5] = big ? 2 : 1;
+    Put(16, 2, 3);
+    Put(18, 2, 183);
+    Put(20, 4, 1);
+    Put(32, 8, 64);
+    Put(52, 2, 64);
+    Put(54, 2, 56);
+    Put(56, 2, 3);
+    Program(0, 1, 5, 0, dynamic);
+    Program(1, 1, 6, dynamic, end - dynamic);
+    Program(2, 2, 6, dynamic, 224);
+    constexpr std::uint8_t body[] = {0, 4, 0, 0x11, 0xc0, 3, 0x5f, 0xd6};
+    std::ranges::copy(body, bytes.begin() + code);
+    Put(symbols + 24, 4, 1);
+    bytes[symbols + 28] = 0x12;
+    Put(symbols + 30, 2, 1);
+    Put(symbols + 32, 8, code);
+    Put(symbols + 40, 8, 8);
+    bytes[strings + 1] = 'f';
+    Put(hash, 4, 1);
+    Put(hash + 4, 4, 2);
+    Put(hash + 8, 4, 1);
+    Tag(0, 4, hash);
+    Tag(1, 5, strings);
+    Tag(2, 10, 3);
+    Tag(3, 6, symbols);
+    Tag(4, 11, 24);
+    Tag(5, jump ? 23 : 7, rela);
+    Tag(6, jump ? 2 : 8, 24);
+    Tag(7, jump ? 20 : 9, jump ? 7 : 24);
+    Tag(8, 36, relr);
+    Tag(9, 35, 8);
+    Tag(10, 37, 8);
+    Put(relr, 8, slots + 32);
+    if (!sections) return;
+    Put(40, 8, sh);
+    Put(58, 2, 64);
+    Put(60, 2, 7);
+    Section(1, 1, 6, code, 8, 0);
+    Section(2, 3, 2, strings, 3, 0);
+    Section(3, 11, 2, symbols, 48, 24, 2, 1);
+    Section(4, 4, 2, rela, 24, 24, 3);
+    Section(5, 19, 2, relr, 8, 8);
+    Section(6, 6, 3, dynamic, 224, 16, 2);
+  }
+  void Expect(U64 info, U64 at, std::string_view refusal, int line) {
+    Put(rela, 8, at);
+    Put(rela + 8, 8, info);
+    const auto* factory = SelectFrontend(bytes);
+    if (!factory) std::abort();
+    auto visit = factory->Visit(bytes, [&](const Backend& backend) {
+      if (backend.Functions().size() != 1) return 1;
+      auto result = backend.Recover(0);
+      if (auto* failure = std::get_if<Failure>(&result))
+        return int(refusal.empty() || failure->reason != refusal);
+      const auto& source = std::get<Source>(result);
+      return int(!refusal.empty() || source.instructions != 2 ||
+                 source.text.empty());
+    });
+    if (visit.index() != 0 || std::get<int>(visit)) {
+      std::cerr << "line " << line << " big=" << big << " sections=" << sections
+                << " jump=" << jump << " info=" << info << " target=" << at
+                << '\n';
+      std::exit(1);
+    }
+  }
+};
+void Check(SharedObject image) {
+  constexpr auto rejected = "dynamic_binding_unverified";
+  constexpr auto overlap = "unresolved_relocation";
+  image.Initialize();
+  constexpr auto slots = SharedObject::slots, end = SharedObject::end;
+  image.Expect(1027, end - 8, {}, __LINE__);
+  for (unsigned type : {1028, 1029, 1030, 1031, 1032}) {
+    unsigned width = type == 1031 ? 16 : 8;
+    image.Expect(type, end - width, {}, __LINE__);
+    image.Expect(type, end - width + 1, rejected, __LINE__);
+    image.Expect(type, SharedObject::code, overlap, __LINE__);
+    image.Expect(type, SharedObject::dynamic, rejected, __LINE__);
+    image.Expect(type, slots + 32 - width, {}, __LINE__);
+    image.Expect(type, slots + 32, rejected, __LINE__);
+  }
+  image.Expect(1031, slots + 24, rejected, __LINE__);
+  image.Expect(1031, SharedObject::code - 15, overlap, __LINE__);
+  image.Expect(1031, SharedObject::code - 16, rejected, __LINE__);
+  image.Expect(1031, slots + 40, {}, __LINE__);
+  image.Expect((U64{1} << 32) | 1032, slots, rejected, __LINE__);
+  image.Expect(1024, slots, rejected, __LINE__);
+  image.Expect(0xffff, slots, rejected, __LINE__);
+  image.Expect(1031, slots, {}, __LINE__);
+  if (!image.jump) {
+    image.Tag(11, 0x6ffffff9, 1);  // DT_RELACOUNT
+    image.Expect(1031, slots, rejected, __LINE__);
+    image.Expect(1032, slots, rejected, __LINE__);
+    image.Expect(1027, slots, {}, __LINE__);
+  }
+}
+}  // namespace
+int main() {
+  for (bool big : {false, true})
+    for (bool sections : {false, true})
+      for (bool jump : {false, true}) Check({big, sections, jump});
+}
