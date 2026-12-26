@@ -855,7 +855,8 @@ if(BUILD_TESTING)
       foreach(suite IN ITEMS module_entry_try guarded_imports protected_conditions long_forms
                              phased_static_fields descendant_derived guarded_module_writes
                              module_guard_copies module_this self_classes
-                             module_creation_states phased_accessors)
+                             module_creation_states phased_accessors entry_cell_defaults
+                             selection_arguments await_continuation optimized_for_of)
         set(target "isa_${suite}_source_test")
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)
@@ -868,14 +869,6 @@ if(BUILD_TESTING)
     add_test(NAME isa_computed_literals_source_test COMMAND ${CMAKE_COMMAND} -E env
       "ABCD_COMPUTED_LITERALS_STRUCTURE=$<TARGET_FILE:abc_structure>" ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/computed_literals_test.py)
-    add_test(NAME isa_entry_cell_defaults_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/entry_cell_defaults_test.py)
-    add_test(NAME isa_selection_arguments_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/selection_arguments_test.py)
-    add_test(NAME isa_await_continuation_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/await_continuation_test.py)
-    add_test(NAME isa_optimized_for_of_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/optimized_for_of_test.py)
     add_test(NAME isa_phased_selections_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phased_selections_test.py)
     add_test(NAME isa_promise_copy_source_test COMMAND ${Python3_EXECUTABLE}
