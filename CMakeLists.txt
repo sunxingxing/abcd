@@ -964,20 +964,16 @@ if(BUILD_TESTING)
   target_include_directories(isa_catalog_test PRIVATE tests/support)
   target_link_libraries(isa_catalog_test PRIVATE abcd_analysis)
   add_test(NAME isa_catalog_test COMMAND isa_catalog_test)
-  add_test(NAME isa_catalog_guard_test COMMAND ${CMAKE_COMMAND}
-    "-DRUBY=${Ruby_EXECUTABLE}" "-DISA_ROOT=${ABCD_ISA_ROOT}"
-    "-DTEMPLATE=${CMAKE_CURRENT_SOURCE_DIR}/tools/templates/isa_catalog.inc.erb"
-    "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/isa-catalog-guard"
-    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/isa_catalog_guard.cmake)
   target_include_directories(access_catalog_test PRIVATE tests/support)
   target_link_libraries(access_catalog_test PRIVATE abcd_analysis)
   add_test(NAME access_catalog_test COMMAND access_catalog_test)
-  add_test(NAME access_catalog_guard_test COMMAND ${CMAKE_COMMAND}
-    "-DISA_ROOT=${ABCD_ISA_ROOT}"
-    "-DRUBY=${Ruby_EXECUTABLE}"
-    "-DTEMPLATE=${CMAKE_CURRENT_SOURCE_DIR}/tools/templates/access_catalog.inc.erb"
-    "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/access-catalog-guard"
-    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/access_catalog_guard.cmake)
+  add_executable(catalog_guard_test tests/integration/catalog_guard_test.cc)
+  target_link_libraries(catalog_guard_test PRIVATE cli_test_fixture)
+  foreach(catalog isa access)
+    add_test(NAME ${catalog}_catalog_guard_test COMMAND catalog_guard_test
+      ${catalog} "${Ruby_EXECUTABLE}" "${ABCD_ISA_ROOT}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/templates/${catalog}_catalog.inc.erb")
+  endforeach()
   add_executable(exception_candidates EXCLUDE_FROM_ALL tests/tools/exception_candidates.cc tests/tools/exception_family_probe.cc tools/tree_position_json.cc)
   target_link_libraries(exception_candidates PRIVATE abcd_source abcd_corpus abcd_json)
   add_executable(record_path_test tests/unit/structure/record_path_test.cc)
