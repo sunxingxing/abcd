@@ -142,6 +142,10 @@ struct Source {
   // Physical destination of the initial access, before scalar operations
   // produce load_result. This is not an additional ABI return value.
   std::optional<unsigned> load_destination{};
+  // Explicit entry operands and normal return of a stateful body. The
+  // function still needs the original state for observable writes, memory,
+  // flags and calls. Never use this as a pure scalar or memory summary.
+  ScalarInterface stateful{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.
