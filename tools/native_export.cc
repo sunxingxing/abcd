@@ -35,6 +35,16 @@ Json DescribeModule(const artifact::ModuleInfo& module) {
                  {"undefined_symbols", std::move(symbols)},
                  {"incomplete", module.incomplete}};
   if (!module.name.empty()) result["name"] = module.name;
+  if (module.import_writes) {
+    auto writes = Json::array();
+    for (const auto& write : *module.import_writes)
+      writes.push_back({{"symbol_index", write.symbol_index},
+                        {"va", write.destination.value},
+                        {"relocation_type", write.relocation_type},
+                        {"bytes", write.bytes},
+                        {"addend", write.addend}});
+    result["import_writes"] = std::move(writes);
+  }
   return result;
 }
 // Describe the rejected call alone. Never look up RTTI through a target

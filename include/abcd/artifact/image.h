@@ -4,6 +4,7 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <variant>
@@ -137,12 +138,23 @@ struct UndefinedSymbol {
   SymbolKind kind;
   bool weak;
 };
+// A loader declaration, not the contents of the destination. The numeric
+// relocation type belongs to the file format and target architecture.
+struct ImportWrite {
+  std::uint64_t symbol_index;
+  VirtualAddress destination;
+  std::uint32_t relocation_type;
+  unsigned bytes;
+  std::int64_t addend;
+};
 // Declarations from the image, never proof of the selected runtime provider.
 struct ModuleInfo {
   std::string_view name;
   std::vector<std::string_view> needed;
   std::vector<UndefinedSymbol> undefined_symbols;
   bool incomplete = false;
+  // Absent when the loader's relocation view could not be verified.
+  std::optional<std::vector<ImportWrite>> import_writes;
 };
 enum class Architecture { kArm64 };
 enum class ByteOrder { kLittle, kBig };

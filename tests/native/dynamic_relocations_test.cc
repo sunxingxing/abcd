@@ -189,6 +189,9 @@ void CheckModule(SharedObject image) {
   }
   image.Tag(11, 14, 1);
   image.Tag(12, 1, 3);
+  image.Put(SharedObject::rela, 8, SharedObject::slots);
+  image.Put(SharedObject::rela + 8, 8, (U64{2} << 32) | 1031);
+  image.Put(SharedObject::rela + 16, 8, U64{0} - 17);
   auto verify = [&](bool named, bool dependency, bool symbol) {
     auto result =
         SelectFrontend(image.bytes)
@@ -200,6 +203,14 @@ void CheckModule(SharedObject image) {
               CHECK(module->needed.size() == unsigned(dependency));
               if (dependency) CHECK(module->needed.front() == "d");
               CHECK(module->undefined_symbols.size() == unsigned(symbol));
+              CHECK(module->import_writes.has_value() == !module->incomplete);
+              if (module->import_writes) {
+                CHECK(module->import_writes->size() == 1);
+                const auto& write = module->import_writes->front();
+                CHECK(write.symbol_index == 2 && write.bytes == 16);
+                CHECK(write.destination.value == SharedObject::slots);
+                CHECK(write.relocation_type == 1031 && write.addend == -17);
+              }
               if (symbol) {
                 const auto& item = module->undefined_symbols.front();
                 CHECK(item.name == "u" && item.index == 2 && item.weak);
@@ -220,6 +231,38 @@ void CheckModule(SharedObject image) {
   verify(true, true, false);
   image.Put(symbols + 48, 4, 5);
   verify(true, true, true);
+  auto published = [&](bool valid, unsigned count) {
+    auto result = SelectFrontend(image.bytes)->Visit(
+        image.bytes, [&](const Backend& backend) {
+          const auto& writes = backend.Describe().module->import_writes;
+          CHECK(writes.has_value() == valid);
+          if (valid) CHECK(writes->size() == count);
+          return 0;
+        });
+    CHECK(std::get<int>(result) == 0);
+  };
+  // A later packed relocation overlaps the second word. No partial
+  // ordinary relocation evidence may escape the rejected loader view.
+  image.Put(SharedObject::relr, 8, SharedObject::slots + 8);
+  published(false, 0);
+  image.Put(SharedObject::relr, 8, SharedObject::slots + 32);
+  published(true, 1);
+  image.Put(SharedObject::rela + 8, 8, (U64{1} << 32) | 1025);
+  published(true, 0);
+  if (image.sections) {
+    // Equal symbol indices in a separate static table do not identify
+    // entries of the loader's dynamic table.
+    constexpr unsigned copy = SharedObject::sh + 8 * 64;
+    image.bytes.resize(copy + 72);
+    std::copy_n(image.bytes.begin() + symbols, 72, image.bytes.begin() + copy);
+    image.Put(60, 2, 8);
+    image.Section(7, 2, 0, copy, 72, 24, 2, 1);
+    image.Put(SharedObject::rela + 8, 8, (U64{2} << 32) | 1031);
+    image.Section(4, 4, 2, SharedObject::rela, 24, 24, 7);
+    published(false, 0);
+    image.Section(4, 4, 2, SharedObject::rela, 24, 24, 3);
+    published(true, 1);
+  }
 }
 void Check(SharedObject image) {
   constexpr auto rejected = "dynamic_binding_unverified";
