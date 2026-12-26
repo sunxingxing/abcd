@@ -13987,7 +13987,7 @@
     },
     {
       "test": "isa_object_spread_source_test",
-      "producer": "tests/isa/object_spread_test.py"
+      "producer": "tests/isa/object_spread_test.cc"
     },
     {
       "test": "isa_object_rest_source_test",
@@ -13999,7 +13999,7 @@
     },
     {
       "test": "isa_templates_source_test",
-      "producer": "tests/isa/templates_test.py"
+      "producer": "tests/isa/templates_test.cc"
     },
     {
       "test": "isa_super_stores_source_test",
@@ -14007,7 +14007,7 @@
     },
     {
       "test": "isa_wide_calls_source_test",
-      "producer": "tests/isa/wide_calls_test.py"
+      "producer": "tests/isa/wide_calls_test.cc"
     },
     {
       "test": "isa_object_proto_source_test",
