@@ -3173,6 +3173,52 @@ void TestScalarLoadBindings() {
   unbound();
 }
 
+void TestScalarStoreBindings() {
+  std::array<native::Point, 4> p{};
+  p[1].operation.emplace(Op::kAdd, 64, 3, 4, 5);
+  auto& store = p[2].operation.emplace(Op::kStore, 64, 2, 3);
+  store.memory.bits = 64;
+  p[3].operation.emplace(Op::kReturn, 64);
+  auto analyze = [&] {
+    auto plan = native::PlanScalarLocals(p, arm64::kRegisters, abi::Aapcs64::scalar);
+    CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits);
+    CHECK(!plan.extra_outputs);
+    return plan;
+  };
+  // The payload is definition 1. Definition 2 supplies only the address.
+  for (bool loaded : {false, true}) {
+    if (loaded)
+      p[0].operation.emplace(Op::kLoad, 64, 2, 6).memory.bits = 64;
+    else
+      p[0].operation.emplace(Op::kSub, 64, 2, 0, 1);
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    CHECK(b.size() == p.size());
+    CHECK(b[0].local && b[0].write_state && !b[0].dead && !b[0].inline_next);
+    CHECK(b[2].left == 1 && !b[2].dead);
+  }
+  auto unbound = [&] {
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    if (b.empty()) return;
+    CHECK(b.size() == p.size() && !b[0].dead && !b[2].dead && !b[2].left);
+  };
+  store.memory.pair = true;
+  store.memory.second = 7;
+  unbound();
+  store.memory.pair = false;
+  store.memory.mode = native::AddressMode::kPostIndex;
+  store.displacement = 8;
+  unbound();
+  store.memory.mode = native::AddressMode::kOffset;
+  store.displacement = 0;
+  store.dst = arm64::kRegisters.zero;
+  unbound();
+  store.dst = 2;
+  p[1].operation.emplace(Op::kStore, 64, 1, 4).memory.bits = 64;
+  unbound();
+}
+
 void TestJoinedScalarLoads() {
   native::Flow flow;
   flow.leaders = 4;
@@ -3218,6 +3264,23 @@ void TestJoinedScalarLoads() {
   p[2].operation.emplace(Op::kLoad, 32, 2, 1).memory.bits = 32;
   check_phi();
 
+  // A store alone consumes the mixed-width Phi. Reversing the operands
+  // leaves X2 as an address only, so it cannot supply the payload binding.
+  p[5].operation.emplace(Op::kStore, 64, 2, 5).memory.bits = 64;
+  check_phi();
+  p[5].operation->memory.pair = true;
+  p[5].operation->memory.second = 7;
+  CHECK(!analyze().bindings[5].left);
+  p[5].operation.emplace(Op::kStore, 64, 2, 5).memory.bits = 64;
+  p[5].operation->memory.mode = native::AddressMode::kPreIndex;
+  p[5].operation->displacement = 8;
+  CHECK(!analyze().bindings[5].left);
+  p[5].operation.emplace(Op::kStore, 64, arm64::kRegisters.zero, 5).memory.bits = 64;
+  CHECK(!analyze().bindings[5].left);
+  p[5].operation.emplace(Op::kStore, 64, 5, 2).memory.bits = 64;
+  CHECK(!analyze().bindings[5].left);
+  p[5].operation.emplace(Op::kAdd, 64, 0, 2, 5);
+
   // The bypass carries unknown X2 through the first memory access.
   p[2].operation.emplace(Op::kNop, 64);
   {
@@ -3240,6 +3303,11 @@ void TestJoinedScalarLoads() {
     const auto& b = plan.bindings;
     CHECK(!b[2].dead && !b[4].dead);
     CHECK(b[6].left == (overwrite ? 6u : 0u));
+    p[6].operation.emplace(Op::kStore, 64, 2, 5).memory.bits = 64;
+    const auto stored = analyze();
+    CHECK(stored.bindings[6].left == (overwrite ? 6u : 0u));
+    if (overwrite) CHECK(stored.bindings[5].write_state);
+    p[6].operation.emplace(Op::kAdd, 64, 0, 2, 5);
   }
 }
 
@@ -6398,6 +6466,14 @@ void TestCallIndex() {
     const auto end = product.text.find(';', declaration);
     CHECK(end != std::string::npos);
     CHECK(product.text.find(";\n  s.x2 = value1;\n  s.x0 = value1 * value1;", end) == end);
+    // LDR X2,[X3]; STR X2,[X4]; RET. Commit X2 before the faulting store.
+    constexpr std::uint8_t copy_word[] = {
+        0x62, 0, 0x40, 0xf9, 0x82, 0, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
+    const auto copied_word = recover_leaf(copy_word);
+    CHECK(!copied_word.load_result && !copied_word.store_input && !copied_word.store_bits);
+    CHECK(copied_word.text.find("const u64 value1 = s.load_le<64>(") != std::string::npos);
+    CHECK(copied_word.text.find("s.x2 = value1;\n  s.store_le<64>(address4, value1,") !=
+          std::string::npos);
     const auto direct = recover_leaf(load);
     CHECK(direct.load_result == 0 && direct.addresses.reads == x3);
     CHECK(direct.text.find("return s.load_le<64>(address3,") != std::string::npos);
@@ -7448,6 +7524,7 @@ int main(int argc, char** argv) {
   TestJoinedScalarComputation();
   TestScalarTailContract();
   TestScalarLoadBindings();
+  TestScalarStoreBindings();
   TestJoinedScalarLoads();
   TestScalarRunsAcrossEffects();
   TestScalarCallArguments();
