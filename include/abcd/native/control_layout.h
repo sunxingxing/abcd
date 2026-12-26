@@ -131,9 +131,11 @@ struct ScalarPlan {
   bool Elided(std::size_t site, const Operation& op) const {
     return op.op == Op::kNop || (!bindings.empty() && bindings[site].dead);
   }
-  // A straight-line result derived solely from the first load. The
-  // address proof is separate and the load remains observable.
+  // A straight-line result following the first load. The masks describe
+  // additional entry operands and the subset read at full width.
+  // The address proof is separate and the load remains observable.
   std::uint8_t read_transform_bits = 0;
+  std::uint8_t read_inputs = 0, wide_read_inputs = 0;
   artifact::ScalarInterface interface_facts{};
   // A helper with extra writes cannot replace a call via interface_facts.
   artifact::ScalarInterface computation{};
@@ -199,19 +201,21 @@ struct AddressCall {
   // Absence cannot establish a frame footprint, even at offset zero.
   std::optional<std::int32_t> store_displacement{};
   bool frame_store = false;  // Established by the caller's ABI transfer.
+  std::uint8_t scalar_inputs = 0, wide_inputs = 0;
 
   artifact::MemoryParameters Parameters() const {
     return {static_cast<std::uint8_t>(std::countr_zero(inputs.Registers())),
-            index_input, index_width, signed_index};
+            index_input, index_width, signed_index, scalar_inputs, wide_inputs};
   }
 
   bool ValidSignature(const RegisterRoles& roles, ScalarConvention convention) const {
     if (load_result) {
       if (store_bits || store_input || inputs.writes || frame_store ||
-          *load_result != convention.result || *load_result >= roles.size ||
+          *load_result != convention.result || *load_result >= roles.size || *load_result >= 32 ||
+          (wide_inputs & ~scalar_inputs) || (scalar_inputs & (std::uint32_t{1} << *load_result)) ||
           (load_bits != 32 && load_bits != 64)) return false;
     } else {
-      if (inputs.reads || (store_input && *store_input >= roles.size) ||
+      if (inputs.reads || scalar_inputs || wide_inputs || (store_input && *store_input >= roles.size) ||
           (store_bits != 8 && store_bits != 16 &&
            store_bits != 32 && store_bits != 64)) return false;
     }
@@ -229,7 +233,7 @@ struct AddressCall {
 
   // The indexed mask identifies base registers, not the offset operand.
   constexpr std::uint32_t OperandMask() const {
-    return inputs.reads | inputs.writes |
+    return inputs.reads | inputs.writes | scalar_inputs |
            (index_width && index_input < 32 ? std::uint32_t{1} << index_input : 0u) |
            (store_input && *store_input < 32 ? std::uint32_t{1} << *store_input : 0u);
   }

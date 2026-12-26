@@ -442,7 +442,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           (load ? layout.load_result : layout.store_operand) = op.dst;
           const auto term = layout.indexed_accesses.empty() ? artifact::AddressIndex{}
                                                             : layout.indexed_accesses.front().index;
-          layout.memory_parameters = {static_cast<std::uint8_t>(op.left), term.input, term.width, term.sign};
+          layout.memory_parameters = {static_cast<std::uint8_t>(op.left), term.input, term.width,
+                                      term.sign, layout.scalars.read_inputs, layout.scalars.wide_read_inputs};
         }
       }
     }
@@ -708,9 +709,10 @@ class CallIndex {
     std::uint8_t state;
     // The precise tag applies only to single results. Multi-output signatures
     // use all five high bits of state for their compact input code.
-    // With no scalar projection, shape 1 carries three eight-slot masks.
-    static constexpr unsigned address_shape = 1, offset_store_shape = 2;
-    // Only the address shape has unused payload bits above its three masks.
+    // General address facts use three eight-slot masks. A typed reader
+    // has one base and no writes. Its optional index is already encoded
+    // in inputs, freeing two masks for arithmetic operands and widths.
+    static constexpr unsigned address_shape = 1, offset_store_shape = 2, reader_shape = 3;
     static constexpr std::uint32_t word_load = 1u << 24, signed_index = 1u << 25;
     static constexpr unsigned precise = 0x80;
     static constexpr unsigned present = 0x80, wide_result = 0x40, multiple = 0x20;
@@ -730,7 +732,8 @@ class CallIndex {
         // Only the named, plain single transfer proven by the layout is
         // eligible. External effects never become private scalar facts.
         const auto& params = source.memory_parameters;
-        if (params.base >= 8 || addresses.writes != (1u << params.base) ||
+        if (params.scalar_inputs || params.wide_inputs ||
+            params.base >= 8 || addresses.writes != (1u << params.base) ||
             addresses.indexed != (params.index_width ? addresses.writes : 0u) ||
             addresses.reads || source.load_result || source.scalar.result_bits ||
             source.extra_outputs || (source.store_input && *source.store_input >= 32) ||
@@ -767,6 +770,8 @@ class CallIndex {
         const auto& params = source.memory_parameters;
         if (source.load_result && *source.load_result < 32 && params.base < 8 &&
             addresses.reads == (1u << params.base) && !addresses.writes &&
+            !(params.wide_inputs & ~params.scalar_inputs) &&
+            !(params.scalar_inputs & (1u << *source.load_result)) &&
             (source.load_bits == 32 || source.load_bits == 64)) {
           // Low byte is result + 1. High byte stores index + 1 and its
           // width. A forwarding signature need not have a local access site.
@@ -781,9 +786,14 @@ class CallIndex {
         result.payload = (addresses.reads & UINT8_MAX) |
                          ((addresses.writes & UINT8_MAX) << 8) |
                          ((addresses.indexed & addresses.Registers() & UINT8_MAX) << 16);
-        if (result.inputs && source.load_bits == 32) result.payload |= word_load;
-        if ((result.inputs >> 8) && params.signed_index && params.index_width == 32)
-          result.payload |= signed_index;
+        if (result.inputs) {
+          result.shape = reader_shape;
+          result.payload = addresses.reads | (std::uint32_t{params.scalar_inputs} << 8) |
+                           (std::uint32_t{params.wide_inputs} << 16);
+          if (source.load_bits == 32) result.payload |= word_load;
+          if ((result.inputs >> 8) && params.signed_index && params.index_width == 32)
+            result.payload |= signed_index;
+        }
         return result;
       }
       const auto outputs = source.extra_outputs;
@@ -824,17 +834,23 @@ class CallIndex {
         call.store_displacement = std::bit_cast<std::int32_t>(payload);
         return;
       }
-      if (shape == address_shape) {
-        effects.address_calls.push_back({site, {payload & UINT8_MAX, (payload >> 8) & UINT8_MAX,
-                                               (payload >> 16) & UINT8_MAX}});
-        auto& call = effects.address_calls.back();
-        if (Status() == Summary::kSingleStore) {
-          call.store_bits = 8u << ((payload >> 24) & 3u);
-          if (inputs & UINT8_MAX) call.store_input = (inputs & UINT8_MAX) - 1;
-        } else if (inputs) {
+      if (shape == address_shape || shape == reader_shape) {
+        const auto base = payload & UINT8_MAX;
+        auto& call = effects.address_calls.emplace_back(AddressCall{site, {base}});
+        if (shape == reader_shape) {
           call.load_result = (inputs & UINT8_MAX) - 1;
           call.load_bits = payload & word_load ? 32 : 64;
           call.signed_index = (payload & signed_index) != 0;
+          call.scalar_inputs = static_cast<std::uint8_t>(payload >> 8);
+          call.wide_inputs = static_cast<std::uint8_t>(payload >> 16);
+          if (inputs >> 8) call.inputs.indexed = base;
+        } else {
+          call.inputs.writes = (payload >> 8) & UINT8_MAX;
+          call.inputs.indexed = (payload >> 16) & UINT8_MAX;
+          if (Status() == Summary::kSingleStore) {
+            call.store_bits = 8u << ((payload >> 24) & 3u);
+            if (inputs & UINT8_MAX) call.store_input = (inputs & UINT8_MAX) - 1;
+          }
         }
         if (const auto index = (inputs >> 8) & 0x7f) {
           call.index_input = static_cast<std::uint8_t>(index - 1);

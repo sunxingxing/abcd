@@ -1144,6 +1144,25 @@ string FieldAddress(const artifact::AddressField& field) {
 
 string InputIndex(unsigned reg) { return "index" + to_string(reg); }
 
+// A shared X operand needs the whole slot. AddressExpression still applies
+// the encoded W extension independently of the parameter's storage width.
+unsigned ReaderIndexBits(const artifact::MemoryParameters& inputs) {
+  return inputs.index_width && (inputs.wide_inputs & (1u << inputs.index))
+             ? 64u : inputs.index_width;
+}
+
+string ReaderOperand(const artifact::MemoryParameters& inputs, unsigned reg, unsigned bits) {
+  const bool base = reg == inputs.base;
+  const bool index = inputs.index_width && reg == inputs.index;
+  auto value = base ? InputAddress(reg) : index ? InputIndex(reg) : "input" + to_string(reg);
+  const bool wide = base || (index ? ReaderIndexBits(inputs) == 64
+                                   : (inputs.wide_inputs & (1u << reg)) != 0);
+  // A signed W index is an unsigned bit pattern in integer expressions.
+  if (bits == 32 && (wide || (index && inputs.signed_index))) return "u32(" + value + ")";
+  if (bits == 64 && !wide) return "u64(u32(" + value + "))";
+  return value;
+}
+
 string AddressExpression(unsigned input, const artifact::AddressIndex& term) {
   auto address = InputAddress(input);
   if (!term.width) return address;
@@ -1572,6 +1591,9 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     string value;
     if (stack) {
       value = "s.sp";
+    } else if (!definition && function.layout.load_result && id < 8 &&
+               (function.layout.memory_parameters.scalar_inputs & (1u << id))) {
+      value = ReaderOperand(function.layout.memory_parameters, id, bits);
     } else if (extension.sign && extension.width && extension.width < bits) {
       value = definition ? LocalName(function, definition)
                          : ScalarStorage(&function.layout.scalars, id, pending);
@@ -1689,11 +1711,11 @@ ScalarSyntax MemoryFunction(std::size_t id, artifact::MemoryParameters inputs,
                             const native::StructuredFunction* caller = nullptr,
                             std::size_t site = 0) {
   const auto [store_input, store_bits, load_bits] = signature;
-  const auto [base, index, index_width, signed_index] = inputs;
-  unsigned width = index_width;
+  const auto [base, index, index_width, signed_index, scalar_inputs, wide_inputs] = inputs;
   const bool definition = syntax == MemorySyntax::kDefinition;
   const bool forward = syntax == MemorySyntax::kForward;
   const bool writer = store_bits != 0;
+  unsigned width = writer ? index_width : ReaderIndexBits(inputs);
   const auto name = (writer ? "write_" : "read_") + to_string(id);
   string parameters = definition ? "RegisterState& s, const u64 " + InputAddress(base)
                                  : "RegisterState&, u64";
@@ -1731,6 +1753,17 @@ ScalarSyntax MemoryFunction(std::size_t id, artifact::MemoryParameters inputs,
     } else {
       const auto value = operand(slot, 64, bits < 64);
       arguments += ", " + (bits == 64 ? value : type + "(" + value + ")");
+    }
+  }
+  if (!writer) {
+    for (unsigned regs = scalar_inputs; regs; regs &= regs - 1) {
+      const unsigned reg = std::countr_zero(regs);
+      if (reg == base || (width && reg == index)) continue;
+      const bool wide = (wide_inputs & (1u << reg)) != 0;
+      const string type = wide ? "u64" : "u32";
+      const auto input = "input" + to_string(reg);
+      parameters += definition ? ", const " + type + " " + input : ", " + type;
+      arguments += ", " + (forward ? input : operand(reg, wide ? 64 : 32));
     }
   }
   const auto result_type = writer ? "void " : load_bits == 32 ? "u32 " : "u64 ";

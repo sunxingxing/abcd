@@ -76,6 +76,9 @@ struct AddressInputs {
 struct MemoryParameters {
   std::uint8_t base = 0, index = 0, index_width = 0;
   bool signed_index = false;
+  // Entry slots read by the scalar suffix, including any reused address
+  // operands. Each physical slot is passed once, at its widest use.
+  std::uint8_t scalar_inputs = 0, wide_inputs = 0;
 };
 // Observed address = base + displacement + extend(index) * coefficient.
 // Width zero denotes no dynamic term. All arithmetic is machine-width.

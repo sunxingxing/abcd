@@ -39,8 +39,17 @@ finished:
   adr x9,finished
   cmp x30,x9
   b.ne fail
+.ifdef added_base
+  // The leaf added the guest pointer. Express it relative to the host memory window.
+  adr x10,results
+  add x10,x10,#48
+  sub x0,x0,x10
+.endif
 .ifdef forwarded_index
   mov w9,#-2
+.ifdef wide_index
+  movk x9,#1,lsl #32
+.endif
   cmp x4,x9
   b.ne fail
 .endif
@@ -92,6 +101,9 @@ setup:
   mov x1,#1
 .ifdef forwarded_index
   mov w4,#-2
+.ifdef wide_index
+  movk x4,#1,lsl #32
+.endif
   mov x9,#-4
   stur x9,[x3,#forwarded_index]
 .endif
@@ -1333,16 +1345,22 @@ struct ForwardedReadCase {
   unsigned load_bits, result_bits;
   string operations;
   std::uint64_t expected;
+  unsigned input1 = 0, input2 = 0;
+  unsigned index_use = 0;
+  bool added_base = false;
 };
 
 void CompareForwardedRead(const ForwardedReadCase& test, const char* cli, const char* compiler,
                           const string& state) {
   const bool indexed = test.indexed;
   const bool word = test.load_bits == 32;
+  const bool wide_index = test.index_use == 64;
   const string address = !indexed ? "[x3]" : word ? "[x3,w4,sxtw #2]" : "[x3,w4,sxtw #3]";
   const string load = (word ? "ldr w0," : "ldr x0,") + address;
   // W4 holds -2. Seed the same data at the scaled address for either access width.
   std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ first_word, -2\n.equ address_case, 1\n"
+                           << (test.added_base ? ".equ added_base, 1\n" : "")
+                           << (wide_index ? ".equ wide_index, 1\n" : "")
                            << (!indexed ? "" : word ? ".equ forwarded_index, -8\n" :
                                                      ".equ forwarded_index, -16\n") << start
                            << Function("outer", "str x30,[sp,#-16]!\nbl wrapper\nldr x30,[sp],#16\nret")
@@ -1354,11 +1372,22 @@ void CompareForwardedRead(const ForwardedReadCase& test, const char* cli, const 
   auto source = [&](unsigned i) { return Read(fs::path("out") / entries[i].at("source").get<string>()); };
   const auto outer = source(0), wrapper = source(1), leaf = source(2);
   const string type = test.result_bits == 32 ? "u32 " : "u64 ";
-  const string parameter = indexed ? ", const std::int32_t index4" : "";
-  const string argument = indexed ? ", std::int32_t(s.x4)" : "";
+  string parameter, argument, forwarded, types;
+  auto append = [&](const string& kind, const string& name, const string& reg) {
+    parameter += ", const " + kind + " " + name;
+    argument += ", " + (kind == "u64" ? reg : kind + "(" + reg + ")");
+    forwarded += ", " + name;
+    types += ", " + kind;
+  };
+  if (indexed) {
+    const bool unsigned_word = test.index_use == 32 && leaf.find("const u32 index4") != string::npos;
+    append(wide_index ? "u64" : unsigned_word ? "u32" : "std::int32_t", "index4", "s.x4");
+  }
+  if (test.input1) append(test.input1 == 64 ? "u64" : "u32", "input1", "s.x1");
+  if (test.input2) append(test.input2 == 64 ? "u64" : "u32", "input2", "s.x2");
   const string signature = "(RegisterState& s, const u64 address3" + parameter + ") {";
-  const string forward = indexed ? "return read_2(s, address3, index4);" : "return read_2(s, address3);";
-  const string prototype = indexed ? "(RegisterState&, u64, std::int32_t);" : "(RegisterState&, u64);";
+  const string forward = "return read_2(s, address3" + forwarded + ");";
+  const string prototype = "(RegisterState&, u64" + types + ");";
   Require(outer.find(type + "read_1" + prototype) != string::npos, outer);
   Require(wrapper.find(type + "read_2" + prototype) != string::npos, wrapper);
   const auto access = leaf.find("s.load_le<" + std::to_string(test.load_bits) + ">(");
@@ -1366,6 +1395,17 @@ void CompareForwardedRead(const ForwardedReadCase& test, const char* cli, const 
   Require(leaf.find(type + "read_2" + signature) < access && access < commit &&
           commit != string::npos && leaf.find("s.load_le<") == leaf.rfind("s.load_le<") &&
           leaf.find("s.x0 = ") == commit && leaf.rfind("s.x0 = ") == commit, leaf);
+  if (!test.operations.empty()) {
+    const auto begin = leaf.find(';', access);
+    const auto end = leaf.find("void function_2(", begin);
+    Require(begin < end && end < commit, leaf);
+    const auto arithmetic = leaf.substr(begin, end - begin);
+    Require(arithmetic.find("s.x") == string::npos, leaf);
+    if (test.input1) Require(arithmetic.find("input1") != string::npos, leaf);
+    if (test.input2) Require(arithmetic.find("input2") != string::npos, leaf);
+    if (test.added_base) Require(arithmetic.find("address3") != string::npos, leaf);
+    if (test.index_use) Require(arithmetic.find("index4") != string::npos, leaf);
+  }
   Require(wrapper.find(type + "read_1" + signature) < wrapper.find(forward) &&
           wrapper.find(forward) != string::npos && wrapper.find("s.x30 = ") == string::npos &&
           wrapper.find("s.x0 = read_1(s, s.x3" + argument + ");") != string::npos, wrapper);
@@ -1382,7 +1422,8 @@ int main() {
   s.write<64, false>(120, ~2ull, false, true);
 )";
   if (indexed)
-    host << "  s.x4 = 0xfffffffeu; s.write<64, false>(" << (word ? 104 : 96)
+    host << "  s.x4 = " << (wide_index ? "0x1fffffffeull" : "0xfffffffeu")
+         << "; s.write<64, false>(" << (word ? 104 : 96)
          << ", ~3ull, false, true);\n";
   host << R"(
   const auto initial = s;
@@ -2071,6 +2112,14 @@ int main(int argc, char** argv) try {
         {true, 32, 64, "add w0,w0,#5\nsub x0,x0,#2\n", ~0ull},
         {false, 64, 32, "sub x0,x0,#1\nadd w0,w0,#5\n", 2},
         {true, 64, 32, "sub x0,x0,#1\nsub w0,w0,#1\n", 0xfffffffau},
+        {false, 64, 64, "add x0,x0,x1\n", ~0ull, 64},
+        // Consume X2 first. The interface still orders scalar slots by register number.
+        {false, 32, 64, "sub w0,w0,w2\nadd x0,x0,x1\n", 0xffffffffull, 64, 32},
+        {true, 64, 32, "eor x0,x0,x2\nsub w0,w0,w1\n", 0xfffffffbu, 32, 64},
+        {false, 64, 64, "add x0,x0,x3\n", 110, 0, 0, 0, true},
+        // The signed W index is -2 for addressing, but an unsigned operand for arithmetic.
+        {true, 32, 64, "add w0,w0,w4\nadd x0,x0,#1\n", 0xfffffffbu, 0, 0, 32},
+        {true, 64, 64, "add x0,x0,x4\nadd x0,x0,x1\n", 0x1fffffffbull, 64, 0, 64},
         // Cancellation cannot eliminate a faulting read.
         {false, 64, 64, "eor x0,x0,x0\n", 0},
     };
