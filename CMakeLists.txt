@@ -2024,8 +2024,10 @@ if(BUILD_TESTING)
     endif()
   endif()
   if(ABCD_BUILD_TOOLS)
+    add_library(sdk_roundtrip_support STATIC tests/integration/sdk_roundtrip.cc)
+    target_link_libraries(sdk_roundtrip_support PUBLIC isa_event_correspondence)
     add_executable(class_self_ports_roundtrip_test tests/integration/class_self_ports_roundtrip_test.cc)
-    target_link_libraries(class_self_ports_roundtrip_test PRIVATE isa_event_correspondence)
+    target_link_libraries(class_self_ports_roundtrip_test PRIVATE sdk_roundtrip_support)
     add_dependencies(class_self_ports_roundtrip_test abc_structure class_self_initialization_test)
     add_test(NAME class_self_ports_roundtrip_source_test COMMAND class_self_ports_roundtrip_test
       $<TARGET_FILE:abc_structure> $<TARGET_FILE:class_self_initialization_test>
@@ -2133,11 +2135,17 @@ if(BUILD_TESTING)
       $<TARGET_FILE:abc_structure>
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/capture_scope"
       "${CMAKE_CURRENT_BINARY_DIR}/capture-scope-roundtrip" --temporary)
-    add_test(NAME parameter_expression_source_test COMMAND ${Python3_EXECUTABLE}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/parameter_expressions.py"
+  endif()
+  if(ABCD_BUILD_TOOLS)
+    add_executable(parameter_expressions_test tests/integration/parameter_expressions_test.cc)
+    target_link_libraries(parameter_expressions_test PRIVATE sdk_roundtrip_support)
+    add_dependencies(parameter_expressions_test abc_structure)
+    add_test(NAME parameter_expression_source_test COMMAND parameter_expressions_test
       $<TARGET_FILE:abc_structure>
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/parameter_expressions"
-      "${CMAKE_CURRENT_BINARY_DIR}/parameter-expression-source")
+      "${CMAKE_CURRENT_BINARY_DIR}/parameter-expression-source"
+      "${ABCD_NODE_EXECUTABLE}" "${script_compiler}" "${script_disassembler}")
+    set_tests_properties(parameter_expression_source_test PROPERTIES SKIP_RETURN_CODE 77)
   endif()
   add_executable(member_expression_default_test tests/unit/source/member_expression_default_test.cc)
   target_include_directories(member_expression_default_test PRIVATE tests/support)
