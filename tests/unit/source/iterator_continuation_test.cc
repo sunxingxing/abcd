@@ -7,7 +7,11 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <nlohmann/json.hpp>
+#include <optional>
 #include <source_location>
+#include <string>
+#include <string_view>
 
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/for_of_evaluation.h"
@@ -48,25 +52,62 @@ T Take(std::variant<U...> result,
   std::cerr << '\n';
   std::abort();
 }
-}  // namespace
-int main(int argc, char** argv) {
-  auto file = Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(
-      argc > 1 ? argv[1] : ABCD_ITERATOR_CONTINUATION_FIXTURE));
+
+struct ContinuationCounters {
+  std::uint32_t method;
+  std::size_t nodes;
+  unsigned long padding;
+  std::size_t continuations = 0;
+  std::size_t cuts = 0;
+  std::uint64_t work = 0;
+  std::size_t bytes = 0;
+  std::size_t proof_entries = 0;
+  std::size_t retained_bytes = 0;
+
+  void Observe(const IteratorContinuationProof& proof) {
+    continuations = proof.continuations.size();
+    cuts = proof.cuts.size();
+    work = proof.work;
+    bytes = proof.allocated_bytes;
+    // Observe owned proof storage even when runtime accounting is disabled.
+    // Vector capacity excludes temporary allocations and shared proofs.
+    const auto count = [&](const auto& entries) {
+      proof_entries += entries.size();
+      retained_bytes += entries.capacity() * sizeof(entries.front());
+    };
+    count(proof.continuations);
+    count(proof.cuts);
+    count(proof.coverage);
+    count(proof.contexts);
+    count(proof.parents);
+    count(proof.dispatch);
+    count(proof.copies);
+  }
+
+  void Print(std::ostream& out) const {
+    out << "method=" << method << " nodes=" << nodes;
+    if (continuations) out << " work=" << work << " bytes=" << bytes;
+    out << " continuations=" << continuations << " cuts=" << cuts << '\n';
+  }
+};
+
+ContinuationCounters Measure(const char* path, const std::string& selector,
+                             unsigned long padding, std::string_view mode,
+                             std::ostream* details) {
+  auto file = Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto hash = Take<corpus::FileFingerprint>(file->Fingerprint());
   const auto header = Take<abc::Header>(abc::ParseHeader(
       std::span(hash.prefix).first(hash.prefix_size), hash.size));
   const auto index =
       Take<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
-  unsigned count = 0;
+  std::optional<ContinuationCounters> counters;
+  const bool by_offset = std::all_of(selector.begin(), selector.end(),
+                                     [](char c) { return c >= '0' && c <= '9'; });
+  const auto offset = by_offset ? std::stoul(selector) : 0;
+  const auto suffix = "#" + selector;
   for (const auto& method : index.methods) {
-    bool selected_method = method.name.ends_with("#choose");
-    if (argc > 2) {
-      const std::string selected = argv[2];
-      selected_method = std::all_of(selected.begin(), selected.end(),
-                                    [](char c) { return c >= '0' && c <= '9'; })
-                            ? method.offset.value == std::stoul(selected)
-                            : method.name.ends_with("#" + selected);
-    }
+    const bool selected_method = by_offset ? method.offset.value == offset
+                                           : method.name.ends_with(suffix);
     if (!method.code || !selected_method) continue;
     const auto call = Take<abc::CallType>(
         abc::ReadCallType(*file, header, index, method.annotations));
@@ -75,7 +116,6 @@ int main(int argc, char** argv) {
                               abc::DecodeCallFlags(call.value)));
     auto body = Take<abc::MethodBody>(
         abc::DecodeMethodBody(*file, header.profile, *method.code));
-    const auto padding = argc > 3 ? std::stoul(argv[3]) : 0;
     if (padding) {
       const auto nop = test::Body({0xd5}).instructions.front();
       for (auto& instruction : body.instructions) {
@@ -89,7 +129,7 @@ int main(int argc, char** argv) {
       for (std::uint32_t i = 0; i < padding; ++i)
         body.instructions[i].offset = {i};
     }
-    if (argc > 4 && std::string_view(argv[4]) == "registers")
+    if (mode == "registers")
       for (auto& instruction : body.instructions)
         for (auto& operand : instruction.decoded.operands)
           if (operand.kind == abc::OperandKind::kRegister) {
@@ -98,7 +138,6 @@ int main(int argc, char** argv) {
             else if (operand.raw_bits == 1)
               operand.raw_bits = 0;
           }
-    const auto mode = argc > 4 ? std::string_view(argv[4]) : std::string_view{};
     if (mode == "split") {
       const auto branch =
           std::find_if(body.instructions.begin(), body.instructions.end(),
@@ -195,6 +234,7 @@ int main(int argc, char** argv) {
     const ExceptionTreeInput before{body, input, plan, legacy, old_input};
     auto failed = BuildExceptionFunctionDraft(graph, before, old_evaluation,
                                               syntax, constants.View());
+    counters = ContinuationCounters{method.offset.value, graph.blocks.size(), padding};
     if (const auto* ordinary = std::get_if<ExceptionFunctionDraft>(&failed)) {
       Check(!legacy.continuations);
       Take<TreeSemantics>(VerifyExceptionTreeSemantics(
@@ -224,9 +264,7 @@ int main(int argc, char** argv) {
       const auto refused = Take<ForOfPlacementFailure>(
           ProveIteratorContinuations(body, graph, input, plan, owner, legacy, *negative.census));
       Check(refused.kind == ForOfPlacementError::kActivation);
-      std::cout << "method=" << method.offset.value << " nodes=" << graph.blocks.size()
-                << " continuations=0 cuts=0\n";
-      ++count;
+      if (details) counters->Print(*details);
       continue;
     }
     const auto failure = Take<FunctionTreeFailure>(std::move(failed));
@@ -376,12 +414,60 @@ int main(int argc, char** argv) {
     Check(negative.census &&
           negative.census->kind == TreeCensusError::kOrphanExpression &&
           negative.census->expression == extra);
-    std::cout << "method=" << method.offset.value
-              << " nodes=" << graph.blocks.size() << " work=" << derived.work
-              << " bytes=" << derived.allocated_bytes
-              << " continuations=" << derived.continuations.size()
-              << " cuts=" << derived.cuts.size() << '\n';
-    ++count;
+    counters->Observe(derived);
+    if (details) counters->Print(*details);
   }
-  Check(count != 0);
+  Check(counters.has_value());
+  return *counters;
+}
+
+void CheckGrowth(const ContinuationCounters& a, const ContinuationCounters& b) {
+  Check(a.method == b.method);
+  Check(a.continuations == b.continuations);
+  Check(a.cuts == b.cuts);
+  Check(b.nodes == a.nodes + 2 * (b.padding - a.padding));
+  // Ordinary control has no continuation proof or retry measurements.
+  if (!a.continuations) return;
+  Check(a.nodes != 0);
+  const double ratio = static_cast<double>(b.nodes) / a.nodes;
+  const double work_growth = std::max(1.1, ratio * 1.35);
+  const double byte_growth = std::max(1.1, ratio * 1.15);
+  Check(b.work <= a.work * work_growth);
+  Check(b.bytes <= a.bytes * byte_growth);
+  Check(b.proof_entries <= a.proof_entries * work_growth);
+  Check(b.retained_bytes <= a.retained_bytes * byte_growth);
+}
+
+void CheckScaling() {
+  auto rows = nlohmann::ordered_json::array();
+  std::optional<ContinuationCounters> previous;
+  for (const auto padding : {100UL, 200UL, 201UL, 400UL, 800UL}) {
+    const auto row = Measure(ABCD_ITERATOR_CONTINUATION_FIXTURE, "choose", padding, {}, nullptr);
+    if (previous) CheckGrowth(*previous, row);
+    nlohmann::ordered_json result = {{"method", row.method}, {"nodes", row.nodes}};
+    if (row.continuations) {
+      Check(row.proof_entries >= row.continuations + row.cuts && row.retained_bytes > 0);
+      result["work"] = row.work;
+      result["bytes"] = row.bytes;
+    } else {
+      Check(row.cuts == 0);
+    }
+    result["continuations"] = row.continuations;
+    result["cuts"] = row.cuts;
+    result["padding"] = row.padding;
+    rows.push_back(std::move(result));
+    previous = row;
+  }
+  std::cout << rows.dump() << '\n';
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--scale") {
+    CheckScaling();
+    return 0;
+  }
+  Measure(argc > 1 ? argv[1] : ABCD_ITERATOR_CONTINUATION_FIXTURE,
+          argc > 2 ? argv[2] : "choose", argc > 3 ? std::stoul(argv[3]) : 0,
+          argc > 4 ? argv[4] : "", &std::cout);
 }
