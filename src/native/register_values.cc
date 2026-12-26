@@ -2584,10 +2584,12 @@ bool ScalarBinding::CanChain(const Operation& op, const Operation& next,
                              const RegisterRoles& roles, bool continues) {
   if (op.bits != next.bits || !PlainBinary(op, roles) || !PlainBinary(next, roles))
     return false;
-  // Only the last link may wrap the prefix or consume it on the right.
+  // Interior links must append to the existing prefix without regrouping.
   const bool left = next.left == op.dst;
   const bool right = !next.immediate && next.right == op.dst;
-  return left != right && (!continues || (left && !NeedsGrouping(op.op, next.op, false)));
+  if (left == right) return false;
+  if (!continues) return true;
+  return (left || CanCommuteBinary(next.op)) && !NeedsGrouping(op.op, next.op, false);
 }
 
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,

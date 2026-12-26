@@ -76,6 +76,12 @@ struct ScalarBinding {
   // A private definition consumed once by the next live binary expression.
   bool inline_next : 1 = false;
   static bool PlainBinary(const Operation& op, const RegisterRoles& roles);
+  // Both operations must already satisfy PlainBinary. Only a pure, same-width
+  // integer link may consume its right-hand prefix as a left operand.
+  static constexpr bool CanCommuteBinary(Op op) {
+    return op == Op::kAdd || op == Op::kAnd || op == Op::kOr || op == Op::kXor ||
+           op == Op::kMultiplyAdd;
+  }
   static bool CanChain(const Operation& producer, const Operation& consumer,
                        const RegisterRoles& roles, bool continues);
   // A call's instruction width does not describe its ABI result.

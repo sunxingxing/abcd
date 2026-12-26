@@ -1436,6 +1436,50 @@ void TestScalarInlining() {
     check_chain(middle);
   }
 
+  // A commutative consumer can put the right-fed prefix first without
+  // changing the definition IDs of the original operands.
+  for (unsigned bits : {32u, 64u}) {
+    std::array<native::Point, 6> right_chain{};
+    right_chain.back().operation.emplace(Op::kReturn, 64);
+    for (auto kind : {Op::kAdd, Op::kAnd, Op::kOr, Op::kXor, Op::kMultiplyAdd}) {
+      right_chain[0].operation.emplace(kind, bits, 0, 0, 1, roles.zero);
+      for (unsigned i = 1; i < 5; ++i)
+        right_chain[i].operation.emplace(kind, bits, 0, i + 1, 0, roles.zero);
+      const auto flat = analyze(right_chain);
+      CHECK(flat.interface_facts.result_bits == bits);
+      const auto& links = flat.bindings;
+      CHECK(links.size() == right_chain.size() && !links[4].inline_next);
+      for (unsigned i = 1; i < 5; ++i) {
+        CHECK(links[i - 1].local && links[i - 1].inline_next);
+        CHECK(!links[i].left && links[i].right == i);
+      }
+    }
+
+    std::array<native::Point, 4> prefix{};
+    prefix[0].operation.emplace(Op::kAdd, bits, 0, 0, 1);
+    auto& next = prefix[1].operation.emplace(Op::kAdd, bits, 0, 1, 0, roles.zero);
+    prefix[2].operation.emplace(Op::kSub, bits, 0, 0, 1);
+    prefix[3].operation.emplace(Op::kReturn, 64);
+    auto check_prefix = [&](bool fold) {
+      const auto links = analyze(prefix).bindings;
+      CHECK(links.size() == prefix.size() && links[0].inline_next == fold);
+      CHECK(links[1].right == 1 && links[1].inline_next && links[2].left == 2);
+    };
+    check_prefix(true);
+    next.op = Op::kSub;
+    check_prefix(false);  // X1 minus the sum cannot swap operands.
+    next.op = Op::kMultiplyAdd;
+    check_prefix(false);  // The sum still needs grouping under MUL.
+    next.op = Op::kAdd;
+    next.left = 0;
+    check_prefix(false);  // Both operands read the sum.
+    next.left = 1;
+    next.flags = true;
+    const auto flagged = analyze(prefix);
+    CHECK(!flagged.interface_facts.result_bits);
+    for (const auto& binding : flagged.bindings) CHECK(!binding.inline_next);
+  }
+
   // Skipped instructions do not renumber definitions. The last ADD reads
   // the SUB at instruction three even though it is the second live operation.
   for (unsigned bits : {32u, 64u}) {
