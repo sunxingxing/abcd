@@ -425,7 +425,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         flow.graph[terminal].operation->left == target.roles.link) {
       const auto& op = *flow.graph[transfer_site].operation;
       const auto& access = op.memory;
-      const bool load = op.op == Op::kLoad && op.dst == Policy::scalar.result;
+      const bool load = op.op == Op::kLoad && (transform || op.dst == Policy::scalar.result);
       const bool store = op.op == Op::kStore && op.dst < 32 &&
                          (computed || op.dst == target.roles.zero || (Policy::scalar.inputs & (1u << op.dst))) &&
                          (access.bits == 8 || access.bits == 16 || access.bits == 32 || access.bits == 64);
@@ -444,7 +444,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         }
         if (named) {
           layout.scalars.computed_store = computed;
-          (load ? layout.load_result : layout.store_operand) = op.dst;
+          if (load) {
+            layout.load_result = Policy::scalar.result;
+            if (transform && !layout.scalars.bindings.empty())
+              layout.scalars.bindings.front().write_state = layout.scalars.publish_load;
+          } else {
+            layout.store_operand = op.dst;
+          }
           const auto term = layout.indexed_accesses.empty() ? artifact::AddressIndex{}
                                                             : layout.indexed_accesses.front().index;
           layout.memory_parameters = {static_cast<std::uint8_t>(op.left), term.input, term.width,
@@ -511,6 +517,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       const auto* tail = op.op == Op::kTailCall ? &calls.front() : nullptr;
       if (layout.load_result) {
         source->load_result = layout.load_result;
+        source->load_destination = tail ? tail->load_destination.value_or(*layout.load_result) : op.dst;
         source->load_bits = tail ? tail->load_bits :
                             layout.scalars.read_transform_bits ? layout.scalars.read_transform_bits : op.bits;
       } else {
@@ -753,7 +760,7 @@ class CallIndex {
             (params.scalar_inputs && !source.store_output) ||
             params.base >= 8 || addresses.writes != (1u << params.base) ||
             addresses.indexed != (params.index_width ? addresses.writes : 0u) ||
-            addresses.reads || source.load_result || source.scalar.result_bits ||
+            addresses.reads || source.load_result || source.load_destination || source.scalar.result_bits ||
             source.extra_outputs || (source.store_input && *source.store_input >= 32) ||
             !std::has_single_bit(source.store_bits) || source.store_bits < 8 ||
             source.store_bits > 64) return {Summary::kUnproven};
@@ -805,10 +812,11 @@ class CallIndex {
         Published result(status);
         result.shape = address_shape;
         const auto& params = source.memory_parameters;
-        if (source.load_result && *source.load_result < 32 && params.base < 8 &&
+        const auto loaded = source.load_destination.value_or(source.load_result.value_or(32));
+        if (source.load_result && *source.load_result < 32 && loaded < 32 && params.base < 8 &&
             addresses.reads == (1u << params.base) && !addresses.writes &&
             !(params.wide_inputs & ~params.scalar_inputs) &&
-            !(params.scalar_inputs & (1u << *source.load_result)) &&
+            !(params.scalar_inputs & (1u << loaded)) &&
             (source.load_bits == 32 || source.load_bits == 64)) {
           // Low byte is result + 1. High byte stores index + 1 and its
           // width. A forwarding signature need not have a local access site.
@@ -826,7 +834,7 @@ class CallIndex {
         if (result.inputs) {
           result.shape = reader_shape;
           result.payload = addresses.reads | (std::uint32_t{params.scalar_inputs} << 8) |
-                           (std::uint32_t{params.wide_inputs} << 16);
+                           (std::uint32_t{params.wide_inputs} << 16) | (loaded << 26);
           if (source.load_bits == 32) result.payload |= word_load;
           if ((result.inputs >> 8) && params.signed_index && params.index_width == 32)
             result.payload |= signed_index;
@@ -895,6 +903,7 @@ class CallIndex {
         auto& call = effects.address_calls.emplace_back(AddressCall{site, {base}});
         if (shape == reader_shape) {
           call.load_result = (inputs & UINT8_MAX) - 1;
+          call.load_destination = (payload >> 26) & 31u;
           call.load_bits = payload & word_load ? 32 : 64;
           call.signed_index = (payload & signed_index) != 0;
           call.scalar_inputs = static_cast<std::uint8_t>(payload >> 8);

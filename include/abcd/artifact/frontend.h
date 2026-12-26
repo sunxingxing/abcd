@@ -138,6 +138,9 @@ struct Source {
   // The memory transfer itself retains its original width.
   unsigned load_bits = 0;
   MemoryParameters memory_parameters{};
+  // Physical destination of the initial access, before scalar operations
+  // produce load_result. This is not an additional ABI return value.
+  std::optional<unsigned> load_destination{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.

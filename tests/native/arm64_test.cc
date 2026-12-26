@@ -7438,20 +7438,24 @@ void TestScalarReaderChains() {
   CHECK(!std::get<Source>(cleanup).load_result);
 }
 
+std::vector<std::uint8_t> MemoryCode(std::initializer_list<std::uint32_t> words) {
+  std::vector<std::uint8_t> bytes;
+  for (auto word : words)
+    for (unsigned shift = 0; shift < 32; shift += 8)
+      bytes.push_back(static_cast<std::uint8_t>(word >> shift));
+  return bytes;
+}
+
+std::string CompactMemoryText(std::string text) {
+  std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
+  return text;
+}
+
 void TestScalarWriterChains() {
   using namespace artifact;
   const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
-  auto code = [](std::initializer_list<std::uint32_t> words) {
-    std::vector<std::uint8_t> bytes;
-    for (auto word : words)
-      for (unsigned shift = 0; shift < 32; shift += 8)
-        bytes.push_back(static_cast<std::uint8_t>(word >> shift));
-    return bytes;
-  };
-  auto compact = [](std::string text) {
-    std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
-    return text;
-  };
+  const auto code = MemoryCode;
+  const auto compact = CompactMemoryText;
   constexpr auto ret = 0xd65f03c0u;
   constexpr auto add = 0x8b010002u;  // ADD X2,X0,X1
   constexpr auto store = 0xf9000462u;  // STR X2,[X3,#8]
@@ -7543,6 +7547,103 @@ void TestScalarWriterChains() {
   reject(code({0x8b080002u, store, ret}));  // ADD X2,X0,X8
 }
 
+void TestMultiRegisterMemoryChains() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  constexpr auto ret = 0xd65f03c0u;
+  constexpr auto load2 = 0xf9400062u;  // LDR X2,[X3]
+  constexpr auto add2 = 0x8b010002u;   // ADD X2,X0,X1
+  constexpr auto sub4 = 0xcb010044u;   // SUB X4,X2,X1
+  constexpr auto store4 = 0xf9000064u;  // STR X4,[X3]
+  const auto tail = MemoryCode({0x14000004u});
+  auto chain = [&](Bytes bytes, unsigned result_bits, unsigned inputs, unsigned wide) {
+    const Function functions[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, tail, {}},
+        {VirtualAddress{16}, Evidence::kDefinedFunction, {}, bytes, {}}};
+    const bool writer = !result_bits;
+    const std::string name = writer ? "write_" : "read_";
+    const std::string type = writer ? "void" : result_bits == 32 ? "u32" : "u64";
+    std::string params = "RegisterState&s,constu64address3", args = "s,address3";
+    for (unsigned reg : {0u, 1u}) {
+      if (!(inputs & (1u << reg))) continue;
+      const auto input = "input" + std::to_string(reg);
+      params += (wide & (1u << reg) ? ",constu64" : ",constu32") + input;
+      args += "," + input;
+    }
+    auto check = [&](Source source, unsigned id) {
+      const auto& memory = source.memory_parameters;
+      CHECK(memory.base == 3 && memory.scalar_inputs == inputs && memory.wide_inputs == wide);
+      CHECK(!source.scalar.result_bits && !source.computation.result_bits && !source.extra_outputs);
+      if (writer) {
+        CHECK(source.store_bits == 64 && source.store_output == 4 && !source.store_input);
+        CHECK(!source.load_result);
+      } else {
+        CHECK(source.load_result == 0 && source.load_bits == result_bits && !source.store_bits);
+        CHECK(source.load_destination == (inputs == 2 ? 0 : 2));
+      }
+      const auto body = CompactMemoryText(source.text);
+      CHECK(body.find("s.x0=") == std::string::npos);
+      const auto scratch = body.find("s.x2=");
+      if (!id) {
+        CHECK(!source.addresses.Registers() && source.forwarded_addresses.Registers() == 8);
+        CHECK(body.find((writer ? "" : "return") + name + "1(" + args + ");") != std::string::npos);
+        CHECK(scratch == std::string::npos && body.find("s.x4=") == std::string::npos);
+      } else {
+        CHECK(scratch != std::string::npos && scratch == body.rfind("s.x2="));
+        CHECK((body.find("input0") != std::string::npos) == bool(inputs & 1));
+        CHECK((body.find("input1") != std::string::npos) == bool(inputs & 2));
+        CHECK(body.find("input2") == std::string::npos);
+        if (writer) {
+          const auto output = body.find("s.x4=");
+          const auto store = body.find("s.store_le<64>(");
+          CHECK(body.find(';', scratch) < output && body.find(';', output) < store);
+          CHECK(store != std::string::npos && body.rfind("s.store_le<") == store);
+          CHECK(body.rfind("s.x4=") == output);
+        } else {
+          const auto load = body.find("s.load_le<64>(");
+          CHECK(load != std::string::npos && load == body.rfind("s.load_le<"));
+          CHECK(load < body.find(';', scratch) && body.find(';', scratch) < body.find("return"));
+          if (inputs == 2) CHECK(body.find("u32", load) < scratch);
+          CHECK(body.find("return") != std::string::npos);
+        }
+      }
+      arm64::DefineFunction(source, id);
+      CHECK(CompactMemoryText(source.text).find(type + name + std::to_string(id) + "(" +
+                                                params + ")") != std::string::npos);
+    };
+    for (bool warm : {false, true}) {
+      const native::CallIndex calls(functions, native::AddressModel::kFixed, target,
+                                    native::detail::Solve<abi::Aapcs64>);
+      auto at = [&](unsigned id) { return std::get<Source>(calls.Recover(id)); };
+      if (warm) check(at(1), 1);
+      check(at(0), 0);
+      check(at(1), 1);
+      check(at(0), 0);
+    }
+  };
+  // ADD X0,X2,X0 and ADD W0,W2,W0 consume the original result register.
+  chain(MemoryCode({load2, 0x8b000040u, ret}), 64, 1, 1);
+  chain(MemoryCode({load2, 0x0b000040u, ret}), 32, 1, 0);
+  // The first X2 version feeds the next one but never reaches the caller.
+  chain(MemoryCode({load2, 0x8b000042u, 0x8b000040u, ret}), 64, 1, 1);
+  // LDR X0,[X3]; ADD W2,W0,W1; SUB X0,X2,X0. Only W1 reaches entry.
+  chain(MemoryCode({0xf9400060u, 0x0b010002u, 0xcb000040u, ret}), 64, 2, 0);
+  chain(MemoryCode({add2, sub4, store4, ret}), 0, 3, 3);
+  // ADD X2,X2,#1 replaces the first X2 before the faulting store.
+  chain(MemoryCode({add2, 0x91000442u, sub4, store4, ret}), 0, 3, 3);
+
+  auto reject = [&](Bytes bytes) {
+    const auto source = std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+    CHECK(!source.load_result && !source.store_bits);
+  };
+  constexpr auto side = 0x910004c5u;  // ADD X5,X6,#1
+  reject(MemoryCode({load2, side, 0x8b000040u, ret}));
+  reject(MemoryCode({add2, side, sub4, store4, ret}));
+  reject(MemoryCode({add2, 0x91002063u, sub4, store4, ret}));  // ADD X3,X3,#8
+  reject(MemoryCode({load2, 0xf9400061u, 0x8b010040u, ret}));  // Two loads feed ADD.
+  reject(MemoryCode({add2, sub4, store4, store4, ret}));
+}
+
 void TestCallIndex() {
   using namespace artifact;
   // str x30,[sp,#-16]!; bl next; ldr x30,[sp],#16; ret
@@ -7595,12 +7696,18 @@ void TestCallIndex() {
     constexpr std::uint8_t loaded_product[] = {
         0x62, 0, 0x40, 0xf9, 0x40, 0x7c, 2, 0x9b, 0xc0, 3, 0x5f, 0xd6};
     const auto product = recover_leaf(loaded_product);
-    CHECK(!product.load_result && !product.scalar.result_bits && !product.extra_outputs);
-    const auto declaration = product.text.find("const u64 value1 = s.load_le<64>(");
-    CHECK(declaration != std::string::npos);
-    const auto end = product.text.find(';', declaration);
-    CHECK(end != std::string::npos);
-    CHECK(product.text.find(";\n  s.x2 = value1;\n  s.x0 = value1 * value1;", end) == end);
+    CHECK(product.load_result == 0 && product.load_bits == 64);
+    CHECK(!product.scalar.result_bits && !product.extra_outputs && !product.memory_parameters.scalar_inputs);
+    const auto loaded = CompactMemoryText(product.text);
+    const auto declaration = loaded.find("constu64");
+    const auto assignment = loaded.find("=s.load_le<64>(");
+    CHECK(declaration < assignment && assignment != std::string::npos);
+    const auto value_name = loaded.substr(declaration + 8, assignment - declaration - 8);
+    CHECK(!value_name.empty() && loaded.find("s.x0=") == std::string::npos);
+    const auto publication = loaded.find(";s.x2=" + value_name + ";");
+    CHECK(publication != std::string::npos && publication == loaded.find(';', assignment));
+    CHECK(loaded.find("s.x2=") == loaded.rfind("s.x2="));
+    CHECK(loaded.find(value_name + "*" + value_name, publication) != std::string::npos);
     // SUB SP,#16; STR X1,[SP]; LDR X2,[SP]; MUL X0,X2,X2; ADD SP,#16; RET.
     constexpr std::uint8_t stack_product[] = {
         0xff, 0x43, 0, 0xd1, 0xe1, 3, 0, 0xf9, 0xe2, 3, 0x40, 0xf9,
@@ -9020,6 +9127,7 @@ int main(int argc, char** argv) {
   TestRanges();
   TestScalarReaderChains();
   TestScalarWriterChains();
+  TestMultiRegisterMemoryChains();
   TestCallIndex();
   TestCleanupOwnership();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};

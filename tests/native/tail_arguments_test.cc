@@ -14,6 +14,7 @@
 #include <iostream>
 #include <iterator>
 #include <nlohmann/json.hpp>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1016,6 +1017,112 @@ void CheckStoreWrapper(const string& source, unsigned index, const string& param
           source.find("return") == string::npos && source.find("s.x30 = ") == string::npos, source);
 }
 
+struct MemoryChain {
+  string body, parameters, forwarded, arguments;
+  std::uint64_t x0, x1, x2;
+};
+
+void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const char* cli,
+                        const char* compiler, const string& state) {
+  std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ first_word, -2\n.equ address_case, 1\n"
+                              ".equ unsigned_index, 1\n.equ state_inputs, 1\n.equ entry_x2, 73\n"
+                           << start << (tail ? Function("outer", "b worker") : "")
+                           << Function(tail ? "worker" : "outer", test.body + "\nret");
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == (tail ? 2u : 1u) && entries[0].at("symbol") == "outer", entries.dump());
+  const auto leaf = Read(fs::path("out") / entries.at(tail ? 1 : 0).at("source").get<string>());
+  const string id = tail ? "1" : "0";
+  const string helper = (writer ? "write_" : "read_") + id;
+  const string signature = "(RegisterState& s, const u64 address3" + test.parameters + ") {";
+  const string adapter = "(s, s.x3" + test.arguments + ");";
+  const auto definition = leaf.find((writer ? "void " : "u64 ") + helper + signature);
+  const auto invoke = leaf.find((writer ? "" : "s.x0 = ") + helper + adapter);
+  const auto access = leaf.find(writer ? "s.store_le<64>(" : "s.load_le<64>(");
+  const auto publish = leaf.find("s.x2 = ");
+  Require(definition < access && access < invoke && invoke != string::npos &&
+          definition < publish && publish < invoke && publish == leaf.rfind("s.x2 = "), leaf);
+  if (writer) {
+    Require(publish < access && definition < leaf.find("s.x1 = ") && leaf.find("s.x1 = ") < access,
+            leaf);
+  } else {
+    Require(access < publish && leaf.find("s.x0 = ") == invoke, leaf);
+  }
+  string wrapper;
+  if (tail) {
+    wrapper = Read(fs::path("out") / entries[0].at("source").get<string>());
+    if (writer) {
+      CheckStoreWrapper(wrapper, 0, test.parameters, test.forwarded, test.arguments);
+    } else {
+      const auto call = wrapper.find("return read_1(s, address3" + test.forwarded + ");");
+      Require(wrapper.find("u64 read_0" + signature) < call && call != string::npos &&
+              wrapper.find("s.x0 = read_0" + adapter) != string::npos &&
+              wrapper.find("s.x30 = ") == string::npos, wrapper);
+    }
+  }
+
+  std::ofstream host("host.cc");
+  host << state << '\n' << wrapper << '\n' << leaf << R"(
+int main() {
+  RegisterState s;
+  s.sp = 96; s.x0 = 41; s.x1 = 0x100000001ull; s.x2 = 73; s.x3 = 112;
+  s.x8 = ~1ull; s.x30 = 0x400004;
+  s.write<64, false>(112, ~1ull, false, true);
+  s.write<64, false>(120, ~2ull, false, true);
+  const auto initial = s;
+  const bool writer = )" << writer << R"(;
+  const u64 x0 = )" << test.x0 << "ull, x1 = " << test.x1 << "ull, x2 = " << test.x2 << R"(ull;
+  auto check = [&](const RegisterState& actual, bool committed) {
+    return actual.accesses == initial.accesses + 1 && !actual.last_stack && actual.last_tag_check &&
+           actual.x0 == (committed ? x0 : initial.x0) && actual.x1 == (committed ? x1 : initial.x1) &&
+           actual.x2 == (committed ? x2 : initial.x2) && actual.x3 == initial.x3 &&
+           actual.x8 == initial.x8 && actual.x19 == initial.x19 && actual.x29 == initial.x29 &&
+           actual.x30 == initial.x30 && actual.sp == initial.sp;
+  };
+  auto failed = initial;
+  failed.fault = initial.accesses;
+  try {
+    function_0(failed);
+    return 1;
+  } catch (int error) {
+    if (error != 1 || failed.memory != initial.memory || !check(failed, writer)) return 2;
+  }
+  auto expected = initial.memory;
+  if (writer)
+    for (unsigned i = 0; i < 8; ++i) expected[112 + i] = x1 >> (8 * i);
+  function_0(s);
+  if (s.memory != expected || !check(s, true)) return 3;
+)";
+  CompareHost(host, compiler, wrapper + leaf);
+}
+
+std::size_t CompareMemoryChains(bool writer, const char* cli, const char* compiler, const string& state) {
+  const MemoryChain readers[] = {
+      {"ldr x2,[x3]\nadd x0,x2,x0", ", const u64 input0", ", input0", ", s.x0",
+       39, 0x100000001ull, ~1ull},
+      {"ldr x2,[x3]\nadd x2,x2,x0\nadd x0,x2,x0", ", const u64 input0", ", input0", ", s.x0",
+       80, 0x100000001ull, 39},
+      {"ldr x0,[x3]\nadd w2,w0,w1\nsub x0,x2,x0", ", const u32 input1", ", input1", ", u32(s.x1)",
+       0x100000001ull, 0x100000001ull, 0xffffffffull},
+  };
+  const MemoryChain writers[] = {
+      {"add x2,x0,x1\nsub x1,x2,x0\nstr x1,[x3]", ", const u64 input0, const u64 input1",
+       ", input0, input1", ", s.x0, s.x1", 41, 0x100000001ull, 0x10000002aull},
+      // Change X1 as well as X2 so both publications are observable on the fault path.
+      {"add x2,x0,x1\nsub x1,x2,x1\nstr x1,[x3]", ", const u64 input0, const u64 input1",
+       ", input0, input1", ", s.x0, s.x1", 41, 41, 0x10000002aull},
+  };
+  std::size_t count = 0;
+  const auto cases = writer ? std::span<const MemoryChain>(writers) : std::span<const MemoryChain>(readers);
+  for (const auto& test : cases) {
+    for (bool tail : {false, true}) {
+      cli_fixture::Workspace workspace;
+      CompareMemoryChain(test, writer, tail, cli, compiler, state);
+      ++count;
+    }
+  }
+  return count;
+}
+
 void CompareStore(const StoreCase& test, bool tail, const char* cli, const char* compiler,
                   const string& state) {
   const bool computed = tail && test.value == StoreValue::Input && !test.index_bits;
@@ -1638,7 +1745,7 @@ std::size_t CompareStores(const char* cli, const char* compiler, const string& s
       CompareStackStoreCall(byte, forwarded, cli, compiler, state);
     }
   }
-  return leaves + std::size(stores) + 6;
+  return leaves + std::size(stores) + 6 + CompareMemoryChains(true, cli, compiler, state);
 }
 
 }  // namespace
@@ -2174,6 +2281,7 @@ int main(int argc, char** argv) try {
     }
   };
   if (!leaves_only) {
+    read_count += CompareMemoryChains(false, cli.c_str(), argv[2], state);
     for (const auto& test : reads) compare_both_orders(test);
     if (!reads_only)
       for (const auto& test : cases) compare_both_orders(test);

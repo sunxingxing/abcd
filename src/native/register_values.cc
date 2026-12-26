@@ -2890,6 +2890,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   unsigned return_width = 0;
   std::uint32_t wide_reads = 0;
   std::uint32_t store_target = 0;
+  std::uint32_t store_address = 0;
+  // Follow the use chain from the final store or return. A separate
+  // observable definition outside this slice needs the general layout.
+  bool memory_chain = true;
   MemoryOperandCursor<true> cursor(layout);
   auto bind_run = [&](bool pure_result, bool state_locals) {
     if (state_locals && first_visible_use < end) {
@@ -2982,29 +2986,33 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     const auto inputs = LocalInputs(op, roles);
     if (!inputs) {
       if (Branch(op.op) || op.op == Op::kReturn) return {};
-      register_only = false;
       const auto memory = cursor.At(i, op, roles);
-      // A named store can consume a computed value, provided that the
-      // prefix defines only that value and leaves the address untouched.
-      store_target = i + 1 == end && memory.plain && memory.data < 32 &&
-                             op.left != memory.data && (!op.memory.Indexed() || op.right != memory.data)
-                         ? 1u << memory.data : 0u;
+      if (i + 1 == end && memory.plain && memory.data < 32 && op.left < 32 &&
+          (!op.memory.Indexed() || op.right < 32)) {
+        store_target = 1u << memory.data;
+        store_address = 1u << op.left;
+        if (op.memory.Indexed()) store_address |= 1u << op.right;
+      } else {
+        store_target = 0;
+      }
       // A load consumes the old address before defining its result.
       if (memory.load) {
         const auto dst = std::uint32_t{1} << op.dst;
-        // Before the load kills the result, read contains the logical
-        // operands of the pure suffix. Preserve even undemanded operands
-        // used by the emitted expression. Only the result is defined here.
+        // The load kills only its destination. The incoming result slot
+        // can still be an argument when the load defines a temporary.
         const auto external = read & ~dst;
-        if (i == 0 && pure && return_width && op.dst == convention.result &&
+        if (i == 0 && register_only && memory_chain && return_width &&
+            (op.dst == convention.result || (read & dst)) &&
             !(external & ~convention.inputs) && external <= UINT8_MAX) {
           result.read_transform_bits = static_cast<std::uint8_t>(return_width);
+          result.publish_load = op.dst != convention.result && !(overwritten & dst);
           result.memory_inputs = static_cast<std::uint8_t>(external);
           result.wide_memory_inputs = static_cast<std::uint8_t>(external & wide_reads);
         }
         if (read & dst) first_visible_use = i;
         read &= ~dst;
       }
+      register_only = false;
       if (!memory.plain) read = 0;
       read |= memory.Mask();
       next_live = end;
@@ -3013,7 +3021,6 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       continue;
     }
     const auto bit = std::uint32_t{1} << op.dst;
-    if (store_target && (inputs->reads_state || bit != store_target)) store_target = 0;
     if (overwritten & bit) {
       if (plan.empty()) plan.resize(graph.size());
       // No intervening read or effect observes this definition. Do not
@@ -3035,6 +3042,10 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       }
       if (op.dst == convention.result) return_width = op.bits;
     }
+    // Every live producer must be consumed by a later definition or
+    // be the root of a return expression. Test before killing this version.
+    memory_chain &= !inputs->reads_state &&
+                    ((read & bit) || (register_only && !overwritten && op.dst == convention.result));
     next_live = i;
     cross_reads &= ~bit;
     register_only &= !inputs->reads_state;
@@ -3056,7 +3067,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (!(read & source)) needs[reg] = 0;
       repeated |= read & source;
       read |= source;
-      if ((pure || store_target) && (j == 1 ? op.RightRegisterBits() : op.bits) == 64)
+      if (memory_chain && (j == 1 ? op.RightRegisterBits() : op.bits) == 64)
         wide_reads |= source;
       if (!register_only) continue;
       const auto required = ScalarTransfer::RequiredBits(op, j, output);
@@ -3074,8 +3085,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     if (pure) counts.Resolve(op, output, (read & bit) ? needs[op.dst] : 0, external, demanded);
   }
   demanded |= counts.pending;
-  if (store_target && overwritten == store_target && !(read & ~convention.inputs) &&
-      read <= UINT8_MAX) {
+  if (memory_chain && (overwritten & store_target) && !(overwritten & store_address) &&
+      !(read & ~convention.inputs) && read <= UINT8_MAX) {
     result.computed_store = true;
     result.memory_inputs = static_cast<std::uint8_t>(read);
     result.wide_memory_inputs = static_cast<std::uint8_t>(read & wide_reads);
