@@ -157,6 +157,7 @@ void CheckSmallSets() {
           // Equal constraints do not imply equal operands. Even when the
           // sets coincide, XOR must allow distinct choices of x and y.
           unsigned and_results = 0, or_results = 0, xor_results = 0;
+          unsigned sums = 0, differences = 0;
           for (unsigned x = 0; x < 16; ++x) {
             if (!(left & (1u << x))) continue;
             for (unsigned y = 0; y < 16; ++y) {
@@ -164,15 +165,72 @@ void CheckSmallSets() {
               and_results |= 1u << (x & y);
               or_results |= 1u << (x | y);
               xor_results |= 1u << (x ^ y);
+              sums |= 1u << ((x + y) & 15u);
+              differences |= 1u << ((x - y) & 15u);
             }
           }
           CheckMembers(initial.And(alternate), and_results, left, right);
           CheckMembers(initial.Or(alternate), or_results, left, right);
           CheckMembers(initial.Xor(alternate), xor_results, left, right);
+          // Place each nibble in the upper half of a byte to reuse the
+          // independent signed byte oracle without changing its order.
+          for (bool is_unsigned : {false, true}) {
+            using enum IntegerRelation;
+            for (auto relation : {kEqual, kNotEqual, kGreater, kGreaterEqual, kLess}) {
+              unsigned outcomes = 0;
+              for (unsigned x = 0; x < 16; ++x) {
+                if (!(left & (1u << x))) continue;
+                for (unsigned y = 0; y < 16; ++y)
+                  if (right & (1u << y))
+                    outcomes |= 1u << CompareBytes(x << 4, y << 4, is_unsigned, relation);
+              }
+              const auto decision = initial.Compare(alternate, 4, is_unsigned, relation);
+              Require(decision.has_value() == (outcomes != 3), __LINE__, left, right);
+              if (decision) Require(*decision == (outcomes == 2), __LINE__, left, right);
+            }
+          }
+          CheckMembers(initial.Add(alternate), sums, left, right);
+          CheckMembers(initial.Subtract(alternate), differences, left, right);
         }
       }
     }
   }
+}
+
+void CheckWordArithmetic() {
+  constexpr Word all = UINT64_MAX;
+  constexpr Word high = Word{1} << 63;
+  constexpr auto one = KnownBits::Exact(1);
+  constexpr auto zero = KnownBits::Exact(0);
+  constexpr auto top = KnownBits::Exact(high);
+  constexpr auto below = KnownBits::Exact(high - 1);
+  auto check = [](KnownBits result, Word known, Word value, int line) {
+    Require(result.known == known && result.value == value, line, result.known, result.value);
+  };
+  check(KnownBits::Exact(all).Add(one), all, 0, __LINE__);
+  check(zero.Subtract(one), all, all, __LINE__);
+  check(below.Add(one), all, high, __LINE__);
+  check(top.Subtract(one), all, high - 1, __LINE__);
+
+  // A choice at bit zero can propagate all the way through bit 63.
+  constexpr KnownBits zero_or_one{all - 1, 0};
+  check(below.Add(zero_or_one), 0, 0, __LINE__);
+  check(top.Subtract(zero_or_one), 0, 0, __LINE__);
+
+  // Bit 62 forces a carry or borrow regardless of the unknown low bits.
+  constexpr Word next = high >> 1;
+  constexpr Word upper = high | next;
+  constexpr KnownBits low_unknown{upper, 0};
+  constexpr KnownBits next_set{upper, next};
+  check(next_set.Add(KnownBits::Exact(next)), upper, high, __LINE__);
+  check(next_set.Add(next_set), high, high, __LINE__);
+  check(low_unknown.Subtract(KnownBits::Exact(next)), upper, upper, __LINE__);
+
+  // Both 1 + [0,3] and 4 - [0,3] range from 1 to 4. Bit 1 is clear
+  // at both endpoints but set at 2 and 3, so it must remain unknown.
+  constexpr KnownBits small{all - 3, 0};
+  check(one.Add(small), all - 7, 0, __LINE__);
+  check(KnownBits::Exact(4).Subtract(small), all - 7, 0, __LINE__);
 }
 
 void CheckSuccessiveEdges() {
@@ -249,5 +307,6 @@ int main() {
           CheckByteEdges(is_unsigned, relation, bound, variable_left);
   CheckWordEdges();
   CheckSmallSets();
+  CheckWordArithmetic();
   CheckSuccessiveEdges();
 }

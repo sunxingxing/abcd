@@ -367,37 +367,23 @@ std::optional<bool> ScalarDecision(const Operation& op, const RegisterRoles& rol
                                    unsigned result, ir::KnownBits value) {
   const auto inputs = PredicateInputs(op);
   if (!inputs.count) return {};
-  const auto mask = UINT64_MAX >> (64 - op.bits);
-  const auto read = [&](unsigned reg) -> std::optional<std::uint64_t> {
-    if (reg == roles.zero) return 0;
-    if (reg == result && value.Covers(mask)) return value.value & mask;
-    return {};
+  using ir::KnownBits;
+  const auto read = [&](unsigned reg) {
+    if (reg == roles.zero) return KnownBits::Exact(0);
+    return reg == result ? value : KnownBits{};
   };
-  auto left = read(op.left);
+  const auto left = read(op.left);
   if (op.op == Op::kCompareBranch) {
-    auto right = op.immediate ? std::optional{op.value & mask} : read(op.right);
-    if (!left || !right) {
-      const auto edge = ScalarPredicate(op, roles, true).edge;
-      if (edge.demand) return {};
-      return edge.feasible;
-    }
-    const auto sign = op.unsigned_integer ? 0 : std::uint64_t{1} << (op.bits - 1);
-    const auto a = *left ^ sign;
-    const auto b = *right ^ sign;
-    switch (op.relation) {
-      case IntegerRelation::kEqual: return a == b;
-      case IntegerRelation::kNotEqual: return a != b;
-      case IntegerRelation::kGreater: return a > b;
-      case IntegerRelation::kGreaterEqual: return a >= b;
-      case IntegerRelation::kLess: return a < b;
-    }
-    return {};
+    if (!op.immediate && op.left == op.right)
+      return ScalarPredicate(op, roles, true).edge.feasible;
+    const auto right = op.immediate ? KnownBits::Exact(op.value) : read(op.right);
+    return left.Compare(right, op.bits, op.unsigned_integer, op.relation);
   }
-  if (!left) return {};
   if (op.op == Op::kZero || op.op == Op::kNonzero)
-    return (*left == 0) == (op.op == Op::kZero);
-  if (op.value >= op.bits) return {};
-  return ((*left >> op.value) & 1) == (op.op == Op::kBitSet);
+    return left.Compare(KnownBits::Exact(0), op.bits, true,
+                        op.op == Op::kZero ? IntegerRelation::kEqual : IntegerRelation::kNotEqual);
+  if (op.value >= op.bits || !left.Covers(std::uint64_t{1} << op.value)) return {};
+  return ((left.value >> op.value) & 1) == (op.op == Op::kBitSet);
 }
 
 // An expression may read the current flags at its original execution point
@@ -1727,6 +1713,8 @@ ir::KnownBits ScalarResultAfter(const Operation& op, const ScalarTransfer& input
     return KnownBits{~(low ^ high), low & high};
   };
   switch (op.op) {
+    case Op::kAdd:
+    case Op::kSub:
     case Op::kAnd:
     case Op::kAndNot:
     case Op::kOr:
@@ -1735,6 +1723,12 @@ ir::KnownBits ScalarResultAfter(const Operation& op, const ScalarTransfer& input
     case Op::kXorNot: {
       auto rhs = routed(ScalarTransfer::RightOperand(op, right.value),
                         ScalarTransfer::RightOperand(op, right.value | ~right.known));
+      if (op.op == Op::kAdd) return left.Add(rhs).And(KnownBits::Exact(mask));
+      if (op.op == Op::kSub) {
+        const auto lhs = routed(ScalarTransfer::LeftOperand(op, left.value),
+                                ScalarTransfer::LeftOperand(op, left.value | ~left.known));
+        return lhs.Subtract(rhs).And(KnownBits::Exact(mask));
+      }
       if (op.op == Op::kAndNot || op.op == Op::kOrNot || op.op == Op::kXorNot)
         rhs = rhs.Invert();
       const auto bits = op.op == Op::kAnd || op.op == Op::kAndNot ? left.And(rhs)

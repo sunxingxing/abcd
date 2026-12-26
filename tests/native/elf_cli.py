@@ -1601,7 +1601,24 @@ def compare_integer_execution():
             ("and x0,x1,#255\nrev x0,x0", "tbnz", 55, 7, 56, 32),
             ("orr x0,x1,#1\nrbit x0,x0", "tbnz", 63, 8, 62, 32),
             # EOR sets the shifted-in zero at bit 3 but inverts live bit 4.
-            ("lsl x0,x1,#4\neor x0,x0,#24", "tbnz", 3, 8, 4, 32)):
+            ("lsl x0,x1,#4\neor x0,x0,#24", "tbnz", 3, 8, 4, 32),
+            # Carry through eight ones or borrow through nine zeros.
+            # Bit 8 is set in both cases, but bit 9 still depends on X1.
+            ("lsl x0,x1,#9\norr x0,x0,#255\nadd x0,x0,#1", "tbnz", 8, 8, 9, 32),
+            ("lsl x0,x1,#9\nsub x0,x0,#1", "tbz", 8, 7, 9, 32),
+            # A shifted byte plus 255 can carry into bit 8 but not bit 9.
+            # Negating a shifted ...11 gives ...01 above the three low zeros.
+            ("movz x0,#255\nadd x0,x0,x1,lsr #56", "tbz", 9, 8, 8, 64),
+            ("orr x0,x1,#3\nsub x0,xzr,x0,lsl #3", "tbnz", 4, 7, 5, 32),
+            # UXTB bounds the addend at 510. With SXTB, subtracting
+            # (-1 << 2) gives 5 whereas subtracting (1 << 2) gives -3.
+            ("movz x0,#511\nadd x0,x0,w1,uxtb #1", "tbnz", 10, 7, 9, 32),
+            ("movz x0,#1\nsub x0,x0,w1,sxtb #2", "tbz", 1, 8, 10, 32),
+            # W arithmetic discards the carry out of bit 31 before the X test.
+            ("orr w0,w1,#0x80000000\nadd w0,w0,#1", "tbnz", 32, 7, 31, 32),
+            # Low two bits 00 and 11 give sums 1 and 4, both clear at bit 1.
+            # The intermediate input 01 gives 2, so endpoint agreement is unsafe.
+            ("and x0,x1,#3\nadd x0,x0,#1", "tbnz", 3, 7, 1, 32)):
         for bit in (known_bit, live_bit):
             body = f"{setup}\n{branch} x0,#{bit},1f\nmovz x0,#7\nret\n1: movz x0,#8"
             forms.append(body)
