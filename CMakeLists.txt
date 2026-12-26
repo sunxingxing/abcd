@@ -777,8 +777,9 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/property_variants_test.py)
     add_test(NAME isa_constructed_branches_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/constructed_branches_test.py)
-    add_test(NAME isa_oracle_import_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/oracle_import_test.py)
+    add_executable(isa_oracle_import_test tests/isa/oracle_import.cc tests/isa/oracle_import_test.cc)
+    target_link_libraries(isa_oracle_import_test PRIVATE isa_event_correspondence)
+    add_test(NAME isa_oracle_import_test COMMAND isa_oracle_import_test)
     add_test(NAME isa_super_stores_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/super_stores_test.py)
     add_test(NAME isa_wide_calls_source_test COMMAND ${Python3_EXECUTABLE}
@@ -2110,6 +2111,18 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure> "${ABCD_NODE_EXECUTABLE}"
         "${CMAKE_CURRENT_BINARY_DIR}/script-entry-receiver" "${script_compiler}")
       if(EXISTS "${script_disassembler}")
+        add_executable(class_initializer_composition_test tests/integration/class_initializer_composition_test.cc)
+        target_link_libraries(class_initializer_composition_test PRIVATE isa_event_correspondence)
+        add_dependencies(class_initializer_composition_test abc_structure isa_coverage_probe)
+        set(initializer_fixtures "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_initializer_composition")
+        add_test(NAME class_initializer_composition_source_test COMMAND class_initializer_composition_test
+          $<TARGET_FILE:abc_structure> "${initializer_fixtures}"
+          "${CMAKE_CURRENT_BINARY_DIR}/class-initializer-composition"
+          "${script_compiler}" "${script_disassembler}" "${ABCD_NODE_EXECUTABLE}")
+        add_test(NAME class_initializer_independent_owners_source_test COMMAND class_initializer_composition_test
+          $<TARGET_FILE:abc_structure> "${initializer_fixtures}/mixed_owners.js"
+          "${CMAKE_CURRENT_BINARY_DIR}/class-initializer-independent-owners"
+          "${script_compiler}" "${script_disassembler}" "${ABCD_NODE_EXECUTABLE}")
         add_executable(private_record_prefix_test tests/integration/private_record_prefix_test.cc)
         target_link_libraries(private_record_prefix_test PRIVATE cli_test_fixture abcd_json ZLIB::ZLIB)
         add_dependencies(private_record_prefix_test abc_structure environment_cleanup_test)
@@ -2195,11 +2208,6 @@ if(BUILD_TESTING)
   add_test(NAME class_overwrite_test COMMAND class_initializers_test --overwrites)
   add_test(NAME object_definitions_test COMMAND class_initializers_test --object-definitions)
   if(ABCD_BUILD_TOOLS AND EXISTS "${ABCD_SDK_COMPILER}")
-    add_test(NAME class_initializer_composition_source_test COMMAND ${Python3_EXECUTABLE}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_initializer_composition.py"
-      $<TARGET_FILE:abc_structure>
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_initializer_composition"
-      "${CMAKE_CURRENT_BINARY_DIR}/class-initializer-composition")
     if(ABCD_NODE_EXECUTABLE)
       add_test(NAME class_key_placement_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_key_placement.mjs"
@@ -2212,11 +2220,6 @@ if(BUILD_TESTING)
         "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}/dynamic-generator-members")
     endif()
-    add_test(NAME class_initializer_independent_owners_source_test COMMAND ${Python3_EXECUTABLE}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_initializer_composition.py"
-      $<TARGET_FILE:abc_structure>
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_initializer_composition/mixed_owners.js"
-      "${CMAKE_CURRENT_BINARY_DIR}/class-initializer-composition")
   endif()
   add_executable(class_prototype_test tests/unit/source/class_prototype_test.cc)
   target_include_directories(class_prototype_test PRIVATE tests/support)

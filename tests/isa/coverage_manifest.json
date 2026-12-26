@@ -13954,7 +13954,7 @@
     },
     {
       "test": "class_initializer_composition_source_test",
-      "producer": "tests/integration/class_initializer_composition.py"
+      "producer": "tests/integration/class_initializer_composition_test.cc"
     },
     {
       "test": "for_of_multiple_source_test",
