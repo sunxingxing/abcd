@@ -857,7 +857,8 @@ if(BUILD_TESTING)
                              module_guard_copies module_this self_classes
                              module_creation_states phased_accessors entry_cell_defaults
                              selection_arguments await_continuation optimized_for_of
-                             phased_selections promise_copy async_promise_copies)
+                             phased_selections promise_copy async_promise_copies
+                             statement_decision_copies captured_static_classes concurrent_result)
         set(target "isa_${suite}_source_test")
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)
@@ -870,12 +871,6 @@ if(BUILD_TESTING)
     add_test(NAME isa_computed_literals_source_test COMMAND ${CMAKE_COMMAND} -E env
       "ABCD_COMPUTED_LITERALS_STRUCTURE=$<TARGET_FILE:abc_structure>" ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/computed_literals_test.py)
-    add_test(NAME isa_statement_decision_copies_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/statement_decision_copies_test.py)
-    add_test(NAME isa_captured_static_classes_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/captured_static_classes_test.py)
-    add_test(NAME isa_concurrent_result_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/concurrent_result_test.py)
     add_test(NAME isa_compiled_sources_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/compiled_sources_test.py)
     add_test(NAME isa_cyclic_derived_receivers_source_test COMMAND ${Python3_EXECUTABLE}

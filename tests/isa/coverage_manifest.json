@@ -14223,11 +14223,15 @@
     },
     {
       "test": "isa_captured_static_classes_source_test",
-      "producer": "tests/isa/captured_static_classes_test.py"
+      "producer": "tests/isa/captured_static_classes_test.cc"
     },
     {
       "test": "isa_concurrent_result_source_test",
-      "producer": "tests/isa/concurrent_result_test.py"
+      "producer": "tests/isa/concurrent_result_test.cc"
+    },
+    {
+      "test": "isa_statement_decision_copies_source_test",
+      "producer": "tests/isa/statement_decision_copies_test.cc"
     },
     {
       "test": "isa_completion_ports_source_test",
