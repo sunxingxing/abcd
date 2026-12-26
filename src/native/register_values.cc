@@ -1660,9 +1660,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // definition only if the callee consumes it. Lift visits sites in
       // physical order, matching the validated summary span.
       if (tail != tails.end() && tail->site == i) {
-        const auto& callee = (tail++)->scalar;
-        const auto bit = std::uint64_t{1} << callee.result_register;
-        if (!(callee.inputs & bit)) pending.core &= ~bit;
+        const auto& call = *tail++;
+        const auto replaced = call.extra_outputs |
+                              (std::uint32_t{1} << call.scalar.result_register);
+        pending.core &= ~(replaced & ~call.scalar.inputs);
       }
       // An effect may observe the whole architectural file, including on
       // failure. Pin reaching definitions before forgetting outgoing values.
@@ -1770,11 +1771,21 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
     // An incoming value may be returned unchanged on a bypass edge.
     wide = inputs;
+    const auto result = std::uint32_t{1} << convention.result;
+    std::uint32_t tail_outputs = 0;
+    for (const auto& call : tails) {
+      tail_outputs |= call.extra_outputs | result;
+      inputs |= call.scalar.inputs & ~candidates;
+      wide |= call.scalar.wide_inputs & ~candidates;
+      if (call.scalar.result_bits == 64) wide_outputs |= result;
+    }
     for (std::size_t i = 0; i < plan.size(); ++i) {
       const auto& point = flow_.graph[i];
       if (!point.operation || plan[i].dead) continue;
       const auto& op = *point.operation;
-      if (op.op == Op::kNop || op.op == Op::kReturn || op.op == Op::kBranch) continue;
+      if (op.op == Op::kNop || op.op == Op::kReturn || op.op == Op::kBranch ||
+          op.op == Op::kTailCall)
+        continue;
       const bool branch = Branch(op.op);
       if (!branch && !plan[i].destination) {
         const auto bit = std::uint32_t{1} << op.dst;
@@ -1792,10 +1803,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (bits > UINT32_MAX) wide |= bit;
       }
     }
-    if (outputs == candidates && !(inputs & ~convention.inputs)) {
-      const auto result = std::uint32_t{1} << convention.result;
+    if ((outputs | tail_outputs) == candidates && !(inputs & ~convention.inputs)) {
       const unsigned width = ((wide_outputs | wide) & result) ? 64 : 32;
-      computation->extra_outputs = outputs & ~result;
+      computation->extra_outputs = candidates & ~result;
+      computation->local_outputs = outputs & ~result;
       computation->computation = {inputs, wide, convention.result, width};
       computation->result_storage_bits = width;
     }
@@ -2203,7 +2214,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   artifact::ScalarInterface facts{};
   bool pure = convention.result < roles.size && tails.size() == flow.calls.size();
   bool returns = false;
-  bool register_only = pure && flow.calls.empty() && tails.empty();
+  bool register_only = pure;
+  std::uint32_t tail_outputs = 0, common_outputs = UINT32_MAX;
   auto tail = tails.begin();
   bool replaces_result = false, identity_result = false;
   bool has_constant = false;
@@ -2218,22 +2230,25 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       return {};
     has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
     if (op.op == Op::kTailCall) {
-      register_only = false;
-      // A prepared tail with additional writes still needs the state
-      // adapter. The single-result demand solver cannot discard them.
-      if (!pure || tail == tails.end() || tail->site != i || tail->extra_outputs ||
+      if ((!pure && !register_only) || tail == tails.end() || tail->site != i ||
           op.relocated_call || op.register_target) {
-        pure = false;
+        register_only = pure = false;
         continue;
       }
+      const auto outputs = tail->extra_outputs;
       const auto& callee = (tail++)->scalar;
       if (callee.result_register != convention.result ||
           (callee.result_bits != 32 && callee.result_bits != 64) ||
           (callee.wide_inputs & ~callee.inputs) ||
-          (callee.inputs & ~convention.inputs)) {
-        pure = false;
+          (callee.inputs & ~convention.inputs) ||
+          (outputs & (std::uint32_t{1} << convention.result)) ||
+          (outputs & (std::uint32_t{1} << roles.zero)) ||
+          (roles.size < 32 && (outputs >> roles.size))) {
+        register_only = pure = false;
         continue;
       }
+      tail_outputs |= outputs;
+      common_outputs &= outputs;
       const auto result_bit = std::uint32_t{1} << convention.result;
       replaces_result |= !(callee.inputs & result_bit);
       facts.inputs |= callee.inputs & ~result_bit;
@@ -2242,6 +2257,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     }
     if (op.op == Op::kReturn) {
       if (!op.PlainReturn()) return {};
+      common_outputs = 0;
       returns = true;
       continue;
     }
@@ -2285,14 +2301,20 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   // after checking every site and excluding state-dependent transfers.
   pure &= tail == tails.end();
   const bool trace_tails = pure && replaces_result;
-  const bool multi = register_only && returns && !pure &&
-                     (written & (std::uint32_t{1} << convention.result));
-  const auto candidates = trace_tails || multi ? written : repeated;
+  const bool multi = register_only && returns && !pure && tail == tails.end() &&
+                     (!tails.empty() || (written & (std::uint32_t{1} << convention.result)));
+  const auto candidates = multi ? written | tail_outputs |
+                                      (std::uint32_t{1} << convention.result)
+                                : trace_tails ? written : repeated;
   if (candidates)
     plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
                                    roles, std::nullopt)
-                        .BindJoins(candidates, trace_tails ? tails : tails.first(0),
+                        .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, multi ? &plan : nullptr);
+  // With only the primary result mutable, untouched outputs on bypass
+  // paths must retain every entry bit, independent of callee input width.
+  const auto preserved = tail_outputs & ~common_outputs;
+  facts.inputs |= preserved;
   if (pure && (written || identity_result || !tails.empty()) && returns &&
       !(facts.inputs & ~convention.inputs)) {
     facts.result_register = convention.result;
@@ -2309,13 +2331,18 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     // Decide only after all control and return paths have converged.
     facts.inputs |= widths.demanded;
     const auto bit = std::uint32_t{1} << convention.result;
-    facts.wide_inputs = widths.wide_inputs;
+    facts.wide_inputs = widths.wide_inputs | preserved;
     if (widths.output && !(facts.inputs & ~convention.inputs)) {
       const auto referenced = widths.inputs | (widths.input ? bit : 0);
       plan.ignored_inputs = referenced & ~facts.inputs;
       plan.result_storage_bits = std::max(widths.storage, widths.input);
       facts.result_bits = widths.output;
-      plan.interface_facts = facts;
+      if (tail_outputs) {
+        plan.computation = facts;
+        plan.extra_outputs = tail_outputs;
+      } else {
+        plan.interface_facts = facts;
+      }
     }
   }
   return plan;
