@@ -778,10 +778,21 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/current_variants_test.py)
     add_test(NAME isa_property_evidence_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/property_variants_test.py)
-    add_test(NAME isa_constructed_branches_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/constructed_branches_test.py)
     add_library(isa_coverage_support STATIC tests/isa/coverage_matrix.cc tests/isa/oracle_import.cc)
     target_link_libraries(isa_coverage_support PUBLIC isa_event_correspondence)
+    add_executable(isa_constructed_branches_test tests/isa/constructed_branches_test.cc)
+    target_link_libraries(isa_constructed_branches_test PRIVATE isa_coverage_support abcd_analysis)
+    add_dependencies(isa_constructed_branches_test abc_structure isa_coverage_probe abc_semantic)
+    set(ABCD_ETS_INTERPRETER
+        "${CMAKE_CURRENT_SOURCE_DIR}/references/openharmony/arkcompiler/ets_runtime/ecmascript/interpreter/interpreter-inl.cpp"
+        CACHE FILEPATH "Pinned ets_runtime interpreter source for non-executable branch evidence")
+    set(branch_args $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
+        "${CMAKE_CURRENT_SOURCE_DIR}" "${ABCD_NODE_EXECUTABLE}"
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/abcd/abc/generated_isa.h" $<TARGET_FILE:abc_semantic>)
+    add_test(NAME isa_constructed_branches_test COMMAND isa_constructed_branches_test
+      ${branch_args} --runtime "${ABCD_ETS_INTERPRETER}")
+    add_test(NAME isa_constructed_branches_sdk_test COMMAND isa_constructed_branches_test
+      ${branch_args} --sdk-only)
     add_executable(isa_oracle_coverage tests/isa/oracle_coverage.cc)
     target_link_libraries(isa_oracle_coverage PRIVATE isa_coverage_support)
     add_dependencies(isa_oracle_coverage abc_structure isa_coverage_probe)

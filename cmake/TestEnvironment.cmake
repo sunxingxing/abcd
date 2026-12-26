@@ -82,7 +82,7 @@ function(abcd_test_environment)
       set_property(TEST ${name} PROPERTY SKIP_RETURN_CODE 77)
     elseif(name MATCHES "^(isa_|environment_renewal_scale|sendable_modules_cli|cell_parameter_defaults_cli|call_spread_source|readable_census|grouping_census|grouping_tokens)")
       set(disassembler "${ABCD_SDK_DISASM}")
-      if(name MATCHES "^isa_(throw|misc)_evidence_sdk_test$")
+      if(name MATCHES "^isa_((throw|misc)_evidence|constructed_branches)_sdk_test$")
         set(disassembler "${script_disassembler}")
       endif()
       set_property(TEST ${name} APPEND PROPERTY ENVIRONMENT
