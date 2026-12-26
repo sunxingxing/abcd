@@ -1,0 +1,102 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "contract.h"
+
+#include <fstream>
+
+#include "cli_fixture.h"
+
+namespace quality {
+namespace {
+
+// Keep the incoming SP independent of all registers checked after the call.
+void EmitStart(std::ostream& out) {
+  out << R"(
+.data
+.balign 8
+.Linitial_sp:
+  .quad 0
+.text
+.global _start
+_start:
+  mov x9,sp
+  adrp x10,.Linitial_sp
+  str x9,[x10,:lo12:.Linitial_sp]
+)";
+  for (unsigned reg = 19; reg <= 29; ++reg)
+    out << "  mov x" << reg << ",#-" << reg << '\n';
+  // AAPCS64 preserves only the low 64 bits of V8 through V15.
+  for (unsigned reg = 8; reg <= 15; ++reg)
+    out << "  mov x9,#-" << reg << "\n  fmov d" << reg << ",x9\n";
+}
+
+void EmitTrial(std::ostream& out, const Trial& trial, std::size_t index) {
+  // Three argument slots and the result precede a private aligned buffer.
+  // The result and buffer are contiguous, ready for a single write.
+  const string row = ".Ltrial" + std::to_string(index);
+  out << ".data\n.balign 16\n" << row << ":\n  .quad " << trial.arguments[0] << ','
+      << trial.arguments[1] << ',' << trial.arguments[2] << ",0\n  .byte ";
+  for (std::size_t i = 0; i < trial.memory.size(); ++i)
+    out << (i ? "," : "") << static_cast<unsigned>(trial.memory[i]);
+  out << "\n.text\n  adrp x9," << row << "\n  add x9,x9,:lo12:" << row << '\n'
+      << (trial.pointer ? "  add x0,x9,#32\n" : "  ldr x0,[x9]\n")
+      << "  ldp x1,x2,[x9,#8]\n  bl \"" << trial.symbol << "\"\n"
+      << "  adrp x1," << row << "\n  add x1,x1,:lo12:" << row << "\n  bl .Lrecord\n";
+}
+
+void EmitRecord(std::ostream& out) {
+  out << R"(
+  mov x0,#0
+  b .Lexit
+.Lrecord:
+  adrp x10,.Linitial_sp
+  ldr x9,[x10,:lo12:.Linitial_sp]
+  cmp sp,x9
+  b.ne .Lfailed
+)";
+  for (unsigned reg = 19; reg <= 29; ++reg)
+    out << "  cmn x" << reg << ",#" << reg << "\n  b.ne .Lfailed\n";
+  for (unsigned reg = 8; reg <= 15; ++reg)
+    out << "  fmov x9,d" << reg << "\n  cmn x9,#" << reg << "\n  b.ne .Lfailed\n";
+  out << "  str x0,[x1,#24]!\n  mov x2,#" << record_size << R"(
+  mov x0,#1
+  mov x8,#64
+  svc #0
+  cmp x0,x2
+  b.ne .Lfailed
+  ret
+.Lfailed:
+  mov x0,#1
+.Lexit:
+  mov x8,#93
+  svc #0
+)";
+}
+
+}  // namespace
+
+string Guest(std::span<const Trial> trials, const std::filesystem::path& object) {
+  for (const auto* path : {"guest.S", "guest.o", "guest", "guest.records"}) {
+    if (std::filesystem::exists(path))
+      cli_fixture::Require(!std::filesystem::equivalent(path, object),
+                           string("guest output aliases input object: ") + path);
+  }
+  std::ofstream out("guest.S");
+  EmitStart(out);
+  for (std::size_t i = 0; i < trials.size(); ++i) EmitTrial(out, trials[i], i);
+  EmitRecord(out);
+  out.close();
+  cli_fixture::Require(out.good(), "could not write guest.S");
+
+  cli_fixture::RunTo({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
+                      "-c", "guest.S", "-o", "guest.o"});
+  // Keep the tested text at the same addresses as in the standalone image.
+  cli_fixture::RunTo({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", "_start",
+                      "-o", "guest", object.string(), "guest.o"});
+  cli_fixture::RunTo({"qemu-aarch64", "guest"}, "guest.records");
+  auto records = cli_fixture::Read("guest.records");
+  cli_fixture::Require(records.size() == trials.size() * record_size, "guest record size mismatch");
+  return records;
+}
+}  // namespace quality

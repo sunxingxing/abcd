@@ -635,6 +635,15 @@ if(ABCD_BUILD_TOOLS)
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     set_tests_properties(native_tail_arguments_test native_frontend_dispatch_test native_system_registers_test
       PROPERTIES SKIP_RETURN_CODE 77)
+    add_executable(native_quality_test
+      tests/native/quality/quality_test.cc tests/native/quality/examples.cc
+      tests/native/quality/assess.cc tests/native/quality/guest.cc tests/native/quality/host.cc)
+    target_link_libraries(native_quality_test PRIVATE abcd_native cli_test_fixture abcd_json)
+    add_test(NAME native_quality_test COMMAND native_quality_test
+      "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc"
+      "${CMAKE_CURRENT_BINARY_DIR}/native-quality-$<CONFIG>.json")
+    set_tests_properties(native_quality_test PROPERTIES SKIP_RETURN_CODE 77)
   endif()
   include(cmake/ReleasePgo.cmake)
   # Packaged binaries report the revision of the configured source checkout.

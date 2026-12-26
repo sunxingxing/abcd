@@ -1,0 +1,139 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "contract.h"
+
+#include <utility>
+
+namespace quality {
+namespace {
+string Preamble(bool cpp) {
+  string source = cpp ? R"(using u32 = unsigned int;
+using i32 = int;
+using u64 = unsigned long long;
+using i64 = long long;
+
+template<unsigned Shift>
+static inline __attribute__((always_inline)) constexpr u64 rotate_left(u64 word) {
+  static_assert(Shift > 0 && Shift < 64);
+  return (word << Shift) | (word >> (64 - Shift));
+}
+)" : R"(typedef unsigned int u32;
+typedef int i32;
+typedef unsigned long long u64;
+typedef long long i64;
+
+static inline __attribute__((always_inline)) u64 rotate_left_11(u64 word) {
+  return (word << 11) | (word >> 53);
+}
+)";
+
+  source += R"(
+struct Packet {
+  u32 code;
+  u32 flags;
+  u64 total;
+};
+
+struct Window {
+  u64 sequence;
+  struct Packet current;
+};
+
+)";
+  // Check the target compiler against the hand-computed ARM64 layout below.
+  const string check = cpp ? "static_assert(" : "_Static_assert(";
+  source += check + R"(sizeof(u32) == 4 && sizeof(i32) == 4 && sizeof(u64) == 8 && sizeof(i64) == 8, "integer widths");
+)";
+  source += check + R"(sizeof(struct Packet) == 16 && __builtin_offsetof(struct Packet, code) == 0 &&
+    __builtin_offsetof(struct Packet, flags) == 4 && __builtin_offsetof(struct Packet, total) == 8, "packet layout");
+)";
+  source += check + R"(sizeof(struct Window) == 24 && __builtin_offsetof(struct Window, sequence) == 0 &&
+    __builtin_offsetof(struct Window, current) == 8, "window layout");
+)";
+  return source;
+}
+}  // namespace
+
+Catalog Examples(bool cpp) {
+  using enum Type;
+  Catalog catalog{Preamble(cpp), {}};
+  // Count explicit local declarations, including the loop counter, but not
+  // parameters. Accesses describe the caller's buffer, excluding stack spills.
+  auto add = [&](string symbol, string category, string signature, string body, std::vector<Type> inputs,
+                 Type result, unsigned locals, std::vector<Access> accesses = {}, bool nested = false) {
+    string source = cpp ? "extern \"C\" " : "";
+    source += "__attribute__((visibility(\"default\"), noinline)) ";
+    source += signature + " {\n" + body + "}";
+    catalog.examples.push_back({std::move(symbol), std::move(category), std::move(source), std::move(inputs),
+                                result, locals, std::move(accesses), nested});
+  };
+
+  add("q00", "scalar", "u64 q00(u64 word, u64 salt)", R"(  const u64 low = word + salt;
+  const u64 high = word >> 17;
+  return low ^ high;
+)", {kU64, kU64}, kU64, 2);
+
+  // Widen before subtraction. Even the largest signed 32-bit difference
+  // multiplied by three fits in the signed 64-bit result.
+  add("q01", "scalar", "i64 q01(i32 left, i32 right)", R"(  const i64 wide = left;
+  return (wide - right) * 3;
+)", {kI32, kI32}, kI64, 1);
+
+  // Keep a value live across a real call and use the result after it returns.
+  add("q02", "call", "u64 q02(u64 word, u64 salt, u64 bias)", R"(  const u64 adjusted = word ^ bias;
+  const u64 mixed = q00(adjusted, salt);
+  return mixed + bias;
+)", {kU64, kU64, kU64}, kU64, 2);
+
+  add("q03", "branch", "u64 q03(u64 word, u32 route, u64 mask)", R"(  const u64 selected = word & mask;
+  if (route == 0) return selected;
+  if (route == 1) return (selected << 3) ^ (word >> 5);
+  return (word - selected) + route;
+)", {kU64, kU32, kU64}, kU64, 1);
+
+  add("q04", "loop", "u64 q04(u64 seed, u32 rounds, u64 step)", R"(  u64 state = seed;
+  for (u32 i = 0; i < (rounds & 31u); ++i) {
+    state = (state ^ (state >> 7)) + step + i;
+  }
+  return state;
+)", {kU64, kU32, kU64}, kU64, 2);
+
+  add("q05", "pointer", "u64 q05(const u64* value)", R"(  return *value;
+)", {kPointer}, kU64, 0, {{0, 64, 0}});
+
+  add("q06", "fields", "u64 q06(const struct Packet* packet)", R"(  const u32 code = packet->code;
+  const u64 total = packet->total;
+  return total + code;
+)", {kPointer}, kU64, 2, {{0, 32, 0}, {0, 64, 8}});
+
+  // Window.current starts at 8. Its flags and total are at 8 + 4 and 8 + 8.
+  add("q07", "nested", "u64 q07(const struct Window* window)", R"(  const u64 sequence = window->sequence;
+  const u32 flags = window->current.flags;
+  const u64 total = window->current.total;
+  return (sequence ^ total) + flags;
+)", {kPointer}, kU64, 3, {{0, 64, 0}, {0, 32, 12}, {0, 64, 16}}, true);
+
+  add("q08", "array", "u32 q08(const u32* words, u32 index)", R"(  return words[index];
+)", {kPointer, kU32}, kU32, 0, {{0, 32, 0, 4}});
+
+  // For index 3 the last read spans [3 * 16 + 8, 64).
+  add("q09", "struct_array", "u64 q09(const struct Packet* packets, u32 index)", R"(  const u32 code = packets[index].code;
+  const u64 total = packets[index].total;
+  return total ^ code;
+)", {kPointer, kU32}, kU64, 2, {{0, 32, 0, 16}, {0, 64, 8, 16}});
+
+  add("q10", "pointer_store", "u64 q10(u64* cell, u64 delta)", R"(  const u64 previous = *cell;
+  const u64 updated = previous + delta + 1;
+  *cell = updated;
+  return previous ^ updated;
+)", {kPointer, kU64}, kU64, 2, {{0, 64, 0}, {0, 64, 0, 0, true}});
+
+  // The helper is deliberately inline, in contrast to the q02 -> q00 call.
+  const string rotate = cpp ? "rotate_left<11>" : "rotate_left_11";
+  add("q11", "scalar", "u64 q11(u64 word, u64 salt)",
+      "  const u64 rotated = " + rotate + "(word);\n  return rotated + salt;\n",
+      {kU64, kU64}, kU64, 1);
+  return catalog;
+}
+}  // namespace quality

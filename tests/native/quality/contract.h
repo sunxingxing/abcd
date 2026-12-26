@@ -69,4 +69,5 @@ std::vector<Execution> Host(std::span<const Trial> trials, std::span<const Trans
 
 // Pure assessment of a single function. Missing proof must remain visible.
 Json Assess(const Example& example, const abcd::artifact::Source& recovered);
+void CheckScoring();
 }  // namespace quality

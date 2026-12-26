@@ -1,0 +1,342 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "contract.h"
+#include "cli_fixture.h"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cctype>
+#include <map>
+#include <set>
+#include <string_view>
+#include <tuple>
+#include <utility>
+
+namespace quality {
+namespace {
+using abcd::artifact::AddressIndex;
+using abcd::artifact::Source;
+using std::string_view;
+
+struct Score {
+  std::size_t matched = 0, total = 0;
+  void Observe(bool match) {
+    matched += match;
+    ++total;
+  }
+  Json Report() const { return {{"matched", matched}, {"total", total}}; }
+};
+
+unsigned Bits(Type type) {
+  return type == Type::kI32 || type == Type::kU32 ? 32 : 64;
+}
+
+string_view ExpectedType(Type type) {
+  constexpr string_view types[]{"u32", "u64", "i32", "i64", "pointer"};
+  return types[static_cast<unsigned>(type)];
+}
+
+struct Signature {
+  string_view kind = "state";
+  std::array<unsigned, 32> parameters{};
+  unsigned result = 0, result_bits = 0;
+  abcd::artifact::AddressInputs addresses{};
+
+  void Input(unsigned slot, unsigned bits) {
+    if (slot < parameters.size()) parameters[slot] = std::max(parameters[slot], bits);
+  }
+};
+
+// Mirror the helper boundary, including shared physical operands. Reference
+// outputs and the state adapter are not additional incoming ABI arguments.
+Signature Interface(const Source& source) {
+  Signature signature;
+  signature.addresses = source.addresses;
+  signature.addresses.Include(source.forwarded_addresses, UINT32_MAX);
+  if (source.load_result || source.store_bits) {
+    const auto& memory = source.memory_parameters;
+    signature.kind = source.store_bits ? "writer" : "reader";
+    signature.Input(memory.base, 64);
+    if (memory.index_width) signature.Input(memory.index, memory.index_width);
+    if (source.store_input) signature.Input(*source.store_input, source.store_bits);
+    for (unsigned mask = memory.scalar_inputs; mask; mask &= mask - 1) {
+      const unsigned slot = std::countr_zero(mask);
+      signature.Input(slot, (memory.wide_inputs & (1u << slot)) ? 64 : 32);
+    }
+    if (source.load_result) {
+      signature.result = *source.load_result;
+      signature.result_bits = source.load_bits;
+    }
+  } else {
+    const auto& scalar = source.extra_outputs ? source.computation : source.scalar;
+    if (scalar.result_bits) {
+      signature.kind = source.extra_outputs ? "computation" : "scalar";
+      signature.result = scalar.result_register;
+      signature.result_bits = scalar.result_bits;
+      for (auto mask = scalar.inputs; mask; mask &= mask - 1) {
+        const unsigned slot = std::countr_zero(mask);
+        signature.Input(slot, scalar.ParameterBits(slot));
+      }
+    }
+  }
+  return signature;
+}
+
+void AssessSignature(Json& report, const Example& example, const Source& source,
+                     const Signature& signature) {
+  const auto& addresses = signature.addresses;
+  Score slots, widths, address_uses;
+  Json inputs = Json::array();
+  bool exact = signature.kind != "state";
+  for (std::size_t slot = 0; slot < signature.parameters.size(); ++slot) {
+    const auto bit = std::uint32_t{1} << slot;
+    const bool expected = slot < example.inputs.size();
+    const unsigned parameter = signature.parameters[slot];
+    const bool address = (addresses.Registers() & bit) != 0;
+    if (!expected && !parameter && !address) continue;
+    // A narrowed helper still consumes a W slot. Report the narrowing
+    // separately so that it never implies recovery of the source type.
+    const unsigned width = parameter ? std::max(32u, parameter) : 0;
+    const unsigned wanted = expected ? Bits(example.inputs[slot]) : 0;
+    const bool pointer = expected && example.inputs[slot] == Type::kPointer;
+    if (expected) {
+      slots.Observe(parameter != 0);
+      widths.Observe(width == wanted);
+      if (pointer) address_uses.Observe(address);
+    }
+    exact &= expected && width == wanted && pointer == address;
+    inputs.push_back({{"slot", slot}, {"expected_bits", wanted}, {"abi_bits", width},
+                      {"expected_type", expected ? ExpectedType(example.inputs[slot]) : "absent"},
+                      {"parameter_bits", parameter}, {"expected_address", pointer},
+                      {"direct_address", bool(source.addresses.Registers() & bit)},
+                      {"forwarded_address", bool(source.forwarded_addresses.Registers() & bit)},
+                      {"read", bool(addresses.reads & bit)}, {"write", bool(addresses.writes & bit)},
+                      {"indexed", bool(addresses.indexed & bit)}});
+  }
+  const bool result = signature.result_bits == Bits(example.result) && signature.result == 0;
+  exact &= result && example.inputs.size() <= signature.parameters.size();
+  auto& metrics = report["metrics"];
+  metrics["abi_signature"] = Score{exact, 1}.Report();
+  metrics["input_slots"] = slots.Report();
+  metrics["input_widths"] = widths.Report();
+  metrics["result_width"] = Score{result, 1}.Report();
+  metrics["address_inputs"] = address_uses.Report();
+  report["interface"] = signature.kind;
+  report["inputs"] = std::move(inputs);
+  report["extra_outputs"] = source.extra_outputs;
+  report["result"] = {{"expected_bits", Bits(example.result)}, {"bits", signature.result_bits},
+                      {"expected_type", ExpectedType(example.result)},
+                      {"slot", signature.result_bits ? Json(signature.result) : Json(nullptr)}};
+  report["signedness"] = nullptr;
+  report["pointer_type"] = nullptr;
+}
+
+// A field aggregates static sites, whereas an indexed observation describes
+// one physical instruction and carries no load/store direction.
+using Coordinate = std::tuple<unsigned, std::int64_t, std::uint64_t>;
+using Range = std::pair<Coordinate, unsigned>;
+struct Counts {
+  std::size_t reads = 0, writes = 0;
+};
+bool ValidIndex(const AddressIndex& index) {
+  // All source subscripts are zero-extended 32-bit values. Using the
+  // unspecified high half or a signed extension changes the address.
+  return index.input == 1 && index.width == 32 && !index.sign &&
+         index.coefficient && !index.Subtract();
+}
+
+bool Consume(std::size_t& remaining, Score& score) {
+  const bool match = remaining != 0;
+  if (match) --remaining;
+  score.Observe(match);
+  return match;
+}
+
+void AssessAccesses(Json& report, const Example& example, const Source& source,
+                    const abcd::artifact::AddressInputs& addresses) {
+  std::map<Range, Counts> fields;
+  std::set<Coordinate> offsets;
+  for (const auto& field : source.address_fields) {
+    if (field.index.width && !ValidIndex(field.index)) continue;
+    const Coordinate key{field.base, field.displacement, field.index.width ? field.index.Stride() : 0};
+    offsets.insert(key);
+    auto& sites = fields[{key, field.bits}];
+    sites.reads += field.loads;
+    sites.writes += field.stores;
+  }
+  std::map<Range, std::size_t> indexed, indices;
+  std::map<std::pair<unsigned, std::uint64_t>, std::size_t> strides;
+  for (const auto& access : source.indexed_accesses) {
+    if (!ValidIndex(access.index)) continue;
+    ++indices[{{access.base, access.displacement, 0}, access.element_bits}];
+    ++strides[{access.base, access.index.Stride()}];
+    ++indexed[{{access.base, access.displacement, access.index.Stride()}, access.element_bits}];
+  }
+  std::map<std::pair<unsigned, unsigned>, std::set<std::int64_t>> members;
+  for (const auto& access : example.accesses)
+    if (access.stride) members[{access.base, access.stride}].insert(access.displacement);
+
+  Score directions, field_offsets, field_accesses, array_indices, array_strides, array_accesses;
+  std::set<Coordinate> seen;
+  std::set<std::pair<unsigned, bool>> roles;
+  auto details = Json::array();
+  for (const auto& access : example.accesses) {
+    const auto mask = access.write ? addresses.writes : addresses.reads;
+    const bool direction = access.base < 32 && ((mask >> access.base) & 1u);
+    // Address masks prove a role per slot, not the number of accesses.
+    if (roles.emplace(access.base, access.write).second) directions.Observe(direction);
+    const Coordinate key{access.base, access.displacement, access.stride};
+    const Range range{key, access.bits};
+    Json row{{"base", access.base}, {"bits", access.bits}, {"offset", access.displacement},
+             {"stride", access.stride}, {"write", access.write}, {"address_use", direction}};
+    if (access.stride) {
+      row["index_match"] = Consume(indices[{{access.base, access.displacement, 0}, access.bits}],
+                                   array_indices);
+      row["stride_match"] = Consume(strides[{access.base, access.stride}], array_strides);
+      row["indexed_match"] = Consume(indexed[range], array_accesses);
+    }
+    const bool field = example.category == "fields" || example.category == "nested" ||
+        (access.stride && (example.nested || access.displacement != 0 ||
+                           members.at({access.base, access.stride}).size() > 1));
+    if (field) {
+      if (seen.insert(key).second) field_offsets.Observe(offsets.contains(key));
+      auto& sites = fields[range];
+      auto& count = access.write ? sites.writes : sites.reads;
+      const bool match = Consume(count, field_accesses);
+      row["offset_match"] = offsets.contains(key);
+      row["field_match"] = match;
+    }
+    details.push_back(std::move(row));
+  }
+  auto& metrics = report["metrics"];
+  metrics["address_directions"] = directions.Report();
+  metrics["field_offsets"] = field_offsets.Report();
+  metrics["field_accesses"] = field_accesses.Report();
+  metrics["array_indices"] = array_indices.Report();
+  metrics["array_strides"] = array_strides.Report();
+  metrics["indexed_accesses"] = array_accesses.Report();
+  report["accesses"] = std::move(details);
+}
+
+// The backend emits one function body, followed by an adapter only for
+// projected interfaces. Count declarations inside braces, never parameters.
+struct LexicalCounts {
+  std::size_t jumps = 0, registers = 0, declarations = 0;
+  Json Report() const {
+    return {{"goto", jumps}, {"state_registers", registers}, {"local_declarations", declarations}};
+  }
+};
+
+bool Identifier(char c) {
+  return c == '_' || std::isalnum(static_cast<unsigned char>(c));
+}
+
+string_view NextToken(string_view& text) {
+  while (!text.empty()) {
+    if (std::isspace(static_cast<unsigned char>(text.front()))) {
+      text.remove_prefix(1);
+    } else if (text.starts_with("//")) {
+      text.remove_prefix(std::min(text.size(), text.find('\n')));
+    } else if (text.starts_with("/*")) {
+      const auto end = text.find("*/", 2);
+      text.remove_prefix(end == text.npos ? text.size() : end + 2);
+    } else if (text.front() == '"' || text.front() == '\'') {
+      const char quote = text.front();
+      text.remove_prefix(1);
+      while (!text.empty()) {
+        const char c = text.front();
+        text.remove_prefix(1);
+        if (c == quote) break;
+        if (c == '\\' && !text.empty()) text.remove_prefix(1);
+      }
+      return "literal";
+    } else {
+      std::size_t length = 1;
+      if (Identifier(text.front()))
+        while (length < text.size() && Identifier(text[length])) ++length;
+      const auto token = text.substr(0, length);
+      text.remove_prefix(length);
+      return token;
+    }
+  }
+  return {};
+}
+
+Json Lexical(string_view text, bool helper) {
+  LexicalCounts body, wrapper;
+  bool adapter = false;
+  unsigned depth = 0;
+  string_view older, previous;
+  while (!text.empty()) {
+    const auto token = NextToken(text);
+    if (token == "{") {
+      ++depth;
+    } else if (token == "}") {
+      if (depth && --depth == 0) adapter = helper;
+    } else if (depth) {
+      auto& counts = adapter ? wrapper : body;
+      counts.jumps += token == "goto";
+      if (older == "s" && previous == "." && token.starts_with('x') && token.size() > 1 &&
+          token.find_first_not_of("0123456789", 1) == token.npos)
+        ++counts.registers;
+      const bool type = older == "u32" || older == "u64" || older == "auto" || older == "bool" ||
+                        older == "int32_t" || older == "int64_t" || older == "uint32_t" ||
+                        older == "uint64_t" || older == "uint8_t" || older == "uint16_t";
+      if (type && !previous.empty() && Identifier(previous.front()) &&
+          (token == "=" || token == ";"))
+        ++counts.declarations;
+    }
+    older = previous;
+    previous = token;
+  }
+  return {{"body", body.Report()}, {"wrapper", wrapper.Report()}};
+}
+}  // namespace
+
+Json Assess(const Example& example, const abcd::artifact::Source& recovered) {
+  Json report;
+  const auto signature = Interface(recovered);
+  AssessSignature(report, example, recovered, signature);
+  AssessAccesses(report, example, recovered, signature.addresses);
+  report["source_locals"] = example.source_locals;
+  report["nested_expected"] = example.nested;
+  report["nested_type"] = nullptr;
+  report["source_local_identity"] = nullptr;
+  report["lexical"] = Lexical(recovered.text, signature.kind != "state");
+  return report;
+}
+
+void CheckScoring() {
+  using cli_fixture::Require;
+  const Example input{"probe", "struct_array", "", {Type::kPointer, Type::kU32},
+                      Type::kU64, 0, {{0, 64, 8, 16}}};
+  Source result{};
+  result.text = "u64 body() { /* goto s.x0 */ const auto v = s.x1; return v; }"
+                "void wrapper() { s.x0 = body(); }";
+  result.addresses = {1, 0, 1};
+  result.load_result = 0;
+  result.load_bits = 64;
+  result.memory_parameters = {0, 1, 32};
+  const AddressIndex index{1, 32, false, 16};
+  result.indexed_accesses.push_back({4, 8, 0, 64, index});
+  result.address_fields.push_back({0, 64, 8, 1, 0, index});
+  auto matched = [&](string_view name) {
+    return Assess(input, result).at("metrics").at(name).at("matched") == 1;
+  };
+  const auto counts = Assess(input, result).at("lexical");
+  Require(matched("abi_signature") && matched("field_accesses") && matched("indexed_accesses") &&
+          counts.at("body").at("goto") == 0 && counts.at("body").at("state_registers") == 1 &&
+          counts.at("wrapper").at("state_registers") == 1, "incorrect quality scoring");
+  result.memory_parameters.index_width = 64;
+  result.address_fields.front().bits = 32;
+  auto& term = result.indexed_accesses.front().index;
+  term.sign = true;
+  Require(!matched("abi_signature") && !matched("field_accesses") && !matched("indexed_accesses"),
+          "incorrect type or field credited");
+  term.sign = false;
+  term.coefficient = 0ull - 16;
+  Require(!matched("indexed_accesses"), "negative stride credited");
+}
+}  // namespace quality

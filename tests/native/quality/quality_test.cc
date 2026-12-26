@@ -1,0 +1,313 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "contract.h"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+
+#include "cli_fixture.h"
+
+namespace quality {
+namespace {
+namespace fs = std::filesystem;
+namespace artifact = abcd::artifact;
+using cli_fixture::Read;
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
+
+string Version(const string& tool) {
+  const auto version = RunChecked({tool, "--version"});
+  return version.substr(0, version.find_first_of("\r\n"));
+}
+
+void Write(const fs::path& path, const string& contents) {
+  std::ofstream stream;
+  stream.exceptions(std::ios::badbit | std::ios::failbit);
+  stream.open(path, std::ios::binary);
+  stream << contents;
+  stream.close();
+}
+
+struct Toolchain {
+  string host;
+  fs::path include_dir, state;
+};
+
+struct Unit {
+  string code;
+  std::uint64_t address;
+  unsigned index;
+  artifact::Result result;
+};
+
+using Units = std::map<string, Unit>;
+
+Units Analyze(const string& image, bool recover) {
+  const artifact::Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
+  const auto* frontend = artifact::SelectFrontend(bytes);
+  Require(frontend && frontend->Format() == "elf", "expected ELF frontend");
+  Units units;
+  const auto status = frontend->Visit(bytes, [&](const artifact::Backend& backend) {
+    Require(backend.Describe().machine == "arm64", "expected ARM64 target");
+    unsigned index = 0;
+    for (const auto& function : backend.Functions()) {
+      auto result = recover ? backend.Recover(index) : artifact::Result{artifact::Failure{}};
+      const auto address = std::get<artifact::VirtualAddress>(function.start).value;
+      const auto code = function.code;
+      Unit unit{string(code.begin(), code.end()), address, index++, std::move(result)};
+      Require(units.emplace(string(function.name), std::move(unit)).second, "duplicate symbol");
+    }
+    return 0;
+  });
+  if (auto* failure = std::get_if<artifact::Failure>(&status))
+    throw std::runtime_error("image rejected: " + string(failure->reason));
+  Require(!units.empty() && std::get<int>(status) == 0, "no function ranges");
+  return units;
+}
+
+std::vector<string> Compile(const Catalog& catalog, bool cpp, const string& level) {
+  string source = catalog.preamble + "\n";
+  std::set<string> names;
+  for (const auto& example : catalog.examples) {
+    Require(names.insert(example.symbol).second && example.symbol.size() == 3 &&
+            example.symbol[0] == 'q' && example.symbol.find_first_not_of("0123456789", 1) == string::npos,
+            "invalid anonymous symbol");
+    Require(example.inputs.size() <= 3 && !example.inputs.empty(), "unsupported ABI arity");
+    source += example.source + "\n";
+  }
+  Require(names.contains("q00"), "missing entry function");
+  const string path = cpp ? "input.cc" : "input.c";
+  Write(path, source);
+  std::vector<string> flags{"ccache", cpp ? "clang++" : "clang", "--target=aarch64-linux-gnu",
+                            "-march=armv8-a", cpp ? "-std=c++20" : "-std=c17", "-ffreestanding",
+                            "-fno-builtin", "-fno-ident", "-fno-stack-protector", "-g0", level};
+  if (cpp) flags.insert(flags.end(), {"-fno-exceptions", "-fno-rtti"});
+  flags.insert(flags.end(), {"-c", path, "-o", "input.o"});
+  RunChecked(flags);
+  RunChecked({"aarch64-linux-gnu-objcopy", "--strip-debug", "--remove-section=.comment",
+              "--remove-section=.llvm_addrsig", "input.o", "unit.o"});
+  RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", "q00", "-o", "sample", "unit.o"});
+  const auto sections = RunChecked({"aarch64-linux-gnu-readelf", "-SW", "sample"});
+  Require(sections.find(".debug") == string::npos && sections.find(".zdebug") == string::npos &&
+          Read("sample").find(path) == string::npos, "source provenance leaked into sample");
+  return flags;
+}
+
+std::vector<Trial> Inputs(const Catalog& catalog, const Units& units) {
+  std::vector<Trial> trials;
+  constexpr std::uint64_t words[]{0, 1, 0x80000000u, 0xffffffffffffffffull, 0x0123456789abcdefull,
+                                  0xfffffffeffffffffull, 0x100000000ull, 0x8000000000000000ull};
+  for (const auto& example : catalog.examples) {
+    if (!units.contains(example.symbol)) continue;
+    for (unsigned i = 0; i < std::size(words); ++i) {
+      Trial trial;
+      trial.symbol = example.symbol;
+      trial.pointer = example.inputs.front() == Type::kPointer;
+      const bool array = std::ranges::any_of(example.accesses, &Access::stride);
+      const std::uint64_t second = array ? i % 4 : words[(i + 3) % std::size(words)];
+      trial.arguments = {trial.pointer ? 0 : words[i], second, words[std::size(words) - 1 - i]};
+      for (unsigned j = 0; j < trial.memory.size(); ++j)
+        trial.memory[j] = static_cast<std::uint8_t>(29 * j + 37 * i + (j >> 2));
+      trials.push_back(std::move(trial));
+    }
+  }
+  return trials;
+}
+
+void Count(Json& metrics, const string& key, std::size_t matched, std::size_t total) {
+  Require(matched <= total, "invalid metric " + key);
+  metrics[key] = {{"matched", matched}, {"total", total}};
+}
+
+void Aggregate(Json& group, const Json& row) {
+  auto& count = group["rows"];
+  count = count.is_null() ? 1u : count.get<unsigned>() + 1;
+  for (const auto& [name, value] : row.at("metrics").items()) {
+    const auto matched = value.at("matched").get<std::size_t>();
+    const auto total = value.at("total").get<std::size_t>();
+    Require(matched <= total, "invalid ratio " + name);
+    auto& sum = group["metrics"][name];
+    if (sum.is_null()) sum = {{"matched", 0}, {"total", 0}};
+    sum["matched"] = sum.at("matched").get<std::size_t>() + matched;
+    sum["total"] = sum.at("total").get<std::size_t>() + total;
+  }
+  const auto status = row.at("status").get<string>();
+  auto& n = group["statuses"][status];
+  n = n.is_null() ? 1u : n.get<unsigned>() + 1;
+  auto add = [](Json& sum, const Json& increment) {
+    sum = (sum.is_null() ? 0 : sum.get<std::size_t>()) + increment.get<std::size_t>();
+  };
+  add(group["source_locals"], row.at("source_locals"));
+  if (row.contains("assessment"))
+    for (const auto& [part, counts] : row.at("assessment").at("lexical").items())
+      for (const auto& [key, value] : counts.items())
+        add(group["lexical"][part][key], value);
+}
+
+bool EqualRecord(std::string_view actual, std::string_view expected, Type result) {
+  // Upper bits of X0 are outside the return contract for 32-bit functions.
+  const unsigned width = result == Type::kU32 || result == Type::kI32 ? 4 : 8;
+  return actual.substr(0, width) == expected.substr(0, width) && actual.substr(8) == expected.substr(8);
+}
+
+void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const string& level, Json& report) {
+  cli_fixture::Workspace local;
+  const string language = cpp ? "c++20" : "c17";
+  const auto flags = Compile(catalog, cpp, level);
+  report["compile"][language][level] = flags;
+  const auto units = Analyze(Read("sample"), true);
+  report["inline_helpers"].push_back({{"language", language}, {"optimization", level},
+      {"helper", cpp ? "rotate_left<11>" : "rotate_left_11"},
+      {"standalone_symbol", std::ranges::any_of(units, [](const auto& unit) {
+         return unit.first.find("rotate_left") != string::npos;
+       })}});
+  const auto trials = Inputs(catalog, units);
+  const auto expected = Guest(trials, "unit.o");
+  Require(expected.size() == trials.size() * record_size, "incomplete guest output");
+  const auto guest = Analyze(Read("guest"), false);
+
+  std::vector<Translation> translations;
+  for (const auto& [symbol, unit] : units) {
+    const auto it = guest.find(symbol);
+    Require(it != guest.end() && it->second.address == unit.address && it->second.code == unit.code,
+            "different guest function " + symbol);
+    if (const auto* source = std::get_if<artifact::Source>(&unit.result))
+      translations.push_back({symbol, unit.index, source->text});
+  }
+  std::ranges::sort(translations, {}, &Translation::index);
+  auto runs = Host(trials, translations, tools.host, tools.include_dir, tools.state);
+  Require(runs.size() == translations.size(), "incomplete recompilation result");
+  std::map<string, Execution> executed;
+  for (std::size_t i = 0; i < runs.size(); ++i)
+    executed.emplace(translations[i].symbol, std::move(runs[i]));
+  for (const auto& example : catalog.examples) {
+    const auto& symbol = example.symbol;
+    Json row{{"language", language}, {"optimization", level}, {"symbol", symbol},
+             {"category", example.category}, {"source", example.source}, {"source_locals", example.source_locals}};
+    const auto unit = units.find(symbol);
+    const bool present = unit != units.end();
+    if (present) {
+      row["address"] = unit->second.address;
+      row["code_bytes"] = unit->second.code.size();
+    }
+    const bool recovered = executed.contains(symbol);
+    auto& metrics = row["metrics"];
+    Count(metrics, "symbol_present", present, 1);
+    Count(metrics, "recovered", recovered, present);
+    if (!present) {
+      row["status"] = "no_distinct_symbol";
+      row["reason"] = "No standalone body. Cannot distinguish merge, inlining or elimination.";
+    } else if (!recovered) {
+      const auto& failure = std::get<artifact::Failure>(unit->second.result);
+      row["status"] = "refused";
+      row["reason"] = failure.reason;
+      row["offset"] = failure.offset;
+    } else {
+      const auto& source = std::get<artifact::Source>(unit->second.result);
+      auto assessment = Assess(example, source);
+      metrics.update(assessment.at("metrics"));
+      assessment.erase("metrics");
+      row["assessment"] = std::move(assessment);
+      row["recovered_source"] = source.text;
+      row["instructions"] = source.instructions;
+      const auto& run = executed.at(symbol);
+      Count(metrics, "recompiled", run.compiled, 1);
+      Count(metrics, "executed", run.ran, run.compiled);
+      if (!run.ran) {
+        row["status"] = run.compiled ? "execution_failed" : "compilation_failed";
+        row["reason"] = run.error;
+      } else {
+        std::size_t total = 0, correct = 0;
+        for (std::size_t i = 0; i < trials.size(); ++i) {
+          if (trials[i].symbol != symbol) continue;
+          const auto reference = std::string_view(expected).substr(i * record_size, record_size);
+          const auto actual = std::string_view(run.records).substr(total * record_size, record_size);
+          if (EqualRecord(actual, reference, example.result)) ++correct;
+          else row["mismatches"].push_back({{"trial", total},
+                     {"memory", actual.substr(8) != reference.substr(8)},
+                     {"return", !EqualRecord(actual.substr(0, 8), reference.substr(0, 8), example.result)}});
+          ++total;
+        }
+        Require(total && run.records.size() == total * record_size, "incomplete host records for " + symbol);
+        Count(metrics, "matching_trials", correct, total);
+        Count(metrics, "behavior", correct == total, 1);
+        row["status"] = correct == total ? "matched" : "mismatch";
+      }
+    }
+    Count(metrics, "end_to_end", row.at("status") == "matched", present);
+    Aggregate(report["overall"], row);
+    Aggregate(report["groups"][language][level], row);
+    Aggregate(report["categories"][example.category], row);
+    report["functions"].push_back(std::move(row));
+  }
+  std::cout << language << " " << level << " " << report["groups"][language][level]["statuses"].dump()
+            << std::endl;
+}
+
+int Main(int argc, char** argv) {
+  Require(argc == 5, "usage: native_quality_test host_cxx include_dir memory_state.inc report.json");
+  CheckScoring();
+  if constexpr (std::endian::native != std::endian::little) return 77;
+  Json report;
+  for (const auto* tool : {"ccache", "clang", "clang++", "aarch64-linux-gnu-ld",
+                           "aarch64-linux-gnu-objcopy", "aarch64-linux-gnu-readelf", "qemu-aarch64"}) {
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  }
+  const Toolchain tools{fs::absolute(argv[1]).string(), fs::absolute(argv[2]), fs::absolute(argv[3])};
+  const auto output = fs::absolute(argv[4]);
+  cli_fixture::Workspace workspace;
+  for (const auto* tool : {"ccache", "clang", "clang++", "aarch64-linux-gnu-ld",
+                           "aarch64-linux-gnu-objcopy", "aarch64-linux-gnu-readelf", "qemu-aarch64"})
+    report["tools"][tool] = Version(tool);
+  for (const auto* compiler : {"clang", "clang++"}) {
+    const auto version = report["tools"][compiler].get<string>();
+    if (version.find("clang version 21.1.8 ") == string::npos && !version.ends_with("clang version 21.1.8")) {
+      std::cerr << "baseline requires Clang 21.1.8, found " << version << '\n';
+      return 77;
+    }
+  }
+  report["tools"]["host"] = Version(tools.host);
+  report["schema"] = 1;
+  report["abi"] = "AAPCS64";
+  report["unassessable"] = {
+    {"source_local_identity", "No value-to-declaration mapping after optimization. Counts only."},
+    {"signedness", "Storage width does not identify the source type."},
+    {"pointer_type", "Address uses do not prove a source pointer declaration."},
+    {"nested_type", "Offset ranges alone cannot distinguish flat and nested layouts."}};
+  report["trial_contract"] = "Eight deterministic inputs. Compare returned bits and all 64 external bytes.";
+  for (bool cpp : {false, true}) {
+    const auto catalog = Examples(cpp);
+    report["preamble"][cpp ? "c++20" : "c17"] = catalog.preamble;
+    for (const auto* opt : {"-O0", "-O1", "-O2", "-O3", "-Os"})
+      RunLevel(tools, catalog, cpp, opt, report);
+  }
+  Write(output, report.dump(2) + "\n");
+  const auto& total = report.at("overall");
+  std::cout << total.dump() << '\n';
+  Require(total.at("rows") == 120 && total.at("statuses").value("matched", 0) == 120 &&
+          total.at("metrics").at("matching_trials").at("matched") == 960,
+          "incomplete corpus or behavior differs, inspect the quality report");
+  return 0;
+}
+}  // namespace
+}  // namespace quality
+
+int main(int argc, char** argv) try {
+  return quality::Main(argc, argv);
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

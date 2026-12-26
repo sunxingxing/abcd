@@ -43,10 +43,15 @@ struct RegisterState {
   void physical_speculative_store_bypass_barrier() {}
   u64 x0 = 0xabcd1234cafe8123ull, x1 = 0x0123456789abcdefull, x2 = 0, x3 = 16,
       x4 = 16, x5 = 0, x6 = 0, x7 = 0, x8 = 0, x9 = 0, x10 = 0,
-      x19 = 19, x20 = 20, x29 = 29, x30 = 30,
+      x11 = 0, x12 = 0, x13 = 0, x14 = 0, x15 = 0, x16 = 0, x17 = 0, x18 = 0,
+      x19 = 19, x20 = 20, x21 = 21, x22 = 22, x23 = 23, x24 = 24, x25 = 25,
+      x26 = 26, x27 = 27, x28 = 28, x29 = 29, x30 = 30,
       sp = 128;
   std::array<std::array<u64, 2>, 32> vectors{};
-  std::array<unsigned char, 128> memory{};
+#ifndef ABCD_TEST_MEMORY_BYTES
+#define ABCD_TEST_MEMORY_BYTES 128
+#endif
+  std::array<unsigned char, ABCD_TEST_MEMORY_BYTES> memory{};
   bool n = false, z = false, c = false, v = false;
   bool last_tag_check = false;
   bool last_stack = false;
