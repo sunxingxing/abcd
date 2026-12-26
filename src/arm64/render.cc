@@ -1455,8 +1455,16 @@ string ConditionalCompare(const Operation& o, const string& compare) {
          "\n  } else {\n    set_nzcv(s, " + to_string(o.fallback_flags) +
          "u);\n  }";
 }
+// Preserve the original grouping on the right. Make mixed bitwise
+// operations explicit even when C++ precedence would allow omission.
+bool GroupOperand(Op child, Op parent, bool right) {
+  auto additive = [](Op op) { return op == Op::kAdd || op == Op::kSub; };
+  if (child == parent || (additive(child) && additive(parent))) return right;
+  return child != Op::kMultiplyAdd || !additive(parent);
+}
+
 string Assignment(const Operation& o, const native::StructuredFunction& function,
-                  std::size_t index, std::uint32_t pending = 0) {
+                  std::size_t index, std::uint32_t pending = 0, string* folded = nullptr) {
   const auto& bindings = function.layout.scalars.bindings;
   const auto& scalar = function.layout.scalars.BodyInterface();
   const auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
@@ -1488,7 +1496,14 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
       value = definition ? "value" + to_string(definition)
                          : ScalarStorage(&function.layout.scalars, id, pending);
     } else if (definition) {
-      value = LocalRead(function, definition, bits);
+      if (folded && !folded->empty() && definition == index) {
+        value.swap(*folded);
+        if (GroupOperand(function.graph[index - 1].operation->op, o.op,
+                         binding.right == definition))
+          value = "(" + value + ")";
+      } else {
+        value = LocalRead(function, definition, bits);
+      }
     } else if (scalar.result_bits && o.op != Op::kConstant) {
       value = ScalarRead(function.layout.scalars, id, bits, pending);
     } else {
@@ -1534,6 +1549,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                                : string{};
   auto value = Expression(o, left, right, accumulator);
   if (value.empty()) return {};
+  if (binding.inline_next) return value;
   if (o.LogicalStackWrite())
     return "s.sp = " + (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if (o.dst == kRegisters.zero && (o.op == Op::kAddCarry || o.op == Op::kSubCarry))
@@ -1677,6 +1693,7 @@ native::Result Render(const native::StructuredFunction& function) {
                                plan.ranges.front().first != 0))
     pending = 0;
   string publications;
+  string folded;
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
   if (plan.scalars.result_storage_bits && !(pending & (std::uint32_t{1} << scalar.result_register))) {
@@ -2363,12 +2380,18 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.dst == kRegisters.zero && !o.flags) continue;
-    auto statement = Assignment(o, function, i, pending);
+    auto statement = Assignment(o, function, i, pending, &folded);
+    if (!folded.empty())
+      return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};
     if (pending && (plan.scalars.bindings.empty() || !plan.scalars.bindings[i].destination))
       pending &= ~(std::uint32_t{1} << o.dst);
     if (statement.empty())
       return Failure{point.Word(i) * 4, "missing_effect",
                      artifact::Stage::kRender};
+    if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].inline_next) {
+      folded = std::move(statement);
+      continue;
+    }
     emit("  " + statement + "\n");
     if (plan.scalars.extra_outputs && !plan.scalars.bindings.empty() &&
         plan.scalars.bindings[i].publish) {

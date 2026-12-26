@@ -73,6 +73,8 @@ struct ScalarBinding {
   bool publish : 1 = false;
   // The sole definition dominates every use in the final lexical layout.
   bool initialize : 1 = false;
+  // A private definition consumed once by the following binary expression.
+  bool inline_next : 1 = false;
   // A call's instruction width does not describe its ABI result.
   std::uint8_t call_result_bits = 0;
   unsigned DefinitionBits(unsigned operation_bits) const {
