@@ -4227,7 +4227,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 ## 保存函数值与显式接收者
 
 - **共因**　[调用规划](../../../src/source/call_plan.cc)无法用成员调用同时表达一次属性读取、函数值再次使用和独立接收者。旧版只有近似模块导入才考虑显式调用。类成员缺失还会导致外围绑定校验先拒绝发布。[记录构造](../../../src/source/record_tree.cc)在打印前保留成员拒绝信息，接收者身份失败也保留属性和调用位置。
-- **范围**　[合成 ABC](../../../tests/unit/source/record_function_test.cc)覆盖调用后返回原函数、用另一个接收者调用和普通函数。[Node 对照](../../../tests/integration/record_function.mjs)验证 getter 只执行一次、返回值身份、严格模式 this、异常传播和禁止额外读取 call。原有显式宿主继续优先。
+- **范围**　[合成 ABC](../../../tests/unit/source/record_function_test.cc)覆盖调用后返回原函数、用另一个接收者调用和普通函数。[Node 对照](../../../tests/integration/record_function_runtime_test.cc)验证 getter 只执行一次、返回值身份、严格模式 this、异常传播和禁止额外读取 call。原有显式宿主继续优先。
 - **边界**　仅在原生发布失败且有保存值或接收者证据时扩展重试。单纯跨区域仍需独立证明。沿用显式操作数、捕获、作用域和求值验证。依赖 Reflect.apply 未被替换，标记 APPROXIMATE。未验证设备运行。
 - **复用与验证**　[调用计划测试](../../../tests/unit/source/call_plan_test.cc)与[回执测试](../../../tests/unit/source/source_route_test.cc)覆盖类型交接。沿用一次有界重建，调用目标变化影响整个函数族的布局。每次记录尝试增加常数状态，成功的原生路径不重建。macOS arm64 Release 两条定向记录近似导出并通过 Node 语法检查。33 项定向 CTest 通过 30 项，改动前后均失败的三项为 scoped_predicate_references、nested_member_update、conditional_argument_arithmetic，分别待查逻辑输入、求值顺序和树流验证。未跑全量回归或基准。
 
@@ -5993,7 +5993,7 @@ macOS Release 构建通过，9 项定向 CTest 全部通过，包含[自建编�
 ## 调用入口局部寄存器的初始值
 
 - 共享根因。[原始寄存器值域检查](../../../src/analysis/semantic_validation.cc)只有 ABI 参数的入口值域。在直接复现中，控制流合并了新调用的局部寄存器与一条路径写入的模块值，未知域随后传到了真值判断和调用。自建寄存器复制和分支合流也能产生同一入口值缺口。
-- 触发范围。固定版本运行时的普通解释器，以及 AArch64、x64 的汇编调用入口，都会用 `undefined` 初始化新建调用帧的局部窗口。普通入口可直接返回、复制、传参或在分支上与其他值合流。仍须独立检查累加器、词法绑定和异常阶段入口。[语义测试](../../../tests/unit/analysis/semantic_reachability_test.cc)覆盖多种寄存器位置、复制、无入口证明的反例以及原始累加器读取。[记录源码测试](../../../tests/unit/source/record_function_test.cc)核对显式实参及分支合流，[Node 对照](../../../tests/integration/record_function.mjs)执行合流的两条路径。
+- 触发范围。固定版本运行时的普通解释器，以及 AArch64、x64 的汇编调用入口，都会用 `undefined` 初始化新建调用帧的局部窗口。普通入口可直接返回、复制、传参或在分支上与其他值合流。仍须独立检查累加器、词法绑定和异常阶段入口。[语义测试](../../../tests/unit/analysis/semantic_reachability_test.cc)覆盖多种寄存器位置、复制、无入口证明的反例以及原始累加器读取。[记录源码测试](../../../tests/unit/source/record_function_test.cc)核对显式实参及分支合流，[Node 对照](../../../tests/integration/record_function_runtime_test.cc)执行合流的两条路径。
 - 适用条件。由[普通函数输入](../../../src/source/function_input.cc)根据固定运行时及当前调用帧提供局部窗口的初始化证明。[值导入](../../../src/analysis/value_import.cc)只为这个窗口里的方法入口值保留精确的局部寄存器身份。[独立对应检查](../../../src/analysis/value_correspondence.cc)核对寄存器及来源。对非固定运行时和未绑定的分析输入继续保留未知入口值。
 - 证明归属。寄存器值域、值图与[源码操作数](../../../src/source/tree_operands.cc)沿用同一入口证明，不新增图、求解或遍历。合流保持原控制边，生成的 `void 0` 是原位置的值或实参。异常分阶段导入目前仍使用其原有入口证明。若同一初始寄存器经真实异常边到达处理器，须为分阶段入口传递统一证明并加入相应的行为对照。
 - 验证。本地构建及 15 项定向 CTest 通过。14 份已有自建结果与八线程基线逐字节一致，另 8 份独立编译的条件分支、循环和异常变体通过 288 组 Node 行为对照。4 条定向记录完整导出。两条含 Ark 懒加载导入的源码原样通过 SDK O0/O2，另外两条原样通过 Node 模块语法检查，临时将字符串导出别名改成标识符后通过 SDK O0/O2。下一条停在闭包捕获作用域校验。全量语料回归和 RSS 验证仍暂停。
