@@ -73,7 +73,7 @@ setup:
 .ifdef address_case
   sub x21,x21,#32
   add x3,x21,#16
-  mov x9,#-2
+  mov x9,#first_word
   mov x10,#-3
   stp x9,x10,[x3]
 .endif
@@ -106,7 +106,7 @@ enum class Kind {
   Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join, NarrowPhi, WidePhi, EntryZero,
   MutableZero, NarrowWrapper, WideWrapper, NarrowMultiWrapper, WideMultiWrapper, Expression,
   NarrowExpression, Private, ByteProduct, HalfProduct, SignedByte, WordCount, Address, IndexedAddress,
-  CopiedAddress
+  CopiedAddress, SignedAddress
 };
 struct Case {
   Kind kind;
@@ -124,7 +124,8 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
              const string& state) {
   const bool indexed = test.kind == Kind::IndexedAddress;
   const bool copied = test.kind == Kind::CopiedAddress;
-  const bool address = test.kind == Kind::Address || indexed || copied;
+  const bool signed_byte = test.kind == Kind::SignedAddress;
+  const bool address = test.kind == Kind::Address || indexed || copied || signed_byte;
   const auto caller = Function("outer", address ? test.caller :
       "str x30,[sp,#-16]!\nldr x30,[sp],#16\n" + test.caller + "\nb worker");
   const bool multi = test.kind == Kind::NarrowMultiWrapper || test.kind == Kind::WideMultiWrapper;
@@ -134,6 +135,7 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   if (multi) leaf_body += test.leaf_reads_x1 ? "\nadd x1,x0,x1" : "\nadd x1,x0,#1";
   const auto leaf = wrapper ? Function("leaf", leaf_body + "\nret") : string{};
   std::ofstream("guest.S") << ".equ entry_x0, " << test.entry_x0 << '\n'
+                           << ".equ first_word, " << (signed_byte ? 254 : -2) << '\n'
                            << (address ? ".equ address_case, 1\n" : "")
                            << (copied ? ".equ copied_address, 1\n" : "") << start
                            << (reverse ? leaf + worker + caller : caller + worker + leaf);
@@ -182,11 +184,21 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     Require(outer.at("forwarded_address_inputs") == forwarded && !outer.contains("address_inputs"),
             outer.dump());
     const auto body = Read(fs::path("out") / target.at("source").get<string>());
-    Require(body.find("const u64 address3 = s.x3;") != string::npos &&
-                body.find("address3") != body.rfind("address3"), body);
     Require(source.find("address3") == string::npos, source);
     if (copied) Require(source.find("address2") == string::npos, source);
-    once(target.at("id").get<string>() + "(s);");
+    const string adapter = target.at("id").get<string>() + "(s);";
+    if (indexed) {
+      Require(body.find("const u64 address3 = s.x3;") != string::npos &&
+                  body.find("address3") != body.rfind("address3"), body);
+      once(adapter);
+    } else {
+      const string helper = "read_" + id;
+      const string signature = "u64 " + helper + "(RegisterState& s, const u64 address3) {";
+      const string call = "s.x0 = " + helper + "(s, s.x3);";
+      Require(body.find(signature) != string::npos && body.find(call) != string::npos, body);
+      Require(source.find(adapter) == string::npos, source);
+      once(call);
+    }
   } else if (wrapper) {
     const auto leaf_index = reverse ? 0 : 2;
     const auto& last = entries.at(leaf_index);
@@ -332,10 +344,38 @@ template <class T> T ror_masked(T value, T count) {
   if (address) host << R"(
   s.sp = 96;
   s.x3 = 112;
-  s.write<64, false>(112, ~1ull, false, true);
+  s.write<64, false>(112, )" << (signed_byte ? "254" : "~1ull") << R"(, false, true);
   s.write<64, false>(120, ~2ull, false, true);
 )";
   if (copied) host << "  s.x2 = 112; s.x3 = 120;\n";
+  if (address && !indexed) {
+    // A failed load leaves X0 intact. A BL has already saved and replaced the link.
+    const bool ordinary = test.caller.find("bl worker") != string::npos;
+    const auto link = outer.at("va").get<std::uint64_t>() + (copied ? 12 : 8);
+    host << R"(
+  auto probe = [&](auto invoke, bool saved, u64 link) {
+    auto failed = s;
+    failed.fault = failed.accesses + saved;
+    auto memory = s.memory;
+    if (saved) {
+      for (unsigned i = 0; i < 8; ++i) memory[80 + i] = s.x30 >> (8 * i);
+    }
+    try {
+      invoke(failed);
+      return false;
+    } catch (int error) {
+      return error == 1 && failed.accesses == s.accesses + saved + 1 &&
+             !failed.last_stack && failed.last_tag_check && failed.memory == memory &&
+             failed.x0 == s.x0 && failed.x1 == s.x1 && failed.x2 == s.x2 &&
+             failed.x3 == 112 && failed.sp == (saved ? 80 : 96) && failed.x30 == link;
+    }
+  };
+)";
+    host << "  if (!probe(" << outer.at("id").get<string>() << ", " << ordinary << ", "
+         << (ordinary ? link : 0x400004) << "ull)) return 2;\n";
+    if (!copied)
+      host << "  if (!probe(" << target.at("id").get<string>() << ", false, s.x30)) return 3;\n";
+  }
   host << outer.at("id").get<string>() << "(s);\n";
   if (address) host << "  if (s.x3 != 112) return 1;\n";
   host << "  if (s.sp != " << (address ? 96 : 128) << ") return 1;" << R"(
@@ -388,6 +428,8 @@ int main(int argc, char** argv) try {
       // X3 points into the harness frame, above the caller's saved link.
       {Kind::Address, direct_call, "ldr x0,[x3]", ~1ull, 1},
       {Kind::Address, "b worker", "ldr x0,[x3]", ~1ull, 1},
+      // Seed 0xfe with zero upper bytes so a full-width or unsigned load gives 254.
+      {Kind::SignedAddress, direct_call, "ldrsb x0,[x3]", ~1ull, 1},
       {Kind::IndexedAddress, direct_call, "ldr x0,[x3,x1,lsl #3]", ~2ull, 1},
       {Kind::IndexedAddress, "b worker", "ldr x0,[x3,x1,lsl #3]", ~2ull, 1},
       // Incoming X3 points at the other word, so omitting the copy changes the load.

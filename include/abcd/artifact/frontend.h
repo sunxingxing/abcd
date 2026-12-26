@@ -113,6 +113,8 @@ struct Source {
   std::uint32_t extra_outputs = 0;
   // Evidence from callees does not authorize rewriting local memory operands.
   AddressInputs forwarded_addresses{};
+  // Single faulting read. The adapter commits this register on success only.
+  std::optional<unsigned> load_result{};
 };
 using Result = std::variant<Source, Failure>;
 struct Description {

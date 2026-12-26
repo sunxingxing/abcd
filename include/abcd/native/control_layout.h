@@ -163,6 +163,13 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             const RegisterRoles& roles,
                             ScalarConvention convention);
 
+struct AddressCall {
+  std::size_t site;
+  artifact::AddressInputs inputs;
+  std::optional<unsigned> load_result{};
+  std::uint32_t retained = 0;
+  bool observed = false;
+};
 struct ScalarCall {
   std::size_t site;
   artifact::ScalarInterface scalar;
@@ -217,6 +224,8 @@ struct ControlLayout {
   FramePlan frame;
   // Only proven calls, ordered by instruction identity, not emission order.
   std::vector<ScalarCall> scalar_calls;
+  std::span<const AddressCall> address_calls{};
+  std::optional<unsigned> load_result{};
   artifact::AddressInputs addresses{};
   std::vector<artifact::AddressField> address_fields;
   std::uint32_t index_inputs = 0;

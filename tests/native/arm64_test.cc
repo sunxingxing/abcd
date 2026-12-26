@@ -6037,6 +6037,32 @@ void TestCallIndex() {
     constexpr std::uint8_t load[] = {0x60, 0, 0x40, 0xf9, 0xc0, 3, 0x5f, 0xd6};
     // LDR X0,[X3,X4]; RET. Only X3 is the address base.
     constexpr std::uint8_t indexed[] = {0x60, 0x68, 0x64, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    auto recover_leaf = [&](Bytes code) {
+      return std::get<Source>(native::Recover<abi::Aapcs64>(code, target));
+    };
+    const auto direct = recover_leaf(load);
+    CHECK(direct.load_result == 0 && direct.addresses.reads == x3);
+    CHECK(direct.text.find("return s.load_le<64>(address3,") != std::string::npos);
+    CHECK(direct.text.find("s.x0 =") == std::string::npos);
+    // LDR W0,[X3,#4]; RET also returns through X0.
+    constexpr std::uint8_t word_load[] = {0x60, 4, 0x40, 0xb9, 0xc0, 3, 0x5f, 0xd6};
+    const auto narrow = recover_leaf(word_load);
+    CHECK(narrow.load_result == 0 && narrow.addresses.reads == x3);
+    CHECK(narrow.text.find("load_le<32>(") != std::string::npos);
+    CHECK(narrow.text.find("s.x0 =") == std::string::npos);
+
+    // Each remains a valid stateful function, without a direct load result.
+    constexpr std::uint8_t pair_load[] = {0x60, 4, 0x40, 0xa9, 0xc0, 3, 0x5f, 0xd6};  // LDP X0,X1
+    constexpr std::uint8_t post[] = {0x60, 0x84, 0x40, 0xf8, 0xc0, 3, 0x5f, 0xd6};  // [X3],#8
+    constexpr std::uint8_t other[] = {0x61, 0, 0x40, 0xf9, 0xc0, 3, 0x5f, 0xd6};  // LDR X1
+    constexpr std::uint8_t fence[] = {
+        0x60, 0, 0x40, 0xf9, 0xbf, 0x3b, 3, 0xd5, 0xc0, 3, 0x5f, 0xd6};  // DMB ISH
+    constexpr std::uint8_t flags[] = {
+        0x3f, 0, 0, 0xf1, 0x60, 0, 0x40, 0xf9, 0xc0, 3, 0x5f, 0xd6};  // CMP X1,#0
+    for (auto code : {Bytes{indexed}, Bytes{pair_load}, Bytes{post}, Bytes{other},
+                      Bytes{fence}, Bytes{flags}})
+      CHECK(!recover_leaf(code).load_result);
+
     auto forwarded = [](const Source& source, unsigned reads, unsigned index_mask) {
       const auto& facts = source.forwarded_addresses;
       CHECK(facts.reads == reads && !facts.writes && facts.indexed == index_mask);
@@ -6067,6 +6093,7 @@ void TestCallIndex() {
           const auto leaf = recover(2);
           CHECK(leaf.addresses.reads == x3 && leaf.addresses.indexed == mask);
           CHECK(!leaf.forwarded_addresses.Registers());
+          CHECK(indexed_load ? !leaf.load_result : leaf.load_result == 0);
         }
       }
     }
