@@ -1,0 +1,258 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "cli_fixture.h"
+#include "floating_guest.h"
+
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+#include <nlohmann/json.hpp>
+
+namespace {
+namespace fs = std::filesystem;
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
+using floating_guest::Function;
+using floating_guest::Tools;
+using Json = nlohmann::json;
+using std::string;
+using std::string_view;
+
+void Link(const string& name, const string& program, bool big = false) {
+  floating_guest::Assemble(name, program, big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static",
+              "-Ttext=0x400000", "-o", name, name + ".o"});
+}
+
+struct FrameCase {
+  const char* name;
+  const char* body;
+  const char* refusal = nullptr;
+  const char* assignment = nullptr;
+};
+
+constexpr FrameCase accepted[]{
+    {"aligned_mask", "add x8,x29,#15\nand sp,x8,#-16", nullptr, "s.sp = s.x8 & "},
+    {"negative_mask", "sub x8,x29,#1\nand sp,x8,#-16\nadd sp,sp,#16", nullptr, "s.sp = s.x8 & "},
+    {"xor_low", "add x8,x29,#1\neor sp,x8,#1", nullptr, "s.sp = s.x8 ^ "},
+    {"flag_address", "adds x8,sp,#16\nstr x0,[x8]"},
+    {"flag_index_alias", "mov w8,#1\nadds x8,sp,w8,uxtb #4\nstr x0,[x8]"},
+    {"flag_restore", "subs x8,sp,#16\nmov sp,x8\nmov sp,x29"},
+    {"register_adjust", "mov x8,#2\nsub sp,x29,w8,uxtb #4\nadd sp,sp,x8,lsl #4"},
+    {"register_zero", "sub sp,x29,xzr\nadd sp,sp,wzr,sxtw"},
+    {"register_alias", "mov x8,#1\nadd x8,sp,w8,uxtw #4\nstr x0,[x8]"},
+    {"register_phi", "mov x8,#2\ncbz x0,1f\nmov x8,#2\n1: sub sp,sp,x8,lsl #4\nmov sp,x29"},
+    {"rebase_join", "mov x8,sp\ncbz x0,1f\nmov x8,x29\n1: sub sp,x8,#16\nadd sp,x8,#0"},
+    {"rebase_after_call", "sub sp,x29,#16\nbl leaf\nmov sp,x29"},
+    {"rebase_after_blr", "sub sp,x29,#16\nadr x8,leaf\nblr x8\nmov sp,x29"},
+    {"new_origin", "sub sp,x29,#32\nmov x9,sp\nadd sp,x9,#32"},
+    {"old_base", "add x8,sp,#16\nst1 {v0.16b},[x8],x1"},
+    {"after_call", "bl leaf\nstr x0,[x29,#16]"},
+    {"signed_index", "add x8,sp,#24\nmov w9,#-8\nstr x1,[x8,w9,sxtw]"},
+    {"copied", "mov x8,x29\nmov x9,x8\nstr x1,[x9,#24]"}};
+
+constexpr auto modified = "preserved_register_modified";
+constexpr FrameCase unsafe_saves[]{
+    {"masked_overlap", "add x8,x29,#7\nand sp,x8,#-16\nmov x9,sp\nstr x0,[x9]", modified},
+    {"released_save", "add sp,x29,#32\nmov sp,x29", modified},
+    {"lost_writeback", "add x8,sp,#16\nst1 {v0.16b},[x8],x1\nstr x0,[x8]", modified},
+    {"overlap", "strb w0,[x29,#7]", modified},
+    {"partial", "stur w0,[x29,#6]", modified},
+    {"unknown", "mov x8,sp\nstr x0,[x8,x1]", modified},
+    {"different", "mov x8,sp\ncbz x0,1f\nadd x8,x8,#16\n1: str x1,[x8]", modified},
+    {"loop", "add x8,sp,#16\n1: cbz x0,2f\nsub x8,x8,#16\nb 1b\n2: str x1,[x8]", modified},
+    {"clobbered", "mov x8,sp\nbl leaf\nstr x0,[x8,#16]", modified},
+    {"narrowed", "mov x8,sp\nmov w8,w8\nstr x0,[x8,#16]", modified},
+    {"status", "mov x8,sp\nadd x9,sp,#16\nstxr w8,x0,[x9]\nstr x1,[x8,#16]", modified},
+    {"pair", "mov x8,sp\nldp x7,x8,[sp]\nstr x1,[x8,#16]", modified},
+    {"rebased", "mov x8,sp\nstr x0,[x8,#16]!\nstur x1,[x8,#-16]", modified},
+    {"outside", "str x1,[x29,#32]", modified},
+    {"below", "stur x1,[x29,#-8]", modified}};
+
+constexpr auto unknown_base = "unproven_stack_base";
+constexpr auto unknown_index = "unproven_stack_index";
+constexpr auto unaligned = "unaligned_stack_adjustment";
+constexpr FrameCase rejected[]{
+    {"narrow_stack_value", "add w8,wsp,#0\nmov sp,x8", unknown_base},
+    {"narrow_mask", "and wsp,w29,#-16", "stack_pointer_operand"},
+    {"unknown_mask", "and sp,x29,#-32", "unproven_stack_mask"},
+    {"or_misaligned", "orr sp,x29,#1", unaligned},
+    {"mask_zero", "orr sp,xzr,#0xff", unknown_base},
+    {"narrow_stack_base", "mov wsp,w29", "stack_pointer_operand"},
+    {"narrow_stack_index", "add wsp,wsp,wzr,uxtw", "stack_pointer_operand"},
+    {"narrow_stack_dest", "add wsp,wsp,#0", "stack_pointer_operand"},
+    {"stale_stack_flags", "cmp xzr,xzr\nmov x10,#16\nadds x8,sp,#16\nstr x0,[x8]\n"
+                          "csel x9,xzr,x10,eq\nsub sp,sp,x9\nmov sp,x29", unknown_index},
+    {"unknown_adjust", "sub sp,sp,x0", unknown_index},
+    {"unknown_address", "add x8,sp,x1\nmov sp,x8", unknown_base},
+    {"unknown_pair", "sub sp,x29,x0", unknown_index},
+    {"unaligned_adjust", "mov w8,#1\nsub sp,sp,w8,uxtb #3", unaligned},
+    {"above_adjust", "mov x8,#-3\nsub sp,sp,w8,sxth #4", "stack_above_entry"},
+    {"changed_index", "mov x8,#0\n1: add x9,sp,x8\nmov sp,x9\nmov x8,#16\ncbnz x0,1b", unknown_base},
+    {"missing_origin", "mov sp,x0", unknown_base},
+    {"literal_origin", "mov x8,#0\nmov sp,x8", unknown_base},
+    {"w_origin", "mov x8,sp\nmov w8,w8\nmov sp,x8", unknown_base},
+    {"lost_origin", "mov x8,sp\nbl leaf\nmov sp,x8", unknown_base},
+    {"mixed_origin", "mov x8,sp\ncbz x0,1f\nadd x8,sp,#16\n1: mov sp,x8", unknown_base},
+    {"loop_loss", "mov x8,sp\n1: mov sp,x8\nmov x8,x0\ncbnz x0,1b", unknown_base},
+    {"misaligned", "add sp,x29,#1", unaligned},
+    {"above_entry", "add sp,x29,#48", "stack_above_entry"}};
+
+void FrameAliases(const Tools& tools) {
+  // Dirty X29 so that a lost stack origin or an overlapping store invalidates
+  // the restore. Keep the original symbol order across the linked calls.
+  const string prefix = "stp x29,x30,[sp,#-32]!\nmov x29,sp\n";
+  const string suffix = "\nldp x29,x30,[sp],#32\nret";
+  string program = Function("leaf", "ret");
+  std::map<string, FrameCase> pending;
+  auto append = [&](const FrameCase& test, const string& body) {
+    Require(pending.emplace(test.name, test).second, string("duplicate case ") + test.name);
+    program += Function(test.name, body);
+  };
+  auto framed = [&](const auto& cases) {
+    for (const auto& test : cases) append(test, prefix + test.body + suffix);
+  };
+  framed(rejected);
+  framed(accepted);
+  framed(unsafe_saves);
+  constexpr FrameCase caller{"caller", "str x30,[sp,#-16]!\nbl after_call\nldr x30,[sp],#16\nret"};
+  append(caller, caller.body);
+  Link("frame_aliases", program);
+  const auto rows = floating_guest::Export(tools, "frame_aliases", "frame-out", 3);
+  for (const auto& row : rows) {
+    const auto name = row.at("symbol").get<string>();
+    if (name == "leaf") continue;
+    Require(pending.contains(name), row.dump());
+    const auto& test = pending.at(name);
+    if (test.refusal) {
+      Require(row.at("refused") == test.refusal, row.dump());
+    } else {
+      Require(row.contains("source"), row.dump());
+      if (test.assignment) {
+        const auto source = floating_guest::Source("frame-out", row);
+        Require(source.find(test.assignment) != string::npos, name + "\n" + source);
+      }
+    }
+    pending.erase(name);
+  }
+  if (!pending.empty()) throw std::runtime_error("missing frame case " + pending.begin()->first);
+  std::cout << "Frame aliases: " << std::size(accepted) + 1 << " accepted, "
+            << std::size(unsafe_saves) + std::size(rejected) << " rejected\n";
+}
+
+constexpr auto entry = R"asm(.text
+.global _start
+_start:
+    bl probe
+    sub sp,sp,#32
+    stp x0,x1,[sp]
+    stp x2,x3,[sp,#16]
+    mov x1,sp
+    mov x0,#1
+    mov x2,#32
+    mov x8,#64
+    svc #0
+    mov x0,#0
+    mov x8,#93
+    svc #0
+)asm";
+
+// Compare stack-relative values so the guest and host can have different SPs.
+constexpr auto probe = R"asm(mov x9,sp
+sub x8,sp,#1
+and sp,x8,#-16
+sub x0,sp,x9
+add x8,sp,#7
+eor sp,x8,#7
+sub x1,sp,x9
+add x8,sp,#31
+and sp,x8,#-16
+sub x2,sp,x9
+sub x3,x8,x9
+ret)asm";
+
+constexpr auto state = R"cpp(
+#include <cstdio>
+using u64 = unsigned long long;
+struct RegisterState {
+  u64 sp=0x1111222233334440ull, x0=0, x1=0, x2=0, x3=0, x8=0, x9=0;
+};
+)cpp";
+
+constexpr auto check = R"cpp(
+int main() {
+  RegisterState s;
+  const auto entry = s.sp;
+  function_0(s);
+  if (s.sp != entry) return 1;
+  u64 values[]{s.x0, s.x1, s.x2, s.x3};
+  return std::fwrite(values, 8, 4, stdout) != 4;
+}
+)cpp";
+
+using Snapshot = std::array<std::int64_t, 4>;
+
+Snapshot Decode(string_view bytes, bool big) {
+  Require(bytes.size() == 32, "expected 32 snapshot bytes, got " + std::to_string(bytes.size()));
+  Snapshot values{};
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    std::uint64_t raw = 0;
+    for (unsigned j = 0; j < 8; ++j)
+      raw = (raw << 8) | static_cast<unsigned char>(bytes[8 * i + (big ? j : 7 - j)]);
+    values[i] = std::bit_cast<std::int64_t>(raw);
+  }
+  return values;
+}
+
+void MaskedStack(const Tools& tools, bool big) {
+  const string name = big ? "stack-be" : "stack-le";
+  const auto folder = name + "-out";
+  Link(name, entry + Function("probe", probe), big);
+  const auto rows = floating_guest::Export(tools, name, folder, 0);
+  Require(rows.size() == 1, rows.dump());
+  floating_guest::Write("masked.cc", state + floating_guest::Source(folder, rows.at(0)) + check);
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-O2", "-I", tools.include,
+              "-c", "masked.cc", "-o", "masked.o"});
+  RunChecked({tools.compiler, "masked.o", "-o", "masked-host"});
+  const auto host = Decode(RunChecked({"./masked-host"}), std::endian::native == std::endian::big);
+  Require(host == Snapshot{-16, -16, 0, 15}, name + " host=" + Json(host).dump());
+  for (const auto* cpu : {"cortex-a53", "max"}) {
+    const auto guest = Decode(RunChecked({floating_guest::Emulator(big), "-cpu", cpu, name}), big);
+    Require(guest == host, name + " " + cpu + " guest=" + Json(guest).dump() + " host=" + Json(host).dump());
+  }
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Require(argc == 4, "usage: native_call_frame_test abcd host_cxx include_dir");
+  const fs::path compiler = argv[2];
+  const auto* evidence = std::getenv("ABCD_ARM64_EVIDENCE");
+  const Tools tools{fs::absolute(argv[1]).string(),
+                    compiler.has_parent_path() ? fs::absolute(compiler).string() : compiler.string(),
+                    fs::absolute(argv[3]).string(), evidence && *evidence ? fs::absolute(evidence) : fs::path{}};
+  for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
+                           "qemu-aarch64", tools.compiler.c_str(), tools.engine.c_str()}) {
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  }
+  cli_fixture::Workspace workspace;
+  FrameAliases(tools);
+  MaskedStack(tools, false);
+  if (cli_fixture::Available("qemu-aarch64_be") || !tools.evidence.empty()) MaskedStack(tools, true);
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}
