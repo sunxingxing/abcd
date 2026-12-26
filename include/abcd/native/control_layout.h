@@ -75,6 +75,7 @@ struct ScalarBinding {
   bool initialize : 1 = false;
   // A private definition consumed once by the following binary expression.
   bool inline_next : 1 = false;
+  static bool PlainBinary(const Operation& op, const RegisterRoles& roles);
   static bool CanChain(const Operation& producer, const Operation& consumer,
                        const RegisterRoles& roles, bool continues);
   // A call's instruction width does not describe its ABI result.
@@ -122,6 +123,9 @@ struct ScalarPlan {
   }
   // Multi-block results can be read by predicates or returned on several paths.
   unsigned result_storage_bits = 0;
+  // Both paths end in a single expression. Reads of the result register
+  // without a local definition refer to the original argument.
+  bool conditional_result = false;
   // Referenced entry registers whose bits cannot affect any observation.
   // Only these inputs may be replaced by a typed zero in scalar syntax.
   std::uint32_t ignored_inputs = 0;

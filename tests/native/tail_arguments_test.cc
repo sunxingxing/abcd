@@ -311,6 +311,22 @@ int main(int argc, char** argv) try {
        "result = (result + input1) * input1;"},
       {Kind::Expression, prepare, "cbnz x1,1f\nadd x0,x0,x1\nmul x0,x0,x1\n1:", 44, 4, 0,
        "result = (result + input1) * input1;"},
+      // Both arms define X0 before the shared return.
+      {Kind::Expression, prepare,
+       "cbnz x0,1f\nsub x0,x0,x1\nb 2f\n1: add x0,x0,x1\n2:", 48, 4, 0,
+       "return (input0 != 0) ? input0 + input1 : input0 - input1;"},
+      {Kind::Expression, prepare,
+       "cbz x1,1f\nadd x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2:", 48, 4, 0,
+       "return (input1 == 0) ? input0 - input1 : input0 + input1;"},
+      {Kind::Expression, prepare,
+       "cbnz x1,1f\nadd x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2:", 40, 4, 0,
+       "return (input1 != 0) ? input0 - input1 : input0 + input1;"},
+      {Kind::Expression, prepare,
+       "cbz x1,1f\nadd x0,x0,x1\nmul x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2:", 192, 4, 0,
+       "return (input1 == 0) ? input0 - input1 : (input0 + input1) * input1;"},
+      {Kind::Expression, prepare,
+       "cbnz x1,1f\nadd x0,x0,x1\nmul x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2:", 40, 4, 0,
+       "return (input1 != 0) ? input0 - input1 : (input0 + input1) * input1;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);

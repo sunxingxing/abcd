@@ -3146,6 +3146,70 @@ void TestJoinedScalarInlining() {
   check(false);
 }
 
+void TestConditionalScalarResult() {
+  for (unsigned bits : {32u, 64u}) {
+    native::Flow flow;
+    flow.leaders = 4;
+    flow.graph.resize(5);
+    auto& p = flow.graph;
+    p[0].operation.emplace(Op::kZero, 64, 0, 1);
+    p[0].target = 3;
+    p[1].leader = 1;
+    p[1].operation.emplace(Op::kAdd, bits, 0, 0, 1);
+    p[2].operation.emplace(Op::kBranch, 64);
+    p[2].target = 4;
+    p[3].leader = 2;
+    p[3].operation.emplace(Op::kSub, bits, 0, 0, 1);
+    p[4].leader = 3;
+    p[4].operation.emplace(Op::kReturn, 64);
+
+    auto plan = [&] {
+      auto layout = native::PlanControl(p);
+      layout.scalars = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+      native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+      return layout;
+    };
+    auto layout = plan();
+    CHECK(layout.scalars.BodyInterface().result_bits == bits);
+    CHECK(layout.scalars.conditional_result && layout.points.size() == p.size());
+
+    // Replanning must revoke and restore the decision on the same layout.
+    layout.points[3].label = true;
+    native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+    CHECK(!layout.scalars.conditional_result);
+    layout.points[3].label = false;
+    native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+    CHECK(layout.scalars.conditional_result);
+
+    p[4].operation->link_modifier = native::LinkModifier::kStack;
+    p[4].operation->pointer_action = native::PointerAction::kAuthenticateCodeA;
+    native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+    CHECK(!layout.scalars.conditional_result);
+    p[4].operation.emplace(Op::kReturn, 64);
+    p[3].operation->bits = bits == 32 ? 64 : 32;
+    CHECK(!plan().scalars.conditional_result);
+    p[3].operation->bits = bits;
+
+    // The taken arm now publishes X2 and leaves the incoming X0 intact.
+    p[3].operation->dst = 2;
+    const auto multiple = plan();
+    CHECK(multiple.scalars.extra_outputs == (1u << 2));
+    CHECK(!multiple.scalars.conditional_result);
+
+    // Even with a single output, the taken arm needs two source operations.
+    p[3].operation->dst = 0;
+    p.insert(p.begin() + 4, native::Point{});
+    p[4].operation.emplace(Op::kXor, bits, 0, 0, 2);
+    p[2].target = 5;
+    const auto extended = plan();
+    CHECK(extended.scalars.BodyInterface().result_bits == bits);
+    CHECK(extended.scalars.conditional_result);
+    // Reading the same intermediate twice prevents substitution.
+    p[4].operation->right = 0;
+    CHECK(!plan().scalars.conditional_result);
+  }
+}
+
 void TestLocalDeclarations() {
   using native::Transfer;
   using Kind = native::LayoutRange::Kind;
@@ -5962,6 +6026,7 @@ int main(int argc, char** argv) {
   TestScalarCallArguments();
   TestJoinedBindings();
   TestJoinedScalarInlining();
+  TestConditionalScalarResult();
   TestLocalDeclarations();
   TestPermutationShape();
   TestDataRanges();
