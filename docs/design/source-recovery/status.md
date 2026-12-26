@@ -4417,7 +4417,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 ## Record 分档与优先领取（1.0.7 之后）
 
 - [元数据读取](../../../src/abc/metadata_index.cc)顺路累计每条记录的指令字节数。[分档](../../../tools/record_schedule.h)按位宽构造共享序号表，不精排、不再遍历方法。线性准备，常数时间领取。[线程池](../../../tools/record_pipeline.h)在任意队列深度都优先让已就绪的性能线程取大档，能效线程取小档。尚未探测的缓存命中仍按原始大小分档。详见[并发约束](../method-tasks.md)。
-- macOS arm64 Release 构建通过。[元数据](../../../tests/unit/abc/metadata_index_test.cc)、[线程池](../../../tests/unit/tools/record_pipeline_test.cc)、命令行、[并行导出](../../../tests/integration/record_pipeline.py)和源码导出模式 5 项 CTest 通过，线程池另连续通过 50 次。覆盖双端及跨档领取、启动优先级、回压、预读、严格按序拒绝、200 至 1600 条的序号唯一性。8 工作线程下分别从两端领取的调试文件与默认模式逐字节一致。
+- macOS arm64 Release 构建通过。[元数据](../../../tests/unit/abc/metadata_index_test.cc)、[线程池](../../../tests/unit/tools/record_pipeline_test.cc)、命令行、[并行导出](../../../tests/integration/record_pipeline_export_test.cc)和源码导出模式 5 项 CTest 通过，线程池另连续通过 50 次。覆盖双端及跨档领取、启动优先级、回压、预读、严格按序拒绝、200 至 1600 条的序号唯一性。8 工作线程下分别从两端领取的调试文件与默认模式逐字节一致。
 - 自建 1500 个模块，选中 1503 条记录，其中 3 条仅结构。关闭源码缓存，8 线程普通导出开启性能汇总，三次分档分别为 8625、9167、8000 纳秒。该字段不含解析元数据、线程启动和领取等待。未对照旧版本总耗时，未跑暂停中的语料。
 - 当前粒度为 Record。[函数树构造](../../../src/source/family_tree.cc)中的子函数依赖父作用域的初始化状态，捕获写入检查还按创建顺序推进。函数级并行需要先隔离独立输入及有序合并检查结果。本次未拆分函数，未改变恢复语义或完整性门槛。
 
@@ -4425,7 +4425,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 
 - [线程策略](../../../tools/cpu_policy.cc)按系统提供的性能等级、允许的 CPU 和物理核数选择计算线程。Windows 使用 CPU Sets，Linux 预构建亲和性掩码，macOS 使用 QoS。无法识别时沿用系统调度。初始化按逻辑处理器数 n 至多 O(n log n)，存储 O(n)。
 - [记录队列](../../../tools/record_pipeline.h)仍按输入序号领取，每次 O(1)。共享队列避免慢线程持有未开始的任务。尾部让已就绪的性能线程优先，计算中或等待输出空间的线程不保留名额。主线程协调发布，单独的[源码写线程](../../../tools/source_writer.h)在位置映射完成后接收文本所有权。两者都请求能效核。显式线程数只计算反编译线程。
-- 本机 arm64 构建通过。[线程池](../../../tests/unit/tools/record_pipeline_test.cc)、[命令行](../../../tests/integration/abcd_cli.py)、[批量导出](../../../tests/integration/record_pipeline.py)和源码导出模式 4 项 CTest 通过，线程池另连续通过 10 次。覆盖两种发布顺序、两类线程分别阻塞、尾部优先、失败退出与写入错误。自建输入的四种策略统一指定 `-j8` 比较源码字节，实际线程数受选中记录数限制。4 性能核、6 能效核环境下自动配置为 8 个计算线程，两个服务线程的 QoS 请求均成功。
+- 本机 arm64 构建通过。[线程池](../../../tests/unit/tools/record_pipeline_test.cc)、[命令行](../../../tests/integration/abcd_cli.py)、[批量导出](../../../tests/integration/record_pipeline_export_test.cc)和源码导出模式 4 项 CTest 通过，线程池另连续通过 10 次。覆盖两种发布顺序、两类线程分别阻塞、尾部优先、失败退出与写入错误。自建输入的四种策略统一指定 `-j8` 比较源码字节，实际线程数受选中记录数限制。4 性能核、6 能效核环境下自动配置为 8 个计算线程，两个服务线程的 QoS 请求均成功。
 - 尚未验证其他平台的实际核分配或端到端提速。没有运行暂停中的语料回归和大输入基准。源码恢复范围保持不变。
 
 ## 1.0.7 构建
@@ -4488,7 +4488,7 @@ macOS Release 构建和 13 项定向 CTest 通过。[来源测试](../../../test
 
 - [单记录检查](../../../tools/value_source_inspect.cc)与导出共用[文件名证据](../../../src/structure/record_path.cc)和来源注释。检查时从同一次调试信息解码保留当前位置表，不遍历无关记录。此前两个出口的源码和行列映射不一致。[闭包重入](../../../tests/integration/lexical_close_reentry.mjs)和[近似导入](../../../tests/integration/approximate_import.mjs)覆盖两种出口。
 - [调试导出](../../../tools/abc_structure.cc)在结构解析提前失败时保留独立的模块失败原因。[延迟导入](../../../tests/integration/lazy_import.mjs)同时检查正常输入、请求数量错误和加载阶段错误。
-- 依赖表此前随线程完成顺序变化。现在复用[清单行排序](../../../tools/record_manifest.h)，仅并发调试导出为每个选中记录增加一个偏移，临时文件按输出字节线性增长。仅依赖表允许缺行。[单元测试](../../../tests/unit/tools/record_pipeline_test.cc)检查乱序、稀疏、重复、越界和必需行缺失。[导出测试](../../../tests/integration/record_pipeline.py)比较单线程和八线程的所有文件，并按当前帮助中声明的线程上限检查越界。
+- 依赖表此前随线程完成顺序变化。现在复用[清单行排序](../../../tools/record_manifest.h)，仅并发调试导出为每个选中记录增加一个偏移，临时文件按输出字节线性增长。仅依赖表允许缺行。[单元测试](../../../tests/unit/tools/record_pipeline_test.cc)检查乱序、稀疏、重复、越界和必需行缺失。[导出测试](../../../tests/integration/record_pipeline_export_test.cc)比较单线程和八线程的所有文件，并按当前帮助中声明的线程上限检查越界。
 - [闭包测试](../../../tests/integration/deferred_capture.mjs)继续验证赋值变异能被检测。[迭代器规模检查](../../../tests/unit/source/iterator_continuation_test.cc)区分直接证明与重试路径，前者检查图增长和零切分，不要求不存在的重试计数。上述相关检查共 9 项通过。未放宽恢复判定。
 
 ## 1.0.4 聚合初始化兼容性
