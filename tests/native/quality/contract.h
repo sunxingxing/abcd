@@ -1,0 +1,72 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <span>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "abcd/artifact/frontend.h"
+
+namespace quality {
+using Json = nlohmann::json;
+using std::string;
+
+// Source expectations are private to the evaluator. Only the stripped image
+// and its anonymous function boundaries go to the artifact frontend.
+enum class Type { kU32, kU64, kI32, kI64, kPointer };
+struct Access {
+  unsigned base, bits;  // ABI slot and observed width
+  std::int64_t displacement;
+  unsigned stride = 0;  // Nonzero for a positive dynamic index in slot 1
+  bool write = false;
+};
+struct Example {
+  string symbol, category, source;
+  std::vector<Type> inputs;
+  Type result;
+  unsigned source_locals = 0;
+  std::vector<Access> accesses{};
+  bool nested = false;
+};
+struct Catalog {
+  string preamble;
+  std::vector<Example> examples;
+};
+Catalog Examples(bool cpp);
+
+// Registers use small virtual offsets in the host memory model. The guest
+// harness relocates pointer argument 0 to the corresponding real address.
+struct Trial {
+  string symbol;
+  std::array<std::uint64_t, 3> arguments{};
+  bool pointer = false;
+  std::array<std::uint8_t, 64> memory{};
+};
+struct Translation {
+  string symbol;
+  unsigned index;  // Physical backend index, independent of source order
+  string text;
+};
+struct Execution {
+  bool compiled = false, ran = false;
+  string records, error;
+};
+inline constexpr std::size_t record_size = 8 + 64;  // X0 plus the observable buffer
+
+// Return tightly packed little-endian records in trial order. All captures
+// live in the caller's private CLI workspace. Do not modify the input object.
+string Guest(std::span<const Trial> trials, const std::filesystem::path& object);
+std::vector<Execution> Host(std::span<const Trial> trials, std::span<const Translation> translations,
+                            const string& compiler, const std::filesystem::path& include_dir,
+                            const std::filesystem::path& state);
+
+// Pure assessment of a single function. Missing proof must remain visible.
+Json Assess(const Example& example, const abcd::artifact::Source& recovered);
+}  // namespace quality
