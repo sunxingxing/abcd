@@ -174,8 +174,8 @@ PROBES = {
     "calls0.be": "native_call_execution_test",
     "calls2.le": "native_call_execution_test",
     "calls2.be": "native_call_execution_test",
-    "pc.le": "native_call_execution_test",
-    "pc.be": "native_call_execution_test",
+    "pc.le": "native_call_transfer_test",
+    "pc.be": "native_call_transfer_test",
     "pointer.o.le": "native_call_execution_test",
     "pointer.o.be": "native_call_execution_test",
     "pointer_guest.le": "native_call_execution_test",
@@ -2272,7 +2272,7 @@ def check_linked_runtime(rows):
                   ["x0","x1","x2","x19","x29","x30","sp","stack128","next_pc"])
         modes = {"le":{}, "be":{}}
         for p in rows[name].get("probes",[]):
-            if p["test"]!="native_call_execution_test":
+            if p["test"]!=PROBES["pc.le" if relative else "calls0.le"]:
                 continue
             check_guest_profile(name,p,["cortex-a53","max"],fields)
             observed = modes[p["byte_order"]]

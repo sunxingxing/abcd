@@ -923,7 +923,8 @@ class Coverage(unittest.TestCase):
                 runtime = dict(environment="linux-user", version=emulator+" version 10",
                                cpus=["cortex-a53","max"], observed=fields)
                 for word,site in enumerate(sorted(sites)):
-                    probes.append(dict(test="native_call_execution_test", probe=site, word=word,
+                    probes.append(dict(test=matrix.PROBES["pc.le" if site.startswith("probe+") else "calls0.le"],
+                                       probe=site, word=word,
                                        byte_order=order, executions=1, oracle="qemu",
                                        runtime=runtime, disabled=None))
             rows[name] = dict(features="unspecified",probes=probes)
