@@ -84,6 +84,10 @@ struct ExpectedProductCall {
     return uses;
   }
 };
+// A joined pointer is either used locally, forwarded, or chosen from
+// different origins by a bit in guest memory. Only the last lacks a
+// representable entry-relative call argument.
+enum class AddressJoin { kNone, kLocal, kForwarded, kDifferent };
 struct Example {
   string symbol, category, source;
   std::vector<Type> inputs;
@@ -100,6 +104,9 @@ struct Example {
   // The call's own member list stays relative to its innermost anchor.
   abcd::artifact::AddressMembers combined_members{};
   bool Combined() const { return !combined_members.empty(); }
+  AddressJoin join = AddressJoin::kNone;
+  string unproven_target{};
+  bool Joined() const { return join != AddressJoin::kNone; }
 };
 struct Catalog {
   string preamble;

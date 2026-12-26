@@ -230,6 +230,36 @@ Catalog Examples(bool cpp) {
   catalog.examples.back().stateful_call = ExpectedStatefulCall{"q12", 1u, 1u, 0, 64, 0};
   catalog.examples.back().combined_members = {
       {0, 64, true, false}, {16, 32, true, false}, {24, 64, true, false}};
+
+  // Leave pointer selection ordinary. An optimizer may remove either
+  // redundant branch, so count actual stack joins from linked code.
+  add("q27", "address_join", "u64 q27(const struct Window* window, u32 choose)",
+      R"(  const struct Packet* packet;
+  if (choose) packet = &window->current;
+  else packet = &window->current;
+  return packet->total + packet->code;
+)", {kPointer, kU32}, kU64, 1, {{0, 32, 8}, {0, 64, 16}}, true);
+  catalog.examples.back().join = AddressJoin::kLocal;
+
+  add("q28", "address_join", "u64 q28(const struct Envelope* entries, u32 index, u32 choose)",
+      R"(  const struct Window* window;
+  if (choose) window = &entries[index].window;
+  else window = &entries[index].window;
+  return q12(window);
+)", {kPointer, kU32, kU32}, kU64, 1, {}, true);
+  catalog.examples.back().join = AddressJoin::kForwarded;
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 32, packet_reads, 8, 0, "q12"};
+
+  // The selector is loaded, never an entry integer slot. A conditional
+  // select or a computed index still cannot give a unique argument origin.
+  add("q29", "address_join", "u64 q29(const struct Packet* packets)",
+      R"(  const struct Packet* packet;
+  if (packets[2].flags & 1u) packet = &packets[1];
+  else packet = &packets[0];
+  return q06(packet);
+)", {kPointer}, kU64, 1, {{0, 32, 36}});
+  catalog.examples.back().join = AddressJoin::kDifferent;
+  catalog.examples.back().unproven_target = "q06";
   return catalog;
 }
 }  // namespace quality

@@ -222,7 +222,8 @@ void AssessAccesses(Json& report, const Example& example, const Source& source,
       row["stride_match"] = Consume(strides[{access.base, access.stride}], array_strides);
       row["indexed_match"] = Consume(indexed[range], array_accesses);
     }
-    const bool field = example.Combined() || example.category == "fields" || example.category == "nested" ||
+    const bool field = example.Combined() || example.join == AddressJoin::kLocal ||
+        example.category == "fields" || example.category == "nested" ||
         (access.stride && (example.nested || access.displacement != 0 ||
                            members.at({access.base, access.stride}).size() > 1));
     if (field) {
@@ -397,7 +398,17 @@ void AssessLayouts(Json& report, const Example& example, const Source& source) {
                                     layout.members.get(), layout.through_call, layout.combined));
   report["actual_parameter_layouts"] = std::move(actual);
   Score score;
-  if (example.read_argument) {
+  if (example.join == AddressJoin::kLocal) {
+    AddressMembers expected;
+    for (const auto& access : example.accesses)
+      expected.push_back({access.displacement, access.bits, !access.write, access.write});
+    const auto base = example.accesses.front().base;
+    report["expected_parameter_layout"] = DescribeLayout(base, 0, {}, &expected, false, false);
+    score.Observe(layouts.size() == 1 && layouts.front().base == base &&
+                  layouts.front().displacement == 0 && layouts.front().index == AddressIndex{} &&
+                  !layouts.front().through_call && !layouts.front().combined &&
+                  layouts.front().members && *layouts.front().members == expected);
+  } else if (example.read_argument) {
     const auto& wanted = *example.read_argument;
     const auto stride = wanted.stride ? wanted.stride : wanted.callee_stride;
     const auto index = stride ? AddressIndex{1, 32, false, stride} : AddressIndex{};
@@ -628,17 +639,50 @@ void AssessAddressSteps(Json& report, const Example& example, const Source& sour
   const bool consumed = !helper.empty() && expression.consumed;
   const bool member = wanted->displacement != 0, element = wanted->stride != 0;
   const bool pass = !member && !element;
-  metrics["address_call_arguments"] = Score{consumed, 1}.Report();
-  metrics["member_definitions"] = Score{!expression.member.empty() && expression.members == 1, member}.Report();
-  metrics["element_definitions"] = Score{!expression.element.empty() && expression.elements == 1, element}.Report();
-  metrics["member_arguments"] = Score{member && consumed, member}.Report();
-  metrics["element_arguments"] = Score{element && consumed, element}.Report();
-  metrics["address_passthrough"] = Score{pass && consumed, pass}.Report();
+  if (!example.Joined()) {
+    metrics["address_call_arguments"] = Score{consumed, 1}.Report();
+    metrics["member_definitions"] = Score{!expression.member.empty() && expression.members == 1, member}.Report();
+    metrics["element_definitions"] = Score{!expression.element.empty() && expression.elements == 1, element}.Report();
+    metrics["member_arguments"] = Score{member && consumed, member}.Report();
+    metrics["element_arguments"] = Score{element && consumed, element}.Report();
+    metrics["address_passthrough"] = Score{pass && consumed, pass}.Report();
+  } else {
+    // A real reload need not have a single immutable member definition.
+    // Keep spelling diagnostic only, independent of the linked step.
+    metrics["join_named_arguments"] = Score{consumed, 1}.Report();
+  }
   report["address_expression"] = {
       {"helper", helper}, {"calls", expression.calls}, {"base", expression.base}, {"index", expression.index},
       {"element", expression.element}, {"member", expression.member}, {"arguments", expression.argument},
       {"members", expression.members}, {"elements", expression.elements},
       {"reloads_valid", expression.reloads_valid}, {"consumed", consumed}};
+}
+
+void AssessJoin(Json& report, const Example& example, const Source& source) {
+  auto& metrics = report["metrics"];
+  if (example.join == AddressJoin::kDifferent) {
+    // A field used to choose a pointer can still have a local layout.
+    // Neither that load nor a register role proves a fixed call argument.
+    const bool forwarded = std::ranges::any_of(source.parameter_layouts, [](const auto& layout) {
+      return layout.through_call || layout.combined;
+    });
+    report["unexpected_arguments"] = source.address_arguments.size();
+    metrics["join_conflict_rejected"] = Score{source.address_arguments.empty() &&
+        source.address_steps.empty() && !forwarded, 1}.Report();
+  } else {
+    const bool local = example.join == AddressJoin::kLocal;
+    const auto exact = [&](const char* name, std::size_t count) {
+      return metrics.at(name) == Score{count, count}.Report();
+    };
+    const bool evidence = local
+        ? exact("field_accesses", example.accesses.size()) && exact("address_directions", 1) &&
+          source.address_fields.size() == example.accesses.size() &&
+          std::ranges::all_of(source.address_fields, [](const auto& field) {
+            return !field.index.width && field.loads == 1 && !field.stores;
+          })
+        : exact("address_arguments", 1) && exact("address_steps", 1);
+    metrics["join_layouts"] = Score{exact("parameter_layouts", 1) && evidence, 1}.Report();
+  }
 }
 
 Json Lexical(string_view text, bool helper) {
@@ -949,6 +993,60 @@ void CheckCombinedScoring() {
   check("element_arguments", true);
 }
 
+void CheckJoinScoring() {
+  Example caller{"caller", "address_join", "", {Type::kPointer}, Type::kU64, 1, {{0, 32, 4}, {0, 64, 8}}};
+  caller.join = AddressJoin::kLocal;
+  Source source{};
+  source.addresses.reads = 1;
+  source.address_fields = {{0, 32, 4, 1, 0}, {0, 64, 8, 1, 0}};
+  const auto fields = std::make_shared<const AddressMembers>(
+      AddressMembers{{4, 32, true, false}, {8, 64, true, false}});
+  source.parameter_layouts.push_back({0, 0, {}, fields, false});
+  auto check = [&](bool match) {
+    const auto report = Assess(caller, source);
+    const auto key = caller.join == AddressJoin::kDifferent ? "join_conflict_rejected" : "join_layouts";
+    cli_fixture::Require(report.at("metrics").at(key) == Score{match, 1}.Report(), report.dump());
+  };
+  check(true);
+  source.address_fields.front().loads = 2;
+  check(false);
+  source.address_fields.front().loads = 1;
+  source.parameter_layouts.front().through_call = true;
+  check(false);
+  caller.join = AddressJoin::kDifferent;
+  check(false);
+  source.parameter_layouts.front().through_call = false;
+  check(true);
+  source.address_arguments.push_back({16, 0, 0, 0, {}, true, false, false});
+  check(false);
+  source.address_arguments.clear();
+  source.address_steps.push_back({0, 2});
+  check(false);
+
+  // No single named definition reaches both arms. The linked call and
+  // its address facts must suffice even when the printer shows a reload.
+  caller.inputs = {Type::kPointer, Type::kU32};
+  caller.accesses.clear();
+  caller.join = AddressJoin::kForwarded;
+  caller.read_argument = ReadArgument{0, 0, 8, 32, *fields, 8, 0, "callee"};
+  Source callee{};
+  callee.stateful.result_bits = 64;
+  callee.parameter_layouts.push_back({0, 8, {}, fields, true});
+  const CallTarget target{2, false, 16, false, &callee};
+  const AddressIndex index{1, 32, false, 32};
+  source.addresses = {};
+  source.address_fields.clear();
+  source.address_arguments.push_back({16, 0, 0, 8, index, true, false, false});
+  source.parameter_layouts.front() = {0, 16, index, fields, true};
+  source.text = "u64 f(RegisterState& s){return effect_2(s,s.x0);}";
+  const auto metrics = Assess(caller, source, target).at("metrics");
+  cli_fixture::Require(metrics.at("join_layouts") == Score{1, 1}.Report() &&
+                       metrics.at("join_named_arguments") == Score{0, 1}.Report(), metrics.dump());
+  source.address_arguments.front().index.sign = true;
+  cli_fixture::Require(Assess(caller, source, target).at("metrics").at("join_layouts") ==
+                       Score{0, 1}.Report(), "wrong extension credited at a stack join");
+}
+
 void CheckRegisterCounts() {
   const auto counts = Lexical(R"cpp(
     u64 effect_0(RegisterState& s, u64 input0, u64& inout1) {
@@ -1089,9 +1187,11 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
   AssessSignature(report, example, recovered, signature);
   AssessIntegerUses(report, example, recovered, machine_uses, forwarded_machine_uses);
   AssessHighProductResult(report, example, recovered);
-  AssessAccesses(report, example, recovered, example.Combined() ? recovered.addresses : signature.addresses);
+  AssessAccesses(report, example, recovered, example.Combined() || example.Joined()
+      ? recovered.addresses : signature.addresses);
   AssessLayouts(report, example, recovered);
   AssessAddressSteps(report, example, recovered, target);
+  if (example.Joined()) AssessJoin(report, example, recovered);
   AssessStatefulCalls(report, example, recovered, target);
   report["source_locals"] = example.source_locals;
   report["nested_expected"] = example.nested;
@@ -1107,6 +1207,7 @@ void CheckScoring() {
   CheckLayoutScoring();
   CheckAddressStepScoring();
   CheckCombinedScoring();
+  CheckJoinScoring();
   CheckStatefulCallScoring();
   CheckIntegerScoring();
   CheckHighProductScoring();

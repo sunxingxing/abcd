@@ -3,6 +3,7 @@
 
 #include "contract.h"
 #include "high_product.h"
+#include "join_evidence.h"
 
 #include <algorithm>
 #include <array>
@@ -56,16 +57,41 @@ using Units = std::map<string, Unit>;
 
 std::vector<IntegerUse> ForwardedUses(const Units& units, const Example& example, Json& evidence);
 
-void CheckProductEvidence() {
-  auto encode = [](std::initializer_list<std::uint32_t> words) {
-    string bytes;
-    for (const auto word : words)
-      for (unsigned shift = 0; shift < 32; shift += 8)
-        bytes.push_back(static_cast<char>((word >> shift) & 255u));
-    return bytes;
+string Encode(std::initializer_list<std::uint32_t> words) {
+  string bytes;
+  for (const auto word : words)
+    for (unsigned shift = 0; shift < 32; shift += 8)
+      bytes.push_back(static_cast<char>((word >> shift) & 255u));
+  return bytes;
+}
+
+void CheckJoinEvidence() {
+  constexpr auto save = 0xf90007e0u, reload = 0xf94007e8u, read = 0xf9400100u, ret = 0xd65f03c0u;
+  // SUB SP,SP,#16; CBZ W1,other; STR X0,[SP,#8]; B join; other: ...
+  auto inspect = [&](std::uint32_t other, std::uint32_t use) {
+    const auto code = Encode({0xd10043ffu, 0x34000061u, save, 0x14000002u, other, reload,
+                              use, 0x910043ffu, ret});
+    return InspectAddressJoin(code, std::nullopt).at("kind").get<string>();
   };
+  Require(inspect(save, read) == "cross_block" &&
+          inspect(0xd503201fu, read) == "unknown" &&  // No definition.
+          inspect(0xb9000be0u, read) == "unknown" &&  // STR W0,[SP,#8].
+          inspect(0xf90003e0u, read) == "unknown" &&  // Different slot.
+          inspect(save, 0xf9400120u) == "unknown",    // LDR X0,[X9].
+          "invalid join evidence from a missing, partial or unused definition");
+  Require(InspectAddressJoin(Encode({0xf9400400u, ret}), std::nullopt).at("kind") == "branchless",
+          "straight-line access credited as a join");
+  // STUR/LDUR X0,[X29,#-8] followed by a direct call.
+  const auto to_call = Encode({0xd10083ffu, 0x910043fdu, 0x34000061u, 0xf81f83a0u, 0x14000002u, 0xf81f83a0u,
+                               0xf85f83a0u, 0x94000008u});
+  Require(InspectAddressJoin(to_call, 28).at("kind") == "cross_block" &&
+          InspectAddressJoin(std::string_view(to_call).substr(8), 20).at("kind") == "unknown",
+          "frame-relative join requires a real frame base");
+}
+
+void CheckProductEvidence() {
   auto inspect = [&](std::initializer_list<std::uint32_t> words) {
-    return InspectHighProduct(encode(words));
+    return InspectHighProduct(Encode(words));
   };
   constexpr auto ret = 0xd65f03c0u;
   const auto direct = std::get<HighProduct>(inspect({0x9b407c20u, ret}));  // SMULH X0,X1,X0
@@ -103,7 +129,7 @@ void CheckProductEvidence() {
   reject({0x94000001u, 0x9bc17c00u, ret}, "unsupported_instruction");
 
   auto arguments = [&](std::initializer_list<std::uint32_t> words, bool tail) {
-    return InspectProductArguments(encode(words), tail);
+    return InspectProductArguments(Encode(words), tail);
   };
   Require(std::get<ProductArguments>(arguments({}, true)) == ProductArguments{0, 1},
           "bare tail lost entry arguments");
@@ -120,17 +146,17 @@ void CheckProductEvidence() {
           "unbalanced tail, truncated or stale argument credited");
 
   // Neither recovery succeeded. The linked expectation must still exist.
-  Units units{{"caller", {encode({0x97fffffcu, ret}), 16, 1, artifact::Failure{}}},
-              {"callee", {encode({0x9bc17c00u, ret}), 0, 0, artifact::Failure{}}}};
+  Units units{{"caller", {Encode({0x97fffffcu, ret}), 16, 1, artifact::Failure{}}},
+              {"callee", {Encode({0x9bc17c00u, ret}), 0, 0, artifact::Failure{}}}};
   Example caller{"caller", "product_call", "", {Type::kI64, Type::kI64}, Type::kU64};
   caller.product_call = ExpectedProductCall{"callee", false, {0, 1}, false};
   Json proof;
   Require(ForwardedUses(units, caller, proof) == caller.product_call->Uses(), "unverified backward BL");
   caller.product_call->tail = true;
   Require(ForwardedUses(units, caller, proof).empty(), "ordinary call credited as a tail");
-  units.at("caller").code = encode({0x17fffffcu});
+  units.at("caller").code = Encode({0x17fffffcu});
   Require(ForwardedUses(units, caller, proof) == caller.product_call->Uses(), "unverified backward B");
-  units.at("caller").code = encode({0x17fffffdu});
+  units.at("caller").code = Encode({0x17fffffdu});
   Require(ForwardedUses(units, caller, proof).empty(), "branch into the callee body credited");
 }
 
@@ -299,10 +325,19 @@ std::vector<Trial> Inputs(const Catalog& catalog, const Units& units) {
       const bool array = std::ranges::any_of(example.accesses, &Access::stride) || stride;
       const auto count = stride ? trial.memory.size() / stride : 4u;
       Require(count != 0, "array element exceeds the external test window");
-      const std::uint64_t second = array ? i % count : words[(i + 3) % std::size(words)];
-      trial.arguments = {trial.pointer ? 0 : words[i], second, words[std::size(words) - 1 - i]};
+      // Adjacent trials differ only in the selector. Exercise both choices
+      // independently for each valid array index.
+      const auto sample = example.Joined() ? i / 2 : i;
+      const std::uint64_t second = array ? sample % count : words[(sample + 3) % std::size(words)];
+      trial.arguments = {trial.pointer ? 0 : words[sample], second, words[std::size(words) - 1 - sample]};
       for (unsigned j = 0; j < trial.memory.size(); ++j)
-        trial.memory[j] = static_cast<std::uint8_t>(29 * j + 37 * i + (j >> 2));
+        trial.memory[j] = static_cast<std::uint8_t>(29 * j + 37 * sample + (j >> 2));
+      if (example.join == AddressJoin::kDifferent) {
+        auto& flags = trial.memory.at(static_cast<std::size_t>(example.accesses.front().displacement));
+        flags = static_cast<std::uint8_t>((flags & 0xfeu) | (i & 1u));
+      } else if (example.Joined()) {
+        trial.arguments.at(example.inputs.size() - 1) = i & 1u;
+      }
       trials.push_back(std::move(trial));
     }
   }
@@ -349,6 +384,50 @@ void AssessCombination(Json& row, const Example& example, bool recovered) {
   row["layout_gaps"] = std::move(gaps);
 }
 
+void AssessJoinRow(Json& row, const Example& example, bool recovered,
+                   std::span<const Trial> trials, std::string_view guest) {
+  const bool different = example.join == AddressJoin::kDifferent;
+  row["join_case"] = different ? "different" : example.read_argument ? "forwarded" : "local";
+  auto& metrics = row.at("metrics");
+  const auto key = different ? "join_conflict_rejected" : "join_layouts";
+  if (!recovered) {
+    Count(metrics, key, 0, 1);
+    Count(metrics, "join_call_rendering", 0, 1);
+  }
+  // Check the experiment itself against guest results. A negative pair
+  // with identical returns would fail to expose a wrong selected pointer.
+  std::optional<std::string_view> previous;
+  unsigned pairs = 0, seen = 0;
+  for (std::size_t i = 0; i < trials.size(); ++i) {
+    const auto& trial = trials[i];
+    if (trial.symbol != example.symbol) continue;
+    const auto choice = different
+        ? trial.memory.at(static_cast<std::size_t>(example.accesses.front().displacement)) & 1u
+        : trial.arguments.at(example.inputs.size() - 1);
+    Require(choice == (seen & 1u), "selector coverage changed");
+    if (example.read_argument)
+      Require(trial.arguments[1] == ((seen >> 1) & 1u), "incomplete index and selector combinations");
+    ++seen;
+    const auto result = guest.substr(i * record_size, 8);
+    if (!previous) {
+      previous = result;
+    } else {
+      pairs += (*previous != result) == different;
+      previous.reset();
+    }
+  }
+  Count(metrics, "join_trial_pairs", pairs, 4);
+  Count(metrics, "join_execution", row.at("status") == "matched", 1);
+  const bool proven = metrics.at(key).at("matched") == 1;
+  row["layout_status"] = recovered ? (proven ? "matched" : "incomplete") : row.at("status").get<string>();
+  const auto& kind = row.at("join_evidence").at("kind");
+  Count(metrics, "cross_block_proofs", proven && kind == "cross_block", kind == "cross_block");
+  if (!proven || kind == "unknown" || pairs != 4 || row.at("status") != "matched")
+    std::cerr << row.at("language") << " " << row.at("optimization") << " " << example.symbol
+              << " execution=" << row.at("status") << " layout=" << row.at("layout_status")
+              << " shape=" << row.at("join_evidence") << " pairs=" << pairs << '\n';
+}
+
 void Aggregate(Json& group, const Json& row) {
   auto& count = group["rows"];
   count = count.is_null() ? 1u : count.get<unsigned>() + 1;
@@ -367,6 +446,10 @@ void Aggregate(Json& group, const Json& row) {
   if (row.contains("layout_status")) {
     auto& layouts = group["layout_statuses"][row.at("layout_status").get<string>()];
     layouts = layouts.is_null() ? 1u : layouts.get<unsigned>() + 1;
+  }
+  if (row.contains("join_evidence")) {
+    auto& shape = group["join_shapes"][row.at("join_evidence").at("kind").get<string>()];
+    shape = shape.is_null() ? 1u : shape.get<unsigned>() + 1;
   }
   auto add = [](Json& sum, const Json& increment) {
     sum = (sum.is_null() ? 0 : sum.get<std::size_t>()) + increment.get<std::size_t>();
@@ -422,19 +505,32 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
              {"category", example.category}, {"source", example.source}, {"source_locals", example.source_locals}};
     const auto unit = units.find(symbol);
     const bool present = unit != units.end();
+    if (example.Joined()) row["join_evidence"] = {{"kind", "unknown"}, {"reason", "missing_symbol"}};
     if (present) {
       row["address"] = unit->second.address;
       row["code_bytes"] = unit->second.code.size();
-      if (example.Combined()) {
+      if (example.Combined() || example.Joined()) {
         const auto& code = unit->second.code;
         for (std::size_t i = 0; i + 4 <= code.size(); i += 4)
           row["linked_words"].push_back(Word(code, i));
-        const auto& target = example.read_argument->target;
-        row["linked_call"] = {{"target", target}, {"verified", false}};
-        if (const auto found = units.find(target); found != units.end()) {
-          if (const auto call = DirectTransfer(unit->second, found->second))
-            row["linked_call"] = {{"target", target}, {"verified", true},
-                                  {"offset", call->offset}, {"tail", call->tail}};
+        const auto& target = example.read_argument ? example.read_argument->target : example.unproven_target;
+        std::optional<std::size_t> offset;
+        if (!target.empty()) {
+          row["linked_call"] = {{"target", target}, {"verified", false}};
+          const auto found = units.find(target);
+          if (found != units.end()) {
+            if (const auto call = DirectTransfer(unit->second, found->second)) {
+              offset = call->offset;
+              row["linked_call"] = {{"target", target}, {"verified", true},
+                                    {"offset", call->offset}, {"tail", call->tail}};
+            }
+          }
+        }
+        if (example.Joined()) {
+          if (!target.empty() && !offset)
+            row["join_evidence"] = {{"kind", "unknown"}, {"reason", "unverified_target"}};
+          else
+            row["join_evidence"] = InspectAddressJoin(code, offset);
         }
       }
     }
@@ -448,8 +544,10 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       Count(metrics, key, 0, example.high_product_result.has_value());
       Count(metrics, "published_" + key, 0, 0);
       if (example.read_argument) {
-        const auto& argument = *example.read_argument;
         Count(metrics, "address_steps", 0, 1);
+      }
+      if (example.read_argument && !example.Joined()) {
+        const auto& argument = *example.read_argument;
         Count(metrics, "address_call_arguments", 0, 1);
         Count(metrics, "member_definitions", 0, argument.displacement != 0);
         Count(metrics, "member_arguments", 0, argument.displacement != 0);
@@ -523,7 +621,9 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       auto assessment = Assess(example, source, target, machine_uses, forwarded);
       const bool calls_match = assessment.at("lexical").at("body").at("effect_calls") ==
                                source.stateful_calls.size();
-      if (example.Combined())
+      if (example.Joined())
+        Count(metrics, "join_call_rendering", calls_match, 1);
+      else if (example.Combined())
         Count(metrics, "combined_call_rendering", calls_match, 1);
       else
         Require(calls_match, symbol + ": direct call count does not match emitted source");
@@ -594,10 +694,14 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       if (row.at("layout_status") != "matched" || row.at("status") != "matched")
         std::cerr << language << " " << level << " " << symbol << " execution=" << row.at("status")
                   << " layout=" << row.at("layout_status") << " gaps=" << row.at("layout_gaps") << '\n';
+    } else if (example.Joined()) {
+      AssessJoinRow(row, example, recovered, trials, expected);
+      Aggregate(report["joins"][language][row.at("join_case").get<string>()], row);
     } else {
       Aggregate(report["schema10"], row);
       if (!example.product_call) Aggregate(report["baseline"], row);
     }
+    if (!example.Joined()) Aggregate(report["schema11"], row);
     Aggregate(report["overall"], row);
     Aggregate(report["groups"][language][level], row);
     Aggregate(report["categories"][example.category], row);
@@ -611,6 +715,7 @@ int Main(int argc, char** argv) {
   Require(argc == 5, "usage: native_quality_test host_cxx include_dir memory_state.inc report.json");
   CheckScoring();
   CheckProductEvidence();
+  CheckJoinEvidence();
   if constexpr (std::endian::native != std::endian::little) return 77;
   Json report;
   for (const auto* tool : {"ccache", "clang", "clang++", "aarch64-linux-gnu-ld",
@@ -634,7 +739,17 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 11;
+  report["schema"] = 12;
+  report["address_join_contract"] = {
+      {"schema11", "Previous 270 rows with their original acceptance criteria."},
+      {"join_execution", "All eight executions match for each of the 30 additional callers."},
+      {"join_trial_pairs", "Only the selector changes. Guest returns agree for equal origins and differ otherwise."},
+      {"join_layouts", "Exact local fields or a linked address step with the correct indexed subobject."},
+      {"join_named_arguments", "Diagnostic only. Joined addresses need not have one immutable definition."},
+      {"join_call_rendering", "Rendered effect calls agree with the published call count."},
+      {"join_conflict_rejected", "No unique argument, forwarded layout or step for a memory-selected pointer."},
+      {"cross_block_proofs", "Correct decisions on verified two-store joins only."},
+      {"join_shapes", "Linked forward diamond with shared reload, branchless prefix, or unknown."}};
   report["combined_layout_contract"] = {
       {"schema10", "Previous 240 rows, including the original 200-row baseline."},
       {"categories.combined_layout", "30 additional rows. Execution status and layout status are independent."},
@@ -738,7 +853,7 @@ int Main(int argc, char** argv) {
           metrics.at("published_forwarded_high_product_results").at("total") == 20,
           "incomplete product forwarding or behavior differs, inspect the quality report");
   const auto& combined = report.at("categories").at("combined_layout");
-  Require(overall.at("rows") == 270 && combined.at("rows") == 30 &&
+  Require(report.at("schema11").at("rows") == 270 && combined.at("rows") == 30 &&
           combined.at("statuses").value("matched", 0) == 30 &&
           combined.at("metrics").at("combined_execution").at("matched") == 30 &&
           combined.at("metrics").at("matching_trials").at("matched") == 240,
@@ -755,9 +870,39 @@ int Main(int argc, char** argv) {
   for (const auto* key : {"indexed_accesses", "element_definitions", "element_arguments",
                           "address_passthrough", "stateful_calls"})
     require_score(key, 10);
+  const auto& joins = report.at("categories").at("address_join");
+  Require(overall.at("rows") == 300 && joins.at("rows") == 30 &&
+          joins.at("statuses").value("matched", 0) == 30, "incomplete address join execution");
+  auto require_joins = [&](const char* key, unsigned expected) {
+    const auto& score = joins.at("metrics").at(key);
+    Require(score.at("matched") == expected && score.at("total") == expected,
+            string("incomplete address join evidence for ") + key);
+  };
+  require_joins("join_execution", 30);
+  require_joins("join_call_rendering", 30);
+  require_joins("matching_trials", 240);
+  require_joins("join_trial_pairs", 120);
+  require_joins("join_layouts", 20);
+  require_joins("join_conflict_rejected", 10);
+  require_joins("address_steps", 10);
+  require_joins("published_address_steps", 10);
+  // No assumption about which optimization preserved the branch. Every
+  // source and language must still exercise the physical reload at least once.
+  for (const auto* language : {"c17", "c++20"}) {
+    for (const auto* kind : {"local", "forwarded", "different"}) {
+      const auto& group = report.at("joins").at(language).at(kind);
+      const auto& shapes = group.at("join_shapes");
+      const auto& proofs = group.at("metrics").at("cross_block_proofs");
+      const auto blocks = shapes.value("cross_block", 0);
+      Require(group.at("rows") == 5 && blocks > 0 && blocks + shapes.value("branchless", 0) == 5 &&
+              proofs.at("total") == blocks && proofs.at("matched") == blocks,
+              string(language) + " " + kind + " missing verified cross-block evidence: " + shapes.dump());
+    }
+  }
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
-    if (row.at("assessment").contains("expected_address_step")) {
+    const bool joined = row.contains("join_case");
+    if (!joined && row.at("assessment").contains("expected_address_step")) {
       for (const auto* key : {"address_call_arguments", "member_definitions", "member_arguments",
                               "element_definitions", "element_arguments", "address_passthrough"}) {
         const auto& score = row.at("metrics").at(key);
@@ -779,6 +924,11 @@ int Main(int argc, char** argv) {
                             forwarded ? "published_forwarded_high_product_results" : "published_high_product_results",
                             "machine_forwarded_integer_uses", "machine_published_forwarded_integer_uses",
                             "machine_integer_uses", "machine_published_integer_uses"}) {
+      // Keep the signature check on every verified diamond. Optimized
+      // straight-line forms can lose the selector or replace the call.
+      if (joined && std::string_view(key) == "abi_signature" &&
+          row.at("join_evidence").at("kind") == "branchless")
+        continue;
       const auto& score = row.at("metrics").at(key);
       Require(score.at("matched") == score.at("total"),
               row.at("symbol").get<string>() + " lost " + key + " at " +

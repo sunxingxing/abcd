@@ -35,6 +35,8 @@ struct Example {
   std::int64_t anchor = 0;
   artifact::AddressIndex index{};
   std::optional<artifact::AddressArgument> argument{};
+  bool check_reload = false;
+  std::optional<std::size_t> inconsistent_stack_at{};
 };
 
 std::vector<Example> Examples() {
@@ -47,6 +49,7 @@ std::vector<Example> Examples() {
     Example test{name, "stp x29,x30,[sp,#-48]!\nldr w8,[x0]\n" + transfers +
                        "\nadd x3,x3,#8\nbl wide\nldp x29,x30,[sp],#48\nret",
                  {{0, 32, true, false}}, {}, {}, 0};
+    test.check_reload = true;
     if (call_word) {
       test.members = pair;
       test.local = {word};
@@ -56,6 +59,17 @@ std::vector<Example> Examples() {
     }
     return test;
   };
+  // A possibly external store invalidates saved-register proofs. Use a
+  // balanced tail transfer so no saved link needs to survive the store.
+  Example unknown_store{"unknown_store",
+      "sub sp,sp,#16\nldr w8,[x0]\nstr x0,[sp,#8]\ncbz x2,1f\n"
+      "eor x10,x4,x5\nstr w1,[x10]\n1: ldr x3,[sp,#8]\n"
+      "add x3,x3,#8\nadd sp,sp,#16\nb wide", {{0, 32, true, false}}, {}, {}, 0};
+  unknown_store.check_reload = true;
+  Example unbalanced{"unbalanced",
+      "sub sp,sp,#16\nstr x0,[sp,#8]\ncbz x2,1f\nsub sp,sp,#16\n"
+      "1: ldr x3,[sp,#8]\nadd sp,sp,#16\nb wide", {}, {}, {}, 0};
+  unbalanced.inconsistent_stack_at = 16;
   return {
       // Pure callers retain a relative member list, not the child's combined flag.
       {"outer", "add x0,x0,#16\nb relay", pair, {}, {"relay"}, 1, 0, 16},
@@ -108,6 +122,62 @@ std::vector<Example> Examples() {
       frame("alias_epoch", "str x0,[sp,#32]\nadd x10,sp,#24\nsub sp,sp,#16\n"
                            "ldr x3,[x10,#8]\nadd sp,sp,#16", 0),
       frame("alias_call", "str x0,[sp,#32]\nbl increment\nadd x10,sp,#24\nldr x3,[x10,#8]", 0),
+
+      // Different stores may carry the same entry value. A predecessor
+      // without a store must contribute its incoming slot, even if unknown.
+      frame("slot_same", "cbz x2,1f\nstr x0,[sp,#32]\nb 2f\n"
+                         "1: mov x9,x0\nstr x9,[sp,#32]\n2: ldr x3,[sp,#32]", 9),
+      frame("slot_changed", "cbz x2,1f\nstr x0,[sp,#32]\nb 2f\n"
+                            "1: str x4,[sp,#32]\n2: ldr x3,[sp,#32]", 0),
+      frame("slot_missing", "cbz x2,1f\nstr x0,[sp,#32]\n1: ldr x3,[sp,#32]", 0),
+      frame("slot_disjoint", "str x0,[sp,#32]\ncbz x2,1f\nstr w1,[sp,#28]\n"
+                             "1: ldr x3,[sp,#32]", 7),
+      frame("slot_partial", "str x0,[sp,#32]\ncbz x2,1f\nstr w1,[sp,#36]\n"
+                            "1: ldr x3,[sp,#32]", 0),
+      frame("slot_repaired", "str x0,[sp,#32]\ncbz x2,1f\nstr w1,[sp,#36]\n"
+                             "str x0,[sp,#32]\n1: ldr x3,[sp,#32]", 8),
+      frame("slot_call", "str x0,[sp,#32]\ncbz x2,1f\nbl increment\n1: ldr x3,[sp,#32]", 0),
+      // Retire only the inner allocation, keeping the saved FP and LR alive.
+      frame("slot_epoch", "sub sp,sp,#16\nstr x0,[sp,#8]\ncbz x2,1f\nadd sp,sp,#16\n"
+                          "sub sp,sp,#16\n1: ldr x3,[sp,#8]\nadd sp,sp,#16", 0),
+      unbalanced,
+      unknown_store,
+
+      // X29 is defined before the split and used both inside an arm and
+      // at the join. X10 can instead have two equivalent reaching definitions.
+      frame("fp_store", "add x29,sp,#16\ncbz x2,1f\nstr x0,[x29,#16]\nb 2f\n"
+                        "1: str x0,[sp,#32]\n2: ldr x3,[sp,#32]", 9),
+      frame("fp_reload", "add x29,sp,#16\nstr x0,[sp,#32]\ncbz x2,1f\n"
+                         "str w1,[x29,#12]\n1: ldr x3,[x29,#16]", 8),
+      frame("fp_overlap", "add x29,sp,#16\nstr x0,[sp,#32]\ncbz x2,1f\n"
+                          "str w1,[x29,#20]\n1: ldr x3,[x29,#16]", 0),
+      // The kept copy names the entry Phi even after the physical frame
+      // register is reassigned. A narrow copy cannot carry that identity.
+      frame("fp_copy", "add x29,sp,#16\nstr x0,[sp,#32]\ncbz x2,1f\nnop\n"
+                       "1: mov x10,x29\nmov x11,x10\nadd x29,sp,#8\nldr x3,[x11,#16]", 11),
+      frame("fp_narrow", "add x29,sp,#16\nstr x0,[sp,#32]\ncbz x2,1f\n"
+                         "nop\n1: mov w10,w29\nldr x3,[x10,#16]", 0),
+      frame("fp_copied_epoch", "add x29,sp,#16\nstr x0,[sp,#32]\ncbz x2,1f\n"
+                              "nop\n1: mov x10,x29\nsub sp,sp,#16\nstr x0,[sp,#32]\n"
+                              "ldr x3,[x10,#16]\nadd sp,sp,#16", 0),
+      frame("slot_alias_phi", "str x0,[sp,#32]\ncbz x2,1f\nadd x10,sp,#24\nb 2f\n"
+                              "1: add x10,sp,#24\n2: ldr x3,[x10,#8]", 9),
+      frame("slot_alias_conflict", "str x4,[sp,#24]\nstr x0,[sp,#32]\ncbz x2,1f\n"
+                                   "add x10,sp,#24\nb 2f\n1: add x10,sp,#16\n"
+                                   "2: ldr x3,[x10,#8]", 0),
+
+      // An unwritten backedge and a reload stored back to its own slot
+      // both require closing a cycle, not accepting the first predecessor.
+      frame("slot_loop", "add x10,sp,#24\nstr x0,[x10,#8]\n1: sub x2,x2,#1\n"
+                         "cbnz x2,1b\nldr x3,[sp,#32]", 8),
+      frame("slot_loop_reload", "add x29,sp,#16\nstr x0,[sp,#32]\n1: ldr x3,[x29,#16]\n"
+                                "str x3,[sp,#32]\nsub x2,x2,#1\ncbnz x2,1b", 9),
+      // X3 agrees with its preheader value on the first iteration. Only
+      // revisiting the slot reveals that the next load can produce X4.
+      frame("slot_loop_changed", "str x0,[sp,#32]\nmov x3,x0\n1: ldr x3,[sp,#32]\n"
+                                 "str x4,[sp,#32]\ncmp x3,x0\nb.eq 1b", 0),
+      frame("slot_loop_partial", "str x0,[sp,#32]\n1: ldr x3,[sp,#32]\n"
+                                 "str w1,[sp,#32]\nsub x2,x2,#1\ncbnz x2,1b", 0),
       {"increment", "add x0,x0,#1\nret", {}, {}, {}, 0},
 
       // Post-indexing defines the call operand only on successful completion.
@@ -174,6 +244,11 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
   if (test.argument)
     Require(source.address_arguments.at(0) == *test.argument, name + ": wrong argument expression");
   if (name.starts_with("post_")) CheckPostIndex(test, source, slots, big);
+  if (test.check_reload) {
+    const auto load = source.text.find(big ? "s.load_be<64>" : "s.load_le<64>");
+    const auto call = source.text.find("read_" + std::to_string(slots.at("wide")) + "(s,");
+    Require(load < call && call != string::npos, name + ": missing reload before call\n" + source.text);
+  }
   Require(source.address_steps.size() == test.targets.size(), name + ": incorrect step count");
   for (std::size_t i = 0; i < test.targets.size(); ++i) {
     const auto& step = source.address_steps[i];
@@ -183,7 +258,7 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
             name + ": wrong argument or target");
   }
   if ((test.arguments && !forwarded) || name.starts_with("post_") ||
-      name.starts_with("alias_")) {
+      test.check_reload) {
     const unsigned reads = (1u << test.base) | (name == "independent" ? 1u : 0u);
     const unsigned writes = name == "local_update" ? 1u : 0u;
     Require(source.addresses.reads == reads && source.addresses.writes == writes,
@@ -229,6 +304,14 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool big
       std::shared_ptr<const Members> outer;
       for (const auto& test : examples) {
         auto result = backend.Recover(slots.at(test.symbol));
+        if (test.inconsistent_stack_at) {
+          const auto* error = std::get_if<artifact::Failure>(&result);
+          Require(error && error->stage == artifact::Stage::kCallingConvention &&
+                      error->reason == "inconsistent_stack_join" &&
+                      error->offset == *test.inconsistent_stack_at,
+                  test.symbol + ": expected ABI rejection at the stack join");
+          continue;
+        }
         if (const auto* error = std::get_if<artifact::Failure>(&result))
           throw std::runtime_error(test.symbol + ": " + string(error->reason));
         const auto& source = std::get<artifact::Source>(result);

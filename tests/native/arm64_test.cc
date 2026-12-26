@@ -3286,14 +3286,23 @@ void TestSpilledAddressInputs() {
   access(1, Op::kStore, 64, 3, 16);
   points[1].operation->memory.stack = false;
   CHECK(origin() == -1);  // A different physical base may still alias.
-  for (auto op : {Op::kCall, Op::kAdjustStack, Op::kSupervisorCall}) {
-    points[1].operation.emplace(op, 64);
+  // A fallthrough split preserves the exact reaching store. A missing
+  // normal edge, barrier or partial overwrite must still block it.
+  for (unsigned split : {0u, 1u}) {
+    points[2].leader = split;
+    flow.leaders = 1 + split;
+    points[1].operation.emplace(Op::kNop, 64);
+    CHECK(origin() == 2);
+    access(1, Op::kStore, 32, 3, 12);
     CHECK(origin() == -1);
+    for (auto op : {Op::kCall, Op::kAdjustStack, Op::kSupervisorCall}) {
+      points[1].operation.emplace(op, 64);
+      CHECK(origin() == -1);
+    }
   }
-  points[1].operation.emplace(Op::kNop, 64);
-  points[2].leader = 1;
-  flow.leaders = 2;
+  points[1].operation.emplace(Op::kReturn, 64);
   CHECK(origin() == -1);
+  points[1].operation.emplace(Op::kNop, 64);
   points[2].leader = 0;
   flow.leaders = 1;
   access(0, Op::kStore, 32, 2, 8);

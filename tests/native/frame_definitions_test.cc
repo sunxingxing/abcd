@@ -1,0 +1,133 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <memory_resource>
+#include <optional>
+#include <source_location>
+#include <type_traits>
+
+#include "frame_definitions.h"
+
+namespace {
+using abcd::ir::MemoryRange;
+using abcd::native::detail::FrameDefinitions;
+
+static_assert(!std::is_copy_constructible_v<FrameDefinitions>);
+static_assert(!std::is_copy_assignable_v<FrameDefinitions>);
+
+void Check(bool value, std::source_location where = std::source_location::current()) {
+  if (!value) {
+    std::cerr << where.file_name() << ':' << where.line() << '\n';
+    std::abort();
+  }
+}
+
+void CheckOverwrite(std::pmr::memory_resource& resource) {
+  FrameDefinitions block(resource);
+  Check(!block.Lookup({-16, -8}));
+  block.Store({-16, -8}, 1);
+  block.Store({-8, 0}, 1);
+  Check(block.Lookup({-16, -8}) == 1);
+  Check(block.Lookup({-16, 0}) == 0);  // Equal IDs cannot join adjacent stores.
+  Check(block.Lookup({-12, -8}) == 0);
+  Check(!block.Lookup({0, 4}));
+  block.Store({-16, -12}, 2);
+  Check(block.Lookup({-16, -12}) == 2);
+  Check(block.Lookup({-12, -8}) == 0);
+  Check(block.Lookup({-8, 0}) == 1);
+  block.Store({-14, -2}, 0);
+  Check(block.Lookup({-16, -14}) == 0);
+  Check(block.Lookup({-14, -2}) == 0);
+  Check(block.Lookup({-2, 0}) == 0);
+  Check(!block.Lookup({-20, -16}));
+  block.Store({-16, 0}, 3);
+  block.Store({-12, -4}, 4);
+  Check(block.Lookup({-16, -12}) == 0);
+  Check(block.Lookup({-12, -4}) == 4);
+  Check(block.Lookup({-4, 0}) == 0);
+  block.Store({-16, 0}, 5);
+  Check(block.Lookup({-16, 0}) == 5);
+}
+
+void CheckBarrier(std::pmr::memory_resource& resource) {
+  FrameDefinitions block(resource);
+  block.Store({0, 8}, 1);
+  block.Barrier();
+  Check(block.Lookup({0, 8}) == 0 && block.Lookup({8, 16}) == 0);
+  block.Store({0, 8}, 2);
+  Check(block.Lookup({0, 8}) == 2);
+  block.Store({2, 6}, 3);
+  Check(block.Lookup({0, 2}) == 0 && block.Lookup({6, 8}) == 0);
+  Check(block.Lookup({2, 6}) == 3);
+  block.Barrier();
+  Check(block.Lookup({2, 6}) == 0);
+}
+
+void CheckBounds(std::pmr::memory_resource& resource) {
+  using Limits = std::numeric_limits<MemoryRange::Offset>;
+  constexpr MemoryRange entire{Limits::min(), Limits::max()};
+  FrameDefinitions block(resource);
+  Check(block.Lookup({1, 1}) == 0 && block.Lookup({2, 1}) == 0);
+  Check(!block.Lookup(entire));
+  block.Store(entire, UINT32_MAX);
+  Check(block.Lookup(entire) == UINT32_MAX);
+  block.Store({-1, 1}, 9);
+  Check(block.Lookup({Limits::min(), -1}) == 0);
+  Check(block.Lookup({1, Limits::max()}) == 0);
+  Check(block.Lookup({-1, 1}) == 9);
+  block.Store({0, 0}, 10);
+  Check(block.Lookup({-1, 1}) == 0);
+  block.Store({1, 2}, 11);
+  block.Store({2, 1}, 12);
+  Check(block.Lookup({1, 2}) == 0);
+}
+
+struct StoreEvent {
+  MemoryRange range;
+  std::uint32_t definition;
+};
+
+// Independent oracle: the most recent write touching any queried byte
+// must itself supply the exact interval. No interval splitting is needed.
+std::optional<std::uint32_t> Expected(const std::array<StoreEvent, 3>& history,
+                                      MemoryRange query) {
+  for (auto it = history.rbegin(); it != history.rend(); ++it) {
+    if (it->range.end <= query.begin || query.end <= it->range.begin) continue;
+    if (it->range.begin == query.begin && it->range.end == query.end)
+      return it->definition;
+    return 0;
+  }
+  return std::nullopt;
+}
+
+void CheckOverlaps(std::pmr::memory_resource& resource) {
+  std::array<MemoryRange, 15> ranges{};
+  unsigned count = 0;
+  for (int begin = -2; begin < 3; ++begin)
+    for (int end = begin + 1; end <= 3; ++end)
+      ranges[count++] = {begin, end};
+  for (auto first : ranges) {
+    for (auto second : ranges) {
+      for (auto third : ranges) {
+        const std::array<StoreEvent, 3> history{{{first, 1}, {second, 0}, {third, 2}}};
+        FrameDefinitions block(resource);
+        for (auto event : history) block.Store(event.range, event.definition);
+        for (auto query : ranges) Check(block.Lookup(query) == Expected(history, query));
+      }
+    }
+  }
+}
+}  // namespace
+
+int main() {
+  std::pmr::unsynchronized_pool_resource resource;
+  CheckOverwrite(resource);
+  CheckBarrier(resource);
+  CheckBounds(resource);
+  CheckOverlaps(resource);
+}

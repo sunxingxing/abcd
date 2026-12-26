@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <memory_resource>
+#include <tuple>
 #include <type_traits>
 
 #include "abcd/graph/disjoint_sets.h"
@@ -19,6 +20,7 @@
 #include "abcd/native/address_projection.h"
 #include "abcd/native/recover.h"
 #include "condition_values.h"
+#include "frame_definitions.h"
 #include "frame_origins.h"
 #include "integer_call.h"
 #include "product_origin.h"
@@ -746,6 +748,7 @@ class RegisterValues {
       LiftOperation(block, i, op);
     });
     Seal([&](Id block, unsigned reg) { return ReadValue(block, reg); });
+    SealSpills();
     Solve();
     RegisterFacts result;
     if (flow_.track_inputs && !flow_.track_bases && !flow_.stack_indices &&
@@ -961,6 +964,10 @@ class RegisterValues {
     if (tracked_.Empty() && !flow_.track_bases && !flow_.track_inputs) return true;
     std::array<RegisterSet, detail::location_count> dependencies{};
     RegisterSet stores, loads;
+    struct Accesses {
+      std::uint32_t stores = 0, loads = 0, copies = 0;
+    };
+    std::array<Accesses, 32> indirect{};
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
@@ -968,7 +975,17 @@ class RegisterValues {
         if (flow_.track_bases && op.DerivesFrameAddress() && !op.StackRegisterOffset() &&
             op.dst < roles_.size && op.dst != roles_.zero)
           frame_candidates_.Add(op.dst);
-        if (SpillOperand(op)) (op.op == Op::kStore ? stores : loads).Add(op.dst);
+        if (flow_.track_bases && ScalarTransfer::Copy(op, roles_) &&
+            op.right < roles_.size && op.dst < roles_.size && op.dst != roles_.zero)
+          indirect[op.right].copies |= std::uint32_t{1} << op.dst;
+        if (SpillOperand(op)) {
+          if (op.memory.stack) {
+            (op.op == Op::kStore ? stores : loads).Add(op.dst);
+          } else if (flow_.track_bases) {
+            auto& group = indirect[op.left];
+            (op.op == Op::kStore ? group.stores : group.loads) |= std::uint32_t{1} << op.dst;
+          }
+        }
       }
       if (flow_.track_inputs && ReadsBase(op)) {
         tracked_.Add(op.left);
@@ -1052,8 +1069,17 @@ class RegisterValues {
         dependencies[op.dst].Include(sources);
       if (op.flags) dependencies[flags].Include(sources);
     }
-    // Only address slices that reach a direct reload need store operands.
-    // The exact reaching SSA version is selected during lifting.
+    // Physical order need not be dominance order. Bind the candidate
+    // masks after seeing all frame derivations, including a later block.
+    auto bases = frame_candidates_;
+    while (!bases.Empty()) {
+      const auto& group = indirect[bases.Pop()];
+      bases.core |= group.copies & ~frame_candidates_.core;
+      frame_candidates_.core |= group.copies;
+      stores.core |= group.stores;
+      loads.core |= group.loads;
+    }
+    const auto reloads = loads.core;
     while (!loads.Empty()) dependencies[loads.Pop()].Include(stores);
     auto pending = tracked_;
     while (!pending.Empty()) {
@@ -1062,6 +1088,7 @@ class RegisterValues {
       pending.vectors |= sources.vectors & ~tracked_.vectors;
       tracked_.Include(sources);
     }
+    cross_spills_ = flow_.leaders > 1 && !stores.Empty() && (tracked_.core & reloads);
     return true;
   }
 
@@ -1111,7 +1138,7 @@ class RegisterValues {
   bool SpillOperand(const Operation& op) const {
     const auto& access = op.memory;
     return (op.op == Op::kStore || op.op == Op::kLoad) && !access.Authenticated() &&
-           (access.stack || (ReadsBase(op) && frame_candidates_.Has(op.left))) &&
+           (access.stack || ReadsBase(op)) &&
            access.mode == AddressMode::kOffset && !access.Indexed() &&
            !access.exclusive && !access.pair && !access.unprivileged_request &&
            !access.discard_result && access.order == MemoryOrder::kPlain &&
@@ -1119,67 +1146,233 @@ class RegisterValues {
            op.dst < roles_.size && op.dst != roles_.zero;
   }
 
-  // A candidate register is only a slice hint. The reaching SSA definition
-  // must derive from this exact SP version, with no index or Phi in between.
-  std::optional<std::int64_t> SpillOffset(Id block, const Operation& op) {
-    const auto offset = op.AccessDisplacement();
-    if (op.memory.stack) return offset;
-    if (!tracked_.Has(op.left) || !tracked_.Has(stack_pointer)) return {};
-    const auto base = ReadValue(block, op.left);
-    const auto stack = ReadValue(block, stack_pointer);
-    if (base <= zero || stack <= zero) return {};
+  // For an inherited base, the two Phi operands must come from the same
+  // edge. A raw numeric address, or equality of two unknowns, proves nothing.
+  std::optional<std::int64_t> FrameDelta(Id base, Id stack) const {
+    if (base == absent || base <= zero || stack == absent || stack <= zero) return {};
     const auto& definition = values_[base];
     if (!definition.address_delta || !definition.transform->DerivesFrameAddress() ||
         definition.transform->StackRegisterOffset() ||
         uses_[definition.first_use].definition != stack) return {};
-    return ir::MemoryRange::Shift(definition.transform->displacement, offset);
+    return definition.transform->displacement;
   }
 
-  // One SP epoch in one basic block. A reload has a normal-edge value
-  // dependency on the store operand, never permission to elide either
-  // memory effect. The interval map contains disjoint byte ranges only.
-  bool LiftSpill(Id block, std::size_t site, const Operation& op) {
-    if (op.op == Op::kCall || op.UnknownStorageEffect() || op.AdjustsStack() ||
-        (op.memory.stack && op.memory.Writeback())) {
-      spills_.clear();
-      return false;
-    }
-    if (!SpillOperand(op)) {
-      if (op.WritesMemory()) spills_.clear();
-      return false;
-    }
-    const auto offset = SpillOffset(block, op);
-    const auto range = offset ? ir::MemoryRange::Project(*offset, op.TransferSequence()) : std::nullopt;
-    if (!range) {
-      if (op.WritesMemory()) spills_.clear();
-      return false;
-    }
-    if (op.op == Op::kStore) {
-      auto it = spills_.lower_bound(range->begin);
-      if (it != spills_.begin() && std::prev(it)->second.end > range->begin) --it;
-      while (it != spills_.end() && it->first < range->end) it = spills_.erase(it);
-      if (tracked_.Has(op.dst)) {
-        const auto input = ReadValue(block, op.dst);
-        spills_.emplace_hint(it, range->begin, Spill{range->end, input});
-        if (flow_.track_inputs && input != unknown)
-          reads_.push_back({site, input, Purpose::kStoredInput});
-      }
-      return false;
-    }
-    if (!tracked_.Has(op.dst)) return false;
-    const auto it = spills_.find(range->begin);
-    if (it == spills_.end() || it->second.end != range->end) return false;
+  struct SpillEvent {
+    std::size_t site;
+    Id block;
+    Id value;  // Store operand or reload definition. Absent is a barrier.
+    Id base = zero, stack = zero, alias = absent;
+    std::size_t read = SIZE_MAX;
+  };
+
+  static std::optional<ir::MemoryRange> SpillRange(
+      const Operation& op, std::optional<std::int64_t> delta) {
+    if (!delta) return {};
+    const auto start = ir::MemoryRange::Shift(*delta, op.AccessDisplacement());
+    if (!start) return {};
+    return ir::MemoryRange::Project(*start, op.TransferSequence());
+  }
+
+  Id Reload(Id block, const Operation& op, Id source) {
+    if (uses_.size() >= absent)
+      throw std::length_error("register use overflow");
     const auto value = Define({}, &op);
     values_[value].reload = true;
     values_[value].input_count = 1;
-    uses_.push_back({it->second.value, value});
+    uses_.push_back({source, value});
     Slot(block, op.dst) = value;
+    return value;
+  }
+
+  // Reserve a normal-edge value dependency only. Both physical accesses
+  // stay in the effect stream, including a load that can fault.
+  bool LiftSpill(Id block, std::size_t site, const Operation& op) {
+    const bool barrier = op.op == Op::kCall || op.UnknownStorageEffect() ||
+                         op.AdjustsStack() || (op.memory.stack && op.memory.Writeback());
+    if (barrier || !SpillOperand(op) ||
+        (!op.memory.stack && !frame_candidates_.Has(op.left))) {
+      if (barrier || op.WritesMemory()) {
+        if (cross_spills_) spill_events_.push_back({site, block, absent});
+        else local_spills_.Barrier();
+      }
+      return false;
+    }
+    const bool store = op.op == Op::kStore;
+    if (!store && !tracked_.Has(op.dst)) return false;
+    const Id base = op.memory.stack ? zero : ReadValue(block, op.left);
+    const Id stack = op.memory.stack ? zero : ReadValue(block, stack_pointer);
+    const Id input = store ? ReadValue(block, op.dst) : unknown;
+    if (cross_spills_) {
+      SpillEvent event{site, block, store ? input : Reload(block, op, unknown), base, stack};
+      if (store && flow_.track_inputs && input != unknown) {
+        event.read = reads_.size();
+        reads_.push_back({site, unknown, Purpose::kStoredInput});
+      }
+      spill_events_.push_back(event);
+      return !store;
+    }
+    const auto range = SpillRange(op, op.memory.stack ? 0 : FrameDelta(base, stack));
+    if (!range) {
+      if (store) local_spills_.Barrier();
+      return false;
+    }
+    if (store) {
+      if (flow_.leaders == 1) local_spills_.Store(*range, input);
+      if (flow_.track_inputs && input != unknown)
+        reads_.push_back({site, input, Purpose::kStoredInput});
+      return false;
+    }
+    const auto source = local_spills_.Lookup(*range).value_or(unknown);
+    if (source == unknown) return false;
+    Reload(block, op, source);
     return true;
   }
 
+  // Project only the requested pairs of register and SP Phis. A pair is
+  // keyed by the base definition since each block has one entry SP. Copy
+  // elimination can change the register number, so use its defining Phi.
+  struct Alias {
+    Id block;
+    unsigned reg;
+    Fact delta;
+  };
+  std::pmr::vector<Alias> ResolveAliases() {
+    std::pmr::vector<Id> by_value(&memory_), alias_ids(&memory_);
+    std::pmr::vector<Alias> aliases(&memory_);
+    std::pmr::vector<Use> links(&memory_);
+    const auto request = [&](Id base, Id stack) -> Id {
+      if (base <= zero || base == absent || stack <= zero || stack == absent ||
+          values_[base].transform || values_[stack].transform ||
+          values_[base].fact.kind != Kind::kPending ||
+          values_[stack].fact.kind != Kind::kPending) return absent;
+      if (by_value.empty()) {
+        alias_ids.resize(phis_.size(), absent);
+        by_value.resize(values_.size(), absent);
+        for (Id i = 0; i < phis_.size(); ++i) by_value[phis_[i].value] = i;
+      }
+      if (by_value[base] == absent || by_value[stack] == absent) return absent;
+      const auto [block, reg] = phis_[by_value[base]].pending;
+      const auto sp = phis_[by_value[stack]].pending;
+      if (block != sp.block || sp.reg != stack_pointer || reg >= roles_.size) return absent;
+      auto& id = alias_ids[by_value[base]];
+      if (id == absent) {
+        id = static_cast<Id>(aliases.size());
+        aliases.push_back({block, reg, {}});
+      }
+      return id;
+    };
+    for (auto& event : spill_events_) {
+      if (event.base == zero) continue;
+      event.alias = request(event.base, event.stack);
+    }
+    if (aliases.empty()) return aliases;
+    for (Id i = 0; i < aliases.size(); ++i) {
+      const auto block = aliases[i].block;
+      const auto reg = aliases[i].reg;
+      if (!block || first_[block] == absent) {
+        aliases[i].delta.kind = Kind::kUnknown;
+        continue;
+      }
+      for (auto e = first_[block]; e != absent; e = incoming_[e].next) {
+        const auto pred = incoming_[e].edge.source.value;
+        const auto base = Slot(pred, reg);
+        const auto stack = Slot(pred, stack_pointer);
+        const auto parent = request(base, stack);
+        if (parent != absent) {
+          links.push_back({parent, i});
+        } else if (const auto delta = FrameDelta(base, stack)) {
+          aliases[i].delta.Merge({static_cast<std::uint64_t>(*delta), Kind::kFrame},
+                                 false, false, {});
+        } else {
+          aliases[i].delta.kind = Kind::kUnknown;
+        }
+        if (aliases[i].delta.kind == Kind::kUnknown) break;
+      }
+    }
+    const graph::ValueDependents<Id, Id> users(
+        aliases.size(), std::span<const Use>{links},
+        [](Use use) { return use.definition; }, [](Use use) { return use.consumer; }, memory_);
+    std::pmr::vector<Id> pending(&memory_);
+    std::pmr::vector<std::uint8_t> queued(aliases.size(), &memory_);
+    graph::PropagateDefinitions<graph::PropagationOrder::kDepthFirst>(
+        users, pending, queued,
+        [&](Id id) { return aliases[id].delta.kind != Kind::kPending; },
+        [&](Id id, Fact delta) { return aliases[id].delta.Merge(delta, false, false, {}); },
+        [&](Id id, std::span<const Id> row, const auto& offer) {
+          for (auto next : row) offer(next, aliases[id].delta);
+        });
+    return aliases;
+  }
+
+  // Seal only those entry intervals actually demanded by a reload. A
+  // successor sees the predecessor's final state, whereas the reload's own
+  // operand is bound before any later write in the same block.
+  void SealSpills() {
+    if (spill_events_.empty()) return;
+    const auto aliases = ResolveAliases();
+    std::pmr::map<Id, detail::FrameDefinitions> exits(&memory_);
+    using Key = std::tuple<Id, std::int64_t, std::int64_t>;
+    std::pmr::map<Key, Id> entries(&memory_);
+    struct Demand {
+      Id block;
+      ir::MemoryRange range;
+      Id consumer;
+    };
+    std::pmr::vector<Demand> demands(&memory_);
+    const auto lookup = [&](Id block, ir::MemoryRange range) -> Id {
+      if (const auto it = exits.find(block); it != exits.end()) {
+        if (auto value = it->second.Lookup(range)) return *value;
+      }
+      if (!block || first_[block] == absent) return unknown;
+      auto [it, fresh] = entries.try_emplace(Key{block, range.begin, range.end});
+      if (fresh) {
+        it->second = Define();
+        demands.push_back({block, range, it->second});
+      }
+      return it->second;
+    };
+    for (const auto& event : spill_events_) {
+      const auto& op = *flow_.graph[event.site].operation;
+      const auto writes = [&]() -> auto& {
+        return exits.try_emplace(event.block, memory_).first->second;
+      };
+      if (event.value == absent) {
+        writes().Barrier();
+        continue;
+      }
+      std::optional<std::int64_t> delta;
+      if (op.memory.stack) delta = 0;
+      else if (event.alias == absent) delta = FrameDelta(event.base, event.stack);
+      else if (auto fact = aliases[event.alias].delta; fact.kind == Kind::kFrame)
+        delta = std::bit_cast<std::int64_t>(fact.bits);
+      const auto range = SpillRange(op, delta);
+      if (op.op == Op::kStore) {
+        if (!range) {
+          writes().Barrier();
+          continue;
+        }
+        writes().Store(*range, event.value);
+        if (event.read != SIZE_MAX) reads_[event.read].value = event.value;
+      } else if (range) {
+        const auto operand = values_[event.value].first_use;
+        uses_[operand].definition = lookup(event.block, *range);
+      }
+    }
+    // Entry identities are published before following backedges. Join
+    // register and slot definitions in the same value worklist, including
+    // later loss of precision when a loop contributes a conflicting value.
+    for (std::size_t i = 0; i < demands.size(); ++i) {
+      const auto [block, range, consumer] = demands[i];
+      for (auto e = first_[block]; e != absent; e = incoming_[e].next) {
+        if (uses_.size() >= absent)
+          throw std::length_error("register use overflow");
+        const auto source = lookup(incoming_[e].edge.source.value, range);
+        uses_.push_back({source, consumer});
+      }
+    }
+  }
+
   void LiftOperation(Id block, std::size_t i, const Operation& op) {
-    if (flow_.TrackExpressions() && flow_.graph[i].leader)
-      spills_.clear();
     if (op.op == Op::kConditional && tracked_.Has(flags) &&
         op.condition < detail::conditions.size()) {
       if (branch_tests_.empty()) branch_tests_.resize(flow_.leaders);
@@ -1938,11 +2131,9 @@ class RegisterValues {
   std::pmr::vector<Use> uses_{&memory_};
   std::pmr::vector<Read> reads_{&memory_};
   std::pmr::vector<artifact::AddressIndex> terms_{&memory_};
-  struct Spill {
-    std::int64_t end;
-    Id value;
-  };
-  std::pmr::map<std::int64_t, Spill> spills_{&memory_};
+  bool cross_spills_ = false;
+  detail::FrameDefinitions local_spills_{memory_};
+  std::pmr::vector<SpillEvent> spill_events_{&memory_};
 };
 
 // Only use after validating the summary against the target convention.
