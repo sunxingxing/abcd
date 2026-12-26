@@ -129,7 +129,8 @@ def run(args):
     registered = {str((root / e['path']).resolve()): e for e in registry}
     stats = {}; files = []; first = []; failures = []; unattributed = []; non_executable = {}
     if any(e.get('classification') == 'NonExecutable' for e in registry):
-        subprocess.run([sys.executable, root / 'tests/isa/constructed_branches_test.py'], check=True)
+        subprocess.run(['ctest', '--test-dir', str(build), '--no-tests=error', '--output-on-failure',
+                        '-R', '^isa_constructed_branches(_sdk)?_test$'], check=True)
     flags = {'language_source_v10': []}
     def state(profile, opcode):
         key = (profile, opcode)

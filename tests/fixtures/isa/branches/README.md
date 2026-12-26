@@ -2,7 +2,7 @@
 
 The 28 extended-branch ABCs are **constructed refusal fixtures**, not compiled
 source and not executable semantic examples. They are generated from typed
-instruction encodings and labels by `tests/support/abc/builder.py`, with a module
+instruction encodings and labels by `tests/isa/constructed_branches_test.cc`, with a module
 record, one method, a module literal, index region, code and Adler-32 checksum.
 No existing ABC bytes are copied or patched. Each has `ldundefined`, its chosen
 branch (v0 for register variants), and `returnundefined`. The resolved branch
@@ -15,14 +15,19 @@ FATAL unimplemented interpreter handlers, NOP assembly stubs and no lowering.
 They must decode but must not become source equality expressions. They are never
 executed in Node or Ark. A successful disassembly is only an encoding oracle.
 
-Regenerate deterministically from the repository root:
+From the repository root, use a configured single-configuration build with
+the pinned runtime source and Node. Set `ABCD_ES2ABC` to the SDK compiler
+for optional generation. The output directory must be new.
 
 ```sh
-python3 tests/isa/constructed_branches_test.py --generate
-python3 tests/isa/constructed_branches_test.py
+cmake --build "$build" --target isa_constructed_branches_test
+ctest --test-dir "$build" --output-on-failure -R '^isa_constructed_branches(_sdk)?_test$'
+"$build/isa_constructed_branches_test" "$build/abcd" "$build/isa_coverage_probe" \
+  "$PWD" "$(command -v node)" "$build/generated/abcd/abc/generated_isa.h" \
+  "$build/abc_semantic" --generate "$build/branch-fixtures"
 ```
 
-The test compares every committed ABC byte with a fresh build, verifies its
+The test compares every constructed refusal ABC byte with a fresh build, verifies its
 SHA-256 against `tests/isa/coverage_manifest.json`, cross-checks SDK `ark_disasm`,
 checks the raw production lifter and the production record refusal, and checks
 `abc_semantic --record-source`. Both the opcode and evidence ID must survive.
@@ -34,7 +39,10 @@ support; all runtime and Node oracle columns for these 28 remain empty.
 `jeqz_imm8.abc` and `jnez_imm8.abc` are built from the same writer, with a real
 constant pool holding `input` and `observed`. They perform global input read,
 ToBoolean, a branch, and a conditional global observation. Their `.js` sources
-are independently compiled into `*-es2abc.abc`:
+are independently compiled into `*-es2abc.abc` and `*-es2abc-o1.abc`.
+The SDK may embed machine-specific source paths, so the test compares
+observable execution against the JS sources for both optimization levels.
+The original level-zero generation commands were
 
 ```sh
 ES2ABC=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc

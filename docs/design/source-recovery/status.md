@@ -2558,7 +2558,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 
 ## ISA 自建输入 O1 扩展
 
-- 10 个生成脚本加入 O1，追加 95 个输入到 [ISA 清单](../../../tests/isa/coverage_manifest.json)，原 835 条记录逐条不变，新记录的文件哈希已核对。另有两份 [分支对照](../../../tests/isa/constructed_branches_test.py) 保留独立生成方式，Node 逐份与源脚本比较属性访问和抛错顺序。
+- 10 个生成脚本加入 O1，追加 95 个输入到 [ISA 清单](../../../tests/isa/coverage_manifest.json)，原 835 条记录逐条不变，新记录的文件哈希已核对。另有两份 [分支对照](../../../tests/isa/constructed_branches_test.cc) 保留独立生成方式，Node 逐份与源脚本比较属性访问和抛错顺序。
 - 11 项 ISA 定向 CTest 与 1 项分支 CTest 通过。宽调用、模板、对象剩余属性等继续使用各自的行为或拒绝断言。指令出现、解码、编译复现和拒绝证据不计为语义等价，未做全量验收。
 
 ## 异常退出与循环环境 O1
