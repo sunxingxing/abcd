@@ -755,8 +755,9 @@ if(BUILD_TESTING)
   if(ABCD_BUILD_TOOLS)
     add_executable(isa_coverage_probe tests/support/isa/coverage_probe.cc)
     add_library(isa_event_correspondence STATIC tests/support/isa/event_correspondence.cc
-      tests/support/isa/occurrence_writer.cc)
-    target_link_libraries(isa_event_correspondence PUBLIC abcd_json cli_test_fixture ZLIB::ZLIB)
+      tests/support/isa/occurrence_writer.cc tests/support/isa/evidence_artifact.cc)
+    target_link_libraries(isa_event_correspondence PUBLIC abcd_json cli_test_fixture ZLIB::ZLIB
+      PRIVATE OpenSSL::Crypto)
     add_executable(isa_event_correspondence_test tests/support/isa/event_correspondence_test.cc)
     target_link_libraries(isa_event_correspondence_test PRIVATE isa_event_correspondence)
     add_dependencies(isa_event_correspondence_test isa_coverage_probe abc_structure)

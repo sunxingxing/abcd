@@ -3,6 +3,7 @@
 
 #include "event_correspondence.h"
 #include "occurrence_writer.h"
+#include "evidence_artifact.h"
 
 #include <zlib.h>
 #include "cli_fixture.h"
@@ -122,6 +123,27 @@ void CheckProbe(char** argv) {
   cli_fixture::Workspace workspace;
   cli_fixture::RunChecked({engine, abc, "export"});
   const auto [keys, rows] = isa_oracle::ReadEvents("export", probe, abc);
+  const auto input = isa_oracle::DescribeArtifact(abc);
+  const auto copy = isa_oracle::CopyArtifact(".", "verified input.abc", abc);
+  Require(copy == isa_oracle::DescribeArtifact("verified input.abc") &&
+              input.at("sha256") == copy.at("sha256") && input.at("path") != copy.at("path"),
+          "artifact copy metadata mismatch");
+  Require(!rows.empty() && rows.front().at("sha256") == input.at("sha256"),
+          "artifact digest differs from the probe");
+  auto reject = [&](const fs::path& label, const fs::path& source) {
+    try {
+      isa_oracle::CopyArtifact(".", label, source);
+    } catch (const std::exception&) {
+      return;
+    }
+    throw std::runtime_error("unexpected artifact publication");
+  };
+  reject("verified input.abc", "export/manifest.json");
+  reject("export/other.abc", abc);
+  reject("missing.abc", "missing-input");
+  Require(!fs::exists("missing.abc") && !fs::exists("export/other.abc") &&
+              copy == isa_oracle::DescribeArtifact("verified input.abc"),
+          "failed copy altered evidence");
   const auto report = CompareEvents(keys, keys, rows, rows);
   Require(!rows.empty() && report.at("events").size() == rows.size(), report.at("mismatches").dump());
   std::cout << rows.size() << " probe instructions checked\n";
