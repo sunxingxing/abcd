@@ -863,6 +863,70 @@ int main() {
   Require(std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0, source);
 }
 
+void CompareSelectedStore(bool taken, const char* cli, const char* compiler, const string& state) {
+  // Reverse the definition order on the taken edge. Each join has one W and one X producer.
+  const string body = "cbz x0,1f\nadd w1,w8,#1\nadd x2,x8,#9\nb 2f\n"
+                      "1: sub w2,w8,#3\nsub x1,x8,#1\n"
+                      "2: sub x0,x1,x2\nstr x0,[x3]\nret";
+  std::ofstream("guest.S") << ".equ entry_x0, " << (taken ? 0 : 1) << "\n.equ first_word, -2\n"
+                              ".equ address_case, 1\n.equ state_inputs, 1\n"
+                           << start << Function("outer", body);
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
+  const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+  const auto guard = source.find("const bool take0 = (s.x0 == 0);");
+  Require(guard != string::npos && source.find("s.x0 == 0") == source.rfind("s.x0 == 0"), source);
+  const auto first = source.find("s.x1 = ");
+  const auto second = source.find("s.x2 = ");
+  const auto suffix = source.find("s.x0 = ");
+  Require(first == source.rfind("s.x1 = ") && second == source.rfind("s.x2 = ") &&
+          first < suffix && second < suffix && suffix < source.find("s.store_le<64>(") &&
+          source.find("s.store_le<64>(") != string::npos, source);
+  auto selection = [&](std::size_t mirror, const string& arms) {
+    const auto begin = mirror + string("s.x1 = ").size();
+    const auto name = source.substr(begin, source.find(';', begin) - begin);
+    const auto definition = source.find("const u64 " + name + " = take0 ? " + arms + ";");
+    Require(name.starts_with("value") && guard < definition && definition < first &&
+            definition < second, source);
+    return name;
+  };
+  const auto x1 = selection(first, "s.x8 - 1ull : u32(s.x8) + 1u");
+  const auto x2 = selection(second, "u32(s.x8) - 3u : s.x8 + 9ull");
+  const auto difference = source.find(x1 + " - " + x2 + ";");
+  Require(first < difference && second < difference && difference < suffix, source);
+
+  std::ofstream host("host.cc");
+  host << state << '\n' << source << R"(
+int main() {
+  RegisterState s;
+  s.sp = 96; s.x0 = )" << (taken ? 0 : 1) << R"(; s.x1 = 1; s.x2 = 0; s.x3 = 112;
+  s.x8 = ~1ull; s.x30 = 0x400004;
+  s.write<64, false>(112, ~1ull, false, true);
+  s.write<64, false>(120, ~2ull, false, true);
+  const u64 x1 = s.x0 == 0 ? ~2ull : 0xffffffffull;
+  const u64 x2 = s.x0 == 0 ? 0xfffffffbull : 7ull;
+  const auto initial = s;
+  auto failed = s;
+  failed.fault = s.accesses;
+  try {
+    function_0(failed);
+    return 1;
+  } catch (int error) {
+    if (error != 1 || failed.memory != initial.memory || failed.accesses != initial.accesses + 1 ||
+        failed.last_stack || !failed.last_tag_check || failed.x1 != x1 || failed.x2 != x2 ||
+        failed.x0 != x1 - x2 || failed.x3 != 112 || failed.x8 != initial.x8 ||
+        failed.sp != 96 || failed.x30 != initial.x30) return 2;
+  }
+  auto expected = initial.memory;
+  for (unsigned i = 0; i < 8; ++i) expected[112 + i] = (x1 - x2) >> (8 * i);
+  function_0(s);
+  if (s.memory != expected || s.accesses != initial.accesses + 1 || s.last_stack ||
+      !s.last_tag_check || s.x0 != x1 - x2 || s.x1 != x1 || s.x2 != x2 ||
+      s.x3 != 112 || s.x8 != initial.x8 || s.sp != 96 || s.x30 != initial.x30) return 3;
+)";
+  CompareHost(host, compiler, source);
+}
+
 void CompareComputedStore(const PreservedX0Case& test, const char* cli, const char* compiler,
                           const string& state, const string& folded = {}) {
   std::ofstream("guest.S") << ".equ entry_x0, " << test.entry << "\n.equ first_word, -2\n"
@@ -1466,13 +1530,17 @@ std::size_t CompareStores(const char* cli, const char* compiler, const string& s
   }
   const auto leaves = std::size(computed_stores) + std::size(stores);
   if (leaves_only) return leaves;
+  for (bool taken : {false, true}) {
+    cli_fixture::Workspace workspace;
+    CompareSelectedStore(taken, cli, compiler, state);
+  }
   for (bool byte : {false, true}) {
     for (bool forwarded : {false, true}) {
       cli_fixture::Workspace workspace;
       CompareStackStoreCall(byte, forwarded, cli, compiler, state);
     }
   }
-  return leaves + std::size(stores) + 4;
+  return leaves + std::size(stores) + 6;
 }
 
 }  // namespace
