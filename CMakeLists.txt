@@ -2447,8 +2447,12 @@ if(BUILD_TESTING)
   if(ABCD_NODE_EXECUTABLE)
     add_test(NAME original_flow_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/original_flow.mjs $<TARGET_FILE:function_tree_test> $<TARGET_FILE:recovery_projection_test>)
-    add_test(NAME flow_units_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/flow_units.mjs $<TARGET_FILE:function_tree_test>)
+    add_executable(flow_units_source_test tests/integration/flow_units_test.cc)
+    target_link_libraries(flow_units_source_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(flow_units_source_test function_tree_test)
+    add_test(NAME flow_units_source_test COMMAND flow_units_source_test
+      $<TARGET_FILE:function_tree_test> "${ABCD_NODE_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_reference.mjs")
     add_test(NAME original_completion_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/original_completion.mjs $<TARGET_FILE:original_completion_test>)
     require_source_fixture(original_completion_source_test original_completion_test)
