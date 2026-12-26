@@ -23,6 +23,11 @@ std::size_t OverlapEnd(std::span<const Access> uses, std::size_t first) {
 }
 }  // namespace
 
+const FrameAccess* FramePlan::At(std::size_t site) const {
+  const auto it = std::ranges::lower_bound(accesses, site, {}, &FrameAccess::site);
+  return it != accesses.end() && it->site == site ? &*it : nullptr;
+}
+
 FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& roles,
                          std::vector<FrameAccess> accesses) {
   std::ranges::sort(accesses, {}, [](const FrameAccess& use) {
@@ -34,12 +39,15 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
     const auto range = accesses[first].range;
     const auto next = OverlapEnd<FrameAccess>(accesses, first);
     std::size_t loads = 0, stores = 0;
-    bool valid = range.end <= 0;
+    const auto bytes = static_cast<std::uint64_t>(range.end) - static_cast<std::uint64_t>(range.begin);
+    bool valid = range.begin < range.end && range.end <= 0 &&
+                 (bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8);
     for (auto i = first; i < next; ++i) {
       const auto& use = accesses[i];
       const auto& op = *graph[use.site].operation;
       const auto& access = op.memory;
       if (use.range.begin != range.begin || use.range.end != range.end ||
+          access.bits != bytes * 8 || access.Authenticated() || access.discard_result ||
           !op.GeneralData() || access.pair || access.exclusive ||
           access.unprivileged_request || access.order != MemoryOrder::kPlain ||
           op.dst == roles.link ||
@@ -52,9 +60,7 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
         ++stores;
     }
     if (valid && loads && stores) {
-      plan.slots.push_back({range.begin,
-                            static_cast<unsigned>(range.end - range.begin) * 8,
-                            loads, stores});
+      plan.slots.push_back({range.begin, static_cast<unsigned>(bytes) * 8, loads, stores});
       for (auto i = first; i < next; ++i) accesses[kept++] = accesses[i];
     }
     first = next;

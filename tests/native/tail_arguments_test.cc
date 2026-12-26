@@ -675,6 +675,66 @@ void CheckJoinedLoads(const string& source) {
   Require(sum < result && result != string::npos, source);
 }
 
+void CompareStackReload(bool byte, const char* cli, const char* compiler, const string& state) {
+  const string transfers = byte ? "strb w0,[sp]\nldrb w2,[sp]" : "str x0,[sp]\nldr x2,[sp]";
+  std::ofstream("guest.S") << ".equ entry_x0, -2\n" << start
+                           << Function("outer", "sub sp,sp,#16\n" + transfers +
+                                                "\nadd x0,x2,x1\nadd sp,sp,#16\nret");
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
+  const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+  string code = source;
+  std::erase_if(code, [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; });
+  const string access = byte ? "<8>(stack_16_address," : "<64>(stack_16_address,";
+  const auto store = code.find("s.store_le" + access);
+  const auto load = code.find("s.load_le" + access);
+  const string type = byte ? "constu32" : "constu64";
+  const auto definition = code.find(type + "stack_16_value");
+  Require(code.find("stack_16_address=") < store && store < definition && definition < load &&
+          load != string::npos, source);
+  const auto begin = definition + type.size();
+  const auto equal = code.find('=', begin);
+  Require(equal < load && code.find(';', equal) == code.find(';', load), source);
+  const auto name = code.substr(begin, equal - begin);
+  const string prefix = "stack_16_value";
+  Require(name.size() > prefix.size() && name.find_first_not_of("0123456789", prefix.size()) ==
+              string::npos, source);
+  const auto publish = code.find(";s.x2=" + name + ";", load);
+  const string operand = byte ? "u64(" + name + ")" : name;
+  const auto use = code.find("s.x0=" + operand + "+s.x1;");
+  Require(publish == code.find(';', load) && publish < use && use != string::npos, source);
+
+  std::ofstream host("host.cc");
+  host << state << '\n' << source << R"(
+int main() {
+  RegisterState s;
+  s.x0 = ~1ull; s.x1 = 1; s.x2 = 0; s.x30 = 0x400004;
+  auto stored = s.memory;
+  for (unsigned i = 0; i < )" << (byte ? 1 : 8) << R"(; ++i) stored[112 + i] = s.x0 >> (8 * i);
+  // A fault at the reload must leave the completed store and the allocated frame intact.
+  for (int site : {0, 1}) {
+    auto failed = s;
+    failed.fault = site;
+    try {
+      function_0(failed);
+      return 1;
+    } catch (int error) {
+      if (error != 1 || failed.accesses != unsigned(site + 1) || !failed.last_stack ||
+          failed.last_tag_check || failed.memory != (site ? stored : s.memory) ||
+          failed.sp != 112 || failed.x0 != s.x0 || failed.x1 != s.x1 ||
+          failed.x2 != s.x2 || failed.x30 != s.x30) return 2;
+    }
+  }
+  function_0(s);
+  if (s.accesses != 2 || !s.last_stack || s.last_tag_check ||
+      s.memory != stored || s.sp != 128) return 3;
+)";
+  const auto bytes = CompareHost(host, compiler, source);
+  const std::uint64_t loaded = byte ? 254 : ~1ull;
+  const std::array<std::uint64_t, 3> expected{loaded + 1, 1, loaded};
+  Require(std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0, source);
+}
+
 void CompareLoadBoundary(const char* cli, const char* compiler, const string& state,
                          bool byte, bool branch) {
   string instruction = byte ? "ldrb w2,[x3]" : "ldr x2,[x3]";
@@ -1293,6 +1353,10 @@ int main(int argc, char** argv) try {
     cli_fixture::Workspace workspace;
     ComparePreservedX0(test, cli.c_str(), argv[2], state);
   }
+  for (bool byte : {false, true}) {
+    cli_fixture::Workspace workspace;
+    CompareStackReload(byte, cli.c_str(), argv[2], state);
+  }
   for (bool branch : {false, true}) {
     for (bool byte : {false, true}) {
       cli_fixture::Workspace workspace;
@@ -1327,7 +1391,7 @@ int main(int argc, char** argv) try {
     CompareStore(test, cli.c_str(), argv[2], state);
   }
   if (!leaves_only) std::cout << 2 * std::size(cases) << " tail layouts and ";
-  std::cout << std::size(leaves) + std::size(preserved) + 4 << " state leaves, 4 scalar calls and "
+  std::cout << std::size(leaves) + std::size(preserved) + 6 << " state leaves, 4 scalar calls and "
             << std::size(stores) + std::size(computed_stores)
             << " store leaves matched 176 bytes of registers and stack each\n";
   return 0;

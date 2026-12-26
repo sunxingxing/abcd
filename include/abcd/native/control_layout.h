@@ -187,6 +187,8 @@ struct FrameAccess {
 struct FramePlan {
   std::vector<artifact::FrameSlot> slots;
   std::vector<FrameAccess> accesses;
+  // The entry-relative offset identifies storage, never a cached value.
+  const FrameAccess* At(std::size_t site) const;
 };
 // One validated, nonempty footprint per site. Only intervals starting below
 // entry SP can overlap local storage.

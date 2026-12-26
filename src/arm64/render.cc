@@ -730,6 +730,25 @@ string SignedView(unsigned width, const string& value) {
   }
 }
 
+string StackName(std::int64_t offset) {
+  return "stack_" + to_string(std::uint64_t{0} - static_cast<std::uint64_t>(offset));
+}
+
+// Only a single immutable definition can carry the origin of its load.
+// The canonical name of a mutable Phi may also receive unrelated values.
+string LocalName(const native::StructuredFunction& function, std::size_t name,
+                 const native::FrameAccess* access = nullptr) {
+  const auto& plan = function.layout;
+  if (!plan.frame.accesses.empty() && name && name <= plan.scalars.bindings.size()) {
+    const auto& binding = plan.scalars.bindings[name - 1];
+    if ((binding.local || binding.initialize) && function.graph[name - 1].operation->op == Op::kLoad) {
+      if (!access) access = plan.frame.At(name - 1);
+      if (access) return StackName(access->range.begin) + "_value" + to_string(name);
+    }
+  }
+  return "value" + to_string(name);
+}
+
 unsigned LocalWidth(const native::StructuredFunction& function, std::uint32_t name) {
   if (name > function.graph.size()) return 64;  // Helper output reference.
   const auto& selection = function.layout.scalars.selection;
@@ -743,7 +762,7 @@ unsigned LocalWidth(const native::StructuredFunction& function, std::uint32_t na
 // Each consumer still reads its own architectural view.
 string LocalRead(const native::StructuredFunction& function,
                  std::uint32_t definition, unsigned bits) {
-  string value = "value" + to_string(definition);
+  string value = LocalName(function, definition);
   const auto width = LocalWidth(function, definition);
   const auto container = bits < 32 ? 32u : bits;
   if (width != container)
@@ -767,7 +786,7 @@ string Predicate(const Operation& o,
   if (o.op == Op::kCompareBranch) {
     const auto operand = [&](unsigned reg, std::uint32_t definition) {
       if (o.unsigned_integer) return read(reg, definition);
-      return SignedView(o.bits, definition ? "value" + to_string(definition)
+      return SignedView(o.bits, definition ? LocalName(*function, definition)
                                            : ScalarStorage(plan, reg, pending));
     };
     const auto left = operand(o.left, binding.left);
@@ -1098,8 +1117,7 @@ string SystemStatement(const Operation& op) {
 }
 
 string SlotAddress(std::int64_t offset) {
-  return "stack_" + to_string(std::uint64_t{0} - static_cast<std::uint64_t>(offset)) +
-         "_address";
+  return StackName(offset) + "_address";
 }
 
 string InputAddress(unsigned reg) { return "address" + to_string(reg); }
@@ -1394,7 +1412,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (plan.load_result) return "return " + value + ";";
     if (!plan.scalars.bindings.empty() && plan.scalars.bindings[site].write_state) {
       const auto& binding = plan.scalars.bindings[site];
-      const auto name = "value" + to_string(binding.destination ? binding.destination : site + 1);
+      const auto name = LocalName(function, binding.destination ? binding.destination : site + 1, slot);
       const auto declaration = binding.local || binding.initialize
                                    ? (op.bits == 32 ? "const u32 " : "const u64 ") : "";
       return declaration + name + " = " + value + ";\n  " + Reg(id, 64) + " = " + name + ";";
@@ -1538,7 +1556,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     if (stack) {
       value = "s.sp";
     } else if (extension.sign && extension.width && extension.width < bits) {
-      value = definition ? "value" + to_string(definition)
+      value = definition ? LocalName(function, definition)
                          : ScalarStorage(&function.layout.scalars, id, pending);
     } else if (definition) {
       if (folded && !folded->text.empty() && definition == folded->definition) {
@@ -2553,10 +2571,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.AccessesMemory() || o.Prefetch()) {
-      const auto& accesses = plan.frame.accesses;
-      const auto it =
-          std::ranges::lower_bound(accesses, i, {}, &native::FrameAccess::site);
-      const auto* slot = it != accesses.end() && it->site == i ? &*it : nullptr;
+      const auto* slot = plan.frame.At(i);
       // In a projected method each use needs its own proof. A different
       // use of the same physical register may have a different origin.
       while (!uses.empty() && uses.front().site < i) uses = uses.subspan(1);

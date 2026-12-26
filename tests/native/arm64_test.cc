@@ -3120,6 +3120,54 @@ void TestScalarTailContract() {
   mixed(4, 4, 2);
 }
 
+void TestFrameSlots() {
+  std::array<native::Point, 4> graph{};
+  const auto& roles = arm64::kRegisters;
+  for (unsigned bits : {8u, 16u, 32u, 64u}) {
+    for (unsigned i = 0; i < graph.size(); ++i) {
+      auto& op = graph[i].operation.emplace(i % 2 ? Op::kLoad : Op::kStore,
+                                            bits == 64 ? 64 : 32, i, roles.zero);
+      op.memory.stack = true;
+      op.memory.bits = bits;
+    }
+    const ir::MemoryRange range{-16, -16 + static_cast<int>(bits / 8)};
+    const auto plan = native::PlanFrameSlots(
+        graph, roles, {{3, range}, {1, range}, {2, range}, {0, range}});
+    CHECK(plan.slots.size() == 1 && plan.accesses.size() == graph.size());
+    const auto& slot = plan.slots.front();
+    CHECK(slot.offset == -16 && slot.bits == bits && slot.loads == 2 && slot.stores == 2);
+    for (unsigned i = 0; i < graph.size(); ++i) CHECK(plan.accesses[i].site == i);
+  }
+
+  // Two complete 64-bit slots are adjacent. A partial overlap invalidates both.
+  const ir::MemoryRange first{-16, -8}, second{-8, 0}, overlap{-12, -4};
+  auto pair = [&](ir::MemoryRange other) {
+    return native::PlanFrameSlots(graph, roles, {{0, first}, {1, first}, {2, other}, {3, other}});
+  };
+  CHECK(pair(second).slots.size() == 2);
+  const auto aliased = pair(overlap);
+  CHECK(aliased.slots.empty() && aliased.accesses.empty());
+
+  // A preserved-register save or link spill must not hide the adjacent local.
+  for (auto reg : {roles.first_preserved, roles.last_preserved, roles.link}) {
+    graph[0].operation->dst = graph[1].operation->dst = reg;
+    const auto plan = pair(second);
+    CHECK(plan.slots.size() == 1 && plan.slots.front().offset == -8);
+    CHECK(plan.accesses.size() == 2 && plan.accesses[0].site == 2 && plan.accesses[1].site == 3);
+  }
+
+  // Equal footprints alone cannot prove the transfer width.
+  graph[0].operation->dst = 0;
+  graph[1].operation->dst = 1;
+  const auto short_range =
+      native::PlanFrameSlots(graph, roles, {{0, {-16, -12}}, {1, {-16, -12}}});
+  CHECK(short_range.slots.empty() && short_range.accesses.empty());
+  graph[1].operation->bits = 32;
+  graph[1].operation->memory.bits = 32;
+  const auto mismatched = native::PlanFrameSlots(graph, roles, {{0, first}, {1, first}});
+  CHECK(mismatched.slots.empty() && mismatched.accesses.empty());
+}
+
 void TestScalarLoadBindings() {
   std::array<native::Point, 4> p{};
   auto& load = p[0].operation.emplace(Op::kLoad, 64, 2, 3);
@@ -6543,6 +6591,31 @@ void TestCallIndex() {
     const auto end = product.text.find(';', declaration);
     CHECK(end != std::string::npos);
     CHECK(product.text.find(";\n  s.x2 = value1;\n  s.x0 = value1 * value1;", end) == end);
+    // SUB SP,#16; STR X1,[SP]; LDR X2,[SP]; MUL X0,X2,X2; ADD SP,#16; RET.
+    constexpr std::uint8_t stack_product[] = {
+        0xff, 0x43, 0, 0xd1, 0xe1, 3, 0, 0xf9, 0xe2, 3, 0x40, 0xf9,
+        0x40, 0x7c, 2, 0x9b, 0xff, 0x43, 0, 0x91, 0xc0, 3, 0x5f, 0xd6};
+    const auto local = recover_leaf(stack_product);
+    CHECK(local.frame_slots.size() == 1 && local.frame_slots.front().offset == -16);
+    CHECK(local.text.find("const auto stack_16_address = ") != std::string::npos);
+    CHECK(local.text.find("const u64 stack_16_value3 = s.load_le<64>(stack_16_address,") !=
+          std::string::npos);
+    CHECK(local.text.find("s.x2 = stack_16_value3;") != std::string::npos);
+    CHECK(local.text.find("s.x0 = stack_16_value3 * stack_16_value3;") != std::string::npos);
+
+    // Save X1 and X4 in adjacent slots. CBZ X3 selects which one feeds X2.
+    constexpr std::uint8_t stack_phi[] = {
+        0xff, 0x43, 0, 0xd1, 0xe1, 3, 0, 0xf9, 0xe4, 7, 0, 0xf9,
+        0x63, 0, 0, 0xb4, 0xe2, 3, 0x40, 0xf9, 2, 0, 0, 0x14,
+        0xe2, 7, 0x40, 0xf9, 0x40, 0x7c, 2, 0x9b, 0xff, 0x43, 0, 0x91,
+        0xc0, 3, 0x5f, 0xd6};
+    const auto merged = recover_leaf(stack_phi);
+    CHECK(merged.frame_slots.size() == 2);
+    CHECK(merged.text.find("value5 = s.load_le<64>(stack_16_address,") != std::string::npos);
+    CHECK(merged.text.find("value5 = s.load_le<64>(stack_8_address,") != std::string::npos);
+    CHECK(merged.text.find("s.x0 = value5 * value5;") != std::string::npos);
+    CHECK(merged.text.find("stack_16_value") == std::string::npos);
+    CHECK(merged.text.find("stack_8_value") == std::string::npos);
     // LDR X2,[X3]; STR X2,[X4]; RET. Commit X2 before the faulting store.
     constexpr std::uint8_t copy_word[] = {
         0x62, 0, 0x40, 0xf9, 0x82, 0, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};
@@ -7614,6 +7687,7 @@ int main(int argc, char** argv) {
   TestScalarJoinMasks();
   TestJoinedScalarComputation();
   TestScalarTailContract();
+  TestFrameSlots();
   TestScalarLoadBindings();
   TestScalarStoreBindings();
   TestJoinedScalarLoads();
