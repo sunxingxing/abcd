@@ -2106,6 +2106,12 @@ native::Result Render(const native::StructuredFunction& function) {
       AppendPredicate(body, function, i, true, inputs);
       if (compound) body += ')';
       body += " ? " + taken + " : " + fallthrough + ";\n";
+      // LocalDiamond proved that both arms publish this same register.
+      // Commit before entering the shared (possibly faulting) suffix.
+      if (region.name && plan.scalars.bindings[region.name - 1].write_state) {
+        const auto reg = graph[region.name - 1].operation->dst;
+        emit("  " + Reg(reg, 64) + " = " + LocalName(function, region.name) + ";\n");
+      }
       scope += 2;  // Preserve the numbering of later lexical declarations.
       i = region.join - 1;
       consumed_close = true;

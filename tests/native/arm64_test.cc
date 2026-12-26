@@ -4343,6 +4343,13 @@ void TestJoinedScalarInlining() {
     CHECK(b[2].destination && b[2].destination == b[4].destination);
     CHECK(!b[2].inline_next && !b[4].inline_next && b[5].left == b[4].destination);
     CHECK(b[5].write_state && !b[5].inline_next && b[6].left == 6);
+    // The joined SUB replaces X0. Both arms feed a private Phi,
+    // and only the SUB result is published before the store.
+    CHECK(layout.local_selections.size() == 1);
+    const auto& select = layout.local_selections.front();
+    CHECK(select.guard == 0 && select.join == 5 && select.name == b[2].destination);
+    CHECK(b[select.name - 1].selected && !b[select.name - 1].write_state);
+    CHECK(!b[2].write_state && !b[4].write_state);
   }
 
   // Split the fallthrough arm without changing its operands or lexical scope.
@@ -4699,6 +4706,83 @@ void TestScalarShiftSelection() {
       CHECK(b[1].destination == selection.phi && b[3].destination == selection.phi);
     }
   }
+}
+
+void TestStatePhiSelection() {
+  native::Flow flow;
+  flow.leaders = 4;
+  flow.graph.resize(7);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kZero, 64, 0, 1);
+  p[0].target = 4;
+  p[1].leader = 1;
+  p[1].operation.emplace(Op::kNop, 64);
+  p[2].operation.emplace(Op::kAdd, 32, 2, 0, 1);
+  p[3].operation.emplace(Op::kBranch, 64);
+  p[3].target = 5;
+  p[4].leader = 2;
+  p[4].operation.emplace(Op::kConstant, 64, 2).value = std::uint64_t{1} << 40;
+  p[5].leader = 3;
+  p[5].operation.emplace(Op::kStore, 64, 2, 3).memory.bits = 64;
+  p[6].operation.emplace(Op::kReturn, 64);
+
+  auto plan = [&] {
+    auto layout = native::PlanControl(p);
+    layout.scalars = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+    native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+    CHECK(!layout.scalars.BodyInterface().result_bits && !layout.scalars.extra_outputs);
+    return layout;
+  };
+  auto published = [&](unsigned name) {
+    auto layout = plan();
+    CHECK(layout.local_selections.size() == 1);
+    const auto& select = layout.local_selections.front();
+    CHECK(select.guard == 0 && select.last == 0 && select.target == 4 && select.join == 5);
+    CHECK(select.name == name);
+    const auto& b = layout.scalars.bindings;
+    CHECK(b.size() == p.size() && b[5].left == name);
+    CHECK(b[2].destination == name && b[4].destination == name);
+    CHECK(b[2].write_state && b[4].write_state);
+    // One selected owner publishes X2. The W arm must widen to its X slot.
+    const auto owner = select.name - 1;
+    CHECK(b[owner].selected && b[owner].write_state && p[owner].operation->dst == 2);
+    CHECK(p[owner].operation->bits == 64 && b[2].selected != b[4].selected);
+    return layout;
+  };
+  published(5);
+  p[2].operation->bits = 64;
+  p[4].operation.emplace(Op::kSub, 32, 2, 0, 1);
+  published(3);
+
+  // The first ADD is private to the arm. Only its consumer publishes.
+  p[1].operation.emplace(Op::kAdd, 64, 2, 0, 4);
+  p[2].operation.emplace(Op::kSub, 64, 2, 2, 1);
+  const auto chain = published(3);
+  CHECK(chain.scalars.bindings[1].inline_next && !chain.scalars.bindings[1].write_state);
+  CHECK(chain.scalars.bindings[2].left == 2);
+
+  auto reject = [&](native::ControlLayout layout) {
+    native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+    CHECK(layout.local_selections.empty() && !layout.scalars.bindings[2].selected);
+  };
+  auto stale = chain;
+  stale.scalars.bindings[4].write_state = false;
+  reject(stale);
+  stale = chain;
+  stale.scalars.bindings[2].entry_value = true;
+  reject(stale);
+  stale = chain;
+  stale.points[4].label = true;
+  reject(stale);
+  stale = chain;
+  stale.points[1].loop = native::LoopKind::kUnconditional;
+  reject(stale);
+  p[4].operation->dst = 6;
+  reject(chain);
+  p[4].operation->dst = 2;
+  p[1].operation.emplace(Op::kStore, 64, 0, 3).memory.bits = 64;
+  p[2].operation->left = 0;
+  CHECK(plan().local_selections.empty());
 }
 
 void TestLocalPhiSelection() {
@@ -8325,6 +8409,7 @@ int main(int argc, char** argv) {
   TestJoinedScalarInlining();
   TestConditionalScalarResult();
   TestScalarShiftSelection();
+  TestStatePhiSelection();
   TestLocalPhiSelection();
   TestScalarSelectionGap();
   TestLocalDeclarations();
