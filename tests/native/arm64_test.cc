@@ -3120,6 +3120,57 @@ void TestScalarTailContract() {
   mixed(4, 4, 2);
 }
 
+void TestScalarRunsAcrossEffects() {
+  for (auto barrier : {Op::kCall, Op::kLoad, Op::kStore}) {
+    native::Flow flow;
+    flow.leaders = 1;
+    flow.graph.resize(6);
+    auto& p = flow.graph;
+    p[0].operation.emplace(Op::kAdd, 64, 2, 0, 3);
+    p[1].operation.emplace(Op::kSub, 64, 1, 2, 4);
+    if (barrier == Op::kCall) {
+      flow.calls = {2};
+      p[2].operation.emplace(Op::kCall, 64).value = 64;
+    } else {
+      p[2].operation.emplace(barrier, 64, 6, 7).memory.bits = 64;
+    }
+    // Read X2 from state after the effect, then reuse only the new X2.
+    p[3].operation.emplace(Op::kAdd, 64, 2, 2, 5);
+    p[4].operation.emplace(Op::kXor, 64, 0, 2, 3);
+    p[5].operation.emplace(Op::kReturn, 64);
+
+    auto check = [&](const native::ScalarPlan& plan, bool joined) {
+      CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits);
+      CHECK(!plan.extra_outputs && plan.call_arguments.empty() && plan.call_outputs.empty());
+      const auto& b = plan.bindings;
+      CHECK(b.size() == p.size());
+      for (unsigned site : {0u, 3u}) {
+        CHECK(b[site].write_state && !b[site].dead && !b[site].publish);
+        if (joined)
+          CHECK(b[site].destination == site + 1);
+        else
+          CHECK(b[site].local);
+        CHECK(b[site + 1].left == site + 1);
+      }
+      CHECK(!b[2].dead && !b[3].left);
+    };
+    check(native::PlanScalarLocals(p, arm64::kRegisters, abi::Aapcs64::scalar), false);
+
+    // A call-free flow needs multiple blocks for the join planner.
+    if (flow.calls.empty()) {
+      flow.leaders = 3;
+      p.resize(8);
+      p[5].operation.emplace(Op::kZero, 64, 0, 0);
+      p[5].target = 7;
+      p[6].leader = 1;
+      p[6].operation.emplace(Op::kReturn, 64);
+      p[7].leader = 2;
+      p[7].operation.emplace(Op::kReturn, 64);
+    }
+    check(native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar), true);
+  }
+}
+
 void TestScalarCallArguments() {
   native::Flow flow;
   flow.leaders = 1;
@@ -3267,6 +3318,15 @@ void TestScalarCallArguments() {
   CHECK(!phi[1].dead && phi[1].call_result_bits == 32);
   CHECK(phi[1].destination == 4 && phi[3].destination == 4 && phi[4].left == 4);
 
+  // When the joined call result survives to RET, the other arm cannot
+  // publish it via a local that the call path never assigns.
+  p[4].operation->dst = 2;
+  const auto visible = analyze();
+  if (!visible.bindings.empty()) {
+    CHECK(!visible.bindings[1].destination && !visible.bindings[3].destination);
+    CHECK(!visible.bindings[3].write_state && !visible.bindings[4].left);
+  }
+
   // Both arms produce X1. Its joined use precedes an unconditional
   // overwrite, while the primary result remains visible at RET.
   p[3].operation.emplace(Op::kCall, 64).value = 128;
@@ -3282,6 +3342,11 @@ void TestScalarCallArguments() {
     CHECK(merged.bindings[4].left == rows[0].definition);
   }
   CHECK(!merged.bindings[4].right);
+  p[4].operation->dst = 2;
+  const auto visible_outputs = analyze();
+  CHECK(visible_outputs.call_outputs.empty());
+  if (!visible_outputs.bindings.empty())
+    CHECK(!visible_outputs.bindings[4].left && !visible_outputs.bindings[4].right);
 
   // X1 is both an argument and a new output. X5 has no earlier definition.
   p.clear();
@@ -7248,6 +7313,7 @@ int main(int argc, char** argv) {
   TestScalarJoinMasks();
   TestJoinedScalarComputation();
   TestScalarTailContract();
+  TestScalarRunsAcrossEffects();
   TestScalarCallArguments();
   TestJoinedBindings();
   TestJoinedScalarInlining();
