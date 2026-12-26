@@ -189,11 +189,12 @@ required. A source index mutation must change the program and be observed.
 
 ## Round-2 recovery fixtures
 
-`isa_recovery_variants_test` adds deterministic default/O0 SDK artifacts under
-`tests/fixtures/isa/recovery/`; its manifest pins source/compiler/disassembler
-hashes, commands, observed opcodes and the exact current recovery outcome.
-Only a complete record that passes `isa_recovery.mjs` supplies occurrence
-oracles. Optimized-body refusals are asserted separately and supply no oracle.
+`isa_recovery_variants_test` checks default, O0 and O1 inputs under
+`tests/fixtures/isa/recovery/`. The manifest pins source and SDK hashes,
+commands, observed opcodes and the expected recovery outcome. The C++20
+driver compares runtime observations and checks mutations before publishing
+evidence for complete records. `isa_recovery_variants_sdk_test` separately
+replays compilation and disassembly using the pinned tools. Optimized-body refusals are asserted separately and supply no oracle.
 Primitive-key computed super and BigInt pool literals are independently checked
 by `super_read_test` and `isa_pool_super_test`, including exact resource limits.
 The semantic restrictions, remaining lift-ok targets and runtime differences

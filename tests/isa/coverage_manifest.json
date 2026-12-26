@@ -13979,7 +13979,7 @@
     },
     {
       "test": "isa_recovery_variants_test",
-      "producer": "tests/isa/recovery_variants_test.py"
+      "producer": "tests/isa/recovery_variants_test.cc"
     },
     {
       "test": "isa_native_frame_test",
