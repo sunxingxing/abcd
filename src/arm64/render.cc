@@ -31,7 +31,7 @@ string ScalarStorage(const native::ScalarPlan* plan, unsigned id,
   if (!plan || !plan->BodyInterface().result_bits) return Reg(id, 64);
   if (pending & (std::uint32_t{1} << id))
     return (plan->ignored_inputs & (std::uint32_t{1} << id)) ? "0u" : "input" + to_string(id);
-  if (!plan->conditional_result && plan->result_storage_bits &&
+  if (!plan->return_predicate_count && plan->result_storage_bits &&
       id == plan->BodyInterface().result_register)
     return "result";
   if (plan->local_outputs & (std::uint32_t{1} << id)) return "local" + to_string(id);
@@ -44,7 +44,7 @@ string ScalarRead(const native::ScalarPlan& plan, unsigned id, unsigned bits,
   const auto& scalar = plan.BodyInterface();
   if (!scalar.result_bits || id == kRegisters.zero) return Reg(id, bits);
   const auto bit = std::uint32_t{1} << id;
-  const bool result = !plan.conditional_result && plan.result_storage_bits &&
+  const bool result = !plan.return_predicate_count && plan.result_storage_bits &&
                       id == scalar.result_register && !(pending & bit);
   const auto storage = scalar.wide_inputs | (plan.wide_local_outputs & ~pending);
   const bool wide = result ? plan.result_storage_bits == 64 : (storage & bit) != 0;
@@ -818,6 +818,22 @@ string Predicate(const Operation& o,
          ((o.op == Op::kBitClear || o.op == Op::kZero) ? " == 0" : " != 0");
 }
 
+// A guard is oriented toward fallthrough. Inverting every leaf and
+// connective selects the jump arm without changing evaluation order.
+void AppendPredicate(string& line, const native::StructuredFunction& function,
+                     std::size_t& i, bool invert) {
+  for (;;) {
+    const auto& leaf = function.layout.points[i];
+    if (leaf.grouping > 0) line.append(leaf.grouping, '(');
+    const auto test = Predicate(*function.graph[i].operation, &function, i);
+    line += leaf.negated != invert ? "!(" + test + ")" : "(" + test + ")";
+    if (leaf.grouping < 0) line.append(-leaf.grouping, ')');
+    if (leaf.after == native::PredicateJoin::kLeaf) return;
+    line += ((leaf.after == native::PredicateJoin::kAnd) != invert) ? " && " : " || ";
+    ++i;
+  }
+}
+
 string Transfer(unsigned bits, native::BitField range, bool sign_extend,
                 string field) {
   const auto [source, destination, width] = range;
@@ -1546,7 +1562,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   // writers still need the original operand below, even when Rd aliases it.
   auto value = Expression(o, o.flags ? string(left) : std::move(left), right, accumulator);
   if (value.empty()) return {};
-  if (binding.inline_next || function.layout.scalars.conditional_result) return value;
+  if (binding.inline_next || function.layout.scalars.return_predicate_count) return value;
   if (o.LogicalStackWrite())
     return "s.sp = " + (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if (o.dst == kRegisters.zero && (o.op == Op::kAddCarry || o.op == Op::kSubCarry))
@@ -1664,7 +1680,7 @@ native::Result Render(const native::StructuredFunction& function) {
     return Source{"  return " + Constant(*value, scalar.result_bits) + ";\n",
                   count, 0, scalar};
   }
-  if (plan.scalars.conditional_result) {
+  if (const auto predicates = plan.scalars.return_predicate_count) {
     auto expression = [&](std::size_t first, std::size_t end) {
       string prefix;
       for (auto i = first; i < end; ++i) {
@@ -1674,13 +1690,16 @@ native::Result Render(const native::StructuredFunction& function) {
       }
       return prefix;
     };
-    const auto split = graph.front().target;
+    const auto split = graph[predicates - 1].target;
     const auto taken = expression(split, graph.size() - 1);
-    const auto fallthrough = expression(1, split - 1);
+    const auto fallthrough = expression(predicates, split - 1);
     if (taken.empty() || fallthrough.empty())
       return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
-    return Source{"  return (" + Predicate(*graph.front().operation, &function) + ") ? " +
-                      taken + " : " + fallthrough + ";\n",
+    string line = predicates == 1 ? "  return " : "  return (";
+    std::size_t leaf = 0;
+    AppendPredicate(line, function, leaf, true);
+    if (predicates != 1) line += ')';
+    return Source{std::move(line) + " ? " + taken + " : " + fallthrough + ";\n",
                   count, 0, plan.scalars.interface_facts};
   }
   string body;
@@ -1913,16 +1932,7 @@ native::Result Render(const native::StructuredFunction& function) {
       string line = "  ";
       if (o.op != Op::kBranch) {
         line += step.transfer == Transfer::kWhile ? "while (" : "if (";
-        for (;;) {
-          const auto& leaf = layout[i];
-          if (leaf.grouping > 0) line.append(leaf.grouping, '(');
-          const auto test = Predicate(*graph[i].operation, &function, i);
-          line += leaf.negated ? "!(" + test + ")" : "(" + test + ")";
-          if (leaf.grouping < 0) line.append(-leaf.grouping, ')');
-          if (leaf.after == native::PredicateJoin::kLeaf) break;
-          line += leaf.after == native::PredicateJoin::kAnd ? " && " : " || ";
-          ++i;
-        }
+        AppendPredicate(line, function, i, false);
         line += ") ";
       }
       if (guard) {
