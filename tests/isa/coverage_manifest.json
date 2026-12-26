@@ -14155,7 +14155,7 @@
     },
     {
       "test": "isa_long_forms_source_test",
-      "producer": "tests/isa/long_forms_test.py"
+      "producer": "tests/isa/long_forms_test.cc"
     },
     {
       "test": "isa_phased_static_fields_source_test",

@@ -852,7 +852,7 @@ if(BUILD_TESTING)
     add_test(NAME isa_phase_nested_callees_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phase_nested_callees_test.py $<TARGET_FILE:abc_structure>)
     if(ABCD_NODE_EXECUTABLE)
-      foreach(suite IN ITEMS module_entry_try guarded_imports protected_conditions)
+      foreach(suite IN ITEMS module_entry_try guarded_imports protected_conditions long_forms)
         set(target "isa_${suite}_source_test")
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)
@@ -862,8 +862,6 @@ if(BUILD_TESTING)
           "${CMAKE_CURRENT_SOURCE_DIR}" "${ABCD_NODE_EXECUTABLE}")
       endforeach()
     endif()
-    add_test(NAME isa_long_forms_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/long_forms_test.py)
     add_test(NAME isa_phased_static_fields_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phased_static_fields_test.py)
     add_test(NAME isa_computed_literals_source_test COMMAND ${CMAKE_COMMAND} -E env
