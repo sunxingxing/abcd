@@ -2192,6 +2192,7 @@ void TestJoinedScalarComputation() {
     CHECK(plan.computation.result_register == 0 && plan.computation.result_bits == bits);
     CHECK(plan.computation.inputs == inputs && plan.computation.wide_inputs == wide);
     CHECK(plan.extra_outputs == outputs);
+    if (wide & 1u) CHECK(plan.result_storage_bits == 64);
   };
 
   native::Flow diamond;
@@ -2253,6 +2254,21 @@ void TestJoinedScalarComputation() {
   r[5].operation.emplace(Op::kAdd, 64, 0, 4, 1).right_extension.width = 32;
   check(joined, 64, 0x1e, 0x12, 0x02);
 
+  // Bit 63 of the incoming X0 requires wide storage. Both arms replace
+  // it with a W0 definition before the join and the observable X1 write.
+  auto returns = diamond;
+  auto& arms = returns.graph;
+  arms[0].operation.emplace(Op::kBitSet, 64, 0, 0).value = 63;
+  arms[1].operation.emplace(Op::kConstant, 32, 0).value = 7;
+  arms[3].operation.emplace(Op::kConstant, 32, 0).value = 11;
+  arms[4].operation.emplace(Op::kAdd, 64, 1, 0, 2);
+  check(returns, 32, 0x05, 0x05, 0x02);
+  // A wide definition or the untouched entry value can reach this same Phi.
+  arms[3].operation.emplace(Op::kConstant, 64, 0).value = std::uint64_t{1} << 40;
+  check(returns, 64, 0x05, 0x05, 0x02);
+  arms[3].operation.emplace(Op::kNop, 64);
+  check(returns, 64, 0x05, 0x05, 0x02);
+
   // Start from the valid partial X1 case so each effect alone blocks export.
   p[1].operation->flags = true;
   reject();
@@ -2294,6 +2310,20 @@ void TestJoinedScalarComputation() {
   q[0].operation.emplace(Op::kZero, 32, 0, 2);
   q[0].target = 4;
   check(loop, 64, 0x0f, 0x0b, 0x02);
+
+  // X1 accumulates all 64 bits of X0 on the first iteration. Only the
+  // decremented W0 can reach RET unless the entry bypass is enabled.
+  q[0].operation.emplace(Op::kBranch, 64);
+  q[0].target = 1;
+  q[1].operation.emplace(Op::kAdd, 64, 1, 1, 0);
+  auto& next = q[2].operation.emplace(Op::kSub, 32, 0, 0);
+  next.immediate = true;
+  next.value = 1;
+  q[3].operation.emplace(Op::kNonzero, 32, 0, 0);
+  check(loop, 32, 0x03, 0x03, 0x02);
+  q[0].operation.emplace(Op::kZero, 32, 0, 2);
+  q[0].target = 4;
+  check(loop, 64, 0x07, 0x03, 0x02);
 }
 
 void TestScalarTailContract() {
@@ -2387,6 +2417,15 @@ void TestScalarTailContract() {
   tails[1].scalar.wide_inputs = 1;
   tails[1].extra_outputs = 0;
   mixed(11, 9, 4);  // The second tail now publishes the prepared X2.
+
+  // The second callee reads all of X0 but neither tail returns its old
+  // value. Only their return contracts determine the wrapper's result.
+  tails[1].scalar.result_bits = 32;
+  const auto forwarded = project();
+  CHECK(forwarded.computation.result_bits == 32 && forwarded.result_storage_bits == 64);
+  CHECK(forwarded.computation.wide_inputs == 9 && forwarded.extra_outputs == 4);
+  tails[0].scalar.result_bits = 64;
+  mixed(11, 9, 4);
 }
 
 void TestJoinedBindings() {

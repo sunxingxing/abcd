@@ -1642,9 +1642,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     return id;
   };
   std::vector<ScalarBinding> plan(flow_.graph.size());
+  // A returned value needs all bits and determines the signature. This
+  // distinction survives Phi joins, but stops at the defining operation.
+  enum class Demand : std::uint8_t { kDead, kLow, kFull, kReturned };
   struct Observation {
     Id value;
-    bool wide;
+    Demand demand;
   };
   std::pmr::vector<Observation> exposed(&memory_);
   RegisterSet pending = tracked_;
@@ -1677,7 +1680,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Adjacent effects only need to expose intervening scalar writes.
       while (!pending.Empty()) {
         const auto reg = pending.Pop();
-        exposed.push_back({read(block, reg), !(narrow & (std::uint32_t{1} << reg))});
+        auto demand = (narrow & (std::uint32_t{1} << reg)) ? Demand::kLow : Demand::kFull;
+        if (computation && op.op == Op::kReturn && reg == convention.result)
+          demand = Demand::kReturned;
+        exposed.push_back({read(block, reg), demand});
         Slot(block, reg) = unknown;
       }
       return;
@@ -1696,27 +1702,35 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   // cannot constrain local names.
   struct Value {
     Id first = absent, count = 0, name = 0;
-    bool live = false, pinned = false, wide = false;
+    Demand demand = Demand::kDead;
+    bool pinned = false, queued = false;
   };
   std::pmr::vector<Value> info(count, &memory_);
   std::pmr::vector<Id> work(&memory_);
-  // Width demand shares the liveness fixed point. Each identity can
-  // become live once and widen once, including on loop backedges.
+  // Demand grows monotonically even on backedges. Coalesce upgrades
+  // while a definition is waiting for its operands to be processed.
   std::uint32_t inputs = 0, wide = 0;
-  auto mark = [&](Id id, bool full) {
-    if (id <= zero) return;
+  bool wide_return = false;
+  auto mark = [&](Id id, Demand demand) {
+    if (id <= zero) {
+      // An untouched entry reaching RET can still carry all high bits.
+      if (id == unknown && demand == Demand::kReturned) wide_return = true;
+      return;
+    }
     auto& value = info[id];
-    if (value.live && (!full || value.wide)) return;
-    value.live = true;
-    value.wide = full;
-    work.push_back(id);
+    if (value.demand >= demand) return;
+    value.demand = demand;
+    if (!value.queued) {
+      value.queued = true;
+      work.push_back(id);
+    }
   };
   auto operands = [&](Id i, bool full) {
     const auto& binding = plan[i];
     if (!computation) {
-      mark(binding.left, true);
-      mark(binding.right, true);
-      mark(binding.accumulator, true);
+      mark(binding.left, Demand::kFull);
+      mark(binding.right, Demand::kFull);
+      mark(binding.accumulator, Demand::kFull);
       return;
     }
     const auto& op = *flow_.graph[i].operation;
@@ -1730,7 +1744,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto bits = branch ? predicate :
           ScalarTransfer::RequiredBits(op, j, full ? UINT64_MAX : UINT32_MAX);
       if (tracked_.Has(reg)) {
-        mark(ids[j], bits > UINT32_MAX);
+        mark(ids[j], bits > UINT32_MAX ? Demand::kFull : Demand::kLow);
       } else {
         const auto bit = std::uint32_t{1} << reg;
         inputs |= bit;
@@ -1738,7 +1752,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
     }
   };
-  for (const auto& observation : exposed) mark(observation.value, observation.wide);
+  for (const auto& observation : exposed) mark(observation.value, observation.demand);
   for (Id i = 0; i < plan.size(); ++i) {
     if (plan[i].destination)
       info[plan[i].destination].first = i;
@@ -1754,15 +1768,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   while (!work.empty()) {
     const auto id = work.back();
     work.pop_back();
-    const auto& value = info[id];
+    auto& value = info[id];
+    value.queued = false;
     if (value.first == absent) return {};  // Unsealed predecessor domain.
     if (!value.count) {
-      operands(value.first, value.wide);
+      if (value.demand == Demand::kReturned && flow_.graph[value.first].operation->bits != 32)
+        wide_return = true;
+      operands(value.first, value.demand >= Demand::kFull);
       continue;
     }
     for (const auto& use : ir::PhiRow{value.first, value.count}.Inputs(std::span<const Use>(uses_))) {
       webs.Connect(use.definition, id);
-      mark(use.definition, value.wide);
+      mark(use.definition, value.demand);
     }
   }
   // Only live Phi edges can constrain variable names or pin a group.
@@ -1770,16 +1787,26 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   web(unknown).pinned = web(zero).pinned = true;
   for (const auto& observation : exposed) web(observation.value).pinned = true;
   bool changed = false;
+  std::uint32_t outputs = 0, wide_outputs = 0;
   for (std::size_t i = 0; i < plan.size(); ++i) {
     auto& binding = plan[i];
     if (!binding.destination) continue;
-    if (!info[binding.destination].live) {
+    if (info[binding.destination].demand == Demand::kDead) {
       binding = {};
       binding.dead = true;
       changed = true;
       continue;
     }
     auto& group = web(binding.destination);
+    if (group.pinned) {
+      if (computation) {
+        const auto& op = *flow_.graph[i].operation;
+        const auto bit = std::uint32_t{1} << op.dst;
+        outputs |= bit;
+        if (op.bits == 64) wide_outputs |= bit;
+      }
+      continue;
+    }
     if (!group.name || flow_.graph[group.name - 1].operation->bits <
                            flow_.graph[i].operation->bits)
       group.name = static_cast<Id>(i + 1);
@@ -1798,12 +1825,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   if (computation) {
     // Unpinned definitions already have SSA names. Pinned definitions
     // share mutable storage with their entry value and final observation.
-    std::uint32_t outputs = 0, wide_outputs = 0;
     for (auto regs = candidates; regs; regs &= regs - 1) {
       const auto reg = std::countr_zero(regs);
-      if (!entry[reg] || !info[entry[reg]].live) continue;
+      if (!entry[reg] || info[entry[reg]].demand == Demand::kDead) continue;
       inputs |= std::uint32_t{1} << reg;
-      if (info[entry[reg]].wide) wide |= std::uint32_t{1} << reg;
+      if (info[entry[reg]].demand >= Demand::kFull) wide |= std::uint32_t{1} << reg;
     }
     const auto result = std::uint32_t{1} << convention.result;
     std::uint32_t tail_outputs = 0;
@@ -1811,26 +1837,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       tail_outputs |= call.extra_outputs | result;
       inputs |= call.scalar.inputs & ~candidates;
       wide |= call.scalar.wide_inputs & ~candidates;
-      if (call.scalar.result_bits == 64) wide_outputs |= result;
-    }
-    for (std::size_t i = 0; i < plan.size(); ++i) {
-      const auto& point = flow_.graph[i];
-      if (!point.operation || plan[i].dead) continue;
-      const auto& op = *point.operation;
-      if (op.op == Op::kNop || op.op == Op::kReturn || op.op == Op::kBranch ||
-          op.op == Op::kTailCall)
-        continue;
-      if (!Branch(op.op) && !plan[i].destination) {
-        const auto bit = std::uint32_t{1} << op.dst;
-        outputs |= bit;
-        if (op.bits == 64) wide_outputs |= bit;
-      }
+      wide_return |= call.scalar.result_bits == 64;
     }
     if ((outputs | tail_outputs) == candidates && !(inputs & ~convention.inputs)) {
       const unsigned width = ((wide_outputs | wide) & result) ? 64 : 32;
       computation->extra_outputs = candidates & ~result;
       computation->local_outputs = outputs & ~result;
-      computation->computation = {inputs, wide, convention.result, width};
+      computation->computation = {inputs, wide, convention.result, wide_return ? 64u : 32u};
       computation->result_storage_bits = width;
     }
   }
