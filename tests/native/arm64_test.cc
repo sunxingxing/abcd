@@ -2524,7 +2524,7 @@ void TestScalarCallArguments() {
   auto analyze = [&] {
     return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar, calls);
   };
-  auto check = [&](unsigned arguments, unsigned dead) {
+  auto check = [&](unsigned arguments, unsigned dead, unsigned result_bits = 0) {
     const auto plan = analyze();
     const auto& b = plan.bindings;
     CHECK(b.empty() || b.size() == p.size());
@@ -2537,27 +2537,42 @@ void TestScalarCallArguments() {
       CHECK(row.definition == 2u - row.reg);
     }
     CHECK(seen == arguments);
-    if (arguments || dead) CHECK(!b.empty());
+    if (arguments || dead || result_bits) CHECK(!b.empty());
     if (b.empty()) return;  // No bindings means both writes stay in state.
     for (unsigned reg : {0u, 1u}) {
       const auto& write = b[1 - reg];
       CHECK(write.dead == bool(dead & (1u << reg)));
       CHECK(write.destination == ((arguments & (1u << reg)) ? 2u - reg : 0u));
     }
-    // The add observes the state after the call, never an argument local.
-    CHECK(!b[3].dead && !b[3].left && !b[3].right);
+    // Only the primary result can become a private definition. X1 stays
+    // in state even when its pre-call value was passed as a local.
+    CHECK(!b[2].dead && !b[3].dead && !b[3].right);
+    CHECK(b[2].destination == (result_bits ? 3u : 0u));
+    CHECK(b[3].left == b[2].destination);
+    if (result_bits) CHECK(b[2].call_result_bits == result_bits);
   };
-  check(3, 0);
+  check(3, 0, 64);
+  calls[0].scalar.result_bits = 32;
+  check(3, 0, 32);
   calls[0].scalar.inputs = 2;
-  check(2, 1);  // The worker replaces X0 without reading it.
+  check(2, 1, 32);  // The worker replaces X0 without reading it.
   calls[0].scalar.inputs = 1;
   calls[0].scalar.wide_inputs = 0;
-  check(1, 2);  // The same rule applies to the extra output.
+  check(1, 2, 32);  // The same rule applies to the extra output.
   calls[0].scalar.inputs = 0;
-  check(0, 3);  // Both writes die even though the add reads both outputs.
+  check(0, 3, 32);  // Both writes die even though the add reads both outputs.
   calls[0].scalar.inputs = 3;
   calls[0].extra_outputs = 0;
-  check(1, 0);  // X1 is read but not replaced, so its write remains observable.
+  check(1, 0, 32);  // X1 is read but not replaced, so its write remains observable.
+
+  // Writing the sum to X2 leaves the call's X0 observable at RET.
+  p[3].operation->dst = 2;
+  check(1, 0);
+  // Discarding the primary result cannot discard the call itself.
+  p[3].operation.emplace(Op::kConstant, 64, 0).value = 9;
+  const auto discarded = analyze();
+  CHECK(discarded.bindings.size() == p.size() && !discarded.bindings[2].dead);
+  p[3].operation.emplace(Op::kAdd, 64, 0, 0, 1);
 
   calls[0].extra_outputs = 2;
   call.register_target = true;
@@ -2585,12 +2600,55 @@ void TestScalarCallArguments() {
     const auto plan = analyze();
     CHECK(plan.ArgumentsAt(2).size() == 2);
     CHECK(plan.ArgumentsAt(2)[0].reg == 0 && plan.ArgumentsAt(2)[1].reg == 1);
-    CHECK(plan.ArgumentsAt(3).empty());
+    CHECK(plan.ArgumentsAt(2)[0].definition == 2);
+    const auto forwarded = plan.ArgumentsAt(3);
+    CHECK(forwarded.size() == 1 && forwarded[0].reg == 0 && forwarded[0].definition == 3);
+    CHECK(plan.bindings.size() == p.size());
+    CHECK(plan.bindings[2].destination == 3 && plan.bindings[2].call_result_bits == 64);
+    CHECK(!plan.bindings[2].dead && !plan.bindings[3].dead);
+    CHECK(!plan.bindings[3].destination);  // The second result reaches RET.
   }
   // An unsummarized call remains a state barrier even if the next call
   // has a complete contract.
   calls.erase(calls.begin());
   CHECK(analyze().call_arguments.empty());
+
+  // A missing or guarded second call observes the first result in state.
+  calls = {{2, {3, 3, 0, 64}, 2}};
+  auto barrier = [&] {
+    const auto plan = analyze();
+    CHECK(plan.ArgumentsAt(2).size() == 2 && plan.ArgumentsAt(3).empty());
+    CHECK(plan.bindings.size() == p.size());
+    CHECK(!plan.bindings[2].dead && !plan.bindings[2].destination);
+  };
+  barrier();
+  calls.push_back({3, {3, 3, 0, 64}, 2});
+  p[3].operation->relocated_call = true;
+  barrier();
+
+  // A W0 call result and an X0 constant share the wider definition's
+  // name at the join. The call still produces only 32 bits.
+  p.clear();
+  p.resize(6);
+  flow.leaders = 4;
+  flow.calls = {1};
+  p[0].operation.emplace(Op::kZero, 32, 0, 2);
+  p[0].target = 3;
+  p[1].leader = 1;
+  p[1].operation.emplace(Op::kCall, 64).value = 64;
+  p[2].operation.emplace(Op::kBranch, 64);
+  p[2].target = 4;
+  p[3].leader = 2;
+  p[3].operation.emplace(Op::kConstant, 64, 0).value = std::uint64_t{1} << 40;
+  p[4].leader = 3;
+  p[4].operation.emplace(Op::kAdd, 64, 0, 0, 1);
+  p[5].operation.emplace(Op::kReturn, 64);
+  calls = {{1, {0, 0, 0, 32}}};
+  const auto joined = analyze();
+  const auto& phi = joined.bindings;
+  CHECK(phi.size() == p.size());
+  CHECK(!phi[1].dead && phi[1].call_result_bits == 32);
+  CHECK(phi[1].destination == 4 && phi[3].destination == 4 && phi[4].left == 4);
 
   // Call uses are not limited to the three operands of an instruction.
   // Prepare the full integer argument bank in reverse order.

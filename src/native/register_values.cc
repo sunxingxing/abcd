@@ -1673,9 +1673,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (op.op == Op::kNop) return;
     const auto inputs = LocalInputs(op, roles_);
     if (!inputs) {
+      unsigned result_bits = 0;
       if (direct != ordinary.end() && DirectScalarCall(op)) {
         while (direct != ordinary.end() && direct->site < i) ++direct;
         if (direct != ordinary.end() && direct->site == i) {
+          if (tracked_.Has(convention.result)) result_bits = direct->scalar.result_bits;
           // A consumed old value is live, but need not be published to
           // the register that the helper replaces. No old identity may
           // flow past the call, even when the helper ignores its input.
@@ -1713,6 +1715,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           demand = Demand::kReturned;
         exposed.push_back({read(block, reg), demand});
         Slot(block, reg) = unknown;
+      }
+      // Define the returned value only after observing the pre-call file.
+      if (result_bits) {
+        plan[i].call_result_bits = static_cast<std::uint8_t>(result_bits);
+        plan[i].destination = Slot(block, convention.result) = fresh();
+        pending.Add(convention.result);
       }
       return;
     }
@@ -1812,6 +1820,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   }
   // Only live Phi edges can constrain variable names or pin a group.
+  auto definition_bits = [&](std::size_t site) {
+    return plan[site].DefinitionBits(flow_.graph[site].operation->bits);
+  };
   auto web = [&](Id id) -> Value& { return info[webs.Root(id)]; };
   web(unknown).pinned = web(zero).pinned = true;
   for (const auto& observation : exposed) web(observation.value).pinned = true;
@@ -1823,7 +1834,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     auto& binding = plan[i];
     if (!binding.destination) continue;
     if (info[binding.destination].demand == Demand::kDead) {
+      // Discarding a result must never discard the call or its extra outputs.
+      const bool call = binding.call_result_bits != 0;
       binding = {};
+      if (call) continue;
       binding.dead = true;
       changed = true;
       continue;
@@ -1844,8 +1858,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       continue;
     }
-    if (!group.name || flow_.graph[group.name - 1].operation->bits <
-                           flow_.graph[i].operation->bits)
+    if (!group.name || definition_bits(group.name - 1) < definition_bits(i))
       group.name = static_cast<Id>(i + 1);
   }
   auto resolve = [&](Id id) -> Id {
@@ -2394,7 +2407,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   // A stateful caller can still consume proven scalar summaries. The
   // list can be partial. Missing sites retain the full effect barrier.
   std::uint32_t replaced = 0;
-  if (!pure && !multi && written) {
+  if (!pure && !multi && (written || tails.size() > 1)) {
     std::size_t next = 0;
     for (const auto& call : tails) {
       if (call.site < next || call.site >= flow.graph.size() ||
@@ -2408,6 +2421,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         replaced |= call.extra_outputs | (std::uint32_t{1} << convention.result);
     }
   }
+  // Consecutive calls can replace the same result without a scalar write.
+  if (replaced && tails.size() > 1) repeated |= std::uint32_t{1} << convention.result;
   const auto candidates = multi ? written | tail_outputs |
                                       (std::uint32_t{1} << convention.result)
                                 : trace_tails ? written : repeated | (written & replaced);
