@@ -2886,10 +2886,12 @@ if(BUILD_TESTING)
   target_include_directories(object_accessor_syntax_test PRIVATE tests/support src)
   target_link_libraries(object_accessor_syntax_test PRIVATE abcd_source)
   add_test(NAME object_accessor_syntax_test COMMAND object_accessor_syntax_test)
-  if(Python3_Interpreter_FOUND)
-    add_test(NAME isa_object_accessor_syntax_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_accessor_syntax_test.py
-      $<TARGET_FILE:object_accessor_syntax_test>)
+  if(ABCD_NODE_EXECUTABLE)
+    add_executable(isa_object_accessor_syntax_test tests/integration/object_accessor_syntax_test.cc)
+    target_link_libraries(isa_object_accessor_syntax_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(isa_object_accessor_syntax_test object_accessor_syntax_test)
+    add_test(NAME isa_object_accessor_syntax_test COMMAND isa_object_accessor_syntax_test
+      $<TARGET_FILE:object_accessor_syntax_test> "${ABCD_NODE_EXECUTABLE}")
   endif()
   add_executable(object_creation_context_test tests/unit/source/object_creation_context_test.cc)
   target_include_directories(object_creation_context_test PRIVATE tests/support)
