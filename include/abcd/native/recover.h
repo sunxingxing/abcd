@@ -162,8 +162,15 @@ std::optional<Failure> Propagate(const Graph& flow, State initial, Join join,
   }
   return {};
 }
+struct AddressCall {
+  std::size_t site;
+  artifact::AddressInputs inputs;
+  std::uint32_t retained = 0;
+  bool observed = false;
+};
 struct CallEffects {
   std::vector<ScalarCall> scalar_calls;
+  std::vector<AddressCall> address_calls;
   bool private_writes = true;
   bool has_return_path = false;
   bool no_abrupt = true;
@@ -203,6 +210,11 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                         ? 0u
                         : flow.address_bases & Policy::scalar.inputs;
   artifact::AddressInputs addresses;
+  auto& calls = effects.address_calls;
+  if (calls.size() > 1) std::ranges::sort(calls, {}, &AddressCall::site);
+  std::uint32_t forwarded = 0;
+  if (!effects.cleanup)
+    for (const auto& call : calls) forwarded |= call.inputs.Registers() & Policy::scalar.inputs;
   // One offset across all sites cannot form distinct fields for any base.
   std::optional<std::int64_t> first_offset;
   bool distinct_offsets = false;
@@ -219,6 +231,16 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                       typename Policy::State& state) {
     using Purpose = RegisterFacts::Purpose;
     environment_access |= op.UnknownStorageEffect();
+    // Observe before ABI transfer clears caller-saved registers. A replay
+    // after a join can revoke provenance at this site, not at other sites.
+    if (forwarded && (op.op == Op::kCall || op.op == Op::kTailCall) &&
+        !op.register_target && !op.relocated_call && !op.TransformsLink()) {
+      auto call = std::ranges::lower_bound(calls, i, {}, &AddressCall::site);
+      if (call != calls.end() && call->site == i) {
+        call->retained = (call->observed ? call->retained : forwarded) & state.entry_inputs;
+        call->observed = true;
+      }
+    }
     if (candidates && op.AccessesMemory() && op.ReadsAddressBase() && op.left < 32) {
       const auto bit = candidates & (std::uint32_t{1} << op.left);
       if (!(state.entry_inputs & bit) || op.memory.mode == AddressMode::kRuntimeScaled) {
@@ -313,7 +335,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return failure;
   };
   auto entry = Policy::Entry(effects.cleanup && effects.cleanup->reads_stack);
-  entry.entry_inputs = candidates;
+  entry.entry_inputs = candidates | forwarded;
   if (auto failure = Propagate(flow, std::move(entry), Policy::Join, transfer,
                                artifact::Stage::kCallingConvention))
     return *failure;
@@ -397,6 +419,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (auto* source = std::get_if<Source>(&result)) {
     source->frame_slots = std::move(layout.frame.slots);
     source->addresses = layout.addresses;
+    for (const auto& call : calls)
+      source->forwarded_addresses.Include(call.inputs, call.retained);
     source->address_fields = std::move(layout.address_fields);
     source->indexed_accesses = std::move(layout.indexed_accesses);
   }
@@ -572,6 +596,8 @@ class CallIndex {
     std::uint8_t state;
     // The precise tag applies only to single results. Multi-output signatures
     // use all five high bits of state for their compact input code.
+    // With no scalar projection, shape 1 carries three eight-slot masks.
+    static constexpr unsigned address_shape = 1;
     static constexpr unsigned precise = 0x80;
     static constexpr unsigned present = 0x80, wide_result = 0x40, multiple = 0x20;
     std::uint8_t shape = 0;
@@ -584,6 +610,17 @@ class CallIndex {
     }
 
     static Published From(Summary status, const Source& source) {
+      auto addresses = source.addresses;
+      addresses.Include(source.forwarded_addresses, UINT8_MAX);
+      if ((status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt) &&
+          (addresses.Registers() & UINT8_MAX) && !source.extra_outputs && !source.scalar.result_bits) {
+        Published result(status);
+        result.shape = address_shape;
+        result.payload = (addresses.reads & UINT8_MAX) |
+                         ((addresses.writes & UINT8_MAX) << 8) |
+                         ((addresses.indexed & addresses.Registers() & UINT8_MAX) << 16);
+        return result;
+      }
       const auto outputs = source.extra_outputs;
       const auto& scalar = outputs ? source.computation : source.scalar;
       if (status != Summary::kPrivateNoAbrupt ||
@@ -614,6 +651,11 @@ class CallIndex {
     }
 
     void Attach(detail::CallEffects& effects, std::size_t site) const {
+      if (shape == address_shape) {
+        effects.address_calls.push_back({site, {payload & UINT8_MAX, (payload >> 8) & UINT8_MAX,
+                                               (payload >> 16) & UINT8_MAX}});
+        return;
+      }
       if (!(shape & present)) return;
       const auto outputs = (shape & multiple) ? payload : 0u;
       artifact::ScalarInterface scalar{};
