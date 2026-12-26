@@ -948,6 +948,12 @@ void CompareComputedStore(const PreservedX0Case& test, const char* cli, const ch
   Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
   const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
   const auto operand = CheckPublishedX2(source, test, folded.starts_with("const u64"));
+  if (test.selection.empty()) {
+    const string type = folded.starts_with("const u64") ? "u64" : "u32";
+    const string signature = "void write_0(RegisterState& s, const u64 address3, const " +
+                             type + " input0, const " + type + " input1) {";
+    Require(source.find(signature) < source.find("s.x2 = "), source);
+  }
   if (!folded.empty()) {
     Require(source.find(folded + ";") != string::npos && source.find("value1 = ") == string::npos,
             source);
@@ -987,12 +993,13 @@ int main() {
   CompareHost(host, compiler, source);
 }
 
-enum class StoreValue { Input, Zero, Index };
+enum class StoreValue { Input, Zero, Index, Expression };
 
 struct StoreCase {
   string instruction, type;
   unsigned bytes, index_bits, offset;
   StoreValue value = StoreValue::Input;
+  std::uint64_t result = 0;
 };
 
 void CheckStoreWrapper(const string& source, unsigned index, const string& parameters,
@@ -1029,11 +1036,23 @@ void CompareStore(const StoreCase& test, bool tail, const char* cli, const char*
       {{"register", 3}, {"read", false}, {"write", true}, {"indexed", test.index_bits != 0}}});
   Require(entry.at("address_inputs") == inputs, entry.dump());
   const auto source = Read(fs::path("out") / entry.at("source").get<string>());
-  // UXTW narrows only the address calculation when the store also consumes X2.
-  const bool narrow = word && !(test.value == StoreValue::Index && test.bytes == 8);
+  // Both computed writers read X0 and X2 at full width, even when W2 also indexes the store.
+  const bool expression = test.value == StoreValue::Expression;
+  const bool narrow = word && !expression && !(test.value == StoreValue::Index && test.bytes == 8);
   string parameters = narrow ? ", const u32 index2" : test.index_bits ? ", const u64 index2" : "";
   string arguments = narrow ? ", u32(s.x2)" : test.index_bits ? ", s.x2" : "";
-  if (test.value == StoreValue::Input) {
+  string forwarded = test.index_bits ? ", index2" : "";
+  if (expression) {
+    parameters += ", const u64 input0";
+    arguments += ", s.x0";
+    forwarded += ", input0";
+    if (!test.index_bits) {
+      parameters += ", const u64 input2";
+      arguments += ", s.x2";
+      forwarded += ", input2";
+    }
+  } else if (test.value == StoreValue::Input) {
+    forwarded += ", input1";
     parameters += ", const " + test.type + " input1";
     arguments += test.bytes == 8 ? ", s.x1" : ", " + test.type + "(s.x1)";
   }
@@ -1045,6 +1064,18 @@ void CompareStore(const StoreCase& test, bool tail, const char* cli, const char*
   const string value = test.value == StoreValue::Zero ? "0ull" :
                        test.value == StoreValue::Index ? "s.x2" : "expected_x1";
   Require(source.find(signature) != string::npos && source.find(adapter) != string::npos, source);
+
+  if (expression) {
+    const auto publish = source.find("s.x1 = ");
+    const auto store = source.find("s.store_le<" + std::to_string(test.bytes * 8) + ">(");
+    Require(source.find(signature) < publish && publish < store && store < source.find(adapter) &&
+            publish == source.rfind("s.x1 = ") && store == source.rfind("s.store_le<"), source);
+    const auto body = source.substr(source.find(signature) + signature.size(),
+                                    store - source.find(signature) - signature.size());
+    Require(body.find("input0") != string::npos &&
+            body.find(test.index_bits ? "index2" : "input2") != string::npos &&
+            body.find("s.x0") == string::npos && body.find("s.x2") == string::npos, source);
+  }
 
   string outer;
   if (tail) {
@@ -1062,8 +1093,6 @@ void CompareStore(const StoreCase& test, bool tail, const char* cli, const char*
       Require(init < publish && publish < call &&
               outer.find_first_not_of(" \t\n", init + definition.size()) == publish, outer);
     } else {
-      string forwarded = test.index_bits ? ", index2" : "";
-      if (test.value == StoreValue::Input) forwarded += ", input1";
       CheckStoreWrapper(outer, 0, parameters, forwarded, arguments);
     }
   }
@@ -1076,7 +1105,8 @@ int main() {
   s.x2 = )" << index << R"(ull; s.x3 = 112; s.x30 = 0x400004;
   s.write<64, false>(112, ~1ull, false, true);
   s.write<64, false>(120, ~2ull, false, true);
-  const u64 expected_x1 = s.x1 + )" << (computed ? 3 : 0) << R"(ull;
+  const u64 expected_x1 = )" << (expression ? std::to_string(test.result) + "ull" :
+                                computed ? "s.x1 + 3ull" : "s.x1") << R"(;
   auto failed = s;
   failed.fault = failed.accesses;
   try {
@@ -1581,6 +1611,10 @@ std::size_t CompareStores(const char* cli, const char* compiler, const string& s
       {"str x1,[x3,x2,lsl #3]", "u64", 8, 64, 120},
       {"str w1,[x3,w2,uxtw #2]", "u32", 4, 32, 116},
       {"strh w1,[x3,w2,sxtw #1]", "std::uint16_t", 2, 32, 110},
+      // X1 = 1 - 41 + 3. STRB narrows the memory write, never the fault-visible register.
+      {"sub x1,x2,x0\nadd x1,x1,#3\nstrb w1,[x3,#3]", {}, 1, 0, 115, StoreValue::Expression, ~36ull},
+      // X2 contributes all 64 bits to the result but only the low word to the address.
+      {"add x1,x0,x2\nstr x1,[x3,w2,uxtw #3]", {}, 8, 32, 120, StoreValue::Expression, 0x10000002aull},
       {"str xzr,[x3]", {}, 8, 0, 112, StoreValue::Zero},
       {"str x2,[x3,w2,uxtw #3]", {}, 8, 32, 120, StoreValue::Index},
       {"strb w2,[x3,x2]", {}, 1, 64, 113, StoreValue::Index},
@@ -2078,13 +2112,13 @@ int main(int argc, char** argv) try {
       cli_fixture::Workspace workspace;
       CompareComputedStore({"add x2,x0,x1\nsub x2,x2,#3\nmul x2,x2,x0", 5, 15, 1},
                            cli.c_str(), argv[2], state,
-                           "const u64 value3 = (s.x0 + s.x1 - 3ull) * s.x0");
+                           "const u64 value3 = (input0 + input1 - 3ull) * input0");
     }
     {
       cli_fixture::Workspace workspace;
       CompareComputedStore({"eor w2,w0,w1\nadd w2,w2,w0", -3, 0xfffffff9ull, 1},
                            cli.c_str(), argv[2], state,
-                           "const u32 value2 = (u32(s.x0) ^ u32(s.x1)) + u32(s.x0)");
+                           "const u32 value2 = (input0 ^ input1) + input0");
     }
     // The store can fault after either arm. Both outcomes must expose the selected X2.
     const string select = "cbnz x0,1f\nmov w2,#7\nb 2f\n1: sub x2,x0,x1\n2:";

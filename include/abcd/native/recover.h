@@ -406,24 +406,28 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     layout.frame =
         PlanFrameSlots(flow.graph, target.roles, std::move(frame_accesses));
   // Every register and memory write remains observable at a region exit.
+  std::size_t transfer_site = 0;
   if (!effects.entry_region && !effects.cleanup) {
     layout.address_calls = calls;
     const bool linear = layout.points.empty() && flow.calls.empty();
     if (linear)
       layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar, &layout);
     // A single plain transfer can name its arguments without becoming a
-    // pure scalar call. A reader can also have a proven private suffix.
+    // pure scalar call. Bind computations on the proper side of the effect.
     const auto transform = layout.scalars.read_transform_bits;
-    const auto terminal = transform ? flow.graph.size() - 1 : std::size_t{1};
-    if ((transform || flow.instructions == 2) && terminal < flow.graph.size() &&
-        flow.graph[0].operation && flow.graph[terminal].operation &&
+    const auto computed = layout.scalars.computed_store;
+    layout.scalars.computed_store = false;
+    const auto terminal = transform || computed ? flow.graph.size() - 1 : std::size_t{1};
+    if (computed) transfer_site = terminal - 1;
+    if ((transform || computed || flow.instructions == 2) && terminal < flow.graph.size() &&
+        flow.graph[transfer_site].operation && flow.graph[terminal].operation &&
         flow.graph[terminal].operation->PlainReturn() &&
         flow.graph[terminal].operation->left == target.roles.link) {
-      const auto& op = *flow.graph[0].operation;
+      const auto& op = *flow.graph[transfer_site].operation;
       const auto& access = op.memory;
       const bool load = op.op == Op::kLoad && op.dst == Policy::scalar.result;
       const bool store = op.op == Op::kStore && op.dst < 32 &&
-                         (op.dst == target.roles.zero || (Policy::scalar.inputs & (1u << op.dst))) &&
+                         (computed || op.dst == target.roles.zero || (Policy::scalar.inputs & (1u << op.dst))) &&
                          (access.bits == 8 || access.bits == 16 || access.bits == 32 || access.bits == 64);
       if ((load || store) && op.GeneralData() && op.left < 32 &&
           (load ? layout.addresses.reads : layout.addresses.writes) == (1u << op.left) &&
@@ -434,16 +438,17 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
             layout.indexed_accesses.size() == 1 && layout.address_uses.size() == 1) {
           // Require a named ABI input, never the physical-register fallback.
           const auto& use = layout.address_uses.front();
-          named = !use.site && use.input == op.left && use.index.input == op.right &&
+          named = use.site == transfer_site && use.input == op.left && use.index.input == op.right &&
                   op.right != op.left && !use.folded_offset && !use.displacement &&
                   (use.index.width == 32 || use.index.width == 64);
         }
         if (named) {
+          layout.scalars.computed_store = computed;
           (load ? layout.load_result : layout.store_operand) = op.dst;
           const auto term = layout.indexed_accesses.empty() ? artifact::AddressIndex{}
                                                             : layout.indexed_accesses.front().index;
           layout.memory_parameters = {static_cast<std::uint8_t>(op.left), term.input, term.width,
-                                      term.sign, layout.scalars.read_inputs, layout.scalars.wide_read_inputs};
+                                      term.sign, layout.scalars.memory_inputs, layout.scalars.wide_memory_inputs};
         }
       }
     }
@@ -462,7 +467,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       // become a zero-offset proof when this wrapper is published again.
       const auto& call = calls.front();
       layout.load_result = call.load_result;
-      if (call.store_bits) layout.store_operand = call.store_input.value_or(target.roles.zero);
+      if (call.store_bits)
+        layout.store_operand = call.store_output.value_or(call.store_input.value_or(target.roles.zero));
       layout.memory_parameters = call.Parameters();
     } else if (bare_tail && !layout.scalar_calls.empty() &&
                layout.scalar_calls.front().site == 0) {
@@ -501,7 +507,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     source->addresses = layout.addresses;
     source->memory_parameters = layout.memory_parameters;
     if (layout.load_result || layout.store_operand) {
-      const auto& op = *flow.graph.front().operation;
+      const auto& op = *flow.graph[transfer_site].operation;
       const auto* tail = op.op == Op::kTailCall ? &calls.front() : nullptr;
       if (layout.load_result) {
         source->load_result = layout.load_result;
@@ -511,7 +517,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         source->store_bits = tail ? tail->store_bits : op.memory.bits;
         if (!tail) source->store_displacement = op.AccessDisplacement();
         else if (tail->store_displacement) source->store_displacement = *tail->store_displacement;
-        if (*layout.store_operand != target.roles.zero) source->store_input = layout.store_operand;
+        if (layout.scalars.computed_store || (tail && tail->store_output))
+          source->store_output = layout.store_operand;
+        else if (*layout.store_operand != target.roles.zero)
+          source->store_input = layout.store_operand;
       }
     }
     if (copies) {
@@ -713,6 +722,9 @@ class CallIndex {
     // has one base and no writes. Its optional index is already encoded
     // in inputs, freeing two masks for arithmetic operands and widths.
     static constexpr unsigned address_shape = 1, offset_store_shape = 2, reader_shape = 3;
+    // Computed stores dedicate the high five bits of shape to the committed
+    // register and those of state to the base slot and transfer width.
+    static constexpr unsigned store_shape_mask = 7, computed_offset = 4, computed_index = 5;
     static constexpr std::uint32_t word_load = 1u << 24, signed_index = 1u << 25;
     static constexpr unsigned precise = 0x80;
     static constexpr unsigned present = 0x80, wide_result = 0x40, multiple = 0x20;
@@ -725,6 +737,11 @@ class CallIndex {
       return static_cast<Summary>(state & ((1u << status_bits) - 1));
     }
 
+    bool HasStoreOffset() const {
+      return Status() == Summary::kSingleStore &&
+             (shape == offset_store_shape || (shape & store_shape_mask) == computed_offset);
+    }
+
     static Published From(Summary status, const Source& source) {
       auto addresses = source.addresses;
       addresses.Include(source.forwarded_addresses, UINT8_MAX);
@@ -732,7 +749,8 @@ class CallIndex {
         // Only the named, plain single transfer proven by the layout is
         // eligible. External effects never become private scalar facts.
         const auto& params = source.memory_parameters;
-        if (params.scalar_inputs || params.wide_inputs ||
+        if ((params.wide_inputs & ~params.scalar_inputs) ||
+            (params.scalar_inputs && !source.store_output) ||
             params.base >= 8 || addresses.writes != (1u << params.base) ||
             addresses.indexed != (params.index_width ? addresses.writes : 0u) ||
             addresses.reads || source.load_result || source.scalar.result_bits ||
@@ -740,6 +758,25 @@ class CallIndex {
             !std::has_single_bit(source.store_bits) || source.store_bits < 8 ||
             source.store_bits > 64) return {Summary::kUnproven};
         Published result(status);
+        if (source.store_output) {
+          const auto output = *source.store_output;
+          if (source.store_input || output >= 32 || output == params.base) return {Summary::kUnproven};
+          result.state |= static_cast<std::uint8_t>((params.base << status_bits) |
+                          ((std::countr_zero(source.store_bits) - 3u) << 6));
+          result.inputs = static_cast<std::uint16_t>(params.scalar_inputs | (params.wide_inputs << 8));
+          if (addresses.indexed) {
+            if (params.index >= 32 || params.index == output || params.index == params.base ||
+                (params.index_width != 32 && params.index_width != 64)) return {Summary::kUnproven};
+            result.shape = static_cast<std::uint8_t>((output << 3) | computed_index);
+            result.payload = params.index | (params.index_width == 64 ? 32u : 0u) |
+                             (params.signed_index && params.index_width == 32 ? signed_index : 0u);
+          } else {
+            if (!std::in_range<std::int32_t>(source.store_displacement)) return {Summary::kUnproven};
+            result.shape = static_cast<std::uint8_t>((output << 3) | computed_offset);
+            result.payload = static_cast<std::uint32_t>(source.store_displacement);
+          }
+          return result;
+        }
         if (!addresses.indexed && std::in_range<std::int32_t>(source.store_displacement)) {
           // Pack the base mask, data slot + 1 (zero denotes XZR) and width
           // into 16 bits. Preserve the complete signed offset independently.
@@ -826,6 +863,25 @@ class CallIndex {
     }
 
     void Attach(detail::CallEffects& effects, std::size_t site) const {
+      const auto store_shape = shape & store_shape_mask;
+      if (Status() == Summary::kSingleStore &&
+          (store_shape == computed_offset || store_shape == computed_index)) {
+        const auto base = 1u << ((state >> status_bits) & 7u);
+        auto& call = effects.address_calls.emplace_back(AddressCall{site, {0, base, 0}});
+        call.store_output = shape >> 3;
+        call.store_bits = 8u << (state >> 6);
+        call.scalar_inputs = static_cast<std::uint8_t>(inputs);
+        call.wide_inputs = static_cast<std::uint8_t>(inputs >> 8);
+        if (store_shape == computed_offset) {
+          call.store_displacement = std::bit_cast<std::int32_t>(payload);
+        } else {
+          call.inputs.indexed = base;
+          call.index_input = payload & 31u;
+          call.index_width = payload & 32u ? 64 : 32;
+          call.signed_index = (payload & signed_index) != 0;
+        }
+        return;
+      }
       if (shape == offset_store_shape && Status() == Summary::kSingleStore) {
         auto& call = effects.address_calls.emplace_back(
             AddressCall{site, {0, inputs & 0xffu, 0}});

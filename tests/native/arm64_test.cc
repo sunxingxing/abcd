@@ -7438,6 +7438,111 @@ void TestScalarReaderChains() {
   CHECK(!std::get<Source>(cleanup).load_result);
 }
 
+void TestScalarWriterChains() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  auto code = [](std::initializer_list<std::uint32_t> words) {
+    std::vector<std::uint8_t> bytes;
+    for (auto word : words)
+      for (unsigned shift = 0; shift < 32; shift += 8)
+        bytes.push_back(static_cast<std::uint8_t>(word >> shift));
+    return bytes;
+  };
+  auto compact = [](std::string text) {
+    std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
+    return text;
+  };
+  constexpr auto ret = 0xd65f03c0u;
+  constexpr auto add = 0x8b010002u;  // ADD X2,X0,X1
+  constexpr auto store = 0xf9000462u;  // STR X2,[X3,#8]
+  constexpr auto store_word = 0xb9000862u;  // STR W2,[X3,#8]
+  const auto tail = code({0x14000004u});
+  auto writer = [&](Bytes bytes, unsigned bits, unsigned inputs, unsigned wide, bool indexed) {
+    const Function functions[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, tail, {}},
+        {VirtualAddress{16}, Evidence::kDefinedFunction, {}, bytes, {}}};
+    // W4 is the address index. Its full X value is needed only for wide arithmetic.
+    std::string parameters = "RegisterState&s,constu64address3";
+    std::string forwarded = "s,address3", actual = "s,s.x3";
+    if (indexed) {
+      parameters += wide & 16 ? ",constu64index4" : ",constu32index4";
+      forwarded += ",index4";
+      actual += wide & 16 ? ",s.x4" : ",u32(s.x4)";
+    }
+    for (unsigned reg = 0; reg < 3; ++reg) {
+      if (!(inputs & (1u << reg))) continue;
+      const auto slot = std::to_string(reg);
+      const bool full = wide & (1u << reg);
+      parameters += std::string(full ? ",constu64input" : ",constu32input") + slot;
+      forwarded += ",input" + slot;
+      actual += full ? ",s.x" + slot : ",u32(s.x" + slot + ")";
+    }
+    auto check = [&](Source source, unsigned id) {
+      CHECK(source.store_bits == bits && !source.store_input && !source.load_result);
+      CHECK(source.store_output == 2);
+      CHECK(source.store_displacement == (indexed ? 0 : 8));
+      CHECK(!source.scalar.result_bits && !source.computation.result_bits && !source.extra_outputs);
+      const auto& params = source.memory_parameters;
+      CHECK(params.base == 3 && params.scalar_inputs == inputs && params.wide_inputs == wide);
+      CHECK(params.index_width == (indexed ? 32 : 0));
+      if (indexed) CHECK(params.index == 4 && !params.signed_index);
+      const auto& addresses = id ? source.addresses : source.forwarded_addresses;
+      CHECK(!addresses.reads && addresses.writes == 8 && addresses.indexed == (indexed ? 8 : 0));
+      const auto body = compact(source.text);
+      if (id) {
+        const auto commit = body.find("s.x2=");
+        const auto effect = body.find("s.store_le<" + std::to_string(bits) + ">(");
+        CHECK(commit < effect && effect != std::string::npos);
+        const auto published = body.find(';', commit);
+        CHECK(published < effect && body.rfind("s.x2=") == commit);
+        CHECK(body.find("s.store_le<") == body.rfind("s.store_le<"));
+        CHECK(body.find("address3") != std::string::npos);
+        if (inputs & 8) CHECK(body.find("address3") < published);
+        if (indexed) CHECK(body.find("index4") < published && body.rfind("index4") > published);
+        CHECK(body.find("input3") == std::string::npos && body.find("input4") == std::string::npos);
+        for (unsigned reg = 0; reg < 3; ++reg)
+          if (inputs & (1u << reg)) CHECK(body.find("input" + std::to_string(reg)) < effect);
+      } else {
+        CHECK(!source.addresses.Registers() && source.indexed_accesses.empty());
+        CHECK(body.find("write_1(" + forwarded + ");") != std::string::npos);
+        CHECK(body.find("s.store_le<") == std::string::npos);
+      }
+      arm64::DefineFunction(source, id);
+      const auto definition = compact(source.text);
+      const auto name = "write_" + std::to_string(id);
+      CHECK(definition.find("void" + name + "(" + parameters + ")") != std::string::npos);
+      CHECK(definition.find(name + "(" + actual + ");") != std::string::npos);
+    };
+    for (bool warm : {false, true}) {
+      const native::CallIndex calls(functions, native::AddressModel::kFixed, target,
+                                    native::detail::Solve<abi::Aapcs64>);
+      auto at = [&](unsigned id) { return std::get<Source>(calls.Recover(id)); };
+      if (warm) check(at(1), 1);
+      check(at(0), 0);
+      check(at(1), 1);
+      check(at(0), 0);
+    }
+  };
+  writer(code({add, store, ret}), 64, 3, 3, false);
+  writer(code({0xd28000e2u, store, ret}), 64, 0, 0, false);  // MOV X2,#7 is not STR XZR
+  writer(code({0x0b010042u, store_word, ret}), 32, 6, 0, false);  // ADD W2,W2,W1
+  // ADD W2,W2,W1; SUB X2,X2,X0. Only the original X0 is read at full width.
+  writer(code({0x0b010042u, 0xcb000042u, store, ret}), 64, 7, 1, false);
+  writer(code({0x8b030002u, store, ret}), 64, 9, 9, false);  // ADD X2,X0,X3
+  // ADD X2,X0,X4; STR X2,[X3,W4,UXTW #3] and the corresponding W form.
+  writer(code({0x8b040002u, 0xf8245862u, ret}), 64, 17, 17, true);
+  writer(code({0x0b040002u, 0xb8245862u, ret}), 32, 17, 0, true);
+
+  auto reject = [&](Bytes bytes) {
+    const auto leaf = std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+    CHECK(!leaf.store_bits && !leaf.store_input);
+  };
+  reject(code({0x8b010003u, 0xf9000463u, ret}));  // ADD X3,X0,X1; STR X3,[X3,#8]
+  reject(code({add, 0x91000445u, store, ret}));  // ADD X5,X2,#1 also escapes.
+  reject(code({0xab010002u, store, ret}));  // ADDS X2,X0,X1
+  reject(code({0x8b080002u, store, ret}));  // ADD X2,X0,X8
+}
+
 void TestCallIndex() {
   using namespace artifact;
   // str x30,[sp,#-16]!; bl next; ldr x30,[sp],#16; ret
@@ -7922,6 +8027,16 @@ void TestCallIndex() {
     stack_call(17, plus8, false, false, true);  // Ends one byte past entry SP.
     stack_call(0, plus8, false, false, true);   // Hits saved LR only after displacement.
     stack_call(7, minus8, false, false, true);  // Starts below SP after displacement.
+    // ADD X9,X1,#1; STUR X9,[X3,#-8]; RET. X9 is a committed
+    // scratch register, not an incoming slot. Retain the signed footprint
+    // through both a direct call and an intermediate forwarding tail.
+    constexpr std::uint8_t computed_minus8[] = {
+        0x29, 4, 0, 0x91, 0x69, 0x80, 0x1f, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+    for (bool via_tail : {false, true}) {
+      stack_call(8, computed_minus8, true, false, via_tail);
+      stack_call(16, computed_minus8, false, false, via_tail);
+      stack_call(7, computed_minus8, false, false, via_tail);
+    }
 
     // Only a direct tail can delegate an unconfined external write. The two BL
     // callers target the leaf and its tail wrapper respectively.
@@ -8904,6 +9019,7 @@ int main(int argc, char** argv) {
   TestFlagEncodings();
   TestRanges();
   TestScalarReaderChains();
+  TestScalarWriterChains();
   TestCallIndex();
   TestCleanupOwnership();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};

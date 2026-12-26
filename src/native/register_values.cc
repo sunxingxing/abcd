@@ -2889,6 +2889,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   bool register_only = true, connected_outputs = false;
   unsigned return_width = 0;
   std::uint32_t wide_reads = 0;
+  std::uint32_t store_target = 0;
   MemoryOperandCursor<true> cursor(layout);
   auto bind_run = [&](bool pure_result, bool state_locals) {
     if (state_locals && first_visible_use < end) {
@@ -2983,6 +2984,11 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (Branch(op.op) || op.op == Op::kReturn) return {};
       register_only = false;
       const auto memory = cursor.At(i, op, roles);
+      // A named store can consume a computed value, provided that the
+      // prefix defines only that value and leaves the address untouched.
+      store_target = i + 1 == end && memory.plain && memory.data < 32 &&
+                             op.left != memory.data && (!op.memory.Indexed() || op.right != memory.data)
+                         ? 1u << memory.data : 0u;
       // A load consumes the old address before defining its result.
       if (memory.load) {
         const auto dst = std::uint32_t{1} << op.dst;
@@ -2993,8 +2999,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         if (i == 0 && pure && return_width && op.dst == convention.result &&
             !(external & ~convention.inputs) && external <= UINT8_MAX) {
           result.read_transform_bits = static_cast<std::uint8_t>(return_width);
-          result.read_inputs = static_cast<std::uint8_t>(external);
-          result.wide_read_inputs = static_cast<std::uint8_t>(external & wide_reads);
+          result.memory_inputs = static_cast<std::uint8_t>(external);
+          result.wide_memory_inputs = static_cast<std::uint8_t>(external & wide_reads);
         }
         if (read & dst) first_visible_use = i;
         read &= ~dst;
@@ -3007,6 +3013,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       continue;
     }
     const auto bit = std::uint32_t{1} << op.dst;
+    if (store_target && (inputs->reads_state || bit != store_target)) store_target = 0;
     if (overwritten & bit) {
       if (plan.empty()) plan.resize(graph.size());
       // No intervening read or effect observes this definition. Do not
@@ -3041,6 +3048,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     repeated &= ~bit;
     demanded &= ~bit;
     wide &= ~bit;
+    wide_reads &= ~bit;
     for (unsigned j = 0; j < inputs->count; ++j) {
       const auto reg = inputs->inputs[j];
       if (reg == roles.zero) continue;
@@ -3048,9 +3056,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       if (!(read & source)) needs[reg] = 0;
       repeated |= read & source;
       read |= source;
-      // Only the return slot may be overwritten in a reader suffix.
-      // Its bit is removed before publishing the remaining entry inputs.
-      if (pure && (j == 1 ? op.RightRegisterBits() : op.bits) == 64) wide_reads |= source;
+      if ((pure || store_target) && (j == 1 ? op.RightRegisterBits() : op.bits) == 64)
+        wide_reads |= source;
       if (!register_only) continue;
       const auto required = ScalarTransfer::RequiredBits(op, j, output);
       if (required) cross_reads |= source & ~bit;
@@ -3067,6 +3074,12 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     if (pure) counts.Resolve(op, output, (read & bit) ? needs[op.dst] : 0, external, demanded);
   }
   demanded |= counts.pending;
+  if (store_target && overwritten == store_target && !(read & ~convention.inputs) &&
+      read <= UINT8_MAX) {
+    result.computed_store = true;
+    result.memory_inputs = static_cast<std::uint8_t>(read);
+    result.wide_memory_inputs = static_cast<std::uint8_t>(read & wide_reads);
+  }
   const unsigned result_bits = result_op ? result_op->bits : 0;
   const bool connected_leaf = register_only && connected_outputs && !pure;
   if (connected_leaf && return_width) {
