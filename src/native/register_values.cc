@@ -448,23 +448,75 @@ bool IndependentOfOperand(const Operation& op, unsigned index,
   }
 }
 
-// For each output bit the shifted operand selects one input bit or
-// zero. BIC complements it, so reverse the two representatives on the
-// right. These bounds are safe even if both operands share a definition.
-Fact LogicalResult(const Operation& op, Fact left, Fact right, bool flags) {
-  if (left.kind == Kind::kPending || right.kind == Kind::kPending) return {};
-  const bool invert = op.op == Op::kAndNot;
-  const auto required = ScalarTransfer::Evaluate(
-      op, left.kind == Kind::kExact ? left.bits : 0,
-      right.kind == Kind::kExact ? right.bits : invert ? UINT64_MAX : 0);
-  const auto possible = left.kind == Kind::kExact && right.kind == Kind::kExact
-      ? required
-      : ScalarTransfer::Evaluate(op, left.kind == Kind::kExact ? left.bits : UINT64_MAX,
-                                 right.kind == Kind::kExact ? right.bits : invert ? 0 : UINT64_MAX);
-  if (flags) return {detail::LogicalFlags(op.bits, required, possible), Kind::kExact};
-  if (required == possible) return {required, Kind::kExact};
-  return {0, Kind::kUnknown};
+// Shared by the register SSA solver and the scalar return projection.
+// The caller supplies logical operands before extension and shifting.
+ir::KnownBits PartialResult(const Operation& op, ir::KnownBits left, ir::KnownBits right) {
+  using ir::KnownBits;
+  const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+  // Only for maps where each output bit is constant or selects a single
+  // input bit. The two images disagree exactly at the unknown positions.
+  const auto routed = [](std::uint64_t low, std::uint64_t high) {
+    return KnownBits{~(low ^ high), low & high};
+  };
+  switch (op.op) {
+    case Op::kAdd:
+    case Op::kSub:
+    case Op::kAnd:
+    case Op::kAndNot:
+    case Op::kOr:
+    case Op::kOrNot:
+    case Op::kXor:
+    case Op::kXorNot: {
+      auto rhs = routed(ScalarTransfer::RightOperand(op, right.value),
+                        ScalarTransfer::RightOperand(op, right.value | ~right.known));
+      if (op.op == Op::kAdd) return left.Add(rhs).And(KnownBits::Exact(mask));
+      if (op.op == Op::kSub) {
+        const auto lhs = routed(ScalarTransfer::LeftOperand(op, left.value),
+                                ScalarTransfer::LeftOperand(op, left.value | ~left.known));
+        return lhs.Subtract(rhs).And(KnownBits::Exact(mask));
+      }
+      if (op.op == Op::kAndNot || op.op == Op::kOrNot || op.op == Op::kXorNot)
+        rhs = rhs.Invert();
+      const auto bits = op.op == Op::kAnd || op.op == Op::kAndNot ? left.And(rhs)
+                      : op.op == Op::kOr || op.op == Op::kOrNot ? left.Or(rhs)
+                                                                : left.Xor(rhs);
+      return bits.And(KnownBits::Exact(mask));
+    }
+    case Op::kLsl:
+    case Op::kLsr:
+    case Op::kAsr:
+    case Op::kRor:
+      if (!op.immediate && !right.Covers(UINT64_MAX)) break;
+      [[fallthrough]];
+    case Op::kRev:
+    case Op::kReverse16:
+    case Op::kReverse32:
+    case Op::kRbit:
+    case Op::kInsert:
+    case Op::kUnsignedField:
+    case Op::kSignedField:
+    case Op::kMergeField:
+    case Op::kExtractPair:
+      return routed(ScalarTransfer::Evaluate(op, left.value, right.value),
+                    ScalarTransfer::Evaluate(op, left.value | ~left.known,
+                                             right.value | ~right.known));
+    default:
+      break;
+  }
+  return {~mask, 0};
 }
+
+// Partial integers remain unknown to address, vector and flag consumers.
+// Only the solver keeps masks, allocated lazily on the first partial fact.
+struct Contribution {
+  Fact fact;
+  std::uint64_t mask = 0;
+
+  ir::KnownBits Integer() const {
+    if (fact.kind == Kind::kExact) return ir::KnownBits::Exact(fact.bits);
+    return {mask, fact.bits & mask};
+  }
+};
 
 // A transformed unknown may occupy only a subset of the word. Widen
 // that operand to the full word, keeping the other operand exact.
@@ -1134,7 +1186,8 @@ class RegisterValues {
 
   // Phi inputs contribute independently. A scalar operation instead reads
   // all operands on either notification, including loss of precision.
-  Fact Evaluate(const Definition& node) {
+  Fact Evaluate(const Definition& node, std::span<const std::uint64_t> masks,
+                std::uint64_t& output_mask) {
     const auto& op = *node.transform;
     if (op.op == Op::kConditional) {
       // Only flag Phi inputs receive these transfers. An empty intersection
@@ -1335,8 +1388,23 @@ class RegisterValues {
               left.origin, left.index};
     const auto right =
         cancel ? zero : node.input_count >= 2 ? input(1) : Fact{op.value, Kind::kExact};
-    if (op.op == Op::kAnd || op.op == Op::kAndNot)
-      return LogicalResult(op, left, right, node.flag_set);
+    const auto partial = [&] {
+      auto operand = [&](Fact fact, unsigned index) {
+        const auto mask = masks.empty() || index >= node.input_count || cancel
+                              ? 0 : masks[uses_[node.first_use + index].definition];
+        return Contribution{fact, mask}.Integer();
+      };
+      return PartialResult(op, operand(left, 0), operand(right, 1));
+    };
+    if (op.op == Op::kAnd || op.op == Op::kAndNot) {
+      if (left.kind == Kind::kPending || right.kind == Kind::kPending) return {};
+      const auto bits = partial();
+      if (node.flag_set)
+        return {detail::LogicalFlags(op.bits, bits.value, bits.value | ~bits.known), Kind::kExact};
+      if (bits.Covers(UINT64_MAX)) return {bits.value, Kind::kExact};
+      output_mask = bits.known;
+      return {bits.value, Kind::kUnknown};
+    }
     const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
     bool yes = true, no = false;
     if (ReadsFlags(op.op)) {
@@ -1387,8 +1455,16 @@ class RegisterValues {
       // An unknown first operand must not force the result to top while
       // the other definition could still supply an absorbing value.
       if (left.kind == Kind::kPending || right.kind == Kind::kPending) return {};
-      if (node.vector || ReadsFlags(op.op) ||
-          (left.kind != Kind::kExact && right.kind != Kind::kExact))
+      if (node.vector || ReadsFlags(op.op)) return {0, Kind::kUnknown};
+      if (node.input_count <= 2) {
+        const auto bits = partial();
+        if (bits.Covers(UINT64_MAX)) return {bits.value, Kind::kExact};
+        if (bits.known & mask) {
+          output_mask = bits.known;
+          return {bits.value, Kind::kUnknown};
+        }
+      }
+      if (left.kind != Kind::kExact && right.kind != Kind::kExact)
         return {0, Kind::kUnknown};
       const unsigned missing = left.kind == Kind::kExact ? 1 : 0;
       std::array<std::uint64_t, ScalarTransfer::max_inputs> values{left.bits, right.bits};
@@ -1479,12 +1555,30 @@ class RegisterValues {
             [](const Use& use) { return use.consumer; }, memory_);
     std::pmr::vector<Id> pending(&memory_);
     std::pmr::vector<std::uint8_t> queued(values_.size(), 0, &memory_);
+    std::pmr::vector<std::uint64_t> masks(&memory_);
+    auto current = [&](Id id) {
+      return Contribution{values_[id].fact, masks.empty() ? 0 : masks[id]};
+    };
     graph::PropagateDefinitions<graph::PropagationOrder::kDepthFirst>(
         users, pending, queued,
         [&](Id id) { return values_[id].fact.kind != Kind::kPending; },
-        [&](Id id, Fact input) {
-          return values_[id].fact.Merge(input, values_[id].flag_set,
-                                        values_[id].vector, terms_);
+        [&](Id id, Contribution input) {
+          auto& node = values_[id];
+          const auto old = current(id);
+          if (input.fact.kind == Kind::kPending) return false;
+          if (!node.vector && !node.flag_set &&
+              (old.mask || input.mask ||
+               (old.fact.kind == Kind::kExact && input.fact.kind == Kind::kExact &&
+                old.fact.bits != input.fact.bits))) {
+            auto bits = input.Integer();
+            if (old.fact.kind != Kind::kPending) bits.Join(old.Integer());
+            if (old.fact.kind == Kind::kUnknown && old.mask == bits.known) return false;
+            if (bits.known && masks.empty()) masks.resize(values_.size());
+            if (!masks.empty()) masks[id] = bits.known;
+            node.fact = {bits.value, Kind::kUnknown};
+            return true;
+          }
+          return node.fact.Merge(input.fact, node.flag_set, node.vector, terms_);
         },
         [&](Id source, std::span<const Id> row, const auto& offer) {
           // Operations read all operands. Phi filters are separate
@@ -1492,9 +1586,14 @@ class RegisterValues {
           graph::VisitIdempotentUsers(source, row, [](Id id) { return id; },
                                       [&](Id consumer) {
             const auto& node = values_[consumer];
-            if (node.fact.kind == Kind::kUnknown) return;
-            offer(consumer,
-                  node.transform ? Evaluate(node) : values_[source].fact);
+            if (node.fact.kind == Kind::kUnknown && (masks.empty() || !masks[consumer]))
+              return;
+            auto input = current(source);
+            if (node.transform) {
+              input.mask = 0;
+              input.fact = Evaluate(node, masks, input.mask);
+            }
+            offer(consumer, input);
           });
         });
   }
@@ -1706,58 +1805,7 @@ ir::KnownBits ScalarResultAfter(const Operation& op, const ScalarTransfer& input
   };
   const auto left = read(0);
   const auto right = read(1);
-  const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
-  // Only for maps where each output bit is constant or selects a single
-  // input bit. The two images disagree exactly at the unknown positions.
-  const auto routed = [](std::uint64_t low, std::uint64_t high) {
-    return KnownBits{~(low ^ high), low & high};
-  };
-  switch (op.op) {
-    case Op::kAdd:
-    case Op::kSub:
-    case Op::kAnd:
-    case Op::kAndNot:
-    case Op::kOr:
-    case Op::kOrNot:
-    case Op::kXor:
-    case Op::kXorNot: {
-      auto rhs = routed(ScalarTransfer::RightOperand(op, right.value),
-                        ScalarTransfer::RightOperand(op, right.value | ~right.known));
-      if (op.op == Op::kAdd) return left.Add(rhs).And(KnownBits::Exact(mask));
-      if (op.op == Op::kSub) {
-        const auto lhs = routed(ScalarTransfer::LeftOperand(op, left.value),
-                                ScalarTransfer::LeftOperand(op, left.value | ~left.known));
-        return lhs.Subtract(rhs).And(KnownBits::Exact(mask));
-      }
-      if (op.op == Op::kAndNot || op.op == Op::kOrNot || op.op == Op::kXorNot)
-        rhs = rhs.Invert();
-      const auto bits = op.op == Op::kAnd || op.op == Op::kAndNot ? left.And(rhs)
-                      : op.op == Op::kOr || op.op == Op::kOrNot ? left.Or(rhs)
-                                                                : left.Xor(rhs);
-      return bits.And(KnownBits::Exact(mask));
-    }
-    case Op::kLsl:
-    case Op::kLsr:
-    case Op::kAsr:
-    case Op::kRor:
-      if (!op.immediate && !right.Covers(UINT64_MAX)) break;
-      [[fallthrough]];
-    case Op::kRev:
-    case Op::kReverse16:
-    case Op::kReverse32:
-    case Op::kRbit:
-    case Op::kInsert:
-    case Op::kUnsignedField:
-    case Op::kSignedField:
-    case Op::kMergeField:
-    case Op::kExtractPair:
-      return routed(ScalarTransfer::Evaluate(op, left.value, right.value),
-                    ScalarTransfer::Evaluate(op, left.value | ~left.known,
-                                             right.value | ~right.known));
-    default:
-      break;
-  }
-  return {~mask, 0};
+  return PartialResult(op, left, right);
 }
 
 // A variable shift of the result register needs its count only if some

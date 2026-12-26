@@ -246,6 +246,60 @@ void LocalBranches() {
   }
 }
 
+void MaskedCallTargets() {
+  constexpr unsigned word = 0xd63f0000;  // BLR X0
+  for (unsigned bits : {32u, 64u}) {
+    native::Flow flow;
+    flow.leaders = 4;
+    flow.calls = {5};
+    auto& p = flow.graph;
+    p.resize(7);
+    p[0].operation.emplace(Op::kZero, 64, 0, 2);
+    p[0].target = 3;
+    p[1].leader = 1;
+    p[1].operation.emplace(Op::kConstant, bits, 1).value = 0x11;
+    p[2].operation.emplace(Op::kBranch, 64);
+    p[2].target = 4;
+    p[3].leader = 2;
+    p[3].operation.emplace(Op::kConstant, bits, 1).value = 0x31;
+    p[4].leader = 3;
+    auto& mask = p[4].operation.emplace(Op::kAnd, bits, 0, 1);
+    mask.immediate = true;
+    mask.value = 0xf;
+    p[5].operation.emplace(Op::kCall, 64, 0, 0).register_target = true;
+    p[6].operation.emplace(Op::kReturn, 64);
+    auto call_target = [&] {
+      return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, true})
+          .At(5, native::RegisterFacts::Purpose::kCallTarget);
+    };
+    CHECK(call_target() == 1);
+    p[3].operation->value = 0x32;
+    CHECK(!call_target());
+
+    // The loop reads the current value before clearing bits for the next
+    // iteration. The call can observe either the first or a later pass.
+    flow.leaders = 3;
+    p[0].operation.emplace(Op::kConstant, bits, 1).value = 0x11;
+    p[0].target = 0;
+    p[1].operation = mask;
+    auto& update = p[2].operation.emplace(Op::kAnd, bits, 1, 1);
+    update.immediate = true;
+    update.value = 0xf;  // Only the discarded high bits change.
+    p[2].target = 0;
+    p[3].leader = 0;
+    auto& decrement = p[3].operation.emplace(Op::kSub, 64, 2, 2);
+    decrement.immediate = true;
+    decrement.value = 1;
+    p[4].leader = 0;
+    p[4].operation.emplace(Op::kNonzero, 64, 0, 2);
+    p[4].target = 1;
+    p[5].leader = 2;
+    CHECK(call_target() == 1);
+    update.value = 0x10;  // The next pass produces zero instead of one.
+    CHECK(!call_target());
+  }
+}
+
 void DirectCalls() {
   using namespace artifact;
   const unsigned word = 0x94000003;
@@ -287,5 +341,6 @@ int main() {
   VectorSaveJoin();
   RelativeOperands();
   LocalBranches();
+  MaskedCallTargets();
   DirectCalls();
 }
