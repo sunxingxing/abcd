@@ -79,8 +79,8 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
   return plan;
 }
 
-void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
-                       bool derived) {
+std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
+                                bool derived, std::uint32_t shared_bases) {
   struct Access {
     ir::MemoryRange range;
     unsigned base;
@@ -117,6 +117,7 @@ void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
       return;
     }
     const bool scalar = op.GeneralData() && !memory.pair && !memory.exclusive &&
+                        !memory.stack && !memory.Authenticated() && !memory.non_temporal &&
                         !memory.unprivileged_request &&
                         memory.order == MemoryOrder::kPlain &&
                         (op.op == Op::kLoad || op.op == Op::kStore);
@@ -132,7 +133,8 @@ void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
           op && op->AccessesMemory() && op->ReadsAddressBase())
         observe(*op, op->left, 0, {}, false);
   }
-  if (accesses.size() < 2 || !eligible) return;
+  if (accesses.empty() || !eligible || (accesses.size() < 2 && !shared_bases)) return 0;
+  std::uint32_t provisional = 0;
   std::ranges::sort(accesses, {}, [](const Access& use) {
     return std::pair{use.base, use.range.begin};
   });
@@ -145,7 +147,8 @@ void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
     }) - rest.begin();
     auto group = rest.first(count);
     rest = rest.subspan(count);
-    if (count < 2 || !(eligible & (std::uint32_t{1} << base))) continue;
+    const auto bit = std::uint32_t{1} << base;
+    if (!(eligible & bit) || (count < 2 && !(shared_bases & bit))) continue;
     const auto before = fields.size();
     bool complete = true;
     while (!group.empty()) {
@@ -164,8 +167,14 @@ void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
                           range.begin, loads, next - loads, terms[base]});
       group = group.subspan(next);
     }
-    if (fields.size() == before + 1) fields.pop_back();
-    if (complete && fields.size() != before) layout.complete_fields |= 1u << base;
+    if (fields.size() == before + 1) {
+      if (complete && (shared_bases & bit))
+        provisional |= bit;
+      else
+        fields.pop_back();
+    }
+    if (complete && fields.size() != before) layout.complete_fields |= bit;
   }
+  return provisional;
 }
 }  // namespace abcd::native

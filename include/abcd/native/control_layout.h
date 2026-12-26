@@ -373,6 +373,12 @@ struct StatefulPlan {
     return Aliases(reg) || (site < entry_reads.size() && reg < 32 && (entry_reads[site] & (1u << reg)));
   }
 };
+// A memory operation can define a second, independent result on success.
+// This binding names only the updated address, never the data result.
+struct AddressUpdate {
+  std::size_t definition, call;
+  unsigned reg;
+};
 struct ControlLayout {
   // Disjoint, in lexical order. Each consumes its predicate exactly once.
   std::vector<LocalSelection> local_selections;
@@ -397,6 +403,7 @@ struct ControlLayout {
   // observed parameter across a call.
   std::uint32_t complete_fields = 0;
   std::vector<artifact::ParameterLayout> parameter_layouts;
+  std::vector<AddressUpdate> address_updates;
   // All scalar accesses per entry base agree on a natural element width. Indexed
   // groups of disjoint fields have their own stride proof in address_fields.
   std::uint32_t element_arrays = 0;
@@ -419,8 +426,10 @@ struct ControlLayout {
 };
 void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph = {},
                            const RegisterRoles& roles = {});
-void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
-                       bool derived);
+// Return the bases whose single local range is provisional. Its address
+// view is useful only if a callee proves another disjoint member.
+std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
+                                bool derived, std::uint32_t shared_bases);
 // A protected call owns an exceptional edge, not another normal successor.
 // Calls sharing a landing address borrow one decoded cleanup body.
 struct CleanupPath {

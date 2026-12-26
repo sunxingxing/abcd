@@ -96,6 +96,10 @@ struct Example {
   std::vector<IntegerUse> integer_uses{};
   std::optional<ExpectedHighProductResult> high_product_result{};
   std::optional<ExpectedProductCall> product_call{};
+  // Independent source coordinates for a local field plus a read-only call.
+  // The call's own member list stays relative to its innermost anchor.
+  abcd::artifact::AddressMembers combined_members{};
+  bool Combined() const { return !combined_members.empty(); }
 };
 struct Catalog {
   string preamble;

@@ -148,11 +148,14 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
       effect = true;
     } else if (op.op == Op::kLoad || op.op == Op::kStore) {
       const auto& memory = op.memory;
+      const bool update = !memory.stack && memory.mode == AddressMode::kPostIndex &&
+                          !memory.pair && !memory.Indexed() && op.left != roles.zero &&
+                          op.left != op.dst;
       if (!op.GeneralData() || memory.Authenticated() || memory.exclusive ||
           memory.order != MemoryOrder::kPlain || memory.unprivileged_request ||
           memory.register_post_index || memory.discard_result ||
           (memory.mode != AddressMode::kOffset && memory.mode != AddressMode::kRegisterOffset &&
-           !(memory.stack && memory.Writeback()))) return "opaque_memory";
+           !(memory.stack && memory.Writeback()) && !update)) return "opaque_memory";
       if (!memory.stack) read(op.left, 64);
       if (memory.Indexed()) read(op.right, op.right_extension.width ? op.right_extension.width : 64);
       if (op.op == Op::kStore) {
@@ -161,6 +164,10 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
       } else {
         writes = Bit(op.dst);
         if (memory.pair) writes |= Bit(memory.second);
+      }
+      if (update) {
+        writes |= Bit(op.left);
+        if (op.left == convention.result) width = 64;
       }
       effect = true;
     } else if (op.AdjustsStack() || op.DerivesFrameAddress()) {

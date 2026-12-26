@@ -141,6 +141,9 @@ struct ParameterLayout {
   AddressIndex index;
   std::shared_ptr<const AddressMembers> members;
   bool through_call;
+  // This function contributed local accesses as well as a callee layout.
+  // A pure forwarding hop does not inherit this bit.
+  bool combined = false;
 };
 // Names of entry operands in the emitted interface, independent of the
 // proof that allows a particular memory operation to use one of them.

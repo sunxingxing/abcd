@@ -754,6 +754,10 @@ class RegisterValues {
     else
       result.reads.reserve(reads_.size());
     for (const auto& read : reads_) {
+      if (read.purpose == Purpose::kAddressUpdate) {
+        result.reads.push_back({read.instruction, read.value, read.purpose, read.argument});
+        continue;
+      }
       const auto fact = values_[read.value].fact;
       if (read.purpose == Purpose::kForwardedAddress || read.purpose == Purpose::kStoredInput) {
         if (fact.kind == Kind::kFrame && read.purpose == Purpose::kForwardedAddress) {
@@ -960,8 +964,11 @@ class RegisterValues {
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
-      if (flow_.TrackExpressions() && SpillOperand(op)) {
-        (op.op == Op::kStore ? stores : loads).Add(op.dst);
+      if (flow_.TrackExpressions()) {
+        if (flow_.track_bases && op.DerivesFrameAddress() && !op.StackRegisterOffset() &&
+            op.dst < roles_.size && op.dst != roles_.zero)
+          frame_candidates_.Add(op.dst);
+        if (SpillOperand(op)) (op.op == Op::kStore ? stores : loads).Add(op.dst);
       }
       if (flow_.track_inputs && ReadsBase(op)) {
         tracked_.Add(op.left);
@@ -1103,12 +1110,29 @@ class RegisterValues {
 
   bool SpillOperand(const Operation& op) const {
     const auto& access = op.memory;
-    return (op.op == Op::kStore || op.op == Op::kLoad) && access.DirectStack() &&
+    return (op.op == Op::kStore || op.op == Op::kLoad) && !access.Authenticated() &&
+           (access.stack || (ReadsBase(op) && frame_candidates_.Has(op.left))) &&
            access.mode == AddressMode::kOffset && !access.Indexed() &&
            !access.exclusive && !access.pair && !access.unprivileged_request &&
            !access.discard_result && access.order == MemoryOrder::kPlain &&
            (access.bits == 64 || access.bits == 32) && op.GeneralData() &&
            op.dst < roles_.size && op.dst != roles_.zero;
+  }
+
+  // A candidate register is only a slice hint. The reaching SSA definition
+  // must derive from this exact SP version, with no index or Phi in between.
+  std::optional<std::int64_t> SpillOffset(Id block, const Operation& op) {
+    const auto offset = op.AccessDisplacement();
+    if (op.memory.stack) return offset;
+    if (!tracked_.Has(op.left) || !tracked_.Has(stack_pointer)) return {};
+    const auto base = ReadValue(block, op.left);
+    const auto stack = ReadValue(block, stack_pointer);
+    if (base <= zero || stack <= zero) return {};
+    const auto& definition = values_[base];
+    if (!definition.address_delta || !definition.transform->DerivesFrameAddress() ||
+        definition.transform->StackRegisterOffset() ||
+        uses_[definition.first_use].definition != stack) return {};
+    return ir::MemoryRange::Shift(definition.transform->displacement, offset);
   }
 
   // One SP epoch in one basic block. A reload has a normal-edge value
@@ -1124,9 +1148,10 @@ class RegisterValues {
       if (op.WritesMemory()) spills_.clear();
       return false;
     }
-    const auto range = ir::MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence());
+    const auto offset = SpillOffset(block, op);
+    const auto range = offset ? ir::MemoryRange::Project(*offset, op.TransferSequence()) : std::nullopt;
     if (!range) {
-      spills_.clear();
+      if (op.WritesMemory()) spills_.clear();
       return false;
     }
     if (op.op == Op::kStore) {
@@ -1178,8 +1203,14 @@ class RegisterValues {
     if (flow_.address_arguments && op.PlainDirectCall()) {
       for (auto mask = flow_.address_arguments; mask; mask &= mask - 1) {
         const auto reg = static_cast<std::uint8_t>(std::countr_zero(mask));
-        reads_.push_back({i, ReadValue(block, reg), Purpose::kForwardedAddress, reg});
+        const auto value = ReadValue(block, reg);
+        reads_.push_back({i, value, Purpose::kForwardedAddress, reg});
+        if (reg < updates_.size() && value > zero && updates_[reg].value == value)
+          reads_.push_back({i, updates_[reg].site, Purpose::kAddressUpdate, reg});
       }
+      // A later call must prove its own reaching definition, even when
+      // the ABI preserves a register across this transfer.
+      updates_ = {};
     }
     if (calls_ && op.register_target && op.op == Op::kCall &&
         op.left < roles_.size && op.left != roles_.zero)
@@ -1197,6 +1228,14 @@ class RegisterValues {
                     Kind::kRelative});
       } else if (!flow_.TrackExpressions() || !LiftSpill(block, i, op)) {
         Write(block, op);
+        if (flow_.address_arguments && op.memory.mode == AddressMode::kPostIndex &&
+            !op.memory.stack && op.left < updates_.size() &&
+            (flow_.address_arguments & (1u << op.left)) && i < absent) {
+          const auto value = Slot(block, op.left);
+          if (value > zero && value != absent && values_[value].address_delta &&
+              values_[value].transform == &op)
+            updates_[op.left] = {value, static_cast<Id>(i)};
+        }
       }
     }
   }
@@ -1881,6 +1920,11 @@ class RegisterValues {
   const RegisterRoles& roles_;
   std::optional<CallDomain> calls_;
   RegisterSet tracked_;
+  RegisterSet frame_candidates_;
+  struct Update {
+    Id value, site;
+  };
+  std::array<Update, 8> updates_{};
   Id entry_stack_ = unknown, entry_frame_ = unknown;
   unsigned width_ = 0;
   std::array<unsigned char, detail::location_count> columns_;
@@ -3880,7 +3924,8 @@ std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
        ++it)
     if (it->purpose == purpose &&
         ((purpose != Purpose::kFrameArgument && purpose != Purpose::kForwardedAddress &&
-          purpose != Purpose::kDerivedArgument && purpose != Purpose::kForwardedWord) ||
+          purpose != Purpose::kDerivedArgument && purpose != Purpose::kForwardedWord &&
+          purpose != Purpose::kAddressUpdate) ||
          it->argument == argument))
       return it->value;
   return {};

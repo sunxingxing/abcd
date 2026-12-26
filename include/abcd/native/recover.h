@@ -52,7 +52,7 @@ struct FlowStorage {
 struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
-    kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord
+    kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate
   };
   struct Read {
     std::size_t instruction;
@@ -231,10 +231,10 @@ struct ParameterSites {
 };
 std::vector<artifact::ParameterLayout> ProjectParameterLayouts(
     const Flow& flow, const RegisterFacts& facts, std::uint32_t inputs,
-    const ControlLayout& layout, const ParameterSites& sites, bool derived,
+    ControlLayout& layout, const ParameterSites& sites, bool derived, bool distinct_offsets,
     std::span<const artifact::AddressArgument> arguments);
 std::vector<artifact::AddressStep> PlanAddressSteps(
-    const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
+    const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments);
 template <class Policy>
 Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
@@ -484,8 +484,6 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     }
     layout.element_arrays &= eligible_arrays;
   }
-  if (distinct_offsets && layout.addresses.Registers())
-    PlanAddressFields(flow.graph, layout, derived);
   if (!effects.entry_region && !environment_access && frame_accesses.size() > 1 &&
       std::ranges::none_of(layout.ranges, [](const LayoutRange& part) {
         return part.kind == LayoutRange::Kind::kBeginScope;
@@ -618,13 +616,15 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!effects.entry_region && !effects.cleanup &&
       (layout.addresses.Registers() || !arguments.empty()))
     layout.parameter_layouts = ProjectParameterLayouts(flow, reads, Policy::scalar.inputs, layout,
-                                                       parameter_sites, derived, arguments);
+                                                       parameter_sites, derived, distinct_offsets, arguments);
+  else if (distinct_offsets && layout.addresses.Registers())
+    PlanAddressFields(flow.graph, layout, derived, 0);
   for (const auto& shape : layout.parameter_layouts)
     if (shape.through_call && shape.index.width)
       roles.indices |= (1u << shape.index.input) & layout.stateful.signature.inputs;
   std::vector<artifact::AddressStep> steps;
   if (!arguments.empty() && !layout.parameter_layouts.empty())
-    steps = PlanAddressSteps(flow, target.roles, layout, arguments);
+    steps = PlanAddressSteps(flow, reads, target.roles, layout, arguments);
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {

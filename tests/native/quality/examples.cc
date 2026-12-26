@@ -203,6 +203,33 @@ Catalog Examples(bool cpp) {
   add("q23", "product_call", "u64 q23(i64 left, i64 right)",
       "  return q19(right, right) + (u64)left;", {kI64, kI64}, kU64, 0);
   catalog.examples.back().product_call = ExpectedProductCall{"q19", false, {1, 1}, false};
+
+  // Carry the loaded scalar across the call. The caller never needs to
+  // recover the original pointer from a volatile argument after the call.
+  add("q24", "combined_layout", "u64 q24(const struct Window* window)", R"(  const u64 sequence = window->sequence;
+  return sequence + q06(&window->current);
+)", {kPointer}, kU64, 1, {{0, 64, 0}}, true);
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0, packet_reads, 0, 0, "q06"};
+  catalog.examples.back().combined_members = {
+      {0, 64, true, false}, {8, 32, true, false}, {16, 64, true, false}};
+
+  add("q25", "combined_layout", "u64 q25(const struct Packet* packet)", R"(  const u32 flags = packet->flags;
+  return flags + q06(packet);
+)", {kPointer}, kU64, 1, {{0, 32, 4}});
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 0, packet_reads, 0, 0, "q06"};
+  catalog.examples.back().combined_members = {
+      {0, 32, true, false}, {4, 32, true, false}, {8, 64, true, false}};
+
+  // Two 32-byte elements fit the trial buffer. Both reads in the leaf
+  // belong to the same element as the local epoch, via two +8 hops.
+  add("q26", "combined_layout", "u64 q26(const struct Envelope* entries, u32 index)",
+      R"(  const u64 epoch = entries[index].epoch;
+  return epoch + q12(&entries[index].window);
+)", {kPointer, kU32}, kU64, 1, {{0, 64, 0, 32}}, true);
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 32, packet_reads, 8, 0, "q12"};
+  catalog.examples.back().stateful_call = ExpectedStatefulCall{"q12", 1u, 1u, 0, 64, 0};
+  catalog.examples.back().combined_members = {
+      {0, 64, true, false}, {16, 32, true, false}, {24, 64, true, false}};
   return catalog;
 }
 }  // namespace quality

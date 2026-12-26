@@ -296,6 +296,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (!layout.members || layout.members->empty()) continue;
               auto item = address(layout);
               item["through_call"] = layout.through_call;
+              if (layout.combined) item["combined"] = true;
               auto members = Json::array();
               for (const auto& member : *layout.members)
                 members.push_back({{"displacement", member.displacement},

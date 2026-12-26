@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "abcd/ir/memory_range.h"
+#include "member_composition.h"
 
 namespace abcd::native::detail {
 namespace {
@@ -132,11 +133,20 @@ struct AddressDefinitions {
 
 std::vector<ParameterLayout> ProjectParameterLayouts(
     const Flow& flow, const RegisterFacts& facts, std::uint32_t inputs,
-    const ControlLayout& layout, const ParameterSites& sites, bool derived,
+    ControlLayout& layout, const ParameterSites& sites, bool derived, bool distinct_offsets,
     std::span<const artifact::AddressArgument> arguments) {
   std::vector<ParameterLayout> result;
   const auto local = layout.addresses.Registers() & UINT8_MAX;
-  for (auto bits = local & sites.seen & ~sites.multiple; bits; bits &= bits - 1) {
+  std::uint32_t shared = 0;
+  if (local) {
+    for (const auto& argument : arguments)
+      if (argument.base < sites.first.size()) shared |= local & (1u << argument.base);
+  }
+  // Inspect the original memory sites only once, including repeated
+  // accesses at offset zero when a downstream shape may supply a sibling.
+  const auto provisional = (distinct_offsets || shared) && layout.addresses.Registers()
+      ? PlanAddressFields(flow.graph, layout, derived, shared) : 0u;
+  for (auto bits = local & sites.seen & ~sites.multiple & ~shared; bits; bits &= bits - 1) {
     const unsigned base = std::countr_zero(bits);
     Single(result, flow, layout, base, sites.first[base], derived);
   }
@@ -161,7 +171,8 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
   // Both streams follow physical site order. Conflicting observations
   // permanently revoke a projection for that origin, independent of order.
   std::array<unsigned, 8> positions{};
-  std::uint32_t conflicts = 0;
+  const auto locals = result.size();
+  std::uint32_t conflicts = shared & ~layout.complete_fields;
   auto calls = layout.state_calls;
   for (const auto& argument : arguments) {
     if (argument.base >= positions.size()) continue;
@@ -169,7 +180,7 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     if (conflicts & bit) continue;
     while (!calls.empty() && flow.graph[calls.front().site].Word(calls.front().site) * 4 < argument.offset)
       calls = calls.subspan(1);
-    if ((local & bit) || calls.empty() ||
+    if (calls.empty() ||
         flow.graph[calls.front().site].Word(calls.front().site) * 4 != argument.offset) {
       conflicts |= bit;
       continue;
@@ -210,14 +221,44 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
         conflicts |= bit;
     }
   }
-  if (conflicts)
-    std::erase_if(result, [conflicts](const auto& item) { return conflicts & (1u << item.base); });
+  // Merge once per origin, after every call has agreed in caller
+  // coordinates. Otherwise a union could hide mutually exclusive anchors.
+  std::uint32_t promoted = 0;
+  if (shared) {
+    for (auto& item : std::span(result).first(locals)) {
+      const auto bit = 1u << item.base;
+      if (!(shared & bit) || (conflicts & bit)) continue;
+      const auto position = positions[item.base];
+      auto members = position ? MergeAddressMembers(item, result[position - 1]) : nullptr;
+      if (!members) {
+        conflicts |= bit;
+        continue;
+      }
+      item.members = std::move(members);
+      item.through_call = item.combined = true;
+      if (item.members->size() > 1) promoted |= provisional & bit;
+    }
+    // Imported members never contribute local loads or stores. Retain
+    // exactly the physical counters of a promoted single field.
+    layout.element_arrays &= ~promoted;
+    if (const auto discard = provisional & ~promoted) {
+      layout.complete_fields &= ~discard;
+      std::erase_if(layout.address_fields, [discard](const auto& field) {
+        return discard & (1u << field.base);
+      });
+    }
+  }
+  if (conflicts || shared)
+    std::erase_if(result, [conflicts, shared](const auto& item) {
+      const auto bit = 1u << item.base;
+      return (conflicts & bit) || ((shared & bit) && !item.combined);
+    });
   if (result.size() > 1) std::ranges::sort(result, {}, &ParameterLayout::base);
   return result;
 }
 
 std::vector<artifact::AddressStep> PlanAddressSteps(
-    const Flow& flow, const RegisterRoles& roles, ControlLayout& layout,
+    const Flow& flow, const RegisterFacts& facts, const RegisterRoles& roles, ControlLayout& layout,
     std::span<const artifact::AddressArgument> arguments) {
   // Only after all layout conflicts have been retracted is it safe to
   // expose a path. Every surviving base passed the per-site slot, index
@@ -247,7 +288,31 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
       locals = locals.subspan(1);
     if (!locals.empty() && locals.front().site == call.site && locals.front().reg == argument.argument)
       definitions.Mark(argument, locals.front().definition);
+    else if (argument.displacement > 0 && (layout.complete_fields & (1u << argument.base)) &&
+             (flow.address_writebacks & (1u << argument.argument))) {
+      // A post-index operation loads or stores at the old address and
+      // defines the next argument only on its normal edge. Reject an
+      // accumulated offset, a second index or a different incoming value.
+      const auto update = facts.At(call.site, RegisterFacts::Purpose::kAddressUpdate, argument.argument);
+      if (!update || *update >= call.site) continue;
+      const auto& op = *flow.graph[*update].operation;
+      if (op.displacement != argument.displacement || op.memory.pair || op.memory.Indexed() ||
+          op.memory.Authenticated() || op.memory.stack || op.left != argument.argument ||
+          op.left == op.dst || !op.GeneralData() || (op.op != Op::kLoad && op.op != Op::kStore))
+        continue;
+      const auto use = std::ranges::lower_bound(layout.address_uses, *update, {}, &AddressUse::site);
+      if (layout.address_uses.empty()) {
+        if (argument.index.width || argument.base != op.left || !layout.NamedBase(op, nullptr)) continue;
+      } else if (use == layout.address_uses.end() || use->site != *update ||
+                 use->input != argument.base || use->displacement || use->index != argument.index ||
+                 !layout.NamedBase(op, &*use)) continue;
+      layout.address_updates.push_back({static_cast<std::size_t>(*update), call.site, argument.argument});
+    }
   }
+  // Definitions cannot cross a call. Several bases used by the same call
+  // may be updated in a different order from its argument slots.
+  if (layout.address_updates.size() > 1)
+    std::ranges::sort(layout.address_updates, {}, &AddressUpdate::definition);
   return steps;
 }
 }  // namespace abcd::native::detail

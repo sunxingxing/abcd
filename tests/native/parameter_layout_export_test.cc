@@ -47,6 +47,10 @@ constexpr Example examples[] = {
     // Argument zero violates the stride constraint. Argument one still
     // indexes the original argument list, not the surviving step list.
     {"selective", "cbz x4,1f\nadd x0,x1,x2,lsl #3\nb inner\n1: add x3,x5,#8\nb single_read"},
+    {"relay_combined", "add x0,x0,#16\nb combined_read"},
+    {"combined_read", "ldr w8,[x0]\nldr w9,[x0]\nadd x3,x0,#4\nb single_read"},
+    {"combined_update", "ldrh w8,[x2,#6]\nb single_write"},
+    {"mixed_overlap", "ldr x8,[x0,#8]\nmov x3,x0\nb single_read"},
     {"arithmetic", "add x0,x0,x1\nret"},
 };
 
@@ -102,10 +106,14 @@ void CheckExport(const string& cli) {
   step("offset_argument", 0, "single_read", 4, 3);
   step("negative_argument", 0, "single_read", 4, 3);
   step("write_tail", 0, "single_write", 0, 2);
+  step("relay_combined", 0, "combined_read", 4, 0);
+  step("combined_read", 0, "single_read", 12, 3);
+  step("combined_update", 0, "single_write", 4, 2);
   step("scaled", 0, "inner", 4, 0);
   step("selective", 1, "single_read", 16, 3);
   for (const auto* name : {"inner", "single_read", "single_write", "two_bases", "arithmetic",
-                           "unknown_base", "conflict", "two_indices", "crosses_element"}) {
+                           "unknown_base", "conflict", "two_indices", "crosses_element",
+                           "mixed_overlap"}) {
     const auto& row = rows.at(name);
     Require(!row.contains("address_steps"), row.dump());
   }
@@ -133,16 +141,38 @@ void CheckExport(const string& cli) {
   const auto words = Json::array({Member(0, 32, true, false), Member(4, 32, true, false)});
   check("two_bases", Json::array({Layout(3, 0, false, mixed), Layout(4, 0, false, words)}));
 
+  // Only the layer that combines its own observations with a call emits
+  // combined. Its caller shares the shape but has no local field counts.
+  const auto joined = Json::array({Member(0, 32, true, false), Member(16, 32, true, false)});
+  auto combined = Layout(0, 0, true, joined);
+  combined["combined"] = true;
+  check("combined_read", Json::array({combined}));
+  check("relay_combined", Json::array({Layout(0, 16, true, joined)}));
+  const auto& local = rows.at("combined_read");
+  const Json field = {{"base_register", 0}, {"displacement", 0}, {"bits", 32},
+                      {"loads", 2}, {"stores", 0}};
+  Require(local.at("address_fields") == Json::array({field}), local.dump());
+
+  auto updated = Layout(2, 0, true, Json::array({Member(6, 16, true, true)}));
+  updated["combined"] = true;
+  check("combined_update", Json::array({updated}));
+  Require(!rows.at("combined_update").contains("address_fields"), rows.at("combined_update").dump());
+  const auto& overlap = rows.at("mixed_overlap");
+  Require(overlap.at("address_arguments").size() == 1 && overlap.contains("address_inputs") &&
+              !overlap.contains("address_fields"), overlap.dump());
+
   auto scaled = Layout(0, 0, true, fields);
   scaled.update({{"index_register", 2}, {"index_bits", 32}, {"sign_extend", true},
                  {"subtract", true}, {"stride_bytes", 16}});
   check("scaled", Json::array({scaled}));
-  for (const auto* name : {"middle", "outer", "offset_argument", "negative_argument", "scaled"}) {
+  for (const auto* name : {"middle", "outer", "offset_argument", "negative_argument", "scaled",
+                           "relay_combined"}) {
     const auto& row = rows.at(name);
     Require(!row.contains("address_inputs") && !row.contains("address_fields") &&
                 !row.contains("indexed_accesses"), row.dump());
   }
-  for (const auto* name : {"arithmetic", "unknown_base", "conflict", "two_indices", "crosses_element"}) {
+  for (const auto* name : {"arithmetic", "unknown_base", "conflict", "two_indices", "crosses_element",
+                           "mixed_overlap"}) {
     const auto& row = rows.at(name);
     Require(!row.contains("parameter_layouts"), row.dump());
   }

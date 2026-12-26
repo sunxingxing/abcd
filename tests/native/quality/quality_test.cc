@@ -314,6 +314,41 @@ void Count(Json& metrics, const string& key, std::size_t matched, std::size_t to
   metrics[key] = {{"matched", matched}, {"total", total}};
 }
 
+// Keep the source denominator even if there is no usable translation.
+// Publication precision, in contrast, counts only actual publications.
+constexpr const char* combined_requirements[]{
+    "address_directions", "field_offsets", "field_accesses", "address_arguments",
+    "parameter_layouts", "address_steps", "address_call_arguments", "combined_layouts",
+    "combined_local_fields", "combined_field_views", "combined_field_loads", "combined_array_views",
+    "combined_call_rendering"};
+
+void AssessCombination(Json& row, const Example& example, bool recovered) {
+  auto& metrics = row.at("metrics");
+  Count(metrics, "combined_execution", row.at("status") == "matched", 1);
+  if (!recovered) {
+    for (const auto* key : combined_requirements) Count(metrics, key, 0, 1);
+    Count(metrics, "indexed_accesses", 0, example.accesses.front().stride != 0);
+    Count(metrics, "stateful_calls", 0, example.stateful_call.has_value());
+    Count(metrics, "published_address_steps", 0, 0);
+    Count(metrics, "published_combined_layouts", 0, 0);
+    Count(metrics, "published_stateful_calls", 0, 0);
+  }
+  auto gaps = Json::array();
+  auto inspect = [&](const char* key) {
+    const auto& score = metrics.at(key);
+    if (score.at("matched") != score.at("total")) gaps.push_back(key);
+  };
+  for (const auto* key : combined_requirements) inspect(key);
+  for (const auto* key : {"indexed_accesses", "published_address_steps", "published_combined_layouts",
+                          "member_definitions", "member_arguments", "element_definitions",
+                          "element_arguments", "address_passthrough", "stateful_calls", "published_stateful_calls"})
+    inspect(key);
+  Count(metrics, "combined_complete", gaps.empty(), 1);
+  row["layout_status"] = recovered ? (gaps.empty() ? "matched" : "incomplete")
+                                   : row.at("status").get<string>();
+  row["layout_gaps"] = std::move(gaps);
+}
+
 void Aggregate(Json& group, const Json& row) {
   auto& count = group["rows"];
   count = count.is_null() ? 1u : count.get<unsigned>() + 1;
@@ -329,6 +364,10 @@ void Aggregate(Json& group, const Json& row) {
   const auto status = row.at("status").get<string>();
   auto& n = group["statuses"][status];
   n = n.is_null() ? 1u : n.get<unsigned>() + 1;
+  if (row.contains("layout_status")) {
+    auto& layouts = group["layout_statuses"][row.at("layout_status").get<string>()];
+    layouts = layouts.is_null() ? 1u : layouts.get<unsigned>() + 1;
+  }
   auto add = [](Json& sum, const Json& increment) {
     sum = (sum.is_null() ? 0 : sum.get<std::size_t>()) + increment.get<std::size_t>();
   };
@@ -386,6 +425,18 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     if (present) {
       row["address"] = unit->second.address;
       row["code_bytes"] = unit->second.code.size();
+      if (example.Combined()) {
+        const auto& code = unit->second.code;
+        for (std::size_t i = 0; i + 4 <= code.size(); i += 4)
+          row["linked_words"].push_back(Word(code, i));
+        const auto& target = example.read_argument->target;
+        row["linked_call"] = {{"target", target}, {"verified", false}};
+        if (const auto found = units.find(target); found != units.end()) {
+          if (const auto call = DirectTransfer(unit->second, found->second))
+            row["linked_call"] = {{"target", target}, {"verified", true},
+                                  {"offset", call->offset}, {"tail", call->tail}};
+        }
+      }
     }
     const bool recovered = executed.contains(symbol);
     auto& metrics = row["metrics"];
@@ -470,8 +521,12 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
         if (found != units.end()) target = DirectTarget(unit->second, found->second);
       }
       auto assessment = Assess(example, source, target, machine_uses, forwarded);
-      Require(assessment.at("lexical").at("body").at("effect_calls") == source.stateful_calls.size(),
-              symbol + ": direct call count does not match emitted source");
+      const bool calls_match = assessment.at("lexical").at("body").at("effect_calls") ==
+                               source.stateful_calls.size();
+      if (example.Combined())
+        Count(metrics, "combined_call_rendering", calls_match, 1);
+      else
+        Require(calls_match, symbol + ": direct call count does not match emitted source");
       metrics.update(assessment.at("metrics"));
       if (example.product_call) {
         const auto expected_uses = example.product_call->Uses();
@@ -534,8 +589,16 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       }
     }
     Count(metrics, "end_to_end", row.at("status") == "matched", present);
+    if (example.Combined()) {
+      AssessCombination(row, example, recovered);
+      if (row.at("layout_status") != "matched" || row.at("status") != "matched")
+        std::cerr << language << " " << level << " " << symbol << " execution=" << row.at("status")
+                  << " layout=" << row.at("layout_status") << " gaps=" << row.at("layout_gaps") << '\n';
+    } else {
+      Aggregate(report["schema10"], row);
+      if (!example.product_call) Aggregate(report["baseline"], row);
+    }
     Aggregate(report["overall"], row);
-    if (!example.product_call) Aggregate(report["baseline"], row);
     Aggregate(report["groups"][language][level], row);
     Aggregate(report["categories"][example.category], row);
     report["functions"].push_back(std::move(row));
@@ -571,7 +634,19 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 10;
+  report["schema"] = 11;
+  report["combined_layout_contract"] = {
+      {"schema10", "Previous 240 rows, including the original 200-row baseline."},
+      {"categories.combined_layout", "30 additional rows. Execution status and layout status are independent."},
+      {"combined_layouts", "Exact member union at the entry or element origin, including both flags."},
+      {"published_combined_layouts", "Correct unions among all layouts marked combined."},
+      {"combined_local_fields", "Local field coordinates and access counts exclude downstream sites."},
+      {"combined_field_views", "One record containing only the local field at its actual offset."},
+      {"combined_field_loads", "The field address feeds the local load before the call."},
+      {"combined_array_views", "One shared array declaration for indexed access, none otherwise."},
+      {"combined_call_rendering", "Rendered effect calls agree with the published call count."},
+      {"combined_execution", "All eight trials match for each requested caller, including missing symbols as failures."},
+      {"combined_complete", "All layout, field and call evidence present, independent of execution."}};
   report["address_step_contract"] = {
       {"address_steps", "Direct linked call site, argument slot, target and matching layouts at both ends."},
       {"published_address_steps", "Exact single hops out of all published address steps."},
@@ -635,7 +710,8 @@ int Main(int argc, char** argv) {
           total.at("metrics").at("parameter_layouts").at("total") == 60 &&
           total.at("metrics").at("stateful_calls").at("total") == 30,
           "incomplete corpus or behavior differs, inspect the quality report");
-  const auto& addresses = overall.at("metrics");
+  const auto& previous = report.at("schema10");
+  const auto& addresses = previous.at("metrics");
   Require(addresses.at("address_steps").at("total") == 60 &&
           addresses.at("published_address_steps").at("total") == 60 &&
           addresses.at("address_call_arguments").at("total") == 60 &&
@@ -647,7 +723,7 @@ int Main(int argc, char** argv) {
           "incomplete address expression coverage, inspect the quality report");
   const auto& calls = report.at("categories").at("product_call");
   const auto& metrics = calls.at("metrics");
-  Require(overall.at("rows") == 240 && calls.at("rows") == 40 &&
+  Require(previous.at("rows") == 240 && calls.at("rows") == 40 &&
           calls.at("statuses").value("matched", 0) == 40 &&
           metrics.at("matching_trials").at("matched") == 320 &&
           metrics.at("verified_ordinary_product_calls").at("matched") == 30 &&
@@ -661,6 +737,24 @@ int Main(int argc, char** argv) {
           metrics.at("forwarded_high_product_results").at("total") == 20 &&
           metrics.at("published_forwarded_high_product_results").at("total") == 20,
           "incomplete product forwarding or behavior differs, inspect the quality report");
+  const auto& combined = report.at("categories").at("combined_layout");
+  Require(overall.at("rows") == 270 && combined.at("rows") == 30 &&
+          combined.at("statuses").value("matched", 0) == 30 &&
+          combined.at("metrics").at("combined_execution").at("matched") == 30 &&
+          combined.at("metrics").at("matching_trials").at("matched") == 240,
+          "combined layout execution incomplete or different, inspect per-function status");
+  auto require_score = [&](const char* key, unsigned expected) {
+    const auto& score = combined.at("metrics").at(key);
+    Require(score.at("matched") == expected && score.at("total") == expected,
+            string("incomplete combined layout evidence for ") + key + ", inspect layout_gaps");
+  };
+  for (const auto* key : combined_requirements) require_score(key, 30);
+  for (const auto* key : {"published_address_steps", "published_combined_layouts", "combined_complete"})
+    require_score(key, 30);
+  for (const auto* key : {"member_definitions", "member_arguments"}) require_score(key, 20);
+  for (const auto* key : {"indexed_accesses", "element_definitions", "element_arguments",
+                          "address_passthrough", "stateful_calls"})
+    require_score(key, 10);
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
     if (row.at("assessment").contains("expected_address_step")) {
@@ -679,7 +773,7 @@ int Main(int argc, char** argv) {
     }
     for (const auto* key : {"abi_signature", "field_accesses", "indexed_accesses", "address_directions",
                             "address_arguments", "parameter_layouts", "address_steps", "published_address_steps",
-                            "stateful_calls",
+                            "published_combined_layouts", "stateful_calls",
                             "published_stateful_calls",
                             forwarded ? "forwarded_high_product_results" : "high_product_results",
                             forwarded ? "published_forwarded_high_product_results" : "published_high_product_results",

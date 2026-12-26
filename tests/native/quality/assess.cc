@@ -222,7 +222,7 @@ void AssessAccesses(Json& report, const Example& example, const Source& source,
       row["stride_match"] = Consume(strides[{access.base, access.stride}], array_strides);
       row["indexed_match"] = Consume(indexed[range], array_accesses);
     }
-    const bool field = example.category == "fields" || example.category == "nested" ||
+    const bool field = example.Combined() || example.category == "fields" || example.category == "nested" ||
         (access.stride && (example.nested || access.displacement != 0 ||
                            members.at({access.base, access.stride}).size() > 1));
     if (field) {
@@ -375,7 +375,7 @@ void CheckStatefulCallScoring() {
 }
 
 Json DescribeLayout(unsigned base, std::int64_t displacement, const AddressIndex& index,
-                    const AddressMembers* members, bool through_call) {
+                    const AddressMembers* members, bool through_call, bool combined) {
   Json summary;
   if (members) {
     summary = Json::array();
@@ -385,7 +385,8 @@ Json DescribeLayout(unsigned base, std::int64_t displacement, const AddressIndex
   }
   return {{"base", base}, {"offset", displacement}, {"index_slot", index.input},
           {"index_width", index.width}, {"sign_extend", index.sign}, {"subtract", index.Subtract()},
-          {"stride", index.Stride()}, {"through_call", through_call}, {"members", std::move(summary)}};
+          {"stride", index.Stride()}, {"through_call", through_call}, {"combined", combined},
+          {"members", std::move(summary)}};
 }
 
 void AssessLayouts(Json& report, const Example& example, const Source& source) {
@@ -393,28 +394,34 @@ void AssessLayouts(Json& report, const Example& example, const Source& source) {
   auto actual = Json::array();
   for (const auto& layout : layouts)
     actual.push_back(DescribeLayout(layout.base, layout.displacement, layout.index,
-                                    layout.members.get(), layout.through_call));
+                                    layout.members.get(), layout.through_call, layout.combined));
   report["actual_parameter_layouts"] = std::move(actual);
   Score score;
   if (example.read_argument) {
     const auto& wanted = *example.read_argument;
     const auto stride = wanted.stride ? wanted.stride : wanted.callee_stride;
     const auto index = stride ? AddressIndex{1, 32, false, stride} : AddressIndex{};
-    const auto anchor = wanted.displacement + wanted.callee_displacement;
+    const auto anchor = example.Combined() ? 0 : wanted.displacement + wanted.callee_displacement;
+    const auto& members = example.Combined() ? example.combined_members : wanted.members;
     report["expected_parameter_layout"] =
-        DescribeLayout(wanted.base, anchor, index, &wanted.members, true);
+        DescribeLayout(wanted.base, anchor, index, &members, true, example.Combined());
     // Keep the argument origin separate from its members. Equal absolute
     // addresses alone cannot prove which subobject crossed the call.
     bool match = false;
     if (layouts.size() == 1) {
       const auto& layout = layouts.front();
-      match = layout.through_call && layout.base == wanted.base &&
+      match = layout.through_call && layout.combined == example.Combined() && layout.base == wanted.base &&
               layout.displacement == anchor && layout.index == index &&
-              layout.members && !wanted.members.empty() && *layout.members == wanted.members;
+              layout.members && !members.empty() && *layout.members == members;
     }
     score.Observe(match);
   }
   report["metrics"]["parameter_layouts"] = score.Report();
+  Score published;
+  for (const auto& layout : layouts)
+    if (layout.combined) published.Observe(example.Combined() && score.matched);
+  report["metrics"]["published_combined_layouts"] = published.Report();
+  if (example.Combined()) report["metrics"]["combined_layouts"] = score.Report();
 }
 
 void CheckLayoutScoring() {
@@ -435,6 +442,9 @@ void CheckLayoutScoring() {
   example.read_argument = ReadArgument{0, 0, 8, 16, {{0, 64, true, false}}};
   check({1, 1}, "missed indexed subobject");
   auto& layout = source.parameter_layouts.front();
+  layout.combined = true;
+  check({0, 1}, "pure forwarding credited as a combined layout");
+  layout.combined = false;
   layout.through_call = false;
   check({0, 1}, "local access credited as forwarding");
   layout.through_call = true;
@@ -540,6 +550,33 @@ string_view NextToken(string_view& text) {
   return {};
 }
 
+void AssessCombinedField(Json& report, const Access& local, const Source& source,
+                         const AddressExpression& expression) {
+  // The callee contributes layout members only. Its fields, indices and
+  // access counts must never appear as additional local observations.
+  const auto index = local.stride ? AddressIndex{1, 32, false, local.stride} : AddressIndex{};
+  auto actual = Json::array();
+  bool exact = source.address_fields.size() == 1 &&
+               source.indexed_accesses.size() == std::size_t(local.stride != 0);
+  for (const auto& field : source.address_fields) {
+    exact &= field.base == local.base && field.bits == local.bits &&
+             field.displacement == local.displacement && field.index == index &&
+             field.loads == 1 && !field.stores;
+    actual.push_back({{"base", field.base}, {"offset", field.displacement}, {"bits", field.bits},
+                      {"loads", field.loads}, {"stores", field.stores}, {"index_slot", field.index.input},
+                      {"index_bits", field.index.width}, {"coefficient", field.index.coefficient},
+                      {"signed_index", field.index.sign}});
+  }
+  auto& metrics = report["metrics"];
+  metrics["combined_local_fields"] = Score{exact, 1}.Report();
+  metrics["combined_field_views"] = Score{expression.local_field && expression.record_declarations == 1, 1}.Report();
+  metrics["combined_field_loads"] = Score{expression.field_consumed && expression.field_loads == 1, 1}.Report();
+  metrics["combined_array_views"] = Score{expression.array_declarations == unsigned(local.stride != 0), 1}.Report();
+  report["combined_field"] = {{"actual", std::move(actual)}, {"records", expression.record_declarations},
+                              {"arrays", expression.array_declarations}, {"loads", expression.field_loads},
+                              {"load_before_call", expression.field_consumed}};
+}
+
 void AssessAddressSteps(Json& report, const Example& example, const Source& source,
                         std::optional<CallTarget> target) {
   const auto& steps = source.address_steps;
@@ -552,7 +589,7 @@ void AssessAddressSteps(Json& report, const Example& example, const Source& sour
     const auto& layouts = callee->parameter_layouts;
     const auto index = wanted->callee_stride ? AddressIndex{1, 32, false, wanted->callee_stride}
                                              : AddressIndex{};
-    downstream = layouts.size() == 1 && layouts.front().base == wanted->slot &&
+    downstream = layouts.size() == 1 && !layouts.front().combined && layouts.front().base == wanted->slot &&
                  layouts.front().displacement == wanted->callee_displacement &&
                  layouts.front().index == index && layouts.front().members &&
                  *layouts.front().members == wanted->members &&
@@ -585,7 +622,9 @@ void AssessAddressSteps(Json& report, const Example& example, const Source& sour
   string_view text = source.text;
   while (!text.empty()) tokens.push_back(NextToken(text));
   AddressExpression expression;
-  expression.Inspect(tokens, *wanted, helper);
+  const auto* local = example.Combined() ? &example.accesses.at(0) : nullptr;
+  expression.Inspect(tokens, *wanted, helper, local);
+  if (local) AssessCombinedField(report, *local, source, expression);
   const bool consumed = !helper.empty() && expression.consumed;
   const bool member = wanted->displacement != 0, element = wanted->stride != 0;
   const bool pass = !member && !element;
@@ -820,6 +859,96 @@ void CheckAddressStepScoring() {
   check("address_passthrough", {0, 1});
 }
 
+void CheckCombinedScoring() {
+  Example caller{"caller", "combined_layout", "", {Type::kPointer, Type::kU32}, Type::kU64,
+                 1, {{0, 64, 0, 32}}, true};
+  caller.read_argument = ReadArgument{0, 0, 8, 32, {{0, 64, true, false}}, 8, 0, "callee"};
+  caller.combined_members = {{0, 64, true, false}, {16, 64, true, false}};
+  const AddressIndex index{1, 32, false, 32};
+  Source callee{}, source{};
+  callee.stateful.result_bits = 64;
+  callee.parameter_layouts.push_back(
+      {0, 8, {}, std::make_shared<const AddressMembers>(caller.read_argument->members), true});
+  const CallTarget target{7, false, 20, false, &callee};
+  source.addresses = {1, 0, 1};
+  source.address_fields.push_back({0, 64, 0, 1, 0, index});
+  source.indexed_accesses.push_back({4, 0, 0, 64, index});
+  source.address_arguments.push_back({20, 0, 0, 8, index, true, false, false});
+  source.address_steps.push_back({0, 7});
+  source.parameter_layouts.push_back(
+      {0, 0, index, std::make_shared<const AddressMembers>(caller.combined_members), true, true});
+  const string entry = "u64 f(RegisterState& s, u64 address0, u32 index1) {";
+  const string array = "const abcd::native::AddressArray<32> array0{address0};";
+  const string view = "const u64 element0_address = array0[index1];"
+                      "const struct {u64 field_0;} record0{element0_address};";
+  const string load = "const u64 value2 = s.load_le<64>(record0.field_0,false,true);";
+  const string invoke = "const u64 member_8_address5 = element0_address + 8ull;"
+                        "const u64 value6 = effect_7(s, member_8_address5); return value6 + value2;}";
+  auto check = [&](string_view key, bool match) {
+    const auto report = Assess(caller, source, target);
+    cli_fixture::Require(report.at("metrics").at(key) == Score{match, 1}.Report(),
+                         string(key) + ": " + report.dump());
+  };
+  source.text = entry + array + view + load + invoke;
+  for (const auto* key : {"combined_layouts", "published_combined_layouts", "combined_local_fields",
+                          "combined_field_views", "combined_field_loads", "combined_array_views",
+                          "address_steps", "element_arguments", "member_arguments"})
+    check(key, true);
+  auto& layout = source.parameter_layouts.front();
+  layout.combined = false;
+  check("combined_layouts", false);
+  layout.combined = true;
+  layout.displacement = 8;
+  check("published_combined_layouts", false);
+  layout.displacement = 0;
+  const auto members = layout.members;
+  layout.members = callee.parameter_layouts.front().members;
+  check("combined_layouts", false);
+  layout.members = members;
+  source.address_fields.push_back({0, 64, 16, 1, 0, index});
+  check("combined_local_fields", false);
+  source.address_fields.pop_back();
+  source.address_fields.front().loads = 2;
+  check("combined_local_fields", false);
+  source.address_fields.front().loads = 1;
+  source.text = entry + array + array + view + load + invoke;
+  check("combined_array_views", false);
+  source.text = entry + array + "const u64 element0_address = array0[index1];"
+                "const struct {u64 field_0;} record0{element0_address + 8ull};" + load + invoke;
+  check("combined_field_views", false);
+  source.text = entry + array + view + "const u64 value2 = s.load_le<64>(address0,false,true);" + invoke;
+  check("combined_field_loads", false);
+  source.text = entry + array + view + load + "return effect_7(s, address0);}";
+  check("address_call_arguments", false);
+  source.text = entry + array + view + "const u32 value1 = index1;" + load + invoke;
+  check("element_arguments", true);
+  const string index_reload = entry + array + view +
+      "s.store_le<32>(stack_28_address,u32(index1),false,true);"
+      "const u32 stack_28_value3 = u32(s.load_le<32>(stack_28_address,false,true));";
+  source.text = index_reload + load + invoke;
+  check("element_arguments", false);
+  source.text = index_reload + load +
+      "const u64 element5_address = array0[u64(stack_28_value3)];"
+      "const u64 member_8_address6 = element5_address + 8ull;"
+      "const u64 value7 = effect_7(s, member_8_address6); return value7 + value2;}";
+  check("element_arguments", true);
+
+  // A spill of the local data is not a new base. Conversely, a real reload
+  // of the entry pointer must feed the invocation even with an entry view.
+  const string spilled = entry + array + view +
+      "s.store_le<64>(stack_8_address,address0,true,false);" + load +
+      "s.store_le<64>(stack_16_address,value2,true,false);"
+      "const u64 stack_16_value3 = s.load_le<64>(stack_16_address,true,false);"
+      "const u64 stack_8_value4 = s.load_le<64>(stack_8_address,true,false);";
+  source.text = spilled + invoke;
+  check("member_arguments", false);
+  source.text = spilled +
+      "const u64 element5_address = abcd::native::AddressArray<32>{stack_8_value4}[index1];"
+      "const u64 member_8_address6 = element5_address + 8ull;"
+      "const u64 value7 = effect_7(s, member_8_address6); return value7 + stack_16_value3;}";
+  check("element_arguments", true);
+}
+
 void CheckRegisterCounts() {
   const auto counts = Lexical(R"cpp(
     u64 effect_0(RegisterState& s, u64 input0, u64& inout1) {
@@ -960,7 +1089,7 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
   AssessSignature(report, example, recovered, signature);
   AssessIntegerUses(report, example, recovered, machine_uses, forwarded_machine_uses);
   AssessHighProductResult(report, example, recovered);
-  AssessAccesses(report, example, recovered, signature.addresses);
+  AssessAccesses(report, example, recovered, example.Combined() ? recovered.addresses : signature.addresses);
   AssessLayouts(report, example, recovered);
   AssessAddressSteps(report, example, recovered, target);
   AssessStatefulCalls(report, example, recovered, target);
@@ -977,6 +1106,7 @@ void CheckScoring() {
   CheckRegisterCounts();
   CheckLayoutScoring();
   CheckAddressStepScoring();
+  CheckCombinedScoring();
   CheckStatefulCallScoring();
   CheckIntegerScoring();
   CheckHighProductScoring();

@@ -749,6 +749,19 @@ string StackName(std::int64_t offset) {
   return "stack_" + to_string(std::uint64_t{0} - static_cast<std::uint64_t>(offset));
 }
 
+string MemberName(std::uint64_t displacement, std::size_t name) {
+  return "member_" + to_string(displacement) + "_address" + to_string(name);
+}
+
+string UpdatedArgument(const native::StructuredFunction& function, std::size_t site, unsigned reg) {
+  const auto& updates = function.layout.address_updates;
+  const auto group = std::ranges::equal_range(updates, site, {}, &native::AddressUpdate::call);
+  for (const auto& update : group)
+    if (update.reg == reg)
+      return MemberName(function.graph[update.definition].operation->displacement, update.definition + 1);
+  return {};
+}
+
 // Only a single immutable definition can carry the origin of its load.
 // The canonical name of a mutable Phi may also receive unrelated values.
 string LocalName(const native::StructuredFunction& function, std::size_t name,
@@ -757,8 +770,7 @@ string LocalName(const native::StructuredFunction& function, std::size_t name,
   if (name && name <= plan.scalars.bindings.size()) {
     const auto& binding = plan.scalars.bindings[name - 1];
     if (binding.member_address)
-      return "member_" + to_string(function.graph[name - 1].operation->value) +
-             "_address" + to_string(name);
+      return MemberName(function.graph[name - 1].operation->value, name);
     if (binding.element_address) return "element" + to_string(name) + "_address";
     if (!plan.frame.accesses.empty() && (binding.local || binding.initialize) &&
         function.graph[name - 1].operation->op == Op::kLoad) {
@@ -1378,7 +1390,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto base = displacement
                         ? Adjusted(origin, std::bit_cast<std::int64_t>(displacement))
                         : std::move(origin);
-  auto writeback = [&] { return named ? Reg(op.left, 64) : base; };
+  auto writeback = [&] { return access.stack ? string("s.sp") : Reg(op.left, 64); };
   if (op.op == Op::kGuardedStore) {
     const string method = order == artifact::ByteOrder::kLittle
                               ? "s.store_guarded_le" : "s.store_guarded_be";
@@ -1583,7 +1595,16 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     statement = load && !access.discard_result ? assign(op.dst, call) : call + ";";
   // Keep the faulting access before writeback. Aliasing a writeback
   // register with a transfer register was ruled out by the decoder.
-  if (access.Writeback()) statement += "\n  " + writeback() + " = " + adjusted + ";";
+  if (access.Writeback()) {
+    if (!plan.address_updates.empty() &&
+        std::ranges::binary_search(plan.address_updates, site, {}, &native::AddressUpdate::definition)) {
+      const auto name = MemberName(op.displacement, site + 1);
+      const auto address = indexed ? ElementAddress(input) : InputAddress(input);
+      statement += "\n  const u64 " + name + " = " + Adjusted(address, op.displacement) + ";";
+      adjusted = name;
+    }
+    statement += "\n  " + writeback() + " = " + adjusted + ";";
+  }
   return statement;
 }
 
@@ -1805,8 +1826,12 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                              !o.flags && !o.left_stack && !o.right_stack &&
                              !o.left_extension.width;
   if (element) {
-    if (element->through_call) {
-      argument_arrays->entries |= 1u << element->base;
+    const auto bit = 1u << element->base;
+    const bool record = function.layout.complete_fields & bit;
+    // ElementProjection admits an immutable word copy of the same
+    // entry, never a reload. A local record already owns its subscript.
+    if (element->through_call && !record) {
+      if (!(function.layout.element_arrays & bit)) argument_arrays->entries |= bit;
       right = binding.right ? Subscript(element->base, element->index, std::move(right))
                             : Subscript(function.layout, element->base, element->index);
     } else {
@@ -1926,6 +1951,9 @@ ScalarSyntax EffectFunction(std::size_t id, const artifact::ScalarInterface& sig
     if (!reference && !locals.empty() && locals.front().reg == reg) {
       arguments += ", " + LocalRead(*caller, locals.front().definition, bits);
       locals = locals.subspan(1);
+    } else if (const auto updated = caller && !reference && bits == 64 && !caller->layout.address_updates.empty()
+                   ? UpdatedArgument(*caller, site, reg) : string{}; !updated.empty()) {
+      arguments += ", " + updated;
     } else if (caller && caller->layout.stateful.Reads(site, reg) &&
                (!reference || caller->layout.stateful.Aliases(reg))) {
       arguments += ", " + EntryValue(caller->layout, reg, bits);
@@ -1960,6 +1988,10 @@ ScalarSyntax MemoryFunction(std::size_t id, artifact::MemoryParameters inputs,
   auto operand = [&](unsigned reg, unsigned bits, bool explicit_cast = false) {
     const auto it = std::ranges::find(locals, reg, &native::LocalArgument::reg);
     if (it == locals.end()) {
+      if (caller && bits == 64 && !caller->layout.address_updates.empty()) {
+        auto updated = UpdatedArgument(*caller, site, reg);
+        if (!updated.empty()) return updated;
+      }
       if (caller && caller->layout.stateful.Reads(site, reg))
         return EntryValue(caller->layout, reg, bits);
       return Reg(reg, explicit_cast ? 64 : bits);

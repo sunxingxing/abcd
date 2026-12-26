@@ -19,6 +19,8 @@ struct AddressExpression {
   string base, index, element, member, argument;
   unsigned elements = 0, members = 0, calls = 0;
   bool reloads_valid = true, consumed = false;
+  unsigned array_declarations = 0, record_declarations = 0, field_loads = 0;
+  bool local_field = false, field_consumed = false;
 
   static bool Numbered(Token token, Token prefix, Token suffix = {}) {
     if (!token.starts_with(prefix) || !token.ends_with(suffix) ||
@@ -34,20 +36,29 @@ struct AddressExpression {
     return result;
   }
 
-  void Inspect(Tokens tokens, const ReadArgument& expected, const string& helper) {
+  void Inspect(Tokens tokens, const ReadArgument& expected, const string& helper,
+               const Access* local = nullptr) {
     const auto offset = std::to_string(expected.displacement);
     const auto slot = std::to_string(expected.base);
     base = "address" + slot;
     index = "index1";
     const string array = "array" + slot;
     const string type = "abcd::native::AddressArray<" + std::to_string(expected.stride) + ">";
-    string array_base;
+    const auto entry_element = "element" + slot + "_address";
+    const auto record = "record" + slot;
+    const auto field = local ? "field_" + std::to_string(local->displacement) : string{};
+    string array_base, entry_base, entry_index;
+    bool entry_element_valid = false, reloaded_index = false;
     std::map<string, string> saved;
     unsigned depth = 0, scopes = 0;
     std::size_t begin = 0;
     for (std::size_t i = 0; i < tokens.size(); ++i) {
       const auto token = tokens[i];
       if (token == "{") {
+        if (!depth) {
+          entry_base = base;
+          entry_index = index;
+        }
         // Calls can be enclosed in a bare block containing a prototype.
         // Braced array initialization stays part of its enclosing statement.
         if (!depth || (depth == scopes && i == begin)) {
@@ -75,16 +86,36 @@ struct AddressExpression {
       begin = i + 1;
       const auto text = Join(statement);
       if (text == "const" + type + array + "{" + base + "}") array_base = base;
+      if (local) {
+        if (text.find(array + "{") != string::npos) ++array_declarations;
+        if (text.find("}" + record + "{") != string::npos) {
+          ++record_declarations;
+          auto origin = local->stride ? entry_element : entry_base;
+          if (local->displacement) origin += "+" + std::to_string(local->displacement) + "ull";
+          local_field = (!local->stride || entry_element_valid) &&
+              text == "conststruct{u64" + field + ";}" + record + "{" + origin + "}";
+        }
+        const auto load = "s.load_le<" + std::to_string(local->bits) + ">(" + record + "." + field + ",";
+        for (auto pos = text.find(load); pos != string::npos; pos = text.find(load, pos + load.size())) {
+          ++field_loads;
+          field_consumed = local_field && !calls;
+        }
+      }
 
       // Only a matching store and load of the same full slot can replace an
       // entry snapshot. Do not let a later use silently revert to the entry.
       if (statement.size() > 9 && statement[2] == "store_le" && statement[7].starts_with("stack_")) {
         const string address(statement[7]);
         saved.erase(address);
+        // Mixed callers can spill the locally read data as well. It is
+        // never an address operand, even if it occupies a full word.
+        if (local) saved[address].clear();
         for (const auto* value : {&base, &index}) {
           const string width = value == &base ? "64" : "32";
-          if (text.starts_with("s.store_le<" + width + ">(" + address + "," + *value + ","))
-            saved[address] = *value;
+          const auto prefix = "s.store_le<" + width + ">(" + address + ",";
+          if (text.starts_with(prefix + *value + ",") ||
+              (value == &index && text.starts_with(prefix + "u32(" + *value + "),")))
+            saved[address] = local ? (value == &base ? entry_base : entry_index) : *value;
         }
       }
       if (statement.size() > 4 && statement[0] == "const" && statement[3] == "=") {
@@ -96,29 +127,51 @@ struct AddressExpression {
           if (split == string::npos || !Numbered(Token(name).substr(split), "_value")) continue;
           const auto address = name.substr(0, split) + "_address";
           const auto prior = saved.find(address);
-          const string load = "s.load_le<" + string(wide ? "64" : "32") + ">(" + address + ",true,false)";
-          if (prior != saved.end() && wide && prior->second == base && rhs == load)
+          const string load = "s.load_le<" + string(wide ? "64" : "32") + ">(" + address;
+          // Access through a frame register keeps the tagged general-base
+          // flags. Both forms still require the exact named slot and width.
+          auto loads = [&](const string& value) {
+            return value == load + ",true,false)" || value == load + ",false,true)";
+          };
+          if (local && prior != saved.end() && prior->second.empty()) continue;
+          if (prior != saved.end() && wide && prior->second == (local ? entry_base : base) && loads(rhs))
             base = name;
-          else if (prior != saved.end() && statement[1] == "u32" && prior->second == index &&
-                   (rhs == "u32(" + load + ")" || rhs == load))
+          else if (prior != saved.end() && statement[1] == "u32" &&
+                   prior->second == (local ? entry_index : index) &&
+                   (loads(rhs) || (rhs.starts_with("u32(") && rhs.ends_with(")") &&
+                                   loads(rhs.substr(4, rhs.size() - 5))))) {
             index = name;
-          else
+            reloaded_index = true;
+          } else
             reloads_valid = false;
-        } else if (statement[1] == "u32" && Numbered(name, "value") && rhs == index) {
+        } else if (statement[1] == "u32" && Numbered(name, "value") &&
+                   (rhs == index || rhs == "u32(" + index + ")")) {
           index = name;
-        } else if (Numbered(name, "element", "_address")) {
-          ++elements;
+        } else if (Numbered(name, "element", "_address") || (local && name == entry_element)) {
           const auto subscript = [&](const string& operand) {
             const auto brackets = "[" + operand + "]";
             return (array_base == base && rhs == array + brackets) ||
                    rhs == type + "{" + base + "}" + brackets;
           };
-          if (wide && expected.stride &&
+          const bool indexed = wide && expected.stride &&
               (subscript(index) || subscript("u64(" + index + ")") || subscript("u32(" + index + ")") ||
-               subscript("u64(u32(" + index + "))") || subscript("(u64(" + index + ")&4294967295ull)")))
-            element = name;
+               subscript("u64(u32(" + index + "))") || subscript("(u64(" + index + ")&4294967295ull)"));
+          if (local && name == entry_element) {
+            entry_element_valid = indexed && array_base == entry_base;
+          } else {
+            ++elements;
+            if (indexed || (wide && entry_element_valid && rhs == entry_element &&
+                            base == entry_base && !reloaded_index))
+              element = name;
+          }
         } else if (name.starts_with("member_")) {
           ++members;
+          // An immutable copy of the entry word preserves its identity.
+          // A reload must remain a real operand even when it has equal bits.
+          if (entry_element_valid && !elements && base == entry_base && !reloaded_index) {
+            element = entry_element;
+            ++elements;
+          }
           const auto& origin = expected.stride ? element : base;
           if (wide && expected.displacement > 0 && !origin.empty() &&
               Numbered(name, "member_" + offset + "_address") && rhs == origin + "+" + offset + "ull")
