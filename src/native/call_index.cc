@@ -652,9 +652,9 @@ Result CallIndex::Recover(std::size_t index) const {
     const auto summary = !proven     ? Summary::kUnproven
                          : no_abrupt ? Summary::kPrivateNoAbrupt
                                      : Summary::kPrivate;
-    const auto proof = Published::From(
-        summary, proven && !recursive ? std::get<Source>(result).scalar
-                                      : artifact::ScalarInterface{});
+    const auto proof = proven && !recursive
+                           ? Published::From(summary, std::get<Source>(result))
+                           : Published{summary};
     if (current) {
       auto& caller = at(parent);
       proof.Attach(caller.effects, caller.flow.calls[caller.cursor - 1]);

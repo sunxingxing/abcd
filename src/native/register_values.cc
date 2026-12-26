@@ -2219,8 +2219,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
     if (op.op == Op::kTailCall) {
       register_only = false;
-      if (!pure || tail == tails.end() || tail->site != i || op.relocated_call ||
-          op.register_target) {
+      // A prepared tail with additional writes still needs the state
+      // adapter. The single-result demand solver cannot discard them.
+      if (!pure || tail == tails.end() || tail->site != i || tail->extra_outputs ||
+          op.relocated_call || op.register_target) {
         pure = false;
         continue;
       }

@@ -2282,6 +2282,12 @@ void TestScalarTailContract() {
   };
   const auto facts = project();
   CHECK(facts.inputs == 7 && facts.wide_inputs == 4 && facts.result_bits == 64);
+  tails[0].extra_outputs = 2;
+  CHECK(!project().result_bits);
+  tails[0].extra_outputs = 0;
+  tails[1].extra_outputs = 4;
+  CHECK(!project().result_bits);
+  tails[1].extra_outputs = 0;
   last.register_target = true;
   CHECK(!project().result_bits);
   last.register_target = false;
@@ -4262,6 +4268,86 @@ void TestCallIndex() {
     CHECK(wrapper.scalar.result_bits == 32);
     CHECK(wrapper.text.find("return scalar_2(u32(result), input1);") !=
           std::string::npos);
+  }
+  // Sparse input, high output bits and reverse definition order.
+  // ADD X17,X7,#1; ADD W9,W17,#2; ADD X0,X17,X9; RET.
+  constexpr std::uint8_t sparse_outputs[] = {
+      0xf1, 4, 0, 0x91, 0x29, 0x0a, 0, 0x11, 0x20, 2, 9, 0x8b, 0xc0, 3, 0x5f, 0xd6};
+  {
+    Function chain[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
+        {VirtualAddress{16}, Evidence::kDefinedFunction, {}, tail, {}},
+        {VirtualAddress{32}, Evidence::kDefinedFunction, {}, sparse_outputs, {}}};
+    const native::CallIndex index(chain, native::AddressModel::kFixed, target, solve);
+    const auto leaf = std::get<Source>(index.Recover(2));
+    CHECK(leaf.computation.inputs == 128 && leaf.computation.wide_inputs == 128);
+    CHECK(leaf.extra_outputs == ((1u << 9) | (1u << 17)));
+    const auto wrapper = std::get<Source>(index.Recover(1));
+    CHECK(wrapper.extra_outputs == leaf.extra_outputs);
+    CHECK(wrapper.text.find("return compute_2(input7, output9, output17);") != std::string::npos);
+    const auto caller = std::get<Source>(index.Recover(0));
+    CHECK(caller.text.find("s.x0 = compute_1(s.x7, s.x9, s.x17);") != std::string::npos);
+  }
+  // Increment W1 or X1, then add the updated register to W0 or X0.
+  // X1 is both a by-value input and the storage for a separate output.
+  struct ComputationCase {
+    std::uint8_t increment, add;
+    unsigned bits, wide;
+    const char* arguments;
+  };
+  constexpr ComputationCase computations[] = {
+      {0x11, 0x0b, 32, 0, "u32(s.x0), u32(s.x1), s.x1"},
+      {0x11, 0x8b, 64, 1, "s.x0, u32(s.x1), s.x1"},
+      {0x91, 0x8b, 64, 3, "s.x0, s.x1, s.x1"}};
+  for (const auto& test : computations) {
+    const std::uint8_t update[] = {0x21, 4, 0, test.increment, 0, 0, 1, test.add,
+                                   0xc0, 3, 0x5f, 0xd6};
+    auto exported = [&](const Source& source) {
+      CHECK(!source.scalar.result_bits && source.extra_outputs == (1u << 1));
+      CHECK(source.computation.result_register == 0 &&
+            source.computation.result_bits == test.bits);
+      CHECK(source.computation.inputs == 3 && source.computation.wide_inputs == test.wide);
+    };
+    auto state_only = [](const Source& source) {
+      CHECK(!source.scalar.result_bits && !source.computation.result_bits &&
+            !source.extra_outputs);
+    };
+    for (bool bare : {true, false}) {
+      for (bool warm : {false, true}) {
+        Function chain[] = {
+            {VirtualAddress{0}, Evidence::kDefinedFunction, {}, call, {}},
+            {VirtualAddress{16}, Evidence::kDefinedFunction, {},
+             bare ? Bytes{tail} : Bytes{prepared}, {}},
+            {VirtualAddress{32}, Evidence::kDefinedFunction, {}, update, {}}};
+        const native::CallIndex index(chain, native::AddressModel::kFixed, target, solve);
+        if (warm) exported(std::get<Source>(index.Recover(2)));
+        auto caller = [&] {
+          auto source = std::get<Source>(index.Recover(0));
+          state_only(source);
+          return source.text;
+        };
+        auto reader = std::async(std::launch::async, caller);
+        const auto first = caller();
+        CHECK(first == reader.get() && first == caller());
+        exported(std::get<Source>(index.Recover(2)));
+        const auto wrapper = std::get<Source>(index.Recover(1));
+        const auto args = std::string(test.arguments) + ");";
+        if (bare) {
+          exported(wrapper);
+          CHECK(wrapper.text.find("return compute_2(input0, input1, output1);") !=
+                std::string::npos);
+          CHECK(first.find("s.x0 = compute_1(" + args) != std::string::npos);
+        } else {
+          // Preparing X0 requires the state wrapper, but its tail still uses
+          // the leaf computation and publishes the updated X1.
+          state_only(wrapper);
+          const auto invoke = wrapper.text.find("s.x0 = compute_2(" + args);
+          CHECK(invoke != std::string::npos && wrapper.text.find("s.x0 = ") < invoke);
+          CHECK(first.find("function_1(s);") != std::string::npos);
+          CHECK(first.find("compute_1(") == std::string::npos);
+        }
+      }
+    }
   }
   // Same caller and private-write result, different completion proofs.
   // A cleanup target after RET is not reachable through ordinary flow.
