@@ -3814,6 +3814,34 @@ void TestLocalPhiSelection() {
   flow.leaders = 4;
   p[1].operation.emplace(Op::kStore, 64, 0, 1);
   CHECK(plan().local_selections.empty());
+
+  // The live ADD overwrites X2 without reading it. Let the scalar analysis
+  // prove the preceding write dead before selecting the two live definitions.
+  for (auto kind : {Op::kConstant, Op::kXor}) {
+    if (kind == Op::kConstant)
+      p[1].operation.emplace(kind, 64, 2).value = 17;
+    else
+      p[1].operation.emplace(kind, 64, 2, 0, 1);
+    const auto skipped = plan();
+    const auto& bindings = skipped.scalars.bindings;
+    CHECK(bindings.size() == p.size() && bindings[1].dead && !bindings[1].destination);
+    CHECK(skipped.local_selections.size() == 1);
+    const auto& local = skipped.local_selections.front();
+    CHECK(local.guard == 0 && local.last == 0 && local.join == 5 && local.name);
+    CHECK(bindings[2].destination == local.name && bindings[4].destination == local.name);
+    CHECK(bindings[5].left == local.name && bindings[5].right == local.name);
+
+    auto stale = skipped;
+    stale.scalars.bindings[1].left = local.name;
+    native::PlanLocalDeclarations(stale, p, arm64::kRegisters);
+    CHECK(stale.local_selections.empty());
+
+    // A stale dead flag must never authorize skipping an observable store.
+    auto effect = skipped;
+    p[1].operation.emplace(Op::kStore, 64, 2, 0);
+    native::PlanLocalDeclarations(effect, p, arm64::kRegisters);
+    CHECK(effect.local_selections.empty());
+  }
 }
 
 void TestScalarSelectionGap() {
