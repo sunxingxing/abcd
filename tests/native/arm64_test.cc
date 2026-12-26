@@ -2030,6 +2030,66 @@ void TestPartialScalarTransfers() {
   CHECK(!result(6));
   CHECK(result(60) == 7);  // Zero fill begins at bit 60.
   CHECK(!result(59));
+
+  for (auto kind : {Op::kAdd, Op::kSub}) {
+    const bool add = kind == Op::kAdd;
+    // Increment a low byte of ones or decrement a low byte of zeros.
+    // Carry or borrow reaches bit 8, whose original value is unknown.
+    seed.op = add ? Op::kOr : Op::kAnd;
+    seed.value = add ? 0xff : ~std::uint64_t{0xff};
+    auto& step = p[1].operation.emplace(kind, 64, 0, 0);
+    step.immediate = true;
+    step.value = 1;
+    CHECK(result(7) == (add ? 7 : 8));
+    CHECK(!result(8));
+
+    // With an unknown low byte, even a known zero at bit 8 can change.
+    seed.op = Op::kAnd;
+    seed.value = 0xff;
+    CHECK(!result(8));
+
+    // X2 is independent of X1. Its shifted low zeros preserve bit 7,
+    // but X2[0] can toggle bit 8 despite the known one on the left.
+    seed.op = Op::kOr;
+    seed.value = 0x1ff;
+    auto& shifted = p[1].operation.emplace(kind, 64, 0, 0, 2);
+    shifted.shift = native::Shift::kLeft;
+    shifted.distance = 8;
+    CHECK(result(7) == 8);
+    CHECK(!result(8));
+
+    // W0 wraps to zero or UINT32_MAX and clears the high half of X0.
+    // The same arithmetic on X0 still depends on X1[32].
+    seed.op = add ? Op::kOr : Op::kAnd;
+    seed.value = add ? UINT32_MAX : UINT64_MAX ^ UINT32_MAX;
+    auto& wrap = p[1].operation.emplace(kind, 32, 0, 0);
+    wrap.immediate = true;
+    wrap.value = 1;
+    CHECK(result(31) == (add ? 7 : 8));
+    CHECK(result(32) == 7);
+    wrap.bits = 64;
+    CHECK(!result(32));
+  }
+
+  // A four-bit input plus one is below 32, but can equal 16. The
+  // comparison consumes the partial result before any join.
+  seed.op = Op::kAnd;
+  seed.value = 15;
+  auto& increment = p[1].operation.emplace(Op::kAdd, 64, 0, 0);
+  increment.immediate = true;
+  increment.value = 1;
+  branch.op = Op::kCompareBranch;
+  branch.immediate = true;
+  branch.unsigned_integer = true;
+  branch.relation = native::IntegerRelation::kLess;
+  CHECK(result(32) == 8);
+  CHECK(!result(16));
+  branch.bits = 8;
+  seed.value = 127;
+  branch.unsigned_integer = false;
+  CHECK(!result(0));  // 127 + 1 sets the byte sign bit.
+  seed.value = 63;
+  CHECK(result(0) == 7);
 }
 
 void TestScalarJoinMasks() {

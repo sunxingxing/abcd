@@ -5,6 +5,7 @@
 
 #include <bit>
 #include <cstdint>
+#include <optional>
 
 namespace abcd::ir {
 enum class IntegerRelation : std::uint8_t {
@@ -89,6 +90,58 @@ struct KnownBits {
   constexpr KnownBits Xor(KnownBits other) const {
     const auto both = known & other.known;
     return {both, both & (value ^ other.value)};
+  }
+
+  // For each bit, incoming carry is monotone in both lower prefixes.
+  // Borrow is antitone in the left prefix and monotone in the right.
+  // Endpoint agreement proves a result bit only if BOTH operand bits
+  // are fixed. Unsigned wrap also handles the top bit.
+  constexpr KnownBits Add(KnownBits other) const {
+    const auto low = (value & known) + (other.value & other.known);
+    const auto high = (value | ~known) + (other.value | ~other.known);
+    const auto fixed = known & other.known & ~(low ^ high);
+    return {fixed, low & fixed};
+  }
+
+  constexpr KnownBits Subtract(KnownBits other) const {
+    const auto low = (value & known) - (other.value | ~other.known);
+    const auto high = (value | ~known) - (other.value & other.known);
+    const auto fixed = known & other.known & ~(low ^ high);
+    return {fixed, low & fixed};
+  }
+
+  constexpr std::optional<bool> Compare(KnownBits other, unsigned bits,
+                                        bool is_unsigned, IntegerRelation relation) const {
+    if (!bits || bits > 64) return {};
+    const auto mask = UINT64_MAX >> (64 - bits);
+    if (relation == IntegerRelation::kEqual || relation == IntegerRelation::kNotEqual) {
+      const auto common = known & other.known & mask;
+      if ((value ^ other.value) & common) return relation == IntegerRelation::kNotEqual;
+      if (common == mask) return relation == IntegerRelation::kEqual;
+      return {};
+    }
+    const auto sign = is_unsigned ? 0 : std::uint64_t{1} << (bits - 1);
+    const auto amin = (value ^ sign) & known & mask;
+    const auto bmin = (other.value ^ sign) & other.known & mask;
+    const auto amax = amin | (~known & mask);
+    const auto bmax = bmin | (~other.known & mask);
+    switch (relation) {
+      case IntegerRelation::kLess:
+        if (amax < bmin) return true;
+        if (amin >= bmax) return false;
+        break;
+      case IntegerRelation::kGreater:
+        if (amin > bmax) return true;
+        if (amax <= bmin) return false;
+        break;
+      case IntegerRelation::kGreaterEqual:
+        if (amin >= bmax) return true;
+        if (amax < bmin) return false;
+        break;
+      default:
+        break;
+    }
+    return {};
   }
 
   constexpr void Join(KnownBits other) {
