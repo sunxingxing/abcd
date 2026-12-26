@@ -14151,7 +14151,7 @@
     },
     {
       "test": "isa_guarded_imports_source_test",
-      "producer": "tests/isa/guarded_imports_test.py"
+      "producer": "tests/isa/guarded_imports_test.cc"
     },
     {
       "test": "isa_long_forms_source_test",

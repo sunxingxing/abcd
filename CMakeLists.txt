@@ -854,15 +854,16 @@ if(BUILD_TESTING)
     add_test(NAME isa_protected_conditions_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/protected_conditions_test.py)
     if(ABCD_NODE_EXECUTABLE)
-      add_executable(isa_module_entry_try_source_test tests/isa/module_entry_try_test.cc)
-      target_link_libraries(isa_module_entry_try_source_test PRIVATE isa_coverage_support)
-      add_dependencies(isa_module_entry_try_source_test abc_structure isa_coverage_probe)
-      add_test(NAME isa_module_entry_try_source_test COMMAND isa_module_entry_try_source_test
-        $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
-        "${CMAKE_CURRENT_SOURCE_DIR}" "${ABCD_NODE_EXECUTABLE}")
+      foreach(suite IN ITEMS module_entry_try guarded_imports)
+        set(target "isa_${suite}_source_test")
+        add_executable(${target} tests/isa/${suite}_test.cc)
+        target_link_libraries(${target} PRIVATE isa_coverage_support)
+        add_dependencies(${target} abc_structure isa_coverage_probe)
+        add_test(NAME ${target} COMMAND ${target}
+          $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
+          "${CMAKE_CURRENT_SOURCE_DIR}" "${ABCD_NODE_EXECUTABLE}")
+      endforeach()
     endif()
-    add_test(NAME isa_guarded_imports_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/guarded_imports_test.py)
     add_test(NAME isa_long_forms_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/long_forms_test.py)
     add_test(NAME isa_phased_static_fields_source_test COMMAND ${Python3_EXECUTABLE}
