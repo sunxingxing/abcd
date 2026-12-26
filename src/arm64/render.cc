@@ -1390,9 +1390,11 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (!op.GeneralData()) return WriteVector(op.data_view, id, value);
     if (plan.load_result) return "return " + value + ";";
     if (!plan.scalars.bindings.empty() && plan.scalars.bindings[site].write_state) {
-      const auto name = "value" + to_string(site + 1);
-      return (op.bits == 32 ? "const u32 " : "const u64 ") + name + " = " + value +
-             ";\n  " + Reg(id, 64) + " = " + name + ";";
+      const auto& binding = plan.scalars.bindings[site];
+      const auto name = "value" + to_string(binding.destination ? binding.destination : site + 1);
+      const auto declaration = binding.local || binding.initialize
+                                   ? (op.bits == 32 ? "const u32 " : "const u64 ") : "";
+      return declaration + name + " = " + value + ";\n  " + Reg(id, 64) + " = " + name + ";";
     }
     return Reg(id, 64) + " = " + value + ";";
   };

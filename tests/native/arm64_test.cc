@@ -3173,6 +3173,76 @@ void TestScalarLoadBindings() {
   unbound();
 }
 
+void TestJoinedScalarLoads() {
+  native::Flow flow;
+  flow.leaders = 4;
+  flow.graph.resize(7);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kLoad, 64, 6, 3).memory.bits = 64;
+  p[1].operation.emplace(Op::kZero, 64, 0, 6);
+  p[1].target = 4;
+  p[2].leader = 1;
+  p[2].operation.emplace(Op::kAdd, 32, 2, 6, 1);
+  p[3].operation.emplace(Op::kBranch, 64);
+  p[3].target = 5;
+  p[4].leader = 2;
+  p[4].operation.emplace(Op::kSub, 64, 2, 6, 4);
+  p[5].leader = 3;
+  p[5].operation.emplace(Op::kAdd, 64, 0, 2, 5);
+  p[6].operation.emplace(Op::kReturn, 64);
+  auto analyze = [&] {
+    auto plan = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+    CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits && !plan.extra_outputs);
+    const auto& b = plan.bindings;
+    CHECK(b.size() == p.size());
+    CHECK(b[0].destination == 1 && b[0].write_state && !b[0].dead);
+    CHECK(b[1].left == 1);  // CBZ consumes the completed load even as its sole user.
+    return plan;
+  };
+  {
+    const auto plan = analyze();
+    CHECK(plan.bindings[2].left == 1 && plan.bindings[4].left == 1);
+  }
+
+  // A wide load owns the joined name whether the other arm computes W2
+  // or loads it. Both definitions remain visible in architectural state.
+  p[4].operation.emplace(Op::kLoad, 64, 2, 4).memory.bits = 64;
+  auto check_phi = [&] {
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    for (unsigned site : {2u, 4u})
+      CHECK(b[site].destination == 5 && b[site].write_state && !b[site].dead);
+    CHECK(b[5].left == 5);
+  };
+  check_phi();
+  p[2].operation.emplace(Op::kLoad, 32, 2, 1).memory.bits = 32;
+  check_phi();
+
+  // The bypass carries unknown X2 through the first memory access.
+  p[2].operation.emplace(Op::kNop, 64);
+  {
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    CHECK(!b[4].dead && !b[4].destination && !b[4].write_state && !b[5].left);
+  }
+
+  // A store cuts the binding. Overwriting X2 instead makes both loaded
+  // values unused, but either access can fault and must still execute.
+  p[2].operation.emplace(Op::kLoad, 32, 2, 1).memory.bits = 32;
+  p.insert(p.begin() + 6, native::Point{});
+  p[6].operation.emplace(Op::kAdd, 64, 0, 2, 5);
+  for (bool overwrite : {false, true}) {
+    if (overwrite)
+      p[5].operation.emplace(Op::kSub, 64, 2, 1, 4);
+    else
+      p[5].operation.emplace(Op::kStore, 64, 1, 4).memory.bits = 64;
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    CHECK(!b[2].dead && !b[4].dead);
+    CHECK(b[6].left == (overwrite ? 6u : 0u));
+  }
+}
+
 void TestScalarRunsAcrossEffects() {
   for (auto barrier : {Op::kCall, Op::kLoad, Op::kStore}) {
     native::Flow flow;
@@ -7378,6 +7448,7 @@ int main(int argc, char** argv) {
   TestJoinedScalarComputation();
   TestScalarTailContract();
   TestScalarLoadBindings();
+  TestJoinedScalarLoads();
   TestScalarRunsAcrossEffects();
   TestScalarCallArguments();
   TestJoinedBindings();
