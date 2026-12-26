@@ -852,7 +852,7 @@ string FieldExpression(const Operation& op, const string& input,
   return field;
 }
 
-string Expression(const Operation& o, const string& left, const string& right,
+string Expression(const Operation& o, string left, const string& right,
                   const string& accumulator) {
   auto binary = [&](const string& fn) {
     return fn + "(" + left + ", " + right + ")";
@@ -870,20 +870,20 @@ string Expression(const Operation& o, const string& left, const string& right,
     case Op::kSubCarry:
       return left + (o.op == Op::kSubCarry ? " + ~" : " + ") + right + " + s.c";
     case Op::kAdd:
-      return left + " + " + right;
+      return std::move(left) + " + " + right;
     case Op::kSub:
-      return left + " - " + right;
+      return std::move(left) + " - " + right;
     case Op::kSetIndexedBit: {
       const auto bit = Transfer(o.bits, o.field, false, left);
       const auto flag = "(" + Constant(1, o.bits) + " << " + bit + ")";
       return o.right == kRegisters.zero ? flag : right + " | " + flag;
     }
     case Op::kAnd:
-      return left + " & " + right;
+      return std::move(left) + " & " + right;
     case Op::kOr:
-      return o.left == kRegisters.zero ? right : left + " | " + right;
+      return o.left == kRegisters.zero ? right : std::move(left) + " | " + right;
     case Op::kXor:
-      return left + " ^ " + right;
+      return std::move(left) + " ^ " + right;
     case Op::kAndNot:
       return left + " & ~" + right;
     case Op::kOrNot:
@@ -891,8 +891,8 @@ string Expression(const Operation& o, const string& left, const string& right,
     case Op::kXorNot:
       return left + " ^ ~" + right;
     case Op::kMultiplyAdd:
-      return (o.extra == kRegisters.zero ? "" : accumulator + " + ") +
-             left + " * " + right;
+      if (o.extra == kRegisters.zero) return std::move(left) + " * " + right;
+      return accumulator + " + " + left + " * " + right;
     case Op::kMultiplySub:
       return accumulator + " - " + left + " * " + right;
     case Op::kSignedMultiplyHigh:
@@ -1455,14 +1455,6 @@ string ConditionalCompare(const Operation& o, const string& compare) {
          "\n  } else {\n    set_nzcv(s, " + to_string(o.fallback_flags) +
          "u);\n  }";
 }
-// Preserve the original grouping on the right. Make mixed bitwise
-// operations explicit even when C++ precedence would allow omission.
-bool GroupOperand(Op child, Op parent, bool right) {
-  auto additive = [](Op op) { return op == Op::kAdd || op == Op::kSub; };
-  if (child == parent || (additive(child) && additive(parent))) return right;
-  return child != Op::kMultiplyAdd || !additive(parent);
-}
-
 string Assignment(const Operation& o, const native::StructuredFunction& function,
                   std::size_t index, std::uint32_t pending = 0, string* folded = nullptr) {
   const auto& bindings = function.layout.scalars.bindings;
@@ -1498,8 +1490,8 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     } else if (definition) {
       if (folded && !folded->empty() && definition == index) {
         value.swap(*folded);
-        if (GroupOperand(function.graph[index - 1].operation->op, o.op,
-                         binding.right == definition))
+        if (binding.NeedsGrouping(function.graph[index - 1].operation->op, o.op,
+                                  binding.right == definition))
           value = "(" + value + ")";
       } else {
         value = LocalRead(function, definition, bits);
@@ -1513,7 +1505,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
     return Transfer(bits, {0, 0, extension.width}, extension.sign,
                     std::move(value));
   };
-  const auto left = o.op == Op::kStackAddress
+  auto left = o.op == Op::kStackAddress
                         ? (o.bits == 32 ? "u32(s.sp)" : "s.sp")
                         : operand(o.op == Op::kInsert ? o.dst : o.left,
                                   o.left_extension, binding.left, o.bits, o.left_stack);
@@ -1547,7 +1539,9 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   const auto accumulator = o.op == Op::kMultiplyAdd || o.op == Op::kMultiplySub
                                ? operand(o.extra, {}, binding.accumulator, o.bits)
                                : string{};
-  auto value = Expression(o, left, right, accumulator);
+  // A chain transfers its growing buffer through every left operand. Flag
+  // writers still need the original operand below, even when Rd aliases it.
+  auto value = Expression(o, o.flags ? string(left) : std::move(left), right, accumulator);
   if (value.empty()) return {};
   if (binding.inline_next) return value;
   if (o.LogicalStackWrite())

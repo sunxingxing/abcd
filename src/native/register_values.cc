@@ -2680,13 +2680,15 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       }
       first_local = i;
       plan[i].local = true;
-      // Pair from the consumer backwards. Keep named intermediates between
-      // pairs so printing a long chain never repeatedly copies its prefix.
-      if (!(repeated & bit) && i + 1 < end && !plan[i + 1].dead &&
-          !plan[i + 1].inline_next && PlainBinary(op, roles)) {
+      if (!(repeated & bit) && i + 1 < end && !plan[i + 1].dead && PlainBinary(op, roles)) {
         const auto& next = *graph[i + 1].operation;
+        // An interior link must extend the existing left prefix in place.
+        // Only the final consumer may wrap it or use it on the right.
+        const bool left = next.left == op.dst;
+        const bool right = !next.immediate && next.right == op.dst;
         plan[i].inline_next = op.bits == next.bits && PlainBinary(next, roles) &&
-            (next.left == op.dst || (!next.immediate && next.right == op.dst));
+            (left || right) && (!plan[i + 1].inline_next ||
+                                (left && !ScalarBinding::NeedsGrouping(op.op, next.op, false)));
       }
     }
     if (!(overwritten & bit)) {

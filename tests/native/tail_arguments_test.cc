@@ -322,6 +322,14 @@ int main(int argc, char** argv) try {
        "return (input1 - input0) * input1;"},
       {Kind::Expression, prepare, "eor x0,x0,x1\nand x0,x0,x1", 0, 4, 0,
        "return (input0 ^ input1) & input1;"},
+      {Kind::Expression, prepare,
+       "add x0,x0,x1\nsub x0,x0,#3\nadd x0,x0,x1\nmul x0,x0,x1", 196, 4, 0,
+       "return (input0 + input1 - 3ull + input1) * input1;"},
+      {Kind::Expression, prepare,
+       "mul x0,x0,x1\nmul x0,x0,x1\nmul x0,x0,x1\nadd x0,x0,x1", 2820, 4, 0,
+       "return input0 * input1 * input1 * input1 + input1;"},
+      {Kind::Expression, prepare, "eor x0,x0,x1\neor x0,x0,#1\neor x0,x0,#2", 43, 4, 0,
+       "return input0 ^ input1 ^ 1ull ^ 2ull;"},
   };
   const auto state = Read(argv[3]);
   const auto base = fs::current_path();
