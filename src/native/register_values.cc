@@ -2081,20 +2081,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (!memory.plain) {
         while (!available.Empty()) Slot(block, available.Pop()) = unknown;
       }
-      // The fault edge observes only the pre-transfer file above. Pin
-      // publication on success independently of later scalar demand.
-      auto publish_load = [&](unsigned reg) {
-        const auto loaded = fresh();
-        plan[i].destination = Slot(block, reg) = loaded;
-        available.Add(reg);
-        exposed.push_back({loaded, Demand::kLive, 64});
+      // A fault observes the old version above. On success the new value
+      // follows the same Phi and observer rules as a scalar definition.
+      auto bind_success = [&](unsigned reg) {
+        plan[i].destination = Slot(block, reg) = fresh();
+        define(reg);
       };
-      if (memory.load && tracked_.Has(op.dst)) publish_load(op.dst);
+      if (memory.load && tracked_.Has(op.dst)) bind_success(op.dst);
       // An effectful call may fault and clobber registers. Preserve the complete
       // barrier above and seed only its proven normal result.
       if (returning && op.op == Op::kCall && tracked_.Has(convention.result)) {
         plan[i].call_result_bits = returning->load_result ? returning->load_bits : returning->normal.bits;
-        publish_load(convention.result);
+        bind_success(convention.result);
       }
       return;
     }
@@ -2118,6 +2116,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool queued : 1 = false;
     bool connected : 1 = false;
     bool entry_phi : 1 = false;
+    // Publication belongs to the reaching definition, not its shared
+    // variable. A loop's initial load and update may share only a name.
+    bool observed : 1 = false;
   };
   std::pmr::vector<Value> info(count, &memory_);
   // Syntactic uses still need bindings when their bit demand cancels.
@@ -2136,7 +2137,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       return;
     }
     auto& value = info[id];
-    if (value.demand >= demand && (!computation || !(bits & ~needed[id]))) return;
+    const bool newly_observed = demand == Demand::kObserved && !value.observed;
+    if (!newly_observed && value.demand >= demand && (!computation || !(bits & ~needed[id]))) return;
+    value.observed |= newly_observed;
     value.demand = std::max(value.demand, demand);
     if (computation) needed[id] |= bits;
     if (!value.queued) {
@@ -2178,9 +2181,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   for (const auto& argument : arguments) mark(argument.definition, Demand::kLive);
   for (const auto& result : results) info[result.definition].first = result.site;
   for (Id i = 0; i < plan.size(); ++i) {
-    if (plan[i].destination)
+    if (plan[i].destination) {
       info[plan[i].destination].first = i;
-    else if (!computation || (flow_.graph[i].operation && Branch(flow_.graph[i].operation->op)))
+      // The address is evaluated even if no continuation uses the load.
+      // Calls already root their arguments separately.
+      if (flow_.graph[i].operation->op == Op::kLoad) operands(i, UINT64_MAX);
+    } else if (!computation || (flow_.graph[i].operation && Branch(flow_.graph[i].operation->op)))
       operands(i, UINT64_MAX);  // All assignments in a computation are tracked.
   }
   for (const auto& phi : phis_) {
@@ -2213,15 +2219,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // demand but must not merge distinct incoming registers into one web.
       // Actual predecessors, including backedges into block zero, still join.
       const bool external = value.entry_phi && &use == row.data() && use.definition == unknown;
-      if (value.demand == Demand::kObserved) {
-        // An effect reads architectural state, not a shared local. Preserve
-        // incoming writes independently. A later scalar use upgrades the
-        // Phi and joins its inputs, including any unknown predecessor.
-        if (use.definition > zero && info[use.definition].demand != Demand::kObserved)
+      // Observations travel through Phi inputs even after a scalar use
+      // joined their names. They stop at definitions, unlike liveness.
+      if (value.observed && use.definition > zero && !info[use.definition].observed) {
+        if (value.demand == Demand::kObserved)
           exposed.push_back({use.definition, Demand::kObserved});
-      } else if (!value.connected && !external) {
-        webs.Connect(use.definition, id);
+        mark(use.definition, Demand::kObserved);
       }
+      if (value.demand == Demand::kObserved) continue;
+      if (!value.connected && !external) webs.Connect(use.definition, id);
       mark(use.definition, value.demand, computation ? needed[id] : UINT64_MAX);
     }
     value.connected = value.demand != Demand::kObserved;
@@ -2253,8 +2259,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       auto& group = web(id);
       if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
     };
-    for (const auto& binding : plan) {
-      if (binding.destination && info[binding.destination].demand == Demand::kDead) continue;
+    for (std::size_t i = 0; i < plan.size(); ++i) {
+      const auto& binding = plan[i];
+      if (binding.destination && info[binding.destination].demand == Demand::kDead &&
+          flow_.graph[i].operation->op != Op::kLoad) continue;
       consume(binding.left);
       consume(binding.right);
       consume(binding.accumulator);
@@ -2279,11 +2287,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     auto& binding = plan[i];
     if (!binding.destination) continue;
     if (info[binding.destination].demand == Demand::kDead) {
-      // Discarding a result must never discard the call or its extra outputs.
-      const bool call = binding.call_result_bits != 0;
-      binding = {};
-      if (call) continue;
-      binding.dead = true;
+      if (binding.call_result_bits || flow_.graph[i].operation->op == Op::kLoad) {
+        binding.destination = 0;
+        binding.discard_result = true;
+      } else {
+        binding = {};
+        binding.dead = true;
+      }
       changed = true;
       continue;
     }
@@ -2303,7 +2313,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       continue;
     }
-    binding.write_state = group.storage == Storage::kMirrored;
+    binding.write_state = group.storage == Storage::kMirrored &&
+                          (mode != JoinMode::kStateRegions || info[binding.destination].observed);
     if (!group.name || definition_bits(group.name - 1) < definition_bits(i))
       group.name = static_cast<Id>(i + 1);
   }
@@ -2955,6 +2966,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     // store. A terminal transfer never supplies such a reaching value.
     written |= produced & consumed & (std::uint32_t{1} << convention.result);
   }
+  // A later write can kill an unused call result even without a scalar
+  // read. The call's fault edge and other outputs remain observable.
+  repeated |= loaded & written;
   written |= loaded & consumed;
   // Without a result definition, only read-after-write candidates and
   // potentially dead repeated definitions need SSA. Calls keep their barriers.
@@ -3371,6 +3385,14 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
             result.memory_inputs = static_cast<std::uint8_t>(external);
             result.wide_memory_inputs = static_cast<std::uint8_t>(external & wide_reads);
           }
+        }
+        // The backward overwrite mask stops at every possible observer.
+        // A surviving use needs only a local until that overwrite. With
+        // no use, keep the access itself for its fault and ordering.
+        if (overwritten & dst) {
+          if (plan.empty()) plan.resize(graph.size());
+          plan[i].local = (read & dst) != 0;
+          plan[i].discard_result = !plan[i].local;
         }
         if (read & dst) first_visible_use = i;
         read &= ~dst;

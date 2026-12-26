@@ -74,6 +74,9 @@ struct ScalarBinding {
   bool local : 1 = false;
   // A non-observable write with no path to a live use or effect boundary.
   bool dead : 1 = false;
+  // Only the normal result is unused. Keep the access or call, all its
+  // operands, its fault edge and any other outputs at their original site.
+  bool discard_result : 1 = false;
   // Final visible definition of a register in a multi-output computation.
   bool publish : 1 = false;
   // A reused final definition without a helper still commits at its site.

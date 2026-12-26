@@ -182,10 +182,78 @@ constexpr Example examples[] = {
   str x0,[x8]
   ret
 )", true},
+    // The store observes X8 on a fault, even though its payload is X1.
+    {"load_replace", R"(
+  ldr x8,[x0]
+  add x8,x8,x1
+  str x1,[x0,#8]
+  mov x0,x8
+  ret
+)", true},
+    {"load_discard", R"(
+  ldr x8,[x0]
+  mov x8,#41
+  str x1,[x0,#8]
+  mov x0,x8
+  ret
+)", true},
+    {"load_loop", R"(
+  ldr x8,[x0]
+  mov x2,#2
+1:
+  add x8,x8,x1
+  sub x2,x2,#1
+  cbnz x2,1b
+  str x1,[x0,#8]
+  mov x0,x8
+  ret
+)", true},
+    {"load_visible", R"(
+  ldr x8,[x0]
+  str x1,[x0,#8]
+  add x8,x8,x1
+  mov x0,x8
+  ret
+)", true},
+    {"load_diamond", R"(
+  ldr x8,[x0]
+  cbz x2,1f
+  add x8,x8,x1
+  b 2f
+1:
+  sub x8,x8,x1
+2:
+  str x1,[x0,#8]
+  mov x0,x8
+  ret
+)", true},
+    {"load_bypass", R"(
+  ldr x8,[x0]
+  cbz x2,1f
+  add x8,x8,x1
+1:
+  str x1,[x0,#8]
+  mov x0,x8
+  ret
+)", true},
     // Keep both callees after their first caller to exercise cold reader discovery.
     {"call_word", R"(
   str x30,[sp,#-16]!
   bl word_leaf
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"restore_word", R"(
+  str x30,[sp,#-16]!
+  bl word_leaf
+  ldr x30,[sp],#16
+  add x0,x0,#7
+  ret
+)", true},
+    {"discard_word", R"(
+  str x30,[sp,#-16]!
+  bl word_leaf
+  mov x0,#41
   ldr x30,[sp],#16
   ret
 )", true},
@@ -273,6 +341,8 @@ struct ReaderCall {
 
 constexpr ReaderCall reader_calls[] = {
     {"call_word", "word_leaf", 1, 1, 32},
+    {"restore_word", "word_leaf", 1, 1, 64},
+    {"discard_word", "word_leaf", 1, 1, 64},
     {"call_index", "indexed_leaf", 3, 3, 64},
     {"offset_word", "word_leaf", 1, 1, 64},
     {"fixed_index", "indexed_leaf", 1, 1, 64},
@@ -375,11 +445,33 @@ void Assemble() {
                            "-o", "sample", "stateful.o"});
 }
 
+// Count architectural writes only between the producer and the next fault.
+// A branch can publish either once at the join or once per arm.
+void CheckLoadWrites(const string& symbol, const string& text) {
+  const auto load = text.find("s.load_le<64>(");
+  const auto store = text.find("s.store_le<64>(");
+  const auto first = text.find("s.x8 = ");
+  Require(load < store && store != string::npos && load == text.rfind("s.load_le<64>(") &&
+              first < store, symbol + ": missing load or visible X8\n" + text);
+  if (symbol == "load_replace" || symbol == "load_loop" || symbol == "load_discard") {
+    Require(load < first && text.find("s.x8 = ", first + 1) > store,
+            symbol + ": redundant load publication\n" + text);
+    if (symbol == "load_discard")
+      Require(text.find("= s.load_le<64>(") == string::npos, symbol + ": unused data\n" + text);
+  } else if (symbol == "load_diamond") {
+    const auto guard = text.find("if (", load);
+    const auto second = text.find("s.x8 = ", first + 1);
+    Require(load < first && (guard < store ? guard < first : store < second),
+            symbol + ": load published before both overwriting arms\n" + text);
+  }
+}
+
 void CheckInterface(const string& symbol, const artifact::Source& source,
                     std::span<const artifact::Function> functions) {
   const auto& entry = source.stateful;
   Require(!source.scalar.result_bits && !source.computation.result_bits,
           symbol + ": effects exposed as pure computation");
+  if (symbol.starts_with("load_")) CheckLoadWrites(symbol, source.text);
   if (AddressCaller(symbol) || symbol == "address_target") {
     Require(!source.load_result && source.text.find("read_") == string::npos,
             symbol + ": stateful call replaced by a reader\n" + source.text);
@@ -419,6 +511,17 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
                 entry.result_register == 0 && entry.result_bits == call->result_bits &&
                 source.text.find("s.x30 = ") < invoke && invoke != string::npos,
             symbol + ": wrong reader call or stateful interface\n" + source.text);
+    // Exclude argument preparation and the caller adapter. Only the final
+    // X0 value at the faulting restore needs publication in this interval.
+    const auto link = source.text.find("s.x30 = ");
+    const auto restore = source.text.find("s.load_le<64>(", invoke);
+    const auto publish = source.text.find("s.x0 = ", link);
+    if (symbol == "discard_word")
+      Require(invoke < publish && source.text.find("= " + name + "(s, ") == string::npos,
+              symbol + ": unused reader result\n" + source.text);
+    Require(publish < restore && restore != string::npos &&
+                source.text.find("s.x0 = ", publish + 1) > restore,
+            symbol + ": expected one X0 write before link restore\n" + source.text);
     for (auto mask = call->inputs; mask; mask &= mask - 1) {
       const unsigned slot = std::countr_zero(mask);
       Require(entry.ParameterBits(slot) == (call->wide_inputs & (1u << slot) ? 64u : 32u),
@@ -529,7 +632,8 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
   for (const auto& fn : functions) {
     const bool caller = ReaderFor(fn.symbol) || AddressCaller(fn.symbol) ||
                         fn.symbol == "call_low_word" || fn.symbol == "call_loop";
-    if (!caller && fn.symbol != "stack_w" && fn.symbol != "loop_value" &&
+    if (!caller && !fn.symbol.starts_with("load_") &&
+        fn.symbol != "stack_w" && fn.symbol != "loop_value" &&
         fn.symbol != "word_leaf" && fn.symbol != "indexed_leaf" &&
         fn.symbol != "address_target" && fn.symbol != "update" && fn.symbol != "before_store") continue;
     out << fn.text << "\nauto " << fn.symbol << " = function_" << fn.index << ";\n";
@@ -537,7 +641,36 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
       out << "constexpr u64 " << fn.symbol << "_pc = " << sample.at(fn.symbol).first << "ull;\n";
   }
   out << R"cpp(
-bool check_reader(Procedure run, u64 link, u64 base, u64 index, u64 result) {
+bool check_load(Procedure run, u64 guard, u64 at_store, u64 result) {
+  RegisterState initial;
+  initial.x0 = 16;
+  initial.x1 = 5;
+  initial.x2 = guard;
+  initial.x8 = 0xabcdef01;
+  initial.write<64, false>(16, 17, false, true);
+  initial.write<64, false>(24, 99, false, true);
+  for (int site : {0, 1}) {
+    auto s = initial;
+    s.fault = initial.accesses + site;
+    try {
+      run(s);
+      return false;
+    } catch (int error) {
+      if (error != 1 || s.accesses != initial.accesses + site + 1 ||
+          s.last_stack || !s.last_tag_check || s.memory != initial.memory ||
+          s.x0 != initial.x0 || s.x8 != (site ? at_store : initial.x8))
+        return false;
+    }
+  }
+  auto s = initial;
+  run(s);
+  auto expected = initial;
+  expected.write<64, false>(24, initial.x1, false, true);
+  return s.accesses == initial.accesses + 2 && s.memory == expected.memory &&
+         s.x8 == result && s.x0 == result;
+}
+
+bool check_reader(Procedure run, u64 link, u64 base, u64 index, u64 result, u64 after_restore = 0) {
   RegisterState initial;
   initial.x0 = 16;
   initial.x1 = 5;
@@ -552,8 +685,7 @@ bool check_reader(Procedure run, u64 link, u64 base, u64 index, u64 result) {
   auto saved = initial.memory;
   for (unsigned i = 0; i < 8; ++i) saved[112 + i] = initial.x30 >> (8 * i);
 
-  // STR pre-index, BL reader, LDR post-index. The arithmetic result must
-  // already be visible if restoring the link fails.
+  // A failing restore observes exactly the result before the LDR post-index.
   for (int site : {0, 1, 2}) {
     auto s = initial;
     s.fault = initial.accesses + site;
@@ -572,7 +704,8 @@ bool check_reader(Procedure run, u64 link, u64 base, u64 index, u64 result) {
   auto s = initial;
   run(s);
   return s.accesses == initial.accesses + 3 && s.memory == saved && s.sp == initial.sp &&
-         s.x30 == initial.x30 && s.x0 == result && s.x1 == index && s.x2 == initial.x2;
+         s.x30 == initial.x30 && s.x0 == result + after_restore &&
+         s.x1 == index && s.x2 == initial.x2;
 }
 
 bool check_address_call(Procedure run, u64 link, u64 argument) {
@@ -703,6 +836,14 @@ int main() {
   if (!check_address_call(unprepared_address, unprepared_address_pc + 12, 5)) return 10;
   if (!check_effect_call(false)) return 11;
   if (!check_effect_call(true)) return 12;
+  if (!check_reader(restore_word, restore_word_pc + 8, 16, 5, 0x80000001ull, 7)) return 13;
+  if (!check_load(load_replace, 0, 22, 22)) return 14;
+  if (!check_load(load_visible, 0, 17, 22)) return 15;
+  if (!check_load(load_diamond, 0, 12, 12) || !check_load(load_diamond, 1, 22, 22)) return 16;
+  if (!check_load(load_bypass, 0, 17, 17) || !check_load(load_bypass, 1, 22, 22)) return 17;
+  if (!check_load(load_discard, 0, 41, 41)) return 18;
+  if (!check_load(load_loop, 0, 27, 27)) return 19;
+  if (!check_reader(discard_word, discard_word_pc + 8, 16, 5, 41)) return 20;
 }
 )cpp";
   out.close();

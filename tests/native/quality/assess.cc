@@ -491,11 +491,13 @@ void CheckLayoutScoring() {
 // The backend emits one function body, followed by an adapter only for
 // projected interfaces. Count declarations inside braces, never parameters.
 struct LexicalCounts {
-  std::size_t jumps = 0, registers = 0, aliases = 0, declarations = 0;
+  std::size_t jumps = 0, registers = 0, register_writes = 0, aliases = 0, declarations = 0;
   std::size_t views = 0, fields = 0, subscripts = 0;
   std::size_t adapters = 0, effects = 0;
   Json Report() const {
-    return {{"goto", jumps}, {"state_registers", registers}, {"state_aliases", aliases},
+    return {{"goto", jumps}, {"state_registers", registers},
+            {"state_register_reads", registers - register_writes},
+            {"state_register_writes", register_writes}, {"state_aliases", aliases},
             {"local_declarations", declarations}, {"address_views", views},
             {"field_references", fields}, {"array_subscripts", subscripts},
             {"adapter_calls", adapters}, {"effect_calls", effects}};
@@ -544,10 +546,12 @@ Json Lexical(string_view text, bool helper) {
            name.find_first_not_of("0123456789", prefix.size()) == name.npos;
   };
   bool adapter = false;
+  bool previous_register = false;
   unsigned depth = 0;
   string_view older, previous;
   while (!text.empty()) {
     const auto token = NextToken(text);
+    const bool state_register = depth && older == "s" && previous == "." && numbered(token, "x");
     if (token == "{") {
       if (depth && (numbered(previous, "array") || numbered(previous, "record")))
         ++(adapter ? wrapper : body).views;
@@ -557,7 +561,11 @@ Json Lexical(string_view text, bool helper) {
     } else if (depth) {
       auto& counts = adapter ? wrapper : body;
       counts.jumps += token == "goto";
-      counts.registers += older == "s" && previous == "." && numbered(token, "x");
+      counts.registers += state_register;
+      // The backend writes directly with '='. NextToken consumes one
+      // punctuation character, so exclude the first half of '=='. Even a
+      // reference argument is a lexical read here, regardless of the callee.
+      counts.register_writes += previous_register && token == "=" && !text.starts_with('=');
       counts.aliases += numbered(token, "inout");
       counts.fields += previous == "." && numbered(older, "record") && numbered(token, "field_");
       counts.subscripts += token == "[" && numbered(previous, "array");
@@ -574,10 +582,40 @@ Json Lexical(string_view text, bool helper) {
           (token == "=" || token == ";"))
         ++counts.declarations;
     }
+    previous_register = state_register;
     older = previous;
     previous = token;
   }
   return {{"body", body.Report()}, {"wrapper", wrapper.Report()}};
+}
+
+void CheckRegisterCounts() {
+  const auto counts = Lexical(R"cpp(
+    u64 effect_0(RegisterState& s, u64 input0, u64& inout1) {
+      u64 compute_1(u64, u64&);
+      if (s.x0==s.x10 && s.x1 != 0) {
+        s . x2 /* s.x3 = */ = s.x2 + s.x30;
+      }
+      s.x4=compute_1(s.x5, s.x6); // s.x7 = s.x8;
+      (void)"s.x9 = s.x10;";
+      return s.x4 == 1;
+    }
+    void function_0(RegisterState& s) {
+      s.x0 = effect_0(s, s.x0, s.x1);
+    }
+  )cpp", true);
+  auto check = [](const Json& part, std::size_t reads, std::size_t writes) {
+    cli_fixture::Require(part.at("state_register_reads") == reads &&
+                         part.at("state_register_writes") == writes &&
+                         part.at("state_registers") == reads + writes,
+                         "incorrect register occurrence counts: " + part.dump());
+  };
+  check(counts.at("body"), 8, 2);
+  check(counts.at("wrapper"), 2, 1);
+  const auto state = Lexical("void f(RegisterState& s, u64& inout0) {"
+                             "s.x12 = s.x13 = s.x14; inout0 = s.x2; }", false);
+  check(state.at("body"), 2, 2);
+  check(state.at("wrapper"), 0, 0);
 }
 }  // namespace
 
@@ -599,6 +637,7 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
 
 void CheckScoring() {
   using cli_fixture::Require;
+  CheckRegisterCounts();
   CheckLayoutScoring();
   CheckStatefulCallScoring();
   const Example input{"probe", "struct_array", "", {Type::kPointer, Type::kU32},

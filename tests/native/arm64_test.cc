@@ -3333,6 +3333,7 @@ void TestScalarLoadBindings() {
     const auto plan = analyze();
     const auto& b = plan.bindings;
     CHECK(b.size() == p.size() && !b[0].dead && !b[0].local);
+    CHECK(b[0].discard_result);
     CHECK(b[1].local && b[1].write_state && b[2].right == 2);
   }
 
@@ -3359,6 +3360,63 @@ void TestScalarLoadBindings() {
   load.displacement = 0;
   load.dst = use.right = arm64::kRegisters.zero;
   unbound();
+}
+
+void TestLoadResultDemand() {
+  native::Flow flow;
+  flow.graph.resize(4);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kAdd, 64, 3, 0, 1);
+  p[1].operation.emplace(Op::kLoad, 32, 2, 3).memory.bits = 32;
+  p[2].operation.emplace(Op::kAdd, 64, 2, 2, 4);
+  p[3].operation.emplace(Op::kReturn, 64);
+  auto check = [&](const native::ScalarPlan& plan, bool used) {
+    const auto& b = plan.bindings;
+    CHECK(b.size() == p.size());
+    // The computed address is a live use even if the load's data dies.
+    CHECK(b[0].write_state && b[1].right == 1);
+    CHECK(!b[1].dead && !b[1].write_state && b[1].discard_result == !used);
+    CHECK((b[1].local || b[1].destination == 2) == used);
+    CHECK(b[2].left == (used ? 2u : 0u));
+  };
+  for (bool used : {true, false}) {
+    p[2].operation->left = used ? 2 : 5;
+    check(native::PlanScalarLocals(p, arm64::kRegisters, abi::Aapcs64::scalar), used);
+    flow.leaders = 2;
+    p[2].leader = 1;
+    check(native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar), used);
+    p[2].leader = 0;
+  }
+
+  // W2 on entry and the X2 update on the backedge share a full-width
+  // loop variable. Only the version reaching the exit is observable.
+  p.resize(5);
+  flow.leaders = 3;
+  p[2].leader = 1;
+  p[2].operation->left = 2;
+  p[3].operation.emplace(Op::kNonzero, 64, 0, 2);
+  p[3].target = 2;
+  p[4].leader = 2;
+  p[4].operation.emplace(Op::kReturn, 64);
+  auto joined = [&] {
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+  };
+  const auto loop = joined();
+  CHECK(loop.bindings.size() == p.size());
+  CHECK(loop.bindings[1].destination == 3 && loop.bindings[2].left == 3);
+  CHECK(!loop.bindings[1].write_state);
+  CHECK(loop.bindings[2].write_state && loop.bindings[3].left == 3);
+
+  // An overwrite on every exit makes the whole loop web private.
+  p[4].operation.emplace(Op::kConstant, 64, 2).value = 7;
+  p.emplace_back().operation.emplace(Op::kReturn, 64);
+  const auto private_loop = joined();
+  CHECK(private_loop.bindings.size() == p.size());
+  for (auto site : {1u, 2u}) {
+    const auto& binding = private_loop.bindings[site];
+    CHECK(binding.destination == 3 && !binding.write_state && !binding.dead);
+  }
+  CHECK(private_loop.bindings[3].left == 3);
 }
 
 void TestScalarStoreBindings() {
@@ -3557,6 +3615,7 @@ void TestJoinedScalarLoads() {
     const auto plan = analyze();
     const auto& b = plan.bindings;
     CHECK(!b[2].dead && !b[4].dead);
+    CHECK(b[2].discard_result == overwrite && b[4].discard_result == overwrite);
     CHECK(b[6].left == (overwrite ? 6u : 5u));
     if (!overwrite) CHECK(b[2].write_state && b[4].write_state && !b[5].dead);
     p[6].operation.emplace(Op::kStore, 64, 2, 5).memory.bits = 64;
@@ -9706,6 +9765,7 @@ int main(int argc, char** argv) {
   TestFrameSlots();
   TestSpilledAddressInputs();
   TestScalarLoadBindings();
+  TestLoadResultDemand();
   TestScalarStoreBindings();
   TestScalarMemoryAddresses();
   TestJoinedScalarLoads();

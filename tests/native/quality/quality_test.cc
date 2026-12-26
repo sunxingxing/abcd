@@ -341,7 +341,7 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 4;
+  report["schema"] = 5;
   report["abi"] = "AAPCS64";
   report["unassessable"] = {
     {"source_local_identity", "No value-to-declaration mapping after optimization. Counts only."},

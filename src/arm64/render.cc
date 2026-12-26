@@ -1536,7 +1536,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   call += access.stack ? ", true" : ", false";
   call += tagged ? ", true)" : ", false)";
   auto assign = [&](unsigned id, string value) {
-    if (op.GeneralData() && id == kRegisters.zero) return value + ";";
+    if ((op.GeneralData() && id == kRegisters.zero) || (binding && binding->discard_result))
+      return value + ";";
     if (plan.load_result && plan.scalars.read_transform_bits &&
         (!binding || (!binding->local && !binding->initialize && !binding->destination)))
       return value + ";";  // Retain the access when only its effect is live.
@@ -1547,7 +1548,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (!op.GeneralData()) return WriteVector(op.data_view, id, value);
     if (plan.stateful.deferred_result == site) return "result = " + value + ";";
     if (plan.load_result && !plan.scalars.read_transform_bits) return "return " + value + ";";
-    if (binding && (plan.load_result || binding->write_state)) {
+    if (binding && (binding->local || binding->destination)) {
       const auto name = LocalName(function, binding->destination ? binding->destination : site + 1, slot);
       const auto declaration = binding->local || binding->initialize
                                    ? (op.bits == 32 ? "const u32 " : "const u64 ") : "";
@@ -2583,11 +2584,15 @@ native::Result Render(const native::StructuredFunction& function) {
       auto emit_local_call = [&](const ScalarSyntax& syntax, unsigned result, bool commit = true) {
         if (o.op != Op::kCall || plan.scalars.bindings.empty()) return false;
         const auto& binding = plan.scalars.bindings[i];
-        if (!binding.destination || !binding.call_result_bits) return false;
+        if (!binding.call_result_bits || (!binding.destination && !binding.discard_result)) return false;
         // The link changes before a possible fault. Publish the result
         // only on the normal path, keeping it in scope for later reads.
         emit("  " + syntax.declaration + ";\n");
         emit("  s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+        if (binding.discard_result) {
+          emit("  " + syntax.expression + ";\n");
+          return true;
+        }
         const string type = binding.initialize
                                 ? (binding.call_result_bits == 32 ? "const u32 " : "const u64 ")
                                 : "";

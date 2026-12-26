@@ -274,8 +274,14 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
             outer.dump());
     const auto body = Read(fs::path("out") / target.at("source").get<string>());
     const bool bare_tail = test.caller == "b worker";
-    if (!bare_tail) Require(source.find("address3") == string::npos, source);
-    if (copied) Require(source.find("address2") == string::npos, source);
+    // A returning reader can project an untouched base or its caller's
+    // original address slot. Using volatile X1 after BL precludes that
+    // interface, and a prepared tail still uses the state adapter.
+    const bool stateful = ordinary && !observable_read;
+    Require(outer.contains("stateful_interface") == stateful, outer.dump());
+    Require((source.find("address3") != string::npos) == (bare_tail || (stateful && !copied)),
+            source);
+    if (copied) Require((source.find("address2") != string::npos) == stateful, source);
     const string adapter = target.at("id").get<string>() + "(s);";
     const string helper = "read_" + id;
     const string type = test.load_bits == 32 ? "u32 " : "u64 ";
@@ -294,11 +300,12 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
       const string local = !test.expected_phi.empty() ? "value4" : ordinary ? "value2" : "value1";
       const string reg = copied ? "s.x3" : "s.x1";
       const string rhs = !test.expected_phi.empty() ? test.expected_phi :
-                         copied ? "s.x2" : test.kind == Kind::SignedIndex ? "s.x1 + 2ull" :
-                                                                           "s.x1 - 1ull";
+                         copied ? (stateful ? "address2" : "s.x2") :
+                         test.kind == Kind::SignedIndex ? "input1 + 2ull" : "s.x1 - 1ull";
       const string definition = "const u64 " + local + " = " + rhs + ";";
       const string publish = reg + " = " + local + ";";
-      const string args = copied ? local : "s.x3, " + index_type + "(" + local + ")";
+      const string args = copied ? local : (stateful ? "address3, " : "s.x3, ") +
+                                           index_type + "(" + local + ")";
       const string invoke = "s.x0 = " + helper + "(s, " + args + ");";
       once(definition);
       once(publish);
@@ -327,7 +334,11 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
       before("s.x0 = value2;", test.load_bits == 32 ? "s.x2 = u64(value2) + s.x1;" :
                                                       "s.x2 = value2 + s.x1;");
     } else {
-      once(call);
+      const string offset = !indexed ? "" : test.kind == Kind::SignedIndex
+                                             ? ", std::int32_t(index1)" : ", index1";
+      once("s.x0 = " + helper + "(s, address3" + offset + ");");
+      once("s.x0 = ");
+      Require(source.find(call) == string::npos, source);
     }
   } else if (wrapper) {
     const auto leaf_index = reverse ? 0 : 2;
@@ -1593,7 +1604,9 @@ void CheckMemoryBindings(const char* cli) {
             text.find("s.x0 = value4;") == string::npos, text);
   }
   check(3, {"value1 = input0 + 7ull;", "s.x0 = value1;", "s.store_le", "result = value1 - 1ull + input1;"});
-  check(4, {"value3 = s.load_le", "s.x0 = value3;", "result = value3 - 1ull + input1;"});
+  const auto reload = check(4, {"value3 = input0 + 1ull;", "value3 = s.load_le",
+                                "result = value3 - 1ull + input1;"});
+  Require(reload.find("s.x0 = value3;") == string::npos, reload);
   check(5, {"value1 = value1 - 1ull;", "while (value1 != 0);", "s.store_le"});
   check(6, {"value1 = value1 - 1ull;", "s.x2 = value1;", "s.store_le<64>(address3, value1,",
             "while (value1 != 0);", "s.x2 = 7ull;"});
