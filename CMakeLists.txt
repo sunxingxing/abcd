@@ -2017,11 +2017,16 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization"
         "${CMAKE_CURRENT_BINARY_DIR}/class-self-ports-roundtrip")
     endif()
-    add_test(NAME class_self_initialization_scale_test COMMAND ${Python3_EXECUTABLE}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_self_initialization_scale.py"
-      $<TARGET_FILE:class_self_initialization_test>
-      "${ABCD_SDK_COMPILER}"
-      "${CMAKE_CURRENT_BINARY_DIR}/class-self-initialization-scale")
+  endif()
+  if(EXISTS "${ABCD_ES2ABC}" OR TARGET wsl_es2abc)
+    add_executable(class_self_initialization_scale_test tests/integration/class_self_initialization_scale_test.cc)
+    target_link_libraries(class_self_initialization_scale_test PRIVATE cli_test_fixture)
+    add_dependencies(class_self_initialization_scale_test class_self_initialization_test)
+    if(TARGET wsl_es2abc)
+      add_dependencies(class_self_initialization_scale_test wsl_es2abc)
+    endif()
+    add_test(NAME class_self_initialization_scale_test COMMAND class_self_initialization_scale_test
+      $<TARGET_FILE:class_self_initialization_test> "${ABCD_ES2ABC}")
   endif()
   add_executable(environment_cleanup_test tests/unit/source/environment_cleanup_test.cc tools/tree_position_json.cc)
   target_include_directories(environment_cleanup_test PRIVATE tests/support)
