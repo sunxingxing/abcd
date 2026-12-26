@@ -627,7 +627,7 @@ if(ABCD_BUILD_TOOLS)
       add_dependencies(native_${suite}_test abc_structure)
     endforeach()
     add_test(NAME native_frontend_dispatch_test COMMAND native_frontend_dispatch_test
-      $<TARGET_FILE:abc_structure>)
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
     add_test(NAME native_tail_arguments_test COMMAND native_tail_arguments_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)

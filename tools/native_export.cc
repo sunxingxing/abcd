@@ -133,7 +133,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::error_code ec;
         if (!std::filesystem::create_directories(*output, ec) || ec)
           return fail("new_output_required");
-        std::size_t emitted = 0;
+        std::size_t emitted = 0, regions = 0;
         Json entries = Json::array();
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
@@ -253,10 +253,23 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               DescribeHandler(row, *f.exceptions, failure.offset);
             row["byte_offset"] = failure.offset;
             row["stage"] = static_cast<unsigned>(failure.stage);
+            if (failure.stage == artifact::Stage::kControl) {
+              if (auto region = backend.RecoverEntry(entries.size())) {
+                const auto path = id + ".entry.inc";
+                if (!Write(*output / path,
+                           "// Incomplete entry region. Stop offsets are relative to the function.\n" +
+                               region->text))
+                  return fail("write_entry_region");
+                row["entry_region"] = {{"path", path}, {"instructions", region->instructions},
+                                       {"stop_offsets", std::move(region->stop_offsets)}};
+                ++regions;
+              }
+            }
           }
           entries.push_back(std::move(row));
         }
         report["written"] = emitted;
+        if (regions) report["entry_regions"] = regions;
         report["refused"] = functions.size() - emitted;
         report["coverage"] = description.coverage;
         if (file.CheckUnchanged()) return fail("input_changed");
@@ -266,10 +279,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           return fail("write_manifest");
         if (json)
           std::cout << Dump(report) << '\n';
-        else
+        else {
           std::cout << description.format << " " << description.machine << ": "
                     << emitted << " of " << functions.size()
-                    << " function ranges recovered\n";
+                    << " function ranges recovered";
+          if (regions)
+            std::cout << ", " << regions << " incomplete entry regions";
+          std::cout << '\n';
+        }
         return !emitted || (strict && emitted != functions.size()) ? 3 : 0;
       },
       profile);

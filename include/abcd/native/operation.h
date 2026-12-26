@@ -190,6 +190,7 @@ enum class Op {
   kSetIndexedBit,  // Set the bit in right indexed by the field of left.
   kCall,
   kTailCall,
+  kRegionExit,  // Synthetic boundary before an unexecuted transfer.
   // Verified non-returning unwind transfer. value holds its physical link.
   kResume,
   kExceptionReturn,
@@ -773,6 +774,7 @@ constexpr ir::NormalPath LocalPath(Op op) {
   switch (op) {
     case Op::kReturn:
     case Op::kTailCall:
+    case Op::kRegionExit:
     case Op::kExceptionReturn:
     case Op::kResume:
       return ir::NormalPath::kTerminal;
@@ -911,7 +913,7 @@ struct NativePhase {
                     (!abrupt && (LocalControl() || op.ExecutionHint() ||
                                  op.SystemAccess() || op.Waits() || op.SystemHint() ||
                                  op.op == Op::kFeatureCheck || op.op == Op::kSetPointerModifierMode ||
-                                 op.op == Op::kExceptionReturn ||
+                                 op.op == Op::kExceptionReturn || op.op == Op::kRegionExit ||
                                  op.op == Op::kPointerTransform ||
                                  op.AdjustsStack() || op.op == Op::kRandomTag ||
                                  op.op == Op::kTaggedOffset || op.flags ||

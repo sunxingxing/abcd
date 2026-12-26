@@ -456,6 +456,48 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
   effects.cleanup = std::move(plan);
 }
 
+std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) const {
+  if (index >= functions_.size() || model_ == AddressModel::kSections) return {};
+  const auto& fn = functions_[index];
+  const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
+  if (!address || !fn.refusal.empty() || fn.fragmented_instructions ||
+      !fn.calls.empty() || fn.code.size() > UINT64_MAX - address->value)
+    return {};
+
+  // Rebuild reachability from the entry. No edge, call summary or register
+  // observation from the failed full graph is valid in this projection.
+  const CodeBase base = model_ == AddressModel::kFixed ? CodeBase{*address}
+                                                       : CodeBase{FunctionBase{index}};
+  Flow flow;
+  std::vector<std::size_t> stops;
+  bool has_body = false;
+  const Decoder bounded = [&](std::uint32_t word, std::size_t offset) -> Decoded {
+    auto decoded = target_.decode(word, offset);
+    const auto* op = std::get_if<Operation>(&decoded);
+    if (!op) return decoded;
+    if (op->op == Op::kBranch && !op->register_target) {
+      const auto destination = detail::RelativeTarget(offset, op->displacement);
+      if (destination && *destination < fn.code.size()) return decoded;
+    } else if (op->op != Op::kCall && op->op != Op::kBranch) {
+      has_body |= op->op != Op::kNop;
+      return decoded;
+    }
+    stops.push_back(offset);
+    return Operation{Op::kRegionExit};
+  };
+  if (DecodeFlow(fn.code, bounded, flow, base, {}, fn.embedded_data) ||
+      stops.empty() || !has_body || !flow.calls.empty())
+    return {};
+  detail::CallEffects effects;
+  effects.entry_region = true;
+  auto result = solve_(flow, target_, effects);
+  auto* source = std::get_if<Source>(&result);
+  if (!source) return {};
+  std::ranges::sort(stops);
+  return artifact::EntryRegion{std::move(source->text), flow.instructions - stops.size(),
+                               std::move(stops)};
+}
+
 Result CallIndex::Recover(std::size_t index) const {
   if (index >= functions_.size())
     return Failure{0, "invalid_function", Stage::kRange};
