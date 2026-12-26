@@ -1404,6 +1404,31 @@ void TestScalarInlining() {
   pair[1].operation->op = Op::kAdd;
   separate();
 
+  for (unsigned bits : {32u, 64u}) {
+    for (auto kind : {Op::kLsl, Op::kLsr, Op::kAsr, Op::kRor}) {
+      // The terminal ADD can group the shifted value as a single operand.
+      pair[0].operation.emplace(kind, bits, 0, 0, 1);
+      pair[1].operation.emplace(Op::kAdd, bits, 0, 0, 2);
+      const auto shifted = analyze(pair).bindings;
+      CHECK(shifted.size() == pair.size() && shifted[0].inline_next && shifted[1].left == 1);
+
+      std::array<native::Point, 4> prefix{};
+      prefix[0].operation.emplace(Op::kAdd, bits, 0, 0, 1);
+      prefix[1].operation.emplace(Op::kSub, bits, 0, 0, 2);
+      prefix[2].operation.emplace(kind, bits, 0, 0, 3);
+      prefix[3].operation.emplace(Op::kReturn, 64);
+      const auto folded = analyze(prefix).bindings;
+      CHECK(folded.size() == prefix.size() && folded[0].inline_next && folded[1].left == 1);
+      CHECK(folded[1].inline_next && folded[2].left == 2);
+
+      // Using the difference as both the value and shift count needs a name.
+      prefix[2].operation->right = 0;
+      const auto twice = analyze(prefix).bindings;
+      CHECK(twice.size() == prefix.size() && !twice[1].inline_next);
+      CHECK(twice[2].left == 2 && twice[2].right == 2);
+    }
+  }
+
   // A flat left-associated chain needs no named intermediate between pairs.
   constexpr unsigned length = 65, middle = length / 2;
   std::array<native::Point, length + 1> chain{};
@@ -3560,6 +3585,64 @@ void TestConditionalScalarResult() {
     CHECK(replan() == 2);
     p[0].target = 5;  // Bypasses both result definitions.
     CHECK(replan() == 0);
+  }
+}
+
+void TestScalarShiftSelection() {
+  native::Flow flow;
+  flow.leaders = 4;
+  flow.graph.resize(6);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kZero, 64, 0, 1);
+  p[0].target = 3;
+  p[1].leader = 1;
+  p[2].operation.emplace(Op::kBranch, 64);
+  p[2].target = 4;
+  p[3].leader = 2;
+  p[4].leader = 3;
+  auto plan = [&] {
+    auto layout = native::PlanControl(p);
+    layout.scalars = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+    native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+    return layout;
+  };
+  constexpr Op shifts[] = {Op::kLsr, Op::kLsl, Op::kAsr, Op::kRor};
+  for (unsigned bits : {32u, 64u}) {
+    for (unsigned i = 0; i < 4; ++i) {
+      p.resize(5);
+      auto& first = p[1].operation.emplace(shifts[i], bits, 0, 0, 1);
+      p[3].operation.emplace(shifts[(i + 1) % 4], bits, 0, 0, 1);
+      p[4].operation.emplace(Op::kReturn, 64);
+      const auto direct = plan();
+      CHECK(direct.scalars.BodyInterface().result_bits == bits);
+      CHECK(direct.scalars.selection.predicate_count == 1 && !direct.scalars.selection.phi);
+
+      // Recheck the operation even when the previous scalar proof is present.
+      auto reject = [&] {
+        auto stale = direct;
+        native::PlanLocalDeclarations(stale, p, arm64::kRegisters);
+        CHECK(!stale.scalars.selection.predicate_count);
+      };
+      first.flags = true;
+      reject();
+      first.flags = false;
+      first.left_stack = true;
+      reject();
+      first.left_stack = false;
+      first.right_extension.width = 16;
+      reject();
+      first.right_extension.width = 0;
+
+      p[4].operation.emplace(shifts[(i + 2) % 4], bits, 0, 0, 2);
+      p.emplace_back().operation.emplace(Op::kReturn, 64);
+      const auto joined = plan();
+      const auto& selection = joined.scalars.selection;
+      CHECK(selection.predicate_count == 1 && selection.phi && selection.phi_bits == bits);
+      CHECK(selection.phi_use == 4 && selection.left && !selection.right);
+      const auto& b = joined.scalars.bindings;
+      CHECK(b.size() == p.size() && b[4].left == selection.phi);
+      CHECK(b[1].destination == selection.phi && b[3].destination == selection.phi);
+    }
   }
 }
 
@@ -6442,6 +6525,7 @@ int main(int argc, char** argv) {
   TestJoinedBindings();
   TestJoinedScalarInlining();
   TestConditionalScalarResult();
+  TestScalarShiftSelection();
   TestScalarSelectionGap();
   TestLocalDeclarations();
   TestPermutationShape();

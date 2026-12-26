@@ -221,6 +221,15 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
     Require(source.find("s.x1 = ") == string::npos, source);
   std::ofstream host("host.cc");
   host << state << '\n';
+  if (test.expected_return.find("_masked(") != string::npos) host << R"(#include <bit>
+#include <type_traits>
+template <class T> T asr_masked(T value, T count) {
+  return static_cast<std::make_signed_t<T>>(value) >> (count % (sizeof(T) * 8));
+}
+template <class T> T ror_masked(T value, T count) {
+  return std::rotr(value, static_cast<int>(count % (sizeof(T) * 8)));
+}
+)";
   for (const auto& entry : entries)
     host << Read(fs::path("out") / entry.at("source").get<string>()) << '\n';
   host << "int main() { RegisterState s; s.x0=" << test.entry_x0 << "; s.x1=1; s.x30=0x400004;\n"
@@ -505,6 +514,33 @@ int main(int argc, char** argv) try {
        "return input0 * input1 * input1 + input1;"},
       {Kind::Private, prepare, "add x2,x0,x1\nadd x0,x1,x2\nsub x0,x0,#3\nadd x2,x1,#1",
        49, 4, 5, "input0 + input1 + input1 - 3ull;"},
+      // Select either variable shift with a full-width branch input.
+      {Kind::Expression, prepare,
+       "cbz x1,1f\nlsl x0,x0,x1\nb 2f\n1: lsr x0,x0,x1\n2:", 704, 4, 0,
+       "return (input1 == 0) ? input0 >> (input1 & 63) : input0 << (input1 & 63);"},
+      {Kind::Expression, prepare,
+       "cbnz x1,1f\nlsl x0,x0,x1\nb 2f\n1: lsr x0,x0,x1\n2:", 2, 4, 0,
+       "return (input1 != 0) ? input0 >> (input1 & 63) : input0 << (input1 & 63);"},
+      // Starting at -2 distinguishes sign extension from rotation.
+      {Kind::NarrowExpression, prepare,
+       "cbz w1,1f\nasr w0,w0,w1\nb 2f\n1: ror w0,w0,w1\n2:", 0xffffffff, 4, 0,
+       "return (input1 == 0) ? ror_masked(input0, input1) : asr_masked(input0, input1);", -5},
+      {Kind::NarrowExpression, prepare,
+       "cbnz w1,1f\nasr w0,w0,w1\nb 2f\n1: ror w0,w0,w1\n2:", 0xefffffff, 4, 0,
+       "return (input1 != 0) ? ror_masked(input0, input1) : asr_masked(input0, input1);", -5},
+      {Kind::Expression, prepare, "cbz x1,1f\n" + arms + "\nror x0,x0,x1", 3, 4, 0,
+       "const u64 value2 = (input1 == 0) ? input0 - input1 : input0 + input1;\n"
+       "  return ror_masked(value2, input1);"},
+      {Kind::Expression, prepare, "cbnz x1,1f\n" + arms + "\nasr x0,x0,x1",
+       0xffffffffffffffffull, 4, 0,
+       "const u64 value2 = (input1 != 0) ? input0 - input1 : input0 + input1;\n"
+       "  return asr_masked(value2, input1);", -5},
+      {Kind::Expression, prepare, "lsr x0,x0,x1\nadd x0,x0,x1", 6, 4, 0,
+       "return (input0 >> (input1 & 63)) + input1;"},
+      {Kind::NarrowExpression, prepare, "add w0,w0,w1\nlsl w0,w0,w1", 768, 4, 0,
+       "return (input0 + input1) << (input1 & 31);"},
+      {Kind::NarrowExpression, prepare, "add w0,w0,w1\nlsl w0,w1,w0", 262144, 4, 0,
+       "return input1 << ((input0 + input1) & 31);"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);

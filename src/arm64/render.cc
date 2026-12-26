@@ -926,9 +926,9 @@ string Expression(const Operation& o, string left, const string& right,
     case Op::kSDiv:
       return binary("sdiv_wrap_zero");
     case Op::kLsl:
-      return left + " << (" + right + " & " + to_string(o.bits - 1) + ")";
+      return std::move(left) + " << (" + right + " & " + to_string(o.bits - 1) + ")";
     case Op::kLsr:
-      return left + " >> (" + right + " & " + to_string(o.bits - 1) + ")";
+      return std::move(left) + " >> (" + right + " & " + to_string(o.bits - 1) + ")";
     case Op::kAsr:
       return binary("asr_masked");
     case Op::kRor:
