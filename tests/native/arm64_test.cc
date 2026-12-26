@@ -7584,7 +7584,8 @@ void TestMultiRegisterMemoryChains() {
   constexpr auto sub4 = 0xcb010044u;   // SUB X4,X2,X1
   constexpr auto store4 = 0xf9000064u;  // STR X4,[X3]
   const auto tail = MemoryCode({0x14000004u});
-  auto chain = [&](Bytes bytes, unsigned result_bits, unsigned inputs, unsigned wide) {
+  auto chain = [&](Bytes bytes, unsigned result_bits, unsigned inputs, unsigned wide,
+                   unsigned destination = 2, std::optional<unsigned> guard = std::nullopt) {
     const Function functions[] = {
         {VirtualAddress{0}, Evidence::kDefinedFunction, {}, tail, {}},
         {VirtualAddress{16}, Evidence::kDefinedFunction, {}, bytes, {}}};
@@ -7592,7 +7593,7 @@ void TestMultiRegisterMemoryChains() {
     const std::string name = writer ? "write_" : "read_";
     const std::string type = writer ? "void" : result_bits == 32 ? "u32" : "u64";
     std::string params = "RegisterState&s,constu64address3", args = "s,address3";
-    for (unsigned reg : {0u, 1u}) {
+    for (unsigned reg = 0; reg < 8; ++reg) {
       if (!(inputs & (1u << reg))) continue;
       const auto input = "input" + std::to_string(reg);
       params += (wide & (1u << reg) ? ",constu64" : ",constu32") + input;
@@ -7607,7 +7608,7 @@ void TestMultiRegisterMemoryChains() {
         CHECK(!source.load_result);
       } else {
         CHECK(source.load_result == 0 && source.load_bits == result_bits && !source.store_bits);
-        CHECK(source.load_destination == (inputs == 2 ? 0 : 2));
+        CHECK(source.load_destination == destination);
       }
       const auto body = CompactMemoryText(source.text);
       CHECK(body.find("s.x0=") == std::string::npos);
@@ -7631,8 +7632,22 @@ void TestMultiRegisterMemoryChains() {
           const auto load = body.find("s.load_le<64>(");
           CHECK(load != std::string::npos && load == body.rfind("s.load_le<"));
           CHECK(load < body.find(';', scratch) && body.find(';', scratch) < body.find("return"));
-          if (inputs == 2) CHECK(body.find("u32", load) < scratch);
+          if (destination == 0) CHECK(body.find("u32", load) < scratch);
           CHECK(body.find("return") != std::string::npos);
+          if (guard) {
+            const auto published = body.find(';', scratch);
+            const auto select = body.find('?');
+            CHECK(load < scratch && published < select && select != std::string::npos);
+            CHECK(body.find("s.x2") == scratch && body.rfind("s.x2") == scratch);
+            CHECK(body.find('+', select) != std::string::npos);
+            CHECK(body.find('-', select) != std::string::npos);
+            const auto start = scratch + std::string_view("s.x2=").size();
+            const auto local = body.substr(start, published - start);
+            CHECK(!local.empty() && body.find(local, select) != std::string::npos);
+            const auto predicate = *guard == 2 ? local : "input" + std::to_string(*guard);
+            CHECK(body.find(predicate, published) < select);
+            CHECK(body.find("s.x" + std::to_string(*guard), published) == std::string::npos);
+          }
         }
       }
       arm64::DefineFunction(source, id);
@@ -7655,7 +7670,23 @@ void TestMultiRegisterMemoryChains() {
   // The first X2 version feeds the next one but never reaches the caller.
   chain(MemoryCode({load2, 0x8b000042u, 0x8b000040u, ret}), 64, 1, 1);
   // LDR X0,[X3]; ADD W2,W0,W1; SUB X0,X2,X0. Only W1 reaches entry.
-  chain(MemoryCode({0xf9400060u, 0x0b010002u, 0xcb000040u, ret}), 64, 2, 0);
+  chain(MemoryCode({0xf9400060u, 0x0b010002u, 0xcb000040u, ret}), 64, 2, 0, 0);
+  // LDR X2,[X3]; CBZ guard,taken; ADD W0,W2,W1; B join; taken: SUB X0,X2,X1; join: RET.
+  auto diamond = [&](std::uint32_t guard, std::uint32_t subtract) {
+    return MemoryCode({load2, guard, 0x0b010040u, 0x14000002u, subtract, ret});
+  };
+  constexpr auto sub_x = 0xcb010040u;
+  constexpr auto sub_w = 0x4b010040u;  // SUB W0,W2,W1
+  chain(diamond(0xb4000062u, sub_x), 64, 2, 2, 2, 2);  // CBZ X2 uses the loaded value.
+  chain(diamond(0xb4000062u, sub_w), 32, 2, 0, 2, 2);
+  // A guard-only input keeps its own width independently of the result.
+  chain(diamond(0xb4000065u, sub_w), 32, 34, 32, 2, 5);  // CBZ X5
+  chain(diamond(0x34000065u, sub_x), 64, 34, 2, 2, 5);   // CBZ W5
+  // The loaded X0 is the predicate, both arms define X2, and only the
+  // shared ADD returns X0. The intermediate X0 cannot become an argument.
+  chain(MemoryCode({0xf9400060u, 0xb4000060u, 0x0b010002u, 0x14000002u,
+                    0xcb010002u, 0x8b010040u, ret}), 64, 2, 2, 0);
+
   chain(MemoryCode({add2, sub4, store4, ret}), 0, 3, 3);
   // ADD X2,X2,#1 replaces the first X2 before the faulting store.
   chain(MemoryCode({add2, 0x91000442u, sub4, store4, ret}), 0, 3, 3);
@@ -7664,6 +7695,16 @@ void TestMultiRegisterMemoryChains() {
     const auto source = std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
     CHECK(!source.load_result && !source.store_bits);
   };
+  reject(diamond(0xb4000068u, sub_x));  // CBZ X8 is outside the ABI input slots.
+  // A second observable load between the join and return precludes a
+  // single-access signature. Both reads and the final X0 write must survive.
+  const auto extra_load = MemoryCode({load2, 0xb4000062u, 0x0b010040u, 0x14000002u,
+                                      sub_x, 0xf9400465u, ret});
+  const auto fallback = std::get<Source>(native::Recover<abi::Aapcs64>(extra_load, target));
+  CHECK(!fallback.load_result && !fallback.store_bits);
+  const auto text = CompactMemoryText(fallback.text);
+  const auto first = text.find("s.load_le<64>(");
+  CHECK(first < text.find("s.x0=") && text.find("s.x0=") < text.rfind("s.load_le<64>("));
   constexpr auto side = 0x910004c5u;  // ADD X5,X6,#1
   reject(MemoryCode({load2, side, 0x8b000040u, ret}));
   reject(MemoryCode({add2, side, sub4, store4, ret}));

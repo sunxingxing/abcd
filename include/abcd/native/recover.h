@@ -446,7 +446,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                                        layout.scalar_calls, layout.address_calls, &layout);
       PlanLocalDeclarations(layout, flow.graph, target.roles);
       if (flow.calls.empty() && !layout.local_selections.empty())
-        PlanSelectedStore(layout, flow.graph, target.roles, Policy::scalar);
+        PlanSelectedTransfer(layout, flow.graph, target.roles, Policy::scalar);
     }
     // A single plain transfer can name its arguments without becoming a
     // pure scalar call. Bind computations on the proper side of the effect.
@@ -484,6 +484,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
             layout.load_result = Policy::scalar.result;
             if (transform && !layout.scalars.bindings.empty())
               layout.scalars.bindings.front().write_state = layout.scalars.publish_load;
+            if (transform && !layout.local_selections.empty()) {
+              // The adapter commits the return value. Only the canonical
+              // name publishes a selection, after both arms are rendered.
+              auto& bindings = layout.scalars.bindings;
+              bindings[bindings.back().left - 1].write_state = false;
+            }
           } else {
             layout.store_operand = op.dst;
           }

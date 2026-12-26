@@ -1026,11 +1026,13 @@ void CheckStoreWrapper(const string& source, unsigned index, const string& param
 struct MemoryChain {
   string body, parameters, forwarded, arguments;
   std::uint64_t x0, x1, x2;
+  std::int64_t first_word = -2;
 };
 
 void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const char* cli,
                         const char* compiler, const string& state) {
-  std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ first_word, -2\n.equ address_case, 1\n"
+  std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ first_word, " << test.first_word
+                           << "\n.equ address_case, 1\n"
                               ".equ unsigned_index, 1\n.equ state_inputs, 1\n.equ entry_x2, 73\n"
                            << start << (tail ? Function("outer", "b worker") : "")
                            << Function(tail ? "worker" : "outer", test.body + "\nret");
@@ -1072,7 +1074,7 @@ int main() {
   RegisterState s;
   s.sp = 96; s.x0 = 41; s.x1 = 0x100000001ull; s.x2 = 73; s.x3 = 112;
   s.x8 = ~1ull; s.x30 = 0x400004;
-  s.write<64, false>(112, ~1ull, false, true);
+  s.write<64, false>(112, )" << test.first_word << R"(, false, true);
   s.write<64, false>(120, ~2ull, false, true);
   const auto initial = s;
   const bool writer = )" << writer << R"(;
@@ -1102,7 +1104,15 @@ int main() {
 }
 
 std::size_t CompareMemoryChains(bool writer, const char* cli, const char* compiler, const string& state) {
+  const string selected = "ldr x2,[x3]\ncbz x2,1f\nadd w0,w2,w1\nb 2f\n1: sub x0,x2,x1\n2:";
   const MemoryChain readers[] = {
+      // The zero arm consumes all of X1. A nonzero high word must bypass it even when W2 is zero.
+      {selected, ", const u64 input1", ", input1", ", s.x1",
+       ~0x100000000ull, 0x100000001ull, 0, 0},
+      {selected, ", const u64 input1", ", input1", ", s.x1",
+       1, 0x100000001ull, 0x100000000ull, 0x100000000ll},
+      {selected, ", const u64 input1", ", input1", ", s.x1",
+       0xffffffffull, 0x100000001ull, ~1ull},
       {"ldr x2,[x3]\nadd x0,x2,x0", ", const u64 input0", ", input0", ", s.x0",
        39, 0x100000001ull, ~1ull},
       {"ldr x2,[x3]\nadd x2,x2,x0\nadd x0,x2,x0", ", const u64 input0", ", input0", ", s.x0",
