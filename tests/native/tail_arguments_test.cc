@@ -437,24 +437,56 @@ template <class T> T ror_masked(T value, T count) {
 
 // X8 has no ordinary scalar argument slot. The W2 producer must still
 // zero-extend before both X-width consumers, and both writes remain visible.
-void CompareStateLocals(const char* cli, const char* compiler, const string& state) {
-  std::ofstream("guest.S") << ".equ entry_x0, 1\n.equ state_inputs, 1\n" << start
-      << Function("outer", "add w2,w0,w8\neor x1,x2,x1\nmul x0,x2,x1\nret");
+enum class StateLeaf { Linear, WordArm, WideArm, Loop };
+
+void CompareStateLocals(StateLeaf test, const char* cli, const char* compiler, const string& state) {
+  const bool linear = test == StateLeaf::Linear;
+  const bool loop = test == StateLeaf::Loop;
+  const int entry = loop ? 3 : test == StateLeaf::WideArm ? 0 : 1;
+  // Both arms produce the same low word. Only the W2 write clears the upper half.
+  const string body =
+      linear ? "add w2,w0,w8\neor x1,x2,x1\nmul x0,x2,x1\nret" :
+      loop ? "add x2,x8,x1\n1: add x2,x2,x1\nsub x0,x0,#1\ncbnz x0,1b\neor x0,x2,x1\nret" :
+             "cbz x0,1f\nadd w2,w8,w1\nb 2f\n1: add x2,x8,x1\n2: eor x0,x2,x1\nret";
+  std::ofstream("guest.S") << ".equ entry_x0, " << entry << "\n.equ state_inputs, 1\n"
+                           << start << Function("outer", body);
   const auto entries = ExportGuest(cli);
   Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
   const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
-  Require(source.find("const u32 value1 = ") != string::npos &&
-          source.find("const u64 value2 = ") != string::npos &&
-          source.find("compute_0(") == string::npos, source);
+  Require(source.find("compute_0(") == string::npos, source);
+  if (linear) {
+    Require(source.find("const u32 value1 = ") != string::npos &&
+            source.find("const u64 value2 = ") != string::npos, source);
+  } else {
+    const string prefix = "s.x2 = ";
+    const auto first = source.find(prefix);
+    const auto last = source.rfind(prefix);
+    Require(first < last && source.find(prefix, first + 1) == last, source);
+    const auto begin = first + prefix.size();
+    const auto name = source.substr(begin, source.find(';', begin) - begin);
+    Require(name.starts_with("value") && name.size() > 5 &&
+            name.find_first_not_of("0123456789", 5) == string::npos, source);
+    const string declaration = "u64 " + name + ";";
+    Require(source.find(declaration) < first && source.find(declaration) == source.rfind(declaration) &&
+            source.find(prefix + name + ";", last) == last, source);
+    const auto next = source.find(name + " = ", first);
+    Require(source.find(name + " = ") < first && first < next && next < last &&
+            source.find(name + " ^ s.x1", last) != string::npos, source);
+  }
   std::ofstream host("host.cc");
   host << state << '\n' << source << R"(
 int main() {
   RegisterState s;
-  s.x0 = 1; s.x1 = 1; s.x2 = 0; s.x8 = ~1ull; s.x30 = 0x400004;
+  s.x0 = )" << entry << R"(; s.x1 = 1; s.x2 = 0; s.x8 = ~1ull; s.x30 = 0x400004;
   function_0(s);
   if (s.x8 != ~1ull || s.sp != 128) return 1;
 )";
-  CompareHost(host, compiler, source);
+  const auto bytes = CompareHost(host, compiler, source);
+  if (!linear) {
+    const std::uint64_t x2 = loop ? 2ull : test == StateLeaf::WideArm ? ~0ull : 0xffffffffull;
+    const std::array<std::uint64_t, 3> expected{x2 ^ 1, 1, x2};
+    Require(std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0, source);
+  }
 }
 
 enum class StoreValue { Input, Zero, Index };
@@ -959,9 +991,10 @@ int main(int argc, char** argv) try {
       }
     }
   }
-  {
+  const StateLeaf leaves[] = {StateLeaf::Linear, StateLeaf::WordArm, StateLeaf::WideArm, StateLeaf::Loop};
+  for (const auto test : leaves) {
     cli_fixture::Workspace workspace;
-    CompareStateLocals(cli.c_str(), argv[2], state);
+    CompareStateLocals(test, cli.c_str(), argv[2], state);
   }
   const StoreCase stores[] = {
       {"str x1,[x3]", "u64", 8, 0, 112},
@@ -980,7 +1013,7 @@ int main(int argc, char** argv) try {
     CompareStore(test, cli.c_str(), argv[2], state);
   }
   if (!leaves_only) std::cout << 2 * std::size(cases) << " tail layouts and ";
-  std::cout << "1 state leaf and " << std::size(stores)
+  std::cout << std::size(leaves) << " state leaves and " << std::size(stores)
             << " store leaves matched 176 bytes of registers and stack each\n";
   return 0;
 } catch (const std::exception& error) {

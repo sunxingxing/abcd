@@ -2659,6 +2659,52 @@ void TestJoinedScalarComputation() {
       reject();
   }
 
+  // X8 prevents an ABI helper. Both arms still commit X2 to state and
+  // share a local for the joined read, owned by the wider definition.
+  {
+    auto leaf = diamond;
+    auto& g = leaf.graph;
+    g[0].operation.emplace(Op::kZero, 64, 0, 1);
+    g[1].operation.emplace(Op::kAdd, 32, 2, 8, 1);
+    g[3].operation.emplace(Op::kSub, 64, 2, 8, 1);
+    g[4].operation.emplace(Op::kAnd, 64, 0, 2, 0);
+    auto state_plan = [&] {
+      auto plan = analyze(leaf);
+      CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits);
+      CHECK(!plan.extra_outputs);
+      return plan;
+    };
+    for (unsigned wide_site : {3u, 1u}) {
+      g[1].operation->bits = wide_site == 1 ? 64 : 32;
+      g[3].operation->bits = wide_site == 3 ? 64 : 32;
+      const auto plan = state_plan();
+      const auto& b = plan.bindings;
+      CHECK(b.size() == g.size());
+      CHECK(b[1].destination == wide_site + 1 && b[3].destination == b[1].destination);
+      CHECK(b[1].write_state && b[3].write_state && b[4].left == b[1].destination);
+    }
+
+    auto no_shared_read = [&] {
+      const auto plan = state_plan();
+      const auto& b = plan.bindings;
+      if (b.empty()) return;
+      CHECK(b.size() == g.size());
+      const auto taken = g[0].target;
+      CHECK(!b[1].destination && !b[taken].destination && !b[taken + 1].left);
+    };
+    g[3].operation.emplace(Op::kNop, 64);  // The taken edge carries entry X2.
+    no_shared_read();
+    g[3].operation.emplace(Op::kSub, 32, 2, 8, 1).flags = true;
+    no_shared_read();
+    g[3].operation->flags = false;
+    // Keep both definitions intact, inserting a store before the branch.
+    g.insert(g.begin() + 2, native::Point{});
+    g[0].target = 4;
+    g[3].target = 5;
+    g[2].operation.emplace(Op::kStore, 64, 0, 1);
+    no_shared_read();
+  }
+
   // Overwrite X9 after the join so only the masked use of its Phi can
   // demand bits of the shifted input. The other arm supplies both low bits.
   auto masked = diamond;

@@ -2604,8 +2604,10 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     emit("  " + statement + "\n");
-    if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].write_state)
-      emit("  " + Reg(o.dst, 64) + " = value" + to_string(i + 1) + ";\n");
+    if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].write_state) {
+      const auto destination = plan.scalars.bindings[i].destination;
+      emit("  " + Reg(o.dst, 64) + " = value" + to_string(destination ? destination : i + 1) + ";\n");
+    }
     if (plan.scalars.extra_outputs && !plan.scalars.bindings.empty() &&
         plan.scalars.bindings[i].publish) {
       const auto value = "value" + to_string(i + 1);
