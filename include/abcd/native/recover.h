@@ -455,8 +455,8 @@ class CallIndex {
   struct Published {
     Summary status = Summary::kUnknown;
     // Keep both forms in one eight-byte snapshot. A single result has
-    // two 16-bit input masks. Multiple results use two 8-bit input masks
-    // and a full 32-bit set of additional register writes.
+    // two 16-bit input masks and 16 bits of optional precision. Multiple
+    // results use two 8-bit input masks and all 32 payload bits for writes.
     static constexpr unsigned present = 0x80, wide_result = 0x40, multiple = 0x20;
     std::uint8_t shape = 0;
     std::uint16_t inputs = 0;
@@ -475,16 +475,17 @@ class CallIndex {
                          (outputs ? multiple : 0) | scalar.result_register;
       const auto inputs = scalar.inputs | (outputs ? scalar.wide_inputs << 8 : 0);
       return {status, static_cast<std::uint8_t>(shape), static_cast<std::uint16_t>(inputs),
-              outputs ? outputs : scalar.wide_inputs};
+              outputs ? outputs : scalar.wide_inputs | (std::uint32_t{scalar.input_precision} << 16)};
     }
 
     void Attach(detail::CallEffects& effects, std::size_t site) const {
       if (!(shape & present)) return;
       const auto outputs = (shape & multiple) ? payload : 0u;
       const auto arguments = outputs ? inputs & 0xffu : inputs;
-      const auto wide = outputs ? static_cast<unsigned>(inputs >> 8) : payload;
+      const auto wide = outputs ? static_cast<unsigned>(inputs >> 8) : payload & 0xffffu;
+      const auto precision = static_cast<std::uint16_t>(outputs ? 0 : payload >> 16);
       effects.scalar_calls.push_back(
-          {site, {arguments, wide, shape & 31u, (shape & wide_result) ? 64u : 32u}, outputs});
+          {site, {arguments, wide, shape & 31u, (shape & wide_result) ? 64u : 32u, precision}, outputs});
     }
   };
   static_assert(sizeof(Published) == 8);

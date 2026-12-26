@@ -29,6 +29,16 @@ struct Failure {
 struct ScalarInterface {
   std::uint32_t inputs = 0, wide_inputs = 0;
   unsigned result_register = 0, result_bits = 0;
+  // Optional proof for narrow inputs, independent of the ABI storage type.
+  // Two bits per slot. Zero preserves the full word when no proof is available.
+  static constexpr unsigned detailed_slots = 8;
+  std::uint16_t input_precision = 0;
+  unsigned RequiredWidth(unsigned slot) const {
+    if (slot >= 32 || (wide_inputs & (std::uint32_t{1} << slot))) return 64;
+    if (slot >= detailed_slots) return 32;
+    constexpr unsigned widths[] = {32, 16, 8, 1};
+    return widths[(input_precision >> (slot * 2)) & 3];
+  }
 };
 // Shared storage relative to entry SP. Counts are static sites, not executions.
 struct FrameSlot {
