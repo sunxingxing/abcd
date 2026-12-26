@@ -564,7 +564,8 @@ class RegisterValues {
       : flow_(flow), roles_(roles), calls_(calls) {}
 
   std::vector<ScalarBinding> BindJoins(std::uint32_t candidates,
-                                       std::span<const ScalarCall> tails);
+                                       std::span<const ScalarCall> tails,
+                                       ScalarConvention convention, ScalarPlan* computation);
 
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
@@ -1620,7 +1621,8 @@ class RegisterValues {
 // This projection keeps the identity of each write, even a move or a
 // constant. Only Phi inputs may join definitions of the same location.
 std::vector<ScalarBinding> RegisterValues::BindJoins(
-    std::uint32_t candidates, std::span<const ScalarCall> tails) {
+    std::uint32_t candidates, std::span<const ScalarCall> tails,
+    ScalarConvention convention, ScalarPlan* computation) {
   tracked_.core = candidates;
   Initialize();
   // Reserve only identities for unknown and zero. This projection never
@@ -1630,8 +1632,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (count == absent) throw std::length_error("register identity overflow");
     return count++;
   };
+  // Record the distinct entry Phi identities before sealing merges their
+  // external inputs into the common unknown root. A dead read adds no input.
+  std::array<Id, 32> entry{};
   auto read = [&](Id block, unsigned reg) {
-    return ReadValue(block, reg, fresh);
+    const auto before = count;
+    const auto id = ReadValue(block, reg, fresh);
+    if (computation && !block && count != before) entry[reg] = id;
+    return id;
   };
   std::vector<ScalarBinding> plan(flow_.graph.size());
   std::pmr::vector<Id> exposed(&memory_);
@@ -1751,6 +1759,46 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (binding.accumulator) binding.accumulator = resolve(binding.accumulator);
     binding.destination = resolve(binding.destination);
     changed |= binding.destination != 0;
+  }
+  if (computation) {
+    // Unpinned definitions already have SSA names. Pinned definitions
+    // share mutable storage with their entry value and final observation.
+    std::uint32_t inputs = 0, wide = 0, outputs = 0, wide_outputs = 0;
+    for (auto regs = candidates; regs; regs &= regs - 1) {
+      const auto reg = std::countr_zero(regs);
+      if (entry[reg] && info[entry[reg]].live) inputs |= std::uint32_t{1} << reg;
+    }
+    // An incoming value may be returned unchanged on a bypass edge.
+    wide = inputs;
+    for (std::size_t i = 0; i < plan.size(); ++i) {
+      const auto& point = flow_.graph[i];
+      if (!point.operation || plan[i].dead) continue;
+      const auto& op = *point.operation;
+      if (op.op == Op::kNop || op.op == Op::kReturn || op.op == Op::kBranch) continue;
+      const bool branch = Branch(op.op);
+      if (!branch && !plan[i].destination) {
+        const auto bit = std::uint32_t{1} << op.dst;
+        outputs |= bit;
+        if (op.bits == 64) wide_outputs |= bit;
+      }
+      const auto sources = branch ? PredicateInputs(op) : *ScalarTransfer::Describe(op, roles_);
+      for (unsigned j = 0; j < sources.count; ++j) {
+        const auto reg = sources.inputs[j];
+        if (reg == roles_.zero || tracked_.Has(reg)) continue;
+        const auto bit = std::uint32_t{1} << reg;
+        inputs |= bit;
+        const auto bits = branch ? ScalarPredicate(op, roles_, true).edge.demand
+                                 : ScalarTransfer::RequiredBits(op, j, UINT64_MAX);
+        if (bits > UINT32_MAX) wide |= bit;
+      }
+    }
+    if (outputs == candidates && !(inputs & ~convention.inputs)) {
+      const auto result = std::uint32_t{1} << convention.result;
+      const unsigned width = ((wide_outputs | wide) & result) ? 64 : 32;
+      computation->extra_outputs = outputs & ~result;
+      computation->computation = {inputs, wide, convention.result, width};
+      computation->result_storage_bits = width;
+    }
   }
   if (!changed) return {};
   return plan;
@@ -2155,6 +2203,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   artifact::ScalarInterface facts{};
   bool pure = convention.result < roles.size && tails.size() == flow.calls.size();
   bool returns = false;
+  bool register_only = pure && flow.calls.empty() && tails.empty();
   auto tail = tails.begin();
   bool replaces_result = false, identity_result = false;
   bool has_constant = false;
@@ -2169,6 +2218,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       return {};
     has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
     if (op.op == Op::kTailCall) {
+      register_only = false;
       if (!pure || tail == tails.end() || tail->site != i || op.relocated_call ||
           op.register_target) {
         pure = false;
@@ -2201,6 +2251,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (Branch(op.op)) {
       const auto inputs = PredicateInputs(op);
       if (!inputs.count) {
+        register_only = false;
         // Flags and cleanup state remain external to the scalar interface.
         if (op.op != Op::kConditional && op.op != Op::kLandingIs) return {};
         pure = false;
@@ -2217,6 +2268,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       continue;
     }
     const auto inputs = LocalInputs(op, roles);
+    register_only &= inputs && !inputs->reads_flags;
     if (!inputs) {
       pure = false;
       continue;
@@ -2231,11 +2283,14 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   // after checking every site and excluding state-dependent transfers.
   pure &= tail == tails.end();
   const bool trace_tails = pure && replaces_result;
-  const auto candidates = trace_tails ? written : repeated;
+  const bool multi = register_only && returns && !pure &&
+                     (written & (std::uint32_t{1} << convention.result));
+  const auto candidates = trace_tails || multi ? written : repeated;
   if (candidates)
     plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
                                    roles, std::nullopt)
-                        .BindJoins(candidates, trace_tails ? tails : tails.first(0));
+                        .BindJoins(candidates, trace_tails ? tails : tails.first(0),
+                                   convention, multi ? &plan : nullptr);
   if (pure && (written || identity_result || !tails.empty()) && returns &&
       !(facts.inputs & ~convention.inputs)) {
     facts.result_register = convention.result;

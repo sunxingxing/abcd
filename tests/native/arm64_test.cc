@@ -2181,6 +2181,87 @@ void TestScalarJoinMasks() {
   }
 }
 
+void TestJoinedScalarComputation() {
+  auto analyze = [](const native::Flow& flow) {
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+  };
+  auto check = [&](const native::Flow& flow, unsigned bits, unsigned inputs,
+                   unsigned wide, unsigned outputs) {
+    const auto plan = analyze(flow);
+    CHECK(!plan.interface_facts.result_bits);
+    CHECK(plan.computation.result_register == 0 && plan.computation.result_bits == bits);
+    CHECK(plan.computation.inputs == inputs && plan.computation.wide_inputs == wide);
+    CHECK(plan.extra_outputs == outputs);
+  };
+
+  native::Flow diamond;
+  diamond.leaders = 4;
+  diamond.graph.resize(6);
+  auto& p = diamond.graph;
+  p[0].operation.emplace(Op::kZero, 32, 0, 2);
+  p[0].target = 3;
+  p[1].leader = 1;
+  p[2].operation.emplace(Op::kBranch, 64);
+  p[2].target = 4;
+  p[3].leader = 2;
+  p[4].leader = 3;
+  p[5].operation.emplace(Op::kReturn, 64);
+  auto reject = [&] {
+    const auto plan = analyze(diamond);
+    CHECK(!plan.computation.result_bits && !plan.extra_outputs);
+    CHECK(!plan.interface_facts.result_bits);
+  };
+  for (unsigned reg : {9u, 1u}) {
+    // Both arms define the operand of the joined add. Only registers 2..4
+    // are read at entry, and the predicate always reads W2.
+    for (unsigned width : {64u, 32u}) {
+      auto& plus = p[1].operation.emplace(Op::kAdd, width, reg, 3);
+      plus.immediate = true;
+      plus.value = 1;
+      auto& minus = p[3].operation.emplace(Op::kSub, width, reg, 3);
+      minus.immediate = true;
+      minus.value = 1;
+      p[4].operation.emplace(Op::kAdd, width, 0, reg, 4);
+      check(diamond, width, 0x1c, width == 64 ? 0x18 : 0, 1u << reg);
+    }
+
+    // The taken arm preserves the entire entry register, even though
+    // the joined arithmetic only reads its low word.
+    p[3].operation.emplace(Op::kNop, 64);
+    if (reg == 1)
+      check(diamond, 32, 0x1e, 0x02, 0x02);
+    else
+      reject();
+  }
+
+  // Start from the valid partial X1 case so each effect alone blocks export.
+  p[1].operation->flags = true;
+  reject();
+  p[1].operation->flags = false;
+  p[3].operation.emplace(Op::kCall, 64).value = 64;
+  diamond.calls = {3};
+  reject();
+
+  // A zero-trip loop returns the original X0 and X1. Each backedge
+  // supplies both updated values to the next iteration.
+  native::Flow loop;
+  loop.leaders = 3;
+  loop.graph.resize(5);
+  auto& q = loop.graph;
+  q[0].operation.emplace(Op::kZero, 64, 0, 1);
+  q[0].target = 4;
+  q[1].leader = 1;
+  q[1].operation.emplace(Op::kAdd, 64, 0, 0, 1);
+  auto& decrement = q[2].operation.emplace(Op::kSub, 64, 1, 1);
+  decrement.immediate = true;
+  decrement.value = 1;
+  q[3].operation.emplace(Op::kNonzero, 64, 0, 1);
+  q[3].target = 1;
+  q[4].leader = 2;
+  q[4].operation.emplace(Op::kReturn, 64);
+  check(loop, 64, 0x03, 0x03, 0x02);
+}
+
 void TestScalarTailContract() {
   native::Flow flow;
   flow.graph.resize(4);
@@ -4678,6 +4759,7 @@ int main(int argc, char** argv) {
   TestChainedScalarFacts();
   TestPartialScalarTransfers();
   TestScalarJoinMasks();
+  TestJoinedScalarComputation();
   TestScalarTailContract();
   TestJoinedBindings();
   TestPermutationShape();
