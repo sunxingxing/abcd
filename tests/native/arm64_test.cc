@@ -3769,6 +3769,44 @@ void TestLocalPhiSelection() {
   flow.leaders = 5;
   CHECK(plan().local_selections.empty());
 
+  // Both CBZ instructions select the same SUB arm. The merged X2 is
+  // consumed by MUL before the final X2 write.
+  p[1].operation.emplace(Op::kZero, 64, 0, 0);
+  p[1].target = 4;
+  auto check_guard = [&](const native::ControlLayout& result, unsigned guard) {
+    CHECK(result.local_selections.size() == 1);
+    const auto& local = result.local_selections.front();
+    CHECK(local.guard == guard && local.last == 1 && local.join == 5);
+    const auto& bindings = result.scalars.bindings;
+    CHECK(bindings.size() == p.size() && local.name);
+    CHECK(bindings[2].destination == local.name && bindings[4].destination == local.name);
+    CHECK(bindings[5].left == local.name && bindings[5].right == local.name);
+  };
+  auto compound = plan();
+  check_guard(compound, 0);
+  auto replan = [&] {
+    native::PlanLocalDeclarations(compound, p, arm64::kRegisters);
+  };
+  // Retargeting the first leaf to ADD reverses the short-circuit decision.
+  p[0].target = 2;
+  replan();
+  CHECK(compound.local_selections.empty());
+  p[0].target = 4;
+  replan();
+  check_guard(compound, 0);
+  ++compound.points[0].grouping;
+  replan();
+  CHECK(compound.local_selections.empty());
+
+  // The outer guard now skips MUL too. Only the inner guard owns the Phi.
+  p[0].target = 6;
+  p[6].leader = 5;
+  flow.leaders = 6;
+  check_guard(plan(), 1);
+  p[0].target = 4;
+  p[1].target = 0;
+  p[6].leader = 0;
+
   // Remove the split and leave an observable store before the ADD.
   p[2].leader = 0;
   p[4].leader = 2;
