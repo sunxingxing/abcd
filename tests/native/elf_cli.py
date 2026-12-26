@@ -1589,6 +1589,27 @@ def compare_integer_execution():
     }
     forms.extend(dynamic_bits)
     widths.update(dynamic_bits)
+
+    # Only one result bit needs to be known. Keep the same computation and
+    # change just the tested bit to observe a live bit of the original X1.
+    for setup, branch, known_bit, expected, live_bit, input_bits in (
+            ("and x0,x1,#255", "tbnz", 9, 7, 7, 32),
+            ("orr x0,x1,#0x100000000", "tbz", 32, 7, 33, 64),
+            ("lsr x0,x1,#8", "tbz", 56, 8, 55, 64),
+            ("ubfx x0,x1,#12,#4", "tbnz", 4, 7, 3, 32),
+            ("orr x0,x1,#128\nsxtb x0,w0", "tbz", 63, 7, 6, 32),
+            ("and x0,x1,#255\nrev x0,x0", "tbnz", 55, 7, 56, 32),
+            ("orr x0,x1,#1\nrbit x0,x0", "tbnz", 63, 8, 62, 32),
+            # EOR sets the shifted-in zero at bit 3 but inverts live bit 4.
+            ("lsl x0,x1,#4\neor x0,x0,#24", "tbnz", 3, 8, 4, 32)):
+        for bit in (known_bit, live_bit):
+            body = f"{setup}\n{branch} x0,#{bit},1f\nmovz x0,#7\nret\n1: movz x0,#8"
+            forms.append(body)
+            if bit == known_bit:
+                folded_edges[body] = constants[body] = f"{expected}ull"
+                widths[body] = ([],64)
+            else:
+                runtime_edges[body] = widths[body] = ([(1,input_bits)],64)
     # Hold both low halves fixed while independently changing each high
     # half, including a carry across bit 31 and a masked shift distance.
     data.extend((a | 0xffffffff, b | 33)

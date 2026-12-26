@@ -72,6 +72,25 @@ struct KnownBits {
     return true;
   }
 
+  // Operands may vary independently. Correlated reads need a separate
+  // identity proof before applying identities such as x ^ x == 0.
+  constexpr KnownBits Invert() const { return {known, ~value & known}; }
+
+  constexpr KnownBits And(KnownBits other) const {
+    const auto both = known & other.known;
+    return {both | (known & ~value) | (other.known & ~other.value),
+            both & value & other.value};
+  }
+
+  constexpr KnownBits Or(KnownBits other) const {
+    return Invert().And(other.Invert()).Invert();
+  }
+
+  constexpr KnownBits Xor(KnownBits other) const {
+    const auto both = known & other.known;
+    return {both, both & (value ^ other.value)};
+  }
+
   constexpr void Join(KnownBits other) {
     known &= other.known & ~(value ^ other.value);
     value &= known;

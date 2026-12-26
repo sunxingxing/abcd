@@ -1682,7 +1682,7 @@ struct ResultWidths {
 
 // Only the result register can change in this projection. A later overwrite
 // can establish a new exact value after a join of incompatible definitions.
-Fact ScalarResultAfter(const Operation& op, const ScalarTransfer& inputs,
+Fact ExactScalarResultAfter(const Operation& op, const ScalarTransfer& inputs,
                        const RegisterRoles& roles, unsigned result, Fact prior) {
   std::array<std::uint64_t, ScalarTransfer::max_inputs> values{};
   unsigned missing = ScalarTransfer::max_inputs;
@@ -1701,6 +1701,69 @@ Fact ScalarResultAfter(const Operation& op, const ScalarTransfer& inputs,
   if (missing != ScalarTransfer::max_inputs && !IndependentOfOperand(op, missing, values))
     return {0, Kind::kUnknown};
   return {ScalarTransfer::Evaluate(op, values[0], values[1], values[2]), Kind::kExact};
+}
+
+// Refine an otherwise unknown write using the same operand selection and
+// bit routing as exact evaluation. Never infer a carry or variable shift
+// from two representative executions.
+ir::KnownBits ScalarResultAfter(const Operation& op, const ScalarTransfer& inputs,
+                                const RegisterRoles& roles, unsigned result,
+                                ir::KnownBits prior) {
+  using ir::KnownBits;
+  const Fact before{prior.value, prior.Covers(UINT64_MAX) ? Kind::kExact : Kind::kUnknown};
+  const auto exact = ExactScalarResultAfter(op, inputs, roles, result, before);
+  if (exact.kind == Kind::kExact) return KnownBits::Exact(exact.bits);
+
+  const auto read = [&](unsigned index) {
+    if (index >= inputs.count || inputs.inputs[index] == roles.zero) return KnownBits::Exact(0);
+    return inputs.inputs[index] == result ? prior : KnownBits{};
+  };
+  const auto left = read(0);
+  const auto right = read(1);
+  const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+  // Only for maps where each output bit is constant or selects a single
+  // input bit. The two images disagree exactly at the unknown positions.
+  const auto routed = [](std::uint64_t low, std::uint64_t high) {
+    return KnownBits{~(low ^ high), low & high};
+  };
+  switch (op.op) {
+    case Op::kAnd:
+    case Op::kAndNot:
+    case Op::kOr:
+    case Op::kOrNot:
+    case Op::kXor:
+    case Op::kXorNot: {
+      auto rhs = routed(ScalarTransfer::RightOperand(op, right.value),
+                        ScalarTransfer::RightOperand(op, right.value | ~right.known));
+      if (op.op == Op::kAndNot || op.op == Op::kOrNot || op.op == Op::kXorNot)
+        rhs = rhs.Invert();
+      const auto bits = op.op == Op::kAnd || op.op == Op::kAndNot ? left.And(rhs)
+                      : op.op == Op::kOr || op.op == Op::kOrNot ? left.Or(rhs)
+                                                                : left.Xor(rhs);
+      return bits.And(KnownBits::Exact(mask));
+    }
+    case Op::kLsl:
+    case Op::kLsr:
+    case Op::kAsr:
+    case Op::kRor:
+      if (!op.immediate && !right.Covers(UINT64_MAX)) break;
+      [[fallthrough]];
+    case Op::kRev:
+    case Op::kReverse16:
+    case Op::kReverse32:
+    case Op::kRbit:
+    case Op::kInsert:
+    case Op::kUnsignedField:
+    case Op::kSignedField:
+    case Op::kMergeField:
+    case Op::kExtractPair:
+      return routed(ScalarTransfer::Evaluate(op, left.value, right.value),
+                    ScalarTransfer::Evaluate(op, left.value | ~left.known,
+                                             right.value | ~right.known));
+    default:
+      break;
+  }
+  return {~mask, 0};
 }
 
 // A variable shift of the result register needs its count only if some
@@ -1997,12 +2060,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
         continue;
       const auto inputs = ScalarTransfer::Describe(op, roles);
       if (!inputs) return widths;
-      const Fact prior{value.value, value.Covers(UINT64_MAX) ? Kind::kExact : Kind::kUnknown};
-      const auto written = ScalarResultAfter(op, *inputs, roles, result, prior);
-      // A narrow write clears the high half even when its payload is unknown.
-      value = written.kind == Kind::kExact
-                  ? ir::KnownBits::Exact(written.bits)
-                  : ir::KnownBits{op.bits == 32 ? UINT64_MAX ^ UINT32_MAX : 0, 0};
+      value = ScalarResultAfter(op, *inputs, roles, result, value);
     }
     const auto& end = graph[state.last];
     const auto& terminator = *end.operation;
@@ -2184,7 +2242,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   const Operation* result_op = nullptr;
   auto bind_run = [&](bool pure_result) {
     const bool fold_result = pure_result && !demanded;
-    Fact partial{0, Kind::kUnknown};
+    ir::KnownBits partial;
     if (first_local == end) {
       // One live definition needs no local binding, but the same backward
       // independence proof still allows a constant result.
@@ -2211,8 +2269,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       }
     }
     if (fold_result) result.constant_result = value;
-    if (partial.kind == Kind::kExact) {
-      result.constant_result = partial.bits;
+    if (partial.Covers(UINT64_MAX)) {
+      result.constant_result = partial.value;
       demanded = wide = 0;
     }
   };
