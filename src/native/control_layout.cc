@@ -395,37 +395,47 @@ std::span<const LocalArgument> ScalarPlan::OutputsAt(std::size_t site) const {
 namespace {
 // A selection produces either the return value or a single local Phi.
 // Keep the shared continuation after the selection, including repeated uses.
-std::uint32_t ReturnPredicateCount(const ControlLayout& layout, std::span<const Point> graph,
-                                   const RegisterRoles& roles) {
+ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const Point> graph,
+                                    const RegisterRoles& roles) {
   const auto& plan = layout.scalars;
   const auto& scalar = plan.interface_facts;
   if (!scalar.result_bits || plan.constant_result || plan.extra_outputs ||
-      graph.size() < 5 || graph.size() > UINT32_MAX || layout.points.size() != graph.size() ||
+      graph.size() < 3 || graph.size() > UINT32_MAX || layout.points.size() != graph.size() ||
       !layout.ranges.empty() || layout.points.front().transfer != Transfer::kGuard ||
       (!plan.bindings.empty() && plan.bindings.size() != graph.size()) ||
       !roles.Valid() || !graph.back().operation || !graph.back().operation->PlainReturn())
-    return 0;
+    return {};
   std::size_t last = 0;
   for (;; ++last) {
-    if (last >= graph.size() - 4 || !graph[last].operation) return 0;
+    if (last >= graph.size() - 2 || !graph[last].operation) return {};
     const auto test = graph[last].operation->op;
     if (test != Op::kZero && test != Op::kNonzero && test != Op::kBitClear &&
         test != Op::kBitSet && test != Op::kCompareBranch)
-      return 0;
+      return {};
     if (layout.points[last].after == PredicateJoin::kLeaf) break;
   }
   const auto split = graph[last].target;
   const auto terminal = graph.size() - 1;
-  if (split < last + 3 || split >= terminal || !graph[split - 1].operation ||
-      !graph[split - 1].operation->PlainJump() || graph[split - 1].operation->register_target ||
-      layout.points[split - 1].transfer != Transfer::kElse || !layout.points[last].negated)
-    return 0;
-  const auto join = graph[split - 1].target;
-  if (join <= split || join > terminal || layout.points[join].closes != 1 ||
+  if (split <= last + 1 || split > terminal || !layout.points[last].negated) return {};
+  const bool bypass = split == terminal;
+  if (bypass) {
+    if (scalar.result_register >= 32 || scalar.result_bits != 64) return {};
+    const auto bit = std::uint32_t{1} << scalar.result_register;
+    if (!(scalar.inputs & bit) || ((plan.ignored_inputs | plan.local_outputs) & bit) ||
+        !(scalar.wide_inputs & bit))
+      return {};
+  } else if (split < last + 3 || !graph[split - 1].operation ||
+             !graph[split - 1].operation->PlainJump() || graph[split - 1].operation->register_target ||
+             layout.points[split - 1].transfer != Transfer::kElse) {
+    return {};
+  }
+  const auto first_end = bypass ? split : split - 1;
+  const auto join = bypass ? terminal : graph[split - 1].target;
+  if ((!bypass && join <= split) || join > terminal || layout.points[join].closes != 1 ||
       !graph[join - 1].operation)
-    return 0;
+    return {};
   for (const auto& point : layout.points)
-    if (point.label || point.loop != LoopKind::kNone) return 0;
+    if (point.label || point.loop != LoopKind::kNone) return {};
   // The guard selects the lexical first arm. Replay the original arcs before
   // complementing it for a conditional return whose true arm is the jump.
   std::vector<graph::PredicateFrame> stack;
@@ -433,9 +443,11 @@ std::uint32_t ReturnPredicateCount(const ControlLayout& layout, std::span<const 
           0, last, [&](auto i) -> const LayoutPoint& { return layout.points[i]; },
           [&](auto i) { return graph::PredicateGraph<std::size_t>::Outcomes{graph[i].target, i + 1}; },
           stack))
-    return 0;
+    return {};
   const unsigned width = graph[join - 1].operation->bits;
-  if (join == terminal && width != scalar.result_bits) return 0;
+  // The conditional operator promotes an unsigned narrow result only after
+  // the arm has evaluated at its own width. Never narrow the bypass input.
+  if (join == terminal && width != scalar.result_bits && !(bypass && width == 32)) return {};
   auto expression = [&](std::size_t first, std::size_t end) {
     for (auto i = first; i < end; ++i) {
       if (!graph[i].operation || (i != first && graph[i].leader)) return false;
@@ -449,34 +461,35 @@ std::uint32_t ReturnPredicateCount(const ControlLayout& layout, std::span<const 
     }
     return true;
   };
-  if (!expression(last + 1, split - 1) || !expression(split, join)) return 0;
+  if (!expression(last + 1, first_end) || !expression(split, join)) return {};
   if (join < terminal) {
-    if (plan.bindings.empty()) return 0;
+    if (plan.bindings.empty()) return {};
     auto name = plan.bindings[join - 1].destination;
     // The selected name must be owned by one of the two final definitions.
     if ((name != split - 1 && name != join) || name != plan.bindings[split - 2].destination)
-      return 0;
+      return {};
     for (auto i = join; i < terminal; ++i) {
-      if (!graph[i].operation || (i != join && graph[i].leader)) return 0;
+      if (!graph[i].operation || (i != join && graph[i].leader)) return {};
       const auto& op = *graph[i].operation;
       const auto& binding = plan.bindings[i];
       if (op.dst != scalar.result_register || !ScalarBinding::PlainBinary(op, roles) ||
           binding.dead || binding.accumulator || binding.publish)
-        return 0;
+        return {};
       const bool left = op.left == scalar.result_register;
       const bool right = !op.immediate && op.right == scalar.result_register;
       if ((!left && !right) || binding.left != (left ? name : 0) ||
           binding.right != (right ? name : 0))
-        return 0;
+        return {};
       name = binding.destination;
       if (i + 1 < terminal) {
-        if (name != i + 1 || !binding.initialize) return 0;
+        if (name != i + 1 || !binding.initialize) return {};
       } else if (name || binding.inline_next || op.bits != scalar.result_bits) {
-        return 0;
+        return {};
       }
     }
   }
-  return static_cast<std::uint32_t>(last + 1);
+  return {static_cast<std::uint32_t>(last + 1), static_cast<std::uint32_t>(first_end),
+          static_cast<std::uint32_t>(split), static_cast<std::uint32_t>(join)};
 }
 
 // Follow the selected structured order, including reordered blocks. A
@@ -663,7 +676,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
 void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph,
                            const RegisterRoles& roles) {
   PlaceLocals(layout, graph, roles);
-  layout.scalars.return_predicate_count = ReturnPredicateCount(layout, graph, roles);
+  layout.scalars.selection = PlanSelection(layout, graph, roles);
 }
 
 ControlLayout PlanControl(std::span<const Point> graph) {
