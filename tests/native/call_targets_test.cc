@@ -1,0 +1,180 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "cli_fixture.h"
+#include "floating_guest.h"
+
+#include <exception>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace {
+namespace fs = std::filesystem;
+using cli_fixture::Require;
+using floating_guest::Function;
+using floating_guest::Source;
+using floating_guest::Tools;
+using Json = nlohmann::json;
+using std::string;
+
+void Link(const string& name, const string& program, bool big) {
+  floating_guest::Assemble(name, program, big);
+  cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static",
+                           "-Ttext=0x400000", "-o", name, name + ".o"});
+}
+
+std::map<string, Json> Entries(const Tools& tools, const string& input, const string& output) {
+  std::map<string, Json> entries;
+  for (const auto& row : floating_guest::Export(tools, input, output, 3)) {
+    const auto name = row.at("symbol").get<string>();
+    Require(entries.emplace(name, row).second, output + ": duplicate symbol " + name);
+  }
+  return entries;
+}
+
+constexpr auto unknown_target = "unproven_register_target";
+
+void Check(const Json& row, const char* refusal, const string& output) {
+  const Json expected = refusal ? Json(refusal) : Json(nullptr);
+  Require(row.value("refused", Json(nullptr)) == expected && row.contains("source") == !refusal,
+          output + ": expected refusal " + expected.dump() + ", got " + row.dump());
+}
+
+void SealedReads(const Tools& tools, bool big) {
+  struct Case {
+    string name, body;
+    const char* fixed = nullptr;
+    const char* movable = fixed;
+  };
+  const auto masked = [](unsigned mask) {
+    return "and x8,x1,#255\nand x9,x8,#" + std::to_string(mask) + "\ntst x9,x9\n"
+           "adr x10,.Lleaf\nadr x11,.Lother\ncsel x10,x10,x11,eq\nblr x10";
+  };
+  const std::vector<Case> cases{
+      {"merged", "cbz x0,1f\nadr x8,.Lleaf+4\nsub x8,x8,#4\nb 2f\n1: adr x8,.Lleaf\n2: mov x30,x8\nblr x30"},
+      {"mixed_base", "cbz x0,1f\nadr x8,.Lleaf\nb 2f\n1: mov x8,#0\n2: blr x8", unknown_target},
+      {"as_index", "adr x8,.Lleaf\nldr x7,[sp,x8]\nblr x8", nullptr, "unproven_stack_index"},
+      {"lost_base", "adr x8,.Lleaf\nmov w8,w8\nblr x8", nullptr, unknown_target},
+      {"selected", "adr x8,.Lleaf\ncmp xzr,xzr\ncsel x8,x8,x0,eq\nblr x8"},
+      {"compare_zero", "adr x8,.Lleaf\ncmp x0,#0\ncsel x8,x8,x1,cs\nblr x8"},
+      {"edge_taken", "adr x8,.Lleaf\ncmp x0,x1\nb.eq 1f\nb 2f\n1: csel x8,x8,x1,eq\n2: blr x8"},
+      {"edge_fallthrough", "adr x8,.Lleaf\ncmp x0,x1\nb.hi 1f\ncsel x8,x1,x8,hi\n1: blr x8"},
+      {"edge_parallel", "adr x8,.Lleaf\ncmp x0,x1\nb.eq 1f\n1: csel x8,x8,x1,eq\nblr x8", unknown_target},
+      {"edge_clobber", "adr x8,.Lleaf\ncmp x0,x1\nb.ne 1f\ncmp x0,#1\ncsel x8,x8,x1,eq\n1: blr x8",
+       unknown_target},
+      {"compare_min", "adr x8,.Lleaf\nmov x9,#0x8000000000000000\ncmp x0,x9\ncsel x8,x8,x1,ge\nblr x8"},
+      {"compare_near", "adr x8,.Lleaf\nmov x9,#0x8000000000000001\ncmp x0,x9\ncsel x8,x8,x1,ge\nblr x8",
+       unknown_target},
+      {"compare_fallback", "adr x8,.Lleaf\ntst x1,x1\nccmp x0,#0,#2,eq\ncsel x8,x8,x1,cs\nblr x8"},
+      {"compare_conflict", "adr x8,.Lleaf\ntst x1,x1\nccmp x0,#0,#0,eq\ncsel x8,x8,x1,cs\nblr x8",
+       unknown_target},
+      {"difference_zero", "adr x8,.Lleaf\ncmp x0,x1\nb.ne 1f\ncsel x8,x8,x1,cs\nblr x8\n1: nop"},
+      {"sum_zero", "adr x8,.Lleaf\ncmn x0,x1\nb.ne 1f\ncsel x8,x8,x1,cs\nblr x8\n1: nop", unknown_target},
+      {"sum_negative", "adr x8,.Lleaf\ncmn w0,w1\nb.pl 1f\ncsel x8,x8,x1,ne\nblr x8\n1: nop"},
+      {"fallback_negative", "adr x8,.Lleaf\ncmp w2,#0\nccmp w0,w1,#12,eq\nb.pl 1f\n"
+                            "csel x8,x8,x1,ne\nblr x8\n1: nop", unknown_target},
+      {"masked_sign", "adr x8,.Lleaf\ntst x0,#255\ncsel x8,x8,x1,pl\nblr x8"},
+      {"cleared_carry", "adr x8,.Lleaf\nands xzr,x0,x1\ncsel x8,x1,x8,cs\nblr x8"},
+      {"forced_sign", "adr x8,.Lleaf\nmov x9,#0x8000000000000001\nbics xzr,x9,x1,lsr #1\ncsel x8,x8,x0,mi\nblr x8"},
+      {"equal_relative", "adr x8,.Lleaf\nadr x9,.Lleaf\ntst x0,x1\ncsel x8,x8,x9,eq\nblr x8"},
+      {"increment_relative", "adr x8,.Lleaf-1\ntst x0,#255\ncsinc x8,x1,x8,mi\nblr x8"},
+      {"inverted_relative", "adr x8,.Lleaf\ntst x0,#255\ncsinv x8,x1,x8,mi\nmvn x8,x8\nblr x8",
+       nullptr, unknown_target},
+      {"narrow_relative", "adr x8,.Lleaf\ntst x0,#255\ncsel w8,w8,w1,pl\nblr x8", nullptr, unknown_target},
+      {"mixed_select", "adr x8,.Lleaf\nmov x9,#0\ntst x0,x1\ncsel x8,x8,x9,eq\nblr x8", unknown_target},
+      {"variable_sign", "adr x8,.Lleaf\nmov x9,#0x8000000000000001\nbics xzr,x9,x1,asr #1\n"
+                        "csel x8,x8,x0,mi\nblr x8", unknown_target},
+      {"vector", "adr x8,.Lleaf\nfmov d0,x8\nfmov x9,d0\nblr x9", nullptr, unknown_target},
+      {"unavailable", "adr x8,.Lleaf\nldr x8,[sp,x4]\nblr x8", unknown_target},
+      {"disjoint_masks", masked(0x100)},
+      {"overlapping_masks", masked(0x80), unknown_target},
+  };
+
+  // Resolve ADR locally even in ET_REL, where the first address and integer zero share bits.
+  string program = Function("leaf", ".Lleaf: ret");
+  for (const auto& test : cases) {
+    program += Function(test.name, "str x30,[sp,#-16]!\nmov x8,#0\nldr x7,[sp,x8]\n" +
+                                   test.body + "\nldr x30,[sp],#16\nret");
+  }
+  program += Function("other", ".Lother: nop\nret");
+  Link("sealed", program, big);
+  for (bool fixed : {true, false}) {
+    const string output = string(fixed ? "sealed-fixed" : "sealed-movable") + (big ? "-be" : "-le");
+    const auto rows = Entries(tools, fixed ? "sealed" : "sealed.o", output);
+    for (const auto& test : cases) Check(rows.at(test.name), fixed ? test.fixed : test.movable, output);
+    for (const auto* target : {"leaf", "other"}) Check(rows.at(target), nullptr, output);
+    const auto source = Source(output, rows.at("disjoint_masks"));
+    const auto call = [&](const string& target) { return rows.at(target).at("id").get<string>() + "(s);"; };
+    Require(source.find(call("leaf")) != string::npos && source.find(call("other")) == string::npos,
+            output + ": " + source);
+  }
+  std::cout << "Sealed register SSA: fixed and movable " << cases.size() << '\n';
+}
+
+void RegisterJumps(const Tools& tools, bool big) {
+  // The later edge splits a block after its fallthrough target was already proved.
+  const auto split = [](const string& first, const string& other) {
+    return "cbz x0,1f\nadr x8," + first + "\n2: nop\nbr x8\n1: adr x8," + other + "\nadr x9,2b\nbr x9";
+  };
+  struct Case {
+    string name, body;
+    const char* refusal = nullptr;
+  };
+  const std::vector<Case> cases{
+      {"two_cuts", "cbz x0,1f\nadr x8,leaf\n2: nop\n3: nop\nbr x8\n"
+                   "1: adr x8,leaf\nadr x9,4f\nbr x9\n4: cbz x1,3b\nb 2b"},
+      {"two_cuts_conflict", "cbz x0,1f\nadr x8,leaf\n2: nop\n3: nop\nbr x8\n"
+                            "1: adr x8,second\nadr x9,4f\nbr x9\n4: cbz x1,2b\nb 3b", unknown_target},
+      {"split_conflict", split("leaf", "second"), unknown_target},
+      {"split_same", split("leaf", "leaf")},
+      // PRFM encodes the hint in Rt, leaving X8 intact.
+      {"hint_target", "adr x8,leaf\nprfm plil1keep,[sp,x1]\nbr x8"},
+      {"hint_unknown", "prfm plil1keep,[sp,x1]\nbr x8", unknown_target},
+      {"split_invalid", split("4f", "3f") + "\n3: .inst 0xffffffff\n4: ret", unknown_target},
+      {"no_exit", "adr x8,.\nbr x8", "no_proven_return"},
+      {"unaligned", "adr x8,.+1\nbr x8", "misaligned_target"},
+      {"unknown", "br x0", unknown_target},
+      {"dirty_tail", "sub sp,sp,#16\nadr x8,leaf\nbr x8", "unbalanced_stack"},
+      {"inside_leaf", "adr x8,leaf+4\nbr x8", "external_target"},
+      {"revealed_bad", "adr x8,1f\nbr x8\nret\n1: .inst 0xffffffff", "unknown_encoding"},
+      {"lost_loop", "adr x8,1f\n2: br x8\n1: mov x8,x0\ncbnz x1,2b\nret", unknown_target},
+  };
+  string program = Function("leaf", "nop\nret") + Function("second", "ret");
+  for (const auto& test : cases) program += Function(test.name, test.body);
+  Link("jumps", program, big);
+  const string output = big ? "jumps-out-be" : "jumps-out-le";
+  const auto rows = Entries(tools, "jumps", output);
+  for (const auto& test : cases) Check(rows.at(test.name), test.refusal, output);
+  const auto hint = Source(output, rows.at("hint_target"));
+  const auto tail = hint.find("return function_0(s);");
+  Require(tail != string::npos && hint.find("s.prefetch(s.sp + s.x1, 8);") < tail, output + ": " + hint);
+  const auto source = Source(output, rows.at("split_same"));
+  Require(source.find("return function_0(s);") != string::npos, output + ": " + source);
+  std::cout << "Register jumps: split joins, loop invalidation, tail and target checks " << cases.size() << '\n';
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Require(argc == 2, "usage: native_call_targets_test abcd");
+  const Tools tools{fs::absolute(argv[1]).string(), {}, {}, {}};
+  for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld", tools.engine.c_str()}) {
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  }
+  cli_fixture::Workspace workspace;
+  for (bool big : {false, true}) {
+    SealedReads(tools, big);
+    RegisterJumps(tools, big);
+  }
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

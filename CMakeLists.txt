@@ -633,7 +633,7 @@ if(ABCD_BUILD_TOOLS)
     add_dependencies(abc_structure wsl_es2abc)
   endif()
   if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
-    foreach(suite tail_arguments call_transfer call_frame frontend_dispatch system_registers sve_length stateful_integer
+    foreach(suite tail_arguments call_transfer call_frame call_targets frontend_dispatch system_registers sve_length stateful_integer
                   atomic_pair_execution structure_execution stateful_call_export
                   sve_predicate_memory sve_predicate sve_predicate_reads sve_predicate_logic
                   sve_predicate_permute floating_execution integer_parameter_export)
@@ -694,7 +694,9 @@ if(ABCD_BUILD_TOOLS)
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME native_call_frame_test COMMAND native_call_frame_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    set_tests_properties(native_call_transfer_test native_call_frame_test PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME native_call_targets_test COMMAND native_call_targets_test $<TARGET_FILE:abc_structure>)
+    set_tests_properties(native_call_transfer_test native_call_frame_test native_call_targets_test
+      PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(native_call_layout_test
       tests/native/call_layout/driver.cc tests/native/call_layout/programs.cc
       tests/native/call_layout/checks.cc tests/native/call_layout/trace.cc)
