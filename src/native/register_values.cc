@@ -2632,7 +2632,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   std::uint32_t cross_reads = 0;
   bool register_only = true, connected_outputs = false;
   unsigned return_width = 0;
-  auto bind_run = [&](bool pure_result) {
+  auto bind_run = [&](bool pure_result, bool state_locals = false) {
     const bool fold_result = pure_result && !demanded;
     ir::KnownBits partial;
     if (first_local == end) {
@@ -2654,7 +2654,19 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         plan[i].publish = !plan[i].local;
         plan[i].local = true;
       }
-      BindInputs(plan[i], inputs, [&](unsigned reg) { return current[reg]; });
+      BindInputs(plan[i], inputs, [&](unsigned reg) {
+        const auto definition = current[reg];
+        // Materialize a final register only on its first actual use. Do not
+        // infer a calling convention or defer the architectural write.
+        if (state_locals && definition) {
+          auto& producer = plan[definition - 1];
+          if (!producer.local) {
+            producer.local = true;
+            producer.write_state = true;
+          }
+        }
+        return definition;
+      });
       if (previous != end && plan[previous].inline_next) {
         // Keep physical definition IDs even across elided instructions.
         const bool helper = result.extra_outputs ||
@@ -2664,7 +2676,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
             helper && ((plan[i].left == definition) != (plan[i].right == definition));
       }
       previous = i;
-      current[op.dst] = plan[i].local ? static_cast<std::uint32_t>(i + 1) : 0;
+      current[op.dst] = (plan[i].local || state_locals) ? static_cast<std::uint32_t>(i + 1) : 0;
       if (fold_result) {
         // The backward proof excludes all external inputs. Evaluate one
         // representative execution while binding the same logical operands.
@@ -2762,7 +2774,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   }
   demanded |= counts.pending;
   const unsigned result_bits = result_op ? result_op->bits : 0;
-  if (register_only && connected_outputs && return_width && !pure) {
+  const bool connected_leaf = register_only && connected_outputs && return_width && !pure;
+  if (connected_leaf) {
     // ShiftCounts is specific to the single-result chain. In a computation
     // every output can independently observe a shift count.
     std::uint32_t inputs = read;
@@ -2775,11 +2788,11 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       result.ignored_inputs = read & ~inputs;
       result.computation = {inputs, wide, convention.result, return_width};
       RecordPrecision(result.computation, needs, true);
-      if (plan.empty()) plan.resize(graph.size());
-      first_local = 0;
     }
+    if (plan.empty()) plan.resize(graph.size());
+    first_local = 0;
   }
-  bind_run(pure && result_bits);
+  bind_run(pure && result_bits, connected_leaf && !result.extra_outputs);
   // Preserve explicit pass-through evidence without inferring a return
   // value from a bare RET or from a discarded computation.
   if (pure && !result_bits && identity_result && convention.result < roles.size) {

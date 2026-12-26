@@ -1352,6 +1352,16 @@ void TestScalarComputation() {
   first.flags = false;
   first.right = 8;  // X8 is an entry read, unlike the local X9..X11.
   no_helper();
+  {
+    const auto plan = analyze();
+    const auto& b = plan.bindings;
+    CHECK(b.size() == graph.size());
+    for (unsigned i = 0; i < 3; ++i)
+      CHECK(b[i].local && b[i].write_state && !b[i].inline_next);
+    CHECK(!b[3].local && !b[3].write_state);
+    CHECK(b[2].left == 2 && b[2].right == 1);
+    CHECK(b[3].left == 1 && b[3].right == 3 && b[3].accumulator == 2);
+  }
   first.right = 7;
   result.dst = 12;  // Reading W0 does not establish a return definition.
   no_helper();
@@ -6040,6 +6050,16 @@ void TestCallIndex() {
     auto recover_leaf = [&](Bytes code) {
       return std::get<Source>(native::Recover<abi::Aapcs64>(code, target));
     };
+    // ADD W9,W0,W8; EOR X10,X9,X1; MUL X0,X9,X10; RET
+    constexpr std::uint8_t connected_state[] = {
+        9, 0, 8, 0x0b, 0x2a, 1, 1, 0xca, 0x20, 0x7d, 0x0a, 0x9b, 0xc0, 3, 0x5f, 0xd6};
+    const auto state = recover_leaf(connected_state);
+    CHECK(!state.scalar.result_bits && !state.extra_outputs);
+    CHECK(state.text.find("const u32 value1 = ") != std::string::npos);
+    CHECK(state.text.find("s.x9 = value1;") != std::string::npos);
+    CHECK(state.text.find("const u64 value2 = ") != std::string::npos);
+    CHECK(state.text.find("s.x10 = value2;") != std::string::npos);
+    CHECK(state.text.find("s.x0 = u64(value1) * value2;") != std::string::npos);
     const auto direct = recover_leaf(load);
     CHECK(direct.load_result == 0 && direct.addresses.reads == x3);
     CHECK(direct.text.find("return s.load_le<64>(address3,") != std::string::npos);
@@ -6242,11 +6262,42 @@ void TestCallIndex() {
       CHECK(leaf.text.find("index2") != std::string::npos);
       CHECK(leaf.text.find("input1") != std::string::npos);
     }
+    const auto base_value = store_leaf(0xf9000063u);  // STR X3,[X3]
+    CHECK(base_value.store_input == 3 && base_value.store_bits == 64);
+    CHECK(base_value.text.find("s.store_le<64>(address3, address3,") != std::string::npos);
+    CHECK(base_value.text.find("input3") == std::string::npos);
+    CHECK(base_value.text.find("s.x3") == std::string::npos);
+
+    auto check_index_value = [&](std::uint32_t word, unsigned bits, unsigned width) {
+      const auto leaf = store_leaf(word);
+      CHECK(leaf.store_input == 1 && leaf.store_bits == bits);
+      CHECK(leaf.indexed_accesses.size() == 1);
+      const auto& term = leaf.indexed_accesses.front().index;
+      CHECK(term.input == 1 && term.width == width);
+      CHECK(leaf.text.find("address3") != std::string::npos);
+      const auto first = leaf.text.find("index1");
+      CHECK(first != std::string::npos && leaf.text.find("index1", first + 1) != std::string::npos);
+      CHECK(leaf.text.find("input1") == std::string::npos);
+      CHECK(leaf.text.find("s.x1") == std::string::npos);
+    };
+    check_index_value(0xf8216861u, 64, 64);  // STR X1,[X3,X1]
+    check_index_value(0xf8215861u, 64, 32);  // STR X1,[X3,W1,UXTW #3]
+    check_index_value(0x38216861u, 8, 64);   // STRB W1,[X3,X1]
+
+    // STR XZR and STRB WZR, with and without an X2 index.
+    for (bool with_index : {false, true}) {
+      for (bool byte : {false, true}) {
+        const auto word = (with_index ? 0x3822687fu : 0x3900007fu) | (byte ? 0u : 0xc0000000u);
+        const auto leaf = store_leaf(word);
+        CHECK(!leaf.store_input && leaf.store_bits == (byte ? 8u : 64u));
+        CHECK(leaf.addresses.writes == x3 && leaf.addresses.indexed == (with_index ? x3 : 0));
+        CHECK(leaf.text.find("address3") != std::string::npos);
+        CHECK(leaf.text.find("input31") == std::string::npos);
+        if (with_index) CHECK(leaf.text.find("index2") != std::string::npos);
+      }
+    }
     for (auto word : {
-             0xf9000063u,  // STR X3,[X3]
              0xf8236861u,  // STR X1,[X3,X3]
-             0xf8216861u,  // STR X1,[X3,X1]
-             0xf900007fu,  // STR XZR,[X3]
              0xf83f6861u,  // STR X1,[X3,XZR]
              0xf9000068u,  // STR X8,[X3]
              0xf9000101u,  // STR X1,[X8]
@@ -6257,12 +6308,15 @@ void TestCallIndex() {
              0xc8027c61u,  // STXR W2,X1,[X3]
              0xc89ffc61u,  // STLR X1,[X3]
              0x3d800061u,  // STR Q1,[X3]
-         })
-      CHECK(!store_leaf(word).store_input);
+         }) {
+      const auto leaf = store_leaf(word);
+      CHECK(!leaf.store_input && leaf.store_bits == 0);
+    }
     // STR X1,[X3]; DMB ISH; RET
     constexpr std::uint8_t ordered_store[] = {
         0x61, 0, 0, 0xf9, 0xbf, 0x3b, 3, 0xd5, 0xc0, 3, 0x5f, 0xd6};
-    CHECK(!recover_leaf(ordered_store).store_input);
+    const auto ordered = recover_leaf(ordered_store);
+    CHECK(!ordered.store_input && ordered.store_bits == 0);
 
     // STR X0,[X3] is still an external write, even with a known base.
     constexpr std::uint8_t store[] = {0x60, 0, 0, 0xf9, 0xc0, 3, 0x5f, 0xd6};

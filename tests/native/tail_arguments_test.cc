@@ -107,6 +107,9 @@ setup:
   mov w2,#-1
 .endif
 .endif
+.ifdef state_inputs
+  mov x8,#-2
+.endif
   mov x19,#19
   mov x29,#29
   adr x30,finished
@@ -432,9 +435,34 @@ template <class T> T ror_masked(T value, T count) {
   Require(std::memcmp(bytes.data(), regs.data(), sizeof(regs)) == 0, source);
 }
 
+// X8 has no ordinary scalar argument slot. The W2 producer must still
+// zero-extend before both X-width consumers, and both writes remain visible.
+void CompareStateLocals(const char* cli, const char* compiler, const string& state) {
+  std::ofstream("guest.S") << ".equ entry_x0, 1\n.equ state_inputs, 1\n" << start
+      << Function("outer", "add w2,w0,w8\neor x1,x2,x1\nmul x0,x2,x1\nret");
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
+  const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+  Require(source.find("const u32 value1 = ") != string::npos &&
+          source.find("const u64 value2 = ") != string::npos &&
+          source.find("compute_0(") == string::npos, source);
+  std::ofstream host("host.cc");
+  host << state << '\n' << source << R"(
+int main() {
+  RegisterState s;
+  s.x0 = 1; s.x1 = 1; s.x2 = 0; s.x8 = ~1ull; s.x30 = 0x400004;
+  function_0(s);
+  if (s.x8 != ~1ull || s.sp != 128) return 1;
+)";
+  CompareHost(host, compiler, source);
+}
+
+enum class StoreValue { Input, Zero, Index };
+
 struct StoreCase {
   string instruction, type;
   unsigned bytes, index_bits, offset;
+  StoreValue value = StoreValue::Input;
 };
 
 void CompareStore(const StoreCase& test, const char* cli, const char* compiler, const string& state) {
@@ -453,11 +481,18 @@ void CompareStore(const StoreCase& test, const char* cli, const char* compiler, 
       {{"register", 3}, {"read", false}, {"write", true}, {"indexed", test.index_bits != 0}}});
   Require(entry.at("address_inputs") == inputs, entry.dump());
   const auto source = Read(fs::path("out") / entry.at("source").get<string>());
-  const string parameter = word ? ", const u32 index2" : test.index_bits ? ", const u64 index2" : "";
-  const string argument = word ? ", u32(s.x2)" : test.index_bits ? ", s.x2" : "";
-  const string signature = "void write_0(RegisterState& s, const u64 address3" + parameter +
-                           ", const " + test.type + " input1) {";
-  const string adapter = "void function_0(RegisterState& s) {\n  write_0(s, s.x3" + argument + ", ";
+  // UXTW narrows only the address calculation when the store also consumes X2.
+  const bool narrow = word && !(test.value == StoreValue::Index && test.bytes == 8);
+  string parameters = narrow ? ", const u32 index2" : test.index_bits ? ", const u64 index2" : "";
+  string arguments = narrow ? ", u32(s.x2)" : test.index_bits ? ", s.x2" : "";
+  if (test.value == StoreValue::Input) {
+    parameters += ", const " + test.type + " input1";
+    arguments += test.bytes == 8 ? ", s.x1" : ", " + test.type + "(s.x1)";
+  }
+  const string signature = "void write_0(RegisterState& s, const u64 address3" + parameters + ") {";
+  const string adapter = "void function_0(RegisterState& s) {\n  write_0(s, s.x3" + arguments + ");";
+  const string value = test.value == StoreValue::Zero ? "0ull" :
+                       test.value == StoreValue::Index ? "s.x2" : "s.x1";
   Require(source.find(signature) != string::npos && source.find(adapter) != string::npos, source);
 
   std::ofstream host("host.cc");
@@ -481,7 +516,7 @@ int main() {
   }
   auto expected = s.memory;
   for (unsigned i = 0; i < )" << test.bytes << R"(; ++i)
-    expected[)" << test.offset << R"( + i] = s.x1 >> (8 * i);
+    expected[)" << test.offset << R"( + i] = )" << value << R"( >> (8 * i);
   function_0(s);
   if (s.memory != expected || s.accesses != failed.accesses || s.last_stack ||
       !s.last_tag_check || s.sp != 96 || s.x3 != 112) return 3;
@@ -492,7 +527,8 @@ int main() {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  Require(argc == 4, "expected abcd, C++ compiler and state header");
+  const bool leaves_only = argc == 5 && string(argv[4]) == "--leaves-only";
+  Require(argc == 4 || leaves_only, "expected abcd, C++ compiler, state header and optional --leaves-only");
   for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
                            "qemu-aarch64"}) {
     if (!cli_fixture::Available(tool)) {
@@ -915,11 +951,17 @@ int main(int argc, char** argv) try {
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);
-  for (const auto& test : cases) {
-    for (bool reverse : {false, true}) {
-      cli_fixture::Workspace workspace;
-      Compare(test, reverse, cli.c_str(), argv[2], state);
+  if (!leaves_only) {
+    for (const auto& test : cases) {
+      for (bool reverse : {false, true}) {
+        cli_fixture::Workspace workspace;
+        Compare(test, reverse, cli.c_str(), argv[2], state);
+      }
     }
+  }
+  {
+    cli_fixture::Workspace workspace;
+    CompareStateLocals(cli.c_str(), argv[2], state);
   }
   const StoreCase stores[] = {
       {"str x1,[x3]", "u64", 8, 0, 112},
@@ -929,12 +971,16 @@ int main(int argc, char** argv) try {
       {"str x1,[x3,x2,lsl #3]", "u64", 8, 64, 120},
       {"str w1,[x3,w2,uxtw #2]", "u32", 4, 32, 116},
       {"strh w1,[x3,w2,sxtw #1]", "std::uint16_t", 2, 32, 110},
+      {"str xzr,[x3]", {}, 8, 0, 112, StoreValue::Zero},
+      {"str x2,[x3,w2,uxtw #3]", {}, 8, 32, 120, StoreValue::Index},
+      {"strb w2,[x3,x2]", {}, 1, 64, 113, StoreValue::Index},
   };
   for (const auto& test : stores) {
     cli_fixture::Workspace workspace;
     CompareStore(test, cli.c_str(), argv[2], state);
   }
-  std::cout << 2 * std::size(cases) << " tail layouts and " << std::size(stores)
+  if (!leaves_only) std::cout << 2 * std::size(cases) << " tail layouts and ";
+  std::cout << "1 state leaf and " << std::size(stores)
             << " store leaves matched 176 bytes of registers and stack each\n";
   return 0;
 } catch (const std::exception& error) {
