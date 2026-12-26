@@ -1487,7 +1487,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
   const auto& scalar = function.layout.scalars.BodyInterface();
   auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
   const auto& selection = function.layout.scalars.selection;
-  if (selection.phi && index == selection.join) {
+  if (selection.phi && index == selection.phi_use) {
     if (selection.left) binding.left = selection.phi;
     if (selection.right) binding.right = selection.phi;
   }
@@ -1703,9 +1703,11 @@ native::Result Render(const native::StructuredFunction& function) {
     auto expression = [&](std::size_t first, std::size_t end, unsigned indent) {
       FoldedExpression prefix;
       for (auto i = first; i < end; ++i) {
+        if (plan.scalars.Elided(i, *graph[i].operation)) continue;
         auto value = Assignment(*graph[i].operation, function, i, 0, &prefix);
         if (value.empty() || !prefix.text.empty()) return string{};
-        if (i + 1 < end && !plan.scalars.bindings[i].inline_next) {
+        if (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].initialize &&
+            !plan.scalars.bindings[i].inline_next) {
           declare(plan.scalars.bindings[i].destination, indent);
           body += value + ";\n";
         } else {
@@ -2453,8 +2455,7 @@ native::Result Render(const native::StructuredFunction& function) {
            (o.TruncatesStack() ? "u32(" + address + ")" : address) + ";\n");
       continue;
     }
-    if (o.op == Op::kNop ||
-        (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].dead))
+    if (plan.scalars.Elided(i, o))
       continue;
     if (Branch(o.op)) {
       if (point.target == i + 1) continue;

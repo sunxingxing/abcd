@@ -444,64 +444,77 @@ ScalarPlan::Selection PlanSelection(const ControlLayout& layout, std::span<const
           [&](auto i) { return graph::PredicateGraph<std::size_t>::Outcomes{graph[i].target, i + 1}; },
           stack))
     return {};
-  // Evaluate each arm at its own width before joining the unsigned values.
-  // In particular, overflow in a narrow arm must precede zero extension.
-  if (!graph[first_end - 1].operation) return {};
-  const unsigned fallthrough_bits = graph[first_end - 1].operation->bits;
-  const unsigned taken_bits = bypass ? selection.entry_bits : graph[join - 1].operation->bits;
-  const auto joined_bits = std::max(fallthrough_bits, taken_bits);
-  if (join == terminal && joined_bits != scalar.result_bits) return {};
   auto binding_at = [&](std::size_t i) {
     return plan.bindings.empty() ? ScalarBinding{} : plan.bindings[i];
   };
-  // Each use after the first operation must read the immediately preceding
-  // SSA definition, whether it is folded once or materialized as a local.
-  auto path = [&](std::size_t first, std::size_t end, bool continuation, std::uint32_t name) {
+  // Return the physical definition ID of the last live write. Validate
+  // boundaries before skipping a site, including an otherwise empty leader.
+  auto path = [&](std::size_t first, std::size_t end, bool continuation,
+                  std::uint32_t name) -> std::uint32_t {
+    std::uint32_t prior = 0;
     for (auto i = first; i < end; ++i) {
-      if (!graph[i].operation || (i != first && graph[i].leader)) return false;
+      const auto& point = layout.points[i];
+      if (!graph[i].operation || (i != first && graph[i].leader) ||
+          point.transfer != Transfer::kOriginal || (point.closes && i != join))
+        return 0;
       const auto& op = *graph[i].operation;
       const auto binding = binding_at(i);
-      const bool initial = !continuation && i == first;
+      if (binding.accumulator || binding.publish || binding.call_result_bits) return 0;
+      if (plan.Elided(i, op)) {
+        if (binding.left || binding.right || binding.destination || binding.inline_next ||
+            (op.op != Op::kNop && op.op != Op::kConstant && !ScalarBinding::PlainBinary(op, roles)))
+          return 0;
+        continue;
+      }
+      const bool initial = !continuation && !prior;
       if (op.dst != scalar.result_register || (op.bits != 32 && op.bits != 64) ||
-          (!ScalarBinding::PlainBinary(op, roles) && !(initial && op.op == Op::kConstant)) ||
-          binding.dead || binding.accumulator || binding.publish || binding.call_result_bits)
-        return false;
+          (!ScalarBinding::PlainBinary(op, roles) && !(initial && op.op == Op::kConstant)))
+        return 0;
+      if (prior) {
+        const auto producer = binding_at(prior - 1);
+        if (name != prior || !producer.initialize) return 0;
+        if (!continuation && !producer.inline_next) selection.scoped = true;
+      }
       const bool left = op.left == scalar.result_register;
       const bool right = !op.immediate && op.right == scalar.result_register;
       if ((!initial && !left && !right) || binding.left != (left ? name : 0) ||
           binding.right != (right ? name : 0))
-        return false;
-      if (continuation && i == first) {
+        return 0;
+      if (continuation && !prior) {
+        selection.phi_use = static_cast<std::uint32_t>(i);
         selection.left = left;
         selection.right = right;
       }
       name = binding.destination;
-      if (i + 1 < end) {
-        if (name != i + 1 || !binding.initialize) return false;
-        if (!continuation && !binding.inline_next) selection.scoped = true;
-      } else if (binding.inline_next || (end == terminal && name)) {
-        return false;
-      }
+      prior = static_cast<std::uint32_t>(i + 1);
     }
-    return true;
+    if (!prior) return 0;
+    const auto final = binding_at(prior - 1);
+    if (final.inline_next || final.initialize || ((join == terminal || continuation) && name))
+      return 0;
+    return prior;
   };
-  if (!path(last + 1, first_end, false, 0) || !path(split, join, false, 0)) return {};
+  const auto fallthrough = path(last + 1, first_end, false, 0);
+  const auto taken = bypass ? 0 : path(split, join, false, 0);
+  if (!fallthrough || (!bypass && !taken)) return {};
+  const unsigned fallthrough_bits = graph[fallthrough - 1].operation->bits;
+  const unsigned taken_bits = bypass ? selection.entry_bits : graph[taken - 1].operation->bits;
+  const auto joined_bits = std::max(fallthrough_bits, taken_bits);
+  if (join == terminal && joined_bits != scalar.result_bits) return {};
   if (join < terminal) {
-    const auto name = binding_at(join - 1).destination;
+    const auto name = binding_at(fallthrough - 1).destination;
     if (bypass) {
-      // Zero denotes the incoming register on both paths. Project a name
-      // only for the first use after the join, leaving SSA facts untouched.
       if (name) return {};
-      selection.phi = static_cast<std::uint32_t>(join);
+      selection.phi = fallthrough;
     } else {
-      if ((name != first_end && name != join) || name != binding_at(first_end - 1).destination ||
+      if ((name != fallthrough && name != taken) || name != binding_at(taken - 1).destination ||
           graph[name - 1].operation->bits != joined_bits)
         return {};
       selection.phi = name;
     }
     selection.phi_bits = static_cast<std::uint8_t>(joined_bits);
-    if (!path(join, terminal, true, name) || graph[terminal - 1].operation->bits != scalar.result_bits)
-      return {};
+    const auto result = path(join, terminal, true, name);
+    if (!result || graph[result - 1].operation->bits != scalar.result_bits) return {};
   }
   selection.predicate_count = static_cast<std::uint32_t>(last + 1);
   selection.fallthrough_end = static_cast<std::uint32_t>(first_end);
@@ -594,6 +607,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     auto output = std::ranges::lower_bound(outputs, first, {}, &LocalArgument::site);
     const auto& arguments = layout.scalars.call_arguments;
     auto argument = std::ranges::lower_bound(arguments, first, {}, &LocalArgument::site);
+    std::size_t previous = 0;
     for (auto i = first; i < end; ++i) {
       const auto& point = layout.points.empty() ? linear : layout.points[i];
       // A goto can bypass an initializer even when the value is dead on
@@ -609,7 +623,10 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
                               point.loop == LoopKind::kNone && point.transfer == Transfer::kOriginal &&
                               (layout.points.empty() ||
                                layout.points[i - 1].transfer == Transfer::kOriginal);
-      operands(bindings[i], contiguous ? i : 0);
+      if (!contiguous) previous = 0;
+      operands(bindings[i], previous);
+      if (chain && graph[i].operation && !layout.scalars.Elided(i, *graph[i].operation))
+        previous = i + 1;
       while (argument != arguments.end() && argument->site == i)
         reference((argument++)->definition);
       reference(bindings[i].destination, true);
@@ -618,6 +635,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
       // All short-circuit leaves are evaluated in the enclosing scope.
       while (!layout.points.empty() && layout.points[i].after != PredicateJoin::kLeaf) {
         if (++i == end || layout.points[i].label) return false;
+        previous = 0;
         operands(bindings[i]);
       }
       switch (point.transfer) {
@@ -671,9 +689,17 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
     if (i < bindings.size() && bindings[i].destination != i + 1) continue;
     if (i < bindings.size() && placement.initialize) {
       bindings[i].initialize = true;
-      if (placement.adjacent && graph[i].operation && graph[i + 1].operation)
-        bindings[i].inline_next = ScalarBinding::CanChain(
-            *graph[i].operation, *graph[i + 1].operation, roles, bindings[i + 1].inline_next);
+      if (placement.adjacent && graph[i].operation) {
+        // These intervals are disjoint: each starts at a live producer
+        // and stops at the next live operation within its layout range.
+        auto use = i + 1;
+        while (use < graph.size() && graph[use].operation &&
+               layout.scalars.Elided(use, *graph[use].operation))
+          ++use;
+        if (use < graph.size() && graph[use].operation)
+          bindings[i].inline_next = ScalarBinding::CanChain(
+              *graph[i].operation, *graph[use].operation, roles, bindings[use].inline_next);
+      }
       continue;
     }
     const auto owner = scopes[placement.scope].lifetime;

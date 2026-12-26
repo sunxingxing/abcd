@@ -3483,6 +3483,68 @@ void TestConditionalScalarResult() {
   }
 }
 
+void TestScalarSelectionGap() {
+  native::Flow flow;
+  flow.leaders = 4;
+  flow.graph.resize(7);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kZero, 64, 0, 1);
+  p[0].target = 5;
+  p[1].leader = 1;
+  p[1].operation.emplace(Op::kAdd, 64, 0, 0, 1);
+  p[2].operation.emplace(Op::kNop, 64);
+  auto& mul = p[3].operation.emplace(Op::kMultiplyAdd, 64, 0, 0, 1, arm64::kRegisters.zero);
+  p[4].operation.emplace(Op::kBranch, 64);
+  p[4].target = 6;
+  p[5].leader = 2;
+  p[5].operation.emplace(Op::kSub, 64, 0, 0, 1);
+  p[6].leader = 3;
+  p[6].operation.emplace(Op::kReturn, 64);
+
+  auto plan = [&] {
+    auto layout = native::PlanControl(p);
+    layout.scalars = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+    CHECK(layout.scalars.BodyInterface().result_bits == 64);
+    native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+    CHECK(layout.points.size() == p.size() && layout.scalars.bindings.size() == p.size());
+    return layout;
+  };
+  const auto flat = plan();
+  const auto& b = flat.scalars.bindings;
+  CHECK(b[1].destination == 2 && b[1].inline_next && !b[2].inline_next);
+  CHECK(b[3].left == 2 && !b[3].right);
+  CHECK(flat.scalars.selection.predicate_count == 1 && !flat.scalars.selection.scoped);
+
+  // Replan each corruption independently from the valid selection.
+  auto stale = flat;
+  stale.scalars.bindings[3].left = 3;  // The NOP cannot define X0.
+  native::PlanLocalDeclarations(stale, p, arm64::kRegisters);
+  CHECK(!stale.scalars.bindings[1].inline_next && !stale.scalars.selection.predicate_count);
+  for (bool label : {false, true}) {
+    auto boundary = flat;
+    boundary.points[2].label = label;
+    boundary.points[2].closes = label ? 0 : 1;
+    native::PlanLocalDeclarations(boundary, p, arm64::kRegisters);
+    CHECK(!boundary.scalars.bindings[1].inline_next);
+    CHECK(!boundary.scalars.selection.predicate_count);
+  }
+
+  // Squaring the sum needs a local even across a transparent NOP.
+  mul.right = 0;
+  const auto square = plan();
+  CHECK(square.scalars.bindings[3].left == 2 && square.scalars.bindings[3].right == 2);
+  CHECK(!square.scalars.bindings[1].inline_next && square.scalars.bindings[1].initialize);
+  CHECK(square.scalars.selection.predicate_count == 1 && square.scalars.selection.scoped);
+  mul.right = 1;
+
+  flow.leaders = 5;
+  p[2].leader = 2;
+  p[5].leader = 3;
+  p[6].leader = 4;
+  const auto split = plan();
+  CHECK(!split.scalars.bindings[1].inline_next && !split.scalars.selection.predicate_count);
+}
+
 void TestLocalDeclarations() {
   using native::Transfer;
   using Kind = native::LayoutRange::Kind;
@@ -6300,6 +6362,7 @@ int main(int argc, char** argv) {
   TestJoinedBindings();
   TestJoinedScalarInlining();
   TestConditionalScalarResult();
+  TestScalarSelectionGap();
   TestLocalDeclarations();
   TestPermutationShape();
   TestDataRanges();
