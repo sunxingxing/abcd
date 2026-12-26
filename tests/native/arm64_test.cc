@@ -3109,6 +3109,60 @@ void TestAbsorbingOperands() {
   }
 }
 
+void TestPartialRegisterProofs() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {7};
+  auto& p = flow.graph;
+  p.resize(9);
+  auto& mask = p[0].operation.emplace(Op::kAnd, 64, 2, 1);
+  mask.immediate = true;
+  mask.value = 0xff;
+  auto& force = p[1].operation.emplace(Op::kOr, 64, 3, 2);
+  force.immediate = true;
+  force.value = 0x100;
+  auto& add = p[2].operation.emplace(Op::kAdd, 64, 4, 3);
+  add.immediate = true;
+  add.value = 0x100;
+  p[3].operation.emplace(Op::kConstant, 64, 5).value = 64;
+  p[4].operation.emplace(Op::kConstant, 64, 6).value = 128;
+  auto& test = p[5].operation.emplace(Op::kAnd, 64, 7, 4);
+  test.immediate = true;
+  p[6].operation.emplace(Op::kNop, 64);
+  auto& call = p[7].operation.emplace(Op::kCall, 64, 0, 7);
+  call.register_target = true;
+  p[8].operation.emplace(Op::kReturn, 64);
+  auto target = [&] {
+    return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, true})
+        .At(7, native::RegisterFacts::Purpose::kCallTarget);
+  };
+
+  // X4 ranges from 0x200 to 0x2ff. Only the final mask fixes the target.
+  test.value = 0x300;
+  CHECK(target() == 0x200);
+  test.value = 0x380;
+  CHECK(!target());  // Bit 7 still depends on X1.
+  test.value = 0x300;
+  add.value = 0x101;
+  CHECK(!target());  // A low byte of 0xff now carries into bit 8.
+  add.value = 0x100;
+
+  // CSEL X8,X5,X6,EQ reads the flags from TST or its data-producing form.
+  test.flags = true;
+  auto& select = p[6].operation.emplace(Op::kSelect, 64, 8, 5, 6);
+  select.condition = 0;
+  call.left = 8;
+  for (unsigned dst : {arm64::kRegisters.zero, 7u}) {
+    test.dst = dst;
+    test.value = 0x100;
+    CHECK(target() == 64);
+    test.value = 0x200;
+    CHECK(target() == 128);
+    test.value = 0x80;
+    CHECK(!target());
+  }
+}
+
 void TestPointerDifference() {
   const auto decoder = arm64::SelectDecoder("arm64+mte");
   CHECK(decoder && !arm64::SelectDecoder("arm64+mte+mte"));
@@ -4592,6 +4646,7 @@ int main(int argc, char** argv) {
   TestTaggedOffset();
   TestTagMask();
   TestAbsorbingOperands();
+  TestPartialRegisterProofs();
   TestPointerDifference();
   TestScalarIdentityWrites();
   TestDiscardedResults();

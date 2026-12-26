@@ -2491,12 +2491,18 @@ def sealed_reads():
         "vector": "adr x8,.Lleaf\nfmov d0,x8\nfmov x9,d0\nblr x9",
         "unavailable": "adr x8,.Lleaf\nldr x8,[sp,x4]\nblr x8",
     }
+    # Only the low byte of X8 is unknown. Masking bit 8 yields zero in X9,
+    # while masking bit 7 leaves both local call targets possible.
+    for name, mask in (("disjoint_masks", 0x100), ("overlapping_masks", 0x80)):
+        cases[name] = (f"and x8,x1,#255\nand x9,x8,#{mask}\ntst x9,x9\n"
+                       "adr x10,.Lleaf\nadr x11,.Lother\ncsel x10,x10,x11,eq\nblr x10")
     program = cli.function("leaf", ".Lleaf: ret")
     for name, body in cases.items():
         # Read the saved link through a computed stack index, then replace
         # the same register with an indirect call target.
         program += cli.function(name, "str x30,[sp,#-16]!\nmov x8,#0\nldr x7,[sp,x8]\n"
                                 + body + "\nldr x30,[sp],#16\nret")
+    program += cli.function("other", ".Lother: nop\nret")
     link("sealed", program)
     for fixed in (True, False):
         rows = cli.export("sealed" if fixed else "sealed.o", "sealed-" + str(fixed), 3)
@@ -2505,13 +2511,19 @@ def sealed_reads():
             reason = None
             if name in ("mixed_base", "unavailable", "mixed_select", "variable_sign",
                         "sum_zero", "fallback_negative", "compare_near", "compare_conflict",
-                        "edge_parallel", "edge_clobber") or (
+                        "edge_parallel", "edge_clobber", "overlapping_masks") or (
                     not fixed and name in ("vector", "lost_base", "inverted_relative", "narrow_relative")):
                 reason = "unproven_register_target"
             if name == "as_index" and not fixed:
                 reason = "unproven_stack_index"
             row = by_name[name]
             assert row.get("refused") == reason and ("source" in row) == (reason is None), row
+        for target in ("leaf", "other"):
+            assert "source" in by_name[target], by_name[target]
+        output = cli.root / ("sealed-" + str(fixed))
+        source = (output / by_name["disjoint_masks"]["source"]).read_text()
+        assert by_name["leaf"]["id"] + "(s);" in source, source
+        assert by_name["other"]["id"] + "(s);" not in source, source
     print("Sealed register SSA: fixed and movable", len(cases))
 
 
