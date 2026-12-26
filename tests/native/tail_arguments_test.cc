@@ -1,8 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include <sys/wait.h>
-#include <unistd.h>
+#include "fixture.h"
 
 #include <array>
 #include <cerrno>
@@ -24,32 +23,9 @@ namespace {
 namespace fs = std::filesystem;
 using std::string;
 
-void Require(bool ok, const string& message) {
-  if (!ok) throw std::runtime_error(message);
-}
-
-string Read(const fs::path& path) {
-  std::ifstream input(path, std::ios::binary);
-  Require(input.good(), path.string());
-  return {std::istreambuf_iterator<char>(input), {}};
-}
-
-void Run(std::vector<string> args, const char* output = nullptr) {
-  std::vector<char*> command;
-  for (auto& arg : args) command.push_back(arg.data());
-  command.push_back(nullptr);
-  const auto child = fork();
-  Require(child >= 0, "fork failed");
-  if (!child) {
-    if (output && !std::freopen(output, "wb", stdout)) _exit(126);
-    execvp(command.front(), command.data());
-    _exit(errno == ENOENT ? 127 : 126);
-  }
-  int status;
-  while (waitpid(child, &status, 0) < 0)
-    if (errno != EINTR) throw std::runtime_error("waitpid failed");
-  Require(WIFEXITED(status) && WEXITSTATUS(status) == 0, args.front() + " failed");
-}
+using native_fixture::Read;
+using native_fixture::Require;
+using native_fixture::RunTo;
 
 constexpr auto start = R"(
 .text
@@ -123,10 +99,10 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   const auto leaf_body = multi ? "and x0,x0,#1\nadd x1,x0,#1\nret" : "and x0,x0,#1\nret";
   const auto leaf = wrapper ? Function("leaf", leaf_body) : string{};
   std::ofstream("guest.S") << start << (reverse ? leaf + worker + caller : caller + worker + leaf);
-  Run({"ccache", "aarch64-linux-gnu-gcc", "-c", "guest.S", "-o", "guest.o"});
-  Run({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", "guest", "guest.o"});
-  Run({"qemu-aarch64", "guest"}, "expected");
-  Run({cli, "d", "--json", "guest", "-o", "out", "--require-complete"}, "report");
+  RunTo({"ccache", "aarch64-linux-gnu-gcc", "-c", "guest.S", "-o", "guest.o"});
+  RunTo({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", "guest", "guest.o"});
+  RunTo({"qemu-aarch64", "guest"}, "expected");
+  RunTo({cli, "d", "--json", "guest", "-o", "out", "--require-complete"}, "report");
   const auto entries = nlohmann::json::parse(Read("out/manifest.json")).at("entries");
   const auto count = wrapper ? 3u : 2u;
   Require(entries.size() == count && nlohmann::json::parse(Read("report")).at("written") == count,
@@ -244,9 +220,9 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
 }
 )";
   host.close();
-  Run({"ccache", compiler, "-std=c++20", "-O2", "-c", "host.cc", "-o", "host.o"});
-  Run({compiler, "host.o", "-o", "host"});
-  Run({"./host"}, "actual");
+  RunTo({"ccache", compiler, "-std=c++20", "-O2", "-c", "host.cc", "-o", "host.o"});
+  RunTo({compiler, "host.o", "-o", "host"});
+  RunTo({"./host"}, "actual");
   const auto bytes = Read("actual");
   Require(bytes.size() == 176 && bytes == Read("expected"), "state mismatch\n" + source);
   const std::array<std::uint64_t, 6> regs{test.x0, test.x1, test.x2, 19, 29, 0x400004};
@@ -258,11 +234,7 @@ int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, C++ compiler and state header");
   for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld",
                            "qemu-aarch64"}) {
-    bool found = false;
-    std::istringstream paths(std::getenv("PATH") ? std::getenv("PATH") : "");
-    for (string dir; std::getline(paths, dir, ':');)
-      if (access((fs::path(dir) / tool).c_str(), X_OK) == 0) found = true;
-    if (!found) {
+    if (!native_fixture::Available(tool)) {
       std::cerr << "Missing " << tool << '\n';
       return 77;
     }
@@ -332,15 +304,11 @@ int main(int argc, char** argv) try {
        "return input0 ^ input1 ^ 1ull ^ 2ull;"},
   };
   const auto state = Read(argv[3]);
-  const auto base = fs::current_path();
+  const auto cli = fs::absolute(argv[1]);
   for (const auto& test : cases) {
     for (bool reverse : {false, true}) {
-      char dir[] = "tail-arguments-XXXXXX";
-      Require(mkdtemp(dir) != nullptr, "temporary directory");
-      fs::current_path(dir);
-      Compare(test, reverse, argv[1], argv[2], state);
-      fs::current_path(base);
-      fs::remove_all(dir);
+      native_fixture::Workspace workspace;
+      Compare(test, reverse, cli.c_str(), argv[2], state);
     }
   }
   std::cout << 2 * std::size(cases) << " tail layouts matched 176 bytes of registers and stack each\n";
