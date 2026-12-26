@@ -1791,6 +1791,102 @@ void TestFeasibleScalarReturns() {
   CHECK(!constant(nested));
 }
 
+void TestScalarEdgeFacts() {
+  using Relation = native::IntegerRelation;
+  constexpr auto zero = arm64::kRegisters.zero;
+  native::Flow flow;
+  flow.leaders = 3;
+  flow.graph.resize(5);
+  auto& p = flow.graph;
+  auto& guard = p[0].operation.emplace(Op::kCompareBranch, 64, 0, 0, zero);
+  p[0].target = 3;
+  p[1].leader = 1;
+  p[3].leader = 2;
+  for (unsigned i : {2u, 4u}) p[i].operation.emplace(Op::kReturn, 64);
+
+  // One arm observes the incoming X0. The other returns a literal.
+  enum Edge { kTaken, kFallthrough };
+  auto project = [&](Edge edge, const native::Operation& observe, std::uint64_t literal) {
+    p[edge == kTaken ? 3 : 1].operation = observe;
+    p[edge == kTaken ? 1 : 3].operation.emplace(Op::kConstant, 64, 0).value = literal;
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar)
+        .constant_result;
+  };
+  const native::Operation original{Op::kNop, 64};
+  native::Operation low{Op::kAnd, 64, 0, 0};
+  low.immediate = true;
+  for (auto relation : {Relation::kEqual, Relation::kNotEqual}) {
+    guard.relation = relation;
+    const auto equal = relation == Relation::kEqual ? kTaken : kFallthrough;
+    const auto unequal = equal == kTaken ? kFallthrough : kTaken;
+    for (unsigned bits : {8u, 16u, 32u, 64u}) {
+      guard.bits = bits;
+      guard.immediate = false;
+      guard.value = 0;
+      low.value = UINT64_MAX >> (64 - bits);
+      CHECK(project(equal, low, 0) == 0);
+      CHECK(!project(unequal, low, 0));
+      const auto full = project(equal, original, 0);
+      CHECK(bits == 64 ? full == 0 : !full);
+      if (bits < 64) {
+        low.value |= std::uint64_t{1} << bits;
+        CHECK(!project(equal, low, 0));  // One untested bit is enough.
+      }
+      if (bits < 32) continue;  // Narrow comparisons have register operands only.
+      guard.immediate = true;
+      guard.value = 37;
+      low.value = UINT32_MAX;
+      CHECK(project(equal, low, 37) == 37);
+      CHECK(!project(equal, low, 36));
+      const auto unmasked = project(equal, original, 37);
+      CHECK(bits == 64 ? unmasked == 37 : !unmasked);
+    }
+  }
+  guard.relation = Relation::kEqual;
+  guard.left = 1;  // X1 == 37 does not constrain X0.
+  CHECK(!project(kTaken, original, 37));
+  guard.left = 0;
+  guard.immediate = false;
+  guard.right = 1;
+  CHECK(!project(kTaken, original, 0));  // X0 == X1, with X1 unknown.
+
+  // Logical shift right by four observes exactly bits 4..63.
+  native::Operation shift{Op::kUnsignedField, 64, 0, 0};
+  shift.field = {4, 0, 60};
+  guard.right = zero;
+  guard.immediate = true;
+  guard.unsigned_integer = true;
+  guard.relation = Relation::kLess;
+  guard.value = 16;
+  CHECK(project(kTaken, shift, 0) == 0);
+  CHECK(!project(kFallthrough, shift, 0));
+  guard.value = 17;  // 16 >> 4 is one.
+  CHECK(!project(kTaken, shift, 0));
+  guard.relation = Relation::kGreater;
+  guard.value = 15;
+  CHECK(project(kFallthrough, shift, 0) == 0);
+  guard.unsigned_integer = false;
+  CHECK(!project(kFallthrough, shift, 0));  // Signed X0 <= 15 includes negatives.
+
+  native::Operation sign{Op::kUnsignedField, 64, 0, 0};
+  sign.field = {63, 0, 1};
+  guard.relation = Relation::kLess;
+  guard.value = 0;
+  CHECK(project(kTaken, sign, 1) == 1);
+  CHECK(project(kFallthrough, sign, 0) == 0);
+  guard.immediate = false;
+  guard.relation = Relation::kGreaterEqual;
+  CHECK(project(kTaken, sign, 0) == 0);
+  CHECK(project(kFallthrough, sign, 1) == 1);
+  guard.left = zero;
+  guard.right = 0;
+  guard.relation = Relation::kGreater;  // 0 > X0 reverses the operand order.
+  CHECK(project(kTaken, sign, 1) == 1);
+  CHECK(project(kFallthrough, sign, 0) == 0);
+  sign.field = {62, 0, 2};
+  CHECK(!project(kTaken, sign, 3));  // Both 10 and 11 are negative prefixes.
+}
+
 void TestScalarJoinMasks() {
   native::Flow flow;
   flow.leaders = 4;
@@ -4261,6 +4357,7 @@ int main(int argc, char** argv) {
   TestLiveScalarRequirements();
   TestCommonScalarReturn();
   TestFeasibleScalarReturns();
+  TestScalarEdgeFacts();
   TestScalarJoinMasks();
   TestScalarTailContract();
   TestJoinedBindings();

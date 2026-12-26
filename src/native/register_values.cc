@@ -328,31 +328,37 @@ ScalarTransfer PredicateInputs(const Operation& op) {
   }
 }
 
-// Keep syntactic uses for register binding. Only the scalar interface can
-// discard bits that have no influence on the decision or any successor.
-std::uint64_t PredicateBits(const Operation& op, const RegisterRoles& roles) {
-  const auto mask = UINT64_MAX >> (64 - op.bits);
-  if ((op.op == Op::kBitClear || op.op == Op::kBitSet) && op.value < 64)
-    return std::uint64_t{1} << op.value;
-  if (op.op != Op::kCompareBranch) return mask;
-  if (!op.immediate && op.left == op.right) return 0;
-  if (op.relation == IntegerRelation::kEqual ||
-      op.relation == IntegerRelation::kNotEqual)
-    return mask;
+// Describe the tested register separately from the operand used as a
+// bound. A comparison of two distinct live registers has no fixed bound.
+struct PredicateConstraint {
+  unsigned variable;
+  ir::IntegerConstraint edge;
+};
 
-  const auto sign = std::uint64_t{1} << (op.bits - 1);
-  if (!op.immediate && op.right != roles.zero) {
-    if (op.left == roles.zero && op.relation == IntegerRelation::kGreater)
-      return op.unsigned_integer ? 0 : sign;
-    return mask;
+PredicateConstraint ScalarPredicate(const Operation& op, const RegisterRoles& roles,
+                                    bool taken) {
+  const auto mask = UINT64_MAX >> (64 - op.bits);
+  if (op.op == Op::kBitClear || op.op == Op::kBitSet) {
+    if (op.value >= op.bits) return {roles.zero, {true, 0, 0, mask}};
+    const auto bit = std::uint64_t{1} << op.value;
+    const bool set = (op.op == Op::kBitSet) == taken;
+    return {op.left, {true, bit, set ? bit : 0, bit}};
   }
-  // x > k switches at k+1, while x < k and x >= k switch at k.
-  // Low bits below an aligned boundary cannot change the decision.
-  const auto bound = op.immediate ? op.value : 0;
-  if (bound >= sign) return mask;
-  const auto boundary = bound + (op.relation == IntegerRelation::kGreater);
-  if (!boundary) return op.unsigned_integer ? 0 : sign;
-  return mask & (UINT64_MAX << std::countr_zero(boundary));
+  if (op.op == Op::kZero || op.op == Op::kNonzero) {
+    const bool zero = (op.op == Op::kZero) == taken;
+    return {op.left, {true, zero ? mask : 0, 0, mask}};
+  }
+  if (!op.immediate && op.left == op.right) {
+    const bool equal = op.relation == IntegerRelation::kEqual ||
+                       op.relation == IntegerRelation::kGreaterEqual;
+    return {roles.zero, {equal == taken, 0, 0, 0}};
+  }
+  const bool left = op.immediate || op.right == roles.zero;
+  if (!left && op.left != roles.zero)
+    return {roles.zero, {true, 0, 0, mask}};
+  return {left ? op.left : op.right,
+          ir::IntegerConstraint::Compare(op.bits, op.unsigned_integer, op.relation,
+                                         op.immediate ? op.value : 0, left, taken)};
 }
 
 // A proof about the current scalar projection, never a CFG rewrite. A
@@ -370,11 +376,14 @@ std::optional<bool> ScalarDecision(const Operation& op, const RegisterRoles& rol
   auto left = read(op.left);
   if (op.op == Op::kCompareBranch) {
     auto right = op.immediate ? std::optional{op.value & mask} : read(op.right);
-    // If no operand bits are demanded, any representative pair suffices.
-    if ((!left || !right) && PredicateBits(op, roles)) return {};
+    if (!left || !right) {
+      const auto edge = ScalarPredicate(op, roles, true).edge;
+      if (edge.demand) return {};
+      return edge.feasible;
+    }
     const auto sign = op.unsigned_integer ? 0 : std::uint64_t{1} << (op.bits - 1);
-    const auto a = left.value_or(0) ^ sign;
-    const auto b = right.value_or(0) ^ sign;
+    const auto a = *left ^ sign;
+    const auto b = *right ^ sign;
     switch (op.relation) {
       case IntegerRelation::kEqual: return a == b;
       case IntegerRelation::kNotEqual: return a != b;
@@ -1899,7 +1908,7 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
         if (after.returned) widths.output = std::max(widths.output, unsigned(op.bits));
         before = {};
       }
-      const auto predicate = branch ? PredicateBits(op, roles) : 0;
+      const auto predicate = branch ? ScalarPredicate(op, roles, true).edge.demand : 0;
       bool external = false;
       for (unsigned j = 0; j < inputs.count; ++j) {
         const auto reg = inputs.inputs[j];
@@ -1991,15 +2000,15 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
     auto contribute = [&](Id id, bool taken) {
       auto& successor = states[id];
       if (reachable && (!decision || *decision == taken)) {
-        // Only the successor's demanded bits constrain its representative.
-        // A zero test of W0 cannot establish that the upper half of X0 is zero.
         const auto mask = entry_masks[id];
         Fact projected{value.bits & mask, mask ? value.kind : Kind::kExact};
-        if (terminator.left == result &&
-            (terminator.op == Op::kZero || terminator.op == Op::kNonzero) &&
-            (terminator.op == Op::kZero) == taken &&
-            !(mask & ~PredicateBits(terminator, roles)))
-          projected = {0, Kind::kExact};
+        // Only the successor's demanded bits constrain its representative.
+        // A narrow comparison supplies no evidence about the upper bits.
+        if (projected.kind != Kind::kExact && ir::HasTaken(path) && ir::HasNext(path)) {
+          const auto [variable, edge] = ScalarPredicate(terminator, roles, taken);
+          if (variable == result && edge.feasible && !(mask & ~edge.known))
+            projected = {edge.value & mask, Kind::kExact};
+        }
         Fact incoming{successor.bits, successor.incoming};
         incoming.Merge(projected, false, false, {});
         successor.bits = incoming.bits;

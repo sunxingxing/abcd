@@ -210,6 +210,42 @@ def compare_operand_branches(*, local=False):
         compare_branch_order(cases, inputs, relations, local, big, backward=False)
         if local:
             compare_branch_order(cases, inputs, relations, local, big, backward=True)
+            compare_constrained_returns(inputs, big)
+
+
+def compare_constrained_returns(inputs, big):
+    # On the taken edge the remaining operation observes only fixed bits.
+    # Its result must agree with the constant on the other edge.
+    cases = []
+    for width, prefix in ((8, "cbb"), (16, "cbh"), (32, "cb"), (64, "cb")):
+        reg = "x" if width == 64 else "w"
+        for op, answer in (("lt", 1), ("ge", 0), ("gt", 0)):
+            cases.append((f"{prefix}{op} {reg}0,{reg}zr,1f\nmov x0,#{answer}\nret\n"
+                          f"1: ubfx x0,x0,#{width-1},#1\nret", answer))
+        if width < 32:
+            continue
+        for bit in range(1, 6):
+            cases.append((f"cblo {reg}0,#{1<<bit},1f\nmov {reg}0,#0\nret\n"
+                          f"1: lsr {reg}0,{reg}0,#{bit}\nret", 0))
+        for op in ("eq", "ne"):
+            taken, fall = f"and {reg}0,{reg}0,#1", f"mov {reg}0,#1"
+            if op == "ne":
+                taken, fall = fall, taken
+            cases.append((f"cb{op} {reg}0,#37,1f\n{fall}\nret\n1: {taken}\nret", 1))
+    stem = "constrained-be" if big else "constrained-le"
+    code = "".join(function(f"direct{i}", body) for i, (body, _) in enumerate(cases))
+    assemble(stem, code, "armv9.6-a", big=big)
+    rows = export(stem+".o", stem, profile="arm64+cmpbr")
+    for row, (body, result) in zip(rows, cases, strict=True):
+        source = (root/stem/row["source"]).read_text()
+        assert not row["scalar_projection"]["inputs"], (body, row)
+        assert f"return {result}u" in source and "if (" not in source, (body, source)
+    if supports_compare_branch(big):
+        values = sorted(set(inputs) | {36, 37, 38})
+        assemble_branch_driver(cases, values, big)
+        guest = run_branch_guest(stem+".o", big, "max")
+        assert guest == b"".join(bytes([result])*len(values)**2 for _, result in cases)
+        print(stem, len(cases), "forms,", len(guest)*16, "direct guest executions")
 
 
 def assemble_branch_reference(cases, local, big):
@@ -1494,6 +1530,32 @@ def compare_integer_execution():
     }
     widths.update(runtime_edges)
     forms.extend(runtime_edges)
+
+    # The entry value is unknown. Only the edge reaching AND fixes its
+    # masked bit. Exercise both branch polarities and both successors.
+    constrained_bits = {
+        "tbz w0,#0,1f\nand w0,w0,#1\nret\n1: mov w0,#1": "1u",
+        "tbnz w0,#31,1f\nand w0,w0,#0x80000000\nret\n1: mov w0,#0": "0u",
+        "tbz x0,#32,1f\nmov x0,#0\nret\n1: and x0,x0,#0x100000000": "0ull",
+        "tbnz x0,#63,1f\nmov x0,#0x8000000000000000\nret\n"
+        "1: and x0,x0,#0x8000000000000000": "9223372036854775808ull",
+        "tbnz w0,#7,1f\nmov x0,#128\nret\n1: and x0,x0,#128": "128ull",
+    }
+    forms.extend(constrained_bits)
+    folded_edges.update(constrained_bits)
+    constants.update(constrained_bits)
+    for body,value in constrained_bits.items():
+        widths[body] = ([],64 if value.endswith("ull") else 32)
+
+    # A fact about W0 bit 0 says nothing about another bit, W1's bit 0,
+    # or the high half of X0. Testing W0 does not zero-extend it.
+    unconstrained_bits = {
+        "tbnz w0,#0,1f\nand w0,w0,#0x80000000\nret\n1: mov w0,#0": ([(0,32)],32),
+        "tbz w0,#0,1f\nand w0,w1,#1\nret\n1: mov w0,#1": ([(0,32),(1,32)],32),
+        "tbnz w0,#0,1f\nand x0,x0,#0x8000000000000000\nret\n1: mov x0,#0": ([(0,64)],64),
+    }
+    forms.extend(unconstrained_bits)
+    widths.update(unconstrained_bits)
     # Hold both low halves fixed while independently changing each high
     # half, including a carry across bit 31 and a masked shift distance.
     data.extend((a | 0xffffffff, b | 33)

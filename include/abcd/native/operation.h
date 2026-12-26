@@ -12,6 +12,7 @@
 #include "abcd/artifact/frontend.h"
 #include "abcd/ir/control_flow.h"
 #include "abcd/ir/effects.h"
+#include "abcd/ir/integer_constraint.h"
 #include "abcd/native/predicate_logic.h"
 #include "abcd/native/predicate_memory.h"
 #include "abcd/native/vector_layout.h"
@@ -320,13 +321,7 @@ enum class RegisterView : std::uint8_t {
   kVectorFull,
   kScalablePredicate
 };
-enum class IntegerRelation : std::uint8_t {
-  kEqual,
-  kNotEqual,
-  kGreater,
-  kGreaterEqual,
-  kLess
-};
+using ir::IntegerRelation;
 enum class Shift { kLeft, kRight, kArithmetic, kRotate };
 // Width is nonzero for field operations. Both ranges fit the operand width.
 struct BitField {
