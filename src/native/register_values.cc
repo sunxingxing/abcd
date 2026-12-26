@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <memory_resource>
 #include <type_traits>
@@ -263,6 +265,7 @@ struct Definition {
   bool address_delta : 1 = false;
   bool upper : 1 = false;
   bool taken : 1 = false;
+  bool reload : 1 = false;
   std::uint8_t input_count =
       0;  // Explicit operands only, excluding prior NZCV.
   const Operation* transform = nullptr;
@@ -725,8 +728,8 @@ class RegisterValues {
       result.reads.reserve(reads_.size());
     for (const auto& read : reads_) {
       const auto fact = values_[read.value].fact;
-      if (read.purpose == Purpose::kForwardedAddress) {
-        if (fact.kind == Kind::kFrame) {
+      if (read.purpose == Purpose::kForwardedAddress || read.purpose == Purpose::kStoredInput) {
+        if (fact.kind == Kind::kFrame && read.purpose == Purpose::kForwardedAddress) {
           result.reads.push_back({read.instruction, fact.bits, Purpose::kFrameArgument, read.argument});
           continue;
         }
@@ -799,7 +802,10 @@ class RegisterValues {
         term = {value.origin, static_cast<std::uint8_t>(width), width < 64 && sign, 1};
       }
     } else if (width < 64) {
-      return {};
+      // Re-extending a spilled low word is exact only for a single
+      // unscaled term, with no arithmetic between the extensions.
+      if (value.bits || term.width != width || term.coefficient != 1) return {};
+      term.sign = sign;
     }
     term.coefficient *= scale;
     return term.coefficient ? term : artifact::AddressIndex{};
@@ -908,9 +914,13 @@ class RegisterValues {
     if (flow_.unwind_frame) tracked_.Add(roles_.frame);
     if (tracked_.Empty() && !flow_.track_bases && !flow_.track_inputs) return true;
     std::array<RegisterSet, detail::location_count> dependencies{};
+    RegisterSet stores, loads;
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
+      if ((flow_.track_inputs || flow_.address_arguments) && SpillOperand(op)) {
+        (op.op == Op::kStore ? stores : loads).Add(op.dst);
+      }
       if (flow_.track_inputs && ReadsBase(op)) {
         tracked_.Add(op.left);
         if (op.memory.mode == AddressMode::kRegisterOffset &&
@@ -993,6 +1003,9 @@ class RegisterValues {
         dependencies[op.dst].Include(sources);
       if (op.flags) dependencies[flags].Include(sources);
     }
+    // Only address slices that reach a direct reload need store operands.
+    // The exact reaching SSA version is selected during lifting.
+    while (!loads.Empty()) dependencies[loads.Pop()].Include(stores);
     auto pending = tracked_;
     while (!pending.Empty()) {
       const auto sources = dependencies[pending.Pop()];
@@ -1009,7 +1022,7 @@ class RegisterValues {
       throw std::length_error("register value overflow");
     const auto id = static_cast<Id>(values_.size());
     values_.push_back({fact, static_cast<Id>(uses_.size()), flag_set, vector,
-                       false, false, false, 0, transform});
+                       false, false, false, false, 0, transform});
     return id;
   }
 
@@ -1046,7 +1059,60 @@ class RegisterValues {
            op.left != roles_.zero;
   }
 
+  bool SpillOperand(const Operation& op) const {
+    const auto& access = op.memory;
+    return (op.op == Op::kStore || op.op == Op::kLoad) && access.DirectStack() &&
+           access.mode == AddressMode::kOffset && !access.Indexed() &&
+           !access.exclusive && !access.pair && !access.unprivileged_request &&
+           !access.discard_result && access.order == MemoryOrder::kPlain &&
+           (access.bits == 64 || access.bits == 32) && op.GeneralData() &&
+           op.dst < roles_.size && op.dst != roles_.zero;
+  }
+
+  // One SP epoch in one basic block. A reload has a normal-edge value
+  // dependency on the store operand, never permission to elide either
+  // memory effect. The interval map contains disjoint byte ranges only.
+  bool LiftSpill(Id block, std::size_t site, const Operation& op) {
+    if (op.op == Op::kCall || op.UnknownStorageEffect() || op.AdjustsStack() ||
+        (op.memory.stack && op.memory.Writeback())) {
+      spills_.clear();
+      return false;
+    }
+    if (!SpillOperand(op)) {
+      if (op.WritesMemory()) spills_.clear();
+      return false;
+    }
+    const auto range = ir::MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence());
+    if (!range) {
+      spills_.clear();
+      return false;
+    }
+    if (op.op == Op::kStore) {
+      auto it = spills_.lower_bound(range->begin);
+      if (it != spills_.begin() && std::prev(it)->second.end > range->begin) --it;
+      while (it != spills_.end() && it->first < range->end) it = spills_.erase(it);
+      if (tracked_.Has(op.dst)) {
+        const auto input = ReadValue(block, op.dst);
+        spills_.emplace_hint(it, range->begin, Spill{range->end, input});
+        if (flow_.track_inputs && input != unknown)
+          reads_.push_back({site, input, Purpose::kStoredInput});
+      }
+      return false;
+    }
+    if (!tracked_.Has(op.dst)) return false;
+    const auto it = spills_.find(range->begin);
+    if (it == spills_.end() || it->second.end != range->end) return false;
+    const auto value = Define({}, &op);
+    values_[value].reload = true;
+    values_[value].input_count = 1;
+    uses_.push_back({it->second.value, value});
+    Slot(block, op.dst) = value;
+    return true;
+  }
+
   void LiftOperation(Id block, std::size_t i, const Operation& op) {
+    if ((flow_.track_inputs || flow_.address_arguments) && flow_.graph[i].leader)
+      spills_.clear();
     if (op.op == Op::kConditional && tracked_.Has(flags) &&
         op.condition < detail::conditions.size()) {
       if (branch_tests_.empty()) branch_tests_.resize(flow_.leaders);
@@ -1087,7 +1153,7 @@ class RegisterValues {
         Slot(block, op.dst) =
             Define({pc + static_cast<std::uint64_t>(op.displacement),
                     Kind::kRelative});
-      } else {
+      } else if (!(flow_.track_inputs || flow_.address_arguments) || !LiftSpill(block, i, op)) {
         Write(block, op);
       }
     }
@@ -1344,6 +1410,15 @@ class RegisterValues {
   Fact Evaluate(const Definition& node, std::span<const std::uint64_t> masks,
                 std::uint64_t& output_mask) {
     const auto& op = *node.transform;
+    if (node.reload) {
+      const auto source = values_[uses_[node.first_use].definition].fact;
+      if (source.kind == Kind::kPending) return {};
+      // Do not turn a spill into an absolute call target, a frame proof
+      // or a full pointer reconstructed from a partial register.
+      if (!source.InputExpression()) return {0, Kind::kUnknown};
+      if (op.memory.bits == 64) return source;
+      return ScaleIndex(source, 32, op.memory.sign && op.bits == 64, 1);
+    }
     if (op.op == Op::kConditional) {
       // Only flag Phi inputs receive these transfers. An empty intersection
       // contributes nothing until a later predecessor widens the source.
@@ -1770,6 +1845,11 @@ class RegisterValues {
   std::pmr::vector<Use> uses_{&memory_};
   std::pmr::vector<Read> reads_{&memory_};
   std::pmr::vector<artifact::AddressIndex> terms_{&memory_};
+  struct Spill {
+    std::int64_t end;
+    Id value;
+  };
+  std::pmr::map<std::int64_t, Spill> spills_{&memory_};
 };
 
 // Only use after validating the summary against the target convention.
@@ -3437,7 +3517,9 @@ std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
                                       });
   for (auto it = found; it != reads.end() && it->instruction == instruction;
        ++it)
-    if (it->purpose == purpose && (purpose != Purpose::kFrameArgument || it->argument == argument))
+    if (it->purpose == purpose &&
+        ((purpose != Purpose::kFrameArgument && purpose != Purpose::kForwardedAddress) ||
+         it->argument == argument))
       return it->value;
   return {};
 }

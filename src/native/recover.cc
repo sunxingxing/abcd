@@ -278,6 +278,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
         ((o.op == Op::kOr && !o.immediate && !o.distance) ||
          o.op == Op::kAdd || o.op == Op::kSub || detail::Selects(o.op) ||
          o.op == Op::kMultiplyAdd || o.op == Op::kMultiplySub ||
+         (o.op == Op::kLoad && o.memory.DirectStack() && o.memory.bits == 64) ||
          o.CopiesAddressWord()))
       flow.address_definitions |= std::uint32_t{1} << o.dst;
     if (o.memory.mode == AddressMode::kRegisterOffset && o.ReadsAddressBase() &&

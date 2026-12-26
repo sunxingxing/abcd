@@ -261,6 +261,8 @@ struct ScalarCall {
 struct FrameAccess {
   std::size_t site;
   ir::MemoryRange range;
+  // The exact entry value stored at this site, never a slot-wide alias.
+  std::optional<std::uint8_t> stored_input{};
 };
 struct FramePlan {
   std::vector<artifact::FrameSlot> slots;

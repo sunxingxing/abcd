@@ -3245,6 +3245,67 @@ void TestFrameSlots() {
   CHECK(mismatched.slots.empty() && mismatched.accesses.empty());
 }
 
+void TestSpilledAddressInputs() {
+  native::Flow flow;
+  flow.address_bases = flow.address_definitions = 1u << 8;
+  auto& points = flow.graph;
+  points.resize(5);
+  auto access = [&](unsigned i, Op kind, unsigned bits, unsigned reg, int offset) {
+    auto& op = points[i].operation.emplace(kind, bits, reg);
+    op.memory.bits = bits;
+    op.memory.stack = true;
+    op.displacement = offset;
+  };
+  access(0, Op::kStore, 64, 2, 8);
+  access(2, Op::kLoad, 64, 8, 8);
+  points[3].operation.emplace(Op::kLoad, 32, 0, 8).memory.bits = 32;
+  points[4].operation.emplace(Op::kReturn, 64);
+  auto origin = [&]() -> int {
+    auto facts = native::ProveRegisterReads(flow, arm64::kRegisters);
+    for (const auto& use : facts.address_uses)
+      if (use.site == 3) return use.input;
+    return -1;
+  };
+  points[1].operation.emplace(Op::kConstant, 64, 2);
+  CHECK(origin() == 2);  // The stored version predates the overwrite.
+  access(1, Op::kStore, 64, 3, 8);
+  CHECK(origin() == 3);
+  for (int offset : {0, 4, 8, 12, 16}) {
+    access(1, Op::kStore, 32, 3, offset);
+    CHECK(origin() == (offset == 8 || offset == 12 ? -1 : 2));
+  }
+  access(1, Op::kStore, 64, 3, 4);
+  CHECK(origin() == -1);
+  access(1, Op::kStore, 64, 3, 16);
+  points[1].operation->memory.stack = false;
+  CHECK(origin() == -1);  // A different physical base may still alias.
+  for (auto op : {Op::kCall, Op::kAdjustStack, Op::kSupervisorCall}) {
+    points[1].operation.emplace(op, 64);
+    CHECK(origin() == -1);
+  }
+  points[1].operation.emplace(Op::kNop, 64);
+  points[2].leader = 1;
+  flow.leaders = 2;
+  CHECK(origin() == -1);
+  points[2].leader = 0;
+  flow.leaders = 1;
+  access(0, Op::kStore, 32, 2, 8);
+  CHECK(origin() == -1);  // Partial store cannot prove a full pointer.
+  access(2, Op::kLoad, 32, 8, 8);
+  CHECK(origin() == -1);  // A low word alone can only prove a subscript.
+  access(0, Op::kStore, 64, 2, 8);
+  access(2, Op::kLoad, 64, 8, 8);
+  points[2].operation->memory.exclusive = true;
+  CHECK(origin() == -1);
+  points[2].operation->memory.exclusive = false;
+  points[3].operation.emplace(Op::kCall, 64);
+  const auto forwarded = native::ProveRegisterReads(flow, arm64::kRegisters, {}, 1u << 8 | 1u << 1);
+  CHECK(forwarded.At(3, native::RegisterFacts::Purpose::kForwardedAddress, 1) == 1);
+  CHECK(forwarded.At(3, native::RegisterFacts::Purpose::kForwardedAddress, 8) == 2);
+  CHECK(!forwarded.At(3, native::RegisterFacts::Purpose::kForwardedAddress, 0));
+  CHECK(forwarded.At(0, native::RegisterFacts::Purpose::kStoredInput) == 2);
+}
+
 void TestScalarLoadBindings() {
   std::array<native::Point, 4> p{};
   auto& load = p[0].operation.emplace(Op::kLoad, 64, 2, 3);
@@ -9613,6 +9674,7 @@ int main(int argc, char** argv) {
   TestJoinedScalarComputation();
   TestScalarTailContract();
   TestFrameSlots();
+  TestSpilledAddressInputs();
   TestScalarLoadBindings();
   TestScalarStoreBindings();
   TestScalarMemoryAddresses();

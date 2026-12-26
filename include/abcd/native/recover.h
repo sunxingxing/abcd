@@ -42,7 +42,7 @@ struct FlowStorage {
 struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
-    kFrameArgument
+    kFrameArgument, kStoredInput
   };
   struct Read {
     std::size_t instruction;
@@ -362,7 +362,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         if (observed[i]) return failure;
         observed[i] = true;
       }
-      frame_accesses.push_back({i, range});
+      FrameAccess access{i, range};
+      if (derived && op.op == Op::kStore) {
+        if (const auto origin = reads.At(i, Purpose::kStoredInput))
+          access.stored_input = static_cast<std::uint8_t>(*origin);
+      }
+      frame_accesses.push_back(access);
     }
     return failure;
   };

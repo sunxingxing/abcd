@@ -1430,7 +1430,12 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     }
   } else if (!load) {
     const bool parameter = plan.store_operand && !plan.scalars.computed_store;
-    if (!parameter && binding && binding->left)
+    const auto saved = slot ? slot->stored_input : std::nullopt;
+    if (!parameter && saved && *saved < 32 &&
+        ((plan.addresses.Registers() | plan.index_inputs) & (1u << *saved))) {
+      auto value = (plan.addresses.Registers() & (1u << *saved)) ? InputAddress(*saved) : InputIndex(*saved);
+      call += ", " + (op.bits == 32 ? "u32(" + value + ")" : value);
+    } else if (!parameter && binding && binding->left)
       call += ", " + LocalRead(function, binding->left, op.bits);
     else if (!parameter || op.dst == kRegisters.zero)
       call += ", " + ReadBits(op.data_view, op.dst, op.bits);
