@@ -2575,6 +2575,11 @@ bool ScalarBinding::PlainBinary(const Operation& op, const RegisterRoles& roles)
     case Op::kAnd:
     case Op::kOr:
     case Op::kXor: return true;
+    case Op::kLsl:
+    case Op::kLsr:
+    case Op::kAsr:
+    case Op::kRor:
+      return !op.immediate && (op.bits == 32 || op.bits == 64) && op.GeneralData();
     case Op::kMultiplyAdd: return op.extra == roles.zero;
     default: return false;
   }
@@ -2589,6 +2594,8 @@ bool ScalarBinding::CanChain(const Operation& op, const Operation& next,
   const bool right = !next.immediate && next.right == op.dst;
   if (left == right) return false;
   if (!continues) return true;
+  // These lower to nested helper calls, not an appendable infix chain.
+  if (next.op == Op::kAsr || next.op == Op::kRor) return false;
   return (left || CanCommuteBinary(next.op)) && !NeedsGrouping(op.op, next.op, false);
 }
 
