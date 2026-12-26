@@ -274,10 +274,9 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
             outer.dump());
     const auto body = Read(fs::path("out") / target.at("source").get<string>());
     const bool bare_tail = test.caller == "b worker";
-    // A returning reader can project an untouched base or its caller's
-    // original address slot. Using volatile X1 after BL precludes that
-    // interface, and a prepared tail still uses the state adapter.
-    const bool stateful = ordinary && !observable_read;
+    // Bare forwarding preserves the reader interface. Prepared tails expose
+    // the wrapper's inputs. A volatile X1 observation after BL remains opaque.
+    const bool stateful = !bare_tail && !observable_read;
     Require(outer.contains("stateful_interface") == stateful, outer.dump());
     Require((source.find("address3") != string::npos) == (bare_tail || (stateful && !copied)),
             source);
@@ -301,7 +300,7 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
       const string reg = copied ? "s.x3" : "s.x1";
       const string rhs = !test.expected_phi.empty() ? test.expected_phi :
                          copied ? (stateful ? "address2" : "s.x2") :
-                         test.kind == Kind::SignedIndex ? "input1 + 2ull" : "s.x1 - 1ull";
+                         test.kind == Kind::SignedIndex ? "input1 + 2ull" : "input1 - 1ull";
       const string definition = "const u64 " + local + " = " + rhs + ";";
       const string publish = reg + " = " + local + ";";
       const string args = copied ? local : (stateful ? "address3, " : "s.x3, ") +
@@ -314,6 +313,10 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
       Require(source.find_first_not_of(" \t\n", source.find(definition) + definition.size()) ==
                   source.find(publish), source);
       before(publish, invoke);
+      if (!ordinary) {
+        Require(source.find("s.x30 = ") == string::npos, source);
+        before(invoke, test.load_bits == 32 ? "return u32(s.x0);" : "return s.x0;");
+      }
     } else if (bare_tail) {
       const string reader = "read_" + std::to_string(reverse ? count - 1 : 0);
       once(type + reader + "(RegisterState& s, const u64 address3" + parameter + ") {");
@@ -2037,7 +2040,7 @@ int main(int argc, char** argv) try {
   const string mixed_square = "sub w2,w0,#4\nb 2f\n1: sub x2,x0,x1\n2: mul x0,x2,x2";
   const string direct_call = "str x30,[sp,#-16]!\nbl worker\nldr x30,[sp],#16\nret";
   const string select_index = "cbz x0,1f\nmov w1,#1\nb 2f\n1: sub x1,x1,#1\n2: b worker";
-  const string index_phi = "(s.x0 == 0) ? s.x1 - 1ull : 1u";
+  const string index_phi = "(input0 == 0) ? input1 - 1ull : 1u";
   const Case reads[] = {
       // X3 points into the harness frame, above the caller's saved link.
       {Kind::Address, direct_call, "ldr x0,[x3]", ~1ull, 1},
@@ -2065,6 +2068,8 @@ int main(int argc, char** argv) try {
       {Kind::CopiedAddress, "str x30,[sp,#-16]!\nmov x3,x2\nbl worker\nldr x30,[sp],#16\nret",
        "ldr x0,[x3]", ~1ull, 1, 112},
       {Kind::CopiedAddress, "mov x3,x2\nb worker", "ldr x0,[x3]", ~1ull, 1, 112},
+      {.kind = Kind::CopiedAddress, .caller = "mov x3,x2\nb worker", .worker = "ldr w0,[x3]",
+       .x0 = 0xfffffffeu, .x1 = 1, .x2 = 112, .load_bits = 32},
       {.kind = Kind::Address, .caller = direct_call, .worker = "ldr w0,[x3]",
        .x0 = 0xfffffffeu, .x1 = 1, .load_bits = 32},
       {.kind = Kind::SignedAddress, .caller = "b worker", .worker = "ldrsb w0,[x3]",

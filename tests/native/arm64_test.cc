@@ -8576,29 +8576,35 @@ void TestCallIndex() {
       }
     }
 
-    // The leaf reads [X3], but the wrapper only forwards the address.
-    // Attribute it to the original ABI slot without creating a local alias.
-    auto check_copy = [&](Bytes code, unsigned reads) {
+    // X3 is prepared by the wrapper. Its effective base can still name an
+    // input even when an offset prevents forwarding the exact entry address.
+    auto check_copy = [&](Bytes code, unsigned reads, unsigned bases) {
       const Function pair[] = {
           {VirtualAddress{0}, Evidence::kDefinedFunction, {}, code, {}},
           {VirtualAddress{32}, Evidence::kDefinedFunction, {}, load, {}}};
       const native::CallIndex index(pair, native::AddressModel::kFixed, target, solve);
       for (unsigned run = 0; run < 2; ++run) {
-        const auto wrapper = std::get<Source>(index.Recover(0));
+        auto wrapper = std::get<Source>(index.Recover(0));
         forwarded(wrapper, reads, 0);
         CHECK(!wrapper.load_result);
-        CHECK(wrapper.text.find("address1") == std::string::npos);
-        CHECK(wrapper.text.find("address3") == std::string::npos);
+        CHECK(wrapper.stateful.result_bits == 64 && !wrapper.adapter_commits_result);
+        CHECK(wrapper.stateful_roles.addresses == bases);
+        CHECK((wrapper.stateful.wide_inputs & bases) == bases);
+        arm64::DefineFunction(wrapper, 0);
+        CHECK((wrapper.text.find("const u64 address1") != std::string::npos) == bool(bases & (1u << 1)));
+        CHECK((wrapper.text.find("const u64 address3") != std::string::npos) == bool(bases & x3));
+        CHECK(wrapper.text.find("s.x30 = ") == std::string::npos);
+        CHECK(wrapper.text.find("return s.x0;") != std::string::npos);
       }
     };
     constexpr std::uint8_t copy[] = {0xe3, 3, 1, 0xaa, 7, 0, 0, 0x14};  // MOV X3,X1
     constexpr std::uint8_t word[] = {0xe3, 3, 1, 0x2a, 7, 0, 0, 0x14};  // MOV W3,W1
     constexpr std::uint8_t offset[] = {0x23, 0x20, 0, 0x91, 7, 0, 0, 0x14};  // ADD X3,X1,#8
-    check_copy(copy, 1u << 1);
-    check_copy(word, 0);
-    check_copy(offset, 0);
+    check_copy(copy, 1u << 1, 1u << 1);
+    check_copy(word, 0, 0);
+    check_copy(offset, 0, 1u << 1);
     constexpr std::uint8_t adjusted[] = {0x63, 0x20, 0, 0x91, 7, 0, 0, 0x14};  // ADD X3,X3,#8
-    check_copy(adjusted, 0);
+    check_copy(adjusted, 0, x3);
 
     // The indirect target solve happens before the direct callee's summary
     // is known. Retain the copy only if it precedes the clobbering BLR.
@@ -8643,9 +8649,9 @@ void TestCallIndex() {
     std::uint8_t diamond[] = {
         0x60, 0, 0, 0xb4, 0xe3, 3, 1, 0xaa, 2, 0, 0, 0x14,
         0xe3, 3, 1, 0xaa, 4, 0, 0, 0x14};
-    check_copy(diamond, 1u << 1);
+    check_copy(diamond, 1u << 1, 1u << 1);
     diamond[14] = 2;
-    check_copy(diamond, 0);
+    check_copy(diamond, 0, 0);
 
     // MOV X3,#1 kills the incoming base even if one edge skips the write.
     constexpr std::uint8_t replace[] = {0x23, 0, 0x80, 0xd2, 3, 0, 0, 0x14};

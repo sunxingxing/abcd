@@ -75,8 +75,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
     } else if (!call.load_result || call.store_displacement ||
                !call.ValidSignature(roles, convention)) return {};
     const auto& op = flow.graph[call.site].operation;
-    if (!op || (!call.normal.bits && op->op != Op::kCall) || !op->PlainDirectCall() ||
-        layout.scalars.Elided(call.site, *op)) return {};
+    if (!op || !op->PlainDirectCall() || layout.scalars.Elided(call.site, *op)) return {};
   }
   StatefulPlan plan;
   auto& signature = plan.signature;
@@ -134,14 +133,17 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
           wide = reader->normal.Wide();
           plan.references |= reader->normal.references & state.incoming;
           width = reader->normal.bits;
-          if (op.op == Op::kTailCall) {
-            earlier_return = true;
-            signature.result_bits = std::max(signature.result_bits, width);
-          }
         }
-        // A reader can publish scratch registers before a later load faults.
-        // Only its normal result and the link are known volatile definitions.
-        writes = result | Bit(roles.link);
+        // Both a reader and a stateful callee have a proven normal result.
+        // A tail transfer is an exit in its own right, including at a join
+        // with a separate return. It never prepares a new link.
+        writes = result;
+        if (op.op == Op::kTailCall) {
+          earlier_return = true;
+          signature.result_bits = std::max(signature.result_bits, width);
+        } else {
+          writes |= Bit(roles.link);
+        }
         clobbers = ~(saved | writes | Bit(roles.zero));
       }
       state.local_flags = false;

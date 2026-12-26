@@ -42,6 +42,7 @@ string Call(const string& prepare, const string& target) {
 
 std::vector<Example> Examples() {
   const artifact::AddressIndex scaled{1, 32, false, 16};
+  const artifact::AddressIndex signed_word{1, 32, true, 16};
   return {
       // The first two wrappers inherit a layout at +24. Only the second
       // computes an address, and its own instruction adds just 16 bytes.
@@ -50,6 +51,27 @@ std::vector<Example> Examples() {
        {{8, 0, 0, 16, {}, true, false, false}}, {{0, "middle", 24}}},
       {"middle", Call("add x3,x0,#8", "leaf"),
        {{8, 3, 0, 8, {}, true, false, false}}, {{0, "leaf", 8}}},
+      // The BL consumes a stateful signature. Only the B passes a derived
+      // address to the reader. The two edges have distinct argument roles.
+      {"call_scaled", Call("", "tail_scaled"),
+       {{4, 0, 0, 0, {}, true, false, true}}, {{0, "tail_scaled", 0}}},
+      {"call_signed", Call("", "tail_signed"),
+       {{4, 0, 0, 0, {}, true, false, true}}, {{0, "tail_signed", 0}}},
+      {"tail_scaled", "add x3,x0,w1,uxtw #4\nb leaf",
+       {{4, 3, 0, 0, scaled, true, false, false}}, {{0, "leaf", 0}}},
+      {"tail_signed", "add x3,x0,w1,sxtw #4\nb word_leaf",
+       {{4, 3, 0, 0, signed_word, true, false, false}}, {{0, "word_leaf", 0}}},
+      {"word_leaf", "ldr w0,[x3,#4]\nret", {}, {}},
+      {"bare_word", "b word_leaf", {{0, 3, 3, 0, {}, true, false, false}}, {{0, "word_leaf", 0}}},
+      // The two normal results have a common ABI, but the index extensions
+      // disagree. Neither path proves a shared element layout.
+      {"tail_conflict", "cbz x2,1f\nadd x3,x0,w1,uxtw #4\nb leaf\n"
+                        "1: add x3,x0,w1,sxtw #4\nb leaf",
+       {{8, 3, 0, 0, scaled, true, false, false},
+        {16, 3, 0, 0, signed_word, true, false, false}}, {}},
+      {"tail_scratch", "add x3,x9,w1,uxtw #4\nb leaf", {}, {}},
+      {"tail_writer", "add x3,x0,w2,uxtw #4\nb writer",
+       {{4, 3, 0, 0, {2, 32, false, 16}, false, true, false}}, {{0, "writer", 0}}},
       {"forward_index", "b indexed",
        {{0, 0, 0, 0, {}, true, false, true}}, {{0, "indexed", 8}}},
       {"indexed", Call("add x8,x0,w1,uxtw #4\nadd x3,x8,#8", "leaf"),
@@ -137,7 +159,43 @@ void CheckRendering(const string& name, const artifact::Source& source, const Sl
   };
   const auto read = "read_" + std::to_string(slots.at("leaf")) + "(s,";
   const auto effect = "effect_" + std::to_string(slots.at("middle")) + "(s,";
-  if (name == "middle") {
+  if (name == "call_scaled" || name == "call_signed" ||
+      name == "tail_scaled" || name == "tail_signed") {
+    const bool outer = name.starts_with("call_");
+    const bool sign = name.ends_with("_signed");
+    const auto bits = sign ? 32u : 64u;
+    auto signature = [&](const artifact::ScalarInterface& actual) {
+      return actual.inputs == 3 && actual.wide_inputs == 1 && actual.result_bits == bits &&
+             actual.result_register == 0;
+    };
+    Require(signature(source.stateful) && !source.stateful_references &&
+                !source.adapter_commits_result && !source.scalar.result_bits && !source.load_result &&
+                source.stateful_roles.addresses == 1 && source.stateful_roles.indices == 2 &&
+                !source.addresses.Registers() && source.indexed_accesses.empty(),
+            name + ": wrong stateful reader boundary");
+    const auto& shape = source.parameter_layouts.at(0);
+    const artifact::AddressIndex term{1, 32, sign, 16};
+    const artifact::AddressMembers members{{sign ? 4 : 0, bits, true, false}};
+    Require(source.parameter_layouts.size() == 1 && shape.index == term && shape.members &&
+                *shape.members == members && !shape.combined, name + ": lost indexed member");
+    if (outer) {
+      const auto target = slots.at(sign ? "tail_signed" : "tail_scaled");
+      const auto& site = source.stateful_calls.at(0);
+      Require(source.stateful_calls.size() == 1 && site.target == target && site.offset == 4 &&
+                  !site.tail && !site.references && !site.adapter_commits_result &&
+                  signature(site.signature) && source.forwarded_addresses.reads == 1 &&
+                  source.forwarded_addresses.indexed == 1, name + ": wrong BL summary");
+      ordered({"s.x30=", "effect_" + std::to_string(target) + "(s,address0,index1);",
+               big ? "s.load_be<64>" : "s.load_le<64>"});
+    } else {
+      Require(source.stateful_calls.empty() && !source.forwarded_addresses.Registers() &&
+                  text.find("s.x30=") == string::npos, name + ": invented tail effect");
+      const auto target = slots.at(sign ? "word_leaf" : "leaf");
+      ordered({"AddressArray<16>array0{address0}", "constu64element1_address=array0[", "index1",
+               "s.x3=element1_address;", "s.x0=read_" + std::to_string(target) + "(s,element1_address);",
+               sign ? "returnu32(s.x0);" : "returns.x0;"});
+    }
+  } else if (name == "middle") {
     ordered({"constu64member_8_address2=", "+8ull;", "s.x3=member_8_address2;", "s.x30=",
              read + "member_8_address2)"});
   } else if (name == "outer") {
@@ -227,6 +285,20 @@ void Check(const Example& example, const artifact::Source& source, const Slots& 
     const auto shape = std::ranges::find(layouts, argument.base, &artifact::ParameterLayout::base);
     Require(shape != layouts.end() && shape->through_call && shape->displacement == expected.anchor,
             name + ": incorrect composed layout");
+  }
+  if (name == "bare_word") {
+    Require(source.load_result == 0 && source.load_bits == 32 && !source.stateful.result_bits &&
+                source.stateful_calls.empty() &&
+                source.text.find("return read_" + std::to_string(slots.at("word_leaf")) +
+                                 "(s, address3);") != string::npos, "lost bare reader");
+  } else if (name == "tail_conflict") {
+    Require(source.stateful.inputs == 7 && source.stateful.wide_inputs == 5 &&
+                source.stateful.result_bits == 64 && source.stateful_calls.empty() &&
+                !source.load_result && !source.adapter_commits_result,
+            "conflicting layouts must not erase the proven machine interface");
+  } else if (name == "tail_scratch" || name == "tail_writer") {
+    Require(!source.stateful.result_bits && !source.load_result && !source.store_bits &&
+                source.stateful_calls.empty(), name + ": invented a callable signature");
   }
   if (name == "forward_index" || name == "spilled_element") {
     const artifact::AddressIndex inherited{1, 32, false, 16};

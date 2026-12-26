@@ -100,11 +100,12 @@ Signature Interface(const Source& source) {
 }
 
 void AssessSignature(Json& report, const Example& example, const Source& source,
-                     const Signature& signature) {
+                     const Signature& signature, SignatureBasis basis) {
   const auto& addresses = signature.addresses;
   Score slots, widths, address_uses;
   Json inputs = Json::array();
   bool exact = signature.kind != "state";
+  bool machine = exact && basis != SignatureBasis::kUnverified;
   for (std::size_t slot = 0; slot < signature.parameters.size(); ++slot) {
     const auto bit = std::uint32_t{1} << slot;
     const bool expected = slot < example.inputs.size();
@@ -121,8 +122,20 @@ void AssessSignature(Json& report, const Example& example, const Source& source,
       widths.Observe(width == wanted);
       if (pointer) address_uses.Observe(address);
     }
-    exact &= expected && width == wanted && pointer == address;
+    const bool match = expected && width == wanted && pointer == address;
+    exact &= match;
+    const bool eliminated = basis == SignatureBasis::kEliminatedSelector && slot + 1 == example.inputs.size();
+    // The linked index uses all 32 bits. A byte-sized parameter shares
+    // its ABI slot but cannot represent every proven argument.
+    const bool wrong_width = width != wanted || (basis == SignatureBasis::kEliminatedSelector &&
+                                                 !eliminated && parameter != wanted);
+    machine &= eliminated ? !parameter && !address : match && !wrong_width;
+    const auto status = basis == SignatureBasis::kUnverified ? "unverified"
+                      : eliminated ? (parameter || address ? "unexpected" : "eliminated")
+                      : !expected ? "unexpected" : !parameter ? "missing"
+                      : wrong_width ? "wrong_width" : pointer != address ? "wrong_role" : "matched";
     inputs.push_back({{"slot", slot}, {"expected_bits", wanted}, {"abi_bits", width},
+                      {"machine_status", status},
                       {"expected_type", expected ? ExpectedType(example.inputs[slot]) : "absent"},
                       {"parameter_bits", parameter}, {"expected_address", pointer},
                       {"aliases_state_slot", bool(source.stateful_references & bit)},
@@ -134,6 +147,13 @@ void AssessSignature(Json& report, const Example& example, const Source& source,
   const bool result_slot = signature.result_bits != 0 && signature.result == 0;
   const bool result = result_slot && signature.result_bits == Bits(example.result);
   exact &= result && example.inputs.size() <= signature.parameters.size();
+  machine &= result && example.inputs.size() <= signature.parameters.size();
+  if (basis == SignatureBasis::kDynamicTail) {
+    // A memory-selected pointer has a direct read role, but no unique
+    // entry-relative call argument. A register-only fallback cannot pass.
+    machine &= (signature.kind == "stateful" || signature.kind == "reader") &&
+               source.addresses.reads == 1 && !addresses.writes;
+  }
   auto& metrics = report["metrics"];
   // Count interface incidence across all assessments. Only stateful bodies
   // contribute to the denominators of the corresponding coverage metrics.
@@ -144,6 +164,7 @@ void AssessSignature(Json& report, const Example& example, const Source& source,
     metrics["stateful_" + name] = (stateful ? score : Score{}).Report();
   };
   record("abi_signature", {exact, 1});
+  metrics["machine_abi_signature"] = Score{machine, 1}.Report();
   record("input_slots", slots);
   record("input_widths", widths);
   record("result_slot", {result_slot, 1});
@@ -1159,6 +1180,48 @@ void CheckJoinScoring() {
   inspect(elements + "return effect_2(s,element5_address);}", false);
 }
 
+void CheckSignatureScoring() {
+  using enum SignatureBasis;
+  Example example{"", "", "", {Type::kPointer, Type::kU32, Type::kU32}, Type::kU64};
+  example.join = AddressJoin::kForwarded;
+  Source source{};
+  source.addresses.reads = 1;
+  auto check = [&](SignatureBasis basis, bool declared, bool machine) {
+    Json report;
+    AssessSignature(report, example, source, Interface(source), basis);
+    const auto& metrics = report.at("metrics");
+    cli_fixture::Require(metrics.at("abi_signature") == Score{declared, 1}.Report() &&
+                         metrics.at("machine_abi_signature") == Score{machine, 1}.Report(), report.dump());
+  };
+  source.stateful = {3, 1, 0, 64};
+  check(kEliminatedSelector, false, true);
+  check(kSource, false, false);
+  source.stateful.input_widths[1] = 8;
+  check(kEliminatedSelector, false, false);
+  source.stateful.inputs = 1;  // Index also missing.
+  check(kEliminatedSelector, false, false);
+  source.stateful = {3, 3, 0, 64};  // Wide index.
+  check(kEliminatedSelector, false, false);
+  source.stateful = {3, 1, 0, 32};
+  check(kEliminatedSelector, false, false);
+  source.stateful = {7, 1, 0, 64};  // A fabricated selector must not get machine credit.
+  check(kEliminatedSelector, true, false);
+  check(kUnverified, true, false);
+
+  example.inputs = {Type::kPointer};
+  example.join = AddressJoin::kDifferent;
+  source.stateful = {1, 1, 0, 64};
+  check(kDynamicTail, true, true);
+  source.stateful = {};
+  check(kDynamicTail, false, false);
+  source.load_result = 0;
+  source.load_bits = 64;
+  check(kDynamicTail, true, true);
+  source.addresses = {};
+  source.forwarded_addresses.reads = 1;
+  check(kDynamicTail, true, false);  // A forwarded role cannot prove the local flag read.
+}
+
 void CheckRegisterCounts() {
   const auto counts = Lexical(R"cpp(
     u64 effect_0(RegisterState& s, u64 input0, u64& inout1) {
@@ -1293,10 +1356,11 @@ void CheckForwardedScoring() {
 
 Json Assess(const Example& example, const abcd::artifact::Source& recovered,
             std::optional<CallTarget> target, std::span<const IntegerUse> machine_uses,
-            std::span<const IntegerUse> forwarded_machine_uses, std::optional<JoinedSlot> joined_slot) {
+            std::span<const IntegerUse> forwarded_machine_uses, std::optional<JoinedSlot> joined_slot,
+            SignatureBasis basis) {
   Json report;
   const auto signature = Interface(recovered);
-  AssessSignature(report, example, recovered, signature);
+  AssessSignature(report, example, recovered, signature, basis);
   AssessIntegerUses(report, example, recovered, machine_uses, forwarded_machine_uses);
   AssessHighProductResult(report, example, recovered);
   AssessAccesses(report, example, recovered, example.Combined() || example.Joined()
@@ -1315,6 +1379,7 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
 
 void CheckScoring() {
   using cli_fixture::Require;
+  CheckSignatureScoring();
   CheckRegisterCounts();
   CheckLayoutScoring();
   CheckAddressStepScoring();

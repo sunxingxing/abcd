@@ -260,6 +260,7 @@ Catalog Examples(bool cpp) {
 )", {kPointer}, kU64, 1, {{0, 32, 36}});
   catalog.examples.back().join = AddressJoin::kDifferent;
   catalog.examples.back().unproven_target = "q06";
+  catalog.examples.back().choice_stride = 16;  // sizeof(Packet), checked in the preamble.
   return catalog;
 }
 }  // namespace quality

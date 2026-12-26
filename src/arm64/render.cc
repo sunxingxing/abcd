@@ -2697,7 +2697,7 @@ native::Result Render(const native::StructuredFunction& function) {
             emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
           const auto commit = access->load_result ? Reg(*access->load_result, 64) + " = " : "";
           emit("    " + commit + syntax.expression + ";\n");
-          if (o.op == Op::kTailCall) emit("    return;\n");
+          if (o.op == Op::kTailCall) emit("    " + return_statement);
           emit("  }\n");
           continue;
         }

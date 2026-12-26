@@ -295,6 +295,31 @@ constexpr Example examples[] = {
   ldr x0,[x0,x1,lsl #3]
   ret
 )", true},
+    // The selector comes from memory, not an ABI index. Neither selected
+    // record is a unique static argument of the tail call.
+    {"dynamic_read_tail", R"(
+  ldr w8,[x0,#36]
+  and x8,x8,#1
+  add x0,x0,x8,lsl #4
+  b packet_reader
+)", true},
+    {"packet_reader", R"(
+  ldr w2,[x0]
+  ldr x3,[x0,#8]
+  add x0,x3,x2
+  ret
+)", true},
+    {"dynamic_write_tail", R"(
+  ldr w8,[x0,#36]
+  and x8,x8,#1
+  add x2,x0,x8,lsl #4
+  mov x0,x1
+  b packet_writer
+)", true},
+    {"packet_writer", R"(
+  str x0,[x2]
+  ret
+)", true},
     // Both calls pass the same derived address. Only the first also prepares X1.
     {"prepared_address", R"(
   str x30,[sp,#-16]!
@@ -342,6 +367,10 @@ constexpr Example examples[] = {
 bool AddressCaller(std::string_view symbol) {
   return symbol == "prepared_address" || symbol == "unprepared_address" ||
          symbol == "reloaded_address";
+}
+
+bool DynamicTail(std::string_view symbol) {
+  return symbol == "dynamic_read_tail" || symbol == "dynamic_write_tail";
 }
 
 // X8 has no defined value at the call boundary. Check recovery only.
@@ -518,6 +547,37 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
   Require(!source.scalar.result_bits && !source.computation.result_bits,
           symbol + ": effects exposed as pure computation");
   if (symbol.starts_with("load_")) CheckLoadWrites(symbol, source.text);
+  if (DynamicTail(symbol)) {
+    const bool read = symbol == "dynamic_read_tail";
+    const std::string_view leaf = read ? "packet_reader" : "packet_writer";
+    const auto target = std::ranges::find(functions, leaf, &artifact::Function::name);
+    Require(target != functions.end(), symbol + ": missing memory tail target");
+    const string name = (read ? "read_" : "write_") + std::to_string(target - functions.begin());
+    const auto invoke = source.text.find(name + "(s, ");
+    Require(invoke != string::npos && source.text.find("s.x30 = ") == string::npos &&
+                !source.load_result && !source.store_bits && source.address_arguments.empty() &&
+                source.address_steps.empty() && !source.adapter_commits_result,
+            symbol + ": invalid memory tail or invented static argument\n" + source.text);
+    if (read) {
+      Require(entry.inputs == 1 && entry.wide_inputs == 1 && entry.ParameterBits(0) == 64 &&
+                  entry.result_register == 0 && entry.result_bits == 64 &&
+                  !source.stateful_references &&
+                  source.text.find("s.x0 = " + name + "(s, ") != string::npos,
+              symbol + ": missing dynamic read interface or result publication\n" + source.text);
+    } else {
+      Require(!entry.inputs && !entry.result_bits && !source.stateful_references,
+              symbol + ": writer tail invented a return interface\n" + source.text);
+    }
+    return;
+  }
+  if (symbol == "packet_reader" || symbol == "packet_writer") {
+    const bool read = symbol == "packet_reader";
+    Require(!entry.result_bits && source.memory_parameters.base == (read ? 0 : 2) &&
+                (read ? source.load_result == 0 && source.load_bits == 64 && !source.store_bits
+                      : !source.load_result && source.store_input == 0 && source.store_bits == 64),
+            symbol + ": invalid memory leaf\n" + source.text);
+    return;
+  }
   if (AddressCaller(symbol) || symbol == "address_target") {
     Require(!source.load_result && source.text.find("read_") == string::npos,
             symbol + ": stateful call replaced by a reader\n" + source.text);
@@ -646,8 +706,8 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
         auto& source = std::get<artifact::Source>(result);
         CheckInterface(symbol, source, backend.Functions());
         CheckEffect(symbol, source, backend);
-        if (EffectFor(symbol) || ReaderFor(symbol) || symbol == volatile_read.symbol ||
-            symbol == "address_target") {
+        if (EffectFor(symbol) || ReaderFor(symbol) || DynamicTail(symbol) ||
+            symbol == volatile_read.symbol || symbol == "address_target") {
           const auto cached = std::get<artifact::Source>(backend.Recover(index));
           CheckInterface(symbol, cached, backend.Functions());
           CheckEffect(symbol, cached, backend);
@@ -786,11 +846,14 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
     if (fn.symbol == "reloaded_address") continue;
     const bool caller = ReaderFor(fn.symbol) || AddressCaller(fn.symbol) ||
                         fn.symbol == "call_low_word" || fn.symbol == "call_loop";
-    if (!caller && !fn.symbol.starts_with("load_") &&
+    if (!caller && !DynamicTail(fn.symbol) && fn.symbol != "packet_reader" &&
+        fn.symbol != "packet_writer" && !fn.symbol.starts_with("load_") &&
         fn.symbol != "stack_w" && fn.symbol != "loop_value" &&
         fn.symbol != "word_leaf" && fn.symbol != "indexed_leaf" &&
         fn.symbol != "address_target" && fn.symbol != "update" && fn.symbol != "before_store") continue;
     out << fn.text << "\nauto " << fn.symbol << " = function_" << fn.index << ";\n";
+    if (fn.symbol == "dynamic_read_tail")
+      out << "u64 (*read_tail_effect)(RegisterState&, u64) = effect_" << fn.index << ";\n";
     if (caller)
       out << "constexpr u64 " << fn.symbol << "_pc = " << sample.at(fn.symbol).first << "ull;\n";
   }
@@ -822,6 +885,61 @@ bool check_load(Procedure run, u64 guard, u64 at_store, u64 result) {
   expected.write<64, false>(24, initial.x1, false, true);
   return s.accesses == initial.accesses + 2 && s.memory == expected.memory &&
          s.x8 == result && s.x0 == result;
+}
+
+// No link or frame update is permitted, including on the callee fault paths.
+bool check_memory_tail(Procedure run, bool read, u64 selector) {
+  RegisterState initial;
+  initial.x0 = 16;
+  initial.x1 = 0xabcdef0123456789ull;
+  initial.x2 = 0x100000002ull;
+  initial.x3 = 0x7777777777777777ull;
+  initial.x8 = 81;
+  initial.x30 = 0x12345678abcdef00ull;
+  initial.write<32, false>(52, 0xfffffffeu | selector, false, true);
+  initial.write<64, false>(16, 0xaaaaaaaa80000001ull, false, true);
+  initial.write<64, false>(24, 0x1111111100000003ull, false, true);
+  initial.write<64, false>(32, 0xbbbbbbbbffffffffull, false, true);
+  initial.write<64, false>(40, 0xfffffffffffffff0ull, false, true);
+  initial.accesses = 0;
+  auto expected = initial;
+  auto matches = [&](const RegisterState& s, unsigned count) {
+    return s.accesses == count && !s.last_stack && s.last_tag_check &&
+           s.sp == initial.sp && s.x30 == initial.x30 && s.memory == expected.memory &&
+           s.x0 == expected.x0 && s.x1 == initial.x1 && s.x2 == expected.x2 &&
+           s.x3 == expected.x3 && s.x8 == expected.x8;
+  };
+  auto fault = [&](int site) {
+    auto s = initial;
+    s.fault = site;
+    try {
+      run(s);
+      return false;
+    } catch (int error) {
+      return error == 1 && matches(s, unsigned(site + 1));
+    }
+  };
+  if (!fault(0)) return false;  // Selector load has not published W8.
+  const u64 address = initial.x0 + 16 * selector;
+  expected.x8 = selector;
+  expected.x0 = read ? address : initial.x1;
+  if (!read) expected.x2 = address;
+  if (!fault(1)) return false;  // Callee sees the prepared physical arguments.
+  if (read) {
+    expected.x2 = selector ? 0xffffffffull : 0x80000001ull;
+    if (!fault(2)) return false;  // W2 is visible, X3 and the result are not.
+    expected.x3 = selector ? 0xfffffffffffffff0ull : 0x1111111100000003ull;
+    expected.x0 = expected.x3 + expected.x2;
+  } else {
+    expected.write<64, false>(address, initial.x1, false, true);
+  }
+  auto s = initial;
+  run(s);
+  if (!matches(s, read ? 3 : 2)) return false;
+  // The adapter discards the helper's return once X0 is already committed.
+  if (!read) return true;
+  auto direct = initial;
+  return read_tail_effect(direct, initial.x0) == expected.x0 && matches(direct, 3);
 }
 
 bool check_reader(Procedure run, u64 link, u64 base, u64 index, u64 result, u64 after_restore = 0) {
@@ -999,6 +1117,10 @@ int main() {
   if (!check_load(load_loop, 0, 27, 27)) return 19;
   if (!check_reader(discard_word, discard_word_pc + 8, 16, 5, 41)) return 20;
   if (!reload_probe::check(0) || !reload_probe::check(0x100000000ull)) return 21;
+  for (u64 selector : {0ull, 1ull}) {
+    if (!check_memory_tail(dynamic_read_tail, true, selector)) return 22;
+    if (!check_memory_tail(dynamic_write_tail, false, selector)) return 23;
+  }
 }
 )cpp";
   out.close();
@@ -1017,6 +1139,9 @@ std::vector<quality::Trial> Inputs() {
   for (auto value : values) {
     for (auto guard : {0ull, 0x100000000ull}) {
       for (const auto& item : examples) {
+        // Only X0 can be relocated by the guest driver. Exercise the X2
+        // writer through its caller, which also leaves integer data in X0.
+        if (std::string_view(item.symbol) == "packet_writer") continue;
         quality::Trial trial;
         trial.symbol = item.symbol;
         trial.pointer = item.pointer;
@@ -1033,6 +1158,7 @@ std::vector<quality::Trial> Inputs() {
                             trial.symbol == "address_target";
         for (std::size_t i = 0; i < trial.memory.size(); ++i)
           trial.memory[i] = static_cast<std::uint8_t>(37 * i + 11 + (reader ? 29 * row : 0));
+        if (DynamicTail(trial.symbol)) trial.memory[36] = guard ? 0xff : 0xfe;
         trials.push_back(trial);
       }
       ++row;

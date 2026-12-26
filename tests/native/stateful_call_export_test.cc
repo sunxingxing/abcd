@@ -40,6 +40,12 @@ constexpr Example examples[] = {
                  "subs x8,x8,#1\nb.ne 1b\n2: ret"},
     {"call_scalar", "str x30,[sp,#-16]!\nbl scalar_leaf\nldr x30,[sp],#16\nret"},
     {"scalar_leaf", "add x0,x0,x1\nret"},
+    {"call_element", "str x30,[sp,#-16]!\nbl tail_element\nldr x30,[sp],#16\nret"},
+    {"two_terms", "add x0,x0,x2,lsl #5\nb tail_element"},
+    {"tail_element", "add x3,x0,w1,sxtw #3\nb field_reader"},
+    {"field_reader", "ldr w0,[x3,#4]\nret"},
+    // The word reader is one normal exit, the local X0 result is another.
+    {"mixed_exits", "cbz x2,1f\nadd x3,x0,w1,uxtw #3\nb field_reader\n1: add x0,x0,#1\nret"},
     {"tail_read", "b read_leaf"},
     {"read_leaf", "ldr w0,[x0]\nret"},
 };
@@ -125,9 +131,57 @@ void CheckExport(const string& cli) {
   check("call_loop", Json::array({site(loop, 8)}));
   target("call_loop", Json::array({Input(0, 64, true), Input(1, 64), Input(2, 64)}), 64, false);
 
+  // Only the outer BL and the second scaled tail invoke an effect body.
+  // The inner B calls a typed reader and publishes W0 on successful return.
+  const auto inputs = Json::array({Input(0, 64), Input(1, 32)});
+  const auto element = target("tail_element", inputs, 32, false);
+  target("call_element", inputs, 32, false);
+  check("call_element", Json::array({site(element, 4)}));
+  const auto three = Json::array({Input(0, 64), Input(1, 32), Input(2, 64)});
+  target("mixed_exits", three, 64, false);
+  target("two_terms", three, 32, false);
+  check("two_terms", Json::array({site(element, 4, true)}));
+
+  const Json term{{"index_register", 1}, {"index_bits", 32}, {"sign_extend", true},
+                  {"subtract", false}, {"stride_bytes", 8}};
+  Json layout{{"base_register", 0}, {"displacement", 0}, {"through_call", true},
+              {"members", Json::array({{{"displacement", 4}, {"bits", 32},
+                                       {"read", true}, {"write", false}}})}};
+  layout.update(term);
+  for (bool outer : {false, true}) {
+    const auto& row = entry(outer ? "call_element" : "tail_element");
+    const auto callee = indices.at(outer ? "tail_element" : "field_reader");
+    Json argument{{"offset", 4}, {"argument_register", outer ? 0 : 3},
+                  {"base_register", 0}, {"displacement", 0}, {"callee_read", true},
+                  {"callee_write", false}, {"callee_indexed", outer}};
+    if (!outer) argument.update(term);
+    const Json step{{"argument_index", 0}, {"target", callee}};
+    Require(row.at("address_arguments") == Json::array({argument}) &&
+                row.at("address_steps") == Json::array({step}) &&
+                row.at("parameter_layouts") == Json::array({layout}) &&
+                !row.contains("address_inputs") && !row.contains("indexed_accesses") &&
+                row.contains("forwarded_address_inputs") == outer, row.dump());
+  }
+  const Json forwarded{{"register", 0}, {"read", true}, {"write", false}, {"indexed", true}};
+  Require(entry("call_element").at("forwarded_address_inputs") == Json::array({forwarded}),
+          entry("call_element").dump());
+
+  // A second independent index invalidates the composed layout, but not
+  // the actual call or the address expression proved at its own site.
+  const auto& twice = entry("two_terms");
+  const Json translated{{"offset", 4}, {"argument_register", 0}, {"base_register", 0},
+                        {"displacement", 0}, {"index_register", 2}, {"index_bits", 64},
+                        {"sign_extend", false}, {"subtract", false}, {"stride_bytes", 32},
+                        {"callee_read", true}, {"callee_write", false}, {"callee_indexed", true}};
+  Require(twice.at("address_arguments") == Json::array({translated}) &&
+              !twice.contains("address_steps") && !twice.contains("parameter_layouts") &&
+              !twice.contains("forwarded_address_inputs"), twice.dump());
+  for (const auto* name : {"tail_read", "read_leaf", "field_reader"})
+    Require(!entry(name).contains("stateful_interface"), entry(name).dump());
+
   // Neither the adapter's own effect invocation nor scalar/reader calls are sites.
   for (const char* name : {"mixed", "word_result", "feedback", "call_scalar", "scalar_leaf",
-                           "tail_read", "read_leaf"}) {
+                           "tail_read", "read_leaf", "tail_element", "field_reader", "mixed_exits"}) {
     const auto& row = entry(name);
     Require(!row.contains("stateful_calls"), row.dump());
   }

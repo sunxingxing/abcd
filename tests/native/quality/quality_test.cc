@@ -4,6 +4,7 @@
 #include "contract.h"
 #include "high_product.h"
 #include "join_evidence.h"
+#include "join_signature.h"
 
 #include <algorithm>
 #include <array>
@@ -213,6 +214,57 @@ std::optional<Transfer> DirectTransfer(const Unit& caller, const Unit& target) {
   return result;
 }
 
+void CheckJoinSignatures() {
+  using enum Type;
+  Example local{"", "", "", {kPointer, kU32}, kU64, 0, {{0, 32, 4}, {0, 64, 24}}};
+  local.join = AddressJoin::kLocal;
+  Example indexed{"", "", "", {kPointer, kU32, kU32}, kU64};
+  indexed.join = AddressJoin::kForwarded;
+  indexed.read_argument = ReadArgument{0, 0, 8, 32};
+  Example dynamic{"", "", "", {kPointer}, kU64, 0, {{0, 32, 36}}};
+  dynamic.join = AddressJoin::kDifferent;
+  dynamic.choice_stride = 16;
+  auto check = [&](const Example& example, std::initializer_list<std::uint32_t> words, bool valid) {
+    const Unit caller{Encode(words), 128, 0, artifact::Failure{}};
+    const Unit target{"", caller.address + caller.code.size(), 1, artifact::Failure{}};
+    const auto edge = DirectTransfer(caller, target);
+    std::optional<std::size_t> site;
+    if (edge && edge->tail) site = edge->offset;
+    const auto proof = InspectJoinSignature(example, caller.code, site);
+    const auto kind = example.join == AddressJoin::kDifferent ? "dynamic_tail" : "selector_eliminated";
+    Require(proof.at("kind") == (valid ? kind : "unverified"), proof.dump());
+    if (valid && example.join != AddressJoin::kDifferent)
+      Require(proof.at("eliminated_slot") == example.inputs.size() - 1, proof.dump());
+  };
+  constexpr auto ret = 0xd65f03c0u, tail = 0x14000001u;
+  // LDR W11,[X0,#4]; LDR X12,[X0,#24]; ADD X0,X11,X12.
+  check(local, {0xb940040bu, 0xf9400c0cu, 0x8b0c0160u, ret}, true);
+  check(local, {0xf9400c0cu, 0xb940040bu, 0x8b0b0180u, ret}, true);
+  check(local, {0xb940040bu, 0xf9400c0cu, 0x8b0c0180u, ret}, false);  // Same field twice.
+  check(local, {0x2a0103eau, 0xb940040bu, 0xf9400c0cu, 0x8b0c0160u, ret}, false);  // Reads selector.
+  // A W copy may overwrite the dead selector. UBFIZ can also fuse the
+  // zero extension and scale, with the constant added before the index.
+  check(indexed, {0x2a0103e2u, 0x8b021404u, 0x91002080u, tail}, true);
+  check(indexed, {0xd37b7c25u, 0x91002006u, 0x8b0600a0u, tail}, true);
+  check(indexed, {0xaa0103e2u, 0x8b021404u, 0x91002080u, tail}, false);  // High bits leak.
+  check(indexed, {0x2a0203e2u, 0x8b021404u, 0x91002080u, tail}, false);  // Wrong input.
+  check(indexed, {0x2a0103e2u, 0x8b021004u, 0x91002080u, tail}, false);  // Wrong scale.
+  check(indexed, {0x2a0103e2u, 0x8b021404u, 0x91004080u, tail}, false);  // Flattened offset.
+  // Select the second packet with UBFIZ, AND + shifted ADD or TST + CSEL.
+  check(dynamic, {0xb9402403u, 0xd37c0067u, 0x8b0000e0u, tail}, true);
+  check(dynamic, {0x39409005u, 0x120000a4u, 0x8b041000u, tail}, true);
+  check(dynamic, {0x39409005u, 0x720000bfu, 0x91004006u, 0x9a860000u, tail}, true);
+  check(dynamic, {0x39409005u, 0xf24000bfu, 0x91004006u, 0x9a860000u, tail}, true);
+  check(dynamic, {0x39409005u, 0x520000bfu, 0x91004006u, 0x9a860000u, tail}, false);
+  check(dynamic, {0x39409005u, 0x320000a4u, 0x8b041000u, tail}, false);
+  check(dynamic, {0x39409005u, 0x720000bfu, 0x91004006u, 0x9a861000u, tail}, false);
+  check(dynamic, {0xb9402003u, 0xd37c0067u, 0x8b0000e0u, tail}, false);  // Wrong field.
+  check(dynamic, {0xb9402403u, 0xd37c0467u, 0x8b0000e0u, tail}, false);  // Two bits.
+  check(dynamic, {0xb9402403u, 0xd37c0067u, 0x8b0000e4u, tail}, false);  // Stale X0.
+  check(dynamic, {0xb9402403u, 0xd37c0067u, 0x8b0000e0u, 0x94000001u}, false);
+  check(dynamic, {0xb9402403u, 0xd37c0067u, 0x8b0000e0u, 0x14000002u}, false);
+}
+
 std::optional<CallTarget> DirectTarget(const Unit& caller, const Unit& target) {
   const auto* callee = std::get_if<artifact::Source>(&target.result);
   const auto transfer = DirectTransfer(caller, target);
@@ -359,6 +411,33 @@ void Count(Json& metrics, const string& key, std::size_t matched, std::size_t to
   metrics[key] = {{"matched", matched}, {"total", total}};
 }
 
+// The target and transfer are resolved from linked bytes before inspecting
+// any recovered interface. A missing body or unsupported instruction cannot
+// remove an experiment from the requested signature denominator.
+SignatureBasis SignatureExpectation(Json& row, const Example& example, std::string_view code) {
+  auto& proof = row["signature_evidence"];
+  if (!example.Joined() || row.at("join_evidence").at("kind") == "cross_block") {
+    proof = {{"kind", "source_contract"}};
+    return SignatureBasis::kSource;
+  }
+  if (row.at("join_evidence").at("kind") != "branchless") {
+    proof = {{"kind", "unverified"}, {"reason", row.at("join_evidence").at("reason")}};
+  } else {
+    std::optional<std::size_t> tail;
+    if (row.contains("linked_call")) {
+      const auto& call = row.at("linked_call");
+      if (call.at("verified").get<bool>() && call.at("tail").get<bool>())
+        tail = call.at("offset").get<std::size_t>();
+    }
+    proof = InspectJoinSignature(example, code, tail);
+  }
+  const bool dynamic = example.join == AddressJoin::kDifferent;
+  const bool verified = proof.at("kind") == (dynamic ? "dynamic_tail" : "selector_eliminated");
+  Count(row["metrics"], dynamic ? "verified_dynamic_tails" : "verified_selector_eliminations", verified, 1);
+  if (!verified) return SignatureBasis::kUnverified;
+  return dynamic ? SignatureBasis::kDynamicTail : SignatureBasis::kEliminatedSelector;
+}
+
 // Keep the source denominator even if there is no usable translation.
 // Publication precision, in contrast, counts only actual publications.
 constexpr const char* combined_requirements[]{
@@ -461,6 +540,8 @@ void Aggregate(Json& group, const Json& row) {
   const auto status = row.at("status").get<string>();
   auto& n = group["statuses"][status];
   n = n.is_null() ? 1u : n.get<unsigned>() + 1;
+  auto& signatures = group["signature_statuses"][row.at("signature_status").get<string>()];
+  signatures = signatures.is_null() ? 1u : signatures.get<unsigned>() + 1;
   if (row.contains("layout_status")) {
     auto& layouts = group["layout_statuses"][row.at("layout_status").get<string>()];
     layouts = layouts.is_null() ? 1u : layouts.get<unsigned>() + 1;
@@ -556,6 +637,10 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     auto& metrics = row["metrics"];
     Count(metrics, "symbol_present", present, 1);
     Count(metrics, "recovered", recovered, present);
+    const auto basis = SignatureExpectation(row, example, present ? std::string_view(unit->second.code)
+                                                                 : std::string_view{});
+    Count(metrics, "abi_signature", 0, 1);
+    Count(metrics, "machine_abi_signature", 0, 1);
     std::optional<JoinedSlot> joined_slot;
     if (example.join == AddressJoin::kForwarded && row.at("join_evidence").at("kind") == "cross_block") {
       const auto& evidence = row.at("join_evidence");
@@ -646,7 +731,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
         const auto found = units.find(symbol_name);
         if (found != units.end()) target = DirectTarget(unit->second, found->second);
       }
-      auto assessment = Assess(example, source, target, machine_uses, forwarded, joined_slot);
+      auto assessment = Assess(example, source, target, machine_uses, forwarded, joined_slot, basis);
       if (joined_slot && !assessment.at("joined_address").at("consumed").get<bool>())
         std::cerr << language << " " << level << " " << symbol << " "
                   << assessment.at("joined_address").dump() << '\n';
@@ -720,6 +805,14 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       }
     }
     Count(metrics, "end_to_end", row.at("status") == "matched", present);
+    const bool machine_match = metrics.at("machine_abi_signature").at("matched") == 1;
+    row["signature_status"] = basis == SignatureBasis::kUnverified ? "unverified"
+        : !recovered || row.at("assessment").at("interface") == "state" ? "missing"
+        : !machine_match ? "mismatch"
+        : basis == SignatureBasis::kEliminatedSelector ? "selector_eliminated" : "matched";
+    if (!machine_match)
+      std::cerr << language << " " << level << " " << symbol << " signature=" << row.at("signature_status")
+                << " evidence=" << row.at("signature_evidence") << '\n';
     if (example.Combined()) {
       AssessCombination(row, example, recovered);
       if (row.at("layout_status") != "matched" || row.at("status") != "matched")
@@ -747,6 +840,7 @@ int Main(int argc, char** argv) {
   CheckScoring();
   CheckProductEvidence();
   CheckJoinEvidence();
+  CheckJoinSignatures();
   if constexpr (std::endian::native != std::endian::little) return 77;
   Json report;
   for (const auto* tool : {"ccache", "clang", "clang++", "aarch64-linux-gnu-ld",
@@ -770,7 +864,16 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 13;
+  report["schema"] = 14;
+  report["signature_contract"] = {
+      {"abi_signature", "All 300 original source contracts, including unused source parameters."},
+      {"machine_abi_signature", "Same denominator. Only verified selector elimination changes required inputs. "
+                                "Other rows retain their source contract. Unverified evidence fails."},
+      {"verified_selector_eliminations", "Straight-line joined field sums or indexed tails, with no read of "
+                                         "the redundant selector and all remaining operands verified."},
+      {"verified_dynamic_tails", "Direct tails passing a base selected by a loaded field bit. "
+                                 "No unique static argument or forwarded layout is justified."},
+      {"signature_statuses", "Matched, selector eliminated, missing interface, mismatch or unverified."}};
   report["address_join_contract"] = {
       {"schema11", "Previous 270 rows with their original acceptance criteria."},
       {"join_execution", "All eight executions match for each of the 30 additional callers."},
@@ -922,6 +1025,13 @@ int Main(int argc, char** argv) {
   require_joins("address_steps", 10);
   require_joins("published_address_steps", 10);
   require_joins("join_argument_bindings", 10);
+  const auto& signatures = overall.at("metrics");
+  const auto& machine = signatures.at("machine_abi_signature");
+  const auto& declared = signatures.at("abi_signature");
+  Require(machine.at("total") == 300 && machine.at("matched") == 300 && declared.at("total") == 300 &&
+          declared.at("matched").get<unsigned>() +
+              signatures.at("verified_selector_eliminations").at("matched").get<unsigned>() == 300,
+          "signature gaps remain, inspect signature_evidence and per-input machine_status");
   // No assumption about which optimization preserved the branch. Every
   // source and language must still exercise the physical reload at least once.
   for (const auto* language : {"c17", "c++20"}) {
@@ -933,6 +1043,12 @@ int Main(int argc, char** argv) {
       Require(group.at("rows") == 5 && blocks > 0 && blocks + shapes.value("branchless", 0) == 5 &&
               proofs.at("total") == blocks && proofs.at("matched") == blocks,
               string(language) + " " + kind + " missing verified cross-block evidence: " + shapes.dump());
+      const auto straight = shapes.value("branchless", 0);
+      const auto evidence_key = std::string_view(kind) == "different" ? "verified_dynamic_tails"
+                                                                     : "verified_selector_eliminations";
+      Require(straight > 0 && group.at("metrics").at(evidence_key).at("total") == straight &&
+              group.at("metrics").at(evidence_key).at("matched") == straight,
+              string(language) + " " + kind + " missing linked signature evidence");
       if (std::string_view(kind) == "forwarded") {
         for (const auto* key : {"join_address_stores", "join_address_reloads", "join_address_arguments"}) {
           const auto& score = group.at("metrics").at(key);
@@ -968,10 +1084,8 @@ int Main(int argc, char** argv) {
                             forwarded ? "published_forwarded_high_product_results" : "published_high_product_results",
                             "machine_forwarded_integer_uses", "machine_published_forwarded_integer_uses",
                             "machine_integer_uses", "machine_published_integer_uses"}) {
-      // Keep the signature check on every verified diamond. Optimized
-      // straight-line forms can lose the selector or replace the call.
-      if (joined && std::string_view(key) == "abi_signature" &&
-          row.at("join_evidence").at("kind") == "branchless")
+      if (std::string_view(key) == "abi_signature" &&
+          row.at("signature_status") == "selector_eliminated")
         continue;
       const auto& score = row.at("metrics").at(key);
       Require(score.at("matched") == score.at("total"),

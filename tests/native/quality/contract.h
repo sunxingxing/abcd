@@ -106,6 +106,7 @@ struct Example {
   bool Combined() const { return !combined_members.empty(); }
   AddressJoin join = AddressJoin::kNone;
   string unproven_target{};
+  unsigned choice_stride = 0;  // Bytes between alternatives selected by a loaded low bit.
   bool Joined() const { return join != AddressJoin::kNone; }
 };
 struct Catalog {
@@ -145,10 +146,12 @@ struct JoinedSlot {
   std::int64_t offset;  // Relative to the entry SP, from linked instructions.
   bool stack_base;
 };
+enum class SignatureBasis { kSource, kEliminatedSelector, kDynamicTail, kUnverified };
 Json Assess(const Example& example, const abcd::artifact::Source& recovered,
             std::optional<CallTarget> target = std::nullopt,
             std::span<const IntegerUse> machine_uses = {},
             std::span<const IntegerUse> forwarded_machine_uses = {},
-            std::optional<JoinedSlot> joined_slot = std::nullopt);
+            std::optional<JoinedSlot> joined_slot = std::nullopt,
+            SignatureBasis basis = SignatureBasis::kSource);
 void CheckScoring();
 }  // namespace quality
