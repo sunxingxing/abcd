@@ -2227,7 +2227,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 
 ### O1 类自引用固定输入与回编译
 
-- [生成脚本](../../../tests/integration/fixtures/class_self_initialization/build_o1.py)补齐 17 份 O1 输入。新增 15 项原始证明检查。[初始化行为](../../../tests/integration/class_self_consumption.py)和[完成路径](../../../tests/integration/class_completed.py)中每级 16 份导出并对照 Node 行为，初始化中提前暴露类的反例仍明确拒绝。
+- [生成脚本](../../../tests/integration/fixtures/class_self_initialization/build_o1.py)补齐 17 份 O1 输入。新增 15 项原始证明检查。[初始化行为](../../../tests/integration/class_self_consumption.py)和[完成路径](../../../tests/integration/class_completed_test.cc)中每级 16 份导出并对照 Node 行为，初始化中提前暴露类的反例仍明确拒绝。
 - [回编译测试](../../../tests/integration/class_self_ports_roundtrip.py)先前未要求导出侧检查成功。两类嵌套方法在两个输入级别与三种编译模式组合下出现 12 次未验证，定位到独立测试适配器使用 V5 检查当前契约输出。生产重新导出成功。[探针](../../../tests/unit/source/class_self_initialization_test.cc)现支持显式使用导出契约，保留既有 V5 默认检查。任一侧验证失败均使测试失败。
 - 重新构建后 34 项定向 CTest 通过。66 组回编译的 132 次检查均通过，其中 completed_self 在独立适配器只验证证书。4 组汇编相同，62 组有差异，未据此认定字节码等价。未运行外部语料或 Ark VM。
 
