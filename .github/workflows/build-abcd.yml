@@ -57,8 +57,13 @@ jobs:
           path: candidate
       - name: Check architecture rules and production dependencies
         run: |
-          python3 -B tests/tools/architecture_test.py
-          python3 -B tools/check_architecture.py "${{ inputs.source_ref && inputs.source_ref != github.sha && 'candidate' || '.' }}"
+          sudo apt-get update
+          sudo apt-get install -y ccache
+          cmake -S tests/tools -B build/architecture -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DABCD_CHECK_ROOT="$PWD/${{ inputs.source_ref && inputs.source_ref != github.sha && 'candidate' || '.' }}"
+          cmake --build build/architecture --parallel
+          ctest --test-dir build/architecture --output-on-failure --no-tests=error
   linux:
     needs: architecture
     if: ${{ !inputs.windows_only && inputs.targets != 'macos' }}

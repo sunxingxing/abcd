@@ -31,9 +31,5 @@ abcd_check_links(abcd_structure abcd_source)
 abcd_check_links(abcd_corpus abcd_abc abcd_json)
 
 if(BUILD_TESTING)
-  find_package(Python3 COMPONENTS Interpreter REQUIRED)
-  add_test(NAME architecture_dependencies_test COMMAND "${Python3_EXECUTABLE}"
-    -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_architecture.py")
-  add_test(NAME architecture_rules_test COMMAND "${Python3_EXECUTABLE}"
-    -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/architecture_test.py")
+  include("${CMAKE_CURRENT_LIST_DIR}/ArchitectureTests.cmake")
 endif()
