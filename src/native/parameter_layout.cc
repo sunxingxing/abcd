@@ -105,10 +105,11 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     const auto anchor = MemoryRange::Shift(argument.displacement, shape->displacement);
     auto index = argument.index.width ? argument.index : shape->index;
     if (shape->index.width && !(call.retained & (1u << index.input))) {
-      // Replay the extension on a bit-identical entry value. Arithmetic
-      // inside an extension cannot move outside it in general.
-      const auto from = facts.At(call.site, RegisterFacts::Purpose::kForwardedAddress,
-                                 index.input);
+      // Only a callee consuming the low word can ignore the missing
+      // high half of a copy. Replay its own extension at the original width.
+      auto from = facts.At(call.site, RegisterFacts::Purpose::kForwardedAddress, index.input);
+      if (!from && index.width == 32)
+        from = facts.At(call.site, RegisterFacts::Purpose::kForwardedWord, index.input);
       if (!from || *from >= 32 || !(inputs & (1u << *from))) {
         conflicts |= bit;
         continue;

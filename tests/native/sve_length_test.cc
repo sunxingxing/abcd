@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "cli_fixture.h"
+#include "execution_evidence.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -293,16 +293,7 @@ void WriteEvidence(const fs::path& directory, const string& order, const string&
     cases.push_back({{"word", probe.word}, {"probe", probe.symbol}, {"executions", kLengths.size()},
                      {"byte_order", order}, {"oracle", "qemu"}, {"disabled", "requires_sve"}, {"runtime", runtime}});
   }
-  const auto data = cases.dump();
-  const auto path = directory / ("sve_count." + order + ".json");
-  auto* output = std::fopen(path.c_str(), "wbx");
-  Require(output != nullptr, "cannot exclusively create " + path.string());
-  const auto written = std::fwrite(data.data(), 1, data.size(), output);
-  const auto status = std::fclose(output);
-  if (written != data.size() || status != 0) {
-    fs::remove(path);
-    throw std::runtime_error("write " + path.string());
-  }
+  cli_fixture::WriteEvidenceFile(directory / ("sve_count." + order + ".json"), cases.dump());
 }
 
 struct Suite {

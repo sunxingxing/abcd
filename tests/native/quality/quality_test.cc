@@ -52,6 +52,45 @@ struct Unit {
 
 using Units = std::map<string, Unit>;
 
+// Check the linked B or BL independently of the engine's call graph.
+std::optional<bool> DirectTailAt(const Unit& caller, std::size_t i, const Unit& target) {
+  if (i % 4 || i > caller.code.size() || caller.code.size() - i < 4) return {};
+  std::uint32_t word = 0;
+  for (unsigned j = 0; j < 4; ++j)
+    word |= std::uint32_t(static_cast<unsigned char>(caller.code[i + j])) << (8 * j);
+  if ((word & 0x7c000000u) != 0x14000000u) return {};
+  const auto displacement = (std::int64_t(word & 0x03ffffffu) ^ 0x02000000) - 0x02000000;
+  if (caller.address + i + 4 * displacement != target.address) return {};
+  return !(word >> 31);
+}
+
+// Each annotated example has exactly one transfer to the expected symbol.
+std::optional<CallTarget> DirectTarget(const Unit& caller, const Unit& target) {
+  const auto* callee = std::get_if<artifact::Source>(&target.result);
+  if (!callee) return {};
+  std::optional<CallTarget> result;
+  for (std::size_t i = 0; i + 4 <= caller.code.size(); i += 4) {
+    const auto tail = DirectTailAt(caller, i, target);
+    if (!tail) continue;
+    if (result) return {};
+    result = CallTarget{target.index, callee->adapter_commits_result, i, *tail};
+  }
+  return result;
+}
+
+// Complement the source-based recall metric with a check of *every*
+// emitted edge, including calls that occur only at one optimization level.
+bool MatchesCallee(const Unit& caller, const artifact::StatefulCall& call, const Unit& target) {
+  const auto* callee = std::get_if<artifact::Source>(&target.result);
+  if (!callee || !callee->stateful.result_bits ||
+      DirectTailAt(caller, call.offset, target) != call.tail) return false;
+  const auto& entry = callee->stateful;
+  return call.signature.inputs == entry.inputs && call.signature.wide_inputs == entry.wide_inputs &&
+         call.signature.result_register == entry.result_register &&
+         call.signature.result_bits == entry.result_bits && call.references == callee->stateful_references &&
+         call.adapter_commits_result == callee->adapter_commits_result;
+}
+
 Units Analyze(const string& image, bool recover) {
   const artifact::Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
   const auto* frontend = artifact::SelectFrontend(bytes);
@@ -113,10 +152,10 @@ std::vector<Trial> Inputs(const Catalog& catalog, const Units& units) {
       Trial trial;
       trial.symbol = example.symbol;
       trial.pointer = example.inputs.front() == Type::kPointer;
-      const bool array = std::ranges::any_of(example.accesses, &Access::stride) ||
-                         (example.read_argument && example.read_argument->stride);
-      const auto count = example.read_argument && example.read_argument->stride
-                             ? trial.memory.size() / example.read_argument->stride : 4u;
+      const auto stride = example.read_argument
+          ? std::max(example.read_argument->stride, example.read_argument->callee_stride) : 0u;
+      const bool array = std::ranges::any_of(example.accesses, &Access::stride) || stride;
+      const auto count = stride ? trial.memory.size() / stride : 4u;
       Require(count != 0, "array element exceeds the external test window");
       const std::uint64_t second = array ? i % count : words[(i + 3) % std::size(words)];
       trial.arguments = {trial.pointer ? 0 : words[i], second, words[std::size(words) - 1 - i]};
@@ -181,7 +220,9 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
   const auto guest = Analyze(Read("guest"), false);
 
   std::vector<Translation> translations;
+  std::vector<const Unit*> by_index(units.size());
   for (const auto& [symbol, unit] : units) {
+    by_index.at(unit.index) = &unit;
     const auto it = guest.find(symbol);
     Require(it != guest.end() && it->second.address == unit.address && it->second.code == unit.code,
             "different guest function " + symbol);
@@ -218,7 +259,23 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
       row["offset"] = failure.offset;
     } else {
       const auto& source = std::get<artifact::Source>(unit->second.result);
-      auto assessment = Assess(example, source);
+      std::size_t matched = 0;
+      std::optional<std::size_t> previous;
+      for (const auto& call : source.stateful_calls) {
+        if ((!previous || *previous < call.offset) && call.target < by_index.size() &&
+            by_index[call.target] && MatchesCallee(unit->second, call, *by_index[call.target]))
+          ++matched;
+        previous = call.offset;
+      }
+      Count(metrics, "published_stateful_calls", matched, source.stateful_calls.size());
+      std::optional<CallTarget> target;
+      if (example.stateful_call) {
+        const auto found = units.find(example.stateful_call->symbol);
+        if (found != units.end()) target = DirectTarget(unit->second, found->second);
+      }
+      auto assessment = Assess(example, source, target);
+      Require(assessment.at("lexical").at("body").at("effect_calls") == source.stateful_calls.size(),
+              symbol + ": direct call count does not match emitted source");
       metrics.update(assessment.at("metrics"));
       assessment.erase("metrics");
       row["assessment"] = std::move(assessment);
@@ -284,7 +341,7 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 3;
+  report["schema"] = 4;
   report["abi"] = "AAPCS64";
   report["unassessable"] = {
     {"source_local_identity", "No value-to-declaration mapping after optimization. Counts only."},
@@ -301,14 +358,16 @@ int Main(int argc, char** argv) {
   Write(output, report.dump(2) + "\n");
   const auto& total = report.at("overall");
   std::cout << total.dump() << '\n';
-  Require(total.at("rows") == 170 && total.at("statuses").value("matched", 0) == 170 &&
-          total.at("metrics").at("matching_trials").at("matched") == 1360 &&
-          total.at("metrics").at("address_arguments").at("total") == 50 &&
-          total.at("metrics").at("parameter_layouts").at("total") == 50,
+  Require(total.at("rows") == 180 && total.at("statuses").value("matched", 0) == 180 &&
+          total.at("metrics").at("matching_trials").at("matched") == 1440 &&
+          total.at("metrics").at("address_arguments").at("total") == 60 &&
+          total.at("metrics").at("parameter_layouts").at("total") == 60 &&
+          total.at("metrics").at("stateful_calls").at("total") == 30,
           "incomplete corpus or behavior differs, inspect the quality report");
   for (const auto& row : report.at("functions")) {
     for (const auto* key : {"abi_signature", "field_accesses", "indexed_accesses", "address_directions",
-                            "address_arguments", "parameter_layouts"}) {
+                            "address_arguments", "parameter_layouts", "stateful_calls",
+                            "published_stateful_calls"}) {
       const auto& score = row.at("metrics").at(key);
       Require(score.at("matched") == score.at("total"),
               row.at("symbol").get<string>() + " lost " + key + " at " +

@@ -248,21 +248,129 @@ void AssessAccesses(Json& report, const Example& example, const Source& source,
     bool match = false;
     if (actual.size() == 1) {
       const auto& arg = actual.front();
-      match = arg.read && !arg.write && !arg.indexed && arg.base == wanted.base &&
+      match = arg.read && !arg.write && arg.indexed == (wanted.callee_stride != 0) &&
+              arg.base == wanted.base &&
               arg.argument == wanted.slot && arg.displacement == wanted.displacement &&
               (wanted.stride ? ValidIndex(arg.index) && arg.index.Stride() == wanted.stride
                              : !arg.index.width);
       report["argument"] = {{"slot", arg.argument}, {"base", arg.base}, {"offset", arg.displacement},
                             {"stride", arg.index.Stride()}, {"index_width", arg.index.width},
                             {"index_slot", arg.index.input}, {"sign_extend", arg.index.sign},
-                            {"subtract", arg.index.Subtract()}, {"call_offset", arg.offset}};
+                            {"subtract", arg.index.Subtract()}, {"call_offset", arg.offset},
+                            {"callee_indexed", arg.indexed}};
     }
     report["expected_argument"] = {{"slot", wanted.slot}, {"base", wanted.base},
-                                   {"offset", wanted.displacement}, {"stride", wanted.stride}};
+                                   {"offset", wanted.displacement}, {"stride", wanted.stride},
+                                   {"callee_indexed", wanted.callee_stride != 0}};
     arguments.Observe(match);
   }
   metrics["address_arguments"] = arguments.Report();
   report["accesses"] = std::move(details);
+}
+
+void AssessStatefulCalls(Json& report, const Example& example, const Source& source,
+                         std::optional<CallTarget> target) {
+  const auto& calls = source.stateful_calls;
+  auto actual = Json::array();
+  for (const auto& call : calls) {
+    const auto& signature = call.signature;
+    actual.push_back({{"offset", call.offset}, {"target", call.target},
+                      {"inputs", signature.inputs}, {"wide_inputs", signature.wide_inputs},
+                      {"result_register", signature.result_register}, {"result_bits", signature.result_bits},
+                      {"references", call.references}, {"adapter_commits_result", call.adapter_commits_result},
+                      {"tail", call.tail}});
+  }
+  report["actual_stateful_calls"] = std::move(actual);
+  Score score;
+  if (example.stateful_call) {
+    const auto& wanted = *example.stateful_call;
+    // Use the byte offset of the instruction, not the displacement of the
+    // passed subobject. Address provenance has its own independent score.
+    const auto& arguments = source.address_arguments;
+    std::optional<std::size_t> offset;
+    if (example.read_argument && arguments.size() == 1 &&
+        arguments.front().argument == example.read_argument->slot)
+      offset = arguments.front().offset;
+    report["expected_stateful_call"] = {
+        {"symbol", wanted.symbol}, {"offset", target ? Json(target->offset) : Json(nullptr)},
+        {"target", target ? Json(target->index) : Json(nullptr)},
+        {"inputs", wanted.inputs}, {"wide_inputs", wanted.wide_inputs},
+        {"result_register", wanted.result_register}, {"result_bits", wanted.result_bits},
+        {"references", wanted.references}, {"tail", target ? Json(target->tail) : Json(nullptr)},
+        {"adapter_commits_result", target ? Json(target->adapter_commits_result) : Json(nullptr)}};
+    bool match = false;
+    if (target && offset && calls.size() == 1) {
+      const auto& call = calls.front();
+      const auto& signature = call.signature;
+      match = call.offset == *offset && call.offset == target->offset && call.target == target->index &&
+              signature.inputs == wanted.inputs && signature.wide_inputs == wanted.wide_inputs &&
+              signature.result_register == wanted.result_register &&
+              signature.result_bits == wanted.result_bits &&
+              call.references == wanted.references && call.tail == target->tail &&
+              call.adapter_commits_result == target->adapter_commits_result;
+    }
+    score.Observe(match);
+  }
+  report["metrics"]["stateful_calls"] = score.Report();
+}
+
+void CheckStatefulCallScoring() {
+  using cli_fixture::Require;
+  Example example{"", "", "", {Type::kPointer}, Type::kU64};
+  example.read_argument = ReadArgument{0, 0, 8, 0, {{0, 64, true, false}}};
+  Source source{};
+  source.address_arguments.push_back({12, 0, 0, 8, {}, true, false, false});
+  const abcd::artifact::StatefulCall valid{12, 7, {1, 1, 0, 64}, 0, false, false};
+  source.stateful_calls.push_back(valid);
+  std::optional<CallTarget> target = CallTarget{7, false, 12, false};
+  auto check = [&](Score expected, const string& reason) {
+    const auto report = Assess(example, source, target);
+    Require(report.at("metrics").at("stateful_calls") == expected.Report(), reason);
+    Require(report.at("actual_stateful_calls").size() == source.stateful_calls.size(),
+            "incomplete stateful call evidence");
+  };
+  check({0, 0}, "unrequested call changed the denominator");
+  example.stateful_call = ExpectedStatefulCall{"callee", 1, 1, 0, 64, 0};
+  check({1, 1}, "missed direct stateful call");
+  target.reset();
+  check({0, 1}, "unresolved target credited");
+  target = CallTarget{7, true, 12, false};
+  check({0, 1}, "incorrect result commit credited");
+  auto& call = source.stateful_calls.front();
+  call.adapter_commits_result = true;
+  check({1, 1}, "missed adapter commit");
+  target->adapter_commits_result = false;
+
+  auto reject = [&](auto change, const string& reason) {
+    call = valid;
+    change(call);
+    check({0, 1}, reason);
+  };
+  reject([](auto& c) { c.offset = 8; }, "subobject displacement credited as call offset");
+  reject([](auto& c) { ++c.target; }, "wrong target credited");
+  reject([](auto& c) { c.signature.inputs |= 2; }, "extra argument credited");
+  reject([](auto& c) { c.signature.wide_inputs = 0; }, "narrow pointer credited");
+  reject([](auto& c) { c.signature.result_register = 1; }, "wrong return slot credited");
+  reject([](auto& c) { c.signature.result_bits = 32; }, "wrong return width credited");
+  reject([](auto& c) { c.references = 1; }, "unexpected reference credited");
+  reject([](auto& c) { c.tail = true; }, "tail transfer credited as ordinary call");
+  call = valid;
+  source.stateful_calls.push_back(valid);
+  check({0, 1}, "duplicate stateful call credited");
+  source.stateful_calls.clear();
+  check({0, 1}, "address argument alone credited as a call");
+  source.stateful_calls.push_back(valid);
+  source.address_arguments.front().argument = 1;
+  check({0, 1}, "wrong address argument slot credited");
+  source.address_arguments.clear();
+  check({0, 1}, "unverified call offset credited");
+  source.address_arguments.push_back({0, 0, 0, 8, {}, true, false, false});
+  source.stateful_calls.front().offset = 0;
+  source.stateful_calls.front().target = 0;
+  target->index = 0;
+  check({0, 1}, "call and address agreed on an incorrect machine offset");
+  target->offset = 0;
+  check({1, 1}, "zero call offset or target treated as absent");
 }
 
 Json DescribeLayout(unsigned base, std::int64_t displacement, const AddressIndex& index,
@@ -289,7 +397,8 @@ void AssessLayouts(Json& report, const Example& example, const Source& source) {
   Score score;
   if (example.read_argument) {
     const auto& wanted = *example.read_argument;
-    const auto index = wanted.stride ? AddressIndex{1, 32, false, wanted.stride} : AddressIndex{};
+    const auto stride = wanted.stride ? wanted.stride : wanted.callee_stride;
+    const auto index = stride ? AddressIndex{1, 32, false, stride} : AddressIndex{};
     const auto anchor = wanted.displacement + wanted.callee_displacement;
     report["expected_parameter_layout"] =
         DescribeLayout(wanted.base, anchor, index, &wanted.members, true);
@@ -384,10 +493,12 @@ void CheckLayoutScoring() {
 struct LexicalCounts {
   std::size_t jumps = 0, registers = 0, aliases = 0, declarations = 0;
   std::size_t views = 0, fields = 0, subscripts = 0;
+  std::size_t adapters = 0, effects = 0;
   Json Report() const {
     return {{"goto", jumps}, {"state_registers", registers}, {"state_aliases", aliases},
             {"local_declarations", declarations}, {"address_views", views},
-            {"field_references", fields}, {"array_subscripts", subscripts}};
+            {"field_references", fields}, {"array_subscripts", subscripts},
+            {"adapter_calls", adapters}, {"effect_calls", effects}};
   }
 };
 
@@ -450,6 +561,12 @@ Json Lexical(string_view text, bool helper) {
       counts.aliases += numbered(token, "inout");
       counts.fields += previous == "." && numbered(older, "record") && numbered(token, "field_");
       counts.subscripts += token == "[" && numbered(previous, "array");
+      // A declaration starts with the state type. Only an invocation
+      // passes the live state as the first actual argument.
+      if (token == "s" && previous == "(") {
+        counts.adapters += numbered(older, "function_");
+        counts.effects += numbered(older, "effect_");
+      }
       const bool type = older == "u32" || older == "u64" || older == "auto" || older == "bool" ||
                         older == "int32_t" || older == "int64_t" || older == "uint32_t" ||
                         older == "uint64_t" || older == "uint8_t" || older == "uint16_t";
@@ -464,12 +581,14 @@ Json Lexical(string_view text, bool helper) {
 }
 }  // namespace
 
-Json Assess(const Example& example, const abcd::artifact::Source& recovered) {
+Json Assess(const Example& example, const abcd::artifact::Source& recovered,
+            std::optional<CallTarget> target) {
   Json report;
   const auto signature = Interface(recovered);
   AssessSignature(report, example, recovered, signature);
   AssessAccesses(report, example, recovered, signature.addresses);
   AssessLayouts(report, example, recovered);
+  AssessStatefulCalls(report, example, recovered, target);
   report["source_locals"] = example.source_locals;
   report["nested_expected"] = example.nested;
   report["nested_type"] = nullptr;
@@ -481,6 +600,7 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered) {
 void CheckScoring() {
   using cli_fixture::Require;
   CheckLayoutScoring();
+  CheckStatefulCallScoring();
   const Example input{"probe", "struct_array", "", {Type::kPointer, Type::kU32},
                       Type::kU64, 0, {{0, 64, 8, 16}}};
   Source result{};
@@ -497,6 +617,12 @@ void CheckScoring() {
     return Assess(input, result).at("metrics").at(name).at("matched") == 1;
   };
   const auto counts = Assess(input, result).at("lexical");
+  const auto calls = Lexical("u64 effect_1(RegisterState& s) { void function_2(RegisterState&);"
+                             "function_2(s); /* effect_2(s) */ return effect_3(s, input0); }"
+                             "void function_1(RegisterState& s) { effect_1(s); }", true);
+  Require(calls.at("body").at("adapter_calls") == 1 && calls.at("body").at("effect_calls") == 1 &&
+          calls.at("wrapper").at("effect_calls") == 1 && calls.at("wrapper").at("adapter_calls") == 0,
+          "call declarations or adapter bodies counted as direct invocations");
   const auto views = Lexical("u64 f() { const AddressArray<8> array0{a};"
                              "const struct { u64 field_0, field_4; } record0{a,b};"
                              "/* record0.field_0 array0[x] */ return array0[i] + record0.field_4; }"

@@ -144,7 +144,7 @@ void WriteSource(const string& runtime, Batch all, Batch batch) {
     for (const auto& item : batch) remaining.erase(item.index);
     for (size_t i = 0; i < definitions.size(); ++i) {
       const auto& text = definitions[i]->text;
-      for (std::string_view prefix : {"function_", "scalar_", "compute_", "read_", "write_"}) {
+      for (std::string_view prefix : {"function_", "scalar_", "compute_", "read_", "write_", "effect_"}) {
         size_t pos = 0;
         while ((pos = text.find(prefix, pos)) != string::npos) {
           pos += prefix.size();
@@ -163,7 +163,7 @@ void WriteSource(const string& runtime, Batch all, Batch batch) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("quality-host.cc", std::ios::binary);
-  out << "#define ABCD_TEST_MEMORY_BYTES " << stack_bytes + 64 << '\n' << runtime << '\n' << arithmetic;
+  out << "#define ABCD_TEST_MEMORY_BYTES " << stack_bytes + 64 << '\n' << runtime;
   for (auto* item : definitions)
     out << "void function_" << item->index << "(RegisterState&);\n";
   for (auto* item : definitions)
@@ -185,12 +185,16 @@ string Run(const std::vector<string>& command) {
 }
 }  // namespace
 
+string HostRuntime(const std::filesystem::path& state) {
+  return cli_fixture::Read(state) + '\n' + arithmetic;
+}
+
 std::vector<Execution> Host(std::span<const Trial> trials, Batch translations,
                             const string& compiler, const std::filesystem::path& include_dir,
                             const std::filesystem::path& state) {
   std::vector<Execution> results(translations.size());
   if (translations.empty()) return results;
-  const auto runtime = cli_fixture::Read(state);
+  const auto runtime = HostRuntime(state);
   const auto path = include_dir.u8string();
   const string include(path.begin(), path.end());
   std::unordered_map<string, std::vector<const Trial*>> rows;

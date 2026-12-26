@@ -195,6 +195,13 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
 struct StateReturn {
   std::uint16_t inputs = 0;
   std::uint8_t result_register = 0, bits = 0;
+  std::uint16_t narrow = 0, references = 0;
+  bool commit = false;
+
+  constexpr std::uint32_t Wide() const { return inputs & ~std::uint32_t{narrow}; }
+  artifact::ScalarInterface Signature() const {
+    return {inputs, Wide(), result_register, bits};
+  }
 };
 struct StateCall {
   std::size_t site;
@@ -220,6 +227,19 @@ struct StateCall {
   StateReturn normal{};
   // Immutable after the callee's proof closes. Owned by the call index.
   std::span<const artifact::ParameterLayout> parameter_layouts{};
+
+  // The callee uses the architectural state even when it has an explicit
+  // signature. Neither address demands alone nor a reader prove this shape.
+  bool ValidStateful(const RegisterRoles& roles, ScalarConvention convention) const {
+    return normal.inputs && !(normal.inputs & ~convention.inputs) &&
+           !(normal.narrow & ~normal.inputs) && !(normal.references & ~normal.Wide()) &&
+           normal.result_register == convention.result && normal.result_register < roles.size &&
+           normal.result_register != roles.zero && (normal.bits == 32 || normal.bits == 64) &&
+           !(inputs.Registers() & ~normal.Wide()) && !load_result && !store_bits &&
+           !store_input && !store_output && !frame_store && !load_destination &&
+           (roles.zero >= 16 || !(normal.inputs & (1u << roles.zero))) &&
+           (roles.size >= 16 || !(normal.inputs >> roles.size));
+  }
 
   artifact::MemoryParameters Parameters() const {
     return {static_cast<std::uint8_t>(std::countr_zero(inputs.Registers())),

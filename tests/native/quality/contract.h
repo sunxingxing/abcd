@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -18,6 +19,8 @@
 namespace quality {
 using Json = nlohmann::json;
 using std::string;
+
+string HostRuntime(const std::filesystem::path& state);
 
 // Source expectations are private to the evaluator. Only the stripped image
 // and its anonymous function boundaries go to the artifact frontend.
@@ -38,6 +41,21 @@ struct ReadArgument {
   // an enclosing object whose callee advances further before the read.
   abcd::artifact::AddressMembers members{};
   std::int64_t callee_displacement = 0;
+  unsigned callee_stride = 0;
+};
+struct ExpectedStatefulCall {
+  string symbol;
+  std::uint32_t inputs, wide_inputs;
+  unsigned result_register, result_bits;
+  std::uint32_t references;
+};
+// Resolve the expected symbol in this image. Neither the backend index nor
+// the location of the result commit is fixed across optimization levels.
+struct CallTarget {
+  std::size_t index;
+  bool adapter_commits_result;
+  std::size_t offset;
+  bool tail;
 };
 struct Example {
   string symbol, category, source;
@@ -47,6 +65,7 @@ struct Example {
   std::vector<Access> accesses{};
   bool nested = false;
   std::optional<ReadArgument> read_argument{};
+  std::optional<ExpectedStatefulCall> stateful_call{};
 };
 struct Catalog {
   string preamble;
@@ -81,6 +100,7 @@ std::vector<Execution> Host(std::span<const Trial> trials, std::span<const Trans
                             const std::filesystem::path& state);
 
 // Pure assessment of a single function. Missing proof must remain visible.
-Json Assess(const Example& example, const abcd::artifact::Source& recovered);
+Json Assess(const Example& example, const abcd::artifact::Source& recovered,
+            std::optional<CallTarget> target = std::nullopt);
 void CheckScoring();
 }  // namespace quality

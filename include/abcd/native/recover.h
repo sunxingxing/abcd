@@ -26,7 +26,12 @@ struct FlowStorage {
   // A successful pre/post-index access can define a later argument. This
   // demand alone must not force full register analysis of ordinary leaves.
   std::uint32_t address_writebacks = 0;
-  std::uint32_t ArgumentDefinitions() const { return address_definitions | address_writebacks; }
+  // A low-word copy is relevant only to a consumer of an index. Do not
+  // admit it as an address definition or demand SSA for unrelated W writes.
+  std::uint32_t word_definitions = 0;
+  std::uint32_t ArgumentDefinitions(std::uint32_t indices) const {
+    return address_definitions | address_writebacks | (word_definitions & indices);
+  }
   bool derives_stack = false;
   bool unwind_frame = false;
   bool TrackBases() const {
@@ -47,7 +52,7 @@ struct FlowStorage {
 struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
-    kFrameArgument, kStoredInput, kDerivedArgument
+    kFrameArgument, kStoredInput, kDerivedArgument, kForwardedWord
   };
   struct Read {
     std::size_t instruction;
@@ -243,7 +248,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   }
   // Unmodified arguments need only the ABI transfer. Ask the existing
   // register solver for origins if an address argument can be redefined.
-  const auto copies = (forwarded | index_arguments) & flow.ArgumentDefinitions();
+  const auto copies = (forwarded | index_arguments) & flow.ArgumentDefinitions(index_arguments);
   const auto local = (flow.NeedsRegisterFacts() || copies) && !flow.sealed_reads
                          ? ProveRegisterReads(flow, target.roles, {}, copies)
                          : RegisterFacts{};
@@ -485,6 +490,15 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   // Every register and memory write remains observable at a region exit.
   std::size_t transfer_site = 0;
   if (!effects.entry_region && !effects.cleanup) {
+    // Seal the callable projection once on the final physical edge. Keep
+    // address observations even when this edge requires the state adapter.
+    for (auto& call : calls) {
+      if (!call.normal.bits) continue;
+      const auto& op = flow.graph[call.site].operation;
+      if (!call.observed || !op || !op->PlainDirectCall() ||
+          !call.ValidStateful(target.roles, Policy::scalar))
+        call.normal = {};
+    }
     layout.state_calls = calls;
     const bool linear = layout.points.empty() && flow.calls.empty();
     if (linear)
@@ -600,6 +614,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       (layout.addresses.Registers() || !arguments.empty()))
     layout.parameter_layouts = ProjectParameterLayouts(flow, reads, Policy::scalar.inputs, layout,
                                                        parameter_sites, derived, arguments);
+  for (const auto& shape : layout.parameter_layouts)
+    if (shape.through_call && shape.index.width)
+      roles.indices |= (1u << shape.index.input) & layout.stateful.signature.inputs;
   auto result = target.render({flow.graph, layout, instructions, target.data_order,
                                effects.cleanup.get()});
   if (auto* source = std::get_if<Source>(&result)) {
@@ -609,6 +626,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     source->stateful_roles = roles;
     source->stateful_references = layout.stateful.references;
     source->adapter_commits_result = layout.stateful.deferred_result.has_value();
+    for (const auto& call : layout.state_calls) {
+      const auto& normal = call.normal;
+      if (!normal.bits) continue;
+      const auto& point = flow.graph[call.site];
+      source->stateful_calls.push_back({point.Word(call.site) * 4, point.target, normal.Signature(),
+                                        normal.references, normal.commit, point.operation->op == Op::kTailCall});
+    }
     source->addresses = layout.addresses;
     source->memory_parameters = layout.memory_parameters;
     if (layout.load_result || layout.store_operand) {
@@ -826,6 +850,7 @@ class CallIndex {
     static constexpr unsigned address_shape = 1, offset_store_shape = 2, reader_shape = 3;
     // Private summaries only. Store encodings have a separate status tag.
     static constexpr unsigned stateful_shape = 6;
+    static constexpr std::uint32_t deferred_result = 1u << 7;
     // The underlying ABI proof and layout live together in the directory.
     static constexpr unsigned layout_shape = 7;
     // Computed stores dedicate the high five bits of shape to the committed
@@ -921,8 +946,9 @@ class CallIndex {
       const auto& body = source.stateful;
       if (local && !source.load_result && !source.extra_outputs && !source.scalar.result_bits &&
           body.inputs && body.inputs <= UINT16_MAX && body.result_register < 32 &&
+          !(body.wide_inputs & ~body.inputs) && !(source.stateful_references & ~body.wide_inputs) &&
           (body.result_bits == 32 || body.result_bits == 64) &&
-          !(addresses.Registers() & ~(body.inputs & UINT8_MAX))) {
+          !(addresses.Registers() & ~(body.wide_inputs & UINT8_MAX))) {
         // The low byte describes the normal result. The remaining three
         // bytes carry address roles on that same proof revision. This is
         // not a typed load and never encodes a derived input as identity.
@@ -930,6 +956,7 @@ class CallIndex {
         result.shape = stateful_shape;
         result.inputs = static_cast<std::uint16_t>(body.inputs);
         result.payload = body.result_register | (body.result_bits == 64 ? wide_result : 0) |
+                         (source.adapter_commits_result ? deferred_result : 0) |
                          (addresses.reads << 8) | (addresses.writes << 16) |
                          ((addresses.indexed & addresses.Registers()) << 24);
         return result;
@@ -1004,6 +1031,7 @@ class CallIndex {
             site, {(payload >> 8) & UINT8_MAX, (payload >> 16) & UINT8_MAX, payload >> 24}});
         call.normal = {inputs, static_cast<std::uint8_t>(payload & 31u),
                        static_cast<std::uint8_t>(payload & wide_result ? 64 : 32)};
+        call.normal.commit = payload & deferred_result;
         return;
       }
       const auto store_shape = shape & store_shape_mask;

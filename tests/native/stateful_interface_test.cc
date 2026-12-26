@@ -112,6 +112,32 @@ constexpr Example examples[] = {
   ldr x30,[sp],#16
   ret
 )", false},
+    {"call_low_word", R"(
+  str x30,[sp,#-16]!
+  bl stack_w
+  ldr x30,[sp],#16
+  add x0,x0,#7
+  ret
+)", false},
+    {"call_loop", R"(
+  str x30,[sp,#-16]!
+  bl loop_value
+  ldr x30,[sp],#16
+  ret
+)", false},
+    {"tail_loop", R"(
+  b loop_value
+)", false},
+    {"tail_word", R"(
+  b stack_w
+)", false},
+    {"branch_tail", R"(
+  cbz x2,1f
+  b stack_w
+1:
+  add x0,x0,#11
+  ret
+)", false},
     {"loop_value", R"(
   ands x8,x1,#7
   b.eq 2f
@@ -259,6 +285,78 @@ const ReaderCall* ReaderFor(std::string_view symbol) {
   return nullptr;
 }
 
+struct EffectCall {
+  std::string_view caller, target;
+  std::size_t offset;
+  bool tail = false;
+};
+
+constexpr EffectCall effect_calls[] = {
+    {"prepared", "stack_x", 12},
+    {"clobbered", "stack_x", 12},
+    {"unprepared", "stack_x", 8},
+    {"call_low_word", "stack_w", 4},
+    {"call_loop", "loop_value", 4},
+    {"tail_loop", "loop_value", 0, true},
+    {"tail_word", "stack_w", 0, true},
+    {"branch_tail", "stack_w", 4, true},
+    {"prepared_address", "address_target", 12},
+    {"unprepared_address", "address_target", 8},
+};
+
+const EffectCall* EffectFor(std::string_view symbol) {
+  for (const auto& call : effect_calls)
+    if (symbol == call.caller) return &call;
+  return nullptr;
+}
+
+void CheckEffect(const string& symbol, const artifact::Source& source,
+                 const artifact::Backend& backend) {
+  const auto* expected = EffectFor(symbol);
+  if (!expected) {
+    Require(source.stateful_calls.empty(), symbol + ": spurious stateful call");
+    return;
+  }
+  const auto functions = backend.Functions();
+  const auto target = std::ranges::find(functions, expected->target, &artifact::Function::name);
+  Require(target != functions.end(), symbol + ": missing stateful target");
+  const auto index = static_cast<std::size_t>(target - functions.begin());
+  Require(source.stateful_calls.size() == 1 && !source.load_result &&
+              source.text.find("read_") == string::npos,
+          symbol + ": expected one direct stateful call\n" + source.text);
+  const auto& call = source.stateful_calls.front();
+  const auto callee = std::get<artifact::Source>(backend.Recover(index));
+  const auto& signature = callee.stateful;
+  Require(call.offset == expected->offset && call.target == index && call.tail == expected->tail &&
+              call.references == callee.stateful_references &&
+              call.adapter_commits_result == callee.adapter_commits_result &&
+              call.signature.inputs == signature.inputs &&
+              call.signature.wide_inputs == signature.wide_inputs &&
+              call.signature.result_register == signature.result_register &&
+              call.signature.result_bits == signature.result_bits && signature.result_bits == 64,
+          symbol + ": mismatched stateful call evidence");
+  for (auto mask = signature.inputs; mask; mask &= mask - 1) {
+    const unsigned slot = std::countr_zero(mask);
+    Require(call.signature.ParameterBits(slot) == signature.ParameterBits(slot),
+            symbol + ": mismatched effect parameter width");
+  }
+  const auto suffix = std::to_string(index);
+  const auto invoke = source.text.find("effect_" + suffix + "(s, ");
+  const auto link = source.text.find("s.x30 = ");
+  Require(invoke != string::npos && (expected->tail ? link == string::npos : link < invoke) &&
+              source.text.find("function_" + suffix + "(s);") == string::npos,
+          symbol + ": wrong direct call or link update\n" + source.text);
+  if (symbol == "call_loop" || symbol == "tail_loop") {
+    const auto args = source.text.substr(invoke, source.text.find(';', invoke) - invoke);
+    Require(call.references == 5 && callee.text.find("u64& inout0") != string::npos &&
+                callee.text.find("u64& inout2") != string::npos &&
+                source.stateful_references == 5 &&
+                args.ends_with("(s, inout0, input1, inout2)") &&
+                source.text.find("(s, s.x0, s.x1, s.x2);") != string::npos,
+            symbol + ": lost register aliases\n" + source.text);
+  }
+}
+
 void Assemble() {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -294,15 +392,6 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
                   argument.read && !argument.write && !argument.indexed &&
                   !(source.forwarded_addresses.Registers() & 1u),
               symbol + ": misclassified X0 + 8 address argument");
-      const auto target = std::ranges::find(functions, std::string_view{"address_target"},
-                                            &artifact::Function::name);
-      Require(target != functions.end(), symbol + ": missing stateful target");
-      const auto call = "function_" + std::to_string(target - functions.begin()) + "(s);";
-      Require(source.text.find(call) != string::npos, symbol + ": missing state adapter\n" + source.text);
-      if (!prepared) {
-        Require(!entry.inputs && !entry.result_bits, symbol + ": consumed an unprepared X1");
-        return;
-      }
     } else {
       Require(source.addresses.reads == 1 && !source.addresses.writes && !source.addresses.indexed,
               symbol + ": lost read-only X0 dependency");
@@ -337,13 +426,13 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     }
     return;
   }
-  if (symbol == "clobbered" || symbol == "unprepared" || symbol == volatile_read.symbol) {
+  if (symbol == "clobbered" || symbol == volatile_read.symbol) {
     Require(!entry.result_bits && !entry.inputs, symbol + ": unproven call state");
     return;
   }
-  if (symbol == "prepared") {
-    Require(entry.result_bits == 64 && entry.wide_inputs == 7 &&
-                !source.adapter_commits_result && source.text.find("(s);") != string::npos,
+  if (symbol == "prepared" || symbol == "unprepared" || symbol == "call_loop" || symbol == "tail_loop") {
+    Require(entry.result_bits == 64 && entry.result_register == 0 && entry.inputs == 7 &&
+                entry.wide_inputs == 7 && !source.adapter_commits_result,
             symbol + ": lost private call or signature\n" + source.text);
     return;
   }
@@ -371,8 +460,14 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
             symbol + ": post-write fault would see old result");
     return;
   }
-  if (symbol != "stack_x" && symbol != "stack_w") return;
-  const bool word = symbol == "stack_w";
+  if (symbol == "branch_tail") {
+    Require(entry.inputs == 7 && entry.wide_inputs == 5 && entry.result_bits == 64 &&
+                !source.adapter_commits_result, symbol + ": lost conditional result\n" + source.text);
+    return;
+  }
+  if (symbol != "stack_x" && symbol != "stack_w" && symbol != "call_low_word" &&
+      symbol != "tail_word") return;
+  const bool word = symbol != "stack_x";
   Require(entry.result_bits == 64 && entry.result_register == 0, symbol + ": expected X0 result");
   Require(entry.inputs == 3 && entry.wide_inputs == (word ? 1u : 3u),
           symbol + ": wrong stateful input slots");
@@ -401,10 +496,12 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
           throw std::runtime_error(symbol + ": " + string(failure->reason));
         auto& source = std::get<artifact::Source>(result);
         CheckInterface(symbol, source, backend.Functions());
-        if (symbol == "prepared" || ReaderFor(symbol) || symbol == volatile_read.symbol ||
-            AddressCaller(symbol) || symbol == "address_target") {
+        CheckEffect(symbol, source, backend);
+        if (EffectFor(symbol) || ReaderFor(symbol) || symbol == volatile_read.symbol ||
+            symbol == "address_target") {
           const auto cached = std::get<artifact::Source>(backend.Recover(index));
           CheckInterface(symbol, cached, backend.Functions());
+          CheckEffect(symbol, cached, backend);
           Require(source.text == cached.text, "cold and cached signatures disagree");
         }
         if (translations && symbol != volatile_read.symbol)
@@ -428,10 +525,12 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("faults.cc");
-  out << cli_fixture::Read(state) << '\n';
+  out << quality::HostRuntime(state) << '\n';
   for (const auto& fn : functions) {
-    const bool caller = ReaderFor(fn.symbol) != nullptr || AddressCaller(fn.symbol);
-    if (!caller && fn.symbol != "word_leaf" && fn.symbol != "indexed_leaf" &&
+    const bool caller = ReaderFor(fn.symbol) || AddressCaller(fn.symbol) ||
+                        fn.symbol == "call_low_word" || fn.symbol == "call_loop";
+    if (!caller && fn.symbol != "stack_w" && fn.symbol != "loop_value" &&
+        fn.symbol != "word_leaf" && fn.symbol != "indexed_leaf" &&
         fn.symbol != "address_target" && fn.symbol != "update" && fn.symbol != "before_store") continue;
     out << fn.text << "\nauto " << fn.symbol << " = function_" << fn.index << ";\n";
     if (caller)
@@ -525,6 +624,58 @@ bool check_address_call(Procedure run, u64 link, u64 argument) {
   return s.accesses == initial.accesses + 5 && matches(s);
 }
 
+bool check_effect_call(bool loop) {
+  const auto run = loop ? call_loop : call_low_word;
+  const auto link = (loop ? call_loop_pc : call_low_word_pc) + 8;
+  RegisterState initial;
+  initial.sp = 128;
+  initial.x0 = 0x100000003ull;
+  initial.x1 = 0xaaaaaaaafffffffaull;  // Two loop iterations, or a zero-extended word.
+  initial.x2 = 9;
+  initial.x8 = 0xabcdef01;
+  initial.x30 = 0x12345678abcdef00ull;
+  auto expected = initial;
+  auto matches = [&](const RegisterState& s) {
+    return s.memory == expected.memory && s.sp == expected.sp && s.x30 == expected.x30 &&
+           s.x0 == expected.x0 && s.x1 == initial.x1 && s.x2 == expected.x2 && s.x8 == expected.x8;
+  };
+  auto fault = [&](int site) {
+    auto s = initial;
+    s.fault = site;
+    try {
+      run(s);
+      return false;
+    } catch (int error) {
+      return error == 1 && s.accesses == unsigned(site + 1) && s.last_stack && matches(s);
+    }
+  };
+  if (!fault(0)) return false;
+  expected.sp -= 16;
+  expected.write<64, false>(expected.sp, initial.x30, true, true);
+  expected.x30 = link;
+  if (loop) {
+    expected.x0 += initial.x2 * 2 + 5;
+    expected.x2 += 10;
+    expected.x8 = 0;
+  } else {
+    expected.sp -= 16;
+    if (!fault(1)) return false;
+    expected.write<32, false>(expected.sp + 8, u32(initial.x1), true, false);
+    if (!fault(2)) return false;
+    expected.x8 = u32(initial.x1);
+    expected.x0 += expected.x8;
+    expected.sp += 16;
+  }
+  // The callee has returned, but the caller has not restored X30 or added seven.
+  if (!fault(loop ? 1 : 3)) return false;
+  expected.sp += 16;
+  expected.x30 = initial.x30;
+  if (!loop) expected.x0 += 7;
+  auto s = initial;
+  run(s);
+  return s.accesses == (loop ? 2u : 4u) && matches(s);
+}
+
 int main() {
   for (auto run : {before_store, update}) {
     for (int fault : {0, 1}) {
@@ -550,6 +701,8 @@ int main() {
   if (!check_reader(prepared_index, prepared_index_pc + 12, 16, 3, 0xffffffffull)) return 8;
   if (!check_address_call(prepared_address, prepared_address_pc + 16, 12)) return 9;
   if (!check_address_call(unprepared_address, unprepared_address_pc + 12, 5)) return 10;
+  if (!check_effect_call(false)) return 11;
+  if (!check_effect_call(true)) return 12;
 }
 )cpp";
   out.close();

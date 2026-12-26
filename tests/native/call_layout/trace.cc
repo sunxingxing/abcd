@@ -7,7 +7,6 @@
 #include <array>
 #include <charconv>
 #include <cstdint>
-#include <cstdio>
 #include <filesystem>
 #include <sstream>
 #include <stdexcept>
@@ -18,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cli_fixture.h"
+#include "execution_evidence.h"
 
 namespace call_layout {
 namespace {
@@ -132,15 +132,7 @@ void WriteEvidence(const std::filesystem::path& path, const string& order, const
     cases.push_back({{"word", site.word}, {"probe", "outer+" + to_string(4 * site.index)},
                      {"executions", 1}, {"byte_order", order}, {"oracle", "qemu"},
                      {"disabled", nullptr}, {"runtime", runtime}});
-  const auto data = cases.dump();
-  auto* output = std::fopen(path.string().c_str(), "wbx");
-  Require(output != nullptr, "cannot exclusively create " + path.string());
-  const auto written = std::fwrite(data.data(), 1, data.size(), output);
-  const auto status = std::fclose(output);
-  if (written != data.size() || status != 0) {
-    std::filesystem::remove(path);
-    throw std::runtime_error("write " + path.string());
-  }
+  cli_fixture::WriteEvidenceFile(path, cases.dump());
 }
 }  // namespace
 

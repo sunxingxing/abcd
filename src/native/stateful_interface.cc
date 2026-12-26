@@ -71,13 +71,11 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
   for (const auto& call : layout.state_calls) {
     if (!call.observed || call.site >= flow.graph.size()) return {};
     if (call.normal.bits) {
-      if (call.normal.result_register != convention.result ||
-          (call.normal.bits != 32 && call.normal.bits != 64) || call.load_result ||
-          call.store_bits || (call.inputs.Registers() & ~call.normal.inputs)) return {};
+      if (!call.ValidStateful(roles, convention)) return {};
     } else if (!call.load_result || call.store_displacement ||
                !call.ValidSignature(roles, convention)) return {};
     const auto& op = flow.graph[call.site].operation;
-    if (!op || op->op != Op::kCall || !op->PlainDirectCall() ||
+    if (!op || (!call.normal.bits && op->op != Op::kCall) || !op->PlainDirectCall() ||
         layout.scalars.Elided(call.site, *op)) return {};
   }
   StatefulPlan plan;
@@ -107,11 +105,12 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
       uses |= Bit(reg);
       if (bits > 32) wide |= Bit(reg);
     };
-    if (op.op == Op::kCall) {
+    if (op.op == Op::kCall || op.op == Op::kTailCall) {
       if (!op.PlainDirectCall()) return "indirect_call";
       const auto call = std::ranges::lower_bound(layout.scalar_calls, site, {}, &ScalarCall::site);
       if (call != layout.scalar_calls.end() && call->site == site) {
-        if (call->scalar.result_register != convention.result || !call->scalar.result_bits)
+        if (op.op == Op::kTailCall || call->scalar.result_register != convention.result ||
+            !call->scalar.result_bits)
           return "opaque_call";
         uses = call->scalar.inputs;
         wide = call->scalar.wide_inputs;
@@ -129,11 +128,16 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, const ControlLayout& layout
           if (reader->index_width == 64) wide |= Bit(reader->index_input);
           width = reader->load_bits;
         } else {
-          // The original call consumes the actual state. Only prepared arguments
-          // have no hidden demand on this function's entry interface.
+          // A closed effect signature distinguishes W snapshots, X snapshots
+          // and actual slot references. Propagate only reaching entry reads.
           uses = reader->normal.inputs;
-          if (state.incoming & uses) return "unproven_arguments";
+          wide = reader->normal.Wide();
+          plan.references |= reader->normal.references & state.incoming;
           width = reader->normal.bits;
+          if (op.op == Op::kTailCall) {
+            earlier_return = true;
+            signature.result_bits = std::max(signature.result_bits, width);
+          }
         }
         // A reader can publish scratch registers before a later load faults.
         // Only its normal result and the link are known volatile definitions.

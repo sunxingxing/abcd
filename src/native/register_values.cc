@@ -734,6 +734,14 @@ class RegisterValues {
           result.reads.push_back({read.instruction, fact.bits, Purpose::kFrameArgument, read.argument});
           continue;
         }
+        // A W copy preserves only the low word. Keep it separate from
+        // address identity and never allow it to reconstruct a pointer.
+        if (read.purpose == Purpose::kForwardedAddress && fact.kind == Kind::kIndex && !fact.bits) {
+          const auto term = Term(fact.index);
+          if (term.width == 32 && term.coefficient == 1)
+            result.reads.push_back({read.instruction, term.input, Purpose::kForwardedWord, read.argument});
+          continue;
+        }
         // A displacement or index proves a derived address, not identity.
         if (fact.kind != Kind::kInput || fact.origin >= 32) continue;
         if (!fact.bits && !fact.index) {
@@ -2038,16 +2046,19 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       memory.Bind(plan[i], [&](unsigned reg) {
         return tracked_.Has(reg) ? read(block, reg) : Id{0};
       });
-      const StateCall* load = nullptr;
+      const StateCall* returning = nullptr;
       if (memory_call != state_calls.end() && op.PlainDirectCall()) {
         while (memory_call != state_calls.end() && memory_call->site < i) ++memory_call;
         if (memory_call != state_calls.end() && memory_call->site == i &&
-            (memory_call->load_result || memory_call->frame_store ||
+            (memory_call->normal.bits || memory_call->load_result || memory_call->frame_store ||
              (memory_call->store_bits && op.op == Op::kTailCall))) {
           // Capture base, index and data by value. A fault can observe all
           // pre-call writes, even when the helper consumes only their low bits.
-          capture(block, static_cast<Id>(i), memory_call->OperandMask() & available.core);
-          if (memory_call->load_result) load = &*memory_call;
+          const auto& effect = memory_call->normal;
+          const auto snapshots = effect.bits ? effect.inputs & ~std::uint32_t{effect.references}
+                                             : memory_call->OperandMask();
+          capture(block, static_cast<Id>(i), snapshots & available.core);
+          if (memory_call->load_result || effect.bits) returning = &*memory_call;
         }
       }
       // Bind every return independently so disjoint exit values do not
@@ -2079,11 +2090,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         exposed.push_back({loaded, Demand::kLive, 64});
       };
       if (memory.load && tracked_.Has(op.dst)) publish_load(op.dst);
-      // A reader may fault and clobber registers. Preserve the complete
+      // An effectful call may fault and clobber registers. Preserve the complete
       // barrier above and seed only its proven normal result.
-      if (load && op.op == Op::kCall && tracked_.Has(*load->load_result)) {
-        plan[i].call_result_bits = load->load_bits;
-        publish_load(*load->load_result);
+      if (returning && op.op == Op::kCall && tracked_.Has(convention.result)) {
+        plan[i].call_result_bits = returning->load_result ? returning->load_bits : returning->normal.bits;
+        publish_load(convention.result);
       }
       return;
     }
@@ -2923,16 +2934,17 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   for (const auto& call : state_calls) {
     if (call.site < next_memory || call.site >= flow.graph.size()) return {};
     next_memory = call.site + 1;
-    if (!call.load_result && !call.store_bits && !call.store_input) continue;
+    if (!call.normal.bits && !call.load_result && !call.store_bits && !call.store_input) continue;
     while (scalar_site != tails.end() && scalar_site->site < call.site) ++scalar_site;
     if (scalar_site != tails.end() && scalar_site->site == call.site) return {};
-    if (!call.ValidSignature(roles, convention)) return {};
-    const auto operands = call.OperandMask();
+    if (call.normal.bits ? !call.ValidStateful(roles, convention)
+                         : !call.ValidSignature(roles, convention)) return {};
+    const auto operands = call.normal.bits ? call.normal.inputs : call.OperandMask();
     const auto& op = flow.graph[call.site].operation;
     if (!op || !op->PlainDirectCall() || (call.store_bits && !call.frame_store && op->op != Op::kTailCall)) continue;
     consumed |= operands;
-    if (call.load_result && op->op == Op::kCall)
-      loaded |= std::uint32_t{1} << *call.load_result;
+    if ((call.load_result || call.normal.bits) && op->op == Op::kCall)
+      loaded |= std::uint32_t{1} << convention.result;
   }
   // Consecutive calls can replace the same result without a scalar write.
   // Two terminal sites alone cannot feed one another.
@@ -3539,7 +3551,7 @@ std::optional<std::uint64_t> RegisterFacts::At(std::size_t instruction,
        ++it)
     if (it->purpose == purpose &&
         ((purpose != Purpose::kFrameArgument && purpose != Purpose::kForwardedAddress &&
-          purpose != Purpose::kDerivedArgument) ||
+          purpose != Purpose::kDerivedArgument && purpose != Purpose::kForwardedWord) ||
          it->argument == argument))
       return it->value;
   return {};

@@ -159,9 +159,17 @@ Catalog Examples(bool cpp) {
   add("q15", "nested_chain", "u64 q15(const struct Envelope* entry)",
       "  return q12(&entry->window) + 13;", {kPointer}, kU64, 0, {}, true);
   catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 0, packet_reads, 8};
+  catalog.examples.back().stateful_call = ExpectedStatefulCall{"q12", 1u, 1u, 0, 64, 0};
   add("q16", "indexed_chain", "u64 q16(const struct Envelope* entries, u32 index)",
       "  return q12(&entries[index].window) ^ 11;", {kPointer, kU32}, kU64, 0, {}, true);
   catalog.examples.back().read_argument = ReadArgument{0, 0, 8, 32, packet_reads, 8};
+  catalog.examples.back().stateful_call = ExpectedStatefulCall{"q12", 1u, 1u, 0, 64, 0};
+  // Pass the base and index separately. Optimizers can turn the whole
+  // wrapper into a tail branch. At -O0 both arguments can be spilled.
+  add("q17", "forwarded_chain", "u64 q17(const struct Envelope* entries, u32 index)",
+      "  return q16(entries, index);", {kPointer, kU32}, kU64, 0, {}, true);
+  catalog.examples.back().read_argument = ReadArgument{0, 0, 0, 0, packet_reads, 16, 32};
+  catalog.examples.back().stateful_call = ExpectedStatefulCall{"q16", 3u, 1u, 0, 64, 0};
   return catalog;
 }
 }  // namespace quality

@@ -1872,6 +1872,44 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
 struct ScalarSyntax {
   string declaration, expression;
 };
+
+// Produce definitions and direct invocations from the same ordered ABI
+// signature. Reference operands always alias the actual state slot. Only
+// snapshots may use a reaching local or a narrowed entry value.
+ScalarSyntax EffectFunction(std::size_t id, const artifact::ScalarInterface& signature,
+                            std::uint32_t references, artifact::ParameterRoles roles,
+                            const native::StructuredFunction* caller = nullptr,
+                            std::size_t site = 0) {
+  const auto name = "effect_" + to_string(id);
+  string parameters = caller ? "RegisterState&" : "RegisterState& s", arguments = "s";
+  auto locals = caller ? caller->layout.scalars.ArgumentsAt(site)
+                       : std::span<const native::LocalArgument>{};
+  for (auto mask = signature.inputs; mask; mask &= mask - 1) {
+    const unsigned reg = std::countr_zero(mask);
+    const auto bits = signature.ParameterBits(reg);
+    const bool reference = references & (1u << reg);
+    if (reference) {
+      parameters += ", u64&";
+      if (!caller) parameters += " inout" + to_string(reg);
+    } else if (caller) {
+      parameters += bits == 64 ? ", u64" : ", u32";
+    } else {
+      parameters += (bits == 64 ? ", const u64 " : ", const u32 ") +
+                    StateParameter(reg, roles.addresses, roles.indices);
+    }
+    if (!reference && !locals.empty() && locals.front().reg == reg) {
+      arguments += ", " + LocalRead(*caller, locals.front().definition, bits);
+      locals = locals.subspan(1);
+    } else if (caller && caller->layout.stateful.Reads(site, reg) &&
+               (!reference || caller->layout.stateful.Aliases(reg))) {
+      arguments += ", " + EntryValue(caller->layout, reg, bits);
+    } else {
+      arguments += ", " + Reg(reg, bits);
+    }
+  }
+  return {(signature.result_bits == 64 ? "u64 " : "u32 ") + name + "(" + parameters + ")",
+          name + "(" + arguments + ")"};
+}
 enum class MemorySyntax { kDefinition, kCall, kForward };
 struct MemorySignature {
   std::optional<unsigned> store_input;
@@ -2025,23 +2063,10 @@ void DefineFunction(Source& source, std::size_t index) {
   }
   if (source.stateful.result_bits) {
     const auto& signature = source.stateful;
-    const auto name = "effect_" + suffix;
-    const auto roles = source.stateful_roles;
-    string parameters = "RegisterState& s", arguments = "s";
-    for (auto mask = signature.inputs; mask; mask &= mask - 1) {
-      const unsigned reg = std::countr_zero(mask);
-      const auto bits = signature.ParameterBits(reg);
-      if (source.stateful_references & (1u << reg))
-        parameters += ", u64& inout" + to_string(reg);
-      else
-        parameters += (bits == 64 ? ", const u64 " : ", const u32 ") +
-                      StateParameter(reg, roles.addresses, roles.indices);
-      arguments += ", " + Reg(reg, bits);
-    }
+    const auto syntax = EffectFunction(index, signature, source.stateful_references, source.stateful_roles);
     const auto commit = source.adapter_commits_result ? Reg(signature.result_register, 64) + " = " : "";
-    source.text = prelude + (signature.result_bits == 64 ? "u64 " : "u32 ") + name + "(" + parameters +
-                  ") {\n" + source.text + "}\n" + adapter + "  " + commit + name +
-                  "(" + arguments + ");\n}\n";
+    source.text = prelude + syntax.declaration + " {\n" + source.text + "}\n" +
+                  adapter + "  " + commit + syntax.expression + ";\n}\n";
     return;
   }
   if (!scalar.result_bits) {
@@ -2555,7 +2580,7 @@ native::Result Render(const native::StructuredFunction& function) {
                                           : "  s.require_direct_call(") +
              ProgramAddress(o, point.Word(i) * 4) + ", s.function_address(" +
              to_string(point.target) + "));\n");
-      auto emit_local_call = [&](const ScalarSyntax& syntax, unsigned result) {
+      auto emit_local_call = [&](const ScalarSyntax& syntax, unsigned result, bool commit = true) {
         if (o.op != Op::kCall || plan.scalars.bindings.empty()) return false;
         const auto& binding = plan.scalars.bindings[i];
         if (!binding.destination || !binding.call_result_bits) return false;
@@ -2568,11 +2593,26 @@ native::Result Render(const native::StructuredFunction& function) {
                                 : "";
         const auto value = "value" + to_string(binding.destination);
         emit("  " + type + value + " = " + syntax.expression + ";\n");
-        if (binding.write_state) emit("  " + Reg(result, 64) + " = " + value + ";\n");
+        if (commit && binding.write_state) emit("  " + Reg(result, 64) + " = " + value + ";\n");
         return true;
       };
       if (!plan.state_calls.empty() && o.PlainDirectCall()) {
         const auto access = std::ranges::lower_bound(plan.state_calls, i, {}, &native::StateCall::site);
+        if (access != plan.state_calls.end() && access->site == i && access->normal.bits) {
+          const auto& normal = access->normal;
+          const auto syntax = EffectFunction(point.target, normal.Signature(), normal.references, {}, &function, i);
+          if (emit_local_call(syntax, normal.result_register, normal.commit)) continue;
+          emit("  {\n    " + syntax.declaration + ";\n");
+          if (o.op == Op::kCall)
+            emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+          const bool forward = o.op == Op::kTailCall && stateful.result_bits && !normal.commit;
+          const auto prefix = normal.commit ? Reg(normal.result_register, 64) + " = " :
+                              forward ? "return " : "";
+          emit("    " + prefix + syntax.expression + ";\n");
+          if (!forward && o.op == Op::kTailCall) emit("    " + return_statement);
+          emit("  }\n");
+          continue;
+        }
         if (access != plan.state_calls.end() && access->site == i &&
             (access->load_result || access->frame_store || (o.op == Op::kTailCall && access->store_bits))) {
           const auto syntax = MemoryFunction(point.target, access->Parameters(), MemorySyntax::kCall,

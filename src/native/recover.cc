@@ -334,6 +334,12 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
          (o.op == Op::kLoad && o.memory.DirectStack() && o.memory.bits == 64) ||
          o.CopiesAddressWord()))
       flow.address_definitions |= std::uint32_t{1} << o.dst;
+    if (o.dst < 32 && o.GeneralData() &&
+        ((o.bits == 32 && o.op == Op::kOr && !o.immediate && !o.distance) ||
+         (o.op == Op::kLoad && o.memory.DirectStack() && o.memory.bits == 32) ||
+         ((o.op == Op::kSignedField || o.op == Op::kUnsignedField) &&
+          !o.field.source && !o.field.destination && o.field.width == 32)))
+      flow.word_definitions |= std::uint32_t{1} << o.dst;
     if (o.memory.mode == AddressMode::kRegisterOffset && o.ReadsAddressBase() &&
         o.left < 32)
       flow.address_definitions |= std::uint32_t{1} << o.left;

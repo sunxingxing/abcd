@@ -22,6 +22,9 @@ using artifact::Stage;
 struct CallIndex::LayoutDirectory {
   struct Record {
     Published abi;
+    // All-wide value arguments need no extra storage. Other signatures
+    // publish both masks with the same revision as the address layout.
+    std::uint16_t narrow, references;
     std::vector<artifact::ParameterLayout> parameters;
   };
   static constexpr std::size_t page_size = 64;
@@ -40,7 +43,7 @@ struct CallIndex::LayoutDirectory {
   ~LayoutDirectory() {
     for (std::size_t i = 0; i < count; ++i) delete pages[i].load(std::memory_order_relaxed);
   }
-  const Record& Install(std::size_t id, Published proof,
+  const Record& Install(std::size_t id, Published proof, std::uint16_t narrow, std::uint16_t references,
                         const std::vector<artifact::ParameterLayout>& parameters) {
     auto& slot = pages[id / page_size];
     auto* page = slot.load(std::memory_order_acquire);
@@ -52,7 +55,7 @@ struct CallIndex::LayoutDirectory {
     auto& entry = page->entries[id % page_size];
     auto* record = entry.load(std::memory_order_acquire);
     if (!record) {
-      auto fresh = std::make_unique<const Record>(Record{proof, parameters});
+      auto fresh = std::make_unique<const Record>(Record{proof, narrow, references, parameters});
       if (entry.compare_exchange_strong(record, fresh.get(), std::memory_order_acq_rel))
         record = fresh.release();
     }
@@ -118,7 +121,7 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
     return Failure{0, "invalid_register_roles", Stage::kControl};
   // Published call summaries describe the low eight argument slots. Capture
   // possible copies now, before resolving the other callees and their uses.
-  const auto copies = (flow.calls.size() > 1) ? flow.ArgumentDefinitions() & UINT8_MAX : 0u;
+  const auto copies = (flow.calls.size() > 1) ? flow.ArgumentDefinitions(UINT8_MAX) & UINT8_MAX : 0u;
   auto reads = ProveRegisterReads(flow, roles, domain, copies);
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
@@ -619,6 +622,7 @@ Result CallIndex::Recover(std::size_t index) const {
       frame.flow.address_bases = sparse.address_bases;
       frame.flow.address_definitions = sparse.address_definitions;
       frame.flow.address_writebacks = sparse.address_writebacks;
+      frame.flow.word_definitions = sparse.word_definitions;
       frame.flow.has_exit = true;
     } else {
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,
@@ -650,22 +654,30 @@ Result CallIndex::Recover(std::size_t index) const {
   };
   struct Proof {
     Published abi;
-    std::span<const artifact::ParameterLayout> parameters{};
+    const LayoutDirectory::Record* record = nullptr;
     void Attach(detail::CallEffects& effects, std::size_t site) const {
       const auto before = effects.state_calls.size();
       abi.Attach(effects, site);
-      if (effects.state_calls.size() != before)
-        effects.state_calls.back().parameter_layouts = parameters;
+      if (record && effects.state_calls.size() != before) {
+        auto& call = effects.state_calls.back();
+        call.parameter_layouts = record->parameters;
+        call.normal.narrow = record->narrow;
+        call.normal.references = record->references;
+      }
     }
   };
   auto publish = [&](std::size_t id, Published result, const Source* source = nullptr) -> Proof {
     if (!summaries_) return {result};
-    if (source && !source->parameter_layouts.empty()) {
-      const auto& record = layouts_->Install(id, result, source->parameter_layouts);
+    const bool stateful = source && result.shape == Published::stateful_shape;
+    const auto narrow = stateful ? result.inputs & ~source->stateful.wide_inputs : 0u;
+    const auto refs = stateful ? source->stateful_references : 0u;
+    if (source && (narrow || refs || !source->parameter_layouts.empty())) {
+      const auto& record = layouts_->Install(id, result, static_cast<std::uint16_t>(narrow),
+                                             static_cast<std::uint16_t>(refs), source->parameter_layouts);
       Published tag(record.abi.Status());
       tag.shape = Published::layout_shape;
       summaries_[id].store(tag, std::memory_order_release);
-      return {record.abi, record.parameters};
+      return {record.abi, &record};
     }
     summaries_[id].store(result, std::memory_order_relaxed);
     return {result};
@@ -674,7 +686,7 @@ Result CallIndex::Recover(std::size_t index) const {
     const auto result = summaries_[id].load(std::memory_order_acquire);
     if (result.shape != Published::layout_shape) return {result};
     const auto& record = layouts_->Get(id);
-    return {record.abi, record.parameters};
+    return {record.abi, &record};
   };
   std::optional<Failure> route_failure;
   auto reject = [&]() -> Result {

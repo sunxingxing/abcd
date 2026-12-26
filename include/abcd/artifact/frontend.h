@@ -140,6 +140,15 @@ struct ParameterLayout {
 struct ParameterRoles {
   std::uint32_t addresses = 0, indices = 0;
 };
+// A direct call to a proved stateful body. Inputs still name physical ABI
+// slots. A reference must alias that slot, and a deferred result is committed
+// by the caller only on the normal return edge.
+struct StatefulCall {
+  std::size_t offset, target;
+  ScalarInterface signature;
+  std::uint32_t references;
+  bool adapter_commits_result, tail;
+};
 struct Source {
   std::string text;
   std::size_t instructions;
@@ -189,6 +198,7 @@ struct Source {
   // Entry bases with an emitted guest address array, including arrays of records.
   std::uint32_t address_arrays = 0;
   std::vector<ParameterLayout> parameter_layouts{};
+  std::vector<StatefulCall> stateful_calls{};
 };
 using Result = std::variant<Source, Failure>;
 // An encoded operand, never evidence that the target is callable or bound.
