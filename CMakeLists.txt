@@ -624,7 +624,7 @@ if(ABCD_BUILD_TOOLS)
   endif()
   if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     foreach(suite tail_arguments frontend_dispatch system_registers sve_length stateful_integer
-                  atomic_pair_execution structure_execution stateful_call_export)
+                  atomic_pair_execution structure_execution stateful_call_export sve_predicate_memory)
       add_executable(native_${suite}_test tests/native/${suite}_test.cc)
       target_link_libraries(native_${suite}_test PRIVATE cli_test_fixture abcd_json)
       add_dependencies(native_${suite}_test abc_structure)
@@ -641,7 +641,11 @@ if(ABCD_BUILD_TOOLS)
       COMMAND native_structure_execution_test ${structure_execution_args} --big)
     add_test(NAME native_stateful_call_export_test COMMAND native_stateful_call_export_test
       $<TARGET_FILE:abc_structure>)
+    target_link_libraries(native_sve_predicate_memory_test PRIVATE OpenSSL::Crypto)
+    add_test(NAME native_sve_predicate_memory_test COMMAND native_sve_predicate_memory_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/include)
     set_tests_properties(native_atomic_pair_execution_test native_stateful_call_export_test
+      native_sve_predicate_memory_test
       native_structure_execution_test native_structure_big_endian_test
       PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME native_tail_arguments_test COMMAND native_tail_arguments_test
@@ -5730,13 +5734,10 @@ if(BUILD_TESTING)
       add_test(NAME native_sve_predicate_permute_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate_permute.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
-      add_test(NAME native_sve_predicate_memory_test COMMAND ${Python3_EXECUTABLE}
-        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate_memory.py
-        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
       set_tests_properties(native_arm64_versions_test
         native_sve_predicate_test native_sve_predicate_reads_test
         native_sve_predicate_logic_test native_sve_predicate_permute_test
-        native_sve_predicate_memory_test PROPERTIES SKIP_RETURN_CODE 77)
+        PROPERTIES SKIP_RETURN_CODE 77)
       add_test(NAME native_elf_cli_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/elf_cli.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
