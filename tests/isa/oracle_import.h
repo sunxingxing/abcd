@@ -26,6 +26,11 @@ struct TrustedProducer {
 using OccurrenceKey = std::tuple<std::string, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t>;
 OccurrenceKey Key(const Json& row);
 
+struct EvidenceInput {
+  std::filesystem::path abc;
+  std::string digest;
+};
+
 // A persistent consumer must commit its transaction only after Read returns.
 // The caller owns storage and can keep the existing on-disk occurrence index.
 class EvidenceReader {
@@ -33,12 +38,36 @@ class EvidenceReader {
   EvidenceReader(std::string engine_digest, std::string probe_digest,
                  const std::vector<TrustedProducer>& producers);
   using Consumer = std::function<void(const OccurrenceKey& key, const Json& passes)>;
-  void Read(const std::filesystem::path& file, const Consumer& consume) const;
+  EvidenceInput Read(const std::filesystem::path& file, const Consumer& consume) const;
   static Json Lookup(const Json& instruction, const Json& passes);
 
  private:
   std::string engine_digest_, probe_digest_;
   std::map<std::filesystem::path, std::pair<std::string, Json>> trusted_;
+};
+
+// Hold one ABC at a time. Duplicate submissions may supply complementary
+// witnesses, but every indexed site must match the fresh probe exactly once.
+class OccurrenceIndex {
+ public:
+  void Import(const EvidenceReader& reader, const std::filesystem::path& file);
+  Json Lookup(const Json& instruction) const;
+  Json Join(const Json& instruction);
+  void RequireComplete() const;
+  const EvidenceInput& Input() const { return input_; }
+  std::size_t Imported() const { return imported_; }
+  std::size_t Size() const { return entries_.size(); }
+
+ private:
+  struct Entry {
+    Json passes;
+    bool matched = false;
+  };
+  EvidenceInput input_;
+  std::map<OccurrenceKey, Entry> entries_;
+  std::size_t imported_ = 0;
+  std::size_t matched_ = 0;
+  bool joining_ = false;
 };
 
 // Retained event bytes for the independent round-trip comparison.

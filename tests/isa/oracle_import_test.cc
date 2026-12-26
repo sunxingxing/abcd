@@ -9,7 +9,6 @@
 
 #include <fstream>
 #include <iostream>
-#include <map>
 #include <stdexcept>
 #include <string>
 #include <zlib.h>
@@ -21,7 +20,7 @@ using isa_oracle::DescribeArtifact;
 using isa_oracle::EvidenceReader;
 using isa_oracle::FileDigest;
 using isa_oracle::Json;
-using isa_oracle::Key;
+using isa_oracle::OccurrenceIndex;
 using std::string;
 
 Json File(const fs::path& name, const string& contents) {
@@ -42,33 +41,6 @@ void Reject(const string& reason, Action action) {
   }
   throw std::runtime_error("missing rejection: " + reason);
 }
-
-// Keep only this unit fixture in memory. Stage the whole import so that even
-// a failure at the end of the gzip stream cannot make a partial pass visible.
-class FixtureIndex {
- public:
-  void Import(const EvidenceReader& reader) {
-    auto pending = entries_;
-    reader.Read("evidence.json", [&](const isa_oracle::OccurrenceKey& key, const Json& passes) {
-      auto [it, inserted] = pending.try_emplace(key, passes);
-      if (!inserted) {
-        for (const auto* kind : {"node", "ark_round_trip"})
-          if (!passes.at(kind).is_null()) it->second[kind] = passes.at(kind);
-      }
-    });
-    entries_.swap(pending);
-  }
-
-  Json Lookup(const Json& instruction) const {
-    const auto it = entries_.find(Key(instruction));
-    if (it == entries_.end())
-      return {{"node", nullptr}, {"ark_round_trip", nullptr}, {"ark_runtime", nullptr}};
-    return EvidenceReader::Lookup(instruction, it->second);
-  }
-
- private:
-  std::map<isa_oracle::OccurrenceKey, Json> entries_;
-};
 
 struct Fixture {
   Json evidence, manifest, row;
@@ -115,7 +87,7 @@ struct Fixture {
 
   void ExpectFailure(const string& reason) {
     Persist();
-    Reject(reason, [&] { FixtureIndex{}.Import(Reader()); });
+    Reject(reason, [&] { OccurrenceIndex{}.Import(Reader(), "evidence.json"); });
   }
 };
 
@@ -150,8 +122,8 @@ void IdentityAndLookup(const fs::path& producer, const fs::path& executable) {
                                Json{{"1", {{"events", Json::array()}}}});
   f.evidence["occurrences"] = DescribeArtifact("valid.gz");
   File("evidence.json", f.evidence.dump());
-  FixtureIndex index;
-  index.Import(reader);
+  OccurrenceIndex index;
+  index.Import(reader, "evidence.json");
   const auto hit = index.Lookup(instruction);
   Require(hit.at("node").at("status") == "pass" && hit.at("ark_runtime").is_null(), hit.dump());
   const Json changes{{"profile", 5}, {"record", 9}, {"method", 3}, {"pc", 1}, {"sha256", "other"}};
@@ -188,8 +160,8 @@ void Records() {
   f.manifest["records"].at(0)["source_language"] = "javascript-script";
   f.evidence["manifest"] = File("manifest.json", f.manifest.dump());
   f.Persist();
-  FixtureIndex index;
-  index.Import(f.Reader());
+  OccurrenceIndex index;
+  index.Import(f.Reader(), "evidence.json");
   Require(index.Lookup(f.Instruction()).at("node").at("status") == "pass", "script evidence missing");
   f.manifest["records"].at(0)["source_status"] = 3;
   f.evidence["manifest"] = File("manifest.json", f.manifest.dump());
@@ -225,17 +197,17 @@ void Provenance() {
     const auto reader = f.Reader();
     f.evidence["writer"] = File("duplicate", "current writer");
     f.Persist();
-    Reject("stale oracle writer", [&] { FixtureIndex{}.Import(reader); });
+    Reject("stale oracle writer", [&] { OccurrenceIndex{}.Import(reader, "evidence.json"); });
     f.evidence["writer"] = File("writer", "different writer at registered path");
     f.Persist();
-    Reject("stale oracle writer", [&] { FixtureIndex{}.Import(reader); });
+    Reject("stale oracle writer", [&] { OccurrenceIndex{}.Import(reader, "evidence.json"); });
   }
   {
     Fixture f;
     const auto reader = f.Reader();
     f.evidence["producer"] = File("producer.cc", "// changed after registration");
     f.Persist();
-    Reject("stale oracle producer", [&] { FixtureIndex{}.Import(reader); });
+    Reject("stale oracle producer", [&] { OccurrenceIndex{}.Import(reader, "evidence.json"); });
   }
   {
     Fixture f;
@@ -244,7 +216,7 @@ void Provenance() {
     const EvidenceReader reader(FileDigest("engine"), FileDigest("probe"),
                                 {{"producer.cc", "writer"}, {"second.cc", "second-writer"}});
     f.Persist();
-    Reject("stale oracle writer", [&] { FixtureIndex{}.Import(reader); });
+    Reject("stale oracle writer", [&] { OccurrenceIndex{}.Import(reader, "evidence.json"); });
   }
 }
 
@@ -268,10 +240,28 @@ void Passes() {
   f.row["node"] = nullptr;
   f.row["ark_round_trip"] = witness;
   f.Persist();
-  FixtureIndex index;
-  index.Import(f.Reader());
+  OccurrenceIndex index;
+  index.Import(f.Reader(), "evidence.json");
   const auto result = index.Lookup(f.Instruction());
   Require(result.at("node").is_null() && result.at("ark_round_trip").at("status") == "pass", result.dump());
+  f.row["node"] = {{"status", "pass"}};
+  f.row["ark_round_trip"] = nullptr;
+  f.Persist();
+  index.Import(f.Reader(), "evidence.json");
+  Require(index.Imported() == 2 && index.Size() == 1, "lost independent submission counts");
+  f.row["opcode"] = 11;
+  f.Persist();
+  Reject("conflicting occurrence identity", [&] { index.Import(f.Reader(), "evidence.json"); });
+  f.row["opcode"] = 10;
+  Require(index.Imported() == 2, "failed import changed count");
+  Reject("unmatched oracle occurrence", [&] { index.RequireComplete(); });
+  const auto merged = index.Join(f.Instruction());
+  Require(merged.at("node").at("status") == "pass" && merged.at("ark_round_trip").at("witness") == witness,
+          "complementary passes did not merge");
+  index.RequireComplete();
+  Reject("duplicate probe occurrence", [&] { index.Join(f.Instruction()); });
+  Reject("cannot import during probe join", [&] { index.Import(f.Reader(), "evidence.json"); });
+  f.row["ark_round_trip"] = witness;
   f.row["ark_round_trip"]["pc"] = 6;
   f.ExpectFailure("round-trip event correspondence changed");
   f.row["ark_round_trip"]["semantic_family"] = "typed::Other";
@@ -284,9 +274,20 @@ void AtomicImport() {
   bad["node"]["skipped"] = true;
   bad["pc"] = 1;
   f.Persist(bad.dump() + "\n");
-  FixtureIndex index;
-  Reject("skipped/refused", [&] { index.Import(f.Reader()); });
+  OccurrenceIndex index;
+  Reject("skipped/refused", [&] { index.Import(f.Reader(), "evidence.json"); });
   Require(index.Lookup(f.Instruction()).at("node").is_null(), "partial import escaped");
+  f.Persist(f.row.dump() + "\n");
+  Reject("duplicate occurrence", [&] { index.Import(f.Reader(), "evidence.json"); });
+  Require(!index.Size() && !index.Imported(), "duplicate stream was partially committed");
+  f.Persist();
+  index.Import(f.Reader(), "evidence.json");
+  auto wrong = f.Instruction();
+  wrong["profile"] = 5;
+  Require(index.Join(wrong).at("node").is_null(), "profile transfer");
+  Reject("unmatched oracle occurrence", [&] { index.RequireComplete(); });
+  wrong["sha256"] = "other";
+  Reject("raw fingerprint mismatch", [&] { index.Join(wrong); });
 }
 
 }  // namespace

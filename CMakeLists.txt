@@ -777,8 +777,13 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/property_variants_test.py)
     add_test(NAME isa_constructed_branches_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/constructed_branches_test.py)
-    add_executable(isa_oracle_import_test tests/isa/oracle_import.cc tests/isa/oracle_import_test.cc)
-    target_link_libraries(isa_oracle_import_test PRIVATE isa_event_correspondence)
+    add_library(isa_coverage_support STATIC tests/isa/coverage_matrix.cc tests/isa/oracle_import.cc)
+    target_link_libraries(isa_coverage_support PUBLIC isa_event_correspondence)
+    add_executable(isa_oracle_coverage tests/isa/oracle_coverage.cc)
+    target_link_libraries(isa_oracle_coverage PRIVATE isa_coverage_support)
+    add_dependencies(isa_oracle_coverage abc_structure isa_coverage_probe)
+    add_executable(isa_oracle_import_test tests/isa/oracle_import_test.cc)
+    target_link_libraries(isa_oracle_import_test PRIVATE isa_coverage_support)
     add_test(NAME isa_oracle_import_test COMMAND isa_oracle_import_test)
     add_test(NAME isa_super_stores_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/super_stores_test.py)
@@ -958,14 +963,17 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/recovery_variants_test.py")
     add_test(NAME isa_verified_variants_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/verified_variants_test.py")
-    add_test(NAME isa_coverage_matrix_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/coverage_matrix_test.py
+    add_executable(isa_coverage_matrix_test tests/isa/coverage_matrix_test.cc)
+    target_link_libraries(isa_coverage_matrix_test PRIVATE isa_coverage_support)
+    add_dependencies(isa_coverage_matrix_test isa_coverage_probe)
+    add_test(NAME isa_coverage_matrix_test COMMAND isa_coverage_matrix_test
       $<TARGET_FILE:isa_coverage_probe>
       ${CMAKE_CURRENT_BINARY_DIR}/generated/abcd/abc/generated_isa.h
       # The non-executable JEQ variant is refused raw; the following ordinary
       # instructions in the same method continue. (Generator protocol
       # instructions are now accounted for by NormalizeGenerator.)
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/branches/jeq_v8_imm8.abc)
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/branches/jeq_v8_imm8.abc
+      "${CMAKE_CURRENT_SOURCE_DIR}")
   endif()
   add_executable(isa_catalog_test tests/unit/analysis/isa_catalog_test.cc)
   target_include_directories(isa_catalog_test PRIVATE tests/support)
