@@ -395,31 +395,42 @@ std::span<const LocalArgument> ScalarPlan::OutputsAt(std::size_t site) const {
 namespace {
 // A terminal selection requires no mutable result storage. Verify each arm
 // against the sealed bindings so a second use or a join cannot disappear.
-bool ConditionalResult(const ControlLayout& layout, std::span<const Point> graph,
-                       const RegisterRoles& roles) {
+std::uint32_t ReturnPredicateCount(const ControlLayout& layout, std::span<const Point> graph,
+                                   const RegisterRoles& roles) {
   const auto& plan = layout.scalars;
   const auto& scalar = plan.interface_facts;
   if (!scalar.result_bits || plan.constant_result || plan.extra_outputs ||
-      graph.size() < 5 || layout.points.size() != graph.size() || !layout.ranges.empty() ||
+      graph.size() < 5 || graph.size() > UINT32_MAX || layout.points.size() != graph.size() ||
+      !layout.ranges.empty() || layout.points.front().transfer != Transfer::kGuard ||
       (!plan.bindings.empty() && plan.bindings.size() != graph.size()) ||
-      !roles.Valid() || !graph.front().operation || !graph.back().operation ||
-      !graph.back().operation->PlainReturn())
-    return false;
-  const auto split = graph.front().target;
-  const auto join = graph.size() - 1;
-  if (split < 3 || split >= join || !graph[split - 1].operation ||
-      !graph[split - 1].operation->PlainJump() || graph[split - 1].operation->register_target ||
-      graph[split - 1].target != join || layout.points.front().transfer != Transfer::kGuard ||
-      layout.points[split - 1].transfer != Transfer::kElse || layout.points.back().closes != 1)
-    return false;
-  const auto test = graph.front().operation->op;
-  if (test != Op::kZero && test != Op::kNonzero && test != Op::kBitClear &&
-      test != Op::kBitSet && test != Op::kCompareBranch)
-    return false;
-  for (const auto& point : layout.points) {
-    if (point.label || point.loop != LoopKind::kNone || point.after != PredicateJoin::kLeaf)
-      return false;
+      !roles.Valid() || !graph.back().operation || !graph.back().operation->PlainReturn())
+    return 0;
+  std::size_t last = 0;
+  for (;; ++last) {
+    if (last >= graph.size() - 4 || !graph[last].operation) return 0;
+    const auto test = graph[last].operation->op;
+    if (test != Op::kZero && test != Op::kNonzero && test != Op::kBitClear &&
+        test != Op::kBitSet && test != Op::kCompareBranch)
+      return 0;
+    if (layout.points[last].after == PredicateJoin::kLeaf) break;
   }
+  const auto split = graph[last].target;
+  const auto join = graph.size() - 1;
+  if (split < last + 3 || split >= join || !graph[split - 1].operation ||
+      !graph[split - 1].operation->PlainJump() || graph[split - 1].operation->register_target ||
+      graph[split - 1].target != join || layout.points[split - 1].transfer != Transfer::kElse ||
+      layout.points.back().closes != 1 || !layout.points[last].negated)
+    return 0;
+  for (const auto& point : layout.points)
+    if (point.label || point.loop != LoopKind::kNone) return 0;
+  // The guard selects the lexical first arm. Replay the original arcs before
+  // complementing it for a conditional return whose true arm is the jump.
+  std::vector<graph::PredicateFrame> stack;
+  if (!graph::VerifyOrderedPredicate(
+          0, last, [&](auto i) -> const LayoutPoint& { return layout.points[i]; },
+          [&](auto i) { return graph::PredicateGraph<std::size_t>::Outcomes{graph[i].target, i + 1}; },
+          stack))
+    return 0;
   auto expression = [&](std::size_t first, std::size_t end) {
     for (auto i = first; i < end; ++i) {
       if (!graph[i].operation || (i != first && graph[i].leader)) return false;
@@ -433,7 +444,8 @@ bool ConditionalResult(const ControlLayout& layout, std::span<const Point> graph
     }
     return true;
   };
-  return expression(1, split - 1) && expression(split, join);
+  if (!expression(last + 1, split - 1) || !expression(split, join)) return 0;
+  return static_cast<std::uint32_t>(last + 1);
 }
 
 // Follow the selected structured order, including reordered blocks. A
@@ -620,7 +632,7 @@ void PlaceLocals(ControlLayout& layout, std::span<const Point> graph,
 void PlanLocalDeclarations(ControlLayout& layout, std::span<const Point> graph,
                            const RegisterRoles& roles) {
   PlaceLocals(layout, graph, roles);
-  layout.scalars.conditional_result = ConditionalResult(layout, graph, roles);
+  layout.scalars.return_predicate_count = ReturnPredicateCount(layout, graph, roles);
 }
 
 ControlLayout PlanControl(std::span<const Point> graph) {

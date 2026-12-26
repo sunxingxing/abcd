@@ -3171,30 +3171,30 @@ void TestConditionalScalarResult() {
     };
     auto layout = plan();
     CHECK(layout.scalars.BodyInterface().result_bits == bits);
-    CHECK(layout.scalars.conditional_result && layout.points.size() == p.size());
+    CHECK(layout.scalars.return_predicate_count == 1 && layout.points.size() == p.size());
 
     // Replanning must revoke and restore the decision on the same layout.
     layout.points[3].label = true;
     native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
-    CHECK(!layout.scalars.conditional_result);
+    CHECK(layout.scalars.return_predicate_count == 0);
     layout.points[3].label = false;
     native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
-    CHECK(layout.scalars.conditional_result);
+    CHECK(layout.scalars.return_predicate_count == 1);
 
     p[4].operation->link_modifier = native::LinkModifier::kStack;
     p[4].operation->pointer_action = native::PointerAction::kAuthenticateCodeA;
     native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
-    CHECK(!layout.scalars.conditional_result);
+    CHECK(layout.scalars.return_predicate_count == 0);
     p[4].operation.emplace(Op::kReturn, 64);
     p[3].operation->bits = bits == 32 ? 64 : 32;
-    CHECK(!plan().scalars.conditional_result);
+    CHECK(plan().scalars.return_predicate_count == 0);
     p[3].operation->bits = bits;
 
     // The taken arm now publishes X2 and leaves the incoming X0 intact.
     p[3].operation->dst = 2;
     const auto multiple = plan();
     CHECK(multiple.scalars.extra_outputs == (1u << 2));
-    CHECK(!multiple.scalars.conditional_result);
+    CHECK(multiple.scalars.return_predicate_count == 0);
 
     // Even with a single output, the taken arm needs two source operations.
     p[3].operation->dst = 0;
@@ -3203,10 +3203,51 @@ void TestConditionalScalarResult() {
     p[2].target = 5;
     const auto extended = plan();
     CHECK(extended.scalars.BodyInterface().result_bits == bits);
-    CHECK(extended.scalars.conditional_result);
+    CHECK(extended.scalars.return_predicate_count == 1);
     // Reading the same intermediate twice prevents substitution.
     p[4].operation->right = 0;
-    CHECK(!plan().scalars.conditional_result);
+    CHECK(plan().scalars.return_predicate_count == 0);
+  }
+
+  // The first CBZ either shares the SUB target or short-circuits to ADD.
+  for (unsigned first_target : {4u, 2u}) {
+    native::Flow flow;
+    flow.leaders = 5;
+    flow.graph.resize(6);
+    auto& p = flow.graph;
+    p[0].operation.emplace(Op::kZero, 64, 0, 1);
+    p[0].target = first_target;
+    p[1].leader = 1;
+    p[1].operation.emplace(Op::kZero, 64, 0, 0);
+    p[1].target = 4;
+    p[2].leader = 2;
+    p[2].operation.emplace(Op::kAdd, 64, 0, 0, 1);
+    p[3].operation.emplace(Op::kBranch, 64);
+    p[3].target = 5;
+    p[4].leader = 3;
+    p[4].operation.emplace(Op::kSub, 64, 0, 0, 1);
+    p[5].leader = 4;
+    p[5].operation.emplace(Op::kReturn, 64);
+
+    auto layout = native::PlanControl(p);
+    layout.scalars = native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar);
+    CHECK(layout.scalars.BodyInterface().result_bits == 64 && layout.points.size() == p.size());
+    auto replan = [&] {
+      native::PlanLocalDeclarations(layout, p, arm64::kRegisters);
+      return layout.scalars.return_predicate_count;
+    };
+    CHECK(replan() == 2);
+    const auto first = layout.points[0];
+    layout.points[0].after = native::PredicateJoin::kLeaf;
+    CHECK(replan() == 0);
+    layout.points[0] = first;
+    CHECK(replan() == 2);
+    ++layout.points[0].grouping;  // Unmatched opening parenthesis.
+    CHECK(replan() == 0);
+    layout.points[0] = first;
+    CHECK(replan() == 2);
+    p[0].target = 5;  // Bypasses both result definitions.
+    CHECK(replan() == 0);
   }
 }
 

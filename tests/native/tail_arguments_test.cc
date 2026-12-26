@@ -247,6 +247,7 @@ int main(int argc, char** argv) try {
                           "2: and x0,x2,#1\nadd x2,x0,#1";
   // X1 must differ from one to expose a missing pair of parentheses in the product.
   const string prepare = "add x0,x0,#3\nadd x1,x1,#3";
+  const string arms = "3: add x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2:";
   const Case cases[] = {
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
@@ -327,6 +328,19 @@ int main(int argc, char** argv) try {
       {Kind::Expression, prepare,
        "cbnz x1,1f\nadd x0,x0,x1\nmul x0,x0,x1\nb 2f\n1: sub x0,x0,x1\n2:", 40, 4, 0,
        "return (input1 != 0) ? input0 - input1 : (input0 + input1) * input1;"},
+      // The first branch can select either arm without evaluating the second condition.
+      {Kind::Expression, prepare, "cbz x1,1f\ncbz x0,1f\n" + arms, 48, 4, 0,
+       "return ((input1 == 0) || (input0 == 0)) ? input0 - input1 : input0 + input1;"},
+      {Kind::Expression, prepare, "cbnz x1,1f\ncbnz x0,1f\n" + arms, 40, 4, 0,
+       "return ((input1 != 0) || (input0 != 0)) ? input0 - input1 : input0 + input1;"},
+      {Kind::Expression, prepare, "cbz x1,3f\ncbnz x0,1f\n" + arms, 40, 4, 0,
+       "return (!(input1 == 0) && (input0 != 0)) ? input0 - input1 : input0 + input1;"},
+      {Kind::Expression, prepare, "cbnz x1,3f\ncbnz x0,1f\n" + arms, 48, 4, 0,
+       "return (!(input1 != 0) && (input0 != 0)) ? input0 - input1 : input0 + input1;"},
+      // The last condition is true for X1 = 4, but the first branch bypasses the whole OR.
+      {Kind::Expression, prepare, "cbnz w1,3f\ncbz x0,1f\ncbnz x1,1f\n" + arms, 48, 4, 0,
+       "return (!(u32(input1) != 0) && ((input0 == 0) || (input1 != 0))) ? "
+       "input0 - input1 : input0 + input1;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);

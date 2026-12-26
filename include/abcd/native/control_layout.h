@@ -125,7 +125,7 @@ struct ScalarPlan {
   unsigned result_storage_bits = 0;
   // Both paths end in a single expression. Reads of the result register
   // without a local definition refer to the original argument.
-  bool conditional_result = false;
+  std::uint32_t return_predicate_count = 0;
   // Referenced entry registers whose bits cannot affect any observation.
   // Only these inputs may be replaced by a typed zero in scalar syntax.
   std::uint32_t ignored_inputs = 0;
