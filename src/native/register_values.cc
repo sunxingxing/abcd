@@ -395,6 +395,18 @@ struct LocalTransfer : ScalarTransfer {
   bool reads_flags;
 };
 
+// Eligibility for a single normal-path definition. The transfer remains
+// observable even when the register result is immediately overwritten.
+bool ScalarLoad(const Operation& op, const RegisterRoles& roles) {
+  const auto& access = op.memory;
+  return op.op == Op::kLoad && op.GeneralData() && op.dst < roles.size &&
+         op.dst != roles.zero && (op.bits == 32 || op.bits == 64) &&
+         access.bits <= op.bits &&
+         (access.bits == 8 || access.bits == 16 || access.bits == 32 || access.bits == 64) &&
+         !access.pair && !access.Writeback() && !access.Authenticated() &&
+         !access.discard_result && !access.exclusive && access.order == MemoryOrder::kPlain;
+}
+
 std::optional<LocalTransfer> LocalInputs(const Operation& op,
                                          const RegisterRoles& roles) {
   if (op.dst >= roles.size || op.dst == roles.zero ||
@@ -1698,7 +1710,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   std::vector<ScalarBinding> plan(flow_.graph.size());
   // A returned value needs all bits and determines the signature. This
   // distinction survives Phi joins, but stops at the defining operation.
-  enum class Demand : std::uint8_t { kDead, kLive, kReturned };
+  enum class Demand : std::uint8_t { kDead, kObserved, kLive, kReturned };
   struct Observation {
     Id value;
     Demand demand;
@@ -1790,6 +1802,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         exposed.push_back({read(block, reg), demand, static_cast<std::uint8_t>(width)});
         Slot(block, reg) = unknown;
       }
+      // The fault edge observes only the pre-transfer file above. Pin
+      // publication on success independently of later scalar demand.
+      if (mode == JoinMode::kStateRegions && ScalarLoad(op, roles_) && tracked_.Has(op.dst)) {
+        const auto loaded = fresh();
+        plan[i].destination = Slot(block, op.dst) = loaded;
+        pending.Add(op.dst);
+        exposed.push_back({loaded, Demand::kLive, 64});
+      }
       return;
     }
     auto& binding = plan[i];
@@ -1867,7 +1887,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   };
   for (const auto& observation : exposed)
-    mark(observation.value, observation.demand, UINT64_MAX >> (64 - observation.width));
+    mark(observation.value, mode == JoinMode::kStateRegions ? Demand::kObserved : observation.demand,
+         UINT64_MAX >> (64 - observation.width));
   for (const auto& argument : arguments) mark(argument.definition, Demand::kLive);
   for (const auto& result : results) info[result.definition].first = result.site;
   for (Id i = 0; i < plan.size(); ++i) {
@@ -1906,10 +1927,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // demand but must not merge distinct incoming registers into one web.
       // Actual predecessors, including backedges into block zero, still join.
       const bool external = value.entry_phi && &use == row.data() && use.definition == unknown;
-      if (!value.connected && !external) webs.Connect(use.definition, id);
+      if (value.demand == Demand::kObserved) {
+        // An effect reads architectural state, not a shared local. Preserve
+        // incoming writes independently. A later scalar use upgrades the
+        // Phi and joins its inputs, including any unknown predecessor.
+        if (use.definition > zero && info[use.definition].demand != Demand::kObserved)
+          exposed.push_back({use.definition, Demand::kObserved});
+      } else if (!value.connected && !external) {
+        webs.Connect(use.definition, id);
+      }
       mark(use.definition, value.demand, computation ? needed[id] : UINT64_MAX);
     }
-    value.connected = true;
+    value.connected = value.demand != Demand::kObserved;
   }
   // Only live Phi edges can constrain variable names or pin a group.
   auto definition_bits = [&](std::size_t site) {
@@ -2550,6 +2579,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     const auto inputs = LocalInputs(op, roles);
     register_only &= inputs && !inputs->reads_flags;
     if (!inputs) {
+      if (ScalarLoad(op, roles)) written |= std::uint32_t{1} << op.dst;
       pure = false;
       continue;
     }
@@ -2800,14 +2830,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       register_only = false;
       // Only the normal successor sees a completed transfer. Seed its
       // fresh table with the loaded version, never with pre-access values.
-      const auto& access = op.memory;
-      const bool consumed_load =
-          op.op == Op::kLoad && op.GeneralData() && op.dst < roles.size &&
-          (op.bits == 32 || op.bits == 64) && access.bits <= op.bits &&
-          (access.bits == 8 || access.bits == 16 || access.bits == 32 || access.bits == 64) &&
-          op.dst != roles.zero && (read & (std::uint32_t{1} << op.dst)) &&
-          !access.pair && !access.Writeback() && !access.Authenticated() &&
-          !access.discard_result && !access.exclusive && access.order == MemoryOrder::kPlain;
+      const bool consumed_load = ScalarLoad(op, roles) && (read & (std::uint32_t{1} << op.dst));
       bind_run(false, true, consumed_load ? static_cast<std::uint32_t>(i + 1) : 0);
       first_visible_use = first_local = next_live = end = i;
       connected_outputs = false;

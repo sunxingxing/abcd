@@ -578,14 +578,7 @@ int main() {
   Require(std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0, source);
 }
 
-void CompareLoadBoundary(const char* cli, const char* compiler, const string& state, bool byte) {
-  const string instruction = byte ? "ldrb w2,[x3]" : "ldr x2,[x3]";
-  std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ first_word, -2\n.equ address_case, 1\n"
-                           << start << Function("outer", "add x2,x0,x1\neor x0,x2,x1\n" + instruction +
-                                                        "\nadd x1,x2,x0\neor x0,x1,x2\nret");
-  const auto entries = ExportGuest(cli);
-  Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
-  const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+void CheckLinearLoad(const string& source, bool byte) {
   const auto before = source.find("const u64 value1 = s.x0 + s.x1;\n  s.x2 = value1;");
   const auto first_use = source.find("s.x0 = value1 ^ s.x1;");
   const auto definition = source.find(byte ? "const u32 value3 = " : "const u64 value3 = s.load_le<64>(");
@@ -599,6 +592,52 @@ void CompareLoadBoundary(const char* cli, const char* compiler, const string& st
   const auto last_use = source.find("s.x0 = value4 ^ " + operand + ";");
   Require(publish < after && after < last_use && last_use != string::npos, source);
   Require(source.rfind("value1") < load && source.find("value4") > load, source);
+}
+
+void CheckJoinedLoads(const string& source) {
+  string code = source;
+  std::erase_if(code, [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; });
+  string shared;
+  std::size_t join = 0;
+  for (const auto* call : {"s.load_le<64>(", "s.load_le<8>("}) {
+    const auto load = code.find(call);
+    Require(load != string::npos && load == code.rfind(call), source);
+    const auto end = code.find(';', load);
+    const string mirror = ";s.x2=";
+    Require(end != string::npos && code.compare(end, mirror.size(), mirror) == 0, source);
+    const auto begin = end + mirror.size();
+    const auto publish = code.find(';', begin);
+    Require(publish != string::npos, source);
+    const auto name = code.substr(begin, publish - begin);
+    Require(name.starts_with("value") && name.size() > 5 &&
+            name.find_first_not_of("0123456789", 5) == string::npos, source);
+    if (shared.empty()) shared = name;
+    const auto assignment = code.rfind(shared + "=", load);
+    Require(name == shared && code.find("u64" + shared + ";") < assignment &&
+            assignment < load && code.find(';', assignment) == end, source);
+    if (publish > join) join = publish;
+  }
+  const auto sum = code.find("=" + shared + "+s.x0;", join);
+  const auto result = code.find("^" + shared + ";", join);
+  Require(sum < result && result != string::npos, source);
+}
+
+void CompareLoadBoundary(const char* cli, const char* compiler, const string& state,
+                         bool byte, bool branch) {
+  string instruction = byte ? "ldrb w2,[x3]" : "ldr x2,[x3]";
+  if (branch) {
+    // X1 is one. Reverse the condition to execute each load with identical input state.
+    instruction = byte ? "cbnz x1,1f" : "cbz x1,1f";
+    instruction += "\nldr x2,[x3]\nb 2f\n1: ldrb w2,[x3]\n2:";
+  }
+  std::ofstream("guest.S") << ".equ entry_x0, 41\n.equ first_word, -2\n.equ address_case, 1\n"
+                           << start << Function("outer", "add x2,x0,x1\neor x0,x2,x1\n" + instruction +
+                                                        "\nadd x1,x2,x0\neor x0,x1,x2\nret");
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
+  const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+  if (branch) CheckJoinedLoads(source);
+  else CheckLinearLoad(source, byte);
 
   std::ofstream host("host.cc");
   host << state << '\n' << source << R"(
@@ -1151,9 +1190,11 @@ int main(int argc, char** argv) try {
     cli_fixture::Workspace workspace;
     ComparePreservedX0(test, cli.c_str(), argv[2], state);
   }
-  for (bool byte : {false, true}) {
-    cli_fixture::Workspace workspace;
-    CompareLoadBoundary(cli.c_str(), argv[2], state, byte);
+  for (bool branch : {false, true}) {
+    for (bool byte : {false, true}) {
+      cli_fixture::Workspace workspace;
+      CompareLoadBoundary(cli.c_str(), argv[2], state, byte, branch);
+    }
   }
   const StoreCase stores[] = {
       {"str x1,[x3]", "u64", 8, 0, 112},
@@ -1172,7 +1213,7 @@ int main(int argc, char** argv) try {
     CompareStore(test, cli.c_str(), argv[2], state);
   }
   if (!leaves_only) std::cout << 2 * std::size(cases) << " tail layouts and ";
-  std::cout << std::size(leaves) + std::size(preserved) + 2 << " state leaves and " << std::size(stores)
+  std::cout << std::size(leaves) + std::size(preserved) + 4 << " state leaves and " << std::size(stores)
             << " store leaves matched 176 bytes of registers and stack each\n";
   return 0;
 } catch (const std::exception& error) {
