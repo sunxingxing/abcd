@@ -61,7 +61,10 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
                                           CallDomain domain) {
   if (!roles.Valid() || roles.size > 32)
     return Failure{0, "invalid_register_roles", Stage::kControl};
-  auto reads = ProveRegisterReads(flow, roles, domain);
+  // Published call summaries describe the low eight argument slots. Capture
+  // possible copies now, before resolving the other callees and their uses.
+  const auto copies = (flow.calls.size() > 1) ? flow.address_definitions & UINT8_MAX : 0u;
+  auto reads = ProveRegisterReads(flow, roles, domain, copies);
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
     auto& op = *point.operation;
@@ -75,7 +78,7 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
     op.value = *value;
     point.target_observed = true;
   }
-  if (flow.NeedsRegisterFacts()) flow.sealed_reads.emplace(std::move(reads));
+  if (flow.NeedsRegisterFacts() || copies) flow.sealed_reads.emplace(std::move(reads));
   return {};
 }
 

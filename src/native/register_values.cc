@@ -295,6 +295,7 @@ struct Read {
   std::size_t instruction;
   Id value;
   Purpose purpose;
+  std::uint8_t argument = 0;
 };
 
 // Borrow one sealed projection. Never mix local instruction numbers or
@@ -309,6 +310,7 @@ struct RegisterProjection {
   FrameEntry entry{};
   bool track_inputs = false;
   std::uint32_t link_modifiers = 0;
+  std::uint32_t address_arguments = 0;
 };
 
 // Control reads participate in the same definition webs as arithmetic.
@@ -593,6 +595,12 @@ class RegisterValues {
       result.reads.reserve(reads_.size());
     for (const auto& read : reads_) {
       const auto fact = values_[read.value].fact;
+      if (read.purpose == Purpose::kForwardedAddress) {
+        // A displacement or index proves a derived address, not identity.
+        if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < 32)
+          result.reads.push_back({read.instruction, fact.origin, read.purpose, read.argument});
+        continue;
+      }
       if (read.purpose == Purpose::kAddressIndex ||
           read.purpose == Purpose::kStackIndex) {
         // An indirect stack candidate and an input use share one observation
@@ -758,6 +766,7 @@ class RegisterValues {
           tracked_.Add(op.left);
       }
     }
+    tracked_.core |= flow_.address_arguments;
     if (flow_.unwind_frame) tracked_.Add(roles_.frame);
     if (tracked_.Empty() && !flow_.track_bases && !flow_.track_inputs) return true;
     std::array<RegisterSet, detail::location_count> dependencies{};
@@ -920,6 +929,12 @@ class RegisterValues {
              op.memory.mode == AddressMode::kRegisterOffset)
       reads_.push_back({i, op.right < roles_.size ? ReadValue(block, op.right) : unknown,
                         Purpose::kAddressIndex});
+    if (flow_.address_arguments && op.PlainDirectCall()) {
+      for (auto mask = flow_.address_arguments; mask; mask &= mask - 1) {
+        const auto reg = static_cast<std::uint8_t>(std::countr_zero(mask));
+        reads_.push_back({i, ReadValue(block, reg), Purpose::kForwardedAddress, reg});
+      }
+    }
     if (calls_ && op.register_target && op.op == Op::kCall &&
         op.left < roles_.size && op.left != roles_.zero)
       reads_.push_back({i, ReadValue(block, op.left), Purpose::kCallTarget});
@@ -1528,7 +1543,7 @@ class RegisterValues {
           }
         } else if (phi.reg == stack_pointer) {
           source = entry_stack_;
-        } else if (flow_.track_inputs && phi.reg < roles_.size) {
+        } else if ((flow_.track_inputs || flow_.address_arguments) && phi.reg < roles_.size) {
           source = Define({0, Kind::kInput, 0xff,
                            static_cast<std::uint8_t>(phi.reg)});
         } else if (phi.reg == roles_.frame) {
@@ -1618,11 +1633,6 @@ class RegisterValues {
   std::pmr::vector<Read> reads_{&memory_};
   std::pmr::vector<artifact::AddressIndex> terms_{&memory_};
 };
-
-static bool DirectScalarCall(const Operation& op) {
-  return (op.op == Op::kCall || op.op == Op::kTailCall) &&
-         !op.register_target && !op.relocated_call && !op.TransformsLink();
-}
 
 // Only use after validating the summary against the target convention.
 static std::uint32_t ReplacedRegisters(const ScalarCall& call) {
@@ -1743,7 +1753,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (op.op == Op::kNop) return;
     const auto inputs = LocalInputs(op, roles_);
     if (!inputs) {
-      if (direct != ordinary.end() && DirectScalarCall(op)) {
+      if (direct != ordinary.end() && op.PlainDirectCall()) {
         while (direct != ordinary.end() && direct->site < i) ++direct;
         if (direct != ordinary.end() && direct->site == i) {
           const bool terminal = op.op == Op::kTailCall;
@@ -2425,7 +2435,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     has_constant |= op.op == Op::kConstant || ScalarTransfer::CancelsInputs(op);
     if (op.op == Op::kTailCall) {
       if ((!pure && !register_only) || tail == tails.end() || tail->site != i ||
-          !DirectScalarCall(op)) {
+          !op.PlainDirectCall()) {
         register_only = pure = false;
         continue;
       }
@@ -2504,7 +2514,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       }
       next = call.site + 1;
       const auto& op = flow.graph[call.site].operation;
-      if (op && DirectScalarCall(*op)) {
+      if (op && op->PlainDirectCall()) {
         const auto mask = ReplacedRegisters(call);
         if (op->op == Op::kCall) produced |= mask;
         repeated_outputs |= replaced & mask;
@@ -2788,11 +2798,14 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
 }
 
 RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
-                                 std::optional<CallDomain> calls) {
+                                 std::optional<CallDomain> calls,
+                                 std::uint32_t address_arguments) {
+  if (roles.Valid() && roles.size <= 32)
+    address_arguments &= (UINT32_MAX >> (32 - roles.size)) & ~(std::uint32_t{1} << roles.zero);
   if (!roles.Valid() || roles.size > 32) return {};
   return RegisterValues({flow.graph, flow.leaders, flow.stack_indices,
                          flow.calls, flow.unwind_frame, flow.TrackBases(), {},
-                         flow.TrackInputs(), flow.link_modifiers},
+                         flow.TrackInputs(), flow.link_modifiers, address_arguments},
                         roles, calls)
       .Run();
 }

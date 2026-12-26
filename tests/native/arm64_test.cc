@@ -6071,6 +6071,56 @@ void TestCallIndex() {
       }
     }
 
+    // The leaf reads [X3], but the wrapper only forwards the address.
+    // Attribute it to the original ABI slot without creating a local alias.
+    auto check_copy = [&](Bytes code, unsigned reads) {
+      const Function pair[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, code, {}},
+          {VirtualAddress{32}, Evidence::kDefinedFunction, {}, load, {}}};
+      const native::CallIndex index(pair, native::AddressModel::kFixed, target, solve);
+      for (unsigned run = 0; run < 2; ++run) {
+        const auto wrapper = std::get<Source>(index.Recover(0));
+        forwarded(wrapper, reads, 0);
+        CHECK(wrapper.text.find("address1") == std::string::npos);
+        CHECK(wrapper.text.find("address3") == std::string::npos);
+      }
+    };
+    constexpr std::uint8_t copy[] = {0xe3, 3, 1, 0xaa, 7, 0, 0, 0x14};  // MOV X3,X1
+    constexpr std::uint8_t word[] = {0xe3, 3, 1, 0x2a, 7, 0, 0, 0x14};  // MOV W3,W1
+    constexpr std::uint8_t offset[] = {0x23, 0x20, 0, 0x91, 7, 0, 0, 0x14};  // ADD X3,X1,#8
+    check_copy(copy, 1u << 1);
+    check_copy(word, 0);
+    check_copy(offset, 0);
+
+    // The indirect target solve happens before the direct callee's summary
+    // is known. Retain the copy only if it precedes the clobbering BLR.
+    for (bool direct_first : {false, true}) {
+      constexpr std::uint8_t before[] = {
+          0xfe, 0x0f, 0x1f, 0xf8, 0xe3, 3, 1, 0xaa, 6, 0, 0, 0x94,
+          9, 5, 0x80, 0xd2, 0x20, 1, 0x3f, 0xd6,
+          0xfe, 7, 0x41, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+      constexpr std::uint8_t after[] = {
+          0xfe, 0x0f, 0x1f, 0xf8, 9, 5, 0x80, 0xd2, 0x20, 1, 0x3f, 0xd6,
+          0xe3, 3, 1, 0xaa, 4, 0, 0, 0x94,
+          0xfe, 7, 0x41, 0xf8, 0xc0, 3, 0x5f, 0xd6};
+      const Function mixed[] = {
+          {VirtualAddress{0}, Evidence::kDefinedFunction, {}, direct_first ? Bytes{before} : Bytes{after}, {}},
+          {VirtualAddress{32}, Evidence::kDefinedFunction, {}, indexed, {}},
+          {VirtualAddress{40}, Evidence::kDefinedFunction, {}, ret, {}}};
+      const native::CallIndex index(mixed, native::AddressModel::kFixed, target, solve);
+      const auto mask = direct_first ? 1u << 1 : 0u;
+      forwarded(std::get<Source>(index.Recover(0)), mask, mask);
+    }
+
+    // CBZ X0,taken; MOV X3,X1; B join; taken: MOV X3,X1; join: B leaf.
+    // Distinct definitions agree until the taken arm copies X2 instead.
+    std::uint8_t diamond[] = {
+        0x60, 0, 0, 0xb4, 0xe3, 3, 1, 0xaa, 2, 0, 0, 0x14,
+        0xe3, 3, 1, 0xaa, 4, 0, 0, 0x14};
+    check_copy(diamond, 1u << 1);
+    diamond[14] = 2;
+    check_copy(diamond, 0);
+
     // MOV X3,#1 kills the incoming base even if one edge skips the write.
     constexpr std::uint8_t replace[] = {0x23, 0, 0x80, 0xd2, 3, 0, 0, 0x14};
     constexpr std::uint8_t conditional[] = {
