@@ -14243,7 +14243,7 @@
     },
     {
       "test": "isa_single_pass_source_test",
-      "producer": "tests/isa/single_pass_test.py"
+      "producer": "tests/isa/single_pass_test.cc"
     },
     {
       "test": "isa_deprecated_source_test",
