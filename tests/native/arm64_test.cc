@@ -3207,6 +3207,41 @@ void TestConditionalScalarResult() {
     // Reading the same intermediate twice prevents substitution.
     p[4].operation->right = 0;
     CHECK(plan().scalars.return_predicate_count == 0);
+
+    // Move the join before the last operation. MUL consumes the shared Phi,
+    // so both arms must define the same private name at the same width.
+    p[2].target = 4;
+    p[4].leader = 3;
+    p[5].leader = 0;
+    p[4].operation.emplace(Op::kMultiplyAdd, bits, 0, 0, 1, arm64::kRegisters.zero);
+    auto suffix = plan();
+    CHECK(suffix.scalars.BodyInterface().result_bits == bits);
+    CHECK(suffix.scalars.return_predicate_count == 1);
+    auto& b = suffix.scalars.bindings;
+    CHECK(b.size() == p.size());
+    const auto phi = b[1].destination;
+    CHECK(phi && b[3].destination == phi && b[4].left == phi);
+    auto replan = [&] {
+      native::PlanLocalDeclarations(suffix, p, arm64::kRegisters);
+      return suffix.scalars.return_predicate_count;
+    };
+    b[3].destination = phi == 2 ? 4 : 2;
+    CHECK(replan() == 0);
+    b[3].destination = phi;
+    CHECK(replan() == 1);
+    b[4].left = 0;
+    CHECK(replan() == 0);
+
+    // A common suffix can read the merged name twice without duplicating
+    // either arm or evaluating the predicate twice.
+    p[4].operation.emplace(Op::kAdd, bits, 0, 0, 0);
+    const auto doubled = plan();
+    CHECK(doubled.scalars.return_predicate_count == 1);
+    const auto& uses = doubled.scalars.bindings;
+    CHECK(uses.size() == p.size() && uses[4].left && uses[4].left == uses[4].right);
+    CHECK(uses[4].left == uses[1].destination && uses[4].right == uses[3].destination);
+    p[3].operation->bits = bits == 32 ? 64 : 32;
+    CHECK(plan().scalars.return_predicate_count == 0);
   }
 
   // The first CBZ either shares the SUB target or short-circuits to ADD.

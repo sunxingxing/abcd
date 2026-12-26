@@ -1681,26 +1681,48 @@ native::Result Render(const native::StructuredFunction& function) {
                   count, 0, scalar};
   }
   if (const auto predicates = plan.scalars.return_predicate_count) {
+    string body;
+    auto declare = [&](std::uint32_t name) {
+      body += LocalWidth(function, name) == 32 ? "  const u32 value" : "  const u64 value";
+      body += to_string(name) + " = ";
+    };
     auto expression = [&](std::size_t first, std::size_t end) {
       string prefix;
       for (auto i = first; i < end; ++i) {
         auto value = Assignment(*graph[i].operation, function, i, 0, &prefix);
         if (value.empty() || !prefix.empty()) return string{};
-        prefix = std::move(value);
+        if (i + 1 < end && !plan.scalars.bindings[i].inline_next) {
+          declare(plan.scalars.bindings[i].destination);
+          body += value + ";\n";
+        } else {
+          prefix = std::move(value);
+        }
       }
       return prefix;
     };
     const auto split = graph[predicates - 1].target;
-    const auto taken = expression(split, graph.size() - 1);
+    const auto join = graph[split - 1].target;
+    const auto terminal = graph.size() - 1;
+    const auto taken = expression(split, join);
     const auto fallthrough = expression(predicates, split - 1);
     if (taken.empty() || fallthrough.empty())
       return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
-    string line = predicates == 1 ? "  return " : "  return (";
+    if (join == terminal)
+      body += "  return ";
+    else
+      declare(plan.scalars.bindings[join - 1].destination);
+    if (predicates != 1) body += '(';
     std::size_t leaf = 0;
-    AppendPredicate(line, function, leaf, true);
-    if (predicates != 1) line += ')';
-    return Source{std::move(line) + " ? " + taken + " : " + fallthrough + ";\n",
-                  count, 0, plan.scalars.interface_facts};
+    AppendPredicate(body, function, leaf, true);
+    if (predicates != 1) body += ')';
+    body += " ? " + taken + " : " + fallthrough + ";\n";
+    if (join < terminal) {
+      const auto result = expression(join, terminal);
+      if (result.empty())
+        return Failure{graph[join].Word(join) * 4, "missing_scalar_expression", artifact::Stage::kRender};
+      body += "  return " + result + ";\n";
+    }
+    return Source{std::move(body), count, 0, plan.scalars.interface_facts};
   }
   string body;
   std::size_t indent = 0;

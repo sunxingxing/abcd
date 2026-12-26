@@ -341,6 +341,25 @@ int main(int argc, char** argv) try {
       {Kind::Expression, prepare, "cbnz w1,3f\ncbz x0,1f\ncbnz x1,1f\n" + arms, 48, 4, 0,
        "return (!(u32(input1) != 0) && ((input0 == 0) || (input1 != 0))) ? "
        "input0 - input1 : input0 + input1;"},
+      // Keep the selected value available to the shared suffix, including repeated reads.
+      {Kind::Expression, prepare, "cbz x1,1f\n" + arms + "\nmul x0,x0,x1", 192, 4, 0,
+       "const u64 value2 = (input1 == 0) ? input0 - input1 : input0 + input1;\n"
+       "  return value2 * input1;"},
+      {Kind::Expression, prepare, "cbnz x1,1f\n" + arms + "\nmul x0,x0,x1", 160, 4, 0,
+       "const u64 value2 = (input1 != 0) ? input0 - input1 : input0 + input1;\n"
+       "  return value2 * input1;"},
+      {Kind::Expression, prepare, "cbz x1,1f\n" + arms + "\nadd x0,x0,x0", 96, 4, 0,
+       "const u64 value2 = (input1 == 0) ? input0 - input1 : input0 + input1;\n"
+       "  return value2 + value2;"},
+      {Kind::Expression, prepare, "cbz x1,1f\n" + arms + "\nsub x0,x1,x0\nadd x0,x0,x0",
+       0xffffffffffffffa8, 4, 0,
+       "const u64 value2 = (input1 == 0) ? input0 - input1 : input0 + input1;\n"
+       "  const u64 value5 = input1 - value2;\n"
+       "  return value5 + value5;"},
+      {Kind::Expression, prepare,
+       "cbnz x1,1f\n" + arms + "\nadd x0,x0,x1\nsub x0,x0,#3\nmul x0,x0,x1", 164, 4, 0,
+       "const u64 value2 = (input1 != 0) ? input0 - input1 : input0 + input1;\n"
+       "  return (value2 + input1 - 3ull) * input1;"},
   };
   const auto state = Read(argv[3]);
   const auto cli = fs::absolute(argv[1]);
