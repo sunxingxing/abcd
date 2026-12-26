@@ -2234,6 +2234,25 @@ void TestJoinedScalarComputation() {
       reject();
   }
 
+  // The join selects W3 + 1 or the incoming X1. Updating W1 after the
+  // join cuts off the entry high bits before the full-width add and export.
+  auto joined = diamond;
+  auto& r = joined.graph;
+  r.resize(7);
+  auto& update = r[4].operation.emplace(Op::kAdd, 32, 1, 1);
+  update.immediate = true;
+  update.value = 1;
+  r[5].operation.emplace(Op::kAdd, 64, 0, 1, 4);
+  r[6].operation.emplace(Op::kReturn, 64);
+  check(joined, 64, 0x1e, 0x10, 0x02);
+  update.bits = 64;
+  check(joined, 64, 0x1e, 0x12, 0x02);
+  // Without the update, even a narrow consumer cannot hide the bypass
+  // path's obligation to publish the original X1.
+  r[4].operation.emplace(Op::kNop, 64);
+  r[5].operation.emplace(Op::kAdd, 64, 0, 4, 1).right_extension.width = 32;
+  check(joined, 64, 0x1e, 0x12, 0x02);
+
   // Start from the valid partial X1 case so each effect alone blocks export.
   p[1].operation->flags = true;
   reject();
@@ -2260,6 +2279,21 @@ void TestJoinedScalarComputation() {
   q[4].leader = 2;
   q[4].operation.emplace(Op::kReturn, 64);
   check(loop, 64, 0x03, 0x03, 0x02);
+
+  // Enter the loop unconditionally. Only SUB W1,W1,#1 consumes the
+  // entry value through the header Phi. CBNZ X1 sees the new definition.
+  q[0].operation.emplace(Op::kBranch, 64);
+  q[0].target = 1;
+  q[1].operation->right = 3;
+  decrement.bits = 32;
+  check(loop, 64, 0x0b, 0x09, 0x02);
+  decrement.bits = 64;
+  check(loop, 64, 0x0b, 0x0b, 0x02);
+  // Restore a zero-trip path without introducing a wide read of X1.
+  decrement.bits = 32;
+  q[0].operation.emplace(Op::kZero, 32, 0, 2);
+  q[0].target = 4;
+  check(loop, 64, 0x0f, 0x0b, 0x02);
 }
 
 void TestScalarTailContract() {
@@ -2339,6 +2373,20 @@ void TestScalarTailContract() {
   reject();
   tails.pop_back();
   reject();
+
+  // A full-width X2 preparation only needs low input bits when both
+  // tails replace X2 and its sole consumer reads W2.
+  auto& prepare = p[2].operation.emplace(Op::kAdd, 64, 2, 3);
+  prepare.immediate = true;
+  prepare.value = 1;
+  tails[0].extra_outputs = 4;
+  tails.push_back({3, {5, 1, 0, 64}, 4});
+  mixed(11, 1, 4);
+  tails[1].scalar.wide_inputs = 5;
+  mixed(11, 9, 4);
+  tails[1].scalar.wide_inputs = 1;
+  tails[1].extra_outputs = 0;
+  mixed(11, 9, 4);  // The second tail now publishes the prepared X2.
 }
 
 void TestJoinedBindings() {

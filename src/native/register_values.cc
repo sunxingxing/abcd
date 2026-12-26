@@ -1642,7 +1642,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     return id;
   };
   std::vector<ScalarBinding> plan(flow_.graph.size());
-  std::pmr::vector<Id> exposed(&memory_);
+  struct Observation {
+    Id value;
+    bool wide;
+  };
+  std::pmr::vector<Observation> exposed(&memory_);
   RegisterSet pending = tracked_;
   auto tail = tails.begin();
   Lift([&](Id block, std::size_t i, const Operation& op) {
@@ -1659,18 +1663,21 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // A proven terminal transfer replaces its result. Pin the old
       // definition only if the callee consumes it. Lift visits sites in
       // physical order, matching the validated summary span.
+      std::uint32_t narrow = 0;
       if (tail != tails.end() && tail->site == i) {
         const auto& call = *tail++;
         const auto replaced = call.extra_outputs |
                               (std::uint32_t{1} << call.scalar.result_register);
         pending.core &= ~(replaced & ~call.scalar.inputs);
+        // A read-only argument also passes through to the caller unchanged.
+        narrow = replaced & call.scalar.inputs & ~call.scalar.wide_inputs;
       }
       // An effect may observe the whole architectural file, including on
       // failure. Pin reaching definitions before forgetting outgoing values.
       // Adjacent effects only need to expose intervening scalar writes.
       while (!pending.Empty()) {
         const auto reg = pending.Pop();
-        exposed.push_back(read(block, reg));
+        exposed.push_back({read(block, reg), !(narrow & (std::uint32_t{1} << reg))});
         Slot(block, reg) = unknown;
       }
       return;
@@ -1689,27 +1696,54 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   // cannot constrain local names.
   struct Value {
     Id first = absent, count = 0, name = 0;
-    bool live = false, pinned = false;
+    bool live = false, pinned = false, wide = false;
   };
   std::pmr::vector<Value> info(count, &memory_);
   std::pmr::vector<Id> work(&memory_);
-  auto mark = [&](Id id) {
-    if (id <= zero || info[id].live) return;
-    info[id].live = true;
+  // Width demand shares the liveness fixed point. Each identity can
+  // become live once and widen once, including on loop backedges.
+  std::uint32_t inputs = 0, wide = 0;
+  auto mark = [&](Id id, bool full) {
+    if (id <= zero) return;
+    auto& value = info[id];
+    if (value.live && (!full || value.wide)) return;
+    value.live = true;
+    value.wide = full;
     work.push_back(id);
   };
-  auto operands = [&](const ScalarBinding& binding) {
-    mark(binding.left);
-    mark(binding.right);
-    mark(binding.accumulator);
-  };
-  for (auto id : exposed) mark(id);
-  for (Id i = 0; i < plan.size(); ++i) {
+  auto operands = [&](Id i, bool full) {
     const auto& binding = plan[i];
-    if (binding.destination)
-      info[binding.destination].first = i;
-    else
-      operands(binding);  // Control predicates and untracked destinations.
+    if (!computation) {
+      mark(binding.left, true);
+      mark(binding.right, true);
+      mark(binding.accumulator, true);
+      return;
+    }
+    const auto& op = *flow_.graph[i].operation;
+    const bool branch = Branch(op.op);
+    const auto sources = branch ? PredicateInputs(op) : *ScalarTransfer::Describe(op, roles_);
+    const auto predicate = branch ? ScalarPredicate(op, roles_, true).edge.demand : 0;
+    const Id ids[] = {binding.left, binding.right, binding.accumulator};
+    for (unsigned j = 0; j < sources.count; ++j) {
+      const auto reg = sources.inputs[j];
+      if (reg == roles_.zero) continue;
+      const auto bits = branch ? predicate :
+          ScalarTransfer::RequiredBits(op, j, full ? UINT64_MAX : UINT32_MAX);
+      if (tracked_.Has(reg)) {
+        mark(ids[j], bits > UINT32_MAX);
+      } else {
+        const auto bit = std::uint32_t{1} << reg;
+        inputs |= bit;
+        if (bits > UINT32_MAX) wide |= bit;
+      }
+    }
+  };
+  for (const auto& observation : exposed) mark(observation.value, observation.wide);
+  for (Id i = 0; i < plan.size(); ++i) {
+    if (plan[i].destination)
+      info[plan[i].destination].first = i;
+    else if (!computation || (flow_.graph[i].operation && Branch(flow_.graph[i].operation->op)))
+      operands(i, true);  // All assignments in a computation are tracked.
   }
   for (const auto& phi : phis_) {
     if (!phi.row.count) continue;
@@ -1723,18 +1757,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     const auto& value = info[id];
     if (value.first == absent) return {};  // Unsealed predecessor domain.
     if (!value.count) {
-      operands(plan[value.first]);
+      operands(value.first, value.wide);
       continue;
     }
     for (const auto& use : ir::PhiRow{value.first, value.count}.Inputs(std::span<const Use>(uses_))) {
       webs.Connect(use.definition, id);
-      mark(use.definition);
+      mark(use.definition, value.wide);
     }
   }
   // Only live Phi edges can constrain variable names or pin a group.
   auto web = [&](Id id) -> Value& { return info[webs.Root(id)]; };
   web(unknown).pinned = web(zero).pinned = true;
-  for (auto id : exposed) web(id).pinned = true;
+  for (const auto& observation : exposed) web(observation.value).pinned = true;
   bool changed = false;
   for (std::size_t i = 0; i < plan.size(); ++i) {
     auto& binding = plan[i];
@@ -1764,13 +1798,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   if (computation) {
     // Unpinned definitions already have SSA names. Pinned definitions
     // share mutable storage with their entry value and final observation.
-    std::uint32_t inputs = 0, wide = 0, outputs = 0, wide_outputs = 0;
+    std::uint32_t outputs = 0, wide_outputs = 0;
     for (auto regs = candidates; regs; regs &= regs - 1) {
       const auto reg = std::countr_zero(regs);
-      if (entry[reg] && info[entry[reg]].live) inputs |= std::uint32_t{1} << reg;
+      if (!entry[reg] || !info[entry[reg]].live) continue;
+      inputs |= std::uint32_t{1} << reg;
+      if (info[entry[reg]].wide) wide |= std::uint32_t{1} << reg;
     }
-    // An incoming value may be returned unchanged on a bypass edge.
-    wide = inputs;
     const auto result = std::uint32_t{1} << convention.result;
     std::uint32_t tail_outputs = 0;
     for (const auto& call : tails) {
@@ -1786,21 +1820,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (op.op == Op::kNop || op.op == Op::kReturn || op.op == Op::kBranch ||
           op.op == Op::kTailCall)
         continue;
-      const bool branch = Branch(op.op);
-      if (!branch && !plan[i].destination) {
+      if (!Branch(op.op) && !plan[i].destination) {
         const auto bit = std::uint32_t{1} << op.dst;
         outputs |= bit;
         if (op.bits == 64) wide_outputs |= bit;
-      }
-      const auto sources = branch ? PredicateInputs(op) : *ScalarTransfer::Describe(op, roles_);
-      for (unsigned j = 0; j < sources.count; ++j) {
-        const auto reg = sources.inputs[j];
-        if (reg == roles_.zero || tracked_.Has(reg)) continue;
-        const auto bit = std::uint32_t{1} << reg;
-        inputs |= bit;
-        const auto bits = branch ? ScalarPredicate(op, roles_, true).edge.demand
-                                 : ScalarTransfer::RequiredBits(op, j, UINT64_MAX);
-        if (bits > UINT32_MAX) wide |= bit;
       }
     }
     if ((outputs | tail_outputs) == candidates && !(inputs & ~convention.inputs)) {
