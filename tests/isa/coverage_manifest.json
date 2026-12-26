@@ -14067,7 +14067,7 @@
     },
     {
       "test": "isa_control_shapes_source_test",
-      "producer": "tests/isa/control_shapes_test.py"
+      "producer": "tests/isa/control_shapes_test.cc"
     },
     {
       "test": "isa_local_classes_source_test",
@@ -14075,23 +14075,23 @@
     },
     {
       "test": "isa_for_of_user_try_source_test",
-      "producer": "tests/isa/for_of_user_try_test.py"
+      "producer": "tests/isa/for_of_user_try_test.cc"
     },
     {
       "test": "isa_async_arguments_source_test",
-      "producer": "tests/isa/async_arguments_test.py"
+      "producer": "tests/isa/async_arguments_test.cc"
     },
     {
       "test": "isa_for_in_rhs_source_test",
-      "producer": "tests/isa/for_in_rhs_test.py"
+      "producer": "tests/isa/for_in_rhs_test.cc"
     },
     {
       "test": "isa_captured_loop_bindings_source_test",
-      "producer": "tests/isa/captured_loop_bindings_test.py"
+      "producer": "tests/isa/captured_loop_bindings_test.cc"
     },
     {
       "test": "isa_deferred_stores_source_test",
-      "producer": "tests/isa/deferred_stores_test.py"
+      "producer": "tests/isa/deferred_stores_test.cc"
     },
     {
       "test": "isa_object_methods_source_test",
