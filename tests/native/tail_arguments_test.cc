@@ -43,6 +43,14 @@ finished:
   add x9,x21,#16
   cmp x3,x9
   b.ne fail
+.ifdef copied_address
+  cmp x2,x9
+  b.ne fail
+  // Compare the verified guest pointer as an offset into the host memory window.
+  adr x10,results
+  add x10,x10,#48
+  sub x2,x2,x10
+.endif
 .endif
   adr x9,results
   stp x0,x1,[x9]
@@ -72,7 +80,12 @@ setup:
   mov sp,x21
   mov x0,#entry_x0
   mov x1,#1
+.ifdef copied_address
+  mov x2,x3
+  add x3,x3,#8
+.else
   mov x2,#0
+.endif
   mov x19,#19
   mov x29,#29
   adr x30,finished
@@ -92,7 +105,8 @@ string Function(const string& name, const string& body) {
 enum class Kind {
   Narrow, Multiple, NarrowSum, Shifted, Cancelled, Join, NarrowPhi, WidePhi, EntryZero,
   MutableZero, NarrowWrapper, WideWrapper, NarrowMultiWrapper, WideMultiWrapper, Expression,
-  NarrowExpression, Private, ByteProduct, HalfProduct, SignedByte, WordCount, Address, IndexedAddress
+  NarrowExpression, Private, ByteProduct, HalfProduct, SignedByte, WordCount, Address, IndexedAddress,
+  CopiedAddress
 };
 struct Case {
   Kind kind;
@@ -109,7 +123,8 @@ struct Case {
 void Compare(const Case& test, bool reverse, const char* cli, const char* compiler,
              const string& state) {
   const bool indexed = test.kind == Kind::IndexedAddress;
-  const bool address = test.kind == Kind::Address || indexed;
+  const bool copied = test.kind == Kind::CopiedAddress;
+  const bool address = test.kind == Kind::Address || indexed || copied;
   const auto caller = Function("outer", address ? test.caller :
       "str x30,[sp,#-16]!\nldr x30,[sp],#16\n" + test.caller + "\nb worker");
   const bool multi = test.kind == Kind::NarrowMultiWrapper || test.kind == Kind::WideMultiWrapper;
@@ -119,7 +134,8 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
   if (multi) leaf_body += test.leaf_reads_x1 ? "\nadd x1,x0,x1" : "\nadd x1,x0,#1";
   const auto leaf = wrapper ? Function("leaf", leaf_body + "\nret") : string{};
   std::ofstream("guest.S") << ".equ entry_x0, " << test.entry_x0 << '\n'
-                           << (address ? ".equ address_case, 1\n" : "") << start
+                           << (address ? ".equ address_case, 1\n" : "")
+                           << (copied ? ".equ copied_address, 1\n" : "") << start
                            << (reverse ? leaf + worker + caller : caller + worker + leaf);
   RunTo({"ccache", "aarch64-linux-gnu-gcc", "-c", "guest.S", "-o", "guest.o"});
   RunTo({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-o", "guest", "guest.o"});
@@ -161,12 +177,15 @@ void Compare(const Case& test, bool reverse, const char* cli, const char* compil
         {{"register", 3}, {"read", true}, {"write", false}, {"indexed", indexed}}});
     Require(target.at("address_inputs") == inputs && !target.contains("forwarded_address_inputs"),
             target.dump());
-    Require(outer.at("forwarded_address_inputs") == inputs && !outer.contains("address_inputs"),
+    auto forwarded = inputs;
+    if (copied) forwarded.at(0)["register"] = 2;
+    Require(outer.at("forwarded_address_inputs") == forwarded && !outer.contains("address_inputs"),
             outer.dump());
     const auto body = Read(fs::path("out") / target.at("source").get<string>());
     Require(body.find("const u64 address3 = s.x3;") != string::npos &&
                 body.find("address3") != body.rfind("address3"), body);
     Require(source.find("address3") == string::npos, source);
+    if (copied) Require(source.find("address2") == string::npos, source);
     once(target.at("id").get<string>() + "(s);");
   } else if (wrapper) {
     const auto leaf_index = reverse ? 0 : 2;
@@ -316,6 +335,7 @@ template <class T> T ror_masked(T value, T count) {
   s.write<64, false>(112, ~1ull, false, true);
   s.write<64, false>(120, ~2ull, false, true);
 )";
+  if (copied) host << "  s.x2 = 112; s.x3 = 120;\n";
   host << outer.at("id").get<string>() << "(s);\n";
   if (address) host << "  if (s.x3 != 112) return 1;\n";
   host << "  if (s.sp != " << (address ? 96 : 128) << ") return 1;" << R"(
@@ -370,6 +390,10 @@ int main(int argc, char** argv) try {
       {Kind::Address, "b worker", "ldr x0,[x3]", ~1ull, 1},
       {Kind::IndexedAddress, direct_call, "ldr x0,[x3,x1,lsl #3]", ~2ull, 1},
       {Kind::IndexedAddress, "b worker", "ldr x0,[x3,x1,lsl #3]", ~2ull, 1},
+      // Incoming X3 points at the other word, so omitting the copy changes the load.
+      {Kind::CopiedAddress, "str x30,[sp,#-16]!\nmov x3,x2\nbl worker\nldr x30,[sp],#16\nret",
+       "ldr x0,[x3]", ~1ull, 1, 112},
+      {Kind::CopiedAddress, "mov x3,x2\nb worker", "ldr x0,[x3]", ~1ull, 1, 112},
       {Kind::Narrow, "sub x0,x0,#43", "sub w0,w0,#1", 0xfffffffd, 1},
       {Kind::Multiple, "add x0,x0,#3\nadd x1,x1,#4", "add x1,x0,x1\neor x0,x1,x0", 29, 49},
       // Both low halves are 65535. Their product must be evaluated in unsigned arithmetic.

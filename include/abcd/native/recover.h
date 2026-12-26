@@ -41,12 +41,13 @@ struct FlowStorage {
 // Observations are ordered by instruction, before writes or call clobbers.
 struct RegisterFacts {
   enum class Purpose {
-    kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite
+    kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress
   };
   struct Read {
     std::size_t instruction;
     std::uint64_t value;
     Purpose purpose;
+    std::uint8_t argument = 0;
   };
   std::vector<Read> reads;
   std::vector<AddressUse> address_uses;
@@ -67,7 +68,8 @@ struct CallDomain {
   bool fixed;
 };
 RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
-                                 std::optional<CallDomain> calls = {});
+                                 std::optional<CallDomain> calls = {},
+                                 std::uint32_t address_arguments = 0);
 struct FrameEntry {
   std::int64_t stack_offset = 0;
   std::optional<std::uint64_t> frame_origin;
@@ -189,8 +191,16 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!target.roles.Valid())
     return Failure{0, "invalid_register_roles",
                    artifact::Stage::kCallingConvention};
-  const auto local = flow.NeedsRegisterFacts() && !flow.sealed_reads
-                         ? ProveRegisterReads(flow, target.roles)
+  auto& calls = effects.address_calls;
+  if (calls.size() > 1) std::ranges::sort(calls, {}, &AddressCall::site);
+  std::uint32_t forwarded = 0;
+  if (!effects.cleanup)
+    for (const auto& call : calls) forwarded |= call.inputs.Registers() & Policy::scalar.inputs;
+  // Unmodified arguments need only the ABI transfer. Ask the existing
+  // register solver for origins if an address argument can be redefined.
+  const auto copies = forwarded & flow.address_definitions;
+  const auto local = (flow.NeedsRegisterFacts() || copies) && !flow.sealed_reads
+                         ? ProveRegisterReads(flow, target.roles, {}, copies)
                          : RegisterFacts{};
   const auto& reads = flow.sealed_reads ? *flow.sealed_reads : local;
   // Cleanup edges never rejoin ordinary execution. Fold their inputs
@@ -210,11 +220,6 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                         ? 0u
                         : flow.address_bases & Policy::scalar.inputs;
   artifact::AddressInputs addresses;
-  auto& calls = effects.address_calls;
-  if (calls.size() > 1) std::ranges::sort(calls, {}, &AddressCall::site);
-  std::uint32_t forwarded = 0;
-  if (!effects.cleanup)
-    for (const auto& call : calls) forwarded |= call.inputs.Registers() & Policy::scalar.inputs;
   // One offset across all sites cannot form distinct fields for any base.
   std::optional<std::int64_t> first_offset;
   bool distinct_offsets = false;
@@ -233,8 +238,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     environment_access |= op.UnknownStorageEffect();
     // Observe before ABI transfer clears caller-saved registers. A replay
     // after a join can revoke provenance at this site, not at other sites.
-    if (forwarded && (op.op == Op::kCall || op.op == Op::kTailCall) &&
-        !op.register_target && !op.relocated_call && !op.TransformsLink()) {
+    if (forwarded && op.PlainDirectCall()) {
       auto call = std::ranges::lower_bound(calls, i, {}, &AddressCall::site);
       if (call != calls.end() && call->site == i) {
         call->retained = (call->observed ? call->retained : forwarded) & state.entry_inputs;
@@ -419,6 +423,22 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (auto* source = std::get_if<Source>(&result)) {
     source->frame_slots = std::move(layout.frame.slots);
     source->addresses = layout.addresses;
+    if (copies) {
+      // Both lists follow instruction order. A sealed indirect-call solve
+      // can precede callee discovery, so apply the actual demand here.
+      auto call = calls.begin();
+      for (const auto& read : reads.reads) {
+        if (read.purpose != RegisterFacts::Purpose::kForwardedAddress) continue;
+        while (call != calls.end() && call->site < read.instruction) ++call;
+        if (call == calls.end()) break;
+        if (call->site != read.instruction) continue;
+        const auto from = std::uint32_t{1} << read.argument;
+        const auto to = Policy::scalar.inputs & (std::uint32_t{1} << read.value);
+        if (call->inputs.reads & from) source->forwarded_addresses.reads |= to;
+        if (call->inputs.writes & from) source->forwarded_addresses.writes |= to;
+        if (call->inputs.indexed & from) source->forwarded_addresses.indexed |= to;
+      }
+    }
     for (const auto& call : calls)
       source->forwarded_addresses.Include(call.inputs, call.retained);
     source->address_fields = std::move(layout.address_fields);

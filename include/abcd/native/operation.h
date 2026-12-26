@@ -598,6 +598,10 @@ struct Operation {
            link_modifier == LinkModifier::kNonLandingProgramCounter;
   }
   bool PlainJump() const { return op == Op::kBranch && !AuthenticatesTarget(); }
+  bool PlainDirectCall() const {
+    return (op == Op::kCall || op == Op::kTailCall) &&
+           !register_target && !relocated_call && !TransformsLink();
+  }
   bool PlainReturn() const { return op == Op::kReturn && !TransformsLink(); }
   bool relocated_call = false;
   // Read left before any link write. Both jumps and calls require target proof.
