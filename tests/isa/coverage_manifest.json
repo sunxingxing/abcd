@@ -13995,7 +13995,7 @@
     },
     {
       "test": "isa_regexp_source_test",
-      "producer": "tests/isa/regexp_test.py"
+      "producer": "tests/isa/regexp_test.cc"
     },
     {
       "test": "isa_templates_source_test",
@@ -14111,7 +14111,7 @@
     },
     {
       "test": "isa_array_patterns_source_test",
-      "producer": "tests/isa/array_patterns_test.py"
+      "producer": "tests/isa/array_patterns_test.cc"
     },
     {
       "test": "isa_derived_control_source_test",
@@ -14163,7 +14163,7 @@
     },
     {
       "test": "isa_computed_literals_source_test",
-      "producer": "tests/isa/computed_literals_test.py"
+      "producer": "tests/isa/computed_literals_test.cc"
     },
     {
       "test": "isa_descendant_derived_source_test",

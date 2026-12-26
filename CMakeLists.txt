@@ -788,8 +788,6 @@ if(BUILD_TESTING)
     add_executable(isa_oracle_import_test tests/isa/oracle_import_test.cc)
     target_link_libraries(isa_oracle_import_test PRIVATE isa_coverage_support)
     add_test(NAME isa_oracle_import_test COMMAND isa_oracle_import_test)
-    add_test(NAME isa_regexp_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/regexp_test.py)
     add_test(NAME isa_object_rest_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_rest_test.py)
     add_test(NAME isa_throw_evidence_test COMMAND ${Python3_EXECUTABLE}
@@ -806,9 +804,6 @@ if(BUILD_TESTING)
       PROPERTIES ENVIRONMENT "ABCD_STRUCTURE=$<TARGET_FILE:abc_structure>")
     add_test(NAME isa_generators_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/generators_test.py)
-    add_test(NAME isa_array_patterns_source_test COMMAND ${CMAKE_COMMAND} -E env
-      "ABCD_STRUCTURE=$<TARGET_FILE:abc_structure>" ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/array_patterns_test.py)
     add_test(NAME isa_normalized_protocols_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/normalized_protocols_test.py)
     add_test(NAME isa_environment_renewal_source_test COMMAND ${CMAKE_COMMAND} -E env
@@ -829,19 +824,23 @@ if(BUILD_TESTING)
                              control_shapes for_of_user_try inherited_modules const_assignment
                              phased_classes instance_fields object_methods for_of_scopes
                              loop_corridors phased_member_calls guarded_catch_payload iterator_continuation
-                             phased_defaults)
+                             phased_defaults array_patterns computed_literals)
         set(target "isa_${suite}_source_test")
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)
         add_dependencies(${target} abc_structure isa_coverage_probe)
-        add_test(NAME ${target} COMMAND ${target}
-          $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
+        set(module_args $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
           "${CMAKE_CURRENT_SOURCE_DIR}" "${ABCD_NODE_EXECUTABLE}")
+        add_test(NAME ${target} COMMAND ${target} ${module_args})
+        if(suite STREQUAL "array_patterns")
+          add_test(NAME isa_array_patterns_compiler_test COMMAND ${target} ${module_args} --compiler-only)
+          set_tests_properties(isa_array_patterns_compiler_test PROPERTIES SKIP_RETURN_CODE 77)
+        elseif(suite STREQUAL "computed_literals")
+          add_test(NAME isa_computed_literals_sdk_test COMMAND ${target} ${module_args} --sdk-only)
+          set_tests_properties(isa_computed_literals_sdk_test PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
       endforeach()
     endif()
-    add_test(NAME isa_computed_literals_source_test COMMAND ${CMAKE_COMMAND} -E env
-      "ABCD_COMPUTED_LITERALS_STRUCTURE=$<TARGET_FILE:abc_structure>" ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/computed_literals_test.py)
     add_test(NAME isa_compiled_sources_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/compiled_sources_test.py)
     add_test(NAME isa_cyclic_derived_receivers_source_test COMMAND ${Python3_EXECUTABLE}
@@ -908,6 +907,7 @@ if(BUILD_TESTING)
     add_isa_recovery_test(wide_calls wide_calls _source)
     add_isa_recovery_test(templates templates _source)
     add_isa_recovery_test(object_spread object_spread _source)
+    add_isa_recovery_test(regexp regexp _source)
     if(ABCD_NODE_EXECUTABLE)
       add_executable(isa_module_entry_input_test tests/isa/module_entry_input_test.cc)
       target_link_libraries(isa_module_entry_input_test PRIVATE isa_coverage_support)
