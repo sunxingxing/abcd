@@ -1,5 +1,11 @@
 # 当前状态
 
+## ARM64 访存地址的局部值
+
+普通标量访存按指令执行前的值绑定写入数据、基址和索引。直线代码逆向扫描与多块合流正向扫描使用同一套操作数规则，按站点顺序消费已有栈槽与地址证明。优先使用具名栈槽、地址参数和已证明的数组索引，剩余寄存器读沿用局部值。索引扩展、移位由 ARM64 后端按原指令执行。
+
+访存前仍须发布可观察的寄存器写入。加载成功才产生新定义，目标与索引重叠时保留旧索引。带写回、成对、独占、认证访存不参与此归约。定向用例覆盖分支合流、索引扩展与别名，并对照 QEMU 的寄存器和栈快照，另外注入读写故障。
+
 ## ARM64 栈地址的局部值
 
 64 位立即数加减从当前栈指针计算通用寄存器地址时，在原指令处生成局部定义。直线代码和跨块汇合共享标量绑定规则。调用实参按寄存器身份引用该定义，发生故障时仍能看到调用前的寄存器写入。单独调整 SP 不会改变已计算的地址。新的栈地址计算读取调整后的 SP，不能复用旧表达式。
@@ -2485,7 +2491,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 
 - 共因与范围见 [生成器完成分析](../../../src/source/generator_completion.cc)。原先要求 false 写入紧邻结果创建，O1 第二次产出在两者之间计算载荷，原来的 O0 路径不会遇到这个问题。任意调度或复制都可能分开两者。
 - 复用原始异常 SSA 和恢复模式的常量证明，按输入追溯复制与合流，要求每个来源均为布尔 false。保留中间计算和异常顺序。原有封闭前缀仍直接验证。新增路径每个方法按需缓存，每个被追溯的值和输入边至多访问一次。异步协议不变。
-- [自建对照](../../../tests/isa/generators_test.py) 覆盖 O0、O1 和改用空闲寄存器，Node 对比 next、throw、return。改成 true 或覆盖仍活跃的模式常量均拒绝。跨异常合流的额外变体尚未独立验证。
+- [自建对照](../../../tests/isa/generators_test.cc) 覆盖 O0、O1 和改用空闲寄存器，Node 对比 next、throw、return。改成 true 或覆盖仍活跃的模式常量均拒绝。跨异常合流的额外变体尚未独立验证。
 - 本地增量构建 abc_structure，generator 筛选 39/39 通过。未运行全量语料或性能测试。
 
 ## 独立 ISA 套件 O1
@@ -2901,7 +2907,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 ## 对象解构的参数键
 
 - 共因。[对象剩余属性校验](../../../src/source/object_rest_surface.cc)用私有赋值目标规则验证只读键。普通声明、赋值及前后增加静态字段共 8 个 O0/O2 自建变体原均在此拒绝，现均完整。静态字段对照仍完整。
-- 范围。排除键与取值键都可能使用同一证明。[回编测试](../../../tests/isa/object_rest_test.py)检查参数、异常保护、成员读取、调用、名称冲突以及缺少非空保护的拒绝。Ark 按标识符拼写排除，按运行值读取，须用 Ark 目标回编。
+- 范围。排除键与取值键都可能使用同一证明。[回编测试](../../../tests/isa/object_rest_test.cc)检查参数、异常保护、成员读取、调用、名称冲突以及缺少非空保护的拒绝。Ark 按标识符拼写排除，按运行值读取，须用 Ark 目标回编。
 - 适用条件。仅接受严格模式中作用域可解析、无捕获、无赋值和更新的参数读取。保留解构写入、原始求值和作用域验证。首次混合运行观察到对象键转换次数差异，按已有隔离策略在独立 Previewer 实例复测对象键和重复取值，未证明热机等价。
 - 复用。沿用结构验证与批量引用解析，遇到参数键时才一次扫描表达式，额外空间按符号数线性增长。重编 CTest 6/6，扩展 Ark 用例后单项复验通过 1,344 次行为对比。8 线程定点 4 条由 1 完整、1 近似、1 部分、1 拒绝变为 2 完整、1 近似、1 部分。原两份完整或近似输出逐字节一致，新增输出通过 es2abc 回编，峰值 85,639,168 字节。未跑全量。
 
@@ -5618,7 +5624,7 @@ macOS Release 构建通过，9 项定向 CTest 全部通过，包含[自建编�
 ## 对象剩余属性保留两次独立的计算键求值
 
 - **共享根因。** 对象剩余属性的求值计划曾要求读取键与排除键共享同一个已证明的字符串值。Ark 前端对非标识符计算键先取得原始排除值，再独立求值得到 Get 输入。自建属性读取和成员调用在 JS、TS 与 O0/O2 下复现同一归属拒绝。分相组合也必须遵循对象模式已经建立的快照保留表，否则后续核对仍会拒绝被内联的键。 [键与效果计划](../../../src/source/object_rest_plan.cc) [分相求值交接](../../../src/source/phase_corridor.cc)
-- **触发范围。** 自建回归覆盖两个键相等或不同、Symbol、数字、对象、undefined、空接收者、任一键或被复制属性的异常、调用接收者以及名称冲突。带对象键的异常对照逐项在新 VM 中执行。原源码在 Previewer 连续调用后的 O0/O2 基线也出现转换次数差异，隔离执行的对象键对照比较完整轨迹。 [Ark 行为回归](../../../tests/isa/object_rest_test.py)
+- **触发范围。** 自建回归覆盖两个键相等或不同、Symbol、数字、对象、undefined、空接收者、任一键或被复制属性的异常、调用接收者以及名称冲突。带对象键的异常对照逐项在新 VM 中执行。原源码在 Previewer 连续调用后的 O0/O2 基线也出现转换次数差异，隔离执行的对象键对照比较完整轨迹。 [Ark 行为回归](../../../tests/isa/object_rest_test.cc)
 - **适用条件。** 原始 Get 与复制须使用同一个已证实非空的源，保留原异常去向和实际执行次数。键生产者按原顺序执行，打印处只能读取经过验证的私有快照或字面量。阶段对照覆盖多个字段、等价分相和不同接收者。字段之间交错执行有可观察效果的键生产者，以及分离键进入默认值合流，仍需扩展现有模式表示。 [阶段回归](../../../tests/unit/source/object_rest_test.cc) [表示边界](isa-object-rest.md)
 - **证明归属。** 原对象剩余属性计划继续拥有 Get、排除操作数及快照。分相表达式组合和独立验证读取同一保留表，源码校验在输出前核对真实的表达式和绑定。输出选用 Ark 前端并用无冲突的局部布尔绑定分派两个已保存的值。本改动复用原效果顺序和支配索引，无新增构图或求解。 [源码校验](../../../src/source/object_rest_surface.cc) [输出位置与分派](../../../src/source/tree_printer.cc)
 - **验证。** 在预算重构后的远端基线 `3ed3fb0ce` 上重新构建，28 项定向 CTest 全部通过，包含 832 组 Ark 行为对照。八线程匹配复验中，4 份自建已有输出逐字节一致，8 份自建输入从拒绝转为完整 ArkTS，另通过 336 组 Ark 行为对照。当前定向记录完整导出为 ArkTS，并通过 SDK O0/O2 重编译。随后四条定向记录完整导出并通过 Node 语法检查。下一条仍在记录初始化器的私有名安装阶段输出部分源码。全量语料回归和 RSS 验证仍暂停。
@@ -8442,7 +8448,7 @@ Design: [single-pass-iterators.md](single-pass-iterators.md).
   `yield*` delegation now complete at O0. Default-optimized generator lowering
   (hoisted constants, register mode compare, sta/lda rethrow) and try/finally
   generators still refuse.
-- New `tests/fixtures/isa/generators` (O0) with `tests/integration/generators.mjs`
+- New `tests/fixtures/isa/generators` (O0) with `tests/isa/generators_test.cc`
   (42 cases: next/throw/return plans, sent values, yield* to traced iterators
   with and without return/throw, arrays). throw-evidence `delegate-o0` now
   completes and passes a 9-case differential for THROW_NOTEXISTS. The

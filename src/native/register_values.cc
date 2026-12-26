@@ -396,16 +396,81 @@ struct LocalTransfer : ScalarTransfer {
 
 // The data operand can use scalar identities. Address inputs and the
 // observable transfer itself remain owned by the memory operation.
-bool ScalarMemoryData(const Operation& op, const RegisterRoles& roles) {
-  const auto& access = op.memory;
-  return (op.op == Op::kLoad || op.op == Op::kStore) &&
-         op.GeneralData() && op.dst < roles.size &&
-         op.dst != roles.zero && (op.bits == 32 || op.bits == 64) &&
-         access.bits <= op.bits &&
-         (access.bits == 8 || access.bits == 16 || access.bits == 32 || access.bits == 64) &&
-         !access.pair && !access.Writeback() && !access.Authenticated() &&
-         !access.discard_result && !access.exclusive && access.order == MemoryOrder::kPlain;
-}
+struct MemoryOperands {
+  unsigned data = 32, base = 32, index = 32;
+  bool load = false;
+
+  std::uint32_t Mask() const {
+    std::uint32_t mask = 0;
+    for (auto reg : {data, base, index})
+      if (reg < 32) mask |= std::uint32_t{1} << reg;
+    return mask;
+  }
+
+  template<class Read>
+  void Bind(ScalarBinding& binding, Read read) const {
+    if (data < 32) binding.left = read(data);
+    if (base < 32) binding.right = read(base);
+    if (index < 32) binding.accumulator = read(index);
+  }
+};
+
+// Both planners visit sites monotonically. Consume the existing sparse
+// address proofs in that order without allocating another site table.
+template<bool Reverse = false>
+class MemoryOperandCursor {
+ public:
+  explicit MemoryOperandCursor(const ControlLayout* layout) : layout_(layout) {
+    if (layout) {
+      slots_ = layout->frame.accesses;
+      uses_ = layout->address_uses;
+    }
+  }
+
+  MemoryOperands At(std::size_t site, const Operation& op, const RegisterRoles& roles) {
+    const auto& access = op.memory;
+    if ((op.op != Op::kLoad && op.op != Op::kStore) || !op.GeneralData() ||
+        (op.bits != 32 && op.bits != 64) || access.bits > op.bits ||
+        (access.bits != 8 && access.bits != 16 && access.bits != 32 && access.bits != 64) ||
+        access.pair || access.Writeback() || access.Authenticated() ||
+        access.exclusive || access.order != MemoryOrder::kPlain)
+      return {};
+    MemoryOperands result;
+    auto physical = [&](unsigned reg) { return reg < roles.size && reg != roles.zero; };
+    if (physical(op.dst) && !access.discard_result) {
+      if (op.op == Op::kLoad) result.load = true;
+      else result.data = op.dst;
+    }
+    if (access.register_post_index ||
+        (access.mode != AddressMode::kOffset && access.mode != AddressMode::kRegisterOffset) ||
+        Find(slots_, site))
+      return result;
+    const auto* use = Find(uses_, site);
+    const bool named = layout_ && layout_->NamedBase(op, use);
+    if (!named && !access.stack && physical(op.left)) result.base = op.left;
+    if (access.Indexed() && physical(op.right) &&
+        !(named && use && (use->folded_offset || layout_->NamedIndex(use))))
+      result.index = op.right;
+    return result;
+  }
+
+ private:
+  template<class T>
+  static const T* Find(std::span<const T>& entries, std::size_t site) {
+    if constexpr (Reverse) {
+      while (!entries.empty() && entries.back().site > site)
+        entries = entries.first(entries.size() - 1);
+      return !entries.empty() && entries.back().site == site ? &entries.back() : nullptr;
+    } else {
+      while (!entries.empty() && entries.front().site < site) entries = entries.subspan(1);
+      return !entries.empty() && entries.front().site == site ? &entries.front() : nullptr;
+    }
+  }
+
+  const ControlLayout* layout_;
+  std::span<const FrameAccess> slots_;
+  std::span<const AddressUse> uses_;
+};
 
 std::optional<LocalTransfer> LocalInputs(const Operation& op,
                                          const RegisterRoles& roles) {
@@ -588,7 +653,8 @@ class RegisterValues {
                                        std::span<const ScalarCall> tails,
                                        ScalarConvention convention, ScalarPlan& projection,
                                        JoinMode mode, std::span<const ScalarCall> ordinary,
-                                       std::span<const AddressCall> memory_calls);
+                                       std::span<const AddressCall> memory_calls,
+                                       const ControlLayout* layout);
 
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
@@ -1694,7 +1760,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     std::uint32_t candidates, std::span<const ScalarCall> tails,
     ScalarConvention convention, ScalarPlan& projection,
     JoinMode mode, std::span<const ScalarCall> ordinary,
-    std::span<const AddressCall> memory_calls) {
+    std::span<const AddressCall> memory_calls,
+    const ControlLayout* layout) {
   auto* computation = mode == JoinMode::kComputation ? &projection : nullptr;
   const bool state_leaf = (computation || mode == JoinMode::kStateLeaf) &&
                           tails.empty() && ordinary.empty();
@@ -1771,6 +1838,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   };
   auto tail = tails.begin();
+  MemoryOperandCursor<> cursor(layout);
   auto memory_call = memory_calls.begin();
   Lift([&](Id block, std::size_t i, const Operation& op) {
     if (flow_.graph[i].leader) pending = tracked_;
@@ -1804,9 +1872,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         replaced = ReplacedRegisters(*terminal);
         pending.core &= ~(replaced & ~terminal->scalar.inputs);
       }
-      const bool scalar_data = mode == JoinMode::kStateRegions &&
-                               ScalarMemoryData(op, roles_) && tracked_.Has(op.dst);
-      if (scalar_data && op.op == Op::kStore) plan[i].left = read(block, op.dst);
+      const auto memory = mode == JoinMode::kStateRegions
+                              ? cursor.At(i, op, roles_) : MemoryOperands{};
+      memory.Bind(plan[i], [&](unsigned reg) {
+        return tracked_.Has(reg) ? read(block, reg) : Id{0};
+      });
       const AddressCall* load = nullptr;
       if (memory_call != memory_calls.end() && op.PlainDirectCall()) {
         while (memory_call != memory_calls.end() && memory_call->site < i) ++memory_call;
@@ -1841,7 +1911,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         pending.Add(reg);
         exposed.push_back({loaded, Demand::kLive, 64});
       };
-      if (scalar_data && op.op == Op::kLoad) publish_load(op.dst);
+      if (memory.load && tracked_.Has(op.dst)) publish_load(op.dst);
       // A reader may fault and clobber registers. Preserve the complete
       // barrier above and seed only its proven normal result.
       if (load && op.op == Op::kCall && tracked_.Has(*load->load_result)) {
@@ -2533,12 +2603,14 @@ static bool ValidCallShape(const ScalarCall& call, const RegisterRoles& roles,
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            ScalarConvention convention,
                            std::span<const ScalarCall> tails,
-                           std::span<const AddressCall> memory_calls) {
+                           std::span<const AddressCall> memory_calls,
+                           const ControlLayout* layout) {
   if (!roles.Valid() || roles.size > 32 || flow.graph.empty() ||
       flow.graph.size() > UINT32_MAX || !flow.leaders ||
       flow.leaders > flow.graph.size() || flow.has_register_jumps ||
       (flow.leaders < 2 && flow.calls.empty()))
     return {};
+  MemoryOperandCursor<> cursor(layout);
   std::uint32_t written = 0, repeated = 0, consumed = 0;
   artifact::ScalarInterface facts{};
   bool pure = convention.result < roles.size && tails.size() == flow.calls.size();
@@ -2612,10 +2684,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     const auto inputs = LocalInputs(op, roles);
     register_only &= inputs && !inputs->reads_state;
     if (!inputs) {
-      if (ScalarMemoryData(op, roles)) {
-        auto& mask = op.op == Op::kLoad ? written : consumed;
-        mask |= std::uint32_t{1} << op.dst;
-      }
+      const auto memory = cursor.At(i, op, roles);
+      consumed |= memory.Mask();
+      if (memory.load) written |= std::uint32_t{1} << op.dst;
       pure = false;
       continue;
     }
@@ -2720,7 +2791,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                                    roles, std::nullopt)
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
-                                   memory_calls);
+                                   memory_calls, layout);
   // With only the primary result mutable, untouched outputs on bypass
   // paths must retain every entry bit, independent of callee input width.
   const auto preserved = tail_outputs & ~common_outputs;
@@ -2799,7 +2870,8 @@ bool ScalarBinding::CanChain(const Operation& op, const Operation& next,
 
 ScalarPlan PlanScalarLocals(std::span<const Point> graph,
                             const RegisterRoles& roles,
-                            ScalarConvention convention) {
+                            ScalarConvention convention,
+                            const ControlLayout* layout) {
   // In a single straight-line block the instruction ordinal already is the
   // definition identity. Reuse the SSA transfer contract without allocating
   // a second graph. All architectural registers are live at the return.
@@ -2820,7 +2892,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   std::uint32_t cross_reads = 0;
   bool register_only = true, connected_outputs = false;
   unsigned return_width = 0;
-  unsigned store_data = roles.zero;
+  MemoryOperands terminal;
+  MemoryOperandCursor<true> cursor(layout);
   auto bind_run = [&](bool pure_result, bool state_locals = false,
                       std::uint32_t loaded = 0) {
     if (loaded) {
@@ -2886,9 +2959,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         partial = ScalarResultAfter(op, inputs, roles, convention.result, partial);
       }
     }
-    // A store consumes its payload before the barrier, even when the
-    // previous operation was itself a load and the scalar run is empty.
-    if (store_data != roles.zero) plan[end].left = consume(store_data);
+    // Address and payload reads precede the barrier, even for adjacent loads.
+    if (terminal.Mask()) terminal.Bind(plan[end], consume);
     if (fold_result) result.constant_result = value;
     if (partial.Covers(UINT64_MAX)) {
       result.constant_result = partial.value;
@@ -2915,15 +2987,15 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
       register_only = false;
       // Only the normal successor sees a completed transfer. Seed its
       // fresh table with the loaded version, never with pre-access values.
-      const bool scalar_data = ScalarMemoryData(op, roles);
-      const bool consumed_load = scalar_data && op.op == Op::kLoad &&
+      const auto memory = cursor.At(i, op, roles);
+      const bool consumed_load = memory.load &&
                                  (read & (std::uint32_t{1} << op.dst));
       bind_run(false, true, consumed_load ? static_cast<std::uint32_t>(i + 1) : 0);
       first_visible_use = first_local = next_live = end = i;
       connected_outputs = false;
       overwritten = read = repeated = demanded = wide = cross_reads = 0;
-      store_data = scalar_data && op.op == Op::kStore ? op.dst : roles.zero;
-      if (store_data != roles.zero) read = std::uint32_t{1} << store_data;
+      terminal = memory;
+      read = terminal.Mask();
       pure = false;
       continue;
     }

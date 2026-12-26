@@ -64,7 +64,8 @@ struct Flow : FlowStorage<std::vector<Point>> {
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            ScalarConvention convention,
                            std::span<const ScalarCall> tails = {},
-                           std::span<const AddressCall> readers = {});
+                           std::span<const AddressCall> memory_calls = {},
+                           const ControlLayout* layout = nullptr);
 struct CallDomain {
   std::uint64_t start;
   bool fixed;
@@ -444,12 +445,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         layout.scalars.interface_facts = call.scalar;
       }
     } else if (layout.points.empty() && flow.calls.empty())
-      layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar);
+      layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar, &layout);
     else {
       // Local bindings can survive even when the whole function cannot
       // publish a scalar interface. Always seal on the execution graph.
       layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar,
-                                       layout.scalar_calls, layout.address_calls);
+                                       layout.scalar_calls, layout.address_calls, &layout);
       PlanLocalDeclarations(layout, flow.graph, target.roles);
     }
   }
