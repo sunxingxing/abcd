@@ -289,7 +289,7 @@ ldr x30,[sp],#16
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
     extensions = ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx")
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 19):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 23):
         name = f"calls{i}"
         selected = bodies.copy()
         if i >= 36:
@@ -297,6 +297,15 @@ ldr x30,[sp],#16
             # through the tail wrapper to a caller with a saved link.
             selected["worker"] = "add x1,x0,x1\neor x0,x1,x0\nret"
             selected["middle"] = "b worker"
+            if i >= 42:
+                # One exit forwards X1, the other publishes the current value.
+                prepare = "add x1,x1,#1\n" if i < 44 else ""
+                branch = "cbnz" if i % 2 else "cbz"
+                selected["middle"] = prepare + f"{branch} x0,1f\nb worker\n1: ret"
+            elif i >= 38:
+                # Prepare one argument at a time, in both declaration orders.
+                reg = "x0" if i < 40 else "x1"
+                selected["middle"] = f"add {reg},{reg},#1\nb worker"
             selected["outer"] = "str x30,[sp,#-16]!\nbl middle\nldr x30,[sp],#16\nret"
         elif i >= 32:
             # A private join feeds the architectural argument. The call may
@@ -400,8 +409,13 @@ def compare_layout(i, name, order, program, big):
             assert signature in text, text
             assert f"s.x0 = {helper}(s.x0, s.x1, s.x1);" in text, text
         wrapper = sources["middle"]
-        forwarding = rf"return {worker}\((?:input0|result), (?:input1|local1), output1\);"
+        arg0 = "result" if 38 <= i < 40 else "(?:input0|result)"
+        arg1 = "local1" if 40 <= i < 44 else "(?:input1|local1)"
+        forwarding = rf"return {worker}\({arg0}, {arg1}, output1\);"
         assert re.search(forwarding, wrapper), wrapper
+        if i >= 42:
+            source = "local1" if i < 44 else "input1"
+            assert f"output1 = {source};" in wrapper, wrapper
         caller = sources["outer"]
         assert f"s.x0 = {middle}(s.x0, s.x1, s.x1);" in caller, caller
     elif i >= 32:
@@ -472,9 +486,14 @@ int main() {
                       skipped=(4, 7, 16, 17))
     else:
         assert len(actual)==176 and actual==run_guest(name), (name,order)
-        if i >= 36:
-            # X1 = 41 + 1, X0 = X1 XOR 41. Check both architectural outputs.
-            assert struct.unpack_from("<QQ", actual) == (3, 42), (name,order)
+        if i >= 42:
+            expected = ((2, 43), (41, 2), (3, 42), (41, 1))[i - 42]
+            assert struct.unpack_from("<QQ", actual) == expected, (name,order)
+        elif i >= 36:
+            # Both preparations produce X1 = 43. XOR with the worker's
+            # incoming X0 distinguishes (42, 1) from (41, 2).
+            expected = ((3, 42), (1, 43), (2, 43))[(i - 36) // 2]
+            assert struct.unpack_from("<QQ", actual) == expected, (name,order)
 
 
 def relative_order(big):

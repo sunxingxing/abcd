@@ -30,7 +30,7 @@ string ScalarStorage(const native::ScalarPlan* plan, unsigned id) {
   if (!plan || !plan->BodyInterface().result_bits) return Reg(id, 64);
   if (plan->result_storage_bits) {
     if (id == plan->BodyInterface().result_register) return "result";
-    if (plan->extra_outputs & (std::uint32_t{1} << id)) return "local" + to_string(id);
+    if (plan->local_outputs & (std::uint32_t{1} << id)) return "local" + to_string(id);
   }
   if (plan->ignored_inputs & (std::uint32_t{1} << id)) return "0u";
   return "input" + to_string(id);
@@ -40,7 +40,7 @@ string ScalarRead(const native::ScalarPlan& plan, unsigned id, unsigned bits) {
   const auto& scalar = plan.BodyInterface();
   if (!scalar.result_bits || id == kRegisters.zero) return Reg(id, bits);
   const bool result = plan.result_storage_bits && id == scalar.result_register;
-  const auto storage = scalar.wide_inputs | (plan.result_storage_bits ? plan.extra_outputs : 0);
+  const auto storage = scalar.wide_inputs | plan.local_outputs;
   const bool wide = result ? plan.result_storage_bits == 64
                            : (storage & (std::uint32_t{1} << id)) != 0;
   auto value = ScalarStorage(&plan, id);
@@ -1650,15 +1650,21 @@ native::Result Render(const native::StructuredFunction& function) {
              (std::uint32_t{1} << scalar.result_register))
       declaration += " = 0u";
     emit(declaration + ";\n");
-    for (auto regs = plan.scalars.extra_outputs; regs; regs &= regs - 1) {
+    for (auto regs = plan.scalars.local_outputs; regs; regs &= regs - 1) {
       const auto id = std::countr_zero(regs);
       const auto name = "local" + to_string(id);
       const auto init = (scalar.inputs & (std::uint32_t{1} << id))
                             ? " = input" + to_string(id) : string{};
       emit("  u64 " + name + init + ";\n");
-      publications += "  output" + to_string(id) + " = " + name + ";\n";
     }
   }
+  // Commit only outputs that this exit does not forward by reference.
+  auto publish = [&](std::uint32_t forwarded) {
+    for (auto regs = plan.scalars.extra_outputs & ~forwarded; regs; regs &= regs - 1) {
+      const auto id = std::countr_zero(regs);
+      emit("  output" + to_string(id) + " = " + ScalarStorage(&plan.scalars, id) + ";\n");
+    }
+  };
   for (auto mask = plan.addresses.Registers(); mask; mask &= mask - 1) {
     const unsigned reg = std::countr_zero(mask);
     emit("  const u64 " + InputAddress(reg) + " = " + Reg(reg, 64) + ";\n");
@@ -1828,12 +1834,12 @@ native::Result Render(const native::StructuredFunction& function) {
         emit(line + "{\n");
         indent += 2;
       } else if (step.transfer == Transfer::kReturn) {
-        if (publications.empty()) {
+        if (!plan.scalars.extra_outputs) {
           emit(line + return_statement);
         } else {
           emit(line + "{\n");
           indent += 2;
-          emit(publications);
+          publish(0);
           emit("  " + return_statement);
           indent -= 2;
           emit("  }\n");
@@ -1875,6 +1881,9 @@ native::Result Render(const native::StructuredFunction& function) {
         if (o.op == Op::kCall)
           emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
         if (forwarding) {
+          indent += 2;
+          publish(call->extra_outputs);
+          indent -= 2;
           emit("    return " + syntax.expression + ";\n");
         } else {
           emit("    " + Reg(call->scalar.result_register, 64) + " = " +
@@ -2065,7 +2074,10 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.op == Op::kReturn) {
-      if (plan.scalars.extra_outputs) emit(publications);
+      if (plan.scalars.result_storage_bits)
+        publish(0);
+      else if (plan.scalars.extra_outputs)
+        emit(publications);
       if (!plan.scalars.interface_facts.result_bits || plan.scalars.result_storage_bits)
         emit("  " + return_statement);
       continue;
@@ -2279,7 +2291,7 @@ native::Result Render(const native::StructuredFunction& function) {
       return Failure{point.Word(i) * 4, "missing_effect",
                      artifact::Stage::kRender};
     emit("  " + statement + "\n");
-    if (plan.scalars.extra_outputs && !plan.scalars.result_storage_bits &&
+    if (plan.scalars.extra_outputs && !plan.scalars.bindings.empty() &&
         plan.scalars.bindings[i].publish) {
       const auto value = "value" + to_string(i + 1);
       if (o.dst == plan.scalars.computation.result_register)

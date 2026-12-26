@@ -2277,33 +2277,68 @@ void TestScalarTailContract() {
   auto& last = p[3].operation.emplace(Op::kTailCall, 64);
   std::vector<native::ScalarCall> tails{{1, {1, 0, 0, 32}}, {3, {5, 5, 0, 64}}};
   auto project = [&] {
-    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar,
-                                    tails).interface_facts;
+    return native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar, tails);
   };
-  const auto facts = project();
+  const auto facts = project().interface_facts;
   CHECK(facts.inputs == 7 && facts.wide_inputs == 4 && facts.result_bits == 64);
+  auto mixed = [&](unsigned inputs, unsigned wide, unsigned outputs) {
+    const auto plan = project();
+    CHECK(!plan.interface_facts.result_bits);
+    CHECK(plan.computation.result_register == 0 && plan.computation.result_bits == 64);
+    CHECK(plan.computation.inputs == inputs && plan.computation.wide_inputs == wide);
+    CHECK(plan.extra_outputs == outputs);
+  };
+  auto reject = [&] {
+    const auto plan = project();
+    CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits);
+    CHECK(!plan.extra_outputs);
+  };
+
+  // Only W1 is tested, but the second tail must preserve the entire X1
+  // when the first tail publishes it. X2 is already a wide input.
   tails[0].extra_outputs = 2;
-  CHECK(!project().result_bits);
-  tails[0].extra_outputs = 0;
+  mixed(7, 6, 2);
   tails[1].extra_outputs = 4;
-  CHECK(!project().result_bits);
-  tails[1].extra_outputs = 0;
+  mixed(7, 6, 6);
+  tails[0].extra_outputs = 0;
+  mixed(7, 4, 4);
+  // Neither tail reads X3. It becomes an input only when one exit omits it.
+  tails[1].extra_outputs = 8;
+  mixed(15, 12, 8);
+  tails[0].extra_outputs = 8;
+  mixed(7, 4, 8);
+
   last.register_target = true;
-  CHECK(!project().result_bits);
+  reject();
   last.register_target = false;
   last.relocated_call = true;
-  CHECK(!project().result_bits);
+  reject();
+  last.relocated_call = false;
+  for (auto invalid : {1u, 1u << arm64::kRegisters.zero}) {
+    // Neither the primary result nor the zero register is an extra output.
+    tails[0].extra_outputs = tails[1].extra_outputs = invalid;
+    reject();
+  }
+  tails[0].extra_outputs = 0;
+  tails[1].extra_outputs = 1u << 9;
+  reject();  // Preserving X9 on the other exit would require a non-ABI input.
+  tails[1].extra_outputs = 0;
+  last.register_target = true;
+  reject();
+  last.register_target = false;
+  last.relocated_call = true;
+  reject();
   last.relocated_call = false;
   std::swap(tails[0], tails[1]);
-  CHECK(!project().result_bits);
+  reject();
   std::swap(tails[0], tails[1]);
   tails[1].scalar.wide_inputs |= 2;
-  CHECK(!project().result_bits);
+  reject();
   tails[1].scalar.wide_inputs = 5;
   tails[1].scalar.result_register = 1;
-  CHECK(!project().result_bits);
+  reject();
   tails.pop_back();
-  CHECK(!project().result_bits);
+  reject();
 }
 
 void TestJoinedBindings() {
@@ -4298,6 +4333,7 @@ void TestCallIndex() {
   constexpr ComputationCase computations[] = {
       {0x11, 0x0b, 32, 0, "u32(s.x0), u32(s.x1), s.x1"},
       {0x11, 0x8b, 64, 1, "s.x0, u32(s.x1), s.x1"},
+      {0x91, 0x0b, 32, 2, "u32(s.x0), s.x1, s.x1"},
       {0x91, 0x8b, 64, 3, "s.x0, s.x1, s.x1"}};
   for (const auto& test : computations) {
     const std::uint8_t update[] = {0x21, 4, 0, test.increment, 0, 0, 1, test.add,
@@ -4338,16 +4374,42 @@ void TestCallIndex() {
                 std::string::npos);
           CHECK(first.find("s.x0 = compute_1(" + args) != std::string::npos);
         } else {
-          // Preparing X0 requires the state wrapper, but its tail still uses
-          // the leaf computation and publishes the updated X1.
-          state_only(wrapper);
-          const auto invoke = wrapper.text.find("s.x0 = compute_2(" + args);
-          CHECK(invoke != std::string::npos && wrapper.text.find("s.x0 = ") < invoke);
-          CHECK(first.find("function_1(s);") != std::string::npos);
-          CHECK(first.find("compute_1(") == std::string::npos);
+          // The prepared X0 replaces input0. Demand on the worker's first
+          // argument determines how much of input2 reaches the helper.
+          const bool wide0 = test.wide & 1;
+          const bool wide1 = test.wide & 2;
+          CHECK(!wrapper.scalar.result_bits && wrapper.extra_outputs == 2);
+          CHECK(wrapper.computation.result_register == 0 &&
+                wrapper.computation.result_bits == test.bits);
+          CHECK(wrapper.computation.inputs == 6);
+          CHECK(wrapper.computation.wide_inputs == ((wide1 ? 2u : 0u) | (wide0 ? 4u : 0u)));
+          const auto invoke = wrapper.text.find(
+              wide0 ? "return compute_2(result, input1, output1);"
+                    : "return compute_2(u32(result), input1, output1);");
+          CHECK(invoke != std::string::npos && wrapper.text.find("input2") < invoke);
+          const auto prepared_args = std::string(wide1 ? "s.x1" : "u32(s.x1)") +
+                                     (wide0 ? ", s.x2" : ", u32(s.x2)") + ", s.x1);";
+          CHECK(first.find("s.x0 = compute_1(" + prepared_args) != std::string::npos);
+          CHECK(first.find("function_1(s);") == std::string::npos);
         }
       }
     }
+  }
+  {
+    // X1 = X2 + 1 is dead because the worker replaces X1 without reading it.
+    // The worker still consumes X0, so killing only unread X0 would miss this.
+    constexpr std::uint8_t prepare[] = {0x41, 4, 0, 0x91, 3, 0, 0, 0x14};
+    constexpr std::uint8_t replace[] = {1, 0x10, 0, 0x91, 0x20, 0, 0, 0xca,
+                                         0xc0, 3, 0x5f, 0xd6};
+    Function chain[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, prepare, {}},
+        {VirtualAddress{16}, Evidence::kDefinedFunction, {}, replace, {}}};
+    const native::CallIndex index(chain, native::AddressModel::kFixed, target, solve);
+    const auto wrapper = std::get<Source>(index.Recover(0));
+    CHECK(wrapper.computation.inputs == 1 && wrapper.computation.wide_inputs == 1);
+    CHECK(wrapper.extra_outputs == 2 && !wrapper.scalar.result_bits);
+    CHECK(wrapper.text.find("input2") == std::string::npos);
+    CHECK(wrapper.text.find("return compute_1(result, output1);") != std::string::npos);
   }
   // Same caller and private-write result, different completion proofs.
   // A cleanup target after RET is not reachable through ordinary flow.
