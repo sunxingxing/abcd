@@ -5610,6 +5610,10 @@ if(BUILD_TESTING)
     target_include_directories(export_directory_test PRIVATE tools)
     target_compile_features(export_directory_test PRIVATE cxx_std_20)
     add_test(NAME export_directory_test COMMAND export_directory_test)
+    add_executable(input_dispatch_test tests/unit/tools/input_dispatch_test.cc tools/native_export.cc)
+    target_include_directories(input_dispatch_test PRIVATE tools)
+    target_link_libraries(input_dispatch_test PRIVATE abcd_file abcd_native abcd_json)
+    add_test(NAME input_dispatch_test COMMAND input_dispatch_test)
     add_executable(record_pipeline_test tests/unit/tools/record_pipeline_test.cc tools/cpu_policy.cc tools/record_pipeline.cc)
     target_include_directories(record_pipeline_test PRIVATE tools include)
     target_compile_features(record_pipeline_test PRIVATE cxx_std_20)
@@ -5619,6 +5623,32 @@ if(BUILD_TESTING)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
       add_test(NAME native_arm64_coverage_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/arm64_coverage_test.py)
+      add_test(NAME native_frontend_dispatch_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/frontend_dispatch.py $<TARGET_FILE:abc_structure>)
+      add_test(NAME native_arm64_versions_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/version_profiles.py $<TARGET_FILE:native_arm64_test>)
+      add_test(NAME native_sve_length_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_length.py
+        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+      add_test(NAME native_sve_predicate_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate.py
+        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+      add_test(NAME native_sve_predicate_reads_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate_reads.py
+        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+      add_test(NAME native_sve_predicate_logic_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate_logic.py
+        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+      add_test(NAME native_sve_predicate_permute_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate_permute.py
+        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+      add_test(NAME native_sve_predicate_memory_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/sve_predicate_memory.py
+        $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})
+      set_tests_properties(native_frontend_dispatch_test native_arm64_versions_test
+        native_sve_length_test native_sve_predicate_test native_sve_predicate_reads_test
+        native_sve_predicate_logic_test native_sve_predicate_permute_test
+        native_sve_predicate_memory_test PROPERTIES SKIP_RETURN_CODE 77)
       add_test(NAME native_elf_cli_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/elf_cli.py
         $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER})

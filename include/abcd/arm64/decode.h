@@ -85,6 +85,7 @@ struct Features {
   bool descriptor128 = false;
   bool pointer_authentication = false;
   bool pointer_authentication_lr = false;
+  bool scalable_vectors = false;
 };
 std::optional<native::Decoder> SelectDecoder(std::string_view profile);
 native::Decoded Decode(std::uint32_t word, std::size_t offset,

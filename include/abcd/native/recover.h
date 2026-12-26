@@ -220,7 +220,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     environment_access |= op.UnknownStorageEffect();
     if (candidates && op.AccessesMemory() && op.ReadsAddressBase() && op.left < 32) {
       const auto bit = candidates & (std::uint32_t{1} << op.left);
-      if (!(state.entry_inputs & bit)) {
+      if (!(state.entry_inputs & bit) || op.memory.mode == AddressMode::kRuntimeScaled) {
         candidates &= ~bit;
       } else {
         if (!distinct_offsets) observe_offset(op.AccessDisplacement());

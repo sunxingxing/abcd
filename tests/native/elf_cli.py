@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Generate and link all ELF inputs locally. Never load system objects as fixtures."""
 import array
+import hashlib
 import json
 from functools import lru_cache
 import operator
@@ -105,7 +106,7 @@ def conversion_word(words, to_integer):
 
 def record_differential(obj, rows, baseline, executions, *, branch=False,
                         decisions=(), conversions=None, oracle=None, evidence_name=None,
-                        runtime=None, native_available=None, controls=None):
+                        runtime=None, native_available=None, controls=None, stable_sites=False):
     """Join the executed probes to assembler words without trusting abcd offsets."""
     output = os.environ.get("ABCD_ARM64_EVIDENCE")
     if not output:
@@ -153,6 +154,10 @@ def record_differential(obj, rows, baseline, executions, *, branch=False,
         cases.append(dict(word=word, probe=name, executions=executions,
                           byte_order=order, oracle=oracle or ("integer_model" if branch else "qemu"),
                           disabled=off.get("refused")))
+        if stable_sites:
+            # Generated symbol numbers are display labels. Match the full
+            # assembled fixture body, including both branch arms.
+            cases[-1]["case_id"] = hashlib.sha256(text[start:start+size]).hexdigest()
         if controls is not None:
             cases[-1]["controls"] = controls
         if native_available is not None:
@@ -665,7 +670,7 @@ def integer_profiles(forms, program, rows, baseline, base_count, vectors, decisi
             profiles[cpu] = count
             print("QEMU integer differential:",order,cpu,count,"forms,",len(actual)//24,"comparisons")
         record_differential(obj,current,off,len(vectors),decisions=[f"probe{i}" for i in decisions],
-                            evidence_name="integer.o",runtime=(version, profiles, dict(
+                            evidence_name="integer.o",stable_sites=True,runtime=(version, profiles, dict(
                                 nzcv_inputs=16, observed=["x0","x1","nzcv","sp"])))
 
 

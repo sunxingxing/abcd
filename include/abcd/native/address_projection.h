@@ -21,7 +21,9 @@ struct AddressProjection {
       const Operation& op, const RegisterRoles& roles,
       const ir::MemoryEffect& effect, Offset base,
       std::optional<std::uint64_t> index) {
-    if (op.memory.mode == AddressMode::kLiteral || op.memory.Authenticated()) return {};
+    if (op.memory.mode == AddressMode::kLiteral ||
+        op.memory.mode == AddressMode::kRuntimeScaled || op.memory.Authenticated())
+      return {};
     AddressProjection result;
     auto delta = op.displacement;
     if ((!op.memory.Indexed() && !op.StackRegisterOffset()) ||

@@ -86,7 +86,8 @@ void PlanAddressFields(std::span<const Point> graph, ControlLayout& layout,
     const auto& memory = op.memory;
     // Keep one coordinate system per origin. Missing physical indices and
     // mixed terms cannot be treated as a displacement of the same element.
-    if ((memory.Indexed() && !folded_offset && !term.width) ||
+    if (memory.mode == AddressMode::kRuntimeScaled ||
+        (memory.Indexed() && !folded_offset && !term.width) ||
         (term.width && (term.input >= 32 ||
                         !(layout.index_inputs & (std::uint32_t{1} << term.input)))) ||
         ((seen & bit) && terms[base] != term)) {

@@ -4,6 +4,7 @@
 #include "value_operation.h"
 #include <memory_resource>
 #include "value_flow.h"
+#include "value_phi_equations.h"
 #include "phased_availability_scope.h"
 #include "guarded_reads.h"
 #include "method_analysis_context.h"
@@ -74,15 +75,9 @@ using Error = ValueAvailabilityError;
 void Require(bool condition, Error error) {
   if (!condition) throw error;
 }
-struct PhiKey {
-  ValueId phi;
-  std::optional<EdgeId> edge;  // Absence is MethodEntry, not a fabricated edge.
-  auto operator<=>(const PhiKey&) const = default;
-};
-
-// Validate the original SSA control and count each incoming edge for Phi arity.
+// Validate the original SSA control and index incoming edge slots for Phi.
 void CheckControl(const ValueProgram& graph, const ValueProgram* original,
-                  std::span<std::size_t> predecessors) {
+                  graph::PhiIncoming& incoming) {
   Require(!graph.blocks.empty(), Error::kInvalidGraph);
   const bool phased = !graph.phases.empty();
   Require(!phased || graph.phases.front().phase == ExceptionPhase::kBefore,
@@ -175,7 +170,7 @@ void CheckControl(const ValueProgram& graph, const ValueProgram* original,
         const auto& prior = original->edges[next_edge - 1];
         Require(edge.target == prior.target && edge.kind == prior.kind, Error::kInvalidGraph);
       }
-      if (!predecessors.empty()) ++predecessors[edge.target.value];
+      if (!incoming.Empty()) incoming.AddEdge(edge.target.value);
     }
     if (phase && phase->reachability == PhaseReachability::kUnreachable) {
       Require(block.edge_count == 0 && !last, Error::kUnreachableBlock);
@@ -276,14 +271,13 @@ static std::optional<Error> ValidateAvailability(const ValueProgram& graph,
     const auto uses = VerifyValueUseTopology(graph);
     if (const auto* error = std::get_if<ValueGraphError>(&uses))
       throw *error == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kInvalidGraph;
-    const bool needs_counts = std::get<ValueUseTopology>(uses).has_live_phi;
-    if (needs_counts && (!shared || shared->predecessors.empty()))
-      result.predecessors.resize(graph.blocks.size());
+    const auto topology = std::get<ValueUseTopology>(uses);
+    const bool reuse_edges = shared && !shared->phi_incoming.Empty();
+    if (topology.has_live_phi && !reuse_edges)
+      result.phi_incoming.Reset(graph.blocks.size(), graph.edges.size());
     // Compare candidate edges while validating the terminators and order.
     // Equal revisions alone never authorize a different graph to borrow.
-    CheckControl(graph, original, result.predecessors);
-    const auto& predecessors = shared && !shared->predecessors.empty()
-        ? shared->predecessors : result.predecessors;
+    CheckControl(graph, original, result.phi_incoming);
     if (!shared && !result.retained) {
       auto built = BuildValueDominators(graph, {});
       if (const auto* error = std::get_if<DominatorError>(&built)) {
@@ -300,9 +294,6 @@ static std::optional<Error> ValidateAvailability(const ValueProgram& graph,
       else Require(reachable == (graph.phases[b].reachability == PhaseReachability::kReachable),
           Error::kUnreachableBlock);
     }
-    std::vector<PhiKey> keys;
-    Require(std::get<ValueUseTopology>(uses).live_phi_inputs <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-    keys.reserve(std::get<ValueUseTopology>(uses).live_phi_inputs);
     for (const auto& use : graph.uses) {
       if (use.life != ValueLife::kLive) continue;
       const auto* value = std::get_if<ValueId>(&use.operand);
@@ -321,33 +312,19 @@ static std::optional<Error> ValidateAvailability(const ValueProgram& graph,
           Require(Available(graph, *dominators, *value, incoming.source,
                             graph.blocks[incoming.source.value].op_count),
                   Error::kUnavailableValue);
-          keys.push_back({phi_owner, *edge});
         } else {
           Require(phi.block.value == 0, Error::kInvalidPhi);
           Require(std::holds_alternative<EntryDefinition>(graph.values[value->value].origin),
                   Error::kUnavailableValue);
-          keys.push_back({phi_owner, {}});
         }
       }
     }
-    // Walk the sorted phi inputs against their definitions. Real edge IDs
-    // distinguish parallel predecessors. Method entry has its own key.
-    std::sort(keys.begin(), keys.end(), [&](const PhiKey& a, const PhiKey& b) {
-      return a < b;
-    });
-    std::size_t next = 0;
-    for (std::size_t i = 0; i < graph.values.size(); ++i) {
-      const auto& value = graph.values[i];
-      const auto* phi = std::get_if<PhiDefinition>(&value.origin);
-      if (!phi || value.life != ValueLife::kLive) continue;
-      const auto expected = predecessors[phi->block.value] + (phi->block.value == 0);
-      Require(expected != 0 && expected <= keys.size() - next, Error::kInvalidPhi);
-      for (std::size_t input = 0; input < expected; ++input, ++next) {
-        Require(keys[next].phi.value == i && (input == 0 || keys[next] != keys[next - 1]),
-                Error::kInvalidPhi);
-      }
+    if (topology.has_live_phi) {
+      const auto& incoming = reuse_edges ? shared->phi_incoming : result.phi_incoming;
+      const auto equations = IndexPhiEquationInputs(graph, &incoming, topology.live_phi_inputs);
+      if (const auto* error = std::get_if<ValueSimplifyError>(&equations))
+        return *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit : Error::kInvalidPhi;
     }
-    Require(next == keys.size(), Error::kInvalidPhi);
     return {};
   } catch (Error error) {
     return error;

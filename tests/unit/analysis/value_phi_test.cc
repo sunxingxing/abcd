@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/analysis/value_phi.h"
+#include "../../../src/analysis/value_phi_equations.h"
+#include <algorithm>
 #include "../../../src/analysis/value_operand_correspondence.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_flow.h"
@@ -579,7 +581,46 @@ void ForwardedParallelPhis() {
 }
 }  // namespace
 
+void CheckPhiRows() {
+  for (const std::uint32_t count : {2u, 200u, 201u, 402u}) {
+    auto graph = LoopPhis(2, PhiShape::kRing);
+    // Exercise indexing in isolation: two rows in opposite order. Interleave
+    // unrelated targets so that dense edge IDs are not target-local slots.
+    graph.edges.clear();
+    for (std::uint32_t i = 0; i < count; ++i) {
+      graph.edges.push_back({{0}, {0}, FlowEdgeKind::kTaken, 0});
+      graph.edges.push_back({{0}, {1}, FlowEdgeKind::kFallthrough, 1});
+    }
+    for (std::uint32_t i = 1; i < count; ++i) {
+      for (auto id : {2u, 3u})
+        Append(graph, {ValueId{id}, OperandRole::kPhiInput, ReadPurpose::kOperand,
+                       ValueId{0}, EdgeId{i * 2}, {}, {}, {}});
+    }
+    std::vector<std::uint32_t> reverse;
+    for (std::uint32_t i = 2; i < graph.uses.size(); ++i)
+      if (std::get<ValueId>(graph.uses[i].owner).value == 3) reverse.push_back(i);
+    for (std::size_t i = 0; i < reverse.size() / 2; ++i)
+      std::swap(graph.uses[reverse[i]].incoming, graph.uses[reverse[reverse.size() - 1 - i]].incoming);
+    const auto indexed = IndexPhiEquationInputs(graph);
+    const auto& rows = std::get<PhiEquationInputs>(indexed);
+    for (auto id : {2u, 3u}) {
+      const auto row = rows.ranges[id];
+      Check(row.count == count + 1 && !rows.inputs[row.first].edge);
+      for (std::uint32_t i = 0; i < count; ++i) {
+        const auto& item = rows.inputs[row.first + i + 1];
+        Check(item.phi == ValueId{id} && item.edge == EdgeId{i * 2});
+        Check(std::get<EdgeId>(*graph.uses[item.use.value].incoming) == *item.edge);
+      }
+    }
+    for (const auto bad : {0u, 1u, count * 2}) {
+      graph.uses[reverse.front()].incoming = EdgeId{bad};
+      Check(std::get<ValueSimplifyError>(IndexPhiEquationInputs(graph)) == ValueSimplifyError::kInvalidGraph);
+    }
+  }
+}
+
 int main() {
+  CheckPhiRows();
   ReadOnlyIdentities();
   CheckOperandCorrespondence();
   CheckFrameDecisionCorrespondence();

@@ -1070,6 +1070,121 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
   auto fail = [pc](std::string_view why) { return native::Failure{pc, why}; };
   if (pc % 4) return fail("unaligned_pc");
   if (ControlTable::Matches(w)) return DecodeControl(w, pc, features);
+  // A byte count is ALL lanes of width eight with a signed multiplier.
+  // The normalized operation covers RDVL and CNTB/H/W/D, not INC/DEC
+  // or scalable stack-address updates (Arm A64 XML 2026-03).
+  if (const bool bytes = (w & 0xfffff800) == 0x04bf5000;
+      bytes || (w & 0xff30fc00) == 0x0420e000) {
+    if (!features.scalable_vectors) return fail("requires_sve");
+    Operation op{Op::kScalableElementCount, 64, w & 31};
+    op.element_bits = bytes ? 8 : 8u << ((w >> 22) & 3);
+    op.value = bytes ? 31 : (w >> 5) & 31;
+    op.displacement = bytes ? SignedField((w >> 5) & 63, 6) : int((w >> 16) & 15) + 1;
+    return op;
+  }
+  // ADDVL/ADDPL share operand fields but measure vector or predicate bytes.
+  constexpr unsigned length_add_mask = 0xffe0f800;
+  constexpr unsigned add_vector = 0x04205000, add_predicate = 0x04605000;
+  if (const auto form = w & length_add_mask;
+      form == add_vector || form == add_predicate) {
+    if (!features.scalable_vectors) return fail("requires_sve");
+    Operation op{Op::kScalableLengthAdd, 64, w & 31, (w >> 16) & 31};
+    op.left_stack = op.left == kRegisters.zero;
+    op.destination_stack = op.dst == kRegisters.zero;
+    op.element_bits = form == add_vector ? 8 : 64;
+    op.value = 31;  // ALL vector or predicate bytes.
+    op.displacement = SignedField((w >> 5) & 63, 6);
+    return op;
+  }
+  // The GPR INC/DEC forms use Rd as the old input (31 is XZR, not
+  // SP). Their Z-register counterparts have a different fixed field.
+  constexpr unsigned count_update_mask = 0xff30fc00;
+  constexpr unsigned increment = 0x0430e000, decrement = 0x0430e400;
+  if (const auto form = w & count_update_mask; form == increment || form == decrement) {
+    if (!features.scalable_vectors) return fail("requires_sve");
+    const auto reg = w & 31;
+    Operation op{Op::kScalableLengthAdd, 64, reg, reg};
+    op.element_bits = 8u << ((w >> 22) & 3);
+    op.value = (w >> 5) & 31;
+    const auto scale = static_cast<int>(((w >> 16) & 15) + 1);
+    op.displacement = form == decrement ? -scale : scale;
+    return op;
+  }
+  // PTRUE/PTRUES differ only in S (bit 16); PFALSE has its own fixed form.
+  // Arm A64 XML 2026-03. PN encodings stay outside this register bank.
+  constexpr unsigned set_flags = 1u << 16;
+  constexpr unsigned ptrue_mask = 0xff3ffc10 & ~set_flags, ptrue = 0x2518e000;
+  constexpr unsigned pfalse_mask = 0xfffffff0, pfalse = 0x2518e400;
+  if (const bool clear = (w & pfalse_mask) == pfalse;
+      clear || (w & ptrue_mask) == ptrue) {
+    if (!features.scalable_vectors) return fail("requires_sve");
+    Operation op{Op::kScalablePredicateInit, 0, w & 15};
+    op.data_view = native::RegisterView::kScalablePredicate;
+    op.flags = !clear && (w & set_flags);
+    // Width zero denotes unconditional clear; otherwise preserve DecodePredCount inputs.
+    op.element_bits = clear ? 0 : 8u << ((w >> 22) & 3);
+    op.value = clear ? 0 : (w >> 5) & 31;
+    return op;
+  }
+  // Both forms take Pg and Pn. In CNTP the fixed bit 9 excludes PN forms.
+  constexpr unsigned ptest_mask = 0xffffc21f, ptest = 0x2550c000;
+  constexpr unsigned cntp_mask = 0xff3fc200, cntp = 0x25208000;
+  if (const bool test = (w & ptest_mask) == ptest;
+      test || (w & cntp_mask) == cntp) {
+    if (!features.scalable_vectors) return fail("requires_sve");
+    Operation op{test ? Op::kScalablePredicateTest : Op::kScalablePredicateCount,
+                 test ? 0u : 64u, w & 31, (w >> 10) & 15, (w >> 5) & 15};
+    op.left_view = native::RegisterView::kScalablePredicate;
+    op.element_bits = test ? 8 : 8u << ((w >> 22) & 3);
+    op.flags = test;
+    return op;
+  }
+  // Predicate logical group (Arm A64 XML 2026-03): op, o2 and o3
+  // select a Boolean operation; the S slot above SEL is unallocated.
+  if ((w & 0xff30c000) == 0x25004000) {
+    using Logic = native::PredicateLogic;
+    constexpr std::array actions{Logic::kAnd, Logic::kBitClear, Logic::kXor, Logic::kSelect,
+                                 Logic::kOr, Logic::kOrNot, Logic::kNor, Logic::kNand};
+    const auto action = actions[((w >> 21) & 4) | ((w >> 8) & 2) | ((w >> 4) & 1)];
+    const bool set_nzcv = (w & (1u << 22)) != 0;
+    if (set_nzcv && action == Logic::kSelect) return fail("unknown_encoding");
+    if (!features.scalable_vectors) return fail("requires_sve");
+    Operation op{Op::kScalablePredicateLogic, 0, w & 15, (w >> 10) & 15,
+                 (w >> 5) & 15, (w >> 16) & 15};
+    op.left_view = op.data_view = native::RegisterView::kScalablePredicate;
+    op.element_bits = 8;
+    op.flags = set_nzcv;
+    op.predicate_logic = action;
+    return op;
+  }
+  // The two parts share their lane permutation, with a scalable P result.
+  // Arm A64 XML 2026-03: size[23:22], Pm[19:16], part[10], Pn[8:5], Pd[3:0].
+  constexpr unsigned predicate_permute_mask = 0xff30fa10;
+  constexpr unsigned zip = 0x05204000, unzip = 0x05204800, transpose = 0x05205000;
+  if (const auto form = w & predicate_permute_mask;
+      form == zip || form == unzip || form == transpose) {
+    if (!features.scalable_vectors) return fail("requires_sve");
+    Operation op{form == zip ? Op::kZip : form == unzip ? Op::kUnzip : Op::kTranspose,
+                 0, w & 15, (w >> 5) & 15, (w >> 16) & 15};
+    op.data_view = op.left_view = native::RegisterView::kScalablePredicate;
+    op.element_bits = 8u << ((w >> 22) & 3);
+    op.upper_half = (w & (1u << 10)) != 0;
+    return op;
+  }
+  // Non-streaming SVE predicate memory: signed imm9 is in predicate bytes.
+  constexpr unsigned predicate_memory_mask = 0xffc0e010;
+  constexpr unsigned load_predicate = 0x85800000, store_predicate = 0xe5800000;
+  if (const auto form = w & predicate_memory_mask; form == load_predicate || form == store_predicate) {
+    if (!features.scalable_vectors) return fail("requires_sve");
+    Operation op{form == load_predicate ? Op::kLoadScalablePredicate : Op::kStoreScalablePredicate,
+                 0, w & 15, (w >> 5) & 31};
+    op.data_view = native::RegisterView::kScalablePredicate;
+    op.memory.stack = op.left == kRegisters.zero;
+    op.memory.bits = 8;
+    op.memory.mode = native::AddressMode::kRuntimeScaled;
+    op.displacement = SignedField(((w >> 16) & 63) << 3 | ((w >> 10) & 7), 9);
+    return op;
+  }
   if (ImmediateEncodings::Matches(w) || RegisterEncodings::Matches(w)) {
     const auto form = ImmediateEncodings::Matches(w)
                           ? ImmediateEncodings::Classify(w)
@@ -1201,6 +1316,7 @@ std::optional<native::Decoder> SelectDecoder(std::string_view profile) {
       {"spe", {&Features::spe}},
       {"trf", {&Features::trf}},
       {"cmh", {&Features::cmh}},
+      {"sve", {&Features::scalable_vectors}},
   };
   Features features{};
   while (!profile.empty()) {

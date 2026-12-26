@@ -67,6 +67,8 @@ def main():
         assert re.fullmatch(r"abcd \d+\.\d+\.\d+ \((?:[0-9a-f]{12,40}|source-archive)\)\n", version)
         assert run("-V").stdout == version
         before_inspect = set(root.iterdir())
+        mismatch = run('i', '--json', sample.name, '--target-profile=arm64', status=2)
+        assert json.loads(mismatch.stdout)['error'] == 'profile_requires_native_input'
         inspection = run("inspect", sample.name).stdout
         assert "Kind: dynamic" in inspection and inspection == run("i", sample.name).stdout
         report = json.loads(run("inspect", "--json", "--", "-sample.abc").stdout)

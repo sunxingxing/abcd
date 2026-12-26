@@ -94,9 +94,11 @@ struct EffectPhase {
   bool other = false;
   // Observable address hint without a data transfer or ordering guarantee.
   bool prefetch = false;
+  // A checked query of target state, not a data-memory access or a call.
+  bool reads_execution_state = false;
   constexpr EffectPhase Describe() const { return *this; }
   constexpr bool Observable() const {
-    return memory.Accesses() || calls || barrier || other || prefetch;
+    return memory.Accesses() || calls || barrier || other || prefetch || reads_execution_state;
   }
 };
 

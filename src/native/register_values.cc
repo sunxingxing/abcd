@@ -6,11 +6,13 @@
 #include <bit>
 #include <memory>
 #include <memory_resource>
+#include <type_traits>
 
 #include "abcd/graph/disjoint_sets.h"
 #include "abcd/graph/value_dependents.h"
 #include "abcd/graph/value_flow.h"
 #include "abcd/ir/control_flow.h"
+#include "abcd/ir/phi_row.h"
 #include "abcd/ir/value_inputs.h"
 #include "abcd/native/address_projection.h"
 #include "abcd/native/recover.h"
@@ -688,7 +690,7 @@ class RegisterValues {
         }
         continue;
       }
-      if (const auto permutation = op.Permutation()) {
+      if (const auto permutation = op.Permutation(); permutation && !op.PermutesScalablePredicates()) {
         // Check the borrowed operation before forming a register index or
         // dividing by a lane width. Synthetic flows can bypass decoding.
         if (op.dst >= 32 || op.left >= 32 || op.right >= 32 ||
@@ -1023,7 +1025,7 @@ class RegisterValues {
       return;
     }
     if (op.ConditionalStore()) forget(op.memory.status);
-    if (!op.NoDataResult() &&
+    if (op.HasFixedDataResult() &&
         (!op.GeneralData() || detail::TransfersBits(op.op))) {
       if (tracked_.vectors || (op.GeneralData() && tracked_.Has(op.dst)))
         WriteVector(block, op);
@@ -1031,7 +1033,7 @@ class RegisterValues {
       return;
     }
     const bool writes_flags = op.flags && tracked_.Has(flags);
-    const bool writes_data = op.GeneralData() && !op.NoDataResult();
+    const bool writes_data = op.GeneralData() && op.HasFixedDataResult();
     if (writes_data && op.HasPairedResult()) forget(op.SecondResult());
     const bool writes_dst =
         writes_data && op.dst < roles_.size && tracked_.Has(op.dst);
@@ -1348,12 +1350,13 @@ class RegisterValues {
     return {ScalarTransfer::Evaluate(op, left.bits, right.bits), Kind::kExact};
   }
 
-  template <class ReadIncoming>
-  void Seal(ReadIncoming read) {
+  template <class ReadIncoming, class RecordRow = std::nullptr_t>
+  void Seal(ReadIncoming read, RecordRow record_row = nullptr) {
     // Reading an untouched predecessor can append another phi, including
     // a loop header. Publish its ID before following any predecessor.
     for (std::size_t i = 0; i < phis_.size(); ++i) {
       const auto phi = phis_[i];
+      const auto first = uses_.size();
       const auto bind = [&](std::optional<Id> edge) {
         if (uses_.size() >= absent)
           throw std::length_error("register use overflow");
@@ -1391,6 +1394,10 @@ class RegisterValues {
       if (phi.block == 0) bind(std::nullopt);
       for (auto e = first_[phi.block]; e != absent; e = incoming_[e].next)
         bind(e);
+      if constexpr (!std::is_same_v<RecordRow, std::nullptr_t>) {
+        if (const auto row = ir::PhiRow::At(first, uses_.size() - first, uses_.size()))
+          record_row(phi.value, *row);
+      }
     }
   }
 
@@ -1502,12 +1509,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       pending.Add(op.dst);
     }
   });
-  Seal(read);
-  // Trace only the value dependencies of observable roots. Phi operands
-  // are contiguous in Seal order. A cycle with no live user stays dead.
+  // The local-binding projection emits Phi uses only. Record rows while
+  // sealing; the register-fact projection can interleave filter operands.
+  std::pmr::vector<std::pair<Id, ir::PhiRow>> rows(&memory_);
+  Seal(read, [&](Id phi, ir::PhiRow row) { rows.emplace_back(phi, row); });
+  // Trace only value dependencies of observable roots. An unobserved cycle
+  // cannot constrain local names.
   struct Value {
-    Id first = absent, name = 0;
-    bool phi = false, live = false, pinned = false;
+    Id first = absent, count = 0, name = 0;
+    bool live = false, pinned = false;
   };
   std::pmr::vector<Value> info(count, &memory_);
   std::pmr::vector<Id> work(&memory_);
@@ -1529,12 +1539,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     else
       operands(binding);  // Control predicates and untracked destinations.
   }
-  for (std::size_t i = 0; i < uses_.size(); ++i) {
-    auto& phi = info[uses_[i].consumer];
-    if (!phi.phi) {
-      phi.first = static_cast<Id>(i);
-      phi.phi = true;
-    }
+  for (const auto& [id, row] : rows) {
+    info[id].first = row.first;
+    info[id].count = row.count;
   }
   graph::DisjointSets webs(count, &memory_);
   while (!work.empty()) {
@@ -1542,14 +1549,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     work.pop_back();
     const auto& value = info[id];
     if (value.first == absent) return {};  // Unsealed predecessor domain.
-    if (!value.phi) {
+    if (!value.count) {
       operands(plan[value.first]);
       continue;
     }
-    for (std::size_t i = value.first; i < uses_.size() && uses_[i].consumer == id; ++i) {
-      const auto input = uses_[i].definition;
-      webs.Connect(input, id);
-      mark(input);
+    for (const auto& use : ir::PhiRow{value.first, value.count}.Inputs(std::span<const Use>(uses_))) {
+      webs.Connect(use.definition, id);
+      mark(use.definition);
     }
   }
   // Only live Phi edges can constrain variable names or pin a group.

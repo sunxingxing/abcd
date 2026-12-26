@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <tuple>
 #include <utility>
 
@@ -133,6 +134,15 @@ struct Parser {
   std::map<Key, artifact::ExceptionTable> exception_tables{};
   bool position_independent_executable = false;
   bool has_code_symbol = false;
+  // ET_REL offsets belong to a section. Linked aliases share a VA, even
+  // across symbol tables. A size-less alias carries PCS evidence too.
+  std::set<Key> variant_pcs{};
+  Key PcsKey(U32 section, U64 address) const {
+    return {Relative() ? section : 0, address};
+  }
+  bool UsesVariantPcs(U32 section, U64 address) const {
+    return variant_pcs.contains(PcsKey(section, address));
+  }
 
   bool HasFrameMetadata() const { return frame_header || frame_section; }
 
@@ -642,6 +652,9 @@ struct Parser {
       if (!has_code_symbol && type != 3 &&
           (!sections.empty() || !Code(value, 1).empty()))
         has_code_symbol = true;
+      constexpr unsigned kVariantPcs = 0x80;  // AAELF64 STO_AARCH64_VARIANT_PCS
+      if ((r.Get(p + 5, 1) & kVariantPcs) && value >= base)
+        variant_pcs.insert(PcsKey(index, value));
       if (!marker && type != 2) continue;
       Require(value >= base &&
                   (sections.empty() || value - base <= sections[index].size),
@@ -903,7 +916,7 @@ struct Parser {
       const auto [address, id] = *std::prev(section_it);
       auto handler = definitions.find({id, personality - address});
       if (handler == definitions.end() || handler->second.preemptible ||
-          handler->second.conflict || !handler->second.size ||
+          UsesVariantPcs(id, personality) || handler->second.conflict || !handler->second.size ||
           handler->second.name != "__gxx_personality_v0" ||
           Code(personality, handler->second.size).empty())
         return {};
@@ -1071,6 +1084,10 @@ struct Parser {
           (next != definitions.end() && next->second.section == sym.section &&
            next->second.offset < sym.offset + sym.size)) {
         refuse("overlapping_functions");
+        continue;
+      }
+      if (UsesVariantPcs(sym.section, start)) {
+        refuse("unsupported_variant_pcs");
         continue;
       }
       if (sec && (sec->type != 1 || (sec->flags & 0x801) != 0)) {

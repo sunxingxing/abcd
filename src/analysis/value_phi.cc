@@ -369,33 +369,64 @@ std::pair<std::size_t, std::uint64_t> PhiOperandKey(const ValueOperand& operand,
 }
 
 std::variant<PhiEquationInputs, ValueSimplifyError> IndexPhiEquationInputs(
-    const ValueProgram& graph) {
+    const ValueProgram& graph, const graph::PhiIncoming* verified,
+    std::size_t verified_inputs) {
   try {
     PhiEquationInputs result;
-    std::size_t count = 0;
     const auto is_input = [](const auto& use) {
       return use.life == ValueLife::kLive && std::holds_alternative<ValueId>(use.owner);
     };
-    for (const auto& use : graph.uses) { count += is_input(use); }
-    if (count) {
-      Reserve(result.inputs, count);
-      Reserve(result.ranges, graph.values.size());
-      result.ranges.resize(graph.values.size());
-      for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
-        const auto& use = graph.uses[i];
-        if (!is_input(use)) continue;
-        if (!use.incoming) throw Error::kInvalidGraph;
-        const auto* edge = std::get_if<EdgeId>(&*use.incoming);
-        result.inputs.push_back({std::get<ValueId>(use.owner), edge ? std::optional{*edge} : std::nullopt, {i}});
+    const auto live_phi = [](const auto& value) -> const PhiDefinition* {
+      return value.life == ValueLife::kLive ? std::get_if<PhiDefinition>(&value.origin) : nullptr;
+    };
+    const auto count = verified ? verified_inputs :
+        static_cast<std::size_t>(std::count_if(graph.uses.begin(), graph.uses.end(), is_input));
+    if (!count && std::none_of(graph.values.begin(), graph.values.end(), live_phi)) return result;
+    if (graph.uses.size() > UINT32_MAX || graph.values.size() > UINT32_MAX)
+      throw Error::kResourceLimit;
+    graph::PhiIncoming local;
+    if (!verified) {
+      local.Reset(graph.blocks.size(), graph.edges.size());
+      for (const auto& edge : graph.edges) {
+        if (edge.target.value >= graph.blocks.size()) throw Error::kInvalidGraph;
+        local.AddEdge(edge.target.value);
       }
-      std::sort(result.inputs.begin(), result.inputs.end(), [&](const auto& a, const auto& b) {
-        return std::pair{a.phi, a.edge} < std::pair{b.phi, b.edge};
-      });
-      for (std::size_t i = 0; i < result.inputs.size(); ++i) {
-        auto& range = result.ranges[result.inputs[i].phi.value];
-        if (!range.count) range.first = i;
-        ++range.count;
+      verified = &local;
+    }
+    Reserve(result.ranges, graph.values.size());
+    result.ranges.resize(graph.values.size());
+    std::size_t filled = 0;
+    for (std::size_t i = 0; i < graph.values.size(); ++i) {
+      if (const auto* phi = live_phi(graph.values[i])) {
+        const auto row = verified->Row(phi->block.value, phi->block.value == 0, filled, count);
+        if (!row) throw Error::kInvalidGraph;
+        result.ranges[i] = *row;
+        filled += row->count;
       }
+    }
+    if (filled != count) throw Error::kInvalidGraph;
+    const UseId empty{UINT32_MAX};
+    result.inputs.assign(count, PhiEquationInput{{}, {}, empty});
+    for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
+      const auto& use = graph.uses[i];
+      if (!is_input(use)) continue;
+      const auto owner = std::get<ValueId>(use.owner);
+      if (!use.incoming || owner.value >= graph.values.size()) throw Error::kInvalidGraph;
+      const auto* phi = live_phi(graph.values[owner.value]);
+      if (!phi) throw Error::kInvalidGraph;
+      const auto row = result.ranges[owner.value];
+      const auto* edge = std::get_if<EdgeId>(&*use.incoming);
+      auto slot = row.first;
+      if (edge) {
+        if (edge->value >= graph.edges.size() || graph.edges[edge->value].target != phi->block)
+          throw Error::kInvalidGraph;
+        slot = verified->Slot(row, edge->value, phi->block.value == 0);
+      } else if (phi->block.value != 0) {
+        throw Error::kInvalidGraph;
+      }
+      auto& input = result.inputs[slot];
+      if (input.use != empty) throw Error::kInvalidGraph;
+      input = {owner, edge ? std::optional{*edge} : std::nullopt, {i}};
     }
     return result;
   } catch (Error error) { return error; }

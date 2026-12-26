@@ -1710,6 +1710,8 @@ ret
         ("outside", [4,4,24,0], invalid),
         ("action", [4,4,16,1], invalid),
         ("unknown", [4,4,0,0], invalid),
+        ("variant_personality", [4,4,16,0], invalid),
+        ("variant_alias", [4,4,16,0], invalid),
         ("tail", [4,4,16,0], None),
     ]
     for name, data, reason in cases:
@@ -1717,6 +1719,12 @@ ret
         source = program + ".byte " + ",".join(map(str,[len(data),*data])) + "\n"
         if name == "unknown":
             source = source.replace("__gxx_personality_v0", "other_personality")
+        elif name == "variant_personality":
+            source = source.replace(".type __gxx_personality_v0,%function",
+                                    ".type __gxx_personality_v0,%function\n.variant_pcs __gxx_personality_v0")
+        elif name == "variant_alias":
+            source = source.replace("__gxx_personality_v0:\n", "__gxx_personality_v0:\n"
+                                    ".type alias,%function\n.variant_pcs alias\nalias:\n")
         if name == "tail":
             source = source.replace("str x30,[sp,#-16]!\nbl helper", "nop\nb helper")
         if name.startswith("frame_"):
@@ -1775,7 +1783,13 @@ ret
         if reason:
             call_offset = 16 if name in ("frame_join", "frame_revoke") else 4
             assert root["byte_offset"] == call_offset and "source" not in root, root
-        assert all("source" in r for r in rows if r is not root), rows
+        for row in rows:
+            if row is root:
+                continue
+            if name.startswith("variant_") and row["symbol"] == "__gxx_personality_v0":
+                assert row["refused"] == "unsupported_variant_pcs", rows
+            else:
+                assert "source" in row, rows
     print("Exception sites:", prefix, len(cases))
 
 

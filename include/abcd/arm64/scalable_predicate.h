@@ -1,0 +1,150 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <initializer_list>
+#include <span>
+#include <stdexcept>
+
+#include "abcd/arm64/scalable_vector_length.h"
+#include "abcd/native/predicate_logic.h"
+#include "abcd/native/vector_layout.h"
+
+namespace abcd::arm64 {
+inline unsigned ScalablePredicateBytes(
+    unsigned vector_bits,
+    std::initializer_list<std::span<const std::uint8_t>> inputs = {}) {
+  if (vector_bits < 128 || vector_bits > 2048 || vector_bits % 128)
+    throw std::invalid_argument("invalid SVE vector length");
+  const auto bytes = vector_bits / 64;
+  for (const auto input : inputs)
+    if (input.size() != bytes)
+      throw std::invalid_argument("wrong active SVE predicate size");
+  return bytes;
+}
+
+inline unsigned PredicateElementBits(unsigned element_bits) {
+  if (element_bits < 8 || element_bits > 64 || !std::has_single_bit(element_bits))
+    throw std::invalid_argument("invalid SVE predicate element width");
+  return element_bits / 8;
+}
+
+// Borrow both active register views for this instruction only.
+class ScalablePredicatePair {
+ public:
+  ScalablePredicatePair(unsigned vector_bits, std::span<const std::uint8_t> mask,
+                        std::span<const std::uint8_t> operand)
+      : mask_(mask), operand_(operand) {
+    (void)ScalablePredicateBytes(vector_bits, {mask, operand});
+  }
+
+  unsigned CountActive(unsigned element_bits) const {
+    const auto group_bits = PredicateElementBits(element_bits);
+    // The stride divides eight, so each byte has the same element starts.
+    const auto lanes = 0xffu / ((1u << group_bits) - 1);
+    unsigned count = 0;
+    for (std::size_t i = 0; i < mask_.size(); ++i)
+      count += std::popcount(lanes & mask_[i] & operand_[i]);
+    return count;
+  }
+
+  struct Flags { bool n = false, z = true, c = true; };
+  // PTEST has byte elements. V is always false.
+  Flags Test() const {
+    Flags flags;
+    bool seen = false;
+    for (std::size_t i = 0; i < mask_.size(); ++i) {
+      const auto active = unsigned{mask_[i]};
+      if (!active) continue;
+      const auto matches = active & operand_[i];
+      if (!seen) flags.n = (matches & (1u << std::countr_zero(active))) != 0;
+      seen = true;
+      flags.z = flags.z && !matches;
+      flags.c = !(matches & std::bit_floor(active));
+    }
+    return flags;
+  }
+
+ private:
+  std::span<const std::uint8_t> mask_, operand_;
+};
+
+inline constexpr unsigned kMaxScalablePredicateBytes = 2048 / 64;
+
+// A value in architectural bit order, independent of target memory order.
+// Only the active bytes belong to the predicate register.
+class ScalablePredicate {
+ public:
+  // Width zero clears the predicate. Otherwise select the first N elements,
+  // placing a bit at the first byte of each (one predicate bit per vector byte).
+  static ScalablePredicate Initialize(unsigned vector_bits, unsigned element_bits,
+                                      unsigned pattern) {
+    ScalablePredicate result;
+    result.size_ = ScalablePredicateBytes(vector_bits);
+    if (element_bits) {
+      const auto group_bits = PredicateElementBits(element_bits);
+      const auto count = CountScalableElements(vector_bits, element_bits, pattern, 1);
+      for (unsigned lane = 0; lane < count; ++lane) {
+        const auto bit = lane * group_bits;
+        result.bytes_[bit / 8] |= std::uint8_t{1} << (bit % 8);
+      }
+    }
+    return result;
+  }
+  // Return an owned result so a store may alias any of the borrowed inputs.
+  static ScalablePredicate Logic(unsigned vector_bits, native::PredicateLogic op,
+                                 std::span<const std::uint8_t> mask,
+                                 std::span<const std::uint8_t> left,
+                                 std::span<const std::uint8_t> right) {
+    ScalablePredicate result;
+    result.size_ = ScalablePredicateBytes(vector_bits, {mask, left, right});
+    for (unsigned i = 0; i < result.size_; ++i)
+      result.bytes_[i] = native::ApplyPredicateLogic(op, mask[i], left[i], right[i]);
+    return result;
+  }
+
+  static ScalablePredicate Permute(unsigned vector_bits, unsigned element_bits,
+                                   native::LanePermutation permutation,
+                                   std::span<const std::uint8_t> left,
+                                   std::span<const std::uint8_t> right) {
+    using Order = native::LanePermutation::Order;
+    if (permutation.offset > 1 || (permutation.order != Order::kZip &&
+        permutation.order != Order::kUnzip && permutation.order != Order::kTranspose))
+      throw std::invalid_argument("invalid SVE predicate permutation");
+    ScalablePredicate result;
+    result.size_ = ScalablePredicateBytes(vector_bits, {left, right});
+    const auto group_bits = PredicateElementBits(element_bits);
+    const auto lanes = vector_bits / element_bits;
+    const auto mask = (1u << group_bits) - 1;
+    // Widths 1, 2, 4 and 8 never straddle a byte. Copy the entire group,
+    // not just the bit used to test whether a lane is governed.
+    for (unsigned i = 0; i < lanes; ++i) {
+      const auto index = permutation(i, lanes);
+      const auto source = index < lanes ? left : right;
+      const auto from = (index % lanes) * group_bits;
+      const auto to = i * group_bits;
+      const auto group = (source[from / 8] >> (from % 8)) & mask;
+      result.bytes_[to / 8] |= static_cast<std::uint8_t>(group << (to % 8));
+    }
+    return result;
+  }
+  static ScalablePredicate FromBytes(unsigned vector_bits, std::span<const std::uint8_t> input) {
+    ScalablePredicate result;
+    result.size_ = ScalablePredicateBytes(vector_bits, {input});
+    std::copy(input.begin(), input.end(), result.bytes_.begin());
+    return result;
+  }
+  std::span<const std::uint8_t> Bytes() const & { return {bytes_.data(), size_}; }
+  std::span<const std::uint8_t> Bytes() const && = delete;
+
+ private:
+  ScalablePredicate() = default;
+  std::array<std::uint8_t, kMaxScalablePredicateBytes> bytes_{};
+  unsigned size_ = 0;
+};
+}  // namespace abcd::arm64
