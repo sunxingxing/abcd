@@ -2128,13 +2128,16 @@ if(BUILD_TESTING)
   target_link_libraries(member_expression_default_test PRIVATE abcd_source)
   add_abc_profiles(member_expression_default member_expression_default_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/member_expression_defaults/@ABC_PROFILE@defaults.abc" 461)
-  if(ABCD_BUILD_TOOLS)
-    add_abc_profiles(member_expression_default_source ${Python3_EXECUTABLE}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/member_expression_default.py"
+  if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE)
+    add_executable(member_expression_default_source_test tests/integration/member_expression_default_test.cc)
+    target_link_libraries(member_expression_default_source_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(member_expression_default_source_test abc_structure member_expression_default_test)
+    add_abc_profiles(member_expression_default_source member_expression_default_source_test
       $<TARGET_FILE:abc_structure> $<TARGET_FILE:member_expression_default_test>
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/member_expression_defaults/@ABC_PROFILE@defaults.abc"
       "${CMAKE_CURRENT_BINARY_DIR}/member-expression-default"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/member_expression_defaults/defaults.js")
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/member_expression_defaults/defaults.js"
+      "${ABCD_NODE_EXECUTABLE}")
   endif()
   add_executable(class_accessor_tree_test tests/unit/source/class_accessor_tree_test.cc
     tests/unit/source/class_names_checks.cc)
