@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -29,15 +30,22 @@ struct Failure {
 struct ScalarInterface {
   std::uint32_t inputs = 0, wide_inputs = 0;
   unsigned result_register = 0, result_bits = 0;
-  // Optional proof for narrow inputs, independent of the ABI storage type.
-  // Two bits per slot. Zero preserves the full word when no proof is available.
+  // Low-bit dependency, independent of the ABI storage type. Zero or a
+  // conflicting proof keeps the full storage width.
   static constexpr unsigned detailed_slots = 8;
-  std::uint16_t input_precision = 0;
+  std::array<std::uint8_t, detailed_slots> input_widths{};
+  unsigned DemandWidth(unsigned slot) const {
+    if (slot >= 32) return 64;
+    const bool wide = wide_inputs & (std::uint32_t{1} << slot);
+    if (slot < detailed_slots) {
+      const auto width = input_widths[slot];
+      if (width && width <= 64 && (width > 32) == wide) return width;
+    }
+    return wide ? 64 : 32;
+  }
   unsigned RequiredWidth(unsigned slot) const {
-    if (slot >= 32 || (wide_inputs & (std::uint32_t{1} << slot))) return 64;
-    if (slot >= detailed_slots) return 32;
-    constexpr unsigned widths[] = {32, 16, 8, 1};
-    return widths[(input_precision >> (slot * 2)) & 3];
+    const auto width = DemandWidth(slot);
+    return width == 1 ? 1 : width <= 8 ? 8 : width <= 16 ? 16 : width <= 32 ? 32 : 64;
   }
 };
 // Shared storage relative to entry SP. Counts are static sites, not executions.
