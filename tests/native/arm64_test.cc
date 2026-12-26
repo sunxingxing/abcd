@@ -1193,9 +1193,11 @@ void TestScalarBindings() {
     return native::PlanScalarLocals(graph, roles, abi::Aapcs64::scalar);
   };
   auto plan = analyze().bindings;
-  CHECK(plan.size() == graph.size() && plan[0].local && !plan[1].local);
+  CHECK(plan.size() == graph.size() && plan[0].local && !plan[0].publish);
+  CHECK(plan[1].local && plan[1].publish);
   CHECK(plan[1].left == 1 && plan[1].right == 1);
-  CHECK(plan[2].left == 0 && plan[2].right == 1 && !plan[2].local);
+  CHECK(plan[2].local && plan[2].publish);
+  CHECK(plan[2].left == 2 && plan[2].right == 1);
   graph[1].leader = 1;
   CHECK(analyze().bindings.empty());
   graph[1].leader = 0;
@@ -1225,6 +1227,61 @@ void TestScalarBindings() {
     graph[1].operation->op = boundary;
     CHECK(analyze().bindings.empty());
   }
+}
+
+void TestScalarComputation() {
+  std::array<native::Point, 5> graph{};
+  auto& first = graph[0].operation.emplace(Op::kAdd, 32, 9, 0, 7);
+  graph[1].operation.emplace(Op::kXor, 64, 10, 1, 2);
+  graph[2].operation.emplace(Op::kSub, 64, 11, 10, 9);
+  auto& result = graph[3].operation.emplace(Op::kMultiplyAdd, 64, 0, 9, 11, 10);
+  graph[4].operation.emplace(Op::kReturn, 64);
+  auto analyze = [&] {
+    return native::PlanScalarLocals(graph, arm64::kRegisters, abi::Aapcs64::scalar);
+  };
+  for (unsigned width : {32u, 64u}) {
+    result.bits = width;
+    const auto plan = analyze();
+    CHECK(!plan.interface_facts.result_bits);
+    CHECK(plan.computation.result_bits == width && plan.computation.result_register == 0);
+    // X9..X11 are defined locally. Only X1 and X2 need wide entry values,
+    // even when the final multiply consumes just the low words.
+    CHECK(plan.computation.inputs == 0x87 && plan.computation.wide_inputs == 0x06);
+    CHECK(plan.extra_outputs == ((1u << 9) | (1u << 10) | (1u << 11)));
+    const auto& b = plan.bindings;
+    CHECK(b.size() == graph.size());
+    for (unsigned i = 0; i < 4; ++i) CHECK(b[i].local && b[i].publish && !b[i].dead);
+    CHECK(!b[0].left && !b[0].right && !b[1].left && !b[1].right);
+    CHECK(b[2].left == 2 && b[2].right == 1);
+    CHECK(b[3].left == 1 && b[3].right == 3 && b[3].accumulator == 2);
+  }
+
+  auto no_helper = [&] {
+    const auto plan = analyze();
+    CHECK(!plan.computation.result_bits && !plan.extra_outputs);
+    for (const auto& binding : plan.bindings) CHECK(!binding.publish);
+  };
+  first.flags = true;
+  no_helper();
+  first.flags = false;
+  first.right = 8;  // X8 is an entry read, unlike the local X9..X11.
+  no_helper();
+  first.right = 7;
+  result.dst = 12;  // Reading W0 does not establish a return definition.
+  no_helper();
+  result.dst = 0;
+  result.right = 7;
+  graph[2].operation.emplace(Op::kCall, 64);
+  no_helper();
+
+  // Two independent outputs do not justify a computation helper.
+  graph[2].operation.emplace(Op::kNop, 64);
+  graph[1].operation.emplace(Op::kNop, 64);
+  graph[3].operation.emplace(Op::kSub, 64, 0, 1, 2);
+  no_helper();
+  // A private definition feeding its replacement is still insufficient.
+  graph[1].operation.emplace(Op::kAdd, 64, 9, 9, 3);
+  no_helper();
 }
 
 void TestScalarRuns() {
@@ -4607,6 +4664,7 @@ int main(int argc, char** argv) {
   TestRegisterExitEdges();
   TestSelectInputs();
   TestScalarBindings();
+  TestScalarComputation();
   TestScalarRuns();
   TestScalarInterface();
   TestScalarBitDemand();
