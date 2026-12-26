@@ -355,6 +355,42 @@ std::uint64_t PredicateBits(const Operation& op, const RegisterRoles& roles) {
   return mask & (UINT64_MAX << std::countr_zero(boundary));
 }
 
+// A proof about the current scalar projection, never a CFG rewrite. A
+// register not represented by the return fact is an unconstrained input.
+std::optional<bool> ScalarDecision(const Operation& op, const RegisterRoles& roles,
+                                   unsigned result, Fact value) {
+  const auto inputs = PredicateInputs(op);
+  if (!inputs.count) return {};
+  const auto mask = UINT64_MAX >> (64 - op.bits);
+  const auto read = [&](unsigned reg) -> std::optional<std::uint64_t> {
+    if (reg == roles.zero) return 0;
+    if (reg == result && value.kind == Kind::kExact) return value.bits & mask;
+    return {};
+  };
+  auto left = read(op.left);
+  if (op.op == Op::kCompareBranch) {
+    auto right = op.immediate ? std::optional{op.value & mask} : read(op.right);
+    // If no operand bits are demanded, any representative pair suffices.
+    if ((!left || !right) && PredicateBits(op, roles)) return {};
+    const auto sign = op.unsigned_integer ? 0 : std::uint64_t{1} << (op.bits - 1);
+    const auto a = left.value_or(0) ^ sign;
+    const auto b = right.value_or(0) ^ sign;
+    switch (op.relation) {
+      case IntegerRelation::kEqual: return a == b;
+      case IntegerRelation::kNotEqual: return a != b;
+      case IntegerRelation::kGreater: return a > b;
+      case IntegerRelation::kGreaterEqual: return a >= b;
+      case IntegerRelation::kLess: return a < b;
+    }
+    return {};
+  }
+  if (!left) return {};
+  if (op.op == Op::kZero || op.op == Op::kNonzero)
+    return (*left == 0) == (op.op == Op::kZero);
+  if (op.value >= op.bits) return {};
+  return ((*left >> op.value) & 1) == (op.op == Op::kBitSet);
+}
+
 // An expression may read the current flags at its original execution point
 // without exposing its destination. A register-only function signature, on
 // the other hand, cannot supply this implicit input.
@@ -1934,7 +1970,10 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
   for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
     const auto& state = states[pending[cursor]];
     Fact value{state.bits, state.incoming};
-    for (Id i = state.begin; i <= state.last; ++i) {
+    // An infeasible predecessor still discharges its structural edge.
+    // Never let a constant assignment resurrect an unreachable block.
+    const bool reachable = state.incoming != Kind::kPending;
+    for (Id i = state.begin; reachable && i <= state.last; ++i) {
       const auto& op = *graph[i].operation;
       if (Branch(op.op) || op.op == Op::kReturn || op.op == Op::kNop ||
           (!bindings.empty() && bindings[i].dead))
@@ -1943,28 +1982,38 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
       if (!inputs) return widths;
       value = ScalarResultAfter(op, *inputs, roles, result, value);
     }
-    auto contribute = [&](Id id) {
+    const auto& end = graph[state.last];
+    const auto& terminator = *end.operation;
+    const auto path = LocalPath(terminator.op);
+    const auto decision = reachable && ir::HasTaken(path) && ir::HasNext(path)
+                              ? ScalarDecision(terminator, roles, result, value)
+                              : std::nullopt;
+    auto contribute = [&](Id id, bool taken) {
       auto& successor = states[id];
-      // The remaining program cannot distinguish values that agree on
-      // this successor's demanded bits. Use a representative only inside
-      // this proof, never as the concrete register value on another edge.
-      const auto mask = entry_masks[id];
-      Fact projected{value.bits & mask, mask ? value.kind : Kind::kExact};
-      Fact incoming{successor.bits, successor.incoming};
-      incoming.Merge(projected, false, false, {});
-      successor.bits = incoming.bits;
-      successor.incoming = incoming.kind;
+      if (reachable && (!decision || *decision == taken)) {
+        // Only the successor's demanded bits constrain its representative.
+        // A zero test of W0 cannot establish that the upper half of X0 is zero.
+        const auto mask = entry_masks[id];
+        Fact projected{value.bits & mask, mask ? value.kind : Kind::kExact};
+        if (terminator.left == result &&
+            (terminator.op == Op::kZero || terminator.op == Op::kNonzero) &&
+            (terminator.op == Op::kZero) == taken &&
+            !(mask & ~PredicateBits(terminator, roles)))
+          projected = {0, Kind::kExact};
+        Fact incoming{successor.bits, successor.incoming};
+        incoming.Merge(projected, false, false, {});
+        successor.bits = incoming.bits;
+        successor.incoming = incoming.kind;
+      }
       if (!--successor.first) pending.push_back(id);
     };
-    const auto& end = graph[state.last];
-    const auto path = LocalPath(end.operation->op);
-    if (ir::HasTaken(path)) contribute(graph[end.target].leader);
+    if (ir::HasTaken(path)) contribute(graph[end.target].leader, true);
     if (ir::HasNext(path)) {
       if (state.last + 1 >= graph.size() || !graph[state.last + 1].operation)
         return widths;
-      contribute(graph[state.last + 1].leader);
+      contribute(graph[state.last + 1].leader, false);
     }
-    if (end.operation->op == Op::kReturn) {
+    if (reachable && terminator.op == Op::kReturn) {
       returned.Merge(value, false, false, {});
       if (returned.kind != Kind::kExact) return widths;
     }

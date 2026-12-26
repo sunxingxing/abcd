@@ -8,6 +8,7 @@ from functools import lru_cache
 import operator
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import struct
@@ -26,7 +27,6 @@ def verify_instruction(entry, symbol, offset, word, text_base=0x400000):
 
 
 def trace_instruction(emulator, cpu, step, entry, pc, *, syscall_trace=False, arguments=(), fault=True):
-    import re
     import resource
 
     def no_core():
@@ -396,7 +396,6 @@ def supports_compare_branch(big):
 
 
 def compare_branch_order(cases, inputs, relations, local, big, *, backward):
-    import re
     # In the local variants the branch is the only consumer of the
     # temporary. Aliases may place it in either encoded operand.
     stem = "backward" if backward else "local" if local else "direct"
@@ -428,7 +427,11 @@ def compare_branch_order(cases, inputs, relations, local, big, *, backward):
     assert [r["symbol"] for r in rows] == [f"direct{i}" for i in range(len(cases))]
     for row, (text, width, relation, immediate) in zip(rows, cases):
         source = (root/(folder+"-on")/row["source"]).read_text()
-        if local:
+        invariant = ((immediate == 0 and relation in ("hs", "lo")) or
+                     (immediate == -1 and relation == "ls"))
+        if invariant:
+            assert f"return {int(relation == 'hs')}ull;" in source and "if (" not in source, source
+        elif local:
             definition = re.search(r"\b(value\d+) = result \+ 1ull;", source)
             assert definition and re.search(r"if \([^\n]*\b"+definition[1]+r"\b",source[definition.end():]), source
         if relation in ("gt", "ge", "lt", "le"):
@@ -438,7 +441,7 @@ def compare_branch_order(cases, inputs, relations, local, big, *, backward):
         registers = (0, 1) if immediate is None else (0,)
         # The source relation is independent of the assembler alias. Neither
         # adding one nor wrapping can move an unsigned value below zero.
-        if (immediate == 0 and relation in ("hs","lo")) or (immediate == -1 and relation == "ls"):
+        if invariant:
             registers = ()
         assert row.get("scalar_projection") == {
             "inputs": [{"register": reg, "bits": max(32, width)}
@@ -1462,6 +1465,35 @@ def compare_integer_execution():
     constants.update(uniform)
     forms.extend(arithmetic)
     widths.update(arithmetic)
+    # Unequal exits force the scalar proof to select the feasible edge.
+    # The same high bit is invisible to W0 and observable through X0.
+    folded_edges = {}
+    for setup, test, reg, expected in (
+            ("mov x0,#0x100000000", "cbz w0", "x", 29),
+            ("mov x0,#0x100000000", "cbz x0", "x", 13),
+            ("mov w0,#0", "cbnz x0", "w", 13),
+            ("mov w0,#7", "cbnz w0", "w", 29),
+            ("mov w0,#-1", "tbz x0,#32", "x", 29),
+            ("mov x0,#0x100000000", "tbz x0,#32", "x", 13),
+            ("mov w0,#0x80000000", "tbnz w0,#31", "w", 29),
+            ("mov w0,#0x80000000", "tbnz x0,#63", "w", 13)):
+        body = f"{setup}\n{test},1f\nmov {reg}0,#13\nret\n1: mov {reg}0,#29"
+        folded_edges[body] = f"{expected}u" if reg == "w" else f"{expected}ull"
+        widths[body] = ([],32 if reg == "w" else 64)
+    constants.update(folded_edges)
+    forms.extend(folded_edges)
+
+    # Equal low halves do not prove equal X results or a known X predicate
+    # after a join. Runtime decisions must retain the controlling input.
+    runtime_edges = {
+        "cbnz w0,1f\nmov w0,#13\nret\n1: mov w0,#29": ([(0,32)],32),
+        "tbz x0,#63,1f\nmov x0,#13\nret\n1: mov x0,#29": ([(0,64)],64),
+        "cbz w1,1f\nmov x0,#0\nret\n1: mov x0,#0x100000000": ([(1,32)],64),
+        "cbz w1,1f\nmov x0,#0\nb 2f\n1: mov x0,#0x100000000\n"
+        "2: tbnz x0,#32,3f\nmov w0,#13\nret\n3: mov w0,#29": ([(1,32)],32),
+    }
+    widths.update(runtime_edges)
+    forms.extend(runtime_edges)
     # Hold both low halves fixed while independently changing each high
     # half, including a carry across bit 31 and a masked shift distance.
     data.extend((a | 0xffffffff, b | 33)
@@ -1539,6 +1571,12 @@ def compare_integer_execution():
     for body,value in constants.items():
         source = (root/"integer-output"/rows[forms.index(body)]["source"]).read_text()
         assert f"return {value};" in source and "value1" not in source, (body,source)
+        if body in folded_edges:
+            assert re.search(r"\bu(?:32|64) scalar_\d+\(\) \{", source), (body,source)
+            assert "if (" not in source and "?" not in source, (body,source)
+    for body in runtime_edges:
+        source = (root/"integer-output"/rows[forms.index(body)]["source"]).read_text()
+        assert "if (" in source or "?" in source, (body,source)
     for body in folded_cssc:
         source = (root/"integer-output"/rows[forms.index(body)]["source"]).read_text()
         assert "_max(" not in source and "_min(" not in source, (body,source)
