@@ -95,9 +95,10 @@ struct AddressExpression {
           auto origin = local->stride ? entry_element : entry_base;
           if (local->displacement) origin += "+" + std::to_string(local->displacement) + "ull";
           local_field = (!local->stride || entry_element_valid) &&
-              text == "conststruct{u64" + field + ";}" + record + "{" + origin + "}";
+              text == "conststruct{abcd::native::GuestField<" + std::to_string(local->bits) + ">" +
+                      field + ";}" + record + "{{" + origin + "}}";
         }
-        const auto load = "s.load_le<" + std::to_string(local->bits) + ">(" + record + "." + field + ",";
+        const auto load = record + "." + field + ".load_le(s)";
         for (auto pos = text.find(load); pos != string::npos; pos = text.find(load, pos + load.size())) {
           ++field_loads;
           field_consumed = local_field && !calls;
@@ -184,8 +185,12 @@ struct AddressExpression {
             ++elements;
           }
           const auto& origin = expected.stride ? element : base;
+          const bool same_field = local && local_field && !local->stride && !expected.stride &&
+              local->base == expected.base && local->displacement == expected.displacement &&
+              base == entry_base && rhs == record + "." + field + ".address";
           if (wide && expected.displacement > 0 && !origin.empty() &&
-              Numbered(name, "member_" + offset + "_address") && rhs == origin + "+" + offset + "ull")
+              Numbered(name, "member_" + offset + "_address") &&
+              (same_field || rhs == origin + "+" + offset + "ull"))
             member = name;
         }
       }

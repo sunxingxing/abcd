@@ -1,12 +1,15 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "abcd/native/guest_field.h"
+
 #include "contract.h"
 
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <type_traits>
 
 #include "abcd/native/address_array.h"
 
@@ -19,8 +22,11 @@ using cli_fixture::RunChecked;
 
 static_assert(abcd::native::AddressArray<12>{4}[UINT64_MAX] == UINT64_MAX - 7);
 static_assert(abcd::native::AddressArray<8>{UINT64_MAX - 3}[1] == 4);
+static_assert(std::is_aggregate_v<abcd::native::GuestField<32>>);
+static_assert(!std::is_convertible_v<abcd::native::GuestField<32>, std::uint64_t>);
+static_assert(abcd::native::GuestField<8>{UINT64_MAX}.address == UINT64_MAX);
 
-void Assemble(std::span<const Probe> cases) {
+void Assemble(std::span<const Probe> cases, bool big) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("memory.S");
@@ -31,14 +37,15 @@ void Assemble(std::span<const Probe> cases) {
         << cases[i].body << "\nret\n.size " << name << ",.-" << name << '\n';
   }
   out.close();
-  RunChecked({"ccache", "aarch64-linux-gnu-gcc", "-Wa,-march=armv8.5-a+fp16", "-c",
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-Wa,-march=armv8.5-a+fp16", "-c",
               "memory.S", "-o", "memory.o"});
 }
 
-std::vector<Recovered> Export(const string& engine, std::size_t count) {
+std::vector<Recovered> Export(const string& engine, std::size_t count, bool big) {
   std::vector<Recovered> outputs;
   for (bool lse : {true, false}) {
-    const fs::path dir = lse ? "enabled" : "disabled";
+    const fs::path dir = string(big ? "be_" : "le_") + (lse ? "enabled" : "disabled");
     const auto profile = lse ? "arm64+lor+rcpc2+lse+sb+fp16" : "arm64+lor+rcpc2+sb+fp16";
     const auto report = Json::parse(RunChecked({engine, "d", "--json", "memory.o", "-o",
                                               dir.string(), "--require-complete", "--target-profile", profile}));
@@ -49,9 +56,10 @@ std::vector<Recovered> Export(const string& engine, std::size_t count) {
       Require(row.at("symbol") == "memory" + std::to_string(i) &&
               row.at("id") == "function_" + std::to_string(i), row.dump());
       auto text = Read(dir / row.at("source").get<string>());
-      if (lse)
+      if (lse) {
         outputs.push_back({std::move(row), std::move(text)});
-      else
+        CheckView(outputs.back(), big);
+      } else
         Require(text == outputs[i].text, "unrelated LSE profile changed " + row.dump());
     }
   }
@@ -86,14 +94,24 @@ int main(int argc, char** argv) try {
   probes.push_back({"ldr w0,[x3,w2,sxtw #2]\nldr w1,[x3,w2,uxtw #2]"});
   probes.push_back({"ldr w0,[x3,w2,sxtw #2]", 0xffffffffull});
   probes.push_back({"ldr x1,[x3,#8]\nldr x0,[x3]", 1, FaultOrder::ReverseLoads});
-  Assemble(probes);
-  const auto output = Export(engine, probes.size());
+  const Cases transfers{
+      {"strb w0,[x3]\nldrsb w1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 8, 32},
+      {"strb w0,[x3]\nldrsb x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 8, 64},
+      {"strh w0,[x3]\nldrsh w1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 16, 32},
+      {"strh w0,[x3]\nldrsh x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 16, 64},
+      {"str w0,[x3]\nldrsw x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 32, 64},
+      {"str x0,[x3]\nldr x1,[x3]\nstr x1,[x3,#8]", 1, FaultOrder::None, 64, 64},
+  };
+  probes.insert(probes.end(), transfers.begin(), transfers.end());
+  Assemble(probes, false);
+  const auto output = Export(engine, probes.size(), false);
+  CheckTransfers(transfers, Outputs(output).last(transfers.size()), false);
   CheckFields(Outputs(output).first(fields));
   CheckIndices(Outputs(output).subspan(fields, indices.size()));
   const auto& post = output[extra].text;
   const auto publish = post.find("s.x8 = address3 + 8ull;");
-  const auto load = post.find("s.load_le<64>(record3.field_8,");
-  Require(post.find("s.store_le<64>(record3.field_0,") < publish && publish < load &&
+  const auto load = post.find("record3.field_8.load_le(s)");
+  Require(post.find("record3.field_0.store_le(s, ") < publish && publish < load &&
           load != string::npos && !output[extra].row.contains("frame_slots"), post);
   const auto& word = output[extra + 1].text;
   Require(word.find("AddressArray<4> array3{address3}") != string::npos &&
@@ -112,10 +130,16 @@ int main(int argc, char** argv) try {
   const auto& negative = output[extra + 6].text;
   Require(negative.find("s.load_le<32>(array3[u64(int(index2))],") != string::npos, negative);
   const auto& reverse = output[extra + 7].text;
-  const auto low = reverse.find("s.load_le<64>(record3.field_0,");
-  Require(reverse.find("s.load_le<64>(record3.field_8,") < low && low != string::npos, reverse);
+  const auto low = reverse.find("record3.field_0.load_le(s)");
+  Require(reverse.find("record3.field_8.load_le(s)") < low && low != string::npos, reverse);
   Compare(probes, output, host, state, include);
-  std::cout << probes.size() << " address programs match QEMU\n";
+  Assemble(transfers, true);
+  const auto big = Export(engine, transfers.size(), true);
+  CheckTransfers(transfers, big, true);
+  Compare(transfers, big, host, state, include, true);
+  std::cout << probes.size() << " little-endian address programs match QEMU\n"
+            << transfers.size() << " big-endian field programs match the byte oracle"
+            << (cli_fixture::Available("qemu-aarch64_be") ? " and QEMU\n" : " (qemu-aarch64_be missing)\n");
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

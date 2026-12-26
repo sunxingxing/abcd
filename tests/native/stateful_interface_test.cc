@@ -258,6 +258,13 @@ constexpr Example examples[] = {
   mov x0,x8
   ret
 )", true},
+    {"load_signed", R"(
+  ldrsb x8,[x0]
+  strh w1,[x0,#8]
+  add x8,x8,x1
+  mov x0,x8
+  ret
+)", true},
     {"load_diamond", R"(
   ldr x8,[x0]
   cbz x2,1f
@@ -652,7 +659,7 @@ void CheckEffect(const string& symbol, const artifact::Source& source,
     const auto definition = text.find("constu64" + member + "=address0+8ull;");
     const auto publish = text.find("s.x0=" + member + ";");
     const auto consume = text.find("effect_" + suffix + "(s," + member + ",");
-    Require((!reads || text.find("s.load_le<") < definition) &&
+    Require((!reads || text.find("record0.field_0.load_le(s)") < definition) &&
                 definition < publish && publish < consume && consume != string::npos,
             symbol + ": expected the actual one-hop member address\n" + source.text);
   }
@@ -714,16 +721,22 @@ void Assemble() {
 // Count architectural writes only between the producer and the next fault.
 // A branch can publish either once at the join or once per arm.
 void CheckLoadWrites(const string& symbol, const string& text) {
-  const auto load = text.find("s.load_le<64>(");
-  const auto store = text.find("s.store_le<64>(");
+  const bool narrow = symbol == "load_signed";
+  const auto load = text.find("record0.field_0.load_le(s)");
+  const auto store = text.find("record0.field_8.store_le(s,");
+  Require(text.find(narrow ? "GuestField<8> field_0;" : "GuestField<64> field_0;") < load &&
+              text.find(narrow ? "GuestField<16> field_8;" : "GuestField<64> field_8;") < load,
+          symbol + ": expected transfer widths, not register widths\n" + text);
   const auto first = text.find("s.x8 = ");
-  Require(load < store && store != string::npos && load == text.rfind("s.load_le<64>(") &&
+  Require(load < store && store != string::npos && load == text.rfind("record0.field_0.load_le(s)") &&
+              text.find("s.load_le<") == string::npos && text.find("s.store_le<") == string::npos &&
               first < store, symbol + ": missing load or visible X8\n" + text);
   if (symbol == "load_replace" || symbol == "load_loop" || symbol == "load_discard") {
     Require(load < first && text.find("s.x8 = ", first + 1) > store,
             symbol + ": redundant load publication\n" + text);
     if (symbol == "load_discard")
-      Require(text.find("= s.load_le<64>(") == string::npos, symbol + ": unused data\n" + text);
+      Require(text.find("= record0.field_0.load_le(s)") == string::npos,
+              symbol + ": unused data\n" + text);
   } else if (symbol == "load_diamond") {
     const auto guard = text.find("if (", load);
     const auto second = text.find("s.x8 = ", first + 1);
@@ -769,16 +782,23 @@ void CheckFieldArgument(const string& symbol, const artifact::Source& source,
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
   const string member = reload ? "member_8_address9" : "member_8_address5";
   const string definition = "constu64" + member + "=";
-  const auto load = text.find("s.load_le<32>(record0.field_8,");
-  const auto sibling = text.find("s.load_le<64>(record0.field_24,");
+  const auto load = text.find("record0.field_8.load_le(s)");
+  const auto sibling = text.find("record0.field_24.load_le(s)");
   const auto add = text.find(definition);
   const auto publish = text.find("s.x0=" + member + ";");
   const auto invoke = text.find("read_" + std::to_string(slot) + "(s," + member + ")");
   Require(load < sibling && sibling < add && add < publish && publish < invoke &&
               invoke != string::npos, symbol + ": incorrect address evaluation order\n" + source.text);
-  const auto reuse = text.find(definition + "record0.field_8;");
-  Require((other || reload) ? reuse == string::npos : reuse == add,
+  const string address = "record0.field_8.address";
+  Require((other || reload) ? text.find(address) == string::npos
+                            : text.find(definition + address + ";") == add,
           symbol + ": wrong field address reuse\n" + source.text);
+  if (reload) {
+    const auto spill = text.find("s.store_le<64>(", sibling);
+    const auto restore = text.find("s.load_le<64>(", spill);
+    Require(sibling < spill && spill < restore && restore < add,
+            symbol + ": missing stack reload before address calculation\n" + source.text);
+  }
 }
 
 void CheckInterface(const string& symbol, const artifact::Source& source,
@@ -786,6 +806,21 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
   const auto& entry = source.stateful;
   Require(!source.scalar.result_bits && !source.computation.result_bits,
           symbol + ": effects exposed as pure computation");
+  if (!source.address_fields.empty()) {
+    constexpr std::string_view include = "#include \"abcd/native/guest_field.h\"";
+    const auto header = source.text.find(include);
+    const auto array = source.text.find("#include \"abcd/native/address_array.h\"");
+    Require(header != string::npos && header == source.text.rfind(include) &&
+                (array == string::npos || array < header),
+            symbol + ": missing or misplaced guest field header");
+    auto position = header;
+    for (const auto& field : source.address_fields) {
+      position = source.text.find("abcd::native::GuestField<" + std::to_string(field.bits) +
+                                  "> field_" + std::to_string(field.displacement) + ";", position);
+      Require(position != string::npos, symbol + ": wrong field width or order\n" + source.text);
+      ++position;
+    }
+  }
   if (symbol.starts_with("load_")) CheckLoadWrites(symbol, source.text);
   if (DynamicTail(symbol)) {
     const bool read = symbol == "dynamic_read_tail";
@@ -890,7 +925,8 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
       Require(source.addresses.reads == 1 && !source.addresses.writes && !source.addresses.indexed &&
                   source.address_fields.size() == 1, symbol + ": incorrect local prefix reads");
       const auto& field = source.address_fields.front();
-      Require(!field.base && !field.displacement && !field.index.width &&
+      Require(source.text.find("record0{{address0}};") != string::npos &&
+                  !field.base && !field.displacement && !field.index.width &&
                   field.bits == (header ? 64u : 32u) && field.loads == 1 && !field.stores,
               symbol + ": inherited fields counted as local reads");
     } else {
@@ -1609,7 +1645,8 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("faults.cc");
-  out << quality::HostRuntime(state) << '\n';
+  // Instantiate generated functions inside probe namespaces, but define the view globally.
+  out << quality::HostRuntime(state) << "\n#include \"abcd/native/guest_field.h\"\n";
   EmitReloadProbe(out, functions, sample);
   EmitFieldProbe(out, functions);
   EmitPairProbe(out, functions, sample);
@@ -1731,13 +1768,14 @@ bool check_flags_only(u64 input, unsigned nzcv) {
 }
 
 bool check_load(Procedure run, u64 guard, u64 at_store, u64 result) {
+  const bool narrow = run == load_signed;
   RegisterState initial;
   initial.x0 = 16;
-  initial.x1 = 5;
+  initial.x1 = narrow ? 0x12345 : 5;
   initial.x2 = guard;
   initial.x8 = 0xabcdef01;
-  initial.write<64, false>(16, 17, false, true);
-  initial.write<64, false>(24, 99, false, true);
+  initial.write<64, false>(16, narrow ? 0x2180 : 17, false, true);
+  initial.write<64, false>(24, narrow ? 0xabcdef99 : 99, false, true);
   for (int site : {0, 1}) {
     auto s = initial;
     s.fault = initial.accesses + site;
@@ -1754,7 +1792,8 @@ bool check_load(Procedure run, u64 guard, u64 at_store, u64 result) {
   auto s = initial;
   run(s);
   auto expected = initial;
-  expected.write<64, false>(24, initial.x1, false, true);
+  if (narrow) expected.write<16, false>(24, initial.x1, false, true);
+  else expected.write<64, false>(24, initial.x1, false, true);
   return s.accesses == initial.accesses + 2 && s.memory == expected.memory &&
          s.x8 == result && s.x0 == result;
 }
@@ -1987,6 +2026,7 @@ int main() {
   if (!check_load(load_bypass, 0, 17, 17) || !check_load(load_bypass, 1, 22, 22)) return 17;
   if (!check_load(load_discard, 0, 41, 41)) return 18;
   if (!check_load(load_loop, 0, 27, 27)) return 19;
+  if (!check_load(load_signed, 0, 0ull - 128, 0x12345 - 128)) return 34;
   if (!check_reader(discard_word, discard_word_pc + 8, 16, 5, 41)) return 20;
   if (!reload_probe::check(0) || !reload_probe::check(0x100000000ull)) return 21;
   for (u64 base : {8ull, 32ull})

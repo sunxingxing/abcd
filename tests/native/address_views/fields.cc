@@ -128,12 +128,11 @@ void CheckRecord(const Recovered& output, Json fields, unsigned stride = 0,
   std::size_t loads = 0, stores = 0;
   for (const auto& field : fields) {
     const auto name = "record3.field_" + to_string(field.at("displacement").get<unsigned>());
-    const auto bits = to_string(field.at("bits").get<unsigned>());
     const auto reads = field.at("loads").get<unsigned>();
     const auto writes = field.at("stores").get<unsigned>();
     Require(Count(text, name) == reads + writes &&
-            Count(text, "s.load_le<" + bits + ">(" + name + ", false, true)") == reads &&
-            Count(text, "s.store_le<" + bits + ">(" + name + ", ") == writes, text);
+            Count(text, name + ".load_le(s)") == reads &&
+            Count(text, name + ".store_le(s, ") == writes, text);
     loads += reads;
     stores += writes;
   }
@@ -144,9 +143,65 @@ void CheckRecord(const Recovered& output, Json fields, unsigned stride = 0,
 
 void CheckPair(const Recovered& output, unsigned stride = 0) {
   CheckRecord(output, Json::array({Field(0, 64), Field(8, 32, 1)}), stride);
-  Require(Count(output.text, "s.load_") == 2 && Count(output.text, "s.store_") == 1, output.text);
+  Require(Count(output.text, ".load_") == 2 && Count(output.text, ".store_") == 1, output.text);
 }
 }  // namespace
+
+void CheckView(const Recovered& output, bool big) {
+  const auto& [row, text] = output;
+  constexpr string_view header = "#include \"abcd/native/guest_field.h\"";
+  constexpr string_view array = "#include \"abcd/native/address_array.h\"";
+  if (!row.contains("address_fields")) {
+    Require(!Count(text, header) && !Count(text, "GuestField<") && !Count(text, ".field_"), text);
+    return;
+  }
+  // Check each translation unit before concatenation can hide a missing include.
+  const auto& fields = row.at("address_fields");
+  const auto include = text.find(header);
+  Require(!fields.empty() && Count(text, header) == 1 && include < text.find("GuestField<") &&
+              Count(text, "GuestField<") == fields.size(), text);
+  if (text.find("AddressArray<") != string::npos)
+    Require(Count(text, array) == 1 && text.find(array) < include, text);
+  const string suffix = big ? "be" : "le";
+  string declaration = "const struct {", values;
+  for (const auto& field : fields) {
+    Require(field.at("base_register") == 3, row.dump());
+    const auto offset = field.at("displacement").get<unsigned>();
+    const string member = "field_" + to_string(offset);
+    declaration += "\n    abcd::native::GuestField<" + to_string(field.at("bits").get<unsigned>()) +
+                   "> " + member + ";";
+    if (!values.empty()) values += ", ";
+    values += field.contains("index_register") ? "{element3_address" : "{address3";
+    if (offset) values += " + " + to_string(offset) + "ull";
+    values += "}";
+    const string target = "record3." + member + ".";
+    Require(Count(text, target + "load_" + suffix + "(s)") == field.at("loads").get<unsigned>() &&
+                Count(text, target + "store_" + suffix + "(s, ") == field.at("stores").get<unsigned>(),
+            text);
+  }
+  declaration += "\n  } record3{" + values + "};";
+  Require(Count(text, declaration) == 1 && text.find(declaration) < text.find("record3.field_"), text);
+}
+
+void CheckTransfers(std::span<const Probe> cases, Outputs output, bool big) {
+  Require(cases.size() == output.size(), "incomplete field transfer set");
+  const string suffix = big ? "be" : "le";
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    const auto& [row, text] = output[i];
+    const auto bits = cases[i].field_bits;
+    auto last = Field(8, 64, 1);
+    last["loads"] = 0;
+    Require(row.at("address_fields") == Json::array({Field(0, bits, 1), last}), row.dump());
+    string load = "record3.field_0.load_" + suffix + "(s)";
+    if (bits < 64) {
+      const string cast = bits == 8 ? "static_cast<signed char>" : bits == 16 ? "short" : "int";
+      load = "u" + to_string(cases[i].result_bits) + "(" + cast + "(" + load + "))";
+    }
+    Require(Count(text, ".load_") == 1 && Count(text, ".store_") == 2, text);
+    Ordered(text, {"record3.field_0.store_" + suffix + "(s, ", load,
+                   "record3.field_8.store_" + suffix + "(s, "});
+  }
+}
 
 Cases Fields() {
   Cases cases;
@@ -169,9 +224,9 @@ void CheckFields(Outputs output) {
                        "s.load_le<64>(stack_8_address,"});
   output = output.subspan(1);
 
-  constexpr string_view store = "s.store_le<32>(record3.field_8,";
-  constexpr string_view load = "s.load_le<64>(record3.field_0,";
-  constexpr string_view reload = "s.load_le<32>(record3.field_8,";
+  constexpr string_view store = "record3.field_8.store_le(s, ";
+  constexpr string_view load = "record3.field_0.load_le(s)";
+  constexpr string_view reload = "record3.field_8.load_le(s)";
   for (const auto& probe : output.first(std::size(folded))) {
     CheckPair(probe);
     const auto& row = probe.row;
@@ -213,9 +268,9 @@ void CheckFields(Outputs output) {
     } else {
       // Conflicting accesses at offset zero retain their original base.
       CheckRecord(probe, Json::array({Field(8, 16), Field(10, 8)}));
-      Require(Count(text, "s.load_") == 4 && Count(text, "s.store_") == 0, text);
+      Require(Count(text, ".load_") == 4 && Count(text, ".store_") == 0, text);
       Ordered(text, {"s.load_le<64>(address3,", "s.load_le<32>(address3,",
-                     "s.load_le<16>(record3.field_8,", "s.load_le<8>(record3.field_10,"});
+                     "record3.field_8.load_le(s)", "record3.field_10.load_le(s)"});
     }
   }
   output = output.subspan(std::size(records));
@@ -238,16 +293,16 @@ void CheckFields(Outputs output) {
       continue;
     }
     const auto& text = probe.text;
-    Require(Count(text, "s.load_") == (i == 3 ? 3u : 2u) &&
-            Count(text, "s.store_") == (i == 3 ? 0u : 1u), text);
+    Require(Count(text, ".load_") == (i == 3 ? 3u : 2u) &&
+            Count(text, ".store_") == (i == 3 ? 0u : 1u), text);
     if (i == 3) {
       CheckRecord(probe, Json::array({Field(0, 32), Field(4, 16), Field(6, 16)}), 8);
-      Ordered(text, {"s.load_le<32>(record3.field_0,", "s.load_le<16>(record3.field_4,",
-                     "s.load_le<16>(record3.field_6,"});
+      Ordered(text, {"record3.field_0.load_le(s)", "record3.field_4.load_le(s)",
+                     "record3.field_6.load_le(s)"});
     } else {
       CheckRecord(probe, Json::array({Field(0, 32), Field(4, 32, 1)}), 8, i == 1, i == 2);
-      Ordered(text, {"s.store_le<32>(record3.field_4,", "s.load_le<32>(record3.field_0,",
-                     "s.load_le<32>(record3.field_4,"});
+      Ordered(text, {"record3.field_4.store_le(s, ", "record3.field_0.load_le(s)",
+                     "record3.field_4.load_le(s)"});
     }
   }
 }

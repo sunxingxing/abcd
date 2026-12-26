@@ -1481,8 +1481,15 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     }
     // Resolve complete source paths after all immediate edges have been
     // checked, independent of physical function order or refusal.
-    ScoreArgumentLayouts(row, example, present ? std::get_if<artifact::Source>(&unit->second.result) : nullptr,
-                         read_targets, paths);
+    const auto* source = present ? std::get_if<artifact::Source>(&unit->second.result) : nullptr;
+    ScoreArgumentLayouts(row, example, source, read_targets, paths);
+    AssessGuestFields(row, example, source);
+    if (row.contains("guest_field_view")) {
+      for (const auto& [key, score] : metrics.items()) {
+        if (key.find("guest_field") == string::npos || score.at("matched") == score.at("total")) continue;
+        std::cerr << language << " " << level << " " << symbol << " " << key << "=" << score << '\n';
+      }
+    }
     rows.push_back(std::move(row));
   }
   for (auto& row : rows) {
@@ -1531,7 +1538,19 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 21;
+  report["schema"] = 22;
+  report["guest_field_contract"] = {
+      {"scope", "All 380 rows. Source accesses establish the denominators even for missing translations."},
+      {"guest_field_headers", "Each field-bearing translation includes guest_field.h after any array header."},
+      {"published_guest_field_headers", "Correctly placed required includes among all guest field includes."},
+      {"guest_field_records", "Separate typed fields in byte-offset order with aggregate address initializers."},
+      {"published_guest_field_records", "Exact source views among all emitted records."},
+      {"guest_field_widths", "Storage width of each named field, independent of expression result width."},
+      {"guest_field_origins", "Correct base or selected array element, plus the source byte displacement."},
+      {"guest_field_loads", "Actual little-endian field reads with the live state, excluding address references."},
+      {"guest_field_stores", "Actual little-endian field writes. The current source catalog only reads fields."},
+      {"published_guest_fields", "Correctly typed and initialized fields among all emitted GuestField declarations."},
+      {"published_guest_field_methods", "Exact source accesses among all emitted field memory operations."}};
   report["argument_layout_contract"] = {
       {"scope", "The same 380 rows. Expected argument windows come from source coordinates."},
       {"argument_layouts", "Exact call-site projections over all expected arguments, including refusals."},
@@ -1888,7 +1907,7 @@ int Main(int argc, char** argv) {
   auto require_layout = [&](const char* key, unsigned expected) {
     const auto& score = layouts.at(key);
     Require(score.at("matched") == expected && score.at("total") == expected,
-            string("incomplete argument layout evidence for ") + key + ": " + score.dump());
+            string("incomplete layout evidence for ") + key + ": " + score.dump());
   };
   for (const auto* key : {"argument_layouts", "published_argument_layouts", "argument_layout_sites",
                           "argument_layout_anchors"})
@@ -1902,6 +1921,13 @@ int Main(int argc, char** argv) {
   require_layout("context_members", 70);
   require_layout("parameter_paths", 50);
   require_layout("element_paths", 80);
+  for (const auto* key : {"guest_field_headers", "published_guest_field_headers",
+                          "guest_field_records", "published_guest_field_records"})
+    require_layout(key, 70);
+  for (const auto* key : {"guest_field_widths", "guest_field_origins", "published_guest_fields",
+                          "guest_field_loads", "published_guest_field_methods"})
+    require_layout(key, 120);
+  require_layout("guest_field_stores", 0);
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
     const bool joined = row.contains("join_case");

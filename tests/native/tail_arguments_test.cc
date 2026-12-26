@@ -1092,20 +1092,26 @@ void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const c
   const string adapter = "(s, s.x3" + test.arguments + ");";
   const auto definition = leaf.find((writer ? "void " : "u64 ") + helper + signature);
   const auto invoke = leaf.find((writer ? "" : "s.x0 = ") + helper + adapter);
-  const auto access = leaf.find(writer ? "s.store_le<64>(" : "s.load_le<64>(");
+  const bool two_loads = test.loads != LoadOrder::Single;
+  const auto access = two_loads ? leaf.find("record3.field_")
+                                : leaf.find(writer ? "s.store_le<64>(" : "s.load_le<64>(");
   const auto publish = leaf.find("s.x2 = ");
   Require(definition < access && access < invoke && invoke != string::npos, leaf);
-  const bool two_loads = test.loads != LoadOrder::Single;
   const bool x2_first = test.loads == LoadOrder::X2ThenX0;
   if (two_loads) {
-    const auto base = leaf.find("s.load_le<64>(record3.field_0,");
-    const auto offset = leaf.find("s.load_le<64>(record3.field_8,");
+    const auto header = leaf.find("#include \"abcd/native/guest_field.h\"");
+    const auto low = leaf.find("abcd::native::GuestField<64> field_0;");
+    const auto high = leaf.find("abcd::native::GuestField<64> field_8;");
+    const auto record = leaf.find("record3{{address3}, {address3 + 8ull}};");
+    Require(header < definition && definition < low && low < high && high < record &&
+            record < access && leaf.find("s.load_le<") == string::npos, leaf);
+    const auto base = leaf.find("record3.field_0.load_le(s)");
+    const auto offset = leaf.find("record3.field_8.load_le(s)");
     const auto second = x2_first ? base : offset;
     const auto first_write = x2_first ? publish : leaf.find("s.x0 = ");
     Require(access == (x2_first ? offset : base) && access < first_write && first_write < second &&
-            second < invoke && leaf.find("s.load_le<") == access &&
-            leaf.find("s.load_le<", access + 1) == second &&
-            leaf.rfind("s.load_le<") == second && publish < invoke, leaf);
+            second < invoke && leaf.find("record3.field_", access + 1) == second &&
+            leaf.rfind("record3.field_") == second && publish < invoke, leaf);
   } else if (test.reordered) {
     const auto guard = leaf.find("if (", definition);
     const auto alternate = leaf.find("else", guard);
@@ -1195,6 +1201,9 @@ void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const c
       Require(wrapper.find("u64 read_0" + signature) < call && call != string::npos &&
               wrapper.find("s.x0 = read_0" + adapter) != string::npos &&
               wrapper.find("s.x30 = ") == string::npos, wrapper);
+      if (two_loads)
+        Require(wrapper.find("guest_field.h") == string::npos &&
+                wrapper.find("record3.") == string::npos, wrapper);
     }
   }
 

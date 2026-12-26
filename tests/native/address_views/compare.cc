@@ -18,7 +18,7 @@ using std::to_string;
 constexpr std::size_t register_bytes = 4 * 8;
 constexpr std::size_t record_bytes = register_bytes + 48;
 
-string Guest(std::span<const Probe> cases) {
+string Guest(std::span<const Probe> cases, bool big) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("memory_start.S");
@@ -34,8 +34,12 @@ string Guest(std::span<const Probe> cases) {
   add x3,x20,#48
   mov x4,x3
   mvn x2,x0
-  stp x1,x2,[x3]
-  ldr x2,=)" << cases[i].index << "\n  bl memory" << i << R"(
+)";
+    // compare() seeds the same raw bytes for both guest byte orders.
+    // Only the initial memory image needs swapping. X1 remains live.
+    if (big) out << "  rev x16,x1\n  rev x2,x2\n  stp x16,x2,[x3]\n";
+    else out << "  stp x1,x2,[x3]\n";
+    out << "  ldr x2,=" << cases[i].index << "\n  bl memory" << i << R"(
 1:
   cmp sp,x21
   b.ne fail
@@ -72,16 +76,18 @@ exit:
 results:
   .skip )" << bytes << '\n';
   out.close();
-  RunChecked({"ccache", "aarch64-linux-gnu-gcc", "-Wa,-march=armv8-a", "-c",
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-Wa,-march=armv8-a", "-c",
               "memory_start.S", "-o", "memory_start.o"});
-  RunChecked({"aarch64-linux-gnu-ld", "-static", "-o", "memory_app", "memory_start.o", "memory.o"});
-  auto expected = RunChecked({"qemu-aarch64", "-cpu", "max", "memory_app"});
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-o", "memory_app",
+              "memory_start.o", "memory.o"});
+  auto expected = RunChecked({big ? "qemu-aarch64_be" : "qemu-aarch64", "-cpu", "max", "memory_app"});
   Require(expected.size() == bytes, "incomplete guest memory snapshots");
   return expected;
 }
 
 string Host(std::span<const Probe> cases, Outputs output, const string& compiler,
-            const string& state, const string& include_dir) {
+            const string& state, const string& include_dir, bool big) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
   out.open("memory_host.cc");
@@ -115,6 +121,43 @@ void faults(Procedure run, bool writeback, bool loads) {
     }
   }
 }
+// Independent byte oracle. Begin at an unaligned address and leave sentinel
+// bytes around each field so that an over-wide store cannot go unnoticed.
+void transfers(Procedure run, unsigned bits, unsigned result_bits, bool big) {
+  for (int fault : {-1, 0, 1, 2}) {
+    RegisterState state;
+    state.x0 = 0xfedcba988765fa81ull;
+    state.x3 = 17;
+    state.memory.fill(0x5a);
+    auto expected = state;
+    const unsigned completed = fault < 0 ? 3 : unsigned(fault);
+    const auto bytes = [&](unsigned offset, unsigned count, u64 value) {
+      for (unsigned i = 0; i < count; ++i) {
+        const auto shift = 8 * (big ? count - 1 - i : i);
+        expected.memory[expected.x3 + offset + i] = static_cast<unsigned char>(value >> shift);
+      }
+    };
+    if (completed >= 1) bytes(0, bits / 8, state.x0);
+    if (completed >= 2) {
+      // All four stored widths have their sign bit set. W writes still
+      // clear the upper half of the architectural register.
+      const u64 extended = state.x0 | (~0ull << (bits - 1));
+      expected.x1 = result_bits == 32 ? u32(extended) : extended;
+    }
+    if (completed == 3) bytes(8, 8, expected.x1);
+    state.fault = fault;
+    try {
+      run(state);
+      if (fault >= 0) std::abort();
+    } catch (int code) {
+      if (fault < 0 || code != 1) std::abort();
+    }
+    if (state.accesses != (fault < 0 ? 3u : completed + 1) ||
+        state.last_stack || !state.last_tag_check || state.memory != expected.memory ||
+        state.x0 != expected.x0 || state.x1 != expected.x1 || state.x3 != expected.x3)
+      std::abort();
+  }
+}
 int main() {
 )";
   // The runtime seeds X1 and ~X0, checks SP and preserved registers,
@@ -124,6 +167,9 @@ int main() {
     if (const auto order = cases[i].faults; order != FaultOrder::None)
       out << "  faults(" << id << ", " << (order == FaultOrder::PostStore) << ", "
           << (order == FaultOrder::ReverseLoads) << ");\n";
+    if (cases[i].field_bits)
+      out << "  transfers(" << id << ", " << cases[i].field_bits << ", "
+          << cases[i].result_bits << ", " << big << ");\n";
     out << "  compare(" << id << ", true, 0, false, " << cases[i].index << "ull);\n";
   }
   out << "}\n";
@@ -136,15 +182,19 @@ int main() {
 }  // namespace
 
 void Compare(std::span<const Probe> cases, Outputs output, const string& compiler,
-             const string& state, const string& include_dir) {
+             const string& state, const string& include_dir, bool big) {
   Require(!cases.empty() && cases.size() == output.size(), "address view probe count mismatch");
-  const auto expected = Guest(cases);
-  auto actual = Host(cases, output, compiler, state, include_dir);
+  if (big)
+    for (const auto& probe : cases) Require(probe.field_bits != 0, "missing big-endian oracle");
+  auto actual = Host(cases, output, compiler, state, include_dir, big);
+  Require(actual.size() == cases.size() * record_bytes, "unexpected host snapshot count");
+  if (big && !cli_fixture::Available("qemu-aarch64_be")) return;
+  const auto expected = Guest(cases, big);
   Require(actual.size() == expected.size(), "incomplete host memory snapshots");
   for (std::size_t i = 0; i < cases.size(); ++i) {
     const auto start = i * record_bytes;
     // The runtime writes native register words followed by guest-order bytes.
-    if constexpr (std::endian::native == std::endian::big)
+    if (big != (std::endian::native == std::endian::big))
       for (auto pos = start; pos < start + register_bytes; pos += 8)
         std::reverse(actual.begin() + pos, actual.begin() + pos + 8);
     const auto first = actual.begin() + start;

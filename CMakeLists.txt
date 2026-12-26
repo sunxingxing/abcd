@@ -807,7 +807,8 @@ if(ABCD_BUILD_TOOLS)
       ABCD_BUILD_REVISION="${ABCD_BUILD_REVISION}")
   endforeach()
   install(TARGETS abc_structure RUNTIME DESTINATION bin)
-  install(FILES include/abcd/native/address_array.h DESTINATION include/abcd/native)
+  install(FILES include/abcd/native/address_array.h include/abcd/native/guest_field.h
+          DESTINATION include/abcd/native)
   install(FILES LICENSE NOTICE DESTINATION .)
   install(FILES docs/licenses/llvm-19.1.7.txt docs/licenses/nlohmann-json-MIT.txt
           DESTINATION licenses)

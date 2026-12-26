@@ -588,6 +588,17 @@ struct Operation {
            Bulk() || TagStore() || BlockStore() || op == Op::kStoreScalablePredicate;
   }
   bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
+  // The guest field view only owns a width and an address. Instructions
+  // requiring a different access policy must keep their runtime operation.
+  bool PlainFieldTransfer() const {
+    return (op == Op::kLoad || op == Op::kStore) && GeneralData() &&
+           (memory.bits == 8 || memory.bits == 16 || memory.bits == 32 || memory.bits == 64) &&
+           memory.mode != AddressMode::kLiteral && memory.mode != AddressMode::kRuntimeScaled &&
+           memory.layout == StructureLayout::kNone && memory.order == MemoryOrder::kPlain &&
+           memory.write_check == ir::WriteCheck::kNone && !memory.stack && !memory.pair &&
+           !memory.combined_pair && !memory.exclusive && !memory.Authenticated() &&
+           !memory.non_temporal && !memory.unprivileged_request;
+  }
   unsigned bits;
   unsigned dst = 0, left = 0, right = 0, extra = 0;
   bool immediate = false, flags = false;

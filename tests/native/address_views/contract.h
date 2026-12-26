@@ -22,6 +22,8 @@ struct Probe {
   string body;
   std::uint64_t index = 1;
   FaultOrder faults = FaultOrder::None;
+  // Nonzero for store, signed (or full-width) reload, and X store probes.
+  unsigned field_bits = 0, result_bits = 0;
 };
 struct Recovered {
   Json row;
@@ -34,7 +36,9 @@ using Outputs = std::span<const Recovered>;
 Cases Fields();
 Cases Indices();
 void CheckFields(Outputs);
+void CheckView(const Recovered& output, bool big);
+void CheckTransfers(std::span<const Probe> cases, Outputs output, bool big);
 void CheckIndices(Outputs);
 void Compare(std::span<const Probe> cases, Outputs output, const string& compiler,
-             const string& state, const string& include_dir);
+             const string& state, const string& include_dir, bool big = false);
 }  // namespace address_views

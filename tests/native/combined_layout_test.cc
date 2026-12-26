@@ -378,7 +378,9 @@ void CheckPostIndex(const Example& test, const artifact::Source& source, const S
                     bool big) {
   string text = source.text;
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; });
-  const string load = big ? "s.load_be<32>" : "s.load_le<32>";
+  const string load = test.argument
+      ? (big ? "record3.field_0.load_be(s)" : "record3.field_0.load_le(s)")
+      : (big ? "s.load_be<32>" : "s.load_le<32>");
   const string call = "read_" + std::to_string(slots.at("wide")) + "(s,";
   const auto access = text.find(load);
   const auto invoke = text.find(call);
@@ -554,7 +556,15 @@ void Check(const Example& test, const artifact::Source& source, const Slots& slo
             name + ": local field includes nonlocal evidence");
     const auto access = "record" + std::to_string(field.base) + ".field_" +
                         std::to_string(field.displacement);
-    Require(source.text.find(access) != string::npos, name + ": unused local field " + access);
+    const auto width = "abcd::native::GuestField<" + std::to_string(expected.bits) + "> field_" +
+                       std::to_string(expected.displacement) + ";";
+    Require(source.text.find(width) != string::npos, name + ": wrong local field " + access);
+    if (expected.loads)
+      Require(source.text.find(access + (big ? ".load_be(s)" : ".load_le(s)")) != string::npos,
+              name + ": missing local read " + access);
+    if (expected.stores)
+      Require(source.text.find(access + (big ? ".store_be(s, " : ".store_le(s, ")) != string::npos,
+              name + ": missing local store " + access);
   }
   if (test.index.width) {
     const string declaration = "array0{";

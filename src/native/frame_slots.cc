@@ -116,12 +116,7 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
       eligible &= ~bit;
       return;
     }
-    const bool scalar = op.GeneralData() && !memory.pair && !memory.exclusive &&
-                        !memory.stack && !memory.Authenticated() && !memory.non_temporal &&
-                        !memory.unprivileged_request &&
-                        memory.order == MemoryOrder::kPlain &&
-                        (op.op == Op::kLoad || op.op == Op::kStore);
-    accesses.push_back({*range, base, scalar, op.op == Op::kLoad});
+    accesses.push_back({*range, base, op.PlainFieldTransfer(), op.op == Op::kLoad});
   };
   if (derived) {
     for (const auto& use : layout.address_uses)

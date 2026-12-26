@@ -10,6 +10,7 @@
 #include <future>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -8207,8 +8208,10 @@ void TestMultiRegisterMemoryChains() {
   const auto fallback = std::get<Source>(native::Recover<abi::Aapcs64>(extra_load, target));
   CHECK(!fallback.load_result && !fallback.store_bits);
   const auto text = CompactMemoryText(fallback.text);
-  const auto first = text.find("s.load_le<64>(");
-  CHECK(first < text.find("s.x0=") && text.find("s.x0=") < text.rfind("s.load_le<64>("));
+  const auto first = text.find("record3.field_0.load_le(s)");
+  const auto last = text.find("record3.field_8.load_le(s)");
+  CHECK(text.find("GuestField<64>field_0;") < first && text.find("GuestField<64>field_8;") < first);
+  CHECK(first < text.find("s.x0=") && text.find("s.x0=") < last && last != std::string::npos);
   constexpr auto side = 0x910004c5u;  // ADD X5,X6,#1
   reject(MemoryCode({load2, side, 0x8b000040u, ret}));
   reject(MemoryCode({add2, side, sub4, store4, ret}));
@@ -8229,6 +8232,7 @@ void TestConsecutiveMemoryReads() {
   };
   struct Read {
     unsigned reg, bits;
+    std::optional<unsigned> field{};
   };
   auto reader = [&](Bytes bytes, std::initializer_list<Read> reads, unsigned result,
                     unsigned inputs = 0, unsigned wide = 0) {
@@ -8243,11 +8247,21 @@ void TestConsecutiveMemoryReads() {
     const auto body = CompactMemoryText(source.text);
     CHECK(body.find("address3") != std::string::npos && body.find("s.x3") == std::string::npos);
     std::size_t cursor = 0;
-    for (auto [reg, bits] : reads) {
-      const auto read = body.find("s.load_le<", cursor);
+    auto next_load = [&](std::size_t start) {
+      return std::min(body.find("s.load_le<", start), body.find(".load_le(s)", start));
+    };
+    for (auto [reg, bits, field] : reads) {
+      const auto read = next_load(cursor);
       CHECK(read != std::string::npos);
-      CHECK(body.find("s.load_le<" + std::to_string(bits) + ">(", cursor) == read);
-      const auto next = body.find("s.load_le<", read + 1);
+      if (field) {
+        const auto name = "field_" + std::to_string(*field);
+        CHECK(body.find("abcd::native::GuestField<" + std::to_string(bits) + ">" + name + ";") < read);
+        const auto receiver = "record3." + name;
+        CHECK(read >= receiver.size() && body.find(receiver + ".load_le(s)", cursor) == read - receiver.size());
+      } else {
+        CHECK(body.find("s.load_le<" + std::to_string(bits) + ">(", cursor) == read);
+      }
+      const auto next = next_load(read + 1);
       // A later fault must observe every successful read, even an X0
       // subsequently replaced by the value returned through the adapter.
       const auto publish = body.find("s.x" + std::to_string(reg) + "=", cursor);
@@ -8255,7 +8269,7 @@ void TestConsecutiveMemoryReads() {
       CHECK(read < committed && committed < next);
       cursor = read + 1;
     }
-    CHECK(body.find("s.load_le<", cursor) == std::string::npos);
+    CHECK(next_load(cursor) == std::string::npos);
     CHECK(body.find("return", cursor) != std::string::npos);
     arm64::DefineFunction(source, 1);
     std::string signature = result == 64 ? "u64" : "u32";
@@ -8279,13 +8293,13 @@ void TestConsecutiveMemoryReads() {
   CHECK(same.find('+', same.rfind("s.load_le<")) != std::string::npos);
   // LDR X0; LDR W1; LDR X2,[X3,#16]; ADD X0,X0,X1; ADD X0,X0,X2.
   const auto triple = reader(MemoryCode({load0, word1, 0xf9400862u, 0x8b010000u, 0x8b020000u, ret}),
-                             {{0, 64}, {1, 32}, {2, 64}}, 64);
+                             {{0, 64, 0}, {1, 32, 8}, {2, 64, 16}}, 64);
   CHECK(triple.find("s.x0=") == triple.rfind("s.x0="));
   // CBZ X4 selects ADD or SUB on the loaded pair. Both arms feed ADD W0,W0,W5.
   const auto joined = reader(MemoryCode({load2, word1, 0xb4000064u, 0x0b010040u,
                                          0x14000002u, 0x4b010040u, 0x0b050000u, ret}),
-                             {{2, 64}, {1, 32}}, 32, 0x30, 0x10);
-  CHECK(joined.rfind("s.load_le<") < joined.find("input4"));
+                             {{2, 64, 0}, {1, 32, 8}}, 32, 0x30, 0x10);
+  CHECK(joined.rfind(".load_le(s)") < joined.find("input4"));
   CHECK(joined.find("input4") < joined.rfind("input5"));
   CHECK(joined.rfind("input5") != std::string::npos);
   CHECK(joined.find('-') != std::string::npos && joined.find('+') != std::string::npos);
@@ -8300,11 +8314,12 @@ void TestConsecutiveMemoryReads() {
   reject(MemoryCode({load2, word1, add, 0xb5ffffc4u, ret}));  // CBNZ X4 back to LDR W1.
   reject(MemoryCode({load2, 0xf8408461u, add, ret}));  // LDR X1,[X3],#8
   const auto extra = reject(MemoryCode({load2, word1, 0xf9400865u, add, ret}));  // Unused X5.
-  CHECK(extra.find("s.load_le<64>") < extra.find("s.load_le<32>"));
-  CHECK(extra.find("s.load_le<32>") < extra.rfind("s.load_le<64>"));
+  CHECK(extra.find("record3.field_0.load_le(s)") < extra.find("record3.field_8.load_le(s)"));
+  CHECK(extra.find("record3.field_8.load_le(s)") < extra.find("record3.field_16.load_le(s)"));
+  CHECK(extra.find("record3.field_16.load_le(s)") != std::string::npos);
   const auto copy = reject(MemoryCode({load2, word1, add, 0xf9000860u, ret}));
-  CHECK(copy.rfind("s.load_le<") < copy.find("s.store_le<64>("));
-  CHECK(copy.find("s.store_le<64>(") != std::string::npos);
+  CHECK(copy.rfind(".load_le(s)") < copy.find("record3.field_16.store_le(s,"));
+  CHECK(copy.find("record3.field_16.store_le(s,") != std::string::npos);
 }
 
 void TestOneSidedMemoryUpdates() {
@@ -8384,8 +8399,13 @@ void TestOneSidedMemoryUpdates() {
   const auto reader = recover(MemoryCode({load, skip, add0, 0xf9400465u, ret}));  // LDR X5,[X3,#8]
   const auto writer = recover(MemoryCode({skip, add2, store, 0xf9000462u, ret}));  // STR X2,[X3,#8]
   CHECK(!reader.load_result && !writer.store_bits);
-  CHECK(reader.text.find("s.load_le<64>") < reader.text.rfind("s.load_le<64>"));
-  CHECK(writer.text.find("s.store_le<64>") < writer.text.rfind("s.store_le<64>"));
+  for (const auto* source : {&reader, &writer}) {
+    CHECK(source->address_fields.size() == 2);
+    CHECK(source->address_fields[0].bits == 64 && source->address_fields[1].bits == 64);
+    const std::string method = source == &reader ? ".load_le(s)" : ".store_le(s,";
+    const auto second = source->text.find("record3.field_8" + method);
+    CHECK(source->text.find("record3.field_0" + method) < second && second != std::string::npos);
+  }
 }
 
 void TestMemoryLoops() {
@@ -8613,7 +8633,10 @@ void TestMemoryReturns() {
   };
   // The taken arm performs a second load, which must remain observable.
   const auto twice = fallback(MemoryCode({load, guard, add, ret, 0xf9400460u, ret}));
-  CHECK(twice.find("s.load_le<64>") < twice.rfind("s.load_le<64>"));
+  CHECK(twice.find("GuestField<64>field_0;") != std::string::npos);
+  CHECK(twice.find("GuestField<64>field_8;") != std::string::npos);
+  const auto second_read = twice.find("record3.field_8.load_le(s)");
+  CHECK(twice.find("record3.field_0.load_le(s)") < second_read && second_read != std::string::npos);
   // LDR X4,[X3]; only the ADD W0,W4,W2 arm defines the result.
   const auto missing = fallback(MemoryCode({0xf9400064u, guard, 0x0b020080u, ret, ret}));
   CHECK(missing.find("s.load_le<64>") < missing.find("s.x0="));

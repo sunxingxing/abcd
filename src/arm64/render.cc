@@ -1199,7 +1199,7 @@ string ElementAddress(unsigned reg) {
   return "element" + to_string(reg) + "_address";
 }
 
-string FieldAddress(unsigned base, std::int64_t displacement) {
+string FieldName(unsigned base, std::int64_t displacement) {
   return "record" + to_string(base) + ".field_" + to_string(displacement);
 }
 
@@ -1287,19 +1287,17 @@ void DeclareAddressViews(string& body, const native::ControlLayout& plan) {
       body += DeclareArray(base, first.index.Stride());
       body += "  const u64 " + origin + " = " + Subscript(plan, base, first.index) + ";\n";
     }
-    body += "  const struct { u64 ";
+    body += "  const struct {\n";
     string values;
     do {
       const auto& field = rest.front();
-      if (!values.empty()) {
-        body += ", ";
-        values += ", ";
-      }
-      body += "field_" + to_string(field.displacement);
-      values += Adjusted(origin, field.displacement);
+      if (!values.empty()) values += ", ";
+      body += "    abcd::native::GuestField<" + to_string(field.bits) + "> field_" +
+              to_string(field.displacement) + ";\n";
+      values += "{" + Adjusted(origin, field.displacement) + "}";
       rest = rest.subspan(1);
     } while (!rest.empty() && rest.front().base == base);
-    body += "; } record" + to_string(base) + "{" + values + "};\n";
+    body += "  } record" + to_string(base) + "{" + values + "};\n";
   }
 }
 
@@ -1439,7 +1437,11 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool load = memory.Reads();
   const bool tagged =
       !literal && (!access.stack || access.Writeback() || access.Indexed());
-  string call = atomic ? "s.atomic" : load ? "s.load" : "s.store";
+  const auto* field = named && !slot && !plan.address_fields.empty() && op.PlainFieldTransfer()
+                          ? plan.Field(input, op.AccessDisplacement(displacement), term) : nullptr;
+  const bool typed = field && field->bits == access.bits;
+  string call = typed ? FieldName(field->base, field->displacement) + (load ? ".load" : ".store")
+                      : atomic ? "s.atomic" : load ? "s.load" : "s.store";
   // This callback owns the runtime descriptor-width check and commits
   // NZCV on normal completion only, even when the data result goes to XZR.
   if (memory.write_check == ir::WriteCheck::kRestricted) call += "_checked";
@@ -1498,16 +1500,13 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (access.Writeback()) result += "\n  " + writeback() + " = " + adjusted + ";";
     return result;
   }
-  call += "<" + to_string(access.bits) + ">(";
-  const bool post = access.mode == native::AddressMode::kPostIndex;
-  const auto* field = named && !slot && !plan.address_fields.empty()
-                          ? plan.Field(input, op.AccessDisplacement(displacement), term) : nullptr;
-  if (slot)
-    call += SlotAddress(slot->range.begin);
-  else if (field && field->bits == access.bits)
-    call += FieldAddress(field->base, field->displacement);
-  else
-    call += post ? base : adjusted;
+  if (typed) {
+    call += "(s";
+  } else {
+    call += "<" + to_string(access.bits) + ">(";
+    if (slot) call += SlotAddress(slot->range.begin);
+    else call += access.mode == native::AddressMode::kPostIndex ? base : adjusted;
+  }
   if (atomic && !op.GeneralData()) {
     constexpr const char* updates[]{"Add", "Max", "Min", "MaxNumber", "MinNumber"};
     const bool bfloat = access.action >= native::AtomicAction::kBFloatAdd;
@@ -1559,8 +1558,12 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        ? EntryValue(plan, access.second, op.bits)
                        : ReadBits(op.data_view, access.second, op.bits));
   }
-  call += access.stack ? ", true" : ", false";
-  call += tagged ? ", true)" : ", false)";
+  if (typed) {
+    call += ")";
+  } else {
+    call += access.stack ? ", true" : ", false";
+    call += tagged ? ", true)" : ", false)";
+  }
   auto assign = [&](unsigned id, string value) {
     if ((op.GeneralData() && id == kRegisters.zero) || (binding && binding->discard_result))
       return value + ";";
@@ -1875,7 +1878,7 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
                                : string{};
   // A chain transfers its growing buffer through every left operand. Flag
   // writers still need the original operand below, even when Rd aliases it.
-  auto value = binding.reuse_field_address ? FieldAddress(o.left, static_cast<std::int64_t>(o.value))
+  auto value = binding.reuse_field_address ? FieldName(o.left, static_cast<std::int64_t>(o.value)) + ".address"
                : carry ? "add_carry_flags(s, " + left + ", " + right + ", s.c)"
                : element || local_element ? std::move(right)
                : o.DerivesFrameAddress() && !o.flags && !o.StackRegisterOffset()
@@ -2121,8 +2124,11 @@ ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
 }  // namespace
 
 void DefineFunction(Source& source, std::size_t index) {
-  const string prelude = source.address_arrays || source.uses_local_address_array
-                             ? "#include \"abcd/native/address_array.h\"\n" : "";
+  string prelude;
+  if (source.address_arrays || source.uses_local_address_array)
+    prelude += "#include \"abcd/native/address_array.h\"\n";
+  if (!source.address_fields.empty())
+    prelude += "#include \"abcd/native/guest_field.h\"\n";
   const auto& scalar = source.extra_outputs ? source.computation : source.scalar;
   const auto suffix = to_string(index);
   const auto adapter = "void function_" + suffix + "(RegisterState& s) {\n";
