@@ -227,6 +227,7 @@ struct ControlLayout {
   std::vector<ScalarCall> scalar_calls;
   std::span<const AddressCall> address_calls{};
   std::optional<unsigned> load_result{};
+  std::optional<unsigned> store_input{};
   artifact::AddressInputs addresses{};
   std::vector<artifact::AddressField> address_fields;
   std::uint32_t index_inputs = 0;

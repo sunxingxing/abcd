@@ -1367,7 +1367,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       if (access.pair) call += ", " + Reg(access.second, op.bits);
     }
   } else if (!load) {
-    call += ", " + ReadBits(op.data_view, op.dst, op.bits);
+    call += ", " + (plan.store_input ? "input" + to_string(*plan.store_input)
+                                    : ReadBits(op.data_view, op.dst, op.bits));
     if (access.pair)
       call += ", " + ReadBits(op.data_view, access.second, op.bits);
   }
@@ -1623,9 +1624,9 @@ string Assignment(const Operation& o, const native::StructuredFunction& function
 struct ScalarSyntax {
   string declaration, expression;
 };
-ScalarSyntax ReadFunction(std::size_t id, unsigned base, unsigned index, unsigned width,
-                          bool definition) {
-  const auto name = "read_" + to_string(id);
+ScalarSyntax MemoryFunction(std::size_t id, unsigned base, unsigned index, unsigned width,
+                            bool definition, const Source* writer = nullptr) {
+  const auto name = (writer ? "write_" : "read_") + to_string(id);
   string parameters = definition ? "RegisterState& s, const u64 " + InputAddress(base)
                                  : "RegisterState&, u64";
   string arguments = "s, " + Reg(base, 64);
@@ -1634,7 +1635,16 @@ ScalarSyntax ReadFunction(std::size_t id, unsigned base, unsigned index, unsigne
     parameters += definition ? ", const " + type + " " + InputIndex(index) : ", " + type;
     arguments += ", " + Reg(index, width);
   }
-  return {"u64 " + name + "(" + parameters + ")", name + "(" + arguments + ")"};
+  if (writer) {
+    const unsigned slot = *writer->store_input;
+    const unsigned bits = writer->store_bits;
+    const string type = bits == 8 ? "std::uint8_t" : bits == 16 ? "std::uint16_t" :
+                        bits == 32 ? "u32" : "u64";
+    parameters += ", const " + type + " input" + to_string(slot);
+    const auto value = Reg(slot, 64);
+    arguments += ", " + (bits == 64 ? value : type + "(" + value + ")");
+  }
+  return {(writer ? "void " : "u64 ") + name + "(" + parameters + ")", name + "(" + arguments + ")"};
 }
 
 ScalarSyntax ScalarFunction(const artifact::ScalarInterface& scalar,
@@ -1705,13 +1715,15 @@ void DefineFunction(Source& source, std::size_t index) {
   const auto& scalar = source.extra_outputs ? source.computation : source.scalar;
   const auto suffix = to_string(index);
   const auto adapter = "void function_" + suffix + "(RegisterState& s) {\n";
-  if (source.load_result) {
-    const unsigned base = std::countr_zero(source.addresses.reads);
+  if (source.load_result || source.store_input) {
+    const unsigned base = std::countr_zero(source.addresses.Registers());
     const auto term = source.indexed_accesses.empty() ? artifact::AddressIndex{}
                                                       : source.indexed_accesses.front().index;
-    const auto syntax = ReadFunction(index, base, term.input, term.width, true);
+    const auto syntax = MemoryFunction(index, base, term.input, term.width, true,
+                                       source.store_input ? &source : nullptr);
+    const auto commit = source.load_result ? Reg(*source.load_result, 64) + " = " : "";
     source.text = syntax.declaration + " {\n" + source.text + "}\n" + adapter + "  " +
-                  Reg(*source.load_result, 64) + " = " + syntax.expression + ";\n}\n";
+                  commit + syntax.expression + ";\n}\n";
     return;
   }
   if (!scalar.result_bits) {
@@ -1731,11 +1743,13 @@ native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   const auto& [graph, plan, count, order, cleanups, cleanup_body] = function;
   const auto& layout = plan.points;
-  if (plan.load_result) {
-    const auto& load = *graph.front().operation;
+  if (plan.load_result || plan.store_input) {
+    const auto& op = *graph.front().operation;
     const auto* use = plan.address_uses.empty() ? nullptr : &plan.address_uses.front();
-    Source source{"  " + MemoryStatement(load, order, 0, nullptr, plan, use) + "\n", count};
+    Source source{"  " + MemoryStatement(op, order, 0, nullptr, plan, use) + "\n", count};
     source.load_result = plan.load_result;
+    source.store_input = plan.store_input;
+    if (plan.store_input) source.store_bits = op.memory.bits;
     return source;
   }
   if (const auto value = plan.scalars.constant_result) {
@@ -2124,7 +2138,7 @@ native::Result Render(const native::StructuredFunction& function) {
       if (!plan.address_calls.empty() && o.PlainDirectCall()) {
         const auto read = std::ranges::lower_bound(plan.address_calls, i, {}, &native::AddressCall::site);
         if (read != plan.address_calls.end() && read->site == i && read->load_result) {
-          const auto syntax = ReadFunction(point.target, std::countr_zero(read->inputs.reads),
+          const auto syntax = MemoryFunction(point.target, std::countr_zero(read->inputs.reads),
                                            read->index_input, read->index_width, false);
           emit("  {\n    " + syntax.declaration + ";\n");
           if (o.op == Op::kCall)
