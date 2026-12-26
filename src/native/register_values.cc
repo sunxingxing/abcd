@@ -837,6 +837,10 @@ class RegisterValues {
     }
   }
 
+  void PlanMemoryTransfer(ScalarPlan& plan, std::span<const ScalarBinding> bindings,
+                          const ControlLayout& layout, ScalarConvention convention,
+                          MemoryLeaf transfer, std::pmr::vector<Id>& pending);
+
   void Initialize() {
     auto needed = tracked_;
     while (!needed.Empty()) columns_[needed.Pop()] = width_++;
@@ -2215,6 +2219,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   }
   if (!changed) return {};
+  // Use the sealed SSA predecessor lists before the method workspace
+  // expires. The public plan owns only the proven interface and bindings.
+  if (transfer != MemoryLeaf::kNone && layout)
+    PlanMemoryTransfer(projection, plan, *layout, convention, transfer, work);
   return plan;
 }
 
@@ -2887,18 +2895,21 @@ bool ScalarBinding::CanChain(const Operation& op, const Operation& next,
   return (left || CanCommuteBinary(next.op)) && !NeedsGrouping(op.op, next.op, false);
 }
 
-void PlanSelectedTransfer(ControlLayout& layout, const Flow& flow,
-                          const RegisterRoles& roles, ScalarConvention convention) {
-  const auto& graph = flow.graph;
-  auto& plan = layout.scalars;
+void RegisterValues::PlanMemoryTransfer(ScalarPlan& plan, std::span<const ScalarBinding> bindings,
+                                         const ControlLayout& layout, ScalarConvention convention,
+                                         MemoryLeaf transfer, std::pmr::vector<Id>& pending) {
+  const auto graph = flow_.graph;
+  const auto& roles = roles_;
   if (layout.points.size() != graph.size() || !layout.ranges.empty() || graph.size() < 3 ||
-      graph.size() != plan.bindings.size() || !roles.Valid() || roles.size > 32 || !flow.leaders ||
-      !graph.back().operation || !graph.back().operation->PlainReturn())
+      graph.size() != bindings.size() || !graph.back().operation || !graph.back().operation->PlainReturn())
     return;
-  const bool reader = graph.front().operation && graph.front().operation->op == Op::kLoad;
+  const bool reader = transfer == MemoryLeaf::kReader;
+  // A backedge to the load repeats a possibly faulting effect. A writer
+  // may loop to the first instruction, but must not bypass the store.
+  if (reader && first_[0] != absent) return;
   const auto site = reader ? 0 : graph.size() - 2;
   const auto sink = reader ? graph.size() - 1 : site;
-  const auto name = plan.bindings[sink].left;
+  const auto name = bindings[sink].left;
   if (!graph[site].operation || !name || name > graph.size()) return;
   const auto& op = *graph[site].operation;
   const auto memory = MemoryOperandCursor<>(&layout).At(site, op, roles);
@@ -2908,9 +2919,8 @@ void PlanSelectedTransfer(ControlLayout& layout, const Flow& flow,
   if (result >= roles.size) return;
   std::uint32_t address = 0;
   if (reader) {
-    const auto& load = plan.bindings.front();
-    const auto& output = plan.bindings[name - 1];
-    if (!memory.load || !load.destination || output.inline_next ||
+    const auto& load = bindings.front();
+    if (!memory.load || !load.destination ||
         !graph[name - 1].operation || graph[name - 1].operation->dst != result)
       return;
   } else {
@@ -2938,53 +2948,84 @@ void PlanSelectedTransfer(ControlLayout& layout, const Flow& flow,
       }
     }
   };
-  // Forward edges make reverse instruction order a topological schedule.
-  // Store one fact per existing block, independent of whether the renderer
-  // selected a ternary, nested guards or an ordinary two-arm conditional.
-  std::array<std::byte, 512> local;
-  std::pmr::monotonic_buffer_resource memory_storage(local.data(), local.size());
-  std::pmr::vector<Demand> incoming(flow.leaders, &memory_storage);
-  Demand demand{std::uint32_t{1} << result, 0, 0};
+  // Compose each block once. A final write not read within the block
+  // requires a downstream use, which may arrive through a loop backedge.
+  struct Block {
+    Demand before{};
+    std::uint32_t killed = 0, required = 0;
+    bool reaches_sink = false, queued = false;
+  };
+  std::pmr::vector<Block> blocks(flow_.leaders, &memory_);
+  Block current;
+  current.before.live = std::uint32_t{1} << result;
+  current.reaches_sink = true;
   std::uint32_t entry_values = 0;
-  const std::size_t first = reader ? 1 : 0;
-  for (auto i = sink + 1; i > first;) {
+  for (auto i = sink + 1; i;) {
     const auto& point = graph[--i];
-    const auto& step = layout.points[i];
-    if (!point.operation || step.label || step.loop != LoopKind::kNone) return;
+    if (!point.operation || layout.points[i].label) return;
     const auto& instruction = *point.operation;
-    const auto& binding = plan.bindings[i];
-    if (i == sink) {
-      // The effect or return is the only root of this slice.
-    } else if (Branch(instruction.op)) {
-      if (point.target <= i || point.target > sink || instruction.register_target ||
-          instruction.AuthenticatesTarget())
+    const auto& binding = bindings[i];
+    auto& demand = current.before;
+    if (Branch(instruction.op)) {
+      if (point.target > sink || instruction.register_target || instruction.AuthenticatesTarget())
         return;
-      const auto block = graph[point.target].leader;
-      if (!block || block >= incoming.size()) return;
-      const auto& taken = incoming[block];
       if (instruction.op == Op::kBranch) {
         if (!instruction.PlainJump()) return;
-        demand = taken;
       } else {
         const auto inputs = PredicateInputs(instruction);
         if (!inputs.count) return;
-        demand.live |= taken.live;
-        demand.wide |= taken.wide;
-        demand.unbound |= taken.unbound;
         demand.Read(instruction, inputs, binding, roles.zero);
       }
-    } else if (!plan.Elided(i, instruction)) {
+    } else if (i != site && i != sink && !binding.dead && instruction.op != Op::kNop) {
       const auto inputs = LocalInputs(instruction, roles);
       if (!inputs || inputs->reads_state) return;
       const auto bit = std::uint32_t{1} << instruction.dst;
-      if (!(demand.live & bit) || ((address | demand.unbound) & bit)) return;
+      if ((address | demand.unbound) & bit) return;
+      if (!(demand.live & bit)) {
+        if (current.killed & bit) return;
+        current.required |= bit;
+      }
+      current.killed |= bit;
       if (binding.entry_value) entry_values |= bit;
       demand.live &= ~bit;
       demand.wide &= ~bit;
       demand.Read(instruction, *inputs, binding, roles.zero);
     }
-    if (point.leader) incoming[point.leader] = demand;
+    if (point.leader || !i) {
+      blocks[point.leader] = current;
+      current = {};
+    }
   }
+  // A transfer only adds bits to the predecessor's entry demand. Kills
+  // stay fixed and duplicate offers are coalesced by the shared worklist.
+  bool stale_read = false;
+  auto merge = [&](Id id, const Block& successor) {
+    auto& block = blocks[id];
+    const auto& after = successor.before;
+    stale_read |= (block.killed & after.unbound) != 0;
+    block.required &= ~after.live;
+    auto& before = block.before;
+    const auto keep = ~block.killed;
+    const auto extra = ((after.live & ~before.live) | (after.wide & ~before.wide) |
+                        (after.unbound & ~before.unbound)) & keep;
+    const bool changed = extra || (successor.reaches_sink && !block.reaches_sink);
+    block.reaches_sink |= successor.reaches_sink;
+    before.live |= after.live & keep;
+    before.wide |= after.wide & keep;
+    before.unbound |= after.unbound & keep;
+    return changed;
+  };
+  graph::PropagateValues(pending, merge, [&](auto schedule, auto) {
+    for (Id id = 0; id < blocks.size(); ++id)
+      if (blocks[id].before.live || blocks[id].reaches_sink) schedule(id);
+  }, [&](Id id, const auto& offer) {
+    for (auto edge = first_[id]; edge != absent; edge = incoming_[edge].next)
+      offer(incoming_[edge].edge.source.value, blocks[id]);
+  }, [&](Id id) -> bool& { return blocks[id].queued; });
+  if (stale_read) return;
+  for (const auto& block : blocks)
+    if (!block.reaches_sink || block.required) return;
+  auto demand = blocks[0].before;
   if (reader) {
     // The first transfer supplies this version on success. The address
     // (possibly using that same register) is captured before the transfer.
@@ -2999,9 +3040,9 @@ void PlanSelectedTransfer(ControlLayout& layout, const Flow& flow,
       (demand.live & ~convention.inputs) || demand.live > UINT8_MAX)
     return;
   if (reader) {
-    plan.read_transform_bits = plan.bindings[name - 1].entry_value
+    plan.read_transform_bits = bindings[name - 1].entry_value
                                    ? 64 : static_cast<std::uint8_t>(graph[name - 1].operation->bits);
-    plan.publish_load = op.dst != result && plan.bindings.front().write_state;
+    plan.publish_load = op.dst != result && bindings.front().write_state;
   } else {
     plan.computed_store = true;
   }

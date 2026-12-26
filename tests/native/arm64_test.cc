@@ -7794,6 +7794,99 @@ void TestOneSidedMemoryUpdates() {
   CHECK(writer.text.find("s.store_le<64>") < writer.text.rfind("s.store_le<64>"));
 }
 
+void TestMemoryLoops() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  constexpr auto load = 0xf9400060u;   // LDR X0,[X3]
+  constexpr auto store = 0xf9000062u;  // STR X2,[X3]
+  constexpr auto done = 0xb4000081u;   // CBZ X1,+16
+  constexpr auto add0 = 0x0b020000u;   // ADD W0,W0,W2
+  constexpr auto add2 = 0x0b000042u;   // ADD W2,W2,W0
+  constexpr auto dec = 0xd1000421u;    // SUB X1,X1,#1
+  constexpr auto back = 0x17fffffdu;   // B -12
+  constexpr auto ret = 0xd65f03c0u;
+  auto recover = [&](Bytes bytes) {
+    return std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+  };
+  auto check = [&](Bytes bytes, bool writer, bool post_test, bool nested) {
+    auto source = recover(bytes);
+    const auto& params = source.memory_parameters;
+    CHECK(params.base == 3 && !params.index_width);
+    CHECK(params.scalar_inputs == (writer ? 7 : 6));
+    CHECK(params.wide_inputs == (writer || post_test ? 6 : 2));
+    CHECK(!source.scalar.result_bits && !source.computation.result_bits && !source.extra_outputs);
+    const auto body = CompactMemoryText(source.text);
+    const auto guard = body.find("while(");
+    const auto loop = post_test ? body.find("do{") : guard;
+    CHECK(loop != std::string::npos && guard != std::string::npos);
+    CHECK(body.find("goto") == std::string::npos && body.find("s.x0") == std::string::npos);
+    const auto add = body.find('+', loop);
+    const auto sub = body.find('-', loop);
+    CHECK(loop < add && add < sub && sub != std::string::npos);
+    CHECK(post_test ? sub < guard : guard < add);
+    const auto close = post_test ? body.find(';', guard) : body.find('}', sub);
+    CHECK(close != std::string::npos);
+    if (nested) {
+      const auto branch = body.find("if(", loop);
+      CHECK(branch < add && body.find("input2", branch) < add);
+    }
+
+    // Both the predicate and decrement use the same loop-carried counter.
+    const auto init = body.find("=input1;");
+    CHECK(init < loop);
+    const auto declaration = body.rfind("u64", init);
+    CHECK(declaration < init);
+    const auto counter = body.substr(declaration + 3, init - declaration - 3);
+    CHECK(!counter.empty() && body.find(counter, guard) < body.find(')', guard));
+    CHECK(body.find(counter + "=", add) < sub && body.find(counter + "-", add) < close);
+    CHECK(body.find("s.x1=", sub) != std::string::npos);
+
+    // A zero trip count bypasses the W update without truncating the initial X value.
+    const auto initial = body.find(writer ? "=input2;" : "=s.load_le<64>(");
+    CHECK(initial < loop);
+    const auto boundary = body.find_last_of(";{}", initial);
+    const auto start = boundary == std::string::npos ? 0 : boundary + 1;
+    auto value = body.substr(start, initial - start);
+    if (value.starts_with("u64")) value.erase(0, 3);
+    CHECK(!value.empty() && body.find("u64" + value) < loop);
+    CHECK(body.find(value + "=", loop) < add);
+    if (!post_test) CHECK(body.find("u32(" + value + ")", loop) < add);
+    if (writer) {
+      CHECK(source.store_output == 2 && source.store_bits == 64 && !source.store_input);
+      CHECK(source.addresses.writes == 8 && !source.load_result);
+      const auto effect = body.find("s.store_le<64>(");
+      CHECK(close < effect && effect != std::string::npos && effect == body.rfind("s.store_le<"));
+      CHECK(body.find("s.x2=", add) < effect && body.find("s.x1=", sub) < effect);
+      CHECK(body.find(value, effect) != std::string::npos);
+    } else {
+      CHECK(source.load_destination == 0 && source.load_result == 0 && source.load_bits == 64);
+      CHECK(source.addresses.reads == 8 && !source.store_bits);
+      CHECK(body.find("s.load_le<") == initial + 1 && body.rfind("s.load_le<") == initial + 1);
+      CHECK(body.find("return" + value + ";", close) != std::string::npos);
+    }
+    arm64::DefineFunction(source, 1);
+    const auto signature = writer
+        ? "voidwrite_1(RegisterState&s,constu64address3,constu32input0,constu64input1,constu64input2)"
+        : post_test ? "u64read_1(RegisterState&s,constu64address3,constu64input1,constu64input2)"
+                    : "u64read_1(RegisterState&s,constu64address3,constu64input1,constu32input2)";
+    CHECK(CompactMemoryText(source.text).find(signature) != std::string::npos);
+  };
+  check(MemoryCode({load, done, add0, dec, back, ret}), false, false, false);
+  check(MemoryCode({done, add2, dec, back, store, ret}), true, false, false);
+  // ADD X0,X0,X2; SUB X1,X1,#1; CBNZ X1,-8 tests the updated counter.
+  check(MemoryCode({load, 0x8b020000u, dec, 0xb5ffffc1u, ret}), false, true, false);
+  // CBZ W2 skips just the addition. Both paths decrement X1 and loop.
+  check(MemoryCode({load, 0xb40000a1u, 0x34000042u, add0, dec, 0x17fffffcu, ret}),
+        false, false, true);
+
+  // A single static access can still execute repeatedly when it lies on the backedge.
+  constexpr auto repeat = 0xb5ffffa1u;  // CBNZ X1,-12
+  CHECK(!recover(MemoryCode({load, add0, dec, repeat, ret})).load_result);
+  CHECK(!recover(MemoryCode({add2, store, dec, repeat, ret})).store_bits);
+  CHECK(!recover(MemoryCode({load, done, 0x0b080000u, dec, back, ret})).load_result);  // W8
+  CHECK(!recover(MemoryCode({done, 0x0b080042u, dec, back, store, ret})).store_bits);
+}
+
 void TestCallIndex() {
   using namespace artifact;
   // str x30,[sp,#-16]!; bl next; ldr x30,[sp],#16; ret
@@ -9279,6 +9372,7 @@ int main(int argc, char** argv) {
   TestScalarWriterChains();
   TestMultiRegisterMemoryChains();
   TestOneSidedMemoryUpdates();
+  TestMemoryLoops();
   TestCallIndex();
   TestCleanupOwnership();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};

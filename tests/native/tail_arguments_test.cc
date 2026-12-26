@@ -14,6 +14,7 @@
 #include <iostream>
 #include <iterator>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -99,7 +100,11 @@ setup:
 .endif
   mov sp,x21
   mov x0,#entry_x0
+.ifdef loop_count
+  mov x1,#loop_count
+.else
   mov x1,#1
+.endif
 .ifdef forwarded_index
   mov w4,#-2
 .ifdef wide_index
@@ -1028,14 +1033,19 @@ struct MemoryChain {
   std::uint64_t x0, x1, x2;
   std::int64_t first_word = -2;
   bool bypass = false;
+  std::optional<unsigned> iterations = {};
 };
 
 void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const char* cli,
                         const char* compiler, const string& state) {
   const auto entry_x0 = writer && test.bypass ? test.x0 : 41ull;
-  const auto entry_x2 = writer && test.bypass ? 0x1ffffffffull : 73ull;
+  const bool loop = test.iterations.has_value();
+  const auto entry_x1 = loop ? *test.iterations : 0x100000001ull;
+  const auto entry_x2 = writer && (test.bypass || loop) ? 0x1ffffffffull : 73ull;
   std::ofstream("guest.S") << ".equ entry_x0, " << entry_x0 << "\n.equ first_word, " << test.first_word
-                           << "\n.equ address_case, 1\n.equ unsigned_index, 1\n.equ state_inputs, 1\n"
+                           << "\n.equ address_case, 1\n.equ state_inputs, 1\n"
+                           << (loop ? ".equ loop_count, " + std::to_string(entry_x1) + "\n"
+                                    : ".equ unsigned_index, 1\n")
                            << ".equ entry_x2, " << entry_x2 << '\n'
                            << start << (tail ? Function("outer", "b worker") : "")
                            << Function(tail ? "worker" : "outer", test.body + "\nret");
@@ -1051,7 +1061,15 @@ void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const c
   const auto access = leaf.find(writer ? "s.store_le<64>(" : "s.load_le<64>(");
   const auto publish = leaf.find("s.x2 = ");
   Require(definition < access && access < invoke && invoke != string::npos, leaf);
-  if (test.bypass) {
+  if (loop) {
+    const auto counter = leaf.find("s.x1 = ", definition);
+    if (writer) {
+      Require(definition < publish && publish < access && counter < access, leaf);
+    } else {
+      Require(access < counter && counter < invoke && publish == string::npos &&
+              leaf.find("s.x0 = ") == invoke, leaf);
+    }
+  } else if (test.bypass) {
     const auto guard = leaf.find("if (", definition);
     const auto close = leaf.find('}', guard);
     Require(guard < close && close < invoke, leaf);
@@ -1098,7 +1116,7 @@ void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const c
   host << state << '\n' << wrapper << '\n' << leaf << R"(
 int main() {
   RegisterState s;
-  s.sp = 96; s.x0 = )" << entry_x0 << R"(ull; s.x1 = 0x100000001ull;
+  s.sp = 96; s.x0 = )" << entry_x0 << R"(ull; s.x1 = )" << entry_x1 << R"(ull;
   s.x2 = )" << entry_x2 << R"(ull; s.x3 = 112;
   s.x8 = ~1ull; s.x30 = 0x400004;
   s.write<64, false>(112, )" << test.first_word << R"(, false, true);
@@ -1123,7 +1141,8 @@ int main() {
   }
   auto expected = initial.memory;
   if (writer)
-    for (unsigned i = 0; i < 8; ++i) expected[112 + i] = )" << (test.bypass ? "x2" : "x1") << R"( >> (8 * i);
+    for (unsigned i = 0; i < 8; ++i) expected[112 + i] = )"
+         << (test.bypass || loop ? "x2" : "x1") << R"( >> (8 * i);
   function_0(s);
   if (s.memory != expected || !check(s, true)) return 3;
 )";
@@ -1168,11 +1187,25 @@ std::size_t CompareMemoryChains(bool writer, const char* cli, const char* compil
   };
   std::size_t count = 0;
   const auto cases = writer ? std::span<const MemoryChain>(writers) : std::span<const MemoryChain>(readers);
-  for (const auto& test : cases) {
+  const auto compare = [&](const MemoryChain& test) {
     for (bool tail : {false, true}) {
       cli_fixture::Workspace workspace;
       CompareMemoryChain(test, writer, tail, cli, compiler, state);
       ++count;
+    }
+  };
+  for (const auto& test : cases) compare(test);
+  // Only the zero-trip path preserves the high word of the loaded X0 or incoming X2.
+  for (unsigned iterations : {0u, 1u, 3u}) {
+    if (writer) {
+      compare({"1: cbz x1,2f\nadd w2,w2,w0\nsub x1,x1,#1\nb 1b\n2: str x2,[x3]",
+               ", const u32 input0, const u64 input1, const u64 input2",
+               ", input0, input1, input2", ", u32(s.x0), s.x1, s.x2",
+               41, 0, iterations ? 41ull * iterations - 1 : 0x1ffffffffull, -2, false, iterations});
+    } else {
+      compare({"ldr x0,[x3]\n1: cbz x1,2f\nadd w0,w0,w2\nsub x1,x1,#1\nb 1b\n2:",
+               ", const u64 input1, const u32 input2", ", input1, input2", ", s.x1, u32(s.x2)",
+               iterations ? 73ull * iterations - 2 : ~1ull, 0, 73, -2, false, iterations});
     }
   }
   return count;

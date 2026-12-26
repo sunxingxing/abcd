@@ -64,10 +64,6 @@ struct Flow : FlowStorage<std::vector<Point>> {
            graph.front().operation->op == Op::kTailCall && graph.front().operation->PlainDirectCall();
   }
 };
-// Propagate demand over the sealed forward edges. The caller verifies
-// address identity separately before publishing the resulting interface.
-void PlanSelectedTransfer(ControlLayout& layout, const Flow& flow,
-                          const RegisterRoles& roles, ScalarConvention convention);
 // Requires sealed leader identities and a validated control projection.
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            ScalarConvention convention,
@@ -449,8 +445,6 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       layout.scalars = PlanScalarJoins(flow, target.roles, Policy::scalar,
                                        layout.scalar_calls, layout.address_calls, &layout);
       PlanLocalDeclarations(layout, flow.graph, target.roles);
-      if (flow.calls.empty() && !layout.scalars.bindings.empty())
-        PlanSelectedTransfer(layout, flow, target.roles, Policy::scalar);
     }
     // A single plain transfer can name its arguments without becoming a
     // pure scalar call. Bind computations on the proper side of the effect.
