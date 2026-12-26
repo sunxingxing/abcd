@@ -2706,6 +2706,54 @@ void TestScalarCallArguments() {
   CHECK(bypass.bindings.size() == p.size() && !bypass.bindings[2].left);
   CHECK(bypass.bindings[2].right == remaining[0].definition);
 
+  // The helper reads X1 and ignores X5. Both definitions survive until
+  // their next writes, but BL replaces the link used by the multiply-add.
+  p.clear();
+  p.resize(10);
+  flow.leaders = 1;
+  flow.calls = {3};
+  constexpr auto link = arm64::kRegisters.link;
+  p[0].operation.emplace(Op::kConstant, 64, 1).value = 17;
+  p[1].operation.emplace(Op::kConstant, 64, 5).value = 23;
+  p[2].operation.emplace(Op::kConstant, 64, link).value = 32;
+  p[3].operation.emplace(Op::kCall, 64).value = 64;
+  p[4].operation.emplace(Op::kMultiplyAdd, 64, 0, 1, 5, link);
+  p[5].operation.emplace(Op::kConstant, 64, 5).value = 29;
+  p[6].operation.emplace(Op::kConstant, 64, link).value = 96;
+  p[7].operation.emplace(Op::kNop, 64);
+  p[8].operation.emplace(Op::kConstant, 64, 1).value = 31;
+  p[9].operation.emplace(Op::kReturn, 64);
+  calls = {{3, {2, 2, 0, 64}}};
+  const auto kept = analyze();
+  const auto read_only = kept.ArgumentsAt(3);
+  CHECK(read_only.size() == 1 && read_only[0].reg == 1 && read_only[0].definition == 1);
+  CHECK(kept.bindings.size() == p.size());
+  CHECK(kept.bindings[0].destination == 1 && kept.bindings[4].left == read_only[0].definition);
+  CHECK(kept.bindings[1].destination == 2 && kept.bindings[4].right == 2);
+  CHECK(!kept.bindings[4].accumulator);
+
+  p[3].operation->relocated_call = true;
+  const auto guarded = analyze();
+  CHECK(guarded.ArgumentsAt(3).empty());
+  if (!guarded.bindings.empty()) {
+    const auto& b = guarded.bindings;
+    CHECK(b.size() == p.size());
+    CHECK(!b[0].dead && !b[0].destination && !b[4].left);
+    CHECK(!b[1].dead && !b[1].destination && !b[4].right);
+  }
+
+  // Only X1 can reach RET without another write.
+  p[3].operation->relocated_call = false;
+  flow.leaders = 3;
+  p[7].operation.emplace(Op::kZero, 64, 0, 2);
+  p[7].target = 9;
+  p[8].leader = 1;
+  p[9].leader = 2;
+  const auto exposed = analyze();
+  CHECK(exposed.ArgumentsAt(3).empty() && exposed.bindings.size() == p.size());
+  CHECK(!exposed.bindings[0].dead && !exposed.bindings[0].destination);
+  CHECK(!exposed.bindings[4].left && exposed.bindings[4].right == 2);
+
   // Call uses are not limited to the three operands of an instruction.
   // Prepare the full integer argument bank in reverse order.
   p.clear();

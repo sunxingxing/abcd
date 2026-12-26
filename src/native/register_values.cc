@@ -1662,6 +1662,35 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   std::pmr::vector<LocalArgument> results(&memory_);
   auto direct = ordinary.begin();
   RegisterSet pending = tracked_;
+  // A proven register-only helper takes values, not architectural state.
+  // Read its arguments before installing any outputs. A read-only argument
+  // retains its original width and identity beyond the call, even when the
+  // helper only consumes its low bits. Later observations can still pin it.
+  auto bind_call = [&](Id block, Id site, const ScalarCall& call) {
+    // The transfer itself updates the link before the helper runs.
+    if (pending.Has(roles_.link)) {
+      exposed.push_back({read(block, roles_.link), Demand::kFull});
+      Slot(block, roles_.link) = unknown;
+      pending.core &= ~(std::uint64_t{1} << roles_.link);
+    }
+    auto inputs = call.scalar.inputs & static_cast<std::uint32_t>(pending.core);
+    for (; inputs; inputs &= inputs - 1) {
+      const unsigned reg = std::countr_zero(inputs);
+      arguments.push_back({site, reg, read(block, reg)});
+    }
+    if (tracked_.Has(convention.result)) {
+      plan[site].call_result_bits = static_cast<std::uint8_t>(call.scalar.result_bits);
+      plan[site].destination = Slot(block, convention.result) = fresh();
+      pending.Add(convention.result);
+    }
+    auto extra = call.extra_outputs & static_cast<std::uint32_t>(tracked_.core);
+    for (; extra; extra &= extra - 1) {
+      const unsigned reg = std::countr_zero(extra);
+      const auto id = Slot(block, reg) = fresh();
+      results.push_back({site, reg, id});
+      pending.Add(reg);
+    }
+  };
   auto tail = tails.begin();
   Lift([&](Id block, std::size_t i, const Operation& op) {
     if (flow_.graph[i].leader) pending = tracked_;
@@ -1674,26 +1703,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (op.op == Op::kNop) return;
     const auto inputs = LocalInputs(op, roles_);
     if (!inputs) {
-      unsigned result_bits = 0;
-      std::uint32_t extra = 0;
       if (direct != ordinary.end() && DirectScalarCall(op)) {
         while (direct != ordinary.end() && direct->site < i) ++direct;
         if (direct != ordinary.end() && direct->site == i) {
-          extra = direct->extra_outputs & tracked_.core;
-          if (tracked_.Has(convention.result)) result_bits = direct->scalar.result_bits;
-          // A consumed old value is live, but need not be published to
-          // the register that the helper replaces. No old identity may
-          // flow past the call, even when the helper ignores its input.
-          const auto replaced = direct->extra_outputs |
-                                (std::uint32_t{1} << direct->scalar.result_register);
-          auto regs = static_cast<std::uint32_t>(pending.core) & replaced;
-          pending.core &= ~replaced;
-          for (; regs; regs &= regs - 1) {
-            const unsigned reg = std::countr_zero(regs);
-            if (direct->scalar.inputs & (std::uint32_t{1} << reg))
-              arguments.push_back({static_cast<Id>(i), reg, read(block, reg)});
-            Slot(block, reg) = unknown;
-          }
+          bind_call(block, static_cast<Id>(i), *direct++);
+          return;
         }
       }
       // A proven terminal transfer replaces its result. Pin the old
@@ -1718,18 +1732,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           demand = Demand::kReturned;
         exposed.push_back({read(block, reg), demand});
         Slot(block, reg) = unknown;
-      }
-      // Define the returned value only after observing the pre-call file.
-      if (result_bits) {
-        plan[i].call_result_bits = static_cast<std::uint8_t>(result_bits);
-        plan[i].destination = Slot(block, convention.result) = fresh();
-        pending.Add(convention.result);
-      }
-      for (; extra; extra &= extra - 1) {
-        const unsigned reg = std::countr_zero(extra);
-        const auto id = Slot(block, reg) = fresh();
-        results.push_back({static_cast<Id>(i), reg, id});
-        pending.Add(reg);
       }
       return;
     }
