@@ -100,9 +100,16 @@ struct CallDomain {
   std::uint64_t start;
   bool fixed;
 };
+// Sorted, borrowed site proofs. No summaries are available during target
+// discovery or when analyzing a distinct exceptional entry.
+struct FrameCallProofs {
+  std::span<const ScalarCall> scalars{};
+  std::span<const StateCall> states{};
+};
 RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                                  std::optional<CallDomain> calls = {},
-                                 std::uint32_t address_arguments = 0);
+                                 std::uint32_t address_arguments = 0,
+                                 FrameCallProofs frame_calls = {});
 struct FrameEntry {
   std::int64_t stack_offset = 0;
   std::optional<std::uint64_t> frame_origin;
@@ -247,6 +254,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                    artifact::Stage::kCallingConvention};
   auto& calls = effects.state_calls;
   if (calls.size() > 1) std::ranges::sort(calls, {}, &StateCall::site);
+  if (effects.scalar_calls.size() > 1)
+    std::ranges::sort(effects.scalar_calls, {}, &ScalarCall::site);
   std::uint32_t forwarded = 0, index_arguments = 0;
   if (!effects.cleanup) {
     for (const auto& call : calls) {
@@ -258,8 +267,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   // Unmodified arguments need only the ABI transfer. Ask the existing
   // register solver for origins if an address argument can be redefined.
   const auto copies = (forwarded | index_arguments) & flow.ArgumentDefinitions(index_arguments);
+  const auto frame_calls = effects.cleanup || effects.entry_region
+                               ? FrameCallProofs{} : FrameCallProofs{effects.scalar_calls, calls};
   const auto local = (flow.NeedsRegisterFacts() || copies) && !flow.sealed_reads
-                         ? ProveRegisterReads(flow, target.roles, {}, copies)
+                         ? ProveRegisterReads(flow, target.roles, {}, copies, frame_calls)
                          : RegisterFacts{};
   const auto& reads = flow.sealed_reads ? *flow.sealed_reads : local;
   // Cleanup edges never rejoin ordinary execution. Fold their inputs
@@ -511,8 +522,6 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     if (linear)
       layout.scalars = PlanScalarLocals(flow.graph, target.roles, Policy::scalar, &layout);
     layout.scalar_calls = std::move(effects.scalar_calls);
-    if (layout.scalar_calls.size() > 1)
-      std::ranges::sort(layout.scalar_calls, {}, &ScalarCall::site);
     // A bare local jump forwards the entire proven interface. A relocation
     // guard or register-target computation still requires architectural state.
     const bool bare_tail = flow.BareDirectTail();

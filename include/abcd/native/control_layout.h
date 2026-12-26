@@ -230,6 +230,9 @@ struct StateCall {
   std::uint8_t index_input = 0, index_width = 0;
   std::uint8_t load_bits = 64;
   bool signed_index = false;
+  // Sealed write footprint, independent of the callable interface. Applies
+  // only to the normal continuation and never preserves volatile registers.
+  bool preserves_caller_frame = false;
 
   // A nonzero width with no data register represents a zero store.
   std::optional<unsigned> store_input{};
@@ -306,6 +309,7 @@ struct ScalarCall {
   std::size_t site;
   artifact::ScalarInterface scalar;
   std::uint32_t extra_outputs = 0;
+  bool preserves_caller_frame = false;
   // Borrowed from the same immutable record as the ABI signature.
   const detail::IntegerCallFacts* integers = nullptr;
 };

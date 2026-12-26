@@ -51,6 +51,14 @@ constexpr Example examples[] = {
     {"combined_read", "ldr w8,[x0]\nldr w9,[x0]\nadd x3,x0,#4\nb single_read"},
     {"combined_update", "ldrh w8,[x2,#6]\nb single_write"},
     {"mixed_overlap", "ldr x8,[x0,#8]\nmov x3,x0\nb single_read"},
+    {"relay_reads", "add x1,x5,#16\nb separate_reads"},
+    // The later call reads the earlier field. Member sorting must not
+    // reorder the argument list or its references to the two callees.
+    {"separate_reads", "stp x19,x30,[sp,#-16]!\nmov x19,x1\nadd x3,x19,#16\nbl single_read\n"
+                       "add x3,x19,#8\nbl wide_read\nldp x19,x30,[sp],#16\nret"},
+    {"overlap_reads", "stp x19,x30,[sp,#-16]!\nmov x19,x1\nadd x3,x19,#8\nbl single_read\n"
+                      "add x3,x19,#16\nbl wide_read\nldp x19,x30,[sp],#16\nret"},
+    {"wide_read", "ldr x0,[x3]\nret"},
     {"arithmetic", "add x0,x0,x1\nret"},
 };
 
@@ -109,6 +117,7 @@ void CheckExport(const string& cli) {
   step("relay_combined", 0, "combined_read", 4, 0);
   step("combined_read", 0, "single_read", 12, 3);
   step("combined_update", 0, "single_write", 4, 2);
+  step("relay_reads", 0, "separate_reads", 4, 1);
   step("scaled", 0, "inner", 4, 0);
   step("selective", 1, "single_read", 16, 3);
   for (const auto* name : {"inner", "single_read", "single_write", "two_bases", "arithmetic",
@@ -141,6 +150,25 @@ void CheckExport(const string& cli) {
   const auto words = Json::array({Member(0, 32, true, false), Member(4, 32, true, false)});
   check("two_bases", Json::array({Layout(3, 0, false, mixed), Layout(4, 0, false, words)}));
 
+  const auto imported = Json::array({Member(8, 64, true, false), Member(28, 32, true, false)});
+  check("separate_reads", Json::array({Layout(1, 0, true, imported)}));
+  check("relay_reads", Json::array({Layout(5, 16, true, imported)}));
+  auto argument = [](unsigned offset, unsigned displacement) -> Json {
+    return {{"offset", offset}, {"argument_register", 3}, {"base_register", 1},
+            {"displacement", displacement}, {"callee_read", true}, {"callee_write", false},
+            {"callee_indexed", false}};
+  };
+  const auto& separate = rows.at("separate_reads");
+  const auto steps = Json::array({{{"argument_index", 0}, {"target", targets.at("single_read")}},
+                                  {{"argument_index", 1}, {"target", targets.at("wide_read")}}});
+  Require(separate.at("address_steps") == steps &&
+              separate.at("address_arguments") == Json::array({argument(12, 16), argument(20, 8)}),
+          separate.dump());
+  const auto& rejected = rows.at("overlap_reads");
+  Require(!rejected.contains("parameter_layouts") && !rejected.contains("address_steps") &&
+              rejected.at("address_arguments") == Json::array({argument(12, 8), argument(20, 16)}),
+          rejected.dump());
+
   // Only the layer that combines its own observations with a call emits
   // combined. Its caller shares the shape but has no local field counts.
   const auto joined = Json::array({Member(0, 32, true, false), Member(16, 32, true, false)});
@@ -166,7 +194,7 @@ void CheckExport(const string& cli) {
                  {"subtract", true}, {"stride_bytes", 16}});
   check("scaled", Json::array({scaled}));
   for (const auto* name : {"middle", "outer", "offset_argument", "negative_argument", "scaled",
-                           "relay_combined"}) {
+                           "relay_combined", "relay_reads", "separate_reads", "overlap_reads"}) {
     const auto& row = rows.at(name);
     Require(!row.contains("address_inputs") && !row.contains("address_fields") &&
                 !row.contains("indexed_accesses"), row.dump());

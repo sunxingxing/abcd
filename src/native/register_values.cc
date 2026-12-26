@@ -320,6 +320,7 @@ struct RegisterProjection {
   bool track_inputs = false;
   std::uint32_t link_modifiers = 0;
   std::uint32_t address_arguments = 0;
+  FrameCallProofs frame_calls{};
   bool TrackExpressions() const { return track_inputs || address_arguments; }
 };
 
@@ -1236,6 +1237,22 @@ class RegisterValues {
     return value;
   }
 
+  // Both the linear lift and the sealed spill events visit physical sites
+  // in order. Advance borrowed views without allocating a second call index.
+  void ApplySpillBarrier(detail::FrameDefinitions& slots, std::size_t site, const Operation& op) {
+    if (op.op == Op::kCall && op.PlainDirectCall()) {
+      auto preserves = [site](auto& calls) {
+        while (!calls.empty() && calls.front().site < site) calls = calls.subspan(1);
+        return !calls.empty() && calls.front().site == site && calls.front().preserves_caller_frame;
+      };
+      if (preserves(flow_.frame_calls.states) || preserves(flow_.frame_calls.scalars)) {
+        slots.PrivateCall();
+        return;
+      }
+    }
+    slots.Barrier();
+  }
+
   // Reserve a normal-edge value dependency only. Both physical accesses
   // stay in the effect stream, including a load that can fault.
   bool LiftSpill(Id block, std::size_t site, const Operation& op) {
@@ -1245,7 +1262,7 @@ class RegisterValues {
         (!op.memory.stack && !frame_candidates_.Has(op.left))) {
       if (barrier || op.WritesMemory()) {
         if (cross_spills_) spill_events_.push_back({site, block, absent});
-        else local_spills_.Barrier();
+        else ApplySpillBarrier(local_spills_, site, op);
       }
       return false;
     }
@@ -1394,7 +1411,7 @@ class RegisterValues {
         return exits.try_emplace(event.block, memory_).first->second;
       };
       if (event.value == absent) {
-        writes().Barrier();
+        ApplySpillBarrier(writes(), event.site, op);
         continue;
       }
       std::optional<std::int64_t> delta;
@@ -4126,14 +4143,15 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
 
 RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
                                  std::optional<CallDomain> calls,
-                                 std::uint32_t address_arguments) {
+                                 std::uint32_t address_arguments, FrameCallProofs frame_calls) {
   if (roles.Valid() && roles.size <= 32)
     address_arguments &= (UINT32_MAX >> (32 - roles.size)) & ~(std::uint32_t{1} << roles.zero);
   if (!roles.Valid() || roles.size > 32) return {};
   return RegisterValues({flow.graph, flow.leaders, flow.stack_indices,
                          flow.calls, flow.unwind_frame,
                          flow.TrackBases() || (address_arguments && flow.derives_stack), {},
-                         flow.TrackInputs(), flow.link_modifiers, address_arguments},
+                         flow.TrackInputs(), flow.link_modifiers, address_arguments,
+                         calls ? FrameCallProofs{} : frame_calls},
                         roles, calls)
       .Run();
 }

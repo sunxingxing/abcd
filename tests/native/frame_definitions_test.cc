@@ -73,6 +73,54 @@ void CheckBarrier(std::pmr::memory_resource& resource) {
   Check(block.Lookup({2, 6}) == 0);
 }
 
+void CheckPrivateCall(std::pmr::memory_resource& resource) {
+  using Limits = std::numeric_limits<MemoryRange::Offset>;
+  FrameDefinitions block(resource);
+  block.Store({-8, 0}, 1, 11);
+  block.Store({0, 8}, 2, 12);
+  block.PrivateCall();
+  block.PrivateCall();
+  std::uint32_t site = 0;
+  Check(block.Lookup({-8, 0}, &site) == 0 && site == UINT32_MAX);
+  Check(block.Lookup({Limits::min(), -8}) == 0);
+  Check(block.Lookup({0, 8}, &site) == 2 && site == 12);
+  Check(!block.Lookup({8, 16}, &site) && site == UINT32_MAX);
+
+  // The portion above SP of a straddling value cannot inherit older bytes.
+  block.Store({-4, 4}, 3, 13);
+  block.PrivateCall();
+  Check(block.Lookup({-4, 4}, &site) == 0 && site == UINT32_MAX);
+  Check(block.Lookup({0, 4}) == 0 && block.Lookup({4, 8}) == 0);
+  block.Store({0, 8}, 4, 14);
+  Check(block.Lookup({0, 8}, &site) == 4 && site == 14);
+  block.Barrier();
+  block.PrivateCall();
+  Check(block.Lookup({0, 8}) == 0 && block.Lookup({8, 16}) == 0);
+}
+
+void CheckPrivateCallPredecessor(std::pmr::memory_resource& resource) {
+  // A call-only block must not be transparent below SP. Use the predecessor
+  // only on nullopt, including when the queried interval straddles SP.
+  FrameDefinitions prior(resource), current(resource);
+  prior.Store({-16, -8}, 1, 21);
+  prior.Store({-4, 4}, 2, 22);
+  prior.Store({8, 16}, 3, 23);
+  current.PrivateCall();
+  std::uint32_t site = 0;
+  auto reaching = [&](MemoryRange range) {
+    auto found = current.Lookup(range, &site);
+    return found ? found : prior.Lookup(range, &site);
+  };
+  Check(reaching({-16, -8}) == 0 && site == UINT32_MAX);
+  Check(reaching({-4, 4}) == 0 && site == UINT32_MAX);
+  Check(reaching({8, 16}) == 3 && site == 23);
+  current.Store({-16, -8}, 4, 24);
+  Check(reaching({-16, -8}) == 4 && site == 24);
+  current.PrivateCall();
+  Check(reaching({-16, -8}) == 0 && site == UINT32_MAX);
+  Check(reaching({8, 16}) == 3 && site == 23);
+}
+
 void CheckBounds(std::pmr::memory_resource& resource) {
   using Limits = std::numeric_limits<MemoryRange::Offset>;
   constexpr MemoryRange entire{Limits::min(), Limits::max()};
@@ -133,6 +181,8 @@ int main() {
   std::pmr::unsynchronized_pool_resource resource;
   CheckOverwrite(resource);
   CheckBarrier(resource);
+  CheckPrivateCall(resource);
+  CheckPrivateCallPredecessor(resource);
   CheckBounds(resource);
   CheckOverlaps(resource);
 }

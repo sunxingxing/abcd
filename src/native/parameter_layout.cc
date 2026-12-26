@@ -30,6 +30,48 @@ bool Fits(const AddressMembers& members, std::int64_t displacement, AddressIndex
   return end && (!index.width || (*begin >= 0 && std::uint64_t(*end) <= index.Stride()));
 }
 
+// A common anchor describes possible uses, even on alternative paths.
+// Distinct anchors must be prepared on one straight-line path. In particular
+// opposite arms selecting different objects must not create a wider record.
+struct CallLayouts {
+  std::size_t position = 0, first = 0, last = 0;
+  std::vector<ParameterLayout> sources;
+
+  void Add(const ParameterLayout& initial, std::int64_t anchor, const ParameterLayout& shape,
+           std::size_t site) {
+    last = site;
+    auto same = [&](const ParameterLayout& prior) {
+      return prior.displacement == anchor &&
+             (prior.members == shape.members || *prior.members == *shape.members);
+    };
+    if (same(initial) || (!sources.empty() && same(sources.back()))) return;
+    if (sources.empty()) {
+      sources.reserve(2);
+      sources.push_back(initial);
+    }
+    sources.push_back({initial.base, anchor, initial.index, shape.members, true});
+  }
+
+  bool Resolve(const Flow& flow, ParameterLayout& layout) const {
+    if (sources.empty()) return true;
+    const bool common = std::ranges::all_of(sources, [&](const auto& source) {
+      return source.displacement == layout.displacement;
+    });
+    if (!common && flow.leaders > 1) {
+      // The physical stream is ordered. Inspect only the interval between
+      // this base's first and last actual call, including equal repeats.
+      for (auto i = first + 1; i <= last; ++i)
+        if (flow.graph[i].leader || !flow.graph[i].operation) return false;
+    }
+    const auto anchor = common ? layout.displacement : 0;
+    auto members = MergeCallMembers(sources, anchor);
+    if (!members) return false;
+    layout.displacement = anchor;
+    layout.members = std::move(members);
+    return true;
+  }
+};
+
 void Single(std::vector<ParameterLayout>& result, const Flow& flow, const ControlLayout& layout,
             unsigned base, std::size_t slot, bool derived) {
   const auto* use = derived ? &layout.address_uses[slot] : nullptr;
@@ -252,14 +294,20 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
     result.push_back({base, 0, group.front().index, std::move(members), false});
   }
 
+  const auto finish = [&] {
+    if (result.size() > 1) std::ranges::sort(result, {}, &ParameterLayout::base);
+    return std::move(result);
+  };
+  if (arguments.empty()) return finish();
+
   // Both streams follow physical site order. Conflicting observations
   // permanently revoke a projection for that origin, independent of order.
-  std::array<unsigned, 8> positions{};
+  std::array<CallLayouts, 8> groups{};
   const auto locals = result.size();
   std::uint32_t conflicts = shared & ~layout.complete_fields;
   auto calls = layout.state_calls;
   for (const auto& argument : arguments) {
-    if (argument.base >= positions.size()) continue;
+    if (argument.base >= groups.size()) continue;
     const auto bit = 1u << argument.base;
     if (conflicts & bit) continue;
     while (!calls.empty() && flow.graph[calls.front().site].Word(calls.front().site) * 4 < argument.offset)
@@ -294,25 +342,32 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       conflicts |= bit;
       continue;
     }
-    auto& position = positions[argument.base];
-    if (!position) {
+    auto& group = groups[argument.base];
+    if (!group.position) {
       result.push_back({argument.base, *anchor, index, shape->members, true});
-      position = static_cast<unsigned>(result.size());
+      group.position = result.size();
+      group.first = call.site;
     } else {
-      const auto& prior = result[position - 1];
-      if (prior.displacement != *anchor || prior.index != index ||
-          (prior.members != shape->members && *prior.members != *shape->members))
+      const auto& prior = result[group.position - 1];
+      if (prior.index != index) {
         conflicts |= bit;
+        continue;
+      }
+      group.Add(prior, *anchor, *shape, call.site);
     }
   }
-  // Merge once per origin, after every call has agreed in caller
-  // coordinates. Otherwise a union could hide mutually exclusive anchors.
+  // Validate every downstream interval before a local member can promote
+  // an otherwise provisional record. No partial layout escapes on conflict.
+  for (auto& item : std::span(result).subspan(locals)) {
+    const auto bit = 1u << item.base;
+    if (!(conflicts & bit) && !groups[item.base].Resolve(flow, item)) conflicts |= bit;
+  }
   std::uint32_t promoted = 0;
   if (shared) {
     for (auto& item : std::span(result).first(locals)) {
       const auto bit = 1u << item.base;
       if (!(shared & bit) || (conflicts & bit)) continue;
-      const auto position = positions[item.base];
+      const auto position = groups[item.base].position;
       auto members = position ? MergeAddressMembers(item, result[position - 1]) : nullptr;
       if (!members) {
         conflicts |= bit;
@@ -337,8 +392,7 @@ std::vector<ParameterLayout> ProjectParameterLayouts(
       const auto bit = 1u << item.base;
       return (conflicts & bit) || ((shared & bit) && !item.combined);
     });
-  if (result.size() > 1) std::ranges::sort(result, {}, &ParameterLayout::base);
-  return result;
+  return finish();
 }
 
 std::vector<artifact::AddressStep> PlanAddressSteps(

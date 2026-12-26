@@ -31,8 +31,8 @@ struct Access {
   unsigned stride = 0;  // Nonzero for a positive dynamic index in slot 1
   bool write = false;
 };
-// Expected argument of a single read-only callee. A stride denotes the
-// zero-extended word index in slot 1, as for local array accesses.
+// Expected argument of one read-only callee. A stride denotes a
+// zero-extended word index, normally in slot 1.
 struct ReadArgument {
   unsigned slot, base;
   std::int64_t displacement;
@@ -43,6 +43,18 @@ struct ReadArgument {
   std::int64_t callee_displacement = 0;
   unsigned callee_stride = 0;
   string target{};  // Direct source callee, including plain reader calls.
+  std::uint8_t index_slot = 1;
+  abcd::artifact::AddressIndex Index() const {
+    return stride ? abcd::artifact::AddressIndex{index_slot, 32, false, stride}
+                  : abcd::artifact::AddressIndex{};
+  }
+};
+struct ReadPair {
+  std::array<ReadArgument, 2> calls;
+  // Independent source expectation in caller coordinates. An empty union
+  // requires rejection of the layout, never deletion of either argument.
+  abcd::artifact::AddressMembers members{};
+  bool Conflict() const { return members.empty(); }
 };
 struct ExpectedStatefulCall {
   string symbol;
@@ -59,6 +71,7 @@ struct CallTarget {
   bool tail;
   const abcd::artifact::Source* callee = nullptr;  // Borrowed for this assessment.
 };
+using ReadTargets = std::array<std::optional<CallTarget>, 2>;
 // One arithmetic interpretation, independent of the parameter declaration.
 // Source and linked-instruction expectations are collected separately.
 struct IntegerUse {
@@ -108,6 +121,7 @@ struct Example {
   string unproven_target{};
   unsigned choice_stride = 0;  // Bytes between alternatives selected by a loaded low bit.
   bool Joined() const { return join != AddressJoin::kNone; }
+  std::optional<ReadPair> read_pair{};
 };
 struct Catalog {
   string preamble;
@@ -152,6 +166,6 @@ Json Assess(const Example& example, const abcd::artifact::Source& recovered,
             std::span<const IntegerUse> machine_uses = {},
             std::span<const IntegerUse> forwarded_machine_uses = {},
             std::optional<JoinedSlot> joined_slot = std::nullopt,
-            SignatureBasis basis = SignatureBasis::kSource);
+            SignatureBasis basis = SignatureBasis::kSource, const ReadTargets& targets = {});
 void CheckScoring();
 }  // namespace quality

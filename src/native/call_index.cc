@@ -662,12 +662,20 @@ Result CallIndex::Recover(std::size_t index) const {
       const auto before = effects.state_calls.size();
       const auto scalars = effects.scalar_calls.size();
       abi.Attach(effects, site);
-      if (!record) return;
-      const auto* integers = record->integers ? &*record->integers : nullptr;
-      if (effects.scalar_calls.size() != scalars)
-        effects.scalar_calls.back().integers = integers;
+      // Only a closed callee may contribute this fact. A deferred edge in
+      // an active component has no attached call, even on a warm traversal.
+      const bool preserves = abi.Status() == Summary::kPrivate ||
+                             abi.Status() == Summary::kPrivateNoAbrupt;
+      const auto* integers = record && record->integers ? &*record->integers : nullptr;
+      if (effects.scalar_calls.size() != scalars) {
+        auto& call = effects.scalar_calls.back();
+        call.preserves_caller_frame = preserves;
+        call.integers = integers;
+      }
       if (effects.state_calls.size() != before) {
         auto& call = effects.state_calls.back();
+        call.preserves_caller_frame = preserves;
+        if (!record) return;
         call.integers = integers;
         call.parameter_layouts = record->parameters;
         call.normal.narrow = record->narrow;

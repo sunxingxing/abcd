@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <initializer_list>
@@ -16,6 +18,7 @@ using abcd::artifact::AddressMember;
 using abcd::artifact::AddressMembers;
 using abcd::artifact::ParameterLayout;
 using abcd::native::detail::MergeAddressMembers;
+using abcd::native::detail::MergeCallMembers;
 
 void Check(bool value, std::source_location where = std::source_location::current()) {
   if (!value) {
@@ -58,6 +61,71 @@ void CheckUnion() {
   const auto extended = MergeAddressMembers(tail, larger);
   Check(extended && *extended == AddressMembers{{0, 32, true, true}, {8, 64, false, true},
                                                 {16, 32, true, false}});
+}
+
+void CheckCalls() {
+  const auto first = Forwarded(8, {{0, 32, true, false}, {8, 64, true, false}});
+  const auto second = Forwarded(8, {{0, 32, false, true}, {4, 16, true, false}});
+  const auto third = Forwarded(14, {{0, 16, false, true}});
+  const auto before = *first.members;
+  const std::array relative{first, second, first};
+  const auto shared = MergeCallMembers(relative, 8);
+  Check(shared && *shared == AddressMembers{{0, 32, true, true}, {4, 16, true, false},
+                                           {8, 64, true, false}});
+  const std::array sources{first, second, third};
+  Check(!MergeCallMembers(sources, 8));
+  std::array order{0, 1, 2};
+  do {
+    const std::array calls{sources[order[0]], sources[order[1]], sources[order[2]], first};
+    const auto result = MergeCallMembers(calls, 0);
+    Check(result && *result == AddressMembers{{8, 32, true, true}, {12, 16, true, false},
+                                             {14, 16, false, true}, {16, 64, true, false}});
+    auto conflict = calls;
+    conflict.back() = Forwarded(15, {{0, 16, true, false}});
+    Check(!MergeCallMembers(conflict, 0));
+  } while (std::next_permutation(order.begin(), order.end()));
+  Check(*first.members == before && !second.members->front().read);
+
+  // Different subobject anchors can still describe one identical interval.
+  const auto same = Forwarded(-4, {{12, 32, false, true}});
+  const auto result = MergeCallMembers(std::array{first, same}, 0);
+  Check(result && *result == AddressMembers{{8, 32, true, true}, {16, 64, true, false}});
+  Check(!MergeCallMembers(std::array{first, second, Forwarded(8, {{0, 16, true, false}})}, 8));
+}
+
+void CheckCallBounds() {
+  Check(!MergeCallMembers({}, 0));
+  auto a = Forwarded(0, {{0, 32, true, false}});
+  auto b = Forwarded(8, {{0, 64, true, false}});
+  auto valid = [&] { return bool(MergeCallMembers(std::array{a, b}, 0)); };
+  Check(valid());
+  b.base = 4;
+  Check(!valid());
+  b.base = a.base;
+  a.index = b.index = {1, 32, true, 16};
+  Check(valid());
+  b.displacement = 9;
+  Check(!valid());
+  b.displacement = 8;
+  constexpr abcd::artifact::AddressIndex mismatches[]{
+      {2, 32, true, 16}, {1, 32, false, 16}, {1, 64, true, 16},
+      {1, 32, true, 32}, {1, 32, true, std::uint64_t{0} - 16}};
+  for (const auto different : mismatches) {
+    b.index = different;
+    Check(!valid());
+  }
+  a.index = {};
+  b = Forwarded(-1, {{0, 8, true, false}});
+  Check(!valid());
+  b = Forwarded(4, {{0, 8, false, false}});
+  Check(!valid());
+  const auto limit = std::numeric_limits<std::int64_t>::max();
+  b = Forwarded(limit - 1, {{0, 8, true, false}});
+  Check(valid());
+  b.displacement = limit;
+  Check(!valid());
+  b = Forwarded(limit, {{1, 8, true, false}});
+  Check(!valid());
 }
 
 void CheckIntervals() {
@@ -146,6 +214,8 @@ void CheckInvalid() {
 
 int main() {
   CheckUnion();
+  CheckCalls();
+  CheckCallBounds();
   CheckIntervals();
   CheckBounds();
   CheckInvalid();

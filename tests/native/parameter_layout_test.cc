@@ -34,6 +34,12 @@ string Ordinary(const string& prepare, const string& callee) {
   return "str x30,[sp,#-16]!\n" + prepare + "\nbl " + callee + "\nldr x30,[sp],#16\nret";
 }
 
+// Keep the entry pointer in a preserved register across the first BL.
+string TwoReads(const string& first, const string& second) {
+  return "stp x19,x30,[sp,#-16]!\nmov x19,x1\n" + first + "\nbl read_word\n" +
+         second + "\nbl read_wide\nldp x19,x30,[sp],#16\nret";
+}
+
 std::vector<Example> Examples() {
   const auto record = std::make_shared<const Members>(
       Members{{0, 64, true, false}, {8, 16, true, false}});
@@ -43,6 +49,10 @@ std::vector<Example> Examples() {
       Members{{6, 16, false, true}});
   const auto updated = std::make_shared<const Members>(
       Members{{2, 16, true, true}, {8, 32, true, false}});
+  const auto relative = std::make_shared<const Members>(
+      Members{{0, 32, true, false}, {8, 64, true, false}});
+  const auto normalized = std::make_shared<const Members>(
+      Members{{8, 32, true, false}, {24, 64, true, false}});
   const artifact::AddressIndex scaled{2, 32, false, 16};
   std::vector<Example> examples{
       // Callers precede callees. The first solve must compose a negative
@@ -87,6 +97,35 @@ std::vector<Example> Examples() {
        {{1, 16, {}, byte, true}}},
       {"two_bases", "cbz x0,1f\nmov x3,x5\nb read_byte\n1: mov x3,x1\nb read_byte",
        {{1, 0, {}, byte, true}, {5, 0, {}, byte, true}}},
+
+      // Only the common caller normalizes distinct anchors. Its caller
+      // adds a new displacement without shifting either member again.
+      {"relay_reads", "add x1,x5,#16\nb separate_reads", {{5, 16, {}, normalized, true}}},
+      {"separate_reads", TwoReads("add x3,x19,#8", "add x3,x19,#16"),
+       {{1, 0, {}, normalized, true}}},
+      {"common_reads", TwoReads("add x3,x19,#8", "add x3,x19,#8"),
+       {{1, 8, {}, relative, true}}},
+      {"overlap_reads", TwoReads("add x3,x19,#12", "mov x3,x19"), {}},
+      {"negative_reads", TwoReads("sub x3,x19,#8", "mov x3,x19"), {}},
+      {"branch_reads", "cbz x0,1f\nadd x3,x1,#8\nb read_word\n1: add x3,x1,#8\nb read_wide",
+       {{1, 8, {}, relative, true}}},
+      {"split_reads", "cbz x0,1f\nadd x3,x1,#8\nb read_word\n1: add x3,x1,#16\nb read_wide", {}},
+      {"scaled_reads", "stp x19,x30,[sp,#-16]!\nadd x19,x1,w2,uxtw #4\nmov x3,x19\n"
+                       "bl read_word\nmov x3,x19\nbl read_wide\nldp x19,x30,[sp],#16\nret",
+       {{1, 0, scaled, relative, true}}},
+      {"different_extensions", "stp x19,x20,[sp,#-32]!\nstr x30,[sp,#16]\nmov x19,x1\nmov w20,w2\n"
+                               "add x3,x19,w20,uxtw #4\nbl read_word\nadd x3,x19,w20,sxtw #4\n"
+                               "bl read_wide\nldr x30,[sp,#16]\nldp x19,x20,[sp],#32\nret", {}},
+      {"read_word", "ldr w0,[x3]\nret",
+       {{3, 0, {}, std::make_shared<const Members>(Members{{0, 32, true, false}}), false}}},
+      {"read_wide", "ldr x0,[x3,#8]\nret",
+       {{3, 0, {}, std::make_shared<const Members>(Members{{8, 64, true, false}}), false}}},
+
+      // The same interval can be read or written on mutually exclusive exits.
+      {"access_half", "cbz x1,1f\nb read_half\n1: b write_half",
+       {{3, 0, {}, std::make_shared<const Members>(Members{{6, 16, true, true}}), true}}},
+      {"read_half", "ldrh w0,[x3,#6]\nret",
+       {{3, 0, {}, std::make_shared<const Members>(Members{{6, 16, true, false}}), false}}},
 
       // The field offset stays relative to its object at every level.
       {"byte_outer", Ordinary("mov x1,x6", "byte_middle"), {{6, -8, {}, byte, true}}},
@@ -134,7 +173,8 @@ void Check(const Example& example, const artifact::Source& source) {
     const auto& actual = layouts[i];
     const auto& expected = example.expected[i];
     Require(actual.base == expected.base && actual.displacement == expected.displacement &&
-                actual.index == expected.index && actual.through_call == expected.through_call,
+                actual.index == expected.index && actual.through_call == expected.through_call &&
+                actual.combined == expected.combined,
             name + ": incorrect layout anchor or provenance");
     Require(actual.members && *actual.members == *expected.members, name + ": incorrect members");
   }
@@ -166,6 +206,28 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
         throw std::runtime_error(example.symbol + ": " + string(failure->reason));
       auto& source = std::get<artifact::Source>(result);
       Check(example, source);
+      const auto& name = example.symbol;
+      using Steps = std::vector<artifact::AddressStep>;
+      if (name == "relay_reads") {
+        Require(source.address_steps == Steps{{0, slots.at("separate_reads")}},
+                name + ": expected only the immediate hop");
+      } else if (name == "access_half") {
+        Require(source.address_steps == Steps{{0, slots.at("read_half")}, {1, slots.at("write_half")}},
+                name + ": missing read or write edge");
+      } else if (name == "separate_reads" || name == "common_reads" || name == "scaled_reads" ||
+                 name == "branch_reads" || name == "split_reads" || name == "overlap_reads" ||
+                 name == "negative_reads" || name == "different_extensions") {
+        const auto& arguments = source.address_arguments;
+        Require(arguments.size() == 2 && arguments[0].base == 1 && arguments[1].base == 1,
+                name + ": both calls must retain their entry origin");
+        const Steps expected{{0, slots.at("read_word")}, {1, slots.at("read_wide")}};
+        Require(source.address_steps == (example.expected.empty() ? Steps{} : expected),
+                name + ": incorrect layout paths");
+        if (name == "different_extensions")
+          Require(arguments[0].index == artifact::AddressIndex{2, 32, false, 16} &&
+                      arguments[1].index == artifact::AddressIndex{2, 32, true, 16},
+                  name + ": missing conflicting index evidence");
+      }
       return std::move(source.text);
     };
     auto sweep = [&] {

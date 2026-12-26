@@ -261,6 +261,36 @@ Catalog Examples(bool cpp) {
   catalog.examples.back().join = AddressJoin::kDifferent;
   catalog.examples.back().unproven_target = "q06";
   catalog.examples.back().choice_stride = 16;  // sizeof(Packet), checked in the preamble.
+
+  // Both calls read current.total. Their other fields are disjoint.
+  // Keep both results live and sequence the calls in C as well as C++.
+  const abcd::artifact::AddressMembers window_reads{
+      {0, 64, true, false}, {12, 32, true, false}, {16, 64, true, false}};
+  add("q30", "multiple_calls", "u64 q30(const struct Window* window)",
+      R"(  const u64 first = q07(window);
+  return first + q06(&window->current);
+)", {kPointer}, kU64, 1, {}, true);
+  catalog.examples.back().read_pair = ReadPair{{
+      ReadArgument{0, 0, 0, 0, window_reads, 0, 0, "q07"},
+      ReadArgument{0, 0, 8, 0, packet_reads, 0, 0, "q06"}},
+      {{0, 64, true, false}, {8, 32, true, false}, {12, 32, true, false}, {16, 64, true, false}}};
+
+  add("q31", "multiple_calls", "u64 q31(const struct Envelope* entries, u32 index)",
+      R"(  const u64 first = q07(&entries[index].window);
+  return first + q06(&entries[index].window.current);
+)", {kPointer, kU32}, kU64, 1, {}, true);
+  catalog.examples.back().read_pair = ReadPair{{
+      ReadArgument{0, 0, 8, 32, window_reads, 0, 0, "q07"},
+      ReadArgument{0, 0, 16, 32, packet_reads, 0, 0, "q06"}},
+      {{8, 64, true, false}, {16, 32, true, false}, {20, 32, true, false}, {24, 64, true, false}}};
+
+  add("q32", "multiple_calls", "u64 q32(const struct Envelope* entries, u32 left, u32 right)",
+      R"(  const u64 first = q07(&entries[left].window);
+  return first + q06(&entries[right].window.current);
+)", {kPointer, kU32, kU32}, kU64, 1, {}, true);
+  catalog.examples.back().read_pair = ReadPair{{
+      ReadArgument{0, 0, 8, 32, window_reads, 0, 0, "q07"},
+      ReadArgument{0, 0, 16, 32, packet_reads, 0, 0, "q06", 2}}};
   return catalog;
 }
 }  // namespace quality

@@ -610,23 +610,141 @@ void AssessCombinedField(Json& report, const Access& local, const Source& source
                               {"load_before_call", expression.field_consumed}};
 }
 
+bool MatchesReadLayout(const ReadArgument& wanted, const Source* callee) {
+  if (!callee || callee->parameter_layouts.size() != 1) return false;
+  const auto& layout = callee->parameter_layouts.front();
+  const auto index = wanted.callee_stride ? AddressIndex{1, 32, false, wanted.callee_stride}
+                                          : AddressIndex{};
+  return !layout.combined && layout.base == wanted.slot && layout.displacement == wanted.callee_displacement &&
+         layout.index == index && layout.members && *layout.members == wanted.members &&
+         layout.through_call == bool(wanted.callee_displacement || wanted.callee_stride);
+}
+
+void AssessReadPair(Json& report, const ReadPair& pair, const Source& source, const ReadTargets& targets) {
+  const auto& arguments = source.address_arguments;
+  const auto& steps = source.address_steps;
+  const auto& layouts = source.parameter_layouts;
+  const auto& first = pair.calls.front();
+  const bool conflict = pair.Conflict();
+  const bool no_local = !source.addresses.Registers() && !source.addresses.indexed &&
+                        source.address_fields.empty() && source.indexed_accesses.empty();
+  const bool layout = !conflict && layouts.size() == 1 && layouts.front().through_call &&
+      !layouts.front().combined && layouts.front().base == first.base && !layouts.front().displacement &&
+      layouts.front().index == first.Index() && layouts.front().members &&
+      *layouts.front().members == pair.members;
+  if (!conflict)
+    report["expected_parameter_layout"] = DescribeLayout(first.base, 0, first.Index(), &pair.members, true, false);
+  report["actual_arguments"] = Json::array();
+  report["address_steps"] = Json::array();
+  for (const auto& arg : arguments)
+    report["actual_arguments"].push_back({{"offset", arg.offset}, {"slot", arg.argument}, {"base", arg.base},
+        {"displacement", arg.displacement}, {"index_slot", arg.index.input}, {"index_width", arg.index.width},
+        {"sign_extend", arg.index.sign}, {"coefficient", arg.index.coefficient},
+        {"read", arg.read}, {"write", arg.write}, {"callee_indexed", arg.indexed}});
+  for (const auto& step : steps)
+    report["address_steps"].push_back({{"argument_index", step.argument_index}, {"target", step.target}});
+
+  Score operands, hops, callees;
+  for (std::size_t i = 0; i < pair.calls.size(); ++i) {
+    const auto& wanted = pair.calls[i];
+    const auto& target = targets[i];
+    const bool downstream = target && MatchesReadLayout(wanted, target->callee);
+    callees.Observe(downstream);
+    // Match by byte site and physical argument, independent of publication
+    // order. Two different projections at one site are not two calls.
+    std::optional<std::size_t> position;
+    if (target && !target->tail) {
+      for (std::size_t j = 0; j < arguments.size(); ++j) {
+        if (arguments[j].offset != target->offset || arguments[j].argument != wanted.slot) continue;
+        if (position) {
+          position.reset();
+          break;
+        }
+        position = j;
+      }
+    }
+    const bool argument = position && arguments[*position] == abcd::artifact::AddressArgument{
+        target->offset, wanted.slot, wanted.base, wanted.displacement, wanted.Index(), true, false, false};
+    operands.Observe(argument);
+    const bool hop = layout && argument && downstream &&
+        std::ranges::count(steps, abcd::artifact::AddressStep{*position, target->index}) == 1;
+    if (!conflict) hops.Observe(hop);
+    report["expected_calls"].push_back({{"symbol", wanted.target}, {"slot", wanted.slot},
+        {"base", wanted.base}, {"displacement", wanted.displacement}, {"stride", wanted.stride},
+        {"index_slot", wanted.Index().input}, {"index_width", wanted.Index().width},
+        {"argument_match", argument}, {"callee_layout_match", downstream}, {"step_match", hop}});
+  }
+  const bool complete = no_local && operands.matched == pair.calls.size() && arguments.size() == operands.total &&
+                        callees.matched == callees.total && steps.size() == hops.total && hops.matched == hops.total;
+  auto& metrics = report["metrics"];
+  metrics["address_arguments"] = operands.Report();
+  metrics["published_address_arguments"] = Score{operands.matched, arguments.size()}.Report();
+  metrics["callee_layouts"] = callees.Report();
+  metrics["parameter_layouts"] = Score{layout, !conflict}.Report();
+  metrics["address_steps"] = hops.Report();
+  metrics["published_address_steps"] = Score{hops.matched, steps.size()}.Report();
+  metrics["no_local_accesses"] = Score{no_local, 1}.Report();
+  metrics["multiple_call_layouts"] = Score{complete && layout, !conflict}.Report();
+  metrics["multiple_call_conflicts"] = Score{complete && conflict && layouts.empty(), conflict}.Report();
+}
+
+void CheckReadPairScoring() {
+  const AddressMembers word{{0, 32, true, false}}, wide{{0, 64, true, false}};
+  ReadPair pair{{ReadArgument{0, 0, 4, 16, word, 0, 0, "word"},
+                 ReadArgument{0, 0, 8, 16, wide, 0, 0, "wide"}},
+                {{4, 32, true, false}, {8, 64, true, false}}};
+  Source caller{}, left{}, right{};
+  left.parameter_layouts.push_back({0, 0, {}, std::make_shared<const AddressMembers>(word), false});
+  right.parameter_layouts.push_back({0, 0, {}, std::make_shared<const AddressMembers>(wide), false});
+  const ReadTargets targets{CallTarget{7, false, 24, false, &left}, CallTarget{3, false, 8, false, &right}};
+  const auto index = pair.calls.front().Index();
+  caller.parameter_layouts.push_back({0, 0, index, std::make_shared<const AddressMembers>(pair.members), true});
+  caller.address_arguments = {{8, 0, 0, 8, index, true, false, false}, {24, 0, 0, 4, index, true, false, false}};
+  caller.address_steps = {{0, 3}, {1, 7}};
+  auto check = [&](unsigned arguments, bool complete) {
+    Json report;
+    AssessReadPair(report, pair, caller, targets);
+    const auto& metrics = report.at("metrics");
+    const auto* key = pair.Conflict() ? "multiple_call_conflicts" : "multiple_call_layouts";
+    cli_fixture::Require(metrics.at("address_arguments") == Score{arguments, 2}.Report() &&
+                         metrics.at(key) == Score{complete, 1}.Report(), report.dump());
+  };
+  check(2, true);
+  caller.address_steps.front().target = 7;
+  check(2, false);
+  caller.address_steps.front().target = 3;
+  caller.address_arguments.front().offset = 24;
+  check(0, false);
+  caller.address_arguments.front().offset = 8;
+  caller.parameter_layouts.front().combined = true;
+  check(2, false);
+  caller.parameter_layouts.front().combined = false;
+  caller.addresses.reads = 1;
+  check(2, false);
+  caller.addresses = {};
+  pair.calls.back().index_slot = 2;
+  pair.members.clear();
+  caller.address_arguments.front().index.input = 2;
+  check(2, false);  // A conflicting projection must retract both hops.
+  caller.parameter_layouts.clear();
+  check(2, false);
+  caller.address_steps.clear();
+  check(2, true);
+  caller.address_arguments.front().index.sign = true;
+  check(1, false);
+  caller.address_arguments.clear();
+  check(0, false);
+}
+
 void AssessAddressSteps(Json& report, const Example& example, const Source& source,
                         std::optional<CallTarget> target, std::optional<JoinedSlot> joined_slot) {
   const auto& steps = source.address_steps;
   const auto* wanted = example.read_argument ? &*example.read_argument : nullptr;
   const auto* callee = target ? target->callee : nullptr;
   auto& metrics = report["metrics"];
-  bool downstream = false;
+  const bool downstream = wanted && MatchesReadLayout(*wanted, callee);
   string helper;
   if (wanted && callee) {
-    const auto& layouts = callee->parameter_layouts;
-    const auto index = wanted->callee_stride ? AddressIndex{1, 32, false, wanted->callee_stride}
-                                             : AddressIndex{};
-    downstream = layouts.size() == 1 && !layouts.front().combined && layouts.front().base == wanted->slot &&
-                 layouts.front().displacement == wanted->callee_displacement &&
-                 layouts.front().index == index && layouts.front().members &&
-                 *layouts.front().members == wanted->members &&
-                 layouts.front().through_call == bool(wanted->callee_displacement || wanted->callee_stride);
     if (callee->load_result) helper = "read_" + std::to_string(target->index);
     else if (callee->stateful.result_bits) helper = "effect_" + std::to_string(target->index);
   }
@@ -728,7 +846,7 @@ void AssessJoin(Json& report, const Example& example, const Source& source) {
   }
 }
 
-Json Lexical(string_view text, bool helper) {
+Json Lexical(string_view text, bool helper, std::vector<string_view>* read_calls = nullptr) {
   LexicalCounts body, wrapper;
   auto numbered = [](string_view name, string_view prefix) {
     return name.starts_with(prefix) && name.size() > prefix.size() &&
@@ -779,6 +897,9 @@ Json Lexical(string_view text, bool helper) {
       if (token == "s" && previous == "(") {
         counts.adapters += numbered(older, "function_");
         counts.effects += numbered(older, "effect_");
+        if (!adapter && read_calls && (numbered(older, "read_") || numbered(older, "effect_") ||
+                                       numbered(older, "function_")))
+          read_calls->push_back(older);
       }
       const bool type = older == "u32" || older == "u64" || older == "auto" || older == "bool" ||
                         older == "int32_t" || older == "int64_t" || older == "uint32_t" ||
@@ -1223,6 +1344,17 @@ void CheckSignatureScoring() {
 }
 
 void CheckRegisterCounts() {
+  std::vector<string_view> calls;
+  Lexical(R"cpp(
+    u64 effect_0(RegisterState& s, u64 address0) {
+      u64 read_3(RegisterState&, u64);
+      const u64 first = read_3(s, address0);
+      return first + effect_7(s, address0 + 8ull);
+    }
+    void function_0(RegisterState& s) { s.x0 = effect_0(s, s.x0); }
+  )cpp", true, &calls);
+  cli_fixture::Require(calls == std::vector<string_view>{"read_3", "effect_7"},
+                       "missing read call or declaration counted as a call");
   const auto counts = Lexical(R"cpp(
     u64 effect_0(RegisterState& s, u64 input0, u64& inout1) {
       u64 compute_1(u64, u64&);
@@ -1357,23 +1489,36 @@ void CheckForwardedScoring() {
 Json Assess(const Example& example, const abcd::artifact::Source& recovered,
             std::optional<CallTarget> target, std::span<const IntegerUse> machine_uses,
             std::span<const IntegerUse> forwarded_machine_uses, std::optional<JoinedSlot> joined_slot,
-            SignatureBasis basis) {
+            SignatureBasis basis, const ReadTargets& targets) {
   Json report;
   const auto signature = Interface(recovered);
   AssessSignature(report, example, recovered, signature, basis);
   AssessIntegerUses(report, example, recovered, machine_uses, forwarded_machine_uses);
   AssessHighProductResult(report, example, recovered);
-  AssessAccesses(report, example, recovered, example.Combined() || example.Joined()
+  AssessAccesses(report, example, recovered, example.Combined() || example.Joined() || example.read_pair
       ? recovered.addresses : signature.addresses);
   AssessLayouts(report, example, recovered);
-  AssessAddressSteps(report, example, recovered, target, joined_slot);
+  if (example.read_pair) AssessReadPair(report, *example.read_pair, recovered, targets);
+  else AssessAddressSteps(report, example, recovered, target, joined_slot);
   if (example.Joined()) AssessJoin(report, example, recovered);
   AssessStatefulCalls(report, example, recovered, target);
   report["source_locals"] = example.source_locals;
   report["nested_expected"] = example.nested;
   report["nested_type"] = nullptr;
   report["source_local_identity"] = nullptr;
-  report["lexical"] = Lexical(recovered.text, signature.kind != "state");
+  std::vector<string_view> calls;
+  report["lexical"] = Lexical(recovered.text, signature.kind != "state", example.read_pair ? &calls : nullptr);
+  if (example.read_pair) {
+    Score rendered;
+    for (const auto& linked : targets) {
+      const auto suffix = linked ? std::to_string(linked->index) : string{};
+      rendered.Observe(linked && std::ranges::count_if(calls, [&](string_view call) {
+        return call.substr(call.find('_') + 1) == suffix;
+      }) == 1);
+    }
+    report["rendered_read_calls"] = calls;
+    report["metrics"]["rendered_read_calls"] = rendered.Report();
+  }
   return report;
 }
 
@@ -1382,6 +1527,7 @@ void CheckScoring() {
   CheckSignatureScoring();
   CheckRegisterCounts();
   CheckLayoutScoring();
+  CheckReadPairScoring();
   CheckAddressStepScoring();
   CheckCombinedScoring();
   CheckJoinScoring();

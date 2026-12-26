@@ -287,6 +287,25 @@ constexpr Example examples[] = {
   ldr x30,[sp],#16
   ret
 )", true},
+    // Both readers use the same entry expression. Only the second must
+    // consume the values actually returned by the two post-call loads.
+    {"reload_pair", R"(
+  str x30,[sp,#-32]!
+  str x0,[sp,#8]
+  str w1,[sp,#16]
+  add x0,x0,w1,uxtw #4
+  bl word_leaf
+  ldr w1,[sp,#16]
+  ldr x0,[sp,#8]
+  add x0,x0,w1,uxtw #4
+  bl upper_leaf
+  ldr x30,[sp],#32
+  ret
+)", true},
+    {"upper_leaf", R"(
+  ldr x0,[x0,#8]
+  ret
+)", true},
     {"word_leaf", R"(
   ldr w0,[x0]
   ret
@@ -599,6 +618,20 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
             symbol + ": lost stateful return or inputs\n" + source.text);
     return;
   }
+  if (symbol == "reload_pair") {
+    const artifact::AddressIndex index{1, 32, false, 16};
+    const std::vector<artifact::AddressArgument> arguments{
+        {16, 0, 0, 0, index, true, false, false}, {32, 0, 0, 0, index, true, false, false}};
+    Require(source.address_arguments == arguments && source.address_steps.size() == 2,
+            symbol + ": lost base or word index across the first reader\n" + source.text);
+    const artifact::AddressMembers fields{{0, 32, true, false}, {8, 64, true, false}};
+    Require(source.parameter_layouts.size() == 1, symbol + ": missing shared layout");
+    const auto& layout = source.parameter_layouts.front();
+    Require(layout.base == 0 && layout.displacement == 0 && layout.index == index &&
+                layout.through_call && !layout.combined && layout.members && *layout.members == fields,
+            symbol + ": inconsistent reader fields");
+    return;
+  }
   if (symbol == "word_leaf" || symbol == "indexed_leaf") {
     const bool indexed = symbol == "indexed_leaf";
     const auto& memory = source.memory_parameters;
@@ -706,7 +739,7 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
         auto& source = std::get<artifact::Source>(result);
         CheckInterface(symbol, source, backend.Functions());
         CheckEffect(symbol, source, backend);
-        if (EffectFor(symbol) || ReaderFor(symbol) || DynamicTail(symbol) ||
+        if (EffectFor(symbol) || ReaderFor(symbol) || DynamicTail(symbol) || symbol == "reload_pair" ||
             symbol == volatile_read.symbol || symbol == "address_target") {
           const auto cached = std::get<artifact::Source>(backend.Recover(index));
           CheckInterface(symbol, cached, backend.Functions());
@@ -832,6 +865,103 @@ bool check(u64 guard) {
 )cpp";
 }
 
+// Change the load results independently, never the saved bytes. Even a
+// correct static origin cannot justify recomputing the second argument.
+void EmitPairProbe(std::ostream& out, const std::vector<quality::Translation>& functions,
+                   const std::map<string, Code>& sample) {
+  out << R"cpp(
+#include "abcd/native/address_array.h"
+namespace pair_probe {
+struct RegisterState : ::RegisterState {
+  u64 base = 0, index = 0;
+  u64 second() const { return base + 16 * index + 8; }
+
+  void observe(u64 address, unsigned bits, bool store, bool stack, bool tag) const {
+    const u64 addresses[]{96, 104, 112, 24, 112, 104, second(), 96};
+    const unsigned widths[]{64, 64, 32, 32, 32, 64, 64, 64};
+    if (accesses >= std::size(addresses) || address != addresses[accesses] ||
+        bits != widths[accesses] || store != (accesses < 3) ||
+        stack != (address >= 96) || tag != (address <= 96)) std::abort();
+  }
+  template<unsigned bits>
+  u64 load_le(u64 address, bool stack, bool tag) {
+    observe(address, bits, false, stack, tag);
+    const auto value = read<bits, false>(address, stack, tag);
+    if (address == 104) return base;
+    if (address == 112) return index;
+    return value;
+  }
+  template<unsigned bits>
+  void store_le(u64 address, u64 value, bool stack, bool tag) {
+    observe(address, bits, true, stack, tag);
+    write<bits, false>(address, value, stack, tag);
+  }
+};
+)cpp";
+  for (const auto& fn : functions) {
+    if (fn.symbol == "reload_pair" || fn.symbol == "word_leaf" || fn.symbol == "upper_leaf") {
+      out << fn.text << '\n';
+      if (fn.symbol == "reload_pair") out << "auto run = function_" << fn.index << ";\n";
+    }
+  }
+  out << "constexpr u64 pc = " << sample.at("reload_pair").first << "ull;\n";
+  out << R"cpp(
+bool check(u64 base, u64 index) {
+  RegisterState initial;
+  initial.base = base;
+  initial.index = index;
+  initial.x0 = 8;
+  initial.x1 = 0x100000001ull;
+  initial.x30 = 0x12345678abcdef00ull;
+  constexpr u64 first = 0x80000003ull;
+  const u64 last = 0xfeed000000000000ull + initial.second();
+  initial.write<32, false>(24, first, false, true);
+  initial.write<64, false>(initial.second(), last, false, true);
+  initial.accesses = 0;
+  auto expected = initial;
+  auto matches = [&](const RegisterState& s) {
+    return s.memory == expected.memory && s.sp == expected.sp && s.x30 == expected.x30 &&
+           s.x0 == expected.x0 && s.x1 == expected.x1;
+  };
+  auto fault = [&](int site) {
+    auto s = initial;
+    s.fault = site;
+    try {
+      run(s);
+      return false;
+    } catch (int error) {
+      return error == 1 && s.accesses == unsigned(site + 1) && matches(s);
+    }
+  };
+  if (!fault(0)) return false;
+  expected.sp = 96;
+  expected.write<64, false>(96, initial.x30, true, true);
+  if (!fault(1)) return false;
+  expected.write<64, false>(104, initial.x0, true, false);
+  if (!fault(2)) return false;
+  expected.write<32, false>(112, initial.x1, true, false);
+  expected.x0 = 24;
+  expected.x30 = pc + 20;
+  if (!fault(3)) return false;
+  expected.x0 = first;
+  if (!fault(4)) return false;
+  expected.x1 = index;
+  if (!fault(5)) return false;
+  expected.x0 = base + 16 * index;
+  expected.x30 = pc + 36;
+  if (!fault(6)) return false;
+  expected.x0 = last;
+  if (!fault(7)) return false;
+  expected.x30 = initial.x30;
+  expected.sp = initial.sp;
+  auto s = initial;
+  run(s);
+  return s.accesses == 8 && matches(s);
+}
+}  // namespace pair_probe
+)cpp";
+}
+
 // A failure on the second access must distinguish a result already
 // published before a store from a result computed only after the store.
 void CheckFaults(const std::vector<quality::Translation>& functions,
@@ -842,6 +972,7 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
   out.open("faults.cc");
   out << quality::HostRuntime(state) << '\n';
   EmitReloadProbe(out, functions, sample);
+  EmitPairProbe(out, functions, sample);
   for (const auto& fn : functions) {
     if (fn.symbol == "reloaded_address") continue;
     const bool caller = ReaderFor(fn.symbol) || AddressCaller(fn.symbol) ||
@@ -1117,6 +1248,9 @@ int main() {
   if (!check_load(load_loop, 0, 27, 27)) return 19;
   if (!check_reader(discard_word, discard_word_pc + 8, 16, 5, 41)) return 20;
   if (!reload_probe::check(0) || !reload_probe::check(0x100000000ull)) return 21;
+  for (u64 base : {8ull, 32ull})
+    for (u64 index : {0ull, 1ull})
+      if (!pair_probe::check(base, index)) return 24;
   for (u64 selector : {0ull, 1ull}) {
     if (!check_memory_tail(dynamic_read_tail, true, selector)) return 22;
     if (!check_memory_tail(dynamic_write_tail, false, selector)) return 23;
@@ -1147,13 +1281,16 @@ std::vector<quality::Trial> Inputs() {
         trial.pointer = item.pointer;
         trial.arguments = {item.pointer ? 0ull : 0x12345678fffffff0ull, value, guard};
         // Each indexed load must fit wholly inside the 64-byte buffer.
+        if (trial.symbol == "reload_pair")
+          trial.arguments[1] = guard | ((row / 2) % 4);  // Four 16-byte elements, upper word ignored.
         if (trial.symbol == "call_index" || trial.symbol == "indexed_leaf")
           trial.arguments[1] = row % 8;
         if (trial.symbol == "fixed_index" || trial.symbol == "prepared_index")
           trial.arguments[1] = 0;  // The caller must replace this before the load.
         if (trial.symbol == "prepared_index")
           trial.arguments[2] = guard | (row % 7);  // W2 + 1 selects slots 1 through 7.
-        const bool reader = ReaderFor(trial.symbol) || trial.symbol == "word_leaf" ||
+        const bool reader = trial.symbol == "reload_pair" || trial.symbol == "upper_leaf" ||
+                            ReaderFor(trial.symbol) || trial.symbol == "word_leaf" ||
                             trial.symbol == "indexed_leaf" || AddressCaller(trial.symbol) ||
                             trial.symbol == "address_target";
         for (std::size_t i = 0; i < trial.memory.size(); ++i)

@@ -3,14 +3,27 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
+#include <vector>
 
 #include "abcd/artifact/frontend.h"
 #include "abcd/ir/memory_range.h"
 
 namespace abcd::native::detail {
+inline std::optional<ir::MemoryRange> MemberRange(const artifact::AddressMember& member,
+                                                  std::int64_t anchor, artifact::AddressIndex index) {
+  if ((!member.read && !member.write) || member.bits % 8) return {};
+  const auto offset = ir::MemoryRange::Shift(anchor, member.displacement);
+  if (!offset || *offset < 0) return {};
+  const auto range = ir::MemoryRange::Project(*offset, {1, member.bits / 8});
+  if (!range || (index.width && std::uint64_t(range->end) > index.Stride())) return {};
+  return range;
+}
+
 // Both layouts refer to the caller's entry values. Only the forwarded
 // members still need translation from their subobject's anchor.
 inline std::shared_ptr<const artifact::AddressMembers> MergeAddressMembers(
@@ -48,10 +61,8 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeAddressMembers(
     }
     // The running end rejects negative offsets, overlaps and out-of-order
     // members in either input. Adjacent and unaligned intervals are valid.
-    if (member.displacement < end || member.bits % 8) return {};
-    const auto range = MemoryRange::Project(member.displacement, {1, member.bits / 8});
-    if (!range || (local.index.width && std::uint64_t(range->end) > local.index.Stride()))
-      return {};
+    const auto range = MemberRange(member, 0, local.index);
+    if (!range || range->begin < end) return {};
     end = range->end;
 
     // Borrow the matching prefix until neither immutable list can represent
@@ -76,5 +87,67 @@ inline std::shared_ptr<const artifact::AddressMembers> MergeAddressMembers(
   }
   if (merged) return merged;
   return same_local ? local.members : forwarded.members;
+}
+
+// The caller proves which anchors can coexist. Check intervals in entry
+// coordinates even when the resulting layout keeps a common child anchor.
+// Merge sorted runs once instead of copying a growing union at every call.
+inline std::shared_ptr<const artifact::AddressMembers> MergeCallMembers(
+    std::span<const artifact::ParameterLayout> calls, std::int64_t anchor) {
+  using artifact::AddressMember;
+  using artifact::AddressMembers;
+  if (calls.empty()) return {};
+  if (calls.size() == 2 && !anchor) {
+    if (!calls[0].displacement) return MergeAddressMembers(calls[0], calls[1]);
+    if (!calls[1].displacement) return MergeAddressMembers(calls[1], calls[0]);
+  }
+  struct Cursor {
+    std::span<const AddressMember> remaining;
+    std::int64_t displacement;
+    ir::MemoryRange range;
+  };
+  const auto index = calls.front().index;
+  std::vector<Cursor> heap;
+  heap.reserve(calls.size());
+  std::size_t largest = 0;
+  for (const auto& call : calls) {
+    if (call.base != calls.front().base || call.index != index ||
+        (anchor && anchor != call.displacement) || !call.members || call.members->empty()) return {};
+    const auto range = MemberRange(call.members->front(), call.displacement, index);
+    if (!range) return {};
+    heap.push_back({*call.members, call.displacement, *range});
+    largest = std::max(largest, call.members->size());
+  }
+  const auto later = [](const Cursor& a, const Cursor& b) { return a.range.begin > b.range.begin; };
+  std::ranges::make_heap(heap, later);
+  auto members = std::make_shared<AddressMembers>();
+  members->reserve(largest);
+  ir::MemoryRange prior{};
+  while (!heap.empty()) {
+    std::ranges::pop_heap(heap, later);
+    auto& next = heap.back();
+    auto member = next.remaining.front();
+    if (next.range.begin < prior.end) {
+      if (next.range.begin != prior.begin || next.range.end != prior.end) return {};
+      members->back().read |= member.read;
+      members->back().write |= member.write;
+    } else {
+      if (!anchor) member.displacement = next.range.begin;
+      members->push_back(member);
+      prior = next.range;
+    }
+    next.remaining = next.remaining.subspan(1);
+    if (next.remaining.empty()) {
+      heap.pop_back();
+    } else {
+      const auto range = MemberRange(next.remaining.front(), next.displacement, index);
+      if (!range || range->begin < next.range.end) return {};
+      next.range = *range;
+      std::ranges::push_heap(heap, later);
+    }
+  }
+  for (const auto& call : calls)
+    if (call.displacement == anchor && *call.members == *members) return call.members;
+  return members;
 }
 }  // namespace abcd::native::detail

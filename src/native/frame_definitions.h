@@ -35,6 +35,21 @@ class FrameDefinitions {
     blocked_ = true;
   }
 
+  // A closed private callee may use any byte below its entry SP. Block
+  // inherited definitions there even if this block had no prior stores.
+  // A straddling write still hides older definitions above the boundary.
+  void PrivateCall() {
+    blocked_below_stack_ = true;
+    while (!writes_.empty() && writes_.begin()->first < 0) {
+      auto first = writes_.begin();
+      if (first->second.end > 0) {
+        first->second = {first->second.end, 0};
+        break;
+      }
+      writes_.erase(first);
+    }
+  }
+
   void Store(ir::MemoryRange range, std::uint32_t definition, std::uint32_t site = UINT32_MAX) {
     if (range.begin >= range.end) {
       Barrier();
@@ -82,12 +97,13 @@ class FrameDefinitions {
       }
       if (write.end > range.begin) return 0;
     }
-    if (blocked_) return 0;
+    if (blocked_ || (blocked_below_stack_ && range.begin < 0)) return 0;
     return std::nullopt;
   }
 
  private:
   std::pmr::map<Offset, Write> writes_;
   bool blocked_ = false;
+  bool blocked_below_stack_ = false;
 };
 }  // namespace abcd::native::detail

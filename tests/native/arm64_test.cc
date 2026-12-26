@@ -3267,8 +3267,8 @@ void TestSpilledAddressInputs() {
   access(2, Op::kLoad, 64, 8, 8);
   points[3].operation.emplace(Op::kLoad, 32, 0, 8).memory.bits = 32;
   points[4].operation.emplace(Op::kReturn, 64);
-  auto origin = [&]() -> int {
-    auto facts = native::ProveRegisterReads(flow, arm64::kRegisters);
+  auto origin = [&](native::FrameCallProofs calls = {}) -> int {
+    auto facts = native::ProveRegisterReads(flow, arm64::kRegisters, {}, 0, calls);
     for (const auto& use : facts.address_uses)
       if (use.site == 3) return use.input;
     return -1;
@@ -3299,6 +3299,29 @@ void TestSpilledAddressInputs() {
       points[1].operation.emplace(op, 64);
       CHECK(origin() == -1);
     }
+    // A callable shape alone is not a memory proof. A proof for a different
+    // site or a guarded transfer cannot authorize the same slot either.
+    auto& call = points[1].operation.emplace(Op::kCall, 64);
+    native::StateCall readers[] = {{1, {1}, 0}};
+    const native::FrameCallProofs frames{{}, readers};
+    CHECK(origin(frames) == -1);
+    readers[0].preserves_caller_frame = true;
+    CHECK(origin(frames) == 2);
+    readers[0].site = 0;
+    CHECK(origin(frames) == -1);
+    readers[0].site = 1;
+    call.register_target = true;
+    CHECK(origin(frames) == -1);
+    call.register_target = false;
+    call.relocated_call = true;
+    CHECK(origin(frames) == -1);
+    call.relocated_call = false;
+    for (int offset : {-8, -4, 0, 8}) {
+      points[0].operation->displacement = points[2].operation->displacement = offset;
+      CHECK(origin(frames) == (offset < 0 ? -1 : 2));
+    }
+    // A fresh solve with no callee proof restores the full barrier.
+    CHECK(origin() == -1);
   }
   points[1].operation.emplace(Op::kReturn, 64);
   CHECK(origin() == -1);

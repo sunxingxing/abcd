@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <fstream>
 #include <future>
+#include <initializer_list>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -37,12 +38,39 @@ struct Example {
   std::optional<artifact::AddressArgument> argument{};
   bool check_reload = false;
   std::optional<std::size_t> inconsistent_stack_at{};
+  bool calls_only = false;
+  std::vector<artifact::AddressArgument> expected_arguments{};
 };
+
+struct CallSite {
+  std::size_t offset;
+  std::int64_t displacement;
+  const char* target;
+};
+
+// Even rejected layouts must retain every independently proven argument.
+Example Calls(const string& name, const string& body, std::initializer_list<CallSite> sites,
+              const Members& members, std::int64_t anchor = 0,
+              std::vector<artifact::AddressField> local = {}) {
+  Example test{name, body, members, local, {}, sites.size(), 0, anchor};
+  test.calls_only = local.empty();
+  for (const auto& site : sites) {
+    test.expected_arguments.push_back({site.offset, 3, 0, site.displacement, {}, true, false, false});
+    if (!members.empty()) test.targets.emplace_back(site.target);
+  }
+  return test;
+}
 
 std::vector<Example> Examples() {
   const Members pair{{0, 32, true, false}, {8, 64, true, false}};
   const artifact::AddressField word{0, 32, 0, 1, 0};
   const artifact::AddressIndex term{1, 32, false, 16};
+  const Members words{{0, 32, true, false}, {8, 32, true, false}};
+  // X19 keeps the entry base across ordinary calls without relying on X0
+  // or X3 surviving. The prologue occupies the first eight bytes.
+  auto sequential = [](const string& calls) {
+    return "stp x19,x30,[sp,#-16]!\nmov x19,x0\n" + calls + "\nldp x19,x30,[sp],#16\nret";
+  };
   // The local load is independent of the spill proof. Losing the pointer
   // must retract the call edge, not the caller's own word at offset zero.
   auto frame = [&](string name, const string& transfers, unsigned call_word) {
@@ -83,6 +111,14 @@ std::vector<Example> Examples() {
       "eor x10,x4,x5\nstr w1,[x10]\n1: ldr x3,[sp,#8]\n"
       "add x3,x3,#8\nadd sp,sp,#16\nb wide", {{0, 32, true, false}}, {}, {}, 0};
   unknown_store.check_reload = true;
+  // Save LR after the unknown write. A later private call cannot revive
+  // the pointer invalidated on the fallthrough edge.
+  Example unknown_before_call{"unknown_before_call",
+      "sub sp,sp,#16\nldr w8,[x0]\nstr x0,[sp,#8]\ncbz x2,1f\n"
+      "eor x10,x4,x5\nstr w1,[x10]\n1: str x30,[sp]\nbl increment\n"
+      "ldr x3,[sp,#8]\nadd x3,x3,#8\nbl wide\nldr x30,[sp]\nadd sp,sp,#16\nret",
+      {{0, 32, true, false}}, {}, {}, 0};
+  unknown_before_call.check_reload = true;
   Example unbalanced{"unbalanced",
       "sub sp,sp,#16\nstr x0,[sp,#8]\ncbz x2,1f\nsub sp,sp,#16\n"
       "1: ldr x3,[sp,#8]\nadd sp,sp,#16\nb wide", {}, {}, {}, 0};
@@ -111,7 +147,41 @@ std::vector<Example> Examples() {
       {"overlap", "ldr x8,[x0]\nadd x3,x0,#4\nb wide", {}, {}, {}},
       {"incomplete", "ldr x8,[x0]\nldr w9,[x0,#4]\nadd x3,x0,#16\nb wide", {}, {}, {}},
 
-      // Agree on every downstream shape before adding even one local field.
+      // At a common anchor the two arms are possible uses, not two local reads.
+      Calls("branch_siblings", "cbz x4,1f\nadd x3,x0,#8\nb narrow\n"
+            "1: add x3,x0,#8\nb offset_read", {{8, 8, "narrow"}, {16, 8, "offset_read"}},
+            words, 8),
+      Calls("branch_local", "ldr w8,[x0]\nldr w9,[x0]\ncbz x4,1f\nadd x3,x0,#8\nb narrow\n"
+            "1: add x3,x0,#8\nb offset_read", {{16, 8, "narrow"}, {24, 8, "offset_read"}},
+            {{0, 32, true, false}, {8, 32, true, false}, {16, 32, true, false}},
+            0, {{0, 32, 0, 2, 0}}),
+      Calls("branch_separate", "cbz x4,1f\nadd x3,x0,#8\nb narrow\n"
+            "1: add x3,x0,#16\nb narrow", {{8, 8, "narrow"}, {16, 16, "narrow"}}, {}),
+      Calls("same_anchor_calls", sequential("add x3,x19,#8\nbl narrow\n"
+            "add x3,x19,#8\nbl offset_read\nadd x3,x19,#8\nbl narrow"),
+            {{12, 8, "narrow"}, {20, 8, "offset_read"}, {28, 8, "narrow"}}, words, 8),
+      Calls("split_anchors", sequential("mov x3,x19\nbl narrow\nadd x3,x19,#8\nbl wide"),
+            {{12, 0, "narrow"}, {20, 8, "wide"}}, pair),
+      Calls("reverse_anchors", sequential("add x3,x19,#8\nbl wide\nmov x3,x19\nbl narrow"),
+            {{12, 8, "wide"}, {20, 0, "narrow"}}, pair),
+      Calls("local_and_calls", sequential("ldr w8,[x0]\nadd x3,x19,#8\nbl wide\n"
+            "add x3,x19,#16\nbl narrow"), {{16, 8, "wide"}, {24, 16, "narrow"}},
+            {{0, 32, true, false}, {8, 64, true, false}, {16, 32, true, false}}, 0, {word}),
+      // Both calls agree with each other. Only the second conflicts with
+      // the local word at zero, so validation must include the whole union.
+      {"local_call_conflict", sequential("ldr w8,[x0]\nadd x3,x19,#8\nbl narrow\n"
+                             "mov x3,x19\nbl wide"), {}, {}, {}, 2},
+      Calls("third_overlap", sequential("mov x3,x19\nbl narrow\nadd x3,x19,#8\nbl wide\n"
+            "add x3,x19,#12\nbl narrow"),
+            {{12, 0, "narrow"}, {20, 8, "wide"}, {28, 12, "narrow"}}, {}),
+      // A later divergent site invalidates the same-block proof even when
+      // its anchor and members duplicate one of the first two calls.
+      Calls("third_block", sequential("mov x3,x19\nbl narrow\nadd x3,x19,#8\nbl wide\n"
+            "cbz x0,1f\nmov x3,x19\nbl narrow\n1: nop"),
+            {{12, 0, "narrow"}, {20, 8, "wide"}, {32, 0, "narrow"}}, {}),
+      Calls("negative_relay", "sub x3,x0,#4\nb narrow", {{4, -4, "narrow"}},
+            {{0, 32, true, false}}, -4),
+
       {"agree", "ldr w8,[x0]\ncbz x4,1f\nadd x3,x0,#8\nb wide\n1: add x3,x0,#8\nb other",
        pair, {word}, {"wide", "other"}, 2},
       {"different_anchor", "ldr w8,[x0]\ncbz x4,1f\nadd x3,x0,#8\nb wide\n"
@@ -138,7 +208,12 @@ std::vector<Example> Examples() {
       // The same numerical address is not sufficient across an SP change.
       frame("alias_epoch", "str x0,[sp,#32]\nadd x10,sp,#24\nsub sp,sp,#16\n"
                            "ldr x3,[x10,#8]\nadd sp,sp,#16", 0),
-      frame("alias_call", "str x0,[sp,#32]\nbl increment\nadd x10,sp,#24\nldr x3,[x10,#8]", 0),
+      // A closed private callee may replace X0 but not the caller's spill.
+      frame("alias_call", "str x0,[sp,#32]\nbl increment\nadd x10,sp,#24\nldr x3,[x10,#8]", 7),
+      Calls("spill_between_readers",
+            "str x30,[sp,#-32]!\nstr x0,[sp,#16]\nmov x3,x0\nbl narrow\n"
+            "ldr x3,[sp,#16]\nadd x3,x3,#8\nbl wide\nldr x30,[sp],#32\nret",
+            {{12, 0, "narrow"}, {24, 8, "wide"}}, pair),
 
       // Different stores may carry the same entry value. A predecessor
       // without a store must contribute its incoming slot, even if unknown.
@@ -153,12 +228,21 @@ std::vector<Example> Examples() {
                             "1: ldr x3,[sp,#32]", 0),
       frame("slot_repaired", "str x0,[sp,#32]\ncbz x2,1f\nstr w1,[sp,#36]\n"
                              "str x0,[sp,#32]\n1: ldr x3,[sp,#32]", 8),
-      frame("slot_call", "str x0,[sp,#32]\ncbz x2,1f\nbl increment\n1: ldr x3,[sp,#32]", 0),
+      frame("slot_call", "str x0,[sp,#32]\ncbz x2,1f\nbl increment\n1: ldr x3,[sp,#32]", 7),
+      frame("slot_private_frame", "str x0,[sp,#32]\ncbz x2,1f\nbl framed_increment\n"
+                                  "1: ldr x3,[sp,#32]", 7),
+      // Unlike a private callee, this writer actually overwrites half the
+      // pointer in its caller's frame on one path through the join.
+      frame("slot_call_writer", "str x0,[sp,#32]\ncbz x2,1f\nadd x3,sp,#36\nbl writer\n"
+                                "1: ldr x3,[sp,#32]", 0),
+      frame("slot_call_partial", "str x0,[sp,#32]\ncbz x2,1f\nstr w1,[sp,#32]\nbl increment\n"
+                                 "1: ldr x3,[sp,#32]", 0),
       // Retire only the inner allocation, keeping the saved FP and LR alive.
       frame("slot_epoch", "sub sp,sp,#16\nstr x0,[sp,#8]\ncbz x2,1f\nadd sp,sp,#16\n"
                           "sub sp,sp,#16\n1: ldr x3,[sp,#8]\nadd sp,sp,#16", 0),
       unbalanced,
       unknown_store,
+      unknown_before_call,
 
       // X29 is defined before the split and used both inside an arm and
       // at the join. X10 can instead have two equivalent reaching definitions.
@@ -201,6 +285,8 @@ std::vector<Example> Examples() {
       frame("slot_loop_partial", "str x0,[sp,#32]\n1: ldr x3,[sp,#32]\n"
                                  "str w1,[sp,#32]\nsub x2,x2,#1\ncbnz x2,1b", 0),
       {"increment", "add x0,x0,#1\nret", {}, {}, {}, 0},
+      {"framed_increment", "str x30,[sp,#-16]!\nadd x0,x0,#1\nldr x30,[sp],#16\nret",
+       {}, {}, {}, 0},
 
       // Post-indexing defines the call operand only on successful completion.
       {"post_index", "ldr w8,[x3],#8\nb wide", pair, {{3, 32, 0, 1, 0}}, {"wide"}, 1, 3, 0, {},
@@ -295,13 +381,24 @@ void CheckMemberJoin(const Example& test, const artifact::Source& source, const 
 
 void Check(const Example& test, const artifact::Source& source, const Slots& slots, bool big) {
   const auto& name = test.symbol;
-  const bool forwarded = name == "outer" || name == "relay";
+  const bool forwarded = name == "outer" || name == "relay" || test.calls_only;
   const bool combined = !test.targets.empty() && !forwarded;
   Require(source.address_arguments.size() == test.arguments, name + ": missing argument proof");
+  if (!test.expected_arguments.empty())
+    Require(source.address_arguments == test.expected_arguments, name + ": changed call coordinates");
+  if (test.calls_only)
+    Require(!source.addresses.Registers(), name + ": remote access attributed locally");
   if (test.argument)
     Require(source.address_arguments.at(0) == *test.argument, name + ": wrong argument expression");
   if (name.starts_with("post_")) CheckPostIndex(test, source, slots, big);
   if (name.starts_with("member_")) CheckMemberJoin(test, source, slots, big);
+  if (name == "spill_between_readers") {
+    const auto first = source.text.find("read_" + std::to_string(slots.at("narrow")) + "(s,");
+    const auto reload = source.text.find(big ? "s.load_be<64>(" : "s.load_le<64>(");
+    const auto second = source.text.find("read_" + std::to_string(slots.at("wide")) + "(s,");
+    Require(first < reload && reload < second && second != string::npos,
+            name + ": lost physical reload between readers\n" + source.text);
+  }
   if (test.check_reload) {
     const auto load = source.text.find(big ? "s.load_be<64>" : "s.load_le<64>");
     const auto call = source.text.find("read_" + std::to_string(slots.at("wide")) + "(s,");

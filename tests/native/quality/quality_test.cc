@@ -392,6 +392,17 @@ std::vector<Trial> Inputs(const Catalog& catalog, const Units& units) {
       const auto sample = example.Joined() ? i / 2 : i;
       const std::uint64_t second = array ? sample % count : words[(sample + 3) % std::size(words)];
       trial.arguments = {trial.pointer ? 0 : words[sample], second, words[std::size(words) - 1 - sample]};
+      if (example.read_pair) {
+        for (const auto& call : example.read_pair->calls) {
+          if (!call.stride) continue;
+          // Independent index slots vary at different rates. Two envelopes
+          // fit exactly, including the final eight-byte total at byte 56.
+          const auto elements = trial.memory.size() / call.stride;
+          Require(elements == 2 && call.index_slot > 0 && call.index_slot < example.inputs.size(),
+                  "invalid array call trial");
+          trial.arguments.at(call.index_slot) = (i >> (call.index_slot - 1)) % elements;
+        }
+      }
       for (unsigned j = 0; j < trial.memory.size(); ++j)
         trial.memory[j] = static_cast<std::uint8_t>(29 * j + 37 * sample + (j >> 2));
       if (example.join == AddressJoin::kDifferent) {
@@ -409,6 +420,82 @@ std::vector<Trial> Inputs(const Catalog& catalog, const Units& units) {
 void Count(Json& metrics, const string& key, std::size_t matched, std::size_t total) {
   Require(matched <= total, "invalid metric " + key);
   metrics[key] = {{"matched", matched}, {"total", total}};
+}
+
+// Locate each source callee independently in the linked image. Neither
+// the order of the calls nor the order of the published arguments is fixed.
+ReadTargets InspectReadPair(Json& row, const Units& units, const Example& example) {
+  const auto& pair = *example.read_pair;
+  const auto caller = units.find(example.symbol);
+  ReadTargets targets{};
+  std::set<std::size_t> sites;
+  for (std::size_t i = 0; i < pair.calls.size(); ++i) {
+    const auto& symbol = pair.calls[i].target;
+    const auto target = units.find(symbol);
+    Json edge{{"symbol", symbol}, {"verified", false}};
+    if (caller == units.end() || target == units.end()) {
+      edge["reason"] = "missing_symbol";
+    } else if (const auto transfer = DirectTransfer(caller->second, target->second)) {
+      const auto& unit = target->second;
+      edge["target"] = unit.index;
+      edge["offset"] = transfer->offset;
+      edge["word"] = Word(caller->second.code, transfer->offset);
+      if (transfer->tail || !sites.insert(transfer->offset).second) {
+        edge["reason"] = transfer->tail ? "tail_instead_of_call" : "duplicate_site";
+      } else {
+        const auto* callee = std::get_if<artifact::Source>(&unit.result);
+        targets[i] = CallTarget{unit.index, callee && callee->adapter_commits_result,
+                                transfer->offset, false, callee};
+        edge["verified"] = true;
+      }
+    } else {
+      edge["reason"] = "missing_or_ambiguous_transfer";
+    }
+    row["linked_calls"].push_back(std::move(edge));
+  }
+  // The two different anchors must be observed in one straight-line
+  // body. Reject intervening branches, extra calls and early exits.
+  bool straight = sites.size() == pair.calls.size();
+  if (caller != units.end()) {
+    const auto& code = caller->second.code;
+    straight &= code.size() >= 4 && code.size() % 4 == 0 && Word(code, code.size() - 4) == 0xd65f03c0u;
+    for (std::size_t pc = 0; pc + 4 <= code.size(); pc += 4) {
+      const auto word = Word(code, pc);
+      row["linked_words"].push_back(word);
+      if (pc + 4 == code.size() || sites.contains(pc) || word == 0xd503201fu) continue;
+      if ((word & 0x1c000000u) == 0x14000000u) {
+        straight = false;
+        row["unexpected_control_offsets"].push_back(pc);
+      }
+    }
+  }
+  Count(row["metrics"], "verified_read_calls", sites.size(), pair.calls.size());
+  Count(row["metrics"], "single_call_block", straight, 1);
+  return targets;
+}
+
+void CheckReadTransfers() {
+  Example example{"caller", "", "", {Type::kPointer}, Type::kU64};
+  example.read_pair = ReadPair{{ReadArgument{0, 0, 0, 0, {}, 0, 0, "right"},
+                               ReadArgument{0, 0, 8, 0, {}, 0, 0, "left"}}};
+  Units units{{"caller", {"", 128, 1, artifact::Failure{}}},
+              {"left", {"", 64, 2, artifact::Failure{}}},
+              {"right", {"", 160, 3, artifact::Failure{}}}};
+  auto check = [&](std::uint32_t middle, std::uint32_t last, unsigned count, bool straight) {
+    // BL 64 at 128 and BL 160 at 136. The targets need no recovered code.
+    units.at("caller").code = Encode({0x97fffff0u, middle, last, 0xd65f03c0u});
+    Json row;
+    const auto targets = InspectReadPair(row, units, example);
+    const auto& metrics = row.at("metrics");
+    Require(metrics.at("verified_read_calls").at("matched") == count &&
+            metrics.at("single_call_block").at("matched") == unsigned(straight), row.dump());
+    if (straight)
+      Require(targets[0] && targets[0]->offset == 8 && targets[1] && targets[1]->offset == 0, row.dump());
+  };
+  check(0xd503201fu, 0x94000006u, 2, true);
+  check(0xd503201fu, 0x14000006u, 1, false);  // Tail jump.
+  check(0x94000007u, 0x94000006u, 1, false);  // Ambiguous second site.
+  check(0x34000040u, 0x94000006u, 2, false);  // One call can be bypassed.
 }
 
 // The target and transfer are resolved from linked bytes before inspecting
@@ -525,6 +612,54 @@ void AssessJoinRow(Json& row, const Example& example, bool recovered,
               << " shape=" << row.at("join_evidence") << " pairs=" << pairs << '\n';
 }
 
+void AssessReadPairRow(Json& row, const ReadPair& pair, bool recovered) {
+  auto& metrics = row.at("metrics");
+  row["multiple_call_case"] = pair.Conflict() ? "conflict" : pair.calls.front().stride ? "array" : "fields";
+  Count(metrics, "multiple_call_execution", row.at("status") == "matched", 1);
+  if (!metrics.contains("matching_trials")) Count(metrics, "matching_trials", 0, 8);
+  if (!recovered) {
+    Count(metrics, "address_arguments", 0, pair.calls.size());
+    Count(metrics, "rendered_read_calls", 0, pair.calls.size());
+    Count(metrics, "callee_layouts", 0, pair.calls.size());
+    Count(metrics, "address_steps", 0, pair.Conflict() ? 0 : pair.calls.size());
+    Count(metrics, "parameter_layouts", 0, !pair.Conflict());
+    Count(metrics, "multiple_call_layouts", 0, !pair.Conflict());
+    Count(metrics, "multiple_call_conflicts", 0, pair.Conflict());
+    Count(metrics, "no_local_accesses", 0, 1);
+    Count(metrics, "multiple_call_rendering", 0, 1);
+    for (const auto* key : {"published_address_arguments", "published_address_steps", "published_stateful_calls"})
+      Count(metrics, key, 0, 0);
+  }
+  auto gaps = Json::array();
+  for (const auto* key : {"verified_read_calls", "single_call_block", "address_arguments",
+                          "published_address_arguments", "callee_layouts", "parameter_layouts",
+                          "address_steps", "published_address_steps", "no_local_accesses",
+                          "multiple_call_layouts", "multiple_call_conflicts"}) {
+    const auto& score = metrics.at(key);
+    if (score.at("matched") != score.at("total")) gaps.push_back(key);
+  }
+  row["layout_status"] = recovered ? (gaps.empty() ? "matched" : "incomplete") : row.at("status").get<string>();
+  row["layout_gaps"] = gaps;
+  for (const auto* key : {"multiple_call_rendering", "rendered_read_calls",
+                          "published_stateful_calls", "abi_signature"}) {
+    const auto& score = metrics.at(key);
+    if (score.at("matched") != score.at("total")) gaps.push_back(key);
+  }
+  if (!gaps.empty() || row.at("status") != "matched") {
+    std::cerr << row.at("language") << " " << row.at("optimization") << " " << row.at("symbol")
+              << " execution=" << row.at("status") << " gaps=" << gaps << " calls=" << row.at("linked_calls");
+    if (row.contains("reason")) std::cerr << " reason=" << row.at("reason");
+    if (row.contains("mismatches")) std::cerr << " mismatches=" << row.at("mismatches");
+    if (recovered) {
+      const auto& assessment = row.at("assessment");
+      std::cerr << " rendered=" << assessment.at("rendered_read_calls")
+                << " expected=" << assessment.at("expected_calls") << " actual=" << assessment.at("actual_arguments")
+                << " steps=" << assessment.at("address_steps") << " layouts=" << assessment.at("actual_parameter_layouts");
+    }
+    std::cerr << '\n';
+  }
+}
+
 void Aggregate(Json& group, const Json& row) {
   auto& count = group["rows"];
   count = count.is_null() ? 1u : count.get<unsigned>() + 1;
@@ -637,6 +772,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     auto& metrics = row["metrics"];
     Count(metrics, "symbol_present", present, 1);
     Count(metrics, "recovered", recovered, present);
+    const auto read_targets = example.read_pair ? InspectReadPair(row, units, example) : ReadTargets{};
     const auto basis = SignatureExpectation(row, example, present ? std::string_view(unit->second.code)
                                                                  : std::string_view{});
     Count(metrics, "abi_signature", 0, 1);
@@ -731,7 +867,7 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
         const auto found = units.find(symbol_name);
         if (found != units.end()) target = DirectTarget(unit->second, found->second);
       }
-      auto assessment = Assess(example, source, target, machine_uses, forwarded, joined_slot, basis);
+      auto assessment = Assess(example, source, target, machine_uses, forwarded, joined_slot, basis, read_targets);
       if (joined_slot && !assessment.at("joined_address").at("consumed").get<bool>())
         std::cerr << language << " " << level << " " << symbol << " "
                   << assessment.at("joined_address").dump() << '\n';
@@ -741,6 +877,9 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
         Count(metrics, "join_call_rendering", calls_match, 1);
       else if (example.Combined())
         Count(metrics, "combined_call_rendering", calls_match, 1);
+      else if (example.read_pair)
+        Count(metrics, "multiple_call_rendering",
+              calls_match && assessment.at("rendered_read_calls").size() == example.read_pair->calls.size(), 1);
       else
         Require(calls_match, symbol + ": direct call count does not match emitted source");
       metrics.update(assessment.at("metrics"));
@@ -821,11 +960,17 @@ void RunLevel(const Toolchain& tools, const Catalog& catalog, bool cpp, const st
     } else if (example.Joined()) {
       AssessJoinRow(row, example, recovered, trials, expected);
       Aggregate(report["joins"][language][row.at("join_case").get<string>()], row);
+    } else if (example.read_pair) {
+      AssessReadPairRow(row, *example.read_pair, recovered);
+      Aggregate(report["multiple_calls"][row.at("multiple_call_case").get<string>()], row);
     } else {
       Aggregate(report["schema10"], row);
       if (!example.product_call) Aggregate(report["baseline"], row);
     }
-    if (!example.Joined()) Aggregate(report["schema11"], row);
+    if (!example.read_pair) {
+      if (!example.Joined()) Aggregate(report["schema11"], row);
+      Aggregate(report["schema14"], row);
+    }
     Aggregate(report["overall"], row);
     Aggregate(report["groups"][language][level], row);
     Aggregate(report["categories"][example.category], row);
@@ -841,6 +986,7 @@ int Main(int argc, char** argv) {
   CheckProductEvidence();
   CheckJoinEvidence();
   CheckJoinSignatures();
+  CheckReadTransfers();
   if constexpr (std::endian::native != std::endian::little) return 77;
   Json report;
   for (const auto* tool : {"ccache", "clang", "clang++", "aarch64-linux-gnu-ld",
@@ -864,9 +1010,18 @@ int Main(int argc, char** argv) {
     }
   }
   report["tools"]["host"] = Version(tools.host);
-  report["schema"] = 14;
+  report["schema"] = 15;
+  report["multiple_call_contract"] = {
+      {"schema14", "Previous 300 rows with their original signature and execution criteria."},
+      {"multiple_calls", "Ten rows each for fields, array and conflict. Eight guest comparisons per row."},
+      {"verified_read_calls", "Unique linked BL to each expected target, independent of recovery."},
+      {"rendered_read_calls", "One invocation per linked target in the caller body, excluding declarations."},
+      {"single_call_block", "Both calls in a straight-line body ending in RET."},
+      {"address_arguments", "Read-only arguments matched by byte site, slot, origin, offset and full index."},
+      {"multiple_call_layouts", "Exact entry-relative union and both steps, without local memory accesses."},
+      {"multiple_call_conflicts", "Both index arguments retained, no unique layout or step."}};
   report["signature_contract"] = {
-      {"abi_signature", "All 300 original source contracts, including unused source parameters."},
+      {"abi_signature", "All source contracts including unused parameters. Original 300 scored separately in schema14."},
       {"machine_abi_signature", "Same denominator. Only verified selector elimination changes required inputs. "
                                 "Other rows retain their source contract. Unverified evidence fails."},
       {"verified_selector_eliminations", "Straight-line joined field sums or indexed tails, with no read of "
@@ -946,8 +1101,8 @@ int Main(int argc, char** argv) {
       RunLevel(tools, catalog, cpp, opt, report);
   }
   Write(output, report.dump(2) + "\n");
-  const auto& overall = report.at("overall");
-  std::cout << overall.dump() << '\n';
+  const auto& original = report.at("schema14");
+  std::cout << report.at("overall").dump() << '\n';
   const auto& total = report.at("baseline");
   Require(total.at("rows") == 200 && total.at("statuses").value("matched", 0) == 200 &&
           total.at("metrics").at("matching_trials").at("matched") == 1600 &&
@@ -1009,7 +1164,7 @@ int Main(int argc, char** argv) {
                           "address_passthrough", "stateful_calls"})
     require_score(key, 10);
   const auto& joins = report.at("categories").at("address_join");
-  Require(overall.at("rows") == 300 && joins.at("rows") == 30 &&
+  Require(original.at("rows") == 300 && joins.at("rows") == 30 &&
           joins.at("statuses").value("matched", 0) == 30, "incomplete address join execution");
   auto require_joins = [&](const char* key, unsigned expected) {
     const auto& score = joins.at("metrics").at(key);
@@ -1025,7 +1180,7 @@ int Main(int argc, char** argv) {
   require_joins("address_steps", 10);
   require_joins("published_address_steps", 10);
   require_joins("join_argument_bindings", 10);
-  const auto& signatures = overall.at("metrics");
+  const auto& signatures = original.at("metrics");
   const auto& machine = signatures.at("machine_abi_signature");
   const auto& declared = signatures.at("abi_signature");
   Require(machine.at("total") == 300 && machine.at("matched") == 300 && declared.at("total") == 300 &&
@@ -1059,6 +1214,30 @@ int Main(int argc, char** argv) {
       }
     }
   }
+  const auto& multiple = report.at("categories").at("multiple_calls");
+  Require(report.at("overall").at("rows") == 330 && multiple.at("rows") == 30 &&
+          multiple.at("statuses").value("matched", 0) == 30,
+          "incomplete multiple call execution, inspect per-function diagnostics");
+  for (const auto* kind : {"fields", "array", "conflict"})
+    Require(report.at("multiple_calls").at(kind).at("rows") == 10,
+            string("missing multiple call rows for ") + kind);
+  auto require_multiple = [&](const char* key, unsigned expected) {
+    const auto& score = multiple.at("metrics").at(key);
+    Require(score.at("matched") == expected && score.at("total") == expected,
+            string("incomplete multiple call evidence for ") + key + ": " + score.dump());
+  };
+  require_multiple("matching_trials", 240);
+  for (const auto* key : {"multiple_call_execution", "single_call_block", "no_local_accesses",
+                          "multiple_call_rendering", "abi_signature"})
+    require_multiple(key, 30);
+  for (const auto* key : {"verified_read_calls", "rendered_read_calls", "address_arguments",
+                          "published_address_arguments", "callee_layouts"})
+    require_multiple(key, 60);
+  require_multiple("parameter_layouts", 20);
+  require_multiple("multiple_call_layouts", 20);
+  require_multiple("multiple_call_conflicts", 10);
+  require_multiple("address_steps", 40);
+  require_multiple("published_address_steps", 40);
   for (const auto& row : report.at("functions")) {
     const bool forwarded = row.contains("product_call");
     const bool joined = row.contains("join_case");
