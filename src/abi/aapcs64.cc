@@ -491,16 +491,23 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   if (transfer.WritesData()) {
     if (!stack_access) {
       state.slots.reset();
-    } else if (full && op.op == Op::kStore && access.exclusive && op.GeneralData()) {
-      // An exclusive store may fail without writing. Keep only existing
-      // origins that also survive success, independently for each word.
+    } else if (op.op == Op::kStore && op.GeneralData() &&
+               ((full && access.exclusive) || access.bits == 8 ||
+                access.bits == 16 || access.bits == 32)) {
+      // Neither partial nor exclusive stores establish a new save. They
+      // preserve an existing one if every written byte has the same origin.
+      // Narrow GPR stores select the low bits, last in big-endian memory.
+      const unsigned bytes = access.bits / 8;
+      const unsigned low = data_order == artifact::ByteOrder::kBig ? 8 - bytes : 0;
       const auto intersect = [&](unsigned id, Offset at) {
-        if (!protected_id(id) || (state.dirty & (std::uint64_t{1} << id)) ||
-            !state.Matches(at, id, id == roles.link ? state.link_origin : 0))
-          state.Invalidate(at, at + 8);
+        const auto base = at & ~Offset{7};
+        if (at - base != low || !protected_id(id) ||
+            (state.dirty & (std::uint64_t{1} << id)) ||
+            !state.Matches(base, id, id == roles.link ? state.link_origin : 0))
+          state.Invalidate(at, at + bytes);
       };
       intersect(op.dst, slot);
-      if (access.pair) intersect(access.second, slot + 8);
+      if (access.pair) intersect(access.second, slot + bytes);
     } else {
       state.Invalidate(location.start, location.end);
       const auto save = [&](unsigned id, Offset at) {

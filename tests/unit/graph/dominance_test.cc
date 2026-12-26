@@ -540,6 +540,17 @@ bool CheckReplay() {
   for (auto& step : broken)
     if (step.kind == graph::Structure::kElse) step.block = 3;
   if (graph::VerifyStructure(flow, broken)) return false;
+  // A collapsed decision still owns two distinct physical outcomes.
+  // Reusing the same endpoint must not hide a duplicate or swapped kind.
+  blocks[1].successor_count = 2;
+  blocks[1].successors[1] = blocks[1].successors[0];
+  blocks[1].successors[0].kind = ir::FlowEdgeKind::kTaken;
+  if (!graph::VerifyStructure(flow, plan)) return false;
+  blocks[1].successors[1].kind = ir::FlowEdgeKind::kTaken;
+  if (!recover().empty() || graph::VerifyStructure(flow, plan)) return false;
+  blocks[1].successors[0].kind = ir::FlowEdgeKind::kFallthrough;
+  if (!recover().empty() || graph::VerifyStructure(flow, plan)) return false;
+  blocks[1].successor_count = 1;
   blocks[1].successors[0].kind = ir::FlowEdgeKind::kException;
   return recover().empty() && !graph::VerifyStructure(flow, plan);
 }

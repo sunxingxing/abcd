@@ -86,7 +86,13 @@ struct Fact {
     if (index == other.index) return true;
     return index && other.index && terms[index - 1] == terms[other.index - 1];
   }
-  bool SymbolicAddress() const { return kind == Kind::kRelative || InputExpression(); }
+  bool SymbolicAddress() const {
+    return kind == Kind::kRelative || kind == Kind::kFrame || InputExpression();
+  }
+  bool SamePayload(const Fact& other, std::span<const artifact::AddressIndex> terms) const {
+    return kind == other.kind && bits == other.bits &&
+           (!InputExpression() || SameInput(other, terms));
+  }
   unsigned Bytes() const { return kind == Kind::kExact ? known : 0; }
   bool Merge(Fact input, bool flag_set, bool vector,
              std::span<const artifact::AddressIndex> terms) {
@@ -109,8 +115,7 @@ struct Fact {
     if (kind == Kind::kUnknown || input.kind == Kind::kPending) return false;
     if (kind == Kind::kPending)
       *this = input;
-    else if (input.kind != kind || input.bits != bits ||
-             (InputExpression() && !SameInput(input, terms)))
+    else if (!SamePayload(input, terms))
       kind = Kind::kUnknown;
     else
       return false;
@@ -1163,8 +1168,14 @@ class RegisterValues {
                             std::uint64_t{1} << shift);
       }
     }
-    const bool cancel = !node.vector && node.input_count == 2 &&
-                        ScalarTransfer::CancelsInputs(op);
+    // Distinct registers can carry the same symbolic address through a
+    // join. Unknown or pending facts never establish operand identity.
+    bool cancel = false;
+    if (!node.vector && node.input_count == 2 && ScalarTransfer::CancelsEqualInputs(op)) {
+      const auto& a = values_[uses_[node.first_use].definition].fact;
+      const auto& b = values_[uses_[node.first_use + 1].definition].fact;
+      cancel = op.left == op.right || (a.SymbolicAddress() && a.SamePayload(b, terms_));
+    }
     if (!cancel && flow_.track_inputs && !node.flag_set && op.bits == 64 &&
         !op.immediate && !op.left_extension.width &&
         (op.op == Op::kAdd || op.op == Op::kSub) &&
@@ -1205,8 +1216,7 @@ class RegisterValues {
       auto value = values_[uses_[node.first_use + n].definition].fact;
       // Byte-level transfer never implies a constant address. Full-word
       // copies of an input are handled separately from integer facts.
-      if ((value.kind == Kind::kRelative || value.kind == Kind::kFrame ||
-           value.InputExpression()) &&
+      if (value.SymbolicAddress() &&
           (node.flag_set || !ScalarTransfer::PreservesBase(op, roles_)))
         return Fact{0, Kind::kUnknown};
       return value;
@@ -1285,8 +1295,7 @@ class RegisterValues {
     // and both original use edges for the normal register analysis.
     const Fact zero{0, Kind::kExact};
     const auto left = cancel ? zero : input(0);
-    if (left.kind == Kind::kRelative || left.kind == Kind::kFrame ||
-        left.InputExpression())
+    if (left.SymbolicAddress())
       return {ScalarTransfer::Evaluate(op, left.bits, 0), left.kind, 0xff,
               left.origin, left.index};
     const auto right =
@@ -1305,9 +1314,9 @@ class RegisterValues {
       yes = possible & test;
       no = possible & ~test;
       if (detail::Selects(op.op)) {
-        // Selects merge only feasible alternatives. Keep the identity of an
-        // intact input or section-relative address, never its numeric bits
-        // alone. Narrowing, negation and inversion lose the address proof.
+        // Frame offsets share the entry SP origin across paths. Merge the
+        // full address facts after any increment, never just offsets from
+        // different bases. Narrowing, negation and inversion lose the proof.
         if (op.bits == 64) {
           const auto a = values_[uses_[node.first_use].definition].fact;
           auto b = values_[uses_[node.first_use + 1].definition].fact;

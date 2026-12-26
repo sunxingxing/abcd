@@ -74,6 +74,50 @@ void RegisterPreservation() {
   }
 }
 
+void DuplicateSaveJoin() {
+  using abi::Aapcs64;
+  using artifact::ByteOrder;
+  // STRB, STRH and STR W19 at either end of the older X19 save.
+  for (unsigned word : {0x390003f3u, 0x790003f3u, 0xb90003f3u}) {
+    const unsigned bytes = 1u << (word >> 30);
+    for (auto order : {ByteOrder::kLittle, ByteOrder::kBig}) {
+      auto step = [&](Aapcs64::State& state, unsigned instruction) {
+        auto decoded = arm64::Baseline(instruction, 0);
+        const auto* op = std::get_if<native::Operation>(&decoded);
+        CHECK(op);
+        return Aapcs64::Transfer(*op, arm64::kRegisters, state, nullptr, order);
+      };
+      auto saved = Aapcs64::Entry();
+      CHECK(step(saved, 0xf81f0ff3).empty());  // STR X19,[SP,#-16]!
+      CHECK(step(saved, 0xf81f0ff3).empty());
+      auto intact = saved;
+      CHECK(step(intact, 0x910043ff).empty());  // ADD SP,SP,#16
+      for (unsigned offset : {0u, 8u - bytes}) {
+        const auto store = word | ((offset / bytes) << 10);
+        auto branch = saved;
+        CHECK(step(branch, 0xf90003e0).empty());  // STR X0,[SP] kills only the newer copy
+        CHECK(step(branch, 0x910043ff).empty());
+        CHECK(step(branch, store).empty());
+        auto joined = intact;
+        CHECK(Aapcs64::Join(joined, branch).failure.empty());
+        const auto change = step(joined, 0xaa0003f3);  // MOV X19,X0
+        if (offset != (order == ByteOrder::kLittle ? 0u : 8u - bytes)) {
+          CHECK(change == "preserved_register_modified");
+          continue;
+        }
+        CHECK(change.empty());
+        CHECK(step(joined, 0xf84107f3).empty());  // LDR X19,[SP],#16
+        CHECK(step(joined, kRet).empty());
+
+        auto dirty = intact;
+        CHECK(step(dirty, 0xaa0003f3).empty());
+        CHECK(step(dirty, store).empty());
+        CHECK(step(dirty, 0xf84107f3) == "preserved_register_modified");
+      }
+    }
+  }
+}
+
 void ExclusiveSaveJoin() {
   using abi::Aapcs64;
   // STXR W0,X19,[SP], STXP W0,X19,X1,[SP] and STXR W0,X1,[SP].
@@ -238,6 +282,7 @@ void DirectCalls() {
 
 int main() {
   RegisterPreservation();
+  DuplicateSaveJoin();
   ExclusiveSaveJoin();
   VectorSaveJoin();
   RelativeOperands();

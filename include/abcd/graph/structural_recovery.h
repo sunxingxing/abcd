@@ -69,14 +69,44 @@ struct SingleTests {
   Leaf operator()(std::size_t) const { return {}; }
 };
 
+namespace detail {
+// A single allocation per projection. Replay never reads the planner's
+// ownership bit and cannot inherit a proof from a partial candidate.
+struct StructureSite {
+  std::uint8_t incoming : 1 = 0;
+  std::uint8_t shared : 1 = 0;
+  std::uint8_t owned : 1 = 0;
+  std::uint8_t replayed : 1 = 0;
+};
+static_assert(sizeof(StructureSite) == 1);
+
+// Equal destinations still have distinct edge ordinals. Only a single
+// successor may be either a jump or an ordinary fallthrough.
+template <class Block>
+bool NormalRow(ir::ControlFlow<Block> flow, std::uint32_t id) {
+  if (!flow.Valid(id)) return false;
+  using Kind = ir::FlowEdgeKind;
+  switch (flow.Count(id)) {
+    case 0: return true;
+    case 1: {
+      const auto kind = flow.Edge({{id}, 0}).kind;
+      return kind == Kind::kTaken || kind == Kind::kFallthrough;
+    }
+    case 2:
+      return flow.Edge({{id}, 0}).kind == Kind::kTaken &&
+             flow.Edge({{id}, 1}).kind == Kind::kFallthrough;
+    default: return false;
+  }
+}
+
 // Decode the candidate in reverse. Reconstruct both physical successors
 // from lexical nesting alone, independently of the chosen postdominators.
 // No instruction effects may be duplicated or silently lost.
-template <class Block, class Term = SingleTests>
-bool VerifyStructure(ir::ControlFlow<Block> flow,
-                     std::span<const StructuredBlock> plan, Term term = {}) {
+template <class Block, class Term>
+bool ReplayStructure(ir::ControlFlow<Block> flow,
+                     std::span<const StructuredBlock> plan, Term& term,
+                     std::span<StructureSite> states) {
   std::vector<PredicateFrame> stack;
-  if (!flow.Size() || flow.Size() >= UINT32_MAX) return false;
   struct Scope {
     std::uint32_t owner;
     std::uint32_t continuation;
@@ -89,7 +119,6 @@ bool VerifyStructure(ir::ControlFlow<Block> flow,
   };
   std::vector<LoopScope> loops;
   std::vector<std::uint32_t> active;
-  std::vector<std::uint8_t> owned(flow.Size());
   std::size_t covered = 0;
   auto next = static_cast<std::uint32_t>(flow.Size());
   for (auto it = plan.rbegin(); it != plan.rend(); ++it) {
@@ -115,7 +144,7 @@ bool VerifyStructure(ir::ControlFlow<Block> flow,
       const auto loop = loops.back();
       if (it->kind == Structure::kLoop) {
         if (loop.depth != scopes.size() || next != loop.header ||
-            !owned[loop.header])
+            !states[loop.header].replayed)
           return false;
         active[it->block] = UINT32_MAX;
         loops.pop_back();
@@ -142,34 +171,28 @@ bool VerifyStructure(ir::ControlFlow<Block> flow,
       continue;
     }
     const auto id = it->block;
-    if (id >= flow.Size() || owned[id] || !flow.Valid(id)) return false;
-    owned[id] = 1;
+    if (id >= flow.Size() || states[id].replayed || !NormalRow(flow, id)) return false;
+    states[id].replayed = 1;
     ++covered;
     if (it->kind == Structure::kSequence) {
       if (term(id).after != Junction::kLeaf) return false;
       for (std::uint32_t e = 0; e < flow.Count(id); ++e) {
         const auto& edge = flow.Edge({{id}, e});
-        if ((edge.kind != ir::FlowEdgeKind::kTaken &&
-             edge.kind != ir::FlowEdgeKind::kFallthrough) ||
-            next >= flow.Size() || edge.target.value != next)
+        if (next >= flow.Size() || edge.target.value != next)
           return false;
       }
     } else {
       if (scopes.empty() || scopes.back().owner != id || flow.Count(id) != 2 ||
           (it->kind != Structure::kIfTaken &&
-           it->kind != Structure::kIfFallthrough) ||
-          flow.Edge({{id}, 0}).kind != ir::FlowEdgeKind::kTaken ||
-          flow.Edge({{id}, 1}).kind != ir::FlowEdgeKind::kFallthrough)
+           it->kind != Structure::kIfFallthrough))
         return false;
       auto tail = id;
       while (term(tail).after != Junction::kLeaf) {
         ++tail;
-        if (tail >= flow.Size() || owned[tail] || !flow.Valid(tail) ||
-            flow.Count(tail) != 2 ||
-            flow.Edge({{tail}, 0}).kind != ir::FlowEdgeKind::kTaken ||
-            flow.Edge({{tail}, 1}).kind != ir::FlowEdgeKind::kFallthrough)
+        if (tail >= flow.Size() || states[tail].replayed ||
+            flow.Count(tail) != 2 || !NormalRow(flow, tail))
           return false;
-        owned[tail] = 1;
+        states[tail].replayed = 1;
         ++covered;
       }
       if (tail != id && !VerifyOrderedPredicate(
@@ -195,6 +218,16 @@ bool VerifyStructure(ir::ControlFlow<Block> flow,
   return next == 0 && covered == flow.Size() && scopes.empty() && loops.empty();
 }
 
+}  // namespace detail
+
+template <class Block, class Term = SingleTests>
+bool VerifyStructure(ir::ControlFlow<Block> flow,
+                     std::span<const StructuredBlock> plan, Term term = {}) {
+  if (!flow.Size() || flow.Size() >= UINT32_MAX) return false;
+  std::vector<detail::StructureSite> states(flow.Size());
+  return detail::ReplayStructure(flow, plan, term, states);
+}
+
 // Binary normal projections with entry zero. Cyclic candidates require
 // predecessor rows for the same physical edges as the dominance proof.
 // The owner certifies pure control transfers and terminal instructions.
@@ -213,23 +246,13 @@ std::vector<StructuredBlock> RecoverStructured(ir::ControlFlow<Block> flow,
       post.nodes.size() != flow.Size() + 1)
     return {};
   const auto exit = static_cast<std::uint32_t>(flow.Size());
-  struct State {
-    bool incoming = false, shared = false, owned = false;
-  };
-  std::vector<State> states(exit);
+  std::vector<detail::StructureSite> states(exit);
   for (std::uint32_t id = 0; id < exit; ++id) {
     if (!dominance.nodes[id].begin || !post.nodes[id].begin ||
-        !flow.Valid(id) || flow.Count(id) > 2)
-      return {};
-    if (flow.Count(id) == 2 &&
-        (flow.Edge({{id}, 0}).kind != ir::FlowEdgeKind::kTaken ||
-         flow.Edge({{id}, 1}).kind != ir::FlowEdgeKind::kFallthrough))
+        !detail::NormalRow(flow, id))
       return {};
     for (std::size_t e = 0; e < flow.Count(id); ++e) {
       const auto& arc = flow.Edge({{id}, static_cast<std::uint32_t>(e)});
-      if (arc.kind != ir::FlowEdgeKind::kTaken &&
-          arc.kind != ir::FlowEdgeKind::kFallthrough)
-        return {};
       const auto target = arc.target.value;
       if (target >= exit) return {};
       // Count logical predecessors for private terminals. Internal
@@ -353,7 +376,7 @@ std::vector<StructuredBlock> RecoverStructured(ir::ControlFlow<Block> flow,
       break;
     }
   }
-  if (!VerifyStructure(flow, result, term)) return {};
+  if (!detail::ReplayStructure(flow, result, term, states)) return {};
   return result;
 }
 

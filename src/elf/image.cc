@@ -306,7 +306,7 @@ struct Parser {
     if (count) {
       const auto length = tags.at(kStringSize);
       ReadSymbols(MappedTable(tags.at(kSymbols), 24 * count), 24 * count,
-                  MappedTable(tags.at(kStrings), length), length);
+                  MappedTable(tags.at(kStrings), length), length, std::nullopt);
     }
     return count;
   }
@@ -623,12 +623,19 @@ struct Parser {
       const auto& str = sections[s.link];
       Require(str.type == 3, "symbol_strings");
       CheckSymbolStrings(str.file, str.size);
-      ReadSymbols(s.file, s.size, str.file, str.size);
+      ReadSymbols(s.file, s.size, str.file, str.size, s.info);
     }
   }
-  void ReadSymbols(U64 file, U64 size, U64 strings, U64 strings_size) {
+  void ReadSymbols(U64 file, U64 size, U64 strings, U64 strings_size,
+                   std::optional<U32> local_count) {
     for (U64 off = 0; off < size; off += 24) {
       const auto p = file + off;
+      const auto info = r.Get(p + 4, 1);
+      const bool local = (info >> 4) == 0;
+      // sh_info partitions all entries, including undefined and data symbols.
+      // A sectionless dynamic table supplies no such boundary.
+      if (local_count)
+        Require(local == (off / 24 < *local_count), "symbol_binding");
       auto index = static_cast<U32>(r.Get(p + 6, 2));
       if (index == 0 || (index >= 0xff00 && index != 0xffff)) continue;
       Require(index != 0xffff, "symbol_section");
@@ -639,7 +646,7 @@ struct Parser {
         if (!(sections[index].flags & 4)) continue;
       }
       auto value = r.Get(p + 8, 8), length = r.Get(p + 16, 8);
-      const auto type = r.Get(p + 4, 1) & 15;
+      const auto type = info & 15;
       auto pos = r.Word(p);
       Require(pos < strings_size, "symbol_name");
       const auto* name_ptr =
@@ -671,8 +678,7 @@ struct Parser {
                 "mapping_conflict");
       }
       if (type != 2 || (!length && !HasFrameMetadata())) continue;
-      const bool preemptible = out.kind == Kind::kShared &&
-                               (r.Get(p + 4, 1) >> 4) != 0 &&
+      const bool preemptible = out.kind == Kind::kShared && !local &&
                                (r.Get(p + 5, 1) & 3) == 0;
       auto [it, inserted] = definitions.emplace(
           key, Symbol{index, value - base, length, name, preemptible});
@@ -1204,8 +1210,8 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
       false};
   try {
     parser.Headers();
-    parser.Relocations();
     parser.Symbols();
+    parser.Relocations();
     const bool stable = parser.IndexDynamicImage();
     if (stable) parser.FrameRanges();
     if (parser.HasFrameMetadata())
