@@ -1,0 +1,436 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "cli_fixture.h"
+#include "floating_guest.h"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace {
+using cli_fixture::Require;
+using cli_fixture::RunChecked;
+using floating_guest::Export;
+using floating_guest::Source;
+using floating_guest::Tools;
+using floating_guest::Write;
+using Json = nlohmann::json;
+using std::string;
+using std::string_view;
+using std::uint64_t;
+
+void Build(const string& stem, const string& program, const string& path, bool big, bool indexed, bool strip) {
+  Write(stem + ".S", program);
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-c", stem + ".S", "-o", stem + ".o"});
+  std::vector<string> link{"aarch64-linux-gnu-ld", big ? "-EB" : "-EL",
+                           indexed ? "--eh-frame-hdr" : "--no-eh-frame-hdr"};
+  if (strip) link.push_back("-s");
+  link.insert(link.end(), {"-o", path, stem + ".o"});
+  RunChecked(link);
+}
+
+constexpr string_view invalid = "unverified_exception_table";
+constexpr string_view cleanup = "unmodeled_exception_cleanup";
+constexpr string_view unverified = "unverified_unwind_frame";
+
+struct Site {
+  string name;
+  std::vector<unsigned> data;
+  string_view reason;
+};
+
+bool JoinedFrame(const string& name) {
+  return name == "frame_join" || name == "frame_revoke";
+}
+
+bool ExtraHelper(const string& name) {
+  return name.starts_with("forward") || name.starts_with("cycle");
+}
+
+string FrameRules(const Site& site) {
+  const auto& name = site.name;
+  if ((site.reason != cleanup && site.reason != unverified) || name == "frame_missing") return {};
+  string rules = name == "frame_depth" ? ".cfi_def_cfa_offset 32\n" : ".cfi_def_cfa_offset 16\n";
+  if (name == "frame_pair")
+    rules += ".cfi_offset 29,-16\n.cfi_offset 30,-8\n";
+  else if (name == "frame_slot" || JoinedFrame(name))
+    rules += ".cfi_offset 30,-8\n";
+  else
+    rules += ".cfi_offset 30,-16\n";
+  if (name == "frame_swap") rules += ".cfi_offset 29,-8\n";
+  if (name == "frame_base") rules += ".cfi_def_cfa_register 29\n";
+  if (name == "frame_signed") rules += ".cfi_escape 0x2d\n";
+  if (name == "frame_restore") rules += ".cfi_remember_state\n.cfi_restore 30\n.cfi_restore_state\n";
+  return rules;
+}
+
+string SiteProgram(const Site& site) {
+  const auto& name = site.name;
+  const string personality = name == "unknown" ? "other_personality" : "__gxx_personality_v0";
+  string program = ".text\n.global _start\n.type _start,%function\n_start:\n.cfi_startproc\n"
+                   ".cfi_personality 0x1b," + personality + "\n.cfi_lsda 0x1b,.Ltable\n";
+  const bool pair = name == "frame_pair" || name == "frame_swap";
+  if (name == "tail") {
+    program += "nop\nb helper\n";
+  } else {
+    program += pair ? "stp x29,x30,[sp,#-16]!\n" : "str x30,[sp,#-16]!\n";
+    if (JoinedFrame(name)) {
+      // The return reloads the first copy, but the unwind rule names the second.
+      program += "str x30,[sp,#8]\ncbz x1,1f\n";
+      program += name == "frame_revoke" ? "str w0,[sp,#8]\n" : "nop\n";
+      program += "1: ";
+    }
+    const auto rules = FrameRules(site);
+    if (name != "frame_late") program += rules;
+    program += "bl helper\n";
+    if (name == "frame_late") program += rules;
+  }
+  const string restore = pair ? "ldp x29,x30,[sp],#16\nret\n" : "ldr x30,[sp],#16\nret\n";
+  program += restore + ".Lcleanup:\n" + restore;
+  program += ".cfi_endproc\n.size _start,.-_start\n.type helper,%function\nhelper:\n";
+  if (ExtraHelper(name)) {
+    // Both members can reach a return. A fault in the second invalidates both.
+    program += "cbz x0,1f\nb second\n1: ret\n.size helper,.-helper\n.type second,%function\nsecond:\n";
+    program += name.ends_with("_load") ? "ldr x0,[x0]\n" : "sub x0,x0,#1\n";
+    program += name.starts_with("cycle") ? "b helper\n" : "ret\n";
+    program += ".size second,.-second\n";
+  } else {
+    if (name.starts_with("frame_") || name == "load")
+      program += "ldr x0,[x0]\n";
+    else if (name == "floating")
+      program += "fadd d0,d0,d1\n";
+    else if (name == "branch_load")
+      program += "cbz x1,1f\nldr x0,[x0]\n1: nop\n";
+    else
+      program += "add x0,x0,#7\n";
+    program += "ret\n.size helper,.-helper\n";
+  }
+  program += ".type " + personality + ",%function\n";
+  if (name == "variant_personality") program += ".variant_pcs " + personality + "\n";
+  program += personality + ":\n";
+  if (name == "variant_alias") program += ".type alias,%function\n.variant_pcs alias\nalias:\n";
+  program += "ret\n.size " + personality + ",.-" + personality + "\n";
+  program += ".section .gcc_except_table,\"a\",%progbits\n.Ltable:\n.byte 255,255,1\n.byte ";
+  program += std::to_string(site.data.size());
+  for (auto byte : site.data) program += "," + std::to_string(byte);
+  return program + "\n";
+}
+
+void ExceptionSites(const Tools& tools, bool big) {
+  const Site cases[]{
+      {"protected", {4, 4, 16, 0}, {}},
+      {"inside", {0, 8, 16, 0}, {}},
+      {"load", {4, 4, 16, 0}, cleanup},
+      {"frame_missing", {4, 4, 16, 0}, unverified},
+      {"frame_slot", {4, 4, 16, 0}, unverified},
+      {"frame_base", {4, 4, 16, 0}, unverified},
+      {"frame_depth", {4, 4, 16, 0}, unverified},
+      {"frame_late", {4, 4, 16, 0}, unverified},
+      {"frame_signed", {4, 4, 16, 0}, unverified},
+      {"frame_restore", {4, 4, 16, 0}, cleanup},
+      {"frame_pair", {4, 4, 16, 0}, cleanup},
+      {"frame_swap", {4, 4, 16, 0}, unverified},
+      {"frame_join", {16, 4, 28, 0}, cleanup},
+      {"frame_revoke", {16, 4, 28, 0}, unverified},
+      {"floating", {4, 4, 16, 0}, cleanup},
+      {"branch_load", {4, 4, 16, 0}, cleanup},
+      {"forward", {4, 4, 16, 0}, {}},
+      {"forward_load", {4, 4, 16, 0}, cleanup},
+      {"cycle", {4, 4, 16, 0}, {}},
+      {"cycle_load", {4, 4, 16, 0}, cleanup},
+      {"boundary", {0, 4, 16, 0, 4, 4, 0, 0, 8, 4, 16, 0}, {}},
+      {"gap", {0, 4, 16, 0, 8, 4, 16, 0}, "uncovered_exception_call"},
+      {"truncated", {4, 4, 16}, invalid},
+      {"overlap", {0, 8, 0, 0, 4, 4, 16, 0}, invalid},
+      {"overflow", {255, 255, 255, 255, 255, 255, 255, 255, 255, 2, 4, 16, 0}, invalid},
+      {"misaligned", {4, 4, 17, 0}, invalid},
+      {"outside", {4, 4, 24, 0}, invalid},
+      {"action", {4, 4, 16, 1}, invalid},
+      {"unknown", {4, 4, 0, 0}, invalid},
+      {"variant_personality", {4, 4, 16, 0}, invalid},
+      {"variant_alias", {4, 4, 16, 0}, invalid},
+      {"tail", {4, 4, 16, 0}, {}},
+  };
+  for (const auto& site : cases) {
+    const auto path = (big ? "cleanup-be-" : "cleanup-le-") + site.name;
+    Build("cleanup", SiteProgram(site), path, big, true, false);
+    const auto rows = Export(tools, path, path + "-out", site.reason.empty() ? 0 : 3);
+    const auto root = std::find_if(rows.begin(), rows.end(), [](const Json& row) {
+      return row.at("symbol") == "_start";
+    });
+    const Json expected = site.reason.empty() ? Json(nullptr) : Json(string(site.reason));
+    Require(rows.size() == (ExtraHelper(site.name) ? 4u : 3u) && root != rows.end() &&
+                root->value("refused", Json(nullptr)) == expected,
+            path + ": " + rows.dump());
+    if (!site.reason.empty())
+      Require(root->at("byte_offset") == (JoinedFrame(site.name) ? 16 : 4) && !root->contains("source"),
+              path + ": " + root->dump());
+    for (auto row = rows.begin(); row != rows.end(); ++row) {
+      if (row == root) continue;
+      if (site.name.starts_with("variant_") && row->at("symbol") == "__gxx_personality_v0")
+        Require(row->at("refused") == "unsupported_variant_pcs", path + ": " + rows.dump());
+      else
+        Require(row->contains("source"), path + ": " + rows.dump());
+    }
+  }
+}
+
+// The linker supplies ELF64 metadata. Read it independently of the exporter's ranges.
+struct Image {
+  string bytes;
+  bool big;
+
+  uint64_t Get(std::size_t offset, unsigned width = 8) const {
+    uint64_t value = 0;
+    for (unsigned i = 0; i < width; ++i) {
+      const auto byte = static_cast<unsigned char>(bytes.at(offset + (big ? i : width - 1 - i)));
+      value = (value << 8) | byte;
+    }
+    return value;
+  }
+
+  void Set(std::size_t offset, uint64_t value, unsigned width = 4) {
+    for (unsigned i = 0; i < width; ++i) {
+      bytes.at(offset + (big ? width - 1 - i : i)) = static_cast<char>(value & 255);
+      value >>= 8;
+    }
+    Require(value == 0, "ELF field overflow");
+  }
+
+  uint64_t Relative(uint64_t base, uint64_t position) const {
+    const auto word = static_cast<std::uint32_t>(Get(position, 4));
+    const auto target = static_cast<std::int64_t>(base) + std::bit_cast<std::int32_t>(word);
+    Require(target >= 0 && static_cast<uint64_t>(target) < bytes.size(), "invalid relative frame pointer");
+    return static_cast<uint64_t>(target);
+  }
+
+  void SetRelative(uint64_t position, uint64_t base, uint64_t target) {
+    const auto delta = static_cast<std::int64_t>(target) - static_cast<std::int64_t>(base);
+    Require(delta >= INT32_MIN && delta <= INT32_MAX, "frame displacement overflow");
+    Set(position, static_cast<std::uint32_t>(delta));
+  }
+
+  void RemoveSections() {
+    Set(40, 0, 8);
+    Set(58, 0, 6);
+  }
+
+  template<class Predicate>
+  uint64_t Section(Predicate matches) const {
+    const auto first = Get(40);
+    const auto end = first + 64 * Get(60, 2);
+    for (auto p = first; p < end; p += 64)
+      if (matches(p)) return p;
+    throw std::runtime_error("missing frame section");
+  }
+
+  uint64_t FrameTable() const {
+    const auto first = Get(32);
+    const auto end = first + 56 * Get(56, 2);
+    for (auto p = first; p < end; p += 56)
+      if (Get(p, 4) == 0x6474e550) return Get(p + 8);
+    throw std::runtime_error("missing PT_GNU_EH_FRAME");
+  }
+};
+
+using Sources = std::array<string, 2>;
+
+void CheckSizes(const Json& rows, const string& path) {
+  Require(rows.size() == 2 && rows.at(0).at("size") == 16 && rows.at(1).at("size") == 8,
+          path + ": " + rows.dump());
+}
+
+Sources ReadSources(const string& output, const Json& rows) {
+  return {Source(output, rows.at(0)), Source(output, rows.at(1))};
+}
+
+struct Variants {
+  Image full;
+  Sources expected;
+  Image stripped;
+};
+
+Variants LinkVariants(const Tools& tools, const string& prefix, bool big, bool indexed) {
+  const string program = R"(.text
+.global _start
+.type _start,%function
+_start:
+.cfi_startproc
+str x30,[sp,#-16]!
+bl helper
+ldr x30,[sp],#16
+ret
+.cfi_endproc
+.size _start,.-_start
+.balign 64
+.type helper,%function
+helper:
+.cfi_startproc
+add x0,x0,#7
+ret
+.cfi_endproc
+)";
+  Variants result{{{}, big}, {}, {{}, big}};
+  for (const string variant : {"full", "zero", "stripped"}) {
+    const auto path = prefix + "-" + variant;
+    const auto source = program + (variant == "zero" ? ".size helper,0\n" : ".size helper,.-helper\n");
+    Build("unwind", source, path, big, indexed, variant == "stripped");
+    const auto rows = Export(tools, path, path + "-out", 0);
+    CheckSizes(rows, path);
+    const auto sources = ReadSources(path + "-out", rows);
+    if (variant == "full") {
+      result.expected = sources;
+      result.full.bytes = cli_fixture::Read(path);
+    } else {
+      Require(sources == result.expected && rows.at(1).at("evidence") == "frame_range" &&
+                  rows.at(1).at("symbol") == (variant == "zero" ? "helper" : ""),
+              path + ": " + rows.dump());
+      if (variant == "stripped") result.stripped.bytes = cli_fixture::Read(path);
+    }
+  }
+  return result;
+}
+
+Json Inspect(const Tools& tools, const string& name, const string& tag, const Image& image, int status) {
+  Write(name, image.bytes);
+  return Export(tools, name, name + "-" + tag, status);
+}
+
+struct Mutation {
+  const char* tag;
+  uint64_t offset;
+  uint64_t value;
+  unsigned width = 4;
+};
+
+void Reject(const Tools& tools, const string& name, Image image, const Mutation& change) {
+  image.Set(change.offset, change.value, change.width);
+  const auto rows = Inspect(tools, name, change.tag, image, 3);
+  Require(rows.empty(), name + "-" + change.tag + ": " + rows.dump());
+}
+
+void Unresolved(const Tools& tools, const string& name, const string& tag, const Image& image) {
+  const auto rows = Inspect(tools, name, tag, image, 3);
+  Require(rows.size() == 1 && rows.at(0).at("refused") == "unresolved_call_target",
+          name + "-" + tag + ": " + rows.dump());
+}
+
+void PlainFrames(const Tools& tools, const string& name, const Image& raw) {
+  const auto strings = raw.Get(raw.Get(40) + 64 * raw.Get(62, 2) + 24);
+  const auto section = raw.Section([&](uint64_t p) {
+    constexpr string_view label(".eh_frame\0", 10);
+    return string_view(raw.bytes).substr(strings + raw.Get(p, 4)).starts_with(label);
+  });
+  const auto start = raw.Get(section + 24);
+  const auto size = raw.Get(section + 32);
+  const auto first = start + 4 + raw.Get(start, 4);
+  const auto last = first + 4 + raw.Get(first, 4);
+  Require(last + 4 + raw.Get(last, 4) <= start + size && start + size <= raw.bytes.size(),
+          name + ": frame record exceeds section");
+  const Mutation changes[]{
+      {"plain-flags", section + 8, 3, 8},
+      {"plain-short", section + 32, last - start + 8, 8},
+      {"plain-broken", last + 4, 1},
+      {"plain-early-end", last, 0},
+  };
+  for (const auto& change : changes) Reject(tools, name, raw, change);
+
+  // A clean terminator preserves the first frame but removes its callee.
+  auto terminated = raw;
+  std::fill(terminated.bytes.begin() + last, terminated.bytes.begin() + start + size, '\0');
+  Unresolved(tools, name, "plain-terminator", terminated);
+  for (bool bare : {true, false}) {
+    auto image = raw;
+    if (bare)
+      image.RemoveSections();
+    else
+      image.Set(section, 0);
+    const auto rows = Inspect(tools, name, bare ? "no-metadata" : "unnamed", image, 0);
+    CheckSizes(rows, name);
+    Require(rows.at(0).at("evidence") == "entry" && rows.at(1).at("evidence") == "direct_call",
+            name + ": " + rows.dump());
+  }
+}
+
+void IndexedFrames(const Tools& tools, const string& name, const Variants& variants) {
+  const auto& indexed = variants.stripped;
+  auto raw = indexed;
+  raw.RemoveSections();
+  const auto rows = Inspect(tools, name, "out", raw, 0);
+  CheckSizes(rows, name);
+  Require(rows.at(0).at("evidence") == "frame_range" && rows.at(1).at("evidence") == "frame_range" &&
+              ReadSources(name + "-out", rows) == variants.expected,
+          name + ": " + rows.dump());
+
+  const auto table = raw.FrameTable();
+  const auto start = raw.Relative(table + 4, table + 4);
+  const auto section = indexed.Section([&](uint64_t p) { return indexed.Get(p + 24) == start; });
+  const auto second = raw.Relative(table, table + 24);
+  Reject(tools, name, indexed, {"index-outside-section", section + 32, second - start, 8});
+  Reject(tools, name, indexed, {"invalid-index", table + 8, 0xffffffff});
+
+  // A broken record or mismatched lookup key must invalidate the whole index.
+  const auto frame = raw.Relative(table, table + 16);
+  const Mutation changes[]{
+      {"count", table + 8, 0xffffffff},
+      {"pointer", table + 16, raw.Get(table + 16, 4) + 4},
+      {"start", table + 20, raw.Get(table + 20, 4) + 4},
+      {"link", frame + 4, 0xfffffffc},
+      {"length", frame, 0xfffffffc},
+  };
+  for (const auto& change : changes) Reject(tools, name, raw, change);
+
+  // Neither the header nor the common information entry can serve as code.
+  for (bool header : {true, false}) {
+    const auto target = header ? table : start;
+    auto alias = raw;
+    alias.SetRelative(table + 20, table, target);
+    alias.SetRelative(second + 8, second + 8, target);
+    Unresolved(tools, name, header ? "header-alias" : "cie-alias", alias);
+  }
+
+  auto conflict = variants.full;
+  conflict.Set(frame + 12, 12);
+  const auto refused = Inspect(tools, name, "conflict", conflict, 3);
+  Require(refused.at(0).at("refused") == "function_range" && refused.at(1).contains("source"),
+          name + ": " + refused.dump());
+  // Retain the conflicting frame when invalidating the index to test symbol fallback.
+  conflict.Set(table + 8, 0xffffffff);
+  CheckSizes(Inspect(tools, name, "fallback", conflict, 0), name);
+}
+
+void FrameRanges(const Tools& tools, bool big) {
+  const string name = big ? "frame-be" : "frame-le";
+  PlainFrames(tools, name, LinkVariants(tools, name + "-plain", big, false).stripped);
+  IndexedFrames(tools, name, LinkVariants(tools, name, big, true));
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Require(argc == 2, "usage: native_call_unwind_ranges_test abcd");
+  const Tools tools{std::filesystem::absolute(argv[1]).string(), {}, {}, {}};
+  for (const auto* tool : {"ccache", "aarch64-linux-gnu-gcc", "aarch64-linux-gnu-ld", tools.engine.c_str()}) {
+    if (!cli_fixture::Available(tool)) {
+      std::cerr << "missing " << tool << '\n';
+      return 77;
+    }
+  }
+  cli_fixture::Workspace workspace;
+  for (bool big : {false, true}) FrameRanges(tools, big);
+  for (bool big : {false, true}) ExceptionSites(tools, big);
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}
