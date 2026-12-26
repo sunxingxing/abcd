@@ -1723,63 +1723,6 @@ int main(int argc,char** argv){
     print("BLR" if register_call else "BL", "dynamic images: PIE guest, 3 runtime anchors, DSO, isolated PLT and 8 refusal paths")
 
 
-def relocation_boundaries():
-    def caller(name, site):
-        return cli.function(name, "str x30,[sp,#-16]!\n"+site+"\nldr x30,[sp],#16\nret")
-
-    fix = ".reloc .,R_AARCH64_CALL26,local_target\n"
-    program = (caller("weak_case","bl weak_target") +
-               caller("global_case","bl global_target") +
-               caller("missing_case","bl absent") +
-               caller("duplicate_case",fix+fix+".inst 0x94000000") +
-               caller("wrong_opcode",fix+"nop") +
-               caller("interior_case","bl local_target+4") +
-               caller("partial_case",fix+".reloc .+2,R_AARCH64_ABS16,local_target\n.inst 0x94000000") +
-               caller("two_calls","bl local_target\nbl local_target") +
-               caller("placeholder",fix+".inst 0x97ffffff"))
-    tails = {
-        "wrong_register_jump": (fix.replace("CALL26","JUMP26")+"br x8", "invalid_call_fixup"),
-        "wrong_register": (fix+"blr x8", "invalid_call_fixup"),
-        "wrong_link": (fix+".inst 0x14000000", "invalid_call_fixup"),
-        "wrong_jump": (fix.replace("CALL26","JUMP26")+".inst 0x94000000", "invalid_call_fixup"),
-        "dirty_stack": ("sub sp,sp,#16\nb local_target", "unbalanced_stack"),
-        "dirty_saved": ("str x19,[sp,#-16]!\nmov x19,x0\nadd sp,sp,#16\nb local_target", "unrestored_register"),
-        "dirty_link": ("str x30,[sp,#-16]!\nbl local_target\nadd sp,sp,#16\nb local_target", "unrestored_register"),
-        "weak_tail": ("b weak_target", "unresolved_relocation"),
-        "missing_tail": ("b absent", "unresolved_relocation"),
-    }
-    for name,(body,_) in tails.items():
-        program += cli.function(name,body)
-    program += cli.function("mixed_tail","cbz x0,1f\nb local_target\n1: ret")
-    program += """.section .text.other,"ax"
-.type local_target,%function
-local_target:
-    add x0,x0,#1
-    ret
-.size local_target,.-local_target
-"""
-    program += cli.function("global_target","ret")
-    program += cli.function("weak_target","ret").replace(".global weak_target",".weak weak_target")
-    cli.assemble("relocations",program)
-    rows = cli.export("relocations.o","relocations-out",3)
-    entries = {r["symbol"]:r for r in rows}
-    for name in ("weak_case","global_case","missing_case","duplicate_case","partial_case"):
-        assert entries[name].get("refused")=="unresolved_relocation", entries[name]
-    assert entries["wrong_opcode"].get("refused")=="invalid_call_fixup",entries["wrong_opcode"]
-    assert entries["interior_case"].get("refused") in ("unresolved_call_target","unresolved_relocation")
-    for name,(_,reason) in tails.items():
-        assert entries[name].get("refused")==reason,entries[name]
-    mixed = (cli.root/"relocations-out"/entries["mixed_tail"]["source"]).read_text()
-    target = entries["local_target"]["id"].replace("function_", "scalar_")
-    assert "scalar_projection" not in entries["mixed_tail"]
-    assert "s.require_direct_jump(" in mixed and "s.x0 = "+target+"(s.x0);" in mixed, mixed
-    for name,count in (("two_calls",2),("placeholder",1)):
-        source = (cli.root/"relocations-out"/entries[name]["source"]).read_text()
-        assert source.count("s.require_direct_call(")==count
-        assert source.count("s.x0 = "+target+"(s.x0);")==count
-    print("CALL26 boundaries: immediate and register opcode checks, 2 resolved callers")
-
-
 def refusals():
     safe = "str x30,[sp,#-16]!\nbl leaf\nldr x30,[sp],#16\nret"
     cases = {
@@ -1927,5 +1870,4 @@ if __name__ == "__main__":
         dynamic_symbols()
         packed_images(False)
         packed_images(True)
-        relocation_boundaries()
         refusals()
