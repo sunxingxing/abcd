@@ -1034,6 +1034,7 @@ struct MemoryChain {
   std::int64_t first_word = -2;
   bool bypass = false;
   std::optional<unsigned> iterations = {};
+  bool multi_return = false;
 };
 
 void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const char* cli,
@@ -1061,7 +1062,15 @@ void CompareMemoryChain(const MemoryChain& test, bool writer, bool tail, const c
   const auto access = leaf.find(writer ? "s.store_le<64>(" : "s.load_le<64>(");
   const auto publish = leaf.find("s.x2 = ");
   Require(definition < access && access < invoke && invoke != string::npos, leaf);
-  if (loop) {
+  if (test.multi_return) {
+    const auto guard = leaf.find("if (", access);
+    const auto first = leaf.find("return ", definition);
+    Require(guard < first && first < invoke && leaf.find("input1", guard) < first, leaf);
+    const auto second = leaf.find("return ", first + 1);
+    Require(second < invoke && leaf.find("return ", second + 1) >= invoke &&
+            leaf.find("s.load_le<") == access && leaf.rfind("s.load_le<") == access &&
+            leaf.find("s.x", definition) == invoke, leaf);
+  } else if (loop) {
     const auto counter = leaf.find("s.x1 = ", definition);
     if (writer) {
       Require(definition < publish && publish < access && counter < access, leaf);
@@ -1195,6 +1204,31 @@ std::size_t CompareMemoryChains(bool writer, const char* cli, const char* compil
     }
   };
   for (const auto& test : cases) compare(test);
+  if (!writer) {
+    // X1 is nonzero. Invert the guard to exercise both returns with identical inputs.
+    for (bool taken : {false, true}) {
+      const string prefix = string("ldr x0,[x3]\n") + (taken ? "cbnz" : "cbz") +
+                            " x1,1f\nadd w0,w0,w2\nret\n1:";
+      compare({.body = prefix,
+               .parameters = ", const u64 input1, const u32 input2",
+               .forwarded = ", input1, input2", .arguments = ", s.x1, u32(s.x2)",
+               .x0 = taken ? ~1ull : 71ull, .x1 = 0x100000001ull, .x2 = 73,
+               .multi_return = true});
+      compare({.body = prefix + " sub x0,x0,x2",
+               .parameters = ", const u64 input1, const u64 input2",
+               .forwarded = ", input1, input2", .arguments = ", s.x1, s.x2",
+               .x0 = taken ? ~74ull : 71ull, .x1 = 0x100000001ull, .x2 = 73,
+               .multi_return = true});
+      // The loop can return the initial load through a shared RET. Its
+      // ordinary exit takes a different RET after the counter reaches 0.
+      compare({.body = string("ldr x0,[x3]\n1: cbz x1,2f\n") + (taken ? "cbnz" : "cbz") +
+                       " x2,3f\nsub x1,x1,#1\nb 1b\n2: cbnz x2,4f\n3: ret\n4: add w0,w0,w2",
+               .parameters = ", const u64 input1, const u64 input2",
+               .forwarded = ", input1, input2", .arguments = ", s.x1, s.x2",
+               .x0 = taken ? ~1ull : 71ull, .x1 = taken ? 3ull : 0ull, .x2 = 73,
+               .iterations = 3});
+    }
+  }
   // Only the zero-trip path preserves the high word of the loaded X0 or incoming X2.
   for (unsigned iterations : {0u, 1u, 3u}) {
     if (writer) {

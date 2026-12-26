@@ -1864,6 +1864,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto inputs = PredicateInputs(op);
       if (inputs.count) plan[i].left = read(block, inputs.inputs[0]);
       if (inputs.count > 1) plan[i].right = read(block, inputs.inputs[1]);
+      // A transparent epilogue folded into a conditional exit consumes
+      // the value at the branch, before any fallthrough definitions.
+      if (transfer == MemoryLeaf::kReader && layout && i < layout->points.size() &&
+          layout->points[i].transfer == Transfer::kReturn)
+        plan[i].accumulator = read(block, convention.result);
       return;
     }
     if (op.op == Op::kNop) return;
@@ -1908,10 +1913,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           if (memory_call->load_result) load = &*memory_call;
         }
       }
-      // For a possible reader, the final return consumes a value, not
-      // just the architectural file. Keep its Phi connected during sealing.
+      // Bind every return independently so disjoint exit values do not
+      // have to share a register name or a synthetic join.
       // State publication remains mandatory until the address proof succeeds.
-      if (transfer == MemoryLeaf::kReader && i + 1 == plan.size() && op.PlainReturn())
+      if (transfer == MemoryLeaf::kReader && op.PlainReturn())
         plan[i].left = read(block, convention.result);
       // Faults can observe all reaching writes, including overwritten
       // load destinations. Publication does not itself clobber a register.
@@ -2689,7 +2694,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     }
     if (op.op == Op::kReturn) {
       if (!op.PlainReturn()) return {};
-      if (i + 1 != flow.graph.size()) transfer = MemoryLeaf::kNone;
+      if (op.left != roles.link || (transfer == MemoryLeaf::kWriter && i + 1 != flow.graph.size()))
+        transfer = MemoryLeaf::kNone;
       common_outputs = 0;
       returns = true;
       continue;
@@ -2909,8 +2915,7 @@ void RegisterValues::PlanMemoryTransfer(ScalarPlan& plan, std::span<const Scalar
   if (reader && first_[0] != absent) return;
   const auto site = reader ? 0 : graph.size() - 2;
   const auto sink = reader ? graph.size() - 1 : site;
-  const auto name = bindings[sink].left;
-  if (!graph[site].operation || !name || name > graph.size()) return;
+  if (!graph[site].operation) return;
   const auto& op = *graph[site].operation;
   const auto memory = MemoryOperandCursor<>(&layout).At(site, op, roles);
   if (!memory.plain || op.left >= 32 || (op.memory.Indexed() && op.right >= 32))
@@ -2920,10 +2925,9 @@ void RegisterValues::PlanMemoryTransfer(ScalarPlan& plan, std::span<const Scalar
   std::uint32_t address = 0;
   if (reader) {
     const auto& load = bindings.front();
-    if (!memory.load || !load.destination ||
-        !graph[name - 1].operation || graph[name - 1].operation->dst != result)
-      return;
+    if (!memory.load || !load.destination) return;
   } else {
+    if (!bindings[sink].left || bindings[sink].left > graph.size()) return;
     // Only a writer must preserve the address through the computation.
     address = std::uint32_t{1} << op.left;
     if (op.memory.Indexed()) address |= std::uint32_t{1} << op.right;
@@ -2957,16 +2961,33 @@ void RegisterValues::PlanMemoryTransfer(ScalarPlan& plan, std::span<const Scalar
   };
   std::pmr::vector<Block> blocks(flow_.leaders, &memory_);
   Block current;
-  current.before.live = std::uint32_t{1} << result;
-  current.reaches_sink = true;
+  unsigned return_bits = 0;
+  auto observe_return = [&](Id name) {
+    if (!name || name > graph.size()) return false;
+    const auto& definition = graph[name - 1].operation;
+    if (!definition || definition->dst != result) return false;
+    const unsigned bits = bindings[name - 1].entry_value ? 64 : definition->bits;
+    if (bits != 32 && bits != 64) return false;
+    return_bits = std::max(return_bits, bits);
+    return true;
+  };
   std::uint32_t entry_values = 0;
   for (auto i = sink + 1; i;) {
     const auto& point = graph[--i];
-    if (!point.operation || layout.points[i].label) return;
+    // Explicit targets keep their original edges. PlaceLocals hoists
+    // declarations for this layout, so a jump cannot bypass an initializer.
+    if (!point.operation) return;
     const auto& instruction = *point.operation;
     const auto& binding = bindings[i];
     auto& demand = current.before;
-    if (Branch(instruction.op)) {
+    if (instruction.PlainReturn() || (!reader && i == sink)) {
+      if (reader && !observe_return(binding.left)) return;
+      current.reaches_sink = true;
+      demand.live |= std::uint32_t{1} << result;
+    } else if (Branch(instruction.op)) {
+      if (reader && layout.points[i].transfer == Transfer::kReturn &&
+          !observe_return(binding.accumulator))
+        return;
       if (point.target > sink || instruction.register_target || instruction.AuthenticatesTarget())
         return;
       if (instruction.op == Op::kBranch) {
@@ -2976,7 +2997,7 @@ void RegisterValues::PlanMemoryTransfer(ScalarPlan& plan, std::span<const Scalar
         if (!inputs.count) return;
         demand.Read(instruction, inputs, binding, roles.zero);
       }
-    } else if (i != site && i != sink && !binding.dead && instruction.op != Op::kNop) {
+    } else if (i != site && !binding.dead && instruction.op != Op::kNop) {
       const auto inputs = LocalInputs(instruction, roles);
       if (!inputs || inputs->reads_state) return;
       const auto bit = std::uint32_t{1} << instruction.dst;
@@ -3040,8 +3061,7 @@ void RegisterValues::PlanMemoryTransfer(ScalarPlan& plan, std::span<const Scalar
       (demand.live & ~convention.inputs) || demand.live > UINT8_MAX)
     return;
   if (reader) {
-    plan.read_transform_bits = bindings[name - 1].entry_value
-                                   ? 64 : static_cast<std::uint8_t>(graph[name - 1].operation->bits);
+    plan.read_transform_bits = static_cast<std::uint8_t>(return_bits);
     plan.publish_load = op.dst != result && bindings.front().write_state;
   } else {
     plan.computed_store = true;

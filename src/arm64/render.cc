@@ -2016,13 +2016,8 @@ native::Result Render(const native::StructuredFunction& function) {
   string return_statement =
       plan.scalars.result_storage_bits ? "return result;\n" : "return;\n";
   if (structured_read) {
-    // A one-sided guard can update the loaded value in a mutable Phi.
-    // Only the adapter commits the value consumed by the terminal RET.
-    if (plan.scalars.bindings.empty() || !plan.scalars.bindings.back().left)
+    if (plan.scalars.bindings.size() != graph.size())
       return Failure{0, "missing_scalar_expression", artifact::Stage::kRender};
-    const auto result = plan.scalars.bindings.back().left;
-    return_statement =
-        "return " + LocalRead(function, result, plan.scalars.read_transform_bits) + ";\n";
   } else if (plan.scalars.result_storage_bits &&
              !(pending & (std::uint32_t{1} << scalar.result_register))) {
     string declaration =
@@ -2279,6 +2274,15 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  " + check + ");\n");
     }
     if (step.transfer == Transfer::kFallthrough) continue;
+    if (structured_read && (o.PlainReturn() || step.transfer == Transfer::kReturn)) {
+      // Resolve the exit before AppendPredicate advances to the last leaf.
+      const auto& binding = plan.scalars.bindings[i];
+      const auto result = o.PlainReturn() ? binding.left : binding.accumulator;
+      if (!result || result > graph.size())
+        return Failure{point.Word(i) * 4, "missing_scalar_expression", artifact::Stage::kRender};
+      return_statement =
+          "return " + LocalRead(function, result, plan.scalars.read_transform_bits) + ";\n";
+    }
     if (step.transfer == Transfer::kLoopEnd ||
         step.transfer == Transfer::kExitTest) {
       if (step.transfer == Transfer::kExitTest)

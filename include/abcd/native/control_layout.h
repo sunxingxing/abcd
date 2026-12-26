@@ -66,6 +66,8 @@ struct ScalarBinding {
   // as its first (insert) or second (merge) source, before defining a value.
   // For plain memory operations these hold store data, physical base
   // and physical index respectively, all before any result definition.
+  // A plain return consumes left. A predicate has at most two inputs,
+  // leaving accumulator for the value returned on a folded exit edge.
   std::uint32_t left = 0, right = 0, accumulator = 0;
   // A shared destination names the widest contributing definition.
   std::uint32_t destination = 0;

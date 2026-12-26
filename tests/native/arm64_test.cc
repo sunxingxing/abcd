@@ -7887,6 +7887,101 @@ void TestMemoryLoops() {
   CHECK(!recover(MemoryCode({done, 0x0b080042u, dec, back, store, ret})).store_bits);
 }
 
+void TestMemoryReturns() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  constexpr auto load = 0xf9400060u;  // LDR X0,[X3]
+  constexpr auto guard = 0xb4000061u;  // CBZ X1,+12
+  constexpr auto add = 0x0b020000u;  // ADD W0,W0,W2
+  constexpr auto sub_x = 0xcb020000u;  // SUB X0,X0,X2
+  constexpr auto sub_w = 0x4b020000u;  // SUB W0,W0,W2
+  constexpr auto ret = 0xd65f03c0u;
+  auto recover = [&](Bytes bytes) {
+    return std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+  };
+  auto reader = [&](Bytes bytes, unsigned bits, unsigned wide, bool bypass) {
+    auto source = recover(bytes);
+    CHECK(source.load_destination == 0 && source.load_result == 0 && source.load_bits == bits);
+    CHECK(source.addresses.reads == 8 && !source.addresses.writes && !source.store_bits);
+    CHECK(!source.scalar.result_bits && !source.computation.result_bits && !source.extra_outputs);
+    const auto& params = source.memory_parameters;
+    CHECK(params.base == 3 && !params.index_width && params.scalar_inputs == 6);
+    CHECK(params.wide_inputs == wide);
+    const auto body = CompactMemoryText(source.text);
+    const auto read = body.find("s.load_le<64>(");
+    CHECK(read < body.find("input1") && body.find("input1") != std::string::npos);
+    CHECK(read == body.find("s.load_le<") && read == body.rfind("s.load_le<"));
+    CHECK(body.find("input2") != std::string::npos && body.find("s.x") == std::string::npos);
+    CHECK(body.find("return") != body.rfind("return"));
+
+    // Check each definition against the returned operand, regardless of the
+    // order in which the two arms are laid out or the local names assigned.
+    auto returned = [&](std::size_t operation, unsigned width) {
+      CHECK(operation != std::string::npos);
+      const auto assignment = body.rfind('=', operation);
+      const auto type = width == 32 ? "u32" : "u64";
+      const auto declaration = body.rfind(type, assignment);
+      CHECK(declaration < assignment && assignment < operation);
+      const auto local = body.substr(declaration + 3, assignment - declaration - 3);
+      CHECK(!local.empty());
+      const auto operand = width == bits ? local : "u64(" + local + ")";
+      CHECK(body.find("return" + operand + ";", operation) != std::string::npos);
+      return local;
+    };
+    const auto sum = returned(body.find('+', read), 32);
+    const auto other = bypass ? returned(read, 64) : returned(body.find('-', read), bits);
+    CHECK(sum != other);
+
+    arm64::DefineFunction(source, 1);
+    std::string signature = bits == 32 ? "u32" : "u64";
+    signature += "read_1(RegisterState&s,constu64address3,constu64input1,";
+    signature += (wide & 4) ? "constu64input2)" : "constu32input2)";
+    CHECK(CompactMemoryText(source.text).find(signature) != std::string::npos);
+  };
+  // The bypass RET returns the full load. Only the ADD exit needs zero extension.
+  reader(MemoryCode({load, guard, add, ret, ret}), 64, 2, true);
+  reader(MemoryCode({load, guard, add, ret, sub_x, ret}), 64, 6, false);
+  reader(MemoryCode({load, guard, add, ret, sub_w, ret}), 32, 2, false);
+  // CBZ X1 and CBZ W2 share the physical RET for the unchanged value.
+  reader(MemoryCode({load, 0xb4000081u, 0x34000062u, add, ret, ret}), 64, 2, true);
+
+  // The loop's inner CBZ exits through the first RET, while the final RET
+  // consumes a different, narrower definition. A folded edge must return
+  // the load even though the last return is in another lexical scope.
+  const auto folded = recover(MemoryCode({
+      load, 0xb4000081u, 0xb4000082u, 0xd1000421u, 0x17fffffdu,
+      0xb5000042u, ret, add, ret}));
+  CHECK(folded.load_result == 0 && folded.load_bits == 64);
+  const auto loop_body = CompactMemoryText(folded.text);
+  const auto access = loop_body.find("=s.load_le<64>(");
+  const auto start = loop_body.rfind("value", access);
+  const auto loop = loop_body.find("while(");
+  CHECK(start < access && access < loop && loop != std::string::npos);
+  const auto value = loop_body.substr(start, access - start);
+  CHECK(loop_body.find("u64" + value) < access);
+  const auto early = loop_body.find("return" + value + ";", loop);
+  CHECK(early < loop_body.find('}', loop));
+  CHECK(loop_body.rfind("returnu64(") > early && loop_body.rfind("returnu64(") != std::string::npos);
+
+  auto fallback = [&](Bytes bytes) {
+    const auto source = recover(bytes);
+    CHECK(!source.load_result && !source.store_bits && !source.scalar.result_bits);
+    return CompactMemoryText(source.text);
+  };
+  // The taken arm performs a second load, which must remain observable.
+  const auto twice = fallback(MemoryCode({load, guard, add, ret, 0xf9400460u, ret}));
+  CHECK(twice.find("s.load_le<64>") < twice.rfind("s.load_le<64>"));
+  // LDR X4,[X3]; only the ADD W0,W4,W2 arm defines the result.
+  const auto missing = fallback(MemoryCode({0xf9400064u, guard, 0x0b020080u, ret, ret}));
+  CHECK(missing.find("s.load_le<64>") < missing.find("s.x0="));
+  CHECK(missing.find("s.x4=") < missing.find("s.x0="));
+  CHECK(missing.find("s.x0=") != std::string::npos);
+  // CBZ X1 can bypass both ADD and STR X0,[X3].
+  const auto skipped = fallback(MemoryCode({0xb4000081u, add, 0xf9000060u, ret, ret}));
+  CHECK(skipped.find("if(") < skipped.find("s.store_le<64>"));
+  CHECK(skipped.find("s.store_le<64>") != std::string::npos);
+}
+
 void TestCallIndex() {
   using namespace artifact;
   // str x30,[sp,#-16]!; bl next; ldr x30,[sp],#16; ret
@@ -9373,6 +9468,7 @@ int main(int argc, char** argv) {
   TestMultiRegisterMemoryChains();
   TestOneSidedMemoryUpdates();
   TestMemoryLoops();
+  TestMemoryReturns();
   TestCallIndex();
   TestCleanupOwnership();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};
