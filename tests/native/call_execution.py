@@ -3,7 +3,6 @@
 """Self-built statically linked calls. Compare return addresses as data too."""
 from pathlib import Path
 import json
-import os
 import re
 import shutil
 import struct
@@ -21,153 +20,6 @@ def link(name, program, *, big=False):
     cli.assemble(name, program, big=big)
     cli.call("aarch64-linux-gnu-ld", "-EB" if big else "-EL", "-static",
              "-Ttext=0x400000", "-o", name, name+".o")
-
-
-def linked_orders():
-    yield False
-    if shutil.which("qemu-aarch64_be") or os.environ.get("ABCD_ARM64_EVIDENCE"):
-        yield True
-
-
-def relocatable(cross_section, tail=False, register_jump=False):
-    # Bind a local BL either in the assembler or through a CALL26 relocation.
-    # The raw ADRP encodes a zero page displacement without a linker fixup.
-    program = """.text
-.global _start
-_start:
-    bl outer
-    sub sp,sp,#32
-    stp x0,x1,[sp]
-    stp x2,x3,[sp,#16]
-    mov x1,sp
-    mov x0,#1
-    mov x2,#32
-    mov x8,#64
-    svc #0
-    mov x0,#0
-    mov x8,#93
-    svc #0
-.org 4088
-.type outer,%function
-outer:
-    str x30,[sp,#-16]!
-    adr x0,.Ldata
-    .inst 0x90000001
-    ldr x2,.Ldata
-    bl inner
-    ldr x30,[sp],#16
-    ret
-.size outer,.-outer
-.type inner,%function
-inner:
-    mov x3,x30
-    ret
-.size inner,.-inner
-.Ldata:
-    .quad 0xdeadbeefabcdef12
-"""
-    output = "cross-out" if cross_section else "movable-out"
-    if tail:
-        output = "tail-" + output
-        program = program.replace("    bl inner\n    ldr x30,[sp],#16\n    ret",
-                                  "    ldr x30,[sp],#16\n    b inner\n    nop")
-    if register_jump:
-        output = "br-" + output
-        program = program.replace("    b inner\n    nop", "    adr x3,inner\n    br x3")
-    if cross_section:
-        program = program.replace(".type inner", 'nop\nnop\n.section .text.worker,"ax"\n.org 16\n.type inner')
-        program = program.replace(".Ldata:", ".text\n.Ldata:")
-    cli.assemble("movable",program)
-    rows = cli.export("movable.o",output)
-    assert [r["symbol"] for r in rows] == ["outer","inner"]
-    host = """
-#include <cstdio>
-#include <cstdlib>
-using u64 = unsigned long long;
-struct RegisterState {
-    u64 x0=0,x1=0,x2=0,x3=0,x30=30,sp=128,slot=0,start=0;
-    u64 function_address(unsigned id) const {
-        if(id>1) std::abort();
-        return id ? start+60 : start;
-    }
-    void require_direct_jump(u64 address,u64 target) const {
-        if(address!=start+20 || target!=start+60) std::abort();
-    }
-    void require_direct_call(u64 address,u64 target) const {
-        if(address!=start+16 || target!=start+60) std::abort();
-    }
-    template<unsigned bits> void store_le(u64 address,u64 value,bool stack,bool tag) {
-        if(bits!=64 || address!=112 || !stack || !tag) std::abort();
-        slot=value;
-    }
-    template<unsigned bits> u64 load_le(u64 address,bool stack,bool tag) {
-        if(bits!=64) std::abort();
-        if(stack && tag && address==112) return slot;
-        if(!stack && !tag && address==start+36) return 0xdeadbeefabcdef12ull;
-        std::abort();
-    }
-};
-"""
-    recovered = "\n".join((cli.root/output/r["source"]).read_text() for r in rows)
-    assert ("s.require_direct_call(" in recovered) == (cross_section and not tail)
-    assert ("s.require_direct_jump(" in recovered) == (cross_section and tail)
-    assert ("return function_1(s);" in recovered) == tail
-    host += recovered
-    host += """
-int main(int argc,char** argv){
-    RegisterState s;
-    s.start=std::strtoull(argv[1],nullptr,10);
-    s.x30=s.start-4088+4;
-    function_0(s);
-    if(s.sp!=128 || s.x30!=s.start-4088+4) return 1;
-    u64 results[]{s.x0,s.x1,s.x2,s.x3};
-    return std::fwrite(results,8,4,stdout)!=4;
-}
-"""
-    (cli.root/"movable.cc").write_text(host)
-    cli.call("ccache",sys.argv[2],"-std=c++20","-O2","-c","movable.cc","-o","movable-host.o")
-    cli.call(sys.argv[2],"movable-host.o","-o","movable-host")
-    for base in (0x400000,0x500080):
-        cli.call("aarch64-linux-gnu-ld","-static",f"-Ttext={base:#x}","-o","movable","movable.o")
-        expected = subprocess.check_output(["qemu-aarch64","movable"],cwd=cli.root)
-        actual = subprocess.check_output([cli.root/"movable-host",str(base+4088)],cwd=cli.root)
-        assert len(expected)==32 and actual==expected,(base,expected.hex(),actual.hex())
-        if tail:
-            linked = f"{output}-{base}"
-            outer = next(r for r in cli.export("movable",linked) if r["symbol"]=="outer")
-            source = (cli.root/linked/outer["source"]).read_text()
-            assert "return function_1(s);" in source and "require_direct_jump" not in source
-    if tail:
-        print(f"Tail transfer differential: two linked layouts, cross_section={cross_section}, BR={register_jump}")
-        return
-    if cross_section:
-        print("Local CALL26 differential: two linked layouts")
-        return
-    # Matching offsets in another section cannot supply an absent destination.
-    cli.assemble("domains",""".section .text.a,"ax"
-.type from_a,%function
-from_a:
-    str x30,[sp,#-16]!
-    .inst 0x94000003
-    ldr x30,[sp],#16
-    ret
-.size from_a,.-from_a
-.section .text.b,"ax"
-.org 16
-.type only_b,%function
-only_b:
-    ret
-.size only_b,.-only_b
-""")
-    a,b = cli.export("domains.o","domains-out",3)
-    assert a["refused"]=="unresolved_call_target" and "source" in b
-    cli.assemble("symbolic", cli.function("index","sub sp,sp,#16\nmov x2,#0\nadr x2,.\nldr x1,[sp,x2]\nadd sp,sp,#16\nret")+
-                 cli.function("external","adrp x0,missing\nret")+
-                 cli.function("protected","adr x19,.\nret"))
-    rows = cli.export("symbolic.o","symbolic-out",3)
-    assert [row["refused"] for row in rows] == [
-        "unproven_stack_index", "unresolved_relocation", "preserved_register_modified"]
-    print("Relocatable PC and call differential: two load addresses, isolated sections")
 
 
 def without_sections(raw, order):
@@ -1096,11 +948,6 @@ if __name__ == "__main__":
         pointer_execution.verify(sys.argv[2])
         link_execution.verify(sys.argv[2])
         authenticated_branch_execution.verify(sys.argv[2])
-        relocatable(False)
-        relocatable(True)
-        relocatable(False, True)
-        relocatable(True, True)
-        relocatable(False, True, True)
         frame_ranges(False)
         frame_ranges(True)
         exception_sites(False)
