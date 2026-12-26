@@ -3232,15 +3232,17 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_accessor_tree.mjs $<TARGET_FILE:class_accessor_tree_test>)
     add_test(NAME class_member_omissions_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_member_omissions.mjs $<TARGET_FILE:class_accessor_tree_test>)
-    add_test(NAME array_constants_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/array_constants.mjs $<TARGET_FILE:array_constants_test>)
-    add_test(NAME literal_buffer_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/literal_buffer.mjs $<TARGET_FILE:literal_plan_test>)
-    add_test(NAME sparse_array_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/literal_buffer.mjs
-      $<TARGET_FILE:literal_plan_test> --sparse-array-source)
-    add_test(NAME literal_call_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/literal_call.mjs $<TARGET_FILE:literal_plan_test>)
+    add_executable(literal_runtime_test tests/integration/literal_runtime_test.cc)
+    target_link_libraries(literal_runtime_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(literal_runtime_test array_constants_test literal_plan_test)
+    add_test(NAME array_constants_source_test COMMAND literal_runtime_test constants
+      $<TARGET_FILE:array_constants_test> "${ABCD_NODE_EXECUTABLE}")
+    add_test(NAME literal_buffer_source_test COMMAND literal_runtime_test buffer
+      $<TARGET_FILE:literal_plan_test> "${ABCD_NODE_EXECUTABLE}")
+    add_test(NAME sparse_array_source_test COMMAND literal_runtime_test sparse
+      $<TARGET_FILE:literal_plan_test> "${ABCD_NODE_EXECUTABLE}")
+    add_test(NAME literal_call_source_test COMMAND literal_runtime_test calls
+      $<TARGET_FILE:literal_plan_test> "${ABCD_NODE_EXECUTABLE}")
     # Independent reference preparation uses Node's vendored Acorn 8.15.0
     # through --expose-internals; the adapter asserts this pinned test identity.
     add_test(NAME class_reference_adapter_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
@@ -4204,9 +4206,11 @@ if(BUILD_TESTING)
     add_test(NAME legacy_negation_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/legacy_negation.mjs $<TARGET_FILE:legacy_negation_test>
       $<TARGET_FILE:partial_build_test> $<TARGET_FILE:partial_file_test>)
-    add_test(NAME additive_expression_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/additive_expression.mjs
-      $<TARGET_FILE:additive_expression_test> $<TARGET_FILE:additive_value_test>)
+    add_executable(numeric_runtime_test tests/integration/numeric_runtime_test.cc)
+    target_link_libraries(numeric_runtime_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(numeric_runtime_test additive_expression_test additive_value_test quotient_value_test)
+    add_test(NAME additive_expression_source_test COMMAND numeric_runtime_test additive
+      $<TARGET_FILE:additive_expression_test> "${ABCD_NODE_EXECUTABLE}" $<TARGET_FILE:additive_value_test>)
     add_test(NAME expression_precedence_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/expression_precedence.mjs $<TARGET_FILE:expression_precedence_test>)
     add_test(NAME boolean_context_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
@@ -4633,16 +4637,13 @@ if(BUILD_TESTING)
         $<TARGET_FILE:record_function_test> $<TARGET_FILE:abc_structure>
         "${ABCD_SDK_COMPILER}")
     endif()
-    add_test(NAME record_function_js_test COMMAND ${CMAKE_COMMAND}
-      "-DABCD_FIXTURE=$<TARGET_FILE:record_function_test>"
-      "-DABCD_NODE=${ABCD_NODE_EXECUTABLE}"
-      "-DABCD_ORACLE=${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/record_function.mjs"
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/record_function.cmake)
-    add_test(NAME record_function_construct_js_test COMMAND ${CMAKE_COMMAND}
-      -DABCD_FIXTURE=$<TARGET_FILE:record_function_test>
-      -DABCD_NODE=${ABCD_NODE_EXECUTABLE}
-      -DABCD_ORACLE=${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/record_function_construct.mjs
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/record_function_construct.cmake)
+    add_executable(record_function_runtime_test tests/integration/record_function_runtime_test.cc)
+    target_link_libraries(record_function_runtime_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(record_function_runtime_test record_function_test)
+    add_test(NAME record_function_js_test COMMAND record_function_runtime_test functions
+      $<TARGET_FILE:record_function_test> "${ABCD_NODE_EXECUTABLE}")
+    add_test(NAME record_function_construct_js_test COMMAND record_function_runtime_test constructed
+      $<TARGET_FILE:record_function_test> "${ABCD_NODE_EXECUTABLE}")
   endif()
   if(ABCD_NODE_EXECUTABLE)
     if(EXISTS "${ABCD_PAIRED_CORPUS_ROOT}/MultiCommunityApplication/modules.abc")
@@ -4713,8 +4714,8 @@ if(BUILD_TESTING)
   target_link_libraries(quotient_value_test PRIVATE abcd_source)
   add_test(NAME quotient_value_test COMMAND quotient_value_test)
   if(ABCD_NODE_EXECUTABLE)
-    add_test(NAME quotient_values_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/quotient_values.mjs $<TARGET_FILE:quotient_value_test>)
+    add_test(NAME quotient_values_source_test COMMAND numeric_runtime_test quotient
+      $<TARGET_FILE:quotient_value_test> "${ABCD_NODE_EXECUTABLE}")
   endif()
   add_executable(phi_placement_test tests/unit/analysis/phi_placement_test.cc)
   target_link_libraries(phi_placement_test PRIVATE abcd_analysis)
