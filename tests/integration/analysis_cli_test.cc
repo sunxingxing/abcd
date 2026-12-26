@@ -7,6 +7,7 @@
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <vector>
 
 namespace {
 namespace fs = std::filesystem;
@@ -23,7 +24,7 @@ struct Analysis {
   string scan;
   string inspect;
 
-  Json Report(const string& mode, ExpectedStatus expected = ExpectedStatus::Success) const {
+  std::vector<string> Prepare(const string& mode) const {
     const auto root = fs::current_path();
     const bool separate = stage == "references";
     const auto corpus = (root / (separate ? mode : stage)).string();
@@ -33,7 +34,12 @@ struct Analysis {
     Require(created.status == 0, context + ": fixture failed: " + created.output);
     const auto scanned = Run({scan, manifest, "fixture", corpus});
     Require(scanned.status == 0, context + ": scan failed: " + scanned.output);
-    const auto result = Run({inspect, manifest, "fixture", corpus});
+    return {inspect, manifest, "fixture", corpus};
+  }
+
+  Json Report(const string& mode, ExpectedStatus expected = ExpectedStatus::Success) const {
+    const auto result = Run(Prepare(mode));
+    const auto context = stage + " --" + mode;
     const bool matches = expected == ExpectedStatus::Nonzero
                              ? result.status != 0
                              : result.status == (expected == ExpectedStatus::One ? 1 : 0);
@@ -97,6 +103,91 @@ void CheckReferences(const Analysis& analysis) {
   const auto invalid = analysis.Report("invalid-reference", ExpectedStatus::Nonzero);
   Require(invalid.at("failed_reference_methods") == 1, "bad failure counts: " + invalid.dump());
 }
+
+void CheckCreationSites(const Json& report, const string& mode) {
+  if (mode == "source-exception") {
+    Require(report.at("creation_rejected_methods") == 1,
+            "missing environment rejection: " + report.dump());
+  } else if (mode == "environment-method" || mode == "capture-summary") {
+    const bool summary = mode == "capture-summary";
+    Require(report.at("capture_summary_methods") == 1 &&
+                report.at("capture_unique_slots") == (summary ? 2 : 1) &&
+                report.at("capture_access_sites") == (summary ? 3 : 1),
+            mode + ": incorrect capture summary: " + report.dump());
+  } else if (mode == "creation-unreachable") {
+    Require(report.at("creation_sites") == 1 && report.at("creation_unreachable_sites") == 1 &&
+                report.at("creation_bound_sites") == 0 && report.at("creation_failed_sites") == 0,
+            "unreachable creation was bound: " + report.dump());
+  } else {
+    Require(report.at("creation_sites") == 2, "lost distinct creation sites: " + report.dump());
+    if (mode == "creation-method") {
+      Require(report.at("creation_bound_sites") == 2 && report.at("creation_failed_sites") == 0 &&
+                  report.at("creation_local_captures") == 1 &&
+                  report.at("creation_external_captures") == 1,
+              "incorrect capture contexts: " + report.dump());
+    } else {
+      Require(report.at("creation_bound_sites") == 0 && report.at("creation_failed_sites") == 2,
+              "non-method target accepted: " + report.dump());
+    }
+  }
+}
+
+void CheckCreations(const Analysis& analysis) {
+  for (const string mode : {"creation-method", "creation-nonmethod", "creation-unreachable",
+                            "environment-method", "capture-summary", "source-exception",
+                            "invalid-method"}) {
+    const bool invalid = mode == "invalid-method";
+    const auto report = analysis.Report(mode, invalid ? ExpectedStatus::One : ExpectedStatus::Success);
+    Require(report.at("static_skipped") == 1, mode + ": static exclusion lost: " + report.dump());
+    if (invalid) continue;
+
+    const auto snapshots = report.at("method_capture_results").get<std::size_t>();
+    const auto refused = report.at("method_capture_failures").get<std::size_t>();
+    Require(report.at("creation_methods") == snapshots + refused,
+            mode + ": unaccounted method capture results: " + report.dump());
+    const auto& obstacles = report.at("method_capture_obstacles");
+    Require(obstacles.is_array(), mode + ": invalid capture obstacles: " + report.dump());
+    if (mode == "creation-nonmethod") {
+      Require(refused == 1 && obstacles.size() == 1 && obstacles.at(0).at("category") == "target" &&
+                  obstacles.at(0).at("count") == 1,
+              "invalid snapshot target accepted: " + report.dump());
+    } else {
+      Require(refused == 0 && obstacles.empty(), mode + ": unexpected snapshot refusal: " + report.dump());
+    }
+    CheckCreationSites(report, mode);
+  }
+}
+
+void CheckModules(const Analysis& analysis) {
+  const auto record = analysis.Report("module-record");
+  for (const auto* key : {"modules", "checked_records", "merged_files", "static_skipped"}) {
+    Require(record.at(key) == 1, string("bad ") + key + ": " + record.dump());
+  }
+  Require(record.at("failed_module_records") == 0, "module failure: " + record.dump());
+
+  const auto bundle = analysis.Report("method");
+  Require(bundle.at("bundle_files") == 1 && bundle.at("failed_module_records") == 0,
+          "bundle diagnostic lost: " + bundle.dump());
+
+  // All descriptor choices must inspect the same scanned bundle.
+  const auto command = analysis.Prepare("bundle-module");
+  const auto missing = Run(command);
+  Require(missing.status != 0, "missing descriptor was guessed: " + missing.output);
+  const auto inspect = [&](const string& descriptor) {
+    auto args = command;
+    args.insert(args.begin() + 1, {"--bundle-descriptor", descriptor});
+    return Run(args);
+  };
+  const auto selected = inspect("ignored");
+  Require(selected.status == 0, "explicit descriptor failed: " + selected.output);
+  const auto report = Json::parse(selected.output);
+  Require(report.at("bundle_descriptor") == "ignored", "descriptor provenance missing: " + selected.output);
+  for (const auto* key : {"bundle_files", "checked_records", "modules"}) {
+    Require(report.at(key) == 1, string("bad bundle ") + key + ": " + selected.output);
+  }
+  const auto invalid = inspect("entry.abc");
+  Require(invalid.status != 0, "selected invalid field was ignored: " + invalid.output);
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -112,6 +203,10 @@ int main(int argc, char** argv) try {
     CheckDominators(analysis);
   } else if (analysis.stage == "references") {
     CheckReferences(analysis);
+  } else if (analysis.stage == "creations") {
+    CheckCreations(analysis);
+  } else if (analysis.stage == "modules") {
+    CheckModules(analysis);
   } else {
     Require(false, "unknown stage: " + analysis.stage);
   }

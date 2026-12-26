@@ -5377,24 +5377,14 @@ if(BUILD_TESTING)
         -DABCD_ORACLE=${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/historical_common_constants.mjs
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/historical_record_source.cmake)
     endif()
-    add_test(NAME creations_cli_test COMMAND ${CMAKE_COMMAND}
-      -DABCD_SCAN=$<TARGET_FILE:abc_scan>
-      -DABCD_CREATIONS=$<TARGET_FILE:abc_creations>
-      -DABCD_FIXTURE=$<TARGET_FILE:index_fixture>
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/creations_cli.cmake)
     add_executable(analysis_cli_test tests/integration/analysis_cli_test.cc)
     target_link_libraries(analysis_cli_test PRIVATE cli_test_fixture abcd_json)
     add_dependencies(analysis_cli_test index_fixture abc_scan)
-    foreach(stage environments frames dominators references)
+    foreach(stage creations environments frames modules dominators references)
       add_dependencies(analysis_cli_test abc_${stage})
       add_test(NAME ${stage}_cli_test COMMAND analysis_cli_test ${stage}
         $<TARGET_FILE:index_fixture> $<TARGET_FILE:abc_scan> $<TARGET_FILE:abc_${stage}>)
     endforeach()
-    add_test(NAME modules_cli_test COMMAND ${CMAKE_COMMAND}
-      -DABCD_SCAN=$<TARGET_FILE:abc_scan>
-      -DABCD_MODULES=$<TARGET_FILE:abc_modules>
-      -DABCD_FIXTURE=$<TARGET_FILE:index_fixture>
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/modules_cli.cmake)
     add_test(NAME scan_cli_test COMMAND ${CMAKE_COMMAND}
       -DABCD_RESOURCE_DIAGNOSTICS=${ABCD_RESOURCE_DIAGNOSTICS}
       -DABCD_SCAN=$<TARGET_FILE:abc_scan>
