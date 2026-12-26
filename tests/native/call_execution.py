@@ -289,10 +289,17 @@ ldr x30,[sp],#16
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
     extensions = ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx")
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 30):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 32):
         name = f"calls{i}"
         selected = bodies.copy()
-        if i >= 58:
+        if i >= 60:
+            # The first return feeds only the next BL. Underflow gives
+            # distinct high halves when the consumer changes width.
+            src, dst = ("w", "x") if i < 62 else ("x", "w")
+            selected["outer"] = "str x30,[sp,#-16]!\nbl middle\nbl worker\nldr x30,[sp],#16\nret"
+            selected["middle"] = f"sub {src}0,{src}0,#42\nret"
+            selected["worker"] = f"add {dst}0,{dst}0,#2\nret"
+        elif i >= 58:
             # All eight inputs are replaced. Reverse the preparation order
             # and consume every updated register in the final sum.
             order = [key for key in order if key != "middle"]
@@ -439,7 +446,20 @@ def compare_layout(i, name, order, program, big):
     output = name+("-be-out" if big else "-out")
     rows = cli.export(name, output)
     assert [r["symbol"] for r in rows] == order
-    if i >= 58:
+    if i >= 60:
+        row = rows[order.index("outer")]
+        assert "scalar_projection" not in row, row
+        caller = (cli.root/output/row["source"]).read_text()
+        src, dst = ("u32", "u64") if i < 62 else ("u64", "u32")
+        arg = "u32(s.x0)" if src == "u32" else "s.x0"
+        first = f"const {src} value2 = scalar_{order.index('middle')}({arg});"
+        second = f"s.x0 = scalar_{order.index('worker')}({dst}(value2));"
+        link1 = f"s.x30 = {row['va'] + 8}ull;"
+        link2 = f"s.x30 = {row['va'] + 12}ull;"
+        assert (0 <= caller.find(link1) < caller.find(first)
+                < caller.find(link2) < caller.find(second)), caller
+        assert caller.count("s.x0 =") == 1, caller
+    elif i >= 58:
         caller = (cli.root/output/rows[order.index("outer")]["source"]).read_text()
         args = [f"value{9-r}" for r in range(8)] + [f"s.x{r}" for r in range(1,8)]
         call = f"s.x0 = compute_{order.index('worker')}({', '.join(args)});"
@@ -512,14 +532,15 @@ def compare_layout(i, name, order, program, big):
         assert text.count("value3 = ") == 2, text
         if i >= 34:
             prepared = "const u64 value6 = value3 + 2ull;"
-            call = f"s.x0 = scalar_{order.index('middle')}(value6, s.x1);"
-            assert "s.x0 =" not in text.partition(call)[0], text
-            assert text.index("s.x30 = ") < text.index(call) < text.index("value8 = s.x0 + 7ull;"), text
+            call = f"const u64 value7 = scalar_{order.index('middle')}(value6, s.x1);"
+            assert text.count("s.x0 =") == 1, text
+            assert (text.index(prepared) < text.index("s.x30 = ") < text.index(call)
+                    < text.index("value8 = value7 + 7ull;") < text.index("s.x0 = value8 - s.x1;")), text
         else:
             prepared = "s.x0 = value3 + 2ull;"
             assert "s.x0 = scalar_" not in text, text
-        assert (text.index(prepared) < text.index("s.x30 = ")
-                < text.index("value8 = s.x0 + 7ull;") < text.index("s.x0 = value8 - s.x1;")), text
+            assert (text.index(prepared) < text.index("s.x30 = ")
+                    < text.index("value8 = s.x0 + 7ull;") < text.index("s.x0 = value8 - s.x1;")), text
     elif i >= 24:
         width = 32 if i < 30 else 64
         scalar = {"inputs": [{"register": 0, "bits": width},
@@ -580,7 +601,10 @@ int main() {
                       skipped=(4, 7, 16, 17))
     else:
         assert len(actual)==176 and actual==run_guest(name), (name,order)
-        if i >= 58:
+        if i >= 60:
+            expected = 0x100000001 if i < 62 else 1
+            assert struct.unpack_from("<QQ", actual) == (expected, 1), (name,order)
+        elif i >= 58:
             assert struct.unpack_from("<QQQ", actual) == (43, 3, 4), (name,order)
         elif i >= 54:
             # 41 - 42 and 1 - 3 wrap at the caller width. Only the

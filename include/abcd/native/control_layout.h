@@ -66,13 +66,18 @@ struct ScalarBinding {
   std::uint32_t left = 0, right = 0, accumulator = 0;
   // A shared destination names the widest contributing definition.
   std::uint32_t destination = 0;
-  bool local = false;
+  bool local : 1 = false;
   // A non-observable write with no path to a live use or effect boundary.
-  bool dead = false;
+  bool dead : 1 = false;
   // Final visible definition of a register in a multi-output computation.
-  bool publish = false;
+  bool publish : 1 = false;
   // The sole definition dominates every use in the final lexical layout.
-  bool initialize = false;
+  bool initialize : 1 = false;
+  // A call's instruction width does not describe its ABI result.
+  std::uint8_t call_result_bits = 0;
+  unsigned DefinitionBits(unsigned operation_bits) const {
+    return call_result_bits ? call_result_bits : operation_bits;
+  }
 };
 struct LocalArgument {
   std::uint32_t site, reg, definition;

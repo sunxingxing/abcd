@@ -731,7 +731,8 @@ string SignedView(unsigned width, const string& value) {
 string LocalRead(const native::StructuredFunction& function,
                  std::uint32_t definition, unsigned bits) {
   string value = "value" + to_string(definition);
-  const auto width = function.graph[definition - 1].operation->bits;
+  const auto width = function.layout.scalars.bindings[definition - 1].DefinitionBits(
+      function.graph[definition - 1].operation->bits);
   const auto container = bits < 32 ? 32u : bits;
   if (width != container)
     value = (container == 32 ? "u32(" : "u64(") + value + ")";
@@ -1718,7 +1719,8 @@ native::Result Render(const native::StructuredFunction& function) {
     emit("  const auto " + SlotAddress(slot.offset) + " = " +
          Adjusted("s.sp", slot.offset) + ";\n");
   auto declare = [&](std::uint32_t name) {
-    emit(string(graph[name - 1].operation->bits == 32 ? "  u32 " : "  u64 ") +
+    const auto bits = plan.scalars.bindings[name - 1].DefinitionBits(graph[name - 1].operation->bits);
+    emit(string(bits == 32 ? "  u32 " : "  u64 ") +
          "value" + to_string(name) + ";\n");
   };
   auto declaration = plan.local_declarations.begin();
@@ -1922,6 +1924,20 @@ native::Result Render(const native::StructuredFunction& function) {
         const auto syntax = ScalarFunction(
             call->scalar, point.target, forwarding ? &plan.scalars : nullptr,
             call->extra_outputs, &function, i);
+        if (!plan.scalars.bindings.empty()) {
+          const auto& binding = plan.scalars.bindings[i];
+          if (binding.destination && binding.call_result_bits) {
+            // A private initializer must remain in scope for subsequent reads.
+            emit("  " + syntax.declaration + ";\n");
+            emit("  s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
+            const string type = binding.initialize
+                                    ? (binding.call_result_bits == 32 ? "const u32 " : "const u64 ")
+                                    : "";
+            emit("  " + type + "value" + to_string(binding.destination) + " = " +
+                 syntax.expression + ";\n");
+            continue;
+          }
+        }
         emit("  {\n    " + syntax.declaration + ";\n");
         if (o.op == Op::kCall)
           emit("    s.x30 = " + ProgramAddress(o, point.Word(i) * 4 + 4) + ";\n");
