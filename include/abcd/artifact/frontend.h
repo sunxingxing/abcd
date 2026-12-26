@@ -126,12 +126,27 @@ struct Source {
   unsigned load_bits = 0;
 };
 using Result = std::variant<Source, Failure>;
+// An encoded operand, never evidence that the target is callable or bound.
+struct RelativeDestination {
+  std::int64_t displacement;
+  std::optional<VirtualAddress> address;
+};
+struct RegisterDestination {
+  unsigned number;
+  bool authenticated;
+};
+struct EntryStop {
+  enum class Kind { kCall, kJump };
+  std::size_t offset;
+  Kind kind;
+  std::variant<RelativeDestination, RegisterDestination> destination;
+};
 // A verified body fragment. Execution stops before the listed operations.
 // It has no callable interface and cannot be published as a callee proof.
 struct EntryRegion {
   std::string text;
   std::size_t instructions;
-  std::vector<std::size_t> stop_offsets;
+  std::vector<EntryStop> stops;
 };
 struct Description {
   std::string_view format, machine, coverage, profile;

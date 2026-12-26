@@ -469,7 +469,8 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
   const CodeBase base = model_ == AddressModel::kFixed ? CodeBase{*address}
                                                        : CodeBase{FunctionBase{index}};
   Flow flow;
-  std::vector<std::size_t> stops;
+  using Stop = artifact::EntryStop;
+  std::vector<Stop> stops;
   bool has_body = false;
   const Decoder bounded = [&](std::uint32_t word, std::size_t offset) -> Decoded {
     auto decoded = target_.decode(word, offset);
@@ -482,7 +483,16 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
       has_body |= op->op != Op::kNop;
       return decoded;
     }
-    stops.push_back(offset);
+    const auto kind = op->op == Op::kCall ? Stop::Kind::kCall : Stop::Kind::kJump;
+    if (op->register_target) {
+      stops.push_back({offset, kind,
+                       artifact::RegisterDestination{op->left, op->AuthenticatesTarget()}});
+    } else {
+      artifact::RelativeDestination operand{op->displacement, {}};
+      if (auto va = detail::RelativeTarget(address->value + offset, op->displacement))
+        operand.address = artifact::VirtualAddress{*va};
+      stops.push_back({offset, kind, operand});
+    }
     return Operation{Op::kRegionExit};
   };
   if (DecodeFlow(fn.code, bounded, flow, base, {}, fn.embedded_data) ||
@@ -493,7 +503,7 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
   auto result = solve_(flow, target_, effects);
   auto* source = std::get_if<Source>(&result);
   if (!source) return {};
-  std::ranges::sort(stops);
+  std::ranges::sort(stops, {}, &Stop::offset);
   return artifact::EntryRegion{std::move(source->text), flow.instructions - stops.size(),
                                std::move(stops)};
 }

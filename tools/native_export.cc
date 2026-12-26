@@ -285,8 +285,25 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                            "// Incomplete entry region. Stop offsets are relative to the function.\n" +
                                region->text))
                   return fail("write_entry_region");
+                auto offsets = Json::array();
+                auto transfers = Json::array();
+                for (const auto& stop : region->stops) {
+                  offsets.push_back(stop.offset);
+                  const bool call = stop.kind == artifact::EntryStop::Kind::kCall;
+                  Json item{{"byte_offset", stop.offset}, {"kind", call ? "call" : "jump"}};
+                  if (auto* direct = std::get_if<artifact::RelativeDestination>(&stop.destination)) {
+                    item["displacement"] = direct->displacement;
+                    if (direct->address) item["target_va"] = direct->address->value;
+                  } else {
+                    const auto reg = std::get<artifact::RegisterDestination>(stop.destination);
+                    item["target_register"] = reg.number;
+                    item["requires_authentication"] = reg.authenticated;
+                  }
+                  transfers.push_back(std::move(item));
+                }
                 row["entry_region"] = {{"path", path}, {"instructions", region->instructions},
-                                       {"stop_offsets", std::move(region->stop_offsets)}};
+                                       {"stop_offsets", std::move(offsets)},
+                                       {"transfers", std::move(transfers)}};
                 ++regions;
               }
             }

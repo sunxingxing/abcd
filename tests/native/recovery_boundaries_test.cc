@@ -317,6 +317,25 @@ void DirectCalls() {
   CHECK(std::holds_alternative<Source>(recover(functions)));
   Record(word, "unresolved_call_target");
 
+  // Keep an out-of-domain displacement without wrapping the linked address.
+  for (bool negative : {false, true}) {
+    const auto jump = Code({0x91000400, negative ? 0x17fffffcu : 0x14000004u});
+    for (bool wraps : {false, true}) {
+      const std::uint64_t base = wraps ? (negative ? 0 : UINT64_MAX - 15) : 0x2000;
+      Function entry{VirtualAddress{base}, Evidence::kDefinedFunction, {}, jump, {}};
+      const native::CallIndex index(std::span(&entry, 1), native::AddressModel::kFixed, target,
+                                    native::detail::Solve<abi::Aapcs64>);
+      const auto region = index.RecoverEntry(0);
+      CHECK(region && region->stops.size() == 1);
+      const auto& stop = region->stops.front();
+      CHECK(stop.kind == EntryStop::Kind::kJump && stop.offset == 4);
+      const auto& dest = std::get<RelativeDestination>(stop.destination);
+      CHECK(dest.displacement == (negative ? -16 : 16));
+      CHECK(dest.address.has_value() == !wraps);
+      if (!wraps) CHECK(dest.address->value == (negative ? 0x1ff4 : 0x2014));
+    }
+  }
+
   const auto code = Code({kNop, word, word, kRet});
   const DirectCallFixup first{4, {1, 64}}, second{8, {1, 128}};
   const DirectCallFixup conflict{4, {1, 256}};
