@@ -289,10 +289,25 @@ ldr x30,[sp],#16
         "worker": "str x30,[sp,#-16]!\nbl middle\nadd x1,x1,#1\nldr x30,[sp],#16\nret",
     }
     extensions = ("uxtb","uxth","uxtw","uxtx","sxtb","sxth","sxtw","sxtx")
-    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 36):
+    for i, order in enumerate((list(bodies), list(reversed(bodies))) * 38):
         name = f"calls{i}"
         selected = bodies.copy()
-        if i >= 68:
+        if i >= 74:
+            # Two consumers of the same input require different widths.
+            # Neither call consumes or overwrites the unrelated X2.
+            selected["outer"] = ("str x30,[sp,#-16]!\norr x1,x1,#0x180000000\nmovz x2,#7\n"
+                                 "bl middle\nbl worker\nadd x0,x0,x2\nmovz x1,#17\n"
+                                 "movz x2,#19\nldr x30,[sp],#16\nret")
+            selected["middle"] = "add w0,w0,w1\nret"
+            selected["worker"] = "add x0,x0,x1\nret"
+        elif i >= 72:
+            # The worker reads only W1. Keep bit 32 live in the caller
+            # and set bit 31 to distinguish zero and sign extension of W0.
+            order = [key for key in order if key != "middle"]
+            selected["outer"] = ("str x30,[sp,#-16]!\norr x1,x1,#0x180000000\nbl worker\n"
+                                 "add x0,x0,x1\nmovz x1,#17\nldr x30,[sp],#16\nret")
+            selected["worker"] = "add w0,w0,w1\nret"
+        elif i >= 68:
             # A helper reference and a W write join in full-width storage.
             order = [key for key in order if key != "middle"]
             branch = "cbz" if i < 70 else "cbnz"
@@ -464,7 +479,23 @@ def compare_layout(i, name, order, program, big):
     output = name+("-be-out" if big else "-out")
     rows = cli.export(name, output)
     assert [r["symbol"] for r in rows] == order
-    if i >= 68:
+    if i >= 74:
+        caller = (cli.root/output/rows[order.index("outer")]["source"]).read_text()
+        first = f"const u32 value4 = scalar_{order.index('middle')}(u32(s.x0), u32(value2));"
+        second = f"const u64 value5 = scalar_{order.index('worker')}(u64(value4), value2);"
+        assert (0 <= caller.find("const u64 value3 = 7ull;") < caller.find(first)
+                < caller.find(second) < caller.find("s.x0 = value5 + value3;")), caller
+        assert caller.count("s.x1") == 2 and caller.count("s.x2") == 1, caller
+    elif i >= 72:
+        row = rows[order.index("outer")]
+        caller = (cli.root/output/row["source"]).read_text()
+        prepared = "const u64 value2 = s.x1 | "
+        call = f"const u32 value3 = scalar_{order.index('worker')}(u32(s.x0), u32(value2));"
+        assert (0 <= caller.find(prepared) < caller.find(f"s.x30 = {row['va'] + 12}ull;")
+                < caller.find(call) < caller.find("s.x0 = u64(value3) + value2;")
+                < caller.find("s.x1 = 17ull;")), caller
+        assert caller.count("s.x1") == 2, caller
+    elif i >= 68:
         row = rows[order.index("outer")]
         caller = (cli.root/output/row["source"]).read_text()
         call = f"compute_{order.index('worker')}(s.x0, s.x1, value10);"
@@ -637,7 +668,11 @@ int main() {
                       skipped=(4, 7, 16, 17))
     else:
         assert len(actual)==176 and actual==run_guest(name), (name,order)
-        if i >= 68:
+        if i >= 74:
+            assert struct.unpack_from("<QQQ", actual) == (0x200000032, 17, 19), (name,order)
+        elif i >= 72:
+            assert struct.unpack_from("<QQ", actual) == (0x20000002b, 17), (name,order)
+        elif i >= 68:
             expected = 0x20000002b if i < 70 else 50
             assert struct.unpack_from("<QQ", actual) == (expected, 17), (name,order)
         elif i >= 64:
