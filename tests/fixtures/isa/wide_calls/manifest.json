@@ -130,7 +130,7 @@
         "--output=/Users/sun/abcd/tests/fixtures/isa/wide_calls/arrow-wide-refusal-default.abc",
         "/Users/sun/abcd/tests/fixtures/isa/wide_calls/arrow-wide-refusal.js"
       ],
-      "complete": false,
+      "complete": true,
       "opcodes": [
         9,
         41,
@@ -169,7 +169,7 @@
         "--output=/Users/sun/abcd/tests/fixtures/isa/wide_calls/arrow-wide-refusal-o0.abc",
         "/Users/sun/abcd/tests/fixtures/isa/wide_calls/arrow-wide-refusal.js"
       ],
-      "complete": false,
+      "complete": true,
       "opcodes": [
         0,
         9,
@@ -209,7 +209,7 @@
         "--output=/Users/sun/abcd/tests/fixtures/isa/wide_calls/arrow-wide-refusal-o1.abc",
         "/Users/sun/abcd/tests/fixtures/isa/wide_calls/arrow-wide-refusal.js"
       ],
-      "complete": false,
+      "complete": true,
       "opcodes": [
         9,
         41,
