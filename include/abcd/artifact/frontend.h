@@ -129,7 +129,8 @@ struct Source {
   unsigned store_bits = 0;
   // Signed byte displacement of a proven, unindexed single store.
   std::int64_t store_displacement = 0;
-  // Register width after load extension, independent of memory width.
+  // Final register width after extension and any proven scalar operations.
+  // The memory transfer itself retains its original width.
   unsigned load_bits = 0;
   MemoryParameters memory_parameters{};
 };

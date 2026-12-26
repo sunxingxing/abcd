@@ -9,6 +9,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -7226,6 +7227,112 @@ void TestCleanupOwnership() {
   }
 }
 
+void TestScalarReaderChains() {
+  using namespace artifact;
+  const native::Target target{*arm64::SelectDecoder("arm64"), arm64::kRegisters, arm64::Render};
+  auto code = [](std::initializer_list<std::uint32_t> words) {
+    std::vector<std::uint8_t> bytes;
+    for (auto word : words)
+      for (unsigned shift = 0; shift < 32; shift += 8)
+        bytes.push_back(static_cast<std::uint8_t>(word >> shift));
+    return bytes;
+  };
+  constexpr auto ret = 0xd65f03c0u;
+  constexpr auto load = 0xf9400060u;  // LDR X0,[X3]
+  constexpr auto add = 0x11000400u;   // ADD W0,W0,#1
+  constexpr auto sub = 0xd1000400u;   // SUB X0,X0,#1
+  const auto narrow = code({load, add, ret});
+  const auto wide = code({0xb9400060u, sub, ret});  // LDR W0,[X3]
+  const auto repeated = code({load, add, sub, 0xca000000u, ret});  // EOR X0,X0,X0
+  const auto indexed = code({0xb860d860u, sub, ret});  // LDR W0,[X3,W0,SXTW #2]
+  auto check = [&](const Source& source, unsigned transfer, unsigned result, bool index) {
+    CHECK(source.load_result == 0 && source.load_bits == result);
+    CHECK(!source.scalar.result_bits && !source.computation.result_bits && !source.extra_outputs);
+    CHECK(source.addresses.reads == 8 && !source.addresses.writes);
+    const auto& params = source.memory_parameters;
+    CHECK(params.base == 3 && params.index_width == (index ? 32 : 0));
+    if (index) {
+      CHECK(params.index == 0 && params.signed_index);
+      CHECK(source.text.find("index0") != std::string::npos);
+    }
+    const auto& body = source.text;
+    const auto read = body.find("s.load_le<" + std::to_string(transfer) + ">(");
+    CHECK(read != std::string::npos && body.find("s.load_le<") == read);
+    CHECK(body.find("s.load_le<", read + 1) == std::string::npos);
+    CHECK(body.find("address3") != std::string::npos && body.find("s.x0") == std::string::npos);
+    CHECK(body.find("return ") != std::string::npos);
+  };
+  auto recover = [&](Bytes bytes) {
+    return std::get<Source>(native::Recover<abi::Aapcs64>(bytes, target));
+  };
+  // Even a cancelled result must execute the original faulting load.
+  const auto cancelled = recover(repeated);
+  check(cancelled, 64, 64, false);
+  CHECK(cancelled.text.find("s.load_le<64>") < cancelled.text.find("return 0ull;"));
+  CHECK(cancelled.text.find("const u64 value") == std::string::npos);
+  check(recover(code({load, 0x9b000000u, ret})), 64, 64, false);  // MADD X0,X0,X0,X0
+  const auto doubled = recover(code({load, 0x8b000000u, ret}));  // ADD X0,X0,X0
+  check(doubled, 64, 64, false);
+  const auto alias = recover(code({0xf9400000u, add, ret}));  // LDR X0,[X0]
+  CHECK(alias.load_result == 0 && alias.load_bits == 32 && alias.memory_parameters.base == 0);
+  CHECK(alias.text.find("address0") != std::string::npos && alias.text.find("s.x0") == std::string::npos);
+
+  // Save LR; BL wrapper; ADD X2,X0,X1; restore LR; RET.
+  const auto caller = code({0xf81f0ffeu, 0x94000005u, 0x8b010002u, 0xf84107feu, ret});
+  const auto tail = code({0x14000004u});
+  auto chain = [&](Bytes bytes, unsigned transfer, unsigned result, bool index) {
+    const Function functions[] = {
+        {VirtualAddress{0}, Evidence::kDefinedFunction, {}, caller, {}},
+        {VirtualAddress{24}, Evidence::kDefinedFunction, {}, tail, {}},
+        {VirtualAddress{40}, Evidence::kDefinedFunction, {}, bytes, {}}};
+    const std::string type = result == 32 ? "u32" : "u64";
+    const std::string args = index ? "s, s.x3, std::int32_t(s.x0)" : "s, s.x3";
+    for (bool warm : {false, true}) {
+      const native::CallIndex calls(functions, native::AddressModel::kFixed, target,
+                                    native::detail::Solve<abi::Aapcs64>);
+      auto at = [&](unsigned site) { return std::get<Source>(calls.Recover(site)); };
+      if (warm) check(at(2), transfer, result, index);
+      const auto body = at(0).text;
+      const auto invocation = body.find(" = read_1(" + args + ");");
+      CHECK(invocation != std::string::npos && body.find(type + " read_1(") < invocation);
+      const auto commit = body.find("s.x0 = ", invocation);
+      CHECK(commit < body.find("s.x2 = ") && body.find("s.x2 = ") != std::string::npos);
+      const auto wrapper = at(1);
+      CHECK(wrapper.load_result == 0 && wrapper.load_bits == result);
+      CHECK(wrapper.forwarded_addresses.reads == 8 && !wrapper.addresses.Registers());
+      CHECK(wrapper.text.find(index ? "return read_2(s, address3, index0);"
+                                    : "return read_2(s, address3);") != std::string::npos);
+      auto leaf = at(2);
+      check(leaf, transfer, result, index);
+      CHECK(leaf.text.find(result == 32 ? " + " : " - ") != std::string::npos);
+      arm64::DefineFunction(leaf, 2);
+      CHECK(leaf.text.find(type + " read_2(") != std::string::npos);
+      CHECK(leaf.text.find("s.x0 = read_2(" + args + ");") != std::string::npos);
+      CHECK(at(0).text == body);
+    }
+  };
+  chain(narrow, 64, 32, false);
+  chain(wide, 32, 64, false);
+  chain(indexed, 32, 64, true);
+
+  for (auto extra : {0x31000400u,  // ADDS W0,W0,#1
+                     0x91000401u,  // ADD X1,X0,#1
+                     0x8b010000u,  // ADD X0,X0,X1
+                     0x9a000000u,  // ADC X0,X0,X0 consumes carry.
+                     0x9b000800u,  // MADD X0,X0,X0,X2 consumes an external accumulator.
+                     0x910023e0u,  // ADD X0,SP,#8
+                     0xf9400060u,  // LDR X0,[X3]
+                     0xf9000060u})  // STR X0,[X3]
+    CHECK(!recover(code({load, extra, ret})).load_result);
+
+  native::Flow flow;
+  CHECK(!native::DecodeFlow(narrow, target.decode, flow));
+  native::detail::CallEffects effects;
+  effects.cleanup = std::make_unique<native::CleanupPlan>();
+  const auto cleanup = native::detail::Solve<abi::Aapcs64>(flow, target, effects);
+  CHECK(!std::get<Source>(cleanup).load_result);
+}
+
 void TestCallIndex() {
   using namespace artifact;
   // str x30,[sp,#-16]!; bl next; ldr x30,[sp],#16; ret
@@ -8691,6 +8798,7 @@ int main(int argc, char** argv) {
   TestCancellingRegisterReads();
   TestFlagEncodings();
   TestRanges();
+  TestScalarReaderChains();
   TestCallIndex();
   TestCleanupOwnership();
   constexpr native::RegisterRoles roles{4, 5, 6, 8, 9, 10, 8};
