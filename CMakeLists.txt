@@ -5710,12 +5710,11 @@ if(BUILD_TESTING)
     add_test(NAME process_limit_test COMMAND process_limit_test)
     add_executable(index_fixture tests/integration/index_fixture.cc)
     target_link_libraries(index_fixture PRIVATE abcd_abc ZLIB::ZLIB)
-    add_test(NAME index_cli_test COMMAND ${CMAKE_COMMAND}
-      -DABCD_RESOURCE_DIAGNOSTICS=${ABCD_RESOURCE_DIAGNOSTICS}
-      -DABCD_SCAN=$<TARGET_FILE:abc_scan>
-      -DABCD_INDEX=$<TARGET_FILE:abc_index>
-      -DABCD_FIXTURE=$<TARGET_FILE:index_fixture>
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/index_cli.cmake)
+    add_executable(index_cli_test tests/integration/index_cli_test.cc)
+    target_link_libraries(index_cli_test PRIVATE cli_test_fixture abcd_json)
+    add_dependencies(index_cli_test index_fixture abc_scan abc_index)
+    add_test(NAME index_cli_test COMMAND index_cli_test $<TARGET_FILE:index_fixture>
+      $<TARGET_FILE:abc_scan> $<TARGET_FILE:abc_index> ${ABCD_RESOURCE_DIAGNOSTICS})
     add_executable(decode_flow_cli_test tests/integration/decode_flow_cli_test.cc)
     target_link_libraries(decode_flow_cli_test PRIVATE cli_test_fixture abcd_json)
     add_dependencies(decode_flow_cli_test index_fixture abc_scan abc_decode abc_flow abc_exceptions)
