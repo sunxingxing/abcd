@@ -376,6 +376,14 @@ ControlLayout BuildLayout(std::span<const Point> graph,
 }
 }  // namespace
 
+std::span<const LocalArgument> ScalarPlan::ArgumentsAt(std::size_t site) const {
+  const auto rows = std::span<const LocalArgument>(call_arguments);
+  auto first = std::ranges::lower_bound(rows, site, {}, &LocalArgument::site);
+  auto last = first;
+  while (last != rows.end() && last->site == site) ++last;
+  return {first, last};
+}
+
 // Follow the selected structured order, including reordered blocks. A
 // private SSA name can be initialized at its definition only if no other
 // definition shares the name and all uses occur while it is in scope.
@@ -388,7 +396,10 @@ void PlanLocalDeclarations(ControlLayout& layout) {
     binding.initialize = false;
     candidates |= binding.destination != 0;
   }
-  if (!candidates || bindings.size() != layout.points.size()) return;
+  if (!candidates || (!layout.points.empty() && bindings.size() != layout.points.size())) return;
+  // Direct calls may have local arguments in a single straight-line block.
+  // No layout table is needed for such a block.
+  const LayoutPoint linear{};
 
   struct Scope {
     std::uint32_t parent, lifetime, first = 0;
@@ -441,8 +452,10 @@ void PlanLocalDeclarations(ControlLayout& layout) {
     reference(binding.accumulator);
   };
   auto visit = [&](std::size_t first, std::size_t end) {
+    const auto& arguments = layout.scalars.call_arguments;
+    auto argument = std::ranges::lower_bound(arguments, first, {}, &LocalArgument::site);
     for (auto i = first; i < end; ++i) {
-      const auto& point = layout.points[i];
+      const auto& point = layout.points.empty() ? linear : layout.points[i];
       // A goto can bypass an initializer even when the value is dead on
       // that edge. Keep the prologue for unstructured layouts.
       if (point.label) return false;
@@ -453,9 +466,11 @@ void PlanLocalDeclarations(ControlLayout& layout) {
       // The trailing predicate of do/while is outside its body.
       if (point.transfer == Transfer::kRepeat && !leave()) return false;
       operands(bindings[i]);
+      while (argument != arguments.end() && argument->site == i)
+        reference((argument++)->definition);
       reference(bindings[i].destination, true);
       // All short-circuit leaves are evaluated in the enclosing scope.
-      while (layout.points[i].after != PredicateJoin::kLeaf) {
+      while (!layout.points.empty() && layout.points[i].after != PredicateJoin::kLeaf) {
         if (++i == end || layout.points[i].label) return false;
         operands(bindings[i]);
       }

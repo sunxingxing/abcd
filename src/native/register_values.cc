@@ -565,7 +565,8 @@ class RegisterValues {
 
   std::vector<ScalarBinding> BindJoins(std::uint32_t candidates,
                                        std::span<const ScalarCall> tails,
-                                       ScalarConvention convention, ScalarPlan* computation);
+                                       ScalarConvention convention, ScalarPlan& projection,
+                                       bool multi, std::span<const ScalarCall> ordinary);
 
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
@@ -1618,11 +1619,18 @@ class RegisterValues {
   std::pmr::vector<artifact::AddressIndex> terms_{&memory_};
 };
 
+static bool DirectScalarCall(const Operation& op) {
+  return op.op == Op::kCall && !op.register_target && !op.relocated_call &&
+         !op.TransformsLink();
+}
+
 // This projection keeps the identity of each write, even a move or a
 // constant. Only Phi inputs may join definitions of the same location.
 std::vector<ScalarBinding> RegisterValues::BindJoins(
     std::uint32_t candidates, std::span<const ScalarCall> tails,
-    ScalarConvention convention, ScalarPlan* computation) {
+    ScalarConvention convention, ScalarPlan& projection,
+    bool multi, std::span<const ScalarCall> ordinary) {
+  auto* computation = multi ? &projection : nullptr;
   tracked_.core = candidates;
   Initialize();
   // Reserve only identities for unknown and zero. This projection never
@@ -1650,6 +1658,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     Demand demand;
   };
   std::pmr::vector<Observation> exposed(&memory_);
+  std::pmr::vector<LocalArgument> arguments(&memory_);
+  auto direct = ordinary.begin();
   RegisterSet pending = tracked_;
   auto tail = tails.begin();
   Lift([&](Id block, std::size_t i, const Operation& op) {
@@ -1663,6 +1673,24 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (op.op == Op::kNop) return;
     const auto inputs = LocalInputs(op, roles_);
     if (!inputs) {
+      if (direct != ordinary.end() && DirectScalarCall(op)) {
+        while (direct != ordinary.end() && direct->site < i) ++direct;
+        if (direct != ordinary.end() && direct->site == i) {
+          // A consumed old value is live, but need not be published to
+          // the register that the helper replaces. No old identity may
+          // flow past the call, even when the helper ignores its input.
+          const auto replaced = direct->extra_outputs |
+                                (std::uint32_t{1} << direct->scalar.result_register);
+          auto regs = static_cast<std::uint32_t>(pending.core) & replaced;
+          pending.core &= ~replaced;
+          for (; regs; regs &= regs - 1) {
+            const unsigned reg = std::countr_zero(regs);
+            if (direct->scalar.inputs & (std::uint32_t{1} << reg))
+              arguments.push_back({static_cast<Id>(i), reg, read(block, reg)});
+            Slot(block, reg) = unknown;
+          }
+        }
+      }
       // A proven terminal transfer replaces its result. Pin the old
       // definition only if the callee consumes it. Lift visits sites in
       // physical order, matching the validated summary span.
@@ -1753,6 +1781,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
   };
   for (const auto& observation : exposed) mark(observation.value, observation.demand);
+  for (const auto& argument : arguments) mark(argument.definition, Demand::kFull);
   for (Id i = 0; i < plan.size(); ++i) {
     if (plan[i].destination)
       info[plan[i].destination].first = i;
@@ -1823,6 +1852,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     const auto& group = web(id);
     return group.pinned ? 0 : group.name;
   };
+  for (auto argument : arguments) {
+    argument.definition = resolve(argument.definition);
+    if (argument.definition) projection.call_arguments.push_back(argument);
+  }
   for (auto& binding : plan) {
     binding.left = resolve(binding.left);
     binding.right = resolve(binding.right);
@@ -2251,6 +2284,18 @@ ResultWidths TraceResult(const Flow& flow, unsigned result,
 
 }  // namespace
 
+static bool ValidCallShape(const ScalarCall& call, const RegisterRoles& roles,
+                           ScalarConvention convention) {
+  const auto& callee = call.scalar;
+  const auto outputs = call.extra_outputs;
+  return convention.result < roles.size && callee.result_register == convention.result &&
+         (callee.result_bits == 32 || callee.result_bits == 64) &&
+         !(callee.wide_inputs & ~callee.inputs) && !(callee.inputs & ~convention.inputs) &&
+         !(outputs & (std::uint32_t{1} << convention.result)) &&
+         !(outputs & (std::uint32_t{1} << roles.zero)) &&
+         (roles.size == 32 || !(outputs >> roles.size));
+}
+
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                            ScalarConvention convention,
                            std::span<const ScalarCall> tails) {
@@ -2285,17 +2330,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         continue;
       }
       const auto outputs = tail->extra_outputs;
-      const auto& callee = (tail++)->scalar;
-      if (callee.result_register != convention.result ||
-          (callee.result_bits != 32 && callee.result_bits != 64) ||
-          (callee.wide_inputs & ~callee.inputs) ||
-          (callee.inputs & ~convention.inputs) ||
-          (outputs & (std::uint32_t{1} << convention.result)) ||
-          (outputs & (std::uint32_t{1} << roles.zero)) ||
-          (roles.size < 32 && (outputs >> roles.size))) {
+      if (!ValidCallShape(*tail, roles, convention)) {
         register_only = pure = false;
         continue;
       }
+      const auto& callee = (tail++)->scalar;
       tail_outputs |= outputs;
       common_outputs &= outputs;
       const auto result_bit = std::uint32_t{1} << convention.result;
@@ -2352,14 +2391,31 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   const bool trace_tails = pure && replaces_result;
   const bool multi = register_only && returns && !pure && tail == tails.end() &&
                      (!tails.empty() || (written & (std::uint32_t{1} << convention.result)));
+  // A stateful caller can still consume proven scalar summaries. The
+  // list can be partial. Missing sites retain the full effect barrier.
+  std::uint32_t replaced = 0;
+  if (!pure && !multi && written) {
+    std::size_t next = 0;
+    for (const auto& call : tails) {
+      if (call.site < next || call.site >= flow.graph.size() ||
+          !ValidCallShape(call, roles, convention)) {
+        replaced = 0;
+        break;
+      }
+      next = call.site + 1;
+      const auto& op = flow.graph[call.site].operation;
+      if (op && DirectScalarCall(*op))
+        replaced |= call.extra_outputs | (std::uint32_t{1} << convention.result);
+    }
+  }
   const auto candidates = multi ? written | tail_outputs |
                                       (std::uint32_t{1} << convention.result)
-                                : trace_tails ? written : repeated;
+                                : trace_tails ? written : repeated | (written & replaced);
   if (candidates)
     plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
                                    roles, std::nullopt)
                         .BindJoins(candidates, trace_tails || multi ? tails : tails.first(0),
-                                   convention, multi ? &plan : nullptr);
+                                   convention, plan, multi, replaced ? tails : tails.first(0));
   // With only the primary result mutable, untouched outputs on bypass
   // paths must retain every entry bit, independent of callee input width.
   const auto preserved = tail_outputs & ~common_outputs;
