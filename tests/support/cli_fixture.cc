@@ -145,16 +145,15 @@ int Execute(const std::vector<string>& args, const char* output, bool combine = 
   const auto child = fork();
   Require(child >= 0, "fork failed");
   if (!child) {
-    // Use only descriptor operations between fork and exec in concurrent captures.
-    if (error_output) {
-      const auto redirect = [](const char* file, int target) {
-        const int fd = open(file, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (fd < 0 || dup2(fd, target) < 0) _exit(126);
-        if (fd != target) close(fd);
-      };
-      redirect(output, STDOUT_FILENO);
-      redirect(error_output, STDERR_FILENO);
-    } else if (output && !std::freopen(output, "wb", stdout)) _exit(126);
+    // freopen would flush a copy of the parent's buffered log in the child.
+    // Keep all capture modes on descriptor operations between fork and exec.
+    const auto redirect = [](const char* file, int target) {
+      const int fd = open(file, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+      if (fd < 0 || dup2(fd, target) < 0) _exit(126);
+      if (fd != target) close(fd);
+    };
+    if (output) redirect(output, STDOUT_FILENO);
+    if (error_output) redirect(error_output, STDERR_FILENO);
     if (combine && dup2(STDOUT_FILENO, STDERR_FILENO) < 0) _exit(126);
     if (command.front()[0] == '/') execv(command.front(), command.data());
     else execvp(command.front(), command.data());

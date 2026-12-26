@@ -780,7 +780,16 @@ Advanced SIMD 在 H、S、D 标量及 4H、8H、2S、4S、2D 向量内进行同�
 
 SCVTF、UCVTF 及各舍入方式的 FCVT 指令将寄存器类别、输入输出宽度、符号和小数位数分别记录。W 写入清零高位，目标为 WZR 或 XZR 时仍执行异常处理。定点输入在规格化后直接减去小数位数，输出在舍入前加上小数位数。整数绝对值以无符号运算构造，最小负数不依赖宿主有符号溢出。浮点转整数先判定舍入结果能否表示，越界饱和，NaN 转零。无效操作优先于不精确异常。负数舍入到零时仍可写入无符号目标。
 
-tests/native/floating_execution.py 的 --all-scales 模式在自建样例上枚举 W 的 1–32 位及 X 的 1–64 位定点小数长度，比较指令执行与生成源码的寄存器和状态标志。常规测试使用全部输入向量及代表性缩放量，扩展模式使用固定子集。
+[浮点执行差分](../../tests/native/floating_execution_test.cc)用 C++20 驱动自建样例，在小端和大端分别核对指令执行与生成源码的寄存器和状态标志。常规模式使用 425 个函数各 6,521 组输入。扩展模式枚举 W 的 1–32 位及 X 的 1–64 位定点小数长度，使用 1,505 个函数各 457 组输入。两种模式另测 96 个混合转换函数，分别执行原指令和等价参考序列。常规和扩展模式各有 102 个多指令函数参与行为对照，但无法单独归因到一条指令。按单指令或已核实的 FMOV 传送对筛选，两个模式每种字节序分别留下 323 和 1,403 条独立记录。两组有重叠，不能相加推算指令覆盖率。
+
+```sh
+build=artifacts/build/elf-clang
+cmake --build "$build" --target native_floating_execution_test
+ctest --test-dir "$build" -R '^native_floating_execution_test$' --output-on-failure
+"$build/native_floating_execution_test" "$build/abcd" "$(command -v clang++)" "$PWD/include" --all-scales
+```
+
+使用同一构建目录的主机编译器和 ccache。设置 `ABCD_ARM64_EVIDENCE` 时需同时提供两种字节序的 QEMU。证据文件分别保留运行环境、各探针执行数、特性关闭时的拒绝及原指令是否可用。
 
 ### 浮点条件与异常
 
