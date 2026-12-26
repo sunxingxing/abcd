@@ -1396,8 +1396,12 @@ void TestScalarComputation() {
     use.left = 0;  // Independent final writes need no local copies.
     no_mirror();
     use.left = 2;
-    leaf[1].operation.emplace(Op::kStore, 64, 0, 3);
-    no_mirror();
+    auto& store = leaf[1].operation.emplace(Op::kStore, 64, 0, 3);
+    no_mirror();  // An unspecified transfer width is still opaque.
+    store.memory.bits = 64;
+    const auto across = state_plan();
+    CHECK(across.bindings.size() == leaf.size() && across.bindings[2].left == 1);
+    CHECK(across.bindings[0].write_state && !across.bindings[0].inline_next);
   }
 
   // Two independent outputs do not justify a computation helper.
@@ -2719,7 +2723,7 @@ void TestJoinedScalarComputation() {
     g[3].operation.emplace(Op::kNop, 64);
     check_state(true);
 
-    // An intervening store prevents mirroring even with the same X2 use.
+    // A store with an unknown width remains a hard barrier.
     g[3].operation.emplace(Op::kStore, 64, 0, 4);
     const auto plan = analyze(leaf);
     CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits);
@@ -2796,7 +2800,7 @@ void TestJoinedScalarComputation() {
     g[3].operation.emplace(Op::kSub, 32, 2, 8, 1).flags = true;
     no_shared_read();
     g[3].operation->flags = false;
-    // Keep both definitions intact, inserting a store before the branch.
+    // Keep both definitions intact, inserting an unknown-width store.
     g.insert(g.begin() + 2, native::Point{});
     g[0].target = 4;
     g[3].target = 5;
@@ -3212,7 +3216,9 @@ void TestScalarLoadBindings() {
     CHECK(!b[2].right);
   };
   p[1].operation.emplace(Op::kStore, 64, 1, 4).memory.bits = 64;
-  unbound();
+  const auto retained = analyze();
+  CHECK(retained.bindings.size() == p.size() && retained.bindings[0].write_state);
+  CHECK(retained.bindings[2].right == 1);
   p[1].operation.emplace(Op::kNop, 64);
   load.memory.pair = true;
   load.memory.second = 6;
@@ -3271,7 +3277,9 @@ void TestScalarStoreBindings() {
   unbound();
   store.dst = 2;
   p[1].operation.emplace(Op::kStore, 64, 1, 4).memory.bits = 64;
-  unbound();
+  const auto retained = analyze();
+  CHECK(retained.bindings.size() == p.size() && retained.bindings[0].write_state);
+  CHECK(retained.bindings[2].left == 1 && !retained.bindings[2].right);
 }
 
 void TestScalarMemoryAddresses() {
@@ -3308,7 +3316,7 @@ void TestScalarMemoryAddresses() {
       }
       CHECK(b[3].left == payload && b[3].right == 1 && b[3].accumulator == 2);
       // LDR X3 consumes the old base and only then defines a new X3.
-      CHECK(b[4].left == (payload ? 0u : 4u) && !b[4].right);
+      CHECK(b[4].left == (payload ? 1u : 4u) && b[4].right == 2);
       if (!payload) CHECK(b[3].write_state);
     };
     indexed(0xf864d863u, 0);  // LDR X3,[X3,W4,SXTW #3]
@@ -3326,7 +3334,7 @@ void TestScalarMemoryAddresses() {
     unbound(0xa9400861u);  // LDP X1,X2,[X3]
     unbound(0xf94007e1u);  // LDR X1,[SP,#8]
     p[2].operation.emplace(Op::kStore, 64, 1, 5).memory.bits = 64;
-    unbound(0xf864d863u);  // The previous store cut both address bindings.
+    indexed(0xf864d863u, 0);  // Both address definitions survive the store.
   }
 }
 
@@ -3400,7 +3408,7 @@ void TestJoinedScalarLoads() {
   CHECK(offset.bindings[2].destination == 5 && offset.bindings[4].destination == 5);
   p[5].operation.emplace(Op::kAdd, 64, 0, 2, 5);
 
-  // The bypass carries unknown X2 through the first memory access.
+  // The bypass supplies entry X2 without a local definition.
   p[2].operation.emplace(Op::kNop, 64);
   {
     const auto plan = analyze();
@@ -3408,7 +3416,7 @@ void TestJoinedScalarLoads() {
     CHECK(!b[4].dead && !b[4].destination && !b[4].write_state && !b[5].left);
   }
 
-  // A store cuts the binding. Overwriting X2 instead makes both loaded
+  // A store preserves the Phi. Overwriting X2 instead makes both loaded
   // values unused, but either access can fault and must still execute.
   p[2].operation.emplace(Op::kLoad, 32, 2, 1).memory.bits = 32;
   p.insert(p.begin() + 6, native::Point{});
@@ -3421,12 +3429,69 @@ void TestJoinedScalarLoads() {
     const auto plan = analyze();
     const auto& b = plan.bindings;
     CHECK(!b[2].dead && !b[4].dead);
-    CHECK(b[6].left == (overwrite ? 6u : 0u));
+    CHECK(b[6].left == (overwrite ? 6u : 5u));
+    if (!overwrite) CHECK(b[2].write_state && b[4].write_state && !b[5].dead);
     p[6].operation.emplace(Op::kStore, 64, 2, 5).memory.bits = 64;
     const auto stored = analyze();
-    CHECK(stored.bindings[6].left == (overwrite ? 6u : 0u));
+    CHECK(stored.bindings[6].left == (overwrite ? 6u : 5u));
     if (overwrite) CHECK(stored.bindings[5].write_state);
     p[6].operation.emplace(Op::kAdd, 64, 0, 2, 5);
+  }
+}
+
+void TestScalarMemoryContinuity() {
+  native::Flow flow;
+  flow.leaders = 3;
+  flow.graph.resize(9);
+  auto& p = flow.graph;
+  p[0].operation.emplace(Op::kAdd, 64, 2, 0, 1);
+  p[1].operation.emplace(Op::kSub, 64, 5, 0, 1);
+  p[2].operation.emplace(Op::kStore, 64, 2, 3).memory.bits = 64;
+  p[3].operation.emplace(Op::kLoad, 64, 2, 3).memory.bits = 64;
+  p[4].operation.emplace(Op::kAdd, 64, 4, 2, 2);
+  p[5].operation.emplace(Op::kXor, 64, 5, 6, 7);
+  p[6].operation.emplace(Op::kZero, 64, 0, 4);
+  p[6].target = 8;
+  p[7].leader = 1;
+  p[7].operation.emplace(Op::kReturn, 64);
+  p[8].leader = 2;
+  p[8].operation.emplace(Op::kReturn, 64);
+
+  // Use the same prefix for both planners, ending the linear view at RET.
+  auto check = [&](unsigned source) {
+    auto linear = p;
+    linear.resize(7);
+    linear.back().operation.emplace(Op::kReturn, 64);
+    linear.back().target = 0;
+    for (bool joined : {false, true}) {
+      const auto plan = joined
+          ? native::PlanScalarJoins(flow, arm64::kRegisters, abi::Aapcs64::scalar)
+          : native::PlanScalarLocals(linear, arm64::kRegisters, abi::Aapcs64::scalar);
+      CHECK(!plan.interface_facts.result_bits && !plan.computation.result_bits && !plan.extra_outputs);
+      const auto& b = plan.bindings;
+      CHECK(b.size() == (joined ? p.size() : linear.size()));
+      CHECK(b[0].write_state && !b[0].inline_next && !b[0].publish && b[2].left == 1);
+      // The later X5 overwrite cannot erase or privatize the pre-fault X5.
+      CHECK(!b[1].dead && !b[1].inline_next);
+      CHECK(!(b[1].local || b[1].destination) || b[1].write_state);
+      CHECK(!b[2].dead && !b[3].dead);
+      CHECK(b[4].left == source && b[4].right == source);
+      if (source == 4) CHECK(b[3].write_state && !b[3].inline_next);
+    }
+  };
+
+  // Reloading the exact store address still creates a new definition.
+  check(4);
+  p[3].operation->dst = arm64::kRegisters.zero;
+  check(1);
+  p[3].operation->dst = 2;
+  p[3].operation->memory.discard_result = true;
+  check(1);
+
+  // A hard barrier after the store must clear the surviving X2 identity.
+  for (auto word : {0xd5033bbfu, 0xf8008461u, 0xa9401061u}) {  // DMB, STR post-index, LDP X1,X4
+    p[3].operation = std::get<native::Operation>(arm64::Baseline(word, 12));
+    check(0);
   }
 }
 
@@ -3444,7 +3509,7 @@ void TestScalarRunsAcrossEffects() {
     } else {
       p[2].operation.emplace(barrier, 64, 6, 7).memory.bits = 64;
     }
-    // Read X2 from state after the effect, then reuse only the new X2.
+    // Only the opaque call loses X2. Its replacement has a fresh identity.
     p[3].operation.emplace(Op::kAdd, 64, 2, 2, 5);
     p[4].operation.emplace(Op::kXor, 64, 0, 2, 3);
     p[5].operation.emplace(Op::kReturn, 64);
@@ -3462,7 +3527,8 @@ void TestScalarRunsAcrossEffects() {
           CHECK(b[site].local);
         CHECK(b[site + 1].left == site + 1);
       }
-      CHECK(!b[2].dead && !b[3].left);
+      CHECK(!b[2].dead && b[3].left == (barrier == Op::kCall ? 0u : 1u));
+      CHECK(!b[0].inline_next);
     };
     check(native::PlanScalarLocals(p, arm64::kRegisters, abi::Aapcs64::scalar), false);
 
@@ -8166,6 +8232,7 @@ int main(int argc, char** argv) {
   TestScalarStoreBindings();
   TestScalarMemoryAddresses();
   TestJoinedScalarLoads();
+  TestScalarMemoryContinuity();
   TestScalarRunsAcrossEffects();
   TestStackAddressBindings();
   TestAddressCallArguments();

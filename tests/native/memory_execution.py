@@ -564,53 +564,6 @@ def execute():
         "fmov s1,w3\nfmov x8,d1\ncbz x2,1f\nstr x0,[x8]\n1: nop",
     ])
     root = cli.root
-    # X8 is outside the argument set. Only a direct access may retain
-    # the X3 name, because the current X8 still provides the index.
-    cli.assemble("outside", cli.function("direct", "ldr x0,[x3,x8]\nret") +
-                 cli.function("split", "add x9,x3,x8\nldr x0,[x9]\nret") +
-                 cli.function("combined", "add x9,x3,x8,lsl #3\nmov x10,#8\nldr x0,[x9,x10]\nret"))
-    direct, split, combined = cli.export("outside.o", "outside-out")
-    assert "address_inputs" not in combined and "indexed_accesses" not in combined, combined
-    assert "load_le<64>(s.x9 + s.x10," in (root/"outside-out"/combined["source"]).read_text()
-    assert direct["address_inputs"] == [
-        dict(register=3, read=True, write=False, indexed=True)], direct
-    assert "address3 + s.x8" in (root/"outside-out"/direct["source"]).read_text()
-    assert "address_inputs" not in split and "indexed_accesses" not in split, split
-    # The constant can be on either side of addition. A conditional
-    # definition can name an address only for identical reachable results.
-    cases = [
-        ("mov x9,#1\nadd x8,x3,x9,lsl #3", 8),
-        ("mov x9,#2\nsub x8,x3,x9,lsl #2", -8),
-        ("mov w9,#-1\nadd x8,x3,w9,sxtw #3", -8),
-        ("mov x9,#8\nadd x8,x9,x3", 8),
-        ("mov x9,#8\nadd x8,x9,w3,uxtw", None),
-        ("mov x9,#8\nsub x8,x9,x3", None),
-        ("mov x9,#8\nadd x8,x9,x3,lsl #1", None),
-        ("mov x9,#8\nadd w8,w3,w9", None),
-        ("add x8,x3,#1\ncsinc x8,x8,x3,eq", 1),
-        ("mov x8,x3\ncsel x8,x8,x3,eq", 0),
-        ("cmp xzr,xzr\ncsel x8,x3,x4,eq", 0),
-        ("cmp xzr,xzr\ncsinc x8,x4,x3,ne", 1),
-        ("csel x8,x3,x4,eq", None),
-        ("add x8,x3,#1\ncsel x8,x8,x3,eq", None),
-        ("csel w8,w3,w3,eq", None),
-        ("csneg x8,x3,x3,eq", None),
-        ("csinv x8,x3,x3,eq", None),
-        ("cbz x0,1f\nmov x9,#8\nb 2f\n1: mov x9,#4\n2: add x8,x3,x9", None),
-    ]
-    cli.assemble("derived", "".join(cli.function(f"derived{i}", body+"\nldr x0,[x8]\nret")
-                                    for i, (body, _) in enumerate(cases)))
-    derived = cli.export("derived.o", "derived-out")
-    assert len(derived) == len(cases)
-    for row, (body, delta) in zip(derived, cases):
-        text = (root/"derived-out"/row["source"]).read_text()
-        if delta is None:
-            assert "address_inputs" not in row and "load_le<64>(s.x8," in text, (body, text)
-        else:
-            addr = "address3"
-            if delta:
-                addr += (" + " if delta > 0 else " - ") + f"{abs(delta)}ull"
-            assert f"load_le<64>({addr}," in text, (body, text)
     # Seed the backing bytes outside each measured function. A load cannot
     # hide an incorrect store, and a missing write differs from initial data.
     isolated = len(bodies)
@@ -887,10 +840,6 @@ def execute():
         assert "indexed_accesses" not in row and not row["address_inputs"][0]["indexed"], row
         text = check_slots(i, [])
         assert text.count("field3_at_8_address") == 3, text
-    for i in range(dynamic_start, field_start):
-        text = check_slots(i, [])
-        assert "address_fields" not in rows[i], rows[i]
-        assert "store_le<32>(" + ("s.x8 + " if i == field_start-1 else "address3 + ") in text, text
     for i in range(field_start, record_start):
         row = rows[i]
         text = (root/"memory-out"/row["source"]).read_text()
@@ -989,22 +938,6 @@ def execute():
     for row in rows[non_temporal_start:tag_probe]:
         text=(root/"memory-out"/row["source"]).read_text()
         assert text.index("store_pair_non_temporal_le") < text.index("load_pair_non_temporal_le")
-    text = (root/"memory-out"/rows[scalar_fault]["source"]).read_text()
-    assert "scalar_projection" not in rows[scalar_fault]
-    assert (text.index("const u32 value1") < text.index("s.x0 = u64(value1) ^ s.x1;")
-            < text.index("s.store_le") < text.index("const u64 value4")
-            < text.index("s.x0 = value4 + s.x1;")), text
-    mixed = rows[mixed_start:first_barrier]
-    assert all("scalar_projection" not in r for r in mixed)
-    texts = [(root/"memory-out"/r["source"]).read_text() for r in mixed]
-    for text in texts[:2]:
-        assert text.count("value4 = ") == 2 and "u64 value4;" in text, text
-        assert (text.index("s.x0 = value4 ^ s.x1;") < text.index("s.store_le")
-                < text.index("value7 = s.x0 + 3ull;") < text.index("s.x0 = value7 - s.x1;")), text
-    assert "s.x0 = s.x0 + 7ull;" in texts[2] and "value4 = s.x0 - 1ull;" in texts[2]
-    assert "s.x0 = s.load_le" in texts[3] and "value6 = s.x0 - 1ull;" in texts[3]
-    assert "value1 = value1 - 1ull;" in texts[4]
-    assert "s.x2 = s.x2 - 1ull;" in texts[5] and "value1" not in texts[5]
     for index,(instruction,call) in enumerate(barriers,first_barrier):
         text=(root/"memory-out"/rows[index]["source"]).read_text()
         assert text.count("s."+call) == 1, (instruction,text)

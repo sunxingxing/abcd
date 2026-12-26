@@ -394,11 +394,11 @@ struct LocalTransfer : ScalarTransfer {
   bool reads_state;
 };
 
-// The data operand can use scalar identities. Address inputs and the
-// observable transfer itself remain owned by the memory operation.
+// A plain transfer observes state before execution and only replaces
+// its load destination on success. No memory contents are forwarded.
 struct MemoryOperands {
   unsigned data = 32, base = 32, index = 32;
-  bool load = false;
+  bool plain = false, load = false;
 
   std::uint32_t Mask() const {
     std::uint32_t mask = 0;
@@ -436,6 +436,7 @@ class MemoryOperandCursor {
         access.exclusive || access.order != MemoryOrder::kPlain)
       return {};
     MemoryOperands result;
+    result.plain = !access.register_post_index && op.dst < roles.size;
     auto physical = [&](unsigned reg) { return reg < roles.size && reg != roles.zero; };
     if (physical(op.dst) && !access.discard_result) {
       if (op.op == Op::kLoad) result.load = true;
@@ -1796,7 +1797,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   std::pmr::vector<LocalArgument> arguments(&memory_);
   std::pmr::vector<LocalArgument> results(&memory_);
   auto direct = ordinary.begin();
-  RegisterSet pending = tracked_;
+  // Available names can outlive their publication to state. Only new
+  // definitions need another observation at a subsequent fault site.
+  RegisterSet available = tracked_;
+  RegisterSet dirty = available;
+  auto define = [&](unsigned reg) {
+    available.Add(reg);
+    dirty.Add(reg);
+  };
   // A proven register-only helper takes values, not architectural state.
   // Read its arguments before installing any outputs. A read-only argument
   // retains its original width and identity beyond the call, even when the
@@ -1809,39 +1817,41 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   };
   auto bind_call = [&](Id block, Id site, const ScalarCall& call, bool terminal) {
     // Only a returning call updates the link before the helper runs.
-    if (!terminal && pending.Has(roles_.link)) {
-      exposed.push_back({read(block, roles_.link), Demand::kLive});
+    if (!terminal && available.Has(roles_.link)) {
+      if (dirty.Has(roles_.link)) exposed.push_back({read(block, roles_.link), Demand::kLive});
       Slot(block, roles_.link) = unknown;
-      pending.core &= ~(std::uint64_t{1} << roles_.link);
+      available.core &= ~(std::uint64_t{1} << roles_.link);
+      dirty.core &= available.core;
     }
     // At a terminal transfer, untouched registers are final state. Only
     // replaced registers can supply private arguments. No successor needs
     // result identities and the call itself publishes the new values.
-    const auto available = static_cast<std::uint32_t>(pending.core) &
-                           (terminal ? ReplacedRegisters(call) : UINT32_MAX);
-    capture(block, site, call.scalar.inputs & available);
+    const auto arguments_mask = static_cast<std::uint32_t>(available.core) &
+                                (terminal ? ReplacedRegisters(call) : UINT32_MAX);
+    capture(block, site, call.scalar.inputs & arguments_mask);
     if (terminal) {
-      pending.core &= ~available;
+      available.core &= ~arguments_mask;
+      dirty.core &= available.core;
       return;
     }
     if (tracked_.Has(convention.result)) {
       plan[site].call_result_bits = static_cast<std::uint8_t>(call.scalar.result_bits);
       plan[site].destination = Slot(block, convention.result) = fresh();
-      pending.Add(convention.result);
+      define(convention.result);
     }
     auto extra = call.extra_outputs & static_cast<std::uint32_t>(tracked_.core);
     for (; extra; extra &= extra - 1) {
       const unsigned reg = std::countr_zero(extra);
       const auto id = Slot(block, reg) = fresh();
       results.push_back({site, reg, id});
-      pending.Add(reg);
+      define(reg);
     }
   };
   auto tail = tails.begin();
   MemoryOperandCursor<> cursor(layout);
   auto memory_call = memory_calls.begin();
   Lift([&](Id block, std::size_t i, const Operation& op) {
-    if (flow_.graph[i].leader) pending = tracked_;
+    if (flow_.graph[i].leader) dirty = available = tracked_;
     if (Branch(op.op)) {
       const auto inputs = PredicateInputs(op);
       if (inputs.count) plan[i].left = read(block, inputs.inputs[0]);
@@ -1870,7 +1880,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (tail != tails.end() && tail->site == i) {
         terminal = &*tail++;
         replaced = ReplacedRegisters(*terminal);
-        pending.core &= ~(replaced & ~terminal->scalar.inputs);
+        available.core &= ~(replaced & ~terminal->scalar.inputs);
+        dirty.core &= available.core;
       }
       const auto memory = mode == JoinMode::kStateRegions
                               ? cursor.At(i, op, roles_) : MemoryOperands{};
@@ -1885,15 +1896,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
              (memory_call->store_bits && op.op == Op::kTailCall))) {
           // Capture base, index and data by value. A fault can observe all
           // pre-call writes, even when the helper consumes only their low bits.
-          capture(block, static_cast<Id>(i), memory_call->OperandMask() & pending.core);
+          capture(block, static_cast<Id>(i), memory_call->OperandMask() & available.core);
           if (memory_call->load_result) load = &*memory_call;
         }
       }
-      // An effect may observe the whole architectural file, including on
-      // failure. Pin reaching definitions before forgetting outgoing values.
-      // Adjacent effects only need to expose intervening scalar writes.
-      while (!pending.Empty()) {
-        const auto reg = pending.Pop();
+      // Faults can observe all reaching writes, including overwritten
+      // load destinations. Publication does not itself clobber a register.
+      while (!dirty.Empty()) {
+        const auto reg = dirty.Pop();
         auto demand = Demand::kLive;
         if (computation && op.op == Op::kReturn && reg == convention.result)
           demand = Demand::kReturned;
@@ -1901,14 +1911,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto width = (replaced & (std::uint32_t{1} << reg))
                                ? terminal->scalar.DemandWidth(reg) : 64u;
         exposed.push_back({read(block, reg), demand, static_cast<std::uint8_t>(width)});
-        Slot(block, reg) = unknown;
+      }
+      if (!memory.plain) {
+        while (!available.Empty()) Slot(block, available.Pop()) = unknown;
       }
       // The fault edge observes only the pre-transfer file above. Pin
       // publication on success independently of later scalar demand.
       auto publish_load = [&](unsigned reg) {
         const auto loaded = fresh();
         plan[i].destination = Slot(block, reg) = loaded;
-        pending.Add(reg);
+        available.Add(reg);
         exposed.push_back({loaded, Demand::kLive, 64});
       };
       if (memory.load && tracked_.Has(op.dst)) publish_load(op.dst);
@@ -1924,7 +1936,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     BindInputs(binding, *inputs, [&](unsigned reg) { return read(block, reg); });
     if (tracked_.Has(op.dst)) {
       binding.destination = Slot(block, op.dst) = fresh();
-      pending.Add(op.dst);
+      define(op.dst);
     }
   });
   // The local-binding projection emits Phi uses only. Record rows while
@@ -2882,8 +2894,8 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   ScalarPlan result;
   auto& plan = result.bindings;
   std::uint32_t overwritten = 0, read = 0, repeated = 0, demanded = 0, wide = 0;
-  // Every effect boundary observes the complete register file. Bind only
-  // inside the proven scalar run, starting at its first private definition.
+  // Compute demand backwards, then bind the live suffix once in execution
+  // order. Effects stop dead-write elimination even when identities survive.
   std::size_t end = graph.size() - 1, first_local = end, first_visible_use = end;
   bool has_constant = false;
   const Operation* result_op = nullptr;
@@ -2892,21 +2904,15 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
   std::uint32_t cross_reads = 0;
   bool register_only = true, connected_outputs = false;
   unsigned return_width = 0;
-  MemoryOperands terminal;
   MemoryOperandCursor<true> cursor(layout);
-  auto bind_run = [&](bool pure_result, bool state_locals = false,
-                      std::uint32_t loaded = 0) {
-    if (loaded) {
-      if (plan.empty()) plan.resize(graph.size());
-      first_local = loaded;  // One past the load, at the start of the normal path.
-    }
+  auto bind_run = [&](bool pure_result, bool state_locals) {
     if (state_locals && first_visible_use < end) {
       if (plan.empty()) plan.resize(graph.size());
       first_local = std::min(first_local, first_visible_use);
     }
     const bool fold_result = pure_result && !demanded;
     ir::KnownBits partial;
-    if (first_local == end && !loaded) {
+    if (first_local == end) {
       // One live definition needs no local binding, but the same backward
       // independence proof still allows a constant result.
       if (fold_result) result.constant_result = ScalarTransfer::Evaluate(*result_op, 0, 0);
@@ -2914,7 +2920,7 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     }
     std::uint64_t value = 0;
     std::array<std::uint32_t, 32> current{};
-    if (loaded) current[graph[loaded - 1].operation->dst] = loaded;
+    MemoryOperandCursor<> forward(layout);
     auto consume = [&](unsigned reg) {
       const auto definition = current[reg];
       if (state_locals && definition) {
@@ -2930,7 +2936,16 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     for (auto i = first_local; i < end; ++i) {
       const auto& op = *graph[i].operation;
       if (op.op == Op::kNop || plan[i].dead) continue;
-      const auto inputs = *LocalInputs(op, roles);
+      const auto transfer = LocalInputs(op, roles);
+      if (!transfer) {
+        const auto memory = forward.At(i, op, roles);
+        memory.Bind(plan[i], consume);
+        if (!memory.plain) current.fill(0);
+        if (memory.load) current[op.dst] = static_cast<std::uint32_t>(i + 1);
+        previous = end;
+        continue;
+      }
+      const auto& inputs = *transfer;
       if (result.extra_outputs) {
         // The backward walk marked private definitions. The remaining
         // definitions must be committed even if the ABI permits clobbering.
@@ -2959,8 +2974,6 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
         partial = ScalarResultAfter(op, inputs, roles, convention.result, partial);
       }
     }
-    // Address and payload reads precede the barrier, even for adjacent loads.
-    if (terminal.Mask()) terminal.Bind(plan[end], consume);
     if (fold_result) result.constant_result = value;
     if (partial.Covers(UINT64_MAX)) {
       result.constant_result = partial.value;
@@ -2985,17 +2998,17 @@ ScalarPlan PlanScalarLocals(std::span<const Point> graph,
     if (!inputs) {
       if (Branch(op.op) || op.op == Op::kReturn) return {};
       register_only = false;
-      // Only the normal successor sees a completed transfer. Seed its
-      // fresh table with the loaded version, never with pre-access values.
       const auto memory = cursor.At(i, op, roles);
-      const bool consumed_load = memory.load &&
-                                 (read & (std::uint32_t{1} << op.dst));
-      bind_run(false, true, consumed_load ? static_cast<std::uint32_t>(i + 1) : 0);
-      first_visible_use = first_local = next_live = end = i;
-      connected_outputs = false;
-      overwritten = read = repeated = demanded = wide = cross_reads = 0;
-      terminal = memory;
-      read = terminal.Mask();
+      // A load consumes the old address before defining its result.
+      if (memory.load) {
+        const auto dst = std::uint32_t{1} << op.dst;
+        if (read & dst) first_visible_use = i;
+        read &= ~dst;
+      }
+      if (!memory.plain) read = 0;
+      read |= memory.Mask();
+      next_live = end;
+      overwritten = repeated = demanded = wide = cross_reads = 0;
       pure = false;
       continue;
     }

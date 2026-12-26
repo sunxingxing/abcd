@@ -958,6 +958,135 @@ int main() {
   CompareHost(host, compiler, outer + source);
 }
 
+void CheckDerivedAddresses(const char* cli) {
+  cli_fixture::Workspace workspace;
+  struct Derived {
+    const char* setup;
+    const char* address;  // No name when reachable definitions disagree.
+  };
+  constexpr Derived cases[] = {
+      {"mov x9,#1\nadd x8,x3,x9,lsl #3", "address3 + 8ull"},
+      {"mov x9,#2\nsub x8,x3,x9,lsl #2", "address3 - 8ull"},
+      {"mov w9,#-1\nadd x8,x3,w9,sxtw #3", "address3 - 8ull"},
+      {"mov x9,#8\nadd x8,x9,x3", "address3 + 8ull"},
+      {"mov x9,#8\nadd x8,x9,w3,uxtw", nullptr},
+      {"mov x9,#8\nsub x8,x9,x3", nullptr},
+      {"mov x9,#8\nadd x8,x9,x3,lsl #1", nullptr},
+      {"mov x9,#8\nadd w8,w3,w9", nullptr},
+      {"add x8,x3,#1\ncsinc x8,x8,x3,eq", "address3 + 1ull"},
+      {"mov x8,x3\ncsel x8,x8,x3,eq", "address3"},
+      {"cmp xzr,xzr\ncsel x8,x3,x4,eq", "address3"},
+      {"cmp xzr,xzr\ncsinc x8,x4,x3,ne", "address3 + 1ull"},
+      {"csel x8,x3,x4,eq", nullptr},
+      {"add x8,x3,#1\ncsel x8,x8,x3,eq", nullptr},
+      {"csel w8,w3,w3,eq", nullptr},
+      {"csneg x8,x3,x3,eq", nullptr},
+      {"csinv x8,x3,x3,eq", nullptr},
+      {"cbz x0,1f\nmov x9,#8\nb 2f\n1: mov x9,#4\n2: add x8,x3,x9", nullptr},
+  };
+  std::ofstream guest("guest.S");
+  guest << ".text\n.global _start\n_start:\nmov x0,#0\nmov x8,#93\nsvc #0\n"
+        << Function("direct", "ldr x0,[x3,x8]\nret")
+        << Function("split", "add x9,x3,x8\nldr x0,[x9]\nret")
+        << Function("combined", "add x9,x3,x8,lsl #3\nmov x10,#8\nldr x0,[x9,x10]\nret")
+        << Function("choice", "cbz x0,1f\nmov x9,#2\nb 2f\n1: mov x9,#3\n"
+                              "2: str w1,[x3,x9,lsl #2]\nldr x1,[x3]\nldr w0,[x3,#8]\nret")
+        << Function("induction", "mov x9,#2\n1: str w1,[x3,x9,lsl #2]\nsub x9,x9,#1\n"
+                                 "cbnz x9,1b\nldr x1,[x3]\nldr w0,[x3,#8]\nret")
+        << Function("two_indices", "add x8,x3,x2,lsl #3\nstr w1,[x8,x2,lsl #2]\nldr w0,[x8,#4]\nret");
+  for (unsigned i = 0; i < std::size(cases); ++i)
+    guest << Function("derived" + std::to_string(i), string(cases[i].setup) + "\nldr x0,[x8]\nret");
+  guest.close();
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 6 + std::size(cases), entries.dump());
+  auto source = [&](unsigned i) {
+    return Read(fs::path("out") / entries.at(i).at("source").get<string>());
+  };
+  const nlohmann::json direct = {{{"register", 3}, {"read", true}, {"write", false}, {"indexed", true}}};
+  Require(entries[0].at("address_inputs") == direct &&
+          source(0).find("address3 + s.x8") != string::npos, source(0));
+  for (unsigned i : {1u, 2u})
+    Require(!entries[i].contains("address_inputs") && !entries[i].contains("indexed_accesses"),
+            entries[i].dump());
+  Require(source(2).find("load_le<64>(value1 + value2,") != string::npos, source(2));
+  for (unsigned i : {3u, 4u, 5u}) {
+    const string base = i == 5 ? "value1" : "address3";
+    Require(!entries[i].contains("address_fields") &&
+            (!entries[i].contains("frame_slots") || entries[i].at("frame_slots").empty()) &&
+            source(i).find("store_le<32>(" + base + " + ") != string::npos, source(i));
+  }
+  for (unsigned i = 0; i < std::size(cases); ++i) {
+    const auto text = source(i + 6);
+    const auto address = cases[i].address;
+    if (address) {
+      Require(text.find(string("load_le<64>(") + address + ",") != string::npos, text);
+    } else {
+      Require(!entries[i + 6].contains("address_inputs"), text);
+      const auto write = text.rfind("s.x8 = ");
+      Require(write != string::npos, text);
+      const auto value = text.substr(write + 7, text.find(';', write) - write - 7);
+      const bool narrow = text.find("const u32 " + value + " = ") != string::npos;
+      const auto operand = narrow ? "u64(" + value + ")" : value;
+      Require(text.find("load_le<64>(s.x8,", write) != string::npos ||
+              (value.starts_with("value") &&
+               text.find("load_le<64>(" + operand + ",", write) != string::npos), text);
+    }
+  }
+}
+
+// Check the source form independently of the execution comparison: an
+// observed GPR must be published, but need not be reloaded from state.
+void CheckMemoryBindings(const char* cli) {
+  cli_fixture::Workspace workspace;
+  std::ofstream guest("guest.S");
+  guest << ".text\n.global _start\n_start:\nmov x0,#0\nmov x8,#93\nsvc #0\n";
+  guest << Function("chain", "add w0,w0,w1\neor x0,x0,x1\nstr x0,[x3]\n"
+                             "sub x0,x0,#3\nadd x0,x0,x1\nret");
+  for (const string branch : {"cbz", "cbnz"})
+    guest << Function("diamond_" + branch,
+                      branch + " x2,1f\nadd w0,w0,#1\nb 2f\n1: sub x0,x0,#1\n"
+                               "2: eor x0,x0,x1\nstr x0,[x3]\nadd x0,x0,#3\nsub x0,x0,x1\nret");
+  guest << Function("bypass", "add x0,x0,#7\ncbnz x2,1f\nstr x1,[x3]\n"
+                              "1: sub x0,x0,#1\nadd x0,x0,x1\nret")
+        << Function("reload", "str x1,[x3]\ncbnz x2,1f\nadd x0,x0,#1\nb 2f\n"
+                              "1: ldr x0,[x3]\n2: sub x0,x0,#1\nadd x0,x0,x1\nret")
+        << Function("after_loop", "mov x2,#3\n1: sub x2,x2,#1\ncbnz x2,1b\n"
+                                  "mov x2,#7\nstr x2,[x3]\nret")
+        << Function("inside_loop", "mov x2,#3\n1: sub x2,x2,#1\nstr x2,[x3]\n"
+                                   "cbnz x2,1b\nmov x2,#7\nret");
+  guest.close();
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 7, entries.dump());
+  auto check = [&](unsigned index, std::initializer_list<const char*> expected) {
+    const auto& entry = entries.at(index);
+    Require(!entry.contains("scalar_projection"), entry.dump());
+    const auto text = Read(fs::path("out") / entry.at("source").get<string>());
+    size_t position = 0;
+    for (const auto* token : expected) {
+      position = text.find(token, position);
+      Require(position != string::npos, text);
+      ++position;
+    }
+    return text;
+  };
+  check(0, {"const u32 value1", "value2 = u64(value1) ^ s.x1;", "s.x0 = value2;",
+            "s.store_le<64>(address3, value2,", "const u64 value4 = value2 - 3ull;",
+            "s.x0 = value4 + s.x1;"});
+  for (unsigned index : {1u, 2u}) {
+    const auto text = check(index, {"u64 value4;", "value4 = ", "value4 = ",
+                                    "value5 = value4 ^ s.x1;", "s.x0 = value5;",
+                                    "s.store_le<64>(address3, value5,", "value7 = value5 + 3ull;",
+                                    "s.x0 = value7 - s.x1;"});
+    const auto first = text.find("value4 = ");
+    Require(text.find("value4 = ", first + 1) == text.rfind("value4 = "), text);
+  }
+  check(3, {"value1 = s.x0 + 7ull;", "s.x0 = value1;", "s.store_le", "value4 = value1 - 1ull;"});
+  check(4, {"value3 = s.load_le", "s.x0 = value3;", "value6 = value3 - 1ull;"});
+  check(5, {"value1 = value1 - 1ull;", "while (value1 != 0);", "s.store_le"});
+  check(6, {"value1 = value1 - 1ull;", "s.x2 = value1;", "s.store_le<64>(address3, value1,",
+            "while (value1 != 0);", "s.x2 = 7ull;"});
+}
+
 struct DirectAddressCase {
   string setup, address;
   unsigned offset;
@@ -988,9 +1117,6 @@ void CompareDirectAddress(const DirectAddressCase& test, const char* cli, const 
     const auto address = source.substr(begin, source.find(',', begin) - begin);
     if (test.setup.empty()) {
       Require(address == "stack_16_address", source);
-    } else if (site == load) {
-      // The intervening store ends the local run. Re-read both registers.
-      Require(address.find("s.x3") != string::npos && address.find("s.x2") != string::npos, source);
     } else {
       Require(address.find("value2") != string::npos && address.find("value3") != string::npos &&
               address.find("s.x") == string::npos, source);
@@ -1020,6 +1146,56 @@ int main() {
   function_0(s);
   if (s.accesses != 2 || s.last_stack || !s.last_tag_check || s.memory != stored ||
       s.sp != 128 || s.x3 != 112 || s.x2 != s.x1 || s.x30 != 0x400004) return 3;
+)";
+  CompareHost(host, compiler, source);
+}
+
+void CompareReplacedIndex(const char* cli, const char* compiler, const string& state) {
+  // W2 selects SP+24 until the load replaces X2 with -1, then SXTW selects SP+8.
+  const string body = "sub sp,sp,#32\nadd x3,sp,#16\norr x2,x2,#0x100000000\n"
+                      "str x0,[x3,w2,sxtw #3]\nldr x2,[x3,w2,sxtw #3]\n"
+                      "str x1,[x3,w2,sxtw #3]\nadd sp,sp,#32\nret";
+  std::ofstream("guest.S") << ".equ entry_x0, -1\n.equ store_case, 1\n.equ stack_store, 1\n"
+                           << start << Function("outer", body);
+  const auto entries = ExportGuest(cli);
+  Require(entries.size() == 1 && entries.at(0).at("id") == "function_0", entries.dump());
+  const auto source = Read(fs::path("out") / entries.at(0).at("source").get<string>());
+  const auto first = source.find("s.store_le<64>(");
+  const auto load = source.find("const u64 value5 = s.load_le<64>(");
+  const auto publish = source.find(";\n  s.x2 = value5;", load);
+  const auto last = source.rfind("s.store_le<64>(");
+  Require(first < load && load < publish && publish == source.find(';', load) && publish < last, source);
+  for (auto site : {first, load, last}) {
+    const auto begin = source.find('(', site) + 1;
+    const auto address = source.substr(begin, source.find(',', begin) - begin);
+    Require(address.find("value2") != string::npos && address.find("s.x") == string::npos &&
+            address.find(site == last ? "value5" : "value3") != string::npos, source);
+  }
+
+  std::ofstream host("host.cc");
+  host << state << '\n' << source << R"(
+int main() {
+  RegisterState s;
+  s.x0 = ~0ull; s.x1 = 0x8877665544332211ull; s.x2 = 1; s.x30 = 0x400004;
+  auto expected = s.memory;
+  for (unsigned i = 0; i < 8; ++i) expected[120 + i] = 0xff;
+  for (int site : {0, 1, 2}) {
+    auto failed = s;
+    failed.fault = site;
+    try {
+      function_0(failed);
+      return 1;
+    } catch (int error) {
+      if (error != 1 || failed.accesses != unsigned(site + 1) || failed.last_stack ||
+          !failed.last_tag_check || failed.memory != (site ? expected : s.memory) ||
+          failed.sp != 96 || failed.x3 != 112 || failed.x0 != s.x0 || failed.x1 != s.x1 ||
+          failed.x2 != (site == 2 ? s.x0 : 0x100000001ull) || failed.x30 != s.x30) return 2;
+    }
+  }
+  for (unsigned i = 0; i < 8; ++i) expected[104 + i] = s.x1 >> (8 * i);
+  function_0(s);
+  if (s.accesses != 3 || s.last_stack || !s.last_tag_check || s.memory != expected ||
+      s.sp != 128 || s.x3 != 112 || s.x2 != s.x0 || s.x30 != 0x400004) return 3;
 )";
   CompareHost(host, compiler, source);
 }
@@ -1610,11 +1786,17 @@ int main(int argc, char** argv) try {
       {"eor x2,x2,#0xfffffffe\n", "[x3,w2,sxtw #3]", 104, 0xffffffffull},
   };
   if (argc == 4 || addresses_only) {
+    CheckMemoryBindings(cli.c_str());
+    CheckDerivedAddresses(cli.c_str());
     for (const auto& test : addresses) {
       cli_fixture::Workspace workspace;
       CompareDirectAddress(test, cli.c_str(), argv[2], state);
     }
-    std::cout << std::size(addresses) << " direct addresses matched 176 bytes of registers and stack each\n";
+    {
+      cli_fixture::Workspace workspace;
+      CompareReplacedIndex(cli.c_str(), argv[2], state);
+    }
+    std::cout << std::size(addresses) + 1 << " direct addresses matched 176 bytes of registers and stack each\n";
     if (addresses_only) return 0;
   }
   if (stores_only) {
