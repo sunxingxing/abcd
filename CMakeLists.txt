@@ -788,14 +788,15 @@ if(BUILD_TESTING)
     add_test(NAME isa_oracle_import_test COMMAND isa_oracle_import_test)
     add_test(NAME isa_throw_evidence_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/throw_evidence_test.py)
-    add_test(NAME isa_normalized_protocols_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/normalized_protocols_test.py)
     add_test(NAME isa_environment_renewal_source_test COMMAND ${CMAKE_COMMAND} -E env
       "ABCD_STRUCTURE=$<TARGET_FILE:abc_structure>" ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_test.py)
-    add_test(NAME isa_phase_nested_callees_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phase_nested_callees_test.py $<TARGET_FILE:abc_structure>)
     if(ABCD_NODE_EXECUTABLE)
+      add_executable(isa_phase_nested_callees_source_test tests/isa/phase_nested_callees_test.cc)
+      target_link_libraries(isa_phase_nested_callees_source_test PRIVATE cli_test_fixture abcd_json)
+      add_dependencies(isa_phase_nested_callees_source_test abc_structure)
+      add_test(NAME isa_phase_nested_callees_source_test COMMAND isa_phase_nested_callees_source_test
+        $<TARGET_FILE:abc_structure> "${ABCD_NODE_EXECUTABLE}")
       foreach(suite IN ITEMS module_entry_try guarded_imports protected_conditions long_forms
                              phased_static_fields descendant_derived guarded_module_writes
                              module_guard_copies module_this self_classes
@@ -809,7 +810,7 @@ if(BUILD_TESTING)
                              phased_classes instance_fields object_methods for_of_scopes
                              loop_corridors phased_member_calls guarded_catch_payload iterator_continuation
                              phased_defaults array_patterns computed_literals construct_spread generators
-                             computed_names dynamic_import module_namespace)
+                             computed_names dynamic_import module_namespace normalized_protocols)
         set(target "isa_${suite}_source_test")
         add_executable(${target} tests/isa/${suite}_test.cc)
         target_link_libraries(${target} PRIVATE isa_coverage_support)
@@ -2877,11 +2878,11 @@ if(BUILD_TESTING)
   target_link_libraries(object_creation_context_test PRIVATE abcd_source)
   add_test(NAME object_creation_context_test COMMAND object_creation_context_test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/buffered_object_accessors)
-  if(Python3_Interpreter_FOUND AND EXISTS "${ABCD_SDK_COMPILER}")
-    add_test(NAME object_creation_context_scale_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_creation_context_scale_test.py
-      $<TARGET_FILE:object_creation_context_test>
-      "${ABCD_SDK_COMPILER}")
+  if(EXISTS "${ABCD_ES2ABC}")
+    add_executable(object_creation_context_scale_test tests/isa/object_creation_context_scale_test.cc)
+    target_link_libraries(object_creation_context_scale_test PRIVATE cli_test_fixture)
+    add_test(NAME object_creation_context_scale_test COMMAND object_creation_context_scale_test
+      $<TARGET_FILE:object_creation_context_test> "${ABCD_ES2ABC}")
   endif()
   add_executable(object_installation_flow_test tests/unit/source/object_installation_flow_test.cc)
   target_link_libraries(object_installation_flow_test PRIVATE abcd_source)
@@ -2891,11 +2892,9 @@ if(BUILD_TESTING)
   target_link_libraries(object_forest_test PRIVATE abcd_source)
   add_test(NAME object_forest_test COMMAND object_forest_test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/buffered_object_accessors)
-  if(Python3_Interpreter_FOUND AND EXISTS "${ABCD_SDK_COMPILER}")
-    add_test(NAME object_forest_scale_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_creation_context_scale_test.py
-      $<TARGET_FILE:object_forest_test>
-      "${ABCD_SDK_COMPILER}")
+  if(EXISTS "${ABCD_ES2ABC}")
+    add_test(NAME object_forest_scale_test COMMAND object_creation_context_scale_test
+      $<TARGET_FILE:object_forest_test> "${ABCD_ES2ABC}")
   endif()
   add_executable(object_property_order_test tests/unit/source/object_property_order_test.cc)
   target_include_directories(object_property_order_test PRIVATE tests/support)

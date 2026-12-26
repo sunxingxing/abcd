@@ -2503,7 +2503,7 @@ Linux x86-64 Release 关闭缓存、指定 8 线程定向复测此前缺源码�
 ## 独立 ISA 套件 O1
 
 - 新增 95 份自建输入。覆盖清单新增 36 条，保留此前 930 条的内容。重建并运行 59 项测试时查出两个过时的拒绝预期和两个 O1 反编译失败。
-- [构造器检查](../../../tests/isa/throw_evidence_test.py) 对两次 super 和缺失 super 验证 ReferenceError。[异步生成器对照](../../../tests/integration/normalized_protocols.mjs) 逐步执行优化后的生成器，核对等待、关闭、返回和异常。保留 O0 的拒绝断言。
+- [构造器检查](../../../tests/isa/throw_evidence_test.py) 对两次 super 和缺失 super 验证 ReferenceError。[异步生成器对照](../../../tests/isa/normalized_protocols_test.cc) 逐步执行优化后的生成器，核对等待、关闭、返回和异常。保留 O0 的拒绝断言。
 - 本次集成的 57 项 CTest 全部通过。未计入的两个 O1 问题分别是生成器 done 值与产出值交错、受保护条件的树语义检查。未进行全量验收。
 
 ## 编译源码对照的 O1 输入
@@ -5975,7 +5975,7 @@ macOS Release 构建通过，9 项定向 CTest 全部通过，包含[自建编�
 ## 保存调用结果后扩展外层调用的求值区间
 
 - 共享根因。[结果暂存复核](../../../src/source/phase_selection_operands.cc)已经能验证内层调用。重新发现外层选择时，另一条已验证的选择可以多出外层调用引用及其较早的实参。旧复核要求两组列表完全相同，因此撤回整个计划。仅放宽比较仍会失败，因为发布阶段跳过了已登记的选择，新增引用没有求值位置。定向复现和六份独立编译的自建字节码均在这条路径失败。
-- 触发范围。[自建用例](../../../tests/isa/phase_nested_callees_test.py)覆盖普通成员调用、计算属性、第一个或中间实参，以及在相邻条件之前独立执行的属性读取。[Node 行为对照](../../../tests/integration/phase_nested_callees.mjs)检查 getter 和调用次序、接收者、执行途中替换成员、条件分支、返回值和异常身份。独立读取仍作为单独的语句执行。后续条件的结果再被用作另一次条件测试时，还有 16 份自建变体未恢复。
+- 触发范围。[自建用例](../../../tests/isa/phase_nested_callees_test.cc)覆盖普通成员调用、计算属性、第一个或中间实参，以及在相邻条件之前独立执行的属性读取。[Node 行为对照](../../../tests/isa/phase_nested_callees_test.cc)检查 getter 和调用次序、接收者、执行途中替换成员、条件分支、返回值和异常身份。独立读取仍作为单独的语句执行。后续条件的结果再被用作另一次条件测试时，还有 16 份自建变体未恢复。
 - 适用条件。已登记选择的分支、原始输入、执行位置、值传输和阶段须保持一致。已有调用引用和实参必须保留为精确的有序前缀，只能追加经复核的条目。原有条件或求值前缀仍只能在已有暂存证明确认其归属后省略。
 - 证明归属。继续由现有区间分析建立外层调用引用与较早实参的归属。发布阶段统一登记原始操作及准确的使用位置，并在同一事务内复核源码的求值顺序和异常处理位置。继续使用原有图和独立复核入口。
 - 验证。本地构建和 11 项定向 CTest 通过。120 份独立编译的自建字节码中，40 份由失败转为完整，64 份原有完整源码与八线程基线逐字节一致。104 份完整源码通过 119,808 组 Node 行为对照。定向复现完整导出并通过 Node 模块语法检查，临时副本统一字符串导出别名后通过 SDK O0/O2 重编译。另一个定向记录仍停在数组初始化的逻辑操作数归属校验。全量语料回归和 RSS 验证仍暂停。
@@ -7866,7 +7866,7 @@ Design: [single-pass-iterators.md](single-pass-iterators.md).
   `cmake --build build/regression --target source_regression abc_structure isa_coverage_probe -j 8`.
   `ctest --test-dir build/regression -L '^source-regression$' -j 2 --output-on-failure`:
   **65/65 pass**, 101.60 s. Both `python3 tests/isa/array_patterns_test.py` and
-  `python3 tests/isa/normalized_protocols_test.py` are **OK**. The new unit passes.
+  `python3 tests/isa/normalized_protocols_test.cc` are **OK**. The new unit passes.
 - Related command:
   `ctest --test-dir build/regression -R '(async|generator|await|protocol_rebase|array_pattern|normalized_protocols)' -j 2 --output-on-failure`:
   **39/42 pass**, 18.99 s. Three pre-existing failures reproduce with committed
